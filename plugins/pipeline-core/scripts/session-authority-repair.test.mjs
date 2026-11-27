@@ -1023,6 +1023,36 @@ const cases = [
     inspectWindowsOwnedAuthorityPath({ path: file, directory: false });
     assert.equal(calls.length, spawned + 1, "an inspect entry with bytes is not the helper's shape and is not trusted");
   }, { persist: true }) },
+  // C67-TN2 (AC-175, toil T37, T31): the member-level retire, and the digest the held-binding refusal needs.
+  { id: "SAS26", name: "C67-TN2 retire-settled-members retires the armed member of a cancelled dispatch (pending state retained aside) and keeps the member of an open one; the registry still reads and a second run finds nothing", run: () => fixture(({ root }) => {
+    const { repository, dispatch } = course(root);
+    assert.equal(dispatch("ITEM-AC-1", "DELIVER-AC-1", "native-tool-one").ok, true);
+    assert.equal(cancelUnstartedGovernedItemSlice({ root, sliceId: "ITEM-AC-1", reason: "its Goldfish stopped", started: true, cancelClass: "budget" }).status, "cancelled");
+    assert.equal(dispatch("ITEM-AC-2", "DELIVER-AC-2", "native-tool-two").ok, true);
+    // The repair runs in its own process: this one's native authority owner still remembers the pending state it scanned, and refuses a registry without it.
+    const fresh = (...argv) => { const run = spawnSync(process.execPath, [fileURLToPath(new URL("./session-authority-repair.mjs", import.meta.url)), ...argv], { encoding: "utf8" }); return { code: run.status, result: JSON.parse(run.stdout.trim().split("\n").pop()) }; };
+    const native = () => fresh("inspect", "--root", root).result.registry.producers.find((row) => row.producerId === "native-goldfish");
+    assert.equal(native().inFlight, 2);
+    assert.equal(fresh("retire-settled-members", "--root", root).result.code, "SAR-ARGS", "the reason is required");
+    const done = fresh("retire-settled-members", "--root", root, "--reason", "the cancelled dispatch left its member armed");
+    assert.equal(done.code, 0, JSON.stringify(done.result)); assert.equal(done.result.status, "members-retired", JSON.stringify(done.result));
+    assert.deepEqual(done.result.retired.map((row) => row.dispatchId), ["DELIVER-AC-1"]);
+    assert.equal(native().inFlight, 1, "only the member of the open reservation stays armed");
+    assert.equal(fresh("inspect", "--root", root).result.registry.read.status, "readable");
+    const abandoned = join(repository.commonDir, "agent-pipeline/session-authority-abandoned");
+    assert.ok(done.result.retained.some((name) => name.endsWith("-settled-members")) && readdirSync(join(abandoned, done.result.retained.find((name) => name.endsWith("-settled-pending")))).some((name) => name.startsWith("pending-")), JSON.stringify(done.result.retained));
+    assert.equal(fresh("retire-settled-members", "--root", root, "--reason", "again").result.status, "nothing-to-retire");
+  }) },
+  { id: "SAS27", name: "C67-TN2 (T31) SAR-BINDING-HELD names the digest the release needs and the read-only command that prints it", run: () => fixture(({ root }) => {
+    const { repository } = course(root);
+    assert.equal(initializeSessionAuthorityRegistry({ repository }, createSessionAuthorityParticipantPorts({ repository })).status, "initialized");
+    let text = "";
+    const held = { sessionCleanup: { sessionId: "controller-0123456789abcdef01234567", descriptorSha256: "a".repeat(64) } };
+    assert.equal(runSessionAuthorityRepair(["move-aside", "--root", root, "--no-goldfish-running", "--reason", "x"], (chunk) => { text += chunk; }, { bindingDeps: { observe: () => held } }), 2, text);
+    const { reason } = JSON.parse(text);
+    assert.match(reason, /expected-descriptor-sha256 value[^.]*: a{64}\)/u, reason);
+    assert.match(reason, /read-only command: node \S+session-cleanup\.mjs plan-recovery --repo \S+/u, reason);
+  }) },
 ];
 
 const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined

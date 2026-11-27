@@ -679,6 +679,65 @@ test("interim: the move-aside kind carries on to the move-aside after a heal tha
   assert.ok(calls.at(-1).args.includes("--no-goldfish-running"));
 }));
 
+// C67-TN2 (AC-175, toil T37): heal retires the armed member of a settled dispatch and an owner-less dispatch record of a settled reservation, each as its
+// own reported step, instead of deferring for ever. Written before the production edit.
+const OPEN_BINDING = "e".repeat(64);
+const tn2Producer = (members) => ({ producerId: "native-goldfish", status: "ok", drifted: [], inFlight: members.length, inFlightMembers: members });
+const tn2Row = (id, settled, bindingSha256) => ({ pending: `pending-claude-${hex(id, 64)}.json`, sliceId: `S-${id}`, dispatchId: `D-${id}`, settled, bindingSha256 });
+const tn2Inspect = (members, reservations, records) => ({ ...emptyInspect, reservations, registry: { status: "present", producers: [tn2Producer(members)], read: { status: "ok" } }, liveness: { records } });
+const SETTLED_MEMBER = { memberId: "m-settled", phase: "armed", bindingSha256: BINDING }, OPEN_MEMBER = { memberId: "m-open", phase: "armed", bindingSha256: OPEN_BINDING };
+const tn2Spawn = (answers, calls, sar = {}) => { const base = stub(answers); return (script, args, cwd) => { calls.push(args[0]); return sar[args[0]] ? { status: 0, stdout: `${JSON.stringify(sar[args[0]])}\n`, stderr: "" } : base.spawn(script, args, cwd); }; };
+
+test("C67-TN2-3 heal retires the armed member of a settled dispatch through its own step and keeps the member of an open reservation", () => withRepo((root, ap) => {
+  const before = tn2Inspect([SETTLED_MEMBER, OPEN_MEMBER], [tn2Row("1", "cancelled", BINDING), tn2Row("2", null, OPEN_BINDING)], [{ taskId: "D-1", verdict: "unjudgeable", reason: "claim-v1-has-no-owner-process" }]);
+  const after = tn2Inspect([OPEN_MEMBER], [tn2Row("2", null, OPEN_BINDING)], []);
+  const calls = [], argv = [];
+  const retire = { status: "members-retired", retired: [{ memberId: "m-settled", dispatchId: "D-1", settled: "cancelled" }], keptMembers: [{ memberId: "m-open", reason: "not settled" }], retained: ["20261127000000-aa-settled-members"] };
+  const inner = tn2Spawn([before, after], calls, { "retire-settled-members": retire });
+  const spawn = (script, args, cwd) => { if (args[0] === "retire-settled-members") argv.push(args); return inner(script, args, cwd); };
+  const { exit, result } = runRoutineRepair({ kind: "heal", root, reason: "r" }, { spawn, ...SETTLED_DEPS });
+  assert.equal(exit, 0, JSON.stringify(result));
+  assert.deepEqual(calls, ["inspect", "retire-settled-members", "inspect", "heal", "inspect"]);
+  assert.ok(argv[0].includes("--root") && argv[0].includes("--reason"), JSON.stringify(argv));
+  assert.deepEqual(result.settledPending.settledMembers.retired.map((row) => row.memberId), ["m-settled"]);
+  assert.match(result.settledPending.deferred.reason, /Not proven/u, "the member of the open reservation still defers the retirement of the rest");
+  assert.ok(result.retained.includes("agent-pipeline/session-authority-abandoned/20261127000000-aa-settled-members"), JSON.stringify(result.retained));
+  // Only an open reservation: nothing is named, no step runs, the old deferral is unchanged.
+  const none = []; const kept = runRoutineRepair({ kind: "heal", root, reason: "r" }, { spawn: tn2Spawn(after, none), ...SETTLED_DEPS });
+  assert.equal(kept.exit, 0, JSON.stringify(kept.result));
+  assert.ok(!none.includes("retire-settled-members") && kept.result.settledPending.settledMembers === undefined && kept.result.settledPending.deferred !== undefined);
+  // A record judged alive vetoes the retirement even for a settled reservation.
+  const live = []; runRoutineRepair({ kind: "heal", root, reason: "r" }, { spawn: tn2Spawn(tn2Inspect([SETTLED_MEMBER], [tn2Row("1", "integrated", BINDING)], [{ taskId: "D-1", verdict: "alive", reason: "owner-process-live" }]), live), ...SETTLED_DEPS });
+  assert.ok(!live.includes("retire-settled-members"), "an alive dispatch record is never retired under");
+}));
+
+test("C67-TN2-4 classifyInspectFindings names the armed member of a settled dispatch as its own finding and nothing for an open one", () => {
+  const rows = classifyInspectFindings(tn2Inspect([SETTLED_MEMBER, OPEN_MEMBER], [tn2Row("1", "integrated", BINDING), tn2Row("2", null, OPEN_BINDING)], []));
+  assert.deepEqual(rows.filter((row) => row.source === "settled-member").map((row) => row.finding), ["settled-armed-member:m-settled"]);
+});
+
+test("C67-TN2-5 heal moves an owner-less dispatch record of a settled reservation aside (retained, never deleted), keeps an unsettled or unjudged-for-another-reason one, and it no longer counts as running", () => withRepo((root, ap) => {
+  mkdirSync(join(root, "evidence"));
+  const record = (id) => join(root, "evidence", `dispatch-record-${id}.json`);
+  for (const id of ["D-1", "D-2", "D-3"]) writeFileSync(record(id), JSON.stringify({ taskId: id, outcome: "in-progress" }));
+  const ownerless = (id) => ({ taskId: id, verdict: "unjudgeable", reason: "no-owner-claim" });
+  const reservations = [tn2Row("1", "integrated", "f".repeat(64)), tn2Row("2", null, OPEN_BINDING)];
+  const before = tn2Inspect([OPEN_MEMBER], reservations, [ownerless("D-1"), ownerless("D-2"), { taskId: "D-3", verdict: "unjudgeable", reason: "claim-invalid" }]);
+  const after = tn2Inspect([OPEN_MEMBER], reservations, [ownerless("D-2"), { taskId: "D-3", verdict: "unjudgeable", reason: "claim-invalid" }]);
+  const calls = [];
+  const { exit, result } = runRoutineRepair({ kind: "heal", root, reason: "r" }, { spawn: tn2Spawn([before, after], calls), ...SETTLED_DEPS });
+  assert.equal(exit, 0, JSON.stringify(result));
+  assert.deepEqual(result.settledPending.ownerlessRecords.retired.map((row) => row.taskId), ["D-1"]);
+  assert.equal(existsSync(record("D-1")), false); assert.equal(existsSync(record("D-2")), true); assert.equal(existsSync(record("D-3")), true);
+  const aside = files(join(ap, "session-authority-abandoned")).filter((file) => file.endsWith("/dispatch-record-D-1.json"));
+  assert.equal(aside.length, 1, "the record is retained aside"); assert.match(aside[0], /-settled-dispatch-records\//u);
+  assert.equal(readFileSync(join(ap, "session-authority-abandoned", aside[0]), "utf8"), JSON.stringify({ taskId: "D-1", outcome: "in-progress" }));
+  assert.deepEqual(result.settledPending.ownerlessRecords.kept.map((row) => row.taskId), ["D-2"], "an owner-less record of an open reservation is kept; a record with another claim problem is not this step's");
+  assert.doesNotMatch(result.settledPending.deferred.reason, /D-1/u, "the retired record is not counted as running");
+  assert.match(result.settledPending.deferred.reason, /D-2/u);
+  assert.ok(ledger(ap)[0].moved.some((row) => row.from === "evidence/dispatch-record-D-1.json"), JSON.stringify(ledger(ap)));
+}));
+
 test("interim: heal on a clean project does exactly what it did before and records no automatic move-aside", () => withRepo((root) => {
   const { calls, spawn } = stub(emptyInspect);
   const { exit, result } = runRoutineRepair({ kind: "heal", root, reason: "r" }, { spawn, ...SETTLED_DEPS });

@@ -9,7 +9,7 @@ import { withSignedDescriptorCustodyManifestLock, withOwnedSessionDescriptorClos
 import { inspectSourceOwnedDescriptorHandle, inspectSourceOwnedRetiredOwnerTerminalContext } from "./session-requester-bridge.mjs";
 import * as onboarding from "./onboarding-continuity.mjs";
 import * as state from "./pipeline-state-authority-core.mjs";
-import { HEAL_IN_FLIGHT, KINDS, PRUNED_PRODUCERS, REPAIR_SCRIPT, ROOT, SESSION_AUTHORITY_SETTLED_MEMBERS_KEPT, association, boundary, boundaryBrands, boundaryContext, boundaryPorts, cataloguePath, definitions, digest, equal, exact, fail, freeze, generation, hash, healDrift, memberBrands, memberPath, memberships, moveFile, moveRegistryAside, operation, planningBaseline, portsFor, privateDirectories, producerPath, projection, pruneSettledMembers, publish, readRaw, readRecord, readRef, ref, refreshCertificates, releasePath, repoDigest, repository, retainUnindexed, safePath, saveProducer, schema, sha, sortedRefs, sourceFacts, stage, stateRead, syncDirectory, target, unavailable, validateRelease, withSessionAuthorityBoundary } from "./session-authority-registry-part-1.mjs";
+import { HEAL_IN_FLIGHT, KINDS, PRUNED_PRODUCERS, REPAIR_SCRIPT, ROOT, SESSION_AUTHORITY_SETTLED_MEMBERS_KEPT, association, boundary, boundaryBrands, boundaryContext, boundaryPorts, cataloguePath, definitions, digest, equal, exact, fail, freeze, generation, hash, healDrift, inspectSessionAuthorityLock, memberBrands, memberPath, memberships, moveFile, moveRegistryAside, operation, planningBaseline, portsFor, privateDirectories, producerPath, projection, pruneSettledMembers, publish, readRaw, readRecord, readRef, ref, refreshCertificates, releasePath, repoDigest, repository, retainUnindexed, safePath, saveProducer, schema, sha, sortedRefs, sourceFacts, stage, stateRead, syncDirectory, target, unavailable, validateRelease, withSessionAuthorityBoundary } from "./session-authority-registry-part-1.mjs";
 
 export function withSessionAuthorityReadScope({repository:input,generationOf=null},callback){
   const repo=repository(input);if(typeof callback!=='function')fail('SDC-AUTHORITY-UNAVAILABLE','invalid-read-scope-callback');
@@ -29,7 +29,16 @@ export function inspectSessionAuthorityRegistryRead({repository:input}={}){
   try{
     const repo=repository(input);
     if(!existsSync(safePath(repo,cataloguePath)))return freeze({status:'absent'});
-    stateRead(repo,portsFor(repo,definitions.map(def=>({producerId:def[0],port:def[1][`create${def[2]}AuthorityProducerPort`]({repository:repo})}))));
+    const read=()=>stateRead(repo,portsFor(repo,definitions.map(def=>({producerId:def[0],port:def[1][`create${def[2]}AuthorityProducerPort`]({repository:repo})}))));
+    // C67-TN2 (toil T37): a lock whose owner is PROVABLY gone (the registry's own judge: no such process, a zombie, another boot, a reused pid) no longer refuses this
+    // read-only inspect. The registry is read under the read scope (no lock taken, nothing written, nothing retired: heal or the next boundary entry retires it) and the
+    // result names the dead-owner lock with the heal route. A live or unjudgeable owner's lock still refuses exactly as before.
+    const lock=inspectSessionAuthorityLock({repository:repo});
+    if(lock.status==='held'&&lock.owner==='dead'){
+      withSessionAuthorityReadScope({repository:repo},read);
+      return freeze({status:'readable',lock:freeze({status:'held',owner:'dead',pid:lock.pid,ageSeconds:lock.ageSeconds,repair:`the registry lock's owner (${lock.pid===null?'an owner it does not record':`pid ${lock.pid}`}) is gone and the lock is left in place by this read-only inspect; the next boundary entry retires it, or run: node ${REPAIR_SCRIPT} heal --root ${repo.primaryRoot}`})});
+    }
+    read();
     return freeze({status:'readable'});
   }catch(error){return freeze({status:'refused',code:error?.code??null,reason:String(error?.reason??error?.message??'').slice(0,240)});}
 }
@@ -120,6 +129,48 @@ export function releaseSessionAuthorityMember({boundary:token,producerPort,membe
   return freeze({releaseRef,...refs,...(state.catalogue.ref!==refs.catalogueRef?{producerRef:state.rows[index].record.ref,catalogueRef:state.catalogue.ref}:{})});}
 
 export function releaseLostSessionAuthorityMember({boundary:token,producerId,target:requested}){const repo=boundary(token);retiredRegistryAdmission(repo,'release-lost-binding');if(!requested||typeof requested!=='object'||typeof requested.sessionId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(requested.sessionId)||requested.sessionId.includes('..'))fail('SDC-AUTHORITY-CAS','lost-member-target');sha(requested.descriptorSha256);const pairs=boundaryPorts(token),index=pairs.findIndex(p=>p.participant.producerId===producerId);if(index<0)fail('SDC-AUTHORITY-UNAVAILABLE','lost-member-producer');if(existsSync(safePath(repo,'agent-pipeline/session-descriptors/active/'+requested.sessionId+'.json')))fail('SDC-DESCRIPTOR-CAS','lost-member-descriptor-live');const state=stateRead(repo,pairs,{reconcile:false}),row=state.rows[index];const found=row.members.filter(x=>x.value.association.state==='bound'&&x.value.association.target.sessionId===requested.sessionId&&x.value.association.target.descriptorSha256===requested.descriptorSha256&&HEAL_IN_FLIGHT.has(x.value.phase));if(!found.length)return freeze({status:'none'});if(found.length>1){const error=new Error('lost-binding-members-ambiguous');error.name='SessionAuthorityError';error.code='SDC-AUTHORITY-CAS';error.reason='lost-binding-members-ambiguous';error.repair=found.length+' in-flight '+producerId+' members name session '+requested.sessionId+': run node '+REPAIR_SCRIPT+' inspect --root '+repo.primaryRoot+', cancel the reservations that no longer run, then rerun the recovery';throw error;}const member=found[0],m=member.value;const facts=memberships(row.port.reconcile({producerRecord:freeze(structuredClone(row.record.value)),memberRecords:freeze(row.members.map(x=>x.value)),releaseRecords:freeze(row.members.filter(x=>x.release).map(x=>x.release.value))}),row.participant).flatMap(x=>x.sourceFacts);const value={schema:schema('release'),repositorySha256:repoDigest(repo),producerId:m.producerId,memberId:m.memberId,memberGeneration:m.memberGeneration,memberPreimageSha256:member.ref.sha256,bindingSha256:m.bindingSha256,terminal:'lost-binding-recovered',sourceFacts:facts,createdAt:new Date().toISOString()};validateRelease(value,repo,m,row.participant);const releaseRef=publish(repo,releasePath(m),value),next={...m,phase:'released',revision:generation(m.revision+1),updatedAt:new Date().toISOString(),releaseRef},priorRecord=state.rows[index].record,memberRef=publish(repo,memberPath(next),next,member.ref);try{updateMembership(repo,state,index,next,memberRef);}catch(error){if(state.rows[index].record===priorRecord){try{publish(repo,memberPath(m),m,memberRef);}catch{/* leave CAS fault */}retainUnindexed(repo,row,[releasePath(m)],error);}throw error;}return freeze({status:'released',releaseRef,memberRef});}
+
+/** C67-TN2 (toil T37): the member-level retire for an armed or running native-goldfish member whose dispatch the caller has proven settled (its reservation
+ * integrated or cancelled). `pruneSettledMembers` drops only `released` members and no repair un-armed one, so the only exit was the whole-registry move-aside.
+ * Under the held boundary, exactly the members named by id AND binding digest are released (the registry's own producer reconcile still decides: a member whose
+ * pending state is still active is refused and kept); every other member is untouched. Nothing is deleted: the prior member records are written to a retained aside
+ * (`<stamp>-<hex>-settled-members/retire.json`) BEFORE the first release. The registry file format is unchanged. */
+export function retireSettledSessionAuthorityMembers({boundary:token,producerId,members:requested,reason}){
+  const repo=boundary(token);retiredRegistryAdmission(repo,'retire-settled-members');
+  if(!PRUNED_PRODUCERS.includes(producerId))fail('SDC-AUTHORITY-CAS','settled-members-producer');
+  if(typeof reason!=='string'||!reason.trim()||reason.length>500||/[\u0000-\u001f\u007f]/u.test(reason))fail('SDC-AUTHORITY-UNAVAILABLE','retire-settled-reason');
+  if(!Array.isArray(requested)||requested.length>256)fail('SDC-AUTHORITY-CAS','settled-members-request');
+  for(const r of requested){if(!r||typeof r.memberId!=='string'||!/^[A-Za-z0-9._-]{1,128}$/u.test(r.memberId)||!['completed','cancelled',undefined].includes(r.terminal))fail('SDC-AUTHORITY-CAS','settled-members-request');sha(r.bindingSha256);}
+  const pairs=boundaryPorts(token),index=pairs.findIndex(p=>p.participant.producerId===producerId);if(index<0)fail('SDC-AUTHORITY-UNAVAILABLE','settled-members-producer');
+  const state=stateRead(repo,pairs,{reconcile:false}),retired=[],kept=[];
+  const found=[];
+  for(const r of requested){
+    const member=state.rows[index].members.find(x=>x.value.memberId===r.memberId&&x.value.bindingSha256===r.bindingSha256&&x.value.association.state==='bound'&&HEAL_IN_FLIGHT.has(x.value.phase));
+    if(member&&!found.some(f=>f.member===member))found.push({member,terminal:r.terminal??'completed'});else kept.push({memberId:r.memberId,reason:'no armed or running bound member with that id and binding'});
+  }
+  if(!found.length)return freeze({status:'none',retired:[],kept,aside:null});
+  const aside=`agent-pipeline/session-authority-abandoned/${new Date().toISOString().replace(/[^0-9]/g,'')}-${randomBytes(4).toString('hex')}-settled-members`;
+  privateDirectories(repo,`${aside}/marker`);
+  writeFileSync(safePath(repo,`${aside}/retire.json`),canonical({schema:'pipeline.session-authority-settled-members-retire.v1',producerId,reason:reason.trim(),candidates:found.map(f=>({memberId:f.member.value.memberId,memberGeneration:f.member.value.memberGeneration,memberSha256:f.member.ref.sha256,priorMember:f.member.value})),retiredAt:new Date().toISOString()}),{mode:0o600,flag:'wx'});
+  for(const {member,terminal} of found){
+    const m=member.value,priorRecord=state.rows[index].record;
+    const value={schema:schema('release'),repositorySha256:repoDigest(repo),producerId:m.producerId,memberId:m.memberId,memberGeneration:m.memberGeneration,memberPreimageSha256:member.ref.sha256,bindingSha256:m.bindingSha256,terminal,sourceFacts:m.sourceFacts,createdAt:new Date().toISOString()};
+    validateRelease(value,repo,m,pairs[index].participant);
+    const releaseRef=publish(repo,releasePath(m),value),next={...m,phase:'released',revision:generation(m.revision+1),updatedAt:new Date().toISOString(),releaseRef},memberRef=publish(repo,memberPath(next),next,member.ref);
+    try{updateMembership(repo,state,index,next,memberRef);}
+    catch(error){
+      // A producer that refuses the smaller in-flight set (its pending state is still active) leaves the registry as it was: the member stays, named with the reason.
+      if(state.rows[index].record!==priorRecord)throw error;
+      try{publish(repo,memberPath(m),m,memberRef);}catch{/* leave CAS fault */}
+      const row=state.rows[index],current=row.members.find(x=>x.value.memberId===m.memberId&&x.value.memberGeneration===m.memberGeneration);
+      if(current)row.members.splice(row.members.indexOf(current),1,member);
+      retainUnindexed(repo,row,[releasePath(m)],error);
+      kept.push({memberId:m.memberId,reason:String(error?.reason??error?.message??'producer refused the release').slice(0,240)});continue;
+    }
+    retired.push({memberId:m.memberId,phase:m.phase,terminal});
+  }
+  return freeze({status:retired.length?'retired':'none',retired,kept,aside});
+}
 
 export function readSessionAuthoritySnapshot({repository:input,target:requested},ports){try{const repo=repository(input),t=target(requested),pairs=portsFor(repo,ports);const state=stateRead(repo,pairs);const certificates=state.rows.map(row=>{const c=row.certificates.find(c=>equal(c.value.target,t));if(!c||c.value.projectionSha256!==digest(projection(row,t,state.catalogue.value.participantSetSha256)))fail('SDC-AUTHORITY-CAS',`${row.participant.producerId}:stale-target-certificate`);return c;});const entries=KINDS.map(kind=>{const indexes=state.rows.map((row,i)=>row.participant.kinds.includes(kind)?i:-1).filter(i=>i>=0);const certificateRefs=sortedRefs(indexes.map(i=>certificates[i].ref)),relevantMemberRefs=sortedRefs(indexes.flatMap(i=>certificates[i].value.memberRefs)),releaseRefs=sortedRefs(indexes.flatMap(i=>certificates[i].value.releaseRefs)),scopeFacts=indexes.flatMap(i=>certificates[i].value.scopeFacts);const held=relevantMemberRefs.length>0||scopeFacts.some(f=>/lock/.test(f.namespaceId));const assurances=pairs.map(p=>p.port.readAssurance());if(assurances.some(a=>!['physical-readback','controlled-unit-method'].includes(a)))fail('SDC-AUTHORITY-UNAVAILABLE','source-assurance-unavailable');const assurance=assurances.includes('controlled-unit-method')?'controlled-unit-method':'physical-readback';return {kind,status:held?'held':releaseRefs.length?'cleared':'absent',producer:`session-authority-registry:${kind}`,sourceRefs:sortedRefs([...certificateRefs,...relevantMemberRefs,...releaseRefs]),bindingSha256:digest({target:t,certificateRefs,relevantMemberRefs,releaseRefs,scopeFacts}),assurance};});return freeze({status:'observed',catalogueRef:state.catalogue.ref,producerRefs:state.rows.map(row=>row.record.ref),entries,authoritySha256:digest(entries)});}catch{return unavailable('session-authority-registry','complete-physical-inventory-unavailable');}}
 

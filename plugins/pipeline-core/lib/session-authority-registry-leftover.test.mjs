@@ -248,3 +248,61 @@ test("C34-NGSP9D an advance or release whose producer update faults after publis
     assert.equal(registry.inspectSessionAuthorityRegistryRead({ repository: inspectSignedDescriptorCustodyRepository(root) }).status, "readable");
   });
 });
+
+// C67-TN2 (AC-175, toil T37): a member-level retire for an armed member whose dispatch is settled, and a read-only inspect that tolerates a dead owner's lock.
+const COMMIT_DIR = "agent-pipeline/run/native-goldfish-host-commit";
+const memberOf = (repository) => {
+  const producer = JSON.parse(readFileSync(join(repository.commonDir, ROOT, "producers/native-goldfish.json"), "utf8"));
+  return JSON.parse(readFileSync(join(repository.commonDir, producer.members[0].memberRef.path.replace(/^\.git\//u, "")), "utf8"));
+};
+test("C67-TN2-1 a settled armed member is retired under the lock (released, prior record retained aside), an unmatched one is kept, and the registry still reads", linuxOnly, () => fixture((f) => {
+  const prepared = dispatchOnce(f);
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  const armed = memberOf(f.repository);
+  assert.equal(armed.phase, "armed");
+  // The dispatch is settled: its pending state (and authority records) left the namespace, as the settled-pending retirement does.
+  const pendingDir = join(f.repository.commonDir, COMMIT_DIR), parked = join(f.root, "parked");
+  mkdirSync(parked);
+  for (const name of readdirSync(pendingDir)) renameSync(join(pendingDir, name), join(parked, name));
+  // A fresh process, as the repair runs: this process's native authority owner still remembers the pending state it scanned, and refuses a registry without it.
+  const fresh = (expression) => {
+    const script = `import * as r from ${JSON.stringify(new URL("./session-authority-registry.mjs", import.meta.url).href)}; import { inspectSignedDescriptorCustodyRepository as bind } from ${JSON.stringify(new URL("./worktree-lifecycle.mjs", import.meta.url).href)};
+      const repository = bind(${JSON.stringify(f.root)}); console.log(JSON.stringify(${expression}));`;
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" }); assert.equal(run.status, 0, run.stderr); return JSON.parse(run.stdout.trim().split("\n").pop());
+  };
+  const retire = (members) => fresh(`r.withSessionAuthorityBoundary({ repository }, (boundary) => r.retireSettledSessionAuthorityMembers({ boundary, producerId: "native-goldfish", members: ${JSON.stringify(members)}, reason: "fixture: settled" }))`);
+  const kept = retire([{ memberId: armed.memberId, bindingSha256: "0".repeat(64) }]);
+  assert.deepEqual(kept.retired, [], JSON.stringify(kept));
+  assert.equal(memberOf(f.repository).phase, "armed", "a member the caller does not name by its own binding is untouched");
+  assert.equal(abandonedNames(f.repository, "-settled-members").length, 0);
+  const done = retire([{ memberId: armed.memberId, bindingSha256: armed.bindingSha256 }]);
+  assert.deepEqual(done.retired.map((row) => row.memberId), [armed.memberId], JSON.stringify(done));
+  assert.equal(memberOf(f.repository).phase, "released");
+  assert.equal(fresh("r.inspectSessionAuthorityRegistryRead({ repository })").status, "readable");
+  const [aside] = abandonedNames(f.repository, "-settled-members");
+  const note = JSON.parse(readFileSync(join(f.repository.commonDir, ABANDONED, aside, "retire.json"), "utf8"));
+  assert.equal(note.candidates[0].priorMember.phase, "armed", "the retired member's prior record is retained, not lost");
+  assert.deepEqual(retire([{ memberId: armed.memberId, bindingSha256: armed.bindingSha256 }]).retired, [], "a second run finds nothing to retire");
+}));
+
+test("C67-TN2-2 the read-only inspect reads past a dead owner's lock and writes nothing; a live or unjudgeable owner's lock still refuses", linuxOnly, () => fixture(({ repository }) => {
+  const lock = join(repository.commonDir, ROOT, "registry.lock"), host = sha256(hostname());
+  const put = (owner) => writeFileSync(lock, JSON.stringify({ schema: "pipeline.session-authority-lock.v2", repositorySha256: "a".repeat(64), nonce: "e".repeat(64), owner: { hostSha256: host, acquiredAt: new Date().toISOString(), ...owner } }), { mode: 0o600, flag: "wx" });
+  const listing = () => [ROOT, ABANDONED].map((dir) => (existsSync(join(repository.commonDir, dir)) ? readdirSync(join(repository.commonDir, dir), { recursive: true }).sort() : null));
+  const me = observeLinuxProcess(process.pid);
+  put({ pid: process.pid, process: { start: me.start, bootSha256: me.bootSha256 } });
+  assert.equal(registry.inspectSessionAuthorityRegistryRead({ repository }).status, "refused", "a live owner's lock refuses");
+  rmSync(lock);
+  put({ pid: process.pid, process: null });
+  assert.equal(registry.inspectSessionAuthorityRegistryRead({ repository }).status, "refused", "an owner that cannot be judged refuses");
+  rmSync(lock);
+  const gone = spawnSync(process.execPath, ["-e", "0"]).pid;
+  put({ pid: gone, process: { start: "1", bootSha256: "b".repeat(64) } });
+  const before = listing();
+  const read = registry.inspectSessionAuthorityRegistryRead({ repository });
+  assert.equal(read.status, "readable", JSON.stringify(read));
+  assert.equal(read.lock.owner, "dead"); assert.equal(read.lock.pid, gone);
+  assert.match(read.lock.repair, /session-authority-repair\.mjs heal --root /u, "the dead lock is named with the heal route");
+  assert.deepEqual(listing(), before, "the read took no lock and wrote nothing: the directory listing is equal before and after");
+  assert.equal(existsSync(lock), true, "the dead owner's lock is left for heal");
+}));

@@ -44,19 +44,24 @@
 //               delivered), and the decision is retained under session-authority-abandoned like move-aside. It
 //               rewrites no other session's binding and does not transfer the continuity cleanup slot, which
 //               keeps its own typed recovery (session-cleanup.mjs plan-recovery).
+//   retire-settled-members  C67-TN2 (toil T37): retires exactly the armed or running native-goldfish members whose dispatch is settled (its item reservation
+//               integrated, integrated by commit or cancelled, read from the pending states and the queue; a dispatch record judged alive vetoes). Under the
+//               registry lock the member is released (its prior record retained in a `-settled-members` aside) after its pending state moved to a retained
+//               `-settled-pending` aside; a member the producer still refuses gets its pending state back. Every other member is untouched. Needs --reason.
 //
-// Prints one JSON result. Exit 0: inspected | healed | moved-aside | nothing-to-retire | taken-over | nothing-to-take-over. Exit 2: refused (typed SAR-* code).
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+// Prints one JSON result. Exit 0: inspected | healed | moved-aside | nothing-to-retire | taken-over | nothing-to-take-over | members-retired. Exit 2: refused (typed SAR-* code).
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
-import { moveStopFailuresAside, proveNothingInFlight } from "../lib/routine-repair.mjs";
+import { moveStopFailuresAside, planSettledMembers, proveNothingInFlight } from "../lib/routine-repair.mjs";
+import { planSettledPending } from "../lib/settled-pending-plan.mjs";
 import { readDispatchRecordLiveness } from "../lib/dispatch-record-liveness.mjs";
 import { inspectSessionCleanupManifestLocks, inspectSignedDescriptorCustodyRepository, retireDeadSessionCleanupManifestLocks } from "../lib/worktree-lifecycle.mjs";
 import { createSessionAuthorityParticipantPorts } from "../lib/session-authority-observers.mjs";
 import { retireAbandonedChatGateCeremonies } from "../lib/chat-gate-ceremony.mjs";
-import { healSessionAuthorityDrift, initializeSessionAuthorityRegistry, inspectSessionAuthorityLock, inspectSessionAuthorityRegistryRead, moveSessionAuthorityRegistryAside, releaseSessionAuthorityLock, withSessionAuthorityBoundary } from "../lib/session-authority-registry.mjs";
+import { healSessionAuthorityDrift, initializeSessionAuthorityRegistry, inspectSessionAuthorityLock, inspectSessionAuthorityRegistryRead, moveSessionAuthorityRegistryAside, releaseSessionAuthorityLock, retireSettledSessionAuthorityMembers, withSessionAuthorityBoundary } from "../lib/session-authority-registry.mjs";
 import { cancelUnstartedGovernedItemSlice, nativePendingBindingSha256, readOrchestratorCommitIntegratedCommits, readOrchestratorCommitIntegratedSlices, resolveGovernedItemQueue, retryWhileSessionAuthorityLockHeld } from "../lib/native-goldfish-host-state.mjs";
 import { bindScratchDescriptor, inspectScratchBinding, resolveRunnerHostPid } from "../lib/session-cleanup-recovery.mjs";
 import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass } from "../lib/slice-queue.mjs";
@@ -84,14 +89,14 @@ export function sessionAuthorityRepairCommand(root, verb = "inspect") {
 
 // Each verb's own assertion flag and value flags (FB3-PF-55: release-lock, wait).
 const ASSERTION = { "move-aside": "no-goldfish-running", "retire-orphan": "no-goldfish-running", "release-lock": "no-pipeline-running", "take-over": "no-other-session-running" };
-const VALUES = { inspect: ["root"], "inspect-aside": ["root", "aside"], heal: ["root"], "move-aside": ["root", "reason"], "retire-orphan": ["root", "reason"], "release-lock": ["root", "reason"], wait: ["root", "timeout"], "take-over": ["root", "from", "reason", "class"] };
+const VALUES = { inspect: ["root"], "inspect-aside": ["root", "aside"], heal: ["root"], "move-aside": ["root", "reason"], "retire-orphan": ["root", "reason"], "release-lock": ["root", "reason"], wait: ["root", "timeout"], "take-over": ["root", "from", "reason", "class"], "retire-settled-members": ["root", "reason"] };
 const validReason = (reason) => typeof reason === "string" && reason.trim() !== "" && reason.length <= 500 && !/[\u0000-\u001f\u007f]/u.test(reason);
 const validAside = (name) => typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name) && !name.includes("..");
 const validSession = (session) => typeof session === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(session);
 
 function parse(argv) {
   const [verb, ...rest] = argv;
-  if (!Object.hasOwn(VALUES, verb)) return { error: "usage: session-authority-repair.mjs <inspect|inspect-aside|heal|move-aside|retire-orphan|release-lock|wait|take-over> --root <root>" };
+  if (!Object.hasOwn(VALUES, verb)) return { error: "usage: session-authority-repair.mjs <inspect|inspect-aside|heal|move-aside|retire-orphan|release-lock|wait|take-over|retire-settled-members> --root <root>" };
   const flags = {};
   for (let index = 0; index < rest.length; index += 1) {
     const name = rest[index]?.startsWith("--") ? rest[index].slice(2) : null;
@@ -107,6 +112,7 @@ function parse(argv) {
     return { error: "move-aside needs --no-goldfish-running (you assert that no Goldfish or other authority operation runs) and --reason \"<one line>\"; move-aside does not clear a finalizer stop-failure record (heal clears it); the registry is retained aside and restarts fresh" };
   if (verb === "retire-orphan" && (flags["no-goldfish-running"] !== true || !validReason(flags.reason)))
     return { error: "retire-orphan needs --no-goldfish-running (you assert that no Goldfish or other authority operation runs: the whole registry moves aside once more, retained) and --reason \"<one line>\"" };
+  if (verb === "retire-settled-members" && !validReason(flags.reason)) return { error: "retire-settled-members needs --reason \"<one line>\" (it retires only members whose dispatch is settled, read from state; nothing is deleted)" };
   if (verb === "release-lock" && (flags["no-pipeline-running"] !== true || !validReason(flags.reason)))
     return { error: "release-lock needs --no-pipeline-running (you assert that no Pipeline process runs for this repository) and --reason \"<one line>\"" };
   if (verb === "take-over" && (flags["no-other-session-running"] !== true || !validSession(flags.from) || !validReason(flags.reason)))
@@ -398,6 +404,55 @@ function takeOver(repository, root, from, reason, cancelClass) {
     note: "the cancelled slices no longer hold their item reservations; queue new slices for those items from this session" };
 }
 
+// C67-TN2: the bound armed or running native-goldfish members, read like orphanedContinuityMembers reads (raw records, no producer scan): a scan remembers the
+// pending states of this process, and the registry then refuses the namespace after the retirement moved one of them aside (native-authority-missing-pending).
+function nativeInFlightMembers(repository) {
+  try {
+    const record = JSON.parse(readFileSync(join(repository.commonDir, "agent-pipeline", "session-authority", "producers", "native-goldfish.json"), "utf8"));
+    return record.members.map((entry) => JSON.parse(readFileSync(join(repository.commonDir, String(entry.memberRef.path).replace(/^\.git\//u, "")), "utf8")))
+      .filter((member) => member.association?.state === "bound" && IN_FLIGHT.has(member.phase)).map((member) => ({ memberId: member.memberId, phase: member.phase, bindingSha256: member.bindingSha256 }));
+  } catch { return []; }
+}
+
+/**
+ * C67-TN2 (toil T37): retires the armed or running members of settled dispatches. Settledness is read from state (planSettledMembers over the reservation rows,
+ * which map a member by its binding digest); a dispatch record judged alive vetoes. The pending state of each such member moves to a retained `-settled-pending`
+ * aside (the producer's own reconcile closes over the smaller namespace only without it), then the member is released under the registry lock; a member the
+ * producer refuses to release gets its pending state back. Nothing is deleted.
+ */
+function retireSettledMembers(repository, root, reason) {
+  const before = new Set(markers(repository));
+  let liveness = null;
+  try { liveness = readDispatchRecordLiveness(root).records; } catch { liveness = null; }
+  const reservations = reservationReport(repository, root);
+  const plan = planSettledMembers({ members: nativeInFlightMembers(repository), reservations, liveness });
+  if (!plan.retire.length) return { status: "nothing-to-retire", retired: [], keptMembers: plan.kept };
+  const pendingDir = join(repository.commonDir, "agent-pipeline", "run", "native-goldfish-host-commit");
+  const aside = join(repository.commonDir, "agent-pipeline", "session-authority-abandoned", `${new Date().toISOString().replace(/[^0-9]/gu, "")}-${randomBytes(4).toString("hex")}-settled-pending`);
+  // The pending states move BEFORE the registry boundary is entered (as heal's retirement of settled pending states does): the boundary's own entry scans the namespace
+  // and remembers what it finds, so a pending state moved after that scan makes the producer refuse the release (native-authority-missing-pending).
+  const moved = new Map();
+  const putBack = (name) => { for (const [from, to] of (moved.get(name) ?? []).reverse()) renameSync(to, from); moved.delete(name); };
+  let outcome;
+  try {
+    const { retire: movable } = planSettledPending({ pendingDir, reservations: reservations.filter((row) => plan.retire.some((member) => member.pending === row.pending)) });
+    for (const row of movable) {
+      mkdirSync(aside, { recursive: true, mode: 0o700 });
+      moved.set(row.name, []);
+      for (const file of [row.name, ...row.siblings]) { renameSync(join(pendingDir, file), join(aside, file)); moved.get(row.name).push([join(pendingDir, file), join(aside, file)]); }
+    }
+    outcome = retryWhileSessionAuthorityLockHeld((entered) => withSessionAuthorityBoundary({ repository }, (boundary) => {
+      entered.value = true;
+      return retireSettledSessionAuthorityMembers({ boundary, producerId: "native-goldfish", reason, members: plan.retire.map((row) => ({ memberId: row.memberId, bindingSha256: row.bindingSha256, terminal: row.terminal })) });
+    }));
+    const done = new Set(outcome.retired.map((row) => row.memberId));
+    for (const row of plan.retire) if (!done.has(row.memberId)) putBack(row.pending);
+  } catch (error) { for (const name of [...moved.keys()]) putBack(name); throw error; }
+  const released = new Set(outcome.retired.map((row) => row.memberId));
+  return { status: released.size ? "members-retired" : "nothing-to-retire", retired: plan.retire.filter((row) => released.has(row.memberId)).map(({ memberId, phase, dispatchId, sliceId, settled, pending }) => ({ memberId, phase, dispatchId, sliceId, settled, pending })),
+    keptMembers: [...plan.kept, ...outcome.kept], retained: markers(repository).filter((name) => !before.has(name)) };
+}
+
 // C33-T22 (AC-108): the session-cleanup binding the State holds (an orphan binding counts), or null when none is held or the State cannot be observed.
 // `observe` is the one test seam (runSessionAuthorityRepair's bindingDeps).
 function heldBinding(root, observe = observeSessionCleanupState) {
@@ -423,7 +478,7 @@ function orphanedContinuityMembers(repository) {
 function bindingHeldRefusal(root, binding, verb) {
   const who = printable(binding?.sessionId ?? "unknown");
   return { status: "refused", code: "SAR-BINDING-HELD",
-    reason: `the State still holds a session-cleanup binding (session ${who}); ${verb} would rebuild the registry with that binding registered as an unbound armed member that no operation owns, and every later owner-route call would fail with SDC-AUTHORITY-UNAVAILABLE (continuity live operation unavailable or ambiguous). Nothing was moved. Release the binding first with the repair named here (it releases an owner-route binding whose recorded process is gone, member first and binding second); if it reports live, unverifiable or none, the binding belongs to another recovery: node ${SESSION_CLEANUP} plan-recovery --repo ${root}, run the action it names, then repeat ${verb}`,
+    reason: `the State still holds a session-cleanup binding (session ${who}); ${verb} would rebuild the registry with that binding registered as an unbound armed member that no operation owns, and every later owner-route call would fail with SDC-AUTHORITY-UNAVAILABLE (continuity live operation unavailable or ambiguous). Nothing was moved. Release the binding first with the repair named here (it releases an owner-route binding whose recorded process is gone, member first and binding second); if it reports live, unverifiable or none, the binding belongs to another recovery: node ${SESSION_CLEANUP} plan-recovery --repo ${root}, run the action it names, then repeat ${verb}. The digest those steps need (the --expected-descriptor-sha256 value; this binding's: ${/^[a-f0-9]{64}$/u.test(String(binding?.descriptorSha256)) ? binding.descriptorSha256 : "not recorded"}) is printed by the read-only command: node ${SESSION_CLEANUP} plan-recovery --repo ${root} (the candidates it lists carry the descriptorSha256 and the exact command with it filled in)`,
     repair: `node ${ROUTINE_REPAIR} run heal --root ${root} --reason "<why the owner-route call was interrupted>"` };
 }
 
@@ -459,6 +514,10 @@ export function runSessionAuthorityRepair(argv, out = (text) => process.stdout.w
     try { taken = takeOver(repository, root, parsed.flags.from, parsed.flags.reason.trim(), parsed.flags.class); }
     catch (error) { return emit({ status: "refused", code: "SAR-UNAVAILABLE", reason: short(error) }, 2); }
     return emit({ ...taken, retained: markers(repository).filter((name) => !before.has(name)), ...inspect(repository, root, { scratch }) }, taken.status === "refused" ? 2 : 0);
+  }
+  if (parsed.verb === "retire-settled-members") {
+    try { return emit(retireSettledMembers(repository, root, parsed.flags.reason.trim()), 0); }
+    catch (error) { return emit(error?.code === "SDC-LOCK-HELD" ? lockRefusal(error, root) : { status: "refused", code: "SAR-UNAVAILABLE", reason: short(error) }, 2); }
   }
   // C33-T22: both verbs that move the registry aside look BEFORE they move. A held binding refuses (nothing moves); retire-orphan with no orphan changes nothing.
   let retiredOrphans = null;

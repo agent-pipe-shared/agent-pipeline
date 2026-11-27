@@ -9,6 +9,10 @@
 //   run   heal [--no-goldfish-running] | slice-cancel <slice id> --class <budget|integrated-elsewhere> [--started] | stop-failure-aside | move-aside --no-goldfish-running | settled-pending-aside
 //         settled-pending-aside moves aside the pending states of settled dispatches (plus their terminal and integration records and the
 //         stop-failure records that then have no unsettled pending state); heal does the same first.
+//         C67-TN2: where heal would defer because a member is armed, it first retires (a) the armed member of a SETTLED dispatch (reservation integrated or
+//         cancelled, not judged alive) through session-authority-repair retire-settled-members, its pending state and prior record retained aside, and (b) an
+//         owner-less dispatch record (no owner claim) of a settled reservation, moved into a retained `-settled-dispatch-records` aside so it no longer counts as
+//         running; both are reported in settledPending (settledMembers, ownerlessRecords) and every other member and record is left alone.
 //         Each run is retained aside (never deleted) and appended to <git-common-dir>/agent-pipeline/routine-repair-ledger.jsonl.
 //         A kind outside the list is refused RR-OUTSIDE-LIST with the original tool's own command; the human decides it.
 // Prints one JSON result. Exit 0: done. Exit 2: refused (typed RR-* code).

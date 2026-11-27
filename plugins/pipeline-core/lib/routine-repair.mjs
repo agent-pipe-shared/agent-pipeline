@@ -158,7 +158,10 @@ function previewSettledPending(commonDir, inspect) {
         }
       }
     }
-    return { settledCount: retire.length, leavingDispatchIds: [...leaving].sort() };
+    // C67-TN2: the preview line of the two new steps (armed members of settled dispatches, owner-less records of settled reservations), counted from the same snapshot.
+    const settledMemberCount = planSettledMembers({ members: nativeInFlightMembers(inspect), reservations: inspect.reservations, liveness: inspect.liveness }).retire.length;
+    const ownerlessRecordCount = planOwnerlessRecords({ liveness: inspect.liveness, reservations: inspect.reservations }).retire.length;
+    return { settledCount: retire.length, leavingDispatchIds: [...leaving].sort(), ...(settledMemberCount ? { settledMemberCount } : {}), ...(ownerlessRecordCount ? { ownerlessRecordCount } : {}) };
   }
 }
 
@@ -197,6 +200,8 @@ export function classifyInspectFindings(inspect) {
   };
   if (inspect?.lock?.status === "held") add("lock", text("registry-lock-held", inspect.lock.owner));
   for (const row of inspect?.reservations ?? []) if (row?.sliceId && row.settled === null) add("reservation", `open-item-reservation:${row.sliceId}`);
+  // C67-TN2: an armed member whose dispatch is settled is a finding of its own, retired by heal's member step; it is no move-aside finding (see `execute`).
+  for (const row of planSettledMembers({ members: nativeInFlightMembers(inspect), reservations: inspect?.reservations, liveness: inspect?.liveness }).retire) rows.push({ source: "settled-member", finding: `settled-armed-member:${row.memberId}`, allowed: false, settledMember: true });
   if (inspect?.registry?.status === "unreadable") add("registry", text("registry-unreadable", inspect.registry.reason));
   // D203 (live 2026-10-30): a producer that heal leaves `drifted` (namespace drift) is the same case as one left
   // reconcile-refused, and the registry read refusal it causes names that producer; both go heal first, then move aside.
@@ -217,6 +222,45 @@ export function classifyInspectFindings(inspect) {
     if (named !== undefined && [...healFirstProducers].some((producerId) => producerId === named || producerId.startsWith(`${named}-`))) rows.at(-1).reconcileRefused = true;
   }
   return rows;
+}
+
+const SETTLED_RESERVATION = new Set(["integrated", "integrated-by-commit", "cancelled"]);
+const nativeInFlightMembers = (inspect) => (inspect?.registry?.producers ?? []).filter((row) => row?.producerId === "native-goldfish").flatMap((row) => Array.isArray(row.inFlightMembers) ? row.inFlightMembers : []);
+const livenessRecords = (liveness) => (Array.isArray(liveness) ? liveness : Array.isArray(liveness?.records) ? liveness.records : []);
+
+/**
+ * C67-TN2 (toil T37), pure: which armed or running native-goldfish members belong to a SETTLED dispatch. A member maps by its binding digest to exactly one
+ * reservation row (the way `proveNothingInFlight` maps it); it is retired only when that reservation is integrated, integrated by commit or cancelled (the rule
+ * of `planSettledPending`) and its dispatch record is not judged alive. Everything else is kept, with the reason. Reads the inspect rows only.
+ */
+export function planSettledMembers({ members, reservations, liveness } = {}) {
+  const retire = [], kept = [];
+  const rows = Array.isArray(reservations) ? reservations : [];
+  const alive = new Set(livenessRecords(liveness).filter((row) => row?.verdict === "alive").map((row) => row.taskId));
+  for (const member of Array.isArray(members) ? members : []) {
+    const matching = rows.filter((row) => typeof row?.bindingSha256 === "string" && row.bindingSha256 === member?.bindingSha256);
+    const row = matching.length === 1 ? matching[0] : null;
+    const why = row === null ? "it maps to no single pending reservation" : row.status === "unreadable" ? "its reservation cannot be read" : !SETTLED_RESERVATION.has(row.settled) ? "its reservation is open" : alive.has(row.dispatchId) ? "its dispatch record is judged alive" : null;
+    if (why !== null) { kept.push({ memberId: member?.memberId ?? null, reason: why }); continue; }
+    retire.push({ memberId: member.memberId, phase: member.phase, bindingSha256: member.bindingSha256, dispatchId: row.dispatchId ?? null, sliceId: row.sliceId ?? null, settled: row.settled, pending: row.pending, terminal: row.settled === "cancelled" ? "cancelled" : "completed" });
+  }
+  return { retire, kept };
+}
+
+/**
+ * C67-TN2 (toil T37), pure: the dispatch records with NO owner claim (`no-owner-claim`, judged unjudgeable for ever, counted as running by
+ * `proveNothingInFlight`) whose reservation is settled. A record of an open, unreadable or unknown reservation is kept.
+ */
+export function planOwnerlessRecords({ liveness, reservations } = {}) {
+  const retire = [], kept = [];
+  const rows = Array.isArray(reservations) ? reservations : [];
+  for (const record of livenessRecords(liveness)) {
+    if (record?.reason !== "no-owner-claim" || record?.verdict !== "unjudgeable" || typeof record.taskId !== "string") continue;
+    const mine = rows.filter((row) => row?.dispatchId === record.taskId);
+    const why = mine.length === 0 ? "no reservation names this dispatch" : mine.some((row) => !SETTLED_RESERVATION.has(row.settled) || row.status === "unreadable") ? "a reservation of this dispatch is open" : null;
+    if (why !== null) kept.push({ taskId: record.taskId, reason: why }); else retire.push({ taskId: record.taskId, settled: mine[0].settled });
+  }
+  return { retire, kept };
 }
 
 // D203: the only findings move-aside admits after an unsuccessful heal are reconcile-refused producers.
@@ -395,6 +439,54 @@ function deferredSettledPending(commonDir, inspect, notProven = null) {
   return { deferred: { count, reason: "a producer reports a bound member armed or running (a Goldfish dispatch is in flight), so the settled pending states and stop-failure records of other dispatches are not retired now (retiring them drifted the registry namespace under it); run heal again when nothing is armed. Not proven that nothing is in flight" + (notProven === null ? "" : ` (${notProven})`) + ". If no Goldfish runs (a dispatch that was cut off or ended without a report leaves its member armed for ever, and heal never un-arms it), run this, an agent step needing no human: " + healNoGoldfishNext(), next: healNoGoldfishNext() } };
 }
 
+/**
+ * C67-TN2 (toil T37): moves each planned owner-less dispatch record (evidence/dispatch-record-<id>.json) of a settled reservation into the retained
+ * `-settled-dispatch-records` aside; never deleted, and it is no longer an open record, so it no longer counts as running. A record that is not a
+ * regular file or cannot be moved is kept with the reason.
+ */
+function retireOwnerlessRecords(ctx, plan) {
+  const { root, commonDir, now } = ctx;
+  const asideName = `${stamp(now)}-${randomBytes(4).toString("hex")}-settled-dispatch-records`;
+  const asideDir = join(commonDir, "agent-pipeline", "session-authority-abandoned", asideName);
+  const retired = [], kept = [...plan.kept];
+  for (const row of plan.retire) {
+    try {
+      if (!/^[A-Za-z0-9._-]+$/u.test(row.taskId)) throw new Error("not a safe task id");
+      const file = `dispatch-record-${row.taskId}.json`, path = join(root, "evidence", file);
+      const info = lstatSync(path);
+      if (!info.isFile() || info.isSymbolicLink()) { kept.push({ taskId: row.taskId, reason: "not a regular file" }); continue; }
+      mkdirSync(asideDir, { recursive: true, mode: 0o700 });
+      renameSync(path, join(asideDir, file));
+      ctx.moved.push({ from: `evidence/${file}`, to: `${abandonedRel(asideName)}/${file}` });
+      retired.push(row);
+    } catch (error) { kept.push({ taskId: row.taskId, reason: short(error) }); }
+  }
+  return { retired, kept };
+}
+
+/**
+ * C67-TN2 (toil T37): heal's own steps for a registry that is deferred only because a settled dispatch left its member armed or its owner-less record open.
+ * Both read the SAME inspect snapshot (a pending state that moves aside takes its reservation row with it): the owner-less records of settled reservations move
+ * aside, and the armed members of settled dispatches are retired by session-authority-repair `retire-settled-members` (one delegate, under the registry lock).
+ * Returns null when neither has anything to do, so a heal without such a state is exactly what it was.
+ */
+function retireSettledStep(ctx, inspect, reason) {
+  const members = planSettledMembers({ members: nativeInFlightMembers(inspect), reservations: inspect?.reservations, liveness: inspect?.liveness });
+  const records = planOwnerlessRecords({ liveness: inspect?.liveness, reservations: inspect?.reservations });
+  if (!members.retire.length && !records.retire.length) return null;
+  const step = { changed: false };
+  if (records.retire.length) { step.records = retireOwnerlessRecords(ctx, records); step.changed = step.records.retired.length > 0; }
+  if (members.retire.length) {
+    const run = ctx.spawn(SAR, ["retire-settled-members", "--root", ctx.root, "--reason", `heal: a member of a settled dispatch was left armed; ${reason}`.slice(0, 500)], ctx.root);
+    const json = parseJson(run.stdout);
+    const delegate = delegated("session-authority-repair retire-settled-members", run, ctx);
+    const retired = Array.isArray(json?.retired) ? json.retired : [];
+    step.members = { ok: delegate.ok, code: delegate.code, retired, kept: [...members.kept, ...(Array.isArray(json?.keptMembers) ? json.keptMembers : [])], ...(delegate.ok ? {} : { reason: delegate.reason, ...(delegate.next ? { next: delegate.next } : {}) }) };
+    step.changed = step.changed || retired.length > 0;
+  }
+  return step;
+}
+
 /** D231 (E): the owner-route orphan release, delegated to the closed script (the same release `continuity-owner-route.mjs release-orphan` runs). */
 function releaseOwnerRouteOrphan(spawn, root) {
   try {
@@ -417,11 +509,18 @@ function execute(plan, ctx) {
     let settledPending;
     try {
       const run = spawn(SAR, ["inspect", "--root", root], root);
-      const inspect = run.status === 0 ? parseJson(run.stdout) : null;
+      let inspect = run.status === 0 ? parseJson(run.stdout) : null;
       // C19 (AC-127): while any producer reports a bound member armed or running, the retirement is deferred (it drifted the registry
       // namespace under a sibling dispatch on 2026-11-02); a later heal with nothing armed retires the same states.
       // C30J-J4: without the hand-given assertion, heal proceeds only on a derived proof that nothing is in flight (a dead owner process per member).
-      const proof = inspect !== null && anyMemberInFlight(inspect) && plan.noGoldfishRunning !== true ? proveNothingInFlight(inspect) : null;
+      const proofOf = (rows) => (rows !== null && anyMemberInFlight(rows) && plan.noGoldfishRunning !== true ? proveNothingInFlight(rows) : null);
+      let proof = proofOf(inspect), settledStep = null;
+      // C67-TN2 (toil T37): where the deferral would stand, a settled dispatch's armed member and owner-less record are retired first, from this snapshot; the
+      // registry is then read again, so the proof and the retirement below see what is left.
+      if (proof !== null && !proof.proven) {
+        settledStep = retireSettledStep(ctx, inspect, plan.reason);
+        if (settledStep?.changed) { const again = parseJson(spawn(SAR, ["inspect", "--root", root], root).stdout); if (again !== null) { inspect = again; proof = proofOf(inspect); } }
+      }
       if (inspect === null) settledPending = { skipped: "session-authority-repair inspect did not report, so no pending state was classified" };
       else if (proof !== null && !proof.proven) settledPending = deferredSettledPending(commonDir, inspect, proof.reason);
       else if (anyMemberInFlight(inspect)) {
@@ -435,6 +534,7 @@ function execute(plan, ctx) {
         settledPending = fresh === null ? { skipped: "session-authority-repair inspect did not report after the move-aside" } : { ...retireSettledPending(ctx, fresh), staleMemberMoveAside: { attempted: true, code: "moved-aside", ...(proof === null ? {} : { proof: proof.proof }) } };
       }
       else settledPending = retireSettledPending(ctx, inspect);
+      if (settledStep !== null) settledPending = { ...settledPending, ...(settledStep.members ? { settledMembers: settledStep.members } : {}), ...(settledStep.records ? { ownerlessRecords: settledStep.records } : {}) };
     } catch (error) { settledPending = { skipped: short(error) }; }
     const healed = delegated("session-authority-repair heal", spawn(SAR, ["heal", "--root", root], root), ctx);
     // D203: a producer still reconcile-refused after heal names the move-aside routine as the next step.
@@ -481,7 +581,7 @@ function execute(plan, ctx) {
   if (inspectRun.status !== 0 || inspect === null) return refuse("RR-INSPECT-FAILED", "session-authority-repair inspect did not report, so no finding can be classified", `node ${SAR} inspect --root <root>`);
   // PO 2026-11-06: an open item reservation is no registry finding (move-aside never touches reservations; the caller asserted that no
   // Goldfish runs), and a member left armed with nothing else wrong is exactly the case heal defers on, so it is admitted here too.
-  let findings = classifyInspectFindings(inspect).filter((row) => row.source !== "reservation");
+  let findings = classifyInspectFindings(inspect).filter((row) => row.source !== "reservation" && row.source !== "settled-member");
   if (!findings.length && anyMemberInFlight(inspect)) return delegated("session-authority-repair move-aside", spawn(SAR, ["move-aside", "--root", root, "--no-goldfish-running", "--reason", plan.reason], root), ctx);
   if (!findings.length) return refuse("RR-OUTSIDE-LIST", "inspect reports no blocking finding, so there is nothing for move-aside to repair", humanStep("move-aside"));
   if (findings.some((row) => !row.allowed) && onlyReconcileRefused(findings)) {
