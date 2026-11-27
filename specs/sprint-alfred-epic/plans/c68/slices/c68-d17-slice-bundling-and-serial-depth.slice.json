@@ -1,0 +1,60 @@
+{
+  "id": "C68-D17-SLICE-BUNDLING-AND-SERIAL-DEPTH",
+  "wave": "c68",
+  "slug": "d17-slice-bundling-and-serial-depth",
+  "title": "C68 D17: slices that share a written file are proposed as one slice, and the serial depth of a slice plan is shown and capped before the first dispatch",
+  "goal": "PO tile 2026-11-27, T1. Measured cause: in a recorded greenfield run the coordinator cut 13 slices. Three of them shared written files with earlier slices and so ran as single stages one after the other, after one parallel wave. About 99 of the 123 implementation minutes were that serial critical path (specs/sprint-alfred-epic/plans/c68/runner-timing-2026-11-27.md, last section). Build the following four items.\n\n(1) Bundle, do not serialize, in lib/module-slice-proposal.mjs `proposeSlicesFromModules`. Today modules whose ownedPaths overlap get a dependency edge (the loop near lines 99-108 and the `serialized` output).\n- Instead, each connected group of the overlap relation becomes ONE proposed slice: the union of the ownedPaths, and the union of the dependencies minus the group's own members.\n- The slice records `bundledModules` (sorted ids) and the reason `owned paths overlap`. The output carries `bundled: [{slice, modules, reason}]`.\n- If bundling creates a cycle between proposed slices, merge that cycle's members as well (condense strongly connected components) and say so in `bundled[]`.\n- MSP-CYCLE stays the refusal for a cycle that is already in the declared module dependencies.\n- Choose a deterministic slice id for a bundle: use the lexicographically first module id. Document the choice in the header comment.\n- Whether `serialized` is removed or kept empty: decide from the existing tests and pins, and record the decision in the notes.\n\n(2) Serial depth and cap, in the proposal and its CLI (scripts/module-slice-proposal.mjs).\n- The result carries `serialDepth` (the number of waves) and `criticalPath` (the slice ids of one longest chain, chosen deterministically).\n- The CLI prints both before the add commands.\n- The cap is an exported constant, default 3, and is raised by `--max-serial-depth <n>` (an integer from 1 to 16).\n- Over the cap: exit 3 with the typed code `MSP-SERIAL-DEPTH-EXCEEDED`. Name the chain, and give the repair in this order: first, bundle modules on the chain in the PRD design block; second, when the chain is a real provider-before-consumer order, pass a higher `--max-serial-depth`. Print no add commands on that refusal.\n\n(3) The slice queue, in lib/slice-queue.mjs and scripts/slice-queue.mjs.\n- The `wave` verb receipt (`pipeline.slice-queue-wave.v1`, verbWave/planWave) adds two fields:\n  - `serialDepth`: the longest dependsOn chain over non-terminal slices, counted in slices;\n  - `criticalPath`: one such chain. If the planner's receipt already holds `criticalPath`, reuse it.\n- The `add` verb (verbAdd) refuses with the typed code `SQ-SERIAL-DEPTH` when the new slice would raise the queue's serial depth above the cap. The default is 3, and `--max-serial-depth <n>` on that add raises it. The refusal names the chain, the flag, and bundling as the first repair.\n- Validating or loading an existing queue that is already over the cap is only a WARNING with the same code, so no live queue strands. Check every other code path that creates or extends a queue (the guard that creates slice-queue.json from the first productive dispatch, import, depend). Each of them must only warn and never refuse; name each path in the notes.\n- The SQ-OVERLAP and SQ-PROTECTED messages name bundling into one slice as the first repair and dependsOn as the second. Keep every pinned code unchanged.\n\n(4) Guidance, in skills/pipeline-start/references/happy-path.md (around lines 80-85), design-course.md (the parallel-wave slicing guideline around lines 216-223) and implementation-continuation.md. Say three things in short plain sentences:\n- slices that write the same file are one slice;\n- read `serialDepth` from module-slice-proposal or `slice-queue.mjs wave` before the first dispatch;\n- the cap is 3, and this is how to raise it for a real provider-before-consumer order.",
+  "criterion": "AC-224",
+  "clone": "scratch/agent-out/c68-d17",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: dispatch-planning canon (slice queue validation is the sole judge of a queue) with in-task design latitude on bundling and cycle condensation",
+  "write": [
+    "plugins/pipeline-core/lib/module-slice-proposal.mjs",
+    "plugins/pipeline-core/lib/module-slice-proposal.test.mjs",
+    "plugins/pipeline-core/scripts/module-slice-proposal.mjs",
+    "plugins/pipeline-core/lib/slice-queue.mjs",
+    "plugins/pipeline-core/lib/slice-queue.test.mjs",
+    "plugins/pipeline-core/lib/slice-queue-support.mjs",
+    "plugins/pipeline-core/scripts/slice-queue.mjs",
+    "plugins/pipeline-core/scripts/slice-queue.test.mjs",
+    "plugins/pipeline-core/lib/parallel-dispatch-planner.mjs",
+    "plugins/pipeline-core/lib/parallel-dispatch-planner.test.mjs",
+    "plugins/pipeline-core/skills/pipeline-start/references/happy-path.md",
+    "plugins/pipeline-core/skills/pipeline-start/references/design-course.md",
+    "plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c68/runner-timing-2026-11-27.md (read only, last section)",
+    "plugins/pipeline-core/lib/module-dispatch-scope.mjs (read only)",
+    "plugins/pipeline-core/lib/parallel-sprint-integration.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the integration base: the repository HEAD plus every C68 held patch (S7, S1, D1 to D6, D8 to D16) and the coordinator's integration commits.",
+    "One other bundle dispatch (D18, design size budget) runs at the same time in its own clone. It writes kickoff-design.md, present-plan and a new design budget library, and none of your files.",
+    "Line counts at the base: lib/slice-queue.mjs 860, scripts/slice-queue.mjs 714, lib/module-slice-proposal.mjs 147, lib/parallel-dispatch-planner.mjs 327. Every production file stays at or below 1000 lines. If slice-queue.mjs would cross 1000 lines, put the depth logic in slice-queue-support.mjs.",
+    "lib/slice-queue.mjs `validateSliceQueue` is the sole judge of a queue (its header). The proposal only prints.",
+    "The contract-bypass ratchet and the boundary check must stay green: run the clone's own architecture-boundary-check.mjs script with --root set to the clone after your last edit. Add no new cross-module import that bypasses a contract.",
+    "The skill reference files are read by doc pins: grep the pins directory for the reference file names and run every pin that reads a file you changed.",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope, mark that item partial in the notes table with the exact file, line and change it needs.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d17 plugins/pipeline-core/lib/module-slice-proposal.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d17 plugins/pipeline-core/lib/slice-queue.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d17 plugins/pipeline-core/scripts/slice-queue.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d17 plugins/pipeline-core/lib/parallel-dispatch-planner.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d17 plugins/pipeline-core/lib/parallel-sprint-integration.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d17 plugins/pipeline-core/lib/pins/parallel-work-in-one-checkout-is-unsafe.test.mjs"
+  ],
+  "forbidden": [
+    "Never turn a queue validation error into a warning except the new SQ-SERIAL-DEPTH on an existing queue; never weaken SQ-OVERLAP, SQ-MONOLITH, SQ-PROTECTED or SQ-COMMIT.",
+    "Never change a pinned refusal code; never let any guard or automatic queue path refuse on serial depth."
+  ],
+  "stops": [
+    "Bundling overlapping modules contradicts a pinned acceptance case that requires serialization (quote the pin and its criterion): stop and report instead of restating it."
+  ],
+  "budgetRationale": "four related items on the slice planning path: proposal bundling, depth and cap, queue depth readout and add cap, three guidance edits",
+  "estimatedToolCalls": 260
+}

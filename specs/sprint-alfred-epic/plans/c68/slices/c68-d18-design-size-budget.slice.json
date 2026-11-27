@@ -1,0 +1,53 @@
+{
+  "id": "C68-D18-DESIGN-SIZE-BUDGET",
+  "wave": "c68",
+  "slug": "d18-design-size-budget",
+  "title": "C68 D18: a design size budget that scales with the feature's complexity, printed before writing and shown at present-plan, never a refusal",
+  "goal": "PO tile 2026-11-27, T2. Measured: in a recorded greenfield run, one runner spent 25.9 minutes of pure model time writing the PRD, Spec and ADRs of a small feature, against 10.6 minutes on another runner. The current guidance pushes for length: kickoff-design.md around lines 282-286 says \"Favor thorough, comprehensive coverage of the material input over brevity\". No size check exists anywhere.\n\nThe PO's binding constraint: the budget MUST scale with complexity and is NEVER a fixed cap. A banking CRM with many modules and criteria must still be able to carry a comprehensive PRD and Spec per phase. The greenfield happy paths are only tests, not the measure of a normal size.\n\nBuild the following four items.\n\n(1) A new library, plugins/pipeline-core/lib/design-size-budget.mjs, with a header (purpose, usage, data). It exports:\n- `designSizeBudget({ profile, modules, criteria, adrs })`, which returns a word budget per document kind (prd, spec, adr);\n- `measureDesignSize({ root, prdPath, specPath, adrPaths })`, which returns, per document, the words, the budget, and `within` or `over`, together with the complexity inputs it used.\n\nThe formula is base(profile) + perModule x modules + perCriterion x criteria. All constants live in ONE exported frozen table. Its header says the constants are provisional and are to be recalibrated against recorded runs. Starting values:\n\n| Document | Base, feature | Base, epic | Per module | Per criterion |\n| --- | ---: | ---: | ---: | ---: |\n| PRD | 1200 | 2500 | 120 | 40 |\n| Spec | 2000 | 4000 | 150 | 120 |\n| ADR | 600, flat for each ADR | | | |\n\nThe inputs come from these sources:\n- modules: the PRD `pipeline-architecture-design` block, through the existing reader `readPrdModules` in lib/module-dispatch-scope.mjs;\n- criteria: the Spec's `AC-n` criterion rows, through the existing criterion parser if one exists (look at scripts/acceptance-coverage-report.mjs and the design-phase criterion parser);\n- profile: `feature` or `epic` from the submitted plan.\n\nWord counting leaves out fenced code blocks and everything below a `DE-REFERENCE-BELOW` marker.\n\nWrite a new test file next to the library. It covers:\n- the small greenfield case: few modules and criteria give a small budget;\n- a large case: 40 modules and 150 criteria give a budget several times larger;\n- the exclusions from the word count;\n- missing inputs: no architecture block counts as 0 modules.\n\n(2) A new read-only CLI, plugins/pipeline-core/scripts/design-size-budget.mjs, with a header:\n- `--root <dir> --prd <path> --spec <path> [--adr <path> ...]` measures the documents;\n- `--profile <feature|epic> --modules <n> --criteria <n>` prints the budget before any document exists;\n- the output is one JSON line with schema `pipeline.design-size-budget.v1`;\n- exit 0 for every advisory result, 2 for a usage error.\n\n(3) An advisory at `present-plan`, in scripts/pipeline-state-c34-13.mjs near the C68 D8 preview at lines 843-852. For epic and feature, print one non-blocking line:\n- `Design size: PRD <w> of <budget> words, Spec <w> of <budget> words (budget from profile <p>, <m> modules, <c> criteria)`;\n- when a document is over budget, add `over the complexity budget: say why in the presentation to the PO, or shorten`.\n\nThis advisory never changes the exit code, never refuses, and writes no state. A failure to measure prints `Design size: not measured (<reason>)` and continues. That file is at 958 lines: add at most 10 lines there, and keep the logic in the library.\n\n(4) Guidance, in plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md around lines 282-286. Replace the \"favor ... over brevity\" sentence with guidance in short plain sentences:\n- cover every material input completely;\n- the depth follows the feature's complexity: once the module and criterion counts are known, run the budget command and write to that budget;\n- a large domain (for example a banking CRM with many modules and criteria) gets a comprehensive PRD and Spec per phase, and a small feature gets a short one;\n- going over is allowed when the reason is told to the PO.\n\nKeep the existing rule about asking follow-up questions rather than writing a thin PRD.",
+  "criterion": "AC-191",
+  "clone": "scratch/agent-out/c68-d18",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: new design-phase measurement with in-task design latitude on parsing reuse and the present-plan integration",
+  "write": [
+    "plugins/pipeline-core/lib/design-size-budget.mjs",
+    "plugins/pipeline-core/lib/design-size-budget.test.mjs",
+    "plugins/pipeline-core/scripts/design-size-budget.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-inspect.test.mjs",
+    "plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c68/runner-timing-2026-11-27.md (read only, last section)",
+    "plugins/pipeline-core/lib/module-dispatch-scope.mjs (read only)",
+    "plugins/pipeline-core/scripts/acceptance-coverage-report.mjs (read only)",
+    "plugins/pipeline-core/lib/pins/greenfield-design-course-cost-and-proportionality.test.mjs (read only)",
+    "templates/prd.md and templates/spec.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the integration base: the repository HEAD plus every C68 held patch (S7, S1, D1 to D6, D8 to D16) and the coordinator's integration commits.",
+    "One other bundle dispatch (D17, slice bundling) runs at the same time in its own clone; it writes the slice queue, module-slice-proposal and happy-path.md, design-course.md, implementation-continuation.md, none of your files.",
+    "Every production file stays at or below 1000 lines; pipeline-state-c34-13.mjs is at 958.",
+    "The two new files must get an owner in the architecture map and a capability-inventory entry; that registration is the coordinator's after landing: name the module you chose in the notes, do not edit the map or inventory.",
+    "Find the test that runs present-plan end to end with a small PRD and Spec (pipeline-state-inspect.test.mjs or another file listed by grepping the tests for present-plan) and add one case there that sees the Design size line; if the fitting file is outside the write scope, add the case to the new library test via the exported formatter instead and mark the end-to-end case partial.",
+    "The contract-bypass ratchet and the boundary check must stay green: run the clone's own architecture-boundary-check.mjs script with --root set to the clone after your last edit. Add no new cross-module import that bypasses a contract; the kernel closure test (lib/guard-maintenance-window-kernel-closure.test.mjs) must stay green if pipeline-state-c34-13.mjs is a kernel file.",
+    "The skill reference files are read by doc pins: grep the pins directory for kickoff-design.md and run every pin that reads it.",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope, mark that item partial in the notes table with the exact file, line and change it needs.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d18 plugins/pipeline-core/scripts/pipeline-state-inspect.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d18 plugins/pipeline-core/lib/pins/greenfield-design-course-cost-and-proportionality.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d18 plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs"
+  ],
+  "forbidden": [
+    "Never make the budget a refusal, a gate, an exit-code change or a recorded state field; it is advisory only (PO constraint).",
+    "Never apply one fixed size for all features; every budget is derived from profile, modules and criteria."
+  ],
+  "stops": [
+    "No complexity input (profile, module count, criterion count) can be read at present-plan without a new state field: stop and report which reader is missing instead of adding a state field."
+  ],
+  "budgetRationale": "one new advisory measurement: library + CLI + one present-plan line + one guidance paragraph",
+  "estimatedToolCalls": 220
+}
