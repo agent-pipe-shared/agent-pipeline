@@ -1,0 +1,881 @@
+diff --git a/plugins/pipeline-core/lib/module-slice-proposal.mjs b/plugins/pipeline-core/lib/module-slice-proposal.mjs
+index 10a1f8658..e635c119b 100644
+--- a/plugins/pipeline-core/lib/module-slice-proposal.mjs
++++ b/plugins/pipeline-core/lib/module-slice-proposal.mjs
+@@ -2,20 +2,34 @@
+ /**
+  * Slices follow modules (candidate 19, M1.4). A pure, read-only proposal: given the modules of an approved architecture design
+  * (`id`, `ownedPaths`, `allowedDependencies`), it cuts one implementation slice per module, orders the slices in waves from the
+- * dependency edges and serializes modules whose owned paths overlap, so that every slice of a wave has a write scope that no other
+- * slice of that wave touches. It writes no queue, dispatches nothing and decides nothing: the output is the `slice-queue add`
+- * arguments a human or the Elephant may run. `lib/slice-queue.mjs` stays the only judge of a queue (its `validateSliceQueue` runs
+- * on every `add`).
++ * dependency edges and BUNDLES modules whose owned paths overlap into one slice (C68 D17), so that no two slices write the same path.
++ * It writes no queue, dispatches nothing and decides nothing: the output is the `slice-queue add` arguments a human or the Elephant may
++ * run. `lib/slice-queue.mjs` stays the only judge of a queue (its `validateSliceQueue` runs on every `add`).
+  *
+  * Direction of the edges: a module that may depend on another module (`allowedDependencies`) is implemented after it, so its slice
+  * `dependsOn` the slice of the module it depends on.
++ *
++ * Bundling (C68 D17, PO tile 2026-11-27): modules that would write the same file used to be chained one after the other, which made a
++ * long serial critical path. Now every connected group of the overlap relation is ONE slice: the union of the owned paths and the union of
++ * the dependencies minus the group's own members. The slice id is `slice-<first module id of the bundle, lexicographically>` (deterministic;
++ * `moduleId` keeps that id), `bundledModules` lists the sorted ids and `bundled: [{slice, modules, reason}]` names every bundle with the reason
++ * `owned paths overlap`. When bundling makes two proposed slices depend on each other, the members of that cycle are bundled too (strongly
++ * connected components of the slice graph are condensed) and `bundled[]` says so. A cycle already in the declared module dependencies stays the
++ * refusal MSP-CYCLE. `serialized` stays in the result as an always-empty list (existing readers pin it); nothing is serialized any more.
++ *
++ * Serial depth: `serialDepth` is the number of waves (the longest dependsOn chain, in slices) and `criticalPath` one longest chain of slice ids
++ * (lib/slice-queue-support.mjs `sliceSerialDepth`, the queue's own measure). The proposal only reports it; the script refuses a plan deeper than
++ * the cap (`DEFAULT_MAX_SERIAL_DEPTH`, raised by `--max-serial-depth`), so a briefing build that asks this library never refuses on depth.
+  */
+-import { DEFAULT_SHARED_SURFACES, normalizeScope, scopesOverlap } from "./slice-queue.mjs";
++import { DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, MAX_SERIAL_DEPTH_LIMIT, normalizeScope, scopesOverlap, sliceSerialDepth } from "./slice-queue.mjs";
+ 
++export { DEFAULT_MAX_SERIAL_DEPTH, MAX_SERIAL_DEPTH_LIMIT };
+ export const MODULE_SLICE_PROPOSAL_SCHEMA = "pipeline.module-slice-proposal.v1";
+ export const MAX_MODULES = 64;
+ export const MAX_OWNED_PATHS = 32;
+ const MODULE_ID = /^[a-z][a-z0-9-]*$/u;
++const OVERLAP_REASON = "owned paths overlap";
++const CYCLE_REASON = "bundling made the slices depend on each other; the members of the cycle are bundled too";
+ 
+ const refuse = (code, reason, extra = {}) => ({ ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code, reason, ...extra });
+ 
+@@ -49,20 +63,6 @@ function validate(modules) {
+   return null;
+ }
+ 
+-/** Transitive reachability over `edges` (module id -> ids it depends on). */
+-function reaches(edges, from, to) {
+-  const seen = new Set();
+-  const stack = [from];
+-  while (stack.length > 0) {
+-    const current = stack.pop();
+-    for (const next of edges.get(current) ?? []) {
+-      if (next === to) return true;
+-      if (!seen.has(next)) { seen.add(next); stack.push(next); }
+-    }
+-  }
+-  return false;
+-}
+-
+ function findCycle(edges, ids) {
+   const state = new Map();
+   const visit = (id, path) => {
+@@ -78,9 +78,48 @@ function findCycle(edges, ids) {
+   return null;
+ }
+ 
++/**
++ * Groups the sorted module `ids` into bundles: connected components of the overlap relation, then (for a cycle that bundling created between
++ * two groups) the strongly connected components of the group graph merged as well. Returns `Map<module id, group key>` plus the keys of the
++ * groups that absorbed a cycle. The module graph is acyclic here (MSP-CYCLE was refused), so every cycle between groups is bundling's own.
++ */
++function bundleGroups(ids, byId, edges) {
++  const parent = new Map(ids.map((id) => [id, id]));
++  const find = (id) => { let root = id; while (parent.get(root) !== root) root = parent.get(root); parent.set(id, root); return root; };
++  const union = (a, b) => { const [ra, rb] = [find(a), find(b)]; if (ra !== rb) parent.set(ra < rb ? rb : ra, ra < rb ? ra : rb); };
++  for (let i = 0; i < ids.length; i += 1) {
++    for (let j = i + 1; j < ids.length; j += 1) if (scopesOverlap(byId.get(ids[i]).ownedPaths, byId.get(ids[j]).ownedPaths)) union(ids[i], ids[j]);
++  }
++  const cycleMerged = new Set();
++  const groupEdges = () => {
++    const graph = new Map();
++    for (const id of ids) {
++      for (const dependency of edges.get(id)) {
++        if (find(id) !== find(dependency)) graph.set(find(id), new Set([...(graph.get(find(id)) ?? []), find(dependency)]));
++      }
++    }
++    return graph;
++  };
++  const graph = groupEdges();
++  const reach = (from) => {
++    const seen = new Set();
++    const stack = [from];
++    while (stack.length > 0) for (const next of graph.get(stack.pop()) ?? []) if (!seen.has(next)) { seen.add(next); stack.push(next); }
++    return seen;
++  };
++  const roots = [...new Set(ids.map(find))];
++  const reachable = new Map(roots.map((root) => [root, reach(root)]));
++  for (const left of roots) {
++    for (const right of roots) {
++      if (left < right && reachable.get(left).has(right) && reachable.get(right).has(left)) { union(left, right); cycleMerged.add(left); cycleMerged.add(right); }
++    }
++  }
++  return { find, cycleMerged: new Set([...cycleMerged].map(find)) };
++}
++
+ /**
+  * @param {Array<{id: string, ownedPaths: string[], allowedDependencies?: string[]}>} modules
+- * @returns the proposal `{ok: true, waves, slices, serialized, addCommands}` or a refusal `{ok: false, code, reason}`; never throws
++ * @returns the proposal `{ok: true, serialDepth, criticalPath, waves, slices, bundled, serialized, warnings, addCommands}` or a refusal `{ok: false, code, reason}`; never throws
+  */
+ export function proposeSlicesFromModules(modules) {
+   try {
+@@ -92,40 +131,52 @@ export function proposeSlicesFromModules(modules) {
+     const cycle = findCycle(edges, ids);
+     if (cycle) return refuse("MSP-CYCLE", `the module dependencies form a cycle (${cycle.join(", ")}); a cycle cannot be ordered into waves`, { members: cycle });
+ 
+-    // Modules whose owned paths overlap must not be written at the same time: the later id waits for the earlier one,
+-    // unless the dependency edges already order the two.
+-    const serialized = [];
+-    for (let i = 0; i < ids.length; i += 1) {
+-      for (let j = i + 1; j < ids.length; j += 1) {
+-        const [first, second] = [ids[i], ids[j]];
+-        if (!scopesOverlap(byId.get(first).ownedPaths, byId.get(second).ownedPaths)) continue;
+-        if (reaches(edges, first, second) || reaches(edges, second, first)) continue;
+-        edges.get(second).add(first);
+-        serialized.push({ after: first, before: second, reason: "owned paths overlap" });
+-      }
+-    }
++    // Every connected group of modules that write the same paths is ONE slice (see the header); the slice is named after its first module.
++    const { find, cycleMerged } = bundleGroups(ids, byId, edges);
++    const members = new Map();
++    for (const id of ids) members.set(find(id), [...(members.get(find(id)) ?? []), id]);
++    const sliceId = (id) => `slice-${members.get(find(id))[0]}`;
++    const groupDependencies = new Map([...members].map(([key, list]) => [key, new Set(list.flatMap((id) => [...edges.get(id)]).filter((dependency) => find(dependency) !== key).map(find))]));
+ 
+     const wave = new Map();
+-    const waveOf = (id) => {
+-      if (wave.has(id)) return wave.get(id);
++    const waveOf = (key) => {
++      if (wave.has(key)) return wave.get(key);
+       let depth = 0;
+-      for (const dependency of edges.get(id)) depth = Math.max(depth, waveOf(dependency) + 1);
+-      wave.set(id, depth);
++      for (const dependency of groupDependencies.get(key)) depth = Math.max(depth, waveOf(dependency) + 1);
++      wave.set(key, depth);
+       return depth;
+     };
+-    ids.forEach(waveOf);
++    const keys = [...members.keys()];
++    keys.forEach(waveOf);
+ 
+-    const sliceId = (id) => `slice-${id}`;
+-    const slices = ids.map((id) => ({
+-      id: sliceId(id),
+-      moduleId: id,
+-      title: `Implement module ${id}`,
+-      writeScope: [...byId.get(id).ownedPaths],
+-      dependsOn: [...edges.get(id)].sort().map(sliceId),
+-      wave: wave.get(id),
+-    })).sort((a, b) => a.wave - b.wave || a.id.localeCompare(b.id));
++    // The queue refuses a title over 300 characters, so a large bundle names the first modules that fit and counts the rest.
++    const bundleTitle = (list) => {
++      const shown = [];
++      let used = 0;
++      for (const id of list) {
++        if (used + id.length + 2 > 200) break;
++        shown.push(id);
++        used += id.length + 2;
++      }
++      return `Implement modules ${shown.join(", ")}${shown.length < list.length ? ` and ${list.length - shown.length} more` : ""}`;
++    };
++    const slices = keys.map((key) => {
++      const list = members.get(key);
++      const bundle = list.length > 1;
++      return {
++        id: sliceId(list[0]),
++        moduleId: list[0],
++        title: bundle ? bundleTitle(list) : `Implement module ${list[0]}`,
++        writeScope: [...new Set(list.flatMap((id) => byId.get(id).ownedPaths))],
++        dependsOn: [...groupDependencies.get(key)].map((dependency) => sliceId(members.get(dependency)[0])).sort(),
++        wave: wave.get(key),
++        ...(bundle ? { bundledModules: [...list], bundleReason: cycleMerged.has(key) ? CYCLE_REASON : OVERLAP_REASON } : {}),
++      };
++    }).sort((a, b) => a.wave - b.wave || a.id.localeCompare(b.id));
++    const bundled = slices.filter((slice) => slice.bundledModules !== undefined).map((slice) => ({ slice: slice.id, modules: slice.bundledModules, reason: slice.bundleReason }));
+     const waves = [];
+     for (const slice of slices) (waves[slice.wave] ??= []).push(slice.id);
++    const { depth: serialDepth, criticalPath } = sliceSerialDepth(slices);
+     const addCommands = slices.map((slice) => ({
+       sliceId: slice.id,
+       argv: ["add", "--id", slice.id, "--title", slice.title,
+@@ -137,10 +188,10 @@ export function proposeSlicesFromModules(modules) {
+     for (const slice of slices) {
+       const surface = DEFAULT_SHARED_SURFACES.find((candidate) => scopesOverlap(slice.writeScope, [candidate]));
+       if (surface !== undefined) {
+-        warnings.push({ code: "MSP-SHARED-SURFACE", sliceId: slice.id, surface, message: `the queue refuses the write scope of ${slice.id}: it covers ${surface}, which only the Elephant writes; narrow the owned paths of module ${slice.moduleId} or keep that module out of the queue` });
++        warnings.push({ code: "MSP-SHARED-SURFACE", sliceId: slice.id, surface, message: `the queue refuses the write scope of ${slice.id}: it covers ${surface}, which only the Elephant writes; narrow the owned paths of module ${(slice.bundledModules ?? [slice.moduleId]).join(", ")} or keep that module out of the queue` });
+       }
+     }
+-    return { ok: true, schema: MODULE_SLICE_PROPOSAL_SCHEMA, modules: ids.length, waves, slices, serialized, warnings, addCommands };
++    return { ok: true, schema: MODULE_SLICE_PROPOSAL_SCHEMA, modules: ids.length, serialDepth, criticalPath, waves, slices, bundled, serialized: [], warnings, addCommands };
+   } catch (error) {
+     return refuse("MSP-INTERNAL", `the proposal failed (${error?.name ?? "error"})`);
+   }
+diff --git a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+index 6d60140db..cfcb3fee7 100644
+--- a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
++++ b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import assert from "node:assert/strict";
+-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
++import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import test from "node:test";
+@@ -9,6 +9,7 @@ import { deliversModuleSlice, moduleDispatchScope, readPrdModules } from "./modu
+ import { MODULE_SLICE_PROPOSAL_SCHEMA, proposeSlicesFromModules } from "./module-slice-proposal.mjs";
+ import { run as runProposal } from "../scripts/module-slice-proposal.mjs";
+ import { runCli } from "../scripts/slice-queue.mjs";
++import * as proposalLib from "./module-slice-proposal.mjs";
+ import { scopesOverlap } from "./slice-queue.mjs";
+ 
+ const roots = [];
+@@ -35,19 +36,27 @@ test("MSP2: a long chain gets one wave per link and a diamond joins after both b
+   assert.deepEqual(diamond.waves, [["slice-base"], ["slice-left", "slice-right"], ["slice-top"]]);
+ });
+ 
+-test("MSP3: modules with overlapping owned paths are serialized, unless the dependencies already order them", () => {
++// C68 D17 (PO tile 2026-11-27): modules whose owned paths overlap are no longer chained one after the other, they are bundled into ONE
++// slice. MSP3 keeps its invariant (no slice of a wave writes a path another slice of that wave writes) and states it for every pair of
++// slices; only the mechanism it pinned (a `serialized` edge, a second wave) is replaced by the briefed bundle.
++test("MSP3: modules with overlapping owned paths are bundled into one slice, also when a dependency already orders them; no two slices write the same path", () => {
+   const overlapping = proposeSlicesFromModules([mod("a", ["src/**"]), mod("b", ["src/b/**"]), mod("c", ["docs/**"])]);
+   assert.equal(overlapping.ok, true);
+-  assert.deepEqual(overlapping.serialized, [{ after: "a", before: "b", reason: "owned paths overlap" }]);
+-  assert.deepEqual(overlapping.waves, [["slice-a", "slice-c"], ["slice-b"]]);
++  assert.deepEqual(overlapping.serialized, [], "nothing is serialized any more");
++  assert.deepEqual(overlapping.waves, [["slice-a", "slice-c"]]);
++  assert.deepEqual(overlapping.bundled, [{ slice: "slice-a", modules: ["a", "b"], reason: "owned paths overlap" }]);
++  const bundle = overlapping.slices.find((slice) => slice.id === "slice-a");
++  assert.deepEqual(bundle.bundledModules, ["a", "b"]);
++  assert.equal(bundle.moduleId, "a", "the lexicographically first module id names the bundle");
++  assert.deepEqual(bundle.writeScope, ["src/**", "src/b/**"]);
++  assert.equal(overlapping.slices.find((slice) => slice.id === "slice-c").bundledModules, undefined, "a slice of one module is not a bundle");
+   const ordered = proposeSlicesFromModules([mod("a", ["src/**"]), mod("b", ["src/b/**"], ["a"])]);
+-  assert.deepEqual(ordered.serialized, [], "an existing dependency already orders the pair");
+-  // No slice of one wave may write a path another slice of the same wave writes.
++  assert.deepEqual(ordered.serialized, []);
++  assert.deepEqual(ordered.slices.map((slice) => [slice.id, slice.dependsOn]), [["slice-a", []]], "the dependency inside the bundle is internal");
++  assert.deepEqual(ordered.bundled, [{ slice: "slice-a", modules: ["a", "b"], reason: "owned paths overlap" }]);
++  // No slice of one wave may write a path another slice of the same wave writes; with bundling this holds for every pair of slices.
+   for (const proposal of [overlapping, ordered]) {
+-    for (const wave of proposal.waves) {
+-      const members = proposal.slices.filter((slice) => wave.includes(slice.id));
+-      for (let i = 0; i < members.length; i += 1) for (let j = i + 1; j < members.length; j += 1) assert.equal(scopesOverlap(members[i].writeScope, members[j].writeScope), false);
+-    }
++    for (let i = 0; i < proposal.slices.length; i += 1) for (let j = i + 1; j < proposal.slices.length; j += 1) assert.equal(scopesOverlap(proposal.slices[i].writeScope, proposal.slices[j].writeScope), false);
+   }
+ });
+ 
+@@ -122,6 +131,151 @@ test("MSP6: the script reads the design of a PRD, proposes from its modules and
+   }
+ });
+ 
++// C68 D17: bundling, serial depth and the cap.
++test("MSP7: a bundle is one slice with the union of the owned paths and of the dependencies minus its own members; others depend on the bundle's slice", () => {
++  const proposal = proposeSlicesFromModules([
++    mod("x", ["src/x/**"], ["core"]), mod("y", ["src/x/y/**"], ["util", "x"]), mod("z", ["src/z/**"], ["y"]),
++    mod("core", ["src/core/**"]), mod("util", ["src/util/**"]), mod("w", ["src/x/w.mjs", "docs/w/**"]),
++  ]);
++  assert.equal(proposal.ok, true, JSON.stringify(proposal));
++  assert.deepEqual(proposal.bundled, [{ slice: "slice-w", modules: ["w", "x", "y"], reason: "owned paths overlap" }], "w, x and y are connected through the overlap relation; the first id names the bundle");
++  const bundle = proposal.slices.find((slice) => slice.id === "slice-w");
++  assert.deepEqual(bundle.bundledModules, ["w", "x", "y"]);
++  assert.deepEqual(bundle.writeScope, ["src/x/w.mjs", "docs/w/**", "src/x/**", "src/x/y/**"], "the union in module-id order, every path once");
++  assert.deepEqual(bundle.dependsOn, ["slice-core", "slice-util"], "the union of the dependencies minus the bundle's own members (y depends on x)");
++  assert.deepEqual(proposal.slices.find((slice) => slice.id === "slice-z").dependsOn, ["slice-w"], "a dependency on any member is a dependency on the bundle's slice");
++  assert.deepEqual(proposal.waves, [["slice-core", "slice-util"], ["slice-w"], ["slice-z"]]);
++  assert.equal(proposal.serialDepth, 3);
++  // The bundle's `add` command carries the union and the dependencies; z's depends on the bundle.
++  const add = proposal.addCommands.find((command) => command.sliceId === "slice-w").argv;
++  assert.deepEqual(add.filter((_, index) => add[index - 1] === "--write-scope"), bundle.writeScope);
++  assert.ok(add.includes("slice-core,slice-util"));
++});
++
++test("MSP8: bundling that creates a dependency cycle between slices merges the members of the cycle too, and says so; a cycle already in the declared dependencies is still MSP-CYCLE", () => {
++  const proposal = proposeSlicesFromModules([mod("a1", ["src/a/**"], ["b1"]), mod("a2", ["src/a/x/**"]), mod("b1", ["src/b/**"]), mod("b2", ["src/b/y/**"], ["a2"]), mod("c", ["src/c/**"], ["a1"])]);
++  assert.equal(proposal.ok, true, JSON.stringify(proposal));
++  assert.equal(proposal.slices.length, 2, "a1, a2, b1, b2 are one slice; c follows it");
++  assert.deepEqual(proposal.bundled.map((entry) => [entry.slice, entry.modules]), [["slice-a1", ["a1", "a2", "b1", "b2"]]]);
++  assert.match(proposal.bundled[0].reason, /cycle/u, "the merge for a cycle is named");
++  assert.deepEqual(proposal.slices.find((slice) => slice.id === "slice-c").dependsOn, ["slice-a1"]);
++  assert.equal(proposal.serialDepth, 2);
++  const declared = proposeSlicesFromModules([mod("a", ["src/a/**"], ["b"]), mod("b", ["src/a/b/**"], ["a"])]);
++  assert.equal(declared.code, "MSP-CYCLE", "bundling does not hide a cycle the design already declares");
++});
++
++test("MSP9: the proposal reports serialDepth (the number of waves) and criticalPath (one longest chain of slice ids, deterministic), and its cap constant is 3", () => {
++  assert.equal(proposalLib.DEFAULT_MAX_SERIAL_DEPTH, 3);
++  assert.equal(proposalLib.MAX_SERIAL_DEPTH_LIMIT, 16);
++  const independent = proposeSlicesFromModules([mod("a", ["src/a/**"]), mod("b", ["src/b/**"])]);
++  assert.equal(independent.serialDepth, 1);
++  assert.deepEqual(independent.criticalPath, ["slice-a"]);
++  const chain = proposeSlicesFromModules([mod("c", ["src/c/**"], ["b"]), mod("b", ["src/b/**"], ["a"]), mod("a", ["src/a/**"])]);
++  assert.equal(chain.serialDepth, chain.waves.length);
++  assert.deepEqual(chain.criticalPath, ["slice-a", "slice-b", "slice-c"]);
++  const diamond = proposeSlicesFromModules([mod("top", ["src/top/**"], ["left", "right"]), mod("left", ["src/left/**"], ["base"]), mod("right", ["src/right/**"], ["base"]), mod("base", ["src/base/**"])]);
++  assert.equal(diamond.serialDepth, 3);
++  assert.deepEqual(diamond.criticalPath, ["slice-base", "slice-left", "slice-top"]);
++  assert.deepEqual(Object.keys(diamond).slice(-1), ["addCommands"], "the depth fields are printed before the add commands");
++  assert.ok(Object.keys(diamond).indexOf("serialDepth") < Object.keys(diamond).indexOf("addCommands"));
++});
++
++function designPrd(dir, modules) {
++  const design = {
++    schema: "pipeline.architecture-design.v1", repositoryKind: "greenfield",
++    disposition: { decision: "approved-scoped", scope: ["specs/", "src/", "tests/", "architecture/"], rationale: "fixture" },
++    modules: modules.map(({ id, dependencies = [], ownedPaths }) => ({
++      id, responsibility: `the ${id} module`, nonResponsibilities: [], ownedPaths: ownedPaths ?? [`src/${id}/**`], publicContracts: [`src/${id}/index.mjs`],
++      allowedDependencies: dependencies, authorityEffects: [], verificationEntryPoints: [`tests/${id}.test.mjs`], adrReferences: [],
++    })),
++    implementationSurface: modules.map(({ id }) => `src/${id}/index.mjs`),
++    fitnessModel: { schema: "pipeline.fitness-model.v1", profileId: "fixture", revision: 1, allowedBoundaryCrossings: [], antiFragmentationPolicy: { minimumModuleFiles: 1 } },
++  };
++  mkdirSync(join(dir, "specs"), { recursive: true });
++  writeFileSync(join(dir, "specs", "prd.md"), `# PRD\n\n\`\`\`pipeline-architecture-design\n${JSON.stringify(design, null, 2)}\n\`\`\`\n`);
++}
++const CHAIN4 = [{ id: "m1" }, { id: "m2", dependencies: ["m1"] }, { id: "m3", dependencies: ["m2"] }, { id: "m4", dependencies: ["m3"] }];
++
++test("MSP10: the script refuses a plan deeper than the cap with MSP-SERIAL-DEPTH-EXCEEDED (exit 3, the chain, bundling first, then the flag, no add commands); --max-serial-depth raises it", () => {
++  const dir = tempDir();
++  designPrd(dir, CHAIN4.slice(0, 3));
++  const fine = runProposal(["--prd", "specs/prd.md", "--root", dir]);
++  assert.equal(fine.exit, 0, JSON.stringify(fine.output));
++  assert.equal(fine.output.serialDepth, 3);
++  assert.deepEqual(fine.output.criticalPath, ["slice-m1", "slice-m2", "slice-m3"]);
++  designPrd(dir, CHAIN4);
++  const refused = runProposal(["--prd", "specs/prd.md", "--root", dir]);
++  assert.equal(refused.exit, 3, JSON.stringify(refused.output));
++  assert.equal(refused.output.ok, false);
++  assert.equal(refused.output.code, "MSP-SERIAL-DEPTH-EXCEEDED");
++  assert.equal(refused.output.addCommands, undefined, "no add commands on that refusal");
++  assert.deepEqual(refused.output.criticalPath, ["slice-m1", "slice-m2", "slice-m3", "slice-m4"]);
++  assert.equal(refused.output.serialDepth, 4);
++  const text = JSON.stringify(refused.output);
++  assert.match(text, /slice-m1 -> slice-m2 -> slice-m3 -> slice-m4/u);
++  assert.ok(text.search(/bundl/iu) !== -1 && text.search(/bundl/iu) < text.indexOf("--max-serial-depth"), "bundling is the first repair, the flag the second");
++  assert.match(text, /provider-before-consumer/u);
++  const raised = runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "4", "--root", dir]);
++  assert.equal(raised.exit, 0, JSON.stringify(raised.output));
++  assert.equal(raised.output.serialDepth, 4);
++  assert.equal(raised.output.addCommands.length, 4);
++  assert.equal(runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "16", "--root", dir]).exit, 0);
++  for (const bad of [["--max-serial-depth", "0"], ["--max-serial-depth", "17"], ["--max-serial-depth", "x"], ["--max-serial-depth", "2.5"], ["--max-serial-depth"], ["--max-serial-depth", "4", "--max-serial-depth", "4"]]) {
++    const usage = runProposal(["--prd", "specs/prd.md", "--root", dir, ...bad]);
++    assert.equal(usage.exit, 2, JSON.stringify(bad));
++    assert.equal(usage.output.code, "MSP-USAGE");
++  }
++  // bundling is the repair the refusal names: the same four modules with overlapping paths are one slice and pass the default cap
++  designPrd(dir, CHAIN4.map((entry) => ({ ...entry, ownedPaths: [`src/${entry.id}/**`, "src/shared/**"] })));
++  const bundled = runProposal(["--prd", "specs/prd.md", "--root", dir]);
++  assert.equal(bundled.exit, 0, JSON.stringify(bundled.output));
++  assert.equal(bundled.output.serialDepth, 1);
++  assert.deepEqual(bundled.output.bundled.map((entry) => entry.modules), [["m1", "m2", "m3", "m4"]]);
++});
++
++test("MSP11: the add commands of a bundle build a queue the library accepts without SQ-OVERLAP; the proposal itself never refuses on depth (library callers stay unaffected)", () => {
++  const proposal = proposeSlicesFromModules([mod("a", ["src/a/**"]), mod("b", ["src/a/b/**"], ["core"]), mod("core", ["src/core/**"]), mod("top", ["src/top/**"], ["a"])]);
++  assert.equal(proposal.ok, true, JSON.stringify(proposal));
++  const queue = join(tempDir(), "slice-queue.json");
++  let first = true;
++  for (const { argv } of proposal.addCommands) {
++    const result = runCli([...argv, "--queue", queue, ...(first ? ["--init-feature", "demo"] : [])]);
++    assert.equal(result.exit, 0, JSON.stringify(result.output));
++    first = false;
++  }
++  assert.equal(runCli(["validate", "--queue", queue]).exit, 0);
++  const deep = proposeSlicesFromModules(CHAIN4.map(({ id, dependencies = [] }) => mod(id, [`src/${id}/**`], dependencies)).concat(mod("m5", ["src/m5/**"], ["m4"])));
++  assert.equal(deep.ok, true, "the library answers with the depth; only the script refuses");
++  assert.equal(deep.serialDepth, 5);
++  const scope = moduleDispatchScope({ modules: CHAIN4.map(({ id, dependencies = [] }) => mod(id, [`src/${id}/**`], dependencies)).concat(mod("m5", ["src/m5/**"], ["m4"])), moduleId: "m1", integratedSliceIds: [] });
++  assert.equal(scope.ok, true, "a briefing build never refuses on serial depth");
++  // A catch-all bundle of many long module ids still prints an add command the queue accepts (the queue refuses a title over 300 characters).
++  const many = Array.from({ length: 24 }, (_, index) => mod(`module-with-a-long-name-${String(index).padStart(2, "0")}`, [`src/m${index}/**`, "src/shared/**"]));
++  const large = proposeSlicesFromModules(many);
++  assert.equal(large.ok, true, JSON.stringify(large));
++  assert.equal(large.slices.length, 1);
++  assert.equal(large.slices[0].bundledModules.length, 24);
++  assert.ok(large.slices[0].title.length <= 300 && /and \d+ more$/u.test(large.slices[0].title), large.slices[0].title);
++  const largeQueue = join(tempDir(), "slice-queue.json");
++  const added = runCli([...large.addCommands[0].argv, "--queue", largeQueue, "--init-feature", "demo"]);
++  assert.equal(added.exit, 0, JSON.stringify(added.output));
++  const bundle = [mod("a", ["src/a/**"]), mod("b", ["src/a/b/**"])];
++  const derived = moduleDispatchScope({ modules: bundle, moduleId: "a", integratedSliceIds: [] });
++  assert.equal(derived.ok, true, JSON.stringify(derived));
++  assert.deepEqual(derived.writeScope, proposeSlicesFromModules(bundle).slices[0].writeScope, "the first member of a bundle derives the bundle's union scope");
++});
++
++test("MSP12: the three guidance references say that slices writing the same file are one slice, name serialDepth, the cap of 3 and --max-serial-depth", () => {
++  for (const name of ["happy-path.md", "design-course.md", "implementation-continuation.md"]) {
++    const text = readFileSync(join(import.meta.dirname, "..", "skills", "pipeline-start", "references", name), "utf8").replace(/\s+/gu, " ");
++    assert.match(text, /same file are one (?:slice|module)/u, name);
++    assert.match(text, /serialDepth/u, name);
++    assert.match(text, /cap is 3/u, name);
++    assert.match(text, /--max-serial-depth <n>/u, name);
++    assert.match(text, /provider-before-consumer/u, name);
++  }
++});
++
+ // M1.4 enforcement (candidate 19): the briefing tool derives a dispatch's write scope from the same cut and refuses a scope that crosses it.
+ const SCOPE_MODULES = [mod("core", ["src/core/**"]), mod("api", ["src/api/**"], ["core"]), mod("docs", ["docs/guide/**"])];
+ 
+diff --git a/plugins/pipeline-core/lib/slice-queue-support.mjs b/plugins/pipeline-core/lib/slice-queue-support.mjs
+index c0091096b..294ba3f20 100644
+--- a/plugins/pipeline-core/lib/slice-queue-support.mjs
++++ b/plugins/pipeline-core/lib/slice-queue-support.mjs
+@@ -53,6 +53,48 @@ export function validRedProof(value) {
+ 
+ export const DEFAULT_MAX_ATTEMPTS = 2;
+ 
++/** C68 D17: the serial depth a slice plan may reach before a human or the Elephant must say so (`add --max-serial-depth <n>` raises it, 1 to the limit). */
++export const DEFAULT_MAX_SERIAL_DEPTH = 3;
++export const MAX_SERIAL_DEPTH_LIMIT = 16;
++
++/**
++ * C68 D17: the serial depth of a slice plan = the longest `dependsOn` chain over the non-terminal slices, counted in slices, and one such chain
++ * (`criticalPath`, root first). Among equally long chains the lexicographically first list of ids wins (the planner's tie-break), so the answer
++ * is deterministic. `slices` are `{ id, dependsOn?, terminal? }`; a terminal slice is neither counted nor a link, an unknown dependency is ignored
++ * and a cycle (the validator's SQ-DEP-CYCLE error) only has to terminate. Pure.
++ */
++export function sliceSerialDepth(slices) {
++  const live = new Map(slices.filter((entry) => entry.terminal !== true).map((entry) => [entry.id, entry]));
++  const earlier = (left, right) => {
++    for (let index = 0; index < Math.min(left.length, right.length); index += 1) if (left[index] !== right[index]) return left[index] < right[index];
++    return false;
++  };
++  const better = (candidate, best) => candidate.length > best.length || (candidate.length === best.length && earlier(candidate, best));
++  const memo = new Map();
++  const visiting = new Set();
++  const chainTo = (id) => {
++    if (memo.has(id)) return memo.get(id);
++    if (visiting.has(id)) return [];
++    visiting.add(id);
++    let best = [];
++    for (const dependency of live.get(id).dependsOn ?? []) {
++      if (!live.has(dependency)) continue;
++      const candidate = chainTo(dependency);
++      if (better(candidate, best)) best = candidate;
++    }
++    visiting.delete(id);
++    const chain = [...best, id];
++    memo.set(id, chain);
++    return chain;
++  };
++  let criticalPath = [];
++  for (const id of [...live.keys()].sort()) {
++    const chain = chainTo(id);
++    if (better(chain, criticalPath)) criticalPath = chain;
++  }
++  return { depth: criticalPath.length, criticalPath };
++}
++
+ /** Same value as fanout-ledger.mjs `DEFAULT_STALE_AFTER_MINUTES` (pinned by a test). */
+ export const DEFAULT_STALE_AFTER_MINUTES = 20;
+ 
+diff --git a/plugins/pipeline-core/lib/slice-queue.mjs b/plugins/pipeline-core/lib/slice-queue.mjs
+index b01eda862..77da10d56 100644
+--- a/plugins/pipeline-core/lib/slice-queue.mjs
++++ b/plugins/pipeline-core/lib/slice-queue.mjs
+@@ -4,9 +4,9 @@ import { readFileSync, statSync } from "node:fs";
+ import { readGovernedItemIntegrationReadiness } from "./native-goldfish-host-state.mjs";
+ import { validateItemDeliveryBriefing } from "./native-goldfish-host-return.mjs";
+ import { isSafeTaskId, isTerminalOutcome } from "./dispatch-record.mjs";
+-import { CANCEL_CLASSES, COMMIT_MODES, CONTROL_CHARS, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_KEYS, DEFAULT_MAX_ATTEMPTS, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, FEATURE, GLOB_CHARS, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ISO_UTC, ITEM_QUEUE_SCHEMA, LIMIT_KEYS, LOAD_CLASSES, MAX_QUEUE_BYTES, MAX_SCOPE_LENGTH, MINUTE_MS, SLICE_KEYS, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, TEST_LOOKING, TOP_KEYS, UNCLASSIFIED_CANCEL, bracketsClosed, checkCancelClass, classEnd, expandBraces, foldsCase, isLine, isObject, isSliceId, parseTime, resolveNow, toIdList, validRedProof } from "./slice-queue-support.mjs";
++import { CANCEL_CLASSES, COMMIT_MODES, CONTROL_CHARS, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_KEYS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, FEATURE, GLOB_CHARS, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ISO_UTC, ITEM_QUEUE_SCHEMA, LIMIT_KEYS, LOAD_CLASSES, MAX_QUEUE_BYTES, MAX_SCOPE_LENGTH, MINUTE_MS, SLICE_KEYS, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, TEST_LOOKING, TOP_KEYS, UNCLASSIFIED_CANCEL, bracketsClosed, checkCancelClass, classEnd, expandBraces, foldsCase, isLine, isObject, isSliceId, parseTime, resolveNow, toIdList, validRedProof, sliceSerialDepth } from "./slice-queue-support.mjs";
+ 
+-export { CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMIT_MODES, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_MAX_ATTEMPTS, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ITEM_QUEUE_SCHEMA, LOAD_CLASSES, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, UNCLASSIFIED_CANCEL, checkCancelClass, validRedProof } from "./slice-queue-support.mjs";
++export { CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMIT_MODES, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ITEM_QUEUE_SCHEMA, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, UNCLASSIFIED_CANCEL, checkCancelClass, sliceSerialDepth, validRedProof } from "./slice-queue-support.mjs";
+ 
+ function normalizeAlternative(alt) {
+   if (alt.trim() === "") return { error: "scope has an empty alternative" };
+@@ -297,7 +297,7 @@ export function protectedFlag(slice, options = {}) {
+ 
+ /**
+  * Validates a parsed queue (design 3.5). Options: `platform`, `terminalIds`,
+- * `protectedPatterns`, `protectedPaths`, `sharedSurfaces`, `criticalPathPatterns`.
++ * `protectedPatterns`, `protectedPaths`, `sharedSurfaces`, `criticalPathPatterns`, `maxSerialDepth` (the SQ-SERIAL-DEPTH warning threshold, default 3).
+  * Returns `{ ok, errors, warnings, queue }`; `queue` is the normalized form when `ok`.
+  * Every error/warning is `{ code, message, sliceId?, slices?, ... }`.
+  */
+@@ -566,7 +566,7 @@ export function validateSliceQueue(input, options = {}) {
+   for (const [a, b] of unorderedPairs(active)) {
+     const hit = findOverlap(a.compiled, b.compiled);
+     if (hit !== null) {
+-      err("SQ-OVERLAP", `un-ordered slices ${a.id} and ${b.id} overlap (${hit.left} / ${hit.right}); order them with dependsOn or split the scope`, { slices: [a.id, b.id], scopes: [hit.left, hit.right] });
++      err("SQ-OVERLAP", `un-ordered slices ${a.id} and ${b.id} overlap (${hit.left} / ${hit.right}); bundle them into one slice (they write the same file), or order them with dependsOn when one really has to follow the other`, { slices: [a.id, b.id], scopes: [hit.left, hit.right] });
+     } else if (!foldsCase(platform)) {
+       const folded = findOverlap(a.compiledFolded, b.compiledFolded);
+       if (folded !== null) warn("SQ-WARN-CASEFOLD", `slices ${a.id} and ${b.id} are disjoint here but collide where paths fold case (${folded.left} / ${folded.right})`, { slices: [a.id, b.id], scopes: [folded.left, folded.right] });
+@@ -598,7 +598,7 @@ export function validateSliceQueue(input, options = {}) {
+     entry.protectedMatches = flag.matches;
+   }
+   for (const [a, b] of unorderedPairs(active.filter((entry) => entry.protected))) {
+-    err("SQ-PROTECTED", `protected slices ${a.id} and ${b.id} are un-ordered; bundle them into one package or sequence them with dependsOn`, { slices: [a.id, b.id] });
++    err("SQ-PROTECTED", `protected slices ${a.id} and ${b.id} are un-ordered; bundle them into one slice, or sequence them with dependsOn`, { slices: [a.id, b.id] });
+   }
+   // ---- SQ-COMMIT
+   for (const [a, b] of unorderedPairs(active.filter((entry) => entry.commitMode === "self-commit"))) {
+@@ -623,6 +623,12 @@ export function validateSliceQueue(input, options = {}) {
+       err("SQ-TIER", `slice ${entry.id} touches ${touched.canonical} (hook/guard/security/architecture) and needs a critic follow-up slice that depends on it`, { sliceId: entry.id, scope: touched.canonical });
+     }
+   }
++  // ---- SQ-SERIAL-DEPTH (C68 D17): a WARNING only, so no live queue strands; `slice-queue.mjs add` is the one place that refuses a deeper queue
++  const serialCap = Number.isSafeInteger(options.maxSerialDepth) && options.maxSerialDepth >= 1 ? options.maxSerialDepth : DEFAULT_MAX_SERIAL_DEPTH;
++  const serial = sliceSerialDepth(entries);
++  if (serial.depth > serialCap) {
++    warn("SQ-SERIAL-DEPTH", `the queue runs ${serial.depth} slices one after the other (cap ${serialCap}): ${serial.criticalPath.join(" -> ")}; repair: bundle slices of this chain that write the same file into one slice, or, when the chain is a real provider-before-consumer order, raise the cap with add --max-serial-depth <n>`, { serialDepth: serial.depth, maxSerialDepth: serialCap, criticalPath: serial.criticalPath });
++  }
+   // ---- warnings (non-terminal slices only)
+   for (const entry of active) {
+     if (entry.estimatedToolCalls !== null && entry.estimatedToolCalls > 40) warn("SQ-WARN-TOOLCALLS", `slice ${entry.id} estimates ${entry.estimatedToolCalls} tool calls (> 40, near the ~50-call cliff)`, { sliceId: entry.id });
+diff --git a/plugins/pipeline-core/lib/slice-queue.test.mjs b/plugins/pipeline-core/lib/slice-queue.test.mjs
+index 0d836e001..f7a756a18 100644
+--- a/plugins/pipeline-core/lib/slice-queue.test.mjs
++++ b/plugins/pipeline-core/lib/slice-queue.test.mjs
+@@ -22,6 +22,7 @@ import {
+   scopesOverlap,
+   validateSliceQueue,
+ } from "./slice-queue.mjs";
++import * as queueLib from "./slice-queue.mjs";
+ import { registerTestCaseCompletion } from "./test-case-completion.mjs";
+ 
+ const NOW = Date.parse("2026-10-05T12:00:00.000Z");
+@@ -751,7 +752,58 @@ check("D75 cancel class: readyAndLive reports the class of a cancelled slice, `u
+   assert.equal(result.counts.cancelled, 2);
+ });
+ 
+-assert.equal(cases.length, 40,"the complete slice-queue corpus must be registered before execution begins");
++// C68 D17: the serial depth of a queue is the longest dependsOn chain over non-terminal slices; the library only WARNS about it
++// (SQ-SERIAL-DEPTH), the `add` verb of the CLI is the one place that refuses.
++const chain = (...ids) => ids.map((id, index) => slice(id, [`lib/${id.toLowerCase()}.mjs`], index === 0 ? {} : { dependsOn: [ids[index - 1]] }));
++check("SQ-SERIAL-DEPTH: a chain over the cap is a WARNING naming the chain and never an error; the cap, terminal slices and an option decide", () => {
++  assert.equal(queueLib.DEFAULT_MAX_SERIAL_DEPTH, 3);
++  const three = validate(chain("A", "B", "C"));
++  assert.equal(three.ok, true);
++  assert.equal(codes(three.warnings).includes("SQ-SERIAL-DEPTH"), false, "depth 3 is at the cap");
++  const four = validate(chain("A", "B", "C", "D"));
++  assert.equal(four.ok, true, JSON.stringify(four.errors));
++  const warning = four.warnings.find((entry) => entry.code === "SQ-SERIAL-DEPTH");
++  assert.ok(warning, JSON.stringify(four.warnings));
++  assert.equal(warning.serialDepth, 4);
++  assert.deepEqual(warning.criticalPath, ["A", "B", "C", "D"]);
++  assert.match(warning.message, /A -> B -> C -> D/u);
++  assert.match(warning.message, /bundl/iu, "the first repair is bundling slices that share a file");
++  assert.equal(codes(validate(chain("A", "B", "C", "D"), {}, { ...LINUX, maxSerialDepth: 4 }).warnings).includes("SQ-SERIAL-DEPTH"), false, "an explicit cap raises the threshold");
++  const terminal = validateSliceQueue(queue(chain("A", "B", "C", "D")), { ...LINUX, terminalIds: ["A"] });
++  assert.equal(codes(terminal.warnings).includes("SQ-SERIAL-DEPTH"), false, "a done slice no longer counts");
++  const cancelled = validate([slice("A", ["lib/a.mjs"], { state: "cancelled", holdReason: "x", cancelClass: "superseded" }), ...chain("B", "C", "D"), slice("E", ["lib/e.mjs"], { dependsOn: ["D"] })]);
++  assert.equal(cancelled.ok, true, JSON.stringify(cancelled.errors));
++  assert.equal(cancelled.warnings.find((entry) => entry.code === "SQ-SERIAL-DEPTH")?.serialDepth, 4);
++  // a queue read by readyAndLive carries the same warning and stays usable
++  const read = readyAndLive({ queue: queue(chain("A", "B", "C", "D")), now: NOW }, LINUX);
++  assert.equal(read.valid, true);
++  assert.equal(codes(read.warnings).includes("SQ-SERIAL-DEPTH"), true);
++});
++
++check("sliceSerialDepth: longest chain in slices, deterministic tie-break, terminal slices skipped, a cycle or unknown dependency never loops or throws", () => {
++  const depth = queueLib.sliceSerialDepth;
++  assert.deepEqual(depth([]), { depth: 0, criticalPath: [] });
++  assert.deepEqual(depth([{ id: "a", dependsOn: [] }, { id: "b", dependsOn: [] }]), { depth: 1, criticalPath: ["a"] });
++  const diamond = [{ id: "top", dependsOn: ["right", "left"] }, { id: "left", dependsOn: ["base"] }, { id: "right", dependsOn: ["base"] }, { id: "base", dependsOn: [] }];
++  assert.deepEqual(depth(diamond), { depth: 3, criticalPath: ["base", "left", "top"] }, "two equal chains: the lexicographically first one");
++  assert.deepEqual(depth([{ id: "a", dependsOn: [] }, { id: "b", dependsOn: ["a"], terminal: true }, { id: "c", dependsOn: ["b"] }]), { depth: 1, criticalPath: ["a"] }, "a terminal slice is neither counted nor a link");
++  assert.equal(depth([{ id: "a", dependsOn: ["b"] }, { id: "b", dependsOn: ["a"] }]).depth >= 1, true, "a cycle is the validator's error; the helper only has to terminate");
++  assert.equal(depth([{ id: "a", dependsOn: ["ghost"] }]).depth, 1);
++});
++
++check("SQ-OVERLAP and SQ-PROTECTED name bundling into one slice as the first repair and dependsOn as the second, codes unchanged", () => {
++  const overlap = validate([slice("A", ["lib/x.mjs"]), slice("B", ["lib/x.mjs"])]);
++  const hit = overlap.errors.find((entry) => entry.code === "SQ-OVERLAP");
++  assert.ok(hit, JSON.stringify(overlap.errors));
++  assert.match(hit.message, /un-ordered slices A and B overlap/u);
++  assert.ok(hit.message.search(/bundl/iu) !== -1 && hit.message.search(/bundl/iu) < hit.message.indexOf("dependsOn"), hit.message);
++  const guarded = validateSliceQueue(queue([slice("P", ["harness/verify-suites.json"]), slice("Q", ["templates/prompts/agent-obligations.md"])]), { ...LINUX, protectedPatterns: ["harness/verify-suites\\.json$", "templates/prompts/agent-obligations\\.md$"] });
++  const protectedHit = guarded.errors.find((entry) => entry.code === "SQ-PROTECTED");
++  assert.ok(protectedHit, JSON.stringify(guarded.errors));
++  assert.ok(protectedHit.message.search(/bundl/iu) !== -1 && protectedHit.message.search(/bundl/iu) < protectedHit.message.indexOf("dependsOn"), protectedHit.message);
++});
++
++assert.equal(cases.length, 43,"the complete slice-queue corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/module-slice-proposal.mjs b/plugins/pipeline-core/scripts/module-slice-proposal.mjs
+index 260f562a2..de62451b4 100644
+--- a/plugins/pipeline-core/scripts/module-slice-proposal.mjs
++++ b/plugins/pipeline-core/scripts/module-slice-proposal.mjs
+@@ -3,21 +3,26 @@
+ /**
+  * Slices follow modules (candidate 19, M1.4): print the slice-queue proposal for the modules of an approved architecture design.
+  *
+- *   module-slice-proposal.mjs --prd <repository-relative PRD path> [--root <dir>]
++ *   module-slice-proposal.mjs --prd <repository-relative PRD path> [--root <dir>] [--max-serial-depth <1-16>]
+  *
+  * Read-only: it parses the `pipeline-architecture-design` block of the PRD with the same parser the design approval uses, cuts one
+- * slice per module (lib/module-slice-proposal.mjs) and prints ONE JSON document. It never writes a queue and never dispatches.
++ * slice per module (modules that write the same path are bundled into one slice; lib/module-slice-proposal.mjs) and prints ONE JSON
++ * document: `serialDepth` and `criticalPath` first, then the waves, slices and `addCommands`. It never writes a queue and never dispatches.
+  * Run the printed `addCommands` as `slice-queue.mjs <argv> --queue <path>` (the first with `--init-feature <feature>` when the queue
+  * does not exist yet); the queue library validates every add. Exit 0 proposal, 2 usage, 3 design or proposal refused.
++ *
++ * C68 D17: a plan deeper than the cap (3 by default) is refused with exit 3 and MSP-SERIAL-DEPTH-EXCEEDED, names the chain and prints no
++ * add commands; the repair is first bundling modules of the chain in the PRD design block, second `--max-serial-depth <n>` for a real
++ * provider-before-consumer order.
+  */
+ import { resolve } from "node:path";
+ 
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { readPrdModules } from "../lib/module-dispatch-scope.mjs";
+-import { MODULE_SLICE_PROPOSAL_SCHEMA, proposeSlicesFromModules } from "../lib/module-slice-proposal.mjs";
++import { DEFAULT_MAX_SERIAL_DEPTH, MAX_SERIAL_DEPTH_LIMIT, MODULE_SLICE_PROPOSAL_SCHEMA, proposeSlicesFromModules } from "../lib/module-slice-proposal.mjs";
+ 
+ export const EXIT = Object.freeze({ OK: 0, USAGE: 2, REFUSED: 3 });
+-const USAGE = "usage: module-slice-proposal.mjs --prd <repository-relative path> [--root <dir>]";
++const USAGE = `usage: module-slice-proposal.mjs --prd <repository-relative path> [--root <dir>] [--max-serial-depth <1-${MAX_SERIAL_DEPTH_LIMIT}>]`;
+ 
+ function usage(reason) { return { exit: EXIT.USAGE, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: "MSP-USAGE", reason, usage: USAGE } }; }
+ 
+@@ -26,12 +31,14 @@ export function run(argv, cwd = process.cwd()) {
+   for (let index = 0; index < argv.length; index += 2) {
+     const name = argv[index];
+     const value = argv[index + 1];
+-    if (!["--prd", "--root"].includes(name)) return usage(`unknown argument ${String(name).slice(0, 40)}`);
++    if (!["--prd", "--root", "--max-serial-depth"].includes(name)) return usage(`unknown argument ${String(name).slice(0, 40)}`);
+     if (typeof value !== "string" || value.startsWith("--")) return usage(`${name} needs a value`);
+     if (Object.hasOwn(flags, name)) return usage(`${name} given twice`);
+     flags[name] = value;
+   }
+   if (flags["--prd"] === undefined) return usage("--prd is required");
++  const cap = flags["--max-serial-depth"] === undefined ? DEFAULT_MAX_SERIAL_DEPTH : Number(flags["--max-serial-depth"]);
++  if (!/^\d{1,2}$/u.test(flags["--max-serial-depth"] ?? "1") || cap < 1 || cap > MAX_SERIAL_DEPTH_LIMIT) return usage(`--max-serial-depth must be an integer from 1 to ${MAX_SERIAL_DEPTH_LIMIT}`);
+   const root = resolve(cwd, flags["--root"] ?? ".");
+   // M1.4: the briefing tool reads the modules through this same function (lib/module-dispatch-scope.mjs), so both tools see one cut.
+   const read = readPrdModules(root, flags["--prd"]);
+@@ -40,6 +47,10 @@ export function run(argv, cwd = process.cwd()) {
+     return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: read.code, reason: "the architecture design of the PRD is not valid; the proposal needs the approved design package", ...(typeof read.field === "string" ? { field: read.field } : {}) } };
+   }
+   const proposal = proposeSlicesFromModules(read.modules);
++  if (proposal.ok && proposal.serialDepth > cap) {
++    const chain = proposal.criticalPath.join(" -> ");
++    return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: "MSP-SERIAL-DEPTH-EXCEEDED", reason: `the plan runs ${proposal.serialDepth} slices one after the other (cap ${cap}): ${chain}`, serialDepth: proposal.serialDepth, maxSerialDepth: cap, criticalPath: proposal.criticalPath, repair: `first, bundle modules on this chain in the PRD design block (modules that write the same file are one slice); second, when the chain is a real provider-before-consumer order, run this again with --max-serial-depth ${proposal.serialDepth} (1 to ${MAX_SERIAL_DEPTH_LIMIT})` } };
++  }
+   return { exit: proposal.ok ? EXIT.OK : EXIT.REFUSED, output: proposal };
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/slice-queue.mjs b/plugins/pipeline-core/scripts/slice-queue.mjs
+index cdfc9f804..de269d58f 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.mjs
+@@ -13,6 +13,10 @@
+  *     command; `serialized` = ready slices that must wait, each with the planner's reason code; `waiting` = slices blocked by
+  *     a dependency or a live slice; `instruction` = what to do next. Dispatch the whole wave in one turn; serializing a member
+  *     is a recorded deviation: `defer <id> --reason "<why>"`. It writes nothing and reuses lib/parallel-dispatch-planner.mjs.
++ *     The receipt also names `serialDepth` (the longest dependsOn chain over the slices that are not done or cancelled) and one `criticalPath`.
++ *   add ... [--max-serial-depth <n>] (C68 D17): refuses (exit 3, SQ-SERIAL-DEPTH) a new slice that raises the queue's serial depth above 3, naming
++ *     the chain; bundling slices that write the same file into one slice is the first repair, `--max-serial-depth <n>` (1 to 16) the second, for a
++ *     real provider-before-consumer order. Every other path (validate, load, depend, import, the guards) only WARNS with the same code.
+  *   cancel <id> --reason "<why>" --class <budget|wrong-premise|review-defect|integrated-elsewhere|superseded> [--started]
+  *     (D75: the class is required; `report` counts cancelled slices per class under queue.cancelClasses)
+  *
+@@ -52,7 +56,7 @@ import { resolveModelRoleHostSessionIdentity } from "../lib/model-role-host-iden
+ import { sessionAuthorityRepairCommand } from "./session-authority-repair.mjs";
+ import { retireDispatchMember } from "../lib/routine-repair.mjs";
+ import { appendEvent, FANOUT_FINISH_HOWS, FanoutLedgerError, liveSlices, readEvents } from "../lib/fanout-ledger.mjs";
+-import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, loadSliceQueue, LOAD_CLASSES, readyAndLive, scopesOverlap, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_TIERS, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
++import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, DEFAULT_MAX_SERIAL_DEPTH, loadSliceQueue, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, readyAndLive, scopesOverlap, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_TIERS, sliceSerialDepth, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
+ import { PARALLEL_DISPATCH_BLOCKED_CODES, PARALLEL_DISPATCH_INPUT_SCHEMA, planParallelDispatch } from "../lib/parallel-dispatch-planner.mjs";
+ 
+ export const CLI_SCHEMA = "pipeline.slice-queue-cli.v1";
+@@ -87,7 +91,7 @@ const VERBS = {
+   wave: { positional: 0, flags: [...COMMON, ...LEDGER, "limit", "evidence-dir", "stale-after-minutes"], repeatable: [] },
+   add: {
+     positional: 0,
+-    flags: [...COMMON, "init-feature", "id", "title", "state", "hold-reason", "tier", "tier-reason", "commit-mode", "load-class", "briefing", "estimated-tool-calls", "write-scope", "read-scope", "depends-on"],
++    flags: [...COMMON, "init-feature", "id", "title", "state", "hold-reason", "tier", "tier-reason", "commit-mode", "load-class", "briefing", "estimated-tool-calls", "write-scope", "read-scope", "depends-on", "max-serial-depth"],
+     repeatable: ["write-scope", "read-scope", "depends-on"],
+   },
+   defer: { positional: 1, flags: [...COMMON, ...LEDGER, "reason"], repeatable: [] },
+@@ -228,10 +232,11 @@ function writeQueueAtomicBytes(path, queue) {
+   }
+ }
+ 
+-/** Validates the mutated raw queue; refuses (exit 3) without writing when it is not valid. */
+-function commit(path, mutated, extra) {
++/** Validates the mutated raw queue; refuses (exit 3) without writing when it is not valid. `beforeWrite(validation)` may refuse too (only `add` does, on serial depth). */
++function commit(path, mutated, extra, beforeWrite = undefined) {
+   const validation = validateSliceQueue(mutated, { platform: process.platform });
+   if (!validation.ok) throw new CliError(validation.errors[0].code, EXIT.INVALID, "the change would make the queue invalid; nothing was written", { errors: validation.errors, warnings: validation.warnings });
++  beforeWrite?.(validation);
+   writeQueueAtomic(path, mutated);
+   return { warnings: validation.warnings, ...extra };
+ }
+@@ -438,10 +443,14 @@ function verbWave({ flags }) {
+   const rows = status.ready.map((id) => ({ ...summaries.get(id), writeScope: stored.get(id).writeScope, protected: summaries.get(id).protected === true, briefingRef: summaries.get(id).briefingRef ?? null }));
+   const { wave, serialized } = planWave(rows, { limit });
+   const empty = wave.length === 0;
++  // C68 D17: the planner's own receipt sees only the ready rows (no dependencies), so the queue's chain is measured here, over the slices that are not done or cancelled.
++  const { depth: serialDepth, criticalPath } = sliceSerialDepth(status.slices.map((entry) => ({ id: entry.id, dependsOn: stored.get(entry.id).dependsOn ?? [], terminal: entry.status === "done" || entry.status === "cancelled" })));
+   return {
+     waveSchema: WAVE_SCHEMA,
+     wave,
+     serialized,
++    serialDepth,
++    criticalPath,
+     waiting: status.blocked,
+     reason: empty ? { code: "SQW-NO-READY", text: `no ready slice (${status.counts.live} live, ${status.counts.blocked} waiting on a dependency or a live scope, ${status.counts.held} held, ${status.counts.done} done)` } : null,
+     instruction: empty
+@@ -492,8 +501,19 @@ function verbAdd({ flags }) {
+   for (const [name, allowed, value] of [["tier", SLICE_TIERS, entry.tier], ["commit-mode", COMMIT_MODES, entry.commitMode], ["load-class", LOAD_CLASSES, entry.loadClass]]) {
+     if (!allowed.includes(value)) throw usage(`add: --${name} must be one of ${allowed.join("|")}`);
+   }
++  // C68 D17: the one refusal on serial depth. Loading, validating and every other verb only warn (SQ-SERIAL-DEPTH in the library).
++  const cap = flags["max-serial-depth"] === undefined ? DEFAULT_MAX_SERIAL_DEPTH : Number(flags["max-serial-depth"]);
++  if (!Number.isInteger(cap) || cap < 1 || cap > MAX_SERIAL_DEPTH_LIMIT) throw usage(`add: --max-serial-depth must be an integer from 1 to ${MAX_SERIAL_DEPTH_LIMIT}`);
++  const depthBefore = sliceSerialDepth(loaded?.queue?.slices ?? []).depth;
+   raw.slices.push(entry);
+-  return commit(path, raw, { added: id, created: loaded === null });
++  return commit(path, raw, { added: id, created: loaded === null }, (validation) => {
++    const { depth, criticalPath } = sliceSerialDepth(validation.queue.slices);
++    if (depth <= cap || depth <= depthBefore) return;
++    throw new CliError("SQ-SERIAL-DEPTH", EXIT.INVALID, `adding ${id} makes the queue run ${depth} slices one after the other (cap ${cap}): ${criticalPath.join(" -> ")}; nothing was written`, {
++      serialDepth: depth, maxSerialDepth: cap, criticalPath,
++      repair: `first bundle the slices of this chain that write the same file into one slice (one add with the union of their write scopes); when the chain is a real provider-before-consumer order, add ${id} again with --max-serial-depth ${depth}`,
++    });
++  });
+ }
+ 
+ function declare(verb, { positional, flags }, state, holdReason, kind) {
+@@ -694,6 +714,7 @@ const SLICE_QUEUE_HELP = `Usage: slice-queue.mjs <verb> [<id> [<dep>]] [--queue
+ 
+ Verbs: validate | import | next | wave | add | defer | hold | depend | cancel | pause | reap | finish | report
+   wave [--limit N] [--session <id>]    Print the read-only parallel wave of ready slices (pipeline.slice-queue-wave.v1).
++  add ... [--max-serial-depth <n>]     Refuses a slice that raises the queue's serial depth above 3; --max-serial-depth (1 to 16) raises the cap for that add.
+   defer <id> --reason "<why>"          Record a serial deviation for a ready slice.
+   cancel <id> --reason "<why>" --class <budget|wrong-premise|review-defect|integrated-elsewhere|superseded> [--started]
+ `;
+diff --git a/plugins/pipeline-core/scripts/slice-queue.test.mjs b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+index 6a2cd5e6c..2c90d0755 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.test.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+@@ -517,7 +517,79 @@ check("usage: the verb list, the script header and the help text of the usage er
+   assert.match(header, /pipeline\.slice-queue-wave\.v1/u);
+ });
+ 
+-assert.equal(cases.length, 30, "the complete CLI corpus must be registered before execution begins");
++// C68 D17: slices that share a written file are one slice, and the serial depth of the queue is capped at `add` time only.
++const addArgs = (id, scope, dependsOn) => ["add", "--queue", REL, "--id", id, "--title", `slice ${id}`, "--write-scope", scope, ...(dependsOn === undefined ? [] : ["--depends-on", dependsOn])];
++
++check("add: a slice that would raise the serial depth above 3 is refused SQ-SERIAL-DEPTH naming the chain, the flag and bundling; --max-serial-depth raises the cap", () => {
++  const dir = sandbox();
++  assert.equal(cli(dir, [...addArgs("A", "a.mjs"), "--init-feature", "demo"]).status, 0);
++  assert.equal(cli(dir, addArgs("B", "b.mjs", "A")).status, 0);
++  assert.equal(cli(dir, addArgs("C", "c.mjs", "B")).status, 0, "depth 3 is at the cap");
++  const path = join(dir, ...REL.split("/"));
++  const before = readFileSync(path);
++  const refused = cli(dir, addArgs("D", "d.mjs", "C"));
++  assert.equal(refused.status, 3, refused.stdout + refused.stderr);
++  assert.equal(refused.json.ok, false);
++  assert.equal(refused.json.code, "SQ-SERIAL-DEPTH");
++  const text = JSON.stringify(refused.json);
++  assert.match(text, /A -> B -> C -> D/u);
++  assert.match(text, /--max-serial-depth/u);
++  assert.ok(text.search(/bundl/iu) !== -1 && text.search(/bundl/iu) < text.indexOf("--max-serial-depth"), "bundling is the first repair");
++  assert.ok(readFileSync(path).equals(before), "a refused add leaves the queue byte for byte");
++  for (const bad of ["0", "17", "x", "2.5", "-1"]) assert.equal(cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", bad]).status, 2, bad);
++  const raised = cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", "4"]);
++  assert.equal(raised.status, 0, raised.stdout + raised.stderr);
++  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).slices.map((item) => item.id), ["A", "B", "C", "D"]);
++  assert.equal(cli(dir, [...addArgs("E", "e.mjs", "D"), "--max-serial-depth", "4"]).status, 3, "the raise is for that add only and is checked against the new depth");
++});
++
++check("an existing queue over the cap only WARNS (SQ-SERIAL-DEPTH) on validate, an unrelated add and depend; only an add that raises the depth is refused", () => {
++  const dir = sandbox();
++  const chain = ["A", "B", "C", "D", "E"].map((id, index, ids) => slice(id, [`${id.toLowerCase()}.mjs`], index === 0 ? {} : { dependsOn: [ids[index - 1]] }));
++  writeQueue(dir, [...chain, slice("X", ["x.mjs"]), slice("Y", ["y.mjs"])]);
++  const validated = cli(dir, ["validate", "--queue", REL]);
++  assert.equal(validated.status, 0, validated.stdout + validated.stderr);
++  assert.ok(codes(validated.json.warnings).includes("SQ-SERIAL-DEPTH"), JSON.stringify(validated.json.warnings));
++  const unrelated = cli(dir, addArgs("Z", "z.mjs"));
++  assert.equal(unrelated.status, 0, unrelated.stdout + unrelated.stderr);
++  assert.ok(codes(unrelated.json.warnings).includes("SQ-SERIAL-DEPTH"), "the warning stays visible");
++  const shallow = cli(dir, addArgs("W", "w.mjs", "X"));
++  assert.equal(shallow.status, 0, "a slice that does not raise the depth is not refused");
++  const deeper = cli(dir, addArgs("F", "f.mjs", "E"));
++  assert.equal(deeper.status, 3);
++  assert.equal(deeper.json.code, "SQ-SERIAL-DEPTH");
++  const depend = cli(dir, ["depend", "Y", "E", "--queue", REL]);
++  assert.equal(depend.status, 0, "depend extends the queue and only warns: " + depend.stdout + depend.stderr);
++  assert.ok(codes(depend.json.warnings).includes("SQ-SERIAL-DEPTH"));
++});
++
++check("wave: the receipt carries serialDepth (longest dependsOn chain over non-terminal slices) and criticalPath, and they shrink when a slice is done", () => {
++  const dir = sandbox();
++  writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"], { dependsOn: ["A"] }), slice("C", ["c.mjs"], { dependsOn: ["B"] }), slice("E", ["e.mjs"])]);
++  const before = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
++  assert.equal(before.status, 0, before.stdout + before.stderr);
++  assert.equal(before.json.serialDepth, 3);
++  assert.deepEqual(before.json.criticalPath, ["A", "B", "C"]);
++  mkdirSync(join(dir, "evidence"), { recursive: true });
++  writeFileSync(join(dir, "evidence", "dispatch-record-A.json"), `${JSON.stringify({ taskId: "A", outcome: "completed" })}\n`);
++  const after = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
++  assert.equal(after.json.serialDepth, 2);
++  assert.deepEqual(after.json.criticalPath, ["B", "C"]);
++  writeQueue(dir, [slice("H", ["h.mjs"], { state: "deferred", holdReason: "later" })]);
++  const idle = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
++  assert.equal(idle.json.serialDepth, 1, "a held slice is not terminal");
++  assert.deepEqual(idle.json.criticalPath, ["H"]);
++  writeQueue(dir, []);
++  assert.equal(cli(dir, ["wave", "--queue", REL, "--now", NOW]).json.serialDepth, 0, "an empty queue has depth 0");
++  const deep = ["P", "Q", "R", "S"].map((id, index, ids) => slice(id, [`${id.toLowerCase()}.mjs`], index === 0 ? {} : { dependsOn: [ids[index - 1]] }));
++  writeQueue(dir, deep);
++  const over = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
++  assert.equal(over.status, 0);
++  assert.equal(over.json.serialDepth, 4);
++  assert.ok(codes(over.json.warnings).includes("SQ-SERIAL-DEPTH"));
++});
++
++assert.equal(cases.length, 33, "the complete CLI corpus must be registered before execution begins");
+ process.on("exit", () => {
+   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
+ });
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/design-course.md b/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
+index 44d8ae58b..2eb4f4f48 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
+@@ -221,6 +221,10 @@ was needed; capability evidence is not an Advisor answer.
+    so `slice-queue.mjs wave` can fan out independent slices in parallel
+    worktrees and keep Critic diffs compact. Keep this as a soft design
+    guideline: never split a small single-responsibility feature artificially.
++   Modules that write the same file are one module, and the proposal bundles
++   them into one slice. Before the first dispatch read `serialDepth` from
++   `module-slice-proposal.mjs` or `slice-queue.mjs wave`: the cap is 3, and a
++   real provider-before-consumer order raises it with `--max-serial-depth <n>`.
+    Architecture Decision Records (ADRs) in draft: before `submit-plan`, author
+    a numbered ADR via `node <plugin-root>/scripts/create-adr.mjs --root <root>
+    --slug <slug> --title "<title>"` (or `--from-design` after declaring the
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+index 7e35e1616..25a3d6783 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+@@ -81,8 +81,9 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
+    Cut the dispatches along the modules of the design (`architecture/fitness-model.json`): one per module, its `ownedPaths` as the `--path` scope, so the
+    write scopes are disjoint and the dispatches can run in parallel. A single-module design leaves no parallel slice; take that back to the design
+    (the readiness question about decomposition), never split one module by file.
+-   `module-slice-proposal.mjs --prd <plan path>` prints that cut read-only: the waves from the module dependencies, the modules it serializes because
+-   their owned paths overlap, and the `slice-queue.mjs add` arguments; it writes no queue.
++   `module-slice-proposal.mjs --prd <plan path>` prints that cut read-only: the waves, `serialDepth` and `criticalPath`, the modules it bundles into one slice
++   because their owned paths overlap, and the `slice-queue.mjs add` arguments; it writes no queue. Slices that write the same file are one slice. Read `serialDepth`
++   here or from `slice-queue.mjs wave` before the first dispatch; the cap is 3, raised for a real provider-before-consumer order with `--max-serial-depth <n>`.
+    `dispatch-briefing.mjs build` and `probe` enforce it: a package that names `module` and `modulePlan` (the PRD with the design) takes its write scope from
+    the module (the exact files its owned paths hold now, warning `DBG-MODULE-SCOPE-DERIVED`), is refused with `DBG-MODULE-SCOPE-CROSSES` when a declared path
+    reaches another module, and with `DBG-MODULE-NOT-RUNNABLE` while a module it depends on has no accepted result.
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md b/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
+index 5654c5598..3e43e6fd5 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
+@@ -13,6 +13,10 @@ technically guard-enforced one; a skipped dispatch creates no refusal to
+ catch later. Fan-out is the default: with a governed queue, `slice-queue.mjs wave`
+ returns the independent ready slices to dispatch together (see "Fan-out is the
+ default" in that file); serial is a recorded deviation (`defer` with a reason).
++Slices that write the same file are one slice. Read `serialDepth` from
++`module-slice-proposal.mjs` or `slice-queue.mjs wave` before the first dispatch;
++the cap is 3, and a real provider-before-consumer order raises it with
++`--max-serial-depth <n>`.
+ When a ready wave has two or more independent slices on disjoint write scopes
+ (such as sibling domain modules after a shared foundation slice is integrated),
+ dispatch the ready wave in parallel worktrees on every runner that supports
