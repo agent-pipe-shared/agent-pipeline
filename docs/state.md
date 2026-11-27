@@ -58,6 +58,13 @@ is historical (superseded goals and counts).
   - **`browser-verifier` on Codex:** it gets a custom agent with a workspace-write sandbox. On Codex the report-only write is held by the role contract only, not by a per-call guard. That is weaker than Claude and Antigravity, and must be said so wherever the role is described.
   - **F2(a):** build the child-to-dispatch binding now, without a real Windows measurement. An unbound child still writes nothing, and rework after the first real Antigravity run is expected.
 - **Register entry (PO tile, 2026-11-27, after D14):** the split of `pipeline-core-lib` is deferred to the next version. D14 measured that all ten domain prefixes and the residue form one import cycle. A split without moving files is therefore not acyclic, and ADR-0107 Decision 3 excludes moves. ADR draft: `docs/adr/draft-library-domain-modules-after-breaking-the-import-cycles.md`. Until then the production-only ratchet guards the coupling. The re-record tile above moves with the split.
+- **Register entry (PO tile, 2026-11-27, after the runner timing benchmark):** two more items are built in C68, as wave 7, before the export. They come from the per-phase comparison in `specs/sprint-alfred-epic/plans/c68/runner-timing-2026-11-27.md` (follow-up section). The Elephant builds them autonomously.
+  - **(T1) Slice planning:**
+    - slices that share a written file are bundled into one slice;
+    - the plan's serial depth is shown before the first dispatch, and capped.
+  - **(T2) Design size budget:** the budget scales with the feature's complexity. It is never a fixed cap: a banking CRM must still be able to carry a comprehensive PRD and Spec per phase.
+    - PO wording: "die Größe [muss] auch von der Komplexität abhängig sein dürfen und müssen".
+    - The greenfield happy paths are only tests, not the measure of a normal size.
 - Wave 5 landed: D14 `5413d3602` (production-only ratchet, footer contract, map wildcard) and D15 `ad28e74d2` (Codex `browser-verifier` agent with workspace-write, the F2(a) binding).
   - Open: the native Antigravity `invoke_subagent` route arms no operation (D15, item e).
   - Open: `critic-split.mjs` and the size-budget reader do not yet understand the wildcard.
