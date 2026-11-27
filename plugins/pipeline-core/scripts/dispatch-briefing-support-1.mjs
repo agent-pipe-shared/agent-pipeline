@@ -796,11 +796,14 @@ export function budgetEnforcementFor(runner) {
 
 // C66 TC1 (T16, PO tile 2026-11-26): the start budget follows the briefed estimate: clamp(ceil(1.2 x estimate), the tier default, maxTurns - 15).
 // The tier default is the floor and maxTurns - 15 the host ceiling (a ceiling below the tier default still wins, as before); no estimate keeps min(tier default, ceiling).
-export function toolBudgetFor(agentType, maxTurns, estimatedToolCalls = undefined) {
+// C67 TO1 (T38): the input is the larger of the briefed estimate and the package's estimate floor (8 + 3 x paths + 5 x targeted checks), so a package
+// with many checks and a low estimate still starts with enough budget; the bounds above are unchanged.
+export function toolBudgetFor(agentType, maxTurns, estimatedToolCalls = undefined, floor = undefined) {
   const cap = /≤(\d+) tool uses/u.exec(dispatchBudgetLineForRole(agentType) ?? "");
   if (!cap) refuse("DBG-BUDGET-TIER", `no tool-budget tier cap is defined for ${agentType}`);
   const tierCap = Number(cap[1]);
-  const wanted = Number.isSafeInteger(estimatedToolCalls) && estimatedToolCalls > 0 ? Math.max(tierCap, Math.ceil(estimatedToolCalls * 1.2)) : tierCap;
+  const inputs = [estimatedToolCalls, floor].filter((value) => Number.isSafeInteger(value) && value > 0);
+  const wanted = inputs.length > 0 ? Math.max(tierCap, Math.ceil(Math.max(...inputs) * 1.2)) : tierCap;
   const budget = Math.min(wanted, maxTurns - 15);
   if (!Number.isSafeInteger(budget) || budget < 1) refuse("DBG-BUDGET-TIER", `${agentType} maxTurns ${maxTurns} leaves no tool budget after the 15-call reserve`);
   return { tierCap, budget, checkpoint: Math.floor(budget * 0.8) };

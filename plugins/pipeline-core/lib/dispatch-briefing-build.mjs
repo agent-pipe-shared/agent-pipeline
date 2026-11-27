@@ -258,9 +258,15 @@ export function buildBriefingPackageSkeleton(source) {
 // PF-65: a package naming more delivery files than this, with no coordinator facts, makes a bounded implementor spend its tool budget on orientation.
 export const ORIENTATION_PATH_BOUND = 6;
 
+/** The estimate floor 8 + 3 x delivery paths + 5 x targeted checks (C67 TO1, T38): the 5 calls per check are the RED run, the GREEN run, the final rerun, reading the result and one wait. */
+export function estimateFloor(pkg) {
+  return 8 + 3 * new Set(pkg.paths).size + 5 * (Array.isArray(pkg.targeted) ? pkg.targeted.length : 0);
+}
+
 /**
  * Advisory (never blocking) findings about a valid package, as {code, message} warnings: an orientation-heavy delivery
- * without facts, then an estimate below the floor. The floor 8 + 3 x paths is an uncalibrated heuristic until recorded runs calibrate it.
+ * without facts, then an estimate below the floor. The floor 8 + 3 x paths + 5 x targeted checks (RED run, GREEN run, final rerun, reading the
+ * result, one wait per check) is an uncalibrated heuristic until recorded runs calibrate it.
  */
 export function packageAdvisories(pkg) {
   const warnings = [];
@@ -268,9 +274,9 @@ export function packageAdvisories(pkg) {
   if (pathCount > ORIENTATION_PATH_BOUND && (pkg.facts === undefined || pkg.facts.length === 0)) {
     warnings.push({ code: "DBG-PACKAGE-ORIENTATION-HEAVY", message: `the package names ${pathCount} delivery paths, above the bound ${ORIENTATION_PATH_BOUND}, and carries no coordinator facts, so the implementor will likely spend its tool budget on orientation; repair: add "facts" (what the coordinator already established) or split the outcome` });
   }
-  const floor = 8 + 3 * pathCount;
+  const floor = estimateFloor(pkg);
   if (pkg.estimatedToolCalls === undefined || pkg.estimatedToolCalls < floor) {
-    warnings.push({ code: "DBG-PACKAGE-ESTIMATE-LOW", message: `estimatedToolCalls ${pkg.estimatedToolCalls === undefined ? "is absent" : `${pkg.estimatedToolCalls} is below the floor`}; the floor for ${pathCount} delivery path(s) is ${floor} (8 + 3 x paths); repair: set "estimatedToolCalls" to at least ${floor}` });
+    warnings.push({ code: "DBG-PACKAGE-ESTIMATE-LOW", message: `estimatedToolCalls ${pkg.estimatedToolCalls === undefined ? "is absent" : `${pkg.estimatedToolCalls} is below the floor`}; the floor for ${pathCount} delivery path(s) is ${floor} (8 + 3 x paths + 5 x targeted checks); repair: set "estimatedToolCalls" to at least ${floor}` });
   }
   return warnings;
 }
@@ -739,6 +745,7 @@ ${meta.replace("Worktree: {{WORKTREE}}.", worktreeLine(pkg.runner))}- Model just
 ${estimateLines}- Profile: standard. Closing allowance +5 for closing only.
 - Admitted read idioms (budget hygiene): prefer native Read/Grep/Glob or plain \`rg -n\` (no \`-A\`/\`-B\`/\`--glob\`, no \`head -c\`, no \`;\`/\`&&\` chains) so grammar refusals do not spend tool budget.
 - Never end a turn voluntarily while budget remains and work is unfinished; never background a job and end the turn before holding its result.
+- Suites stay in the foreground (C67 TO1): every targeted suite runs in the foreground with the bounded capture form's timeout; a suite already started is never moved to the background; the Goldfish does not hand back while a suite it started is still running; at a budget checkpoint it first finishes or stops the running suite and records its result.
 - Critic is a batch gate, not an item-completion gate: report \`targeted delivery: green|blocked\`; batch review and acceptance stay pending.${pkg.parallelCorrection === true ? "\n- Parallel module correction (ADR-0114): this slice owns findings local to one architecture-separated module; trigger a stop condition rather than crossing into another module." : ""}
 `;
   if ((body.match(GENERATOR_MARKER_ANY) ?? []).length !== 0) {

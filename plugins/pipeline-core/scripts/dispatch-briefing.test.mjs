@@ -2085,26 +2085,64 @@ test("PF-65 more than 6 delivery paths without facts warn DBG-PACKAGE-ORIENTATIO
   assert.equal(pf65Codes(runDispatchBriefing(atBound.argv, depsOf(atBound.fx))).includes("DBG-PACKAGE-ORIENTATION-HEAVY"), false);
 });
 
-test("PF-65 an estimate absent or below 8 + 3 x paths warns DBG-PACKAGE-ESTIMATE-LOW naming the floor; at or above it no warning", async () => {
+test("PF-65 / C67 TO1 an estimate absent or below 8 + 3 x paths + 5 x targeted checks warns DBG-PACKAGE-ESTIMATE-LOW naming the floor; at or above it no warning", async () => {
   const { runDispatchBriefing } = await lib();
+  // the fixture names one delivery path and one targeted check: floor 8 + 3 + 5 = 16
   const absent = packageFixture();
   const absentResult = runDispatchBriefing(absent.argv, depsOf(absent.fx));
   assert.equal(absentResult.ok, true, JSON.stringify(absentResult));
   const warning = absentResult.warnings.find((entry) => entry.code === "DBG-PACKAGE-ESTIMATE-LOW");
   assert.ok(warning, JSON.stringify(absentResult.warnings));
-  assert.match(warning.message, /11/u);
-  const low = packageFixture({ estimatedToolCalls: 10 });
+  assert.match(warning.message, /16/u);
+  assert.match(warning.message, /5 x targeted checks/u);
+  const low = packageFixture({ estimatedToolCalls: 15 });
   const lowResult = runDispatchBriefing(low.argv, depsOf(low.fx));
   assert.equal(lowResult.ok, true, JSON.stringify(lowResult));
   assert.ok(pf65Codes(lowResult).includes("DBG-PACKAGE-ESTIMATE-LOW"));
-  const atFloor = packageFixture({ estimatedToolCalls: 11 });
+  const atFloor = packageFixture({ estimatedToolCalls: 16 });
   assert.equal(pf65Codes(runDispatchBriefing(atFloor.argv, depsOf(atFloor.fx))).includes("DBG-PACKAGE-ESTIMATE-LOW"), false);
-  const wide = packageFixture({ ...pf65Paths(4), estimatedToolCalls: 19 });
+  const wide = packageFixture({ ...pf65Paths(4), estimatedToolCalls: 24 });
   const wideResult = runDispatchBriefing(wide.argv, depsOf(wide.fx));
   assert.ok(pf65Codes(wideResult).includes("DBG-PACKAGE-ESTIMATE-LOW"));
-  assert.match(wideResult.warnings.find((entry) => entry.code === "DBG-PACKAGE-ESTIMATE-LOW").message, /20/u);
-  const wideOk = packageFixture({ ...pf65Paths(4), estimatedToolCalls: 20 });
+  assert.match(wideResult.warnings.find((entry) => entry.code === "DBG-PACKAGE-ESTIMATE-LOW").message, /25/u);
+  const wideOk = packageFixture({ ...pf65Paths(4), estimatedToolCalls: 25 });
   assert.equal(pf65Codes(runDispatchBriefing(wideOk.argv, depsOf(wideOk.fx))).includes("DBG-PACKAGE-ESTIMATE-LOW"), false);
+});
+
+test("C67 TO1 T38 (a): the estimate floor is 8 + 3 x paths + 5 x targeted checks, for 0, 1 and 4 targeted checks", async () => {
+  const { packageAdvisories } = await buildLib();
+  const floorOf = (targeted) => {
+    const warning = packageAdvisories({ paths: ["a.mjs"], targeted, estimatedToolCalls: 1 }).find((entry) => entry.code === "DBG-PACKAGE-ESTIMATE-LOW");
+    assert.ok(warning);
+    return Number(/floor for \d+ delivery path\(s\) is (\d+)/u.exec(warning.message)[1]);
+  };
+  assert.equal(floorOf([]), 11, "no targeted check: 8 + 3");
+  assert.equal(floorOf(["c1"]), 16);
+  assert.equal(floorOf(["c1", "c2", "c3", "c4"]), 31, "8 + 3 + 20");
+  assert.equal(packageAdvisories({ paths: ["a.mjs"], targeted: ["c1", "c2", "c3", "c4"], estimatedToolCalls: 31 }).some((entry) => entry.code === "DBG-PACKAGE-ESTIMATE-LOW"), false);
+});
+
+test("C67 TO1 T38 (b): toolBudgetFor takes the larger of the estimate and the floor, inside the T16 bounds", async () => {
+  const { toolBudgetFor } = await import("./dispatch-briefing-support-1.mjs");
+  assert.equal(toolBudgetFor("goldfish-deep", 400, 100, 200).budget, 240, "floor 200 above estimate 100: ceil(1.2 x 200)");
+  assert.equal(toolBudgetFor("goldfish-deep", 400, 300, 200).budget, 360, "an estimate above the floor stays the input");
+  assert.equal(toolBudgetFor("goldfish-implementor", 400, 10, 100).budget, 120, "a low estimate with many checks starts at the floor-derived budget");
+  assert.equal(toolBudgetFor("goldfish-implementor", 400, undefined, 100).budget, 120, "no estimate: the floor alone");
+  assert.equal(toolBudgetFor("goldfish-implementor", 400, 10, 20).budget, toolBudgetFor("goldfish-implementor", 400).budget, "a small floor never lowers the tier default");
+  assert.equal(toolBudgetFor("goldfish-deep", 400, 10, 1000).budget, 385, "the host ceiling maxTurns - 15 stays the limit");
+  assert.equal(toolBudgetFor("goldfish-deep", 100, 10, 50).budget, 85, "a ceiling below the tier default wins");
+});
+
+test("C67 TO1 T38 (c): the rendered briefing keeps started suites in the foreground and forbids a hand-back while one runs", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { fx, argv } = packageFixture();
+  const result = runDispatchBriefing(argv, depsOf(fx));
+  assert.equal(result.ok, true, JSON.stringify(result));
+  const text = JSON.stringify(result);
+  assert.match(text, /every targeted suite runs in the foreground with the bounded capture form's timeout/u);
+  assert.match(text, /a suite already started is never moved to the background/u);
+  assert.match(text, /does not hand back while a suite it started is still running/u);
+  assert.match(text, /at a budget checkpoint it first finishes or stops the running suite and records its result/u);
 });
 
 // --- PF-61 reader: a persisted background-Goldfish stop-failure diagnostic is surfaced as a non-blocking warning ---

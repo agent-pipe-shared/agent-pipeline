@@ -417,7 +417,11 @@ Fixed BEFORE this run — they are the contract, not negotiable during the run.
   line starting `CAPTURE-TIMEOUT` is printed.
 - Long-running suites/scans (>~60s) run in the FOREGROUND, in-turn — a backgrounded
   job has no guaranteed resumption inside a dispatch (field 6), and the budget is
-  sized for the closing ceremony, not for polling (T86).
+  sized for the closing ceremony, not for polling (T86). Every targeted suite runs in
+  the foreground with the bounded capture form's timeout; a suite already started is
+  never moved to the background; you do not hand back while a suite you started is
+  still running; at a budget checkpoint you first finish or stop the running suite
+  and record its result.
 - Test fixtures MUST mirror the real harness contract: hook-input fixtures
   include ABSOLUTE paths alongside relative ones — testing only the convenient
   relative form is the fixture-blindness failure class.
