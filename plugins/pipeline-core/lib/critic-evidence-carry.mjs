@@ -194,17 +194,19 @@ function isEvidenceIgnoreAppend(entry, ctx, featureIds) {
 /**
  * C67C-S3 (AC-108; PRD and Spec unchanged). A consumer's close attempt also commits the adapter `verify-evidence-producer.mjs --prepare` writes (the
  * committed dispatch records and pipeline state are record-only paths already). Admitted when added or modified as a regular, non-executable file whose
- * bytes are exactly the producer's own output (lib/consumer-verify.mjs CONSUMER_VERIFY_ADAPTER; a copy here, because this kernel file takes no import of a
- * write-capable module, and pinned equal to it by critic-evidence-carry.test.mjs). Any other byte, path or mode is content; a deletion is content.
+ * bytes are exactly the producer's own output (lib/consumer-verify.mjs CONSUMER_VERIFY_ADAPTER). Bound by its SHA-256, not a byte copy: this kernel file
+ * takes no import of a write-capable module, and a copied adapter text would read as a dynamic import to the kernel-closure scanner (GMWKC01).
+ * critic-evidence-carry.test.mjs pins the digest equal to the real constant. Any other byte, path or mode is content; a deletion is content.
  */
 const CONSUMER_VERIFY_ADAPTER_PATH = "project/consumer-verify.mjs";
-const PREPARED_CONSUMER_VERIFY_ADAPTER = "// Pipeline consumer Verify adapter v1\nconst [dispatcher, check, ...args] = process.argv.slice(2);\nconst { runConsumerVerifyCheck } = await import(dispatcher);\nprocess.exitCode = runConsumerVerifyCheck(check, ...args);\n";
+const PREPARED_CONSUMER_VERIFY_ADAPTER_SHA256 = "8319618a9299814bc5797be8740fce05ac7c523e13b64d2f96ea52523acf97c3";
+export const PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST = PREPARED_CONSUMER_VERIFY_ADAPTER_SHA256;
 
 function isPreparedConsumerVerifyAdapter(entry, ctx) {
   if (ctx === null || entry.path !== CONSUMER_VERIFY_ADAPTER_PATH || !["A", "M"].includes(entry.status) || entry.newMode !== "100644"
     || !REGULAR.has(entry.oldMode)) return false;
   const after = blobBytes(ctx.root, ctx.to, entry.path);
-  return after !== null && after.equals(Buffer.from(PREPARED_CONSUMER_VERIFY_ADAPTER, "utf8"));
+  return after !== null && createHash("sha256").update(after).digest("hex") === PREPARED_CONSUMER_VERIFY_ADAPTER_SHA256;
 }
 
 function offending(entries, featureIds, ctx = null) {
