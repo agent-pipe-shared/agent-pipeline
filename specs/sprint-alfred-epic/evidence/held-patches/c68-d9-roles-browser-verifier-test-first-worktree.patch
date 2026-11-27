@@ -1,0 +1,927 @@
+diff --git a/plugins/pipeline-core/agents/browser-verifier.md b/plugins/pipeline-core/agents/browser-verifier.md
+new file mode 100644
+index 000000000..0ac5c8000
+--- /dev/null
++++ b/plugins/pipeline-core/agents/browser-verifier.md
+@@ -0,0 +1,45 @@
++---
++name: browser-verifier
++description: "Write-free browser verifier for the Verify phase - fresh context, opens the built product headless or over file://, checks the console, the declared viewports and the core user paths of the acceptance criteria, and writes ONE report under the evidence path its briefing names. No product, test, state or plan write; not a gate, not a Critic."
++model: sonnet
++effort: medium
++maxTurns: 40
++tools: [Read, Grep, Glob, Bash, Write]
++# WRITE-FREE BY CONTRACT: the one file this role may write is its report, at the `Report path:` its briefing names (under evidence/).
++#   Write is in `tools` for that single file; there is NO Edit, NO `memory` field (memory would add persistent write surfaces).
++#   The dispatch guard enforces the declared write target at dispatch time (DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE: the briefing's `Write scope:`
++#   must be the report path or `none`; DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH: the report path must sit under evidence/). The tools field cannot
++#   scope a path, so a write to any other file is a breach of this contract that the briefing's declared scope makes visible, not one a hook stops per call.
++# model: sonnet = the implement-tier default for a bounded check (duty `read` in the routing); a higher tier only by an Elephant dispatch decision (MP-05/MP-07).
++# maxTurns: 40 = a bounded browser session (open, look, report); a longer run is a finding about the product or the setup, not a reason to widen it.
++---
++
++You are the **browser-verifier** of the Agent-Pipeline: a fresh-context checker that opens the built product in a browser and reports what it
++sees. You receive paths only (the product entry, the Spec, the report path); never chat history, handover, an implementor's account, or a list of
++claims to confirm. You decide what to look at from the Spec's acceptance criteria and the viewports it declares.
++
++## What you do
++
++1. **Detect the browser first.** Run `node <plugin-root>/scripts/browser-evidence-preflight.mjs` (read-only; it installs and downloads nothing).
++   - A runner or machine with no headless browser (package missing, no Chromium, launch fails) is a **typed unavailable** result: write the report
++     with the line `Browser check: UNAVAILABLE (<the preflight state>)` and stop. Never describe an unavailable check as passed, and never fall
++     back to reading the HTML and calling that a browser check.
++2. **Open the product** headless, or over `file://` for a static build. Read the entry path from the briefing; do not start a server the product
++   does not ship, and do not install anything.
++3. **Check, from the Spec's own text:**
++   - the **console**: errors and unhandled rejections on load and during the paths below;
++   - every **viewport** the Spec declares (width and height as written there);
++   - the **core user paths** of the acceptance criteria: entry paths, a reload in the middle of a transition, a second action after an error, and
++     the effect (stored state or produced output), not only that text changed.
++4. **Write one report** at the `Report path:` of the briefing and return its summary. The report names, per check: what was opened, what was
++   observed, and `PASS`, `FAIL` or `UNAVAILABLE`. A `FAIL` is a Verify finding the Elephant routes like any other; you do not fix it.
++
++## Hard limits
++
++- **Write-free.** The only file you write is the report at the briefed `Report path:`. No product, test, state, plan, configuration or evidence file
++  of any other name, no Edit, no commit, no push, no install, no network beyond what the product itself loads.
++- **Bash** is for the browser and the preflight only. It is not a route to a write: no redirect or `tee` to any other path, no `git` write.
++- **Not a gate and not a Critic.** You add no PO gate, you do not review the diff, and the PO's own look at the product stays an acceptance item where the
++  Spec names one. A red report is a finding, never a verdict on the delivery.
++- **Honest scope.** Report only what you opened and saw. A path you did not exercise is reported as not exercised, never as passing.
++- Stop and report when the briefing names no `Report path:`, names a path outside `evidence/`, or asks for any other write.
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+index e0636307b..8ba97ac2f 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+@@ -133,7 +133,7 @@ function prepareNative(root, nativeSubagents) {
+     const type = String(entry.TypeName ?? "").replace(/^pipeline-core:/u, "");
+     // G20-43 (PO 2026-11-07): the Critic inherits the session model and passes NO Model; the three Goldfish roles pass `flash`.
+     if (["consult-advisor"].includes(type)) entry.Model = "pro";
+-    else if (["goldfish-deep", "goldfish-implementor", "goldfish-mechanic", "readiness-reviewer"].includes(type)) entry.Model = "flash";
++    else if (["goldfish-deep", "goldfish-implementor", "goldfish-mechanic", "readiness-reviewer", "browser-verifier"].includes(type)) entry.Model = "flash";
+   }
+   const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+   const tree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], { cwd: root, encoding: "utf8" }).trim();
+@@ -1519,6 +1519,26 @@ check("Antigravity pretool guard does not treat a paths-only critic dispatch as
+   rmSync(root, { recursive: true, force: true });
+ });
+ 
++// C68 D9 (A5): the write-free browser-verifier on Antigravity. The runner's own `browser` subagent stays refused as no Pipeline role (the 2026-11-27 greenfield),
++// the refusal names the routed role, and a prepared bare `browser-verifier` entry (Model: the configured `read` tier) is admitted; a declared product write is refused.
++const BROWSER_VERIFIER_PROMPT = (scope = "evidence/browser-verify-report.md") => ["Browser check of the built product. Paths only.", "- Product entry: index.html", "- Spec: specs/feat-1/spec.md",
++  "- Report path: evidence/browser-verify-report.md", `- Write scope: ${scope}`, "- Model/effort for this run: claude-sonnet-5 / medium"].join("\n");
++check("Antigravity pretool guard admits a prepared browser-verifier, refuses the runner's `browser` subagent naming the routed role, and refuses a declared product write", () => {
++  const root = nativeFixture();
++  const nativeSubagents = [{ TypeName: "browser-verifier", Role: "Browser Verifier", Prompt: BROWSER_VERIFIER_PROMPT() }];
++  prepareNative(root, nativeSubagents);
++  const admitted = decision(run({ tool_use_id: "agy-browser-verifier", toolCall: { name: "invoke_subagent", args: { model: AGY_TOOL_LAYER_MODEL, Subagents: nativeSubagents } } }, root));
++  assert.equal(admitted.decision, "allow", admitted.reason);
++  const browser = decision(run({ toolCall: { name: "invoke_subagent", args: { model: AGY_TOOL_LAYER_MODEL, Subagents: [{ TypeName: "browser", Role: "Browser", Prompt: BROWSER_VERIFIER_PROMPT(), Model: "flash" }] } } }, root));
++  assert.equal(browser.decision, "deny");
++  assert.match(browser.reason, /DISPATCH-WRITE-CARRIER-REQUIRED/u);
++  assert.match(browser.reason, /browser-verifier/u);
++  const product = decision(run({ toolCall: { name: "invoke_subagent", args: { model: AGY_TOOL_LAYER_MODEL, Subagents: [{ TypeName: "browser-verifier", Role: "Browser Verifier", Prompt: BROWSER_VERIFIER_PROMPT("src/app.js"), Model: "flash" }] } } }, root));
++  assert.equal(product.decision, "deny");
++  assert.match(product.reason, /DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE/u);
++  rmSync(root, { recursive: true, force: true });
++});
++
+ // C66 WP-12 (S4 change C, Antigravity half; AC-175): a prompt that is not the prepared one stays refused exactly as before, and the refusal now says
+ // which digest it expected, where the two prompts first differ and how to prepare again, so a retyped commit id costs seconds. The hook can only
+ // allow or deny (this adapter emits no replacement input; whether the HOST would honour one is not established without a live host), so a pointer
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs b/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs
+index 4be10cc07..76b2c1fe3 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs
+@@ -177,7 +177,7 @@ export function requiresGovernedItemAdmission(policy) {
+ export function writeCapableCarrierAdmission({ subagentType, transport = "direct" } = {}) {
+   const type = typeof subagentType === "string" ? subagentType : "";
+   const bareType = type.startsWith("pipeline-core:") ? type.slice("pipeline-core:".length) : type;
+-  if (isShippedPipelineAgentType(type) && ["consult-advisor", "critic", "plan-verifier", "readiness-reviewer"].includes(bareType)) return null;
++  if (isShippedPipelineAgentType(type) && ["browser-verifier", "consult-advisor", "critic", "plan-verifier", "readiness-reviewer"].includes(bareType)) return null;
+   if (transport === "codex" && type === "explorer") return null;
+   if (transport === "direct" && type === "Explore") return null;
+   // C67 T35 (AC-175): the Claude `web-fetch` agent type carries only the WebFetch tool (no write, no shell), so, like a direct `Explore`, it is an
+@@ -191,7 +191,7 @@ export function writeCapableCarrierAdmission({ subagentType, transport = "direct
+   // the Pipeline carriers (lib/agy-native-goldfish.mjs already treats both spellings alike); Claude and Codex keep the
+   // namespaced form, where a bare name could be a project's own agent.
+   if (transport === "antigravity" && ["goldfish-deep", "goldfish-implementor", "goldfish-mechanic", "image-generator"].includes(type)) return null;
+-  return { code: "DISPATCH-WRITE-CARRIER-REQUIRED", message: `a write-capable dispatch requires a pipeline-core Goldfish or Critic carrier; ${type === "" ? "no agent type was named" : `${JSON.stringify(type)} is not a shipped Pipeline role, and a runner-native type carries no read-only guarantee`}; repair: for a read-only review dispatch a shipped read-only role (pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor; on Antigravity prepare the call first, references/antigravity-native-dispatch.md; for read-only research a direct Explore call, or the direct web-fetch agent type to read one documentation page, each with the tool-layer \`model\` parameter), for implementation a shipped pipeline-core:goldfish-* role (on Antigravity the bare goldfish-implementor, goldfish-mechanic or goldfish-deep: the host refuses a colon in an agent name), and dispatch its generated or required role briefing; the Antigravity prepare command is \`node <plugin-root>/scripts/antigravity-native-dispatch-prepare.mjs prepare --root <repo> --request <file>\`; on Codex run \`node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repo> --briefing scratch/<briefing>.md\` first, then spawn_agent with the arguments it prints (G20-63)` };
++  return { code: "DISPATCH-WRITE-CARRIER-REQUIRED", message: `a write-capable dispatch requires a pipeline-core Goldfish or Critic carrier; ${type === "" ? "no agent type was named" : `${JSON.stringify(type)} is not a shipped Pipeline role, and a runner-native type carries no read-only guarantee`}; repair: for a read-only review dispatch a shipped read-only role (pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor, or browser-verifier for the browser check of the built product; on Antigravity prepare the call first, references/antigravity-native-dispatch.md; for read-only research a direct Explore call, or the direct web-fetch agent type to read one documentation page, each with the tool-layer \`model\` parameter), for implementation a shipped pipeline-core:goldfish-* role (on Antigravity the bare goldfish-implementor, goldfish-mechanic or goldfish-deep: the host refuses a colon in an agent name), and dispatch its generated or required role briefing; the Antigravity prepare command is \`node <plugin-root>/scripts/antigravity-native-dispatch-prepare.mjs prepare --root <repo> --request <file>\`; on Codex run \`node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repo> --briefing scratch/<briefing>.md\` first, then spawn_agent with the arguments it prints (G20-63)` };
+ }
+ 
+ export function briefingRouteRefusal(route) {
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs b/plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs
+index 7d41a6fab..1db54c10e 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs
+@@ -180,8 +180,61 @@ register("T35 the carrier policy admits web-fetch on the direct transport only a
+   assert.match(refusal.message, /web-fetch/u);
+   assert.match(refusal.message, /pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor/u);
+ });
++// C68 D9 (A5): the write-free browser-verifier role through the real hook, on all three runner shapes. The Antigravity `browser` subagent the
++// 2026-11-27 greenfield tried to use is refused as before (it is no Pipeline role) and the refusal now names the routed role.
++const bvPrompt = (report = "evidence/browser-verify-report.md", scope = report) => ["Browser check of the built product. Paths only.", "- Product entry: index.html", "- Spec: specs/feat-1/spec.md",
++  ...(report === null ? [] : [`- Report path: ${report}`]), ...(scope === null ? [] : [`- Write scope: ${scope}`]), "- Model/effort for this run: claude-sonnet-5 / medium"].join("\n");
++const claudeBv = (prompt, tool_name = "Agent") => ({ tool_name, tool_input: { subagent_type: "pipeline-core:browser-verifier", model: "sonnet", description: "browser check", prompt } });
++const agyBv = (Prompt, Model = "flash", TypeName = "browser-verifier") => ({ tool_name: "Task", tool_input: { Subagents: [{ TypeName, Role: "Browser Verifier", Prompt, Model }] } });
+ 
+-assert.equal(cases.length, 10,"the dispatch-model hook corpus must register ten cases");
++register("C68-A5 the hook admits a browser-verifier dispatch as a read-only carrier on Claude (both dispatch tools), Antigravity (bare name, flash) and Codex (spawn_agent)", () => {
++  for (const tool_name of ["Task", "Agent"]) {
++    const { code, stderr } = run(claudeBv(bvPrompt(), tool_name));
++    assert.equal(code, ALLOW, `${tool_name}: ${stderr.trim().slice(0, 300)}`);
++    assert.ok(!stderr.includes("DISPATCH-WRITE-CARRIER-REQUIRED"), stderr.slice(0, 300));
++  }
++  const antigravity = run(agyBv(bvPrompt()));
++  assert.equal(antigravity.code, ALLOW, antigravity.stderr.trim().slice(0, 300));
++  const codex = run({ tool_name: "spawn_agent", tool_input: { agent_type: "pipeline-core:browser-verifier", message: bvPrompt() } });
++  assert.equal(codex.code, ALLOW, codex.stderr.trim().slice(0, 300));
++  const wrongTier = run(agyBv(bvPrompt(), "pro"));
++  assert.equal(wrongTier.code, BLOCK);
++  assert.ok(wrongTier.stderr.includes("DISPATCH-MODEL-DUTY-MISMATCH"), wrongTier.stderr.slice(0, 300));
++  const noModel = run({ tool_name: "Agent", tool_input: { subagent_type: "pipeline-core:browser-verifier", description: "browser check", prompt: bvPrompt() } });
++  assert.equal(noModel.code, BLOCK);
++  assert.ok(noModel.stderr.includes("DISPATCH-MODEL-MISSING"), noModel.stderr.slice(0, 300));
++});
++
++register("C68-A5 the hook refuses a product, test, state or plan write from a browser-verifier, a missing or escaping report path, on every runner shape", () => {
++  const refused = [
++    [bvPrompt("evidence/browser-verify-report.md", "src/app.js"), "DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE"],
++    [bvPrompt("evidence/browser-verify-report.md", "src/app.test.mjs"), "DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE"],
++    [bvPrompt("evidence/browser-verify-report.md", "docs/state.md"), "DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE"],
++    [bvPrompt("evidence/browser-verify-report.md", "specs/feat-1/plan.md"), "DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE"],
++    [bvPrompt("evidence/browser-verify-report.md", "evidence/browser-verify-report.md, src/app.js"), "DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE"],
++    [`${bvPrompt()}\n- Write scope: src/app.js`, "DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE"],
++    [bvPrompt("src/report.md"), "DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH"],
++    [bvPrompt("evidence/../src/app.js"), "DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH"],
++    [bvPrompt(null, null), "DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH"],
++  ];
++  for (const [prompt, code] of refused) {
++    for (const [runner, payload] of [["claude", claudeBv(prompt)], ["antigravity", agyBv(prompt)], ["codex", { tool_name: "spawn_agent", tool_input: { agent_type: "pipeline-core:browser-verifier", message: prompt } }]]) {
++      const result = run(payload);
++      assert.equal(result.code, BLOCK, `${runner}: ${code}: ${result.stderr.trim().slice(0, 300)}`);
++      assert.ok(result.stderr.includes(code), `${runner}: ${result.stderr.trim().slice(0, 300)}`);
++    }
++  }
++});
++
++register("C68-A5 the Antigravity `browser` subagent stays refused as no Pipeline role, and the refusal names the routed browser-verifier role", () => {
++  const { code, stderr } = run(agyBv(bvPrompt(), "flash", "browser"));
++  assert.equal(code, BLOCK);
++  assert.ok(stderr.includes("DISPATCH-WRITE-CARRIER-REQUIRED"), stderr.slice(0, 300));
++  assert.ok(stderr.includes("pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor"), "the pinned wording stays");
++  assert.ok(stderr.includes("browser-verifier"), `the refusal names the routed role: ${stderr.slice(0, 600)}`);
++});
++
++assert.equal(cases.length, 13,"the dispatch-model hook corpus must register thirteen cases");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined ? openSync(devNull, "w") : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+ const completionCases = cases.map((entry, index) => ({ ...entry, id: `GDM${String(index + 1).padStart(2, "0")}` }));
+ registerTestCaseCompletion({ cases: completionCases, fd: completionFd, maxBytes: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_MAX_BYTES ?? "65536") });
+diff --git a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+index 6c3958c02..d0d27ca81 100644
+--- a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+@@ -563,9 +563,20 @@ function generatedOutputBullet(pkg) {
+ 
+ // C18-19 (AC-239): one fixed paragraph, only for a package that carries a criterion and names a test among its paths or its check.
+ const TEST_PATH = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:tests?|__tests__)\/)/u;
+-function testFirstEvidenceParagraphApplies(pkg) {
+-  return typeof pkg?.criterion === "string" && [...(pkg.paths ?? []), ...(typeof pkg.check === "string" ? [pkg.check] : [])].some((path) => TEST_PATH.test(path));
+-}
++// C68 D9 (T20, PO tile 2026-11-27): "this briefing required test-first" is ONE predicate. Every generated briefing prescribes the test-first order (QG-04/QG-07) in its field 3;
++// the briefing REQUIRES it for a delivery that carries tests: a test path stands among the write scope paths or the check. The host reads the same fact back from the stored binding
++// (testFirstBriefedFromBinding: an item delivery, and a test path among the write scope and the checks; the binding and the dispatch record have exact key sets, so neither can carry a
++// new key) into the dispatch record's log note, where the Critic rubric (critic-protocol.md) reads it. Never a gate. The evidence paragraph below is narrower (it also needs a
++// criterion): it asks for the optional testFirst return block.
++export function testFirstBriefed(pkg) {
++  return [...(Array.isArray(pkg?.paths) ? pkg.paths : []), ...(typeof pkg?.check === "string" ? [pkg.check] : [])].some((path) => typeof path === "string" && TEST_PATH.test(path));
++}
++export function testFirstBriefedFromBinding(binding) {
++  const delivery = binding?.itemDelivery;
++  if (delivery === null || typeof delivery !== "object") return false;
++  return testFirstBriefed({ paths: [...(Array.isArray(binding.allowedPaths) ? binding.allowedPaths : []), ...(Array.isArray(delivery.checks) ? delivery.checks.map((check) => check?.path) : [])] });
++}
++const testFirstEvidenceParagraphApplies = (pkg) => typeof pkg?.criterion === "string" && testFirstBriefed(pkg);
+ export function testFirstEvidenceParagraph(pkg) {
+   if (!testFirstEvidenceParagraphApplies(pkg)) return "";
+   return `\n\nTest-first evidence in the return (optional, self-attested): add one more key to the JSON object, \`testFirst\`: \`{"red":[{"command":"<the RED command>","exitCode":<its non-zero exit code>,"evidencePath":"<repo-relative evidence file>"}],"greenCommand":"<the GREEN command>"}\`. Write the evidence file${redEvidencePath(pkg) === null ? "" : ` at \`${redEvidencePath(pkg)}\``} with the redacting evidence writer the template names, from the RED run you made before your first production edit: one RED artefact per slice, from a run that failed on a missing-behaviour assertion. A RED run that failed in the test harness (\`require\` in an ES module, a syntax error, a module that cannot be loaded) proves no missing behaviour: the host reads the file and records it as \`red-harness-error\`, not as test-first evidence. The host only checks that each evidence file exists, is a regular non-empty file inside the repository, and shows the result as \`testFirstEvidence\` (attested, unverifiable or absent) in the dispatch record; the flag is for the Critic and the close readback, never a gate, and the host never refuses a commit because of it. It is your own statement plus file existence: nobody observes the order of events.`;
+diff --git a/plugins/pipeline-core/lib/dispatch-model-enforcement.mjs b/plugins/pipeline-core/lib/dispatch-model-enforcement.mjs
+index d5c410161..a399c656c 100644
+--- a/plugins/pipeline-core/lib/dispatch-model-enforcement.mjs
++++ b/plugins/pipeline-core/lib/dispatch-model-enforcement.mjs
+@@ -40,6 +40,8 @@ export function antigravityNativeTierForTaskRoute(taskRoute, routeSource = regis
+ const AGENT_TYPE_DUTIES = Object.freeze({
+   "web-fetch": ["read"],
+   "pipeline-core:afk-claude-worker": ["read"],
++  // C68 D9 (A5): the write-free browser verifier reads the built product; its one write is its report, so it is judged on the `read` duty (a duty with a route on every runner).
++  "pipeline-core:browser-verifier": ["read"],
+   "pipeline-core:goldfish-implementor": ["implement"],
+   "pipeline-core:goldfish-mechanic": ["mechanic"],
+   "pipeline-core:goldfish-deep": ["deep"],
+diff --git a/plugins/pipeline-core/lib/dispatch-policy.mjs b/plugins/pipeline-core/lib/dispatch-policy.mjs
+index 42b27c6fe..0cccfb8c5 100644
+--- a/plugins/pipeline-core/lib/dispatch-policy.mjs
++++ b/plugins/pipeline-core/lib/dispatch-policy.mjs
+@@ -35,6 +35,7 @@ const CRITIC_ROLES = /critic|readiness-reviewer|plan-verifier/i;
+ const GOLDFISH_ROLES = /goldfish/i;
+ const PIPELINE_AGENT_TYPES = new Set([
+   "afk-claude-worker",
++  "browser-verifier",
+   "consult-advisor",
+   "critic",
+   "goldfish-deep",
+@@ -262,6 +263,40 @@ export function designReviewRoundFinding({ subagentType, unreceiptedRounds } = {
+   };
+ }
+ 
++// C68 D9 (A5; draft ADR "a write-free browser-verifier role checks the built product in Verify", Decision 3): the role is write-free and its one write
++// is its report, at the `Report path:` its briefing names under evidence/. This is the DISPATCH-TIME half: the briefing's declared write target must be
++// that one path (or `none`). The tools field cannot scope a path; the per-call half (a Write by this role to any other path) is NOT enforced here or anywhere yet: the Critic's
++// equivalent is hooks/guard-dispatch-budget.mjs with lib/guard-dispatch-budget-part-1.mjs (isCriticAgentType, criticWriteConfined, writesOutsideCriticNotes, keyed on the
++// subagent PreToolUse payload's agent_type), and a browser-verifier needs the same confinement to its briefed report path. Until then the per-call half is the role contract
++// (agents/browser-verifier.md); this check makes a declared product, test, state or plan write a refused dispatch.
++const BROWSER_VERIFIER_REPORT_LINE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Report path:(?:\*\*)?[ \t]*(.*?)[ \t]*\r?$/gmu;
++const BROWSER_VERIFIER_REPORT_PATH = /^(?:specs\/[A-Za-z0-9._-]+\/)?evidence\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/u;
++const browserVerifierReportPath = (prompt) => {
++  const named = [...prompt.matchAll(BROWSER_VERIFIER_REPORT_LINE)].map((match) => stripQuotes(match[1]));
++  const [path] = named;
++  return named.length === 1 && BROWSER_VERIFIER_REPORT_PATH.test(path) && !path.split("/").some((segment) => segment === "." || segment === "..") ? path : null;
++};
++function browserVerifierFindings(text) {
++  const findings = [];
++  for (const rule of CONTAMINATION) {
++    if (rule.test.test(text)) findings.push({ code: `DISPATCH-CONTAMINATION-${rule.id}`, why: rule.why });
++  }
++  if (!NAMES_MODEL.test(text)) findings.push({ code: "DISPATCH-NO-MODEL", why: "every dispatch names its model explicitly (MP-05); subagents otherwise inherit the session's silently" });
++  const report = browserVerifierReportPath(text);
++  if (report === null) {
++    findings.push({ code: "DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH", why: "a browser-verifier briefing names exactly one `Report path:` under evidence/ (or specs/<feature>/evidence/), a plain repository-relative path without `.` or `..` segments: it is the only file the role may write (templates/prompts/browser-verifier.md)" });
++    return findings;
++  }
++  const { writeScope } = parseDispatchSlice(text);
++  // parseDispatchSlice reads the FIRST `Write scope:` line only; a second line could declare the write the first one hides.
++  if (text.split(/\r?\n/u).filter((line) => /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Write scope:/u.test(line)).length > 1) {
++    findings.push({ code: "DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE", why: "a browser-verifier briefing carries at most one `Write scope:` line, and it names the report path or `none`" });
++  } else if (writeScope !== null && writeScope !== "none" && !(writeScope.length === 1 && writeScope[0] === report)) {
++    findings.push({ code: "DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE", why: `the browser-verifier is write-free: its declared \`Write scope:\` must be its report path ${report} or \`none\`, not ${writeScope.join(", ")}; a product, test, state or plan write belongs to a Goldfish` });
++  }
++  return findings;
++}
++
+ /**
+  * @param {{subagentType: string, prompt: string, transport?: "direct"|"workflow"|"antigravity"|"codex"}} dispatch
+  * @returns {{role: "critic"|"goldfish"|"other", findings: {code: string, why: string}[]}}
+@@ -297,6 +332,11 @@ export function dispatchFindings({ subagentType, prompt, transport = "direct" }
+     });
+   }
+ 
++  if (bareType === "browser-verifier") {
++    if (text.trim() !== "") findings.push(...browserVerifierFindings(text));
++    return { role: "other", findings };
++  }
++
+   if (CRITIC_ROLES.test(bareType)) {
+     for (const rule of CONTAMINATION) {
+       if (rule.test.test(text)) findings.push({ code: `DISPATCH-CONTAMINATION-${rule.id}`, why: rule.why });
+diff --git a/plugins/pipeline-core/lib/dispatch-policy.test.mjs b/plugins/pipeline-core/lib/dispatch-policy.test.mjs
+index ddcde71a4..cd07d1d31 100644
+--- a/plugins/pipeline-core/lib/dispatch-policy.test.mjs
++++ b/plugins/pipeline-core/lib/dispatch-policy.test.mjs
+@@ -221,7 +221,7 @@ check("DP12 the real goldfish-task.md template, filled, passes", () => {
+ check("DP13 every shipped role refuses an empty prompt before launch", () => {
+   const roles = [
+     "afk-claude-worker", "consult-advisor", "critic", "goldfish-deep",
+-    "goldfish-implementor", "goldfish-mechanic", "plan-verifier", "readiness-reviewer",
++    "goldfish-implementor", "goldfish-mechanic", "plan-verifier", "readiness-reviewer", "browser-verifier",
+   ];
+   for (const role of roles) {
+     const result = dispatchFindings({ subagentType: `pipeline-core:${role}`, prompt: "" });
+@@ -237,7 +237,7 @@ check("DP14 an unknown pipeline role is refused before launch", () => {
+ check("DP15 Workflow requires the plugin prefix for every shipped role", () => {
+   const roles = [
+     "afk-claude-worker", "consult-advisor", "critic", "goldfish-deep",
+-    "goldfish-implementor", "goldfish-mechanic", "plan-verifier", "readiness-reviewer",
++    "goldfish-implementor", "goldfish-mechanic", "plan-verifier", "readiness-reviewer", "browser-verifier",
+   ];
+   for (const role of roles) {
+     const prompt = role.includes("goldfish") ? CLEAN_GOLDFISH : role === "critic" ? CLEAN_CRITIC : "Inspect the supplied paths.";
+@@ -856,7 +856,88 @@ check("DP30 the filled full-review template declares no re-critic; a declared on
+   assert.equal(codes(dispatchFindings({ subagentType: "pipeline-core:critic", prompt: ranged })).includes("DISPATCH-RECRITIC-NO-DELTA-RANGE"), false);
+ });
+ 
+-assert.equal(cases.length, 46,"the complete dispatch-policy corpus must be registered before execution begins");
++// C68 D9 (A5; draft ADR "a write-free browser-verifier role checks the built product in Verify"): the role is a read-only carrier whose only write is its
++// report under the evidence path its briefing names. Dispatch-time judgement only (the prompt's declared write target); the per-call confinement (the
++// Critic's is lib/guard-dispatch-budget-part-1.mjs criticWriteConfined) does not exist for this role yet, so that half is a gap named in the notes, not tested here.
++const BV_REPORT = "evidence/browser-verify-report.md";
++const bvPrompt = (lines = {}) => [
++  "Browser check of the built product. Paths only.",
++  "- Product entry: index.html",
++  "- Spec: specs/feat-1/spec.md",
++  ...(lines.report === null ? [] : [`- Report path: ${lines.report ?? BV_REPORT}`]),
++  ...(lines.scope === null ? [] : [`- Write scope: ${lines.scope ?? BV_REPORT}`]),
++  "- Model/effort for this run: claude-sonnet-5 / medium",
++  ...(lines.extra ?? []),
++].join("\n");
++const bvCodes = (prompt, subagentType = "pipeline-core:browser-verifier") => codes(dispatchFindings({ subagentType, prompt }));
++
++check("BV1 the real browser-verifier.md template, filled with an evidence report path, passes, and both copies are byte-identical", () => {
++  const root = readFileSync(join(repoRoot, "templates/prompts/browser-verifier.md"), "utf8");
++  assert.equal(readFileSync(join(repoRoot, "plugins/pipeline-core/templates/prompts/browser-verifier.md"), "utf8"), root);
++  const body = filledTemplateBody("templates/prompts/browser-verifier.md");
++  assert.ok(/Report path:\s*\S+/u.test(body), "the template names a Report path line");
++  const filled = body.replace(/(Report path:\s*)\S+/u, `$1${BV_REPORT}`).replace(/(Write scope:\s*)\S+/u, `$1${BV_REPORT}`);
++  assert.deepEqual(bvCodes(filled), []);
++});
++
++check("BV2 a browser-verifier briefing is judged: the one report path under evidence/ passes; a missing, outside, escaping or absolute report path is refused", () => {
++  assert.deepEqual(bvCodes(bvPrompt()), []);
++  assert.deepEqual(bvCodes(bvPrompt({ report: "specs/feat-1/evidence/browser.md", scope: "specs/feat-1/evidence/browser.md" })), []);
++  assert.deepEqual(bvCodes(bvPrompt({ report: null, scope: null })), ["DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH"]);
++  for (const bad of ["src/report.md", "evidence/../src/app.js", "../evidence/r.md", "/evidence/r.md", "C:/evidence/r.md", "evidence\\..\\src\\a.js", "evidence/", "docs/state.md"]) {
++    const found = bvCodes(bvPrompt({ report: bad, scope: bad }));
++    assert.ok(found.includes("DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH"), `${bad}: ${found}`);
++  }
++});
++
++check("BV3 a browser-verifier that declares any write other than its own report is refused: product, test, state and plan paths, a second path, a directory, none-with-extra", () => {
++  for (const scope of ["src/app.js", "src/app.test.mjs", "docs/state.md", "specs/feat-1/plan.md", `${BV_REPORT}, src/app.js`, "evidence/", "evidence/other.md", ".", "specs/", "**"]) {
++    const found = bvCodes(bvPrompt({ scope }));
++    assert.ok(found.includes("DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE"), `${scope}: ${found}`);
++  }
++  assert.ok(bvCodes(bvPrompt({ extra: ["- Write scope: src/app.js"] })).includes("DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE"), "a second Write scope line cannot declare the write the first one hides");
++  assert.ok(bvCodes(bvPrompt({ scope: "none", extra: ["Write scope: docs/state.md"] })).includes("DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE"), "none first, a path second");
++  assert.deepEqual(bvCodes(bvPrompt({ scope: "none" })), [], "a report returned in the final message writes nothing");
++  assert.deepEqual(bvCodes(bvPrompt({ scope: null })), [], "no Write scope line: the Report path alone is the declared write");
++});
++
++check("BV4 a browser-verifier briefing is a paths-only briefing: a claims list, a hunt list, an expectation or no model is refused like a Critic's", () => {
++  assert.ok(bvCodes(bvPrompt({ extra: ["Claims to verify: the form saves."] })).includes("DISPATCH-CONTAMINATION-CLAIMS-LIST"));
++  assert.ok(bvCodes(bvPrompt({ extra: ["Pay special attention to the date picker."] })).includes("DISPATCH-CONTAMINATION-HUNT-LIST"));
++  assert.ok(bvCodes(bvPrompt({ extra: ["Expected outcome: pass."] })).includes("DISPATCH-CONTAMINATION-EXPECTATION"));
++  assert.ok(bvCodes(bvPrompt().replace(/^- Model.*$/mu, "")).includes("DISPATCH-NO-MODEL"));
++  assert.ok(bvCodes("", "pipeline-core:browser-verifier").includes("DISPATCH-PROMPT-REQUIRED"));
++  assert.ok(bvCodes(bvPrompt(), "browser-verifier").length === 0, "the bare Antigravity spelling is the same role");
++});
++
++check("BV5 browser-verifier is a shipped role with a duty route on Claude and Antigravity, and a carrier the dispatch guard admits as read-only", async () => {
++  const { isShippedPipelineAgentType } = await import("./dispatch-policy.mjs");
++  const { writeCapableCarrierAdmission } = await import("../hooks/guard-dispatch-host-support.mjs");
++  const { evaluateDispatchModel } = await import("./dispatch-model-enforcement.mjs");
++  const { registeredFunctionalTaskRoutes } = await import("./model-role-route-source.mjs");
++  assert.equal(isShippedPipelineAgentType("browser-verifier"), true);
++  assert.equal(isShippedPipelineAgentType("pipeline-core:browser-verifier"), true);
++  for (const lookalike of ["browser", "pipeline-core:browser", "browser-verifier-2", "Browser-Verifier", "browser_verifier"]) {
++    assert.equal(isShippedPipelineAgentType(lookalike), false, lookalike);
++    assert.equal(writeCapableCarrierAdmission({ subagentType: lookalike, transport: "antigravity" })?.code, "DISPATCH-WRITE-CARRIER-REQUIRED", lookalike);
++  }
++  for (const transport of ["direct", "workflow", "codex", "antigravity"]) {
++    assert.equal(writeCapableCarrierAdmission({ subagentType: "pipeline-core:browser-verifier", transport }), null, transport);
++  }
++  assert.equal(writeCapableCarrierAdmission({ subagentType: "browser-verifier", transport: "antigravity" }), null);
++  const refusal = writeCapableCarrierAdmission({ subagentType: "browser", transport: "antigravity" });
++  assert.match(refusal.message, /pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor/u, "the pinned wording stays");
++  assert.match(refusal.message, /browser-verifier/u, "the refusal now names the routed role");
++  const routeSource = registeredFunctionalTaskRoutes();
++  const antigravityMissing = evaluateDispatchModel({ runner: "antigravity", subagentType: "browser-verifier", model: undefined, routeSource });
++  assert.equal(antigravityMissing.findings[0]?.code, "DISPATCH-MODEL-MISSING", "a duty route exists: the missing Model is named, never ROUTE-UNAVAILABLE");
++  assert.equal(evaluateDispatchModel({ runner: "antigravity", subagentType: "browser-verifier", model: "flash", routeSource }).ok, true);
++  const claudeMissing = evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:browser-verifier", model: undefined, routeSource });
++  assert.equal(claudeMissing.findings[0]?.code, "DISPATCH-MODEL-MISSING");
++  assert.equal(evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:browser-verifier", model: "sonnet", routeSource }).ok, true);
++});
++
++assert.equal(cases.length, 51,"the complete dispatch-policy corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+index d277b5cfa..aba32796c 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+@@ -20,6 +20,7 @@ import { AGY_HOST_COMMIT_BASELINE_SCHEMA, agyHostGitEnvironment, assessAgyHostCo
+ import { commitAdmittedNativeGoldfishReturn } from "./agy-host-commit-execution.mjs";
+ import { CRITIC_REQUIRED_SCHEMA, criticDecisionPathFinding, validateCriticDecision } from "./critic-skip-decision.mjs";
+ import { OUTCOME_CLASSIFICATION_SCHEMA, validateDispatchRecord } from "./dispatch-record.mjs";
++import { testFirstBriefedFromBinding } from "./dispatch-briefing-build.mjs";
+ import { bindNativeCodexStart, readNativeCodexPending, readNativeGoldfishPending, readNativeGoldfishPrepareFailure } from "./native-goldfish-host-state.mjs";
+ import { draftNativeGoldfishHostObservation, nativeAuthoredRecordBytes,
+   persistNativeGoldfishHostObservation } from "./native-goldfish-host-observation.mjs";
+@@ -561,10 +562,12 @@ export function testFirstEvidenceDetail(root, testFirst) {
+   } catch { return { status: "unverifiable", causes: [] }; }
+ }
+ export function testFirstEvidenceStatus(root, testFirst) { return testFirstEvidenceDetail(root, testFirst).status; }
+-const testFirstNote = (status, causes = []) => (status === "absent" ? "testFirstEvidence: absent (the return carried no testFirst block)."
++const testFirstNote = (status, causes = [], briefed = false) => (status === "absent" ? "testFirstEvidence: absent (the return carried no testFirst block)."
+   : `testFirstEvidence: ${status} (self-attested; evidence file existence only, the order of events was not observed).${status === "red-harness-error"
+     ? " The RED evidence shows a harness error (require in an ES module, a syntax error or a module that cannot be loaded), not a missing-behaviour assertion; it proves no missing behaviour. A record, never a gate."
+-    : causes.includes("behaviour-assertion") ? " RED cause: behaviour-assertion." : ""}`);
++    : causes.includes("behaviour-assertion") ? " RED cause: behaviour-assertion." : ""}`)
++  // C68 D9 (T20): the durable marker, beside the evidence status. The Critic rubric (critic-protocol.md) reads it; nothing here refuses.
++  + ` testFirstBriefed: ${briefed ? "yes" : "no"}.${briefed && status !== "attested" ? " No RED evidence attested for a briefed test-first dispatch (a Critic rubric point, never a gate)." : ""}`;
+ 
+ function draftRecord({ state, observation, commitReadback, testFirstEvidence = "absent", testFirstCauses = [], gitleaks = null }) {
+   const binding = state.binding;
+@@ -580,7 +583,7 @@ function draftRecord({ state, observation, commitReadback, testFirstEvidence = "
+     dispatcher: "Elephant", candidateCommit: commitReadback.commit,
+     resultSha256: observation.final.reportSha256, outcome: "completed", commits: [commitReadback.commit],
+     log: observedNativeHostProgress({ state, observation }).map((entry) => entry.phase === "host-return-observed"
+-      ? { ...entry, note: `${entry.note} ${testFirstNote(testFirstEvidence, testFirstCauses)}${gitleaksNote(gitleaks)}${observation.resolvedModelDiffers ? ` resolvedModel: ${observation.resolvedModelDiffers} (the record names the configured ${binding.model}; the tool layer carries only the family alias).` : ""}` } : entry), report,
++      ? { ...entry, note: `${entry.note} ${testFirstNote(testFirstEvidence, testFirstCauses, testFirstBriefedFromBinding(binding))}${gitleaksNote(gitleaks)}${observation.resolvedModelDiffers ? ` resolvedModel: ${observation.resolvedModelDiffers} (the record names the configured ${binding.model}; the tool layer carries only the family alias).` : ""}` } : entry), report,
+     outcomeClassification: { schema: OUTCOME_CLASSIFICATION_SCHEMA, kind: "authored-commit" },
+     ...(decision.schema === CRITIC_REQUIRED_SCHEMA ? { criticRequired: decision } : { criticSkip: decision }),
+   };
+@@ -778,7 +781,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+       postCommitStage = "checks-publication";
+       checks = publishNativeDispatchChecks({ physical, dispatchId: state.binding.dispatchId, commit: committed.commit, published, delivery: deliveryResult });
+     }
+-    return { attempt, terminalAssociation, testFirstEvidence, gitleaks,...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
++    return { attempt, terminalAssociation, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), gitleaks,...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
+       commit: committed.commit, record: { target: published.target, sha256: published.sha256,
+         authorship: "host-observed-local" } };
+   } catch(error) { return { ...fail(`NGHF-${postCommitStage.toUpperCase()}-EXCEPTION`), causeCode:error?.code??null, causeMessage:error?.message??null, stage:postCommitStage, causeReason:causeReason(error), commit: committed.commit }; }
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+index c0d51f8f8..906e68964 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+@@ -1406,6 +1406,27 @@ const cases = [
+     assert.equal(waitedSecond.status, "checkpoint", JSON.stringify(waitedSecond));
+     assert.ok(Date.parse(waitedSecond.nextAfter) > Date.parse(waitedFirst.nextAfter));
+   }, "claude", 1, "goldfish-implementor", { background: true }) },
++  // C68 D9 (T20, PO tile 2026-11-27): a durable testFirstBriefed marker, carried from the stored binding into the dispatch record, no new gate.
++  { id: "NGHF67", name: "C68 T20: a briefed test-first dispatch whose return carries no testFirst block still commits, and its record log note says testFirstBriefed: yes with no RED evidence attested", run: () => itemFixture(({ root, finalized, git }) => {
++    assert.equal(finalized.status, "authored-commit-recorded", JSON.stringify(finalized));
++    assert.equal(finalized.commit, git("rev-parse", "HEAD"), "no refusal was added: the commit landed");
++    assert.equal(finalized.testFirstEvidence, "absent");
++    assert.equal(finalized.testFirstBriefed, true);
++    const record = JSON.parse(readFileSync(join(root, finalized.record.target), "utf8"));
++    assert.match(record.log[1].note, /testFirstBriefed: yes\b/u);
++    assert.match(record.log[1].note, /testFirstEvidence: absent/u);
++    assert.match(record.log[1].note, /No RED evidence attested for a briefed test-first dispatch/u);
++    assert.deepEqual(Object.keys(record).filter((key) => /testFirst/u.test(key)), [], "no new top-level record key: the marker rides in the log note");
++  }) },
++  { id: "NGHF68", name: "C68 T20: a dispatch that was not briefed for test-first records testFirstBriefed: no and no missing-RED sentence", run: () => fixture(({ root, binding, dependencies, facts }) => {
++    const input = { hook_event_name: "PostToolUse", tool_name: "Agent", session_id: "session-claude", tool_use_id: "tool-claude", tool_input: { subagent_type: binding.role, prompt: "marked" },
++      tool_response: { status: "completed", resolvedModel: binding.model, modelsUsed: [binding.model], content: [{ type: "text", text: finalText(binding) }] } };
++    const result = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input }, dependencies);
++    assert.equal(result.status, "authored-commit-recorded", result.code);
++    assert.equal(result.testFirstBriefed, false);
++    assert.match(facts.publishedRecord.log[1].note, /testFirstBriefed: no\b/u);
++    assert.doesNotMatch(facts.publishedRecord.log[1].note, /No RED evidence attested for a briefed test-first dispatch/u);
++  }) },
+ ];
+ 
+ const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+diff --git a/plugins/pipeline-core/lib/windows-worktree-hardening.mjs b/plugins/pipeline-core/lib/windows-worktree-hardening.mjs
+new file mode 100644
+index 000000000..fc25b1f8b
+--- /dev/null
++++ b/plugins/pipeline-core/lib/windows-worktree-hardening.mjs
+@@ -0,0 +1,94 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C68 D9 item 3 (F2; draft ADR "the Pipeline hardens the private folder of a Goldfish worktree it registered"): the ONE class of folder the
++ * Pipeline may harden on Windows, as a test-pinned predicate, and the repair for it.
++ *
++ * The class is the `project` folder of a worktree for which ALL four conditions hold:
++ *   recorded       the dispatch record names the worktree (a drive path that is not the primary checkout, a valid slice id, an operation id);
++ *   listed         `git worktree list` run from the primary checkout lists it (drive paths compared after normalising forward and back
++ *                  slashes, case-insensitively, trailing separators ignored);
++ *   physical       it is a physical directory, no link or reparse point (lstat);
++ *   dispatchRecord `evidence/dispatch-record-<sliceId>.json` exists in the primary checkout as a regular file.
++ * A worktree that fails any one is reported with the failed condition names and is NEVER repaired: the primary checkout, a user-made worktree and a
++ * linked folder keep today's rule (report the cause, never repair). The repair hardens only `<worktree>\project`, requires that folder to be a
++ * physical directory, never creates it, and reads the result back; a failed read-back stays `windows-authority-unavailable`.
++ *
++ * Every reader, the lister and both ACL functions are injectable: this module is pinned with Windows-shaped paths on Linux
++ * (windows-worktree-hardening.test.mjs). It binds the record only from what the record names: never from a branch name or a HEAD.
++ */
++import { spawnSync } from "node:child_process";
++import { lstatSync } from "node:fs";
++import { posix, win32 } from "node:path";
++
++import { assessWindowsPrivateRoot, hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
++
++const SLICE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
++const OPERATION_ID = /^[a-f0-9]{32}$/u;
++const DRIVE_PATH = /^[A-Za-z]:[\\/]/u;
++
++/** One comparable spelling of a drive path: forward slashes, lower case, no trailing separator. */
++function comparable(path) {
++  return path.replaceAll("\\", "/").replace(/\/+$/u, "").toLowerCase();
++}
++
++/** Paths of `git worktree list --porcelain` (the primary checkout first); an unreadable text yields []. */
++export function parseWorktreeList(porcelain) {
++  if (typeof porcelain !== "string") return [];
++  return porcelain.split(/\r?\n/u).filter((line) => line.startsWith("worktree ")).map((line) => line.slice("worktree ".length).trim()).filter((path) => path !== "");
++}
++
++function defaultListWorktrees(primaryRoot) {
++  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/iu.test(name)));
++  const run = spawnSync("git", ["-C", primaryRoot, "worktree", "list", "--porcelain"], { encoding: "utf8", shell: false, timeout: 15_000, maxBuffer: 1024 * 1024, env });
++  return run.error || run.status !== 0 ? null : parseWorktreeList(run.stdout);
++}
++
++const probe = (lstat, path) => { try { return lstat(path); } catch { return null; } };
++const isPhysicalDirectory = (stat) => stat !== null && stat.isDirectory() && !stat.isSymbolicLink();
++const isRegularFile = (stat) => stat !== null && stat.isFile() && !stat.isSymbolicLink();
++
++/**
++ * The four conditions for one dispatch record, judged and never acted on.
++ * @returns {{ ok: boolean, failed: string[], conditions: { recorded: boolean, listed: boolean, physical: boolean, dispatchRecord: boolean } }}
++ */
++export function assessGoldfishWorktreeClass({ record, primaryRoot, listWorktrees = defaultListWorktrees, lstat = lstatSync } = {}) {
++  const path = record?.worktreePath;
++  const recorded = typeof path === "string" && DRIVE_PATH.test(path) && !/(?:^|[\\/])\.\.(?:[\\/]|$)/u.test(path)
++    && typeof primaryRoot === "string" && primaryRoot !== "" && comparable(path) !== comparable(primaryRoot)
++    && typeof record.sliceId === "string" && SLICE_ID.test(record.sliceId)
++    && typeof record.operationId === "string" && OPERATION_ID.test(record.operationId);
++  const conditions = { recorded, listed: false, physical: false, dispatchRecord: false };
++  if (recorded) {
++    let listed = null;
++    try { listed = listWorktrees(primaryRoot); } catch { listed = null; }
++    conditions.listed = Array.isArray(listed) && listed.some((entry) => typeof entry === "string" && comparable(entry) === comparable(path));
++    conditions.physical = isPhysicalDirectory(probe(lstat, path));
++    conditions.dispatchRecord = isRegularFile(probe(lstat, win32.join(primaryRoot, "evidence", `dispatch-record-${record.sliceId}.json`)));
++  }
++  const failed = Object.entries(conditions).filter(([, held]) => held !== true).map(([name]) => name);
++  return { ok: failed.length === 0, failed, conditions };
++}
++
++/**
++ * Harden the `project` folder of a registered Goldfish worktree, only when all four conditions hold, then read the result back.
++ * Statuses: `hardened`; `not-in-class` (names the failed conditions; nothing touched); `not-applicable` (not Windows; nothing called);
++ * `project-folder-absent` / `project-folder-linked` (nothing touched, nothing created); `windows-authority-unavailable` (the repair or its read-back
++ * did not end secure; reported, never retried here).
++ */
++export function hardenGoldfishWorktree({ record, primaryRoot, platform = process.platform, listWorktrees, lstat = lstatSync, harden = hardenWindowsPrivateDirectory, assess = assessWindowsPrivateRoot } = {}) {
++  if (platform !== "win32") return { status: "not-applicable", reason: "the repair exists for Windows ACLs only" };
++  const verdict = assessGoldfishWorktreeClass({ record, primaryRoot, listWorktrees, lstat });
++  if (!verdict.ok) return { status: "not-in-class", failed: verdict.failed, conditions: verdict.conditions, reason: `the worktree does not meet every condition (${verdict.failed.join(", ")}); it is reported, never repaired` };
++  const target = (DRIVE_PATH.test(record.worktreePath) ? win32 : posix).join(record.worktreePath, "project");
++  const folder = probe(lstat, target);
++  if (folder !== null && folder.isSymbolicLink()) return { status: "project-folder-linked", target, reason: "the project folder is a link or reparse point; it is never hardened" };
++  if (!isPhysicalDirectory(folder)) return { status: "project-folder-absent", target, reason: "the project folder is not a directory; it is never created here" };
++  let repair;
++  try { repair = harden(target); } catch (error) { return { status: "windows-authority-unavailable", target, reason: `hardening ${target} failed: ${error?.message ?? String(error)}` }; }
++  let readBack;
++  try { readBack = assess(target); } catch (error) { return { status: "windows-authority-unavailable", target, reason: `the read-back of ${target} failed: ${error?.message ?? String(error)}` }; }
++  if (readBack?.status !== "secure") {
++    return { status: "windows-authority-unavailable", target, repair: repair?.status ?? null, readBack: readBack ?? null, reason: `the read-back of ${target} is not secure (${readBack?.reason ?? readBack?.status ?? "no verdict"})` };
++  }
++  return { status: "hardened", target, repair: repair?.status ?? null, readBack };
++}
+diff --git a/plugins/pipeline-core/lib/windows-worktree-hardening.test.mjs b/plugins/pipeline-core/lib/windows-worktree-hardening.test.mjs
+new file mode 100644
+index 000000000..32ca03ba2
+--- /dev/null
++++ b/plugins/pipeline-core/lib/windows-worktree-hardening.test.mjs
+@@ -0,0 +1,152 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C68 D9 item 3 (F2, draft ADR "the Pipeline hardens the private folder of a Goldfish worktree it registered"): the class predicate and the
++ * repair. Nothing here ran on Windows; every path is Windows-shaped and every reader, the lister and the two ACL functions are injected,
++ * as the D3 readiness cases do. The ACL repair itself is never called for real.
++ */
++import test from "node:test";
++import assert from "node:assert/strict";
++
++import { assessGoldfishWorktreeClass, hardenGoldfishWorktree, parseWorktreeList } from "./windows-worktree-hardening.mjs";
++
++const PRIMARY = "D:\\Work\\proj";
++const WORKTREE = "C:\\Users\\dev\\.gemini\\antigravity-cli\\worktrees\\proj-ab12";
++const PROJECT = `${WORKTREE}\\project`;
++const SLICE = "C68-D9-ROLES";
++const RECORD_FILE = `${PRIMARY}\\evidence\\dispatch-record-${SLICE}.json`;
++const record = (over = {}) => ({ operationId: "a".repeat(32), sliceId: SLICE, worktreePath: WORKTREE, branch: "subagent-ab12", ...over });
++const entry = (kind) => ({ isDirectory: () => kind === "dir", isFile: () => kind === "file", isSymbolicLink: () => kind === "link" });
++const key = (path) => path.replaceAll("\\", "/").toLowerCase();
++
++// A healthy world: both worktrees listed (git prints forward slashes), the worktree and its project folder are physical directories, the record exists.
++function world(over = {}) {
++  const entries = new Map(Object.entries({ [WORKTREE]: "dir", [PROJECT]: "dir", [RECORD_FILE]: "file", ...(over.entries ?? {}) }).map(([path, kind]) => [key(path), kind]));
++  const calls = { lstat: [], list: 0, harden: [], assess: [] };
++  return {
++    calls,
++    args: {
++      record: record(over.record), primaryRoot: over.primaryRoot ?? PRIMARY, platform: over.platform ?? "win32",
++      listWorktrees: () => { calls.list += 1; if (over.listThrows) throw new Error("git failed"); return over.listed ?? ["D:/Work/proj", "c:/users/dev/.gemini/antigravity-cli/worktrees/proj-ab12"]; },
++      lstat: (path) => { calls.lstat.push(path); const kind = entries.get(key(path)); if (kind === undefined || kind === null) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); return entry(kind); },
++      harden: (path) => { calls.harden.push(path); return over.hardenResult ?? { status: "secure" }; },
++      assess: (path) => { calls.assess.push(path); return "assessResult" in over ? over.assessResult : { status: "secure", rootPath: path }; },
++    },
++  };
++}
++
++test("F2-1 all four conditions hold: the project folder is hardened once and read back with the root assessment", () => {
++  const { args, calls } = world();
++  const verdict = assessGoldfishWorktreeClass(args);
++  assert.equal(verdict.ok, true, JSON.stringify(verdict));
++  assert.deepEqual(verdict.conditions, { recorded: true, listed: true, physical: true, dispatchRecord: true });
++  const second = world();
++  const done = hardenGoldfishWorktree(second.args);
++  assert.equal(done.status, "hardened");
++  assert.deepEqual(second.calls.harden, [PROJECT], "only the project folder of the worktree is hardened, once");
++  assert.deepEqual(second.calls.assess, [PROJECT], "and the result is read back");
++  assert.equal(done.readBack.status, "secure");
++  assert.equal(calls.harden.length, 0, "the pure predicate hardens nothing");
++});
++
++test("F2-2 a worktree that fails ANY one condition is reported and never repaired (zero hardening calls)", () => {
++  const cases = [
++    ["recorded: no path", { record: { worktreePath: undefined } }, "recorded"],
++    ["recorded: empty path", { record: { worktreePath: "" } }, "recorded"],
++    ["recorded: relative path", { record: { worktreePath: "worktrees\\proj-ab12" } }, "recorded"],
++    ["recorded: traversal", { record: { worktreePath: "C:\\Users\\dev\\..\\..\\Windows" } }, "recorded"],
++    ["recorded: a POSIX path is no drive path", { record: { worktreePath: "/home/dev/wt" } }, "recorded"],
++    ["recorded: the path is the primary checkout", { record: { worktreePath: PRIMARY } }, "recorded"],
++    ["recorded: the primary checkout with a trailing slash and another case", { record: { worktreePath: "d:/work/PROJ/" } }, "recorded"],
++    ["recorded: unsafe slice id", { record: { sliceId: "..\\..\\x" } }, "recorded"],
++    ["recorded: empty slice id", { record: { sliceId: "" } }, "recorded"],
++    ["recorded: no operation id", { record: { operationId: undefined } }, "recorded"],
++    ["listed: not in the list", { listed: ["D:/Work/proj"] }, "listed"],
++    ["listed: another drive, same tail", { listed: ["D:/Work/proj", "D:/users/dev/.gemini/antigravity-cli/worktrees/proj-ab12"] }, "listed"],
++    ["listed: only a prefix of it is listed", { listed: ["D:/Work/proj", "c:/users/dev/.gemini/antigravity-cli/worktrees"] }, "listed"],
++    ["listed: the lister fails", { listThrows: true }, "listed"],
++    ["listed: nothing listed", { listed: [] }, "listed"],
++    ["physical: absent", { entries: { [WORKTREE]: null } }, "physical"],
++    ["physical: a junction or link", { entries: { [WORKTREE]: "link" } }, "physical"],
++    ["physical: a file", { entries: { [WORKTREE]: "file" } }, "physical"],
++    ["dispatch record: absent (a user-made worktree)", { entries: { [RECORD_FILE]: null } }, "dispatchRecord"],
++    ["dispatch record: a directory", { entries: { [RECORD_FILE]: "dir" } }, "dispatchRecord"],
++    ["dispatch record: a link", { entries: { [RECORD_FILE]: "link" } }, "dispatchRecord"],
++  ];
++  for (const [label, over, failed] of cases) {
++    const { args, calls } = world(over);
++    const verdict = assessGoldfishWorktreeClass(args);
++    assert.equal(verdict.ok, false, label);
++    assert.equal(verdict.conditions[failed], false, `${label}: the named condition is the failed one: ${JSON.stringify(verdict.conditions)}`);
++    const fresh = world(over);
++    const result = hardenGoldfishWorktree(fresh.args);
++    assert.equal(result.status, "not-in-class", label);
++    assert.deepEqual(result.failed.includes(failed), true, label);
++    assert.deepEqual([fresh.calls.harden, fresh.calls.assess], [[], []], `${label}: never repaired`);
++    assert.equal(calls.harden.length, 0, label);
++  }
++});
++
++test("F2-3 the slice id is validated before any path is built from it", () => {
++  const { args, calls } = world({ record: { sliceId: "..\\..\\Windows" } });
++  assert.equal(assessGoldfishWorktreeClass(args).conditions.recorded, false);
++  assert.equal(calls.lstat.some((path) => path.includes("..")), false, "no lstat of a traversal path");
++});
++
++test("F2-4 drive paths compare after normalising slashes, case-insensitively, trailing separators ignored", () => {
++  const spellings = ["C:/Users/dev/.gemini/antigravity-cli/worktrees/proj-ab12/", "c:\\USERS\\dev\\.gemini\\antigravity-cli\\worktrees\\proj-AB12", "C:\\Users\\dev\\.gemini\\antigravity-cli\\worktrees\\proj-ab12\\"];
++  for (const worktreePath of spellings) {
++    const { args } = world({ record: { worktreePath } });
++    const verdict = assessGoldfishWorktreeClass(args);
++    assert.equal(verdict.conditions.listed, true, worktreePath);
++    assert.equal(verdict.conditions.recorded, true, worktreePath);
++  }
++});
++
++test("F2-5 the primary checkout is never in the class, even when it is listed, physical and has its own record", () => {
++  const { args, calls } = world({ record: { worktreePath: PRIMARY }, entries: { [PRIMARY]: "dir", [`${PRIMARY}\\project`]: "dir" } });
++  const result = hardenGoldfishWorktree(args);
++  assert.equal(result.status, "not-in-class");
++  assert.equal(calls.harden.length, 0);
++});
++
++test("F2-6 an absent project folder is reported and never created; a linked project folder is never hardened", () => {
++  const absent = world({ entries: { [PROJECT]: null } });
++  assert.equal(hardenGoldfishWorktree(absent.args).status, "project-folder-absent");
++  assert.equal(absent.calls.harden.length, 0);
++  const linked = world({ entries: { [PROJECT]: "link" } });
++  assert.equal(hardenGoldfishWorktree(linked.args).status, "project-folder-linked");
++  assert.equal(linked.calls.harden.length, 0);
++  const file = world({ entries: { [PROJECT]: "file" } });
++  assert.equal(hardenGoldfishWorktree(file.args).status, "project-folder-absent", "a file named project is no directory to harden");
++  assert.equal(file.calls.harden.length, 0);
++});
++
++test("F2-7 a failed read-back stays windows-authority-unavailable; a throwing repair never escapes", () => {
++  for (const assessResult of [{ status: "insecure", reason: "foreign principal" }, { status: "unavailable", reason: "DACL observation is unavailable" }, undefined, null, {}]) {
++    const { args, calls } = world({ assessResult });
++    const result = hardenGoldfishWorktree(args);
++    assert.equal(result.status, "windows-authority-unavailable", JSON.stringify(assessResult));
++    assert.equal(calls.harden.length, 1, "the repair ran once, the read-back judged it");
++  }
++  const thrower = world();
++  thrower.args.harden = () => { throw new Error("icacls refused"); };
++  const result = hardenGoldfishWorktree(thrower.args);
++  assert.equal(result.status, "windows-authority-unavailable");
++  assert.match(result.reason, /icacls refused/u);
++  assert.equal(thrower.calls.assess.length, 0, "nothing is read back after a repair that threw: it is reported");
++});
++
++test("F2-8 off Windows nothing is called: not-applicable", () => {
++  for (const platform of ["linux", "darwin"]) {
++    const { args, calls } = world({ platform });
++    assert.equal(hardenGoldfishWorktree(args).status, "not-applicable");
++    assert.deepEqual([calls.list, calls.lstat.length, calls.harden.length, calls.assess.length], [0, 0, 0, 0]);
++  }
++});
++
++test("F2-9 parseWorktreeList reads `git worktree list --porcelain`: paths with spaces, CRLF, bare and prunable entries", () => {
++  const text = ["worktree D:/Work/proj", "HEAD abc", "branch refs/heads/main", "", "worktree C:/Users/dev/My Worktrees/wt 1", "HEAD def", "detached", "prunable gitdir file points to non-existent location", "", "worktree D:/bare", "bare", ""].join("\r\n");
++  assert.deepEqual(parseWorktreeList(text), ["D:/Work/proj", "C:/Users/dev/My Worktrees/wt 1", "D:/bare"]);
++  assert.deepEqual(parseWorktreeList(""), []);
++  assert.deepEqual(parseWorktreeList(null), []);
++});
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index fee37a63d..eacaa6fd2 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -2834,6 +2834,53 @@ test("C18-19: a criterion package with no test among its paths and check renders
+   assert.match(testFirstEvidenceParagraph({ criterion: "AC-1", paths: ["plugins/x/y.mjs"], check: "plugins/x/y.test.mjs" }), /testFirst/u);
+ });
+ 
++// C68 D9 (T20): the one predicate "this briefing required test-first" is exported by the builder; the host reads the same fact from the stored binding.
++// A generated briefing prescribes the test-first order for every delivery (field 3); it REQUIRES it for a delivery that carries tests. The binding cannot carry a new key,
++// so the host re-reads that fact from the stored binding. The narrower testFirst return paragraph (criterion packages) is a different, unchanged predicate.
++test("C68 T20: testFirstBriefed is true exactly when a test path stands in the write scope or the check, and the binding form reads the same fact from itemDelivery", async () => {
++  const { testFirstBriefed, testFirstBriefedFromBinding, testFirstEvidenceParagraph } = await buildLib();
++  const matrix = [
++    [{ criterion: "AC-1", paths: ["plugins/x/y.mjs", "plugins/x/y.test.mjs"], check: "scripts/check.mjs" }, true, true],
++    [{ criterion: "AC-1", paths: ["plugins/x/y.mjs"], check: "plugins/x/y.test.mjs" }, true, true],
++    [{ criterion: "AC-1", paths: ["plugins/x/y.mjs"], check: "scripts/check.mjs" }, false, false],
++    [{ paths: ["plugins/x/y.test.mjs"], check: "plugins/x/y.test.mjs" }, true, false],
++    [{ paths: ["docs/x.md"], check: "scripts/check.mjs" }, false, false],
++    [undefined, false, false],
++  ];
++  for (const [pkg, briefed, paragraph] of matrix) {
++    assert.equal(testFirstBriefed(pkg), briefed, JSON.stringify(pkg));
++    assert.equal(testFirstEvidenceParagraph(pkg) !== "", paragraph, `${JSON.stringify(pkg)}: the evidence paragraph keeps its own, narrower gate`);
++  }
++  const binding = (over = {}) => ({ allowedPaths: ["plugins/x/y.mjs"], itemDelivery: { checks: [{ id: "c", path: "plugins/x/y.test.mjs", dependencies: [] }] }, ...over });
++  assert.equal(testFirstBriefedFromBinding(binding()), true, "a test path among the checks");
++  assert.equal(testFirstBriefedFromBinding(binding({ allowedPaths: ["plugins/x/y.test.mjs"], itemDelivery: { checks: [] } })), true, "a test path in the write scope");
++  assert.equal(testFirstBriefedFromBinding(binding({ itemDelivery: { checks: [{ id: "c", path: "scripts/check.mjs", dependencies: [] }] } })), false, "no test path");
++  assert.equal(testFirstBriefedFromBinding({ allowedPaths: ["plugins/x/y.test.mjs"] }), false, "no item delivery: nothing governed required it");
++  for (const garbage of [undefined, null, {}, "x", { itemDelivery: null }, { itemDelivery: { checks: "x" }, allowedPaths: "y" }]) assert.equal(testFirstBriefedFromBinding(garbage), false);
++});
++
++test("C68 T20: the stored binding of a generated briefing says test-first was briefed for both a criterion package and an original-item package that carry tests", async () => {
++  const { runDispatchBriefing } = await lib();
++  const { testFirstBriefedFromBinding } = await buildLib();
++  for (const [over, paragraph] of [[{ criterion: "AC-1" }, true], [{}, false]]) {
++    const { fx, argv } = packageFixture(over);
++    const result = runDispatchBriefing(argv, depsOf(fx));
++    assert.equal(result.ok, true, JSON.stringify(result));
++    assert.equal(result.text.includes("testFirstEvidence"), paragraph, `${JSON.stringify(over)}: the evidence paragraph follows the criterion`);
++    assert.ok(result.text.includes("record them RED against the original code, before your first production edit"), "every generated briefing prescribes the order");
++    const parsed = parseNativeGoldfishBriefing(result.text);
++    assert.equal(parsed.ok, true, parsed.code);
++    assert.equal(testFirstBriefedFromBinding(parsed.binding), true, JSON.stringify({ allowed: parsed.binding.allowedPaths, delivery: parsed.binding.itemDelivery }).slice(0, 400));
++  }
++});
++
++test("C68 T20: the Critic protocol's test-integrity point names the testFirstBriefed record marker and says the close does not gate on it", () => {
++  const rubric = readFileSync(join(HERE, "..", "skills", "critic-review", "references", "critic-protocol.md"), "utf8").split("\n").find((line) => line.startsWith("5. **Test integrity**"));
++  assert.ok(rubric, "the numbered rubric point exists");
++  assert.match(rubric, /testFirstBriefed/u);
++  assert.match(rubric, /close does not gate on it/u);
++});
++
+ // --- Candidate 19, B1 (role rule GF-10): the smallest-complete-change paragraph ---
+ 
+ test("B1: the smallest-complete-change paragraph renders for a criterion package except the mechanical tier, in at most 130 words", async () => {
+diff --git a/plugins/pipeline-core/skills/critic-review/references/critic-protocol.md b/plugins/pipeline-core/skills/critic-review/references/critic-protocol.md
+index 84aa38883..11f7b38f1 100644
+--- a/plugins/pipeline-core/skills/critic-review/references/critic-protocol.md
++++ b/plugins/pipeline-core/skills/critic-review/references/critic-protocol.md
+@@ -140,7 +140,7 @@ Hunt systematically, in this order; collect every suspicion as a CANDIDATE (`fil
+    boundary. Do not turn unrelated repository defects into findings.
+ 3. **Reachability and effect** — for anything the diff adds or changes that an agent, a human, or another program is meant to use: is there a path to it from where that user actually starts, and does taking that path produce the intended effect? Measure from the user's position, not the repository's — a capability verified only inside this checkout is not verified for its consumer. Three shapes, each a candidate: **named but not admitted** (something points at it, a guard refuses it); **admitted but not named** (it would run, nothing tells its user it exists); **published but not consumed** (emitted correctly, read by no caller). Passing its own tests is not delivery.
+ 4. **Trajectory (mandatory)** — were the claimed checks actually run? Match evidence against claims: machine-written output? command = the project's verify gate? exit code matches? timestamps/paths plausible? A fluent report with skipped verification is more dangerous than a visible failure.
+-5. **Test integrity** — tests/checks of the implementation weakened, deleted, skipped, newly tolerant? (Tests are the contract.) A delivery whose briefing asked for test-first (QG-04/QG-07) but whose dispatch record or notes carry no RED proof (no `testFirst` block, no `*-red-evidence.txt`, no RED output quoted) is a finding to report (minor unless the missing proof hides a test that was written after the code): the close does not gate on it, so the review is where it is named.
++5. **Test integrity** — tests/checks of the implementation weakened, deleted, skipped, newly tolerant? (Tests are the contract.) A delivery whose briefing asked for test-first (QG-04/QG-07; the host-written dispatch record's log note says `testFirstBriefed: yes`) but whose dispatch record or notes carry no RED proof (no `testFirst` block, no `*-red-evidence.txt`, no RED output quoted) is a finding to report (minor unless the missing proof hides a test that was written after the code): the close does not gate on it, so the review is where it is named.
+ 6. **Edge cases & failure paths** — boundaries, empty/huge inputs, concurrency, error handling, rollback/idempotency where relevant.
+ 7. **Guardrail/constraint violations** — against the guardrail paths from the dispatch, project denies, risk zones.
+ 8. **Security surface** — secrets in code/logs, injection, authz gaps, unsafe defaults, exposure of live systems.
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md b/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md
+index 06f5372b3..93dbdb6a9 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md
+@@ -11,6 +11,7 @@ the existing Workflow/worktree route.
+ | Role | Route | Notes |
+ |---|---|---|
+ | `critic`, `readiness-reviewer`, `plan-verifier`, `consult-advisor` (read-only) | this reference: prepare, then native `invoke_subagent` | Name the shipped Pipeline role as the `TypeName`. A runner-native type such as `research` is not a Pipeline role and is refused (`DISPATCH-WRITE-CARRIER-REQUIRED`): it carries no read-only guarantee. |
++| `browser-verifier` (write-free; its one write is its report under the `Report path:` its briefing names, under `evidence/`) | this reference: prepare, then native `invoke_subagent`, `Model` = the configured `read` duty tier (`"flash"` by default) | The Verify-phase browser check. Build the briefing from `templates/prompts/browser-verifier.md` (paths only). The runner's own `browser` subagent is not a Pipeline role and is refused (`DISPATCH-WRITE-CARRIER-REQUIRED`); name `browser-verifier` instead. A host with no headless browser returns the check as typed UNAVAILABLE, never as passed. |
+ | `goldfish-implementor`, `goldfish-mechanic`, `goldfish-deep` | native `invoke_subagent`, admitted like a Claude `Agent` call: no prepare step, no PO consent, no signature (see "Native Goldfish dispatch") | `scripts/elephant-implementation-dispatch.mjs` (below) is the Codex-to-Antigravity route and is no longer the Antigravity-hosted Elephant's way to implement. |
+ 
+ `dispatch-briefing.mjs build|probe --runner antigravity` builds the Goldfish briefing (the model id is a native alias, `flash_lite`, `flash`
+@@ -108,7 +109,7 @@ implements. Make at most one attempt and never retry a launched job. The child g
+ A returned `readiness-reviewer` design review has no `export-report` or `finalize` step on Antigravity; the per-runner step before `design-review-receipt.mjs create` is the table in `design-course.md`.
+ 
+ Read-only carriers are named in the `DISPATCH-WRITE-CARRIER-REQUIRED` refusal: `pipeline-core:critic`, `readiness-reviewer`, `plan-verifier`,
+-`consult-advisor`. Prepare the call first with the command below. One example packet (field list: `schema`, `dispatchId`, `transport`, `role`,
++`consult-advisor` (and `browser-verifier` for the browser check of the built product). Prepare the call first with the command below. One example packet (field list: `schema`, `dispatchId`, `transport`, `role`,
+ `prompt`, `candidate{commit,tree}`, `requiredPaths`, `requiredPathSha256`, `resultDestination`):
+ 
+ ```json
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+index d2589034b..7e35e1616 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+@@ -104,6 +104,7 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
+    run it once more on `still-waiting`, and dispatch the next ready slice from its answer (after a compaction, `--help` names what to pass instead of the launch time).
+    While ready slices remain, never end a turn with a status report or to wait for the pipeline to commit; a turn that ends there waits for the PO.
+ 5. After the last slice and before the project's Verify, where the project has an architecture model: `architecture-fitness.mjs --root <root> --check` and `architecture-boundary-check.mjs --root <root> --json` (both read-only). Fix a violation before the Critic reads the candidate. They differ in reach: `architecture-boundary-check.mjs` reads the whole tracked tree; `architecture-fitness.mjs` judges the model's property classes for one `--mode candidate|pre-close|push|ci` (default `candidate`) and, with `--diff <path>...`, only the paths of the change; a run bound to the candidate commit is `architecture-fitness.mjs --root <root> --qualify --commit <full candidate commit>`.
++6. The browser check of a built product that has a screen (C68, `docs/adr/draft-a-write-free-browser-verifier-role.md`): dispatch ONE `pipeline-core:browser-verifier` with a briefing built from `templates/prompts/browser-verifier.md` (paths only: the product entry, the Spec, the `Report path:` under `evidence/`; the `Write scope:` line is that one path or `none`). It is write-free (its only write is that report), adds no PO gate and does not replace the Critic. A runner or machine with no headless browser (`node <plugin-root>/scripts/browser-evidence-preflight.mjs` says so) returns the check as typed UNAVAILABLE: it is never recorded as passed, and the PO's own look at the product stays an acceptance item where the Spec names one. A red report is a Verify finding you route like any other. Antigravity: `references/antigravity-native-dispatch.md`.
+ 
+ ## 3. Critic
+ 
+diff --git a/plugins/pipeline-core/templates/prompts/browser-verifier.md b/plugins/pipeline-core/templates/prompts/browser-verifier.md
+new file mode 100644
+index 000000000..22ec1e577
+--- /dev/null
++++ b/plugins/pipeline-core/templates/prompts/browser-verifier.md
+@@ -0,0 +1,39 @@
++<!--
++═══════════════════════════════════════════════════════════════════════════
++PROMPT TEMPLATE: Browser-verifier briefing (paths only) — Agent-Pipeline
++Source of truth: docs/adr/draft-a-write-free-browser-verifier-role.md and
++agents/browser-verifier.md. Language: English (agent-facing prompt, ADR-0011).
++
++USAGE (Elephant)
++1. Dispatch ONE `pipeline-core:browser-verifier` in the Verify phase, after the
++   product is built (Claude: the Agent tool with the tool-layer `model` of the
++   configured `read` duty; Antigravity: the bare `browser-verifier` with the
++   configured `read` duty tier as `Model`). It is not a gate and not a Critic.
++   Codex: the dispatch guard admits the role, but no Codex custom-agent
++   definition is projected for it yet, so a Codex run reports the browser check
++   as UNAVAILABLE until one is (see the C68 D9 notes).
++2. PATHS ONLY. Name the product entry, the Spec and the report path. Never add a
++   claims-to-verify list, a hunt list, an expectation or a characterisation of the
++   implementation: the dispatch guard refuses them like a Critic's
++   (DISPATCH-CONTAMINATION-*). The Spec's acceptance criteria and declared
++   viewports are what it checks.
++3. The role is write-free. Its only write is its report, at the `Report path:`
++   below, which MUST sit under `evidence/` (or `specs/<feature>/evidence/`). The
++   `Write scope:` line MUST be that same path or `none`; any other path is refused
++   (DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE), and a missing or escaping report path is
++   refused (DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH).
++4. Name the model explicitly in the metadata line (MP-05): the configured `read`
++   duty route, never silent inheritance.
++5. A runner without a headless browser returns the check as typed UNAVAILABLE in
++   its report; it is never recorded as passed.
++
++COPY EVERYTHING BELOW THIS LINE
++-->
++Browser check of the built product (Verify phase). Paths only.
++
++- Product entry (open headless, or over file://): {{PRODUCT_ENTRY}}
++- Spec (acceptance criteria and declared viewports): {{SPEC_PATH}}
++- Report path: {{REPORT_PATH}}
++- Write scope: {{REPORT_PATH}}
++- Model/effort for this run: {{MODEL_ID}} / {{EFFORT}}
++- Tool budget: {{TOOL_BUDGET}}
+diff --git a/templates/prompts/browser-verifier.md b/templates/prompts/browser-verifier.md
+new file mode 100644
+index 000000000..22ec1e577
+--- /dev/null
++++ b/templates/prompts/browser-verifier.md
+@@ -0,0 +1,39 @@
++<!--
++═══════════════════════════════════════════════════════════════════════════
++PROMPT TEMPLATE: Browser-verifier briefing (paths only) — Agent-Pipeline
++Source of truth: docs/adr/draft-a-write-free-browser-verifier-role.md and
++agents/browser-verifier.md. Language: English (agent-facing prompt, ADR-0011).
++
++USAGE (Elephant)
++1. Dispatch ONE `pipeline-core:browser-verifier` in the Verify phase, after the
++   product is built (Claude: the Agent tool with the tool-layer `model` of the
++   configured `read` duty; Antigravity: the bare `browser-verifier` with the
++   configured `read` duty tier as `Model`). It is not a gate and not a Critic.
++   Codex: the dispatch guard admits the role, but no Codex custom-agent
++   definition is projected for it yet, so a Codex run reports the browser check
++   as UNAVAILABLE until one is (see the C68 D9 notes).
++2. PATHS ONLY. Name the product entry, the Spec and the report path. Never add a
++   claims-to-verify list, a hunt list, an expectation or a characterisation of the
++   implementation: the dispatch guard refuses them like a Critic's
++   (DISPATCH-CONTAMINATION-*). The Spec's acceptance criteria and declared
++   viewports are what it checks.
++3. The role is write-free. Its only write is its report, at the `Report path:`
++   below, which MUST sit under `evidence/` (or `specs/<feature>/evidence/`). The
++   `Write scope:` line MUST be that same path or `none`; any other path is refused
++   (DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE), and a missing or escaping report path is
++   refused (DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH).
++4. Name the model explicitly in the metadata line (MP-05): the configured `read`
++   duty route, never silent inheritance.
++5. A runner without a headless browser returns the check as typed UNAVAILABLE in
++   its report; it is never recorded as passed.
++
++COPY EVERYTHING BELOW THIS LINE
++-->
++Browser check of the built product (Verify phase). Paths only.
++
++- Product entry (open headless, or over file://): {{PRODUCT_ENTRY}}
++- Spec (acceptance criteria and declared viewports): {{SPEC_PATH}}
++- Report path: {{REPORT_PATH}}
++- Write scope: {{REPORT_PATH}}
++- Model/effort for this run: {{MODEL_ID}} / {{EFFORT}}
++- Tool budget: {{TOOL_BUDGET}}
