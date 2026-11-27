@@ -1,0 +1,47 @@
+{
+  "id": "C67C-S3-CRITIC-DELTA-EXCLUDES-DISPATCH-RECORDS",
+  "wave": "c67c",
+  "slug": "s3-critic-delta-excludes-dispatch-records",
+  "title": "C67C S3: a Critic delta round after a close attempt excludes committed dispatch records and the pipeline-state file instead of listing them as source",
+  "goal": "Consumer finding (PO report 2026-11-27 from an existing consumer repository, a C++ game project, feature close under the installed candidate 67): the first close attempt ran `verify-evidence-producer.mjs`, which needs a clean worktree, so the project committed `project/pipeline-state.json` (changed by result-bootstrap) and `evidence/dispatch-record-<feature>-1..3.json`. The following Critic delta round then got its bindings from `lib/critic-correction-input-bindings.mjs`, which classed those four files as `sourcePaths` instead of exclusions. The Critic rightly saw CR-01a contamination (the raw implementor explanation `report.text` of a dispatch record and the pipeline state in the review input) and refused to review, so the feature cannot close without an override. (1) REQUIRED: classify them as exclusions in `classify` (lib/critic-correction-input-bindings.mjs about lines 24-33 RETAINED_PATTERNS and 96-103 classify): the committed dispatch records `evidence/dispatch-record-*.json` (also under `backlog/evidence/` and `specs/<segment>/evidence/` where the writers place them: check lib/dispatch-record-write-core.mjs and lib/durable-evidence.mjs for the real layouts, and match exactly those, never a broad glob) under the retained-prior-result role (they quote a prior dispatch's report, never product source), and the pipeline-state files `project/pipeline-state.json` and `.claude/pipeline-state.json` under the project-state record role (they are lifecycle state, like the handover). `criticExcludedRole` uses the same `classify`, so the Critic's read guard follows. A path that only resembles one (another name, another directory, a source file named like a record) stays source; a case proves it. (2) INVESTIGATE, deliver only if it stays inside the write scope: after (1), check whether the close-attempt commit that holds only those files (dispatch records, pipeline state, plus the consumer's evidence prepare output such as `project/consumer-verify.mjs` written by `verify-evidence-producer.mjs --prepare`) still ends the Critic carry-forward in `lib/critic-evidence-carry.mjs`, the way a `repository-mode-promote` or `configure-verify --replace` commit no longer does (see isRepositoryModePromotion / isApprovedVerifyReplacementChange about lines 64-140). If excluded-role paths already do not break the carry, say so with the measuring case and change nothing there; if they do, admit exactly the excluded roles (never the prepare output by name alone without a check that its bytes are the producer's own output); if a sound admission needs more than these files, STOP for (2) and report what it needs. Cases (in the briefed test files): the four consumer files of a close-attempt commit land in exclusions with their roles and blob identities, and no longer in sourcePaths; a lookalike stays source; the existing addendum case stays green; for (2) the measuring case either way.",
+  "criterion": "AC-108",
+  "clone": "scratch/agent-out/c67c-s3",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: Critic input contamination rule (CR-01a) and carry-forward, review-integrity code",
+  "write": [
+    "plugins/pipeline-core/lib/critic-correction-input-bindings.mjs",
+    "plugins/pipeline-core/lib/critic-evidence-carry.mjs",
+    "plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs",
+    "plugins/pipeline-core/lib/critic-evidence-carry.test.mjs"
+  ],
+  "context": [
+    "plugins/pipeline-core/lib/dispatch-record-write-core.mjs, plugins/pipeline-core/lib/durable-evidence.mjs, plugins/pipeline-core/lib/dispatch-record-strip-for-critic.mjs (read only: where dispatch records are written and how a Critic sees them)",
+    "plugins/pipeline-core/scripts/verify-evidence-producer.mjs (read only: the clean-worktree rule about lines 200-215 and --prepare)",
+    "roles/critic.md and templates/prompts/critic-review.md (read only: CR-01a forbidden material)"
+  ],
+  "facts": [
+    "Your clone starts at the repository HEAD: candidate 67 and 67B as applied plus the landed C67C S1 and S2 held patches as evidence files (not applied). The consumer repository is not available to you; reproduce its state in a fixture repository (a range with one source commit and one close-attempt commit holding the four files).",
+    "The existing addendum exclusion case is in scripts/critic-dispatch-preflight.test.mjs about line 1485; add the new cases next to it. That file is a large existing test file: add only the cases, do not restructure it.",
+    "The production files are review-integrity paths; add no new source file, no new import into a kernel file, and keep every production file at or below 1000 lines.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67c-s3 plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67c-s3 plugins/pipeline-core/lib/critic-evidence-carry.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67c-s3 plugins/pipeline-core/lib/critic-diagnostic-evidence.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67c-s3 plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs"
+  ],
+  "forbidden": [
+    "No broad glob exclusion (never exclude a whole evidence directory or every JSON); exact layouts only.",
+    "No change to the Critic's CR-01a rule, its refusal or its prompt template.",
+    "No new test file other than the briefed check file; no new source file."
+  ],
+  "stops": [
+    "A dispatch record layout cannot be matched exactly without risk of excluding product source: stop and report the layouts found.",
+    "Item (2) needs a change outside the write scope: deliver (1) and report what (2) needs."
+  ],
+  "budgetRationale": "one classifier change with exact layouts, one carry-forward investigation, fixture-repository cases in two suites",
+  "estimatedToolCalls": 90
+}
