@@ -1,0 +1,192 @@
+diff --git a/plugins/pipeline-core/lib/critic-correction-input-bindings.mjs b/plugins/pipeline-core/lib/critic-correction-input-bindings.mjs
+index 24c5183b0..582396a73 100644
+--- a/plugins/pipeline-core/lib/critic-correction-input-bindings.mjs
++++ b/plugins/pipeline-core/lib/critic-correction-input-bindings.mjs
+@@ -31,6 +31,10 @@ const RETAINED_PATTERNS = Object.freeze([
+   /^(?:backlog\/)?evidence\/dispatch-critic-addendum-[^/]+\.json$/u,
+   /^(?:backlog\/)?evidence\/critic-disposition-evidence-[^/]+\.md$/u,
+   /^specs\/[^/]+\/result\.md$/u,
++  // C67C-S3: a close attempt commits the dispatch records (verify-evidence-producer.mjs needs a clean worktree). Each quotes a prior dispatch's raw report
++  // (`report.text`), never product source, so a delta round listing it as source stopped on CR-01a. Exactly the one layout every writer uses
++  // (lib/dispatch-record-write-core.mjs; the dispatch-record lane refuses a nested evidence directory): repository-root evidence/dispatch-record-<taskId>.json.
++  /^evidence\/dispatch-record-[A-Za-z0-9._-]+\.json$/u,
+   /^audit-bundles\/[^/]+(?:\/[^/]+)*$/u,
+ ]);
+ 
+@@ -92,7 +96,10 @@ export const PROJECT_STATE_CONVENTION_FILES = Object.freeze(["docs/HISTORY.md"])
+ export const PROJECT_STATE_CONVENTION_DIRECTORIES = Object.freeze(["docs/state-archive/"]);
+ // A markdown or text file whose basename starts with "history" is block-history-shaped. Narrow on purpose: a source file such as
+ // lib/command-history.mjs never matches (it neither starts with the word nor has a markdown/text extension).
+-const HISTORY_BASENAME = /^history[^/]*\.(?:md|markdown|txt)$/iu;
++// C67C-S3: the pipeline state file (the two exact locations lib/critic-evidence-carry.mjs BOUND_STATE_PATHS and lib/record-only-paths.mjs name) is lifecycle
++// state like the handover, rewritten by every result-bootstrap; a close attempt commits it and a delta round must not list it as source.
++const PROJECT_STATE_LIFECYCLE_FILES = Object.freeze(["project/pipeline-state.json", ".claude/pipeline-state.json"]);
++const HISTORY_BASENAME =/^history[^/]*\.(?:md|markdown|txt)$/iu;
+ /** The source paths of a derived bindings document that look like block history and are neither convention files nor calibrated (CDP-HISTORY-IN-RANGE). */
+ export function historyPathsInBindings(document) {
+   return (document?.sourcePaths ?? []).filter((path) => HISTORY_BASENAME.test(posix.basename(path))).sort();
+@@ -101,7 +108,7 @@ export function historyPathsInBindings(document) {
+ function classify(path, handover, findingRecords = []) {
+   if (handover !== null && path === handover) return ROLE_PROJECT_STATE_RECORD;
+   if (handover !== null && posix.dirname(path) === posix.dirname(handover) && /^pipeline-handover[^/]*\.md$/u.test(posix.basename(path))) return ROLE_PROJECT_STATE_RECORD;
+-  if (PROJECT_STATE_CONVENTION_FILES.includes(path) || PROJECT_STATE_CONVENTION_DIRECTORIES.some((directory) => path.startsWith(directory))) return ROLE_PROJECT_STATE_RECORD;
++  if (PROJECT_STATE_CONVENTION_FILES.includes(path) || PROJECT_STATE_LIFECYCLE_FILES.includes(path) ||PROJECT_STATE_CONVENTION_DIRECTORIES.some((directory) => path.startsWith(directory))) return ROLE_PROJECT_STATE_RECORD;
+   if (RETAINED_PATTERNS.some((pattern) => pattern.test(path))) return ROLE_RETAINED_PRIOR_RESULT;
+   if (findingRecords.some((entry) => (entry.endsWith("/") ? path.startsWith(entry) : path === entry))) return ROLE_FINDING_DISPOSITION_RECORD;
+   return "source";
+diff --git a/plugins/pipeline-core/lib/critic-evidence-carry.mjs b/plugins/pipeline-core/lib/critic-evidence-carry.mjs
+index 36e256fea..89ab46981 100644
+--- a/plugins/pipeline-core/lib/critic-evidence-carry.mjs
++++ b/plugins/pipeline-core/lib/critic-evidence-carry.mjs
+@@ -191,11 +191,27 @@ function isEvidenceIgnoreAppend(entry, ctx, featureIds) {
+   });
+ }
+ 
++/**
++ * C67C-S3 (AC-108; PRD and Spec unchanged). A consumer's close attempt also commits the adapter `verify-evidence-producer.mjs --prepare` writes (the
++ * committed dispatch records and pipeline state are record-only paths already). Admitted when added or modified as a regular, non-executable file whose
++ * bytes are exactly the producer's own output (lib/consumer-verify.mjs CONSUMER_VERIFY_ADAPTER; a copy here, because this kernel file takes no import of a
++ * write-capable module, and pinned equal to it by critic-evidence-carry.test.mjs). Any other byte, path or mode is content; a deletion is content.
++ */
++const CONSUMER_VERIFY_ADAPTER_PATH = "project/consumer-verify.mjs";
++const PREPARED_CONSUMER_VERIFY_ADAPTER = "// Pipeline consumer Verify adapter v1\nconst [dispatcher, check, ...args] = process.argv.slice(2);\nconst { runConsumerVerifyCheck } = await import(dispatcher);\nprocess.exitCode = runConsumerVerifyCheck(check, ...args);\n";
++
++function isPreparedConsumerVerifyAdapter(entry, ctx) {
++  if (ctx === null || entry.path !== CONSUMER_VERIFY_ADAPTER_PATH || !["A", "M"].includes(entry.status) || entry.newMode !== "100644"
++    || !REGULAR.has(entry.oldMode)) return false;
++  const after = blobBytes(ctx.root, ctx.to, entry.path);
++  return after !== null && after.equals(Buffer.from(PREPARED_CONSUMER_VERIFY_ADAPTER, "utf8"));
++}
++
+ function offending(entries, featureIds, ctx = null) {
+   return entries.filter((entry) => !["A", "M", "D"].includes(entry.status) || !REGULAR.has(entry.oldMode) || !REGULAR.has(entry.newMode)
+     || (administrationDocumentationClassOf(entry.path, { featureIds }) === null && !isRepositoryModePromotion(entry, ctx)
+       && !isApprovedVerifyReplacementChange(entry, ctx)
+-      && !isPushThreatModelChange(entry, ctx) && !isEvidenceIgnoreAppend(entry, ctx, featureIds))).map((entry) => entry.path);
++      && !isPushThreatModelChange(entry, ctx) && !isEvidenceIgnoreAppend(entry, ctx, featureIds) && !isPreparedConsumerVerifyAdapter(entry, ctx))).map((entry) => entry.path);
+ }
+ 
+ const SPEC_DIR_OF_PATH = /^specs\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\//u;
+diff --git a/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs b/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
+index 5277e0eb6..11a599f52 100644
+--- a/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
++++ b/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
+@@ -11,6 +11,7 @@ import test from "node:test";
+ import { ADMINISTRATION_DOCUMENTATION_CLASSES, administrationDocumentationClassOf, isAdministrationDocumentationPath } from "./administration-documentation-paths.mjs";
+ import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds } from "./critic-evidence-carry.mjs";
+ import { postReviewCarryAddendumFinding } from "./critic-dispatch-carry-read.mjs";
++import { CONSUMER_VERIFY_ADAPTER } from "./consumer-verify.mjs";
+ import { DISPATCH_RECORD_SCHEMA } from "./dispatch-record.mjs";
+ import { isRecordOnlyPath } from "./record-only-paths.mjs";
+ 
+@@ -468,3 +469,44 @@ test("C48 (V4): a PO-approved verify-replacement commit carries Critic evidence,
+   const tampered = r.commit("tamper stakes");
+   assert.equal(decide(r, reviewed, tampered).carried, false, "non-verify field edit stays refused");
+ });
++
++// C67C-S3 (AC-108; PRD and Spec unchanged): the close-attempt commit of a consumer project (verify-evidence-producer.mjs needs a clean worktree) holds the
++// committed dispatch records, the pipeline state and the adapter `--prepare` wrote. The first two are record-only paths and carry; the adapter is content
++// unless its bytes are exactly the producer's own output (CONSUMER_VERIFY_ADAPTER).
++test("C67C-S3: a close-attempt commit of dispatch records and pipeline state carries; the prepared adapter carries only with the producer's exact bytes", (t) => {
++  const r = repo(t);
++  r.write("src/game.cpp", "int main() { return 0; }\n");
++  r.write("project/pipeline-state.json", '{"phase":"implement"}\n');
++  const reviewed = r.commit("reviewed feature source");
++  for (const id of ["feat-1", "feat-2", "feat-3"]) r.write(`evidence/dispatch-record-${id}.json`, `{"taskId":"${id}"}\n`);
++  r.write("project/pipeline-state.json", '{"phase":"close"}\n');
++  r.write(".claude/pipeline-state.json", '{"phase":"close"}\n');
++  const recordsOnly = r.commit("close attempt: dispatch records and pipeline state");
++  const recordsDecision = decide(r, reviewed, recordsOnly);
++  assert.equal(recordsDecision.carried, true, JSON.stringify(recordsDecision.offendingPaths));
++  assert.deepEqual(recordsDecision.offendingPaths, []);
++
++  r.write("project/consumer-verify.mjs", CONSUMER_VERIFY_ADAPTER);
++  const withAdapter = r.commit("close attempt: verify-evidence-producer --prepare adapter");
++  const adapterDecision = decide(r, reviewed, withAdapter);
++  assert.equal(adapterDecision.carried, true, JSON.stringify(adapterDecision.offendingPaths));
++  assert.equal(administrationDocumentationOnlyCommit(r.root, withAdapter), true, "the prepared adapter commit is administration only");
++  assert.ok(adapterDecision.changedPaths.includes("project/consumer-verify.mjs"));
++
++  // Near misses stay content: a changed byte, the exact bytes at another path, and an executable mode.
++  r.write("project/consumer-verify.mjs", CONSUMER_VERIFY_ADAPTER.replace("v1", "v2"));
++  const edited = r.commit("hand-edited adapter");
++  assert.equal(decide(r, withAdapter, edited).carried, false, "a modified adapter is content");
++  assert.deepEqual(decide(r, withAdapter, edited).offendingPaths, ["project/consumer-verify.mjs"]);
++  r.write("tools/consumer-verify.mjs", CONSUMER_VERIFY_ADAPTER);
++  const elsewhere = r.commit("the adapter bytes at another path");
++  assert.deepEqual(decide(r, edited, elsewhere).offendingPaths, ["tools/consumer-verify.mjs"]);
++
++  const modeRepo = repo(t);
++  modeRepo.write("src/a.js", "a\n");
++  const modeReviewed = modeRepo.commit("reviewed");
++  modeRepo.write("project/consumer-verify.mjs", CONSUMER_VERIFY_ADAPTER);
++  chmodSync(join(modeRepo.root, "project/consumer-verify.mjs"), 0o755);
++  const executable = modeRepo.commit("executable adapter");
++  assert.equal(decide(modeRepo, modeReviewed, executable).carried, false, "an executable adapter is content");
++});
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+index 4511c2fcd..baeddd21a 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+@@ -29,7 +29,7 @@ import { CRITIC_DISPATCH_PROSE } from "../hooks/antigravity-pretool-guard.mjs";
+ import { loadRunnerProfilesV3Registry } from "../lib/runner-profiles-v3.mjs";
+ import { sha256Canonical } from "../lib/review-economy.mjs";
+ import { criticCourseRepair } from "../lib/critic-course-admission.mjs";
+-import { CRITIC_CORRECTION_INPUT_BINDINGS_SCHEMA, CriticCorrectionInputBindingsError, FINDING_RECORDS_FIELD, bindingsRoleCounts, deriveCriticCorrectionInputBindings } from "../lib/critic-correction-input-bindings.mjs";
++import { CRITIC_CORRECTION_INPUT_BINDINGS_SCHEMA, CriticCorrectionInputBindingsError, FINDING_RECORDS_FIELD, bindingsRoleCounts, criticExcludedRole, deriveCriticCorrectionInputBindings } from "../lib/critic-correction-input-bindings.mjs";
+ 
+ function verifyValue(commit, tree, exitCode = 0) {
+   return { schema: "pipeline.verify-evidence.v0", commit, tree, exitCode, steps: [{ name: "fixture-check", exitCode }], selection: planVerifySelection({ mode: "critic", candidateCommit: commit, registeredSuiteIds: ["fixture-check"], policy: { schema: "pipeline.verify-selection.v1", baseline: ["fixture-check"], areas: [{ id: "all", paths: ["**"], suites: ["fixture-check"] }] } }) };
+@@ -1504,8 +1504,51 @@ test("CCI (2e) C48: prior close artifacts (Critic addenda, disposition evidence,
+   } finally { rmSync(fx.root, { recursive: true, force: true }); }
+ });
+ 
++test("CCI (2f) C67C-S3 (AC-108): a close-attempt commit's committed dispatch records and pipeline-state files are exclusions with their roles and blob identities, never source; look-alikes stay source", () => {
++  const fx = cciFixture();
++  const records = ["evidence/dispatch-record-feat-1.json", "evidence/dispatch-record-feat-2.json", "evidence/dispatch-record-feat-3.json"];
++  const states = ["project/pipeline-state.json", ".claude/pipeline-state.json"];
++  const lookalikes = [
++    "evidence/dispatch-record.json", "evidence/dispatch-record-feat-1.json.bak", "evidence/dispatch-records-feat-1.json", "evidence/sub/dispatch-record-feat-1.json",
++    "src/evidence/dispatch-record-feat-1.json", "backlog/evidence/dispatch-record-feat-1.json", "specs/feat-x/evidence/dispatch-record-feat-1.json",
++    "evidence/dispatch-attempt-feat-1.json", "project/pipeline-state.json.bak", "project/other/pipeline-state.json", "src/pipeline-state.json", "docs/pipeline-state.json",
++  ];
++  try {
++    cciWrite(fx.root, "src/game.cpp", "int main() { return 0; }\n");
++    const sourceCommit = commit(fx.root, "feature source");
++    for (const path of records) cciWrite(fx.root, path, `{"report":{"text":"${CCI_MARKER} ${path}"}}\n`);
++    for (const path of states) cciWrite(fx.root, path, `{"phase":"close","marker":"${CCI_MARKER}"}\n`);
++    for (const path of lookalikes) cciWrite(fx.root, path, "ordinary file\n");
++    cciWrite(fx.root, "project/consumer-verify.mjs", "// Pipeline consumer Verify adapter v1\n");
++    const head = commit(fx.root, "close attempt: verify-evidence-producer needs a clean worktree");
++    const doc = deriveCriticCorrectionInputBindings({ repoRoot: fx.root, base: fx.base, head });
++    const excluded = [...records, ...states].sort();
++    assert.deepEqual(doc.exclusions.map((e) => e.path), excluded);
++    for (const entry of doc.exclusions) {
++      assert.equal(entry.role, records.includes(entry.path) ? "retained prior result" : "project-state record", entry.path);
++      assert.equal(entry.versions.length, 1);
++      const bytes = readFileSync(join(fx.root, ...entry.path.split("/")));
++      assert.equal(entry.versions[0].change, "added");
++      assert.equal(entry.versions[0].blobAfter, git(fx.root, ["rev-parse", `${head}:${entry.path}`]));
++      assert.equal(entry.versions[0].sha256After, sha256(bytes));
++      assert.equal(entry.versions[0].modeAfter, "100644");
++    }
++    assert.deepEqual(doc.sourcePaths, ["project/consumer-verify.mjs", "src/game.cpp", ...lookalikes].sort());
++    assert.equal(JSON.stringify(doc).includes(CCI_MARKER), false, "no excluded body byte reaches the bindings");
++    // The same range split at the source commit: the source commit alone is source only.
++    const early = deriveCriticCorrectionInputBindings({ repoRoot: fx.root, base: fx.base, head: sourceCommit });
++    assert.deepEqual(early.exclusions, []);
++    assert.deepEqual(early.sourcePaths, ["src/game.cpp"]);
++    // The Critic's read guard follows the same classification (criticExcludedRole shares classify).
++    const calibration = { project: "fixture", handover: "docs/state.md" };
++    for (const path of records) assert.equal(criticExcludedRole(path, calibration), "retained prior result", path);
++    for (const path of states) assert.equal(criticExcludedRole(path, calibration), "project-state record", path);
++    for (const path of ["src/game.cpp", "project/consumer-verify.mjs", ...lookalikes]) assert.equal(criticExcludedRole(path, calibration), null, path);
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
+ // D213: the calibration names, positively, the files that quote earlier Critic findings (the finding-disposition record role).
+-const cciCalibration = (root, extra) => cciWrite(root, "project/pipeline.json", `${JSON.stringify({ project: "fixture", handover: "docs/state.md", ...extra })}\n`);
++const cciCalibration =(root, extra) => cciWrite(root, "project/pipeline.json", `${JSON.stringify({ project: "fixture", handover: "docs/state.md", ...extra })}\n`);
+ test("CCI (2c) files named by the calibration finding-record list are finding-disposition records; a file never declares itself and look-alikes stay source (D213)", () => {
+   const fx = cciFixture();
+   try {
