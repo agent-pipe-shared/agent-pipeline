@@ -10,9 +10,9 @@ import test from "node:test";
 
 import { ADMINISTRATION_DOCUMENTATION_CLASSES, administrationDocumentationClassOf, isAdministrationDocumentationPath } from "./administration-documentation-paths.mjs";
 import { createHash } from "node:crypto";
-import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds, PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST } from "./critic-evidence-carry.mjs";
+import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds, PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST, PREPARED_CONSUMER_VERIFY_ADAPTER_LOCATION } from "./critic-evidence-carry.mjs";
 import { postReviewCarryAddendumFinding } from "./critic-dispatch-carry-read.mjs";
-import { CONSUMER_VERIFY_ADAPTER } from "./consumer-verify.mjs";
+import { CONSUMER_VERIFY_ADAPTER, CONSUMER_VERIFY_ADAPTER_PATH } from "./consumer-verify.mjs";
 import { DISPATCH_RECORD_SCHEMA } from "./dispatch-record.mjs";
 import { isRecordOnlyPath } from "./record-only-paths.mjs";
 
@@ -477,6 +477,7 @@ test("C48 (V4): a PO-approved verify-replacement commit carries Critic evidence,
 test("C67C-S3: a close-attempt commit of dispatch records and pipeline state carries; the prepared adapter carries only with the producer's exact bytes", (t) => {
   // The carry binds the adapter by digest; it must stay the digest of the producer's real output, so a changed generator turns this red.
   assert.equal(PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST, createHash("sha256").update(CONSUMER_VERIFY_ADAPTER, "utf8").digest("hex"));
+  assert.equal(PREPARED_CONSUMER_VERIFY_ADAPTER_LOCATION, CONSUMER_VERIFY_ADAPTER_PATH, "the carry admits the path the producer writes");
   const r = repo(t);
   r.write("src/game.cpp", "int main() { return 0; }\n");
   r.write("project/pipeline-state.json", '{"phase":"implement"}\n');

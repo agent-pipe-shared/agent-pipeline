@@ -124,9 +124,10 @@ test("the shipped ALLOWLIST has no unused entries against the real repository", 
   }
 });
 
-test("consumer adapter exceptions bind the actual generated artifact and exactly two live surfaces", () => {
+test("consumer adapter exceptions bind the actual generated artifact and exactly three live surfaces", () => {
   const entries = ALLOWLIST.filter(({ match }) => match === CONSUMER_VERIFY_ADAPTER_PATH);
-  assert.deepEqual(entries.map(({ file }) => file).sort(), ["docs/usage.md", "plugins/pipeline-core/lib/consumer-verify.mjs"]);
+  // C67C-S3 added the third surface: the Critic carry names the adapter it admits (pinned equal in critic-evidence-carry.test.mjs).
+  assert.deepEqual(entries.map(({ file }) => file).sort(), ["docs/usage.md", "plugins/pipeline-core/lib/consumer-verify.mjs", "plugins/pipeline-core/lib/critic-evidence-carry.mjs"]);
   const consumer = mkdtempSync(join(FIXTURE_ROOT, "consumer-"));
   try {
     assert.deepEqual(prepareConsumerVerify({ rootDir: consumer }), { status: "prepared", path: CONSUMER_VERIFY_ADAPTER_PATH });
@@ -138,7 +139,7 @@ test("consumer adapter exceptions bind the actual generated artifact and exactly
     const missing = checkRepository(FIXTURE_ROOT, { scanPaths: ["docs/unrelated.md"], trackedPaths: [],
       allowlist: entries, readText: () => `See ${CONSUMER_VERIFY_ADAPTER_PATH}` });
     assert.ok(missing.findings.some((finding) => finding.startsWith("docs/unrelated.md:1: references")), "the consumer path is not globally exempt");
-    assert.equal(missing.findings.filter((finding) => finding.startsWith("allowlist:")).length, 2, "both absent surfaces still expire as stale entries");
+    assert.equal(missing.findings.filter((finding) => finding.startsWith("allowlist:")).length, 3, "every absent surface still expires as a stale entry");
     const wrongTarget = checkRepository(FIXTURE_ROOT, { scanPaths: ["docs/usage.md"], trackedPaths: [],
       allowlist: entries, readText: () => "See project/missing-verify.mjs" });
     assert.ok(wrongTarget.findings.some((finding) => finding.includes('references "project/missing-verify.mjs"')));

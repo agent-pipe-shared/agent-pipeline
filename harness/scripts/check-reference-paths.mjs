@@ -138,6 +138,11 @@ export const ALLOWLIST = Object.freeze([
     reason: "The exported adapter path is the consumer-relative output of prepareConsumerVerify in this same module. The generator writes and subsequently byte-validates it in the consuming repository; no copy belongs in this author repository.",
   },
   {
+    file: "plugins/pipeline-core/lib/critic-evidence-carry.mjs",
+    match: CONSUMER_VERIFY_ADAPTER_PATH,
+    reason: "C67C-S3: the Critic carry admits a consumer close-attempt commit of exactly this generated adapter (bound by the digest of CONSUMER_VERIFY_ADAPTER). The kernel carry module may not import the write-capable lib/consumer-verify.mjs, so it names the consumer-relative path itself; critic-evidence-carry.test.mjs pins it equal to CONSUMER_VERIFY_ADAPTER_PATH. Not an author-repository script reference.",
+  },
+  {
     file: "docs/doc-reconciliation.md",
     match: "evidence/acceptance-evidence-map" +
       ".mjs",

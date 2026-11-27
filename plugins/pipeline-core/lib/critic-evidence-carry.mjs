@@ -201,6 +201,7 @@ function isEvidenceIgnoreAppend(entry, ctx, featureIds) {
 const CONSUMER_VERIFY_ADAPTER_PATH = "project/consumer-verify.mjs";
 const PREPARED_CONSUMER_VERIFY_ADAPTER_SHA256 = "8319618a9299814bc5797be8740fce05ac7c523e13b64d2f96ea52523acf97c3";
 export const PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST = PREPARED_CONSUMER_VERIFY_ADAPTER_SHA256;
+export const PREPARED_CONSUMER_VERIFY_ADAPTER_LOCATION = CONSUMER_VERIFY_ADAPTER_PATH;
 
 function isPreparedConsumerVerifyAdapter(entry, ctx) {
   if (ctx === null || entry.path !== CONSUMER_VERIFY_ADAPTER_PATH || !["A", "M"].includes(entry.status) || entry.newMode !== "100644"
