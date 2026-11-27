@@ -161,3 +161,47 @@ step that ends a gap, so a long `write_file` on Antigravity counts the
 model generation of that file as edit-write. The native baselines are each
 run's own numbers; the native tasks were not identical (three difficulty
 levels there, two here).
+
+## Follow-up: the fastest runner per phase as the benchmark
+
+Active minutes. Gap = the slower runner minus the benchmark.
+
+| Phase | Benchmark | Claude gap | Codex gap | Antigravity gap | Main cause of the gap |
+| --- | --- | ---: | ---: | ---: | --- |
+| 1 Onboarding | Claude 2.1 | 0 | 1.7 | 7.5 | Windows DACL repair, mandatory restart |
+| 2 Design | Codex 14.6 | 27.1 | 0 | 31.2 | Claude: 25.9 min model time writing large design documents (Codex 10.6); Antigravity: edits, `GUARD-DEVPLAN-SHELL`, stage-0 bound |
+| 3 Implementation | Antigravity 58.6 | 64.5 | 5.6 | 0 | Claude: serial critical path (below) |
+| 4 Verify, Critic | Codex 55.7 | 41.1 | 0 | 4.1 | Claude: 69 min Critic and correction subagents, delta-round refusals |
+| 5 Close | Claude 5.7 | 0 | 0.7 | 58.1 | gitleaks false positive found only at close |
+| 6 Push | Claude 1.1 | 0 | 4.2 | 4.9 | remote calibration at push time |
+
+Benchmark sum: 137.8 active minutes, against 150.1 to 270.5 measured.
+
+**Why Claude's implementation took 123 minutes.** Its subagent timeline in
+phase 3, read from the subagent transcripts, shows four stages one after
+the other:
+
+1. A parallel wave of seven slices; the longest took 19.6 minutes.
+2. A slice of 24.7 minutes.
+3. A slice of 34.3 minutes.
+4. A slice of 19.6 minutes.
+
+Stages 2 to 4 shared files with earlier slices, so each one started only
+after the previous slice had landed. About 99 of the 123 minutes are this
+critical path, and each landing gap between stages took 3 to 5 minutes.
+
+Test time is not the cause: the longest slice spent 6.5 of its 34.3
+minutes in test runs. The cause is the slice plan:
+
+- **Slice count:** Claude cut 13 slices; Codex cut 5 and Antigravity 7.
+- **Size of the serial slices:** the three serial slices were the largest,
+  with 251 to 277 tool calls each. A Codex subagent averages 55.
+- **Waves:** Codex ran its slices in about one wave, and its main session
+  waited 44.5 minutes.
+
+C68 changes the landing (D5) but not the slice plan. Two rules for C69
+would close the gap:
+
+- **Slice planning:** slices that share a file become one slice, and the
+  plan's serial depth is shown and capped before dispatch.
+- **Design:** each design document gets a size budget.
