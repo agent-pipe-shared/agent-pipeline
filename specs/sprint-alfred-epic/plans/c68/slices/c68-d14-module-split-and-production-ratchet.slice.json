@@ -1,0 +1,78 @@
+{
+  "id": "C68-D14-MODULE-SPLIT-AND-PRODUCTION-RATCHET",
+  "wave": "c68",
+  "slug": "d14-module-split-and-production-ratchet",
+  "title": "C68 D14: the map declares modules by a last-segment wildcard, pipeline-core-lib is split into domain modules, the contract-bypass ratchet blocks on production imports only, and its baseline is recorded once for the new module ids",
+  "goal": "Read specs/sprint-alfred-epic/evidence/held-patches/c68-d10-architecture-modules-and-registrations.notes.md FIRST (item 1 stopped there on the map format; item 2 built the ratchet). Read the four PO register entries of 2026-11-27 in docs/state.md (search 'wave-5 scope'). Work the items IN THIS ORDER. After every item whose checks are green, run commit-in.mjs and save-patch.mjs and update the per-item status table in the notes (item, status green/partial/not started, files, checks).\n(1) Production-only ratchet (PO tile). Only an import from a production file can trip `contract-bypass-growth`. An import from a test file stays in the report-only `contractBypass` report, but is no longer counted toward the ratchet. This follows ADR-0109: a test file's imports are not checked against allowedDependencies. Use the boundary check's existing test-file predicate, not a second one. Cases: a new test-file bypass does not fail; a new production bypass does; the report still lists both.\n(2) The one production edge of wave 4. hooks/antigravity-pretool-guard.mjs imports `denialsDeclareNoOverride` from lib/human-guard-override-c34-2-core.mjs, a split chunk; the Codex guard does the same. Route it through a public contract according to ADR-0107's facade policy (read it first): either the facade that already re-exports that chunk, or a small contract file. Do not declare a split chunk a contract unless the ADR admits it. Change the import sites, not the counting.\n(3) Matcher. `pathMatchesPattern` (lib/architecture-module-inventory.mjs:207-224) admits `<dir>/**`, `<dir>/*` and an exact path. Add a wildcard in the LAST path segment only (for example `plugins/pipeline-core/lib/critic-*`), with the same no-slash rule as `/*`. The longest pattern wins. A tie between two modules is `ambiguous-ownership`, as today. Pin it in that module's suite and in the boundary-check suite. Every other reader of ownedPaths must accept the new form: find them (resolveModuleForPath, the fitness evaluator, the module-inventory script, the map scaffold validator).\n(4) Split `pipeline-core-lib` into domain modules by file-name prefix (D10 measured: critic-* 66, design-* 49, codex-* 48, governance-* 46, model-* 44, ...). Do not move any file. Choose a small number of modules (about 6 to 10) with a clear responsibility each. The rest stays in `pipeline-core-lib`. For each module:\n  - a map page under architecture/map/ with responsibility, nonResponsibilities, ownedPaths, publicContracts and allowedDependencies;\n  - entries in architecture/fitness-model.json;\n  - its line in index.md;\n  - overview.html regenerated.\n  The allowed dependencies form no cycle. Every lib file belongs to exactly one module. The boundary check still has 0 forbidden-dependency, 0 unowned and 0 over-bound findings: where a split would create a forbidden edge, widen allowedDependencies in a layered order and name each such edge in the notes. Then add each new module's id wherever a module id list is pinned.\n(5) Re-record (PO tile): record the contract-bypass baseline ONCE for the new module ids through the sanctioned `--record-contract-bypass-baseline` route, after items 1 to 4. This is a first record for new ids, not a raise. If the route refuses because an existing id's count would rise, name the module and the count in the notes and stop item 5: never edit the baseline by hand. Quote the recorded counts in the notes.",
+  "criterion": "AC-239",
+  "clone": "scratch/agent-out/c68-d14",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: architecture model, ownership matcher shared by several readers, and a ratchet rule",
+  "write": [
+    "architecture/fitness-model.json",
+    "architecture/baseline.json",
+    "architecture/map/index.md",
+    "architecture/map/pipeline-core-lib.md",
+    "architecture/map/pipeline-core-hooks.md",
+    "architecture/map/pipeline-core-scripts.md",
+    "architecture/map/overview.html",
+    "architecture/map/pipeline-core-lib-critic.md",
+    "architecture/map/pipeline-core-lib-design.md",
+    "architecture/map/pipeline-core-lib-codex.md",
+    "architecture/map/pipeline-core-lib-governance.md",
+    "architecture/map/pipeline-core-lib-model.md",
+    "architecture/map/pipeline-core-lib-agy.md",
+    "architecture/map/pipeline-core-lib-architecture.md",
+    "architecture/map/pipeline-core-lib-dispatch.md",
+    "architecture/map/pipeline-core-lib-session.md",
+    "architecture/map/pipeline-core-lib-security.md",
+    "plugins/pipeline-core/lib/architecture-module-inventory.mjs",
+    "plugins/pipeline-core/lib/architecture-contract-bypass-ratchet.mjs",
+    "plugins/pipeline-core/lib/architecture-contract-bypass-ratchet.test.mjs",
+    "plugins/pipeline-core/scripts/architecture-boundary-check.mjs",
+    "plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs",
+    "plugins/pipeline-core/scripts/module-inventory.mjs",
+    "plugins/pipeline-core/scripts/module-inventory.test.mjs",
+    "plugins/pipeline-core/scripts/architecture-fitness.test.mjs",
+    "plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs",
+    "plugins/pipeline-core/hooks/codex-pretool-guard.mjs",
+    "plugins/pipeline-core/lib/human-guard-override-denial-footer.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c68-d10-architecture-modules-and-registrations.notes.md (read only)",
+    "docs/state.md (read only: the 2026-11-27 register entries 'wave-5 scope')",
+    "docs/adr/0107-layer-order-facade-policy-and-test-import-rule.md (read only)",
+    "docs/adr/0109-the-boundary-check-implements-the-test-import-rule.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the integration base: the repository HEAD plus every C68 held patch landed so far (S7, S1, D1 to D6, D8 to D13) and the coordinator's registration commit.",
+    "One other bundle dispatch runs at the same time in its own clone (Codex browser-verifier agent and the Antigravity worktree binding). It edits lib/agy-native-goldfish.mjs, lib/agy-session-dispatch.mjs, lib/agy-host-observed-store.mjs and lib/runtime-projection-v3.mjs, and adds a new lib/codex-custom-agents.mjs, which your split must place in a module (name it in the notes; it does not exist on your base). It does not edit the two hooks you change for item 2.",
+    "Map page names in the write scope are suggestions: create only the ones your split uses, and name the final module list in the notes.",
+    "On this base the boundary check fails only on contract-bypass-growth (hooks 461 to 464, scripts 2176 to 2181: one production edge and seven test-file edges added in wave 4); item 1 and item 2 are expected to clear it.",
+    "The kernel closure check (GMWKC01) is red on the base and is repaired after this wave; do not edit the kernel path files; list every new import edge into a hook in the notes.",
+    "Every production file stays at or below 1000 lines (scripts/architecture-boundary-check.mjs is at 951).",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope, mark that item partial in the notes table with the exact file, line and change it needs, and continue with the next item.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d14 plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d14 <the contract-bypass ratchet test file that bundle D10 added in the clone>",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d14 plugins/pipeline-core/scripts/module-inventory.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d14 plugins/pipeline-core/scripts/architecture-fitness.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d14 harness/scripts/architecture-entry-required-source.test.mjs",
+    "the clone's own architecture-boundary-check.mjs script run with --root set to the clone: 0 violations"
+  ],
+  "forbidden": [
+    "Never move or rename a source file for the module split.",
+    "Never edit a recorded contract-bypass baseline by hand, and never raise an existing module's count.",
+    "Never add a file to publicContracts only to lower a count; a contract is an interface other modules are meant to use.",
+    "Never exempt a production import from the ratchet."
+  ],
+  "stops": [
+    "The split cannot avoid a dependency cycle without moving files: stop item 4 and report the cycle."
+  ],
+  "budgetRationale": "five items on the architecture model; the ratchet rule and the one production edge first, then matcher, split and the one re-record",
+  "estimatedToolCalls": 320
+}

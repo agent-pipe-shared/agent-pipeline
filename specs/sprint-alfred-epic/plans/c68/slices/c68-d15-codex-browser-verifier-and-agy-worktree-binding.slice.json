@@ -1,0 +1,81 @@
+{
+  "id": "C68-D15-CODEX-BROWSER-VERIFIER-AND-AGY-WORKTREE-BINDING",
+  "wave": "c68",
+  "slug": "d15-codex-browser-verifier-and-agy-worktree-binding",
+  "title": "C68 D15: browser-verifier gets a Codex custom agent with a workspace-write sandbox, and an Antigravity Goldfish child is bound to exactly one armed dispatch so its worktree record is written",
+  "goal": "Read specs/sprint-alfred-epic/evidence/held-patches/c68-d13-browser-verifier-and-worktree-rest.notes.md FIRST: section 'Item 2 (partial)', the F2(a) section and the UNMEASURED facts. Read the two PO register entries of 2026-11-27 in docs/state.md (search 'wave-5 scope'): the Codex agent and F2(a). Work the items IN THIS ORDER. After every item whose cases are green, run commit-in.mjs and save-patch.mjs and update the per-item status table in the notes (item, status green/partial/not started, files, cases).\n(1) Codex custom agent for browser-verifier (PO tile: workspace-write).\n  - Move the Codex custom-agent table out of lib/runtime-projection-v3.mjs (988 lines) into a new lib/codex-custom-agents.mjs, with no behaviour change: the existing runtime-projection cases stay green unchanged.\n  - Add the `browser-verifier` role with `sandbox_mode = \"workspace-write\"`. The fixed owned value `read-only` (CODEX_FIXED_OWNED_VALUES) stays for every other owned agent: make the fixed value per role, never global.\n  - Register `.codex/agents/browser-verifier.toml` as an owned agent everywhere the D13 notes list. Pin the projection, the owned-key readback, onboarding and uninstall.\n  - On Codex the report-only write is held by the role contract only, not by a per-call guard. Say so in one sentence in agents/browser-verifier.md and in both copies of templates/prompts/browser-verifier.md, and replace the template's Codex UNAVAILABLE statement with that sentence. The two template copies stay byte-identical.\n(2) F2(a), bind an Antigravity Goldfish child to exactly one armed dispatch (PO tile: build now, without a real Windows measurement).\n  - D13 found three gaps. First, the armed journal row keeps the packet only as a digest, so a parent with several armed operations cannot be told apart. Second, the host's native `invoke_subagent` route probably arms no family-dispatch operation. Third, the dispatch-record condition usually fails at the first call.\n  - Close them with the least new authority. Record, AT ARM TIME, in the new basis of an operation (the existing basis of an armed row stays untouched), the facts the host descriptor will carry: role/typeName and any per-spawn fact the descriptor holds. Then bind a child by those facts.\n  - Trace whether the native route arms anything. If it arms nothing, add arming to the route that prepares a native Goldfish dispatch, or report exactly why that is impossible.\n  - Replace the 'dispatch record exists' condition of the hardening predicate with a fact that exists at the first call: the bound armed operation itself. Keep the other three conditions.\n  - When more than one armed operation still matches, write nothing and report: a wrong binding is worse than none.\n  - Pin all of it with descriptor and brain-transcript fixtures and Windows-shaped paths with injected readers. Never claim a real Windows or Antigravity run.\n  - The record is written by the existing caller in hooks/antigravity-pretool-guard.mjs (D13), which you do not edit.",
+  "criterion": "AC-146",
+  "clone": "scratch/agent-out/c68-d15",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: owned runtime projection across onboarding and uninstall, and an authority journal binding",
+  "write": [
+    "plugins/pipeline-core/lib/runtime-projection-v3.mjs",
+    "plugins/pipeline-core/lib/codex-custom-agents.mjs",
+    "plugins/pipeline-core/lib/runtime-projection-v3.test.mjs",
+    "plugins/pipeline-core/config/runtime-projection-v3-owned-keys.json",
+    "plugins/pipeline-core/lib/project-pipeline-footprint.mjs",
+    "plugins/pipeline-core/lib/project-onboarding-v3-core.mjs",
+    "plugins/pipeline-core/lib/governance-scope.mjs",
+    "plugins/pipeline-core/lib/runner-profile-migration-v3-support.mjs",
+    "plugins/pipeline-core/lib/codex-host-layout.mjs",
+    "plugins/pipeline-core/lib/guard-devplan-policy.mjs",
+    "plugins/pipeline-core/lib/project-uninstall.fixture.mjs",
+    "plugins/pipeline-core/lib/project-uninstall.test.mjs",
+    "plugins/pipeline-core/lib/runner-profile-migration-v3.test.mjs",
+    "plugins/pipeline-core/agents/browser-verifier.md",
+    "plugins/pipeline-core/templates/prompts/browser-verifier.md",
+    "templates/prompts/browser-verifier.md",
+    "plugins/pipeline-core/lib/agy-session-dispatch.mjs",
+    "plugins/pipeline-core/lib/agy-session-dispatch.test.mjs",
+    "plugins/pipeline-core/lib/agy-native-goldfish.mjs",
+    "plugins/pipeline-core/lib/agy-host-observed-store.mjs",
+    "plugins/pipeline-core/lib/agy-host-observed-store.test.mjs",
+    "plugins/pipeline-core/lib/windows-worktree-hardening.mjs",
+    "plugins/pipeline-core/lib/windows-worktree-hardening.test.mjs",
+    "plugins/pipeline-core/scripts/elephant-agy-implementation-dispatch.mjs",
+    "plugins/pipeline-core/scripts/goldfish-antigravity-live-host.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c68-d13-browser-verifier-and-worktree-rest.notes.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c68-d9-roles-browser-verifier-test-first-worktree.notes.md (read only: F2 (b), the dispatch-record condition)",
+    "docs/state.md (read only: the 2026-11-27 register entries 'wave-5 scope')",
+    "docs/adr/draft-a-write-free-browser-verifier-role.md (read only)",
+    "docs/adr/draft-the-pipeline-hardens-its-own-goldfish-worktree.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the integration base: the repository HEAD plus every C68 held patch landed so far (S7, S1, D1 to D6, D8 to D13) and the coordinator's registration commit.",
+    "One other bundle dispatch runs at the same time in its own clone (architecture module split and the contract-bypass ratchet). It changes one import line of hooks/antigravity-pretool-guard.mjs and of hooks/codex-pretool-guard.mjs and the architecture map; neither is yours.",
+    "Some test files named in the write scope may not exist; create one only when an item needs it. A new test file needs a Verify registration that the coordinator adds: name it in the notes.",
+    "lib/runtime-projection-v3.mjs is at 988 lines and lib/guard-devplan-policy.mjs at 903; every production file stays at or below 1000 lines.",
+    "New import edges into hooks change the kernel closure (GMWKC01), which is repaired after this wave: list every new import edge in the notes and do not edit the kernel path files.",
+    "A new source file may need an architecture map or capability inventory entry; do not edit those registries, list it in the notes.",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope, mark that item partial in the notes table with the exact file, line and change it needs, and continue with the next item.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d15 plugins/pipeline-core/lib/runtime-projection-v3.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d15 plugins/pipeline-core/lib/runner-profile-migration-v3.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d15 plugins/pipeline-core/lib/project-uninstall.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d15 plugins/pipeline-core/lib/governance-scope.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d15 plugins/pipeline-core/lib/dispatch-policy.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d15 plugins/pipeline-core/lib/agy-session-dispatch.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d15 <the worktree record test file that bundle D13 added in the clone>",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d15 <the worktree-hardening test file that bundle D9 added in the clone>",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d15 plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs (heavy, at most twice, report only)",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d15 plugins/pipeline-core/lib/project-onboarding-v3.test.mjs (heavy, at most twice)"
+  ],
+  "forbidden": [
+    "Never give any role other than browser-verifier a writing sandbox, and never make the fixed read-only value global-optional.",
+    "Never describe the Codex browser-verifier as confined per call.",
+    "Never change the basis of an existing armed journal row; new facts go only into the basis an operation gets when it is armed.",
+    "Never bind a child by branch name or HEAD alone, and never write a worktree record when more than one armed operation matches.",
+    "Never call the real Windows ACL repair in a test."
+  ],
+  "stops": [
+    "The host descriptor holds no fact that can be recorded at arm time and compared at the child's first call: stop item 2 after the trace and report what the descriptor holds."
+  ],
+  "budgetRationale": "two items: an owned-agent projection across onboarding and uninstall first, then one journal binding",
+  "estimatedToolCalls": 320
+}

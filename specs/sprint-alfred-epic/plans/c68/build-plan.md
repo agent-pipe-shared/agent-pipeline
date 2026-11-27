@@ -99,6 +99,36 @@ Carried, with a PO tile 2026-11-27 on the first point:
 
 Wave 4: D10, D12 and D13 run in parallel on `187382718`. Their write scopes share no path (47 paths).
 
+Wave 4 result (2026-11-27):
+- Landed: D12 by its host commit (`018042ec5`), D10 (`78d1ae3fd`) and D13 (`029f3659c`) through the recovery route.
+- Integration clone `c68-int` `beb10a2ab`: wave 4 plus the coordinator's registrations.
+  - Four suites added to the inventory and the Verify list.
+  - CMI025 to CMI034.
+  - The browser-verifier confinement comment.
+- Green on the integrated tree:
+  - the Antigravity pretool suite;
+  - `pipeline-state`;
+  - the suite registration check;
+  - the boundary-check suite;
+  - `dispatch-policy`.
+- Red on the integrated tree: the contract-bypass ratchet, with 8 new edges (1 production, 7 test files).
+- PO tiles (register entries in `docs/state.md`):
+  - the ratchet blocks on production imports only;
+  - the baseline is re-recorded once after the split;
+  - a Codex browser-verifier with workspace-write;
+  - F2(a) is built now.
+
+Wave 5: D14 and D15 run in parallel on `beb10a2ab`. Their write scopes share no path (53 paths).
+- D14: the production-only ratchet, the one production edge, the matcher wildcard, the `pipeline-core-lib` split, and one baseline re-record.
+- D15: the Codex browser-verifier agent, and the F2(a) child-to-dispatch binding.
+
+Wave 6: GMWKC01, the kernel closure over every new hook import edge. Then the coordinator:
+- split the D4 patch;
+- add the fourth cause to the Codex ADR draft;
+- run the heavy suites, then the rehearsal.
+
+The export stays held until the PO's reports are in.
+
 Criteria:
 
 | Bundle | Criterion |
