@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: SUL-1.0
 
 /** Host-side post-install receipt writer and read-only receipt adapter. The implementation lives in ../lib/installed-plugin-attestation-host-core.mjs; this script keeps the command line and re-exports its names. */
-import { resolve } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
-import { writeLocalDevelopmentInstalledPluginReceipt, writeClaudeRegistryInstalledPluginReceipt, writeCodexRegistryInstalledPluginReceipt } from "../lib/installed-plugin-attestation-host-core.mjs";
-export { HOST_RESULT_SCHEMA, INSTALLED_PLUGIN_ATTESTATION_SETUP_BOUNDARY, INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER, DEFAULT_INSTALLED_PLUGIN_PROTECTED_PATHS, readExternalInstalledPluginReceipt, verifyLocalDevelopmentInstalledPluginReceipt, resolveCodexRegistrySource, resolveClaudeRegistryBinding, resolveAntigravityRegistryInstalledRoot, writeCodexRegistryInstalledPluginReceipt, installedPluginAttestationSetupCommand, readInstalledPluginAttestationSetup, writeClaudeRegistryInstalledPluginReceipt, writeLocalDevelopmentInstalledPluginReceipt, writeUnattestedLocalCopyInstalledPluginReceipt } from "../lib/installed-plugin-attestation-host-core.mjs";
+import { writeLocalDevelopmentInstalledPluginReceipt, writeClaudeRegistryInstalledPluginReceipt, writeCodexRegistryInstalledPluginReceipt, writeCodexUserRulesFile } from "../lib/installed-plugin-attestation-host-core.mjs";
+export { codexReadOnlyRulesText, writeCodexUserRulesFile, HOST_RESULT_SCHEMA, INSTALLED_PLUGIN_ATTESTATION_SETUP_BOUNDARY, INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER, DEFAULT_INSTALLED_PLUGIN_PROTECTED_PATHS, readExternalInstalledPluginReceipt, verifyLocalDevelopmentInstalledPluginReceipt, resolveCodexRegistrySource, resolveClaudeRegistryBinding, resolveAntigravityRegistryInstalledRoot, writeCodexRegistryInstalledPluginReceipt, installedPluginAttestationSetupCommand, readInstalledPluginAttestationSetup, writeClaudeRegistryInstalledPluginReceipt, writeLocalDevelopmentInstalledPluginReceipt, writeUnattestedLocalCopyInstalledPluginReceipt } from "../lib/installed-plugin-attestation-host-core.mjs";
 
 function parse(argv) {
   if (!["write-local", "write-local-from-registry", "write-local-from-codex-registry"].includes(argv[0])) return null;
@@ -46,5 +47,14 @@ if (isDirectInvocation(import.meta.url)) {
     process.exit(2);
   }
   process.stdout.write(`${JSON.stringify(result)}\n`);
+  // ADR-0125 amendment: only the Codex registry operation, only after its receipt was written. The outcome is one stderr line; stdout (a closed schema) and the exit code stay the receipt's.
+  if (input.operation === "write-local-from-codex-registry" && result.status === "written") {
+    let rules;
+    try {
+      const rulesDirectory = join(process.env.CODEX_HOME ? resolve(process.env.CODEX_HOME) : join(homedir(), ".codex"), "rules");
+      rules = writeCodexUserRulesFile({ installedPluginRoot: input.input.installedPluginRoot, rulesDirectory });
+    } catch { rules = { status: "failed", reason: "IPA-HOST-RULES-WRITE" }; }
+    process.stderr.write(`installed-plugin-attestation-host: codex rules ${rules.status === "written" ? "written" : `not written: ${rules.reason}`}\n`);
+  }
   process.exit(result.status === "written" ? 0 : 2);
 }
