@@ -167,7 +167,7 @@ function gaps(ev, isMain) {
   return out;
 }
 
-const clip = (s) => String(s).replace(/\s+/g, " ").replace(/\/(home|Users|mnt)\/[^\s"']+/g, "<path>").slice(0, 150);
+const clip = (s) => String(s).replace(/\s+/g, " ").replace(/\/(home|Users|mnt)\/[^\s"']+/g, "<path>").replace(/[A-Za-z]:\\+[^\s"']+/g, "<path>").slice(0, 150);
 if (mode === "top") {
   const ev = reader(arg).sort((a, b) => a.t - b.t);
   const byEnd = new Map(gaps(ev, true).map((g) => [g.t1, g]));
@@ -210,7 +210,17 @@ if (mode === "top") {
   }
   for (const e of mainEv) { const i = phaseOf(e.t); if (i < 0) continue; if (e.kind === "call") rows[i].calls++; if (e.kind === "human") rows[i].humans++; }
   for (const f of spec.subs ?? []) {
-    for (const g of gaps(reader(f), false)) { const i = phaseOf(g.t1); if (i < 0 || g.cls !== "active") continue; const r = rows[i]; r.sub += g.ms; r.subN.add(f); if (g.err) { r.subErr++; r.subCodes[g.code] = (r.subCodes[g.code] ?? 0) + 1; } }
+    const sl = gaps(reader(f), false);
+    for (const g of sl) { const i = phaseOf(g.t1); if (i < 0 || g.cls !== "active") continue; const r = rows[i]; r.sub += g.ms; r.subN.add(f); if (g.err) { r.subErr++; r.subCodes[g.code] = (r.subCodes[g.code] ?? 0) + 1; } }
+    // subagent refusal loop; a failing test run counts apart (test-first RED and intermediate states are expected)
+    for (let k = 0; k < sl.length; k++) {
+      if (!sl[k].err || sl[k].cls !== "active") continue;
+      const i = phaseOf(sl[k].t1); if (i < 0) continue;
+      if (sl[k].cat.startsWith("test-verify-scan")) { rows[i].subRed = (rows[i].subRed ?? 0) + 1; continue; }
+      let ms = sl[k].ms; let j = k + 1;
+      while (j < sl.length && sl[j].cls === "active" && (sl[j].cat === "model" || sl[j].err) && j - k < 12) { if (!sl[j].err) ms += sl[j].ms; j++; }
+      rows[i].subLoop = (rows[i].subLoop ?? 0) + ms;
+    }
     for (const e of reader(f)) { const i = phaseOf(e.t); if (i >= 0 && e.kind === "call") rows[i].subCalls++; }
   }
   let prev = start; for (const r of rows) { const p = phases.find((x) => x.name === r.name); r.gross = p.endMs - prev; prev = p.endMs; }
@@ -219,6 +229,8 @@ if (mode === "top") {
   console.log("phase | gross | ACTIVE | po-wait | sig-wait | PO msgs | main calls | refusals | refusal-loop | subagents (n / active min / calls / refusals)");
   const tot = { gross: 0, active: 0, po: 0, sig: 0, humans: 0, calls: 0, errs: 0, loop: 0, sub: 0, subCalls: 0, subErr: 0 };
   for (const r of rows) { for (const k of Object.keys(tot)) tot[k] += r[k]; console.log(`${r.name} | ${m(r.gross)} | ${m(r.active)} | ${m(r.po)} | ${m(r.sig)} | ${r.humans} | ${r.calls} | ${r.errs} | ${m(r.loop)} | ${r.subN.size} / ${m(r.sub)} / ${r.subCalls} / ${r.subErr}`); }
+  const sumOf = (k) => rows.reduce((s, r) => s + (r[k] ?? 0), 0);
+  console.log(`subagents: refusal-loop ${m(sumOf("subLoop"))} min (non-test refusals), failing test runs ${sumOf("subRed")} (RED or intermediate, counted apart)`);
   console.log(`TOTAL | ${m(tot.gross)} | ${m(tot.active)} | ${m(tot.po)} | ${m(tot.sig)} | ${tot.humans} | ${tot.calls} | ${tot.errs} | ${m(tot.loop)} | ${new Set(spec.subs).size} / ${m(tot.sub)} / ${tot.subCalls} / ${tot.subErr}`);
   for (const r of rows) {
     const cats = Object.entries(r.cats).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${m(v)}`).join(", ");

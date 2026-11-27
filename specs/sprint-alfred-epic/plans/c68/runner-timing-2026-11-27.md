@@ -33,9 +33,11 @@ minutes twice.
 | PO messages in the chat | 5 | 10 | 11 |
 | Main session tool calls | 569 | 383 | 643 |
 | Main session refusals (guard or non-zero exit) | 59 | 22 | 51 |
-| Refusal loop, main (refused step + model time until the next success) | 10.3 | 3.0 | 14.4 |
+| Refusal loop, main (refused step + model time until the next success) | 10.4 | 3.0 | 14.4 |
 | Subagents: count / active minutes / tool calls | 25 / 298.8 / 1306 | 15 / 111.7 / 475 | 18 / 134.1 / 746 |
-| Subagent refusals (includes test-first RED runs) | 64 | 24 | 70 |
+| Subagent refusals, all / of them failing test runs (RED or intermediate) | 64 / 28 | 24 / 0 | 70 / 15 |
+| Refusal loop, subagents (test runs left out) | 3.1 | 4.0 | 10.5 |
+| **Direct refusal cost, main + subagents (lower bound)** | **13.5** | **7.0** | **24.9** |
 | Native run, net (from each run's own report) | 92 | 18.8 | 19.45 |
 | **Factor active / native** | **2.9x** | **8.0x** | **12.5x** |
 | Factor gross / native | 3.3x | 11.0x | 18.3x |
@@ -104,10 +106,13 @@ reconstruction" (here 2 h 30, now full).
 
 ## Refusals and documentation gaps
 
-The direct cost of a refused step, measured as the refused attempt plus the
-model's retry thinking up to the next success, is small. In the main
-session it is 3 to 14 minutes per run. The real cost is the detour a
-refusal opens:
+The direct cost of a refused step is measured as the refused attempt plus
+the model time up to the next successful tool result. In the main session
+and the subagents together it is 7 to 25 minutes per run. That is a lower
+bound: a workaround made of further successful tool calls (a different
+command, a hand-built file, a recovery script) is not counted as loop.
+Subagent minutes add to the run time only where they sit on the critical
+path. The larger cost is the detour a refusal opens:
 
 | Detour | Runner | Cost (measured or from the run's own report) |
 | --- | --- | --- |
@@ -123,9 +128,10 @@ minutes per run. They show up as schema guessing: wrong arguments and
 package keys, a hand-built delta JSON, POSIX examples on Windows, the
 closed shell grammar met by every subagent (`GUARD-READ-COMMAND-UNSUPPORTED`
 and `GUARD-PARSE-UNSUPPORTED` 4 to 20 times per run in the subagents). Each
-one is a refused step, a retry and a model turn spent on a fresh look at
-the long context. On Antigravity that is where 70 % of the cache-read
-tokens go.
+one is a refused step, a retry and one more model turn over the long
+context. On Antigravity pure pipeline administration (pot c, every
+administrative turn of the main session, not only the retries) carries
+70.5 % of the cache-read tokens, so each extra turn there is expensive.
 
 ## What would cut the most time
 
@@ -147,7 +153,10 @@ minutes on Codex and 51 on Claude. On Antigravity it is 125, because its
 close carried the gitleaks rework. The rest grows with the slices and Critic
 rounds.
 
-Not proven here: the per-phase category split is an attribution to the
+Not proven here: on Claude, about 4 minutes of override and addendum
+waiting in phase 4 may sit in active time, because those waits fell between
+turns without a proof-wait; the total still matches the run's own report
+within 3 minutes. The per-phase category split is an attribution to the
 step that ends a gap, so a long `write_file` on Antigravity counts the
 model generation of that file as edit-write. The native baselines are each
 run's own numbers; the native tasks were not identical (three difficulty

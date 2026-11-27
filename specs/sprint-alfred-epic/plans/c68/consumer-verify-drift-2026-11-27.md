@@ -24,15 +24,33 @@ consumer removed the three untracked files by hand.
    three security files the same run just wrote make the candidate "dirty",
    so the run reports `VEP-DRIFT`.
 
-Status: confirmed by reading the code; not reproduced in a test yet.
+4. **The trigger is the project's own `.gitignore`.** A project onboarded
+   from scratch gets the ignore seed with `/evidence/`
+   (`plugins/pipeline-core/lib/project-onboarding-v3-c34-1.mjs:110`), so the
+   three files stay invisible to `git status`. That is why the three
+   greenfield runs of the same day passed. The seed is written only when the
+   repository has no `.gitignore` at all. A project that already has one
+   is only told what to add (`REQUIRED_PROJECT_IGNORE_PATTERNS`, the
+   ignore-gap ask in the same file). Without `/evidence/`, the producer's
+   own security outputs make the tree dirty.
+
+Status: the code path and the trigger are confirmed by reading; not
+reproduced in a test yet. Not known before: the one backlog item that
+names `VEP-DRIFT` has another cause, a tracked `--out` file removed first
+(`backlog/items/2026-10-31-critic-full-fallback-round-bindings-and-finding-disposition-role.md:53`).
 
 ## Fix for C68 (bug, no decision)
 
 - When `baseline-security` runs inside this producer run, its three output
   paths join `ownOutputs` in both the start and the finish check. Every
-  other new or changed path still makes the candidate dirty.
-- Regression test: a producer run with `baseline-security` on a clean tree
-  ends without `VEP-DRIFT`. A foreign untracked file still yields it.
-- The alternative of writing the close-check scan to `scratch/` is not
-  chosen. The close reads those files as delivery evidence under
-  `evidence/`.
+  other new or changed path still makes the candidate dirty. This holds
+  whatever the project's `.gitignore` says.
+- The missing ignore entry stops being a silent ask: the bootstrap readback
+  and the close name the missing `/evidence/` entry with the exact line to
+  add.
+- Regression test: in a project whose own `.gitignore` lacks `/evidence/`,
+  a producer run with `baseline-security` on a clean tree ends without
+  `VEP-DRIFT`, and a foreign untracked file still yields it.
+- Writing the close-check scan to `scratch/` instead is not chosen: the
+  close reads `evidence/security-latest.v2.verdict.json` as delivery
+  evidence (`plugins/pipeline-core/scripts/finish-feature.mjs:824`, `:851`).
