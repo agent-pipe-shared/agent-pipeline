@@ -252,6 +252,37 @@ check("finish: writes a finish event with the chosen --how (default elephant); a
   assert.deepEqual(readEvents(join(dir, "git-common"), "claude", "sess-1").events.map((event) => event.how), ["elephant", "notification"]);
 });
 
+// C67-T27 (AC-175): a finish hands out the slices whose last unmet dependency it was, without waiting for the rest of the wave.
+const landRecord = (dir, id) => {
+  mkdirSync(join(dir, "evidence"), { recursive: true });
+  writeFileSync(join(dir, "evidence", `dispatch-record-${id}.json`), `${JSON.stringify({ taskId: id, outcome: "completed" })}\n`);
+};
+const finishWith = (dir, id) => {
+  landRecord(dir, id);
+  const result = cli(dir, ["finish", id, "--queue", REL, "--now", NOW, ...ledgerArgs(dir)]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  return result.json;
+};
+
+check("finish: chain A->B with an independent C -- finishing A returns nowReady [B] with the dispatch hint while C still runs; finishing C returns []", () => {
+  const dir = sandbox();
+  writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"], { dependsOn: ["A"], tier: "mechanic" }), slice("C", ["c.mjs"])]);
+  appendEvent(join(dir, "git-common"), "claude", "sess-1", { type: "launch", sliceId: "C", agentType: "goldfish-implementor", model: "m", writeScopeHash: "c".repeat(64), commitMode: "diff-only", at: "2026-10-05T10:00:00.000Z" });
+  const first = finishWith(dir, "A");
+  assert.deepEqual(first.nowReady.map((member) => member.id), ["B"]);
+  assert.equal(first.nowReady[0].agentType, "goldfish-mechanic");
+  assert.deepEqual(first.nowReady[0].writeScope, ["b.mjs"]);
+  assert.match(first.nowReady[0].probe, /dispatch-briefing\.mjs probe/u);
+  assert.deepEqual(finishWith(dir, "C").nowReady, []);
+});
+
+check("finish: a slice with two dependencies is in nowReady only on the finish of the second", () => {
+  const dir = sandbox();
+  writeQueue(dir, [slice("A", ["a.mjs"]), slice("C", ["c.mjs"]), slice("D", ["d.mjs"], { dependsOn: ["A", "C"] })]);
+  assert.deepEqual(finishWith(dir, "A").nowReady, []);
+  assert.deepEqual(finishWith(dir, "C").nowReady.map((member) => member.id), ["D"]);
+});
+
 check("report: summarises the queue and the session ledger as JSON", () => {
   const dir = sandbox();
   writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"])]);
@@ -384,6 +415,8 @@ check("wave: two independent ready slices come back as ONE wave with the probe c
   assert.equal(b.probe, a.probe);
   assert.equal(b.briefingRef, null);
   assert.match(result.json.instruction, /Dispatch every slice of `wave` now, one Agent call each/u);
+  assert.match(result.json.instruction, /after each `finish`, dispatch the slices in its `nowReady` at once, without waiting for the rest of the wave/u);
+  assert.match(result.json.instruction, /call `wave` again only to recover the full picture/u);
   assert.match(result.json.instruction, /same turn/u);
   assert.match(result.json.instruction, /defer <id> --reason/u);
 });
@@ -484,7 +517,7 @@ check("usage: the verb list, the script header and the help text of the usage er
   assert.match(header, /pipeline\.slice-queue-wave\.v1/u);
 });
 
-assert.equal(cases.length, 28, "the complete CLI corpus must be registered before execution begins");
+assert.equal(cases.length, 30, "the complete CLI corpus must be registered before execution begins");
 process.on("exit", () => {
   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
 });

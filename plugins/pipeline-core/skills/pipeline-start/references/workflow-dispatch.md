@@ -30,7 +30,12 @@ queue, `node <plugin-root>/scripts/slice-queue.mjs wave --queue <path>` (read-on
 it) returns the wave: the ready slices with disjoint write scopes, each with its tier, agent type
 and the `dispatch-briefing.mjs probe` command to run (fill in the slice's package), plus `serialized` (ready slices that must wait,
 each with its reason code) and `waiting` (blocked by a dependency or a live slice). Dispatch every
-slice of `wave` in the same turn, one Agent call per message.
+slice of `wave` now, one Agent call per message. There is no wave barrier: each slice is handed out as
+soon as its own dependencies landed. After each `slice-queue.mjs finish`, dispatch the slices in that
+result's `nowReady` (those whose last unmet dependency was the finished slice, each with the same
+dispatch hint as a `wave` member) at once, without waiting for the rest of the wave. Call `wave` again
+only to recover the full picture. The limits below stay: one write dispatch per message, and never two
+heavy suites at once.
 
 **One writer per message.** A write dispatch is one Agent call per message. Fan-out means several
 messages in the same turn, each carrying one Agent call, never several Agent calls in one message.

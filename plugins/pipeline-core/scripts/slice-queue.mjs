@@ -445,7 +445,7 @@ function verbWave({ flags }) {
     reason: empty ? { code: "SQW-NO-READY", text: `no ready slice (${status.counts.live} live, ${status.counts.blocked} waiting on a dependency or a live scope, ${status.counts.held} held, ${status.counts.done} done)` } : null,
     instruction: empty
       ? "Nothing is ready: dispatch nothing now and read `reason` and `waiting` for what the queue waits on."
-      : "Dispatch every slice of `wave` now, one Agent call each (one write dispatch per message), all in the same turn; serializing a member needs `slice-queue.mjs defer <id> --reason \"<why>\"`.",
+      : "Dispatch every slice of `wave` now, one Agent call each (one write dispatch per message), all in the same turn; after each `finish`, dispatch the slices in its `nowReady` at once, without waiting for the rest of the wave; call `wave` again only to recover the full picture; serializing a member needs `slice-queue.mjs defer <id> --reason \"<why>\"`.",
     counts: status.counts,
     warnings: status.warnings,
   };
@@ -595,7 +595,20 @@ function verbFinish({ positional, flags }) {
   if (!FANOUT_FINISH_HOWS.includes(how) || how === "reap") throw usage(`finish: --how must be one of ${FANOUT_FINISH_HOWS.filter((item) => item !== "reap").join("|")} (use the reap verb for reap)`);
   const target = ledgerTarget(flags, { required: true, verb: "finish" });
   knownSlice(flags, positional[0]);
-  return { sliceId: positional[0], event: ledgerAppend(target, { type: "finish", sliceId: positional[0], how }, nowMs(flags)) };
+  const event = ledgerAppend(target, { type: "finish", sliceId: positional[0], how }, nowMs(flags));
+  return { sliceId: positional[0], event, nowReady: nowReadyAfter(flags, positional[0]) };
+}
+
+// C67-T27: the slices that are ready now AND wait on the finished slice -- the ones its finish released.
+function nowReadyAfter(flags, finishedId) {
+  const loaded = loadRaw(resolve(flags.queue));
+  if (loaded.status !== "valid") throw invalidQueue(loaded);
+  const { status } = deriveStatus(flags, loaded);
+  const summaries = new Map(status.slices.map((entry) => [entry.id, entry]));
+  const stored = new Map(loaded.raw.slices.map((entry) => [entry.id, entry]));
+  const rows = status.ready.filter((id) => stored.get(id).dependsOn?.includes(finishedId))
+    .map((id) => ({ ...summaries.get(id), writeScope: stored.get(id).writeScope, protected: summaries.get(id).protected === true, briefingRef: summaries.get(id).briefingRef ?? null }));
+  return rows.length === 0 ? [] : planWave(rows, {}).wave;
 }
 
 const MINUTE_MS = 60_000;
