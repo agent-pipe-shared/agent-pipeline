@@ -224,6 +224,11 @@ function extractFindings(parsed) {
   return findings;
 }
 
+// Explicit stdout/stderr ceiling for the scan child, as in semgrep.mjs (SEM-B). Node's spawnSync
+// default is 1 MiB; a consumer repository's `scan source --format json` report exceeded it, the
+// child was killed with ENOBUFS and security-scan exited 2 (BLOCKING). 64 MiB is still a hard bound.
+const SCAN_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+
 export async function run({ rootDir, config = {}, spawnFn = nodeSpawnSync, timeoutMs = 60000, env = process.env }) {
   const resolved = config.binaryPath ? { installed: true, path: config.binaryPath } : resolveBinary(env);
   if (!resolved.installed) {
@@ -237,7 +242,7 @@ export async function run({ rootDir, config = {}, spawnFn = nodeSpawnSync, timeo
 
   let res;
   try {
-    res = spawnFn(resolved.path, args, { cwd: rootDir, encoding: "utf8", timeout: timeoutMs, shell: false });
+    res = spawnFn(resolved.path, args, { cwd: rootDir, encoding: "utf8", timeout: timeoutMs, shell: false, maxBuffer: SCAN_MAX_BUFFER_BYTES });
   } catch (err) {
     return spawnFailure(err);
   }

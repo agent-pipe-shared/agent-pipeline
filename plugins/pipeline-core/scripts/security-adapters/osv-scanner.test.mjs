@@ -3,15 +3,60 @@
 /**
  * osv-scanner.test.mjs -- regression coverage for osv-scanner.mjs's CAPABILITY_CONTRACT_V2
  * descriptor (CYB-2D). Pure shape/value assertions on the new, additive, frozen data
- * descriptor only -- does not exercise run()/isInstalled() (that stays covered by
- * security-scan.test.mjs).
+ * descriptor, plus the OSV-B pins on run()'s bounded scan buffer; the rest of
+ * run()/isInstalled() stays covered by security-scan.test.mjs.
  *
  * Run:  node --test plugins/pipeline-core/scripts/security-adapters/osv-scanner.test.mjs
  * Exit: 0 = all cases pass, non-zero = at least one case failed.
  */
 import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
-import { name, CAPABILITY_CONTRACT_V2 } from "./osv-scanner.mjs";
+import { name, run, CAPABILITY_CONTRACT_V2 } from "./osv-scanner.mjs";
+
+// ---------------------------------------------------------------------------
+// OSV-B -- the scan's stdout buffer is explicit and bounded (consumer report 2026-11-27).
+//
+// Cause: run() called spawnSync without `maxBuffer`, so node's 1 MiB default applied; a consumer
+// repository's `osv-scanner scan source --format json` report was larger, the child was killed
+// with ENOBUFS (scanner_error) and security-scan exited 2. Same defect and bound as SEM-B.
+// ---------------------------------------------------------------------------
+const V2_VERSION = { status: 0, stdout: "osv-scanner version: 2.0.0\n", stderr: "" };
+
+test("OSV-B (a): run() passes an explicit, bounded maxBuffer to the scan spawn (at least 16 MiB, at most 256 MiB)", async () => {
+  let seen;
+  await run({
+    rootDir: tmpdir(),
+    config: { binaryPath: "osv-scanner-fixture-binary" },
+    timeoutMs: 5000,
+    spawnFn: (_command, args, options) => {
+      if (args[0] === "--version") return V2_VERSION;
+      seen = options;
+      return { status: 0, stdout: JSON.stringify({ results: [] }), stderr: "" };
+    },
+  });
+  assert.equal(typeof seen?.maxBuffer, "number", "scan spawn options carry no numeric maxBuffer (node's 1 MiB default applies)");
+  assert.ok(Number.isFinite(seen.maxBuffer), "maxBuffer must be finite, not Infinity");
+  assert.ok(seen.maxBuffer >= 16 * 1024 * 1024, `maxBuffer ${seen.maxBuffer} is below 16 MiB`);
+  assert.ok(seen.maxBuffer <= 256 * 1024 * 1024, `maxBuffer ${seen.maxBuffer} exceeds the 256 MiB ceiling`);
+});
+
+test("OSV-B (b): a real child writing a 3 MB JSON report through the default spawn is parsed, not ENOBUFS", { skip: process.platform === "win32" ? "shebang fixture" : false }, async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "osv-b-"));
+  try {
+    const binary = path.join(dir, "fake-osv-scanner");
+    const report = JSON.stringify({ results: [], padding: "x".repeat(3 * 1024 * 1024) });
+    writeFileSync(binary, `#!/usr/bin/env node\nif (process.argv[2] === "--version") { process.stdout.write("osv-scanner version: 2.0.0\\n"); } else { process.stdout.write(${JSON.stringify(report)}); }\n`);
+    chmodSync(binary, 0o755);
+    const result = await run({ rootDir: dir, config: { binaryPath: binary }, timeoutMs: 30000 });
+    assert.equal(result.status, "PASS", `expected PASS, got ${result.status}: ${result.reason ?? ""}`);
+    assert.deepEqual(result.findings, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("CAPABILITY_CONTRACT_V2 exists and is frozen", () => {
   assert.ok(CAPABILITY_CONTRACT_V2, "CAPABILITY_CONTRACT_V2 export is missing");
