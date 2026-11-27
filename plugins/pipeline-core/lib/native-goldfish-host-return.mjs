@@ -57,6 +57,16 @@ function normalizedPath(value) {
 
 function fail(code) { return { ok: false, code }; }
 
+/** ADR-0124: a briefing may declare at most this many generated paths. */
+export const GENERATED_PATHS_MAX = 16;
+/** ADR-0124: one declared generated path is a repository-relative file or a directory prefix ending in "/" (normalized like an allowed path). */
+export const isGeneratedPathEntry = (value) => typeof value === "string" && normalizedPath(value.endsWith("/") ? value.slice(0, -1) : value);
+/** ADR-0124: the closed list form: 1 to GENERATED_PATHS_MAX distinct entries. */
+export const isGeneratedPathList = (value) => Array.isArray(value) && value.length >= 1 && value.length <= GENERATED_PATHS_MAX
+  && value.every(isGeneratedPathEntry) && new Set(value).size === value.length;
+/** ADR-0124: a declared entry covers `path` when it is that exact file or a directory prefix of it. */
+export const generatedPathCovers = (entry, path) => (entry.endsWith("/") ? path.startsWith(entry) : path === entry);
+
 /** G20-48 (live Antigravity greenfield 2026-11-07): the runner set of the runner-neutral DISPATCH ADMISSION (the generated-briefing
  * rule, the write scope and the governed item queue in guard-dispatch). Those consumers parsed with the default below, so every
  * `--runner antigravity` briefing was refused DBG-GENERATED-BINDING-REQUIRED and no native Goldfish could start. They opt in with
@@ -80,8 +90,10 @@ export function parseNativeGoldfishBriefing(prompt, { runners = ["claude", "code
   let binding;
   try { binding = parseStrictJson(prompt.slice(bodyStart, end)); } catch { return fail("NGHR-BRIEFING-JSON"); }
   const codexNative = version === 2 || version === 3 && binding.runner === "codex";
-  const validFields = [...(codexNative ? CODEX_BRIEFING_FIELDS : BRIEFING_FIELDS),...(version === 3 ? ["itemDelivery"] : [])];
-  if (!exact(binding, validFields) || binding.schema !== (version === 3 ? NATIVE_GOLDFISH_ITEM_BRIEFING_SCHEMA : version === 2 ? NATIVE_GOLDFISH_CODEX_BRIEFING_SCHEMA : NATIVE_GOLDFISH_BRIEFING_SCHEMA)
+  // ADR-0124: the optional generatedPaths key belongs to the v3 item-delivery shape and is part of the closed field set only when present.
+  const declaresGenerated = version === 3 && binding !== null && typeof binding === "object" && Object.hasOwn(binding, "generatedPaths");
+  const validFields = [...(codexNative ? CODEX_BRIEFING_FIELDS : BRIEFING_FIELDS),...(version === 3 ? ["itemDelivery"] : []),...(declaresGenerated ? ["generatedPaths"] : [])];
+  if (!exact(binding, validFields) || (declaresGenerated && !isGeneratedPathList(binding.generatedPaths)) || binding.schema !== (version === 3 ? NATIVE_GOLDFISH_ITEM_BRIEFING_SCHEMA : version === 2 ? NATIVE_GOLDFISH_CODEX_BRIEFING_SCHEMA : NATIVE_GOLDFISH_BRIEFING_SCHEMA)
     || !runners.includes(binding.runner)
     || !ID.test(binding.dispatchId ?? "") || !OID.test(binding.candidateCommit ?? "")
     || !OID.test(binding.candidateTree ?? "") || !Object.hasOwn(ROLE_TO_AGENT, binding.role)
@@ -103,7 +115,8 @@ export function parseNativeGoldfishBriefing(prompt, { runners = ["claude", "code
   } catch { return fail("NGHR-BRIEFING-CRITIC-DISPOSITION"); }
   return { ok: true, code: "NGHR-BRIEFING-VALID", binding: { ...binding,
     ...(codexNative ? { agentType: ROLE_TO_AGENT[binding.role], adapterVersion: 2 } : {}),
-    allowedPaths: [...binding.allowedPaths] } };
+    allowedPaths: [...binding.allowedPaths],
+    ...(declaresGenerated ? { generatedPaths: [...binding.generatedPaths] } : {}) } };
 }
 
 /** C23 (AC-108): the wrong-field-set condition names the keys that are missing and the keys that are not part of the contract (a misspelling

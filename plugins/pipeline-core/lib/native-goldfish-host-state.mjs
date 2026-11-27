@@ -158,7 +158,7 @@ function prepareNativeGoldfishHostStateOnce({ root, runner, input, subagentStopC
   const resultPath = `scratch/.native-host-return-${binding.dispatchId}.json`;
   checkpoint("agy-baseline");
   const captured =(dependencies.captureBaseline ?? captureAgyHostCommitBaseline)({ root: physicalRoot,
-    candidateCommit: head, resultPath });
+    candidateCommit: head, resultPath, ...(binding.generatedPaths === undefined ? {} : { generatedPaths: binding.generatedPaths }) });
   if (!captured?.ok && !binding.itemDelivery) return fail(captured?.code ?? "NGHS-BASELINE");
   const commonDir = (dependencies.resolveCommonDir ?? resolveGitCommonDir)(physicalRoot);
   if (typeof commonDir !== "string") return fail("NGHS-COMMON-DIR");
@@ -290,7 +290,7 @@ function publishNativeAuthorityState(commonDir,name,state,admissionDeadline=null
     if(state.binding.itemDelivery){
       checkpoint('mint');
       const authority=mintNativeConcurrentAuthority({repository,boundary,allowedPaths:state.binding.allowedPaths,scopePaths:[...state.binding.allowedPaths,...(state.binding.itemDelivery?.checks??[]).flatMap(check=>[check.path,...check.dependencies])],baseCommit:state.binding.candidateCommit,ownPendingSha256:null});
-      try {checkpoint('baseline-capture');const captured=captureSourceOwnedNativeHostCommitBaseline({root:state.root,candidateCommit:state.binding.candidateCommit,resultPath:state.resultPath,authority});if(!captured.ok)throw baselineFault(captured);state.baseline=captured.baseline;}
+      try {checkpoint('baseline-capture');const captured=captureSourceOwnedNativeHostCommitBaseline({root:state.root,candidateCommit:state.binding.candidateCommit,resultPath:state.resultPath,authority,...(state.binding.generatedPaths===undefined?{}:{generatedPaths:state.binding.generatedPaths})});if(!captured.ok)throw baselineFault(captured);state.baseline=captured.baseline;}
       finally{nativeConcurrentAuthorities.delete(authority);}
     }
     // Productive native delivery publishes its bounded Source-owned receipts here.

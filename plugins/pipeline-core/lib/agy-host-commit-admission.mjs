@@ -23,6 +23,18 @@ function normalizedPath(value) {
     && !/[\\\0\r\n]/u.test(value) && !value.startsWith("/") && !/^[A-Za-z]:/u.test(value)
     && value.split("/").every((part) => part !== "" && part !== "." && part !== ".." && part !== ".git");
 }
+/**
+ * C67 TC2 (ADR-0124): a briefing's declared generated paths (files, or directory prefixes ending in "/"). The list is closed: 1 to 16 distinct entries, each
+ * normalized like an allowed path. `declaredGenerated` is the one predicate both the baseline capture and the commit assessment use: an entry covers a path
+ * only when the path is NOT also an allowed path, so a declared path the dispatch is explicitly allowed to write stays an ordinary claim.
+ */
+function validGeneratedPaths(list) {
+  return Array.isArray(list) && list.length >= 1 && list.length <= 16 && new Set(list).size === list.length
+    && list.every((entry) => typeof entry === "string" && normalizedPath(entry.endsWith("/") ? entry.slice(0, -1) : entry));
+}
+function declaredGenerated(path, generatedPaths, allowedPaths = []) {
+  return !allowedPaths.includes(path) && generatedPaths.some((entry) => (entry.endsWith("/") ? path.startsWith(entry) : path === entry));
+}
 /** Git's ambient repository/index controls must not redirect the pinned root. */
 export function agyHostGitEnvironment(source = process.env) {
   return Object.fromEntries(Object.entries(source).filter(([key]) => !/^GIT_/iu.test(key)));
@@ -109,9 +121,14 @@ function untrackedDigests(root, untracked) {
 }
 
 /** Capture immediately before the Agy launch. No stage or commit occurs. */
-function captureHostCommitBaseline({ root, candidateCommit, resultPath } = {}, concurrent = null) {
+function captureHostCommitBaseline({ root, candidateCommit, resultPath, generatedPaths } = {}, concurrent = null) {
   const physical = physicalRoot(root);
   if (physical === null || !OID.test(candidateCommit ?? "") || !normalizedPath(resultPath)) return fail("AGY-HOST-BASELINE-INPUT");
+  if (generatedPaths !== undefined && !validGeneratedPaths(generatedPaths)) return fail("AGY-HOST-BASELINE-INPUT");
+  const generated = generatedPaths ?? [];
+  // C67 TC2 (ADR-0124): a declared generated path is neither a dirty tracked change nor an untracked baseline file (the way a concurrent foreign path is not).
+  // A staged change stays dirty: the host stages through the index, so tolerating one could let it ride into the commit.
+  const outside = (path) => !concurrent?.foreignPaths.includes(path) && !declaredGenerated(path, generated);
   const head = git(physical, ["rev-parse", "--verify", "HEAD^{commit}"]);
   const topLevel = git(physical, ["rev-parse", "--show-toplevel"]);
   const conflicts = git(physical, ["ls-files", "-u", "-z"]);
@@ -119,16 +136,16 @@ function captureHostCommitBaseline({ root, candidateCommit, resultPath } = {}, c
   const tracked = paths(git(physical, ["diff", "--no-renames", "--name-only", "-z", "HEAD"]));
   const untracked = paths(git(physical, ["ls-files", "--others", "--exclude-standard", "-z"]));
   if (head === null || topLevel === null || conflicts === null || staged === null || tracked === null || untracked === null) return fail("AGY-HOST-BASELINE-GIT");
-  if (!sameTopLevel(topLevel, physical) || head.trim() !== candidateCommit || conflicts.length !== 0 || staged.length !== 0 || tracked.some(path=>!concurrent?.foreignPaths.includes(path))) {
+  if (!sameTopLevel(topLevel, physical) || head.trim() !== candidateCommit || conflicts.length !== 0 || staged.length !== 0 || tracked.some(outside)) {
     // D52 (2): name what is dirty, so the refusal carries its repair instead of only a code.
-    const dirtyPaths = [...new Set([...staged, ...tracked.filter(path=>!concurrent?.foreignPaths.includes(path))])].sort().slice(0, 20);
+    const dirtyPaths = [...new Set([...staged, ...tracked.filter(outside)])].sort().slice(0, 20);
     return { ...fail("AGY-HOST-BASELINE-DIRTY"), headMatches: head.trim() === candidateCommit, dirtyPaths };
   }
   if (resultExists(physical, resultPath)) return fail("AGY-HOST-BASELINE-RESULT-COLLISION");
   const transientLock = untracked.includes(CONSENT_LOCK_GIT_PATH) && consentLockIsTransient(physical);
-  const files = untrackedDigests(physical, untracked.filter(path=>!concurrent?.foreignPaths.includes(path) && !(transientLock && path === CONSENT_LOCK_GIT_PATH)));
+  const files = untrackedDigests(physical, untracked.filter(path=>outside(path) && !(transientLock && path === CONSENT_LOCK_GIT_PATH)));
   if (files === null) return fail("AGY-HOST-BASELINE-UNSAFE");
-  return { ok: true, code: "AGY-HOST-BASELINE-CAPTURED", baseline: { schema: AGY_HOST_COMMIT_BASELINE_SCHEMA, root: physical, candidateCommit, resultPath, untracked: files } };
+  return { ok: true, code: "AGY-HOST-BASELINE-CAPTURED", baseline: { schema: AGY_HOST_COMMIT_BASELINE_SCHEMA, root: physical, candidateCommit, resultPath, untracked: files, ...(generatedPaths === undefined ? {} : { generatedPaths: [...generatedPaths] }) } };
 }
 
 export function captureAgyHostCommitBaseline(input={}){return captureHostCommitBaseline(input);}
@@ -144,7 +161,7 @@ export function inspectSourceOwnedNativeConcurrentAdmission(admission){
 }
 export function assessSourceOwnedNativeHostCommit(input={}){
   const concurrent=inspectSourceOwnedNativeConcurrentAuthority(input.authority,{root:input.baseline?.root});
-  if(input.baseline?.schema!==NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA||Object.keys(input.baseline).sort().join(',')!=='candidateCommit,nativeRef,resultPath,root,schema,untracked'||concurrent.baseCommit!==input.baseline.candidateCommit||input.baseline.nativeRef!==concurrent.reference)return fail('NATIVE-HOST-BASELINE-BINDING');
+  if(input.baseline?.schema!==NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA||Object.keys(input.baseline).sort().join(',')!==(input.baseline.generatedPaths===undefined?'candidateCommit,nativeRef,resultPath,root,schema,untracked':'candidateCommit,generatedPaths,nativeRef,resultPath,root,schema,untracked')||concurrent.baseCommit!==input.baseline.candidateCommit||input.baseline.nativeRef!==concurrent.reference)return fail('NATIVE-HOST-BASELINE-BINDING');
   const admission=assessHostCommit({...input,baseline:{...input.baseline,schema:AGY_HOST_COMMIT_BASELINE_SCHEMA,candidateCommit:concurrent.parentCommit}},concurrent);
   if(admission.ok)nativeConcurrentAdmissions.set(admission,concurrent);return admission;
 }
@@ -171,14 +188,21 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] } 
     || !Array.isArray(evidencePaths) || evidencePaths.length > 2 || !evidencePaths.every(normalizedPath)
     || !Array.isArray(allowedPaths) || !final.changedPaths.every(normalizedPath)
     || !allowedPaths.every(normalizedPath) || new Set(final.changedPaths).size !== final.changedPaths.length
-    || new Set(allowedPaths).size !== allowedPaths.length) return fail("AGY-HOST-COMMIT-INPUT");
+    || new Set(allowedPaths).size !== allowedPaths.length
+    || (baseline.generatedPaths !== undefined && !validGeneratedPaths(baseline.generatedPaths))) return fail("AGY-HOST-COMMIT-INPUT");
+  // C67 TC2 (ADR-0124): the baseline's declared generated paths are outside the comparison and never part of the admitted (staged, committed) set,
+  // unless the path is also an allowed path.
+  const generated = baseline.generatedPaths ?? [];
+  const isGenerated = (path) => declaredGenerated(path, generated, allowedPaths);
   const head = git(baseline.root, ["rev-parse", "--verify", "HEAD^{commit}"]);
   const topLevel = git(baseline.root, ["rev-parse", "--show-toplevel"]);
   const conflicts = git(baseline.root, ["ls-files", "-u", "-z"]);
   const staged = paths(git(baseline.root, ["diff", "--cached", "--name-only", "-z"]));
-  const tracked = paths(git(baseline.root, ["diff", "--no-renames", "--name-only", "-z", "HEAD"]));
-  const untracked = paths(git(baseline.root, ["ls-files", "--others", "--exclude-standard", "-z"]));
-  if (head === null || topLevel === null || conflicts === null || staged === null || tracked === null || untracked === null) return fail("AGY-HOST-COMMIT-GIT");
+  const trackedAll = paths(git(baseline.root, ["diff", "--no-renames", "--name-only", "-z", "HEAD"]));
+  const untrackedAll = paths(git(baseline.root, ["ls-files", "--others", "--exclude-standard", "-z"]));
+  if (head === null || topLevel === null || conflicts === null || staged === null || trackedAll === null || untrackedAll === null) return fail("AGY-HOST-COMMIT-GIT");
+  const tracked = trackedAll.filter((path) => !isGenerated(path));
+  const untracked = untrackedAll.filter((path) => !isGenerated(path));
   // C18-1C: a sibling host commit may have moved HEAD. Tolerated only on the normal path, only when the baseline is an ancestor of HEAD
   // and nothing between them touches an allowed or claimed path. The admission then carries the HEAD it admitted against.
   const headMoved = head.trim() !== baseline.candidateCommit;

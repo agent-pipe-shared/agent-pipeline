@@ -283,6 +283,28 @@ const cases = [
     assert.equal(parseNativeGoldfishBriefing(promptOf(binding, NATIVE_GOLDFISH_BRANCH_DIRECTIVE)).code, "NGHR-BRIEFING-DIRECTIVE", "the branch rule is not valid for a host-committed runner");
     assert.equal(parseNativeGoldfishBriefing(promptOf(binding, NATIVE_GOLDFISH_HOST_DIRECTIVE)).ok, true);
   }],
+  ["NGHR16 C67 TC2 (ADR-0124): a v3 marker may carry the optional generatedPaths key; it is accepted only when valid, and a marker without it parses exactly as before", () => {
+    const itemDelivery = { schema: "pipeline.item-delivery-briefing.v1", sliceId: "TC2-1", itemId: "feat.tc2",
+      criterionLocator: { schema: "pipeline.critic-criterion-locator.v1", sourcePath: "specs/f/spec.md", sourceSha256: "d".repeat(64), criterionId: "AC-1", startByte: 1, endByte: 40, excerptSha256: "e".repeat(64) },
+      checks: [{ id: "tc2-1-check", path: "src/change.test.mjs", dependencies: ["src/change.mjs", "src/change.test.mjs"] }] };
+    const v3 = { ...binding, schema: "pipeline.native-goldfish-host-briefing.v3", allowedPaths: ["src/change.mjs", "src/change.test.mjs"], itemDelivery };
+    const promptOf3 = (bound) => `briefing\n<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify(bound)}\n-->\n${NATIVE_GOLDFISH_HOST_DIRECTIVE}\nrest`;
+    const plain = parseNativeGoldfishBriefing(promptOf3(v3));
+    assert.equal(plain.ok, true, plain.code);
+    assert.equal(Object.hasOwn(plain.binding, "generatedPaths"), false, "no key, no key in the parsed binding");
+    const generated = ["dist/", "public/app.js"];
+    const accepted = parseNativeGoldfishBriefing(promptOf3({ ...v3, generatedPaths: generated }));
+    assert.equal(accepted.ok, true, accepted.code);
+    assert.deepEqual(accepted.binding.generatedPaths, generated);
+    const many = Array.from({ length: 17 }, (_, index) => `gen${index}/`);
+    for (const bad of [[], "dist/", [5], [""], ["/abs/"], ["../x/"], ["a\\b/"], ["dist//x/"], ["dist/", "dist/"], ["dist/.git/"], many, { 0: "dist/" }, null]) {
+      assert.equal(parseNativeGoldfishBriefing(promptOf3({ ...v3, generatedPaths: bad })).code, "NGHR-BRIEFING-SHAPE", JSON.stringify(bad));
+    }
+    // the key belongs to the v3 item-delivery shape only: v1 and v2 stay closed
+    assert.equal(parseNativeGoldfishBriefing(`briefing\n<!-- pipeline-native-goldfish-host-commit:v1\n${JSON.stringify(binding)}\n-->\n${NATIVE_GOLDFISH_HOST_DIRECTIVE}\nrest`).ok, true);
+    assert.equal(parseNativeGoldfishBriefing(`briefing\n<!-- pipeline-native-goldfish-host-commit:v1\n${JSON.stringify({ ...binding, generatedPaths: generated })}\n-->\n${NATIVE_GOLDFISH_HOST_DIRECTIVE}\nrest`).ok, false);
+    assert.equal(parseNativeGoldfishBriefing(promptOf3({ ...codexWorkerBinding, schema: "pipeline.native-goldfish-host-briefing.v3", allowedPaths: v3.allowedPaths, itemDelivery, generatedPaths: generated })).ok, true, "a codex v3 marker carries it too");
+  }],
 ];
 
 const temp = mkdtempSync(join(tmpdir(), "native-goldfish-host-return-"));

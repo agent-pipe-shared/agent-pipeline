@@ -391,7 +391,76 @@ test("AHC23 C66 TK: a tracked lock path that changed, and a lock the child claim
   assert.deepEqual(claimed.paths, [lockPath]);
 }));
 
-assert.equal(cases.length, 23,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
+// C67 TC2 (ADR-0124): a declared generated path is not a dirty baseline and never part of the host commit.
+function generatedFixture(context) {
+  mkdirSync(join(context.root, "dist"));
+  writeFileSync(join(context.root, "dist", "app.js"), "built 1\n");
+  context.git("add", "dist/app.js"); context.git("commit", "-qm", "tracked build output");
+  const candidateCommit = context.git("rev-parse", "HEAD");
+  writeFileSync(join(context.root, "dist", "app.js"), "built 2\n");
+  writeFileSync(join(context.root, "dist", "new.js"), "fresh output\n");
+  mkdirSync(join(context.root, "public"));
+  writeFileSync(join(context.root, "public", "x.js"), "bundle\n");
+  return { ...context, candidateCommit };
+}
+const generated = ["dist/", "public/x.js"];
+
+test("AHC24 C67 TC2: a dirty declared generated path, tracked or untracked, is captured, not AGY-HOST-BASELINE-DIRTY; a dirty undeclared path still refuses and names its path", () => fixture((context) => {
+  assert.equal(Object.hasOwn(capture(context), "generatedPaths"), false, "no declaration, no key on the baseline");
+  const set = generatedFixture(context);
+  const without = captureAgyHostCommitBaseline(set);
+  assert.equal(without.code, "AGY-HOST-BASELINE-DIRTY", "without the declaration the dirty output stops the dispatch, as before");
+  assert.deepEqual(without.dirtyPaths, ["dist/app.js"]);
+  const captured = captureAgyHostCommitBaseline({ ...set, generatedPaths: generated });
+  assert.equal(captured.code, "AGY-HOST-BASELINE-CAPTURED", JSON.stringify(captured));
+  assert.deepEqual(captured.baseline.untracked, [], "declared untracked output is outside the baseline digests");
+  assert.deepEqual(captured.baseline.generatedPaths, generated);
+  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+  const dirty = captureAgyHostCommitBaseline({ ...set, generatedPaths: generated });
+  assert.equal(dirty.code, "AGY-HOST-BASELINE-DIRTY");
+  assert.deepEqual(dirty.dirtyPaths, ["src/one.mjs"], "only the undeclared path is named");
+  context.git("checkout", "-q", "--", "src/one.mjs");
+  context.git("add", "dist/app.js");
+  const staged = captureAgyHostCommitBaseline({ ...set, generatedPaths: generated });
+  assert.equal(staged.code, "AGY-HOST-BASELINE-DIRTY", "a staged declared path still refuses: the index would carry it into the commit");
+}));
+
+test("AHC25 C67 TC2: the regenerated declared output is no extra path and is never admitted; an undeclared stray still is, and a declared path that is also allowed stays an ordinary claim", () => fixture((context) => {
+  const set = generatedFixture(context);
+  const baseline = captureAgyHostCommitBaseline({ ...set, generatedPaths: generated }).baseline;
+  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+  writeFileSync(join(context.root, "dist", "app.js"), "built 3\n");
+  writeFileSync(join(context.root, "dist", "more.js"), "more output\n");
+  const input = { baseline, final: { changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"] };
+  const admitted = assessAgyHostCommit(input);
+  assert.equal(admitted.code, "AGY-HOST-COMMIT-ADMITTED", JSON.stringify(admitted));
+  assert.deepEqual(admitted.paths, ["src/one.mjs"], "no declared generated path is staged or committed");
+  writeFileSync(join(context.root, "src", "stray.mjs"), "x\n");
+  const refused = assessAgyHostCommit(input);
+  assert.equal(refused.code, "AGY-HOST-COMMIT-PATH-MISMATCH");
+  assert.deepEqual(refused.detail.extraPaths, ["src/stray.mjs"]);
+  rmSync(join(context.root, "src", "stray.mjs"));
+  const claimed = assessAgyHostCommit({ baseline, final: { changedPaths: ["dist/app.js", "src/one.mjs"] }, allowedPaths: ["dist/app.js", "src/one.mjs"] });
+  assert.equal(claimed.code, "AGY-HOST-COMMIT-ADMITTED", "a path that is also in allowedPaths is not excluded");
+  assert.deepEqual(claimed.paths, ["dist/app.js", "src/one.mjs"]);
+  const without = assessAgyHostCommit({ ...input, baseline: { ...baseline, generatedPaths: undefined } });
+  assert.equal(without.code, "AGY-HOST-COMMIT-PATH-MISMATCH", "without the declaration the output is an extra path, as before");
+}));
+
+test("AHC26 C67 TC2: a malformed generatedPaths value is refused at capture and in a forged baseline", () => fixture((context) => {
+  const set = generatedFixture(context);
+  const many = Array.from({ length: 17 }, (_, index) => `gen${index}/`);
+  for (const bad of ["dist/", [], [5], [""], ["/abs/"], ["../x/"], ["a\\b"], ["dist/", "dist/"], many]) {
+    assert.equal(captureAgyHostCommitBaseline({ ...set, generatedPaths: bad }).code, "AGY-HOST-BASELINE-INPUT", JSON.stringify(bad));
+  }
+  const baseline = captureAgyHostCommitBaseline({ ...set, generatedPaths: generated }).baseline;
+  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+  for (const bad of ["dist/", [], ["../x/"], many]) {
+    assert.equal(assessAgyHostCommit({ baseline: { ...baseline, generatedPaths: bad }, final: { changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"] }).code, "AGY-HOST-COMMIT-INPUT", JSON.stringify(bad));
+  }
+}));
+
+assert.equal(cases.length, 26,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

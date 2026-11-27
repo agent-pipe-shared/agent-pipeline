@@ -25,6 +25,7 @@ Package fields (JSON object, pipeline.dispatch-briefing-package.v1):
   optional strings: schema, modelWhy, broader, spec, criterion, budgetRationale, reconNote, runner, effortEscalation, module, modulePlan, pinUpdateRule
   optional lists of strings: newFiles, forbidden, stops, facts
   optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath }), parallelCorrection (boolean), checkTimeoutSeconds (integer 1 to 3600; the bound of each captured check, default 600)
+  optional pair, together or not at all (ADR-0124): generatedPaths (1 to 16 repository-relative files or directory prefixes ending in "/", never in the write scope or a protected path) and buildLast ({ "goldfish": <argv string> } run by the Goldfish as its last step, or { "command": <argv string> } run by the coordinator after integration)
 
 probe runs every dispatch-time check of that package in dry-run (package fields, binding refusals, plan approval, registry lock),
   writes no file, takes no lock, reserves no slice, and prints ALL failures at once as JSON, each with its repair; exit 0 when ready, 2 otherwise.
@@ -54,6 +55,7 @@ build reads one closed pipeline.dispatch-briefing-package.v1 JSON object.
   module + modulePlan (both or neither): the module id and the repository-relative PRD with the approved architecture design; the write scope is
     derived from the module cut (listed as the exact files the module owns today), a path of another module is refused (DBG-MODULE-SCOPE-CROSSES).
   Optional string arrays: newFiles (files the dispatch creates: exempt from the must-exist check AND added to the write scope), forbidden, stops, facts (coordinator facts rendered in section 1); optional positive integer: estimatedToolCalls; optional integer 1 to 3600: checkTimeoutSeconds (the --timeout the briefing prints in the bounded capture form of each check; absent: the CLI default of 600 s).
+  generatedPaths + buildLast (both or neither; ADR-0124): declared generated output (files or directory prefixes ending in "/") is not a dirty baseline at dispatch start and is never staged by the host commit; buildLast names the one build-last step that regenerates it ({ "goldfish": <argv string> }: the Goldfish runs it last and names its result; { "command": <argv string> }: the coordinator runs it after integration).
   Package defects (unknown keys, schema, fields, missing paths) are reported together in one answer; the binding-stage checks run once the package is valid.
   Unknown keys are refused. --package is repository-relative. Only --out writes,
   to a repository-relative scratch/*.md file; without --out the text is returned as JSON.
@@ -70,6 +72,8 @@ export const {
   DOCUMENT_CHECK_PREFIX,
   NATIVE_GOLDFISH_HOST_DIRECTIVE,
   NATIVE_GOLDFISH_ITEM_BRIEFING_SCHEMA,
+  generatedPathCovers,
+  isGeneratedPathList,
   parseNativeGoldfishBriefing,
   validateItemDeliveryBriefing,
 } = cliHelp ? {} : await import("../lib/native-goldfish-host-return.mjs");

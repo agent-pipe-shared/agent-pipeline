@@ -3942,3 +3942,95 @@ test("C67 TO1W T38 (wiring): generateDispatchBinding passes options.estimateFloo
   assert.equal(budgetOf(generateDispatchBinding({ ...options, estimatedToolCalls: 10 }, depsOf(fx)).skeleton), capOf("goldfish-implementor"), "no floor: as before");
   assert.equal(budgetOf(generateDispatchBinding({ ...options }, depsOf(fx)).skeleton), capOf("goldfish-implementor"), "no estimate and no floor: the tier default");
 });
+
+// --- C67 TC2 (ADR-0124): a package may declare generated paths and names the one build-last step that regenerates them ---
+
+const TC2_GENERATED = ["dist/", "public/app.js"];
+const tc2Dod = (text) => text.slice(text.indexOf("### 3. DoD checks"), text.indexOf("### 4. Forbidden"));
+
+test("C67 TC2: a package with generatedPaths and a Goldfish buildLast renders the marker key and one field-3 bullet naming the paths and the build-last step", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { verifyGeneratedBriefing } = await buildLib();
+  const { fx, argv } = packageFixture({ generatedPaths: TC2_GENERATED, buildLast: { goldfish: "node scripts/build.mjs --all" } });
+  const built = runDispatchBriefing(argv, depsOf(fx));
+  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
+  const parsed = parseNativeGoldfishBriefing(built.text);
+  assert.equal(parsed.ok, true, parsed.code);
+  assert.deepEqual(parsed.binding.generatedPaths, TC2_GENERATED);
+  assert.ok(built.text.includes(`"generatedPaths":${JSON.stringify(TC2_GENERATED)}`), "the v3 marker carries the key");
+  assert.equal(Object.hasOwn(parsed.binding, "buildLast"), false, "buildLast stays out of the marker");
+  const dod = tc2Dod(built.text);
+  assert.equal(dod.split("Generated output").length, 2, "exactly one bullet");
+  for (const named of ["`dist/`", "`public/app.js`", "`node scripts/build.mjs --all`"]) assert.ok(dod.includes(named), named);
+  assert.match(dod, /last step before the final report/u);
+  assert.match(dod, /name its result/u);
+  assert.match(dod, /not a dirty baseline/u);
+  assert.deepEqual(verifyGeneratedBriefing(built.text), { ok: true, code: "DBG-GENERATED-VERIFIED" });
+});
+
+test("C67 TC2: a coordinator buildLast command is named as run after integration, never as a Goldfish step", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { fx, argv } = packageFixture({ generatedPaths: ["dist/"], buildLast: { command: "node scripts/build.mjs" } });
+  const built = runDispatchBriefing(argv, depsOf(fx));
+  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
+  const dod = tc2Dod(built.text);
+  assert.equal(dod.split("Generated output").length, 2);
+  assert.match(dod, /`node scripts\/build\.mjs`/u);
+  assert.match(dod, /coordinator runs it after integration/u);
+  assert.match(dod, /do not run it yourself/u);
+  assert.equal(/last step before the final report/u.test(dod), false);
+});
+
+test("C67 TC2: a package without the fields builds a briefing with no generated-output bullet and no marker key", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { fx, argv } = packageFixture();
+  const built = runDispatchBriefing(argv, depsOf(fx));
+  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
+  assert.equal(built.text.includes("generatedPaths"), false);
+  assert.equal(built.text.includes("Generated output"), false);
+  assert.equal(Object.hasOwn(parseNativeGoldfishBriefing(built.text).binding, "generatedPaths"), false);
+});
+
+test("C67 TC2: generatedPaths without buildLast, buildLast without generatedPaths, and every malformed value are each refused with a typed code and repair", async () => {
+  const { runDispatchBriefing } = await lib();
+  const refusals = [
+    [{ generatedPaths: ["dist/"] }, "DBG-PACKAGE-FIELD-MISSING", /"buildLast".*repair: /u],
+    [{ buildLast: { goldfish: "node b.mjs" } }, "DBG-PACKAGE-FIELD-MISSING", /"generatedPaths".*repair: /u],
+    ...["dist/", [], [5], [""], ["/abs/"], ["../x/"], ["a\\b"], ["dist//x"], ["dist/", "dist/"], ["dist/.git/"], ["C:/x/"], null,
+      Array.from({ length: 17 }, (_, index) => `gen${index}/`)].map((bad) => [{ generatedPaths: bad, buildLast: { goldfish: "node b.mjs" } }, "DBG-PACKAGE-FIELD-TYPE", /"generatedPaths".*repair: /u]),
+    ...["node b.mjs", [], {}, { other: "x" }, { goldfish: "" }, { goldfish: 5 }, { goldfish: "a", command: "b" }, { command: "a\nb" }, { command: "x".repeat(301) }, null].map((bad) => [{ generatedPaths: ["dist/"], buildLast: bad }, "DBG-PACKAGE-FIELD-TYPE", /"buildLast".*repair: /u]),
+  ];
+  for (const [over, code, message] of refusals) {
+    const { fx, argv } = packageFixture(over);
+    const refused = runDispatchBriefing(argv, depsOf(fx));
+    assert.equal(refused.ok, false, JSON.stringify(over));
+    assert.equal(refused.code, code, JSON.stringify(over));
+    assert.match(refused.message, message, JSON.stringify(over));
+  }
+});
+
+test("C67 TC2: a generated path that overlaps the write scope or a protected path is refused, in the package and at the binding", async () => {
+  const { runDispatchBriefing, generateDispatchBinding, parseBindingArgv } = await lib();
+  for (const generatedPaths of [[PATH_A], ["plugins/x/"], [CHECK], ["plugins/"]]) {
+    const { fx, argv } = packageFixture({ generatedPaths, buildLast: { goldfish: "node b.mjs" } });
+    const refused = runDispatchBriefing(argv, depsOf(fx));
+    assert.equal(refused.ok, false, JSON.stringify(generatedPaths));
+    assert.equal(refused.code, "DBG-PACKAGE-GENERATED-OVERLAP", JSON.stringify(generatedPaths));
+    assert.ok(refused.message.includes(generatedPaths[0]) && /repair: /u.test(refused.message));
+  }
+  const created = packageFixture({ paths: [PATH_A, "gen/new.mjs"], newFiles: ["gen/new.mjs"], generatedPaths: ["gen/"], buildLast: { goldfish: "node b.mjs" } });
+  assert.equal(runDispatchBriefing(created.argv, depsOf(created.fx)).code, "DBG-PACKAGE-GENERATED-OVERLAP", "a created file of the write scope counts");
+  const entries = [{ id: "PB-G", pathPattern: "^dist/guard\\.mjs$", class: "config", rationale: "fixture rule" }];
+  const guarded = packageFixture({ generatedPaths: ["dist/guard.mjs"], buildLast: { goldfish: "node b.mjs" } });
+  const protectedRefusal = runDispatchBriefing(guarded.argv, depsOf(guarded.fx, { resolveBaseline: () => ({ status: "ready", entries }) }));
+  assert.equal(protectedRefusal.ok, false);
+  assert.equal(protectedRefusal.code, "DBG-GENERATED-PATH-PROTECTED");
+  assert.ok(protectedRefusal.message.includes("PB-G") && protectedRefusal.message.includes("dist/guard.mjs"));
+  // a path that is clear of the protected rules builds, protected rules or not
+  assert.equal(runDispatchBriefing(guarded.argv, depsOf(guarded.fx)).ok, true);
+  // the binding checks the final write scope itself (directory expansion, module scopes), not only the package lists
+  const fx = makeFixture();
+  const options = parseBindingArgv(argvOf(fx));
+  assert.throws(() => generateDispatchBinding({ ...options, generatedPaths: ["plugins/x/"] }, depsOf(fx)), { code: "DBG-GENERATED-PATH-OVERLAP" });
+  assert.equal(generateDispatchBinding({ ...options, generatedPaths: ["dist/"] }, depsOf(fx)).binding.generatedPaths[0], "dist/");
+});

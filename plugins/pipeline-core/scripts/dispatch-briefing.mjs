@@ -137,6 +137,8 @@ function packageBindingOptions(root, pkg, agentType) {
     ...(pkg.documentationModule === undefined ? {} : { documentationModule: pkg.documentationModule }),
     ...(pkg.modulePlan === undefined ? {} : { modulePlan: pkg.modulePlan }),
     ...(pkg.parallelCorrection === true ? { parallelCorrection: true } : {}),
+    // C67 TC2 (ADR-0124): declared generated paths ride into the binding marker; buildLast stays in the briefing text.
+    ...(pkg.generatedPaths === undefined ? {} : { generatedPaths: pkg.generatedPaths }),
     // C66 TC1 (PO tile T16): the start budget follows the briefed estimate.
     ...(Number.isInteger(pkg.estimatedToolCalls) ? { estimatedToolCalls: pkg.estimatedToolCalls } : {}),
     // C67 TO1W (T38): the estimate floor (8 + 3 x paths + 5 x targeted checks) rides along; the start budget takes the larger of it and the estimate.

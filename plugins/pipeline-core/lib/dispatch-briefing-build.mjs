@@ -16,7 +16,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DISPATCH_ADMISSION_BRIEFING_RUNNERS, NATIVE_GOLDFISH_BRANCH_DIRECTIVE, NATIVE_GOLDFISH_HOST_DIRECTIVE, parseNativeGoldfishBriefing } from "./native-goldfish-host-return.mjs";
+import { DISPATCH_ADMISSION_BRIEFING_RUNNERS, GENERATED_PATHS_MAX, NATIVE_GOLDFISH_BRANCH_DIRECTIVE, NATIVE_GOLDFISH_HOST_DIRECTIVE, generatedPathCovers, isGeneratedPathList, parseNativeGoldfishBriefing } from "./native-goldfish-host-return.mjs";
 import { resolveAuthorityArtifactPath } from "./project-authority.mjs";
 import {
   GRAMMAR_DENIAL_GUIDANCE, GRAMMAR_DENIAL_REMEDY, READ_COMMAND_UNSUPPORTED_CODE, READ_COMMAND_UNSUPPORTED_GUIDANCE, READ_COMMAND_UNSUPPORTED_NOTE,
@@ -38,7 +38,15 @@ const OPTIONAL_STRINGS = Object.freeze(["schema", "modelWhy", "broader", "spec",
 export const RECON_NOTE_PREFIXES = Object.freeze(["scratch/", "specs/"]);
 const REQUIRED_LISTS = Object.freeze(["paths", "context", "targeted"]);
 const OPTIONAL_LISTS = Object.freeze(["newFiles", "forbidden", "stops", "facts"]);
-const KNOWN_KEYS = new Set([...REQUIRED_STRINGS, ...OPTIONAL_STRINGS, ...REQUIRED_LISTS, ...OPTIONAL_LISTS, "estimatedToolCalls", "visualCheck", "parallelCorrection", "checkTimeoutSeconds"]);
+const KNOWN_KEYS = new Set([...REQUIRED_STRINGS, ...OPTIONAL_STRINGS, ...REQUIRED_LISTS, ...OPTIONAL_LISTS, "estimatedToolCalls", "visualCheck", "parallelCorrection", "checkTimeoutSeconds", "generatedPaths", "buildLast"]);
+// C67 TC2 (ADR-0124): `buildLast` is exactly one of { goldfish: <argv string> } (the Goldfish runs it as its last step) or { command: <argv string> } (the coordinator runs it after integration).
+const BUILD_LAST_KEYS = Object.freeze(["command", "goldfish"]);
+const BUILD_LAST_COMMAND_MAX = 300;
+export function isBuildLast(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  return keys.length === 1 && BUILD_LAST_KEYS.includes(keys[0]) && nonEmpty(value[keys[0]]) && value[keys[0]].length <= BUILD_LAST_COMMAND_MAX && !/[\r\n\0]/u.test(value[keys[0]]);
+}
 // C66 WP-3 (plan S1 change A, interface frozen before Wave 1): the capture CLI's own default bound and the briefed cap of the package field.
 export const DEFAULT_CHECK_TIMEOUT_SECONDS = 600;
 export const CHECK_TIMEOUT_SECONDS_MAX = 3600;
@@ -48,7 +56,8 @@ export const BRIEFING_PACKAGE_FIELDS_HELP = `Package fields (JSON object, ${BRIE
   required lists of strings: ${REQUIRED_LISTS.join(", ")}
   optional strings: ${OPTIONAL_STRINGS.join(", ")}
   optional lists of strings: ${OPTIONAL_LISTS.join(", ")}
-  optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath }), parallelCorrection (boolean), checkTimeoutSeconds (integer 1 to 3600; the bound of each captured check, default 600)`;
+  optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath }), parallelCorrection (boolean), checkTimeoutSeconds (integer 1 to 3600; the bound of each captured check, default 600)
+  optional pair, together or not at all (ADR-0124): generatedPaths (1 to ${GENERATED_PATHS_MAX} repository-relative files or directory prefixes ending in "/", never in the write scope or a protected path) and buildLast ({ "goldfish": <argv string> } run by the Goldfish as its last step, or { "command": <argv string> } run by the coordinator after integration)`;
 // C18-15 (AC-239): an optional visual check; a closed { question, evidencePath } object, rendered as a fixed block in field 3.
 const VISUAL_CHECK_KEYS = Object.freeze(["evidencePath", "question"]);
 const VISUAL_QUESTION_MAX = 300;
@@ -177,6 +186,25 @@ export function collectBriefingPackageProblems(pkg, { exists } = {}) {
     const TEST_FILE_PATTERN = /(?:^|[\\/])(?:tests?[\\/]|__tests__[\\/]|[\w.-]+(?:[-_.](?:test|spec))\.[A-Za-z0-9]+|test_[\w.-]+\.[A-Za-z0-9]+)/iu;
     if (!declaredWritePaths.some((entry) => typeof entry === "string" && TEST_FILE_PATTERN.test(entry))) {
       note("DBG-AC-TEST-REQUIRED", `goldfish-implementor package targeting ${distinctAcIds.join(", ")} bundles multiple criteria or multiple files under ${pkg.check} without any writable test file in paths or newFiles; repair: include at least one test file (e.g. *.test.mjs, *.spec.ts, tests/*) in paths/newFiles so dedicated tests are authored in the slice's write scope`);
+    }
+  }
+  // C67 TC2 (ADR-0124): declared generated paths come with the one build-last step that regenerates them, and are never part of the write scope.
+  const hasGenerated = pkg.generatedPaths !== undefined;
+  const generatedListOk = hasGenerated && isGeneratedPathList(pkg.generatedPaths);
+  if (hasGenerated && !generatedListOk) {
+    note("DBG-PACKAGE-FIELD-TYPE", `package field "generatedPaths" must be an array of 1 to ${GENERATED_PATHS_MAX} distinct repository-relative file paths or directory prefixes ending in "/" (no .., ., .git, backslash or absolute form) when present; repair: fix the entries, or remove the field together with "buildLast"`);
+  }
+  if (pkg.buildLast !== undefined && !isBuildLast(pkg.buildLast)) {
+    note("DBG-PACKAGE-FIELD-TYPE", `package field "buildLast" must be exactly { "goldfish": <argv string> } (the Goldfish runs it as its last step) or { "command": <argv string> } (the coordinator runs it after integration), one line of at most ${BUILD_LAST_COMMAND_MAX} characters, when present; repair: fix it, or remove the field together with "generatedPaths"`);
+  }
+  if (hasGenerated !== (pkg.buildLast !== undefined)) {
+    note("DBG-PACKAGE-FIELD-MISSING", `package fields "generatedPaths" and "buildLast" come together; repair: name the build-last step that regenerates the declared output ("buildLast": { "goldfish": <argv string> } or { "command": <argv string> }), or give neither`);
+  }
+  if (generatedListOk) {
+    const written = declaredWritePaths.filter((path) => typeof path === "string");
+    const overlapping = pkg.generatedPaths.filter((entry) => written.some((path) => generatedPathCovers(entry, path)));
+    if (overlapping.length > 0) {
+      note("DBG-PACKAGE-GENERATED-OVERLAP", `generatedPaths ${overlapping.join(", ")} cover files of the write scope (paths, newFiles or the check); a declared generated path is regenerated by the build-last step and never written by the dispatch; repair: remove the overlapping entry from "generatedPaths" or the file from "paths"/"newFiles"`);
     }
   }
   const notChecked = [];
@@ -496,6 +524,17 @@ function visualCheckBlock(pkg) {
   return `\n\n**Visual check**\n\n- Produce a screenshot of the result, store it at \`${pkg.visualCheck.evidencePath}\`, and answer this question in your report (yes or no plus one sentence): ${pkg.visualCheck.question}\n- Never claim the visual check passed without that file: if you cannot produce the screenshot, report the visual check as not verifiable.`;
 }
 
+/** C67 TC2 (ADR-0124): the one field-3 bullet of a package that declares generated paths; nothing at all otherwise. */
+function generatedOutputBullet(pkg) {
+  if (pkg.generatedPaths === undefined || pkg.buildLast === undefined) return "";
+  const named = pkg.generatedPaths.map((path) => `\`${path}\``).join(", ");
+  const own = typeof pkg.buildLast.goldfish === "string";
+  const step = own
+    ? `run \`${pkg.buildLast.goldfish}\` as your last step before the final report and name its result (command and exit code) in the report`
+    : `\`${pkg.buildLast.command}\` is the deterministic build command; the coordinator runs it after integration, so do not run it yourself`;
+  return `\n- Generated output (ADR-0124): ${named} ${pkg.generatedPaths.length === 1 ? "is" : "are"} declared generated output, not a dirty baseline at dispatch start and never staged by the host commit (outside the write scope); never edit it by hand. Build-last step: ${step}.`;
+}
+
 // C18-19 (AC-239): one fixed paragraph, only for a package that carries a criterion and names a test among its paths or its check.
 const TEST_PATH = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:tests?|__tests__)\/)/u;
 function testFirstEvidenceParagraphApplies(pkg) {
@@ -717,7 +756,7 @@ ${verify}${lineBoundCheck}
 - Journey coverage: for a user-facing criterion, examine whole user journeys and state transitions, not only the unit - every entry path, a reload in the middle of a transition, a second action after an error, a concurrent import, every dynamic text context the Spec names - and assert the actual effect (stored state or produced output), not only that text changed. Report journey coverage per criterion as covered / not covered.
 - Failure classes: when this assignment repairs a review finding or a reported defect, treat each one as an example of its failure class, not as a single case. Find the other inputs and state transitions of that class in the code you touch, repair and test them in this dispatch, and name in the report which cases each class covered. A case outside the write scope is reported, not repaired.
 - Test fixtures mirror the real input, absolute paths included where a hook receives them.
-- A new test FILE is not run by Verify until it is registered in the project's Verify suite list; prefer adding cases to an existing registered test file. If a new file is unavoidable, name it in the report as needing registration.${visualCheckBlock(pkg)}
+- A new test FILE is not run by Verify until it is registered in the project's Verify suite list; prefer adding cases to an existing registered test file. If a new file is unavoidable, name it in the report as needing registration.${generatedOutputBullet(pkg)}${visualCheckBlock(pkg)}
 
 ### 4. Forbidden
 
