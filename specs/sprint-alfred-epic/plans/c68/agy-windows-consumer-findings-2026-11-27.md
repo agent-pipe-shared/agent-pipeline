@@ -16,6 +16,28 @@ on Windows here.
 | 5 | P1 | `prepare-dispatch critic` proposed the task id of a closed predecessor feature for a PO-exception build: `CGB-CONFLICT` at admit, `private-critic-binding-unavailable` in `guard-push`. | `scripts/critic-dispatch-preflight.mjs:560-575`: candidate ids come from every terminal dispatch record (`laterIds`), with no feature or range filter. | plausible |
 | 6 | P1 | Antigravity Critic: `renderEnvelope` drops `strippedDispatchPaths`; the split does not filter `evidence/dispatch-record-*.json`; untracked `--evidence scratch/...` paths reach `requiredPaths` (`RDP-REQUIRED-PATH`). | `lib/critic-briefing-build.mjs:122-124` confirmed (only `renderBody` receives the list); `lib/critic-split.mjs:166` excludes `specs/*/evidence/` and backlog records, not root `evidence/dispatch-record-*` (C67C S3 fixed the bindings, not the split); `RDP-REQUIRED-PATH` in `lib/role-dispatch-preflight.mjs:185-202`. | confirmed (two of three), plausible (third) |
 
+## PO decisions (tiles, 2026-11-27)
+
+1. **Delivery:** all six in C68, together with the existing C68 list (no
+   separate hotfix candidate).
+2. **Finding 2:** the Pipeline hardens the `project` folder itself, only for a
+   worktree the Pipeline created for a registered Goldfish dispatch: remove the
+   inheritance, full control for the current user, read back. This changes the
+   "never repair an ACL" rule for that one class and needs an ADR.
+3. **Finding 3:** on win32 the onboarding sets repo-local `core.longpaths=true`
+   (it applies to worktrees too) and the preflight reports when it is missing;
+   the evidence file names keep their full digest.
+4. **Finding 4:** mini gets a chat approval route (commit-bound, labelled
+   chat-attributed, as for feature), and the profile change after
+   `reopen-design` is allowed.
+5. Findings 1, 5 and 6 are bugs with no decision: every listed direct
+   `.git/agent-pipeline` join resolves through the common Git directory (with a
+   real `git worktree add` regression test); candidate task ids are limited to
+   the active feature and the reviewed range; the Antigravity envelope carries
+   the stripped dispatch paths, the split leaves out root
+   `evidence/dispatch-record-*` and an untracked `--evidence` path is refused
+   early with its cause.
+
 Acceptance asked by the PO, after the fix: a `workspace: "branch"` deep
 Goldfish on Windows and Antigravity without manual `icacls` and without
 `antigravity-hard-enforcement-not-observed`; `git worktree add` with the long
