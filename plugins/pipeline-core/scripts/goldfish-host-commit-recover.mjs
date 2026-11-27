@@ -9,7 +9,9 @@
  *   apply --root <root> [same flags] --expect-sha256 <planSha256 printed by plan>           one ordinary commit
  *
  * Sources: the pending host-commit state while it exists (binding.dispatchId, candidateCommit, allowedPaths); otherwise
- * the explicit flags (--dispatch-id plus at least one --allowed-path). --path names the changed paths claimed; without it
+ * the explicit flags (--dispatch-id plus at least one --allowed-path); otherwise, for a named --dispatch-id only, the binding kept in
+ * the newest `-settled-pending` aside of that dispatch (C67C-S1: apply retires the pending state aside after its landing). An aside
+ * binding only confirms a landing (already-recovered, exit 0, nothing written); it never commits (GHCR-SETTLED-NOT-LANDED). --path names the changed paths claimed; without it
  * the changed allowed paths are read from the tree. The newest stop-failure record (if any) is named in the commit body.
  * The commit is `git commit -F scratch/commit-msg/<id>.txt -- <exact paths>`, hooks enabled, never `git add -A`.
  * Exit 0 ready/committed, 2 refused. Output is JSON `pipeline.goldfish-host-commit-recover-plan.v1`.
@@ -81,8 +83,7 @@ export function normalizePath(root, value) {
 }
 
 /** Pending host-commit states carrying a binding, read tolerantly (diagnostic read; nothing is trusted beyond the binding). */
-function readPendingBindings(commonDir) {
-  const directory = join(commonDir, "agent-pipeline", "run", "native-goldfish-host-commit");
+function readPendingBindings(commonDir, directory = join(commonDir, "agent-pipeline", "run", "native-goldfish-host-commit")) {
   const found = [];
   let names = [];
   try { names = readdirSync(directory); } catch { return found; }
@@ -98,6 +99,22 @@ function readPendingBindings(commonDir) {
     } catch { /* unreadable pending state is not a source */ }
   }
   return found;
+}
+
+/**
+ * C67C-S1: the binding of a dispatch whose pending state the TN1B retire moved aside (lib/routine-repair.mjs retireSettledPending: one
+ * `<stamp>-<hex>-settled-pending` directory under session-authority-abandoned). The newest aside that holds a pending state of exactly this dispatch
+ * id wins (the stamp leads the name and has a fixed width). Read-only; null when there is none.
+ */
+function readAsideBinding(commonDir, dispatchId) {
+  const base = join(commonDir, "agent-pipeline", "session-authority-abandoned");
+  let asides = [];
+  try { asides = readdirSync(base).filter((name) => /^\d+-[a-f0-9]+-settled-pending$/u.test(name)).sort().reverse(); } catch { return null; }
+  for (const name of asides) {
+    const binding = readPendingBindings(commonDir, join(base, name)).filter((p) => p.dispatchId === dispatchId).sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
+    if (binding) return { ...binding, aside: name };
+  }
+  return null;
 }
 
 /**
@@ -253,7 +270,7 @@ export function plan(options) {
   let stop = null;
   try { stop = newestStopFailure(commonDir); } catch { stop = null; }
   if (!options.dispatchId && candidates.length > 1 && stop) candidates = candidates.filter((p) => p.dispatchId === stop.dispatchId);
-  let dispatchId = null, candidateCommit = null, allowedRaw = null, source = null;
+  let dispatchId = null, candidateCommit = null, allowedRaw = null, source = null, aside = null, landedFrom = null;
   if (inputs) {
     // The briefing is the binding. Its candidate commit is advisory (other work may have moved HEAD since it was generated);
     // the head that counts is the one this plan binds, and apply refuses when it has moved since.
@@ -271,6 +288,12 @@ export function plan(options) {
     refusals.push(refuse("GHCR-PENDING-AMBIGUOUS", `${candidates.length} pending states match`, "pass --dispatch-id <id> to name one"));
   } else if (options.dispatchId && options.allowed.length > 0) {
     dispatchId = options.dispatchId; allowedRaw = options.allowed; source = "explicit-flags";
+    // C67C-S1: the explicit binding has no candidate commit; a retained aside of this dispatch supplies only the start the landed check reads from.
+    landedFrom = readAsideBinding(commonDir, options.dispatchId)?.candidateCommit ?? null;
+  } else if (options.dispatchId && (aside = readAsideBinding(commonDir, options.dispatchId))) {
+    // C67C-S1: no live pending state matches the named dispatch, but the retire after its landing kept the binding aside: a repeat stays answerable.
+    ({ dispatchId, candidateCommit } = aside);
+    allowedRaw = aside.allowedPaths; source = "settled-pending-aside";
   } else {
     refusals.push(refuse("GHCR-NO-SOURCE", "no pending host-commit state and no explicit dispatch binding",
       "pass --dispatch-id <id> and at least one --allowed-path <briefed path> (and --path <changed path>)"));
@@ -294,7 +317,7 @@ export function plan(options) {
         refusals.push(refuse("GHCR-PATH-OUTSIDE-ALLOWED", "a claimed path is not inside the briefed allowed paths", "claim only paths from the briefed write scope"));
       } else if (!unique.every((p) => changed.has(p))) {
         // C28: the same claim repeated after the recovery landed (nothing in the tree is changed any more) is the dispatch's own commit, not a mistake.
-        landed = unique.some((p) => changed.has(p)) ? null : findLandedCommit(root, dispatchId, candidateCommit ?? inputs?.block.candidateCommit ?? null);
+        landed = unique.some((p) => changed.has(p)) ? null : findLandedCommit(root, dispatchId, candidateCommit ?? inputs?.block.candidateCommit ?? landedFrom);
         if (!landed) refusals.push(refuse("GHCR-PATH-UNCHANGED", "a claimed path has no change in the tree", "drop the unchanged path from --path"));
       } else paths = unique.sort();
     } else {
@@ -302,10 +325,15 @@ export function plan(options) {
       paths = [...new Set(paths)].sort();
       // C28: nothing to commit is no refusal when the dispatch's own commit already exists; the lost steps after it are what is left to recover.
       if (paths.length === 0) {
-        landed = findLandedCommit(root, dispatchId, candidateCommit ?? inputs?.block.candidateCommit ?? null);
+        landed = findLandedCommit(root, dispatchId, candidateCommit ?? inputs?.block.candidateCommit ?? landedFrom);
         if (!landed) refusals.push(refuse("GHCR-NO-CHANGES", "none of the briefed allowed paths has a change in the tree and no commit of this dispatch exists in the history since its candidate", "nothing to land; check whether the result was already committed"));
       }
     }
+  }
+  // C67C-S1: an aside binding only ever confirms a landing that happened. Its dispatch is settled, so a new commit from it would be wrong.
+  if (source === "settled-pending-aside" && landed === null) {
+    refusals.unshift(refuse("GHCR-SETTLED-NOT-LANDED", `dispatch ${dispatchId} is settled (its pending state was retired into ${aside.aside}) and its retained binding can only confirm a landing that is already in the history, which it could not: either no commit of it exists since its candidate, or an allowed path holds changes made since. A settled dispatch is never landed again from its retained binding`,
+      `if a result of ${dispatchId} still has to land, state the binding yourself: ${commandLine("plan", root, { ...options, allowed: aside.allowedPaths }, dispatchId)}; otherwise there is nothing to recover`));
   }
   // C33-FR1 (T17 (1), T23 (3)): this recovery is a commit, it moves HEAD, and a write Goldfish that still runs then fails its own host commit with
   // native-concurrent-unowned-head. A landing that makes no commit (`landed`: already recovered, or only the record is left) disturbs nobody.
@@ -385,6 +413,7 @@ export function plan(options) {
   }
   if (headAdvance && !landed) result.headAdvance = headAdvance;
   if (landed) result.commit = landed;
+  if (aside) result.settledAside = aside.aside;
   if (recordOnly) result.mode = "record-only";
   if (outsideAllowed.length > 0) result.outsideAllowed = outsideAllowed.slice(0, MAX_OUTSIDE_LISTED);
   if (inputs) {

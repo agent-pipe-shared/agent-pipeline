@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -406,6 +406,164 @@ test("C33-FR1: a dispatch that is not running does not block the landing (dispat
     const plan = run(root, "plan", "--dispatch-id", DISPATCH);
     assert.equal(plan.status, 0, JSON.stringify(plan.json));
     assert.equal(plan.json.status, "ready");
+  } finally { cleanup(root); }
+});
+
+// C67C-S1 (AC-108): after TN1B, apply retires the dispatch's registry member and the routine repair moves the settled pending state (and the stop-failure
+// records of its dispatch) into a `<stamp>-<hex>-settled-pending` aside. The repeat of the very command the tool printed must still say already-recovered.
+const abandonedDir = (root) => join(root, ".git", "agent-pipeline", "session-authority-abandoned");
+const pendingFile = (root) => join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit", "pending-claude-aaaaaaaa.json");
+const settleAside = (root, name = "20261127064307123-0a1b2c3d-settled-pending") => {
+  const aside = join(abandonedDir(root), name);
+  mkdirSync(aside, { recursive: true });
+  renameSync(pendingFile(root), join(aside, "pending-claude-aaaaaaaa.json"));
+  // The retire moves the stop-failure records still present (a landing through apply has already cleared its own dispatch's hint).
+  const stopFile = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-diagnostics", STOP_FILE);
+  if (existsSync(stopFile)) renameSync(stopFile, join(aside, STOP_FILE));
+  return aside;
+};
+/** The real apply from the live pending state with the arguments NGSP2R uses, then the aside move the TN1B retire performs. */
+const landAndSettle = (root) => {
+  const plan = run(root, "plan").json;
+  assert.equal(plan.status, "ready", JSON.stringify(plan));
+  const args = ["--dispatch-id", plan.dispatchId, ...plan.paths.flatMap((path) => ["--path", path]), "--expect-sha256", plan.planSha256];
+  const applied = run(root, "apply", ...args);
+  assert.equal(applied.json.status, "committed", JSON.stringify(applied.json));
+  return { args, commit: applied.json.commit, aside: settleAside(root) };
+};
+
+test("C67C-S1 (a): a repeated apply with the same arguments, no --allowed-path, after the pending state moved aside answers already-recovered, exit 0, HEAD unchanged", () => {
+  const { root } = fixture();
+  try {
+    const { args, commit, aside } = landAndSettle(root);
+    const before = readdirSync(aside).sort();
+    const again = run(root, "apply", ...args);
+    assert.equal(again.status, 0, JSON.stringify(again.json));
+    assert.equal(again.json.status, "already-recovered", JSON.stringify(again.json));
+    assert.equal(again.json.code, "GHCR-ALREADY-RECOVERED");
+    assert.equal(again.json.source, "settled-pending-aside");
+    assert.equal(again.json.commit, commit);
+    assert.equal(git(root, "rev-parse", "HEAD"), commit, "the repeat made no commit");
+    assert.equal(commitCount(root), 2);
+    assert.deepEqual(readdirSync(aside).sort(), before, "the aside is read, never moved or written");
+    assert.equal(existsSync(pendingFile(root)), false, "no pending state is recreated");
+  } finally { cleanup(root); }
+});
+
+test("C67C-S1 (b): plan with only --dispatch-id names the settled-pending-aside source and is read-only", () => {
+  const { root } = fixture();
+  try {
+    const { commit, aside } = landAndSettle(root);
+    const before = readdirSync(aside).sort();
+    const planned = run(root, "plan", "--dispatch-id", DISPATCH);
+    assert.equal(planned.status, 0, JSON.stringify(planned.json));
+    assert.equal(planned.json.source, "settled-pending-aside", JSON.stringify(planned.json));
+    assert.equal(planned.json.status, "already-recovered");
+    assert.equal(planned.json.dispatchId, DISPATCH);
+    assert.equal(planned.json.commit, commit);
+    assert.equal(planned.json.settledAside, "20261127064307123-0a1b2c3d-settled-pending");
+    assert.equal(git(root, "rev-parse", "HEAD"), commit);
+    assert.deepEqual(readdirSync(aside).sort(), before);
+    assert.equal(commitCount(root), 2);
+  } finally { cleanup(root); }
+});
+
+test("C67C-S1 (b2): the newest aside that holds this dispatch id is the binding; an aside of another dispatch id is never used", () => {
+  const { root, head } = fixture();
+  try {
+    const { commit } = landAndSettle(root);
+    const older = join(abandonedDir(root), "20261120000000000-ffffffff-settled-pending");
+    mkdirSync(older, { recursive: true });
+    writeFileSync(join(older, "pending-claude-bbbbbbbb.json"), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-state.v1", runner: "claude",
+      binding: { dispatchId: DISPATCH, candidateCommit: head, allowedPaths: ["old/never.txt"] } })}\n`);
+    const foreign = join(abandonedDir(root), "20261128000000000-eeeeeeee-settled-pending");
+    mkdirSync(foreign, { recursive: true });
+    writeFileSync(join(foreign, "pending-claude-cccccccc.json"), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-state.v1", runner: "claude",
+      binding: { dispatchId: "C67C-OTHER", candidateCommit: head, allowedPaths: ["other/never.txt"] } })}\n`);
+    const planned = run(root, "plan", "--dispatch-id", DISPATCH);
+    assert.equal(planned.status, 0, JSON.stringify(planned.json));
+    assert.equal(planned.json.status, "already-recovered", JSON.stringify(planned.json));
+    assert.equal(planned.json.settledAside, "20261127064307123-0a1b2c3d-settled-pending", "the newest aside holding the id, not the newest aside");
+    assert.equal(planned.json.commit, commit);
+    const other = run(root, "plan", "--dispatch-id", "C67C-OTHER");
+    assert.equal(other.json.source, "settled-pending-aside", "an aside of that id is that id's own binding");
+    assert.equal(other.json.status, "refused", JSON.stringify(other.json));
+    const unknown = run(root, "plan", "--dispatch-id", "C67C-UNKNOWN");
+    assert.equal(unknown.json.code, "GHCR-NO-SOURCE", JSON.stringify(unknown.json));
+  } finally { cleanup(root); }
+});
+
+test("C67C-S1 (c): an aside whose result is not landed is refused by name, plan and apply, and nothing is committed", () => {
+  const { root, head } = fixture();
+  try {
+    settleAside(root);
+    const planned = run(root, "plan", "--dispatch-id", DISPATCH);
+    assert.equal(planned.status, 2, JSON.stringify(planned.json));
+    assert.equal(planned.json.status, "refused");
+    assert.equal(planned.json.code, "GHCR-SETTLED-NOT-LANDED", JSON.stringify(planned.json));
+    assert.equal(planned.json.source, "settled-pending-aside");
+    assert.match(planned.json.refusals[0].next, /--allowed-path/u, "the refusal names the explicit route that still exists");
+    assert.equal(Object.hasOwn(planned.json, "planSha256"), false, "a refused plan carries no digest to apply");
+    for (const extra of [[], ["--path", "allowed/x.txt"]]) {
+      const applied = run(root, "apply", "--dispatch-id", DISPATCH, ...extra, "--expect-sha256", "f".repeat(64));
+      assert.equal(applied.status, 2, JSON.stringify(applied.json));
+      assert.equal(applied.json.code, "GHCR-SETTLED-NOT-LANDED", JSON.stringify(applied.json));
+    }
+    assert.equal(commitCount(root), 1, "no commit was made");
+    assert.equal(git(root, "rev-parse", "HEAD"), head);
+    assert.equal(existsSync(join(root, "scratch", "commit-msg", `${DISPATCH}.txt`)), false, "no message file was written");
+  } finally { cleanup(root); }
+});
+
+test("C67C-S1 (d): without --dispatch-id an aside is never used, and the explicit flags route is unchanged beside an aside", () => {
+  const { root } = fixture();
+  try {
+    landAndSettle(root);
+    const bare = run(root, "plan");
+    assert.equal(bare.status, 2, JSON.stringify(bare.json));
+    assert.equal(bare.json.code, "GHCR-NO-SOURCE", JSON.stringify(bare.json));
+    assert.equal(bare.json.source, null);
+    const paths = run(root, "apply", "--path", "allowed/x.txt", "--expect-sha256", "a".repeat(64));
+    assert.equal(paths.json.code, "GHCR-NO-SOURCE", JSON.stringify(paths.json));
+    // The explicit binding still takes precedence over an aside: the source stays explicit-flags (here: nothing left to land).
+    const explicit = run(root, "plan", "--dispatch-id", DISPATCH, "--allowed-path", "allowed/x.txt");
+    assert.equal(explicit.json.source, "explicit-flags", JSON.stringify(explicit.json));
+    assert.equal(commitCount(root), 2);
+  } finally { cleanup(root); }
+});
+
+test("C67C-S1 (e): the repeat with the explicit binding (--dispatch-id and --allowed-path, as the TN1B notes describe it) after the retire is already-recovered too, and creates nothing", () => {
+  const { root } = fixture();
+  try {
+    const { commit } = landAndSettle(root);
+    const flags = ["--dispatch-id", DISPATCH, "--allowed-path", "allowed/x.txt", "--allowed-path", "allowed/new.txt"];
+    const planned = run(root, "plan", ...flags);
+    assert.equal(planned.status, 0, JSON.stringify(planned.json));
+    assert.equal(planned.json.status, "already-recovered", JSON.stringify(planned.json));
+    assert.equal(planned.json.source, "explicit-flags");
+    assert.equal(planned.json.commit, commit);
+    const applied = run(root, "apply", ...flags, "--path", "allowed/x.txt", "--expect-sha256", "0".repeat(64));
+    assert.equal(applied.status, 0, JSON.stringify(applied.json));
+    assert.equal(applied.json.status, "already-recovered", JSON.stringify(applied.json));
+    assert.equal(git(root, "rev-parse", "HEAD"), commit);
+    assert.equal(commitCount(root), 2);
+  } finally { cleanup(root); }
+});
+
+test("C67C-S1 (f): after the landing an allowed path is edited again: the aside binding refuses by name and says what it could not confirm, nothing is committed", () => {
+  const { root } = fixture();
+  try {
+    const { commit } = landAndSettle(root);
+    writeFileSync(join(root, "allowed", "x.txt"), "three\n");
+    const planned = run(root, "plan", "--dispatch-id", DISPATCH);
+    assert.equal(planned.status, 2, JSON.stringify(planned.json));
+    assert.equal(planned.json.code, "GHCR-SETTLED-NOT-LANDED", JSON.stringify(planned.json));
+    assert.match(planned.json.refusals[0].message, /holds changes made since/u, "the text names the second possible cause, not only a missing commit");
+    assert.equal(Object.hasOwn(planned.json, "planSha256"), false);
+    const applied = run(root, "apply", "--dispatch-id", DISPATCH, "--path", "allowed/x.txt", "--expect-sha256", "f".repeat(64));
+    assert.equal(applied.json.code, "GHCR-SETTLED-NOT-LANDED", JSON.stringify(applied.json));
+    assert.equal(git(root, "rev-parse", "HEAD"), commit);
+    assert.equal(commitCount(root), 2);
   } finally { cleanup(root); }
 });
 
