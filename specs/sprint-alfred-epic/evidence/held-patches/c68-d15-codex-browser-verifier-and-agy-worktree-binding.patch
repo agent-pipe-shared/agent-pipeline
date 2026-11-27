@@ -1,0 +1,953 @@
+diff --git a/plugins/pipeline-core/agents/browser-verifier.md b/plugins/pipeline-core/agents/browser-verifier.md
+index 1c808c1b6..597a50d54 100644
+--- a/plugins/pipeline-core/agents/browser-verifier.md
++++ b/plugins/pipeline-core/agents/browser-verifier.md
+@@ -10,8 +10,8 @@ tools: [Read, Grep, Glob, Bash, Write]
+ #   The dispatch guard enforces the declared write target at dispatch time (DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE: the briefing's `Write scope:`
+ #   must be the report path or `none`; DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH: the report path must sit under evidence/). The tools field cannot
+ #   scope a path, so the per-call half is a guard's: guard-dispatch-budget (Claude, keyed on agent_type) and the Antigravity pretool guard (keyed on the descriptor's
+-#   typeName) refuse a Write or Edit to any path but the briefing's `Report path:`, and every write when that path cannot be read (C68 D13). Codex projects no
+-#   custom agent for this role, so a Codex run reports the check UNAVAILABLE. A shell redirect from Bash is not covered by that per-call check: the contract above stands.
++#   typeName) refuse a Write or Edit to any path but the briefing's `Report path:`, and every write when that path cannot be read (C68 D13). Codex projects a custom
++#   agent for this role with a workspace-write sandbox and no per-call guard (C68 D15; see Hard limits). A shell redirect from Bash is not covered by that per-call check: the contract above stands.
+ # model: sonnet = the implement-tier default for a bounded check (duty `read` in the routing); a higher tier only by an Elephant dispatch decision (MP-05/MP-07).
+ # maxTurns: 40 = a bounded browser session (open, look, report); a longer run is a finding about the product or the setup, not a reason to widen it.
+ ---
+@@ -40,6 +40,7 @@ claims to confirm. You decide what to look at from the Spec's acceptance criteri
+ 
+ - **Write-free.** The only file you write is the report at the briefed `Report path:`. No product, test, state, plan, configuration or evidence file
+   of any other name, no Edit, no commit, no push, no install, no network beyond what the product itself loads.
++- **On Codex the contract is the only hold.** On Codex the browser-verifier's report-only write is held by this role contract only, not by a per-call guard, so it is weaker than on Claude and Antigravity.
+ - **Bash** is for the browser and the preflight only. It is not a route to a write: no redirect or `tee` to any other path, no `git` write.
+ - **Not a gate and not a Critic.** You add no PO gate, you do not review the diff, and the PO's own look at the product stays an acceptance item where the
+   Spec names one. A red report is a finding, never a verdict on the delivery.
+diff --git a/plugins/pipeline-core/config/runtime-projection-v3-owned-keys.json b/plugins/pipeline-core/config/runtime-projection-v3-owned-keys.json
+index 355a1f60f..41bc72895 100644
+--- a/plugins/pipeline-core/config/runtime-projection-v3-owned-keys.json
++++ b/plugins/pipeline-core/config/runtime-projection-v3-owned-keys.json
+@@ -67,6 +67,13 @@
+       "ownedKeys": ["model", "model_reasoning_effort", "sandbox_mode"],
+       "cell": { "kind": "duty", "dutyId": "critic_high_risk" }
+     },
++    {
++      "path": ".codex/agents/browser-verifier.toml",
++      "format": "toml",
++      "projection": "codex-custom-agent-v3",
++      "ownedKeys": ["model", "model_reasoning_effort", "sandbox_mode"],
++      "cell": { "kind": "duty", "dutyId": "read" }
++    },
+     {
+       "path": ".codex/agents/consult-advisor.toml",
+       "format": "toml",
+diff --git a/plugins/pipeline-core/lib/agy-host-observed-store.mjs b/plugins/pipeline-core/lib/agy-host-observed-store.mjs
+index 9199d9f7c..fd655dbe5 100644
+--- a/plugins/pipeline-core/lib/agy-host-observed-store.mjs
++++ b/plugins/pipeline-core/lib/agy-host-observed-store.mjs
+@@ -473,12 +473,24 @@ export function publishAgyChildWorktreeRecord({ repository, record } = {}) {
+   publishChildWorktreeEntry(repository, `${record.childConversationId}.json`, record);
+   return record;
+ }
++// C68 D15: the facts an operation records AT ARM TIME (`basis.childBinding`, new operations only) about the child the host will describe: the type, and the Role label when the armer
++// supplied one. A row without them was armed before D15 and cannot be excluded. The same rule is restated, import-free, as the hook's pre-filter (agy-native-goldfish.mjs).
++export const AGY_CHILD_BINDING_SCHEMA = "pipeline.agy-child-binding.v1";
++/** "keep" (no facts, or they match), "exclude" (they differ) or "unreadable" (a childBinding that is present but not exactly the recorded shape). `recorded` undefined = absent. */
++export function childBindingExcludes(recorded, descriptor) {
++  if (recorded === undefined) return "keep";
++  if (recorded === null || typeof recorded !== "object" || Array.isArray(recorded) || Object.keys(recorded).sort().join("\0") !== "role\0schema\0typeName"
++    || recorded.schema !== AGY_CHILD_BINDING_SCHEMA || typeof recorded.typeName !== "string" || recorded.typeName === "" || !(recorded.role === null || (typeof recorded.role === "string" && recorded.role !== ""))) return "unreadable";
++  return recorded.typeName === descriptor?.typeName && (recorded.role === null || recorded.role === descriptor?.role) ? "keep" : "exclude";
++}
++
+ /**
+  * What the armed authority journal shows for the dispatching parent session: the ONE armed or running `family-dispatch` operation of that session, or why there is none.
+- * Read only. The basis keeps the packet as a digest, so the role of an operation cannot be read from it and the child's descriptor cannot choose between several: with more
+- * than one armed operation the answer is `ambiguous` and no record may be written.
++ * Read only. The basis keeps the packet as a digest. With the child's `descriptor` ({ typeName, role }, as the host wrote it) the candidates are narrowed by the facts each operation
++ * recorded at arm time; a row that carries none stays a candidate. Whatever is left must be exactly one: with several the answer is `ambiguous` and no record may be written; with
++ * none left, `none` (`facts-differ`), and with an unreadable fact `none` (`facts-unreadable`): a wrong binding is worse than none. Without a descriptor nothing is narrowed (the D13 answer).
+  */
+-export function bindAgyChildToOneArmedDispatch({ repository, parentConversationId } = {}) {
++export function bindAgyChildToOneArmedDispatch({ repository, parentConversationId, descriptor } = {}) {
+   if (typeof parentConversationId !== "string" || !CHILD_ID.test(parentConversationId)) return { status: "none" };
+   const rank = { armed: 1, running: 2, "terminal-observed": 3 };
+   const latest = new Map();
+@@ -490,9 +502,19 @@ export function bindAgyChildToOneArmedDispatch({ repository, parentConversationI
+   }
+   const armed = [...latest.values()].filter((value) => ["armed", "running"].includes(value.phase) && value.basis?.purpose === "family-dispatch" && value.basis?.association?.target?.sessionId === parentConversationId);
+   if (armed.length === 0) return { status: "none" };
+-  if (armed.length > 1) return { status: "ambiguous", operationIds: armed.map((value) => value.operationId).sort() };
+-  const [only] = armed;
+-  return { status: "bound", operationId: only.operationId, bindingSha256: only.bindingSha256, phase: only.phase, sliceId: only.basis.itemDelivery?.sliceId ?? null };
++  const ids = (list) => list.map((value) => value.operationId).sort();
++  let candidates = armed;
++  if (descriptor !== undefined && descriptor !== null) {
++    const verdicts = armed.map((value) => [value, childBindingExcludes(value.basis.childBinding, descriptor)]);
++    const unreadable = verdicts.filter(([, verdict]) => verdict === "unreadable").map(([value]) => value);
++    if (unreadable.length > 0) return { status: "none", reason: "facts-unreadable", operationIds: ids(unreadable) };
++    candidates = verdicts.filter(([, verdict]) => verdict === "keep").map(([value]) => value);
++    if (candidates.length === 0) return { status: "none", reason: "facts-differ", operationIds: ids(armed) };
++  }
++  if (candidates.length > 1) return { status: "ambiguous", operationIds: ids(candidates) };
++  const [only] = candidates;
++  return { status: "bound", operationId: only.operationId, bindingSha256: only.bindingSha256, phase: only.phase, sliceId: only.basis.itemDelivery?.sliceId ?? null,
++    ...(descriptor === undefined || descriptor === null ? {} : { basis: only.basis.childBinding === undefined ? "sole-candidate" : "facts" }) };
+ }
+ 
+ /** Physical local readback only; this is not a signature or provider attestation. */
+diff --git a/plugins/pipeline-core/lib/agy-host-observed-store.test.mjs b/plugins/pipeline-core/lib/agy-host-observed-store.test.mjs
+index e6bc42a33..612f6bc31 100644
+--- a/plugins/pipeline-core/lib/agy-host-observed-store.test.mjs
++++ b/plugins/pipeline-core/lib/agy-host-observed-store.test.mjs
+@@ -28,9 +28,10 @@ function fixture() {
+   const journal = join(repository.commonDir, "agent-pipeline", "run", "agy-authority-contexts");
+   for (const dir of [join(repository.commonDir, "agent-pipeline"), join(repository.commonDir, "agent-pipeline", "run"), journal]) { mkdirSync(dir, { recursive: true }); chmodSync(dir, dir === journal ? 0o700 : 0o755); }
+   /** A journal row reduced to the fields the binding reads. */
+-  const seed = (operationId, { phase = "armed", revision = 1, sessionId = "parent-1", purpose = "family-dispatch", sliceId = "slice-1" } = {}) => {
++  // C68 D15: `childBinding` (optional) is the arm-time fact record a new operation carries; a row without it is a row armed before D15.
++  const seed = (operationId, { phase = "armed", revision = 1, sessionId = "parent-1", purpose = "family-dispatch", sliceId = "slice-1", childBinding } = {}) => {
+     const path = join(journal, `op.${operationId}.${{ armed: 1, running: 2, "terminal-observed": 3 }[phase]}.${revision}.json`);
+-    writeFileSync(path, `${JSON.stringify({ operationId, phase, revision, bindingSha256: SHA(operationId[0]), basis: { purpose, association: { state: "bound", target: { sessionId, descriptorSha256: SHA("d"), ownerNonceSha256: SHA("e") } }, itemDelivery: sliceId === null ? null : { sliceId } } })}\n`, { mode: 0o600 });
++    writeFileSync(path, `${JSON.stringify({ operationId, phase, revision, bindingSha256: SHA(operationId[0]), basis: { purpose, association: { state: "bound", target: { sessionId, descriptorSha256: SHA("d"), ownerNonceSha256: SHA("e") } }, itemDelivery: sliceId === null ? null : { sliceId }, ...(childBinding === undefined ? {} : { childBinding }) } })}\n`, { mode: 0o600 });
+     chmodSync(path, 0o600);
+   };
+   return { root, worktree, repository, journal, seed, cleanup: () => rmSync(base, { recursive: true, force: true }) };
+@@ -40,7 +41,8 @@ const governedOf = (f) => resolveNativeChildGovernance({ workspacePaths: [f.work
+ const recordDir = (f) => join(f.repository.commonDir, "agent-pipeline", "run", "agy-child-worktrees");
+ const recordOf = (f, childConversationId, operationId = OP_A) => ({ schema: AGY_CHILD_WORKTREE_SCHEMA, operationId, operationBindingSha256: SHA("a"), parentConversationId: "parent-1", childConversationId, typeName: "goldfish-deep", role: "Implementer", spawnStepIndex: 3,
+   worktreePath: f.worktree, branch: "subagent-branch-1", adminDir: join(f.repository.commonDir, "worktrees", "subagent-1"), sliceId: "slice-1", recordedAt: "2026-11-27T00:00:00.000Z" });
+-const bindOf = (f, parentConversationId = "parent-1") => bindAgyChildToOneArmedDispatch({ repository: f.repository, parentConversationId });
++const bindOf = (f, parentConversationId = "parent-1", descriptor) => bindAgyChildToOneArmedDispatch({ repository: f.repository, parentConversationId, ...(descriptor === undefined ? {} : { descriptor }) });
++const facts = (typeName, role) => ({ schema: "pipeline.agy-child-binding.v1", typeName, role });
+ 
+ test("D13-S1: the binding names the ONE armed or running family-dispatch operation of the parent session, and says why when there is none or several", () => {
+   const f = fixture();
+@@ -136,6 +138,78 @@ test("D13-S5: off Windows the real hardening is called and calls nothing (not-ap
+   } finally { f.cleanup(); f2.cleanup(); }
+ });
+ 
++// ---- C68 D15 (F2 a, PO tile 2026-11-27): the child is bound by the facts recorded at ARM time (typeName, and the Role label when the armer knew it), never by branch or HEAD ----
++test("D15-S1: two armed dispatches of one parent are told apart by the facts recorded at arm time; a descriptor that matches none binds nothing", () => {
++  const f = fixture();
++  try {
++    f.seed(OP_A, { childBinding: facts("goldfish-deep", "label-a") }); f.seed(OP_B, { childBinding: facts("goldfish-deep", "label-b") });
++    assert.deepEqual(bindOf(f), { status: "ambiguous", operationIds: [OP_A, OP_B] }, "no descriptor given: the D13 answer, unchanged");
++    assert.deepEqual(bindOf(f, "parent-1", { typeName: "goldfish-deep", role: "label-a" }), { status: "bound", operationId: OP_A, bindingSha256: SHA("a"), phase: "armed", sliceId: "slice-1", basis: "facts" });
++    assert.equal(bindOf(f, "parent-1", { typeName: "goldfish-deep", role: "label-b" }).operationId, OP_B);
++    for (const descriptor of [{ typeName: "goldfish-deep", role: "label-c" }, { typeName: "goldfish-mechanic", role: "label-a" }, { typeName: "goldfish-deep", role: null }, { typeName: "goldfish-deep" }]) {
++      assert.deepEqual(bindOf(f, "parent-1", descriptor), { status: "none", reason: "facts-differ", operationIds: [OP_A, OP_B] }, JSON.stringify(descriptor));
++    }
++    f.seed(OP_A, { phase: "terminal-observed", revision: 2, childBinding: facts("goldfish-deep", "label-a") });
++    assert.equal(bindOf(f, "parent-1", { typeName: "goldfish-deep", role: "label-b" }).operationId, OP_B, "a settled operation is no candidate");
++  } finally { f.cleanup(); }
++});
++
++test("D15-S2: a row the facts cannot exclude stays a candidate (armed before D15, or armed without a Role label): more ambiguity, never a wrong binding; unreadable facts bind nothing", () => {
++  const f = fixture();
++  try {
++    f.seed(OP_A, { childBinding: facts("goldfish-deep", "label-a") }); f.seed(OP_B);
++    assert.deepEqual(bindOf(f, "parent-1", { typeName: "goldfish-deep", role: "label-a" }), { status: "ambiguous", operationIds: [OP_A, OP_B] }, "the older row might be the target too");
++    assert.deepEqual(bindOf(f, "parent-1", { typeName: "goldfish-deep", role: "label-z" }), { status: "bound", operationId: OP_B, bindingSha256: SHA("b"), phase: "armed", sliceId: "slice-1", basis: "sole-candidate" }, "bound without facts: said so");
++    f.seed(OP_C, { childBinding: facts("goldfish-deep", null) });
++    assert.deepEqual(bindOf(f, "parent-1", { typeName: "goldfish-deep", role: "label-z" }), { status: "ambiguous", operationIds: [OP_B, OP_C] }, "a null label matches any label");
++    assert.deepEqual(bindOf(f, "parent-1", { typeName: "goldfish-mechanic", role: "x" }), { status: "bound", operationId: OP_B, bindingSha256: SHA("b"), phase: "armed", sliceId: "slice-1", basis: "sole-candidate" }, "the type excludes the labelled and the null-label rows; only the older row stays");
++    const g = fixture();
++    try {
++      for (const bad of [{ schema: "pipeline.agy-child-binding.v1", typeName: 7, role: null }, { schema: "other", typeName: "goldfish-deep", role: null }, null, "x", { ...facts("goldfish-deep", null), extra: 1 }]) {
++        g.seed(OP_A, { childBinding: bad });
++        assert.deepEqual(bindOf(g, "parent-1", { typeName: "goldfish-deep", role: "label-a" }), { status: "none", reason: "facts-unreadable", operationIds: [OP_A] }, JSON.stringify(bad));
++      }
++    } finally { g.cleanup(); }
++  } finally { f.cleanup(); }
++});
++
++test("D15-S3: through the hook's call, two armed dispatches are told apart by the descriptor's Role label, the record names the right operation, and the hardening gets a verifier of the bound operation itself", async () => {
++  const f = fixture();
++  try {
++    f.seed(OP_A, { childBinding: facts("goldfish-deep", "label-a"), sliceId: "slice-a" }); f.seed(OP_B, { childBinding: facts("goldfish-deep", "label-b"), sliceId: "slice-b" });
++    const governed = governedOf(f), calls = [];
++    const harden = (args) => { calls.push(args); return { status: "not-in-class", failed: ["armedOperation"] }; };
++    const run = (role, options = {}) => recordNativeChildWorktree({ attributed: attributed({ role }), governed, platform: "win32", deps: { harden }, ...options });
++    assert.deepEqual(await run("label-z"), { status: "not-bound", reason: "none" }, "a Role label no armed operation carries: nothing is written");
++    assert.equal(existsSync(recordDir(f)), false);
++    const first = await run("label-b");
++    assert.deepEqual([first.status, first.record.operationId, first.record.sliceId, first.record.role], ["recorded", OP_B, "slice-b", "label-b"]);
++    assert.equal(calls.length, 1);
++    assert.deepEqual(calls[0].record, { worktreePath: governed.worktreeRoot, sliceId: "slice-b", operationId: OP_B }, "the record handed to the hardening keeps its shape");
++    assert.equal(typeof calls[0].armedOperation, "function");
++    assert.equal(calls[0].armedOperation(), true, "the verifier re-reads the journal: the operation is still armed and still the only match");
++    f.seed(OP_B, { phase: "terminal-observed", revision: 2, childBinding: facts("goldfish-deep", "label-b"), sliceId: "slice-b" });
++    assert.equal(calls[0].armedOperation(), false, "a settled operation no longer vouches for the worktree");
++    // The old rule would have said ambiguous (two armed operations): the facts decided, and nothing was bound by branch or HEAD.
++    assert.equal(readAgyChildWorktreeRecords({ repository: f.repository }).length, 1);
++  } finally { f.cleanup(); }
++});
++
++test("D15-S4: the hook's cheap pre-filter and the store's strict binder exclude by the same rule", async () => {
++  const { childBindingExcludes: nativeExcludes } = await import("./agy-native-goldfish.mjs");
++  const { childBindingExcludes: storeExcludes } = await import("./agy-host-observed-store.mjs");
++  const table = [undefined, facts("goldfish-deep", "a"), facts("goldfish-deep", null), facts("goldfish-mechanic", "a"), { ...facts("goldfish-deep", "a"), extra: 1 }, null, "x", { schema: "s", typeName: "goldfish-deep", role: "a" }];
++  for (const recorded of table) {
++    for (const descriptor of [{ typeName: "goldfish-deep", role: "a" }, { typeName: "goldfish-deep", role: "b" }, { typeName: "goldfish-deep", role: null }, { typeName: "goldfish-mechanic" }]) {
++      assert.equal(nativeExcludes(recorded, descriptor), storeExcludes(recorded, descriptor), JSON.stringify([recorded, descriptor]));
++    }
++  }
++  assert.equal(storeExcludes(undefined, { typeName: "goldfish-deep", role: "a" }), "keep", "no facts: kept");
++  assert.equal(storeExcludes(facts("goldfish-deep", "a"), { typeName: "goldfish-deep", role: "a" }), "keep");
++  assert.equal(storeExcludes(facts("goldfish-deep", "a"), { typeName: "goldfish-deep", role: "b" }), "exclude");
++  assert.equal(storeExcludes({ typeName: 1 }, { typeName: "goldfish-deep", role: "b" }), "unreadable");
++});
++
+ test("D13-S6: the existing dispatch owner reads its baseline unchanged after a child worktree record was published (its namespace list is closed)", () => {
+   const f = fixture();
+   try {
+diff --git a/plugins/pipeline-core/lib/agy-native-goldfish.mjs b/plugins/pipeline-core/lib/agy-native-goldfish.mjs
+index 8c6fb1458..37cadd58f 100644
+--- a/plugins/pipeline-core/lib/agy-native-goldfish.mjs
++++ b/plugins/pipeline-core/lib/agy-native-goldfish.mjs
+@@ -240,8 +240,22 @@ export function resolveNativeChildGovernance(input) {
+   return { status: "governed", repoRoot, worktreeRoot, adminDir };
+ }
+ 
+-/** Operation ids of the armed or running `family-dispatch` operations of one parent session, read raw and import-free as a PRE-FILTER only (the store's strict binding decides). Null: unreadable. */
+-function armedFamilyDispatchIds(commonDir, parentConversationId) {
++/**
++ * C68 D15: the rule of `childBindingExcludes` in agy-host-observed-store.mjs, restated here because this pre-filter must stay import-free (the store pulls in the dispatch owner).
++ * Pinned equal to it by agy-host-observed-store.test.mjs D15-S4. "keep" | "exclude" | "unreadable"; `recorded` undefined = the row carries no facts.
++ */
++export function childBindingExcludes(recorded, descriptor) {
++  if (recorded === undefined) return "keep";
++  if (recorded === null || typeof recorded !== "object" || Array.isArray(recorded) || Object.keys(recorded).sort().join("\0") !== "role\0schema\0typeName"
++    || recorded.schema !== "pipeline.agy-child-binding.v1" || typeof recorded.typeName !== "string" || recorded.typeName === "" || !(recorded.role === null || (typeof recorded.role === "string" && recorded.role !== ""))) return "unreadable";
++  return recorded.typeName === descriptor?.typeName && (recorded.role === null || recorded.role === descriptor?.role) ? "keep" : "exclude";
++}
++
++/**
++ * Operation ids of the armed or running `family-dispatch` operations of one parent session that the child's descriptor does not exclude, read raw and import-free as a PRE-FILTER only
++ * (the store's strict binding decides). Null: unreadable. A row with unreadable facts is counted as a candidate: the strict binder then answers `none`.
++ */
++function armedFamilyDispatchIds(commonDir, parentConversationId, descriptor) {
+   const directory = join(commonDir, "agent-pipeline", "run", "agy-authority-contexts");
+   let names;
+   try { names = readdirSync(directory); } catch (error) { return error?.code === "ENOENT" ? [] : null; }
+@@ -255,7 +269,8 @@ function armedFamilyDispatchIds(commonDir, parentConversationId) {
+     const prior = latest.get(value.operationId);
+     if (!prior || rank[value.phase] > rank[prior.phase] || (rank[value.phase] === rank[prior.phase] && (value.revision ?? 0) > (prior.revision ?? 0))) latest.set(value.operationId, value);
+   }
+-  return [...latest.values()].filter((value) => ["armed", "running"].includes(value.phase) && value.basis?.purpose === "family-dispatch" && value.basis?.association?.target?.sessionId === parentConversationId).map((value) => value.operationId).sort();
++  return [...latest.values()].filter((value) => ["armed", "running"].includes(value.phase) && value.basis?.purpose === "family-dispatch" && value.basis?.association?.target?.sessionId === parentConversationId
++    && childBindingExcludes(value.basis.childBinding, descriptor) !== "exclude").map((value) => value.operationId).sort();
+ }
+ 
+ /**
+@@ -268,11 +283,14 @@ export async function recordNativeChildWorktree({ attributed, governed, platform
+   const commonDir = dirname(dirname(governed.adminDir));
+   if (existsSync(join(commonDir, "agent-pipeline", "run", "agy-child-worktrees", `${attributed.childConversationId}.json`))) return { status: "already-recorded" };
+   // Every call of the child while it is unbound lands here, so the heavy path (imports, custody checks) starts only when the cheap pre-filter sees exactly one armed dispatch.
+-  const armed = armedFamilyDispatchIds(commonDir, attributed.parentConversationId);
++  // C68 D15: the child is bound by what the host descriptor holds (type and Role label), compared with the facts each operation recorded when it was armed.
++  const descriptor = { typeName: attributed.typeName, role: attributed.role };
++  const armed = armedFamilyDispatchIds(commonDir, attributed.parentConversationId, descriptor);
+   if (armed !== null && armed.length !== 1) return { status: "not-bound", reason: armed.length === 0 ? "none" : "ambiguous", ...(armed.length > 1 ? { operationIds: armed } : {}) };
+   const store = deps.store ?? await import("./agy-host-observed-store.mjs");
+   const repository = (deps.inspectRepository ?? (await import("./worktree-lifecycle.mjs")).inspectSignedDescriptorCustodyRepository)(governed.repoRoot);
+-  const bound = store.bindAgyChildToOneArmedDispatch({ repository, parentConversationId: attributed.parentConversationId });
++  const binder = () => store.bindAgyChildToOneArmedDispatch({ repository, parentConversationId: attributed.parentConversationId, descriptor });
++  const bound = binder();
+   if (bound.status !== "bound") return { status: "not-bound", reason: bound.status, ...(bound.operationIds === undefined ? {} : { operationIds: bound.operationIds }) };
+   let branch = null;
+   try { branch = /^ref:\s*refs\/heads\/(\S+)\s*$/u.exec(readFileSync(join(governed.adminDir, "HEAD"), "utf8"))?.[1] ?? null; } catch { branch = null; }
+@@ -285,7 +303,9 @@ export async function recordNativeChildWorktree({ attributed, governed, platform
+   };
+   store.publishAgyChildWorktreeRecord({ repository, record });
+   const harden = deps.harden ?? (await import("./windows-worktree-hardening.mjs")).hardenGoldfishWorktree;
+-  return { status: "recorded", record, hardening: harden({ record: { worktreePath: record.worktreePath, sliceId: record.sliceId, operationId: record.operationId }, primaryRoot: governed.repoRoot, platform }) };
++  // The fourth hardening condition is the bound armed operation itself, read again from the journal at the moment of the call: still armed, still the one match.
++  const armedOperation = () => { const again = binder(); return again.status === "bound" && again.operationId === bound.operationId && again.bindingSha256 === bound.bindingSha256; };
++  return { status: "recorded", record, hardening: harden({ record: { worktreePath: record.worktreePath, sliceId: record.sliceId, operationId: record.operationId }, primaryRoot: governed.repoRoot, platform, armedOperation }) };
+ }
+ 
+ const OUTSIDE_WORKTREE =(worktreeRoot, what) => `AGY-NATIVE-CHILD-WRITE-OUTSIDE-WORKTREE: ${what} is outside this child's own worktree ${worktreeRoot}. A code-writing child changes only its own branch worktree; the project tree is changed only by the Elephant, who takes the child's branch over after it reported. Repair: write below ${worktreeRoot} (a relative path resolves there), and run commands with it as the working directory.`;
+diff --git a/plugins/pipeline-core/lib/agy-session-dispatch.mjs b/plugins/pipeline-core/lib/agy-session-dispatch.mjs
+index 3c5738700..cedfaf9dd 100644
+--- a/plugins/pipeline-core/lib/agy-session-dispatch.mjs
++++ b/plugins/pipeline-core/lib/agy-session-dispatch.mjs
+@@ -83,7 +83,11 @@ function observeDispatchRequester(repository, explicit = null) {
+   if (observed?.status !== "bound" || !observed.currentInvocationHandle || !observed.runtimePort) authorityFailure("AGY-SESSION-NATIVE-CARRIER-UNAVAILABLE");
+   return observed;
+ }
+-function beginDispatchLifetime({ root, sessionId, descriptorSha256, packet, purpose, currentInvocationHandle, runtimePort, itemBriefing }) {
++// C68 D15: the facts the host descriptor of the child will carry, recorded in the basis of a NEW operation (a row armed earlier keeps its basis untouched): the type of its role and, when the
++// armer knows it, the Role label the parent will pass to `invoke_subagent`. agy-host-observed-store.mjs `childBindingExcludes` reads them back.
++const CHILD_ROLE_LABEL = /^[A-Za-z0-9._-]{1,128}$/u;
++const childBindingOf = (packet, childRoleLabel) => ({ schema: "pipeline.agy-child-binding.v1", typeName: String(packet.role).replace(/^pipeline-core:/u, ""), role: childRoleLabel ?? null });
++function beginDispatchLifetime({ root, sessionId, descriptorSha256, packet, purpose, currentInvocationHandle, runtimePort, itemBriefing, childRoleLabel = null }) {
+   const repository = inspectSignedDescriptorCustodyRepository(root), producerPort = createAgyFamilyDispatchAuthorityProducerPort({ repository });
+   const { owner } = dispatchProducerPorts.get(producerPort);
+   return withSessionAuthorityBoundary({ repository }, boundary => {
+@@ -118,7 +122,7 @@ function beginDispatchLifetime({ root, sessionId, descriptorSha256, packet, purp
+       }
+     }
+     const association = { state: "bound", target: { sessionId, descriptorSha256, ownerNonceSha256: target.ownerNonceSha256 } };
+-    const operationHandle = owner.create({ purpose, association, packetSha256: familyDigest(packet), candidate:repository.candidate, itemDelivery, itemBriefing:itemBriefing??null, controllerIdentity: requester.controllerIdentity,
++    const operationHandle = owner.create({ purpose, association, packetSha256: familyDigest(packet), childBinding: childBindingOf(packet, childRoleLabel), candidate:repository.candidate, itemDelivery, itemBriefing:itemBriefing??null, controllerIdentity: requester.controllerIdentity,
+       sourceRef: requester.sourceRef, invocationBindingSha256: requester.invocationBindingSha256, assurance: requester.assurance });
+     const reservation = reserveSessionAuthorityMember({ boundary, producerPort, association, operationHandle });
+     return withAgyAuthorityStoreTransaction({ repository, boundary, producerPort }, () => {
+@@ -444,10 +448,11 @@ export async function cancelSourceOwnedAgyItemDispatch({context}={}) {
+  * substitute opaque selections or launch methods. All ports are host seams. */
+ export async function prepareAgyFamilyNativeDispatch({ root, packet, sessionId, descriptorSha256, resultPath,
+   consentAuthority, runtimeHost, routeSource,
+-  scope, fallbackPolicy, currentInvocationHandle, runtimePort, itemDelivery, nowEpochMs = Date.now() } = {}) {
++  scope, fallbackPolicy, currentInvocationHandle, runtimePort, itemDelivery, childRoleLabel = null, nowEpochMs = Date.now() } = {}) {
+   try {
+     if (!IMPLEMENTATION_ROLES.has(packet?.role)) return { ok: false, code: "AGY-SESSION-ROLE-FORBIDDEN" };
+-    const authorityLifetime = beginDispatchLifetime({ root, sessionId, descriptorSha256, packet, purpose: "family-dispatch", currentInvocationHandle, runtimePort, itemBriefing:itemDelivery });
++    if (childRoleLabel !== null && !(typeof childRoleLabel === "string" && CHILD_ROLE_LABEL.test(childRoleLabel))) return { ok: false, code: "AGY-SESSION-CHILD-ROLE-LABEL" };
++    const authorityLifetime = beginDispatchLifetime({ root, sessionId, descriptorSha256, packet, purpose: "family-dispatch", currentInvocationHandle, runtimePort, itemBriefing:itemDelivery, childRoleLabel });
+     const taskRoute = packet.role.endsWith("mechanic") ? "duty.mechanic" : "duty.implement";
+     const entry = createModelFamilyInvocationEntry({ runtimeHost: runtimeHost ?? createModelFamilyRuntimeHost({ cwd: root }), ...(routeSource ? { routeSource } : {}) });
+     const selected = await entry.prepareCurrentModelFamilyInvocation({ kind: "dispatch", runner: "antigravity", taskRoute, invocationId: packet.dispatchId });
+diff --git a/plugins/pipeline-core/lib/agy-session-dispatch.test.mjs b/plugins/pipeline-core/lib/agy-session-dispatch.test.mjs
+index 5f361c764..645e0ce1e 100644
+--- a/plugins/pipeline-core/lib/agy-session-dispatch.test.mjs
++++ b/plugins/pipeline-core/lib/agy-session-dispatch.test.mjs
+@@ -12,7 +12,7 @@ import { assessAgyHostCommit, captureAgyHostCommitBaseline } from "./agy-host-co
+ import { classifyCriticChangedPaths, CRITIC_REQUIRED_SCHEMA, CRITIC_TRIGGER_INPUT_SCHEMA, evaluateCriticTriggerRow } from "./critic-skip-decision.mjs";
+ import { finalizeAgyFamilyHostObservedReturn } from "../scripts/agy-host-observed-finalize.mjs";
+ import { inspectAgyHostObservedLocalReadback, withAgyFamilyLocalReadback } from "./agy-host-observed-local-readback.mjs";
+-import { readAgyHostObservedReceipt, readAgyAuthorityInventory } from "./agy-host-observed-store.mjs";
++import { readAgyHostObservedReceipt, readAgyAuthorityInventory, bindAgyChildToOneArmedDispatch } from "./agy-host-observed-store.mjs";
+ import { resolveModelRoleSession } from "./model-role-session.mjs";
+ import { ROLE_DISPATCH_REQUEST_SCHEMA } from "./role-dispatch-preflight.mjs";
+ import { buildSignatureIntent, consentSubject as legacyConsentSubject, createAgyFamilyConsentAuthority, digest as canonicalDigest, familyConsentAssignment } from "./agy-session-authority.mjs";
+@@ -193,6 +193,19 @@ test("actual Agy S2 S4 S5 native callers launch each signed successor once and r
+       const missingNative = await prepareAgyFamilyNativeDispatch(makePreparation("missing-native", missingNativeHost).input); assert.equal(missingNative.ok, true, missingNative.code);
+       assert.equal((await dispatchAgyFamilyNativeContext({ context: missingNative.context, inputSha256: hash("input"), timeoutMs: 1000, nowEpochMs: f.now })).code, "MODEL-FAMILY-NATIVE-PORT-UNQUALIFIED");
+       assert.equal(launches.length, 0); assert.equal(admissions.length, 0);
++      // C68 D15 (F2 a): an operation armed through the REAL owner carries, in its new basis only, the facts of the child it expects: the type always, the Role label when the armer supplied one.
++      const childBase = nativeRole.replace(/^pipeline-core:/u, ""), otherType = childBase === "goldfish-mechanic" ? "goldfish-implementor" : "goldfish-mechanic";
++      assert.equal((await prepareAgyFamilyNativeDispatch({ ...makePreparation("label-bad").input, childRoleLabel: "../x" })).code, "AGY-SESSION-CHILD-ROLE-LABEL", "an unsafe label is refused before anything is armed");
++      const labelled = await prepareAgyFamilyNativeDispatch({ ...makePreparation("label-child").input, childRoleLabel: "label-child" }); assert.equal(labelled.ok, true, labelled.code);
++      const authorityRepository = inspectSignedDescriptorCustodyRepository(f.root);
++      const armedRows = readAgyAuthorityInventory({ repository: authorityRepository, namespaceIds: ["registered-opaque-context-lifetimes"] }).entries.filter((entry) => entry.name.startsWith("op.") && entry.value.basis?.purpose === "family-dispatch" && entry.value.phase === "armed");
++      assert.ok(armedRows.length >= 2, "the preparations above armed at least two operations of this session");
++      for (const row of armedRows) assert.deepEqual(JSON.parse(JSON.stringify(row.value.basis.childBinding)), { schema: "pipeline.agy-child-binding.v1", typeName: childBase, role: row.value.basis.childBinding?.role === "label-child" ? "label-child" : null });
++      assert.equal(armedRows.filter((row) => row.value.basis.childBinding.role === "label-child").length, 1);
++      const bindFor = (descriptor) => bindAgyChildToOneArmedDispatch({ repository: authorityRepository, parentConversationId: session.id, descriptor });
++      assert.deepEqual([bindFor({ typeName: otherType, role: "label-child" }).status, bindFor({ typeName: otherType, role: "label-child" }).reason], ["none", "facts-differ"], "the row the real owner wrote is read by the binder: another type matches none of it");
++      const matching = bindFor({ typeName: childBase, role: "label-child" });
++      assert.ok(["bound", "ambiguous"].includes(matching.status) && (matching.status === "bound" || matching.operationIds.length >= 2), `the matching type keeps the labelled and the unlabelled operations as candidates: ${JSON.stringify(matching)}`);
+       for (const n of [1, 2]) {
+         version = n; const p = packet({ role: nativeRole, candidate: f.candidate, dispatchId: "native-" + n }), requestPath = join(f.root, "request-" + n + ".json"); writeFileSync(requestPath, JSON.stringify(p));
+         const args = { root: f.root, dispatchRequestPath: requestPath, resultPath: "results/native-" + n + ".json", sessionId: session.id, descriptorSha256: f.boundSession.descriptorSha256 };
+diff --git a/plugins/pipeline-core/lib/codex-custom-agents.mjs b/plugins/pipeline-core/lib/codex-custom-agents.mjs
+new file mode 100644
+index 000000000..f35489e03
+--- /dev/null
++++ b/plugins/pipeline-core/lib/codex-custom-agents.mjs
+@@ -0,0 +1,68 @@
++// SPDX-License-Identifier: SUL-1.0
++
++/**
++ * The Codex custom-agent role table: the name, description, developer instructions and (optionally) the fixed sandbox of every role the V3
++ * projection seeds under `.codex/agents/`. Moved out of `runtime-projection-v3.mjs` (C68 D15) with no behaviour change; that module re-exports
++ * both names, so every existing importer is unchanged.
++ *
++ * A fixed owned value is PER ROLE (`codexFixedOwnedValues`): the Critics stay `read-only`; only `browser-verifier`, whose one write is its
++ * report, is `workspace-write`. Never a global value.
++ */
++
++// C21H (AC-108, CGF-03): `critic` and `critic-high-risk` are the same closed read-only Critic; only the effort of their duty cell differs.
++const CRITIC_DEVELOPER_INSTRUCTIONS = "Act as an independent, read-only Critic. Your bootstrap role is closed as critic: when pipeline-start is required, use its compact critic path and never Elephant onboarding, State, handover, or history. Inspect only the explicitly provided scope, preserve privacy boundaries, and report evidence-backed findings without mutating files or claiming unobserved model identity.";
++
++const CRITIC_SANDBOX_MODE = "read-only";
++
++// C68 D15 (PO tile 2026-11-27): the browser verifier writes exactly one report, so its sandbox is workspace-write. Codex has no per-call write
++// guard for it (the Claude and Antigravity guards confine the report path per call): the limit is held by the role contract only, and says so.
++export const BROWSER_VERIFIER_CODEX_WRITE_SENTENCE = "On Codex the browser-verifier's report-only write is held by this role contract only, not by a per-call guard, so it is weaker than on Claude and Antigravity.";
++const BROWSER_VERIFIER_SANDBOX_MODE = "workspace-write";
++const BROWSER_VERIFIER_DEVELOPER_INSTRUCTIONS = `Act as the write-free browser verifier of the Verify phase. Receive paths only. Detect the browser first and report a missing browser as UNAVAILABLE, never as passed. Open the built product headless or over file://, check the console, the declared viewports and the core user paths of the acceptance criteria, and report only what you observed. Write exactly one report, at the Report path the briefing names under evidence/, and no other file: no product, test, state, plan or configuration write, no Edit, no commit, no push, no install. ${BROWSER_VERIFIER_CODEX_WRITE_SENTENCE} Never claim unobserved model identity.`;
++
++export const CODEX_CUSTOM_AGENT_METADATA = Object.freeze({
++  implementor: Object.freeze({
++    name: "implementor",
++    description: "Briefed scoped implementor",
++    developerInstructions: "Act as a briefed Implementor. Work only within the explicitly provided scope, preserve project privacy boundaries, run the requested verification, and report evidence without claiming unobserved model identity.",
++  }),
++  critic: Object.freeze({
++    name: "critic",
++    description: "Independent read-only critic",
++    developerInstructions: CRITIC_DEVELOPER_INSTRUCTIONS,
++    sandboxMode: CRITIC_SANDBOX_MODE,
++  }),
++  "critic-high-risk": Object.freeze({
++    name: "critic-high-risk",
++    description: "Independent read-only critic for high-risk reviews",
++    developerInstructions: CRITIC_DEVELOPER_INSTRUCTIONS,
++    sandboxMode: CRITIC_SANDBOX_MODE,
++  }),
++  "browser-verifier": Object.freeze({
++    name: "browser-verifier",
++    description: "Write-free browser verifier for the Verify phase; writes one report only",
++    developerInstructions: BROWSER_VERIFIER_DEVELOPER_INSTRUCTIONS,
++    sandboxMode: BROWSER_VERIFIER_SANDBOX_MODE,
++  }),
++});
++
++export function codexCustomAgentSeed(role) {
++  const metadata = CODEX_CUSTOM_AGENT_METADATA[role];
++  if (!metadata) throw new Error(`unknown Codex custom-agent role: ${role}`);
++  return [
++    `name = ${JSON.stringify(metadata.name)}`,
++    `description = ${JSON.stringify(metadata.description)}`,
++    'model = ""',
++    'model_reasoning_effort = ""',
++    `developer_instructions = ${JSON.stringify(metadata.developerInstructions)}`,
++    ...(metadata.sandboxMode ? [`sandbox_mode = ${JSON.stringify(metadata.sandboxMode)}`] : []),
++    "",
++  ].join("\n");
++}
++
++// C22 (AC-108, PO decision 2026-11-09): `sandbox_mode` is an owned key whose value is fixed per ROLE (not routed from a duty cell): a hand-edited
++// value is re-projected, a baseline that predates the key gets it inserted. A role with no sandbox of its own has no fixed value.
++export function codexFixedOwnedValues(role) {
++  const sandboxMode = CODEX_CUSTOM_AGENT_METADATA[role]?.sandboxMode;
++  return sandboxMode ? Object.freeze({ sandbox_mode: sandboxMode }) : Object.freeze({});
++}
+diff --git a/plugins/pipeline-core/lib/codex-host-layout.mjs b/plugins/pipeline-core/lib/codex-host-layout.mjs
+index ecf474b00..df954e3b6 100644
+--- a/plugins/pipeline-core/lib/codex-host-layout.mjs
++++ b/plugins/pipeline-core/lib/codex-host-layout.mjs
+@@ -38,6 +38,12 @@ const CODEX_PROJECT_AGENT_PROFILES = Object.freeze([
+   "critic.toml",
+   "implementor.toml",
+ ]);
++// C68 D15: the browser-verifier profile is one more owned file. A project onboarded before it existed still has the four profiles above and stays
++// recognised (never stranded behind a layout check); with it, the exact five-file set is recognised too. Any other set is still a closed near miss.
++const CODEX_PROJECT_AGENT_PROFILE_SETS = Object.freeze([
++  CODEX_PROJECT_AGENT_PROFILES,
++  Object.freeze([...CODEX_PROJECT_AGENT_PROFILES, "browser-verifier.toml"]),
++]);
+ function projectAuthorityPaths(root) {
+   const authority = resolveProjectAuthorityPaths({ rootDir: root });
+   if (authority.status === "ready") return authority;
+@@ -80,8 +86,8 @@ function codexProjectRuntimeDirectory(root, { lstat = lstatSync, readdir = readd
+     const topLevel = readdir(codex).sort();
+     const profiles = readdir(agents).sort();
+     return JSON.stringify(topLevel) === JSON.stringify(["agents", "config.toml"])
+-      && JSON.stringify(profiles) === JSON.stringify([...CODEX_PROJECT_AGENT_PROFILES].sort())
+-      && CODEX_PROJECT_AGENT_PROFILES.every((name) => physicalRegularFile(join(agents, name), { lstat }));
++      && CODEX_PROJECT_AGENT_PROFILE_SETS.some((set) => JSON.stringify(profiles) === JSON.stringify([...set].sort())
++        && set.every((name) => physicalRegularFile(join(agents, name), { lstat })));
+   } catch {
+     return false;
+   }
+diff --git a/plugins/pipeline-core/lib/governance-scope.mjs b/plugins/pipeline-core/lib/governance-scope.mjs
+index f7e19d562..a9c8239d3 100644
+--- a/plugins/pipeline-core/lib/governance-scope.mjs
++++ b/plugins/pipeline-core/lib/governance-scope.mjs
+@@ -172,7 +172,7 @@ function legacyObservation(ctx,budget){
+   refs.push({path:manifestPath,sha256:manifest.sha256});
+   // Only the manifest's owned projection is being observed. Other renderer
+   // inputs are inert canonical seeds, not observed agent/runtime assertions.
+-  const baselines={'.claude/pipeline.yaml':{status:'present',bytes:manifest.text},'.claude/settings.json':{status:'present',bytes:'{}\n'},[LEGACY_CALIBRATION]:{status:'present',bytes:'{}\n'},'.codex/config.toml':{status:'present',bytes:''},'.codex/agents/implementor.toml':{status:'present',bytes:codexCustomAgentSeed('implementor')},'.codex/agents/critic.toml':{status:'present',bytes:codexCustomAgentSeed('critic')},'.codex/agents/critic-high-risk.toml':{status:'present',bytes:codexCustomAgentSeed('critic-high-risk')},'.codex/agents/consult-advisor.toml':{status:'present',bytes:''}};
++  const baselines={'.claude/pipeline.yaml':{status:'present',bytes:manifest.text},'.claude/settings.json':{status:'present',bytes:'{}\n'},[LEGACY_CALIBRATION]:{status:'present',bytes:'{}\n'},'.codex/config.toml':{status:'present',bytes:''},'.codex/agents/implementor.toml':{status:'present',bytes:codexCustomAgentSeed('implementor')},'.codex/agents/critic.toml':{status:'present',bytes:codexCustomAgentSeed('critic')},'.codex/agents/critic-high-risk.toml':{status:'present',bytes:codexCustomAgentSeed('critic-high-risk')},'.codex/agents/browser-verifier.toml':{status:'present',bytes:codexCustomAgentSeed('browser-verifier')},'.codex/agents/consult-advisor.toml':{status:'present',bytes:''}};
+   const plan=planRuntimeProjectionV3(intent,{source:'pipeline.user.yaml',baselines});
+   const expected=plan.status==='ready'?plan.targets.find(t=>t.path==='.claude/pipeline.yaml')?.after?.bytes:null;
+   return {state:typeof expected==='string'&&expected===manifest.text?'active':'unverifiable-active',kind:'legacy-v3-owned-projection',refs};
+diff --git a/plugins/pipeline-core/lib/guard-devplan-policy.mjs b/plugins/pipeline-core/lib/guard-devplan-policy.mjs
+index f490b60d7..023b0d425 100644
+--- a/plugins/pipeline-core/lib/guard-devplan-policy.mjs
++++ b/plugins/pipeline-core/lib/guard-devplan-policy.mjs
+@@ -688,6 +688,7 @@ const GENERATED_CODEX_PROJECTION_PATHS = new Set([
+   ".codex/agents/implementor.toml",
+   ".codex/agents/critic.toml",
+   ".codex/agents/critic-high-risk.toml",
++  ".codex/agents/browser-verifier.toml",
+   ".codex/agents/consult-advisor.toml",
+ ]);
+ 
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3-core.mjs b/plugins/pipeline-core/lib/project-onboarding-v3-core.mjs
+index 8a6213e2b..6fee4f4fd 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3-core.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3-core.mjs
+@@ -427,6 +427,7 @@ export function freshBaselines(intent, { rootDir, hostManaged = false, profile =
+     ".codex/agents/implementor.toml": { status: "present", bytes: codexCustomAgentSeed("implementor") },
+     ".codex/agents/critic.toml": { status: "present", bytes: codexCustomAgentSeed("critic") },
+     ".codex/agents/critic-high-risk.toml": { status: "present", bytes: codexCustomAgentSeed("critic-high-risk") },
++    ".codex/agents/browser-verifier.toml": { status: "present", bytes: codexCustomAgentSeed("browser-verifier") },
+     ".codex/agents/consult-advisor.toml": { status: "present", bytes: "" },
+   };
+   const projection = planRuntimeProjectionV3(intent, { baselines });
+diff --git a/plugins/pipeline-core/lib/project-pipeline-footprint.mjs b/plugins/pipeline-core/lib/project-pipeline-footprint.mjs
+index 06909a04a..93001f9b1 100644
+--- a/plugins/pipeline-core/lib/project-pipeline-footprint.mjs
++++ b/plugins/pipeline-core/lib/project-pipeline-footprint.mjs
+@@ -12,7 +12,7 @@ const strictUtf8=row=>new TextDecoder('utf-8',{fatal:true}).decode(row.bytes);
+ export function deriveContentPreservingPipelineFootprint({rootDir}){
+  const budget={used:0,max:33554432},source=readPhysicalFootprint(join(rootDir,'pipeline.user.yaml'),{budget}),owned=loadRuntimeProjectionV3OwnedKeys(),observations=[],actions=[],conflicts=[],preserve=['AGENTS.md','CLAUDE.md','architecture/','docs/','specs/','backlog/','Git history','user-scope stores'];let intent=null;
+  if(source)try{const v=parseYaml(strictUtf8(source));if(validatePipelineUserV3(v).ok)intent=v;}catch{}
+- const defaultBytes={'.claude/settings.json':'{}\n',[LEGACY_CALIBRATION]:'{}\n','.codex/config.toml':'','.codex/agents/implementor.toml':codexCustomAgentSeed('implementor'),'.codex/agents/critic.toml':codexCustomAgentSeed('critic'),'.codex/agents/critic-high-risk.toml':codexCustomAgentSeed('critic-high-risk'),'.codex/agents/consult-advisor.toml':''};
++ const defaultBytes={'.claude/settings.json':'{}\n',[LEGACY_CALIBRATION]:'{}\n','.codex/config.toml':'','.codex/agents/implementor.toml':codexCustomAgentSeed('implementor'),'.codex/agents/critic.toml':codexCustomAgentSeed('critic'),'.codex/agents/critic-high-risk.toml':codexCustomAgentSeed('critic-high-risk'),'.codex/agents/browser-verifier.toml':codexCustomAgentSeed('browser-verifier'),'.codex/agents/consult-advisor.toml':''};
+  const baselines={},rows=new Map();for(const target of owned.targets){const row=readPhysicalFootprint(join(rootDir,target.path),{budget});rows.set(target.path,row);baselines[target.path]={status:'present',bytes:row?strictUtf8(row):defaultBytes[target.path]??'schema: pipeline.manifest.v0\n'};}
+  const neutralManifest=readPhysicalFootprint(join(rootDir,'project','pipeline.yaml'),{budget});if(!rows.get('.claude/pipeline.yaml')&&neutralManifest)baselines['.claude/pipeline.yaml']={status:'present',bytes:strictUtf8(neutralManifest)};
+  const projected=intent?planRuntimeProjectionV3(intent,{source:'pipeline.user.yaml',baselines}):null;
+diff --git a/plugins/pipeline-core/lib/project-uninstall.fixture.mjs b/plugins/pipeline-core/lib/project-uninstall.fixture.mjs
+index 1f450d926..38cd95c2b 100644
+--- a/plugins/pipeline-core/lib/project-uninstall.fixture.mjs
++++ b/plugins/pipeline-core/lib/project-uninstall.fixture.mjs
+@@ -22,7 +22,7 @@ export function fixture(t,{hooks=true,keys=true,runners=['claude','codex']}={}){
+  const put=(path,bytes)=>{const out=join(root,path);mkdirSync(dirname(out),{recursive:true});writeFileSync(out,bytes);};
+  const content={'AGENTS.md':'User instructions unchanged\n','CLAUDE.md':'User instructions too\n','README':'Product readme\n','docs/guide.md':'User guide\n','specs/promoted/spec.md':'Product design\n','backlog/notes.md':'Product history\n','architecture/map/index.md':'Product map\n'};for(const [path,bytes] of Object.entries(content))put(path,bytes);
+  if(keys){const registry=loadRunnerProfilesV3Registry(),intent={schema:'pipeline.user.v3',language:{human_facing:'en',agent_facing:'en'},agent_runtime:'other',runners:{enabled:runners,default:runners.includes('codex')?'codex':runners[0]},routing:{profiles:registry.profiles,duties:registry.duties},usage:{common_projection:'pipeline.runner-usage.v1',raw_persistence:'none'},autonomy:{push_policy:'gated',branch_model:'feature-branch',wip_limit:1},gates:{dev_plan:'blocking',push:'blocking',security:'warn',claude_md_max_lines:300},critic_export:registry.criticExportPolicy,roles:{po:{display_label:'Fixture Owner'}},session:{keep_awake:true}};
+-  put('pipeline.user.yaml',yaml(intent));put('.claude/pipeline.json','{ "foreign" : { "escaped" : "\\u00df", "n" : 1e+2 }, "humanRoles" : { "po" : { "custom" : true } } }\n');put('.claude/settings.json','{ \"unowned\" : true }\n');put('.codex/config.toml','profile = \"keep\"\n');put('.codex/agents/consult-advisor.toml','name = \"stale\"\n');put('.claude/pipeline.yaml','# unowned-prefix\nlanguage:\n  human_facing: en\n  unowned_language_sentinel: exact\nmodelRouting:\n  stale: true\nrunnerRoutes:\n  worktype_feature_advisor:\n    runner: claude\n  worktype_mini_advisor:\n    runner: claude\nforeign: keep-exact\n');put('.codex/agents/implementor.toml',codexCustomAgentSeed('implementor')+'# foreign comment\n[foreign]\nmodel = "mine"\n');put('.codex/agents/critic.toml',codexCustomAgentSeed('critic'));put('.codex/agents/critic-high-risk.toml',codexCustomAgentSeed('critic-high-risk'));
++  put('pipeline.user.yaml',yaml(intent));put('.claude/pipeline.json','{ "foreign" : { "escaped" : "\\u00df", "n" : 1e+2 }, "humanRoles" : { "po" : { "custom" : true } } }\n');put('.claude/settings.json','{ \"unowned\" : true }\n');put('.codex/config.toml','profile = \"keep\"\n');put('.codex/agents/consult-advisor.toml','name = \"stale\"\n');put('.claude/pipeline.yaml','# unowned-prefix\nlanguage:\n  human_facing: en\n  unowned_language_sentinel: exact\nmodelRouting:\n  stale: true\nrunnerRoutes:\n  worktype_feature_advisor:\n    runner: claude\n  worktype_mini_advisor:\n    runner: claude\nforeign: keep-exact\n');put('.codex/agents/implementor.toml',codexCustomAgentSeed('implementor')+'# foreign comment\n[foreign]\nmodel = "mine"\n');put('.codex/agents/critic.toml',codexCustomAgentSeed('critic'));put('.codex/agents/critic-high-risk.toml',codexCustomAgentSeed('critic-high-risk'));put('.codex/agents/browser-verifier.toml',codexCustomAgentSeed('browser-verifier'));
+   const projected=planRuntimeProjectionV3(intent,{baselines:readRuntimeProjectionV3Baselines(root)});assert.equal(projected.status,'ready',JSON.stringify(projected));for(const row of projected.targets)if(row.after?.bytes!==undefined)put(row.path,row.after.bytes);
+   // Insert physically distinct foreign bytes after projection without changing owned values.
+   const json=join(root,'.claude/pipeline.json');const value=JSON.parse(readFileSync(json));value.foreign={escaped:'ß',n:100};writeFileSync(json,JSON.stringify(value).replace('"foreign":{"escaped":"ß","n":100}','"foreign" : { "escaped" : "\\u00df", "n" : 1e+2 }')+'\n');
+diff --git a/plugins/pipeline-core/lib/project-uninstall.test.mjs b/plugins/pipeline-core/lib/project-uninstall.test.mjs
+index 66bf111cf..8f53eb5e2 100644
+--- a/plugins/pipeline-core/lib/project-uninstall.test.mjs
++++ b/plugins/pipeline-core/lib/project-uninstall.test.mjs
+@@ -26,10 +26,12 @@ const options=plan=>({activate:true,planSha256:plan.planSha256});
+ function completed(f,plan){const r=f.controller.resume({rootDir:f.root,...options(plan)});assert.equal(r.status,'uninstalled');assert.equal(r.implementationAuthority,false);assert.equal(f.scope.observe({rootDir:f.root}).state,'declined');assert.deepEqual(JSON.parse(readFileSync(r.journalPath)).completed,PROJECT_UNINSTALL_FAULT_STAGES.slice(1));assert(!r.journalPath.includes('/agent-pipeline/'));assert.deepEqual(observeGitHookFootprint({rootDir:f.root}).hooks.map(h=>h.status),['absent','absent','absent']);return r;}
+ test('default transaction preserves content/history and foreign bytes; retirement permits ordinary real commit and local bare push',t=>{
+  const f=fixture(t),before=f.digests(),plan=f.controller.plan({rootDir:f.root});assert.deepEqual(plan.conflicts,[]);assert.equal(plan.preserveContent,true);assert.deepEqual(plan.git.hooks.map(h=>h.status),['owned','owned','owned']);
+- const jsonBefore=readFileSync(join(f.root,'.claude/pipeline.json'),'utf8'),tomlBefore=readFileSync(join(f.root,'.codex/agents/implementor.toml'),'utf8');
++ const jsonBefore=readFileSync(join(f.root,'.claude/pipeline.json'),'utf8'),tomlBefore=readFileSync(join(f.root,'.codex/agents/implementor.toml'),'utf8'),bvBefore=readFileSync(join(f.root,'.codex/agents/browser-verifier.toml'),'utf8');
+  const r=f.controller.apply(plan,options(plan));assert.equal(r.status,'uninstalled');completed(f,plan);assert.deepEqual(f.digests(),before);assert.equal(git(f.root,['rev-parse','HEAD']),f.head);
+  const jsonAfter=readFileSync(join(f.root,'.claude/pipeline.json'),'utf8');assert(jsonBefore.includes('"foreign" : { "escaped" : "\\u00df", "n" : 1e+2 }'));assert(jsonAfter.includes('"foreign" : { "escaped" : "\\u00df", "n" : 1e+2 }'));assert.equal(Object.hasOwn(JSON.parse(jsonAfter).humanRoles.po,'displayLabel'),false);assert.equal(JSON.parse(jsonAfter).humanRoles.po.custom,true);
+  const tomlAfter=readFileSync(join(f.root,'.codex/agents/implementor.toml'),'utf8');assert(tomlBefore.includes('# foreign comment\n[foreign]\nmodel = "mine"\n'));assert(tomlAfter.includes('# foreign comment\n[foreign]\nmodel = "mine"\n'));assert(!/^model =/m.test(tomlAfter.split('[foreign]')[0]));
++ // C68-D15: the browser-verifier Codex agent is an owned agent: its owned keys (workspace-write sandbox included) go, the rest stays. (Inside this case: a new case would shift the registered case ids.)
++ const bvAfter=readFileSync(join(f.root,'.codex/agents/browser-verifier.toml'),'utf8');assert(/^sandbox_mode = "workspace-write"$/m.test(bvBefore));assert(!/^(model|model_reasoning_effort|sandbox_mode) =/m.test(bvAfter));assert(bvAfter.includes('name = "browser-verifier"\n')&&bvAfter.includes('developer_instructions = '));
+  const workspace=readFileSync(join(f.root,'.agents/plugins.json'),'utf8');assert(workspace.includes('{ "path" : '+JSON.stringify(f.foreign)+', "enabled" : false }'));assert(workspace.startsWith(' \n{ "custom" : "\\u00df"'));assert.equal(JSON.parse(workspace).entries.length,1);
+  for(const path of ['.agents/hooks.json','.agents/external-hooks.json']){const bytes=readFileSync(join(f.root,path),'utf8');assert(bytes.startsWith(' \n{ "sentinel" : "\\u00df"'));assert(bytes.includes('{ "command" : "node foreign.mjs", "keep" : 1e+2 }'));assert.deepEqual(JSON.parse(bytes).hooks,[{command:'node foreign.mjs',keep:100}]);}
+  const remote=join(f.base,'remote.git');mkdirSync(remote);git(remote,['init','--bare','-q']);f.put('README','Product change after retirement\n');git(f.root,['add','README']);git(f.root,['commit','-m','Ordinary post-uninstall commit']);git(f.root,['remote','add','origin',remote]);git(f.root,['push','origin','main']);assert.equal(git(remote,['rev-parse','main']),git(f.root,['rev-parse','HEAD']));
+diff --git a/plugins/pipeline-core/lib/runner-profile-migration-v3-support.mjs b/plugins/pipeline-core/lib/runner-profile-migration-v3-support.mjs
+index 1c94218d6..1b702bff0 100644
+--- a/plugins/pipeline-core/lib/runner-profile-migration-v3-support.mjs
++++ b/plugins/pipeline-core/lib/runner-profile-migration-v3-support.mjs
+@@ -95,6 +95,7 @@ export const LEGACY_CLASSIFIER_BASELINES = Object.freeze({
+   ".codex/agents/implementor.toml": codexCustomAgentSeed("implementor"),
+   ".codex/agents/critic.toml": codexCustomAgentSeed("critic"),
+   ".codex/agents/critic-high-risk.toml": codexCustomAgentSeed("critic-high-risk"),
++  ".codex/agents/browser-verifier.toml": codexCustomAgentSeed("browser-verifier"),
+   ".codex/agents/consult-advisor.toml": "",
+ });
+ 
+@@ -107,6 +108,7 @@ const LEGACY_V3_RUNTIME_SEEDS = Object.freeze({
+   ".codex/agents/implementor.toml": codexCustomAgentSeed("implementor"),
+   ".codex/agents/critic.toml": codexCustomAgentSeed("critic"),
+   ".codex/agents/critic-high-risk.toml": codexCustomAgentSeed("critic-high-risk"),
++  ".codex/agents/browser-verifier.toml": codexCustomAgentSeed("browser-verifier"),
+   ".codex/agents/consult-advisor.toml": "",
+ });
+ 
+@@ -162,6 +164,7 @@ const SLIM_V3_RUNTIME_SEEDS = Object.freeze({
+   ".codex/agents/implementor.toml": codexCustomAgentSeed("implementor"),
+   ".codex/agents/critic.toml": codexCustomAgentSeed("critic"),
+   ".codex/agents/critic-high-risk.toml": codexCustomAgentSeed("critic-high-risk"),
++  ".codex/agents/browser-verifier.toml": codexCustomAgentSeed("browser-verifier"),
+   ".codex/agents/consult-advisor.toml": "",
+ });
+ 
+diff --git a/plugins/pipeline-core/lib/runner-profile-migration-v3.test.mjs b/plugins/pipeline-core/lib/runner-profile-migration-v3.test.mjs
+index 49d03e049..ae98fe1bf 100644
+--- a/plugins/pipeline-core/lib/runner-profile-migration-v3.test.mjs
++++ b/plugins/pipeline-core/lib/runner-profile-migration-v3.test.mjs
+@@ -97,6 +97,8 @@ function fixture(source, { omitCodex = false, omitRuntime = [] } = {}) {
+     ".codex/agents/critic.toml": '# critic-prefix-sentinel\nmodel = "old-critic"\nmodel_reasoning_effort = "medium"\nname = "keep-critic"\n[metadata]\nmodel_reasoning_effort = "nested-must-stay"\n',
+     // C21H (AC-108, CGF-03): the second Codex Critic role is an owned runtime target too, restated in place with its own sentinel.
+     ".codex/agents/critic-high-risk.toml": '# critic-high-risk-prefix-sentinel\nmodel = "old-critic-high-risk"\nmodel_reasoning_effort = "medium"\nname = "keep-critic-high-risk"\n[metadata]\nmodel_reasoning_effort = "nested-must-stay"\n',
++    // C68-D15: the browser-verifier Codex agent is an owned runtime target too (its own workspace-write sandbox), restated in place with its own sentinel.
++    ".codex/agents/browser-verifier.toml": '# browser-verifier-prefix-sentinel\nmodel = "old-browser-verifier"\nmodel_reasoning_effort = "low"\nname = "keep-browser-verifier"\nsandbox_mode = "read-only"\n[metadata]\nmodel_reasoning_effort = "nested-must-stay"\n',
+     ".codex/agents/consult-advisor.toml": '# advisor-prefix-sentinel\nname = "old-advisor"\nmodel = "old-advisor"\n',
+   };
+   for (const path of runtimePaths) {
+@@ -1395,6 +1397,10 @@ record("legacy V3 Critic route and runnerRoutes refresh through sanctioned re-ap
+     assert.match(readFileSync(join(root, ".codex/agents/critic-high-risk.toml"), "utf8"), /name = "keep-critic-high-risk"\nsandbox_mode = "read-only"\n\[metadata\]\n/u);
+     assert.doesNotMatch(readFileSync(join(root, ".codex/agents/critic-high-risk.toml"), "utf8"), /workspace-write/u);
+     assert.doesNotMatch(readFileSync(join(root, ".codex/agents/implementor.toml"), "utf8"), /sandbox_mode/u);
++    // C68-D15: the fixed sandbox is per role. The browser-verifier fixture carries the old global value (read-only); the same route re-projects it to
++    // the role's own workspace-write, and the Critics above stayed read-only.
++    assert.match(readFileSync(join(root, ".codex/agents/browser-verifier.toml"), "utf8"), /name = "keep-browser-verifier"\nsandbox_mode = "workspace-write"\n\[metadata\]\n/u);
++    assert.doesNotMatch(readFileSync(join(root, ".codex/agents/browser-verifier.toml"), "utf8"), /read-only/u);
+     assert.doesNotMatch(readFileSync(join(root, ".claude/pipeline.yaml"), "utf8"), /runnerRoutes|worktype_mini_advisor/u);
+     assert.match(readFileSync(join(root, ".claude/pipeline.yaml"), "utf8"), /criticExport:\n  policy: pipeline\.critic-export-policy\.v1/u);
+     assert.equal(planRunnerProfileMigrationV3({ rootDir: root }).status, "noop");
+diff --git a/plugins/pipeline-core/lib/runtime-projection-v3.mjs b/plugins/pipeline-core/lib/runtime-projection-v3.mjs
+index b53e0b406..3cffe2760 100644
+--- a/plugins/pipeline-core/lib/runtime-projection-v3.mjs
++++ b/plugins/pipeline-core/lib/runtime-projection-v3.mjs
+@@ -28,54 +28,15 @@ import {
+ } from "./runner-profiles-v3.mjs";
+ import { criticExportPolicyDigest } from "./critic-export-policy.mjs";
+ import { LEGACY_CALIBRATION } from "./project-authority-read.mjs";
++import { CODEX_CUSTOM_AGENT_METADATA, codexCustomAgentSeed, codexFixedOwnedValues } from "./codex-custom-agents.mjs";
+ 
+ const HERE = dirname(fileURLToPath(import.meta.url));
+ const OWNED_KEYS_PATH = join(HERE, "..", "config", "runtime-projection-v3-owned-keys.json");
+ const PLAN_SCHEMA = "pipeline.runtime-projection-plan.v3";
+ const EFFECTIVE_MODEL_UNKNOWN = "effective-model-not-observed";
+ 
+-// C21H (AC-108, CGF-03): `critic` and `critic-high-risk` are the same closed read-only Critic; only the effort of their duty cell differs.
+-const CRITIC_DEVELOPER_INSTRUCTIONS = "Act as an independent, read-only Critic. Your bootstrap role is closed as critic: when pipeline-start is required, use its compact critic path and never Elephant onboarding, State, handover, or history. Inspect only the explicitly provided scope, preserve privacy boundaries, and report evidence-backed findings without mutating files or claiming unobserved model identity.";
+-
+-const CRITIC_SANDBOX_MODE = "read-only";
+-
+-export const CODEX_CUSTOM_AGENT_METADATA = Object.freeze({
+-  implementor: Object.freeze({
+-    name: "implementor",
+-    description: "Briefed scoped implementor",
+-    developerInstructions: "Act as a briefed Implementor. Work only within the explicitly provided scope, preserve project privacy boundaries, run the requested verification, and report evidence without claiming unobserved model identity.",
+-  }),
+-  critic: Object.freeze({
+-    name: "critic",
+-    description: "Independent read-only critic",
+-    developerInstructions: CRITIC_DEVELOPER_INSTRUCTIONS,
+-    sandboxMode: CRITIC_SANDBOX_MODE,
+-  }),
+-  "critic-high-risk": Object.freeze({
+-    name: "critic-high-risk",
+-    description: "Independent read-only critic for high-risk reviews",
+-    developerInstructions: CRITIC_DEVELOPER_INSTRUCTIONS,
+-    sandboxMode: CRITIC_SANDBOX_MODE,
+-  }),
+-});
+-
+-export function codexCustomAgentSeed(role) {
+-  const metadata = CODEX_CUSTOM_AGENT_METADATA[role];
+-  if (!metadata) throw new Error(`unknown Codex custom-agent role: ${role}`);
+-  return [
+-    `name = ${JSON.stringify(metadata.name)}`,
+-    `description = ${JSON.stringify(metadata.description)}`,
+-    'model = ""',
+-    'model_reasoning_effort = ""',
+-    `developer_instructions = ${JSON.stringify(metadata.developerInstructions)}`,
+-    ...(metadata.sandboxMode ? [`sandbox_mode = ${JSON.stringify(metadata.sandboxMode)}`] : []),
+-    "",
+-  ].join("\n");
+-}
+-
+-// C22 (AC-108, PO decision 2026-11-09): both Critic roles run in a read-only sandbox. `sandbox_mode` is an owned key whose value is fixed
+-// (not routed from a duty cell): a hand-edited value is re-projected, a baseline that predates the key gets it inserted.
+-const CODEX_FIXED_OWNED_VALUES = Object.freeze({ sandbox_mode: CRITIC_SANDBOX_MODE });
++// The Codex custom-agent role table and the per-role fixed owned value live in codex-custom-agents.mjs (C68 D15); the table names stay exported here.
++export { CODEX_CUSTOM_AGENT_METADATA, codexCustomAgentSeed };
+ 
+ function clone(value) {
+   return JSON.parse(JSON.stringify(value));
+@@ -526,9 +487,11 @@ function replaceCodexAgentTarget(v2Target, target, intent) {
+   const cell = intent.routing.duties[target.cell.dutyId]?.codex;
+   if (!cell?.selector?.value || !cell.effort) throw new Error(`V3 Codex duty is not projectable: ${target.cell.dutyId}`);
+   const keys = target.ownedKeys;
+-  const fixedKeys = keys.filter((key) => Object.hasOwn(CODEX_FIXED_OWNED_VALUES, key));
++  // The fixed value is the ROLE's own (Critics read-only, browser-verifier workspace-write), never one global value.
++  const fixedValues = codexFixedOwnedValues(basename(target.path, ".toml"));
++  const fixedKeys = keys.filter((key) => Object.hasOwn(fixedValues, key));
+   const locations = locateTomlTopLevelValues(v2Target.after.bytes, keys, fixedKeys);
+-  const wanted = { model: cell.selector.value, model_reasoning_effort: cell.effort, ...CODEX_FIXED_OWNED_VALUES };
++  const wanted = { model: cell.selector.value, model_reasoning_effort: cell.effort, ...fixedValues };
+   const patched = patchTomlValues(v2Target.after.bytes, locations, wanted);
+   const afterBytes = insertTomlTopLevelValues(patched, fixedKeys.filter((key) => !locations.has(key)).map((key) => [key, wanted[key]]));
+   return {
+@@ -850,7 +813,8 @@ function projectValidatedIntent(intent, { source, baselines }) {
+     const bytes = baselineBytes(baselines?.[target.path]);
+     if (bytes === null) return [];
+     // C22: only the routed keys carry a model decision; the fixed sandbox value is never a decision conflict.
+-    const routedKeys = target.ownedKeys.filter((key) => !Object.hasOwn(CODEX_FIXED_OWNED_VALUES, key));
++    const fixedValues = codexFixedOwnedValues(basename(target.path, ".toml"));
++    const routedKeys = target.ownedKeys.filter((key) => !Object.hasOwn(fixedValues, key));
+     const observed = Object.fromEntries(locateTomlTopLevelValues(bytes, routedKeys).entries()
+       .map(([key, location]) => [key, location.value]));
+     const cell = intent.routing.duties[target.cell.dutyId].codex;
+@@ -923,9 +887,10 @@ export function readRuntimeProjectionV3Baselines(rootDir) {
+   const target = ownedTargets.find((entry) => entry.path === LEGACY_CALIBRATION);
+   const advisor = ownedTargets.find((entry) => entry.path === ".codex/agents/consult-advisor.toml");
+   const criticHighRisk = ownedTargets.find((entry) => entry.path === ".codex/agents/critic-high-risk.toml");
+-  if (!target || !advisor || !criticHighRisk) throw new Error("V3 owned target is missing");
++  const browserVerifier = ownedTargets.find((entry) => entry.path === ".codex/agents/browser-verifier.toml");
++  if (!target || !advisor || !criticHighRisk || !browserVerifier) throw new Error("V3 owned target is missing");
+   const root = resolve(rootDir);
+-  for (const entry of [target, advisor, criticHighRisk]) {
++  for (const entry of [target, advisor, criticHighRisk, browserVerifier]) {
+     const path = resolve(root, entry.path);
+     if (!isPhysicalPathContained(root, path)) throw new Error(`Unsafe owned target path: ${entry.path}`);
+     baselines[entry.path] = existsSync(path)
+diff --git a/plugins/pipeline-core/lib/runtime-projection-v3.test.mjs b/plugins/pipeline-core/lib/runtime-projection-v3.test.mjs
+index 591af12f3..ad92b6988 100644
+--- a/plugins/pipeline-core/lib/runtime-projection-v3.test.mjs
++++ b/plugins/pipeline-core/lib/runtime-projection-v3.test.mjs
+@@ -890,6 +890,116 @@ test("C23 a Claude selector that is not in the native alias catalog plans a proj
+   }
+ });
+ 
++// C68-D15 (closest accepted criterion AC-146; PO tile 2026-11-27): `browser-verifier` gets a Codex custom agent with a workspace-write sandbox.
++// The fixed owned sandbox value is per role: the Critics stay read-only, only this role writes (its one report), and the table moved out of this
++// module into lib/codex-custom-agents.mjs without a behaviour change.
++const BV_PATH = ".codex/agents/browser-verifier.toml";
++const BV_SANDBOX_LINE = 'sandbox_mode = "workspace-write"';
++const BV_SENTENCE = "On Codex the browser-verifier's report-only write is held by this role contract only, not by a per-call guard, so it is weaker than on Claude and Antigravity.";
++const D15_LIB = fileURLToPath(new URL(".", import.meta.url));
++const customAgents = await import("./codex-custom-agents.mjs").catch((error) => ({ importError: error.message }));
++const { hasCodexExistingGitControlMount } = await import("./codex-host-layout.mjs");
++
++test("C68-D15 the Codex custom-agent table lives in codex-custom-agents.mjs and this module re-exports the same objects", () => {
++  assert.equal(customAgents.importError, undefined, customAgents.importError);
++  assert.equal(customAgents.CODEX_CUSTOM_AGENT_METADATA, CODEX_CUSTOM_AGENT_METADATA);
++  assert.equal(customAgents.codexCustomAgentSeed, codexCustomAgentSeed);
++  assert.doesNotMatch(readFileSync(join(D15_LIB, "runtime-projection-v3.mjs"), "utf8"), /Briefed scoped implementor/u, "the table text is no longer defined here");
++});
++
++test("C68-D15 the browser-verifier seed is workspace-write and states the Codex role-contract-only limit; the others keep their sandbox", () => {
++  const lines = codexCustomAgentSeed("browser-verifier").split("\n");
++  assert.equal(lines.at(-2), BV_SANDBOX_LINE);
++  assert.match(lines.at(-3), /^developer_instructions = /u);
++  assert.match(codexCustomAgentSeed("browser-verifier"), /^name = "browser-verifier"\n/u);
++  assert.ok(codexCustomAgentSeed("browser-verifier").includes(BV_SENTENCE), "the instructions carry the sentence");
++  for (const role of ["critic", "critic-high-risk"]) assert.match(codexCustomAgentSeed(role), /\nsandbox_mode = "read-only"\n$/u, role);
++  assert.doesNotMatch(codexCustomAgentSeed("implementor"), /sandbox_mode/u);
++  const entry = loadRuntimeProjectionV3OwnedKeys().targets.find((item) => item.path === BV_PATH);
++  assert.ok(entry, "the owned-key manifest names the browser-verifier agent");
++  assert.equal(entry.projection, "codex-custom-agent-v3");
++  assert.deepEqual(entry.ownedKeys, ["model", "model_reasoning_effort", "sandbox_mode"]);
++  assert.deepEqual(entry.cell, { kind: "duty", dutyId: "read" });
++});
++
++test("C68-D15 the plan projects browser-verifier workspace-write from the read duty, re-projects a hand edit, and leaves the Critics read-only", () => {
++  const root = fixtureRoot();
++  try {
++    const absent = planNoThrow(root);
++    const duty = registry.duties.read.codex;
++    const fresh = target(absent, BV_PATH);
++    assert.ok(fresh, "an absent file is planned as a first-time addition");
++    assert.equal(fresh.before.status, "absent");
++    assert.equal(fresh.after.bytes, codexCustomAgentSeed("browser-verifier").replace('model = ""', `model = "${duty.selector.value}"`).replace('model_reasoning_effort = ""', `model_reasoning_effort = "${duty.effort}"`));
++    assert.deepEqual(fresh.route.cell, { kind: "duty", dutyId: "read" });
++    for (const path of CRITIC_PATHS) assert.match(target(absent, path).after.bytes, /^sandbox_mode = "read-only"$/mu, path);
++    // A hand-edited read-only value (the old global fixed value) is re-projected to the role's own value; a Critic hand-edited to workspace-write goes back.
++    writeFileSync(join(root, BV_PATH), 'model = "old"\nmodel_reasoning_effort = "low"\nsandbox_mode = "read-only"\nname = "browser-verifier"\n');
++    writeFileSync(join(root, CRITIC_PATHS[0]), 'model = "old"\nmodel_reasoning_effort = "low"\nsandbox_mode = "workspace-write"\n');
++    const edited = planNoThrow(root);
++    assert.match(target(edited, BV_PATH).after.bytes, /^sandbox_mode = "workspace-write"$/mu);
++    assert.doesNotMatch(target(edited, BV_PATH).after.bytes, /read-only/u);
++    assert.match(target(edited, CRITIC_PATHS[0]).after.bytes, /^sandbox_mode = "read-only"$/mu);
++    // A file that predates the key gets it inserted, and a second plan from the planned bytes is a no-change plan.
++    writeFileSync(join(root, BV_PATH), 'model = "old"\nmodel_reasoning_effort = "low"\nname = "browser-verifier"\n[metadata]\nx = 1\n');
++    const inserted = target(planNoThrow(root), BV_PATH);
++    assert.match(inserted.after.bytes, /name = "browser-verifier"\nsandbox_mode = "workspace-write"\n\[metadata\]\n/u);
++    writeFileSync(join(root, BV_PATH), inserted.after.bytes);
++    assert.equal(target(planNoThrow(root), BV_PATH).changed, false);
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
++test("C68-D15 the baseline reader reads the browser-verifier file, present or absent, and a caller that predates it still plans", () => {
++  const root = fixtureRoot();
++  try {
++    assert.equal(readRuntimeProjectionV3Baselines(root)[BV_PATH].status, "absent");
++    writeFileSync(join(root, BV_PATH), codexCustomAgentSeed("browser-verifier"));
++    assert.equal(readRuntimeProjectionV3Baselines(root)[BV_PATH].status, "present");
++    const withoutKey = { ...readRuntimeProjectionV3Baselines(root) };
++    delete withoutKey[BV_PATH];
++    assert.equal(planRuntimeProjectionV3(completeIntent(), { baselines: withoutKey }).status, "ready");
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
++test("C68-D15 the Codex host layout recognises the four-file profile set of an older project and the five-file set, and nothing else", () => {
++  const four = ["consult-advisor.toml", "critic-high-risk.toml", "critic.toml", "implementor.toml"];
++  const layout = (names) => {
++    const root = mkdtempSync(join(tmpdir(), "codex-layout-d15-"));
++    mkdirSync(join(root, ".codex", "agents"), { recursive: true });
++    writeFileSync(join(root, ".codex", "config.toml"), "");
++    for (const name of names) writeFileSync(join(root, ".codex", "agents", name), "");
++    mkdirSync(join(root, ".git", "objects"), { recursive: true });
++    mkdirSync(join(root, ".git", "refs"));
++    writeFileSync(join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
++    writeFileSync(join(root, ".git", "config"), "");
++    return root;
++  };
++  const readOnlyGit = { access: () => { throw new Error("read-only"); } };
++  const cases = [[four, true], [[...four, "browser-verifier.toml"], true], [["critic.toml", "implementor.toml"], false], [[...four, "browser-verifier.toml", "extra.toml"], false]];
++  for (const [names, expected] of cases) {
++    const root = layout(names);
++    try { assert.equal(hasCodexExistingGitControlMount(root, readOnlyGit), expected, names.join(",")); }
++    finally { rmSync(root, { recursive: true, force: true }); }
++  }
++});
++
++test("C68-D15 the role definition and both template copies say the Codex write is held by the role contract only; the copies stay byte-identical", () => {
++  const agent = readFileSync(join(D15_LIB, "..", "agents", "browser-verifier.md"), "utf8");
++  const pluginTemplate = readFileSync(join(D15_LIB, "..", "templates", "prompts", "browser-verifier.md"), "utf8");
++  const repoTemplate = readFileSync(join(D15_LIB, "..", "..", "..", "templates", "prompts", "browser-verifier.md"), "utf8");
++  assert.equal(pluginTemplate, repoTemplate, "the two template copies are byte-identical");
++  for (const [name, text] of [["agent", agent.split("\n---\n").slice(1).join("\n---\n")], ["plugin template", pluginTemplate], ["repo template", repoTemplate]]) {
++    assert.ok(text.includes(BV_SENTENCE), `${name} carries the sentence`);
++  }
++  for (const [name, text] of [["agent", agent], ["template", pluginTemplate]]) {
++    assert.doesNotMatch(text, /no Codex custom-agent\s+definition is projected|Codex projects no\s+custom agent/u, `${name}: the Codex UNAVAILABLE statement is gone`);
++  }
++});
++
+ console.log(`\n${passed}/${passed + failures.length} tests passed.`);
+ if (failures.length > 0) {
+   for (const failure of failures) console.error(`  - ${failure}`);
+diff --git a/plugins/pipeline-core/lib/windows-worktree-hardening.mjs b/plugins/pipeline-core/lib/windows-worktree-hardening.mjs
+index fc25b1f8b..b80f88414 100644
+--- a/plugins/pipeline-core/lib/windows-worktree-hardening.mjs
++++ b/plugins/pipeline-core/lib/windows-worktree-hardening.mjs
+@@ -8,7 +8,9 @@
+  *   listed         `git worktree list` run from the primary checkout lists it (drive paths compared after normalising forward and back
+  *                  slashes, case-insensitively, trailing separators ignored);
+  *   physical       it is a physical directory, no link or reparse point (lstat);
+- *   dispatchRecord `evidence/dispatch-record-<sliceId>.json` exists in the primary checkout as a regular file.
++ *   armedOperation the caller's verifier confirms that the worktree's child is bound to ONE armed dispatch operation (C68 D15). This replaces the old
++ *                  `evidence/dispatch-record-<sliceId>.json` condition: on the Antigravity route that file exists only once the host finalizes the run, so
++ *                  at the child's first call it failed every time. The bound operation is a fact that exists at the first call. No verifier: not in class.
+  * A worktree that fails any one is reported with the failed condition names and is NEVER repaired: the primary checkout, a user-made worktree and a
+  * linked folder keep today's rule (report the cause, never repair). The repair hardens only `<worktree>\project`, requires that folder to be a
+  * physical directory, never creates it, and reads the result back; a failed read-back stays `windows-authority-unavailable`.
+@@ -45,25 +47,27 @@ function defaultListWorktrees(primaryRoot) {
+ 
+ const probe = (lstat, path) => { try { return lstat(path); } catch { return null; } };
+ const isPhysicalDirectory = (stat) => stat !== null && stat.isDirectory() && !stat.isSymbolicLink();
+-const isRegularFile = (stat) => stat !== null && stat.isFile() && !stat.isSymbolicLink();
+ 
+ /**
+  * The four conditions for one dispatch record, judged and never acted on.
+- * @returns {{ ok: boolean, failed: string[], conditions: { recorded: boolean, listed: boolean, physical: boolean, dispatchRecord: boolean } }}
++ * @returns {{ ok: boolean, failed: string[], conditions: { recorded: boolean, listed: boolean, physical: boolean, armedOperation: boolean } }}
+  */
+-export function assessGoldfishWorktreeClass({ record, primaryRoot, listWorktrees = defaultListWorktrees, lstat = lstatSync } = {}) {
++export function assessGoldfishWorktreeClass({ record, primaryRoot, listWorktrees = defaultListWorktrees, lstat = lstatSync, armedOperation } = {}) {
+   const path = record?.worktreePath;
+   const recorded = typeof path === "string" && DRIVE_PATH.test(path) && !/(?:^|[\\/])\.\.(?:[\\/]|$)/u.test(path)
+     && typeof primaryRoot === "string" && primaryRoot !== "" && comparable(path) !== comparable(primaryRoot)
+     && typeof record.sliceId === "string" && SLICE_ID.test(record.sliceId)
+     && typeof record.operationId === "string" && OPERATION_ID.test(record.operationId);
+-  const conditions = { recorded, listed: false, physical: false, dispatchRecord: false };
++  const conditions = { recorded, listed: false, physical: false, armedOperation: false };
+   if (recorded) {
+     let listed = null;
+     try { listed = listWorktrees(primaryRoot); } catch { listed = null; }
+     conditions.listed = Array.isArray(listed) && listed.some((entry) => typeof entry === "string" && comparable(entry) === comparable(path));
+     conditions.physical = isPhysicalDirectory(probe(lstat, path));
+-    conditions.dispatchRecord = isRegularFile(probe(lstat, win32.join(primaryRoot, "evidence", `dispatch-record-${record.sliceId}.json`)));
++    // Only a recorded, listed, physical worktree is worth the journal read; a verifier that throws or answers anything but `true` is "no".
++    if (conditions.listed && conditions.physical && typeof armedOperation === "function") {
++      try { conditions.armedOperation = armedOperation() === true; } catch { conditions.armedOperation = false; }
++    }
+   }
+   const failed = Object.entries(conditions).filter(([, held]) => held !== true).map(([name]) => name);
+   return { ok: failed.length === 0, failed, conditions };
+@@ -75,9 +79,9 @@ export function assessGoldfishWorktreeClass({ record, primaryRoot, listWorktrees
+  * `project-folder-absent` / `project-folder-linked` (nothing touched, nothing created); `windows-authority-unavailable` (the repair or its read-back
+  * did not end secure; reported, never retried here).
+  */
+-export function hardenGoldfishWorktree({ record, primaryRoot, platform = process.platform, listWorktrees, lstat = lstatSync, harden = hardenWindowsPrivateDirectory, assess = assessWindowsPrivateRoot } = {}) {
++export function hardenGoldfishWorktree({ record, primaryRoot, platform = process.platform, listWorktrees, lstat = lstatSync, armedOperation, harden = hardenWindowsPrivateDirectory, assess = assessWindowsPrivateRoot } = {}) {
+   if (platform !== "win32") return { status: "not-applicable", reason: "the repair exists for Windows ACLs only" };
+-  const verdict = assessGoldfishWorktreeClass({ record, primaryRoot, listWorktrees, lstat });
++  const verdict = assessGoldfishWorktreeClass({ record, primaryRoot, listWorktrees, lstat, armedOperation });
+   if (!verdict.ok) return { status: "not-in-class", failed: verdict.failed, conditions: verdict.conditions, reason: `the worktree does not meet every condition (${verdict.failed.join(", ")}); it is reported, never repaired` };
+   const target = (DRIVE_PATH.test(record.worktreePath) ? win32 : posix).join(record.worktreePath, "project");
+   const folder = probe(lstat, target);
+diff --git a/plugins/pipeline-core/lib/windows-worktree-hardening.test.mjs b/plugins/pipeline-core/lib/windows-worktree-hardening.test.mjs
+index 32ca03ba2..2650bef2a 100644
+--- a/plugins/pipeline-core/lib/windows-worktree-hardening.test.mjs
++++ b/plugins/pipeline-core/lib/windows-worktree-hardening.test.mjs
+@@ -21,11 +21,13 @@ const key = (path) => path.replaceAll("\\", "/").toLowerCase();
+ // A healthy world: both worktrees listed (git prints forward slashes), the worktree and its project folder are physical directories, the record exists.
+ function world(over = {}) {
+   const entries = new Map(Object.entries({ [WORKTREE]: "dir", [PROJECT]: "dir", [RECORD_FILE]: "file", ...(over.entries ?? {}) }).map(([path, kind]) => [key(path), kind]));
+-  const calls = { lstat: [], list: 0, harden: [], assess: [] };
++  const calls = { lstat: [], list: 0, harden: [], assess: [], armed: 0 };
+   return {
+     calls,
+     args: {
+       record: record(over.record), primaryRoot: over.primaryRoot ?? PRIMARY, platform: over.platform ?? "win32",
++      // C68 D15: the fourth condition is the bound armed operation itself, judged by the caller's verifier (default: it still holds).
++      armedOperation: "armedOperation" in over ? over.armedOperation : () => { calls.armed += 1; return true; },
+       listWorktrees: () => { calls.list += 1; if (over.listThrows) throw new Error("git failed"); return over.listed ?? ["D:/Work/proj", "c:/users/dev/.gemini/antigravity-cli/worktrees/proj-ab12"]; },
+       lstat: (path) => { calls.lstat.push(path); const kind = entries.get(key(path)); if (kind === undefined || kind === null) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); return entry(kind); },
+       harden: (path) => { calls.harden.push(path); return over.hardenResult ?? { status: "secure" }; },
+@@ -38,7 +40,9 @@ test("F2-1 all four conditions hold: the project folder is hardened once and rea
+   const { args, calls } = world();
+   const verdict = assessGoldfishWorktreeClass(args);
+   assert.equal(verdict.ok, true, JSON.stringify(verdict));
+-  assert.deepEqual(verdict.conditions, { recorded: true, listed: true, physical: true, dispatchRecord: true });
++  // C68 D15, restated in place (AC-146 closest criterion; PO tile 2026-11-27): the fourth condition is the bound armed operation, a fact that exists at the child's first call,
++  // not `evidence/dispatch-record-<slice>.json`, which on the Antigravity route exists only when the host finalizes the run. The other three are unchanged.
++  assert.deepEqual(verdict.conditions, { recorded: true, listed: true, physical: true, armedOperation: true });
+   const second = world();
+   const done = hardenGoldfishWorktree(second.args);
+   assert.equal(done.status, "hardened");
+@@ -68,9 +72,12 @@ test("F2-2 a worktree that fails ANY one condition is reported and never repaire
+     ["physical: absent", { entries: { [WORKTREE]: null } }, "physical"],
+     ["physical: a junction or link", { entries: { [WORKTREE]: "link" } }, "physical"],
+     ["physical: a file", { entries: { [WORKTREE]: "file" } }, "physical"],
+-    ["dispatch record: absent (a user-made worktree)", { entries: { [RECORD_FILE]: null } }, "dispatchRecord"],
+-    ["dispatch record: a directory", { entries: { [RECORD_FILE]: "dir" } }, "dispatchRecord"],
+-    ["dispatch record: a link", { entries: { [RECORD_FILE]: "link" } }, "dispatchRecord"],
++    // C68 D15, restated in place: the three `dispatch record` cases (absent, a directory, a link) became the armed-operation cases below; the user-made worktree they stood for
++    // is still refused, because it has no bound armed operation.
++    ["armed operation: the verifier does not confirm it (a user-made worktree, a settled or ambiguous operation)", { armedOperation: () => false }, "armedOperation"],
++    ["armed operation: the verifier answers something else than true", { armedOperation: () => "yes" }, "armedOperation"],
++    ["armed operation: the verifier throws", { armedOperation: () => { throw new Error("journal unreadable"); } }, "armedOperation"],
++    ["armed operation: no verifier is supplied (fail closed)", { armedOperation: undefined }, "armedOperation"],
+   ];
+   for (const [label, over, failed] of cases) {
+     const { args, calls } = world(over);
+@@ -86,6 +93,17 @@ test("F2-2 a worktree that fails ANY one condition is reported and never repaire
+   }
+ });
+ 
++test("F2-2b C68-D15 the dispatch record file no longer decides: its absence, a directory or a link there changes nothing; the verifier is asked only for a recorded, listed, physical worktree", () => {
++  for (const kind of [null, "dir", "link"]) {
++    const { args, calls } = world({ entries: { [RECORD_FILE]: kind } });
++    assert.equal(assessGoldfishWorktreeClass(args).ok, true, String(kind));
++    assert.equal(calls.armed, 1, "one question to the verifier");
++  }
++  const unrecorded = world({ record: { sliceId: "" } });
++  assert.equal(assessGoldfishWorktreeClass(unrecorded.args).conditions.armedOperation, false, "a record that fails `recorded` never reaches the verifier");
++  assert.equal(unrecorded.calls.armed, 0);
++});
++
+ test("F2-3 the slice id is validated before any path is built from it", () => {
+   const { args, calls } = world({ record: { sliceId: "..\\..\\Windows" } });
+   assert.equal(assessGoldfishWorktreeClass(args).conditions.recorded, false);
+diff --git a/plugins/pipeline-core/templates/prompts/browser-verifier.md b/plugins/pipeline-core/templates/prompts/browser-verifier.md
+index 22ec1e577..ddea79518 100644
+--- a/plugins/pipeline-core/templates/prompts/browser-verifier.md
++++ b/plugins/pipeline-core/templates/prompts/browser-verifier.md
+@@ -9,9 +9,8 @@ USAGE (Elephant)
+    product is built (Claude: the Agent tool with the tool-layer `model` of the
+    configured `read` duty; Antigravity: the bare `browser-verifier` with the
+    configured `read` duty tier as `Model`). It is not a gate and not a Critic.
+-   Codex: the dispatch guard admits the role, but no Codex custom-agent
+-   definition is projected for it yet, so a Codex run reports the browser check
+-   as UNAVAILABLE until one is (see the C68 D9 notes).
++   Codex: the `browser-verifier` custom agent (workspace-write sandbox) is
++   projected. On Codex the browser-verifier's report-only write is held by this role contract only, not by a per-call guard, so it is weaker than on Claude and Antigravity.
+ 2. PATHS ONLY. Name the product entry, the Spec and the report path. Never add a
+    claims-to-verify list, a hunt list, an expectation or a characterisation of the
+    implementation: the dispatch guard refuses them like a Critic's
+diff --git a/templates/prompts/browser-verifier.md b/templates/prompts/browser-verifier.md
+index 22ec1e577..ddea79518 100644
+--- a/templates/prompts/browser-verifier.md
++++ b/templates/prompts/browser-verifier.md
+@@ -9,9 +9,8 @@ USAGE (Elephant)
+    product is built (Claude: the Agent tool with the tool-layer `model` of the
+    configured `read` duty; Antigravity: the bare `browser-verifier` with the
+    configured `read` duty tier as `Model`). It is not a gate and not a Critic.
+-   Codex: the dispatch guard admits the role, but no Codex custom-agent
+-   definition is projected for it yet, so a Codex run reports the browser check
+-   as UNAVAILABLE until one is (see the C68 D9 notes).
++   Codex: the `browser-verifier` custom agent (workspace-write sandbox) is
++   projected. On Codex the browser-verifier's report-only write is held by this role contract only, not by a per-call guard, so it is weaker than on Claude and Antigravity.
+ 2. PATHS ONLY. Name the product entry, the Spec and the report path. Never add a
+    claims-to-verify list, a hunt list, an expectation or a characterisation of the
+    implementation: the dispatch guard refuses them like a Critic's
