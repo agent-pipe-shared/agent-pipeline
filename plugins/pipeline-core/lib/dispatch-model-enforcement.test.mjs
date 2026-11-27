@@ -455,3 +455,36 @@ test("DME-X9 the host commit accepts the model and effort of a dispatch admitted
   const unreadable = configuredRecordRoute("/fixture-root", { routeSource: routes(), exceptionStore: { ok: false, code: "store-unverifiable" } });
   assert.deepEqual(unreadable(v4("FEATURE-A-1", "fable", "max")), { model: false, effort: false });
 });
+
+// C67 T35 (AC-175): the Claude `web-fetch` agent type reads one documentation page and has no write tool. It is a read-only carrier like
+// `Explore`; it serves the configured `read` duty, so a missing model is told that duty's selector and not the implementation default.
+test("DME-T35a a web-fetch dispatch without a model is refused DISPATCH-MODEL-MISSING, naming the model parameter and the read duty's selector", () => {
+  for (const model of [undefined, "", null]) {
+    const result = evaluateDispatchModel({ runner: "claude", subagentType: "web-fetch", model, routeSource: routes() });
+    assert.equal(result.ok, false);
+    assert.equal(result.findings[0].code, "DISPATCH-MODEL-MISSING");
+    assert.match(result.findings[0].message, /web-fetch serves duty\.read = "haiku"/u);
+    assert.doesNotMatch(result.findings[0].message, /implementation work uses/u);
+    assert.match(dispatchModelRefusalText(result), /pass the tool-layer `model` parameter/iu);
+  }
+});
+
+test("DME-T35b a web-fetch dispatch with a configured model is admitted: the read selector silently, another configured selector with the duty-mismatch warning, an unrouted model refused", () => {
+  const read = evaluateDispatchModel({ runner: "claude", subagentType: "web-fetch", model: "haiku", routeSource: routes() });
+  assert.equal(read.ok, true);
+  assert.equal(read.warnings, undefined);
+  const other = evaluateDispatchModel({ runner: "claude", subagentType: "web-fetch", model: "sonnet", routeSource: routes() });
+  assert.equal(other.ok, true);
+  assert.equal(other.warnings[0].code, "DISPATCH-MODEL-DUTY-MISMATCH");
+  assert.match(other.warnings[0].message, /web-fetch serves duty\.read/u);
+  const unrouted = evaluateDispatchModel({ runner: "claude", subagentType: "web-fetch", model: "fable", routeSource: routes() });
+  assert.equal(unrouted.findings[0].code, "DISPATCH-MODEL-UNROUTED");
+});
+
+test("DME-T35c a near-miss spelling of web-fetch is not the duty-bound type and keeps the implementation default", () => {
+  for (const subagentType of ["Web-Fetch", "webfetch", "web_fetch", "pipeline-core:web-fetch"]) {
+    const result = evaluateDispatchModel({ runner: "claude", subagentType, model: undefined, routeSource: routes() });
+    assert.equal(result.findings[0].code, "DISPATCH-MODEL-MISSING", subagentType);
+    assert.match(result.findings[0].message, /implementation work uses duty\.implement/u, subagentType);
+  }
+});

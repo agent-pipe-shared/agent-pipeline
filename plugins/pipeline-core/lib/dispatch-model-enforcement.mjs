@@ -29,8 +29,16 @@ export function antigravityNativeTierForTaskRoute(taskRoute, routeSource = regis
   return route ? route.nativeTier : null;
 }
 
-/** Plugin agent types that exist to serve exactly one configured duty. */
+/**
+ * Agent types that exist to serve exactly one configured duty. All but `web-fetch` are plugin agent types.
+ * C67 T35 (AC-175): the Claude built-in `web-fetch` type (spelled exactly so, never namespaced) has only the WebFetch tool; it reads one
+ * documentation page and cannot write or run a shell, so it is an admitted read-only carrier like a direct `Explore`
+ * (hooks/guard-dispatch-host-support.mjs writeCapableCarrierAdmission). It serves the `read` duty: a missing model is refused
+ * DISPATCH-MODEL-MISSING naming that duty's selector, any configured selector is admitted, and one other than the duty's own only warns
+ * (DISPATCH-MODEL-DUTY-MISMATCH, the MP-05/MP-07 escalation shape). Antigravity looks the namespaced form up, so this key never reaches it.
+ */
 const AGENT_TYPE_DUTIES = Object.freeze({
+  "web-fetch": ["read"],
   "pipeline-core:afk-claude-worker": ["read"],
   "pipeline-core:goldfish-implementor": ["implement"],
   "pipeline-core:goldfish-mechanic": ["mechanic"],

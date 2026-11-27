@@ -145,7 +145,43 @@ register("C30G-M16 a dispatch the hook admits consumes a count exception once, a
   assert.ok(/consumed/u.test(second.stderr), second.stderr.slice(0, 400));
 });
 
-assert.equal(cases.length, 7,"the dispatch-model hook corpus must register seven cases");
+// C67 T35 (AC-175): the Claude `web-fetch` agent type has only the WebFetch tool, so it is an admitted read-only carrier exactly like a
+// direct `Explore`: it needs a named model (the tool-layer `model` parameter) and is never a write carrier. Every other type is unchanged.
+register("T35 a direct web-fetch dispatch with a named model is admitted by both dispatch tools; without a model it is refused DISPATCH-MODEL-MISSING naming the model parameter", () => {
+  for (const tool_name of ["Task", "Agent"]) {
+    const admitted = run({ tool_name, tool_input: { subagent_type: "web-fetch", model: "sonnet", description: "read one page", prompt: "Fetch the official documentation page and report what it says about X." } });
+    assert.equal(admitted.code, ALLOW, `${tool_name}: ${admitted.stderr.trim().slice(0, 300)}`);
+    assert.ok(!admitted.stderr.includes("DISPATCH-WRITE-CARRIER-REQUIRED"), `${tool_name}: ${admitted.stderr.trim().slice(0, 300)}`);
+    const missing = run({ tool_name, tool_input: { subagent_type: "web-fetch", description: "read one page", prompt: "Fetch the official documentation page and report what it says about X." } });
+    assert.equal(missing.code, BLOCK, `${tool_name}: ${missing.stderr.trim().slice(0, 300)}`);
+    assert.ok(missing.stderr.includes("DISPATCH-MODEL-MISSING"), missing.stderr.trim().slice(0, 300));
+    assert.ok(missing.stderr.includes("`model`"), missing.stderr.trim().slice(0, 300));
+    assert.ok(missing.stderr.includes("web-fetch serves duty.read"), missing.stderr.trim().slice(0, 300));
+  }
+});
+register("T35 a near-miss spelling, general-purpose, fork, Plan and a Workflow web-fetch stay refused as write carriers", () => {
+  for (const subagent_type of ["Web-Fetch", "webfetch", "web_fetch", "WebFetch", "web-fetch ", "pipeline-core:web-fetch", "general-purpose", "fork", "Plan"]) {
+    const { code, stderr } = run({ tool_name: "Agent", tool_input: { subagent_type, model: "sonnet", description: "read one page", prompt: "Fetch the official documentation page and report." } });
+    assert.equal(code, BLOCK, `${JSON.stringify(subagent_type)}: ${stderr.trim().slice(0, 300)}`);
+    assert.ok(stderr.includes("DISPATCH-WRITE-CARRIER-REQUIRED"), `${JSON.stringify(subagent_type)}: ${stderr.trim().slice(0, 300)}`);
+  }
+  const workflow = run({ tool_name: "Workflow", tool_input: { script: `
+    agent({ agentType: 'web-fetch', prompt: 'Fetch a page and report.' })
+  ` } });
+  assert.equal(workflow.code, BLOCK, workflow.stderr.trim().slice(0, 300));
+  assert.ok(workflow.stderr.includes("DISPATCH-WRITE-CARRIER-REQUIRED"), workflow.stderr.trim().slice(0, 300));
+});
+register("T35 the carrier policy admits web-fetch on the direct transport only and the refusal names it among the admitted read-only carriers", async () => {
+  const { writeCapableCarrierAdmission } = await import("./guard-dispatch-host-support.mjs");
+  assert.equal(writeCapableCarrierAdmission({ subagentType: "web-fetch", transport: "direct" }), null);
+  for (const transport of ["workflow", "codex", "antigravity"]) assert.equal(writeCapableCarrierAdmission({ subagentType: "web-fetch", transport })?.code, "DISPATCH-WRITE-CARRIER-REQUIRED", transport);
+  const refusal = writeCapableCarrierAdmission({ subagentType: "general-purpose", transport: "direct" });
+  assert.equal(refusal.code, "DISPATCH-WRITE-CARRIER-REQUIRED");
+  assert.match(refusal.message, /web-fetch/u);
+  assert.match(refusal.message, /pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor/u);
+});
+
+assert.equal(cases.length, 10,"the dispatch-model hook corpus must register ten cases");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined ? openSync(devNull, "w") : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
 const completionCases = cases.map((entry, index) => ({ ...entry, id: `GDM${String(index + 1).padStart(2, "0")}` }));
 registerTestCaseCompletion({ cases: completionCases, fd: completionFd, maxBytes: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_MAX_BYTES ?? "65536") });
