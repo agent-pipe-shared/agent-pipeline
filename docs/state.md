@@ -68,6 +68,7 @@ is historical (superseded goals and counts).
   6. T20: in C68 (durable testFirstBriefed marker; close list and Critic rubric; no new gate).
   7. Full Verify: only after the PO confirms the install, then run in parallel with the PO's greenfield test.
   8. TN1C: (b) for now the member stays armed until the heal's whole-registry move-aside; the owner-less terminal advance is designed with an ADR in C68.
+  9. Module boundaries (tile 2026-11-27, A+B in C68): measured on `99934e64a`, the boundary check passes (0 over-bound files, 0 exceptions, 0 lib-to-scripts/hooks edges), but `pipeline-core-lib` is one module holding 58.6 % of the hand-written source and 3383 imports bypass module contracts (report-only). C68 step A: split `pipeline-core-lib` in `architecture/map` into domain modules by file-name pattern (no file moves). Step B: a per-module contract-bypass count with a ratchet (may not grow), like the line bound. Step C (facades for the two or three most coupled modules) from C69, one slice per module.
 
 **C66x intermediate candidate (2026-11-26, Claude Code on the WSL laptop):** [handover](../specs/sprint-alfred-epic/plans/c66/pc-transfer-handover-agy-2026-11-26.md).
 - **Chain and rehearsal:** `specs/sprint-alfred-epic/evidence/held-patches/c66x-chain/po-apply-0.7-candidate66x.sh`, 44 commits on plugin base `1fe3aa636`. The rehearsal on `fbf4a34a0` exited 0; suite registration is complete (1237) and the case-completion registry is valid (393).
