@@ -20,7 +20,7 @@ import { describeHumanGuardOverrideSelection, describeHumanGuardOverrideSignatur
 import { GOVERNANCE_FORK_DISPOSITION_APPROVAL } from "../lib/governance-event-store.mjs";
 import { PORTABLE_AGY_AUTHORSHIP_REQUEST_SCHEMA } from "../lib/portable-agy-authorship-export.mjs";
 import { readCriticalHumanProofPolicy, readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
-import { DESIGN_APPROVAL_REQUEST_SCHEMA, describeOpenReviewFindings, describeUnreviewedCorrections, validateDesignApprovalBinding, verifyDesignApprovalRequest } from "../lib/design-approval-binding.mjs";
+import { DESIGN_APPROVAL_REQUEST_SCHEMA, describeCriticFallbackAck, describeOpenReviewFindings, describeUnreviewedCorrections, validateDesignApprovalBinding, verifyDesignApprovalRequest } from "../lib/design-approval-binding.mjs";
 import { summarizeDesignReviewReceipt } from "../lib/design-review-receipt.mjs";
 import { parseStrictJson } from "../lib/governance-event.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
@@ -117,7 +117,9 @@ function observeDesignApprovalSigningRequest(record, intentSha256, repository) {
     const checked = verifyDesignApprovalRequest({ request: physicalRequest, featureId: record.binding.featureId,
       receipts: receipts.map(({ path, bytes }) => ({ path, bytes })), currentSources,
       // Late binding step 4: the request of a draft package carries the digest of its prepared seal plan; the signature covers it.
-      ...(physicalRequest.binding?.sealPlanSha256 === undefined ? {} : { sealPlanSha256: physicalRequest.binding.sealPlanSha256 }) });
+      ...(physicalRequest.binding?.sealPlanSha256 === undefined ? {} : { sealPlanSha256: physicalRequest.binding.sealPlanSha256 }),
+      // C67 TF2W: the Critic fallback acknowledgement the request carries is covered by the same signature.
+      ...(physicalRequest.binding?.criticFallbackAck === undefined ? {} : { criticFallbackAck: physicalRequest.binding.criticFallbackAck }) });
     if (!checked.ok || checked.intentSha256 !== intentSha256) return null;
     for (const [path, sha256] of facts) {
       if (path === requestPath) continue;
@@ -155,6 +157,8 @@ function observeDesignApprovalSigningRequest(record, intentSha256, repository) {
       ...describeUnreviewedCorrections(physicalRequest.binding),
       // C30-6: findings still open after the last allowed readiness round, stated from the signed binding.
       ...describeOpenReviewFindings(physicalRequest.binding),
+      // C67 TF2W (ADR-0123): the Critic fallback the same signature also acknowledges, stated from the signed binding.
+      ...describeCriticFallbackAck(physicalRequest.binding),
       "complete bounded design binding follows (current sources and actual receipt/report bytes validated):",
       JSON.stringify(physicalRequest.binding, null, 2),
       "this signs only the exact design decision digest; approve-plan must independently consume it. It is not push, release, publication or a guard override.",

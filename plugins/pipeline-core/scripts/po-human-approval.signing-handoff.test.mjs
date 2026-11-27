@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
 import { compactSigningDisclosure, formatHumanApprovalCliResult } from "./po-human-approval.mjs";
 
@@ -85,5 +86,14 @@ test("C18-11: a non-push critical result names the scratch mirror and the origin
   assert.deepEqual(JSON.parse(formatHumanApprovalCliResult(push, { humanFacing: false })), push, "the push output is untouched");
 });
 
-if (cases.length !== 6) throw new Error("signing handoff case count drift");
+test("C67-5: the design signing description names the Critic fallback the one signature also acknowledges, stated before the binding it is read from", () => {
+  const source = readFileSync(new URL("./po-human-approval.mjs", import.meta.url), "utf8");
+  const statement = source.indexOf("...describeCriticFallbackAck(physicalRequest.binding)");
+  assert.ok(statement > 0, "the description spreads the one sentence read from the request's own binding");
+  assert.ok(statement > source.indexOf("...describeOpenReviewFindings(physicalRequest.binding)"), "after the other statements about the binding");
+  assert.ok(statement < source.indexOf("complete bounded design binding follows"), "before the complete binding is shown");
+  assert.match(source, /import \{[^}]*describeCriticFallbackAck[^}]*\} from "\.\.\/lib\/design-approval-binding\.mjs"/u);
+});
+
+if (cases.length !== 7) throw new Error("signing handoff case count drift");
 registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });

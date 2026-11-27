@@ -1277,3 +1277,74 @@ test("TF2-8: the close takes the design-signed acknowledgement after the separat
   assert.match(source, /criticFallbackAckAtClose\(\{[^}]*runner:[^}]*packet\?\.route\?\.runner/u, "the runner comes from the consumed packet's own route, never from the calling session");
   assert.match(source, /design signature/u, "the refusal names the design signature when its route differs");
 });
+
+// ---------------------------------------------------------------------------
+// C67 TF2W (AC-175, ADR-0123): the wiring TF2 left out. present-plan probes the Critic route and binds the fallback acknowledgement into the design approval
+// ONLY when the probe shows the fallback is needed; the verify callers pass the request's acknowledgement on; the signing description names it. Written from
+// the criterion before the code.
+// ---------------------------------------------------------------------------
+
+import * as presentationCore from "../scripts/pipeline-state-c34-13.mjs";
+
+const C67_RECEIPT = "/probe/codex-sandbox-receipt.json";
+const c67ReceiptText = (fields) => JSON.stringify({ schema: "pipeline.codex-sandbox-preflight.v1", eligibility: "intermediate", terminalCode: "ok", ...fields });
+const c67Source = (relative) => readFileSync(new URL(relative, import.meta.url), "utf8");
+const c67Ack = (deps) => presentationCore.criticFallbackAckForPresentation(deps);
+const c67Codex = (fields) => ({ env: { CODEX_SESSION_ID: "session" }, criticReceiptPath: C67_RECEIPT, criticReceiptReadText: () => c67ReceiptText(fields) });
+
+test("C67-1: the presentation adds the acknowledgement only when the probe shows the fallback is needed; unknown, sandboxed and native add nothing", () => {
+  assert.equal(typeof presentationCore.criticFallbackAckForPresentation, "function");
+  const needed = c67Ack(c67Codex({ eligibility: "none" }));
+  assert.deepStrictEqual(Object.keys(needed), ["criticFallbackAck"]);
+  assert.equal(needed.criticFallbackAck.route, "codex:caller-authored-fallback");
+  assert.match(needed.criticFallbackAck.probeSha256, /^[a-f0-9]{64}$/u);
+  assert.deepStrictEqual(c67Ack(c67Codex({ terminalCode: "child-stdio-error" })).criticFallbackAck?.route, "codex:caller-authored-fallback", "a terminal code other than ok is evidence too");
+  assert.deepStrictEqual(c67Ack(c67Codex({})), {}, "a usable sandbox needs no fallback");
+  assert.deepStrictEqual(c67Ack({ env: { CODEX_SESSION_ID: "session" } }), {}, "no receipt path: the probe answers unknown and nothing is added");
+  assert.deepStrictEqual(c67Ack({ env: { CODEX_SESSION_ID: "session" }, criticReceiptPath: C67_RECEIPT, criticReceiptReadText: () => { throw new Error("EACCES"); } }), {}, "an unreadable receipt decides nothing");
+  assert.deepStrictEqual(c67Ack({ env: { CLAUDECODE: "1" } }), {}, "a native Claude route");
+  assert.deepStrictEqual(c67Ack({ env: { ANTIGRAVITY_AGENT: "1" } }), {}, "a native Antigravity route");
+  assert.deepStrictEqual(c67Ack({ env: {} }), {}, "an unknown runner");
+  for (const input of [undefined, null, 7, "x", [], { env: null }]) assert.deepStrictEqual(c67Ack(input), {}, `never throws on ${JSON.stringify(input)}`);
+});
+
+test("C67-2: a binding built with an unknown or native probe is byte-identical to before; one built with the needed acknowledgement verifies and is described", () => {
+  const scenario = passScenario();
+  const plain = create(scenario, c67Ack({ env: { CLAUDECODE: "1" } }));
+  assert.equal(plain.ok, true);
+  assert.equal(plain.bindingSha256, TF2_PASS_BINDING_SHA256, "a native route leaves the signed bytes unchanged");
+  assert.equal(create(scenario, c67Ack({ env: { CODEX_SESSION_ID: "s" } })).bindingSha256, TF2_PASS_BINDING_SHA256, "an unknown probe leaves the signed bytes unchanged");
+  const made = create(scenario, c67Ack(c67Codex({ eligibility: "none" })));
+  assert.equal(made.ok, true, JSON.stringify(made));
+  assert.notEqual(made.bindingSha256, TF2_PASS_BINDING_SHA256);
+  const request = mustRequest(made).request;
+  // What every verify caller derives from the request itself:
+  const carried = request.binding.criticFallbackAck === undefined ? {} : { criticFallbackAck: request.binding.criticFallbackAck };
+  assert.equal(verify(request, scenario, carried).ok, true, "the request verifies when the caller passes the acknowledgement on");
+  assertRefusal(verify(request, scenario), "DAB-BINDING-DRIFT", [], "without the pass-through the request is refused, which is the defect the callers fix");
+  const lines = bindingModule.describeCriticFallbackAck(request.binding);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /codex:caller-authored-fallback/u);
+});
+
+test("C67-3: every verify caller passes the request's acknowledgement into verifyDesignApprovalRequest, as it does the seal plan digest", () => {
+  const callers = [
+    ["./pipeline-state-plan-approval-core.mjs", /verifyDesignApprovalRequest\(\{[\s\S]{0,400}criticFallbackAck/u],
+    ["../scripts/po-human-approval.mjs", /verifyDesignApprovalRequest\(\{[\s\S]{0,600}criticFallbackAck/u],
+    ["./design-decision-bindings.mjs", /verifyDesignApprovalRequest\(\{[\s\S]{0,400}criticFallbackAck/u],
+    ["./critic-accepted-contract-core.mjs", /verifyDesignApprovalRequest\(\{[\s\S]{0,400}criticFallbackAck/u],
+  ];
+  for (const [path, pattern] of callers) assert.match(c67Source(path), pattern, `${path} passes criticFallbackAck on`);
+});
+
+test("C67-4: both presentation builders ask the same helper for the acknowledgement next to the binding they create; the Critic preflight is unchanged", () => {
+  const present = c67Source("../scripts/pipeline-state-c34-13.mjs");
+  const at = present.indexOf("createDesignApprovalBinding({");
+  assert.ok(at > 0);
+  assert.match(present.slice(at, at + 700), /criticFallbackAckForPresentation\(/u, "present-plan");
+  const legacy = c67Source("../scripts/pipeline-state.mjs");
+  const legacyAt = legacy.indexOf("createDesignApprovalBinding({");
+  assert.ok(legacyAt > 0);
+  assert.match(legacy.slice(legacyAt, legacyAt + 400), /criticFallbackAckForPresentation\(/u, "the legacy builder");
+  assert.equal(/criticFallbackAck|probeCriticRoute/u.test(c67Source("../scripts/critic-dispatch-preflight.mjs")), false, "the preflight import closure stays read-only");
+});

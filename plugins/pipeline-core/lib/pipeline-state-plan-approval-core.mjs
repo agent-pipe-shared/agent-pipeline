@@ -205,7 +205,9 @@ export function observeDesignApprovalRequest({ dir, presentation, submission, de
   // The seal plan digest of a draft package travels inside the binding the PO signs; a package without one verifies exactly as before.
   const presentedSealPlan = presentation.designApprovalBinding?.sealPlanSha256;
   const checked = verifyDesignApprovalRequest({ request, featureId: submission.featureId, receipts: inputs.receipts, currentSources: inputs.currentSources,
-    ...(presentedSealPlan === undefined ? {} : { sealPlanSha256: presentedSealPlan }) });
+    ...(presentedSealPlan === undefined ? {} : { sealPlanSha256: presentedSealPlan }),
+    // C67 TF2W: the acknowledgement the presentation bound travels inside the binding the PO signs; a binding without one verifies as before.
+    ...(presentation.designApprovalBinding?.criticFallbackAck === undefined ? {} : { criticFallbackAck: presentation.designApprovalBinding.criticFallbackAck }) });
   if (!checked.ok) return checked;
   if (canonicalDesignApproval(request.binding) !== canonicalDesignApproval(presentation.designApprovalBinding)
     || canonicalDesignApproval(checked.candidate) !== canonicalDesignApproval(designWorkflowGitCandidate(dir, deps))) return { ok: false, code: "DAB-CANDIDATE-DRIFT" };

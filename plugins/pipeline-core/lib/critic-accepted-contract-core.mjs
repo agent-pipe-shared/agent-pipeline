@@ -108,8 +108,9 @@ export function verifyAcceptedDeliveryContract({envelope,observations} = {}) {
       || !['signature','chat'].includes(mode.mode)) return no('CAC-MODE-UNAVAILABLE');
     // Late binding step 4: the request of a draft package carries the digest of its prepared seal plan; the signature covers it.
     const sealPlanSha256 = envelope.request.binding?.sealPlanSha256;
+    const criticFallbackAck = envelope.request.binding?.criticFallbackAck;
     const bound = verifyDesignApprovalRequest({request:envelope.request,featureId:envelope.featureId,receipts:observations.receipts,currentSources:observations.currentSources,
-      ...(sealPlanSha256 === undefined ? {} : {sealPlanSha256})});
+      ...(sealPlanSha256 === undefined ? {} : {sealPlanSha256}),...(criticFallbackAck === undefined ? {} : {criticFallbackAck})});
     if (!bound.ok) return no('CAC-SOURCE-BINDING-MISMATCH');
     const approval = envelope.approval.designApproval;
     let signer = null;

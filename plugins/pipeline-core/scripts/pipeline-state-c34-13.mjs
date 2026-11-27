@@ -7,6 +7,7 @@ import { featureIdProblem } from "../lib/feature-id.mjs";
 import { dirname, join, resolve, sep } from "node:path";
 import { DESIGN_REVIEW_OBSERVATION_RUNNERS, isHostObservedDesignReview, parseDesignReviewReceipt } from "../lib/design-review-receipt.mjs";
 import { createDesignApprovalBinding, createDesignApprovalRequest } from "../lib/design-approval-binding.mjs";
+import { criticRunnerFromEnv, probeCriticRoute } from "../lib/critic-route-assurance.mjs";
 import { inspectApprovedDesignDecisionBindings } from "../lib/design-decision-bindings.mjs";
 import { entryGateRepair, renderImplementationEntryGate, runImplementationEntryGate } from "../lib/implementation-entry-gate.mjs";
 import { commandText as proofCommandText, proofWaitCommand } from "../lib/signed-proof-wait.mjs";
@@ -787,6 +788,21 @@ export function handleStateVerb_7(sCtx) {
     // rather than a hash of rendered bytes or a passive side-effect flag.
 }
 
+/**
+ * C67 TF2W (ADR-0123, AC-175): the Critic fallback acknowledgement a presented design binding carries, as the optional `createDesignApprovalBinding` input.
+ * The route is probed for the runner of this session (read-only; Codex reads the sandbox receipt the caller names, no child process). `{ criticFallbackAck }`
+ * only when the probe shows the fallback will be needed; `{}` for a native or sandboxed route and whenever nothing decides, so those bindings stay byte-identical.
+ * No file fixes where the host's sandbox receipt lives, so production passes none (`criticReceiptPath` is an injection seam) and a Codex probe answers unknown.
+ * It lives here, not in lib/pipeline-state-plan-approval-core.mjs: that module is in the guard kernel's import closure (GMWKC01), this script is not. Never throws.
+ */
+export function criticFallbackAckForPresentation(deps) {
+  try {
+    const { env, criticReceiptPath, criticReceiptReadText } = deps !== null && typeof deps === "object" ? deps : {};
+    const probed = probeCriticRoute({ runner: criticRunnerFromEnv(env ?? process.env), receiptPath: criticReceiptPath, readText: criticReceiptReadText });
+    return probed.criticFallbackAck === null ? {} : { criticFallbackAck: probed.criticFallbackAck };
+  } catch { return {}; }
+}
+
 export function handleStateVerb_8(sCtx) {
   const { argv, deps, dir, now, gitHead, gitCandidate, poGateAuthority, sub, rest, flags, existing, base } = sCtx;
   {
@@ -824,7 +840,9 @@ export function handleStateVerb_8(sCtx) {
         if (entry.result.status !== "ready") { console.error(renderImplementationEntryGate({ verb: "present-plan", result: entry.result })); return 2; }
         const { inputs, sealGate } = entry;
         const binding = createDesignApprovalBinding({ featureId: submitted.featureId, receipts: inputs.receipts, currentSources: inputs.currentSources,
-          ...(sealGate.draft ? { sealPlanSha256: sealGate.plan.planSha256 } : {}) });
+          ...(sealGate.draft ? { sealPlanSha256: sealGate.plan.planSha256 } : {}),
+          // C67 TF2W (ADR-0123): the Critic route probed before the design approval; only a needed fallback adds the acknowledgement the one signature covers.
+          ...criticFallbackAckForPresentation(deps) });
         if (!binding.ok) { console.error(binding.code); return 2; }
         const result = createDesignApprovalRequest({ binding: binding.binding, candidate: designWorkflowGitCandidate(dir, deps) });
         if (!result.ok) { console.error(result.code); return 2; }

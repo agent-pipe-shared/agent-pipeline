@@ -41,7 +41,7 @@ import { FEATURE_PACKAGE_READ_SUBCOMMANDS } from "./pipeline-state-c34-9.mjs";
 import { FEATURE_PACKAGE_REBIND_MUTABLE_SUBCOMMAND, runFeaturePackageRebindMutableCommand, runPoAuthorityAcknowledgeCommand, runPoAuthorityDecisionCommand, runPoAuthorityRebindCommand } from "./pipeline-state-c34-10.mjs";
 import { FEATURE_PACKAGE_WRITE_SUBCOMMANDS, runFeaturePackageReadCommand, runFeaturePackageWriteCommand } from "./pipeline-state-c34-11.mjs";
 import { designApprovalRequestIsSuperseded, enrollmentJournal, runClosedEvidenceRepinCommand, runClosedEvidenceRestoreCommand } from "./pipeline-state-c34-12.mjs";
-import { STATE_AUTHORITY_OWNER_CLAIM_WHY, WRITER_COMMIT_COMMANDS, authorityRefusalFrames, handleStateVerb_0, handleStateVerb_2, handleStateVerb_24, handleStateVerb_3, handleStateVerb_4, handleStateVerb_6, handleStateVerb_7, handleStateVerb_8, runEnrollmentRetirement, writeAuthorityTrace } from "./pipeline-state-c34-13.mjs";
+import { STATE_AUTHORITY_OWNER_CLAIM_WHY, WRITER_COMMIT_COMMANDS, authorityRefusalFrames, criticFallbackAckForPresentation, handleStateVerb_0, handleStateVerb_2, handleStateVerb_24, handleStateVerb_3, handleStateVerb_4, handleStateVerb_6, handleStateVerb_7, handleStateVerb_8, runEnrollmentRetirement, writeAuthorityTrace } from "./pipeline-state-c34-13.mjs";
 import { handleStateVerb_10, handleStateVerb_11, handleStateVerb_12, handleStateVerb_25, handleStateVerb_26, handleStateVerb_5, handleStateVerb_9 } from "./pipeline-state-c34-14.mjs";
 import { handleStateVerb_13, handleStateVerb_14, handleStateVerb_15, handleStateVerb_16, handleStateVerb_17, handleStateVerb_18, handleStateVerb_19, handleStateVerb_20, handleStateVerb_21, handleStateVerb_27, handleStateVerb_28, handleStateVerb_30, handleStateVerb_32 } from "./pipeline-state-c34-15.mjs";
 import { handleStateVerb_22, handleStateVerb_23, handleStateVerb_29, handleStateVerb_31, handleStateVerb_33, handleStateVerb_34, handleStateVerb_37 } from "./pipeline-state-c34-16.mjs";
@@ -857,7 +857,7 @@ function planStateCompanionEffects(frame, argv) {
       if(!inputs.ok) stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE","companion-presentation-original-receipts");
       const decisionDraft=inspectDesignDecisionBindingsDraft({rootDir:frame.repository.primaryRoot,sources:inputs.currentSources});
       if(!decisionDraft.ok) stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE","companion-presentation-decision-binding");
-      const binding=createDesignApprovalBinding({featureId:submitted.featureId,receipts:inputs.receipts,currentSources:inputs.currentSources});
+      const binding=createDesignApprovalBinding({featureId:submitted.featureId,receipts:inputs.receipts,currentSources:inputs.currentSources,...criticFallbackAckForPresentation({})});
       if(!binding.ok) stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE","companion-presentation-original-binding");
       const request=createDesignApprovalRequest({binding:binding.binding,candidate:designWorkflowGitCandidate(frame.repository.primaryRoot,{})});
       if(!request.ok) stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE","companion-presentation-original-request");
