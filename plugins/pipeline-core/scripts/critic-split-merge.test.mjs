@@ -226,3 +226,13 @@ test("C66-TF1 --partial merges the usable children, lists the unreviewed entries
     assert.equal(full.verdict.pass, true);
   });
 });
+
+// C67 TF1C (AC-175, existing accepted criterion): the --partial route names the finalize input that finishes it.
+test("C67-TF1C the refusal that offers --partial also says the finalize request then carries acceptPartial: true", () => {
+  withRoot((root, write) => {
+    const core = write("core.json", t29Usable("core"));
+    const plain = refusal(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `core=${core}`]));
+    assert.equal(plain.code, "CSM-CHILD-MISSING");
+    assert.match(plain.message, /--partial[^]*acceptPartial: true/u);
+  });
+});

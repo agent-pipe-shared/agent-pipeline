@@ -174,7 +174,7 @@ export function splitChildMissingMessage(ids) {
   while (shown > 1 && ids.slice(0, shown).join(", ").length + moreText().length > room) shown -= 1;
   const names = `${ids.slice(0, shown).join(", ")}${moreText()}`;
   // One id longer than the room is clipped, so that the step after it is never the part the CLI cut removes.
-  return `${head}${names.length > room ? `${names.slice(0, room - 3)}...` : names}${tail}\nor: ${SPLIT_NEXT_ROUND_REPAIR}`;
+  return `${head}${names.length > room ? `${names.slice(0, room - 3)}...` : names}${tail}\nor: ${SPLIT_NEXT_ROUND_REPAIR}; or, when at least one entry has a usable return, merge only those with critic-split-merge.mjs --partial and finalize with acceptPartial: true (the round is never a pass)`;
 }
 
 function splitOriginGate(query, context, deps, controlRoot) {
@@ -183,6 +183,10 @@ function splitOriginGate(query, context, deps, controlRoot) {
   // CGR-09: a resumed child (same recorded child identity) that returned again is a resumption; only its latest return stands. Anything else stays a duplicate below.
   // C33-T29: the same shared rule as the merge script: a fresh Critic's later return also replaces earlier UNUSABLE returns of its entry (never a usable one).
   records = settleSplitReturns(records, context.split);
+  // C67 TF1C: acceptPartial with no usable return at all is no partial round (TF1: at least one usable child); it must not slip through the fallback below.
+  if (records.length === 0 && context.acceptPartial === true) {
+    fail("SCF-SPLIT-CHILD-MISSING", splitChildMissingMessage(context.split.entries.filter((entry) => !(context.poExceptionEntries ?? []).includes(entry.id)).map((entry) => entry.id)));
+  }
   if (records.length === 0) return Object.freeze({ independence: "caller-authored-fallback", origin: "caller-authored", nativeAttestation: false });
   const now = (deps.originNowMsFn ?? Date.now)();
   const byEntry = new Map();

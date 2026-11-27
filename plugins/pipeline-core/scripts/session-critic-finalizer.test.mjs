@@ -3765,3 +3765,26 @@ test("C66 TF1B (1) finalize takes a partly returned split round only when the re
     assert.equal(openUnreviewedEntries([round1, later(false)]).length, 1, "a covering round that did not pass does not");
   } finally { cleanup(fx); }
 });
+
+// C67 TF1C (AC-175, existing accepted criterion): every partial-round hint names the finalize input acceptPartial; a partial round with no usable return at all is refused. Written before the edit.
+test("C67 TF1C (1) the SCF-SPLIT-CHILD-MISSING message names the partial route and its acceptPartial input on the second line, and its first line is unchanged", async () => {
+  const { splitChildMissingMessage } = await import("./session-critic-finalizer.mjs");
+  const [first, ...rest] = splitChildMissingMessage(["group-1", "group-2"]).split("\n");
+  assert.equal(first, "no Source return for split entry group-1, group-2; repair: dispatch ONLY those Critics (split.entries of critic-dispatch-preflight.mjs), then critic-split-merge.mjs --packet <id>, finalize");
+  const second = rest.join("\n");
+  assert.match(second, /critic-split-merge\.mjs --partial/u);
+  assert.match(second, /acceptPartial: true/u);
+  assert.match(second, /never a pass/u);
+  assert.doesNotMatch(first, /acceptPartial/u, "the 200-character first line is not touched");
+});
+
+test("C67 TF1C (2) acceptPartial with no usable Source return at all refuses SCF-SPLIT-CHILD-MISSING with the same message; one usable return still finalizes partly; no acceptPartial keeps the caller-authored fallback", async () => {
+  const { split, verdict, record, gate } = await tf1Gate();
+  const { splitChildMissingMessage } = await import("./session-critic-finalizer.mjs");
+  const ids = split.entries.map((entry) => entry.id);
+  assert.throws(() => gate([], [], { extra: { acceptPartial: true }, verdict: verdict("a") }), (error) => tf1Code("SCF-SPLIT-CHILD-MISSING")(error) && error.message.includes(splitChildMissingMessage(ids).split("\n")[0]));
+  assert.equal(gate([], [], { verdict: verdict("a") }).independence, "caller-authored-fallback", "without acceptPartial the fallback is unchanged");
+  const accepted = gate([record("a", verdict("a"))], [{ entryId: "a", verdict: verdict("a") }], { extra: { acceptPartial: true } });
+  assert.equal(accepted.independence, "source-issued-origin");
+  assert.equal(accepted.unreviewedEntries.length, 2);
+});
