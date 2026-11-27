@@ -39,7 +39,8 @@ on Windows here.
    `evidence/dispatch-record-*` and an untracked `--evidence` path is refused
    early with its cause.
 6. **Finding 7** came in a second report on the same day, after the tile
-   round; its delivery is not decided yet. Proposed fix: `retainedV2` passes
+   round; PO tile (same day): delivered in C68 with the other six, no
+   hotfix candidate. Fix: `retainedV2` passes
    over a historical `candidate-evidence` entry outside `evidence/` when its
    blob is no lineage or course-alias record (such an entry was never part of
    a course) and still fails closed when it is one; the course reader names
