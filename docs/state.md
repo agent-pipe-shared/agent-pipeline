@@ -66,6 +66,15 @@ is historical (superseded goals and counts).
     - PO wording: "die Größe [muss] auch von der Komplexität abhängig sein dürfen und müssen".
     - The greenfield happy paths are only tests, not the measure of a normal size.
 - Wave 5 landed: D14 `5413d3602` (production-only ratchet, footer contract, map wildcard) and D15 `ad28e74d2` (Codex `browser-verifier` agent with workspace-write, the F2(a) binding).
+- Wave 6 landed: D16 `c07229430` (kernel closure). Wave 7 landed: D17 `729a2f0de` (slice bundling, serial depth, cap 3) and D18 `30e231f79` (complexity-scaled design size budget, advisory at `present-plan`).
+  - Elephant integration on the integration clone:
+    - kernel path, threat model, map contract and suite registration for the budget library;
+    - draft admission of `design-size-budget.mjs` and of `--max-serial-depth`;
+    - a bundle member names its slice in `module-dispatch-scope.mjs`;
+    - the e2e `Design size` case;
+    - `happy-path.md` trimmed under its 32768-byte bound. It was already over at the C68 base: 33993 bytes.
+  - First sweep on the integration clone before wave 7: all 74 changed test files green.
+  - Known pre-existing red, independent of C68: `pins/revised-native-design-cannot-reach-a-new-advisor-course` case (iii), `SDC-AUTHORITY-UNAVAILABLE`, which fails identically on the pre-C68 HEAD.
   - Open: the native Antigravity `invoke_subagent` route arms no operation (D15, item e).
   - Open: `critic-split.mjs` and the size-budget reader do not yet understand the wildcard.
 - GMWKC01 follows in wave 6.
