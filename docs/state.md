@@ -74,6 +74,13 @@ is historical (superseded goals and counts).
     - the e2e `Design size` case;
     - `happy-path.md` trimmed under its 32768-byte bound. It was already over at the C68 base: 33993 bytes.
   - First sweep on the integration clone before wave 7: all 74 changed test files green.
+  - **Candidate 68 exported and rehearsed (2026-11-28):**
+    - Chain: `specs/sprint-alfred-epic/evidence/held-patches/c68-chain/po-apply-0.7-candidate68.sh`, 14 commits on base `ebb8a0be1` plus the derived-files commit.
+    - The rehearsal in a fresh clone of `a12571f47` exited 0, with 1242 suites registered and 393 case-completion entries.
+    - On the applied tree: `post-sitting-checks` 10 of 10 green, kernel closure green, capability-inventory pin green, boundary check 0 findings.
+    - The second sweep, before the last fixes, had 3 reds, all fixed: the happy-path line-bound phrase, a stale architecture overview, and two inventory surfaces for `browser-verifier`.
+    - A third sweep runs on the applied tree.
+    - Pending: the PO apply, then the stamp (Elephant), install (PO), Full Verify, the batch Critic review (suspended for Alfred) and PO acceptance.
   - Known pre-existing red, independent of C68: `pins/revised-native-design-cannot-reach-a-new-advisor-course` case (iii), `SDC-AUTHORITY-UNAVAILABLE`, which fails identically on the pre-C68 HEAD.
   - Open: the native Antigravity `invoke_subagent` route arms no operation (D15, item e).
   - Open: `critic-split.mjs` and the size-budget reader do not yet understand the wildcard.
