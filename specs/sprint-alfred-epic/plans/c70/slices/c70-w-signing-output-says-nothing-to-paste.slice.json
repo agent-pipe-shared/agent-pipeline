@@ -1,0 +1,46 @@
+{
+  "id": "C70-W-SIGNING-OUTPUT-SAYS-NOTHING-TO-PASTE",
+  "wave": "c70",
+  "slug": "w-signing-output-says-nothing-to-paste",
+  "title": "C70 W (X11, X6 read): the PO-terminal success output of every signing command says that nothing needs to be pasted back when the agent's wait sees the record; X6 read and reported",
+  "goal": "Intake item X11 (Codex greenfield 2026-11-28): after three signatures the PO copied a JSON success line into the chat, although the agent's proof wait (lib/signed-proof-wait.mjs, scripts/proof-wait.mjs) had already seen the record.\n\nBuild: find every command the PO runs in their own terminal to sign or authorize, from the commands the Pipeline renders for the PO. These include the po-human-approval sign route, the signing ceremony, push approval by signature, and the human guard override authorize-by-signature. For each command whose record a proof wait or a file readback of the agent picks up, the success output gets one plain human line before or after the JSON, in the language rule of the ceremony (read how the ceremony chooses en/de). The line says that the signature is recorded, that the agent sees it on its own, and that nothing needs to be pasted into the chat. Where no agent-side wait exists for a command, the line must NOT claim it; list those commands in the notes. Keep the JSON line itself unchanged for scripts that parse it.\n\nX6 (read only): read the repository-mode switch route, from local to GitHub at the first push request; it needed a separate signature for two configuration mirrors. Report in the notes, with file:line, when the switch is recorded and what it signs. Change nothing for X6.\n\nX10 needs no work if lib/critic-round.mjs already parses a saved Codex runner message when the return file is missing (its header says so). Confirm it with one existing test name in the notes, or report that it does not.\n\nRED first: one case per changed command asserting the human line on success.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-w",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: one output line per signing command, plus a read-only report",
+  "write": [
+    "plugins/pipeline-core/scripts/po-human-approval.mjs",
+    "plugins/pipeline-core/scripts/po-human-approval-part-1.mjs",
+    "plugins/pipeline-core/scripts/po-human-approval-part-2.mjs",
+    "plugins/pipeline-core/scripts/po-human-approval.test.mjs",
+    "plugins/pipeline-core/scripts/signing-ceremony.mjs",
+    "plugins/pipeline-core/scripts/signing-ceremony.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c69/codex-greenfield-070-12-triage-2026-11-28.md (read only)",
+    "plugins/pipeline-core/lib/signed-proof-wait.mjs (read only)",
+    "plugins/pipeline-core/scripts/proof-wait.mjs (read only)",
+    "plugins/pipeline-core/lib/critic-round.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries the earlier C70 slices.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "If a signing command whose output needs the line lives in a file outside `write` (for example guard-human-override.mjs or a pipeline-state route), do not edit it: name it with file:line in the notes for a follow-up.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-w plugins/pipeline-core/scripts/po-human-approval.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-w plugins/pipeline-core/scripts/signing-ceremony.test.mjs"
+  ],
+  "forbidden": [
+    "Never change what a signature binds, its digest, or the JSON line's fields.",
+    "Never claim the agent sees a record where no wait or readback exists."
+  ],
+  "stops": [
+    "The language of the PO terminal cannot be determined at that point: write the line in English and report it."
+  ],
+  "budgetRationale": "one output line in a few commands, cases, two read-only reports",
+  "estimatedToolCalls": 70
+}

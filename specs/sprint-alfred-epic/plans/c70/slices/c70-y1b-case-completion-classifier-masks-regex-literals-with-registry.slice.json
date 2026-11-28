@@ -1,0 +1,45 @@
+{
+  "id": "C70-Y1B-CASE-COMPLETION-CLASSIFIER-MASKS-REGEX-LITERALS-WITH-REGISTRY",
+  "wave": "c70",
+  "slug": "y1b-case-completion-classifier-masks-regex-literals-with-registry",
+  "title": "C70 Y1B: the case-completion vulnerable-suite classifier masks regex literals, with the registry and its pins moved to the measured classifications",
+  "goal": "Successor of the cancelled slice C70-Y1. The defect: harness/scripts/check-verify-case-completion.mjs `classifyVulnerableSuite` (about line 434) masks the source with `maskNonCode(source)` without the regex flag. An apostrophe or quote inside a regex literal therefore opens a string state, and that state swallows the code after it.\n\nThe fix is `maskNonCode(source, true)`. The Elephant measured its effect on the C70 integration clone by comparing the classifier before and after over every registry entry. Five suites change:\n- pin-installed-design-trailer-example-is-rejected-by-git-guard-tests: node-test-single 60 -> null\n- codex-isolated-critic-contract-tests: node-test-single 92 -> null\n- critic-packet-release-tests: null -> node-test-single 31. It imports `test as nodeTest` and registers its cases through registerTestCaseCompletion; its regex `/[\"':]\\/[a-z]|.../u` used to hide the one nodeTest call.\n- po-gate-authority-fixture-tests: throwing-check-wrapper 72 -> 73 sites\n- post-compact-reground-tests: throwing-check-wrapper 20 -> 25 sites\nThe checker summary goes from 367 to 366 conservatively classified suites.\n\nBuild:\n(1) The flag in classifyVulnerableSuite.\n(2) Check whether the other callers without the flag (about lines 153, 219, 228, 268, 333 and 341) have the same exposure. Change only those where a regex literal can occur in the masked text, and give the measured effect of each in the notes.\n(3) Move harness/config/verify-case-completion.v1.json and the pins in harness/scripts/check-verify-case-completion.test.mjs to the measured truth. VCR01 pins the newly counted rows, the R8 and R5 identity sets and their digests. Each changed row gets a dated comment in the style of the existing ones, stating old and new classification and why. A suite that is no longer vulnerable leaves the pinned lists in the same way as earlier conversions; follow the existing convertedSinceR8 and convertedSinceR5 pattern. A suite that newly counts is registered according to its real protocol: critic-packet-release already uses the completion protocol, so check what disposition its row needs.\n(4) Restore the original apostrophe in plugins/pipeline-core/lib/verify-command-preflight.test.mjs (`/must name the project's own test command/u`), so the real case is the regression proof.\n\nRED first: an assertion with a suite source of two `test(...)` calls and an apostrophe inside a regex literal in the first one; today it is classified `node-test-single`. harness/scripts/verify.mjs fixes the VCR case count at 32, so add the assertion inside an existing case (the cancelled slice put it at the end of VCR02), never as a new case.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-y1b",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: a Verify gate classifier and its digest-pinned registry move together; every changed row needs a judgment about its protocol",
+  "write": [
+    "harness/scripts/check-verify-case-completion.mjs",
+    "harness/scripts/check-verify-case-completion.test.mjs",
+    "harness/config/verify-case-completion.v1.json",
+    "plugins/pipeline-core/lib/verify-command-preflight.test.mjs"
+  ],
+  "newFiles": [
+    "plugins/pipeline-core/lib/verify-command-preflight.test.mjs"
+  ],
+  "context": [
+    "backlog/items/2026-09-04-an-uncaught-assertion-silently-truncates-a-test-file-so-later-cases-never-run.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries the earlier C70 slices.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "Run the checker as `node scratch/agent-out/run-in.mjs scratch/agent-out/c70-y1b harness/scripts/check-verify-case-completion.mjs` and quote its summary line before and after.",
+    "No existing row, assertion or digest is weakened; a changed digest is recomputed from the measured set and the comment says so.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-y1b harness/scripts/check-verify-case-completion.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-y1b <the verify-command-preflight test file in the clone's plugins/pipeline-core/lib folder (built by slice O, present only in the clone)>"
+  ],
+  "forbidden": [
+    "Never change harness/scripts/verify.mjs.",
+    "Never mark a suite safe that the measured classifier still reports vulnerable."
+  ],
+  "stops": [
+    "Another caller's flag would flip a further suite beyond the five measured: leave that caller unchanged and report the suite."
+  ],
+  "budgetRationale": "one masking flag, five measured registry and pin moves with digests, one restored test line, before and after checker runs",
+  "estimatedToolCalls": 90
+}

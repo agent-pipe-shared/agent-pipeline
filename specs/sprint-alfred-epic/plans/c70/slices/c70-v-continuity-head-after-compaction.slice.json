@@ -1,0 +1,51 @@
+{
+  "id": "C70-V-CONTINUITY-HEAD-AFTER-COMPACTION",
+  "wave": "c70",
+  "slug": "v-continuity-head-after-compaction",
+  "title": "C70 V (X8, X9): reproduce the stale design queue head after a compaction and the missing slice id at dispatch with fixtures, then fix what the fixtures confirm",
+  "goal": "Intake items X8 and X9 (Codex greenfield 2026-11-28; triage specs/sprint-alfred-epic/plans/c69/codex-greenfield-070-12-triage-2026-11-28.md rows X8/X9). X8: after a compaction, the continuity projection still showed a stale design queue head while implementation was running, and the coordinator had to rebuild the work from state, registry and artefacts. X9: at slice dispatch the slice id and a package field were missing, and the queue lookup reported a missing source. Both are NOT confirmed yet; the triage asks for a reproduction before any fix.\n\nStep 1, reproduce with real-state fixtures:\n- The design queue head is consumed, an implementation slice is dispatched, then the post-compact re-grounding runs. The hook is plugins/pipeline-core/hooks/post-compact-reground.mjs and its projection builder; find the builder from the hook.\n- A slice dispatch from the governed queue whose package lacks the slice id.\n\nStep 2: for each confirmed case, fix it at its source, so that the projection names the live head. The queue lookup must then report the missing field by name and give the working next command, not 'missing source'. A case that does not reproduce gets no change; the notes record the fixture and the observed correct behaviour.\n\nRED first: the confirming fixture itself.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-v",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: reproduction-first work in the continuity projection and the governed slice queue",
+  "write": [
+    "plugins/pipeline-core/hooks/post-compact-reground.mjs",
+    "plugins/pipeline-core/hooks/post-compact-reground.test.mjs",
+    "plugins/pipeline-core/lib/continuity-state.mjs",
+    "plugins/pipeline-core/lib/continuity-state-support.mjs",
+    "plugins/pipeline-core/lib/continuity-state.test.mjs",
+    "plugins/pipeline-core/lib/continuity-status.mjs",
+    "plugins/pipeline-core/lib/continuity-status.test.mjs",
+    "plugins/pipeline-core/lib/slice-queue.mjs",
+    "plugins/pipeline-core/lib/slice-queue.test.mjs",
+    "plugins/pipeline-core/scripts/slice-queue.mjs",
+    "plugins/pipeline-core/scripts/slice-queue.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c69/codex-greenfield-070-12-triage-2026-11-28.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries the earlier C70 slices.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "The queue head projection is built in lib/continuity-state.mjs / continuity-state-support.mjs / continuity-status.mjs (they carry `queueHead`); the hook reads the slice queue through lib/slice-queue.mjs. Confirm the exact builder from the hook before editing; if the code lives in a file not listed, stop for that case (see stops).",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-v plugins/pipeline-core/scripts/slice-queue.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-v plugins/pipeline-core/hooks/post-compact-reground.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-v plugins/pipeline-core/lib/continuity-state.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-v plugins/pipeline-core/lib/slice-queue.test.mjs"
+  ],
+  "forbidden": [
+    "Never change behaviour that no fixture confirmed wrong."
+  ],
+  "stops": [
+    "The confirmed defect lives in a file outside `write`: deliver the fixture as a todo case, name the file and line, and leave the fix to a follow-up slice."
+  ],
+  "budgetRationale": "two reproductions with real-state fixtures, fixes only where confirmed",
+  "estimatedToolCalls": 120
+}

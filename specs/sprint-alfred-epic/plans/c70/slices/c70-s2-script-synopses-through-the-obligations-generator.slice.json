@@ -1,0 +1,57 @@
+{
+  "id": "C70-S2-SCRIPT-SYNOPSES-THROUGH-THE-OBLIGATIONS-GENERATOR",
+  "wave": "c70",
+  "slug": "s2-script-synopses-through-the-obligations-generator",
+  "title": "C70 S2 (G6): one-line synopses of the most used scripts in agent-obligations, written through its generator and pinned against each script's own usage, and --root accepted where the hand-over names --repo-root",
+  "goal": "Successor of the cancelled slice C70-S, which stopped before any edit. Its finding: templates/prompts/agent-obligations.md is a GENERATED file, produced by harness/scripts/generate-agent-obligations.mjs and pinned byte for byte by harness/scripts/generate-agent-obligations.test.mjs. Even the hand-maintained sections live as put() strings inside the generator. This slice therefore writes the new section in the generator. Background: intake item G6 in specs/sprint-alfred-epic/plans/c70/intake.md. The Antigravity greenfield on 2026-11-28 made eleven avoidable exit-2 calls because of flag differences, such as `--root` against `--repo-root` and a missing `--expect-sha256`.\n\nBuild:\n(1) A short section 'Script synopses' in the generator, placed after section 9. It has one line per script, giving the exact argv shape and the required flags. Cover these scripts: pipeline-start-preflight, onboarding-init, prepare-dispatch, dispatch-briefing build, wait-host-commit, slice-queue (the verbs agents use), land-wave plan/apply, agy-native-integrate plan/apply, dispatch-record-write, routine-repair run, critic-round (it is `prepare-dispatch.mjs critic-round prepare|close`), finish-feature, push-prepare, and pipeline-state (the verbs agents use). Take each line from the script's own usage text or help text and from its argument parser, never from memory.\nSeveral scripts keep their usage text or parser in a support file. Examples are dispatch-briefing-support-1.mjs, onboarding-init-cli-support-1.mjs, finish-feature-support.mjs, push-prepare-cli-support.mjs and the pipeline-state-c34-*.mjs handlers. slice-queue declares its flags without dashes in a VERBS table. Then regenerate templates/prompts/agent-obligations.md with the generator. Regenerate the vendored copy plugins/pipeline-core/templates/prompts/agent-obligations.md with `node harness/scripts/generate-vendored-canon.mjs`; read its header for the exact flag. Never edit either generated file by hand.\n(2) A pin test plugins/pipeline-core/lib/pins/agent-obligations-synopses-match-the-scripts.test.mjs. For every synopsis line it checks that the named script exists. It also checks that each flag the line names is accepted by the script's parser; where needed, the pin reads the script together with its relative imports. A line that drifts from its script fails.\n(3) plugins/pipeline-core/scripts/dispatch-record-write.mjs accepts `--root` as an exact alias of `--repo-root`, with the same validation (USAGE and parseArgs are at about lines 254-267). Giving both flags with different values is refused. Two texts use `--root` after the change: the `next` text that plugins/pipeline-core/scripts/agy-native-integrate.mjs prints (about line 360), and CRITIC_ADDENDUM_COMMAND in dispatch-record-write.mjs (about line 179). The plan-to-apply hand-over of agy-native-integrate already carries `--expect-sha256 <planSha256>` in `next`. Keep it, and add a case if none pins it.\n\nRED first: the pin fails on a synopsis line naming a flag the script does not accept, and dispatch-record-write refuses `--root` today.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-s2",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: documentation lines read from code through an existing generator, one pin, one flag alias",
+  "write": [
+    "harness/scripts/generate-agent-obligations.mjs",
+    "harness/scripts/generate-agent-obligations.test.mjs",
+    "templates/prompts/agent-obligations.md",
+    "plugins/pipeline-core/templates/prompts/agent-obligations.md",
+    "plugins/pipeline-core/lib/pins/agent-obligations-synopses-match-the-scripts.test.mjs",
+    "plugins/pipeline-core/scripts/dispatch-record-write.mjs",
+    "plugins/pipeline-core/scripts/dispatch-record-write.test.mjs",
+    "plugins/pipeline-core/scripts/agy-native-integrate.mjs",
+    "plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs"
+  ],
+  "newFiles": [
+    "plugins/pipeline-core/lib/pins/agent-obligations-synopses-match-the-scripts.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c70/intake.md (read only)",
+    "harness/scripts/generate-vendored-canon.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries the earlier C70 slices.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "agent-obligations.md is canon text read by every role. Keep the new section compact, at most one line per script, and change nothing else in the generated output.",
+    "generate-agent-obligations.test.mjs regenerates in memory and compares bytes; it should stay green unchanged. Touch it only if it needs a case for the new section.",
+    "Every production file stays at or below 1000 lines.",
+    "A new test file needs a Verify suite entry and an inventory row. Name them in the notes; the Elephant registers them.",
+    "Write no RED evidence file in the real checkout. Keep RED output inside the clone and quote it in the notes.",
+    "The agy-native-integrate cases live in plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs; there is no agy-native-integrate.test.mjs. Add new integrate cases there."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-s2 <the new synopses pin file in the clone's plugins/pipeline-core/lib/pins folder>",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-s2 harness/scripts/generate-agent-obligations.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-s2 plugins/pipeline-core/scripts/dispatch-record-write.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-s2 plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-s2 harness/scripts/generate-vendored-canon.test.mjs"
+  ],
+  "forbidden": [
+    "Never write a synopsis line from memory or from another document; read it from the script.",
+    "Never edit a generated file by hand.",
+    "Never add a flag alias anywhere but dispatch-record-write.mjs in this slice."
+  ],
+  "stops": [
+    "A script's parser cannot be read statically for the pin: list it in the notes and leave its line out."
+  ],
+  "budgetRationale": "about fifteen synopsis lines read from code, one generator section, one pin, one alias, two regenerations",
+  "estimatedToolCalls": 110
+}

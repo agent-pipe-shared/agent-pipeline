@@ -1,0 +1,54 @@
+{
+  "id": "C70-T-BROWSER-CAPABILITY-AT-BOOTSTRAP",
+  "wave": "c70",
+  "slug": "t-browser-capability-at-bootstrap",
+  "title": "C70 T (X2, G9): the browser capability is read once per runner and host and shown at bootstrap, so the evidence route is chosen at design time, not at Verify",
+  "goal": "Intake item X2 (Codex greenfield 2026-11-28) and G9 (Antigravity greenfield). In both runs the browser verifier found no runnable browser (`BEP-BROWSER-HOST-DEPENDENCY-UNAVAILABLE` on WSL), and only at Verify. The desktop evidence then had to be organised by hand and registered late. plugins/pipeline-core/scripts/browser-evidence-preflight.mjs `preflightBrowserEvidence` already classifies the capability (package missing, browser missing, host dependency missing, launch failed, ready), but it runs only when the verifier runs.\n\nBuild a new module plugins/pipeline-core/lib/browser-capability-readback.mjs. It returns one compact non-gating readback `{schema, state, code, observedAt, hostKey, cached}`. hostKey is a digest of the runner, the platform and kernel class, the node version and the resolved Playwright package version.\n- It runs the existing probe at most once per hostKey and keeps the result in the private state under `.git/agent-pipeline/`. Read how other bootstrap readbacks keep private state and use the same writer.\n- Later bootstraps with the same hostKey read the cache without launching anything.\n- A project with no Playwright package reports `package-missing` without a launch.\n- A failure to read or write the cache reports `unknown` and never blocks.\n\nWire it into the bootstrap preflight's ready line as `browserCapability`: plugins/pipeline-core/scripts/pipeline-start-preflight.mjs, or the observe core if the field belongs there; mind the 1000-line limit. When the state is not ready, add one plain sentence to the readback. It names the cause and says to declare a non-browser evidence class or a fallback in the design, now, not at Verify. Name the existing declaration route. Find where a feature declares its required browser evidence, and do not invent one.\n\nRED first: a preflight case with an injected probe returning host-dependency-missing shows no `browserCapability` today. A second run with the same hostKey must not call the probe again.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-t",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: a new bootstrap readback on kernel paths with private-state caching",
+  "write": [
+    "plugins/pipeline-core/lib/browser-capability-readback.mjs",
+    "plugins/pipeline-core/lib/browser-capability-readback.test.mjs",
+    "plugins/pipeline-core/scripts/pipeline-start-preflight.mjs",
+    "plugins/pipeline-core/lib/pipeline-start-preflight-observe-core.mjs",
+    "plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs",
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs",
+    "docs/guard-maintenance-window-threat-model.md"
+  ],
+  "newFiles": [
+    "plugins/pipeline-core/lib/browser-capability-readback.mjs",
+    "plugins/pipeline-core/lib/browser-capability-readback.test.mjs"
+  ],
+  "context": [
+    "plugins/pipeline-core/scripts/browser-evidence-preflight.mjs (read only)",
+    "plugins/pipeline-core/lib/node-sandbox-probe.mjs (read only: another cached bootstrap probe)",
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries the earlier C70 slices including Q (lib/sync-process.mjs; use it for any synchronous spawn).",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "The bootstrap preflight files are never-liftable kernel paths: a new module they import goes into plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs and as a backticked token in the 'Protected assets' section of docs/guard-maintenance-window-threat-model.md, and may import no module that writes outside the private state writer the kernel already admits.",
+    "Every production file stays at or below 1000 lines; pipeline-start-preflight-observe-core.mjs is near 970.",
+    "The bootstrap payload has a byte budget (lib/bootstrap-payload-budget.mjs): keep the new field to one short object.",
+    "A new lib module and its test file need an architecture map owner, a Verify suite entry and an inventory row; name them in the notes; the Elephant registers them.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-t <the new browser-capability-readback test file in the clone's plugins/pipeline-core/lib folder>",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-t plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-t plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs"
+  ],
+  "forbidden": [
+    "Never install a browser or a package from the readback.",
+    "Never make the readback gate the bootstrap."
+  ],
+  "stops": [
+    "Caching needs a write the kernel does not admit: deliver the readback uncached behind an explicit opt-in and report the gap."
+  ],
+  "budgetRationale": "one cached readback module, one preflight field, kernel registration, tests with an injected probe",
+  "estimatedToolCalls": 120
+}

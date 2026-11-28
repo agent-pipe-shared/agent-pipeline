@@ -1,0 +1,60 @@
+{
+  "id": "C70-X-PUSH-READERS-ADMIT-THE-ACCEPTED-CANDIDATE-FOLLOW-UP",
+  "wave": "c70",
+  "slug": "x-push-readers-admit-the-accepted-candidate-follow-up",
+  "title": "C70 X (T1 S2): the push readers admit the close's own delivery push under one signature on the accepted candidate, through the accepted-candidate follow-up predicate",
+  "goal": "T1, per the ADR-0056 addendum of 2026-11-28 (candidate 70) at the end of docs/adr/0056-push-approval-mode.md. That addendum is the authority; read it first. Read also the design note specs/sprint-alfred-epic/plans/c70/designs/design-t1-one-closing-signature.md, sections 1, 2 and 6 S2. Slices N and U built the pure predicate plugins/pipeline-core/lib/accepted-candidate-follow-up.mjs, which is kernel-clean and admits the acceptance record; read both notes files under specs/sprint-alfred-epic/evidence/held-patches/ (c70-n-..., c70-u-...).\n\nBuild the enforcement side. Today every push reader requires `forCommit === pushed commit`. Under a push approval recorded from a merged acceptance-and-push signature, each reader instead admits a pushed commit H when one condition holds: `authorizeAcceptedCandidateFollowUp` admits H against the signed candidate A for the recorded feature. Pass the real pushed commit as `pushedCommit` (N's notes explain why). The readers to change, per the design note:\n- hooks/guard-push-part-3.mjs (about :340 and :465)\n- hooks/guard-push-part-1.mjs (about :626 and :647)\n- the pre-push hook template in lib/pre-push-hook-install-core.mjs (about :603), with a hook version bump\n- scripts/push-init.mjs (about :372 and :386-407)\n- `authorizeAuditProofFollowUp` in lib/critical-action-authorization.mjs (about :696 and :749): accept parent == deliveryTip\n- scripts/push-prepare.mjs where it binds the subject\n\nThe merged mode is recognised only from the recorded approval itself, as signed: subject v2 with `followUp.rule === \"close-own-paths.v1\"`, signature mode, and the expiry the addendum fixes. Any other approval keeps the exact-commit rule unchanged, byte for byte in its refusals. A refusal of the predicate surfaces its typed code and says that the exact-commit rule applies.\n\nThe ceremony side, which writes such approvals at the acceptance stop, is slice S3 and NOT this slice. Build test approvals with the existing fixture helpers.\n\nOne case per runner stays within its hook budget: hooks.json:97 30 s, codex-pretool-guard.mjs:79,530 24 s, antigravity-pretool-guard.mjs:51,542 30 s. Measure the added time of the predicate in the guard path and report it.\n\nRED first: a merged-mode approval for A plus one close-own commit H is refused by each reader today.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-x",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: push guard and pre-push hook trust boundary, ADR-bound widening with fail-closed fallback, three runner budgets",
+  "write": [
+    "plugins/pipeline-core/lib/critical-action-authorization.mjs",
+    "plugins/pipeline-core/lib/critical-action-authorization.test.mjs",
+    "plugins/pipeline-core/hooks/guard-push-part-1.mjs",
+    "plugins/pipeline-core/hooks/guard-push-part-3.mjs",
+    "plugins/pipeline-core/hooks/guard-push.test.mjs",
+    "plugins/pipeline-core/hooks/guard-push-v2.test.mjs",
+    "plugins/pipeline-core/lib/pre-push-hook-install-core.mjs",
+    "plugins/pipeline-core/scripts/pre-push-hook-install.test.mjs",
+    "plugins/pipeline-core/scripts/push-init.mjs",
+    "plugins/pipeline-core/scripts/push-init.test.mjs",
+    "plugins/pipeline-core/scripts/push-prepare.mjs",
+    "plugins/pipeline-core/scripts/push-prepare.test.mjs",
+    "plugins/pipeline-core/lib/push-gate-real-decision-carry.test.mjs"
+  ],
+  "context": [
+    "docs/adr/0056-push-approval-mode.md (read only: the 2026-11-28 addendum)",
+    "specs/sprint-alfred-epic/plans/c70/designs/design-t1-one-closing-signature.md (read only)",
+    "plugins/pipeline-core/lib/critical-action-authorization-read.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries N and U.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "Some files in `write` may be named differently in the tree (test files especially). Confirm each path before editing. A reader that lives in a file not in `write` is a stop (see stops).",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-x plugins/pipeline-core/lib/critical-action-authorization.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-x plugins/pipeline-core/hooks/guard-push.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-x plugins/pipeline-core/scripts/pre-push-hook-install.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-x plugins/pipeline-core/scripts/push-init.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-x plugins/pipeline-core/scripts/push-prepare.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-x plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs"
+  ],
+  "forbidden": [
+    "Never admit a follow-up for an approval that is not the signed merged mode; chat mode stays exact-commit.",
+    "Never let a predicate error or timeout admit a push; it falls back to the exact-commit rule.",
+    "Never change what an existing approval binds."
+  ],
+  "stops": [
+    "A reader that must change lives in a file outside `write`: deliver the rest, name it with file:line, and do not edit it.",
+    "A runner's hook budget cannot hold the predicate: stop for that runner, keep its reader exact-commit, and report the measurement."
+  ],
+  "budgetRationale": "five push readers, one hook template with version bump, subject v2 recognition, per-runner budget cases",
+  "estimatedToolCalls": 170
+}
