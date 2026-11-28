@@ -1,0 +1,39 @@
+{
+  "id": "C69-I2B-DOC-RECONCILIATION-FULL-REPORT",
+  "wave": "c69",
+  "slug": "i2b-doc-reconciliation-full-report",
+  "title": "C69 I2B: the doc reconciliation check prints its whole report and a readable line per ADR over a release range",
+  "goal": "Measured 2026-11-28 on the integration clone after C69 I2 (the output bound): `check-doc-reconciliation.mjs --base <v0.6.3 commit> --candidate HEAD` now runs over the 14945-file range, but its report is cut off. stderr ends after 246682 bytes in the middle of a path, after 40 findings (the last one, ADR-0045, mid-line), and the closing `Doc reconciliation check failed: N finding(s)` line never arrives. Cause: the CLI block at the end of harness/scripts/check-doc-reconciliation.mjs writes every finding with console.error and then calls process.exit(2), which ends the process before a large write to a pipe has drained. Separately, one finding lists every implicated changed path: the ADR-0045 line alone names thousands of spec and evidence paths, which no reader can use.\n\nBuild the following three items.\n\n(1) The CLI never cuts its own report: set process.exitCode and return instead of calling process.exit after output, on every path of the CLI block (usage error 2, success 0, findings 2). The exit codes stay exactly as they are.\n\n(2) A finding names at most 10 implicated paths, sorted as today, followed by `and <n> more` when there are more; the full count is always stated. The finding code, the ADR file and line, and the rest of the message stay as they are. If any other caller or test reads the full path list from the finding text, keep the full list in the structured result (for example a `paths` field next to the message) and shorten only the printed line.\n\n(3) Tests in harness/scripts/check-doc-reconciliation.test.mjs:\n- the CLI, run as a child process with its stderr on a pipe over a fixture whose report is larger than 1 MiB, delivers the closing summary line and every finding: RED before item 1, recorded in the notes. Reuse the large-range fixture I2 added if it can produce enough findings; otherwise build the smallest fixture that does and bound its runtime.\n- a finding with more than 10 implicated paths prints exactly 10 and `and <n> more`.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c69-i2b",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: a measured CLI output defect in one file with a clear fix",
+  "write": [
+    "harness/scripts/check-doc-reconciliation.mjs",
+    "harness/scripts/check-doc-reconciliation.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c69-i2-doc-reconciliation-maxbuffer.notes.md (read only; the bound fix your base already carries)",
+    "docs/doc-reconciliation.md (read only; what the check enforces)"
+  ],
+  "facts": [
+    "Your clone starts at the C69 integration clone after I2 landed: the repository HEAD plus the C69 R1 and I2 patches.",
+    "One other dispatch (C69 I1) may run at the same time in its own clone; it writes none of your files.",
+    "A Full Verify runs on this machine at the same time; a red that appears only under load is re-run alone before it counts.",
+    "Every production file stays at or below 1000 lines; check-doc-reconciliation.mjs is at 663.",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope and mark that item partial in the notes table with the exact file, line and change it needs.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c69-i2b harness/scripts/check-doc-reconciliation.test.mjs"
+  ],
+  "forbidden": [
+    "Never change which findings the check reports or its exit codes; only how the report is delivered and printed."
+  ],
+  "stops": [
+    "A caller outside the write scope parses the full printed path list of a finding: stop item 2, name the caller, and finish items 1 and 3."
+  ],
+  "budgetRationale": "one CLI delivery fix and one message bound in one file, two tests",
+  "estimatedToolCalls": 70
+}

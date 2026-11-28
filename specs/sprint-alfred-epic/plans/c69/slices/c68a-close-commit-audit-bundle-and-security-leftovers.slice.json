@@ -1,0 +1,47 @@
+{
+  "id": "C68A-CLOSE-COMMIT-AUDIT-BUNDLE",
+  "wave": "c68a",
+  "slug": "close-commit-audit-bundle-and-security-leftovers",
+  "title": "C68A hotfix: the stage-0 commit check admits the close's own audit bundle, and a repeated finish-feature run discards its own security scan leftovers",
+  "goal": "PO consumer report, 2026-11-28, an existing Antigravity Windows consumer on 0.7.0+antigravity.20261128070151.5820b48 (candidate 68). The feature close via `finish-feature.mjs --one-shot` passed all 17 close stages, including Verify, SBOM, the audit bundle and the signed acceptance. Its final close commit was then refused by the commit-msg hook with GIT-03-STAGE0-EXCEEDS-BOUND and GIT-03-STAGE0-PRODUCT-PATH-NO-FEATURE. The cause: the 38 files of the audit bundle the close itself writes under `audit-bundles/<feature>/` count as product files.\n\nIn plugins/pipeline-core/lib/stage0-commit-footprint.mjs, the commit-time exemption `STAGE0_COMMIT_GOVERNANCE_PREFIXES` (about line 68) holds only `architecture/`. Every other close output is already exempt: `specs/`, `docs/`, `backlog/items/`, `project/pipeline-state.json` and `evidence/` through `isStage0ExemptPath`. The audit bundle is a Pipeline-generated close output: lib/close-commit-split.mjs and lib/administration-documentation-paths.mjs already class `audit-bundles/` as the evidence of a candidate, not part of it.\n\nA second finding from the same run: after the signature, the second `finish-feature.mjs --one-shot` run found the three `evidence/security-latest*.json` files that the first run's baseline-security stage had left untracked. Its `discard-own-leftovers` step (plugins/pipeline-core/scripts/finish-feature.mjs, the `ownOutputs` set at about line 531) does not list them, so the tree was not judged own-output-only and a human had to delete them.\n\nBuild the following two items.\n\n(1) The commit-time stage-0 check exempts everything under `audit-bundles/`, at commit time only (`isStage0CommitExemptPath`); the Edit-time tripwire rule `isStage0ExemptPath` stays unchanged. Update the doc comment of `isStage0CommitExemptPath` to name it. Add a case to plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs (or the suite that already pins `stage0CommitFindings` and the D11/D12 scaffold exemption) where a stage-0 commit with 38 files under `audit-bundles/<feature>/<commit>/` and no active feature passes, and where one product file beside them is still counted. RED first.\n\n(2) `ownOutputs` in finish-feature.mjs also holds the security scan outputs the close's own baseline-security stage writes: `evidence/security-latest.json`, `evidence/security-latest.v2.json`, `evidence/security-latest.v2.verdict.json` and `evidence/security-latest.diagnostics.json`. Read the exact names from plugins/pipeline-core/scripts/security-scan.mjs and lib/security-scanner-diagnostics-publication.mjs and reuse an exported constant if one exists rather than repeating the literals. Add a case to plugins/pipeline-core/scripts/finish-feature.test.mjs, next to the existing `discard-own-leftovers` cases, where an untracked leftover `evidence/security-latest.v2.verdict.json` no longer blocks the rerun. RED first.",
+  "criterion": "AC-239",
+  "clone": "scratch/agent-out/c68a",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: two measured one-line fixes with the cause named, each with a pinned case",
+  "write": [
+    "plugins/pipeline-core/lib/stage0-commit-footprint.mjs",
+    "plugins/pipeline-core/scripts/finish-feature.mjs",
+    "plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs",
+    "plugins/pipeline-core/scripts/finish-feature.test.mjs"
+  ],
+  "context": [
+    "plugins/pipeline-core/lib/close-commit-split.mjs (read only)",
+    "plugins/pipeline-core/lib/administration-documentation-paths.mjs (read only)",
+    "plugins/pipeline-core/scripts/security-scan.mjs (read only; the output names)"
+  ],
+  "facts": [
+    "Your clone starts at the repository HEAD after candidate 68 was applied, stamped and installed. This is a hotfix chain of its own on top of that HEAD.",
+    "One other dispatch (C69 I2B) may run at the same time in its own clone; it writes only harness/scripts/check-doc-reconciliation.mjs and its test.",
+    "A Full Verify runs on this machine at the same time; a red that appears only under load is re-run alone before it counts.",
+    "finish-feature.mjs is at 910 lines and must stay at or below 1000; keep the change on the existing ownOutputs line or one added line.",
+    "stage0-commit-footprint.mjs may be a kernel path: run lib/guard-maintenance-window-kernel-closure.test.mjs after your last edit and keep it green.",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope and mark that item partial in the notes table with the exact file, line and change it needs.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68a plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68a plugins/pipeline-core/scripts/finish-feature.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68a plugins/pipeline-core/scripts/close-path-e2e.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68a plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs"
+  ],
+  "forbidden": [
+    "Never exempt product code, scripts or tests from the stage-0 bound, and never change the Edit-time tripwire rule.",
+    "Never discard a dirty path the close did not write itself."
+  ],
+  "stops": [
+    "The security scan outputs are also written by something other than the close's own stages in the same run, so discarding them could drop a foreign result: stop item 2, report the writer, and finish item 1."
+  ],
+  "budgetRationale": "two measured one-line fixes with one pinned case each",
+  "estimatedToolCalls": 80
+}

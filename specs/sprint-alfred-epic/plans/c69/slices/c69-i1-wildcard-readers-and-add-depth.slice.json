@@ -1,0 +1,54 @@
+{
+  "id": "C69-I1-WILDCARD-READERS-AND-ADD-DEPTH",
+  "wave": "c69",
+  "slug": "i1-wildcard-readers-and-add-depth",
+  "title": "C69 I1: the three readers that still reject the last-segment ownedPaths wildcard accept it, and slice-queue add stops counting finished slices in the serial depth",
+  "goal": "Follow-ups that candidate 68 recorded as partial. C68 D14 taught the shared matcher `pathMatchesPattern` in plugins/pipeline-core/lib/architecture-module-inventory.mjs a wildcard in the LAST path segment (for example `plugins/pipeline-core/lib/critic-*`). Its notes (specs/sprint-alfred-epic/evidence/held-patches/c68-d14-module-split-and-production-ratchet.notes.md, item 3, 'Readers that do NOT accept the new form') name three readers that still treat such a pattern as an exact path. C68 D17 added a serial-depth cap; its notes (c68-d17-slice-bundling-and-serial-depth.notes.md, partial item 5) record that `slice-queue.mjs add` counts slices that are already done, while `wave` and `validate` skip them.\n\nBuild the following four items.\n\n(1) plugins/pipeline-core/lib/critic-split.mjs, `matchLength` (about lines 139 to 144): a plan module owning a last-segment wildcard pattern must match the changed files the shared matcher accepts. Reuse `pathMatchesPattern`; do not write a second matcher. Keep the specificity rule the function documents (a longer pattern is more specific; an exact path beats a prefix of the same length), and keep the existing `dir/`, `dir/*`, `dir/**` and exact forms byte-for-byte in behaviour. Add cases to plugins/pipeline-core/lib/critic-split.test.mjs: a wildcard module owns `lib/critic-a.mjs` and not `lib/other.mjs`; when `lib/*` and `lib/critic-*` both match, the wildcard module wins.\n\n(2) plugins/pipeline-core/lib/architecture-fitness-core.mjs, `evaluateSizeBudgets` (about lines 386 to 393): a last-segment wildcard pattern is silently skipped today, so its files are never size-measured. List the directory part of such a pattern and keep the files `pathMatchesPattern` accepts. Add a case to plugins/pipeline-core/scripts/architecture-fitness.test.mjs that sees an over-budget file owned only through a wildcard pattern.\n\n(3) plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs, `evaluateContractPresenceFreshness` (about lines 222 to 237): a wildcard entry in `publicContracts` reports `missing-contract` today. Treat it as a glob: present when at least one file matches. Add one case for present and one for absent to the same fitness test file.\n\n(4) plugins/pipeline-core/scripts/slice-queue.mjs, the add-time serial-depth refusal (about lines 504 to 516): compute the depth before and after the new slice the way the library's validator does, leaving out slices that are already terminal (done or cancelled). Find how `validate` and `wave` learn which slices are terminal (lib/slice-queue.mjs around line 626, and the readers it calls) and reuse that; do not add a state field. Add a case to plugins/pipeline-core/scripts/slice-queue.test.mjs: a queue whose first three chained slices are done accepts a fourth chained slice under the default cap, and the same queue with nothing done refuses it.",
+  "criterion": "AC-239",
+  "clone": "scratch/agent-out/c69-i1",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: guard-adjacent library code (Critic split, fitness, slice queue) where a matcher change can silently widen or narrow ownership",
+  "write": [
+    "plugins/pipeline-core/lib/critic-split.mjs",
+    "plugins/pipeline-core/lib/critic-split.test.mjs",
+    "plugins/pipeline-core/lib/architecture-fitness-core.mjs",
+    "plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs",
+    "plugins/pipeline-core/scripts/architecture-fitness.test.mjs",
+    "plugins/pipeline-core/scripts/slice-queue.mjs",
+    "plugins/pipeline-core/scripts/slice-queue.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c68-d14-module-split-and-production-ratchet.notes.md (read only, item 3)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c68-d17-slice-bundling-and-serial-depth.notes.md (read only, partial item 5)",
+    "plugins/pipeline-core/lib/architecture-module-inventory.mjs (read only; pathMatchesPattern and resolveModuleForPath)",
+    "plugins/pipeline-core/lib/slice-queue.mjs (read only; sliceSerialDepth and the SQ-SERIAL-DEPTH warning)"
+  ],
+  "facts": [
+    "Your clone starts at the repository HEAD after candidate 68 was applied, stamped and installed.",
+    "One other dispatch (C69 R1) runs at the same time in its own clone and writes only CHANGELOG.md and the release notes draft, none of your files.",
+    "A Full Verify runs on this machine at the same time; a red that appears only under load is re-run alone before it counts.",
+    "Every production file stays at or below 1000 lines; the four production files are between 617 and 735 lines today.",
+    "critic-split.mjs and the slice-queue script may be kernel or protected paths: run lib/guard-maintenance-window-kernel-closure.test.mjs after your last edit and keep it green; add no new cross-module import that bypasses a module contract (run the clone's own scripts/architecture-boundary-check.mjs with --root set to the clone; it must report 0 findings).",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope and mark that item partial in the notes table with the exact file, line and change it needs.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c69-i1 plugins/pipeline-core/lib/critic-split.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c69-i1 plugins/pipeline-core/scripts/architecture-fitness.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c69-i1 plugins/pipeline-core/scripts/slice-queue.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c69-i1 plugins/pipeline-core/lib/slice-queue.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c69-i1 plugins/pipeline-core/lib/critic-lifecycle-admission.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c69-i1 plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs"
+  ],
+  "forbidden": [
+    "Never write a second path matcher: every wildcard decision goes through pathMatchesPattern.",
+    "Never change which files an existing non-wildcard pattern owns, and never turn the serial-depth warning into a refusal outside add."
+  ],
+  "stops": [
+    "The terminal state of a slice cannot be read inside the add verb without a new state field or a new file read outside the queue's own readers: stop item 4, report the reader that is missing, and finish items 1 to 3."
+  ],
+  "budgetRationale": "four small, independent follow-ups, each with a focused test",
+  "estimatedToolCalls": 160
+}

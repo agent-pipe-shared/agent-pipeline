@@ -1,0 +1,39 @@
+{
+  "id": "C69-I2-DOC-RECONCILIATION-MAXBUFFER",
+  "wave": "c69",
+  "slug": "i2-doc-reconciliation-maxbuffer",
+  "title": "C69 I2: the doc reconciliation check runs over a whole release range instead of dying on git output above 1 MiB",
+  "goal": "Measured 2026-11-28 on the WSL PC, for the 0.7.0 release step that runs the doc reconciliation check against the final candidate: `node harness/scripts/check-doc-reconciliation.mjs --base <v0.6.3 commit> --candidate HEAD` exits 2 with `GIT-DIFF-ERROR ... git diff --name-only failed: git exited null`. The range changes 14945 files. `gitDiffNameOnly` (harness/scripts/check-doc-reconciliation.mjs, about line 417) calls spawnSync without `maxBuffer`, so its output passes Node's 1 MiB default, the call dies with ENOBUFS and status null, and the message hides the cause. The same file already carries a 256 MiB bound for `git ls-files` (about line 425) with a comment naming this exact failure. This is the same class of defect as the osv-scanner ENOBUFS fix of candidate 67E (SEM-B / OSV-B).\n\nBuild the following three items.\n\n(1) Give every spawnSync call in check-doc-reconciliation.mjs whose output grows with the repository or the range the same explicit bound as the `ls-files` call: at least `git diff --name-only` (gitDiffNameOnly), `git ls-tree -r --name-only` (gitLsTreeFiles) and `git show --name-only` of a record commit. Keep one shared constant for the bound rather than repeating the literal.\n\n(2) When a git call fails with a spawn error (for example ENOBUFS) and no exit status, the message names that error code instead of `git exited null`, for every helper in the file that builds such a message.\n\n(3) Tests in harness/scripts/check-doc-reconciliation.test.mjs:\n- a range whose `git diff --name-only` output is above 1 MiB is read in full. Build it in a throwaway fixture repository with many files that have long names; keep the fixture small on disk (empty files are enough) and bound its runtime.\n- that case fails without the fix: record the RED run in the notes.\n- a unit case for the spawn-error message, through an injected or stubbed spawn result if the file has a seam; if it has none, cover the message through the same large-output fixture with the bound forced low, or mark the case partial.\n\nAlso, read-only: list every other spawnSync or execFileSync call under harness/scripts and plugins/pipeline-core/scripts and plugins/pipeline-core/lib whose stdout grows with the repository size and has no maxBuffer. Put that list in the notes (file, line, command). Change none of them.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c69-i2",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: a clearly briefed bound fix with one test fixture, the cause is measured",
+  "write": [
+    "harness/scripts/check-doc-reconciliation.mjs",
+    "harness/scripts/check-doc-reconciliation.test.mjs"
+  ],
+  "context": [
+    "plugins/pipeline-core/security-adapters/osv-scanner.mjs (read only; the candidate 67E bound and its comment)",
+    "docs/doc-reconciliation.md (read only; what the check enforces)"
+  ],
+  "facts": [
+    "Your clone starts at the repository HEAD after candidate 68 was applied, stamped and installed.",
+    "Two other dispatches may run at the same time in their own clones; none writes your files.",
+    "A Full Verify runs on this machine at the same time; a red that appears only under load is re-run alone before it counts.",
+    "Every production file stays at or below 1000 lines; check-doc-reconciliation.mjs is at 650.",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope and mark that item partial in the notes table with the exact file, line and change it needs.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c69-i2 harness/scripts/check-doc-reconciliation.test.mjs"
+  ],
+  "forbidden": [
+    "Never widen what the check accepts: the bound changes how much output is read, not which findings are reported."
+  ],
+  "stops": [
+    "A test fixture above 1 MiB of name output cannot be built within a bounded runtime (more than about 20 seconds on its own): stop item 3's large case, report the measured size and time, and finish items 1 and 2 with the unit case."
+  ],
+  "budgetRationale": "one bound fix in one file plus one fixture test and a read-only listing",
+  "estimatedToolCalls": 90
+}
