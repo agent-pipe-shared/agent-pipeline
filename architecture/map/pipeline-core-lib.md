@@ -63,6 +63,7 @@ publicContracts:
   - plugins/pipeline-core/lib/model-role-host-store.mjs
   - plugins/pipeline-core/lib/model-role-dispatch.mjs
   - plugins/pipeline-core/lib/dispatch-record.mjs
+  - plugins/pipeline-core/lib/dispatch-record-liveness.mjs
   - plugins/pipeline-core/lib/critic-disposition-addendum.mjs
   - plugins/pipeline-core/lib/pipeline-commit.mjs
   - plugins/pipeline-core/lib/main-session-route.mjs

@@ -37,7 +37,7 @@ Accepted 2026-07-07 (PO plan approval "AP1 TUNING"). Basis: `.claude/plans/2026-
 
 ## Addendum 2026-11-28 (0.7.0 reconciliation)
 
-Four statements are stale. (1) The state file is `project/pipeline-state.json` (present in the tree), not `.claude/pipeline-state.json`; the CLI is `plugins/pipeline-core/scripts/pipeline-state.mjs` with the repository wrapper `harness/scripts/pipeline-state.mjs`. (2) `approve-push --by <name>` still records `forCommit`, but a push approval is now cleared by a signature or an attributed chat approval per ADR-0056 and ADR-0061 (`CLAUDE.md` push policy). (3) Plan artifacts live under `specs/<feature>/plans/` (ADR-0045 topology), not `.claude/plans/<feature>.md`. (4) The CLI refusal messages are English (ADR-0011), not German.
+Four statements are stale. (1) The state file is `project/pipeline-state.json` (present in the tree), not `.claude/pipeline-state.json`; the CLI is `plugins/pipeline-core/scripts/pipeline-state.mjs` (this source repository also carries a thin wrapper for it). (2) `approve-push --by <name>` still records `forCommit`, but a push approval is now cleared by a signature or an attributed chat approval per ADR-0056 and ADR-0061 (`CLAUDE.md` push policy). (3) Plan artifacts live under `specs/<feature>/plans/` (ADR-0045 topology), not `.claude/plans/<feature>.md`. (4) The CLI refusal messages are English (ADR-0011), not German.
 
 <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
 
