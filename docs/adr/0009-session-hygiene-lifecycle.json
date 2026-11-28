@@ -3,7 +3,7 @@
   "id": "ADR-0009",
   "title": "Session Hygiene and Session Lifecycle",
   "status": "accepted",
-  "digest": "a976536902b969b6a3b154fc4f69577f12feaf98014e002fdcf64a13ef208c07",
+  "digest": "a4a92051064b52cbf1786f8e68fd99be27a66f1b1f71d7b5cf82980915123722",
   "scope": "module",
   "moduleIds": [
     "governance",
