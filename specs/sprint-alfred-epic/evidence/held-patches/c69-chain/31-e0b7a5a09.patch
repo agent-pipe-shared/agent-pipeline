@@ -1,0 +1,30 @@
+diff --git a/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs b/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
+index d03e186e97e12dd4a7c304144a3d83be29210a04..f6c11f6a2178de0b6705fb5565a583e7ba0d85ee 100644
+--- a/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
++++ b/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
+@@ -57,8 +57,17 @@ function enrollFixture(dir) {
+   assert.equal(controller.applyDecision(plan, {activate:true, planSha256:plan.planSha256}).state, 'active');
+ }
+ 
++// Every fixture directory this suite creates is recorded here and removed once in after();
++// PIPELINE_KEEP_TEST_HOMES=1 keeps them for diagnosis (docs/operating-tools.md).
++const FIXTURE_DIRS = [];
++after(() => {
++  if (process.env.PIPELINE_KEEP_TEST_HOMES === "1") return;
++  for (const fixtureDir of FIXTURE_DIRS) rmSync(fixtureDir, { recursive: true, force: true, maxRetries: 3 });
++});
++
+ function freshRepo(name) {
+   const dir = mkdtempSync(join(tmpdir(), `commit-msg-hook-${name}-`));
++  FIXTURE_DIRS.push(dir);
+   const git = (...args) => spawnSync("git", args, { cwd: dir, encoding: "utf8", timeout: 20_000 });
+   assert.equal(git("init", "-q", "-b", "main").status, 0);
+   assert.equal(git("config", "user.email", "fixture@example.invalid").status, 0);
+@@ -106,6 +115,7 @@ test("installed shim treats shell syntax, apostrophes, whitespace and newlines i
+     tmpdir(),
+     "commit-msg path ' $(touch${IFS}SHIM_SENTINEL) `touch${IFS}BACKTICK_SENTINEL` $SHIM_EXPANSION line\nnext-",
+   ));
++  FIXTURE_DIRS.push(dir);
+   const git = (...args) => spawnSync("git", args, {
+     cwd: dir,
+     encoding: "utf8",
