@@ -2257,6 +2257,29 @@ function n33bRequiredRecord(root, taskId, commitSha) {
   const record = { schema: "pipeline.dispatch-record.v3", taskId, agentType: "default", model: "gpt-5.6-luna", effort: "medium", rulesetSha: "b7797309cf6abe175fd52b0a8749d82b43714ea0", dispatcher: "elephant", outcome: "completed", commits: [commitSha], candidateCommit: commitSha, resultSha256: "a".repeat(64), log: [{ phase: "implement", toolUseCount: 1 }], report: { text: "done", changedFiles: ["specs/spec.md"] }, criticRequired: { schema: "pipeline.critic-required-decision.v1", trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 2, riskClass: "high", riskFlag: true, diff: { mechanical: false, architecture: false, guardrails: true, security: false } }, appliedRow: "T1" } };
   writeFileSync(join(root, `evidence/dispatch-record-${taskId}.json`), `${JSON.stringify(record)}\n`);
 }
+// C68 D4 item 4 (F5, AC-142): `prepare-dispatch critic` proposed the task id of a closed predecessor feature, because every terminal authored delivery record of the project was a candidate.
+// The candidate task ids are limited to the reviewed range: a record whose candidate commit lies in base..candidate (or is the candidate itself), nothing at or before the base,
+// nothing off the candidate's history, nothing unresolvable.
+test("C68 F5: the proposed task ids are limited to the reviewed range; a closed predecessor, an unrelated commit and an unresolvable one are never candidates", () => {
+  const fx = fixture();
+  try {
+    writeFileSync(join(fx.root, "specs", "next.md"), "next\n");
+    const next = commit(fx.root, "next");
+    const side = git(fx.root, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit-tree", git(fx.root, ["rev-parse", `${next}^{tree}`]), "-m", "side"]);
+    n33bRequiredRecord(fx.root, "F5-EXACT", next);
+    n33bRequiredRecord(fx.root, "F5-IN-RANGE", fx.candidate);
+    n33bRequiredRecord(fx.root, "F5-PREDECESSOR", fx.base);
+    n33bRequiredRecord(fx.root, "F5-UNRELATED", side);
+    n33bRequiredRecord(fx.root, "F5-UNRESOLVABLE", "f".repeat(40));
+    assert.equal(typeof preflightModule.reviewAdmissionTaskIds, "function", "the resolver is exported for the pin");
+    const found = preflightModule.reviewAdmissionTaskIds({ root: fx.root, baseCommit: fx.base, candidateCommit: next, given: "F5-EXACT" });
+    assert.deepEqual(found.considered, ["F5-EXACT", "F5-IN-RANGE"]);
+    // The same records seen from a review whose base is the in-range commit: that commit is now at the base, so it is a predecessor too.
+    const later = preflightModule.reviewAdmissionTaskIds({ root: fx.root, baseCommit: fx.candidate, candidateCommit: next, given: "F5-EXACT" });
+    assert.deepEqual(later.considered, ["F5-EXACT"]);
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
 test("N33B the ready result lists the Critic-required records of the reviewed range without covering evidence, with the next command; a record outside the range is not listed; the library result is unchanged", () => {
   const fx = fixture();
   try {

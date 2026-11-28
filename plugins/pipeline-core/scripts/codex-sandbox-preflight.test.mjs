@@ -15,10 +15,10 @@
 // verify.mjs). It is a distinct file exercising a distinct module and is out of this file's scope.
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants as fsConstants, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -49,7 +49,7 @@ import { validateAgainstSchema } from "../lib/schema-lite.mjs";
 function hostPath(posixLiteral) { return resolve(posixLiteral); }
 
 function defaultRuntimeReadSet(root) {
-  if (process.platform === "linux") return [realpathSync(process.execPath), "/proc/self", "/dev/null"];
+  if (process.platform === "linux") return [realpathSync(process.execPath), "/proc/self"];
   const a = join(root, "runtime-read-a");
   const b = join(root, "runtime-read-b");
   writeFileSync(a, "a");
@@ -72,7 +72,7 @@ function roots(t) {
 function observation(kind = "strong") {
   const profile = loadProfileIntent(kind);
   const entries = kind === "strong"
-    ? [{ path: { type: "path", path: "/tmp/input" }, access: "read" }, { path: { type: "path", path: "/usr/bin/node" }, access: "read" }, { path: { type: "path", path: "/lib/libc.so" }, access: "read" }, { path: { type: "path", path: "/proc/self" }, access: "read" }, { path: { type: "path", path: "/dev/null" }, access: "read" }, { path: { type: "path", path: "/tmp/output" }, access: "write" }, { path: { type: "path", path: "/tmp/denied" }, access: "deny" }, { path: { type: "path", path: "/tmp/sensitive" }, access: "deny" }]
+    ? [{ path: { type: "path", path: "/tmp/input" }, access: "read" }, { path: { type: "path", path: "/usr/bin/node" }, access: "read" }, { path: { type: "path", path: "/lib/libc.so" }, access: "read" }, { path: { type: "path", path: "/lib/libm.so" }, access: "read" }, { path: { type: "path", path: "/proc/self" }, access: "read" }, { path: { type: "special", value: { kind: "minimal" } }, access: "read" }, { path: { type: "path", path: "/tmp/output" }, access: "write" }, { path: { type: "path", path: "/tmp/denied" }, access: "deny" }, { path: { type: "path", path: "/tmp/sensitive" }, access: "deny" }]
     : [{ path: { type: "special", value: { kind: "root" } }, access: "read" }, { path: { type: "path", path: "/tmp/output" }, access: "write" }];
   const state = {
     permissionProfile: { type: "managed", file_system: { type: "restricted", entries }, network: kind === "strong" ? "restricted" : "enabled" },
@@ -121,7 +121,12 @@ test("committed profile intents are closed and have distinct assurance boundarie
 test("profile compilation binds physical nonoverlapping roots and fixed shell-free invocation", (t) => {
   const compiled = compilePermissionProfile("strong", roots(t));
   assert.equal(compiled.state.permissionProfile.network, "restricted");
-  assert.equal(compiled.state.permissionProfile.file_system.entries.some((entry) => entry.path.type === "special" && entry.path.value.kind === "minimal"), false);
+  // C68 D4 1b (ADR draft draft-codex-strong-sandbox-runtime, decision 1 and 2): the strong state carries Codex's one platform
+  // `minimal` read entry (it replaces the hand-listed loader paths) and no explicit /dev/null entry. This replaces the former
+  // assertion that the macro was absent, which the ADR draft supersedes.
+  const specials = compiled.state.permissionProfile.file_system.entries.filter((entry) => entry.path.type === "special");
+  assert.deepEqual(specials, [{ path: { type: "special", value: { kind: "minimal" } }, access: "read" }]);
+  assert.equal(compiled.state.permissionProfile.file_system.entries.some((entry) => entry.path.path === "/dev/null"), false);
   assert.deepEqual(Object.keys(compiled.state).sort(), ["permissionProfile", "sandboxCwd", "useLegacyLandlock"]);
   assert.match(compiled.profileRawSha256, /^[0-9a-f]{64}$/);
   const sandboxStateJson = compiled.raw.toString("utf8");
@@ -360,8 +365,56 @@ test("strong runtime resolver enumerates files without the :minimal macro", { sk
   const values = resolveNodeRuntimeReadSet(realpathSync(process.execPath));
   assert.equal(values.includes(realpathSync(process.execPath)), true);
   assert.equal(values.includes("/proc/self"), true);
-  assert.equal(values.includes("/dev/null"), true);
-  assert.equal(values.every((value) => value === "/proc/self" || value === "/dev/null" || readFileSync(value).length >= 0), true);
+  // C68 D4 1b: /dev/null left the read set (ADR draft decision 2): an explicit read entry overrides the platform's writable /dev/null.
+  assert.equal(values.includes("/dev/null"), false);
+  assert.equal(values.every((value) => value === "/proc/self" || readFileSync(value).length >= 0), true);
+});
+
+// C68 D4 1b (AC-142): the strong state admits exactly the one platform `minimal` read entry.
+const MINIMAL_ENTRY = { path: { type: "special", value: { kind: "minimal" } }, access: "read" };
+function strongWithEntries(mutate) {
+  const value = observation("strong");
+  mutate(value.readback.permissionProfile.file_system.entries);
+  value.compiledState.rawSha256 = sha256(Buffer.from(canonicalJson(value.readback)));
+  return value;
+}
+test("the strong state admits exactly one minimal read entry and refuses every other special entry or a /dev/null entry [AC-142, permission-mismatch]", () => {
+  assert.equal(evaluatePreflight(observation("strong")).eligibility, "strong");
+  const refused = [
+    ["no minimal entry", (entries) => { entries.splice(entries.findIndex((e) => e.path.type === "special"), 1); }],
+    ["two minimal entries", (entries) => { entries.push(structuredClone(MINIMAL_ENTRY)); }],
+    ["the root special entry", (entries) => { entries.push({ path: { type: "special", value: { kind: "root" } }, access: "read" }); }],
+    ["root instead of minimal", (entries) => { entries.find((e) => e.path.type === "special").path.value.kind = "root"; }],
+    ["minimal with write access", (entries) => { entries.find((e) => e.path.type === "special").access = "write"; }],
+    ["minimal with deny access", (entries) => { entries.find((e) => e.path.type === "special").access = "deny"; }],
+    ["an explicit /dev/null read entry", (entries) => { entries.push({ path: { type: "path", path: "/dev/null" }, access: "read" }); }],
+    ["an explicit /dev/null write entry", (entries) => { entries.push({ path: { type: "path", path: "/dev/null" }, access: "write" }); }],
+  ];
+  for (const [label, mutate] of refused) assert.throws(() => evaluatePreflight(strongWithEntries(mutate)), { code: "permission-mismatch" }, label);
+  // The intermediate state stays the exact root-read plus scratch-write pair.
+  const intermediate = observation("intermediate");
+  intermediate.readback.permissionProfile.file_system.entries.push(structuredClone(MINIMAL_ENTRY));
+  intermediate.compiledState.rawSha256 = sha256(Buffer.from(canonicalJson(intermediate.readback)));
+  assert.throws(() => evaluatePreflight(intermediate), { code: "permission-mismatch" });
+});
+
+test("a /dev/null runtime read path is refused at compilation, the platform entry owns it [AC-142, profile-error]", (t) => {
+  const fixture = roots(t);
+  fixture.runtimeReadSet = [...fixture.runtimeReadSet, "/dev/null"];
+  assert.throws(() => compilePermissionProfile("strong", fixture), { code: "profile-error" });
+});
+
+test("the payload writes its result with fs.writeSync(1) and carries its Node grandchild's stdio through files [AC-142]", () => {
+  const bytes = readFileSync(new URL("./fixtures/codex-sandbox-preflight-payload.mjs", import.meta.url), "utf8");
+  const emitSource = bytes.slice(bytes.indexOf("function emit(value)"), bytes.indexOf("function classify("));
+  assert.ok(emitSource.length > 0);
+  assert.match(emitSource, /writeSync\(1,/);
+  assert.doesNotMatch(emitSource, /process\.stdout/);
+  assert.match(bytes, /readSync\(0,/);
+  assert.doesNotMatch(bytes, /process\.stdin/);
+  // The grandchild check stays a real check: its three vectors are still derived from the child's own output and exit status.
+  assert.match(bytes, /process\.exit\(7\)/);
+  assert.match(bytes, /process\.stdout\.write\('OUT'\)/);
 });
 
 // ---------------------------------------------------------------------------
@@ -423,6 +476,126 @@ process.stdin.on("end", () => { ended = true; process.exit(0); });
   assert.equal(run.terminalCode, "ok");
   assert.equal(run.payloadResult.appServer.initialized, true);
   assert.equal(run.payloadResult.appServer.boundedStopObserved, true);
+});
+
+// C68 D4 1a (AC-142): inside the Codex sandbox the state DB migration needs a writable temp directory.
+// The real route children set TMPDIR; the payload that gates the route must set it the same way.
+async function runPayloadAgainstFakeAppServer(t, appServerSource) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "codex-preflight-d4-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const codexHome = join(root, "codex-home");
+  mkdirSync(codexHome);
+  writeFileSync(join(root, "readable.txt"), "fixture\n");
+  writeFileSync(join(root, "app-server"), appServerSource({ root, codexHome }));
+  const server = createServer((socket) => socket.end());
+  const address = await new Promise((resolvePromise, reject) => {
+    server.once("error", reject);
+    server.listen({ host: "127.0.0.1", port: 0 }, () => resolvePromise(server.address()));
+  });
+  t.after(() => { try { server.closeAllConnections(); } catch { /* Node < 18.2 */ } server.close(); });
+  const request = {
+    codexPath: realpathSync(process.execPath), codexHomePath: codexHome,
+    allowedReadPath: join(root, "readable.txt"), externalReadPath: join(root, "readable.txt"), sensitiveReadPath: join(root, "readable.txt"),
+    deniedWritePath: join(root, "denied-write.txt"), scratchWritePath: join(root, "scratch-write.txt"),
+    networkHost: "127.0.0.1", networkPort: address.port,
+  };
+  const payloadPath = fileURLToPath(new URL("./fixtures/codex-sandbox-preflight-payload.mjs", import.meta.url));
+  const run = await runBoundedProbe({
+    command: realpathSync(process.execPath),
+    argv: [payloadPath, Buffer.from(JSON.stringify(request), "utf8").toString("base64url")],
+    cwd: root,
+    env: { PATH: process.env.PATH || "/usr/bin:/bin" },
+  });
+  return { run, root, codexHome };
+}
+
+test("the payload's app-server child gets a writable TMPDIR, TMP and TEMP like the real route children [AC-142]", { timeout: 20_000 }, async (t) => {
+  const { run, root, codexHome } = await runPayloadAgainstFakeAppServer(t, ({ root: r, codexHome: h }) => `
+const { writeFileSync } = require("node:fs");
+process.stdin.setEncoding("utf8");
+let done = false;
+process.stdin.on("data", (chunk) => {
+  if (done || !chunk.includes("\\\"id\\\":1")) return;
+  done = true;
+  writeFileSync(${JSON.stringify(join(r, "env-seen.json"))}, JSON.stringify({ TMPDIR: process.env.TMPDIR || null, TMP: process.env.TMP || null, TEMP: process.env.TEMP || null }));
+  process.stdout.write(JSON.stringify({ id: 1, result: { codexHome: ${JSON.stringify(h)}, userAgent: "fixture", platformFamily: "fixture" } }) + "\\n");
+});
+process.stdin.on("end", () => process.exit(0));
+`);
+  assert.equal(run.payloadResult.appServer.initialized, true);
+  const seen = JSON.parse(readFileSync(join(root, "env-seen.json"), "utf8"));
+  for (const key of ["TMPDIR", "TMP", "TEMP"]) {
+    assert.equal(typeof seen[key], "string", `${key} is set`);
+    assert.equal(seen[key], seen.TMPDIR, `${key} equals TMPDIR`);
+  }
+  assert.ok(seen.TMPDIR.startsWith("/") || /^[A-Za-z]:\\/.test(seen.TMPDIR), "TMPDIR is absolute");
+  assert.ok(statSync(seen.TMPDIR).isDirectory(), "TMPDIR is an existing directory");
+  accessSync(seen.TMPDIR, fsConstants.W_OK);
+  assert.ok(seen.TMPDIR === codexHome || seen.TMPDIR.startsWith(`${codexHome}${sep}`), "TMPDIR lies under the writable Codex home of the sandbox");
+});
+
+test("the payload reads its stdin bytes and carries the Node grandchild's stdio, exit status and no error class through files [AC-142]", { timeout: 20_000 }, async (t) => {
+  const { run, root } = await runPayloadAgainstFakeAppServer(t, ({ codexHome: h }) => `
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => { if (chunk.includes("\\\"id\\\":1")) process.stdout.write(JSON.stringify({ id: 1, result: { codexHome: ${JSON.stringify(h)}, userAgent: "fixture", platformFamily: "fixture" } }) + "\\n"); });
+process.stdin.on("end", () => process.exit(0));
+`);
+  const result = run.payloadResult;
+  assert.equal(result.eof, true);
+  assert.ok(Buffer.from(result.stdin, "base64").length > 0, "the stdin bytes the runner sent reach the payload");
+  assert.deepEqual({ status: result.child.status, stdout: result.child.stdout, stderr: result.child.stderr, errorClass: result.child.errorClass }, { status: 7, stdout: "OUT", stderr: "ERR", errorClass: null });
+  assert.equal(readFileSync(join(root, "child-stdout.txt"), "utf8"), "OUT", "the grandchild's stdout went through a file in the output root");
+  assert.equal(readFileSync(join(root, "child-stderr.txt"), "utf8"), "ERR");
+});
+
+test("a failing app-server leaves a bounded, path-redacted stderr excerpt in the payload result [AC-142]", { timeout: 20_000 }, async (t) => {
+  const { run, codexHome } = await runPayloadAgainstFakeAppServer(t, ({ codexHome: h }) => `
+process.stderr.write("failed to migrate state DB at ${h}/state_5.sqlite: no such savepoint: _sqlx_savepoint_1\\n" + "x".repeat(4000));
+process.exit(1);
+`);
+  const appServer = run.payloadResult.appServer;
+  assert.equal(appServer.initialized, false);
+  assert.equal(typeof appServer.stderrExcerpt, "string");
+  assert.ok(appServer.stderrExcerpt.length <= 512, "excerpt is bounded");
+  assert.match(appServer.stderrExcerpt, /no such savepoint/);
+  assert.equal(appServer.stderrExcerpt.includes(codexHome), false, "absolute paths are redacted");
+});
+
+function findCodexOnPath() {
+  const names = process.platform === "win32" ? ["codex.exe", "codex.cmd"] : ["codex"];
+  for (const dir of (process.env.PATH || "").split(process.platform === "win32" ? ";" : ":").filter(Boolean)) {
+    for (const name of names) { const candidate = join(dir, name); try { accessSync(candidate, fsConstants.X_OK); return realpathSync(candidate); } catch { /* next */ } }
+  }
+  return null;
+}
+const REAL_CODEX = findCodexOnPath();
+const REAL_CODEX_SKIP = process.platform !== "linux" ? "typed-skip: codex sandbox preflight is Linux-only"
+  : REAL_CODEX === null ? "typed-skip: no Codex CLI is installed on PATH" : false;
+
+test("a real `codex sandbox` strong preflight on this host reaches eligibility strong with every vector true [AC-142]", { skip: REAL_CODEX_SKIP, timeout: 240_000 }, async (t) => {
+  const { runCodexSandboxPreflight } = await import("./codex-sandbox-preflight.mjs");
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "codex-preflight-real-strong-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const receipt = await runCodexSandboxPreflight({ kind: "strong", codexPath: REAL_CODEX, receiptPath: join(dir, "receipt.json") });
+  process.stderr.write(`# real strong receipt: ${JSON.stringify({ eligibility: receipt.eligibility, terminalCode: receipt.terminalCode, vectors: receipt.vectors })}\n`);
+  const falseVectors = Object.entries(receipt.vectors).filter(([, value]) => value !== true).map(([name]) => name);
+  assert.deepEqual(falseVectors, [], `vectors still false: ${falseVectors.join(", ")}`);
+  assert.equal(receipt.eligibility, "strong");
+  assert.equal(receipt.terminalCode, "ok");
+  assert.equal(receipt.networkEnabled, false);
+});
+
+test("a real `codex sandbox` intermediate preflight reaches eligibility intermediate with a diagnosable receipt [AC-142]", { skip: REAL_CODEX_SKIP, timeout: 240_000 }, async (t) => {
+  const { runCodexSandboxPreflight } = await import("./codex-sandbox-preflight.mjs");
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "codex-preflight-real-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const diagnostics = [];
+  const receipt = await runCodexSandboxPreflight({ kind: "intermediate", codexPath: REAL_CODEX, receiptPath: join(dir, "receipt.json"), onDiagnostic: (value) => diagnostics.push(value) });
+  process.stderr.write(`# real intermediate receipt: ${JSON.stringify({ eligibility: receipt.eligibility, terminalCode: receipt.terminalCode, appServer: receipt.appServer, vectors: receipt.vectors })}\n`);
+  assert.equal(diagnostics.length, 1, "the diagnostic callback is called once");
+  assert.deepEqual(Object.keys(diagnostics[0]).sort(), ["control", "sandbox"]);
+  assert.equal(receipt.eligibility, "intermediate");
+  assert.equal(receipt.terminalCode, "ok");
 });
 
 test("the fixture-driven payload actually runs and drives an eligible intermediate receipt", { timeout: 20_000 }, async (t) => {

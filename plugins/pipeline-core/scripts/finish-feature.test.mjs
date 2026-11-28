@@ -2993,6 +2993,77 @@ test("C55: detectMissingProjectAdrs and closed-local surface a non-blocking noti
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+// C68 D6 (A20 rest): a candidate Verify that failed with the transient Windows read code WIN-AUTH-OPEN is rerun once, bounded, and the rerun is recorded;
+// any other failure, and a second WIN-AUTH-OPEN, stay ONESHOT-VERIFY-RED at once.
+const producerCalls = (f, outputs) => {
+  let calls = 0;
+  const runner = (executable, argv) => {
+    if (argv[0]?.endsWith("verify-evidence-producer.mjs")) { calls += 1; if (calls <= outputs.length) return { status: 1, stdout: "", stderr: outputs[calls - 1] }; }
+    return f.runner(executable, argv);
+  };
+  return { runner, calls: () => calls };
+};
+const TRANSIENT_OPEN = "verify-evidence-producer: WIN-AUTH-OPEN: the private authority file could not be opened";
+
+test("C68 D6: a candidate Verify that failed once with WIN-AUTH-OPEN is rerun once and the rerun is recorded; the close goes on", () => {
+  const f = oneShotFixture({ acceptance: false });
+  try {
+    const flaky = producerCalls(f, [TRANSIENT_OPEN]);
+    const result = oneShotClose(f.input, { runCommand: flaky.runner });
+    assert.equal(flaky.calls(), 2, "one rerun");
+    assert.notEqual(result.stop?.code, "ONESHOT-VERIFY-RED", JSON.stringify(result).slice(0, 400));
+    assert.equal(result.verify?.rerun, "WIN-AUTH-OPEN", "the rerun is recorded in the Verify report the stop carries");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C68 D6: a second WIN-AUTH-OPEN, or any other failed exit, is ONESHOT-VERIFY-RED without another rerun", () => {
+  for (const outputs of [[TRANSIENT_OPEN, TRANSIENT_OPEN], ["verify-evidence-producer: VEP-VERIFY-FAILED: a suite is red"]]) {
+    const f = oneShotFixture({ acceptance: false });
+    try {
+      const flaky = producerCalls(f, outputs);
+      const stopped = oneShotClose(f.input, { runCommand: flaky.runner });
+      assert.equal(stopped.stop?.code, "ONESHOT-VERIFY-RED", JSON.stringify(stopped).slice(0, 300));
+      assert.equal(flaky.calls(), outputs.length === 2 ? 2 : 1, outputs[0]);
+      assert.equal(stopped.verify?.rerun, outputs.length === 2 ? "WIN-AUTH-OPEN" : undefined, "the stop after the rerun says the rerun happened; a plain red carries no rerun");
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  }
+});
+
+test("C68 D6: a close in a project whose own .gitignore lacks /evidence/ names the line to add; the line, or no .gitignore at all, leaves it out", async () => {
+  const { f } = await closedLocalBundleFixture({ bundle: false });
+  try {
+    assert.equal(oneShotClose(f.resumed, { runCommand: f.runner }).evidenceIgnoreGap, undefined, "no .gitignore: onboarding seeds one, nothing to name");
+    writeFileSync(join(f.root, ".gitignore"), "node_modules/\n");
+    const gap = oneShotClose(f.resumed, { runCommand: f.runner });
+    assert.equal(gap.status, "closed-local");
+    assert.equal(gap.evidenceIgnoreGap?.code, "PROJECT-IGNORE-EVIDENCE-MISSING");
+    assert.equal(gap.evidenceIgnoreGap?.line, "/evidence/");
+    assert.match(gap.message, /\/evidence\//u);
+    assert.match(gap.message, /\.gitignore/u);
+    writeFileSync(join(f.root, ".gitignore"), "node_modules/\r\n/evidence/\r\n");
+    assert.equal(oneShotClose(f.resumed, { runCommand: f.runner }).evidenceIgnoreGap, undefined, "the line is present (CRLF tolerated)");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C68 D6: the close reports an untriaged medium DOM-sink finding as an open item with its id and recording command; a receipt, or no such finding, leaves it out", async () => {
+  const { securityFindingId, recordTriageReceipt } = await import("../lib/security-triage-receipt.mjs");
+  const { f } = await closedLocalBundleFixture({ bundle: false });
+  try {
+    assert.equal(oneShotClose(f.resumed, { runCommand: f.runner }).securityTriageOpen, undefined, "no scan evidence: nothing to triage");
+    const finding = { tool: "semgrep", severity: "medium", rule: "pipeline-default-dom-injection-sink", path: "src/view.js", line: 12, msg: "innerHTML sink" };
+    mkdirSync(join(f.root, "evidence"), { recursive: true });
+    writeFileSync(join(f.root, "evidence", "security-latest.json"), `${JSON.stringify({ schema: "pipeline.security-evidence.v1", findings: [finding], scanners: [] })}\n`);
+    const open = oneShotClose(f.resumed, { runCommand: f.runner });
+    assert.equal(open.status, "closed-local", "the open item never blocks the close");
+    assert.equal(open.securityTriageOpen.length, 1);
+    assert.ok(open.securityTriageOpen[0].includes(securityFindingId(finding)));
+    assert.match(open.message, /Untriaged medium security finding/u);
+    assert.match(open.message, /--record-triage/u);
+    recordTriageReceipt({ root: f.root, findingId: securityFindingId(finding), decision: "fixed", reason: "replaced by textContent" });
+    assert.equal(oneShotClose(f.resumed, { runCommand: f.runner }).securityTriageOpen, undefined);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 test("C66-CM F17: a local-only close with no remote says no-remote-yet and what to do next; a remote or another mode leaves it out", () => {
   const f = closedLocalFixture();
   try {

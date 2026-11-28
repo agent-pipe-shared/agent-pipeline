@@ -122,10 +122,13 @@ function readAsideBinding(commonDir, dispatchId) {
  * six hours with no stop outcome, stop failure or dispatch record). A child whose latest stop outcome is a budget checkpoint awaits a decision and
  * executes nothing, so it does not count: two checkpointed slices must stay landable one after the other.
  */
-function otherRunningDispatches(root, commonDir, pendings, own) {
+function otherRunningDispatches(root, commonDir, pendings, own, ownScope = null) {
   const ids = [];
   for (const entry of runningGoldfishDispatches({ root })) {
     if (entry.dispatchId === own) continue;
+    // C68 D5 (R2/X5): a running dispatch whose reserved scope (allowed, check and dependency paths) is disjoint from the landing's own paths does not block
+    // it: its own host commit accepts a HEAD advance that touches none of its paths. An unknown own scope keeps the refusal.
+    if (ownScope !== null && ownScope.length > 0 && !entry.scope.some((reserved) => ownScope.some((path) => scopesTouch(reserved, path)))) continue;
     const createdAtMs = Math.max(...pendings.filter((p) => p.dispatchId === entry.dispatchId).map((p) => p.createdAtMs), 0);
     const stopped = createdAtMs > 0 ? readNativeGoldfishStopOutcome({ commonDir, dispatchId: entry.dispatchId, after: new Date(createdAtMs).toISOString() }) : null;
     if (stopped?.status !== "checkpoint-recorded") ids.push(entry.dispatchId);
@@ -338,12 +341,12 @@ export function plan(options) {
   // C33-FR1 (T17 (1), T23 (3)): this recovery is a commit, it moves HEAD, and a write Goldfish that still runs then fails its own host commit with
   // native-concurrent-unowned-head. A landing that makes no commit (`landed`: already recovered, or only the record is left) disturbs nobody.
   if (source && dispatchId && landed === null) {
-    const running = otherRunningDispatches(root, commonDir, pendings, dispatchId);
+    const running = otherRunningDispatches(root, commonDir, pendings, dispatchId, [...allowed, ...paths]);
     if (running.length > 0) {
       const ids = running.join(", ");
       const waits = running.map((id) => hostCommitWaitCommand({ root, dispatchId: id, after: new Date().toISOString() })
         ?? `wait-host-commit.mjs --root <root> --dispatch ${id} --after <ISO time now>`).join(" ; ");
-      refusals.push(refuse("GHCR-OTHER-GOLDFISH-RUNNING", `write dispatch ${ids} still runs (no stop outcome, no stop failure, no dispatch record yet): this recovery commits and moves HEAD, and a running dispatch then fails its own host commit with native-concurrent-unowned-head (rule: no recovery commit while another write Goldfish runs)`,
+      refusals.push(refuse("GHCR-OTHER-GOLDFISH-RUNNING", `write dispatch ${ids} still runs (no stop outcome, no stop failure, no dispatch record yet): this recovery commits and moves HEAD, and a running dispatch then fails its own host commit with native-concurrent-unowned-head (rule: no recovery commit while another write Goldfish runs on the same paths)`,
         `wait for it to stop in this same turn: ${waits}; then plan again: ${commandLine("plan", root, options, dispatchId)}. A pending state that no stop ever ends leaves this reading after six hours`));
     }
   }

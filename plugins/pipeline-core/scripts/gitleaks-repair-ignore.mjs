@@ -285,9 +285,13 @@ export function parseArgv(argv) {
       continue;
     }
     if (typeof token !== "string" || !token.startsWith("--")) throw new Error("unexpected positional argument");
-    const key = token.slice(2);
-    if (!values.has(key) || Object.hasOwn(args, key)) throw new Error("unknown or duplicate selector");
-    const value = argv[++i];
+    // C68 D6 (R11): the refusal names the selector and what is accepted, and `--name=value` is the same selector as `--name value`.
+    const equals = token.indexOf("=");
+    const name = equals > 0 ? token.slice(0, equals) : token;
+    const key = name.slice(2);
+    if (!values.has(key)) throw new Error(`unknown selector ${name} (accepted: ${[...values].map((entry) => `--${entry}`).join(", ")}, and the actions --recompute, --prepare-gate, --approve-new)`);
+    if (Object.hasOwn(args, key)) throw new Error(`duplicate selector ${name}`);
+    const value = equals > 0 ? token.slice(equals + 1) : argv[++i];
     if (typeof value !== "string" || value.length === 0 || value.startsWith("--") || /[\x00-\x1f\x7f]/u.test(value)) throw new Error("missing or invalid selector value");
     if ((key === "column" || key === "old-line" || key === "line") && !/^[1-9][0-9]*$/u.test(value)) throw new Error("invalid positive integer selector");
     args[key] = value;

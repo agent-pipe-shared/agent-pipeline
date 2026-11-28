@@ -114,6 +114,18 @@ export function gitOrNull(root, args) {
   return String(result.stdout).trim();
 }
 
+/**
+ * C68 D4 (F5): whether a dispatch record's commit belongs to the reviewed range `baseCommit..candidateCommit` (the candidate itself included): an ancestor of the
+ * candidate that is neither the base nor an ancestor of it. A commit that cannot be resolved, or that is off the candidate's history, is outside; a closed predecessor
+ * feature's records lie at or before the base. Read-only Git observation; never throws.
+ */
+export function inReviewedRange(root, commit, baseCommit, candidateCommit) {
+  if (typeof commit !== "string" || !OID.test(commit)) return false;
+  if (commit === candidateCommit) return true;
+  const isAncestor = (older, newer) => gitOrNull(root, ["merge-base", "--is-ancestor", older, newer]) !== null;
+  return isAncestor(commit, candidateCommit) && !(typeof baseCommit === "string" && isAncestor(commit, baseCommit));
+}
+
 export function git(root, args) {
   const value = gitOrNull(root, args);
   if (value === null) fail("CDP-GIT", `Git observation failed for ${args[0]}.`);

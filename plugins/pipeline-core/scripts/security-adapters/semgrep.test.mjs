@@ -389,3 +389,17 @@ test("SEM-B (b): a real child writing a 3 MB JSON report through the default spa
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// C68 D6 (A14/X7): a medium finding of the DOM-injection-sink class stays below the block threshold (the threshold is untouched) and needs a triage receipt.
+test("C68 D6 a WARNING DOM-injection-sink result is a medium finding of the shipped rule and the one class that needs a triage receipt; the block threshold is untouched", async () => {
+  const { triageRequiredFindings } = await import("../../lib/security-triage-receipt.mjs");
+  const { resolveBlockOn } = await import("../security-scan-cli-support.mjs");
+  const dom = { ...semgrepResult("src/view.js"), check_id: "home.someone.plugins.pipeline-default-dom-injection-sink" };
+  const other = { ...semgrepResult("src/other.js"), check_id: "pipeline-default-some-other-rule" };
+  const result = await runFixture({ version: "1.172.0", results: [dom, other], errors: [], paths: { scanned: [] } });
+  assert.equal(result.status, "FINDINGS");
+  assert.deepEqual(result.findings.map((finding) => [finding.rule, finding.severity]), [["pipeline-default-dom-injection-sink", "medium"], ["pipeline-default-some-other-rule", "medium"]]);
+  assert.deepEqual(triageRequiredFindings(result.findings).map((finding) => finding.rule), ["pipeline-default-dom-injection-sink"]);
+  assert.deepEqual(triageRequiredFindings([{ ...result.findings[0], severity: "high" }, { ...result.findings[0], tool: "gitleaks" }]), [], "only a medium semgrep finding needs the receipt");
+  assert.deepEqual(resolveBlockOn(null), ["critical", "high"], "the block threshold does not change");
+});

@@ -77,7 +77,7 @@ export function validateProfileIntent(profile, expectedKind = null) {
   const kind = profile.id === "codex-critic-strong.v1" ? "strong" : profile.id === "codex-critic-intermediate.v1" ? "intermediate" : null;
   if (!kind || expectedKind && kind !== expectedKind) fail("profile-error", "profile ID/kind mismatch");
   const expected = kind === "strong" ? {
-    basePolicy: ":empty", networkEnabled: false, claims: [true, true, true], roots: [["$INPUT_ROOT", "$RUNTIME_READ_SET"], ["$OUTPUT_ROOT"], ["$DENIED_ROOTS", "$SENSITIVE_ROOTS"]],
+    basePolicy: ":empty", networkEnabled: false, claims: [true, true, true], roots: [["$INPUT_ROOT", "$PLATFORM_MINIMAL", "$RUNTIME_READ_SET"], ["$OUTPUT_ROOT"], ["$DENIED_ROOTS", "$SENSITIVE_ROOTS"]],
   } : {
     basePolicy: ":read-only", networkEnabled: true, claims: [false, true, false], roots: [["$HOST_READABLE"], ["$COORDINATOR_SCRATCH_ROOT"], []],
   };
@@ -136,6 +136,8 @@ export function compilePermissionProfile(kind, roots) {
   const inputRoot = physicalDirectory(roots.inputRoot, "inputRoot");
   const outputRoot = physicalDirectory(roots.outputRoot, "outputRoot");
   const runtimeReadSet = uniqueRuntimePaths(roots.runtimeReadSet, "runtimeReadSet");
+  // The strong state's /dev/null belongs to the platform `minimal` entry: an explicit read entry would override its writable /dev/null (ADR draft, decision 2).
+  if (kind === "strong" && runtimeReadSet.includes("/dev/null")) fail("profile-error", "strong runtimeReadSet must not list /dev/null");
   const deniedRoots = uniquePhysicalPaths(roots.deniedRoots, "deniedRoots");
   const sensitiveRoots = uniquePhysicalPaths(roots.sensitiveRoots, "sensitiveRoots");
   if (deniedRoots.length < 1 || sensitiveRoots.length < 1) fail("profile-error", "strong probe roots must include denied and sensitive controls");
@@ -146,7 +148,7 @@ export function compilePermissionProfile(kind, roots) {
     if (overlaps(groups[a], groups[b]) || overlaps(groups[b], groups[a])) fail("profile-error", "compiled roots overlap or alias");
   }
   const entries = kind === "strong"
-    ? [pathEntry(inputRoot, "read"), ...runtimeReadSet.map((path) => pathEntry(path, "read")), pathEntry(outputRoot, "write"), ...deniedRoots.map((path) => pathEntry(path, "deny")), ...sensitiveRoots.map((path) => pathEntry(path, "deny"))]
+    ? [pathEntry(inputRoot, "read"), specialEntry("minimal", "read"), ...runtimeReadSet.map((path) => pathEntry(path, "read")), pathEntry(outputRoot, "write"), ...deniedRoots.map((path) => pathEntry(path, "deny")), ...sensitiveRoots.map((path) => pathEntry(path, "deny"))]
     : [specialEntry("root", "read"), pathEntry(outputRoot, "write")];
   const state = {
     permissionProfile: {
@@ -163,7 +165,7 @@ export function compilePermissionProfile(kind, roots) {
     profileRawSha256: loaded.rawSha256,
     basePolicy: loaded.value.basePolicy,
     networkEnabled: state.permissionProfile.network === "enabled",
-    rootCounts: { readOnly: kind === "strong" ? 1 + runtimeReadSet.length : 1, readWrite: 1, denied: kind === "strong" ? deniedRoots.length + sensitiveRoots.length : 0 },
+    rootCounts: { readOnly: kind === "strong" ? 2 + runtimeReadSet.length : 1, readWrite: 1, denied: kind === "strong" ? deniedRoots.length + sensitiveRoots.length : 0 },
   };
   return { profile: loaded.value, profileRawSha256: loaded.rawSha256, state, raw, compiledStateSha256: sha256(raw), intentReadback };
 }
@@ -215,9 +217,14 @@ function validateRuntimeStateAgainstIntent(kind, state) {
     if (!exactReadOnlyPlusScratch) fail("permission-mismatch", "intermediate state is not exact read-only plus one coordinator scratch root and network enabled");
     return;
   }
+  // The strong state carries exactly one special entry: Codex's platform `minimal` runtime set, read-only (ADR draft, decision 3).
+  // Any other special entry (in particular `root`), a repeated one, another access, or an explicit /dev/null entry is refused.
+  const specials = entries.filter((entry) => entry.path.type === "special");
   const paths = entries.filter((entry) => entry.path.type === "path");
   const accesses = paths.map(({ access }) => access);
-  if (paths.length !== entries.length || state.permissionProfile.network !== "restricted"
+  if (specials.length !== 1 || specials[0].path.value.kind !== "minimal" || specials[0].access !== "read"
+    || paths.some((entry) => entry.path.path === "/dev/null")
+    || paths.length + specials.length !== entries.length || state.permissionProfile.network !== "restricted"
     || accesses.filter((value) => value === "read").length < 5
     || accesses.filter((value) => value === "write").length !== 1
     || accesses.filter((value) => value === "deny").length < 2
@@ -591,6 +598,17 @@ function semanticProjection(result) {
     appServerErrorClass: typeof result.appServer?.errorClass === "string" ? result.appServer.errorClass : null,
   };
 }
+function redactedExcerpt(text) {
+  return String(text || "").replace(/(?:[A-Za-z]:)?(?:[\\/][\w.@+~-]+)+/g, "<path>").replace(/\s+/g, " ").trim().slice(0, 512);
+}
+function sideDiagnostic(run) {
+  return {
+    terminalCode: run.terminalCode,
+    grandchild: run.payloadResult?.child ? { status: run.payloadResult.child.status, errorClass: run.payloadResult.child.errorClass, stdout: redactedExcerpt(run.payloadResult.child.stdout), stderr: redactedExcerpt(run.payloadResult.child.stderr) } : null,
+    appServerStderrExcerpt: typeof run.payloadResult?.appServer?.stderrExcerpt === "string" ? redactedExcerpt(run.payloadResult.appServer.stderrExcerpt) : null,
+    runnerStderrExcerpt: run.stderr?.length ? redactedExcerpt(run.stderr.toString("utf8")) : null,
+  };
+}
 function probeProjection(result) {
   const probes = result?.probes || {};
   return {
@@ -624,7 +642,7 @@ export function resolveNodeRuntimeReadSet(nodePath) {
     const match = line.match(/(?:=>\s+)?(\/[^\s(]+)/);
     if (match && existsSync(match[1])) dependencies.push(realpathSync(match[1]));
   }
-  return [...new Set([nodePath, PAYLOAD_PATH, ...dependencies, "/proc/self", "/dev/null"])].sort();
+  return [...new Set([nodePath, PAYLOAD_PATH, ...dependencies, "/proc/self"])].sort();
 }
 function persistReceipt(path, receipt) {
   if (!isAbsolute(path) || resolve(path) !== path || /[\0\r\n]/.test(path)) fail("internal-error", "receipt path must be absolute and canonical");
@@ -635,7 +653,7 @@ function persistReceipt(path, receipt) {
 }
 
 /** Execute the real, default-off A/B harness and persist one sanitized receipt. */
-export async function runCodexSandboxPreflight({ kind, codexPath, observedHelperPath = null, receiptPath }) {
+export async function runCodexSandboxPreflight({ kind, codexPath, observedHelperPath = null, receiptPath, onDiagnostic = null }) {
   if (!new Set(["strong", "intermediate"]).has(kind)) fail("profile-error", "kind must be strong or intermediate");
   codexPath = physicalFile(realpathSync(codexPath), "codexPath");
   if (observedHelperPath !== null && observedHelperPath !== undefined) observedHelperPath = physicalFile(realpathSync(observedHelperPath), "observedHelperPath");
@@ -697,6 +715,8 @@ export async function runCodexSandboxPreflight({ kind, codexPath, observedHelper
       terminalCode,
     });
     persistReceipt(receiptPath, receipt);
+    // The receipt schema is closed, so the bounded, redacted stderr of each side travels beside it (C68 D4 1a): the next failure names its cause.
+    if (typeof onDiagnostic === "function") onDiagnostic({ control: sideDiagnostic(control), sandbox: sideDiagnostic(sandbox) });
     return receipt;
   } finally {
     if (network?.server) await closeServer(network.server);
@@ -716,7 +736,7 @@ function parseCli(argv) {
 
 if (isDirectInvocation(import.meta.url)) {
   try {
-    const receipt = await runCodexSandboxPreflight(parseCli(process.argv.slice(2)));
+    const receipt = await runCodexSandboxPreflight({ ...parseCli(process.argv.slice(2)), onDiagnostic: (value) => process.stderr.write(`${JSON.stringify({ schema: `${PREFLIGHT_SCHEMA}.diagnostic`, ...value })}\n`) });
     process.stdout.write(`${JSON.stringify({ schema: PREFLIGHT_SCHEMA, eligibility: receipt.eligibility, terminalCode: receipt.terminalCode })}\n`);
     process.exitCode = receipt.terminalCode === "ok" ? 0 : 1;
   } catch (error) {

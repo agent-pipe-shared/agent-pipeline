@@ -1951,7 +1951,9 @@ function s7LegacyFixture({ bytes = `${JSON.stringify({ schema: "pipeline.verify-
     git(fx.root, ["add", "."]); git(fx.root, ["commit", "-qm", "drop the legacy entry"]);
   }
   const resolve = () => m11Cca.resolveRetainedCriticCourseRecords({ repoRoot: fx.root, featureId: fx.featureId, candidateCommit: git(fx.root, ["rev-parse", "HEAD"]) });
-  return { ...fx, baseline, resolve };
+  // C68 D4 S7b: the v1 reader of the course history (resolveRegisteredCriticCourseHistory) reads the same repository.
+  const resolveV1 = () => resolveRegisteredCriticCourseHistory({ repoRoot: fx.root, featureId: fx.featureId, candidateCommit: git(fx.root, ["rev-parse", "HEAD"]) });
+  return { ...fx, baseline, resolve, resolveV1 };
 }
 
 test("C68 S7 (a) a well-formed outside-path legacy verify entry is passed over: not registered, not counted, not read as lineage, in an early revision and in the HEAD manifest", () => {
@@ -1999,5 +2001,52 @@ test("C68 S7 an entry inside specs/<feature>/evidence/ with a digest mismatch ke
   writeFileSync(join(fx.root, fx.manifestPath), `${JSON.stringify(fx.manifest([fx.entry, { ...fx.entry, path: inside, sha256: hash("other") }]))}\n`);
   git(fx.root, ["add", "."]); git(fx.root, ["commit", "-qm", "inside entry, wrong digest"]);
   assert.throws(() => m11Cca.resolveRetainedCriticCourseRecords({ repoRoot: fx.root, featureId: fx.featureId, candidateCommit: git(fx.root, ["rev-parse", "HEAD"]) }), rejects("CCA-EVIDENCE-DIGEST"));
+});
+
+// C68 D4 S7b (AC-108): the v1 reader of the course history (resolveRegisteredCriticCourseHistory, used by the registered course source and the runtime admission) gets
+// the same legacy-entry rule the S7 patch gave the v2 reader: a well-formed outside-path candidate-evidence entry is passed over, everything else keeps failing closed.
+test("C68 S7b (a) the v1 reader passes over a well-formed outside-path legacy verify entry, in an early revision and in the HEAD manifest, and the derived history is unchanged", () => {
+  const baseline = (() => { const fx = registeredFixture(); return resolveRegisteredCriticCourseHistory({ repoRoot: fx.root, featureId: fx.featureId, candidateCommit: fx.candidateCommit }); })();
+  for (const keepInHead of [false, true]) {
+    const fx = s7LegacyFixture({ keepInHead });
+    const resolved = fx.resolveV1();
+    assert.equal(resolved.history.length, 1, `keepInHead ${keepInHead}`);
+    assert.equal(resolved.history[0].recordSha256, fx.first.recordSha256);
+    assert.equal(resolved.history.length, baseline.history.length, "the legacy entry adds no round");
+  }
+});
+
+test("C68 S7b (c) the v1 reader still fails CCA-REGISTRATION-SHAPE for an outside-path entry that is a lineage record or a course alias", () => {
+  const alias = `${JSON.stringify({ schema: "pipeline.critic-course-alias.v1", note: "outside path" })}\n`;
+  for (const [label, bytes] of [["lineage record", `${JSON.stringify(registeredFixture().first)}\n`], ["course alias", alias]]) {
+    for (const keepInHead of [true, false]) {
+      const fx = s7LegacyFixture({ bytes, keepInHead });
+      assert.throws(() => fx.resolveV1(), rejects("CCA-REGISTRATION-SHAPE"), `${label} keepInHead ${keepInHead}`);
+    }
+  }
+});
+
+test("C68 S7b (d) the v1 reader still fails closed on a malformed, digest-mismatched, unreadable or unsafe outside-path entry, and an inside-path digest mismatch keeps its own code", () => {
+  const goodBytes = `${JSON.stringify({ schema: "pipeline.verify-candidate.v1" })}\n`;
+  const cases = [
+    ["authority true", { entry: { authority: true } }],
+    ["mutable", { entry: { mutability: "mutable" } }],
+    ["not retained", { entry: { retention: "discard" } }],
+    ["bad digest shape", { entry: { sha256: "xyz" } }],
+    ["digest of other bytes", { entry: { sha256: hash("other") } }],
+    ["blob missing at that commit", { writeBlob: false }],
+    ["blob present in the early revision, gone at HEAD while the manifest still lists it", { deleteBlobLater: true }],
+    ["path escapes the package", { entry: { path: "specs/../outside.json" } }],
+  ];
+  for (const [label, options] of cases) {
+    const fx = s7LegacyFixture({ bytes: goodBytes, ...options });
+    assert.throws(() => fx.resolveV1(), rejects("CCA-REGISTRATION-SHAPE"), label);
+  }
+  const fx = registeredFixture();
+  const inside = `specs/${fx.featureId}/evidence/other.json`;
+  writeFileSync(join(fx.root, inside), "{}\n");
+  writeFileSync(join(fx.root, fx.manifestPath), `${JSON.stringify(fx.manifest([fx.entry, { ...fx.entry, path: inside, sha256: hash("other") }]))}\n`);
+  git(fx.root, ["add", "."]); git(fx.root, ["commit", "-qm", "inside entry, wrong digest"]);
+  assert.throws(() => resolveRegisteredCriticCourseHistory({ repoRoot: fx.root, featureId: fx.featureId, candidateCommit: git(fx.root, ["rev-parse", "HEAD"]) }), rejects("CCA-EVIDENCE-DIGEST"));
 });
 registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 16384});

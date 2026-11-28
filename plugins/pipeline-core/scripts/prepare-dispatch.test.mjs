@@ -853,3 +853,62 @@ test("C66-READER-PREP: an unknown candidate stops; archived checker copies never
   assert.equal(ambiguous.status, "stopped", JSON.stringify(ambiguous));
   assert.equal(ambiguous.stop.code, "PREP-READER-CHECKER-AMBIGUOUS");
 });
+
+// C68 D5 (A3, A1): several packages in ONE call, prepared one after the other by the one process (so the parallel second call never meets the ruleset lock the first
+// holds), and the JSON skeleton of every verb on request.
+test("C68 D5 A3: several --package files are prepared in one call, in order, each through the full single-package path; one refusal does not hide the others", () => {
+  const steps = stub({ "dispatch-briefing.mjs probe": (count) => (count === 2 ? no({ ready: false, findings: [{ code: "B-BAD", message: "second", repair: "fix b" }], warnings: [] }) : ok(READY)), "dispatch-briefing.mjs build": ok(BUILT) });
+  const deps = { ...withRunner("claude"), runCommand: steps.runCommand };
+  const result = runPrepareDispatch(["goldfish", "--root", ROOT, "--package", "scratch/a.package.json", "--package", "scratch/b.package.json", "--package", "scratch/c.package.json"], deps);
+  assert.equal(result.verb, "goldfish");
+  assert.equal(result.status, "stopped", "any refused package makes the call stopped");
+  assert.deepEqual(result.batch.map((entry) => entry.status), ["ready", "stopped", "ready"]);
+  assert.deepEqual(result.batch.map((entry) => entry.package), ["scratch/a.package.json", "scratch/b.package.json", "scratch/c.package.json"]);
+  assert.equal(result.batch[0].briefing, "scratch/a.briefing.md");
+  assert.equal(result.batch[2].briefing, "scratch/c.briefing.md");
+  assert.equal(result.batch[1].stop.code, "B-BAD", "the failed step keeps its own code");
+  assert.deepEqual(steps.keys(), ["dispatch-briefing.mjs probe", "dispatch-briefing.mjs build", "dispatch-briefing.mjs probe", "dispatch-briefing.mjs probe", "dispatch-briefing.mjs build"],
+    "strictly one package after the other; the refused package runs no build");
+  const allReady = stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok(BUILT) });
+  const ready = runPrepareDispatch(["goldfish", "--root", ROOT, "--package", "scratch/a.package.json", "--package", "scratch/b.package.json"], { ...withRunner("claude"), runCommand: allReady.runCommand });
+  assert.equal(ready.status, "ready");
+  assert.equal(ready.batch.length, 2);
+});
+
+test("C68 D5 A3: the batch refuses --out, a repeated package and keeps the single form exactly as it was", () => {
+  const out = runPrepareDispatch(["goldfish", "--root", ROOT, "--package", "scratch/a.package.json", "--package", "scratch/b.package.json", "--out", "scratch/x.md"], {});
+  assert.equal(out.status, "stopped");
+  assert.equal(out.stop.code, "PREP-ARGUMENT");
+  assert.match(out.stop.reason, /--out/u);
+  const twice = runPrepareDispatch(["goldfish", "--root", ROOT, "--package", "scratch/a.package.json", "--package", "scratch/a.package.json"], {});
+  assert.equal(twice.stop.code, "PREP-ARGUMENT");
+  assert.match(twice.stop.reason, /twice|same/u);
+  const parsed = parsePrepareDispatchArgv(["goldfish", "--root", ROOT, "--package", "scratch/a.package.json"]);
+  assert.equal(parsed.options.packagePath, "scratch/a.package.json");
+  const steps = stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok(BUILT) });
+  const single = runPrepareDispatch(["goldfish", "--root", ROOT, "--package", "scratch/w1.json"], { ...withRunner("claude"), runCommand: steps.runCommand });
+  assert.equal(single.batch, undefined, "one package keeps the single-package output");
+  assert.equal(single.briefing, "scratch/w1.briefing.md");
+});
+
+test("C68 D5 A1: every verb prints its JSON skeleton with --print-template (no --root needed, nothing run), and every argument refusal names the flag", () => {
+  for (const verb of ["goldfish", "critic", "critic-fill", "critic-pointer", "design-review", "reader-review"]) {
+    const steps = stub({});
+    const result = runPrepareDispatch([verb, "--print-template"], { runCommand: steps.runCommand });
+    assert.equal(result.status, "ready", `${verb}: ${JSON.stringify(result)}`);
+    assert.equal(result.verb, verb);
+    assert.equal(result.template.schema, "pipeline.prepare-dispatch-template.v1");
+    assert.ok(result.template.skeleton !== null && typeof result.template.skeleton === "object", `${verb}: a JSON skeleton`);
+    assert.equal(steps.calls.length, 0, `${verb}: nothing is run`);
+  }
+  const goldfish = runPrepareDispatch(["goldfish", "--print-template"], {}).template.skeleton;
+  for (const key of ["id", "item", "agentType", "modelId", "check", "title", "ac", "goal", "paths", "context", "targeted"]) assert.ok(key in goldfish, `the package skeleton names ${key}`);
+  const critic = runPrepareDispatch(["critic", "--print-template"], {}).template.skeleton;
+  for (const flag of ["--root", "--spec", "--base", "--candidate"]) assert.ok(flag in critic, `the critic skeleton names ${flag}`);
+  for (const [verb, refusal] of [["goldfish", runPrepareDispatch(["goldfish"], {})], ["critic", runPrepareDispatch(["critic", "--root", ROOT, "--bogus", "x"], {})], ["critic-fill", runPrepareDispatch(["critic-fill", "--root"], {})]]) {
+    assert.equal(refusal.status, "stopped", verb);
+    assert.match(refusal.stop.repair, new RegExp(`${verb} --print-template`, "u"), `${verb}: the refusal names the flag`);
+    assert.ok(bytes(refusal.stop.repair) < REPAIR_LIMIT, `${verb}: the repair stays bounded`);
+  }
+  assert.match(PREPARE_DISPATCH_HELP, /--print-template/u);
+});

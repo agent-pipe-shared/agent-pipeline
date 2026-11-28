@@ -16,7 +16,7 @@
  */
 import assert from "node:assert/strict";
 import { test, after } from "node:test";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -263,6 +263,70 @@ test("resolveSecurityGateMode: an explicit gates.security.mode is honored unchan
   assert.equal(resolveSecurityGateMode({ gates: { security: { mode: "warn" } } }), "warn");
   assert.equal(resolveSecurityGateMode({ gates: { security: { mode: "off" } } }), "off");
   assert.equal(resolveSecurityGateMode({ gates: { security: { mode: "blocking" } } }), "blocking");
+});
+
+// C68 D6 (A14/X7): a medium DOM-injection-sink finding stays below the block threshold and needs a triage receipt (finding id, decision
+// accepted-with-reason or fixed, reason text) recorded by the sanctioned writer; an untriaged one is an open item, never a failure line.
+const DOM_RULE = "pipeline-default-dom-injection-sink";
+const domFinding = (overrides = {}) => ({ tool: "semgrep", severity: "medium", rule: DOM_RULE, path: "src/view.js", line: 12, msg: "innerHTML sink", ...overrides });
+function triageProject(findings) {
+  const dir = freshProjectDir();
+  dirsToClean.push(dir);
+  writeEvidence(dir, "evidence/security-latest.json", { schema: "pipeline.security-evidence.v1", findings, scanners: [] });
+  return dir;
+}
+
+test("C68 D6 TR-1 an untriaged medium DOM-sink finding is an open item naming its id, place and the sanctioned recording command; the check result is unchanged", async () => {
+  const { securityTriageOpenItems } = await import("./security-completeness-gate.mjs");
+  const { securityFindingId } = await import("./security-triage-receipt.mjs");
+  const dir = triageProject([domFinding(), domFinding({ rule: "pipeline-default-some-other-rule", line: 3 }), domFinding({ severity: "high", line: 99 })]);
+  const open = securityTriageOpenItems({ projectDir: dir });
+  assert.equal(open.length, 1, "one medium finding of the class; the other medium rule and the high finding are not the receipt class");
+  assert.ok(open[0].includes(securityFindingId(domFinding())), open[0]);
+  assert.ok(open[0].includes("src/view.js") && open[0].includes(DOM_RULE), open[0]);
+  assert.match(open[0], /security-scan\.mjs .*--record-triage sf-[0-9a-f]{16} --decision accepted-with-reason --reason "<why it is acceptable>"/u);
+  assert.ok(!open[0].includes("|"), "no bare pipe a shell would read as a pipeline when the command is pasted");
+  assert.match(open[0], /commit project\/security-triage-receipts\.json/u);
+  assert.deepEqual(securityTriageOpenItems({ projectDir: freshProjectDir() }), [], "no evidence, nothing to triage");
+});
+
+test("C68 D6 TR-2 the sanctioned writer records accepted-with-reason or fixed with the reason text; each closes only its own finding", async () => {
+  const { securityTriageOpenItems } = await import("./security-completeness-gate.mjs");
+  const { recordTriageReceipt, readTriageReceipts, securityFindingId, SECURITY_TRIAGE_RECEIPTS_PATH } = await import("./security-triage-receipt.mjs");
+  const dir = triageProject([domFinding(), domFinding({ line: 40 })]);
+  const first = recordTriageReceipt({ root: dir, findingId: securityFindingId(domFinding()), decision: "accepted-with-reason", reason: "the value is a constant from our own bundle" });
+  assert.equal(first.decision, "accepted-with-reason");
+  assert.equal(securityTriageOpenItems({ projectDir: dir }).length, 1, "the second finding (another line) is still untriaged");
+  recordTriageReceipt({ root: dir, findingId: securityFindingId(domFinding({ line: 40 })), decision: "fixed", reason: "replaced by textContent in the same change" });
+  assert.deepEqual(securityTriageOpenItems({ projectDir: dir }), []);
+  const stored = JSON.parse(readFileSync(join(dir, SECURITY_TRIAGE_RECEIPTS_PATH), "utf8"));
+  assert.equal(stored.schema, "pipeline.security-triage-receipts.v1");
+  assert.deepEqual(stored.receipts.map((entry) => [entry.decision, entry.reason]), [["accepted-with-reason", "the value is a constant from our own bundle"], ["fixed", "replaced by textContent in the same change"]]);
+  assert.equal(readTriageReceipts(dir).receipts.length, 2);
+});
+
+test("C68 D6 TR-3 the writer refuses an unknown decision, an empty or oversized reason, a malformed or unknown finding id and writes nothing", async () => {
+  const { recordTriageReceipt, securityFindingId, SECURITY_TRIAGE_RECEIPTS_PATH } = await import("./security-triage-receipt.mjs");
+  const dir = triageProject([domFinding()]);
+  const id = securityFindingId(domFinding());
+  const refused = (input, code) => assert.throws(() => recordTriageReceipt({ root: dir, findingId: id, decision: "accepted-with-reason", reason: "why", ...input }), (error) => error.code === code, code);
+  refused({ decision: "ignore" }, "TRIAGE-DECISION");
+  refused({ reason: "   " }, "TRIAGE-REASON");
+  refused({ reason: "x".repeat(2001) }, "TRIAGE-REASON");
+  refused({ findingId: "not-an-id" }, "TRIAGE-FINDING-ID");
+  refused({ findingId: `sf-${"0".repeat(16)}` }, "TRIAGE-UNKNOWN-FINDING");
+  assert.throws(() => readFileSync(join(dir, SECURITY_TRIAGE_RECEIPTS_PATH), "utf8"), /ENOENT/u);
+});
+
+test("C68 D6 TR-4 a hand-written or malformed receipt file triages nothing: the finding stays an open item", async () => {
+  const { securityTriageOpenItems } = await import("./security-completeness-gate.mjs");
+  const { securityFindingId, SECURITY_TRIAGE_RECEIPTS_PATH } = await import("./security-triage-receipt.mjs");
+  const dir = triageProject([domFinding()]);
+  const id = securityFindingId(domFinding());
+  for (const body of ["not json", JSON.stringify({ schema: "other", receipts: [{ findingId: id, decision: "fixed", reason: "r" }] }), JSON.stringify({ schema: "pipeline.security-triage-receipts.v1", receipts: [{ findingId: id, decision: "ignore", reason: "r" }, { findingId: id, decision: "fixed", reason: " " }] })]) {
+    writeEvidence(dir, SECURITY_TRIAGE_RECEIPTS_PATH, body);
+    assert.equal(securityTriageOpenItems({ projectDir: dir }).length, 1, body);
+  }
 });
 
 after(() => {

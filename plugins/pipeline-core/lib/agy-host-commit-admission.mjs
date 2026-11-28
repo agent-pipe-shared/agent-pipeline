@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { CONSENT_LOCK_GIT_PATH, CONSENT_LOCK_SCHEMA } from "./onboarding-consent-marker.mjs";
+import { runningGoldfishDispatches, scopesTouch } from "./running-goldfish-scope.mjs";
 
 export const NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA="pipeline.native-goldfish-host-commit-baseline.v2";
 export const AGY_HOST_COMMIT_BASELINE_SCHEMA = "pipeline.agy-host-commit-baseline.v1";
@@ -74,6 +75,15 @@ function consentLockIsTransient(root) {
     return value !== null && typeof value === "object" && !Array.isArray(value) && value.schema === CONSENT_LOCK_SCHEMA
       && Object.keys(value).sort().join("|") === "dev|ino|pid|root|schema";
   } catch { return false; }
+}
+/**
+ * C68 D5 (R2/X5): the scope entries that OTHER running, registered Goldfish dispatches reserve. The reader is the commit guard's
+ * (lib/running-goldfish-scope.mjs: a host-written pending state with no stop outcome, stop failure or dispatch record), never a claim of a child. A dispatch
+ * whose scope holds every one of this host commit's own allowed paths is this dispatch itself, not a sibling.
+ */
+function siblingReservations(root, allowedPaths) {
+  if (allowedPaths.length === 0) return [];
+  return runningGoldfishDispatches({ root }).filter((entry) => !allowedPaths.every((path) => entry.scope.includes(path))).flatMap((entry) => entry.scope);
 }
 function paths(output) { return output === null ? null : output.split("\0").filter(Boolean).sort(); }
 function same(left, right) { return JSON.stringify([...left].sort()) === JSON.stringify([...right].sort()); }
@@ -145,7 +155,10 @@ function captureHostCommitBaseline({ root, candidateCommit, resultPath, generate
   const transientLock = untracked.includes(CONSENT_LOCK_GIT_PATH) && consentLockIsTransient(physical);
   const files = untrackedDigests(physical, untracked.filter(path=>outside(path) && !(transientLock && path === CONSENT_LOCK_GIT_PATH)));
   if (files === null) return fail("AGY-HOST-BASELINE-UNSAFE");
-  return { ok: true, code: "AGY-HOST-BASELINE-CAPTURED", baseline: { schema: AGY_HOST_COMMIT_BASELINE_SCHEMA, root: physical, candidateCommit, resultPath, untracked: files, ...(generatedPaths === undefined ? {} : { generatedPaths: [...generatedPaths] }) } };
+  return { ok: true, code: "AGY-HOST-BASELINE-CAPTURED", baseline: { schema: AGY_HOST_COMMIT_BASELINE_SCHEMA, root: physical, candidateCommit, resultPath, untracked: files, ...(generatedPaths === undefined ? {} : { generatedPaths: [...generatedPaths] }),
+    // C68 D5 (R2/X5): the plain route opts in to the reserved scopes of running siblings; the item-governed route (`concurrent`) has its own foreign paths, and a baseline
+    // without the flag keeps the strict comparison (the examiner of the concurrent suites, NGHS17, relies on it).
+    ...(concurrent === null ? { siblingReservations: true } : {}) } };
 }
 
 export function captureAgyHostCommitBaseline(input={}){return captureHostCommitBaseline(input);}
@@ -189,11 +202,15 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] } 
     || !Array.isArray(allowedPaths) || !final.changedPaths.every(normalizedPath)
     || !allowedPaths.every(normalizedPath) || new Set(final.changedPaths).size !== final.changedPaths.length
     || new Set(allowedPaths).size !== allowedPaths.length
-    || (baseline.generatedPaths !== undefined && !validGeneratedPaths(baseline.generatedPaths))) return fail("AGY-HOST-COMMIT-INPUT");
+    || (baseline.generatedPaths !== undefined && !validGeneratedPaths(baseline.generatedPaths))
+    || (baseline.siblingReservations !== undefined && baseline.siblingReservations !== true)) return fail("AGY-HOST-COMMIT-INPUT");
   // C67 TC2 (ADR-0124): the baseline's declared generated paths are outside the comparison and never part of the admitted (staged, committed) set,
   // unless the path is also an allowed path.
   const generated = baseline.generatedPaths ?? [];
   const isGenerated = (path) => declaredGenerated(path, generated, allowedPaths);
+  // C68 D5 (R2/X5): a path in the reserved scope of another running dispatch is that dispatch's, never this host commit's: it stays unstaged and uncommitted.
+  const siblingScopes = baseline.siblingReservations === true ? siblingReservations(baseline.root, allowedPaths) : [];
+  const ownedBySibling = (path) => !allowedPaths.includes(path) && siblingScopes.some((entry) => scopesTouch(entry, path));
   const head = git(baseline.root, ["rev-parse", "--verify", "HEAD^{commit}"]);
   const topLevel = git(baseline.root, ["rev-parse", "--show-toplevel"]);
   const conflicts = git(baseline.root, ["ls-files", "-u", "-z"]);
@@ -223,11 +240,11 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] } 
   // C66 TK: the same for the transient consent lock (gone, or the writer's own descriptor), judged once for this assessment.
   const lockTransient = consentLockIsTransient(baseline.root);
   const unclaimedEvidence = (path) => (evidencePaths.includes(path) || (path === CONSENT_LOCK_GIT_PATH && lockTransient)) && !final.changedPaths.includes(path);
-  const kept = baseline.untracked.filter((entry) => !reclaimed.includes(entry.path) && !unclaimedEvidence(entry.path));
+  const kept = baseline.untracked.filter((entry) => !reclaimed.includes(entry.path) && !unclaimedEvidence(entry.path) && !ownedBySibling(entry.path));
   const preserved = untrackedDigests(baseline.root, kept.map((entry) => entry.path));
   if (preserved === null || !same(preserved.map((entry) => `${entry.path}:${entry.sha256}`), kept.map((entry) => `${entry.path}:${entry.sha256}`))) return fail("AGY-HOST-COMMIT-BASELINE-CHANGED");
   const newUntracked = untracked.filter((path) => (reclaimed.includes(path) || !baseline.untracked.some((entry) => entry.path === path)) && path !== baseline.resultPath && !unclaimedEvidence(path));
-  const actual = [...new Set([...tracked, ...newUntracked])].filter(path=>!concurrent?.foreignPaths.includes(path)).sort();
+  const actual = [...new Set([...tracked, ...newUntracked])].filter(path=>!concurrent?.foreignPaths.includes(path)&&!ownedBySibling(path)).sort();
   if (!same(actual, final.changedPaths)) {
     // pipeline.owned-gitignore-without-evidence-breaks-every-item-governed-host-commit: when the claim is exactly the actual change
     // minus unignored Pipeline working files, say so; any other mismatch keeps its code.

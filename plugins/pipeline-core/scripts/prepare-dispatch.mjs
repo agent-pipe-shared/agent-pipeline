@@ -22,6 +22,7 @@ import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
 import { deriveCriticDeltaTargets } from "../lib/critic-delta-targets.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { buildDesignReviewBriefing } from "../lib/design-review-briefing.mjs";
+import { BRIEFING_PACKAGE_FIELDS_HELP, briefingPackageSkeleton } from "../lib/dispatch-briefing-build.mjs";
 
 export const DISPATCH_PREPARATION_SCHEMA = "pipeline.dispatch-preparation.v1";
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -35,21 +36,24 @@ const SOURCE_READER_CHECKER = ["harness", "scripts", "check-doc-reader-binding.m
 const ADMIT_REQUEST_FILE = "scratch/session-critic-finalization-request.json";
 
 export const PREPARE_DISPATCH_HELP = `Usage:
-  node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--out scratch/<briefing>.md] [--no-goldfish-running]
+  node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--package <package.json>]... [--out scratch/<briefing>.md] [--no-goldfish-running]
   node <plugin-root>/scripts/prepare-dispatch.mjs critic --root <root> --spec <path> --base <ref> --candidate <full commit id> [--guardrail <path>]... [--evidence <path>]...
        [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--correction-input-bindings <file>] [--registration-commit <full commit id>] [--successor-of <feature-id>] [--label <name> -- <check command> <args>]
   node <plugin-root>/scripts/prepare-dispatch.mjs critic-fill --root <root> --briefing <path> --fill NAME=value [--fill NAME=value]...
   node <plugin-root>/scripts/prepare-dispatch.mjs critic-pointer --root <root> --briefing <final path>
   node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <root> --feature <id> --prd <path> --spec <path> [--companion <path>]... [--previous <receipt>] [--previous-commit <sha>] [--out scratch/<file>.md]
   node <plugin-root>/scripts/prepare-dispatch.mjs reader-review --root <root> --feature <id> --candidate <full commit id> [--previous-round <id>] [--previous-commit <full commit id>]
+  node <plugin-root>/scripts/prepare-dispatch.mjs <verb> --print-template
   node <plugin-root>/scripts/prepare-dispatch.mjs --help | -h
 
+--print-template prints the JSON skeleton of the verb's input (for goldfish: the package file; for the others: their flags) and runs nothing; --root is not needed.
 Prints one JSON object of schema ${DISPATCH_PREPARATION_SCHEMA}: status "ready" (exit 0), "commit-required" or "stopped" (exit 2).
 "next" names the call to make; "stop" keeps the failed step's own code and repair. This command starts no child and never commits, pushes, signs or approves.
 
 goldfish: probes the package and reports ALL failures at once, builds the briefing, and on Codex also runs the native preparation.
   The package fields are listed by: node <plugin-root>/scripts/dispatch-briefing.mjs --help
-  --out defaults to scratch/<package name>.briefing.md. --no-goldfish-running says that no Goldfish is running: only then does a pending
+  Several --package files are prepared one after the other in ONE call (each through the full single-package path, so a second parallel call never meets the lock the first holds); the
+  output then carries "batch", one entry per package, and --out is refused. --out defaults to scratch/<package name>.briefing.md. --no-goldfish-running says that no Goldfish is running: only then does a pending
   registry heal run, once. Without it, the heal command is returned in "beforeDispatch".
 critic: with --label, runs the check command as Critic diagnostic evidence under the Spec's evidence directory, registers it and stops once with
   "commit-required": commit exactly commitPaths in one evidence-only commit, then run the identical command again. Without --label, pass existing --evidence.
@@ -74,7 +78,19 @@ function usageRepair(verb) {
   if (at < 0) return `every verb and flag: ${HELP_COMMAND}`;
   let end = at + 1;
   while (lines[end]?.startsWith("       [")) end += 1;
-  return `usage: ${lines.slice(at, end).map((line) => line.trim()).join(" ")} ; every verb and flag: ${HELP_COMMAND}`;
+  return `usage: ${lines.slice(at, end).map((line) => line.trim()).join(" ")} ; skeleton: prepare-dispatch.mjs ${verb} --print-template ; every verb and flag: ${HELP_COMMAND}`;
+}
+
+const TEMPLATE_SCHEMA = "pipeline.prepare-dispatch-template.v1";
+const REPEATED_FLAGS = { critic: { "--guardrail": ["<path>"], "--evidence": ["<path>"] }, "critic-fill": { "--fill": ["<NAME=value>"] }, "design-review": { "--companion": ["<path>"] }, goldfish: { "--package": ["<package.json>"] } };
+/** C68 D5 (A1): the JSON skeleton of one verb's input, without running anything. goldfish: the package file; every other verb: its flags with their value slots. */
+function printTemplate(verb) {
+  const flags = Object.fromEntries(Object.entries(SINGLE_FLAGS[verb]).map(([flag, key]) => [flag, `<${key}>`]));
+  const skeleton = verb === "goldfish" ? briefingPackageSkeleton() : { ...flags, ...(REPEATED_FLAGS[verb] ?? {}) };
+  const lines = PREPARE_DISPATCH_HELP.split("\n");
+  const at = lines.findIndex((line) => line.startsWith(`  node <plugin-root>/scripts/prepare-dispatch.mjs ${verb} `));
+  return outcome(verb, "ready", { template: { schema: TEMPLATE_SCHEMA, kind: verb === "goldfish" ? "package-file" : "flags", skeleton, usage: at < 0 ? null : lines[at].trim(),
+    notes: verb === "goldfish" ? [BRIEFING_PACKAGE_FIELDS_HELP, "write the object to a file under scratch/ and pass it as --package"] : ["replace each <slot> with a value; a flag that holds a list is repeated once per entry"] } });
 }
 
 const lastJson = (text) => {
@@ -145,6 +161,22 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
     return outcome(verb, "ready", { ...common, next: { tool: "invoke_subagent", arguments: "flat, one child per call: TypeName is the bare role name, Model is \"flash\", Prompt is the briefing file verbatim including its final newline, Workspace is \"branch\" (a code-writing child runs in its own worktree; AGY-NATIVE-WORKSPACE-NOT-ISOLATED refuses any other)", briefing, watchdogHint: "After invoking the subagent, set a one-shot schedule timer (e.g. DurationSeconds: 420, TimerCondition: 'any') so a silent child stall wakes the coordinator automatically.", cleanupHint: "After agy-native-integrate.mjs lands and commits the child's work (or the child is discarded), call manage_subagents(Action: \"kill\", ConversationIds: [\"<childId>\"]) so Antigravity deletes its branched worktree immediately (logs and artifacts are preserved).", reference: "skills/pipeline-start/references/antigravity-native-dispatch.md" } });
   }
   return outcome(verb, "ready", { ...common, next: built.value.dispatchCall ?? null });
+}
+
+/**
+ * C68 D5 (A3): several packages in one call. One process prepares them one after the other, each through the whole single-package path (probe, heal, build, the Codex
+ * preparation), so no package skips a check and no two preparations of this call ever meet each other's registry lock. Every package is attempted: the call reports all
+ * of them at once and is "ready" only when every one is.
+ */
+export function prepareGoldfishBatch({ root, packages, noGoldfishRunning = false }, deps = {}) {
+  const batch = packages.map((packagePath) => {
+    const { schema: _schema, verb: _verb, ...entry } = prepareGoldfishDispatch({ root, packagePath, noGoldfishRunning }, deps);
+    return { package: packagePath, ...entry };
+  });
+  const refused = batch.filter((entry) => entry.status !== "ready");
+  if (refused.length === 0) return outcome("goldfish", "ready", { batch });
+  return outcome("goldfish", "stopped", { stop: { step: "batch", code: "PREP-BATCH-PARTIAL", reason: `${refused.length} of ${batch.length} packages stopped (${refused.map((entry) => entry.package).join(", ")}); the others are prepared`,
+    repair: "fix the stopped packages named in batch[].stop and run the identical command again; a prepared briefing is rebuilt from its package and never edited" }, batch });
 }
 
 const gitOutput = (run, argv) => { const result = run("git", argv); return result.status === 0 ? String(result.stdout ?? "").trim() : ""; };
@@ -603,14 +635,18 @@ export function parsePrepareDispatchArgv(argv) {
   if (!["goldfish", "critic", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(verb)) return { error: `the verbs are goldfish, critic, critic-fill, critic-pointer, design-review and reader-review; got ${JSON.stringify(verb ?? null)}` };
   const split = argv.indexOf("--");
   const flags = split < 0 ? argv.slice(1) : argv.slice(1, split);
-  const options = { verb, guardrails: [], evidence: [], fills: [], companions: [], command: split < 0 ? [] : argv.slice(split + 1) };
+  const options = { verb, guardrails: [], evidence: [], fills: [], companions: [], packages: [], command: split < 0 ? [] : argv.slice(split + 1) };
   for (let index = 0; index < flags.length; index += 1) {
     const flag = flags[index];
     if (verb === "goldfish" && flag === "--no-goldfish-running") { options.noGoldfishRunning = true; continue; }
+    if (flag === "--print-template") { options.printTemplate = true; continue; }
     const value = flags[index + 1];
     if (value === undefined || value.startsWith("--")) return { error: `${flag} needs a value` };
     index += 1;
-    if (verb === "critic" && flag === "--guardrail") options.guardrails.push(value);
+    if (verb === "goldfish" && flag === "--package") {
+      if (options.packages.includes(value)) return { error: `--package ${value} was given twice` };
+      options.packages.push(value);
+    } else if (verb === "critic" && flag === "--guardrail") options.guardrails.push(value);
     else if (verb === "critic" && flag === "--evidence") options.evidence.push(value);
     else if (verb === "critic-fill" && flag === "--fill") options.fills.push(value);
     else if (verb === "design-review" && flag === "--companion") options.companions.push(value);
@@ -621,6 +657,9 @@ export function parsePrepareDispatchArgv(argv) {
       options[key] = value;
     }
   }
+  if (options.printTemplate === true) return { options: { ...options, ...(options.root === undefined ? {} : { root: resolve(options.root) }) } };
+  if (options.packages.length === 1) options.packagePath = options.packages[0];
+  if (options.packages.length > 1 && options.out !== undefined) return { error: "--out names one briefing and is refused with several --package files (each briefing defaults to scratch/<package name>.briefing.md)" };
   if (options.root === undefined) return { error: "--root is required" };
   return { options: { ...options, root: resolve(options.root) } };
 }
@@ -628,6 +667,8 @@ export function parsePrepareDispatchArgv(argv) {
 export function runPrepareDispatch(argv, deps = {}) {
   const parsed = parsePrepareDispatchArgv(argv);
   if (parsed.error !== undefined) return stopped(["critic", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(argv[0]) ? argv[0] : "goldfish", "arguments", { code: "PREP-ARGUMENT", reason: parsed.error, repair: usageRepair(argv[0]) }, "PREP-ARGUMENT");
+  if (parsed.options.printTemplate === true) return printTemplate(parsed.options.verb);
+  if (parsed.options.packages.length > 1) return prepareGoldfishBatch(parsed.options, deps);
   if (parsed.options.verb === "critic-fill") return prepareCriticFill(parsed.options, deps);
   if (parsed.options.verb === "critic-pointer") return prepareCriticPointer(parsed.options, deps);
   if (parsed.options.verb === "design-review") return prepareDesignReviewDispatch(parsed.options, deps);

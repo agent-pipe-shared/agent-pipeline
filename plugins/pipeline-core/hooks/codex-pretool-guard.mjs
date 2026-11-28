@@ -42,6 +42,7 @@ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+import { readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
 import { evaluateCodexWaitTimeout, evaluateGoldfishWaveGate, evaluateParallelWaveGate } from "../lib/parallel-wave-gate.mjs";
 // Repository admission precedes hook input hardening and all governed effects.
 
@@ -389,6 +390,18 @@ const PASSIVE_POLL_COMMAND_RE = /^(?:git\s+(?:status|diff|log)\b|ls\b|cat\b|sed\
  * Breaks the 15-40s `wait_agent` -> `git status`/`cat`/`rg` busy-poll loop mechanically
  * without blocking the worker itself or any `node` Pipeline dispatch/repair command.
  */
+function childStopEnded(commonGitDir, dispatchId, createdAtMs) {
+  try {
+    if (readNativeGoldfishStopOutcome({ commonDir: commonGitDir, dispatchId, after: new Date(createdAtMs).toISOString() }) !== null) return true;
+    const diagnostics = join(commonGitDir, "agent-pipeline", "run", "native-goldfish-host-diagnostics");
+    for (const name of readdirSync(diagnostics)) {
+      if (!/^stop-failure-.+\.json$/u.test(name)) continue;
+      try { if (JSON.parse(readFileSync(join(diagnostics, name), "utf8"))?.dispatchId === dispatchId) return true; } catch { /* unreadable record: not a signal */ }
+    }
+  } catch { /* no diagnostics directory or no outcome: the child has not ended */ }
+  return false;
+}
+
 function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName, command) {
   if (toolName !== "Bash" || (typeof agentId === "string" && agentId !== "")) return null;
   if (typeof sessionId !== "string" || sessionId === "") return null;
@@ -420,14 +433,18 @@ function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName,
         const pendingBytes = readFileSync(pendingPath);
         if (createHash("sha256").update(pendingBytes).digest("hex") !== assoc.pendingSha256) continue;
         let dispatchId = assoc.agentId ?? "worker";
-        let boundCandidate = null;
+        let boundCandidate = null, createdAtMs = 0;
         try {
           const parsedPending = JSON.parse(pendingBytes.toString("utf8"));
           if (typeof parsedPending?.binding?.dispatchId === "string") dispatchId = parsedPending.binding.dispatchId;
           if (typeof parsedPending?.binding?.candidateCommit === "string") boundCandidate = parsedPending.binding.candidateCommit;
+          if (Number.isSafeInteger(parsedPending?.createdAtMs) && parsedPending.createdAtMs > 0) createdAtMs = parsedPending.createdAtMs;
         } catch { /* fallback to agentId */ }
         // C42: a slice whose dispatch record already landed in evidence/ is settled, never live.
         if (typeof dispatchId === "string" && existsSync(join(projectRoot, "evidence", `dispatch-record-${dispatchId}.json`))) continue;
+        // C68 D5 (X9): a child whose stop already ended (a recorded stop outcome, a checkpoint included, or a stop-failure record) executes nothing: it is not busy,
+        // whether or not the terminal marker or the dispatch record exists yet.
+        if (childStopEnded(commonGitDir, dispatchId, createdAtMs)) continue;
         live.push({ pendingSha256: assoc.pendingSha256, dispatchId, boundCandidate });
       } catch { /* ignore unreadable entry */ }
     }

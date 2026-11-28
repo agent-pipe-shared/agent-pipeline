@@ -30,7 +30,35 @@ test("CLI with no arguments runs main and reports the missing flags", () => {
   }
 });
 
-if (completionCases.length !== 1) throw new Error("case completion count drift: expected 1, got " + completionCases.length);
+// C68 D6 (R11): "unknown or duplicate selector" named neither the flag nor what is accepted, and the `--name=value` spelling was refused as unknown.
+// The selector forms the diagnostic prints (`--path`, `--rule`, `--column`, `--old-line`, `--line`, the two files) are all accepted, in either spelling.
+const cliRun = (args) => {
+  const cwd = mkdtempSync(join(tmpdir(), "glcli-sel-"));
+  try { return spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: "utf8" }); } finally { rmSync(cwd, { recursive: true, force: true }); }
+};
+
+test("C68 D6 an unknown selector is named with the accepted selectors, and a repeated one is named as a duplicate", () => {
+  const unknown = cliRun(["--selector", "x"]);
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /unknown selector --selector/u);
+  assert.match(unknown.stderr, /accepted: .*--path.*--rule.*--column.*--old-line.*--line/u);
+  const duplicate = cliRun(["--path", "a.js", "--path", "b.js"]);
+  assert.equal(duplicate.status, 1);
+  assert.match(duplicate.stderr, /duplicate selector --path/u);
+});
+
+test("C68 D6 the --name=value spelling of every selector is accepted and means the same as the two-token spelling", () => {
+  const spaced = cliRun(["--path", "src/game.js", "--rule", "generic-api-key", "--column", "8", "--old-line", "2"]);
+  const equals = cliRun(["--path=src/game.js", "--rule=generic-api-key", "--column=8", "--old-line=2"]);
+  assert.equal(equals.status, 1);
+  assert.equal(equals.stderr, spaced.stderr, "same missing-flag report in both spellings");
+  assert.match(equals.stderr, /missing required flag\(s\): --gate-file, --reviewed-value-file/u);
+  assert.match(cliRun(["--column=eight"]).stderr, /invalid positive integer selector/u);
+  assert.match(cliRun(["--path="]).stderr, /missing or invalid selector value/u);
+  assert.match(cliRun(["--recompute=yes"]).stderr, /unknown selector --recompute/u, "a boolean action takes no value");
+});
+
+if (completionCases.length !== 3) throw new Error("case completion count drift: expected 3, got " + completionCases.length);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

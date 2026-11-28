@@ -109,6 +109,41 @@ function routeProbeResult(runner, role, launchRoute, fallbackNeeded) {
     probeSha256, criticFallbackAck: fallbackNeeded === true ? Object.freeze({ route: routeLabel(runner), probeSha256 }) : null });
 }
 
+export const CRITIC_ROUTE_START_SCHEMA = "pipeline.critic-route-start-status.v1";
+const CAUSE_TOKEN = /^[a-z0-9][a-z0-9-]{0,39}$/u;
+
+/**
+ * C68 D4 (X4, AC-142): the route result of the attempt made once at the start of a run, as one status line with the typed cause, so a route that cannot isolate
+ * shows before implementation. A warning only: no acknowledgement, signature, digest or gate. `sandboxed` needs a readable receipt that shows a usable sandbox;
+ * `fallback` is evidenced by a receipt that shows none (its own terminal code is the `detail`); everything undecided is `untested` and never reads as isolated;
+ * `native` is a Claude or Antigravity run, which has no sandbox preflight. `detail` names why no receipt exists (the caller's typed cause). Pure; never throws.
+ * @param {{ runner?: string, receiptPath?: string, readText?: (path: string) => string, detail?: string }} input
+ */
+export function criticRouteStartStatus(input) {
+  const { runner: given, receiptPath, readText, detail: givenDetail } = input !== null && typeof input === "object" ? input : {};
+  const runner = typeof given === "string" ? given : "unknown";
+  const make = (status, reason, detail, line) => Object.freeze({ schema: CRITIC_ROUTE_START_SCHEMA, runner, status, reason, detail, line });
+  const cause = (reason, detail) => `${reason}${detail === null ? "" : `: ${detail}`}`;
+  try {
+    const probe = probeCriticRoute({ runner, trigger: "T1", receiptPath, ...(typeof readText === "function" ? { readText } : {}) });
+    if (probe.fallbackNeeded === false) {
+      return probe.launchRoute?.sandboxed === true
+        ? make("sandboxed", null, null, `Critic route (${runner}): the OS sandbox preflight passed at the start; the Critic can run read-only in the sandbox.`)
+        : make("native", null, null, `Critic route (${runner}): native fresh-context subagent, no sandbox preflight applies.`);
+    }
+    const reason = probe.launchRoute?.reason ?? "runner-unknown";
+    if (probe.fallbackNeeded === true) {
+      let detail = null;
+      try { const terminal = JSON.parse(readText(receiptPath))?.terminalCode; detail = typeof terminal === "string" && CAUSE_TOKEN.test(terminal) ? terminal : null; } catch { /* the cause stays the reason alone */ }
+      return make("fallback", reason, detail, `Critic route (${runner}): NOT isolated, the Critic would run without the OS sandbox (cause ${cause(reason, detail)}). Warning only: the run continues and the close names the fallback.`);
+    }
+    const detail = typeof givenDetail === "string" && CAUSE_TOKEN.test(givenDetail) ? givenDetail : null;
+    return make("untested", reason, detail, `Critic route (${runner}): untested (cause ${cause(reason, detail)}); it is not reported as isolated. Warning only: the run continues.`);
+  } catch {
+    return make("untested", "route-error", null, `Critic route (${runner}): untested (cause route-error); it is not reported as isolated. Warning only: the run continues.`);
+  }
+}
+
 /**
  * TF2 (C66, ADR-0123, AC-175): the Critic route probed BEFORE the design approval, so the human learns once, at the design signature, whether the fallback will be
  * needed. Read-only: no child process is launched; the only input is the sandbox preflight receipt the host already holds (Codex), read through the existing launch

@@ -95,6 +95,41 @@ test("CLI maps repeated body/path flags exactly and never executes Git", () => {
     "GF-COMMAND-CLI-ARGUMENTS");
 });
 
+// C68 D5 (X8): the first Goldfish commit was refused GIT-03-DISPATCH-MISSING because the message file the agent wrote by hand lacked the trailer block.
+// The producer checks the trailer set against the commit-message policy before it prints the commit command, and with --message-file it checks the file
+// the commit will read (-F), so the refusal arrives from a read-only producer instead of from the commit.
+test("C68 D5 X8: the producer reports the policy-checked trailer set it printed, and --message-file checks the written file against that policy before the commit command is handed out", () => {
+  const generated = createGoldfishCommitCommandFlow(input);
+  assert.deepEqual(generated.messageCheck.findings, []);
+  assert.deepEqual(generated.messageCheck.trailers.map((entry) => `${entry.key}: ${entry.value}`), ["Dispatch: GF-42 (goldfish)", "AI-Assisted: true"]);
+  const root = mkdtempSync(join(tmpdir(), "gf-flow-"));
+  try {
+    const args = ["--task-id", input.taskId, "--type", input.type, "--scope", input.scope, "--summary", input.summary,
+      ...input.bodyParagraphs.flatMap((body) => ["--body", body]), ...input.paths.flatMap((path) => ["--path", path])];
+    const missing = runGoldfishCommitCommandFlow([...args, "--message-file", generated.messagePath], { root });
+    assert.equal(missing.ok, false);
+    assert.equal(missing.code, "GF-COMMAND-MESSAGE-FILE-UNREADABLE");
+    assert.deepEqual(missing.steps, [], "no commit command is handed out while the file is missing");
+    mkdirSync(join(root, "scratch", "commit-msg"), { recursive: true });
+    const write = (text) => writeFileSync(join(root, generated.messagePath), text);
+    write(generated.message.replace("Dispatch: GF-42 (goldfish)\n", ""));
+    const noDispatch = runGoldfishCommitCommandFlow([...args, "--message-file", generated.messagePath], { root });
+    assert.equal(noDispatch.code, "GF-COMMAND-MESSAGE-FILE-POLICY");
+    assert.ok(noDispatch.findings.some((finding) => finding.code === "GIT-03-DISPATCH-MISSING"), JSON.stringify(noDispatch.findings));
+    assert.deepEqual(noDispatch.steps, []);
+    write(`${generated.message.trimEnd()}\nCo-Authored-By: Claude <noreply@anthropic.com>\n`);
+    assert.equal(runGoldfishCommitCommandFlow([...args, "--message-file", generated.messagePath], { root }).code, "GF-COMMAND-MESSAGE-FILE-POLICY");
+    write(`${generated.message.replace("handle a quoted value", "handle another value")}`);
+    assert.equal(runGoldfishCommitCommandFlow([...args, "--message-file", generated.messagePath], { root }).code, "GF-COMMAND-MESSAGE-FILE-DRIFT", "a policy-clean file that differs from the printed message is a drift, not a pass");
+    write(generated.message);
+    const checked = runGoldfishCommitCommandFlow([...args, "--message-file", generated.messagePath], { root });
+    assert.equal(checked.ok, true, JSON.stringify(checked));
+    assert.equal(checked.steps.length, 2);
+    assert.deepEqual(checked.messageFile, { path: generated.messagePath, verified: true });
+    assert.equal(runGoldfishCommitCommandFlow([...args, "--message-file", "scratch/commit-msg/other.txt"], { root }).code, "GF-COMMAND-MESSAGE-FILE-PATH");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("ALF-C-I03 AC-137: the template states that --summary and --body are mandatory and omitting either gives GF-COMMAND-INPUT", () => {
   const base = ["--task-id", input.taskId, "--type", input.type, "--scope", input.scope];
   const pathArgs = input.paths.flatMap((path) => ["--path", path]);

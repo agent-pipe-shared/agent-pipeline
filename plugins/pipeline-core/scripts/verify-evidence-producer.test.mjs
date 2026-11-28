@@ -1621,3 +1621,40 @@ test("C66 TF3B (i) the diagnostic CLI derives from the receipt of a same-command
     assert.ok(!readFileSync(join(root, captured.targeted.log.path), "utf8").includes("receiptSha256:"));
   });
 });
+
+// C68 D6 (VEP-DRIFT, consumer report of 2026-11-27): the baseline-security suite writes evidence/security-latest*.json into the repository; in a
+// project whose own .gitignore lacks /evidence/ those three producer-written outputs made the candidate dirty. They join the producer's own outputs;
+// every other new path still makes the run dirty or drifted.
+const SECURITY_OUTPUTS = ["evidence/security-latest.json", "evidence/security-latest.v2.json", "evidence/security-latest.v2.verdict.json"];
+function withSecurityGateNoEvidenceIgnore(root) {
+  writeFileSync(join(root, ".gitignore"), "node_modules/\n");
+  writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  security:\n    mode: warn\n    type: automated\n");
+  commitAll(root, "security gate without an evidence ignore line");
+}
+
+test("C68 D6 VEP-DRIFT: a project .gitignore without /evidence/ runs baseline-security and the run stays free of drift, the three outputs untracked", async () => {
+  await withFixture('node -e "process.exit(0)"', async (root) => {
+    withSecurityGateNoEvidenceIgnore(root);
+    const result = await produceVerifyEvidence({ rootDir: root, mode: "candidate", outPath: "out/verify.json" });
+    assert.equal(result.status, "passed");
+    assert.ok(result.evidence.steps.some((step) => step.name === "baseline-security" && step.exitCode === 0), "baseline-security ran");
+    for (const path of SECURITY_OUTPUTS) assert.equal(existsSync(join(root, path)), true, `${path} was written by the run`);
+    assert.match(git(root, ["status", "--porcelain", "--untracked-files=all"]), /evidence\/security-latest\.json/u, "premise: the outputs are visible to git status");
+    // A leftover from the previous run is the producer's own file at the start check of the next run.
+    const second = await produceVerifyEvidence({ rootDir: root, mode: "candidate", outPath: "out/verify.json" });
+    assert.equal(second.status, "passed", "the first run's security outputs must not poison the second");
+  });
+});
+
+test("C68 D6 VEP-DRIFT: a foreign untracked file still makes the start dirty and a file written during the run still yields VEP-DRIFT", async () => {
+  await withFixture('node -e "process.exit(0)"', async (root) => {
+    withSecurityGateNoEvidenceIgnore(root);
+    writeFileSync(join(root, "evidence-notes.txt"), "foreign\n");
+    const dirty = await produceVerifyEvidence({ rootDir: root, mode: "candidate", outPath: "out/verify.json" });
+    assert.equal(dirty.status, "dirty", "a foreign file is not exempt");
+  });
+  await withFixture(`node -e "require('fs').writeFileSync('stray.txt','x')"`, async (root) => {
+    withSecurityGateNoEvidenceIgnore(root);
+    await assert.rejects(() => produceVerifyEvidence({ rootDir: root, mode: "candidate", outPath: "out/verify.json" }), (error) => error.code === "VEP-DRIFT");
+  });
+});

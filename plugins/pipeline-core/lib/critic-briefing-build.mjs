@@ -13,6 +13,7 @@
  * - Values only the dispatcher knows stay `<FILL NAME: hint>` and are listed, the same way the admit request lists its placeholders.
  * - Antigravity gets the template's paths-only envelope with absolute paths (PO tile 2026-11-10), never the body.
  */
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, posix, relative, resolve } from "node:path";
@@ -94,6 +95,37 @@ function reviewFacts(preflight, entry) {
   };
 }
 
+function gitLines(root, args) {
+  const run = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 10_000, maxBuffer: 64 * 1024 * 1024, env: { LANG: "C", LC_ALL: "C", PATH: process.env.PATH ?? "" } });
+  return run.status === 0 && typeof run.stdout === "string" ? run.stdout.split("\0").filter(Boolean) : null;
+}
+
+/**
+ * C68 D4 (A18, F6): the paths a Critic briefing names are checked by machine before the dispatch. The Spec, the guardrails and the evidence paths must be files of the
+ * candidate commit; the paths the Critic is told to read (`reviewPaths` or a split entry's changed paths) must be changed in base..candidate. A typo or an untracked file otherwise
+ * fails late, in the subagent or as RDP-REQUIRED-PATH at the dispatch gate. Needs a repository root and readable Git; without either nothing is checked (the builder stays pure
+ * for callers that hold no repository). Refuses once with every offending path.
+ */
+function assertBriefingPathsResolve({ root, base, candidate, spec, guardrails, evidence, reviewed }) {
+  if (typeof root !== "string" || root === "") return;
+  const files = gitLines(root, ["ls-tree", "-r", "--name-only", "-z", candidate]);
+  if (files === null) return;
+  // The delta route registers its diagnostic evidence in an evidence-only commit after the candidate, and the dispatch gate binds required paths to HEAD: a path of HEAD is as good as one of the candidate.
+  const inCandidate = new Set([...files, ...(gitLines(root, ["ls-tree", "-r", "--name-only", "-z", "HEAD"]) ?? [])]);
+  const named = [["the Spec", [spec]], ["a guardrail", guardrails], ["an evidence path", evidence]];
+  const missing = named.flatMap(([label, paths]) => paths.filter((path) => !inCandidate.has(path)).map((path) => ({ label, path })));
+  const untracked = missing.filter(({ label, path }) => label === "an evidence path" && existsSync(resolve(root, path)));
+  if (untracked.length > 0) {
+    refuse("CBB-EVIDENCE-UNTRACKED", `the evidence path(s) ${untracked.map(({ path }) => path).join(", ")} exist on disk but are not committed in the candidate ${candidate.slice(0, 12)}, so the dispatch gate would refuse them late (RDP-REQUIRED-PATH). Repair: commit the file (evidence belongs under specs/<feature-id>/evidence/) and use that commit as the candidate, or drop it from --evidence`);
+  }
+  const changed = reviewed.length === 0 ? null : gitLines(root, ["diff", "--name-only", "--no-renames", "-z", base, candidate]);
+  const unchanged = changed === null ? [] : reviewed.filter((path) => !changed.includes(path)).map((path) => ({ label: "a reviewed path", path }));
+  const unknown = [...missing, ...unchanged];
+  if (unknown.length > 0) {
+    refuse("CBB-PATH-UNKNOWN", `the briefing names path(s) that are not in the candidate ${candidate.slice(0, 12)} (or, for a reviewed path, not changed in ${base.slice(0, 12)}..${candidate.slice(0, 12)}): ${unknown.map(({ label, path }) => `${path} (${label})`).join(", ")}. Repair: fix the typo in the argument that named it, or commit the file first and rebuild the briefing`);
+  }
+}
+
 const ordinalOf = (preflight) => {
   const round = preflight?.coordinatorOnly?.courseAdmission?.round;
   return Number.isInteger(round) && round >= 2 ? round : null;
@@ -119,8 +151,10 @@ export function renderCriticBriefings({ preflight, templateText, commits, bindin
   const briefings = entries.map((entry) => {
     const facts = reviewFacts(preflight, entry);
     if (facts.candidate !== commits[commits.length - 1]) refuse("CBB-COMMITS", "the enumerated commits do not end at the reviewed candidate");
+    assertBriefingPathsResolve({ root, base: facts.base, candidate: facts.candidate, spec: facts.spec, guardrails: facts.guardrails, evidence: facts.evidence,
+      reviewed: entry ? (entry.reviewerInput?.changedPaths ?? entry.paths ?? []) : (Array.isArray(reviewPaths) ? reviewPaths : []) });
     const rendered = runner === "antigravity"
-      ? renderEnvelope({ templateText, facts, commits, bindingsPath, deltaTargetsPath, trigger, root, entry, ordinal, reviewPaths })
+      ? renderEnvelope({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, trigger, root, entry, ordinal, reviewPaths })
       : renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, ordinal, promptLines, projectName, entry, runner, reviewPaths, root });
     // C28-CRITIC-TOIL: a range whose preflight bound correction input bindings (retained results, state or history files are in it) never gets a briefing that says "not applicable":
     // that Critic stops on missing bindings and a fresh one is spent. The caller derives them (prepare-dispatch.mjs does) or the briefing is refused here, after the template checks.
@@ -256,12 +290,13 @@ export function fillCriticBriefing({ text, values }) {
   return { text: final, body: verifyCriticBriefing(final).body, slots };
 }
 
-function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal = null, reviewPaths = null, deltaTargetsPath = null }) {
+function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal = null, reviewPaths = null, deltaTargetsPath = null, strippedDispatchPaths = [] }) {
   if (typeof root !== "string" || !posix.isAbsolute(root.replace(/\\/gu, "/")) && !/^[A-Za-z]:[\\/]/u.test(root)) refuse("CBB-ROOT", "an Antigravity envelope needs the absolute repository root");
   const abs = (path) => `${root.replace(/[\\/]+$/u, "")}/${path}`;
   const paths = entry ? (entry.reviewerInput?.changedPaths ?? entry.paths ?? []) : (Array.isArray(reviewPaths) && reviewPaths.length > 0 ? reviewPaths : null);
   const budgetCap = paths === null ? 30 : criticToolBudget(paths.length);
-  const extraEvidence = [...(bindingsPath === null ? [] : [bindingsPath]), ...(deltaTargetsPath === null ? [] : [deltaTargetsPath])];
+  // C68 D4 (F6): the stripped dispatch projections travel as evidence rows too (the body names them in DISPATCH_LIST_PATH); the envelope dropped them before.
+  const extraEvidence = [...(bindingsPath === null ? [] : [bindingsPath]), ...(deltaTargetsPath === null ? [] : [deltaTargetsPath]), ...(Array.isArray(strippedDispatchPaths) ? strippedDispatchPaths : [])];
   const placeholders = [];
   const lines = [];
   for (const line of criticTemplateEnvelope(templateText)) {

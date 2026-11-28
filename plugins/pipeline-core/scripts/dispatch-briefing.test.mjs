@@ -1070,6 +1070,64 @@ test("C30J-J18 the generated briefing carries the admitted shell shapes once, ev
   assert.match(first, /follow it: it carries the closed shell grammar/u, "the obligations sentence stays the first Read line");
 });
 
+// C68 D5 (A19; subagents met the closed shell grammar 20x on Claude, 15x on Codex, and one Goldfish tried `node -e`): the block opens with the short list of
+// admitted shapes (read from the guard's exported short remediation) and says that inline Node code is refused and what to do instead.
+test("C68 D5 A19: the shapes block opens with the guard's short list of admitted shapes and says that node -e is refused, before the long refusal text", async () => {
+  const { runDispatchBriefing } = await lib();
+  const g = await guardGrammar();
+  const { grammarRemediation } = await import("../lib/guard/shell-grammar.mjs");
+  const { fx, argv } = packageFixture();
+  const { text } = runDispatchBriefing(argv, depsOf(fx));
+  const shortList = g.GRAMMAR_DENIAL_REMEDY_SHORT[2];
+  assert.match(shortList, /^Admitted shapes most often needed:/u, "the premise: the exported short remediation's third line is the short list");
+  assert.equal(text.split(shortList).length, 2, "the short list appears exactly once");
+  const inline = text.split("\n").find((line) => /`node -e`/u.test(line)) ?? "";
+  assert.match(inline, /refused/u);
+  assert.match(inline, /scratch\//u);
+  assert.ok(text.indexOf(SHAPES_HEADING) < text.indexOf(shortList) && text.indexOf(shortList) < text.indexOf(`\`${g.READ_COMMAND_UNSUPPORTED_CODE}\``), "the short list leads the block");
+  // The sentence about inline code is typed once in the builder (the guard exports it only inside grammarRemediation, outside this layer); the guard's own text pins it.
+  const guardText = grammarRemediation("node -e 'x'");
+  assert.match(guardText, /inline Node code stays refused/u);
+  assert.match(guardText, /Write the probe to a workspace scratch\//u);
+  assert.match(guardText, /then run node scratch\/[^ ]+ as a separate tool call/u);
+  assert.match(inline, /Write/u, "names the Write route");
+  assert.match(inline, /separate tool call|its own tool call/u);
+  const template = readFileSync(new URL("../templates/prompts/goldfish-task.md", import.meta.url), "utf8").replace(/\s+/gu, " ");
+  assert.match(template, /opens with that short list[^.]*node -e/u, "the template's usage note says what the block opens with");
+});
+
+test("C68 D5 A21/X15: the test-first paragraph asks for one RED artefact per slice from a RED run that failed on missing behaviour, and says a harness error is recorded as red-harness-error", async () => {
+  const { testFirstEvidenceParagraph } = await buildLib();
+  const text = testFirstEvidenceParagraph({ criterion: "AC-1", paths: ["plugins/x/y.mjs", "plugins/x/y.test.mjs"], check: "scripts/check.mjs" });
+  assert.match(text, /one RED artefact per slice/u);
+  assert.match(text, /missing behaviour/u);
+  assert.match(text, /`require` in an ES module/u);
+  assert.match(text, /red-harness-error/u);
+  assert.match(text, /never a gate/u, "it stays a record");
+});
+
+// C68 D5 (R13): `set-phase --verify-command` refuses `node --test <directory>` (Node 24 fails with "Cannot find module"), and a briefing DoD command with that form passed.
+// The same rule now applies to the package's targeted check commands.
+test("C68 D5 R13: a targeted check `node --test <directory>` is refused with DBG-CHECK-NODE-TEST-DIRECTORY, a file, a glob and several files are not", async () => {
+  const { validateBriefingPackage } = await buildLib();
+  const base = packageFixture().pkg;
+  const refuses = (targeted, options) => { try { validateBriefingPackage({ ...base, targeted }, options); return null; } catch (error) { return error; } };
+  for (const command of ["node --test plugins/x/lib/", "node --test plugins/x/lib\\", "node --test \"plugins/x/lib/\"", "node.exe --test 'tests/'"]) {
+    const error = refuses([command]);
+    assert.equal(error?.code, "DBG-CHECK-NODE-TEST-DIRECTORY", command);
+    assert.match(error.message, /Node 24/u);
+    assert.match(error.message, /node --test "[^"]*\*\*\/\*\.test\.mjs"/u, "the repair names the glob form");
+    assert.match(error.message, /repair: /u);
+  }
+  const probe = { exists: () => true, isDirectory: (rel) => rel === "tests" };
+  assert.equal(refuses(["node --test tests"], probe)?.code, "DBG-CHECK-NODE-TEST-DIRECTORY", "an existing directory without a trailing slash, judged by the probe the caller supplies");
+  assert.equal(refuses(["node --test tests/a.test.mjs"], probe), null, "a file passes");
+  assert.equal(refuses(["node --test \"tests/**/*.test.mjs\""], probe), null, "a glob passes");
+  assert.equal(refuses(["node --test tests/a.test.mjs tests/b.test.mjs"]), null, "several files pass");
+  assert.equal(refuses(["node --test --test-timeout=600000 tests/a.test.mjs"]), null, "a flag before a file passes");
+  assert.equal(refuses(["node scripts/check.mjs"]), null, "another command is not judged");
+});
+
 test("C30J-J18 two builds are byte-identical, the block is covered by the digest, and one changed block byte fails the verification", async () => {
   const { runDispatchBriefing } = await lib();
   const { verifyGeneratedBriefing } = await buildLib();

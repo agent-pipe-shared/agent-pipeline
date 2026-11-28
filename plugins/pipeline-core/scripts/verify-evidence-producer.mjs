@@ -199,6 +199,13 @@ function git(root, args, timeout = 10_000) {
 // The governed slice queue a dispatch guard creates (lib/pipeline-owned-files.mjs names the same shape).
 const SLICE_QUEUE_PATH = /^specs\/[A-Za-z0-9][A-Za-z0-9._-]*\/slice-queue\.json$/u;
 const repoRelative = (root, path) => relative(root, path).split(sep).join("/");
+// C68 D6 (VEP-DRIFT): the files the baseline-security suite's scan writes into the repository (scripts/security-scan.mjs, delivery evidence;
+// the close reads the verdict). The run writes them itself, so they are its own outputs like the Verify targets: in a project whose own
+// .gitignore lacks /evidence/ they would otherwise make the candidate dirty. The first three are the named outputs; the fourth is the
+// diagnostics sidecar the same scan publishes on Linux (lib/security-scanner-diagnostics-publication.mjs), observed in the regression run.
+// Nothing else is exempt.
+const SECURITY_SCAN_OUTPUTS = ["evidence/security-latest.json", "evidence/security-latest.v2.json", "evidence/security-latest.v2.verdict.json", "evidence/security-latest.diagnostics.json"];
+const runOutputs = (root, target, canonicalTarget) => [target, canonicalTarget, ...SECURITY_SCAN_OUTPUTS.map((path) => resolve(root, path))];
 /**
  * "Clean iff no porcelain output", except for the files this run itself owns: the producer's own output
  * target(s) (a failed or aborted attempt leaves them untracked, modified or deleted) and the dispatch
@@ -555,7 +562,7 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
     try { configuration = readConsumerVerifyConfiguration(root); }
     catch (error) { fail("VEP-CALIBRATION", error.message); }
     if (configuration.fullCommand === null) fail("VEP-NO-COMMAND", noVerifyCommandMessage(mode));
-    started = candidateIdentity(root, [target, canonicalTarget]);
+    started = candidateIdentity(root, runOutputs(root, target, canonicalTarget));
     startedAt = new Date().toISOString();
     if (started.status !== "clean") fail("VEP-EVENT-SOURCE", "Action event output requires a clean exact candidate before source execution.");
     file = assertConsumerVerifyAdapter(root);
@@ -563,7 +570,7 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
   }
   // A release Verify-only rerun validates its prior public evidence before it
   // is removed. Other modes retain the historic eager invalidation behavior.
-  started ??= candidateIdentity(root, [target, canonicalTarget]);
+  started ??= candidateIdentity(root, runOutputs(root, target, canonicalTarget));
   startedAt ??= new Date().toISOString();
   if (configuration === undefined) {
     try { configuration = readConsumerVerifyConfiguration(root); }
@@ -583,7 +590,7 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
   }
   const { fullCommand: command, project, projectIdentity } = configuration;
   if (command === null) fail("VEP-NO-COMMAND", noVerifyCommandMessage(mode));
-  started ??= candidateIdentity(root, [target, canonicalTarget]);
+  started ??= candidateIdentity(root, runOutputs(root, target, canonicalTarget));
   startedAt ??= new Date().toISOString();
   const rigorObservations = readRigorVerifyObservation(root);
 
@@ -667,7 +674,7 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
   if (JSON.stringify(identityReadback) !== JSON.stringify(projectIdentity)) fail("VEP-DRIFT", "Project calibration identity changed during Verify.");
   if (JSON.stringify(consumerVerifyPolicy(root)) !== JSON.stringify(policyInputs)) fail("VEP-DRIFT", "Installed implementation or declared inputs changed during Verify.");
 
-  const finished = candidateIdentity(root, [target, canonicalTarget]);
+  const finished = candidateIdentity(root, runOutputs(root, target, canonicalTarget));
   if (finished.status !== "clean" || finished.commit !== started.commit || finished.tree !== started.tree) {
     fail("VEP-DRIFT", "The candidate commit or tree changed while the verify command ran -- no evidence was written.");
   }

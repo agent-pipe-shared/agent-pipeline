@@ -537,3 +537,23 @@ test("C66 TF1 (3) deriveCriticDeltaTargets adds the unreviewed paths and reviews
     assert.deepEqual(unchanged.changedPaths, ["src/x.mjs"]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+// C68 D4 item 5 (F6, AC-142): the delivery records of the run, the root `evidence/dispatch-record-*.json` files, are left out of the split parts like the other delivery records
+// (review protocol 2.2); a script in that folder, any other file of the root evidence folder and every source path stay review source.
+test("C68 F6: root evidence/dispatch-record-*.json files are left out of the split parts; other root evidence files and sources stay reviewable", () => {
+  const records = ["evidence/dispatch-record-FIX1.json", "evidence/dispatch-record-FIX2.json"];
+  const kept = ["evidence/notes.json", "evidence/dispatch-record-helper.mjs"];
+  // The split does not lean on the bindings derivation to drop them (a derivation failure leaves no exclusions): the delivery-record test itself names them.
+  assert.equal(typeof splitLib.isDeliveryRecord, "function");
+  for (const path of records) assert.equal(splitLib.isDeliveryRecord(path), true, path);
+  for (const path of [...kept, "evidence/sub/dispatch-record-X.json", "src/evidence/dispatch-record-X.json", "evidence/dispatch-record-.json"]) assert.equal(splitLib.isDeliveryRecord(path), false, path);
+  const fx = rangeFixture({ ...many(40, 5), ...Object.fromEntries([...records, ...kept].map((path) => [path, 2])) });
+  try {
+    const split = buildCriticSplit({ root: fx.root, result: fx.result });
+    assert.ok(split !== null && split.entries.length >= 2);
+    const covered = split.entries.flatMap((entry) => entry.paths);
+    for (const path of records) assert.equal(covered.includes(path), false, `${path} is a delivery record and stays out of the parts`);
+    for (const path of kept) assert.equal(covered.includes(path), true, `${path} stays review source`);
+    assert.equal(covered.filter((path) => path.startsWith("src/a/")).length, 40, "every source path is still covered");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});

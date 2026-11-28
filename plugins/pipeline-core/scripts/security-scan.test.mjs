@@ -2347,6 +2347,25 @@ security:
   assertTrue("T23: the sentence names the skip", describeCloseSecurityScope(scope).includes("cap.secrets (skipped)"), describeCloseSecurityScope(scope));
 }
 
+// ---- C68 D6 (A14/X7): the sanctioned writer of the triage receipt of a medium DOM-injection-sink finding -----------------------
+{
+  const rootDir = makeRootDir("triage-receipt-root");
+  const finding = { tool: "semgrep", severity: "medium", rule: "pipeline-default-dom-injection-sink", path: "src/view.js", line: 12, msg: "innerHTML sink" };
+  mkdirSync(join(rootDir, "evidence"), { recursive: true });
+  writeFileSync(join(rootDir, "evidence", "security-latest.json"), `${JSON.stringify({ schema: "pipeline.security-evidence.v1", findings: [finding], scanners: [] })}\n`);
+  const { securityFindingId } = await import("../lib/security-triage-receipt.mjs");
+  const id = securityFindingId(finding);
+  const cli = (args) => spawnSync(process.execPath, [SCRIPT, "--root", rootDir, ...args], { encoding: "utf8", shell: false });
+  const refused = cli(["--record-triage", id, "--decision", "ignore", "--reason", "why"]);
+  assertEqual("C68 D6: the triage writer refuses an unknown decision (exit 2, typed code, nothing written)", [refused.status, /TRIAGE-DECISION/u.test(refused.stderr), existsSync(join(rootDir, "project", "security-triage-receipts.json"))], [2, true, false]);
+  const recorded = cli(["--record-triage", id, "--decision", "accepted-with-reason", "--reason", "the value is a constant of our own bundle"]);
+  const parsed = (() => { try { return JSON.parse(recorded.stdout.trim()); } catch { return null; } })();
+  assertEqual("C68 D6: the triage writer records the receipt and runs no scan (exit 0, one JSON line, no new evidence)", [recorded.status, parsed?.findingId, parsed?.decision, existsSync(join(rootDir, "evidence", "security-latest.v2.json"))], [0, id, "accepted-with-reason", false]);
+  assertTrue("C68 D6: the usage text names the triage flags", scanModule.SECURITY_SCAN_HELP.includes("--record-triage"), scanModule.SECURITY_SCAN_HELP);
+  const half = cli(["--record-triage", id]);
+  assertEqual("C68 D6: --record-triage without a decision and a reason is a usage error (exit 1)", half.status, 1);
+}
+
 // ---- Summary -------------------------------------------------------------------------------------
 try {
   rmSync(FIXTURE_ROOT, { recursive: true, force: true });

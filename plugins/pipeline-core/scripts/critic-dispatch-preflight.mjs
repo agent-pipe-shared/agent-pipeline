@@ -21,7 +21,7 @@ import { RequirementTraceabilityError, evaluateRequirementTraceability } from ".
 import { COURSE_EVIDENCE_GAP_CODES, criticCourseDeclaresPredecessor, criticCourseParentDetail, criticCourseParentRepair, criticCourseRepair, deriveCriticCourseRegistrationCommit, locateCourseEvidenceGap, readCriticCourseAdmission } from "../lib/critic-course-admission.mjs";
 import { CRITIC_DISPATCH_LIMITS, sha256Canonical } from "../lib/review-economy.mjs";
 import { criticRunnerFromEnv, describeCriticRouteAssurance, isWslEnv } from "../lib/critic-route-assurance.mjs";
-import { CCI_COMMAND_HINT, CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, FIXED_EVIDENCE_LOCATIONS, OID, candidateBytes, candidateText, compare, currentArtifactScope, fail, git, gitOrNull, isObject, localEvidence, normalizePath, observeSource, resolveBase, sha256, sourceFailureCodes, uniquePaths } from "../lib/critic-dispatch-preflight-cli-support.mjs";
+import { CCI_COMMAND_HINT, CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, FIXED_EVIDENCE_LOCATIONS, OID, candidateBytes, candidateText, compare, currentArtifactScope, fail, git, gitOrNull, inReviewedRange, isObject, localEvidence, normalizePath, observeSource, resolveBase, sha256, sourceFailureCodes, uniquePaths } from "../lib/critic-dispatch-preflight-cli-support.mjs";
 
 export { CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA } from "../lib/critic-dispatch-preflight-cli-support.mjs";
 
@@ -556,7 +556,7 @@ function calibrationProjectId(root) {
  * The task ids the review admission would accept for this candidate: `matching` pass the same admission `--task-id` asks for (skipped when the
  * caller gave one). `appliedRows` maps each Critic-required record's task id to its applied Critic row, which is the trigger admit should carry.
  */
-function reviewAdmissionTaskIds({ root, baseCommit, candidateCommit, given = null }) {
+export function reviewAdmissionTaskIds({ root, baseCommit, candidateCommit, given = null }) {
   let scan;
   try { scan = walkDispatchRecordsForReview(root, []); } catch { return { matching: [], considered: [], appliedRows: new Map() }; }
   const exactIds = [], laterIds = [], appliedRows = new Map();
@@ -567,7 +567,8 @@ function reviewAdmissionTaskIds({ root, baseCommit, candidateCommit, given = nul
     if (!required) continue;
     appliedRows.set(record.taskId, record.criticRequired?.appliedRow);
     if (record.candidateCommit === candidateCommit) exactIds.push(record.taskId);
-    else if (terminalAuthoredDelivery(record)) laterIds.push(record.taskId);
+    // C68 D4 (F5): only a delivery inside the reviewed range is a candidate; a closed predecessor feature's record was proposed before (CGB-CONFLICT at admit).
+    else if (terminalAuthoredDelivery(record) && inReviewedRange(root, record.candidateCommit, baseCommit, candidateCommit)) laterIds.push(record.taskId);
   }
   const considered = [...new Set([...exactIds, ...laterIds.slice(-TASK_ID_CANDIDATE_LIMIT)])].sort(compare);
   const matching = given !== null ? [] : considered.filter((taskId) => {

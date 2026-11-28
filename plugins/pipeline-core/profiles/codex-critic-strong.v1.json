@@ -9,7 +9,7 @@
     "networkConfinement": true
   },
   "roots": {
-    "readOnly": ["$INPUT_ROOT", "$RUNTIME_READ_SET"],
+    "readOnly": ["$INPUT_ROOT", "$PLATFORM_MINIMAL", "$RUNTIME_READ_SET"],
     "readWrite": ["$OUTPUT_ROOT"],
     "denied": ["$DENIED_ROOTS", "$SENSITIVE_ROOTS"]
   }

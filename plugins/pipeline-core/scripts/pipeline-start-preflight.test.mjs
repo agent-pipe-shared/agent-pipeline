@@ -2978,3 +2978,75 @@ test("C59: cross-version reinstall after project-uninstall upgrades older V3 pip
     for (const run of cleanups) run();
   }
 });
+
+// C68 D4 item 2 (X4, AC-142): the Critic route is tried once at the start of a run (model-free sandbox preflight, intermediate level) and reported as a
+// status line with the typed cause. A warning: it never decides the exit code, and a route that failed or was not tried is never reported as isolated.
+function fakeStartProbe(t, { receipt = null, error = null, status = 0, stderr = "" } = {}) {
+  const calls = [];
+  const spawn = (command, argv) => {
+    calls.push({ command, argv });
+    const receiptPath = argv[argv.indexOf("--receipt") + 1];
+    if (receipt !== null) writeFileSync(receiptPath, JSON.stringify({ schema: "pipeline.codex-sandbox-preflight.v1", ...receipt }));
+    return { status, stdout: "", stderr, ...(error === null ? {} : { error }) };
+  };
+  return { calls, spawn };
+}
+
+test("X4-P1: a Codex run runs the model-free intermediate sandbox preflight once and reports the sandboxed route", (t) => {
+  const probe = fakeStartProbe(t, { receipt: { eligibility: "intermediate", terminalCode: "ok" } });
+  const status = preflightModule.observeCriticRouteAtStart({ runner: "codex", spawn: probe.spawn, codexPath: "/opt/fixture/codex", platform: "linux" });
+  assert.equal(status.status, "sandboxed");
+  assert.equal(probe.calls.length, 1, "tried exactly once");
+  const { argv } = probe.calls[0];
+  assert.deepEqual(argv.slice(1, 6), ["--run", "--kind", "intermediate", "--codex", "/opt/fixture/codex"]);
+  assert.equal(argv[6], "--receipt");
+  assert.equal(resolve(argv[7]), argv[7], "the receipt path is absolute");
+  assert.equal(existsSync(dirname(argv[7])), false, "the temporary receipt directory is removed");
+});
+
+test("X4-P2: a failed sandbox preflight is a fallback warning with the receipt's typed cause; no receipt is untested with the typed start cause", () => {
+  const failing = fakeStartProbe(null, { receipt: { eligibility: "none", terminalCode: "child-stdio-error" }, status: 1 });
+  const fallback = preflightModule.observeCriticRouteAtStart({ runner: "codex", spawn: failing.spawn, codexPath: "/opt/fixture/codex", platform: "linux" });
+  assert.equal(fallback.status, "fallback");
+  assert.equal(fallback.detail, "child-stdio-error");
+  const timeout = fakeStartProbe(null, { error: { code: "ETIMEDOUT" }, status: null });
+  const timedOut = preflightModule.observeCriticRouteAtStart({ runner: "codex", spawn: timeout.spawn, codexPath: "/opt/fixture/codex", platform: "linux" });
+  assert.deepEqual([timedOut.status, timedOut.detail], ["untested", "start-probe-timeout"]);
+  const refused = fakeStartProbe(null, { status: 2, stderr: '{"schema":"pipeline.codex-sandbox-preflight.v1","terminalCode":"profile-error"}\n' });
+  const profileError = preflightModule.observeCriticRouteAtStart({ runner: "codex", spawn: refused.spawn, codexPath: "/opt/fixture/codex", platform: "linux" });
+  assert.deepEqual([profileError.status, profileError.detail], ["untested", "profile-error"]);
+  const crashed = fakeStartProbe(null, { status: 1, stderr: "boom" });
+  assert.deepEqual(preflightModule.observeCriticRouteAtStart({ runner: "codex", spawn: crashed.spawn, codexPath: "/opt/fixture/codex", platform: "linux" }).detail, "start-probe-failed");
+});
+
+test("X4-P3: no Codex binary, a non-Linux host, a native runner or a throwing spawn start no probe and are never reported as sandboxed", () => {
+  const never = fakeStartProbe(null, { receipt: { eligibility: "intermediate", terminalCode: "ok" } });
+  const noBinary = preflightModule.observeCriticRouteAtStart({ runner: "codex", spawn: never.spawn, codexPath: null, platform: "linux" });
+  assert.deepEqual([noBinary.status, noBinary.detail], ["untested", "codex-binary-not-found"]);
+  const windows = preflightModule.observeCriticRouteAtStart({ runner: "codex", spawn: never.spawn, codexPath: "/opt/fixture/codex", platform: "win32" });
+  assert.deepEqual([windows.status, windows.detail], ["untested", "platform-not-linux"]);
+  for (const runner of ["claude", "antigravity"]) assert.equal(preflightModule.observeCriticRouteAtStart({ runner, spawn: never.spawn, codexPath: "/opt/fixture/codex", platform: "linux" }).status, "native");
+  assert.equal(never.calls.length, 0, "none of these starts the preflight");
+  const throwing = preflightModule.observeCriticRouteAtStart({ runner: "codex", spawn: () => { throw new Error("EPERM"); }, codexPath: "/opt/fixture/codex", platform: "linux" });
+  assert.equal(throwing.status, "untested");
+});
+
+const X4_REAL_SKIP = process.platform !== "linux" ? "typed-skip: the Codex sandbox preflight is Linux-only"
+  : spawnSync("codex", ["--version"], { encoding: "utf8" }).status === 0 ? false : "typed-skip: no Codex CLI is installed on PATH";
+test("X4-P5: with a real Codex CLI the start attempt reaches the sandboxed route on this host [real CLI]", { skip: X4_REAL_SKIP, timeout: 120_000 }, () => {
+  const status = preflightModule.observeCriticRouteAtStart({ runner: "codex" });
+  process.stderr.write(`# real start status: ${JSON.stringify(status)}\n`);
+  assert.equal(status.status, "sandboxed", status.line);
+});
+
+test("X4-P4: only a fallback or untested route prints a notice; the printed preflight line carries the status and the entry observes it only in a governed Elephant or role-less run", () => {
+  assert.equal(preflightModule.criticRouteNotice({ status: "sandboxed", line: "x" }), "");
+  assert.equal(preflightModule.criticRouteNotice({ status: "native", line: "x" }), "");
+  assert.equal(preflightModule.criticRouteNotice({ status: "fallback", line: "Critic route (codex): NOT isolated" }), "Critic route (codex): NOT isolated");
+  assert.equal(preflightModule.criticRouteNotice({ status: "untested", line: "Critic route (codex): untested" }), "Critic route (codex): untested");
+  assert.equal(preflightModule.criticRouteNotice(undefined), "");
+  const source = readFileSync(new URL("./pipeline-start-preflight.mjs", import.meta.url), "utf8");
+  assert.match(source, /options\?\.criticRoute === undefined \? \{\} : \{ criticRoute: options\.criticRoute \}/u, "main carries the status beside the typed result");
+  assert.match(source, /observeCriticRouteAtStart\(/u, "the process entry observes it");
+  assert.doesNotMatch(source.slice(source.indexOf("export function pipelineStartPreflightExitCode"), source.indexOf("export const WORKTREE_SWEEP_SCHEMA")), /criticRoute/u, "the exit code never reads it");
+});

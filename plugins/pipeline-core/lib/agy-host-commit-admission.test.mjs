@@ -460,7 +460,70 @@ test("AHC26 C67 TC2: a malformed generatedPaths value is refused at capture and 
   }
 }));
 
-assert.equal(cases.length, 26,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
+// C68 D5 (R2/X5): a host commit of dispatch A admits the files of another RUNNING registered dispatch B (reserved write scope read from the registered
+// pending state, never from a claim); they stay untracked and uncommitted. A path no running reservation owns still refuses.
+function registerRunning(context, dispatchId, allowedPaths, extra = {}) {
+  const directory = join(context.root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, `pending-${dispatchId}.json`), JSON.stringify({ runner: "claude", createdAtMs: Date.now(),
+    binding: { dispatchId, candidateCommit: context.candidateCommit, allowedPaths, ...extra } }));
+}
+const aClaim = { final: { changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"] };
+
+test("AHC27 C68 D5 R2/X5: files in the reserved scope of another running registered dispatch are no extra path of this host commit; a stray file still is", () => fixture((context) => {
+  registerRunning(context, "D5-A", ["src/one.mjs"]);
+  registerRunning(context, "D5-B", ["src/b-early.mjs", "src/b-one.mjs", "specs/b/notes.md"]);
+  writeFileSync(join(context.root, "src", "b-early.mjs"), "b started before A launched\n");
+  const baseline = capture(context);
+  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+  writeFileSync(join(context.root, "src", "b-one.mjs"), "b work\n");
+  mkdirSync(join(context.root, "specs", "b"), { recursive: true });
+  writeFileSync(join(context.root, "specs", "b", "notes.md"), "b notes\n");
+  const admitted = assessAgyHostCommit({ baseline, ...aClaim });
+  assert.equal(admitted.code, "AGY-HOST-COMMIT-ADMITTED", JSON.stringify(admitted));
+  assert.deepEqual(admitted.paths, ["src/one.mjs"], "B's files are never part of A's commit");
+  writeFileSync(join(context.root, "src", "b-early.mjs"), "b keeps writing the file that was present at A's launch\n");
+  assert.equal(assessAgyHostCommit({ baseline, ...aClaim }).code, "AGY-HOST-COMMIT-ADMITTED", "a sibling's baseline file that changes is not a changed baseline of A");
+  writeFileSync(join(context.root, "src", "stray.mjs"), "an Elephant file nobody reserved\n");
+  const refused = assessAgyHostCommit({ baseline, ...aClaim });
+  assert.equal(refused.code, "AGY-HOST-COMMIT-PATH-MISMATCH");
+  assert.deepEqual(refused.detail.extraPaths, ["src/stray.mjs"], "only the unreserved path is named");
+}));
+
+test("AHC28 C68 D5 R2/X5: only a RUNNING reservation protects a path (a stopped or recorded sibling does not), and an A scope that equals no sibling stays its own", () => fixture((context) => {
+  registerRunning(context, "D5-A", ["src/one.mjs"]);
+  registerRunning(context, "D5-B", ["src/b-one.mjs"]);
+  const baseline = capture(context);
+  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+  writeFileSync(join(context.root, "src", "b-one.mjs"), "b work\n");
+  assert.equal(assessAgyHostCommit({ baseline, ...aClaim }).code, "AGY-HOST-COMMIT-ADMITTED");
+  mkdirSync(join(context.root, "evidence"), { recursive: true });
+  writeFileSync(join(context.root, "evidence", "dispatch-record-D5-B.json"), "{}\n");
+  const settled = assessAgyHostCommit({ baseline, ...aClaim });
+  assert.equal(settled.code, "AGY-HOST-COMMIT-PATH-MISMATCH", "B has a dispatch record: it no longer runs and owns nothing");
+  assert.deepEqual(settled.detail.extraPaths, ["evidence/dispatch-record-D5-B.json", "src/b-one.mjs"]);
+  rmSync(join(context.root, "evidence", "dispatch-record-D5-B.json"));
+  registerRunning(context, "D5-C", ["src/c-one.mjs"], { itemDelivery: { checks: [{ path: "src/c-check.test.mjs", dependencies: ["src/c-dep.mjs"] }] } });
+  writeFileSync(join(context.root, "src", "c-check.test.mjs"), "c check\n");
+  writeFileSync(join(context.root, "src", "c-dep.mjs"), "c dependency\n");
+  assert.equal(assessAgyHostCommit({ baseline, ...aClaim }).code, "AGY-HOST-COMMIT-ADMITTED", "a running sibling's briefed check and dependency files are part of its reservation");
+}));
+
+test("AHC29 C68 D5 R2/X5: the reservation read is an opt-in of the plain baseline; a baseline without the flag (and the item-governed route's) keeps the strict comparison, and a forged flag value is refused", () => fixture((context) => {
+  registerRunning(context, "D5-A", ["src/one.mjs"]);
+  registerRunning(context, "D5-B", ["src/b-one.mjs"]);
+  const baseline = capture(context);
+  assert.equal(baseline.siblingReservations, true, "the plain capture sets the opt-in");
+  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+  writeFileSync(join(context.root, "src", "b-one.mjs"), "b work\n");
+  const { siblingReservations: _flag, ...strict } = baseline;
+  const refused = assessAgyHostCommit({ baseline: strict, ...aClaim });
+  assert.equal(refused.code, "AGY-HOST-COMMIT-PATH-MISMATCH", "without the opt-in the sibling's file is an extra path, as before");
+  assert.deepEqual(refused.detail.extraPaths, ["src/b-one.mjs"]);
+  for (const forged of [false, "true", 1, null]) assert.equal(assessAgyHostCommit({ baseline: { ...baseline, siblingReservations: forged }, ...aClaim }).code, "AGY-HOST-COMMIT-INPUT", JSON.stringify(forged));
+}));
+
+assert.equal(cases.length, 29,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

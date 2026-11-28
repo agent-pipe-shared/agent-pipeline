@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { DISPATCH_ADMISSION_BRIEFING_RUNNERS, GENERATED_PATHS_MAX, NATIVE_GOLDFISH_BRANCH_DIRECTIVE, NATIVE_GOLDFISH_HOST_DIRECTIVE, generatedPathCovers, isGeneratedPathList, parseNativeGoldfishBriefing } from "./native-goldfish-host-return.mjs";
 import { resolveAuthorityArtifactPath } from "./project-authority.mjs";
 import {
-  GRAMMAR_DENIAL_GUIDANCE, GRAMMAR_DENIAL_REMEDY, READ_COMMAND_UNSUPPORTED_CODE, READ_COMMAND_UNSUPPORTED_GUIDANCE, READ_COMMAND_UNSUPPORTED_NOTE,
+  GRAMMAR_DENIAL_GUIDANCE, GRAMMAR_DENIAL_REMEDY, GRAMMAR_DENIAL_REMEDY_SHORT, READ_COMMAND_UNSUPPORTED_CODE, READ_COMMAND_UNSUPPORTED_GUIDANCE, READ_COMMAND_UNSUPPORTED_NOTE,
   READ_SCOPE_DENIAL_CODE, READ_SCOPE_DENIAL_GUIDANCE, READ_SCOPE_DENIAL_REMEDY, READ_TARGET_CODE, READ_TARGET_EXACT_FILE_ADVICE,
 } from "./grammar-denials-core.mjs";
 
@@ -58,6 +58,10 @@ export const BRIEFING_PACKAGE_FIELDS_HELP = `Package fields (JSON object, ${BRIE
   optional lists of strings: ${OPTIONAL_LISTS.join(", ")}
   optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath }), parallelCorrection (boolean), checkTimeoutSeconds (integer 1 to 3600; the bound of each captured check, default 600)
   optional pair, together or not at all (ADR-0124): generatedPaths (1 to ${GENERATED_PATHS_MAX} repository-relative files or directory prefixes ending in "/", never in the write scope or a protected path) and buildLast ({ "goldfish": <argv string> } run by the Goldfish as its last step, or { "command": <argv string> } run by the coordinator after integration)`;
+/** C68 D5 (A1): the JSON skeleton of a briefing package, built from the same lists the validator uses (required fields only; `BRIEFING_PACKAGE_FIELDS_HELP` names the optional ones). */
+export function briefingPackageSkeleton() {
+  return { schema: BRIEFING_PACKAGE_SCHEMA, ...Object.fromEntries(REQUIRED_STRINGS.map((key) => [key, `<${key}>`])), ...Object.fromEntries(REQUIRED_LISTS.map((key) => [key, [`<${key} entry>`]])) };
+}
 // C18-15 (AC-239): an optional visual check; a closed { question, evidencePath } object, rendered as a fixed block in field 3.
 const VISUAL_CHECK_KEYS = Object.freeze(["evidencePath", "question"]);
 const VISUAL_QUESTION_MAX = 300;
@@ -123,7 +127,20 @@ const pathsUsable = (pkg) => nonEmpty(pkg.check) && [pkg.paths, pkg.targeted].ev
  * stage a dry run reports it under). Throws only for a value that is not an object, since nothing else can be read from it. Path existence
  * runs only when the caller passes `exists`.
  */
-export function collectBriefingPackageProblems(pkg, { exists } = {}) {
+const NODE_TEST_COMMAND = /^node(?:\.exe)?\s+--test(?:\s+(.*))?$/u;
+/** The first directory argument of a `node --test ...` command (a trailing separator, or the probe says so; a flag or a glob is never one), or null. */
+function nodeTestDirectoryArgument(command, isDirectory) {
+  const match = NODE_TEST_COMMAND.exec(String(command).trim());
+  if (match === null) return null;
+  for (const raw of (match[1] ?? "").split(/\s+/u).filter(Boolean)) {
+    const argument = raw.replace(/^["']|["']$/gu, "");
+    if (argument === "" || argument.startsWith("-") || /[*?{}[\]]/u.test(argument)) continue;
+    if (/[/\\]$/u.test(argument) || isDirectory(argument)) return argument;
+  }
+  return null;
+}
+
+export function collectBriefingPackageProblems(pkg, { exists, isDirectory: isDirectoryProbe } = {}) {
   if (pkg === null || typeof pkg !== "object" || Array.isArray(pkg)) {
     refuse("DBG-PACKAGE-SHAPE", `a briefing package is one JSON object (${BRIEFING_PACKAGE_SCHEMA}); repair: write the package as a JSON object`);
   }
@@ -164,6 +181,15 @@ export function collectBriefingPackageProblems(pkg, { exists } = {}) {
     if (!Array.isArray(value) || value.length === 0 && REQUIRED_LISTS.includes(key) || !value.every(nonEmpty)) {
       note(REQUIRED_LISTS.includes(key) && value === undefined ? "DBG-PACKAGE-FIELD-MISSING" : "DBG-PACKAGE-FIELD-TYPE",
         `package field "${key}" must be ${REQUIRED_LISTS.includes(key) ? "a non-empty" : "an"} array of non-empty strings; repair: fill it in the package`);
+    }
+  }
+  // C68 D5 (R13): set-phase --verify-command refuses `node --test <directory>` (Node 24: "Cannot find module"); a targeted check of that form is the same defect.
+  // `isDirectory` is the caller's probe; without one an existing path with no file extension counts as a directory, and a trailing separator always does.
+  const isDirectory = typeof isDirectoryProbe === "function" ? isDirectoryProbe : typeof exists === "function" ? (path) => exists(path) && !/\.[A-Za-z0-9]+$/u.test(path.split("/").pop()) : () => false;
+  for (const command of Array.isArray(pkg.targeted) ? pkg.targeted.filter(nonEmpty) : []) {
+    const directory = nodeTestDirectoryArgument(command, isDirectory);
+    if (directory !== null) {
+      note("DBG-CHECK-NODE-TEST-DIRECTORY", `targeted check "${command}" passes the directory ${directory} to \`node --test\`, which fails on Node 24 ("Cannot find module"); repair: use a glob or explicit test files instead, e.g. \`node --test "${directory.replace(/[/\\]+$/u, "")}/**/*.test.mjs"\``);
     }
   }
   if (pkg.estimatedToolCalls !== undefined && (!Number.isSafeInteger(pkg.estimatedToolCalls) || pkg.estimatedToolCalls < 1)) {
@@ -542,7 +568,7 @@ function testFirstEvidenceParagraphApplies(pkg) {
 }
 export function testFirstEvidenceParagraph(pkg) {
   if (!testFirstEvidenceParagraphApplies(pkg)) return "";
-  return `\n\nTest-first evidence in the return (optional, self-attested): add one more key to the JSON object, \`testFirst\`: \`{"red":[{"command":"<the RED command>","exitCode":<its non-zero exit code>,"evidencePath":"<repo-relative evidence file>"}],"greenCommand":"<the GREEN command>"}\`. Write the evidence file${redEvidencePath(pkg) === null ? "" : ` at \`${redEvidencePath(pkg)}\``} with the redacting evidence writer the template names, from the RED run you made before your first production edit. The host only checks that each evidence file exists, is a regular non-empty file inside the repository, and shows the result as \`testFirstEvidence\` (attested, unverifiable or absent) in the dispatch record; the flag is for the Critic and the close readback, never a gate, and the host never refuses a commit because of it. It is your own statement plus file existence: nobody observes the order of events.`;
+  return `\n\nTest-first evidence in the return (optional, self-attested): add one more key to the JSON object, \`testFirst\`: \`{"red":[{"command":"<the RED command>","exitCode":<its non-zero exit code>,"evidencePath":"<repo-relative evidence file>"}],"greenCommand":"<the GREEN command>"}\`. Write the evidence file${redEvidencePath(pkg) === null ? "" : ` at \`${redEvidencePath(pkg)}\``} with the redacting evidence writer the template names, from the RED run you made before your first production edit: one RED artefact per slice, from a run that failed on a missing-behaviour assertion. A RED run that failed in the test harness (\`require\` in an ES module, a syntax error, a module that cannot be loaded) proves no missing behaviour: the host reads the file and records it as \`red-harness-error\`, not as test-first evidence. The host only checks that each evidence file exists, is a regular non-empty file inside the repository, and shows the result as \`testFirstEvidence\` (attested, unverifiable or absent) in the dispatch record; the flag is for the Critic and the close readback, never a gate, and the host never refuses a commit because of it. It is your own statement plus file existence: nobody observes the order of events.`;
 }
 
 // C31-M4 (L8): the briefing asks for test-first evidence but its write scope never named a file for it, so no RED evidence was written.
@@ -608,6 +634,11 @@ export function obligationsReadSentence(obligationsPath) {
 export function admittedShellShapesBlock() {
   return [
     "**Admitted shell shapes (read from the guard's own grammar; the text its refusals print):**",
+    "",
+    // C68 D5 (A19): the short list the guard prints on a repeat refusal, up front. Inline Node code is refused; the guard's own remediation (grammarRemediation in
+    // lib/guard/shell-grammar.mjs, outside this layer) names the route this sentence states; the briefing suite pins the two together.
+    GRAMMAR_DENIAL_REMEDY_SHORT[2],
+    "Inline Node code (`node -e`, `node -p`) is refused: write the code to a file under `scratch/` with the Write tool, then run `node scratch/<name>.mjs` as its own tool call.",
     "",
     `- \`${READ_COMMAND_UNSUPPORTED_CODE}\`: ${READ_COMMAND_UNSUPPORTED_GUIDANCE} ${READ_COMMAND_UNSUPPORTED_NOTE}`,
     ...Object.entries(GRAMMAR_DENIAL_GUIDANCE).map(([code, guidance]) => `- \`${code}\`: ${guidance}`),

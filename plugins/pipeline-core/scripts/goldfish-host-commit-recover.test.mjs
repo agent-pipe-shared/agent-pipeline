@@ -323,7 +323,7 @@ const addPending = (root, dispatchId, over = {}, state = {}) => {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, `pending-claude-${dispatchId}.json`), `${JSON.stringify({
     schema: "pipeline.native-goldfish-host-state.v1", runner: "claude", sessionId: `s-${dispatchId}`, toolUseId: `toolu_${dispatchId}`, createdAtMs: Date.now(),
-    binding: { dispatchId, candidateCommit: git(root, "rev-parse", "HEAD"), allowedPaths: ["elsewhere/y.txt"], ...over }, ...state })}\n`);
+    binding: { dispatchId, candidateCommit: git(root, "rev-parse", "HEAD"), allowedPaths: ["allowed/x.txt"], ...over }, ...state })}\n`);
 };
 const diagnostics = (root) => join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-diagnostics");
 
@@ -349,6 +349,32 @@ test("C33-FR1 T17 (1)/T23 (3): plan and apply refuse while another write Goldfis
     assert.equal(git(root, "rev-parse", "HEAD"), head);
     assert.equal(existsSync(join(root, "scratch", "commit-msg", `${DISPATCH}.txt`)), false, "no message file was written");
   } finally { cleanup(root); }
+});
+
+// C68 D5 (R2/X5): the refusal exists because a landing moves HEAD under a running dispatch of the SAME files. A running dispatch with a disjoint reserved scope
+// does not block the landing (its own host commit accepts an ordinary disjoint HEAD advance); an overlapping scope still refuses.
+test("C68 D5 R2/X5: a landing is admitted while another dispatch runs with a disjoint reserved scope; an overlapping scope (or a briefed check path of it) still refuses", () => {
+  const { root, head } = fixture();
+  try {
+    addPending(root, OTHER, { allowedPaths: ["elsewhere/y.txt"] });
+    const plan = run(root, "plan", "--dispatch-id", DISPATCH);
+    assert.equal(plan.status, 0, JSON.stringify(plan.json));
+    assert.equal(plan.json.status, "ready");
+    const applied = run(root, "apply", "--dispatch-id", DISPATCH, "--expect-sha256", plan.json.planSha256);
+    assert.equal(applied.status, 0, JSON.stringify(applied.json));
+    assert.equal(commitCount(root), 2, "the landing committed while the disjoint dispatch still runs");
+    assert.notEqual(git(root, "rev-parse", "HEAD"), head);
+  } finally { cleanup(root); }
+  for (const over of [{ allowedPaths: ["allowed/x.txt"] }, { allowedPaths: ["allowed"] },
+    { allowedPaths: ["elsewhere/y.txt"], itemDelivery: { checks: [{ path: "elsewhere/y.test.mjs", dependencies: ["allowed/new.txt"] }] } }]) {
+    const second = fixture();
+    try {
+      addPending(second.root, OTHER, over);
+      const refused = run(second.root, "plan", "--dispatch-id", DISPATCH);
+      assert.equal(refused.json.code, "GHCR-OTHER-GOLDFISH-RUNNING", JSON.stringify(over));
+      assert.equal(commitCount(second.root), 1);
+    } finally { cleanup(second.root); }
+  }
 });
 
 test("C33-FR1: a plan that was ready when nothing ran is refused at apply, with its valid digest, once a sibling started; nothing is committed", () => {

@@ -79,7 +79,9 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
+import { untriagedFindings } from "./security-triage-receipt.mjs";
 import { evaluateAllCapabilities, aggregateVerdict, validateSecurityEvidenceV2 } from "./security-evidence-evaluator.mjs";
 import { EVIDENCE_FRESHNESS_CODES, evidenceFreshnessFailureCodes, freshnessCodeSuffix } from "./evidence-freshness-codes.mjs";
 import { isCriticalStakes, readCalibrationStakes, readScannerExceptions, scannerNotExecutedRefusal, securityScannerState } from "./security-close-status.mjs";
@@ -331,4 +333,16 @@ export function checkSecurityCompleteness({
     }
   }
   return failures;
+}
+
+/**
+ * C68 D6 (A14/X7): the open items of the triage receipt rule (lib/security-triage-receipt.mjs). A medium semgrep finding of the DOM-injection-sink
+ * class stays below the block threshold -- this function never changes `checkSecurityCompleteness` or the threshold -- but each such finding needs
+ * a receipt (finding id, decision accepted-with-reason or fixed, the reason text) recorded by the sanctioned writer. Returns one sentence per
+ * untriaged finding, naming its id, its place and the exact recording command; empty when every such finding has a receipt (or the scan found none).
+ */
+export function securityTriageOpenItems({ projectDir }) {
+  const script = fileURLToPath(new URL("../scripts/security-scan.mjs", import.meta.url));
+  return untriagedFindings(projectDir).map((entry) =>
+    `Untriaged medium security finding ${entry.id} (${entry.rule} at ${entry.path ?? "?"}:${entry.line ?? "?"}) is below the block threshold but needs a triage receipt: node ${script} --root ${projectDir} --record-triage ${entry.id} --decision accepted-with-reason --reason "<why it is acceptable>" (use --decision fixed with the reason once the code is fixed), then commit project/security-triage-receipts.json`);
 }

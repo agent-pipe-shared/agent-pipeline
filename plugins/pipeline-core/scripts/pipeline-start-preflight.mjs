@@ -4,11 +4,12 @@
 /** Report loaded distribution identity and restart-handoff presence without secrets. */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { accessSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { criticRouteStartStatus } from "../lib/critic-route-assurance.mjs";
 import { readMachineOperatorLabel } from "../lib/machine-plane.mjs";
 import { inspectObservationGovernanceBootstrap, OBSERVATION_GOVERNANCE_BOOTSTRAP_SCHEMA } from "../lib/observation-governance-bootstrap.mjs";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BOOTSTRAP_PAYLOAD_MAX_BYTES } from "../lib/bootstrap-payload-budget.mjs";
 import { attachRunbookLink } from "../lib/runbook-link.mjs";
@@ -556,6 +557,7 @@ export function main(options = {}) {
     ...(options?.operatorLabel === undefined ? {} : { operatorLabel: options.operatorLabel }),
     ...(options?.hostSkillCatalog === undefined ? {} : { hostSkillCatalog: options.hostSkillCatalog }),
     ...(options?.observationGovernance === undefined ? {} : { observationGovernance: options.observationGovernance }),
+    ...(options?.criticRoute === undefined ? {} : { criticRoute: options.criticRoute }),
   };
   // C19-G5: the typed runbook link (start path, preflight step) is the last key, once per session, and always when the preflight is not ready.
   const linked = attachRunbookLink(envelope, { pathId: "start", step: "preflight", refused: pipelineStartPreflightExitCode(result) !== 0, rootDir: process.cwd() });
@@ -576,11 +578,74 @@ export function main(options = {}) {
   }
   // W7: the housekeeping receipts moved into `bootstrapHousekeeping` above (still beside the typed result, not inside it).
   // W1: one plain sentence for a status whose exit code is intentionally non-zero, so a runner's tool-error banner says why.
+  // C68 D4 (X4): the Critic route attempted at the start, as one plain line when it is not known to isolate. A warning; the exit code below never reads it.
+  const routeNotice = criticRouteNotice(options?.criticRoute);
+  if (routeNotice !== "") {
+    try { process.stderr.write(`${routeNotice}\n`); } catch { /* stderr unavailable; the JSON field on stdout still carries the status */ }
+  }
   const refreshNotice = hookRefreshNotice(result);
   if (refreshNotice !== "") {
     try { process.stderr.write(`${refreshNotice}\n`); } catch { /* stderr unavailable; stdout still carries the status */ }
   }
   return pipelineStartPreflightExitCode(result);
+}
+
+const CRITIC_ROUTE_START_TIMEOUT_MS = 60_000;
+const SANDBOX_PREFLIGHT_SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), "codex-sandbox-preflight.mjs");
+
+function findCodexBinary(env = process.env) {
+  for (const dir of String(env.PATH ?? "").split(delimiter).filter(Boolean)) {
+    try { const candidate = join(dir, "codex"); accessSync(candidate, fsConstants.X_OK); return realpathSync(candidate); } catch { /* next directory */ }
+  }
+  return null;
+}
+
+function preflightStderrTerminalCode(stderr) {
+  for (const line of String(stderr ?? "").split("\n").reverse()) {
+    try { const code = JSON.parse(line)?.terminalCode; if (typeof code === "string") return code; } catch { /* not a JSON line */ }
+  }
+  return null;
+}
+
+/**
+ * C68 D4 (X4, AC-142): the Critic route is tried once at the start of a run, so a route that cannot isolate shows before implementation, not at the Critic.
+ * A Codex run runs the model-free sandbox preflight (intermediate level, the one the Critic route selects; a child process bounded by a timeout, its receipt in
+ * a temporary directory) and the result is one typed status (`lib/critic-route-assurance.mjs` criticRouteStartStatus). A warning only: it never decides the
+ * exit code, never asks for a signature, and a route that failed or was not tried is never reported as isolated. Never throws.
+ */
+export function observeCriticRouteAtStart({
+  runner = resolveActiveRunner({ env: process.env, read: readFileSync }),
+  spawn = spawnSync,
+  codexPath = undefined,
+  platform = process.platform,
+  timeoutMs = CRITIC_ROUTE_START_TIMEOUT_MS,
+} = {}) {
+  try {
+    if (runner !== "codex") return criticRouteStartStatus({ runner });
+    if (platform !== "linux") return criticRouteStartStatus({ runner, detail: "platform-not-linux" });
+    const binary = codexPath === undefined ? findCodexBinary() : codexPath;
+    if (binary === null) return criticRouteStartStatus({ runner, detail: "codex-binary-not-found" });
+    const dir = mkdtempSync(join(tmpdir(), "critic-route-start-"));
+    try {
+      const receiptPath = join(dir, "receipt.json");
+      const run = spawn(process.execPath, [SANDBOX_PREFLIGHT_SCRIPT, "--run", "--kind", "intermediate", "--codex", binary, "--receipt", receiptPath], { encoding: "utf8", timeout: timeoutMs, shell: false, maxBuffer: 1_048_576 });
+      if (existsSync(receiptPath)) return criticRouteStartStatus({ runner, receiptPath, readText: (path) => readFileSync(path, "utf8") });
+      return criticRouteStartStatus({ runner, detail: run?.error?.code === "ETIMEDOUT" ? "start-probe-timeout" : preflightStderrTerminalCode(run?.stderr) ?? "start-probe-failed" });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  } catch { return criticRouteStartStatus({ runner, detail: "start-probe-failed" }); }
+}
+
+/** The plain stderr sentence for a route that is not known to isolate; empty for a sandboxed or native route, so a healthy start prints nothing extra. */
+export function criticRouteNotice(status) {
+  return (status?.status === "fallback" || status?.status === "untested") && typeof status.line === "string" ? status.line : "";
+}
+
+/** Only a governed project's Elephant (or a role-less run) has a Critic duty to warn about; ungoverned directories and Goldfish or Critic runs skip the attempt. */
+function observeCriticRouteForEntry(role) {
+  try {
+    if ((role !== undefined && role !== "elephant") || observeGovernanceScope({ rootDir: process.cwd() })?.state !== "active") return undefined;
+    return observeCriticRouteAtStart();
+  } catch { return undefined; }
 }
 
 /** E2: the registry lock as the capability probe sees it; any fault is `unknown`, which degrades the row and never reads as ready. */
@@ -613,6 +678,8 @@ async function runEntry(argv = process.argv.slice(2)) {
     hostSkillCatalog: observeHostSkillCatalogReadback(),
     // The Claude report found the separate bootstrap step never run: the same inspection now travels on this line.
     observationGovernance: observeObservationGovernance(),
+    // C68 D4 (X4): the Critic route tried once at the start (Elephant or role-less run in a governed project); absent otherwise.
+    criticRoute: observeCriticRouteForEntry(role),
     // MP-04 is the Elephant's bootstrap duty (policies/model-policy.md): an absent or `elephant` role only.
     // EL-36: the `--by` name the PO recorded once for this machine; absent means the agent asks.
     ...(role === undefined || role === "elephant" ? { subagentModelEnv: observeSubagentModelEnv(), operatorLabel: observeOperatorLabel() } : {}),

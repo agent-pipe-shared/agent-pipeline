@@ -8,6 +8,8 @@ import { admissionProgress } from './admission-progress.mjs';
 import { readNativeGoldfishHostObservation } from './native-goldfish-host-observation.mjs';
 import { constants, lstatSync, openSync, fstatSync, readFileSync, closeSync, writeSync, fsyncSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { parseStrictJson } from './governance-event.mjs';
 /** Host-owned Claude/Codex Goldfish completion: validate, commit, receipt, then v4 record. */
 import { realpathSync } from "node:fs";
@@ -489,27 +491,82 @@ function observedNativeHostProgress({ state, observation }) {
   ];
 }
 
+// C68 D5 (A9): a gitleaks false positive surfaced only at the close gate (ONESHOT-VERIFY-RED), costing a ninth slice and a Critic round. The changed paths of the slice are scanned
+// at the hand-back with the same adapter the close gate uses (lib/gitleaks-core.mjs, run in a child process: the adapter is async, this hook is not) over a private copy of
+// ONLY those paths plus the project's .gitleaksignore, so the reviewed suppressions apply. A record and a named finding (rule, path, line), never a gate.
+const GITLEAKS_CORE_URL = new URL("./gitleaks-core.mjs", import.meta.url).href;
+const GITLEAKS_SCAN_CHILD = `import { run } from ${JSON.stringify(GITLEAKS_CORE_URL)};
+const result = await run({ rootDir: process.argv[1] });
+process.stdout.write(JSON.stringify({ status: result.status, findings: (result.findings ?? []).map(({ rule, path, line }) => ({ rule, path, line })) }));`;
+const GITLEAKS_SCAN_TIMEOUT_MS = 60_000, GITLEAKS_SCAN_MAX_FILE_BYTES = 2 * 1024 * 1024, GITLEAKS_FINDINGS_LISTED = 5;
+export function scanChangedPathsWithGitleaks({ root, paths, env = process.env, timeoutMs = GITLEAKS_SCAN_TIMEOUT_MS }) {
+  const directory = mkdtempSync(join(tmpdir(), "pipeline-slice-gitleaks-"));
+  try {
+    let copied = 0;
+    for (const relative of paths) {
+      let info;
+      try { info = lstatSync(join(root, relative)); } catch { continue; } // a deleted path has nothing to scan
+      if (!info.isFile() || info.isSymbolicLink() || info.size > GITLEAKS_SCAN_MAX_FILE_BYTES) continue;
+      mkdirSync(dirname(join(directory, relative)), { recursive: true });
+      copyFileSync(join(root, relative), join(directory, relative));
+      copied += 1;
+    }
+    if (existsSync(join(root, ".gitleaksignore"))) copyFileSync(join(root, ".gitleaksignore"), join(directory, ".gitleaksignore"));
+    if (copied === 0) return { status: "SKIPPED", findings: [] };
+    const ran = spawnSync(process.execPath, ["--input-type=module", "-e", GITLEAKS_SCAN_CHILD, directory], { encoding: "utf8", shell: false, timeout: timeoutMs, env, maxBuffer: 1 << 20 });
+    if (ran.error || ran.status !== 0) return { status: "ERROR", findings: [] };
+    const value = JSON.parse(ran.stdout);
+    return { status: String(value.status), findings: Array.isArray(value.findings) ? value.findings : [] };
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+}
+function gitleaksReport(scan, root, paths, left) { // `left`: what the hook has left (null without a declared timeout); the scan takes at most a fifth of it
+  try {
+    const value = scan({ root, paths, timeoutMs: left === null ? GITLEAKS_SCAN_TIMEOUT_MS : Math.max(2_000, Math.min(GITLEAKS_SCAN_TIMEOUT_MS, Math.floor(left / 5))) });
+    const findings = (Array.isArray(value?.findings) ? value.findings : []).slice(0, GITLEAKS_FINDINGS_LISTED)
+      .map((finding) => ({ rule: String(finding?.rule ?? "unknown-rule"), path: String(finding?.path ?? ""), line: Number.isSafeInteger(finding?.line) ? finding.line : null }));
+    return { status: String(value?.status ?? "ERROR"), findings };
+  } catch { return { status: "ERROR", findings: [] }; }
+}
+const gitleaksNote = (report) => (report?.findings?.length > 0
+  ? ` gitleaks: ${report.findings.length} finding(s) in the slice's changed paths: ${report.findings.map((finding) => `${finding.rule} at ${finding.path}:${finding.line}`).join("; ")} (reported at the hand-back, never a gate; the close gate would refuse it).` : "");
+
 // C18-19 (AC-239): a visible flag, never a gate. `attested` = every red evidencePath is a regular, non-empty, non-symlink file whose
 // real location is inside the repository; `unverifiable` = a testFirst block was returned but a file is missing, empty or outside;
 // `absent` = no block. It proves file existence only: neither the order of events nor the content is observed.
-export function testFirstEvidenceStatus(root, testFirst) {
-  if (testFirst === undefined || testFirst === null) return "absent";
+// C68 D5 (A21/X15): the same file says why the RED run failed. A harness failure (`require` in an ES module, a syntax error, a module that cannot be loaded) proves no missing
+// behaviour. `red-harness-error` is the status when at least one RED file shows one and no RED file shows an assertion failure about behaviour. Still a record, never a gate.
+const RED_HARNESS_ERROR = /\b(?:require|module|exports|__dirname|__filename) is not defined\b|\bSyntaxError\b|Cannot find module|ERR_MODULE_NOT_FOUND|ERR_REQUIRE_ESM|ERR_UNKNOWN_FILE_EXTENSION/u;
+const RED_BEHAVIOUR_ASSERTION = /\bAssertionError\b|ERR_ASSERTION|\bactual:|\bexpected:/u;
+const RED_EVIDENCE_READ_BYTES = 1 << 20;
+function redCause(path) {
+  let text;
+  try { text = readFileSync(path).subarray(0, RED_EVIDENCE_READ_BYTES).toString("utf8"); } catch { return "unclassified"; }
+  if (RED_BEHAVIOUR_ASSERTION.test(text)) return "behaviour-assertion";
+  return RED_HARNESS_ERROR.test(text) ? "harness-error" : "unclassified";
+}
+export function testFirstEvidenceDetail(root, testFirst) {
+  if (testFirst === undefined || testFirst === null) return { status: "absent", causes: [] };
   try {
     const realRoot = realpathSync(root);
+    const causes = [];
     for (const entry of testFirst.red) {
       const path = resolve(realRoot, entry.evidencePath);
       const info = lstatSync(path);
-      if (!info.isFile() || info.isSymbolicLink() || info.size === 0) return "unverifiable";
+      if (!info.isFile() || info.isSymbolicLink() || info.size === 0) return { status: "unverifiable", causes: [] };
       const real = realpathSync(path);
-      if (real !== join(realRoot, entry.evidencePath)) return "unverifiable";
+      if (real !== join(realRoot, entry.evidencePath)) return { status: "unverifiable", causes: [] };
+      causes.push(redCause(path));
     }
-    return "attested";
-  } catch { return "unverifiable"; }
+    return { status: causes.includes("harness-error") && !causes.includes("behaviour-assertion") ? "red-harness-error" : "attested", causes };
+  } catch { return { status: "unverifiable", causes: [] }; }
 }
-const testFirstNote = (status) => (status === "absent" ? "testFirstEvidence: absent (the return carried no testFirst block)."
-  : `testFirstEvidence: ${status} (self-attested; evidence file existence only, the order of events was not observed).`);
+export function testFirstEvidenceStatus(root, testFirst) { return testFirstEvidenceDetail(root, testFirst).status; }
+const testFirstNote = (status, causes = []) => (status === "absent" ? "testFirstEvidence: absent (the return carried no testFirst block)."
+  : `testFirstEvidence: ${status} (self-attested; evidence file existence only, the order of events was not observed).${status === "red-harness-error"
+    ? " The RED evidence shows a harness error (require in an ES module, a syntax error or a module that cannot be loaded), not a missing-behaviour assertion; it proves no missing behaviour. A record, never a gate."
+    : causes.includes("behaviour-assertion") ? " RED cause: behaviour-assertion." : ""}`);
 
-function draftRecord({ state, observation, commitReadback, testFirstEvidence = "absent" }) {
+function draftRecord({ state, observation, commitReadback, testFirstEvidence = "absent", testFirstCauses = [], gitleaks = null }) {
   const binding = state.binding;
   const decision = validateCriticDecision(binding.criticDecision,
     { required: binding.criticDecision.schema === CRITIC_REQUIRED_SCHEMA });
@@ -523,7 +580,7 @@ function draftRecord({ state, observation, commitReadback, testFirstEvidence = "
     dispatcher: "Elephant", candidateCommit: commitReadback.commit,
     resultSha256: observation.final.reportSha256, outcome: "completed", commits: [commitReadback.commit],
     log: observedNativeHostProgress({ state, observation }).map((entry) => entry.phase === "host-return-observed"
-      ? { ...entry, note: `${entry.note} ${testFirstNote(testFirstEvidence)}${observation.resolvedModelDiffers ? ` resolvedModel: ${observation.resolvedModelDiffers} (the record names the configured ${binding.model}; the tool layer carries only the family alias).` : ""}` } : entry), report,
+      ? { ...entry, note: `${entry.note} ${testFirstNote(testFirstEvidence, testFirstCauses)}${gitleaksNote(gitleaks)}${observation.resolvedModelDiffers ? ` resolvedModel: ${observation.resolvedModelDiffers} (the record names the configured ${binding.model}; the tool layer carries only the family alias).` : ""}` } : entry), report,
     outcomeClassification: { schema: OUTCOME_CLASSIFICATION_SCHEMA, kind: "authored-commit" },
     ...(decision.schema === CRITIC_REQUIRED_SCHEMA ? { criticRequired: decision } : { criticSkip: decision }),
   };
@@ -692,8 +749,9 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
     attempt = bindNativeGoldfishDispatchAttempt({ repoRoot: physical, runner, input: attemptInput,
       expectedPendingSha256: observedAttempt.pendingSha256 });
     postCommitStage = "record-draft";
-    const testFirstEvidence = testFirstEvidenceStatus(physical, observation.final.testFirst);
-    const drafted = (dependencies.draftRecord ?? draftRecord)({ state, observation, commitReadback: committed, testFirstEvidence });
+    const { status: testFirstEvidence, causes: testFirstCauses } = testFirstEvidenceDetail(physical, observation.final.testFirst);
+    const gitleaks = gitleaksReport(dependencies.gitleaksScan ?? scanChangedPathsWithGitleaks, physical, observation.final.changedPaths, hookLeftMs());
+    const drafted = (dependencies.draftRecord ?? draftRecord)({ state, observation, commitReadback: committed, testFirstEvidence, testFirstCauses, gitleaks });
     if (!drafted.ok) return { ...fail(drafted.code), commit: committed.commit };
     const recordBytes = nativeAuthoredRecordBytes(drafted.record);
     postCommitStage = "observation-draft";
@@ -720,7 +778,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
       postCommitStage = "checks-publication";
       checks = publishNativeDispatchChecks({ physical, dispatchId: state.binding.dispatchId, commit: committed.commit, published, delivery: deliveryResult });
     }
-    return { attempt, terminalAssociation, testFirstEvidence, ...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
+    return { attempt, terminalAssociation, testFirstEvidence, gitleaks,...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
       commit: committed.commit, record: { target: published.target, sha256: published.sha256,
         authorship: "host-observed-local" } };
   } catch(error) { return { ...fail(`NGHF-${postCommitStage.toUpperCase()}-EXCEPTION`), causeCode:error?.code??null, causeMessage:error?.message??null, stage:postCommitStage, causeReason:causeReason(error), commit: committed.commit }; }

@@ -204,7 +204,7 @@ function itemFixture(check, options = {}) {
 
 // C18-19 (AC-239): the testFirst block of a return is self-attested; the host only checks that each evidence file exists
 // (regular, non-empty, inside the repository) and shows a flag. The flag never refuses or delays the commit.
-const testFirstCase = (id, name, { testFirst, plant, expected }) => ({ id, name, run: () => fixture(({ root, binding, dependencies, facts }) => {
+const testFirstCase = (id, name, { testFirst, plant, expected, note = null }) => ({ id, name, run: () => fixture(({ root, binding, dependencies, facts }) => {
   if (plant !== null) writeFileSync(join(root, "evidence/red-run.txt"), plant);
   const text = finalText(binding, testFirst === undefined ? {} : { testFirst });
   const input = { hook_event_name: "PostToolUse", tool_name: "Agent", session_id: "session-claude",
@@ -217,7 +217,59 @@ const testFirstCase = (id, name, { testFirst, plant, expected }) => ({ id, name,
   assert.equal(facts.publishedRecord.log.length, 2);
   assert.match(facts.publishedRecord.log[1].note, new RegExp(`testFirstEvidence: ${expected}`, "u"));
   if (expected !== "absent") assert.match(facts.publishedRecord.log[1].note, /self-attested/u);
+  if (note !== null) assert.match(facts.publishedRecord.log[1].note, note);
 }) });
+// C68 D5 (A9): the secret scan runs over the slice's changed paths at the hand-back, so a gitleaks hit is named (rule, path, line) there instead of at the close gate
+// (ONESHOT-VERIFY-RED, a ninth slice and a Critic round). A record, never a gate: the commit lands in every case.
+const gitleaksCase = (id, name, { scan = undefined, prepare = () => ({ env: {}, cleanup() {} }), expect }) => ({ id, name, run: () => fixture(({ root, binding, dependencies, facts }) => {
+  const { env, cleanup } = prepare();
+  const text = finalText(binding, {});
+  const input = { hook_event_name: "PostToolUse", tool_name: "Agent", session_id: "session-claude",
+    tool_use_id: "tool-claude", tool_input: { subagent_type: binding.role, prompt: "marked" },
+    tool_response: { status: "completed", resolvedModel: binding.model, modelsUsed: [binding.model], content: [{ type: "text", text }] } };
+  const saved = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  let result;
+  try { result = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input }, scan === undefined ? dependencies : { ...dependencies, gitleaksScan: scan }); }
+  finally { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } cleanup(); }
+  assert.equal(result.status, "authored-commit-recorded", result.code);
+  assert.equal(facts.commits, 1, "the commit landed whatever the scan said");
+  expect({ result, note: facts.publishedRecord.log[1].note, root });
+}) });
+function fakeGitleaksBinary() {
+  const directory = mkdtempSync(join(tmpdir(), "nghf-gitleaks-"));
+  const file = join(directory, "gitleaks");
+  writeFileSync(file, `#!/usr/bin/env node
+import { readdirSync, statSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
+const args = process.argv.slice(2), source = args[args.indexOf("--source") + 1], report = args[args.indexOf("--report-path") + 1];
+const files = (dir) => readdirSync(dir).flatMap((name) => (statSync(join(dir, name)).isDirectory() ? files(join(dir, name)) : [join(dir, name)]));
+writeFileSync(report, JSON.stringify(files(source).filter((path) => !path.endsWith(".gitleaksignore")).map((path) => ({ RuleID: "generic-api-key", File: relative(source, path), StartLine: 2, StartColumn: 1, EndColumn: 9, Description: "fixture", Match: "m", Secret: "s", Fingerprint: relative(source, path) + ":generic-api-key:2" }))));
+`, { mode: 0o755 });
+  return { directory, file };
+}
+const GITLEAKS_CASES = [
+  gitleaksCase("NGHF-GL1", "C68 D5 A9: a gitleaks hit in a changed path is reported with rule, path and line at the hand-back, in the result and the record, and the commit still lands", {
+    scan: () => ({ status: "FINDINGS", findings: [{ rule: "generic-api-key", path: "src/change.mjs", line: 2 }] }),
+    expect: ({ result, note }) => {
+      assert.equal(result.gitleaks.status, "FINDINGS");
+      assert.deepEqual(result.gitleaks.findings, [{ rule: "generic-api-key", path: "src/change.mjs", line: 2 }]);
+      assert.match(note, /gitleaks: 1 finding\(s\) in the slice's changed paths: generic-api-key at src\/change\.mjs:2/u);
+    } }),
+  gitleaksCase("NGHF-GL2", "C68 D5 A9: a scan that throws or finds nothing never fails the hand-back and adds no finding text", {
+    scan: () => { throw new Error("scanner blew up"); },
+    expect: ({ result, note }) => { assert.equal(result.gitleaks.status, "ERROR"); assert.doesNotMatch(note, /finding\(s\)/u); } }),
+  gitleaksCase("NGHF-GL3", "C68 D5 A9: the default scan copies ONLY the changed paths into a private directory and runs the gitleaks adapter on it", (() => {
+    let fake;
+    return { prepare: () => { fake = fakeGitleaksBinary(); return { env: { PIPELINE_GITLEAKS_PATH: fake.file }, cleanup: () => rmSync(fake.directory, { recursive: true, force: true }) }; },
+      expect: ({ result }) => {
+        assert.equal(result.gitleaks.status, "FINDINGS", JSON.stringify(result.gitleaks));
+        assert.deepEqual(result.gitleaks.findings.map((finding) => finding.path), ["src/change.mjs"], "nothing but the changed path was scanned");
+        assert.equal(result.gitleaks.findings[0].rule, "generic-api-key");
+        assert.equal(result.gitleaks.findings[0].line, 2);
+      } };
+  })()),
+];
 const TF_BLOCK = { red: [{ command: "node --test src/change.test.mjs", exitCode: 1, evidencePath: "evidence/red-run.txt" }], greenCommand: "node --test src/change.test.mjs" };
 // C66 TM: a registry lock held by this very process (judged live), released by a second process after `ms`; the finalizer blocks synchronously, as a hook does.
 const tmLockPath = (root) => join(root, ".git/agent-pipeline/session-authority/registry.lock");
@@ -231,10 +283,20 @@ function tmReleaseLater(path, ms) {
 }
 
 const cases = [
+  ...GITLEAKS_CASES,
   testFirstCase("NGHF-TF1", "AC-239: testFirst with an existing non-empty evidence file is recorded as attested", { testFirst: TF_BLOCK, plant: "FAIL 1 case\n", expected: "attested" }),
   testFirstCase("NGHF-TF2", "AC-239: testFirst naming a missing evidence file is unverifiable and the commit still lands", { testFirst: TF_BLOCK, plant: null, expected: "unverifiable" }),
   testFirstCase("NGHF-TF3", "AC-239: testFirst naming an empty evidence file is unverifiable and the commit still lands", { testFirst: TF_BLOCK, plant: "", expected: "unverifiable" }),
   testFirstCase("NGHF-TF4", "AC-239: a return without testFirst is recorded as absent", { testFirst: undefined, plant: null, expected: "absent" }),
+  // C68 D5 (A21/X15): the record also says WHY the RED run failed. A RED that failed in the test harness (`require` in an ES module, a syntax error, a module that cannot
+  // be found) proves no missing behaviour and is recorded as red-harness-error, not as test-first evidence. It stays a record: the commit lands in every case.
+  testFirstCase("NGHF-TF5", "C68 D5 A21: a RED run that failed on `require` in an ES module is red-harness-error and the commit still lands", { testFirst: TF_BLOCK,
+    plant: "node:internal/modules/esm\nReferenceError: require is not defined in ES module scope, you can use import instead\n    at file:///x/src/change.test.mjs:1:1\n", expected: "red-harness-error", note: /not a missing-behaviour assertion/u }),
+  testFirstCase("NGHF-TF6", "C68 D5 A21: a RED run that failed on a syntax error or a missing module is red-harness-error", { testFirst: TF_BLOCK, plant: "SyntaxError: Unexpected token '}'\n", expected: "red-harness-error" }),
+  testFirstCase("NGHF-TF7", "C68 D5 A21: a RED run that failed on an assertion about behaviour stays attested and names the cause", { testFirst: TF_BLOCK,
+    plant: "not ok 1 - a case\n  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n  actual: undefined\n  expected: 'x'\n", expected: "attested", note: /RED cause: behaviour-assertion/u }),
+  testFirstCase("NGHF-TF8", "C68 D5 A21: output with both a harness line and a behaviour assertion is attested (a behaviour assertion was seen)", { testFirst: TF_BLOCK,
+    plant: "Error: Cannot find module 'x'\nAssertionError [ERR_ASSERTION]: expected 1\n", expected: "attested", note: /RED cause: behaviour-assertion/u }),
   { id: "NGHF01", name: "Claude valid PostToolUse return commits and publishes a host-observed v4 record last", run: () => fixture(({ root, binding, dependencies, facts }) => {
     const text = JSON.stringify({ schema: NATIVE_GOLDFISH_RETURN_SCHEMA, dispatchId: binding.dispatchId,
       candidateCommit: binding.candidateCommit, outcome: "succeeded", report: "Implemented and verified; independent review pending.",

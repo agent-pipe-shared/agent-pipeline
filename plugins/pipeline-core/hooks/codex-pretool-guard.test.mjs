@@ -23,6 +23,7 @@ import { planGovernanceScopeDecision, applyGovernanceScopeDecision, observeGover
 import { externalPoSigningOnly } from "../lib/guard/po-commands.mjs";
 import { consumeRuntimeReadback, issueLaunchTicket, readRestartBarrier, sha256 } from "../lib/codex-onboarding-runtime.mjs";
 import { NATIVE_GOLDFISH_ALLOWED_ENTRY_RE } from "../lib/native-managed-authority-support.mjs";
+import { writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
 
 const hookDir = dirname(fileURLToPath(import.meta.url));
 const pluginRoot = join(hookDir, "..");
@@ -47,7 +48,7 @@ process.once("exit", () => rmSync(testRuntimeBin, { recursive: true, force: true
 const checkFilter = process.env.PIPELINE_CODEX_PRETOOL_TEST_FILTER ?? "";
 const shardIndex = Number.parseInt(process.env.PIPELINE_CODEX_PRETOOL_TEST_SHARD ?? "", 10);
 const shardCount = 3;
-const totalChecks = 45;
+const totalChecks = 46; // C68 D5 added the X9 check
 const shardResults = [];
 const readyLifecycleEnvByRoot = new Map();
 const readyLifecycleExternalParents = new Set();
@@ -1741,6 +1742,54 @@ check("C38-EL01-CODEX-NATIVE-WORKER: bound Codex Native Host-Commit worker admit
     assert.equal(stoppedDenied.permissionDecision, "deny");
     assert.match(stoppedDenied.permissionDecisionReason, /GUARD-EL01-STAGE0-EXCEEDED/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// C68 D5 (X9): the busy test reads the child's own terminal state. A finished child (stop outcome recorded, a budget checkpoint included, or a stop-failure record) keeps
+// no block on the Orchestrator's reads, although neither the terminal marker nor the dispatch record exists yet.
+check("C68-D5-X9: a child whose stop already ended (stop outcome, checkpoint or stop failure) no longer blocks the Orchestrator's passive reads", () => {
+  const parent = "01990000-0000-7000-8000-000000000021", child = "01990000-0000-7000-8000-000000000022";
+  const live = (root, dispatchId) => {
+    const nativeDir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
+    mkdirSync(nativeDir, { recursive: true, mode: 0o700 });
+    const headCommit = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", shell: false }).stdout.trim();
+    const pendingObj = { schema: "pipeline.native-goldfish-host-state.v3", runner: "codex", sessionId: parent, agentId: null, toolUseId: `prepared-codex-${dispatchId.length}${"3".repeat(63)}`,
+      binding: { dispatchId, candidateCommit: headCommit, allowedPaths: ["tools/build.mjs"] }, createdAtMs: Date.now() - 60_000 };
+    const pendingBytes = `${JSON.stringify(pendingObj, null, 2)}\n`;
+    const pendingFile = `pending-codex-${sha256(`${parent}\0${pendingObj.toolUseId}`)}.json`;
+    writeFileSync(join(nativeDir, pendingFile), pendingBytes, { mode: 0o600 });
+    writeFileSync(join(nativeDir, `agent-codex-${sha256(`${parent}\0${child}-${dispatchId}`)}.json`), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-agent-binding.v1", runner: "codex", sessionId: parent,
+      agentId: `${child}-${dispatchId}`, pendingFile, pendingSha256: sha256(pendingBytes), agentType: "worker", createdAtMs: Date.now() }, null, 2)}\n`, { mode: 0o600 });
+  };
+  const probe = (root) => { const result = run({ session_id: parent, tool_name: "Bash", tool_input: { command: "git status --short" } }, root); return result.status === 0 && result.stdout.trim() === "" ? {} : decision(result); };
+  const commonDir = (root) => join(root, ".git");
+  const cases = [
+    ["none", () => {}, true],
+    ["a recorded success stop outcome", (root, id) => writeNativeGoldfishStopOutcome({ commonDir: commonDir(root), dispatchId: id, result: { status: "authored-commit-recorded", code: "NGHF-OK", commit: null }, message: "" }), false],
+    ["a budget checkpoint outcome", (root, id) => writeNativeGoldfishStopOutcome({ commonDir: commonDir(root), dispatchId: id, result: { status: "checkpoint-recorded", code: "NGHF-CHECKPOINT", commit: null }, message: "" }), false],
+    ["a stop-failure record of the dispatch", (root, id) => {
+      const directory = join(commonDir(root), "agent-pipeline", "run", "native-goldfish-host-diagnostics");
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      writeFileSync(join(directory, "stop-failure-0123456789abcdef0123456789abcdef.json"), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-stop-failure.v1", dispatchId: id, status: "recovery-required", code: "NGHF-X", observedAt: new Date().toISOString() })}\n`);
+    }, false],
+    ["a stop-failure record of ANOTHER dispatch", (root) => {
+      const directory = join(commonDir(root), "agent-pipeline", "run", "native-goldfish-host-diagnostics");
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      writeFileSync(join(directory, "stop-failure-0123456789abcdef0123456789abcdef.json"), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-stop-failure.v1", dispatchId: "OTHER", status: "recovery-required", code: "NGHF-X", observedAt: new Date().toISOString() })}\n`);
+    }, true],
+  ];
+  for (const [name, finish, stillBusy] of cases) {
+    const root = fixture();
+    try {
+      live(root, "D5-X9");
+      for (let i = 1; i <= 2; i += 1) assert.equal(probe(root).permissionDecision, undefined, `${name}: probe ${i} is admitted while the child runs`);
+      finish(root, "D5-X9");
+      const after = probe(root);
+      if (stillBusy) {
+        assert.equal(after.permissionDecision, "deny", name);
+        assert.match(after.permissionDecisionReason, /GUARD-ORCHESTRATOR-BUSY-POLL/u, name);
+      } else assert.equal(after.permissionDecision, undefined, `${name}: the finished child must not block the next read (${after.permissionDecisionReason ?? ""})`);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
 });
 
 check("C41-ORCHESTRATOR-BUSY-POLL: limits Orchestrator passive working-tree polling while a bound Codex worker is live without blocking worker or post-stop reads", () => {

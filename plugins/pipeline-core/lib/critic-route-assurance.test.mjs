@@ -197,3 +197,68 @@ test("TF2-P6: the Critic preflight imports this module, so its imports stay read
   const imports = [...source.matchAll(/^import\s[^;]*from\s+"([^"]+)";/gmu)].map((match) => match[1]).sort();
   assert.deepStrictEqual(imports, ["./codex-critic-launch-route.mjs", "node:crypto"]);
 });
+
+// C68 D4 item 2 (X4, AC-142): the route is tried once at the start of a run and the result is a status line with the typed cause. It stays a warning:
+// never a gate, never a signature, and a route that failed or was not tried is never reported as isolated. Written from the item before the code.
+const startStatus = (input) => assuranceModule.criticRouteStartStatus({ receiptPath: RECEIPT, ...input });
+const START_KEYS = ["schema", "runner", "status", "reason", "detail", "line"];
+
+test("X4-S1: a usable sandbox receipt is the only way to the sandboxed status; the line says what was proven and stays a one-line warning", () => {
+  assert.equal(typeof assuranceModule.criticRouteStartStatus, "function");
+  for (const eligibility of ["intermediate", "strong"]) {
+    const result = startStatus({ runner: "codex", readText: () => receiptText({ eligibility }) });
+    assert.deepStrictEqual(Object.keys(result).sort(), [...START_KEYS].sort());
+    assert.equal(result.schema, "pipeline.critic-route-start-status.v1");
+    assert.equal(result.status, "sandboxed");
+    assert.equal(result.reason, null);
+    assert.equal(result.line.includes("\n"), false);
+    assert.match(result.line, /sandbox/iu);
+  }
+});
+
+test("X4-S2: an insufficient receipt is a fallback warning naming the receipt's own terminal code as the typed cause, never isolated", () => {
+  for (const fields of [{ eligibility: "none", terminalCode: "child-stdio-error" }, { eligibility: "diagnostic" }, { terminalCode: "permission-mismatch" }]) {
+    const result = startStatus({ runner: "codex", readText: () => receiptText(fields) });
+    assert.equal(result.status, "fallback", JSON.stringify(fields));
+    assert.ok(["eligibility-insufficient", "terminal-code-not-ok"].includes(result.reason));
+    assert.equal(result.detail, fields.terminalCode ?? "ok");
+    assert.match(result.line, /not isolated/iu);
+    assert.match(result.line, new RegExp(result.reason, "u"));
+    assert.equal(/\bisolated\b/iu.test(result.line.replace(/not isolated/giu, "")), false, "never claims isolation");
+  }
+});
+
+test("X4-S3: no receipt, an unreadable one or an unknown runner is untested with the given cause, never sandboxed and never a fallback verdict", () => {
+  const noReceipt = assuranceModule.criticRouteStartStatus({ runner: "codex", detail: "start-probe-timeout" });
+  assert.equal(noReceipt.status, "untested");
+  assert.equal(noReceipt.reason, "no-receipt");
+  assert.equal(noReceipt.detail, "start-probe-timeout");
+  assert.match(noReceipt.line, /untested/iu);
+  assert.match(noReceipt.line, /start-probe-timeout/u);
+  const unreadable = startStatus({ runner: "codex", readText: () => { throw new Error("EACCES"); } });
+  assert.equal(unreadable.status, "untested");
+  assert.equal(unreadable.reason, "receipt-unreadable");
+  assert.equal(assuranceModule.criticRouteStartStatus({ runner: "mystery" }).status, "untested");
+  assert.equal(assuranceModule.criticRouteStartStatus({ runner: "mystery" }).runner, "mystery");
+});
+
+test("X4-S4: a native Claude or Antigravity route has nothing to preflight and is stated as native, not as sandboxed", () => {
+  for (const runner of ["claude", "antigravity"]) {
+    const result = assuranceModule.criticRouteStartStatus({ runner });
+    assert.equal(result.status, "native");
+    assert.equal(result.runner, runner);
+    assert.equal(result.reason, null);
+    assert.equal(/sandbox/iu.test(result.line.replace(/no sandbox/giu, "")), false);
+  }
+});
+
+test("X4-S5: the status carries no acknowledgement, signature or digest field and never throws on any input", () => {
+  for (const input of [undefined, null, 5, "codex", {}, { runner: 5 }, { runner: "codex", receiptPath: 5 }, { runner: "codex", readText: 5 }]) {
+    const result = assuranceModule.criticRouteStartStatus(input);
+    assert.equal(result.schema, "pipeline.critic-route-start-status.v1");
+    assert.ok(["sandboxed", "native", "fallback", "untested"].includes(result.status));
+    assert.equal(result.status === "sandboxed", false, "no input without a receipt reaches the sandboxed status");
+    assert.equal(Object.hasOwn(result, "criticFallbackAck"), false);
+    assert.equal(Object.hasOwn(result, "probeSha256"), false);
+  }
+});

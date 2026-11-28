@@ -158,10 +158,18 @@ export function collectAuditIndexInputs({ rootDir, featureId, state } = {}) {
   const sources = [];
   const gates = [];
   const missing = [];
-  const feature = isObject(state) ? state.activeFeature : null;
+  let feature = isObject(state) ? state.activeFeature : null;
+  // C68 D6 (R10): the close clears the active feature and its plan authority, so after the close the feature was never collectable. The LAST closed
+  // feature (its closedFeatures entry names the plan path) is collected from that entry and the files next to its plan; the approval digests the
+  // close cleared are not re-asserted (its plan and spec entries carry the file digests only).
+  let closed = false;
   if (!isObject(feature) || feature.id !== featureId) {
-    missing.push({ step: "feature", reason: "not-active" });
-    return { sources, gates, missing };
+    const last = Array.isArray(state?.closedFeatures) ? state.closedFeatures.at(-1) : null;
+    if (isObject(last) && last.id === featureId && isRepoPath(last.planPath)) { feature = { id: last.id, planPath: last.planPath }; closed = true; }
+    else {
+      missing.push({ step: "feature", reason: "not-active" });
+      return { sources, gates, missing };
+    }
   }
   const addSource = (path, step) => {
     if (isRepoPath(path)) sources.push(path);
@@ -170,15 +178,19 @@ export function collectAuditIndexInputs({ rootDir, featureId, state } = {}) {
   const approval = isObject(state.planApproval?.poGateAuthority) ? state.planApproval.poGateAuthority : null;
   const authority = isObject(state.continuity?.authority) ? state.continuity.authority : {};
   const planPath = feature.planPath;
-  const specPath = approval?.specPath ?? authority.spec?.path;
-  const resultPath = authority.result?.path ?? null;
+  const planDirectory = isRepoPath(planPath) && planPath.includes("/") ? `${planPath.slice(0, planPath.lastIndexOf("/"))}/` : "";
+  const siblingResult = closed && existsSync(join(rootDir, `${planDirectory}result.md`)) ? `${planDirectory}result.md` : null;
+  const specPath = closed ? `${planDirectory}spec.md` : approval?.specPath ?? authority.spec?.path;
+  const resultPath = closed ? siblingResult : authority.result?.path ?? null;
 
   addSource(planPath, "source:prd");
   addSource(specPath, "source:spec");
   if (resultPath === null) missing.push({ step: "source:result", reason: "not-bound" });
   else addSource(resultPath, "source:result");
 
-  if (approval === null) missing.push({ step: "gate:plan-approval", reason: "missing" });
+  if (closed) {
+    gates.push({ id: "closed:plan", path: planPath }, { id: "closed:spec", path: specPath });
+  } else if (approval === null) missing.push({ step: "gate:plan-approval", reason: "missing" });
   else {
     if (isRepoPath(planPath)) gates.push({ id: "plan-approval:plan", path: planPath, expectedSha256: hex64(approval.planSha256) });
     if (isRepoPath(specPath)) gates.push({ id: "plan-approval:spec", path: specPath, expectedSha256: hex64(approval.specSha256) });

@@ -179,6 +179,8 @@ export function resolveRegisteredCriticCourseHistory({ repoRoot, featureId, cand
     if (manifest.feature?.id !== featureId) fail("CCA-MANIFEST-SHAPE");
     for (const artifact of manifest.artifacts) {
       if (!object(artifact) || artifact.class !== "candidate-evidence") continue;
+      // C68 D4 S7b: the legacy-entry rule of the v2 reader (retainedV2, C68 S7): a well-formed outside-path entry that is no lineage record and no course alias is passed over.
+      if (goodEvidence(artifact) && !artifact.path.startsWith(`specs/${featureId}/evidence/`) && legacyOutsideEvidence(root, commit, artifact)) continue;
       if (typeof artifact.path !== "string" || !artifact.path.startsWith(`specs/${featureId}/evidence/`)
         || artifact.path.split("/").some((part) => part === ".." || part === "." || part === "")
         || !SHA256.test(artifact.sha256)) fail("CCA-REGISTRATION-SHAPE");

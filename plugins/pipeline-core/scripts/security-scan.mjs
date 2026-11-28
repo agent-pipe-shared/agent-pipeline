@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { loadManifestSafe } from "../lib/manifest.mjs";
 import { buildScannerDiagnostics, observeLocalRules } from "../lib/security-scanner-diagnostics.mjs";
 import { publishScannerDiagnostics } from "../lib/security-scanner-diagnostics-publication.mjs";
+import { recordTriageReceipt } from "../lib/security-triage-receipt.mjs";
 import { resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
 import { resolveSecurityGateMode } from "../lib/security-completeness-gate.mjs";
 import { deriveReportStatus, elementsOfCompletedScan, formatSecurityCloseStatus, isCriticalStakes, markNotRunScans, readCalibrationStakes, readScannerExceptions, securityCloseWarnings } from "../lib/security-close-status.mjs";
@@ -782,9 +783,15 @@ function parseArgs(argv) {
     } else if (a === "--remote") {
       opts.remoteName = argv[++i];
       if (!opts.remoteName || opts.remoteName.startsWith("-")) throw new Error("--remote requires a configured remote name");
+    } else if (a === "--record-triage" || a === "--decision" || a === "--reason") {
+      // C68 D6 (A14/X7): the sanctioned writer of a triage receipt (lib/security-triage-receipt.mjs); the value check is the writer's own, typed.
+      opts[a === "--record-triage" ? "recordTriage" : a.slice(2)] = argv[++i] ?? "";
     } else {
       throw new Error(`unknown argument: ${a}`);
     }
+  }
+  if ((opts.recordTriage !== undefined) !== (opts.decision !== undefined) || (opts.recordTriage !== undefined) !== (opts.reason !== undefined)) {
+    throw new Error("--record-triage <finding-id> needs --decision accepted-with-reason|fixed and --reason <text>, all three together");
   }
   if (!Number.isFinite(opts.timeoutMs) || opts.timeoutMs <= 0) {
     throw new Error(`--timeout-ms must be a positive number, got: ${opts.timeoutMs}`);
@@ -794,6 +801,7 @@ function parseArgs(argv) {
 
 export const SECURITY_SCAN_HELP = `Usage: security-scan.mjs [--root <dir>] [--timeout-ms <ms>] [--scan-mode snapshot|shared-tree] [--out-dir scratch/<dir>] [--remote <name>]
        security-scan.mjs --close-postimages <feature-id> [--root <dir>] [--timeout-ms <ms>]
+       security-scan.mjs --record-triage <finding-id> --decision accepted-with-reason|fixed --reason <text> [--root <dir>]
        security-scan.mjs --help | -h
 
 Runs the configured security scanners (gitleaks, osv-scanner, semgrep, license-check, trivy) against a clean candidate snapshot
@@ -820,6 +828,18 @@ export async function main(argv = process.argv.slice(2)) {
   if (!existsSync(rootDir)) {
     process.stderr.write(`error: --root path does not exist: ${rootDir}\n`);
     process.exitCode = 1;
+    return;
+  }
+
+  if (opts.recordTriage !== undefined) {
+    // C68 D6 (A14/X7): records the triage receipt of one medium finding named by the current evidence; runs no scan and writes no evidence.
+    try {
+      process.stdout.write(`${JSON.stringify(recordTriageReceipt({ root: rootDir, findingId: opts.recordTriage, decision: opts.decision, reason: opts.reason }))}\n`);
+      process.exitCode = 0;
+    } catch (error) {
+      process.stderr.write(`error: ${error?.code ?? "TRIAGE-ERROR"}: ${error?.message ?? error}\n`);
+      process.exitCode = 2;
+    }
     return;
   }
 

@@ -6,7 +6,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -311,4 +312,98 @@ test("C41-AGY-SPLIT-SCOPE-PATHS: Antigravity split Critic envelopes emit absolut
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// C68 D4 items 5 and 7 (F6, A18, AC-142): the paths a Critic briefing names are checked by machine against the candidate before the dispatch, so a typo or an untracked
+// evidence file fails here with its repair and not later in the subagent (RDP-REQUIRED-PATH), and the Antigravity envelope carries the stripped dispatch paths too.
+function pathsFixture() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cbb-paths-")));
+  const run = (args) => {
+    const result = spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "-C", root, ...args], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  run(["init", "-q"]);
+  for (const dir of ["specs/demo/evidence", "src", "guard", "scratch"]) mkdirSync(join(root, dir), { recursive: true });
+  writeFileSync(join(root, SPEC_PATH), "# spec\n");
+  writeFileSync(join(root, "guard", "g.md"), "g\n");
+  writeFileSync(join(root, "README.md"), "r\n");
+  run(["add", "-A"]); run(["commit", "-q", "-m", "base"]);
+  const base = run(["rev-parse", "HEAD"]);
+  writeFileSync(join(root, "src", "x.mjs"), "export {};\n");
+  writeFileSync(join(root, "specs", "demo", "evidence", "e.json"), "{}\n");
+  run(["add", "-A"]); run(["commit", "-q", "-m", "candidate"]);
+  return { root, base, candidate: run(["rev-parse", "HEAD"]) };
+}
+const pathsPreflight = (fx, over = {}) => ({
+  status: "packet-ready", admitRequest: { trigger: "T1" },
+  dispatch: { reviewerInput: { baseCommit: fx.base, candidateCommit: fx.candidate, rulesetSha: "c".repeat(64), specPath: SPEC_PATH, guardrailPaths: ["guard/g.md"], evidencePaths: ["specs/demo/evidence/e.json"], ...over } },
+});
+const pathsBuild = (fx, { over = {}, runner = "claude", root = fx.root, ...rest } = {}) => renderCriticBriefings({ preflight: pathsPreflight(fx, over), templateText: TEMPLATE, commits: [fx.candidate], runner, root, projectName: "p", reviewPaths: ["src/x.mjs"], ...rest });
+const refusalOf = (run) => { try { run(); } catch (error) { return error; } return null; };
+
+test("C68 A18/F6: briefing paths that resolve in the candidate render for every runner; an unrooted build checks nothing", () => {
+  const fx = pathsFixture();
+  try {
+    for (const runner of ["claude", "codex", "antigravity"]) assert.equal(pathsBuild(fx, { runner }).briefings.length, 1, runner);
+    assert.equal(pathsBuild(fx, { root: null, over: { specPath: "specs/demo/not-there.md" } }).briefings.length, 1, "without a root there is nothing to check against");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("C68 F6: an untracked evidence path is refused before the dispatch with the cause and the repair, never late as RDP-REQUIRED-PATH", () => {
+  const fx = pathsFixture();
+  try {
+    writeFileSync(join(fx.root, "scratch", "untracked-evidence.json"), "{}\n");
+    const error = refusalOf(() => pathsBuild(fx, { over: { evidencePaths: ["specs/demo/evidence/e.json", "scratch/untracked-evidence.json"] } }));
+    assert.equal(error?.code, "CBB-EVIDENCE-UNTRACKED", String(error?.message));
+    assert.match(error.message, /scratch\/untracked-evidence\.json/u);
+    assert.match(error.message, /commit/iu, "the repair names the commit");
+    assert.doesNotMatch(error.message, /specs\/demo\/evidence\/e\.json/u, "a committed path is not named");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+// The delta route commits the diagnostic evidence in an evidence-only commit AFTER the correction commit (FPR-DELTA-NO-DIAGNOSTIC), and the dispatch gate binds required paths to HEAD,
+// so evidence committed after the candidate is a legitimate briefing path: it is checked against HEAD as well as the candidate, never refused for being newer than the candidate.
+test("C68 A18/F6: evidence committed after the candidate (an evidence-only commit at HEAD) resolves; an untracked one and a typo are still refused", () => {
+  const fx = pathsFixture();
+  try {
+    const git = (args) => { const result = spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "-C", fx.root, ...args], { encoding: "utf8" }); assert.equal(result.status, 0, result.stderr); };
+    writeFileSync(join(fx.root, "specs", "demo", "evidence", "later.json"), "{}\n");
+    git(["add", "-A"]); git(["commit", "-q", "-m", "evidence-only"]);
+    const over = { evidencePaths: ["specs/demo/evidence/e.json", "specs/demo/evidence/later.json"] };
+    for (const runner of ["claude", "antigravity"]) assert.equal(pathsBuild(fx, { over, runner }).briefings.length, 1, runner);
+    writeFileSync(join(fx.root, "scratch", "untracked-evidence.json"), "{}\n");
+    assert.equal(refusalOf(() => pathsBuild(fx, { over: { evidencePaths: [...over.evidencePaths, "scratch/untracked-evidence.json"] } }))?.code, "CBB-EVIDENCE-UNTRACKED");
+    assert.equal(refusalOf(() => pathsBuild(fx, { over: { evidencePaths: ["specs/demo/evidence/laterr.json"] } }))?.code, "CBB-PATH-UNKNOWN");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("C68 A18: a typo in the Spec, a guardrail, an evidence path or a reviewed path fails in the build, naming every path that is not in the candidate or not changed in the range", () => {
+  const fx = pathsFixture();
+  try {
+    for (const [label, over, reviewPaths, expected] of [
+      ["spec", { specPath: "specs/demo/spc.md" }, ["src/x.mjs"], "specs/demo/spc.md"],
+      ["guardrail", { guardrailPaths: ["guard/gg.md"] }, ["src/x.mjs"], "guard/gg.md"],
+      ["evidence", { evidencePaths: ["specs/demo/evidence/ee.json"] }, ["src/x.mjs"], "specs/demo/evidence/ee.json"],
+      ["reviewed path", {}, ["src/y.mjs"], "src/y.mjs"],
+      ["reviewed path unchanged in the range", {}, ["README.md"], "README.md"],
+    ]) {
+      const error = refusalOf(() => pathsBuild(fx, { over, reviewPaths }));
+      assert.equal(error?.code, "CBB-PATH-UNKNOWN", `${label}: ${String(error?.message)}`);
+      assert.ok(error.message.includes(expected), `${label}: ${error.message}`);
+    }
+    const several = refusalOf(() => pathsBuild(fx, { over: { specPath: "specs/demo/spc.md", guardrailPaths: ["guard/gg.md"] } }));
+    assert.ok(several.message.includes("specs/demo/spc.md") && several.message.includes("guard/gg.md"), "every offending path is named at once");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("C68 F6: the Antigravity envelope carries the stripped dispatch paths as evidence rows, and the Claude body still does", () => {
+  const fx = pathsFixture();
+  try {
+    const stripped = "scratch/critic-briefing/aaaaaaaaaaaa-bbbbbbbbbbbb/stripped-dispatch/dispatch-record-FIX1.stripped.json";
+    const envelope = pathsBuild(fx, { runner: "antigravity", strippedDispatchPaths: [stripped] }).briefings[0].text;
+    assert.ok(envelope.includes(`${fx.root}/${stripped}`), "the envelope names the stripped dispatch record by its absolute path");
+    assert.equal(pathsBuild(fx, { runner: "antigravity" }).briefings[0].text.includes("dispatch-record-FIX1"), false);
+    assert.ok(pathsBuild(fx, { runner: "claude", strippedDispatchPaths: [stripped] }).briefings[0].text.includes("dispatch-record-FIX1.stripped.json"));
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });

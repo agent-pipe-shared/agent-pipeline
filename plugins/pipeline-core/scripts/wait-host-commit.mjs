@@ -88,8 +88,9 @@ function fromOutcome(outcome, waitedSeconds, root, difference = null) {
       + `(3) the scope must change (a check it may not touch, a path it needs outside its scope): slice-queue.mjs cancel ${id} --started --reason "<why>" --class wrong-premise, `
       + `then land any diff it left with goldfish-host-commit-recover.mjs plan/apply --dispatch-id ${id}, then dispatch a successor briefing under a NEW id (the id binds the queue row); `
       + `(4) the work is complete except an out-of-scope item: land it with goldfish-host-commit-recover.mjs plan/apply --dispatch-id ${id}, no cancel, and brief the out-of-scope item separately. `
-      // C33-FR1 (T17 (2), T23 (2)): a landing moves HEAD, so apply refuses (GHCR-OTHER-GOLDFISH-RUNNING) while another write dispatch runs; wait for it first.
-      + `Landing a complete result, in this order: ${landingSteps(root, id)}. Apply refuses with GHCR-OTHER-GOLDFISH-RUNNING while another write dispatch runs: wait for that dispatch to stop first.`;
+      // C33-FR1 (T17 (2), T23 (2)): a landing moves HEAD, so apply refuses (GHCR-OTHER-GOLDFISH-RUNNING) while another write dispatch runs on the same paths; wait for it first.
+      // C68 D5 (R2/X5): a running dispatch whose reserved write scope is disjoint from the landing's paths does not block it.
+      + `Landing a complete result, in this order: ${landingSteps(root, id)}. Apply refuses with GHCR-OTHER-GOLDFISH-RUNNING while another write dispatch with an overlapping write scope runs: wait for that dispatch to stop first. A running dispatch with a disjoint write scope does not block the landing.`;
     return { exitCode: 0, result: { ...common, status: "checkpoint", nextAfter, message: `The child stopped at a budget checkpoint and nothing was committed. Follow the checkpoint route of its hand-back, in this same turn. If you continue this same child, wait for its next stop with --after ${nextAfter}. ${routes} ${outcome.message}`.trim() } };
   }
   if (difference !== null) {

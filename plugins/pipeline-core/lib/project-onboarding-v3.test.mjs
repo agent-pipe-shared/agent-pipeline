@@ -104,6 +104,8 @@ import { materializeArchitectureDesignFixture } from "./architecture-design-test
 import { inspectArchitectureEntryReadiness } from "./architecture-entry-readiness.mjs";
 import { createDesignReviewReceipt } from "./design-review-receipt.mjs";
 import { createTestCaseCompletionRecorder } from "./test-case-completion.mjs";
+// C68 D6: loaded as a namespace so that a missing export fails only the one case that reads it, not every case of the suite.
+const c68D6Onboarding = await import("./project-onboarding-v3-c34-1.mjs");
 
 // B8 producer-to-guard property: exercise the real guard against every direct
 // session command action reached by this onboarding fixture corpus. The guard
@@ -6207,6 +6209,8 @@ test("the fixture's own security-scan.mjs call graph, deployed with no repo root
       ["./project-authority.mjs", ["plugins", "pipeline-core", "lib", "project-authority.mjs"]],
       ["./project-authority-read.mjs", ["plugins", "pipeline-core", "lib", "project-authority-read.mjs"]],
       ["./security-completeness-gate.mjs", ["plugins", "pipeline-core", "lib", "security-completeness-gate.mjs"]],
+      // QG-04 restatement (C68 D6, A14/X7): security-scan.mjs records the triage receipt through lib/security-triage-receipt.mjs, which the completeness gate also reads (node: imports only), so the import closure of this fixture grew by it.
+      ["./security-triage-receipt.mjs", ["plugins", "pipeline-core", "lib", "security-triage-receipt.mjs"]],
       // QG-04 restatement (C19 D4b/E3): the completeness gate now takes the shared freshness verdict, so its local import closure grew by this module (no local imports of its own).
       ["./evidence-freshness-codes.mjs", ["plugins", "pipeline-core", "lib", "evidence-freshness-codes.mjs"]],
       // QG-04 restatement (C20 G20-25): the completeness gate and security-scan.mjs read the four close states from this module (no local imports of its own).
@@ -6512,6 +6516,21 @@ test("onboarding seeds ignore rules for the paths it writes into, and never touc
     assert.match(ownedApplied.projectIgnoreGapAction.guidance, /\/\.claude\/settings\.local\.json/u);
     assert.equal(readFileSync(join(owned, ".gitignore"), "utf8"), ownedBytes,
       "the ask-step itself must never mutate the file it is asking about");
+
+    // C68 D6 (VEP-DRIFT): the missing /evidence/ line is also a typed finding with the exact line to add (the close names it from the same
+    // function); a present line (any surrounding whitespace, CRLF) is none, and a from-scratch seed never yields it.
+    const { projectEvidenceIgnoreFinding } = c68D6Onboarding;
+    assert.equal(typeof projectEvidenceIgnoreFinding, "function");
+    const evidenceFinding = projectEvidenceIgnoreFinding(ownedBytes);
+    assert.equal(evidenceFinding.code, "PROJECT-IGNORE-EVIDENCE-MISSING");
+    assert.equal(evidenceFinding.line, "/evidence/");
+    assert.ok(c68D6Onboarding.PROJECT_IGNORE_SEED.split("\n").includes(evidenceFinding.line), "the line is the seed's own line, not a second copy");
+    assert.match(evidenceFinding.notice, /\.gitignore/u);
+    assert.match(evidenceFinding.notice, /\/evidence\//u);
+    assert.equal(projectEvidenceIgnoreFinding("node_modules/\n  /evidence/  \n"), null);
+    assert.equal(projectEvidenceIgnoreFinding("node_modules/\r\n/evidence/\r\n"), null);
+    assert.equal(projectEvidenceIgnoreFinding(c68D6Onboarding.PROJECT_IGNORE_SEED), null);
+    assert.notEqual(projectEvidenceIgnoreFinding("evidence/\n"), null, "the anchored line is the required one");
 
     // A project whose owned .gitignore already carries every required entry
     // (just interleaved with its own rules, never in the exact seed layout)

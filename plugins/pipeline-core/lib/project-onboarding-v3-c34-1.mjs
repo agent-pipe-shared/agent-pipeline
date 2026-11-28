@@ -140,6 +140,20 @@ export const PROJECT_IGNORE_SEED = [
 // literal array would.
 export const REQUIRED_PROJECT_IGNORE_PATTERNS = PROJECT_IGNORE_SEED.split("\n").filter((line) => line.startsWith("/"));
 
+// C68 D6 (VEP-DRIFT): the one required line the Verify/security outputs depend on, as a typed finding instead of a line inside a longer ask. The
+// line is read from the seed (REQUIRED_PROJECT_IGNORE_PATTERNS), never restated; the same exact-trimmed-line reading as the gap ask
+// (`missingProjectIgnorePatterns`, project-onboarding-v3-c34-5.mjs). Pure: it reads text, it never writes the project's own file. `null` when the line is present.
+const EVIDENCE_IGNORE_LINE = REQUIRED_PROJECT_IGNORE_PATTERNS.find((line) => line === "/evidence/");
+export function projectEvidenceIgnoreFinding(gitignoreText) {
+  const present = new Set(String(gitignoreText ?? "").split(/\r?\n/u).map((line) => line.trim()));
+  if (present.has(EVIDENCE_IGNORE_LINE)) return null;
+  return Object.freeze({
+    code: "PROJECT-IGNORE-EVIDENCE-MISSING",
+    line: EVIDENCE_IGNORE_LINE,
+    notice: `This project's own .gitignore has no ${EVIDENCE_IGNORE_LINE} line, so the Verify and security evidence files the Pipeline writes into evidence/ show up as untracked paths. Add this exact line to the .gitignore yourself (the Pipeline never writes a file the project owns): ${EVIDENCE_IGNORE_LINE}`,
+  });
+}
+
 // D47: digest-bound evidence bytes must survive a checkout with core.autocrlf=true.
 // Same single-source rule as the ignore patterns: the required lines are derived from
 // the seed. Seeded only for a project that owns no .gitattributes; an owned file is

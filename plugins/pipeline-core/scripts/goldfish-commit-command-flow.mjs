@@ -1,15 +1,30 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
 /** Read-only CLI for the legacy Goldfish exact-path Git command preview. */
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { createGoldfishCommitCommandFlow } from "../lib/goldfish-commit-command-flow.mjs";
+import { finishedCommitMessageFindings } from "../lib/commit-message-policy.mjs";
 import { normalizeDispatchRecordPath } from "../lib/dispatch-record.mjs";
 
-export function runGoldfishCommitCommandFlow(argv = process.argv.slice(2)) {
-  const single = new Set(["--task-id", "--type", "--scope", "--summary"]);
+/** C68 D5 (X8): the file the commit will read (-F) is checked here, read-only, before the commit command is handed out. */
+function checkMessageFile(result, file, root) {
+  const refuse = (code, extra = {}) => ({ ok: false, code, steps: [], ...extra });
+  if (file !== result.messagePath) return refuse("GF-COMMAND-MESSAGE-FILE-PATH", { hint: `--message-file must be exactly ${result.messagePath}, the file the commit step reads` });
+  let text;
+  try { text = readFileSync(resolve(root, file), "utf8"); } catch { return refuse("GF-COMMAND-MESSAGE-FILE-UNREADABLE", { hint: `write the printed message to ${file} with the Write tool, then run this command again with --message-file ${file}` }); }
+  const findings = finishedCommitMessageFindings(text, { requireMarker: true, requireDispatch: true }).findings;
+  if (findings.length > 0) return refuse("GF-COMMAND-MESSAGE-FILE-POLICY", { findings, hint: `${file} would be refused at the commit; replace its content with the printed message` });
+  if (text !== result.message) return refuse("GF-COMMAND-MESSAGE-FILE-DRIFT", { hint: `${file} passes the policy but differs from the printed message; replace its content with the printed message exactly` });
+  return { ...result, messageFile: { path: file, verified: true } };
+}
+
+export function runGoldfishCommitCommandFlow(argv = process.argv.slice(2), { root = process.cwd() } = {}) {
+  const single = new Set(["--task-id", "--type", "--scope", "--summary", "--message-file"]);
   const repeated = new Set(["--body", "--path"]);
   const values = { bodyParagraphs: [], paths: [] };
+  let messageFile;
   const seen = new Set();
   for (let index = 0; index < argv.length; index += 2) {
     const flag = argv[index];
@@ -22,6 +37,7 @@ export function runGoldfishCommitCommandFlow(argv = process.argv.slice(2)) {
     else if (flag === "--task-id") values.taskId = value;
     else if (flag === "--type") values.type = value;
     else if (flag === "--scope") values.scope = value;
+    else if (flag === "--message-file") messageFile = value;
     else values.summary = value;
   }
   // PRODSORT: the canonical order is fixed, so normalize it here instead of refusing.
@@ -30,6 +46,7 @@ export function runGoldfishCommitCommandFlow(argv = process.argv.slice(2)) {
     try { return normalizeDispatchRecordPath(path, "commit path"); } catch { return path; }
   }).sort();
   const result = createGoldfishCommitCommandFlow(values);
+  if (result.ok && messageFile !== undefined) return checkMessageFile(result, messageFile, root);
   return !result.ok && result.code === "GF-COMMAND-INPUT" ? { ...result, hint: INPUT_HINT } : result;
 }
 

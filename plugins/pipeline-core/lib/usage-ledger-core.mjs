@@ -231,7 +231,12 @@ function claudeTimelineEvents(records) {
         events.push({ kind: "tool-result", group: calls.get(block.tool_use_id) ?? "tool:unknown", bytes: timelineResultBytes(block.content) });
         const entry = info.get(block.tool_use_id);
         if (entry?.child && !entry.background) events.push({ kind: "child-return", id: block.tool_use_id });
-        if (entry?.waitCall && !entry.background && entry.ms !== null && ms !== null && ms >= entry.ms) events.push({ kind: "sig-window", from: entry.ms, to: ms, call: block.tool_use_id });
+        // C68 D6 (R9): a proof-wait the guard refused (an error result, or the guard's own denial text) waited on nobody: it opens no window, and a later proof-wait call
+        // no longer closes a window that started at the refused call (Claude overcounted 5551 s against about 25 minutes).
+        // Only the guard's own denial or a typed refusal counts: a wait that ran out its time exits non-zero too (an error result), and a human was waited on then.
+        const refused = entry?.waitCall && timelineRefusal(timelineResultText(block.content), true) !== null;
+        if (refused) openBackground.delete(block.tool_use_id);
+        else if (entry?.waitCall && !entry.background && entry.ms !== null && ms !== null && ms >= entry.ms) events.push({ kind: "sig-window", from: entry.ms, to: ms, call: block.tool_use_id });
       }
     }
     if (record.type === "assistant") {
@@ -353,18 +358,38 @@ function antigravityTimelineEvents(records) {
 // as GENERIC (`content`, and `error` when it failed). Every record carries `created_at`. One refusal code per tool result at most.
 export function antigravityStepTimelineEvents(records) {
   const events = [];
+  // C68 D6 (R9/A8): a proof-wait is the interval from its call (the PLANNER_RESPONSE that made it) to its result, or, for a background start, to the
+  // `Task id "<id>" finished` system message that names the task id the start returned (the same pairing scripts/runner-phase-timing.mjs reads). The tool
+  // calls of one step are answered by the following results in order. A refused wait opens no window.
+  let pending = [];
+  const openBackground = new Map(); // task id -> start ms, until its finished message
   for (const record of records) {
     if (!isTimelineObject(record)) continue;
     const ms = timelineMs(record.created_at);
     if (record.type === "USER_INPUT" && record.source === "USER_EXPLICIT") {
       events.push({ kind: "human", ms, chars: typeof record.content === "string" ? timelineChars(record.content) : null });
+    } else if (record.type === "SYSTEM_MESSAGE") {
+      const finished = typeof record.content === "string" ? /Task id \\?"([^"\\]+)\\?" finished/u.exec(record.content)?.[1] : undefined;
+      if (finished !== undefined && openBackground.has(finished)) {
+        if (ms !== null && ms >= openBackground.get(finished)) events.push({ kind: "sig-window", from: openBackground.get(finished), to: ms });
+        openBackground.delete(finished);
+      }
     } else if (record.type === "PLANNER_RESPONSE") {
       const usage = { input: timelineNumber(record.input_tokens), output: timelineNumber(record.output_tokens), cacheWrite: null, cacheRead: timelineNumber(record.cache_read_tokens) };
-      events.push({ kind: "response", ms, listed: true, model: null, usage });
+      events.push({ kind: "response", ms, listed: true, model: typeof record.model === "string" && record.model !== "" ? record.model : null, usage });
+      pending = (Array.isArray(record.tool_calls) ? record.tool_calls : []).map((call) => ({ ms, waitCall: isTimelineObject(call) && isTimelineObject(call.args) && [call.args.CommandLine, call.args.command].some((command) => typeof command === "string" && PROOF_WAIT_RE.test(command)) }));
     } else if (record.type === "GENERIC") {
+      const call = pending.shift();
       const text = [record.error, record.content].filter((value) => typeof value === "string").join("\n");
+      let windowed = false;
+      if (call?.waitCall && call.ms !== null) {
+        const refused = timelineRefusal(text, true) !== null; // the guard's denial or a typed refusal; an ERROR status alone is also a timed-out wait
+        const taskId = /background task with task id: (\S+)/u.exec(text)?.[1];
+        if (!refused && taskId !== undefined) openBackground.set(taskId, call.ms);
+        else if (!refused && ms !== null && ms >= call.ms) { events.push({ kind: "sig-window", from: call.ms, to: ms }); windowed = true; }
+      }
       const waitedMs = text === "" ? null : timelineProofWaitMs(text);
-      if (waitedMs !== null) events.push({ kind: "po-wait", ms: waitedMs });
+      if (waitedMs !== null && !windowed) events.push({ kind: "po-wait", ms: waitedMs }); // the payload is only the fallback for a result whose call is not paired
       const code = text === "" ? null : timelineRefusal(text, true);
       // The transcript does not say which tool a GENERIC step answers (not measured), so its result cannot be grouped by script.
       const bytes = [record.error, record.content].reduce((sum, value) => sum + (typeof value === "string" ? timelineBytes(value) : 0), 0);

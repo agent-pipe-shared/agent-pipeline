@@ -160,6 +160,37 @@ test("collect: a feature that is not the active one is a missing step, not a thr
   assert.equal(index.complete, false);
 });
 
+// C68 D6 (R10): after the close the feature is no longer active (the close clears the plan authority) and collect answered not-active for it.
+// The LAST closed feature is collected from its own closedFeatures entry (planPath, the sibling spec.md and result.md, the delivery course and the
+// package manifest next to them); any other closed or unknown feature stays not-active.
+const closedStateOf = (state, extra = {}) => ({ closedFeatures: [{ id: "older", planPath: "specs/older/plan.md", forCommit: COMMIT, closedAt: "2026-11-01T00:00:00Z" }, { id: "feat", planPath: state.activeFeature.planPath, forCommit: COMMIT, closedAt: "2026-11-02T00:00:00Z", ...extra }] });
+
+test("collect: the last closed feature is collected from its closedFeatures entry and is complete", () => {
+  const { root, state } = featureFixture();
+  const closed = closedStateOf(state);
+  const index = auditModule.collectAuditIndex({ rootDir: root, featureId: "feat", state: closed, commit: COMMIT });
+  assert.deepEqual(index.missingSteps, [], JSON.stringify(index.missingSteps));
+  assert.deepEqual(index.sources.map((s) => s.path), ["specs/feat/plan.md", "specs/feat/result.md", "specs/feat/slice-queue.json", "specs/feat/spec.md"]);
+  assert.deepEqual(index.gates.map((g) => g.id), ["closed:plan", "closed:spec", "critic:S1", "dispatch:S1", "dispatch:S2", "verify"]);
+  assert.equal(index.complete, true);
+});
+
+test("collect: a closed feature that is not the last closed one, or an unknown one, stays not-active; a missing sibling file is a named step", () => {
+  const { root, state } = featureFixture();
+  const closed = closedStateOf(state);
+  for (const featureId of ["older", "nobody"]) {
+    const index = auditModule.collectAuditIndex({ rootDir: root, featureId, state: closed, commit: COMMIT });
+    assert.ok(index.missingSteps.some((m) => m.step === "feature" && m.reason === "not-active"), featureId);
+  }
+  rmSync(join(root, "specs/feat/spec.md"));
+  rmSync(join(root, "specs/feat/result.md"));
+  const partial = auditModule.collectAuditIndex({ rootDir: root, featureId: "feat", state: closed, commit: COMMIT });
+  const steps = partial.missingSteps.map((m) => `${m.step}=${m.reason}`);
+  assert.ok(steps.includes("source:result=not-bound"), steps.join(","));
+  assert.equal(partial.complete, false);
+  assert.ok(partial.gates.some((g) => g.id === "closed:spec" && g.status === "missing"), "the absent spec is a missing gate, not a throw");
+});
+
 test("collect: a recorded absolute or private-looking path never reaches the index, it becomes a missing step", () => {
   const { root, state, put } = featureFixture();
   put("evidence/dispatch-record-S1.json", JSON.stringify({ taskId: "S1", criticEvidence: { path: privateAbsolute("critic.json"), sha256: "a".repeat(64) } }));

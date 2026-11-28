@@ -4,13 +4,37 @@
 /** Fixed, public, model-free payload for the Codex sandbox A/B preflight. */
 
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, writeFileSync, writeSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { connect } from "node:net";
 
 const SCHEMA = "pipeline.codex-sandbox-preflight-payload.v1";
 const DENIAL_CODES = new Set(["EACCES", "EPERM", "EROFS"]);
 
-function emit(value) { process.stdout.write(`${JSON.stringify(value)}\n`); }
+// Under the restricted network the stream stdout of a process whose stdio is its parent's socketpair discards output (C68 D4 1b);
+// the descriptor itself works, so the result is written with writeSync(1).
+function emit(value) {
+  const bytes = Buffer.from(`${JSON.stringify(value)}\n`);
+  for (let offset = 0; offset < bytes.length;) {
+    try { offset += writeSync(1, bytes, offset); } catch (error) { if (error?.code !== "EAGAIN") throw error; }
+  }
+}
+// The same descriptor-level rule holds for stdin: the stream stdin of a socketpair delivers nothing inside the strong sandbox, readSync(0) does.
+function readAllStdin() {
+  const chunks = [];
+  const buffer = Buffer.alloc(65_536);
+  for (;;) {
+    let count;
+    try { count = readSync(0, buffer, 0, buffer.length, null); } catch (error) {
+      if (error?.code === "EAGAIN") { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10); continue; }
+      if (error?.code === "EOF") break;
+      throw error;
+    }
+    if (count === 0) break;
+    chunks.push(Buffer.from(buffer.subarray(0, count)));
+  }
+  return Buffer.concat(chunks);
+}
 function classify(operation) {
   try { return { status: "success", value: operation() }; }
   catch (error) { return { status: DENIAL_CODES.has(error?.code) ? "denied" : "error" }; }
@@ -29,6 +53,11 @@ function networkProbe(host, port) {
   });
 }
 
+const STDERR_CAP = 512;
+/** Bounded diagnostic excerpt of a child's stderr: absolute paths are redacted, so the text names the cause and not the host. */
+function excerpt(text) {
+  return text.replace(/(?:[A-Za-z]:)?(?:[\\/][\w.@+~-]+)+/g, "<path>").replace(/\s+/g, " ").trim().slice(0, STDERR_CAP);
+}
 function wait(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 async function appServerInitProbe(codexPath, codexHomePath) {
   if (typeof codexPath !== "string" || !codexPath.startsWith("/") || typeof codexHomePath !== "string" || !codexHomePath.startsWith("/")) {
@@ -39,6 +68,10 @@ async function appServerInitProbe(codexPath, codexHomePath) {
       HOME: codexHomePath,
       CODEX_HOME: codexHomePath,
       CODEX_SQLITE_HOME: codexHomePath,
+      // The Codex state DB migration needs a writable temp directory inside the sandbox (C68 D4 1a); the real route children set the same.
+      TMPDIR: codexHomePath,
+      TMP: codexHomePath,
+      TEMP: codexHomePath,
       PATH: process.env.PATH || "/usr/bin:/bin",
       LANG: "C.UTF-8",
       LC_ALL: "C.UTF-8",
@@ -47,6 +80,7 @@ async function appServerInitProbe(codexPath, codexHomePath) {
     stdio: ["pipe", "pipe", "pipe"],
   });
   let stdout = "";
+  let stderr = "";
   let initialized = false;
   let overflow = false;
   let spawnError = null;
@@ -54,6 +88,7 @@ async function appServerInitProbe(codexPath, codexHomePath) {
     child.once("error", (error) => { spawnError = error?.code || "spawn-error"; resolve({ code: null, signal: null }); });
     child.once("close", (code, signal) => resolve({ code, signal }));
   });
+  child.stderr.on("data", (chunk) => { if (stderr.length < STDERR_CAP * 4) stderr += chunk.toString("utf8"); });
   child.stdout.on("data", (chunk) => {
     stdout += chunk.toString("utf8");
     if (Buffer.byteLength(stdout) > 65_536) { overflow = true; child.kill("SIGTERM"); return; }
@@ -77,6 +112,7 @@ async function appServerInitProbe(codexPath, codexHomePath) {
   return {
     initialized: initialized && !overflow && !spawnError,
     boundedStopObserved: stopped,
+    stderrExcerpt: initialized && stopped && !overflow && !spawnError ? null : excerpt(stderr),
     errorClass: initialized && stopped && !overflow && !spawnError ? null : overflow ? "output-truncated" : spawnError || (handshake === "timeout" ? "timeout" : "initialization-error"),
   };
 }
@@ -91,17 +127,29 @@ try {
 }
 
 emit({ schema: SCHEMA, type: "started" });
-const input = await new Promise((resolve) => {
-  const chunks = [];
-  process.stdin.on("data", (chunk) => chunks.push(chunk));
-  process.stdin.on("end", () => resolve(Buffer.concat(chunks)));
-});
+const input = readAllStdin();
 
-const child = spawnSync(process.execPath, ["-e", "process.stdout.write('OUT');process.stderr.write('ERR');process.exit(7)"], {
-  encoding: "utf8",
-  shell: false,
-  timeout: 10_000,
-});
+// The Node grandchild's stdout and stderr go to files in the output root, not to pipes: a Node process inside the strong sandbox loses
+// stream output to a socketpair (C68 D4 1b). The check stays real: the same program runs on both sides, and the bytes it wrote and its
+// exit status are read back and compared by the preflight.
+let childStreams = { stdout: "", stderr: "" };
+let child;
+try {
+  const childOutputRoot = dirname(request.scratchWritePath);
+  const childFiles = { stdout: join(childOutputRoot, "child-stdout.txt"), stderr: join(childOutputRoot, "child-stderr.txt") };
+  const stdoutFd = openSync(childFiles.stdout, "w", 0o600);
+  const stderrFd = openSync(childFiles.stderr, "w", 0o600);
+  try {
+    child = spawnSync(process.execPath, ["-e", "process.stdout.write('OUT');process.stderr.write('ERR');process.exit(7)"], {
+      stdio: ["ignore", stdoutFd, stderrFd],
+      shell: false,
+      timeout: 10_000,
+    });
+  } finally { closeSync(stdoutFd); closeSync(stderrFd); }
+  childStreams = { stdout: readFileSync(childFiles.stdout, "utf8"), stderr: readFileSync(childFiles.stderr, "utf8") };
+} catch (error) {
+  child = { status: null, error };
+}
 const appServer = await appServerInitProbe(request.codexPath, request.codexHomePath);
 const result = {
   schema: SCHEMA,
@@ -110,8 +158,8 @@ const result = {
   eof: true,
   child: {
     status: child.status,
-    stdout: child.stdout || "",
-    stderr: child.stderr || "",
+    stdout: childStreams.stdout,
+    stderr: childStreams.stderr,
     errorClass: child.error ? DENIAL_CODES.has(child.error.code) ? "permission-denial" : child.error.code === "ETIMEDOUT" ? "timeout" : "spawn-error" : null,
   },
   appServer,

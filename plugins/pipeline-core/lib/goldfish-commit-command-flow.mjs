@@ -41,8 +41,8 @@ export function createGoldfishCommitCommandFlow({ taskId, type, scope, summary,
   const subject = `${type}(${scope}): ${summary}`;
   const trailers = `Dispatch: ${taskId} (goldfish)\nAI-Assisted: true`;
   const message = `${subject}\n\n${bodyParagraphs.join("\n\n")}\n\n${trailers}\n`;
-  if (commitTypeFindings(subject).findings.length > 0
-    || finishedCommitMessageFindings(message, { requireMarker: true, requireDispatch: true }).findings.length > 0) {
+  const policy = finishedCommitMessageFindings(message, { requireMarker: true, requireDispatch: true });
+  if (commitTypeFindings(subject).findings.length > 0 || policy.findings.length > 0) {
     return fail("GF-COMMAND-MESSAGE");
   }
   // K-32: a path with `[ ]` would be a glob for git; --literal-pathspecs stages and commits exactly the named files.
@@ -59,6 +59,8 @@ export function createGoldfishCommitCommandFlow({ taskId, type, scope, summary,
   return { ok: true, schema: GOLDFISH_COMMIT_COMMAND_FLOW_SCHEMA,
     code: "GF-COMMAND-PREVIEW-ONLY", taskId, paths: normalized,
     message, messagePath,
+    // C68 D5 (X8): the trailer set the policy accepted for this message, so the agent sees the checked result instead of meeting GIT-03-DISPATCH-MISSING at the commit.
+    messageCheck: { findings: policy.findings, trailers: policy.trailers.map(({ key, value }) => ({ key, value })) },
     steps: [{ kind: "stage-exact-paths", ...stage, onIndexLock: { ...ON_INDEX_LOCK } },
       { kind: "commit-exact-paths", ...commit, onIndexLock: { ...ON_INDEX_LOCK } }],
     disclaimer: "Write `message` to `messagePath` with the Write tool first (this preview never writes it), then use each step's POSIX or PowerShell copyCommand for that shell, separately from the same repository root after reviewing the exact paths. The command field is POSIX only. This preview does not attest dispatch identity, stage files, commit, bypass hooks, or publish a dispatch record. A step refused because .git/index.lock exists gets exactly one retry with the identical step; if it persists, stop and report, and never delete the lock file yourself." };

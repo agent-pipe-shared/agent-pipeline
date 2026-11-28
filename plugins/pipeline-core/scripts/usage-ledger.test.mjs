@@ -1092,6 +1092,91 @@ test("C66-WP1 (claude) a background proof-wait counts its full interval to the c
   }
 });
 
+// C68 D6 (R9/A8): a refused proof-wait waited on nobody; an Antigravity background proof-wait is paired with its completion message; the step
+// transcript names the model of each PLANNER_RESPONSE.
+test("C68 D6 (claude) a refused background proof-wait opens no signature-wait window, so a later proof-wait is not measured from it", () => {
+  const refusal = "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-FIXTURE-REFUSED: the command is outside the closed grammar";
+  const { dir, file } = timelineFile([
+    claudeUser("2026-08-19T10:00:00.000Z", "push please"),
+    claudeCall("2026-08-19T10:00:10.000Z", "msg_1", toolUse("toolu_refused", "Bash", { command: PW_CMD, run_in_background: true })),
+    claudeUser("2026-08-19T10:00:11.000Z", [toolResult("toolu_refused", refusal, { is_error: true })]),
+    claudeAssistant("2026-08-19T10:00:12.000Z", "msg_2", { input_tokens: 1, output_tokens: 1 }),
+    claudeCall("2026-08-19T10:25:00.000Z", "msg_3", toolUse("toolu_real", "Bash", { command: PW_CMD })),
+    claudeUser("2026-08-19T10:25:30.000Z", [toolResult("toolu_real", "proof present")]),
+    claudeAssistant("2026-08-19T10:26:00.000Z", "msg_4", { input_tokens: 1, output_tokens: 1 }),
+  ]);
+  try {
+    const data = timelineJson(file);
+    assert.equal(data.totals.signatureWaitMs, 30000, "only the real wait, not the 25 minutes after the refused call");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A wait that ran out its time exits non-zero (proof-wait.mjs exits 2), so its result is an error result: the human was waited on, it still counts.
+test("C68 D6 (claude and antigravity) a proof-wait that timed out (an error result without a refusal) still counts as signature wait", () => {
+  const timedOut = JSON.stringify({ schema: "pipeline.signed-proof-wait.v1", status: "timeout", proofPath: "scratch/p.json", waitedSeconds: 120, waitClass: "po-wait" });
+  const claude = timelineFile([
+    claudeUser("2026-08-19T10:00:00.000Z", "push please"),
+    claudeCall("2026-08-19T10:00:10.000Z", "msg_1", toolUse("toolu_t", "Bash", { command: PW_CMD })),
+    claudeUser("2026-08-19T10:02:10.000Z", [toolResult("toolu_t", timedOut, { is_error: true })]),
+    claudeAssistant("2026-08-19T10:02:20.000Z", "msg_2", { input_tokens: 1, output_tokens: 1 }),
+  ]);
+  const agy = timelineFile([
+    agyStep(1, "2026-08-19T10:00:00Z", "USER_INPUT", { source: "USER_EXPLICIT", content: "push please" }),
+    agyStep(2, "2026-08-19T10:00:10Z", "PLANNER_RESPONSE", { input_tokens: 5, cache_read_tokens: 1, output_tokens: 2, tool_calls: [{ name: "run_command", args: { CommandLine: PW_CMD } }] }),
+    agyStep(3, "2026-08-19T10:02:10Z", "GENERIC", { status: "ERROR", content: timedOut }),
+    agyStep(4, "2026-08-19T10:02:20Z", "PLANNER_RESPONSE", { input_tokens: 5, cache_read_tokens: 1, output_tokens: 2 }),
+  ]);
+  try {
+    assert.equal(timelineJson(claude.file).totals.signatureWaitMs, 120000);
+    assert.equal(timelineJson(agy.file).totals.signatureWaitMs, 120000);
+  } finally {
+    rmSync(claude.dir, { recursive: true, force: true });
+    rmSync(agy.dir, { recursive: true, force: true });
+  }
+});
+
+const agyWaitSteps = (extra = {}) => [
+  agyStep(1, "2026-08-19T10:00:00Z", "USER_INPUT", { source: "USER_EXPLICIT", content: "push please" }),
+  agyStep(2, "2026-08-19T10:00:10Z", "PLANNER_RESPONSE", { model: "fixture-model-a", input_tokens: 5, cache_read_tokens: 1, output_tokens: 2, tool_calls: [{ name: "run_command", args: { CommandLine: PW_CMD } }] }),
+  agyStep(3, "2026-08-19T10:00:11Z", "GENERIC", { content: "Command is running in a background task with task id: bg9" }),
+  agyStep(4, "2026-08-19T10:00:12Z", "PLANNER_RESPONSE", { model: "fixture-model-b", input_tokens: 5, cache_read_tokens: 1, output_tokens: 2 }),
+  { step_index: 5, source: "SYSTEM", type: "SYSTEM_MESSAGE", status: "DONE", created_at: "2026-08-19T10:10:12Z", content: 'Task id "bg9" finished' },
+  agyStep(6, "2026-08-19T10:10:20Z", "PLANNER_RESPONSE", { input_tokens: 5, cache_read_tokens: 1, output_tokens: 2 }),
+  agyStep(7, "2026-08-19T10:11:20Z", "USER_INPUT", { source: "USER_EXPLICIT", content: "thanks" }),
+  agyStep(8, "2026-08-19T10:11:30Z", "PLANNER_RESPONSE", { input_tokens: 5, cache_read_tokens: 1, output_tokens: 2 }),
+  ...(Array.isArray(extra) ? extra : []),
+];
+
+test("C68 D6 (antigravity) a background proof-wait is paired with its completion message: signature wait is no longer 0, and the model of each step is named", () => {
+  const { dir, file } = timelineFile(agyWaitSteps());
+  try {
+    const data = timelineJson(file);
+    assert.equal(data.totals.signatureWaitMs, 602000, "from the proof-wait call to the Task id finished message");
+    assert.deepEqual(data.responses.slice(0, 2).map((response) => response.model), ["fixture-model-a", "fixture-model-b"]);
+    assert.equal(data.responses[2].model, null, "a step without a model stays n/a");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("C68 D6 (antigravity) a refused proof-wait and a background wait that never finishes open no signature-wait window", () => {
+  const refusal = "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-FIXTURE-REFUSED: the command is outside the closed grammar";
+  const refused = timelineFile([
+    agyStep(1, "2026-08-19T10:00:00Z", "USER_INPUT", { source: "USER_EXPLICIT", content: "go" }),
+    agyStep(2, "2026-08-19T10:00:10Z", "PLANNER_RESPONSE", { input_tokens: 5, cache_read_tokens: 1, output_tokens: 2, tool_calls: [{ name: "run_command", args: { CommandLine: PW_CMD } }] }),
+    agyStep(3, "2026-08-19T10:00:11Z", "GENERIC", { status: "ERROR", content: "", error: refusal }),
+    { step_index: 4, source: "SYSTEM", type: "SYSTEM_MESSAGE", status: "DONE", created_at: "2026-08-19T10:25:00Z", content: 'Task id "bg9" finished' },
+    agyStep(5, "2026-08-19T10:26:00Z", "PLANNER_RESPONSE", { input_tokens: 5, cache_read_tokens: 1, output_tokens: 2 }),
+  ]);
+  try {
+    assert.equal(timelineJson(refused.file).totals.signatureWaitMs, 0);
+  } finally {
+    rmSync(refused.dir, { recursive: true, force: true });
+  }
+});
+
 test("C66-WP1 (codex) a polled proof-wait with only the last payload counts from the first call to the last result", () => {
   const rec = (timestamp, type, payload) => ({ timestamp, type, payload });
   const call = (at, id) => rec(at, "response_item", { type: "function_call", name: "shell", call_id: id, arguments: JSON.stringify({ cmd: PW_CMD }) });

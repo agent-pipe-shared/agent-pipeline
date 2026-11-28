@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -278,7 +278,7 @@ function writeFakeCodex(root) {
 // executable standing in for the Codex CLI binary. Returns a fully
 // constructed, real createCodexSandboxRuntimeTransport() instance; the
 // throwaway repository is removed via t.after().
-function setupRuntime(t) {
+function setupRuntime(t, codexOverride = null) {
   const repoRoot = realpathSync(mkdtempSync(join(tmpdir(), "codex-runtime-wiring-")));
   t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
   const init = spawnSync("git", ["init", "-q", repoRoot], { encoding: "utf8" });
@@ -294,7 +294,7 @@ function setupRuntime(t) {
   // about, masking whether that specific fix actually works.
   const codexHostRoot = realpathSync(mkdtempSync(join(tmpdir(), "codex-runtime-wiring-codex-")));
   t.after(() => rmSync(codexHostRoot, { recursive: true, force: true }));
-  const codexPath = writeFakeCodex(codexHostRoot);
+  const codexPath = codexOverride ?? writeFakeCodex(codexHostRoot);
   return createCodexSandboxRuntimeTransport({
     sandboxContext: CONTEXT,
     sandboxRuntime: {
@@ -486,4 +486,42 @@ test("native Critic preflight converts a closed stdin pipe into a bounded unavai
   const result = await runNativeFixture({ scratchPath: scratch, candidateRoot: repo, codexPath: writeNativePreflightFake(root, { closeStdin: true }) }, { timeoutMs: 100 });
   assert.equal(result.status, "unavailable", JSON.stringify(result));
   assert.notEqual(result.code, "smoke-failed", JSON.stringify(result));
+});
+
+// C68 D4 1a (AC-142): which Codex Critic route does a Codex/WSL run take, model-free, end to end?
+// The real runtime adapter runs the real preflight against the real CLI; the selector then must
+// select the sandbox route and the compatibility class must be the documented intermediate one.
+function findRealCodex() {
+  for (const dir of (process.env.PATH || "").split(":").filter(Boolean)) {
+    try { accessSync(join(dir, "codex"), constants.X_OK); return realpathSync(join(dir, "codex")); } catch { /* next */ }
+  }
+  return null;
+}
+const REAL_CODEX = process.platform === "linux" ? findRealCodex() : null;
+const REAL_CODEX_SKIP = process.platform !== "linux" ? "typed-skip: codex sandbox route is Linux-only" : REAL_CODEX === null ? "typed-skip: no Codex CLI is installed on PATH" : false;
+
+test("a real Codex CLI run reaches intermediate-preflight-eligible, a selected sandbox route and the network-open intermediate class [AC-142]", { skip: REAL_CODEX_SKIP, timeout: 240_000 }, async (t) => {
+  const { buildCompatibilityProjection, deriveAssurance, loadCompatibilityPolicy } = await import("../lib/codex-sandbox-compatibility.mjs");
+  const { selectCodexSandbox, SANDBOX_ASSURANCE } = await import("./codex-sandbox-select.mjs");
+  const transport = setupRuntime(t, REAL_CODEX);
+  const observed = await transport.selection.observeHost();
+  const receipt = observed.compatibilityObservation.preflight.receipt;
+  process.stderr.write(`# real route receipt: ${JSON.stringify({ eligibility: receipt.eligibility, terminalCode: receipt.terminalCode, kernelClass: receipt.platform.kernelClass, filesystemClass: receipt.platform.filesystemClass, cli: receipt.cli.version })}\n`);
+  assert.equal(receipt.eligibility, "intermediate");
+  assert.equal(receipt.terminalCode, "ok");
+  const projection = buildCompatibilityProjection(loadCompatibilityPolicy(), observed.compatibilityObservation);
+  assert.equal(projection.state, "intermediate-preflight-eligible");
+  const selection = await selectCodexSandbox({ ...scratchRequest(), duty: "critic" }, {
+    ...transport.selection,
+    persist: async (record, compatibility, scratch) => transport.store.writeSelection(record, compatibility, scratch),
+  });
+  assert.equal(selection.status, "selected", JSON.stringify(selection.failureClass));
+  assert.deepEqual(selection.assurance, SANDBOX_ASSURANCE);
+  const proof = (kind) => ({ state: "proven", evidence: [{ kind, rawSha256: "f".repeat(64) }] });
+  const assurance = deriveAssurance({
+    compatibilityState: projection.state,
+    claims: { briefingBounded: proof("briefing"), technicallyIsolatedReadOnly: proof("sandbox-preflight"), verdictIntegrity: proof("verdict"), inputConfined: { state: "not-proven", evidence: [] } },
+    preflightReceipt: receipt, terminalCode: "verdict-success", verdictBytesObserved: true,
+  });
+  assert.equal(assurance.class, "sandbox-read-only-except-coordinator-scratch-network-open");
 });
