@@ -5011,6 +5011,12 @@
       "file": "plugins/pipeline-core/lib/architecture-contract-bypass-ratchet.test.mjs",
       "invariantPinned": "The per-module contract-bypass ratchet: growth past the recorded count fails, an equal or lower count passes, a hand-edited or malformed baseline is invalid and the one record route never raises a count",
       "nonOverlapNote": "Unique unit suite for architecture-contract-bypass-ratchet.mjs; the boundary-check suite pins the finding and the CLI route that use it"
+    },
+    {
+      "name": "agy-host-observed-store-tests",
+      "file": "plugins/pipeline-core/lib/agy-host-observed-store.test.mjs",
+      "invariantPinned": "The separate post-create worktree record of an Antigravity Goldfish: one claim file per operation, written only when the child is bound to exactly one armed dispatch, never touching an existing journal row or the owner baseline",
+      "nonOverlapNote": "Unique unit suite for the worktree record in agy-host-observed-store.mjs; the Antigravity pretool suite pins the guard call site that writes it"
     }
   ]
 }

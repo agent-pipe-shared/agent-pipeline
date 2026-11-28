@@ -265,10 +265,10 @@ export function designReviewRoundFinding({ subagentType, unreceiptedRounds } = {
 
 // C68 D9 (A5; draft ADR "a write-free browser-verifier role checks the built product in Verify", Decision 3): the role is write-free and its one write
 // is its report, at the `Report path:` its briefing names under evidence/. This is the DISPATCH-TIME half: the briefing's declared write target must be
-// that one path (or `none`). The tools field cannot scope a path; the per-call half (a Write by this role to any other path) is NOT enforced here or anywhere yet: the Critic's
-// equivalent is hooks/guard-dispatch-budget.mjs with lib/guard-dispatch-budget-part-1.mjs (isCriticAgentType, criticWriteConfined, writesOutsideCriticNotes, keyed on the
-// subagent PreToolUse payload's agent_type), and a browser-verifier needs the same confinement to its briefed report path. Until then the per-call half is the role contract
-// (agents/browser-verifier.md); this check makes a declared product, test, state or plan write a refused dispatch.
+// that one path (or `none`). The tools field cannot scope a path; the per-call half (C68 D13) is hooks/guard-dispatch-budget.mjs with lib/guard-dispatch-budget-part-1.mjs
+// (isBrowserVerifierAgentType, browserVerifierWriteConfined, writesOutsideBrowserVerifierReport) on Claude and nativeBrowserVerifierWriteRefusal in lib/agy-native-goldfish.mjs
+// on Antigravity; it covers Write and Edit calls, not a Bash redirect. The two report-path patterns below are restated in guard-dispatch-budget-part-1.mjs and change together.
+// This check makes a declared product, test, state or plan write a refused dispatch.
 const BROWSER_VERIFIER_REPORT_LINE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Report path:(?:\*\*)?[ \t]*(.*?)[ \t]*\r?$/gmu;
 const BROWSER_VERIFIER_REPORT_PATH = /^(?:specs\/[A-Za-z0-9._-]+\/)?evidence\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/u;
 const browserVerifierReportPath = (prompt) => {
