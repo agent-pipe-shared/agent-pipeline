@@ -20,6 +20,7 @@ import { AGY_HOST_COMMIT_BASELINE_SCHEMA, agyHostGitEnvironment, assessAgyHostCo
 import { commitAdmittedNativeGoldfishReturn } from "./agy-host-commit-execution.mjs";
 import { CRITIC_REQUIRED_SCHEMA, criticDecisionPathFinding, validateCriticDecision } from "./critic-skip-decision.mjs";
 import { OUTCOME_CLASSIFICATION_SCHEMA, validateDispatchRecord } from "./dispatch-record.mjs";
+import { testFirstBriefedFromBinding } from "./dispatch-briefing-build.mjs";
 import { bindNativeCodexStart, readNativeCodexPending, readNativeGoldfishPending, readNativeGoldfishPrepareFailure } from "./native-goldfish-host-state.mjs";
 import { draftNativeGoldfishHostObservation, nativeAuthoredRecordBytes,
   persistNativeGoldfishHostObservation } from "./native-goldfish-host-observation.mjs";
@@ -561,10 +562,12 @@ export function testFirstEvidenceDetail(root, testFirst) {
   } catch { return { status: "unverifiable", causes: [] }; }
 }
 export function testFirstEvidenceStatus(root, testFirst) { return testFirstEvidenceDetail(root, testFirst).status; }
-const testFirstNote = (status, causes = []) => (status === "absent" ? "testFirstEvidence: absent (the return carried no testFirst block)."
+const testFirstNote = (status, causes = [], briefed = false) => (status === "absent" ? "testFirstEvidence: absent (the return carried no testFirst block)."
   : `testFirstEvidence: ${status} (self-attested; evidence file existence only, the order of events was not observed).${status === "red-harness-error"
     ? " The RED evidence shows a harness error (require in an ES module, a syntax error or a module that cannot be loaded), not a missing-behaviour assertion; it proves no missing behaviour. A record, never a gate."
-    : causes.includes("behaviour-assertion") ? " RED cause: behaviour-assertion." : ""}`);
+    : causes.includes("behaviour-assertion") ? " RED cause: behaviour-assertion." : ""}`)
+  // C68 D9 (T20): the durable marker, beside the evidence status. The Critic rubric (critic-protocol.md) reads it; nothing here refuses.
+  + ` testFirstBriefed: ${briefed ? "yes" : "no"}.${briefed && status !== "attested" ? " No RED evidence attested for a briefed test-first dispatch (a Critic rubric point, never a gate)." : ""}`;
 
 function draftRecord({ state, observation, commitReadback, testFirstEvidence = "absent", testFirstCauses = [], gitleaks = null }) {
   const binding = state.binding;
@@ -580,7 +583,7 @@ function draftRecord({ state, observation, commitReadback, testFirstEvidence = "
     dispatcher: "Elephant", candidateCommit: commitReadback.commit,
     resultSha256: observation.final.reportSha256, outcome: "completed", commits: [commitReadback.commit],
     log: observedNativeHostProgress({ state, observation }).map((entry) => entry.phase === "host-return-observed"
-      ? { ...entry, note: `${entry.note} ${testFirstNote(testFirstEvidence, testFirstCauses)}${gitleaksNote(gitleaks)}${observation.resolvedModelDiffers ? ` resolvedModel: ${observation.resolvedModelDiffers} (the record names the configured ${binding.model}; the tool layer carries only the family alias).` : ""}` } : entry), report,
+      ? { ...entry, note: `${entry.note} ${testFirstNote(testFirstEvidence, testFirstCauses, testFirstBriefedFromBinding(binding))}${gitleaksNote(gitleaks)}${observation.resolvedModelDiffers ? ` resolvedModel: ${observation.resolvedModelDiffers} (the record names the configured ${binding.model}; the tool layer carries only the family alias).` : ""}` } : entry), report,
     outcomeClassification: { schema: OUTCOME_CLASSIFICATION_SCHEMA, kind: "authored-commit" },
     ...(decision.schema === CRITIC_REQUIRED_SCHEMA ? { criticRequired: decision } : { criticSkip: decision }),
   };
@@ -778,7 +781,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
       postCommitStage = "checks-publication";
       checks = publishNativeDispatchChecks({ physical, dispatchId: state.binding.dispatchId, commit: committed.commit, published, delivery: deliveryResult });
     }
-    return { attempt, terminalAssociation, testFirstEvidence, gitleaks,...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
+    return { attempt, terminalAssociation, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), gitleaks,...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
       commit: committed.commit, record: { target: published.target, sha256: published.sha256,
         authorship: "host-observed-local" } };
   } catch(error) { return { ...fail(`NGHF-${postCommitStage.toUpperCase()}-EXCEPTION`), causeCode:error?.code??null, causeMessage:error?.message??null, stage:postCommitStage, causeReason:causeReason(error), commit: committed.commit }; }

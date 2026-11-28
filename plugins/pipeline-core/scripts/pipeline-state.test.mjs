@@ -565,6 +565,42 @@ for (const kind of ["closed", "discarded"]) {
   assert.ok(out.some((line) => /template-unchanged/u.test(line)), "the command output names what is left for the agent");
 }
 
+// C68 D8 R6/A10/X11 (AC-191 binding; reports R6, A10, X11): the project's answers to the four judgement questions are recorded by the sanctioned writer, because
+// the Elephant may not edit the file (GUARD-EL01-STAGE0-EXCEEDED). All four answers together, or none; a recorded model reads as answered, never as the unchanged
+// template; a model that already carries answers is never overwritten, and an unchanged one is completed in place.
+{
+  const { root, deps } = freshFixture();
+  const { PUSH_THREAT_MODEL_UNCHANGED_MARKER } = await import("../lib/push-threat-model-materialize.mjs");
+  const { pushThreatModelFileUnchanged } = await import("../lib/push-threat-model-gate.mjs");
+  const target = join(root, "project", "push-threat-model.md");
+  const answerArgs = (suffix) => ["materialize-push-threat-model", "--answer-1", `Releases the site to the public remote ${suffix}`, "--answer-2", `Only the owner depends on it ${suffix}`, "--answer-3", `Revert commit and push again ${suffix}`, "--answer-4", `No further residual risk ${suffix}`];
+  const partial = capturedStderr(() => run(["materialize-push-threat-model", "--answer-1", "only one"], deps));
+  assert.equal(partial.result, 2, partial.lines.join(" "));
+  assert.ok(!existsSync(target), "a partial set of answers writes nothing");
+  assert.ok(partial.lines.every((line) => !line.includes("--dir")), partial.lines.join(" "));
+  // An unchanged model (marker still there) is completed in place by the answers.
+  assert.equal(run(["materialize-push-threat-model"], deps), 0);
+  assert.equal(pushThreatModelFileUnchanged(root), true);
+  assert.equal(run(answerArgs("A"), deps), 0);
+  const answered = readFileSync(target, "utf8");
+  assert.ok(answered.includes("Releases the site to the public remote A") && answered.includes("No further residual risk A"), "the four answers are recorded");
+  assert.ok(!answered.includes(PUSH_THREAT_MODEL_UNCHANGED_MARKER), "an answered model no longer carries the judgement marker");
+  assert.ok(answered.startsWith(readFileSync(new URL("../docs/default-push-threat-model.md", import.meta.url), "utf8")), "the shipped template stays whole and first");
+  assert.equal(pushThreatModelFileUnchanged(root), false, "an answered model does not read template-unchanged");
+  // A model that carries answers is never overwritten, answers or not.
+  const again = capturedStderr(() => run(answerArgs("B"), deps));
+  assert.equal(again.result, 2);
+  assert.ok(again.lines.some((line) => line.includes("already exists")), again.lines.join(" "));
+  assert.equal(readFileSync(target, "utf8"), answered, "an answered artifact stays byte for byte untouched");
+}
+{
+  // The writer also creates the file when none exists yet (the design intake runs it before the first feature).
+  const { root, deps } = freshFixture();
+  assert.equal(run(["materialize-push-threat-model", "--answer-1", "one", "--answer-2", "two", "--answer-3", "three", "--answer-4", "four"], deps), 0);
+  const created = readFileSync(join(root, "project", "push-threat-model.md"), "utf8");
+  assert.ok(created.includes("four") && !created.includes("project judgement pending"));
+}
+
 // A non-UNAVAILABLE refusal (an unsafe file already at the conventional path)
 // is reported plainly and does NOT steer the operator at
 // materialize-push-threat-model, which would only refuse again there.
@@ -1365,6 +1401,34 @@ function assertPresentRetired(root, deps) {
   const optedOut = present({ toolchainPreflight: () => ({ ...missing, securityGate: "off" }) });
   assert.ok(!optedOut.lines.join("\n").includes("SEC-CLOSE-SCANNER-NOT-EXECUTED"), optedOut.lines.join("\n"));
   assert.ok(optedOut.lines.join("\n").includes("Notice: gitleaks is not ready (binary_missing)"), optedOut.lines.join("\n"));
+}
+
+// C68 D8 R5 (AC-191 binding; Claude greenfield report row R5): present-plan runs the PRD boundary preview (architecture-boundary-check --preview-prd) before the
+// plan is shown. A design whose proposed modules the tracked tree already violates refuses with the typed code and the findings, and writes nothing; a passing
+// preview, and a preview that cannot decide (no design block, no Git work tree), never refuse by themselves.
+{
+  const featureId = "c68-d8-boundary-preview";
+  const planPath = `specs/${featureId}/prd_${featureId}.md`;
+  const specPath = `specs/${featureId}/spec.md`;
+  const { root, deps } = planAuthorityFixture({ featureId, planPath, specPath });
+  assert.equal(capturedStderr(() => run(["submit-plan", "--by", "coordinator", "--profile", "feature"], deps)).result, 0);
+  const before = readFileSync(statePath(root), "utf8");
+  const previews = [];
+  const present = (preview) => capturedStderr(() => run(["present-plan", "--by", "coordinator"], { ...deps, previewArchitectureBoundaries: (request) => { previews.push(request); return preview; } }));
+  const refused = present({ status: "findings", counts: { sourceFiles: 3, modules: 1, violations: 1 }, violations: [{ rule: "forbidden-dependency", module: "ui", file: "src/ui.mjs", target: "src/store.mjs" }] });
+  const refusedText = refused.lines.join("\n");
+  assert.equal(refused.result, 2, refusedText);
+  assert.ok(refusedText.includes("ARCHITECTURE-BOUNDARY-PREVIEW-REFUSED") && refusedText.includes("src/ui.mjs") && refusedText.includes("architecture-boundary-check.mjs"), `the refusal names the code, the finding and the check: ${refusedText}`);
+  assert.equal(previews[0].prd, planPath, "the preview reads the submitted PRD");
+  assert.equal(readFileSync(statePath(root), "utf8"), before, "the refusal writes nothing");
+  for (const preview of [{ status: "pass", counts: { sourceFiles: 3, modules: 1, violations: 0 }, violations: [] }, { status: "design-unavailable", code: "PREVIEW-DESIGN-UNAVAILABLE", violations: [] }, { status: "unavailable", violations: [] }]) {
+    assert.ok(!present(preview).lines.join("\n").includes("ARCHITECTURE-BOUNDARY-PREVIEW-REFUSED"), `${preview.status} does not refuse by itself`);
+  }
+  const mini = planAuthorityFixture({ featureId: "c68-d8-boundary-mini", planPath: "specs/c68-d8-boundary-mini/prd.md", specPath: "specs/c68-d8-boundary-mini/spec.md" });
+  assert.equal(capturedStderr(() => run(["submit-plan", "--by", "coordinator", "--profile", "mini"], mini.deps)).result, 0);
+  let miniPreviews = 0;
+  assert.equal(capturedStderr(() => run(["present-plan", "--by", "coordinator"], { ...mini.deps, previewArchitectureBoundaries: () => { miniPreviews += 1; return { status: "findings", violations: [] }; } })).result, 0);
+  assert.equal(miniPreviews, 0, "a mini plan carries no architecture design, so it is never previewed");
 }
 
 // Claude greenfield 2026-11-08: a second reopen of a NEW submission records its own time, not the first reopen's.

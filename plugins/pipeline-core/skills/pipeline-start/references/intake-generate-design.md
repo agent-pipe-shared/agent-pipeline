@@ -90,7 +90,10 @@ only on the PO's explicit consent. Claude keeps material capture separate (its
 opaque native turn reference arrives with the PO's next turn), so Claude takes
 at most 3 PO turns before the first design draft (merged first round,
 material turn, design questions) and Codex and Antigravity at most 2 (merged
-first round, design questions). Ask the design questions in one round. When the
+first round, design questions). Ask the design questions in one round, each with
+your recommendation, and offer "accept all recommendations" as the DEFAULT answer
+(C68 D8, the same turn every greenfield run ended up taking): a PO who says
+"follow the recommendations" or the like needs no further question. When the
 PO adopts your recommendations, record each question with the adopted answer:
 `{"disposition":"no-open-questions"}` means no question was open, and an earlier
 answer to something else is neither that nor an ADR selection. The `signature`
@@ -98,6 +101,26 @@ trust-anchor key ceremony is a
 conditional follow-up of the human-approval answer, not one of these turns.
 If the consent command is skipped or fails, the ordinary `intake-required`
 consent action is published again; nothing already answered is asked twice.
+
+**Push plan and persisted data in the same round (C68 D8).** The design questions
+also cover two things a later step otherwise asks again. (1) When a push to a
+remote is planned: the remote and branch the push really reaches, and the four
+project-judgement questions of the push threat model (what a push releases and to
+whom; which rules and consumers depend on that remote; how a pushed commit is
+rolled back; which residual risk the generic table does not cover). Calibrate the
+remote now (`repository-mode-promote.mjs --to remote-tracked` once the remote
+exists) and record the four answers through the sanctioned writer, `pipeline-state.mjs
+materialize-push-threat-model --answers-file scratch/push-threat-answers.json` (a JSON
+array of the four texts; free text about pushing is refused inline by the shell guard as
+a possible hidden push, so the file is the default route; the flags `--answer-1 ..
+--answer-4` take short plain answers). An Elephant may not edit
+`project/push-threat-model.md` by hand (`GUARD-EL01-STAGE0-EXCEEDED`); the writer
+creates the file, or replaces only the generated unanswered judgement block of an
+existing one, and never rewrites a file that carries answers or was edited around that
+block. Commit the file with the design, so the push later needs no new
+remote calibration and no threat-model addendum. (2) For persisted user data: ask
+about blocked storage, corrupt stored data, a deliberate clear that must stay
+cleared, and export, so the Spec names and tests each of them.
 
 ## What `intake-generate-apply` writes, and where
 

@@ -1,0 +1,39 @@
+<!--
+═══════════════════════════════════════════════════════════════════════════
+PROMPT TEMPLATE: Browser-verifier briefing (paths only) — Agent-Pipeline
+Source of truth: docs/adr/draft-a-write-free-browser-verifier-role.md and
+agents/browser-verifier.md. Language: English (agent-facing prompt, ADR-0011).
+
+USAGE (Elephant)
+1. Dispatch ONE `pipeline-core:browser-verifier` in the Verify phase, after the
+   product is built (Claude: the Agent tool with the tool-layer `model` of the
+   configured `read` duty; Antigravity: the bare `browser-verifier` with the
+   configured `read` duty tier as `Model`). It is not a gate and not a Critic.
+   Codex: the dispatch guard admits the role, but no Codex custom-agent
+   definition is projected for it yet, so a Codex run reports the browser check
+   as UNAVAILABLE until one is (see the C68 D9 notes).
+2. PATHS ONLY. Name the product entry, the Spec and the report path. Never add a
+   claims-to-verify list, a hunt list, an expectation or a characterisation of the
+   implementation: the dispatch guard refuses them like a Critic's
+   (DISPATCH-CONTAMINATION-*). The Spec's acceptance criteria and declared
+   viewports are what it checks.
+3. The role is write-free. Its only write is its report, at the `Report path:`
+   below, which MUST sit under `evidence/` (or `specs/<feature>/evidence/`). The
+   `Write scope:` line MUST be that same path or `none`; any other path is refused
+   (DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE), and a missing or escaping report path is
+   refused (DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH).
+4. Name the model explicitly in the metadata line (MP-05): the configured `read`
+   duty route, never silent inheritance.
+5. A runner without a headless browser returns the check as typed UNAVAILABLE in
+   its report; it is never recorded as passed.
+
+COPY EVERYTHING BELOW THIS LINE
+-->
+Browser check of the built product (Verify phase). Paths only.
+
+- Product entry (open headless, or over file://): {{PRODUCT_ENTRY}}
+- Spec (acceptance criteria and declared viewports): {{SPEC_PATH}}
+- Report path: {{REPORT_PATH}}
+- Write scope: {{REPORT_PATH}}
+- Model/effort for this run: {{MODEL_ID}} / {{EFFORT}}
+- Tool budget: {{TOOL_BUDGET}}

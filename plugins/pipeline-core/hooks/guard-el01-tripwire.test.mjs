@@ -393,6 +393,22 @@ function halfMovedDir(prefix, siblingSpec) {
     projectDir: dir,
     stderrIncludes: ["GUARD-EL01-STAGE0-EXCEEDED"],
   });
+  // C68 D11: the commit-time governance exemption (AGENTS.md, CLAUDE.md, architecture/) does NOT widen the Edit-time tripwire:
+  // three dirty governance files plus a 4th edit still count four files here.
+  const dirGov = freshGovernedDir("stage0-governance-not-exempt");
+  writeJson(join(dirGov, "project", "pipeline-state.json"), stateWithFeature({
+    specPath: "specs/phx-example/spec.md",
+    planPath: "specs/phx-example/prd_example.md",
+    viaContinuity: true,
+  }));
+  writeText(join(dirGov, "specs", "phx-example", "spec.md"), "# Spec: No risk row\n");
+  writeText(join(dirGov, "AGENTS.md"), "generated\n");
+  writeText(join(dirGov, "CLAUDE.md"), "generated\n");
+  writeText(join(dirGov, "architecture", "baseline.json"), "{}\n");
+  check("TP-12a2 BLOCK: governance files stay counted by the Edit-time tripwire (commit-time exemption only)", "Edit", "src/f4.mjs", BLOCK, {
+    projectDir: dirGov,
+    stderrIncludes: ["GUARD-EL01-STAGE0-EXCEEDED"],
+  });
   // Subagent carrier env admits the same write
   const subRes = spawnSync(process.execPath, [GUARD], {
     input: JSON.stringify({ tool_name: "Edit", tool_input: { file_path: "src/f4.mjs", old_string: "a", new_string: "b" } }),

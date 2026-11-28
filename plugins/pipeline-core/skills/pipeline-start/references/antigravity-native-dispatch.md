@@ -11,6 +11,7 @@ the existing Workflow/worktree route.
 | Role | Route | Notes |
 |---|---|---|
 | `critic`, `readiness-reviewer`, `plan-verifier`, `consult-advisor` (read-only) | this reference: prepare, then native `invoke_subagent` | Name the shipped Pipeline role as the `TypeName`. A runner-native type such as `research` is not a Pipeline role and is refused (`DISPATCH-WRITE-CARRIER-REQUIRED`): it carries no read-only guarantee. |
+| `browser-verifier` (write-free; its one write is its report under the `Report path:` its briefing names, under `evidence/`) | this reference: prepare, then native `invoke_subagent`, `Model` = the configured `read` duty tier (`"flash"` by default) | The Verify-phase browser check. Build the briefing from `templates/prompts/browser-verifier.md` (paths only). The runner's own `browser` subagent is not a Pipeline role and is refused (`DISPATCH-WRITE-CARRIER-REQUIRED`); name `browser-verifier` instead. A host with no headless browser returns the check as typed UNAVAILABLE, never as passed. |
 | `goldfish-implementor`, `goldfish-mechanic`, `goldfish-deep` | native `invoke_subagent`, admitted like a Claude `Agent` call: no prepare step, no PO consent, no signature (see "Native Goldfish dispatch") | `scripts/elephant-implementation-dispatch.mjs` (below) is the Codex-to-Antigravity route and is no longer the Antigravity-hosted Elephant's way to implement. |
 
 `dispatch-briefing.mjs build|probe --runner antigravity` builds the Goldfish briefing (the model id is a native alias, `flash_lite`, `flash`
@@ -108,7 +109,7 @@ implements. Make at most one attempt and never retry a launched job. The child g
 A returned `readiness-reviewer` design review has no `export-report` or `finalize` step on Antigravity; the per-runner step before `design-review-receipt.mjs create` is the table in `design-course.md`.
 
 Read-only carriers are named in the `DISPATCH-WRITE-CARRIER-REQUIRED` refusal: `pipeline-core:critic`, `readiness-reviewer`, `plan-verifier`,
-`consult-advisor`. Prepare the call first with the command below. One example packet (field list: `schema`, `dispatchId`, `transport`, `role`,
+`consult-advisor` (and `browser-verifier` for the browser check of the built product). Prepare the call first with the command below. One example packet (field list: `schema`, `dispatchId`, `transport`, `role`,
 `prompt`, `candidate{commit,tree}`, `requiredPaths`, `requiredPathSha256`, `resultDestination`):
 
 ```json

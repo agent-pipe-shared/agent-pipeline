@@ -35,6 +35,7 @@ const CRITIC_ROLES = /critic|readiness-reviewer|plan-verifier/i;
 const GOLDFISH_ROLES = /goldfish/i;
 const PIPELINE_AGENT_TYPES = new Set([
   "afk-claude-worker",
+  "browser-verifier",
   "consult-advisor",
   "critic",
   "goldfish-deep",
@@ -262,6 +263,40 @@ export function designReviewRoundFinding({ subagentType, unreceiptedRounds } = {
   };
 }
 
+// C68 D9 (A5; draft ADR "a write-free browser-verifier role checks the built product in Verify", Decision 3): the role is write-free and its one write
+// is its report, at the `Report path:` its briefing names under evidence/. This is the DISPATCH-TIME half: the briefing's declared write target must be
+// that one path (or `none`). The tools field cannot scope a path; the per-call half (a Write by this role to any other path) is NOT enforced here or anywhere yet: the Critic's
+// equivalent is hooks/guard-dispatch-budget.mjs with lib/guard-dispatch-budget-part-1.mjs (isCriticAgentType, criticWriteConfined, writesOutsideCriticNotes, keyed on the
+// subagent PreToolUse payload's agent_type), and a browser-verifier needs the same confinement to its briefed report path. Until then the per-call half is the role contract
+// (agents/browser-verifier.md); this check makes a declared product, test, state or plan write a refused dispatch.
+const BROWSER_VERIFIER_REPORT_LINE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Report path:(?:\*\*)?[ \t]*(.*?)[ \t]*\r?$/gmu;
+const BROWSER_VERIFIER_REPORT_PATH = /^(?:specs\/[A-Za-z0-9._-]+\/)?evidence\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/u;
+const browserVerifierReportPath = (prompt) => {
+  const named = [...prompt.matchAll(BROWSER_VERIFIER_REPORT_LINE)].map((match) => stripQuotes(match[1]));
+  const [path] = named;
+  return named.length === 1 && BROWSER_VERIFIER_REPORT_PATH.test(path) && !path.split("/").some((segment) => segment === "." || segment === "..") ? path : null;
+};
+function browserVerifierFindings(text) {
+  const findings = [];
+  for (const rule of CONTAMINATION) {
+    if (rule.test.test(text)) findings.push({ code: `DISPATCH-CONTAMINATION-${rule.id}`, why: rule.why });
+  }
+  if (!NAMES_MODEL.test(text)) findings.push({ code: "DISPATCH-NO-MODEL", why: "every dispatch names its model explicitly (MP-05); subagents otherwise inherit the session's silently" });
+  const report = browserVerifierReportPath(text);
+  if (report === null) {
+    findings.push({ code: "DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH", why: "a browser-verifier briefing names exactly one `Report path:` under evidence/ (or specs/<feature>/evidence/), a plain repository-relative path without `.` or `..` segments: it is the only file the role may write (templates/prompts/browser-verifier.md)" });
+    return findings;
+  }
+  const { writeScope } = parseDispatchSlice(text);
+  // parseDispatchSlice reads the FIRST `Write scope:` line only; a second line could declare the write the first one hides.
+  if (text.split(/\r?\n/u).filter((line) => /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Write scope:/u.test(line)).length > 1) {
+    findings.push({ code: "DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE", why: "a browser-verifier briefing carries at most one `Write scope:` line, and it names the report path or `none`" });
+  } else if (writeScope !== null && writeScope !== "none" && !(writeScope.length === 1 && writeScope[0] === report)) {
+    findings.push({ code: "DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE", why: `the browser-verifier is write-free: its declared \`Write scope:\` must be its report path ${report} or \`none\`, not ${writeScope.join(", ")}; a product, test, state or plan write belongs to a Goldfish` });
+  }
+  return findings;
+}
+
 /**
  * @param {{subagentType: string, prompt: string, transport?: "direct"|"workflow"|"antigravity"|"codex"}} dispatch
  * @returns {{role: "critic"|"goldfish"|"other", findings: {code: string, why: string}[]}}
@@ -295,6 +330,11 @@ export function dispatchFindings({ subagentType, prompt, transport = "direct" } 
       code: budget.code,
       why: "the dispatch metadata must carry exactly one positive numeric base tool cap that can be bound to the selected role before launch",
     });
+  }
+
+  if (bareType === "browser-verifier") {
+    if (text.trim() !== "") findings.push(...browserVerifierFindings(text));
+    return { role: "other", findings };
   }
 
   if (CRITIC_ROLES.test(bareType)) {

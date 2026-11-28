@@ -164,6 +164,11 @@ Step 2's `handover` path); fill the placeholders for this session. This
 becomes the ONE canonical state source from here on (ADR-0012) —
 CLAUDE.md never restates it.
 
+**Documents the PO reads are in the PO's language (C68 D8):** the project's root
+`README.md` and every backlog item you write for it use the project's
+operator-facing language (`language.human_facing` of `pipeline.user.yaml`, the
+language the PO chose at onboarding), not English by default.
+
 **Doc-structure standard, wired from day 1 (ADR-0028's follow-up, ADR-0032,
 GREENFIELD-only):** in the same step, create `docs/releases/` (a short
 `README.md` there is enough at birth — explains the convention; the first

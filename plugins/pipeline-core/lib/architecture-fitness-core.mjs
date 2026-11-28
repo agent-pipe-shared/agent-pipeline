@@ -92,6 +92,27 @@ export function evaluateParallelOverlap({ concurrentDispatches = [] }) {
 }
 
 /**
+ * C68 D8 A13: the verdict of `architecture-fitness.mjs --check`. A pass and an excepted pass stay passes. A greenfield project has no history for the two
+ * classes that need one (9 profile drift, 10 calibrated friction thresholds), so an evaluation whose ONLY non-passing outcomes are those two classes
+ * unavailable is `pass-with-unavailable` (exit 0, the unavailable classes named). A finding, an unmeasured class 1 to 8, an unknown or an unsupported class,
+ * or no result at all is never a pass: a measured failure keeps its non-zero exit.
+ */
+export const FITNESS_CHECK_PASS_WITH_UNAVAILABLE = "pass-with-unavailable";
+export function fitnessCheckVerdict(result) {
+  const status = result?.overallStatus;
+  if (status === OUTCOME_PASS || status === OUTCOME_EXCEPTED) return { pass: true, label: status, unavailable: [] };
+  const summary = result?.summary ?? {};
+  if (status === OUTCOME_UNAVAILABLE && Array.isArray(result.outcomes) && (summary.findingCount ?? 1) === 0
+    && (summary.unknownCount ?? 1) === 0 && (summary.unsupportedCount ?? 1) === 0) {
+    const unavailable = result.outcomes.filter((entry) => entry.outcome === OUTCOME_UNAVAILABLE);
+    if (unavailable.length > 0 && unavailable.every((entry) => entry.classId === 9 || entry.classId === 10)) {
+      return { pass: true, label: FITNESS_CHECK_PASS_WITH_UNAVAILABLE, unavailable: unavailable.map((entry) => ({ classId: entry.classId, propertyId: entry.propertyId, details: entry.details })) };
+    }
+  }
+  return { pass: false, label: typeof status === "string" ? status : "unknown", unavailable: [] };
+}
+
+/**
  * Class 9: Profile Drift & Identity Stability
  */
 export function evaluateProfileDrift({ rootDir, now = new Date(), profileDrift = false }) {

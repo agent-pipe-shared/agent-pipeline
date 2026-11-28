@@ -430,6 +430,13 @@ export function observeCurrentPlanApprovalForCalibration({rootDir, phaseEntry = 
         retain(miniSigned.requestPath);
         retain(miniSigned.proofPath);
         retain("project/critical-human-proof.json");
+      } else if (mode.mode === "chat" && observed.status !== "chat" && mode.scope === "global" && mode.source === "pipeline.user.yaml"
+        && state.planApproval.schema !== "pipeline.plan-approval.v9" && typeof state.planApproval.approvedBy === "string" && state.planApproval.approvedBy.trim() !== ""
+        && canonicalDesignApproval(state.planApprovalAttribution) === canonicalDesignApproval({ mode: "chat-attributed-unattested", kind: "plan", by: state.planApproval.approvedBy })) {
+        // C68 D8 F4: the mini chat route. A mini plan approved after onboarding has no bootstrap receipt; its approval is the attributed chat approval the
+        // approve-plan route records next to it (`planApprovalAttribution`, labelled chat-attributed-unattested, by the same actor). The approval is bound to the
+        // candidate commit and tree read above and to the exact submission and authority by the lifecycle that reached this branch. Never reached in signature mode.
+        retain("pipeline.user.yaml");
       } else {
         if ((mode.mode === "signature" && (observed.status !== "verified" || state.planApproval.approvedBy !== `verified:${observed.signer?.keyReference}`))
           || (mode.mode === "chat" && (mode.scope !== "global" || mode.source !== "pipeline.user.yaml" || observed.status !== "chat"))) return unavailable("CVCT-ORIGINAL-APPROVAL-UNAVAILABLE");

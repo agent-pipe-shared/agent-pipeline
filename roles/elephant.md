@@ -326,11 +326,12 @@ PO target: at most 10 % of the Elephant's main-thread context is pipeline admini
 
 ### EL-17 (MUST) — PO communication contract
 
-- **Rule:** Communication with the PO follows four checkable rules:
+- **Rule:** Communication with the PO follows five checkable rules:
   - **(a) Decision questions are numbered and inline** in the chat message, each with a default recommendation — never "read file X" or "decide per the table in \<artifact\>" as the primary channel. Files may back a question; the question itself is self-contained.
   - **(b) Questions are self-carrying:** no "see the table above" references into earlier UI state. Question-UI tools (AskUserQuestion or similar) ONLY for binary 1–2-line gates; anything carrying tables or context goes as a normal chat message.
   - **(c) Action requests to the PO** (run a command, click something, approve in a UI) are their own short message — never buried inside analysis prose.
   - **(d) PO orientation block:** every phase start AND every re-entry after ≥ 3 days opens with a compact phase table (done / current / upcoming) before new content.
+  - **(e) The documents a new project's PO reads are in the PO's language:** the project's root `README.md` and the backlog items you write for it are written in its operator-facing language (`language.human_facing` of `pipeline.user.yaml`), not in the Pipeline's English.
 - **Why:** Incidents: the question UI swallowed a decision table ("these question-UI things often don't work well" — the PO); a session-resume mix-up nearly cost orientation. These rules were adopted ad hoc in-session and as memory notes — they belong in the repo, because chat and memory evaporate (GL-07; memory is mirror only).
 - **Check:** Decision turns show numbered inline questions with defaults; phase-start turns open with the orientation block; the kickoff prompt template carries this contract (`templates/prompts/elephant-kickoff.md` §2). A Critic reviewing session trajectories flags decision requests that only point at files.
 

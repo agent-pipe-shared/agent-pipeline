@@ -144,9 +144,8 @@ export function parseContentAuthorityLine(line) {
 // Near-miss index (NVA-GLFP-1): keyed on path+rule+column WITHOUT the line, so a blocked
 // finding whose line moved (e.g. lines inserted above it) can be told apart from a genuine new
 // finding. Deliberately does not affect `entries` (the exact-match suppression set) at all --
-// this is diagnostic-only and never widens what the scan silently ignores. First-seen line per
-// location key wins; a location covered by more than one stale line is a rare edge case left to
-// the (also first-match) repair command to report as ambiguous rather than guessed at here.
+// this is diagnostic-only and never widens what the scan silently ignores. Every recorded line of
+// a location is kept (C68 D11); findNearMissLine pairs each hit with its own same-value entry.
 function locationKeyLessLine(path, rule, column) {
   return `${path}\0${rule}\0${column}`;
 }
@@ -183,7 +182,8 @@ function loadContentAuthority(rootDir) {
       if (entries.has(key)) return { ok: false, reason: `${IGNORE_FILE} contains a duplicate content-v1 authority` };
       entries.add(key);
       const locKey = locationKeyLessLine(parsed.path, parsed.rule, parsed.column);
-      if (!linesByLocation.has(locKey)) linesByLocation.set(locKey, parsed.line);
+      if (!linesByLocation.has(locKey)) linesByLocation.set(locKey, []);
+      linesByLocation.get(locKey).push(parsed.line);
     }
     return { ok: true, entries, linesByLocation, sha256: sha256(raw), path: IGNORE_FILE };
   } catch (error) {
@@ -191,13 +191,21 @@ function loadContentAuthority(rootDir) {
   }
 }
 
-// Returns the OTHER recorded line for this finding's path+rule+column, or null when there is
-// none (a genuine new finding, per DoD -- must stay silent) or when the recorded line is this
-// finding's own current line (an exact match, already suppressed upstream, never reaches here).
-function findNearMissLine(linesByLocation, fingerprint) {
-  const entryLine = linesByLocation.get(locationKeyLessLine(fingerprint.path, fingerprint.rule, fingerprint.column));
-  if (entryLine === undefined || entryLine === fingerprint.line) return null;
-  return entryLine;
+// Returns the OTHER recorded line for this finding's path+rule+column that carries THIS finding's
+// value (same content digest) and that no other hit has claimed, or null when there is none (a
+// genuine new finding, per DoD -- must stay silent). C68 D11: every stale line per location is
+// kept, and a line is handed to one hit only (`claimedKeys` also holds the entries that already
+// suppress a hit exactly), so two hits of one column or of one value each print their own selector.
+function findNearMissLine(linesByLocation, fingerprint, finding, entries, claimedKeys) {
+  const lines = linesByLocation.get(locationKeyLessLine(fingerprint.path, fingerprint.rule, fingerprint.column)) ?? [];
+  for (const line of lines) {
+    if (line === fingerprint.line) continue;
+    const key = authorityKey({ ...finding, StartLine: line });
+    if (key === null || !entries.has(key) || claimedKeys.has(key)) continue;
+    claimedKeys.add(key);
+    return line;
+  }
+  return null;
 }
 
 function authorityKey(finding) {
@@ -507,12 +515,20 @@ export async function run({ rootDir, config = {}, spawnFn = nodeSpawnSync, timeo
   let ignoredFindingCount = 0;
   let discountedFindingCount = 0;
   const generatedFileCache = new Map();
+  const claimedKeys = new Set(); // C68 D11: entries that suppress a hit exactly, then entries handed to one stale hit
   for (const rawFinding of parsed) {
     const finding = normalizeCandidateFindingPath(rawFinding, rootDir);
     const key = authorityKey(finding);
-    if (key !== null && contentAuthority.entries.has(key)) ignoredFindingCount++;
+    if (key !== null && contentAuthority.entries.has(key)) { ignoredFindingCount++; claimedKeys.add(key); }
     else if (liesInGeneratedDigestField(finding, rootDir, generatedFileCache)) discountedFindingCount++; // C22B: counted below, never silent
     else retained.push(finding);
+  }
+
+  // The hits are paired with their stale entries in line order, so the pairing does not depend on the report's order.
+  const nearMissLines = new Map();
+  for (const f of [...retained].sort((a, b) => (a?.StartLine ?? a?.line ?? 0) - (b?.StartLine ?? b?.line ?? 0))) {
+    const fingerprint = canonicalContentFingerprint(f);
+    if (fingerprint !== null) nearMissLines.set(f, findNearMissLine(contentAuthority.linesByLocation, fingerprint, f, contentAuthority.entries, claimedKeys));
   }
 
   const findings = retained.map((f) => {
@@ -532,10 +548,10 @@ export async function run({ rootDir, config = {}, spawnFn = nodeSpawnSync, timeo
     // none of this and stays exactly as loud as before.
     const fingerprint = canonicalContentFingerprint(f);
     if (fingerprint !== null) {
-      const nearMissLine = findNearMissLine(contentAuthority.linesByLocation, fingerprint);
-      // A moved-line hint requires the same reviewed value, not just a location.
+      const nearMissLine = nearMissLines.get(f) ?? null;
+      // A moved-line hint requires the same reviewed value, not just a location (findNearMissLine checks the digest).
       // The ordinary exact-match suppression predicate remains unchanged.
-      if (nearMissLine !== null && contentAuthority.entries.has(authorityKey({ ...f, StartLine: nearMissLine }))) {
+      if (nearMissLine !== null) {
         // Shell-safe public selectors; the reviewed value is never an argv operand.
         const quote = value => "'" + String(value).replace(/'/gu, "'\\''") + "'";
         const selectors = `--path ${quote(fingerprint.path)} --rule ${quote(fingerprint.rule)} --column ${fingerprint.column} --old-line ${nearMissLine}`;

@@ -5,7 +5,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, wr
 import { randomBytes } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { DESIGN_REVIEW_MAX_ROUNDS, summarizeDesignReviewReceipt } from "../lib/design-review-receipt.mjs";
-import { collectPushThreatModelFacts, renderPushThreatModel } from "../lib/push-threat-model-materialize.mjs";
+import { PUSH_THREAT_MODEL_ANSWER_MAX, collectPushThreatModelFacts, completePushThreatModelAnswers, normalizePushThreatModelAnswers, renderPushThreatModel } from "../lib/push-threat-model-materialize.mjs";
 import { derivePoGateRepositoryFingerprint } from "../lib/po-gate-authority.mjs";
 import { appendExternalPushLedgerConsumption, checkExternalPushLedgerConsumption, externalPushLedgerGate } from "../lib/external-push-ledger.mjs";
 import { isCriticalProofConsumedPrivately, readLastPrivateApproval, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
@@ -20,7 +20,7 @@ import { chatAttributionRecord, requireAttendedChatGateConfirmation } from "../l
 import { criticalScratchArtifactPaths } from "./po-human-approval.mjs";
 import { SCHEMA_ID, isBlank, parseExactFlags, readState } from "../lib/pipeline-state-core.mjs";
 import { physicalRebindFile } from "../lib/pipeline-state-accepted-contract-core.mjs";
-import { SHA256_RE } from "../lib/pipeline-state-plan-approval-core.mjs";
+import { SHA256_RE, readPhysicalScratchJson } from "../lib/pipeline-state-plan-approval-core.mjs";
 import { DEFAULT_PUSH_THREAT_MODEL_DOC, PUSH_THREAT_MODEL_DEFAULT_PATH, defaultGitCommonDir, psFacadeOps } from "./pipeline-state-c34-1.mjs";
 import { buildRequestedGovernanceGateAction, evaluateOptInDecisionReference, publishRequestedGovernanceGateAction, stateWriteSucceeded } from "./pipeline-state-c34-2.mjs";
 import { LEGACY_V2_RECOVERY_PLAN_FLAGS, legacyV2RecoveryApplyAction, legacyV2RecoveryPlanRecord, verifyCriticalHumanProof } from "./pipeline-state-c34-4.mjs";
@@ -675,17 +675,31 @@ export function handleStateVerb_19(sCtx) {
 export function handleStateVerb_20(sCtx) {
   const { argv, deps, dir, now, gitHead, gitCandidate, poGateAuthority, sub, rest, flags, existing, base } = sCtx;
   {
-      const parsed = parseExactFlags(rest, new Set());
-      if (!parsed.ok) {
+      // C68 D8 R6/A10/X11: either no flag, or the project's four answers to the judgement questions together (the sanctioned writer of the answers, because an
+      // Elephant may not edit this file): `--answer-1 .. --answer-4`, or `--answers-file scratch/<name>.json` holding a JSON array of the four texts (free text about pushing
+      // is refused by the shell guard inline). The answers replace only the generated, still unanswered judgement block of an existing file; a file that carries answers or was
+      // edited around that block is never overwritten.
+      const answerFlags = new Set(["answer-1", "answer-2", "answer-3", "answer-4"]);
+      const fromFile = rest[0] === "--answers-file";
+      const parsed = rest.length === 0 ? { ok: true, value: {} } : parseExactFlags(rest, fromFile ? new Set(["answers-file"]) : answerFlags);
+      const fileAnswers = fromFile && parsed.ok ? readPhysicalScratchJson(dir, parsed.value["answers-file"]) : null;
+      if (!parsed.ok || (fromFile && !Array.isArray(fileAnswers))) {
         // This used to name a `--dir` flag. There is no such flag anywhere in this
         // script -- the project directory comes from CLAUDE_PROJECT_DIR or the cwd
         // (`projectDir()`) -- and `parseExactFlags` is closed, so a consumer who
         // followed the message got this same refusal back for obeying it.
-        console.error("Error: materialize-push-threat-model takes no flags; run it from the project directory (or with CLAUDE_PROJECT_DIR set).");
+        console.error("Error: materialize-push-threat-model takes no flags, or exactly the four answers together (--answer-1 .. --answer-4, each a non-empty text that does not start with --), or --answers-file scratch/<name>.json (a JSON array of the four texts); run it from the project directory (or with CLAUDE_PROJECT_DIR set).");
+        return 2;
+      }
+      const answers = rest.length === 0 ? null : fromFile ? fileAnswers : [...answerFlags].map((name) => parsed.value[name]);
+      if (answers !== null && normalizePushThreatModelAnswers(answers) === null) {
+        console.error(`Error: materialize-push-threat-model refused -- every answer must be a non-blank text of at most ${PUSH_THREAT_MODEL_ANSWER_MAX} characters; nothing was written.`);
         return 2;
       }
       const target = resolve(dir, PUSH_THREAT_MODEL_DEFAULT_PATH);
-      if (existsSync(target)) {
+      let completed = null;
+      if (answers !== null && existsSync(target)) { try { completed = completePushThreatModelAnswers(readFileSync(target, "utf8"), answers); } catch { completed = null; } }
+      if (existsSync(target) && completed === null) {
         console.error(
           `Error: materialize-push-threat-model refused -- ${PUSH_THREAT_MODEL_DEFAULT_PATH} already exists. ` +
           "Overwriting it would invalidate every recorded push proof bound to its current bytes; move or " +
@@ -697,7 +711,7 @@ export function handleStateVerb_20(sCtx) {
       try {
         // Candidate 22 (CGF-19): the template stays whole and first; every project-known fact is filled in after it and the agent keeps one
         // marked judgement section, so the file is reported template-unchanged until that is written (lib/push-threat-model-materialize.mjs).
-        templateBytes = Buffer.from(renderPushThreatModel(readFileSync(DEFAULT_PUSH_THREAT_MODEL_DOC, "utf8"), collectPushThreatModelFacts(dir)), "utf8");
+        templateBytes = Buffer.from(completed ?? renderPushThreatModel(readFileSync(DEFAULT_PUSH_THREAT_MODEL_DOC, "utf8"), collectPushThreatModelFacts(dir), answers), "utf8");
       } catch (err) {
         console.error(`Error: materialize-push-threat-model refused -- the plugin's shipped template could not be read (${err.message}).`);
         return 2;
@@ -705,7 +719,7 @@ export function handleStateVerb_20(sCtx) {
       let fd;
       try {
         mkdirSync(dirname(target), { recursive: true });
-        fd = openSync(target, "wx", 0o644);
+        fd = openSync(target, completed !== null ? "w" : "wx", 0o644);
         let offset = 0;
         while (offset < templateBytes.length) offset += writeSync(fd, templateBytes, offset, templateBytes.length - offset);
         fsyncSync(fd);
@@ -717,8 +731,10 @@ export function handleStateVerb_20(sCtx) {
       }
       console.log(
         `Created ${PUSH_THREAT_MODEL_DEFAULT_PATH} from the plugin's shipped template with this project's known facts filled in. ` +
-        "It still reads template-unchanged (a notice outside the critical profile, a refusal in it): answer the questions of its " +
-        "\"Project judgement\" section for this project and delete the marker line above them. Then review it and commit it " +
+        (answers !== null
+          ? "The project's four answers to the \"Project judgement\" questions are recorded, so it no longer reads template-unchanged. Review it and commit it "
+          : "It still reads template-unchanged (a notice outside the critical profile, a refusal in it): answer the questions of its " +
+            "\"Project judgement\" section for this project and delete the marker line above them (or record them with --answers-file scratch/<name>.json, a JSON array of the four texts, or --answer-1 .. --answer-4). Then review it and commit it ") +
         `(git add ${PUSH_THREAT_MODEL_DEFAULT_PATH}; git commit) BEFORE running approve-push -- the human's ` +
         "signature is meant to bind a file that actually lives inside the pushed project's own tree (M-4); an " +
         "uncommitted file sits only in the working copy and is never part of what git push transmits.",

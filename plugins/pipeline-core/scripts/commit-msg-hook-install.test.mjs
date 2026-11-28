@@ -373,6 +373,55 @@ test("a commit under another binding is not measured by the stage-0 check", () =
   assert.doesNotMatch(result.stderr, /GIT-03-STAGE0/);
 });
 
+// C68 D11 (R1, AC-239, PO tile 2026-11-27): the COMMIT-TIME check alone treats the Pipeline-generated governance files as exempt.
+const SCAFFOLD_SET = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", ".gitignore", ".gitattributes", "architecture/baseline.json", "architecture/fitness-model.json", "architecture/map/application.md", "architecture/map/index.md", "architecture/map/inventory.json"];
+
+function writeScaffoldSet(dir) {
+  for (const rel of SCAFFOLD_SET) {
+    mkdirSync(join(dir, rel, ".."), { recursive: true });
+    writeFileSync(join(dir, rel), `${Array.from({ length: 30 }, (_, i) => `generated ${rel} ${i}`).join("\n")}\n`);
+  }
+}
+
+test("stage-0 commit: the measured consumer scaffold set (governance files and architecture/) commits under a stage-0 trailer", () => {
+  const { dir, commitStage0 } = stage0Fixture("stage0-scaffold", { activeFeature: false });
+  writeScaffoldSet(dir);
+  const admitted = commitStage0(SCAFFOLD_SET);
+  assert.equal(admitted.status, 0, admitted.stderr);
+});
+
+test("stage-0 commit: a product part over the bound next to the scaffold set is still refused, and the scaffold files are not counted", () => {
+  const { dir, git, commitStage0 } = stage0Fixture("stage0-scaffold-product", { activeFeature: true });
+  writeScaffoldSet(dir);
+  const products = ["a.js", "b.js", "c.js", "d.js"];
+  for (const name of products) writeFileSync(join(dir, name), "export const v = 1;\n");
+  const refused = commitStage0([...SCAFFOLD_SET, ...products]);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /GIT-03-STAGE0-EXCEEDS-BOUND/);
+  assert.match(refused.stderr, /4 non-exempt file\(s\)/);
+  assert.equal(git("reset", "-q").status, 0);
+  writeFileSync(join(dir, "big.js"), `${Array.from({ length: 61 }, (_, i) => `export const v${i} = ${i};`).join("\n")}\n`);
+  const tooLong = commitStage0([...SCAFFOLD_SET, "big.js"]);
+  assert.notEqual(tooLong.status, 0);
+  assert.match(tooLong.stderr, /61 line\(s\)/);
+  assert.equal(git("reset", "-q").status, 0);
+  const within = commitStage0([...SCAFFOLD_SET, "a.js", "b.js", "c.js"]);
+  assert.equal(within.status, 0, within.stderr);
+});
+
+test("stage-0 commit: the governance exemption is exact (a nested AGENTS.md, a lookalike directory, a script or a test file is product)", async () => {
+  const { isStage0CommitExemptPath, isStage0ExemptPath } = await import("../lib/stage0-commit-footprint.mjs");
+  for (const rel of SCAFFOLD_SET) assert.equal(isStage0CommitExemptPath(rel), true, rel);
+  for (const rel of ["packages/a/AGENTS.md", "src/architecture/x.js", "architecture.js", "scripts/gen.mjs", "lib/x.test.mjs", "README.md", "package.json", ".gitignore.bak", "src/.gitignore"]) {
+    assert.equal(isStage0CommitExemptPath(rel), false, rel);
+  }
+  // The commit-time predicate extends the shared one and keeps its exemptions.
+  assert.equal(isStage0CommitExemptPath("docs/a.md"), true);
+  assert.equal(isStage0CommitExemptPath("scratch/a.js", { allowPlainScratch: true }), true);
+  // The shared predicate (the Edit-time tripwire's rule) is NOT widened.
+  for (const rel of SCAFFOLD_SET) assert.equal(isStage0ExemptPath(rel, { allowPlainScratch: true }), false, rel);
+});
+
 test("upgrade and removal refuse a modified managed hook", () => {
   const { dir } = freshRepo("modified");
   const installed = install(dir);
@@ -525,7 +574,7 @@ test("--install CLI: a typed refusal thrown by the install path is reported as i
   }
 });
 
-if (completionCases.length !== 29) throw new Error("case completion count drift: expected 29, got " + completionCases.length);
+if (completionCases.length !== 32) throw new Error("case completion count drift: expected 32, got " + completionCases.length);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

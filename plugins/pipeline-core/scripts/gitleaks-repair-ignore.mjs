@@ -217,6 +217,12 @@ export async function repairStaleIgnoreEntry({
     const column = finding?.StartColumn ?? finding?.column;
     if (path === targetPath && rule === targetRule && column === targetColumn) matches.push(finding);
   }
+  // C68 D11: when several live findings share the column, the line the reproduction gate names selects the one hit (the printed
+  // `--prepare-gate --line <n>` already carries it); without a line, or a line no hit is at, more than one match stays ambiguous.
+  if (matches.length > 1 && expectedLine !== undefined) {
+    const atLine = matches.filter((finding) => (typeof finding?.StartLine === "number" ? finding.StartLine : finding?.line) === expectedLine);
+    if (atLine.length === 1) matches.splice(0, matches.length, atLine[0]);
+  }
   if (matches.length === 0) {
     return { ok: false, reason: `no live finding currently matches ${targetPath}:${targetRule} column ${targetColumn} -- nothing to repair (rescan and re-check the diagnostic before retrying)` };
   }

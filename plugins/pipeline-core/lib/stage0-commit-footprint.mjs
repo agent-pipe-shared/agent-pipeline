@@ -9,7 +9,7 @@
  *   (a) touches a product path while no feature is active (the classification of GUARD-DEVPLAN-NO-ACTIVE-FEATURE, reused
  *       through `devPlanGateVerdict`, not copied), or
  *   (b) goes over the ADR-0101 bound (more than STAGE0_MAX_FILES non-exempt files or more than STAGE0_MAX_LINES changed
- *       lines), counted with the exempt-path rule below, which is the tripwire's own (the tripwire imports it from here).
+ *       lines), counted with `isStage0CommitExemptPath` below: the tripwire's own exempt-path rule (which the tripwire imports from here) plus the Pipeline-generated governance files.
  *
  * NO EXEMPTION BY SIGNAL. Nothing here reads an environment variable, a message text or an agent-writable file to waive
  * the check. The PO's signed candidate apply (the po-apply script) commits with `git commit --no-verify` in the PO's own
@@ -60,6 +60,22 @@ export function isStage0ExemptPath(candidateRel, { allowPlainScratch = false } =
   return false;
 }
 
+// C68 D11 (R1, PO tile 2026-11-27): the files the Pipeline generates when it scaffolds a consumer project. A first scaffold commit
+// under `Dispatch: stage-0 (elephant)` (kickoff-design.md) carries them all, so the COMMIT-TIME check alone does not count them.
+const STAGE0_COMMIT_GOVERNANCE_ROOT_FILES = new Set(["agents.md", "claude.md", "gemini.md", ".gitignore", ".gitattributes"]);
+const STAGE0_COMMIT_GOVERNANCE_PREFIXES = ["architecture/"];
+
+/**
+ * The commit-time exempt-path rule: `isStage0ExemptPath` plus the Pipeline-generated governance files (AGENTS.md, CLAUDE.md,
+ * GEMINI.md, .gitignore and .gitattributes at the repository root, and everything under architecture/). Used only by
+ * `stage0Footprint`; the Edit-time tripwire keeps the shared `isStage0ExemptPath`. Product code, scripts and tests are never exempt.
+ */
+export function isStage0CommitExemptPath(candidateRel, options = {}) {
+  if (isStage0ExemptPath(candidateRel, options)) return true;
+  const norm = normalize(posix.normalize(String(candidateRel ?? "").replace(/\\/g, "/")));
+  return STAGE0_COMMIT_GOVERNANCE_ROOT_FILES.has(norm) || STAGE0_COMMIT_GOVERNANCE_PREFIXES.some((prefix) => norm.startsWith(prefix));
+}
+
 /**
  * Parse `git diff --cached --numstat -z --no-renames` output (records `added TAB deleted TAB path NUL`). A binary file
  * reads `-` for both counts and counts as a file with no lines, as in the tripwire. Returns null for a malformed listing.
@@ -85,7 +101,7 @@ export function stage0Footprint(entries) {
   const touched = new Set();
   let lines = 0;
   for (const entry of entries) {
-    if (isStage0ExemptPath(entry.path, { allowPlainScratch: true })) continue;
+    if (isStage0CommitExemptPath(entry.path, { allowPlainScratch: true })) continue;
     touched.add(entry.path);
     lines += entry.lines;
   }

@@ -18,6 +18,7 @@ import { observeEnrollmentRetirementConsent, retireEnrollmentConsent } from "../
 import { retirementArchiveEntry, prepareEnrollmentRetirement, advanceEnrollmentRetirement, bindEnrollmentFreshConsent, retirementResult } from "../lib/enrollment-retirement-coordinator.mjs";
 import { inspectArchitectureEntryReadiness, summarizePlanningDecisionApplicability } from "../lib/architecture-entry-readiness.mjs";
 import { inspectArchitectureDesign } from "../lib/architecture-design.mjs";
+import { previewArchitectureBoundaries } from "./architecture-boundary-check.mjs";
 import { renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
 import { signatureHandoverPurpose } from "../lib/critical-action-approval-card.mjs";
 import { cancelMixedPlanState, cancelSubmittedPlan, derivePlanLifecycle, enterPlanImplementation, retireEnrollmentPlan, sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
@@ -801,6 +802,13 @@ export function criticFallbackAckForPresentation(deps) {
   return {};
 }
 
+// C68 D8 R14: the one line this verb prints for the agent after the PO's signing command. The PO sees only the agent's own message text, never this output, so "the command above" was
+// read as already handed over and the wait started at once (GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN on a correct flow). Order: the command into the message text, then the background wait,
+// started by the agent itself without being asked; the PO reports nothing back.
+function agentProofWaitLine(waitCommand) {
+  return `Agent: the PO sees only your own chat message text, never this output. First copy the signing command printed here, including its command lines, into your message text; only then start this wait yourself, in the background (run_in_background), without waiting to be asked (the PO reports nothing back); end the turn with the same sentence as final text: ${proofCommandText(waitCommand)}`;
+}
+
 export function handleStateVerb_8(sCtx) {
   const { argv, deps, dir, now, gitHead, gitCandidate, poGateAuthority, sub, rest, flags, existing, base } = sCtx;
   {
@@ -832,6 +840,14 @@ export function handleStateVerb_8(sCtx) {
       const requiresWorkflowPackage = ["epic", "feature"].includes(submitted?.profile);
       let approvalRequestPath = null, approvalReview = null;
       if (requiresWorkflowPackage) {
+        // C68 D8 R5: the tracked tree is checked against the PROPOSED architecture design of the PRD before the plan is shown (architecture-boundary-check --preview-prd), because a
+        // design that forbids a load the Spec requires cost a signature round and a Critic finding in the field. Only a real finding refuses; a preview that cannot decide does not.
+        const preview = (deps.previewArchitectureBoundaries ?? previewArchitectureBoundaries)({ rootDir: dir, prd: submitted.planPath });
+        if (preview?.status === "findings" || preview?.status === "policy-invalid") {
+          const shown = (preview.violations ?? []).slice(0, 8).map((violation) => `${violation.rule} ${violation.module ?? ""} ${violation.file ?? ""}${violation.target ? ` -> ${violation.target}` : ""}`.replace(/\s+/gu, " ").trim());
+          console.error(`Error: present-plan refused (ARCHITECTURE-BOUNDARY-PREVIEW-REFUSED): the tracked tree violates the proposed architecture design of ${submitted.planPath} (${preview.status}${preview.counts ? `, ${preview.counts.violations} violations` : ""}). ${[...shown, ...(preview.errors ?? [])].join("; ")}. Correct the design block of the PRD (or the code) and run again; the full list: node ${fileURLToPath(new URL("./architecture-boundary-check.mjs", import.meta.url))} --root . --preview-prd ${submitted.planPath}`);
+          return 2;
+        }
         // The entry gate: every condition the signature will later meet, all at once, before a request exists (PO 2026-11-08: no reopen-design in the happy path).
         const presentHandoff = planHandoffRefusal("present-plan", inspectPlanDeliveryHandoff({ rootDir: dir, specPath: submitted.specPath, expectedSpecSha256: submitted.specSha256 }));
         const entry = beforeSignatureEntryGate(dir, base, submitted, reviewPaths, deps, { handoffRefusal: presentHandoff, submissionSha256 });
@@ -906,7 +922,7 @@ export function handleStateVerb_8(sCtx) {
           argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", resolve(dir, approvalRequestPath)] }).text); }
         else console.log(`Next: approve-plan --by <name> --design-approval-request ${approvalRequestPath}`);
         // G20-30: the agent waits for the signature itself; the PO is not asked to report back.
-        if (mode?.mode === "signature") console.log(`Agent, after handing over the signing command above (the PO reports nothing back): ${proofCommandText(proofWaitCommand(resolve(dir), approvalRequestPath.replace("request-", "proof-")))}`);
+        if (mode?.mode === "signature") console.log(agentProofWaitLine(proofWaitCommand(resolve(dir), approvalRequestPath.replace("request-", "proof-"))));
         console.log("The request is pending only; it does not approve the package or unlock implementation.");
       } else {
         const mode = (deps.readHumanApprovalMode ?? readHumanApprovalMode)(dir, { spawn: deps.spawn });
@@ -924,7 +940,7 @@ export function handleStateVerb_8(sCtx) {
             executable: process.execPath,
             argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", resolve(dir, miniPersisted.path)],
           }).text);
-          console.log(`Agent, after handing over the signing command above (the PO reports nothing back): ${proofCommandText(proofWaitCommand(resolve(dir), miniPersisted.proofPath))}`);
+          console.log(agentProofWaitLine(proofWaitCommand(resolve(dir), miniPersisted.proofPath)));
           console.log("The request is pending only; it does not approve the plan or unlock implementation.");
         } else {
           console.log('Next: run `approve-plan --by <name>` once the PO has confirmed \'approved\'.');

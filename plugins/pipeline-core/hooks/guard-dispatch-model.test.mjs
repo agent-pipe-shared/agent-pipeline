@@ -180,8 +180,61 @@ register("T35 the carrier policy admits web-fetch on the direct transport only a
   assert.match(refusal.message, /web-fetch/u);
   assert.match(refusal.message, /pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor/u);
 });
+// C68 D9 (A5): the write-free browser-verifier role through the real hook, on all three runner shapes. The Antigravity `browser` subagent the
+// 2026-11-27 greenfield tried to use is refused as before (it is no Pipeline role) and the refusal now names the routed role.
+const bvPrompt = (report = "evidence/browser-verify-report.md", scope = report) => ["Browser check of the built product. Paths only.", "- Product entry: index.html", "- Spec: specs/feat-1/spec.md",
+  ...(report === null ? [] : [`- Report path: ${report}`]), ...(scope === null ? [] : [`- Write scope: ${scope}`]), "- Model/effort for this run: claude-sonnet-5 / medium"].join("\n");
+const claudeBv = (prompt, tool_name = "Agent") => ({ tool_name, tool_input: { subagent_type: "pipeline-core:browser-verifier", model: "sonnet", description: "browser check", prompt } });
+const agyBv = (Prompt, Model = "flash", TypeName = "browser-verifier") => ({ tool_name: "Task", tool_input: { Subagents: [{ TypeName, Role: "Browser Verifier", Prompt, Model }] } });
 
-assert.equal(cases.length, 10,"the dispatch-model hook corpus must register ten cases");
+register("C68-A5 the hook admits a browser-verifier dispatch as a read-only carrier on Claude (both dispatch tools), Antigravity (bare name, flash) and Codex (spawn_agent)", () => {
+  for (const tool_name of ["Task", "Agent"]) {
+    const { code, stderr } = run(claudeBv(bvPrompt(), tool_name));
+    assert.equal(code, ALLOW, `${tool_name}: ${stderr.trim().slice(0, 300)}`);
+    assert.ok(!stderr.includes("DISPATCH-WRITE-CARRIER-REQUIRED"), stderr.slice(0, 300));
+  }
+  const antigravity = run(agyBv(bvPrompt()));
+  assert.equal(antigravity.code, ALLOW, antigravity.stderr.trim().slice(0, 300));
+  const codex = run({ tool_name: "spawn_agent", tool_input: { agent_type: "pipeline-core:browser-verifier", message: bvPrompt() } });
+  assert.equal(codex.code, ALLOW, codex.stderr.trim().slice(0, 300));
+  const wrongTier = run(agyBv(bvPrompt(), "pro"));
+  assert.equal(wrongTier.code, BLOCK);
+  assert.ok(wrongTier.stderr.includes("DISPATCH-MODEL-DUTY-MISMATCH"), wrongTier.stderr.slice(0, 300));
+  const noModel = run({ tool_name: "Agent", tool_input: { subagent_type: "pipeline-core:browser-verifier", description: "browser check", prompt: bvPrompt() } });
+  assert.equal(noModel.code, BLOCK);
+  assert.ok(noModel.stderr.includes("DISPATCH-MODEL-MISSING"), noModel.stderr.slice(0, 300));
+});
+
+register("C68-A5 the hook refuses a product, test, state or plan write from a browser-verifier, a missing or escaping report path, on every runner shape", () => {
+  const refused = [
+    [bvPrompt("evidence/browser-verify-report.md", "src/app.js"), "DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE"],
+    [bvPrompt("evidence/browser-verify-report.md", "src/app.test.mjs"), "DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE"],
+    [bvPrompt("evidence/browser-verify-report.md", "docs/state.md"), "DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE"],
+    [bvPrompt("evidence/browser-verify-report.md", "specs/feat-1/plan.md"), "DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE"],
+    [bvPrompt("evidence/browser-verify-report.md", "evidence/browser-verify-report.md, src/app.js"), "DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE"],
+    [`${bvPrompt()}\n- Write scope: src/app.js`, "DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE"],
+    [bvPrompt("src/report.md"), "DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH"],
+    [bvPrompt("evidence/../src/app.js"), "DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH"],
+    [bvPrompt(null, null), "DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH"],
+  ];
+  for (const [prompt, code] of refused) {
+    for (const [runner, payload] of [["claude", claudeBv(prompt)], ["antigravity", agyBv(prompt)], ["codex", { tool_name: "spawn_agent", tool_input: { agent_type: "pipeline-core:browser-verifier", message: prompt } }]]) {
+      const result = run(payload);
+      assert.equal(result.code, BLOCK, `${runner}: ${code}: ${result.stderr.trim().slice(0, 300)}`);
+      assert.ok(result.stderr.includes(code), `${runner}: ${result.stderr.trim().slice(0, 300)}`);
+    }
+  }
+});
+
+register("C68-A5 the Antigravity `browser` subagent stays refused as no Pipeline role, and the refusal names the routed browser-verifier role", () => {
+  const { code, stderr } = run(agyBv(bvPrompt(), "flash", "browser"));
+  assert.equal(code, BLOCK);
+  assert.ok(stderr.includes("DISPATCH-WRITE-CARRIER-REQUIRED"), stderr.slice(0, 300));
+  assert.ok(stderr.includes("pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor"), "the pinned wording stays");
+  assert.ok(stderr.includes("browser-verifier"), `the refusal names the routed role: ${stderr.slice(0, 600)}`);
+});
+
+assert.equal(cases.length, 13,"the dispatch-model hook corpus must register thirteen cases");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined ? openSync(devNull, "w") : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
 const completionCases = cases.map((entry, index) => ({ ...entry, id: `GDM${String(index + 1).padStart(2, "0")}` }));
 registerTestCaseCompletion({ cases: completionCases, fd: completionFd, maxBytes: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_MAX_BYTES ?? "65536") });

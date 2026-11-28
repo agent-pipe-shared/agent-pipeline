@@ -254,7 +254,7 @@ const LIFECYCLE_ARCHITECTURE = { schema: "pipeline.architecture-design.v1", repo
 
 // `parent` is an exclusively owned, realpath'd directory; the repository is `<parent>/repo`. The caller restores
 // GIT_CEILING_DIRECTORIES, which this sets so no git call in this process can resolve above the fixture.
-function provisionApprovedImplementationFixture(parent) {
+function provisionApprovedImplementationFixture(parent, { planProfile = "feature", stopAfterSubmit = false } = {}) {
   const digestHex = (bytes) => createHash("sha256").update(bytes).digest("hex");
   const root = join(parent, "repo");
   mkdirSync(root);
@@ -277,7 +277,7 @@ function provisionApprovedImplementationFixture(parent) {
     const old = { log: console.log, error: console.error, warn: console.warn };
     for (const name of Object.keys(old)) console[name] = (...args) => { logs.push(args.map(String).join(" ")); };
     let status;
-    try { status = pipelineStateRun(argv, { dir: root, now: () => LIFECYCLE_AT }); } finally { Object.assign(console, old); }
+    try { status = pipelineStateRun(argv, { dir: root, now: () => LIFECYCLE_AT, ...(planProfile === "mini" ? { architectureEntryReadiness: () => ({ status: "ready" }) } : {}) }); } finally { Object.assign(console, old); }
     assert.equal(status, 0, `SETUP ${argv[0]}: ${logs.join("\n")}`);
   };
 
@@ -342,7 +342,15 @@ function provisionApprovedImplementationFixture(parent) {
   const continuity = { schema: "pipeline.continuity.v0", featureId: LIFECYCLE_FEATURE, revision: 0, runtime: { humanFacingLanguage: "de", activeDuty: "Coordinator", sessionCleanup: null }, authority: { prd: source(LIFECYCLE_PLAN), spec: source(LIFECYCLE_SPEC), result: null }, queueHead: { packageId: "initial-planning", actionId: "review-plan", nextAction: "review", productRetryCount: 0, environmentRerouteCount: 0, dispatch: null }, blocker: null, acknowledgedFinal: null, resume: { mode: "immediate", sourceRevision: 0, reasonCode: "active-turn" }, recovery: null, decisionTxn: null, capacity: { concurrencyLimit: 4, reservedCriticSlots: 1, reservedRecoverySlots: 1, fallbackPolicy: "defer" } };
   writeJson("continuity-init-request.json", continuity);
   lifecycle(["continuity-init", "--expected-revision", "absent", "--request-file", "continuity-init-request.json", "--lock-token", "push-init-fixture-token"]);
-  lifecycle(["submit-plan", "--by", "synthetic-author", "--profile", "feature"]);
+  lifecycle(["submit-plan", "--by", "synthetic-author", "--profile", planProfile]);
+  if (stopAfterSubmit) return { root, lifecycle, write, gitOk };
+  if (planProfile === "mini") {
+    // C68 D8 F4: the mini route has no design package, no accepted contract and no review receipt; the approval is the plain attributed chat approval.
+    lifecycle(["present-plan", "--by", "synthetic-presenter"]);
+    lifecycle(["approve-plan", "--by", "synthetic-po"]);
+    lifecycle(["set-phase", "--phase", "implementation"]);
+    return root;
+  }
   lifecycle(["present-plan", "--by", "synthetic-presenter", "--review-receipt", LIFECYCLE_RECEIPT]);
   const readCurrent = () => { const observed = readState(root); assert.equal(observed.status, "ok"); return observed.state; };
   const requestPath = readCurrent().planPresentation.designApprovalRequestPath;
@@ -457,6 +465,200 @@ test("drivePushInit: baseline-only implementation publishes configure-verify and
     if (lifecycleParent !== null) rmSync(lifecycleParent, { recursive: true, force: true, maxRetries: 3 });
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// C68 D8 F4 (AC-191 binding; finding 4 of the Windows consumer findings): a mini plan approved in chat mode left the Goldfish blocked with
+// CVCT-ORIGINAL-APPROVAL-UNAVAILABLE, because the calibration reader accepted for a chat mini approval only the onboarding bootstrap receipt.
+test("C68-D8 F4: a mini plan approved in chat mode is an eligible approval labelled chat, bound to the exact submission and read against the candidate commit; a signature repository, a missing label and another actor's label stay refused", () => {
+  const ceilingBefore = process.env.GIT_CEILING_DIRECTORIES;
+  const parent = realpathSync(mkdtempSync(join(tmpdir(), "push-init-mini-chat-")));
+  try {
+    const root = provisionApprovedImplementationFixture(parent, { planProfile: "mini" });
+    const observed = observeCurrentPlanApprovalForCalibration({ rootDir: root });
+    assert.equal(observed.status, "eligible", JSON.stringify(observed));
+    assert.equal(observed.approvalBasis, "chat-attributed-unattested", "the chat basis stays labelled, never presented as a signature");
+    assert.match(observed.candidate.commit, /^[0-9a-f]{40,64}$/u, "the reader observed the exact candidate commit the calibration is bound to");
+    assert.ok(observed.sourceRefs.some((ref) => ref.path === "pipeline.user.yaml"), "the chat policy source is retained in the bound refs");
+    const read = readState(root);
+    // The stored approval is bound to the exact submission (and through it to the PRD and Spec digests); the reader binds it to the candidate commit and tree it observed.
+    assert.equal(read.state.planApproval.submissionSha256, observed.submissionSha256, "the approval is bound to the exact current submission");
+    assert.equal(read.state.planApproval.approvedBy, "synthetic-po");
+    assert.deepEqual(read.state.planApprovalAttribution, { mode: "chat-attributed-unattested", kind: "plan", by: "synthetic-po" });
+    // A chat approval without its chat label is not an approval in a chat project.
+    const statePath = join(root, "project", "pipeline-state.json");
+    const stored = JSON.parse(readFileSync(statePath, "utf8"));
+    const { planApprovalAttribution, ...unlabelled } = stored;
+    void planApprovalAttribution;
+    writeFileSync(statePath, `${JSON.stringify(unlabelled, null, 2)}\n`, { mode: 0o600 });
+    assert.equal(observeCurrentPlanApprovalForCalibration({ rootDir: root }).code, "CVCT-ORIGINAL-APPROVAL-UNAVAILABLE");
+    // A label that names another actor than the approval does not vouch for it.
+    writeFileSync(statePath, `${JSON.stringify({ ...stored, planApprovalAttribution: { ...stored.planApprovalAttribution, by: "someone-else" } }, null, 2)}\n`, { mode: 0o600 });
+    assert.equal(observeCurrentPlanApprovalForCalibration({ rootDir: root }).code, "CVCT-ORIGINAL-APPROVAL-UNAVAILABLE");
+    writeFileSync(statePath, `${JSON.stringify(stored, null, 2)}\n`, { mode: 0o600 });
+    assert.equal(observeCurrentPlanApprovalForCalibration({ rootDir: root }).status, "eligible");
+    // The same State in a repository whose committed policy is signature never counts a chat approval.
+    writeFileSync(join(root, "pipeline.user.yaml"), "schema: pipeline.user.v1\nlanguage:\n  human_facing: de\n  agent_facing: en\ngates:\n  human_approval: signature\n");
+    fixtureGit(root, ["add", "--", "pipeline.user.yaml"]);
+    fixtureGit(root, ["commit", "-qm", "signature mode"]);
+    // The committed yaml is bound into the approval's authority, so this variant is refused as stale before the mini branch is reached; the branch itself is guarded by
+    // `mode.mode === "chat"` (not exercised separately: a signature-mode fixture would need a real signature).
+    const switched = observeCurrentPlanApprovalForCalibration({ rootDir: root });
+    assert.equal(switched.status, "unavailable", "a chat mini approval is never accepted in signature mode");
+    assert.equal(switched.code, "CVCT-AUTHORITY-STALE");
+  } finally {
+    if (ceilingBefore === undefined) delete process.env.GIT_CEILING_DIRECTORIES; else process.env.GIT_CEILING_DIRECTORIES = ceilingBefore;
+    rmSync(parent, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+// C68 D8 R14 (rest): the line a signing step printed for the agent said "after handing over the signing command above" next to the exact proof-wait command. The agent never
+// shows the PO a tool output, so it read "above" as already shown, started the wait at once and met GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN on a correct flow. The step now says
+// that the command has to be copied into the agent's own message text first, and that the agent then starts the wait itself, in the background, without being asked.
+test("C68-D8 R14 present-plan names the order for the signing command and starts nothing before it: command text first, then the background wait, started by the agent itself", () => {
+  const ceilingBefore = process.env.GIT_CEILING_DIRECTORIES;
+  const parent = realpathSync(mkdtempSync(join(tmpdir(), "push-init-mini-sig-")));
+  try {
+    const { root, write, gitOk } = provisionApprovedImplementationFixture(parent, { planProfile: "mini", stopAfterSubmit: true });
+    write("pipeline.user.yaml", "schema: pipeline.user.v1\nlanguage:\n  human_facing: de\n  agent_facing: en\ngates:\n  human_approval: signature\n");
+    gitOk("add", "--", "pipeline.user.yaml");
+    gitOk("commit", "-q", "-m", "signature mode");
+    const logs = [];
+    const old = { log: console.log, error: console.error };
+    console.log = (...args) => { logs.push(args.map(String).join(" ")); };
+    console.error = (...args) => { logs.push(args.map(String).join(" ")); };
+    let status;
+    try { status = pipelineStateRun(["present-plan", "--by", "synthetic-presenter"], { dir: root, now: () => LIFECYCLE_AT, architectureEntryReadiness: () => ({ status: "ready" }) }); } finally { Object.assign(console, old); }
+    const out = logs.join("\n");
+    assert.equal(status, 0, out);
+    assert.match(out, /sign-intent/u, "the PO's signing command is printed");
+    const agentLine = logs.find((line) => /^Agent[:,]/u.test(line));
+    assert.ok(agentLine, `an agent instruction line follows the command: ${out}`);
+    assert.doesNotMatch(agentLine, /signing command above/u, "the PO never sees this output, so 'above' is no hand-over");
+    assert.match(agentLine, /your (?:own )?(?:chat )?message text/u, "the command is copied into the agent's own message text first");
+    assert.match(agentLine, /only then/u, "and only then the wait");
+    assert.match(agentLine, /background/u, "in the background");
+    assert.match(agentLine, /yourself[^.]*(?:never|without)[^.]*ask/u, "the agent starts the wait itself; the PO never has to ask for it");
+    assert.match(agentLine, /proof-wait\.mjs/u, "the exact wait command is on the line");
+  } finally {
+    if (ceilingBefore === undefined) delete process.env.GIT_CEILING_DIRECTORIES; else process.env.GIT_CEILING_DIRECTORIES = ceilingBefore;
+    rmSync(parent, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+// C68 D8 R5 (AC-191 binding), through the real preview (no injected seam): a tracked source file that no module of the PRD's proposed design owns refuses present-plan before any request exists.
+test("C68-D8 R5 present-plan refuses on the real boundary preview of the proposed design and writes no request", () => {
+  const ceilingBefore = process.env.GIT_CEILING_DIRECTORIES;
+  const parent = realpathSync(mkdtempSync(join(tmpdir(), "push-init-preview-")));
+  try {
+    const { root, write, gitOk } = provisionApprovedImplementationFixture(parent, { stopAfterSubmit: true });
+    write("lib/rogue.mjs", "export const rogue = 1;\n");
+    gitOk("add", "--", "lib/rogue.mjs");
+    gitOk("commit", "-q", "-m", "an unowned source file");
+    const logs = [];
+    const old = { log: console.log, error: console.error };
+    console.log = (...args) => { logs.push(args.map(String).join(" ")); };
+    console.error = (...args) => { logs.push(args.map(String).join(" ")); };
+    let status;
+    try { status = pipelineStateRun(["present-plan", "--by", "synthetic-presenter", "--review-receipt", LIFECYCLE_RECEIPT], { dir: root, now: () => LIFECYCLE_AT }); } finally { Object.assign(console, old); }
+    const out = logs.join("\n");
+    assert.equal(status, 2, out);
+    assert.match(out, /ARCHITECTURE-BOUNDARY-PREVIEW-REFUSED/u);
+    assert.match(out, /lib\/rogue\.mjs/u, "the finding names the file");
+    assert.equal(readState(root).state.planPresentation, undefined, "no presentation is recorded");
+  } finally {
+    if (ceilingBefore === undefined) delete process.env.GIT_CEILING_DIRECTORIES; else process.env.GIT_CEILING_DIRECTORIES = ceilingBefore;
+    rmSync(parent, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+// C68 D8 R6/A10/X11 (AC-191 binding): the sanctioned writer of the push threat model answers, through the public CLI route. Free text about pushing is refused inline by the shell guard,
+// so the answers also come from a scratch file; the writer replaces only the generated, still unanswered judgement block and never rewrites an answered or otherwise edited file.
+test("C68-D8 R6 materialize-push-threat-model records the four answers from a file or flags, replaces only the generated block and never rewrites an answered or edited file", async () => {
+  const { PUSH_THREAT_MODEL_UNCHANGED_MARKER } = await import("../lib/push-threat-model-materialize.mjs");
+  const { pushThreatModelFileUnchanged } = await import("../lib/push-threat-model-gate.mjs");
+  const root = freshFixtureRoot();
+  try {
+    mkdirSync(join(root, "project"), { recursive: true });
+    mkdirSync(join(root, "scratch"), { recursive: true });
+    const target = join(root, "project", "push-threat-model.md");
+    const run = (argv) => {
+      const logs = [];
+      const old = { log: console.log, error: console.error };
+      console.log = (...args) => { logs.push(args.map(String).join(" ")); };
+      console.error = (...args) => { logs.push(args.map(String).join(" ")); };
+      let status;
+      try { status = pipelineStateRun(argv, { dir: root, now: () => LIFECYCLE_AT }); } finally { Object.assign(console, old); }
+      return { status, text: logs.join("\n") };
+    };
+    const answers = ["Releases the site (public) to origin/main for $users", "Only `the owner` depends on it (no deploy)", "Revert the commit; push again", "None beyond the table"];
+    writeFileSync(join(root, "scratch", "answers.json"), JSON.stringify(answers));
+    assert.equal(run(["materialize-push-threat-model"]).status, 0);
+    assert.ok(readFileSync(target, "utf8").includes(PUSH_THREAT_MODEL_UNCHANGED_MARKER));
+    // A fact line the project corrected by hand survives the answers: only the generated judgement block is replaced.
+    const corrected = readFileSync(target, "utf8").replace(/^- Branch when this file was created: .*$/mu, "- Branch when this file was created: `corrected-by-hand`");
+    writeFileSync(target, corrected.replace(/\n/gu, "\r\n"));
+    const done = run(["materialize-push-threat-model", "--answers-file", "scratch/answers.json"]);
+    assert.equal(done.status, 0, done.text);
+    const written = readFileSync(target, "utf8");
+    for (const answer of answers) assert.ok(written.includes(answer), `the answer is recorded: ${answer}`);
+    assert.ok(written.includes("corrected-by-hand"), "a corrected fact line is kept");
+    assert.ok(!written.includes(PUSH_THREAT_MODEL_UNCHANGED_MARKER), "no marker once answered");
+    assert.equal(written.split("\n").length, written.split("\r\n").length, "the line endings are kept: no bare LF in a CRLF file");
+    assert.equal(pushThreatModelFileUnchanged(root), false, "an answered model does not read template-unchanged");
+    // Answered: never rewritten, by flags or by file.
+    for (const argv of [["materialize-push-threat-model", "--answers-file", "scratch/answers.json"], ["materialize-push-threat-model", "--answer-1", "a", "--answer-2", "b", "--answer-3", "c", "--answer-4", "d"]]) {
+      const again = run(argv);
+      assert.equal(again.status, 2, again.text);
+      assert.match(again.text, /already exists/u);
+      assert.equal(readFileSync(target, "utf8"), written, "an answered file stays byte for byte untouched");
+    }
+    // A file edited around the generated block is never rewritten either.
+    rmSync(target);
+    assert.equal(run(["materialize-push-threat-model"]).status, 0);
+    const edited = readFileSync(target, "utf8").replace("Answer each question for this project in plain words", "Answer them later");
+    writeFileSync(target, edited);
+    const refused = run(["materialize-push-threat-model", "--answers-file", "scratch/answers.json"]);
+    assert.equal(refused.status, 2, refused.text);
+    assert.equal(readFileSync(target, "utf8"), edited, "an edited file stays byte for byte untouched");
+    // Invalid answers write nothing: a file that is not four texts, a path outside scratch/, a partial flag set, a blank answer.
+    rmSync(target);
+    writeFileSync(join(root, "scratch", "three.json"), JSON.stringify(["one", "two", "three"]));
+    writeFileSync(join(root, "scratch", "blank.json"), JSON.stringify(["one", "two", "three", "  "]));
+    for (const argv of [["--answers-file", "scratch/three.json"], ["--answers-file", "scratch/blank.json"], ["--answers-file", "project/answers.json"], ["--answers-file", "scratch/missing.json"], ["--answer-1", "only one"]]) {
+      const bad = run(["materialize-push-threat-model", ...argv]);
+      assert.equal(bad.status, 2, `${argv.join(" ")}: ${bad.text}`);
+      assert.ok(!existsSync(target), `${argv.join(" ")} writes nothing`);
+    }
+    // No file yet: the writer creates it with the answers (the design intake runs it before the first feature).
+    assert.equal(run(["materialize-push-threat-model", "--answers-file", "scratch/answers.json"]).status, 0);
+    assert.ok(readFileSync(target, "utf8").includes(answers[3]));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// C68 D8 R14 (b), second producer: the guard forgets a shown signing command whenever a later tool result holds `proof-present` and the proof path. The awaitSignature readback of
+// inspect, push-init and push-prepare holds both (`waitAction.expected.statuses: ["proof-present"]` and `proofPath`), so a readback taken AFTER the command was shown, before the
+// wait, made a correct flow meet GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN. Only the wait's own completed result (`"status":"proof-present"`) is a finished ceremony.
+test("C68-D8 R14 the guard keeps a shown signing command across a readback that merely names proof-present, and still resets after a completed wait", async () => {
+  const { claudeProofWaitVisibilityRefusal } = await import("../lib/guard/po-commands.mjs");
+  const { awaitSignatureFields, commandText, proofWaitCommand } = await import("../lib/signed-proof-wait.mjs");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "push-init-guard-")));
+  try {
+    mkdirSync(join(root, "scratch"), { recursive: true });
+    const proof = "scratch/critical-push-proof-0123456789ab.json";
+    const wait = commandText(proofWaitCommand(root, proof, 570));
+    const transcriptPath = join(root, "claude-session.jsonl");
+    const write = (records) => writeFileSync(transcriptPath, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
+    const said = (text) => ({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [{ type: "text", text }] } });
+    const result = (text) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: text }] } });
+    const shown = "Now from you: run this one command in your own terminal.\nnode /plugin/scripts/po-human-approval.mjs authorize-critical --kind push --repo-root /p";
+    const readback = JSON.stringify({ awaitSignature: awaitSignatureFields({ root, proofPath: proof, signCommand: "node sign-this" }) });
+    assert.ok(readback.includes("proof-present") && readback.includes(proof), "the readback names both tokens");
+    const refusal = (records) => { write(records); return claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_input: { command: wait, run_in_background: true }, transcript_path: transcriptPath }, command: wait, root, toolName: "Bash", runner: "claude" }); };
+    assert.equal(refusal([said(shown), result(readback)]), null, "a readback taken after the command was shown does not make the PO's command unseen");
+    assert.equal(refusal([said(shown), result(JSON.stringify({ status: "refused", code: "PROOF-WAIT-TIMEOUT", proofPath: proof })), result(readback)]), null, "nor does one after a silent timeout");
+    assert.match(refusal([said(shown), result(JSON.stringify({ status: "proof-present", proofPath: proof }))])?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a completed wait still resets visibility for the next ceremony");
+    assert.match(refusal([result(readback)])?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a command that was never shown is still refused");
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("drivePushInit: chains all three steps (reconciliation, gate-satisfiability, push-prepare) in one call, reaches signature-required", () => {
@@ -710,6 +912,9 @@ test("C68-D1 R14 drivePushInit: the signature stop names the order (command text
     assert.match(watched.humanGate, /only then start awaitSignature\.waitAction, in the background/u, "then the wait, in the background");
     assert.match(watched.humanGate, /run awaitSignature\.waitAction as awaitSignature\.afterSigning says/u, "the earlier wording stays");
     assert.match(watched.humanGate, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "the refusal an out-of-order wait meets is named");
+    // C68 D8 R14: the push signature stop makes the agent, not the human, start the read-only wait; the driver itself still never signs or runs a signing command.
+    assert.match(watched.humanGate, /You start the wait yourself in that same turn[^.]*the human never has to ask for it/u);
+    assert.equal(watched.signatureCommand.executedByDriver, false);
     assert.match(watched.humanGate, /nothing to paste back/iu);
     assert.match(watched.awaitSignature.afterSigning, /nothing to paste back/iu);
     assert.doesNotMatch(watched.humanGate, /exactly once/u);

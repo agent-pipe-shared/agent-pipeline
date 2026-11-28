@@ -13,7 +13,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { OUTCOME_PASS, OUTCOME_FINDING, OUTCOME_EXCEPTED } from "../lib/architecture-fitness-evaluators.mjs";
-import { evaluateArchitectureFitness, runFitnessQualification } from "../lib/architecture-fitness-core.mjs";
+import { evaluateArchitectureFitness, fitnessCheckVerdict, runFitnessQualification } from "../lib/architecture-fitness-core.mjs";
 export {
   SCHEMA_FITNESS_EVIDENCE,
   OUTCOME_PASS,
@@ -49,7 +49,8 @@ export {
   qualifyFitnessModelRun,
   runFitnessQualification,
   evaluateSizeBudgets,
-  evaluateArchitectureFitness
+  evaluateArchitectureFitness,
+  fitnessCheckVerdict
 } from "../lib/architecture-fitness-core.mjs";
 export { SCHEMA_ARCHITECTURE_BASELINE, loadBaseline } from "../lib/architecture-fitness-baseline.mjs";
 
@@ -124,7 +125,8 @@ function runCli() {
   }
 
   if (check) {
-    if (result.overallStatus !== OUTCOME_PASS && result.overallStatus !== OUTCOME_EXCEPTED) {
+    const verdict = fitnessCheckVerdict(result);
+    if (!verdict.pass) {
       console.error(`Architecture fitness check FAILED (status: ${result.overallStatus}):`);
       for (const outcome of result.outcomes) {
         if (outcome.outcome === OUTCOME_FINDING) {
@@ -132,6 +134,11 @@ function runCli() {
         }
       }
       process.exitCode = 1;
+      return;
+    }
+    if (verdict.label === "pass-with-unavailable") {
+      console.log(`Architecture fitness check pass-with-unavailable: ${result.summary.passCount} classes pass; no finding. Unavailable, not failing (no history on this project yet): ${verdict.unavailable.map((entry) => `class ${entry.classId} ${entry.propertyId}`).join(", ")}.`);
+      process.exitCode = 0;
       return;
     }
     console.log(`Architecture fitness check PASSED: all property classes evaluated (${result.summary.passCount} pass, ${result.summary.exceptedCount} excepted).`);

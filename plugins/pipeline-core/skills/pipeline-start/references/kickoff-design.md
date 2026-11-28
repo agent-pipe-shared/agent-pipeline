@@ -52,6 +52,11 @@ through the installed hooks. A commit creates no plan approval; implementation
 paths still require the approved lifecycle, and protected authority changes
 retain their exact integration authorization.
 
+The installed `commit-msg` hook measures a `Dispatch: stage-0 (elephant)` commit against the ADR-0101 bound (3 files, 60 changed lines).
+For that commit alone the files the Pipeline generates do not count: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.gitignore` and
+`.gitattributes` at the repository root, and everything under `architecture/`. A scaffolding commit made of those files passes; product
+code, scripts and tests stay bounded, so a commit that adds them as well is refused when that product part alone is over the bound.
+
 Neither `kickoff apply` nor `kickoff promote apply` (`applyOnboardingKickoff`/
 `applyOnboardingKickoffPromotion`, `lib/onboarding-continuity.mjs`) ever
 touches Git — by design, the same as the onboarding transaction referenced

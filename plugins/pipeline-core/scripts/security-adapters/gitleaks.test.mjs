@@ -26,7 +26,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { name, CAPABILITY_CONTRACT_V2, gitleaksContentAuthorityLine, gitleaksConfigMissingResult, resolveGitleaksConfigPath, run } from "./gitleaks.mjs";
 import { resolveTrustedSystemExecutable } from "../tool-identity.mjs";
-import { repairStaleIgnoreEntry } from "../gitleaks-repair-ignore.mjs";
+import { parseArgv, repairStaleIgnoreEntry } from "../gitleaks-repair-ignore.mjs";
 
 test("CAPABILITY_CONTRACT_V2 exists and is frozen", () => {
   assert.ok(CAPABILITY_CONTRACT_V2, "CAPABILITY_CONTRACT_V2 export is missing");
@@ -465,6 +465,86 @@ test("repairStaleIgnoreEntry() refuses when no entry matches path+rule+column+ol
   } finally {
     rmSync(rootDir, { recursive: true, force: true });
   }
+});
+
+// C68 D11 (carried from D6 item 3): every hit gets its OWN repair selector. Two hits in one column, or two hits of one value, used to print
+// no hint for the second hit, or the same `--old-line` twice.
+async function nearMissFixture(prefix, staleFindings, liveFindings, { extraEntries = [] } = {}) {
+  const rootDir = mkdtempSync(join(tmpdir(), prefix));
+  const relPath = "backlog/fixture-multi.txt";
+  mkdirSync(join(rootDir, "backlog"), { recursive: true });
+  writeFileSync(join(rootDir, relPath), "fixture content\n");
+  writeFileSync(join(rootDir, ".gitleaksignore"), `${[...staleFindings.map((f) => gitleaksContentAuthorityLine({ File: relPath, RuleID: "fixture-rule", StartColumn: 4, ...f })), ...extraEntries].join("\n")}\n`);
+  const live = liveFindings.map((f) => ({ File: join(rootDir, relPath), RuleID: "fixture-rule", StartColumn: 4, Description: "fixture finding", ...f }));
+  const spySpawn = (cmd, args) => {
+    writeFileSync(args[args.indexOf("--report-path") + 1], JSON.stringify(live));
+    return { status: 0, stdout: "", stderr: "", error: null };
+  };
+  const result = await run({ rootDir, config: { binaryPath: join(rootDir, "unused-fake-gitleaks") }, spawnFn: spySpawn, timeoutMs: 5000 });
+  return { rootDir, relPath, result, spySpawn };
+}
+const oldLinesOf = (findings) => findings.map((finding) => [...finding.msg.matchAll(/--old-line (\d+)/gu)].map((m) => Number(m[1])));
+
+test("C68 D11: two hits in one column with different values each print their own repair selector (the second is not silent)", async () => {
+  const { rootDir, result } = await nearMissFixture("gitleaks-two-values-",
+    [{ StartLine: 3, Secret: "fixture-secret-value-a" }, { StartLine: 7, Secret: "fixture-secret-value-b" }],
+    [{ StartLine: 40, Secret: "fixture-secret-value-a" }, { StartLine: 50, Secret: "fixture-secret-value-b" }]);
+  try {
+    assert.equal(result.status, "FINDINGS");
+    assert.equal(result.findings.length, 2);
+    assert.deepEqual(oldLinesOf(result.findings), [[3, 3], [7, 7]], "each hit names the stale entry that carries ITS value, in both printed commands that take --old-line");
+    assert.match(result.findings[0].msg, /--line 40 /);
+    assert.match(result.findings[1].msg, /--line 50 /);
+    // Every printed selector set is one the repair CLI accepts (parseArgv is the CLI's own closed grammar).
+    for (const finding of result.findings) {
+      const commands = [...finding.msg.matchAll(/node plugins\/pipeline-core\/scripts\/gitleaks-repair-ignore\.mjs (.*?--reviewed-value-file scratch\/reviewed-domain\.txt)/gu)].map((m) => m[1]);
+      assert.equal(commands.length, 3);
+      for (const command of commands) assert.doesNotThrow(() => parseArgv(command.split(" ").map((token) => token.replace(/^'|'$/gu, ""))), command);
+    }
+  } finally { rmSync(rootDir, { recursive: true, force: true }); }
+});
+
+test("C68 D11: two hits of one value claim two different stale entries, never the same --old-line twice", async () => {
+  const { rootDir, result } = await nearMissFixture("gitleaks-one-value-",
+    [{ StartLine: 3, Secret: "fixture-secret-value-a" }, { StartLine: 7, Secret: "fixture-secret-value-a" }],
+    [{ StartLine: 40, Secret: "fixture-secret-value-a" }, { StartLine: 50, Secret: "fixture-secret-value-a" }]);
+  try {
+    assert.equal(result.findings.length, 2);
+    const [first, second] = oldLinesOf(result.findings).map((lines) => new Set(lines));
+    assert.equal(first.size, 1);
+    assert.equal(second.size, 1);
+    assert.notEqual([...first][0], [...second][0], "the two hits must not name the same entry");
+    assert.deepEqual([...first, ...second].sort((a, b) => a - b), [3, 7]);
+  } finally { rmSync(rootDir, { recursive: true, force: true }); }
+});
+
+test("C68 D11: an entry that already suppresses one hit exactly is not offered as the stale entry of another hit", async () => {
+  const { rootDir, result } = await nearMissFixture("gitleaks-claimed-",
+    [{ StartLine: 40, Secret: "fixture-secret-value-a" }],
+    [{ StartLine: 40, Secret: "fixture-secret-value-a" }, { StartLine: 50, Secret: "fixture-secret-value-a" }]);
+  try {
+    assert.equal(result.ignored.findingCount, 1);
+    assert.equal(result.findings.length, 1);
+    assert.equal(result.findings[0].msg, "fixture finding", "no stale entry is left for the second hit, so it stays a plain finding");
+  } finally { rmSync(rootDir, { recursive: true, force: true }); }
+});
+
+test("C68 D11: the repair takes the hit the gate names when two live findings share one column (the printed selector is accepted)", async () => {
+  const { rootDir, relPath, spySpawn } = await nearMissFixture("gitleaks-repair-two-",
+    [{ StartLine: 3, Secret: "fixture-secret-value-a" }, { StartLine: 7, Secret: "fixture-secret-value-b" }],
+    [{ StartLine: 40, Secret: "fixture-secret-value-a" }, { StartLine: 50, Secret: "fixture-secret-value-b" }]);
+  try {
+    const common = { rootDir, path: relPath, rule: "fixture-rule", column: 4, spawnFn: spySpawn, binaryPath: join(rootDir, "unused-fake-gitleaks") };
+    const ambiguous = await repairStaleIgnoreEntry({ ...common, oldLine: 3 });
+    assert.equal(ambiguous.ok, false, "without a line to name the hit the repair still refuses as ambiguous");
+    assert.match(ambiguous.reason, /ambiguous/);
+    const second = await repairStaleIgnoreEntry({ ...common, oldLine: 7, expectedLine: 50 });
+    assert.equal(second.ok, true, second.reason);
+    assert.equal(second.newLine, 50);
+    const first = await repairStaleIgnoreEntry({ ...common, oldLine: 3, expectedLine: 40 });
+    assert.equal(first.ok, true, first.reason);
+    assert.equal(first.newLine, 40);
+  } finally { rmSync(rootDir, { recursive: true, force: true }); }
 });
 
 // ===============================================================================================

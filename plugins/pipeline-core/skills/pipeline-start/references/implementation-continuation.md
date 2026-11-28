@@ -123,6 +123,13 @@ To continue a course after its first Critic round (takeover of an old batch, lin
 delta request, refusal codes), follow the section
 "Continuing a Critic course after the first round (PF-94)" in `skills/critic-review/SKILL.md`.
 
+A delta round (round 2 and later) has ONE route: `node <plugin-root>/scripts/critic-delta-round.mjs --root <root> --spec <spec> --log <evidence log>
+--out <evidence file> --input <delta input json> [--candidate <ref>] [--base <ref>] [--confirm-full-round] -- <diagnostic command>`. It runs the
+diagnostic, registers it, writes the delta skeleton, adds the delta request and runs the dispatch preflight, and it stops at each point where
+a person must act: it prints the evidence commits and never runs them, names the invariant ids still missing (it never invents one), leaves
+`coordinatorImpactConfirmed` and `impactAmbiguous` to the Coordinator, and answers `CDI-DIRTY-CANDIDATE` with the detached-checkout step. Run
+the same command again after each stop; it observes what exists and resumes.
+
 The guard creates `slice-queue.json` itself from the first productive dispatch
 whose prompt opens with a generated binding carrying `itemDelivery`; without
 one it refuses `SQ-DELIVERY-COURSE-ABSENT`. Generate it, never hand-write it:

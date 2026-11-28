@@ -221,7 +221,7 @@ check("DP12 the real goldfish-task.md template, filled, passes", () => {
 check("DP13 every shipped role refuses an empty prompt before launch", () => {
   const roles = [
     "afk-claude-worker", "consult-advisor", "critic", "goldfish-deep",
-    "goldfish-implementor", "goldfish-mechanic", "plan-verifier", "readiness-reviewer",
+    "goldfish-implementor", "goldfish-mechanic", "plan-verifier", "readiness-reviewer", "browser-verifier",
   ];
   for (const role of roles) {
     const result = dispatchFindings({ subagentType: `pipeline-core:${role}`, prompt: "" });
@@ -237,7 +237,7 @@ check("DP14 an unknown pipeline role is refused before launch", () => {
 check("DP15 Workflow requires the plugin prefix for every shipped role", () => {
   const roles = [
     "afk-claude-worker", "consult-advisor", "critic", "goldfish-deep",
-    "goldfish-implementor", "goldfish-mechanic", "plan-verifier", "readiness-reviewer",
+    "goldfish-implementor", "goldfish-mechanic", "plan-verifier", "readiness-reviewer", "browser-verifier",
   ];
   for (const role of roles) {
     const prompt = role.includes("goldfish") ? CLEAN_GOLDFISH : role === "critic" ? CLEAN_CRITIC : "Inspect the supplied paths.";
@@ -856,7 +856,88 @@ check("DP30 the filled full-review template declares no re-critic; a declared on
   assert.equal(codes(dispatchFindings({ subagentType: "pipeline-core:critic", prompt: ranged })).includes("DISPATCH-RECRITIC-NO-DELTA-RANGE"), false);
 });
 
-assert.equal(cases.length, 46,"the complete dispatch-policy corpus must be registered before execution begins");
+// C68 D9 (A5; draft ADR "a write-free browser-verifier role checks the built product in Verify"): the role is a read-only carrier whose only write is its
+// report under the evidence path its briefing names. Dispatch-time judgement only (the prompt's declared write target); the per-call confinement (the
+// Critic's is lib/guard-dispatch-budget-part-1.mjs criticWriteConfined) does not exist for this role yet, so that half is a gap named in the notes, not tested here.
+const BV_REPORT = "evidence/browser-verify-report.md";
+const bvPrompt = (lines = {}) => [
+  "Browser check of the built product. Paths only.",
+  "- Product entry: index.html",
+  "- Spec: specs/feat-1/spec.md",
+  ...(lines.report === null ? [] : [`- Report path: ${lines.report ?? BV_REPORT}`]),
+  ...(lines.scope === null ? [] : [`- Write scope: ${lines.scope ?? BV_REPORT}`]),
+  "- Model/effort for this run: claude-sonnet-5 / medium",
+  ...(lines.extra ?? []),
+].join("\n");
+const bvCodes = (prompt, subagentType = "pipeline-core:browser-verifier") => codes(dispatchFindings({ subagentType, prompt }));
+
+check("BV1 the real browser-verifier.md template, filled with an evidence report path, passes, and both copies are byte-identical", () => {
+  const root = readFileSync(join(repoRoot, "templates/prompts/browser-verifier.md"), "utf8");
+  assert.equal(readFileSync(join(repoRoot, "plugins/pipeline-core/templates/prompts/browser-verifier.md"), "utf8"), root);
+  const body = filledTemplateBody("templates/prompts/browser-verifier.md");
+  assert.ok(/Report path:\s*\S+/u.test(body), "the template names a Report path line");
+  const filled = body.replace(/(Report path:\s*)\S+/u, `$1${BV_REPORT}`).replace(/(Write scope:\s*)\S+/u, `$1${BV_REPORT}`);
+  assert.deepEqual(bvCodes(filled), []);
+});
+
+check("BV2 a browser-verifier briefing is judged: the one report path under evidence/ passes; a missing, outside, escaping or absolute report path is refused", () => {
+  assert.deepEqual(bvCodes(bvPrompt()), []);
+  assert.deepEqual(bvCodes(bvPrompt({ report: "specs/feat-1/evidence/browser.md", scope: "specs/feat-1/evidence/browser.md" })), []);
+  assert.deepEqual(bvCodes(bvPrompt({ report: null, scope: null })), ["DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH"]);
+  for (const bad of ["src/report.md", "evidence/../src/app.js", "../evidence/r.md", "/evidence/r.md", "C:/evidence/r.md", "evidence\\..\\src\\a.js", "evidence/", "docs/state.md"]) {
+    const found = bvCodes(bvPrompt({ report: bad, scope: bad }));
+    assert.ok(found.includes("DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH"), `${bad}: ${found}`);
+  }
+});
+
+check("BV3 a browser-verifier that declares any write other than its own report is refused: product, test, state and plan paths, a second path, a directory, none-with-extra", () => {
+  for (const scope of ["src/app.js", "src/app.test.mjs", "docs/state.md", "specs/feat-1/plan.md", `${BV_REPORT}, src/app.js`, "evidence/", "evidence/other.md", ".", "specs/", "**"]) {
+    const found = bvCodes(bvPrompt({ scope }));
+    assert.ok(found.includes("DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE"), `${scope}: ${found}`);
+  }
+  assert.ok(bvCodes(bvPrompt({ extra: ["- Write scope: src/app.js"] })).includes("DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE"), "a second Write scope line cannot declare the write the first one hides");
+  assert.ok(bvCodes(bvPrompt({ scope: "none", extra: ["Write scope: docs/state.md"] })).includes("DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE"), "none first, a path second");
+  assert.deepEqual(bvCodes(bvPrompt({ scope: "none" })), [], "a report returned in the final message writes nothing");
+  assert.deepEqual(bvCodes(bvPrompt({ scope: null })), [], "no Write scope line: the Report path alone is the declared write");
+});
+
+check("BV4 a browser-verifier briefing is a paths-only briefing: a claims list, a hunt list, an expectation or no model is refused like a Critic's", () => {
+  assert.ok(bvCodes(bvPrompt({ extra: ["Claims to verify: the form saves."] })).includes("DISPATCH-CONTAMINATION-CLAIMS-LIST"));
+  assert.ok(bvCodes(bvPrompt({ extra: ["Pay special attention to the date picker."] })).includes("DISPATCH-CONTAMINATION-HUNT-LIST"));
+  assert.ok(bvCodes(bvPrompt({ extra: ["Expected outcome: pass."] })).includes("DISPATCH-CONTAMINATION-EXPECTATION"));
+  assert.ok(bvCodes(bvPrompt().replace(/^- Model.*$/mu, "")).includes("DISPATCH-NO-MODEL"));
+  assert.ok(bvCodes("", "pipeline-core:browser-verifier").includes("DISPATCH-PROMPT-REQUIRED"));
+  assert.ok(bvCodes(bvPrompt(), "browser-verifier").length === 0, "the bare Antigravity spelling is the same role");
+});
+
+check("BV5 browser-verifier is a shipped role with a duty route on Claude and Antigravity, and a carrier the dispatch guard admits as read-only", async () => {
+  const { isShippedPipelineAgentType } = await import("./dispatch-policy.mjs");
+  const { writeCapableCarrierAdmission } = await import("../hooks/guard-dispatch-host-support.mjs");
+  const { evaluateDispatchModel } = await import("./dispatch-model-enforcement.mjs");
+  const { registeredFunctionalTaskRoutes } = await import("./model-role-route-source.mjs");
+  assert.equal(isShippedPipelineAgentType("browser-verifier"), true);
+  assert.equal(isShippedPipelineAgentType("pipeline-core:browser-verifier"), true);
+  for (const lookalike of ["browser", "pipeline-core:browser", "browser-verifier-2", "Browser-Verifier", "browser_verifier"]) {
+    assert.equal(isShippedPipelineAgentType(lookalike), false, lookalike);
+    assert.equal(writeCapableCarrierAdmission({ subagentType: lookalike, transport: "antigravity" })?.code, "DISPATCH-WRITE-CARRIER-REQUIRED", lookalike);
+  }
+  for (const transport of ["direct", "workflow", "codex", "antigravity"]) {
+    assert.equal(writeCapableCarrierAdmission({ subagentType: "pipeline-core:browser-verifier", transport }), null, transport);
+  }
+  assert.equal(writeCapableCarrierAdmission({ subagentType: "browser-verifier", transport: "antigravity" }), null);
+  const refusal = writeCapableCarrierAdmission({ subagentType: "browser", transport: "antigravity" });
+  assert.match(refusal.message, /pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor/u, "the pinned wording stays");
+  assert.match(refusal.message, /browser-verifier/u, "the refusal now names the routed role");
+  const routeSource = registeredFunctionalTaskRoutes();
+  const antigravityMissing = evaluateDispatchModel({ runner: "antigravity", subagentType: "browser-verifier", model: undefined, routeSource });
+  assert.equal(antigravityMissing.findings[0]?.code, "DISPATCH-MODEL-MISSING", "a duty route exists: the missing Model is named, never ROUTE-UNAVAILABLE");
+  assert.equal(evaluateDispatchModel({ runner: "antigravity", subagentType: "browser-verifier", model: "flash", routeSource }).ok, true);
+  const claudeMissing = evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:browser-verifier", model: undefined, routeSource });
+  assert.equal(claudeMissing.findings[0]?.code, "DISPATCH-MODEL-MISSING");
+  assert.equal(evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:browser-verifier", model: "sonnet", routeSource }).ok, true);
+});
+
+assert.equal(cases.length, 51,"the complete dispatch-policy corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

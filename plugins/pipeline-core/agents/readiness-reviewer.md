@@ -145,6 +145,12 @@ financial records, raise one question if the Spec does not name what external ev
 can wipe data or break trust (for example clearing browser data, storage eviction,
 offline reload, or unauthenticated restore) and whether an acceptance criterion
 covers mitigation (snapshots, storage persistence) or an explicit user warning.
+Ask the same of persisted user data in particular: whether the Spec specifies and a
+criterion tests, separately, (a) blocked or unavailable storage, (b) corrupt or
+unparseable stored data, (c) a deliberate clear or delete by the user that must not be
+written back from memory or a cache (a cleared score must stay cleared), and (d) an
+export (and an import, where the feature promises one) of that data. Name each of
+the four the Spec leaves unspecified or untested.
 This is a question, never a blocking finding.
 
 UI and browser verification honesty: in the full round, when an acceptance criterion

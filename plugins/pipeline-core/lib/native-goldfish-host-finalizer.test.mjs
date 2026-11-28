@@ -1406,6 +1406,27 @@ const cases = [
     assert.equal(waitedSecond.status, "checkpoint", JSON.stringify(waitedSecond));
     assert.ok(Date.parse(waitedSecond.nextAfter) > Date.parse(waitedFirst.nextAfter));
   }, "claude", 1, "goldfish-implementor", { background: true }) },
+  // C68 D9 (T20, PO tile 2026-11-27): a durable testFirstBriefed marker, carried from the stored binding into the dispatch record, no new gate.
+  { id: "NGHF67", name: "C68 T20: a briefed test-first dispatch whose return carries no testFirst block still commits, and its record log note says testFirstBriefed: yes with no RED evidence attested", run: () => itemFixture(({ root, finalized, git }) => {
+    assert.equal(finalized.status, "authored-commit-recorded", JSON.stringify(finalized));
+    assert.equal(finalized.commit, git("rev-parse", "HEAD"), "no refusal was added: the commit landed");
+    assert.equal(finalized.testFirstEvidence, "absent");
+    assert.equal(finalized.testFirstBriefed, true);
+    const record = JSON.parse(readFileSync(join(root, finalized.record.target), "utf8"));
+    assert.match(record.log[1].note, /testFirstBriefed: yes\b/u);
+    assert.match(record.log[1].note, /testFirstEvidence: absent/u);
+    assert.match(record.log[1].note, /No RED evidence attested for a briefed test-first dispatch/u);
+    assert.deepEqual(Object.keys(record).filter((key) => /testFirst/u.test(key)), [], "no new top-level record key: the marker rides in the log note");
+  }) },
+  { id: "NGHF68", name: "C68 T20: a dispatch that was not briefed for test-first records testFirstBriefed: no and no missing-RED sentence", run: () => fixture(({ root, binding, dependencies, facts }) => {
+    const input = { hook_event_name: "PostToolUse", tool_name: "Agent", session_id: "session-claude", tool_use_id: "tool-claude", tool_input: { subagent_type: binding.role, prompt: "marked" },
+      tool_response: { status: "completed", resolvedModel: binding.model, modelsUsed: [binding.model], content: [{ type: "text", text: finalText(binding) }] } };
+    const result = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input }, dependencies);
+    assert.equal(result.status, "authored-commit-recorded", result.code);
+    assert.equal(result.testFirstBriefed, false);
+    assert.match(facts.publishedRecord.log[1].note, /testFirstBriefed: no\b/u);
+    assert.doesNotMatch(facts.publishedRecord.log[1].note, /No RED evidence attested for a briefed test-first dispatch/u);
+  }) },
 ];
 
 const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined

@@ -1630,6 +1630,47 @@ test("Cut A (3) a record bound to anything else, an expired record, and a replay
   } finally { cleanup(fx); }
 });
 
+// C68 D11 (X10): a replay of the finalize preflight stays refused (Cut A (1) and (3) above pin that); the refusal names the lineage the first run recorded.
+test("C68 D11 X10 a replay stays refused with SCF-PRELAUNCH-ADMISSION and names the recorded lineage as the usable result", async () => {
+  const { describeCliError } = await import("./session-critic-finalizer.mjs");
+  const fx = fixture();
+  try {
+    const request = preadmitted(fx, { packetId: "9b".repeat(16) });
+    assert.equal(finalizeRaw(request, { readOriginalSourceReturnFn: originStub() }).status, "completed");
+    const probes = [];
+    const recorded = (probe) => ({ addCriticReviewLineageFn: (input) => { probes.push(input); return probe; } });
+    const replay = (probe) => { try { finalizeRaw(request, { readOriginalSourceReturnFn: originStub(), ...recorded(probe) }); } catch (error) { return error; } return null; };
+    const known = replay({ status: "already-registered", manifestPath: "specs/f/lifecycle.json", lineagePath: "specs/f/evidence/critic-lineage-1.json", packetId: "9b".repeat(16) });
+    assert.ok(known instanceof SessionCriticFinalizerError, "the replay is still refused");
+    assert.equal(known.code, "SCF-PRELAUNCH-ADMISSION");
+    assert.match(known.message, /already finalized/u);
+    assert.match(known.message, /no repeated finalize is needed/u);
+    // What the CLI prints is the first 200 characters of the message with paths redacted, so the sentence must survive that and the path travels in recordedLineage.
+    assert.match(describeCliError(known), /no repeated finalize is needed/u);
+    assert.match(describeCliError(known), /recordedLineage/u);
+    assert.deepEqual(known.recordedLineage, { status: "recorded", lineagePath: "specs/f/evidence/critic-lineage-1.json", manifestPath: "specs/f/lifecycle.json" });
+    assert.equal(probes.length, 1);
+    assert.equal(probes[0].dryRun, true, "the probe writes nothing");
+    assert.equal(probes[0].packetId, "9b".repeat(16));
+    // Consumed but not registered yet: the refusal names the registration command instead of a path it does not have.
+    const pending = replay({ status: "lineage-registrable", manifestPath: "specs/f/lifecycle.json" });
+    assert.equal(pending.code, "SCF-PRELAUNCH-ADMISSION");
+    assert.match(pending.message, /no repeated finalize is needed/u);
+    assert.match(describeCliError(pending), /no repeated finalize is needed/u);
+    assert.match(pending.recordedLineage.command, /--add-review-lineage --packet 9b9b/u);
+    assert.equal(pending.recordedLineage.status, "consumed-unregistered");
+    // A packet that was never consumed (the probe refuses) keeps the plain refusal text.
+    const never = replay({ status: "refused", code: "FPR-LINEAGE-NOT-CONSUMED" });
+    assert.equal(never.code, "SCF-PRELAUNCH-ADMISSION");
+    assert.doesNotMatch(never.message, /no repeated finalize/u);
+    assert.equal(never.recordedLineage, undefined);
+    // A probe that throws never changes the refusal.
+    const broken = (() => { try { finalizeRaw(request, { readOriginalSourceReturnFn: originStub(), addCriticReviewLineageFn: () => { throw new Error("boom"); } }); } catch (error) { return error; } return null; })();
+    assert.equal(broken.code, "SCF-PRELAUNCH-ADMISSION");
+    assert.equal(broken.recordedLineage, undefined);
+  } finally { cleanup(fx); }
+});
+
 test("Cut A (4) a bound Source record completes with the receipt unchanged and states origin source, not native attestation", () => {
   const fx = fixture();
   try {

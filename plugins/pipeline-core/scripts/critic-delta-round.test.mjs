@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: SUL-1.0
+// C68 D11 (R3/A2, AC-239): the Critic delta-round driver orchestrates the diagnostic, its registration, the delta skeleton and request and the
+// dispatch preflight, stops where a person must act with the missing facts named, never invents an id, never fills a judgment field, and never
+// commits. The verbs run through an injected seam here (no git, no producer); the real verbs have their own suites.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { runCriticDeltaRound, DELTA_ROUND_SCHEMA } from "./critic-delta-round.mjs";
+
+const ARGV = ["--root", "/r", "--spec", "specs/f/spec.md", "--log", "specs/f/evidence/d.log", "--out", "specs/f/evidence/d.json", "--input", "scratch/delta-input.json", "--candidate", "abc1234", "--base", "def5678", "--", "node", "--test", "x.test.mjs"];
+const SHA = "a".repeat(40);
+
+function seam({ files = {}, dirty = {}, verbs = {} } = {}) {
+  const calls = [];
+  const fs = { ...files };
+  const deps = {
+    run(script, args) {
+      calls.push({ script, args });
+      const verb = args.find((arg) => /^--(add-diagnostic-evidence|write-delta-skeleton|add-delta-request)$/u.test(arg)) ?? script;
+      const answer = verbs[verb] ?? { status: 0, stdout: "{}\n", stderr: "" };
+      return typeof answer === "function" ? answer(args, fs) : answer;
+    },
+    exists: (path) => Object.hasOwn(fs, path),
+    readText: (path) => fs[path],
+    dirtyPaths: (root, paths) => paths.filter((path) => dirty[path] === true),
+    head: () => SHA,
+    resolveCommit: (root, ref) => (ref === "abc1234" ? SHA.replace(/a/gu, "c") : null),
+  };
+  return { deps, calls, fs };
+}
+const json = (value, status = 0) => ({ status, stdout: `${JSON.stringify(value)}\n`, stderr: "" });
+const registered = (extra = {}) => json({ status: "diagnostic-added", manifestPath: "specs/f/lifecycle.json", commitPaths: ["specs/f/lifecycle.json", "specs/f/evidence/d.json", "specs/f/evidence/d.log"], ...extra });
+const gitCommits = (calls) => calls.filter((call) => call.script === "git" || call.args.includes("commit"));
+
+test("CDR01 a fresh round produces and registers the diagnostic, then stops at the evidence commit and prints it without running it", async () => {
+  const { deps, calls } = seam({ verbs: { "--add-diagnostic-evidence": registered(), "critic-diagnostic-evidence.mjs": json({ schema: "pipeline.critic-diagnostic-production.v1" }) } });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.schema, DELTA_ROUND_SCHEMA);
+  assert.equal(result.status, "stopped");
+  assert.equal(result.step, "commit-diagnostic");
+  assert.equal(result.exitCode, 3);
+  assert.deepEqual(result.commitStep.paths, ["specs/f/lifecycle.json", "specs/f/evidence/d.json", "specs/f/evidence/d.log"]);
+  assert.deepEqual(result.commitStep.trailers, ["AI-Assisted: true", "Dispatch: stage-0 (elephant)"]);
+  assert.ok(result.commitStep.commands.some((command) => command.startsWith("git commit -F ")), "the commit is printed");
+  assert.deepEqual(calls.map((call) => call.script), ["critic-diagnostic-evidence.mjs", "register-feature-package.mjs"]);
+  assert.deepEqual(gitCommits(calls), [], "the driver never runs a git commit");
+  const producer = calls[0].args;
+  assert.deepEqual(producer.slice(producer.indexOf("--") + 1), ["node", "--test", "x.test.mjs"]);
+  assert.ok(producer.includes("--base") && producer.includes("--candidate"));
+});
+
+test("CDR02 a refused diagnostic with CDI-DIRTY-CANDIDATE is answered with the detached-checkout step for the candidate", async () => {
+  const { deps, calls } = seam({ verbs: { "critic-diagnostic-evidence.mjs": { status: 1, stdout: "", stderr: "CDI-DIRTY-CANDIDATE: HEAD is not the candidate" } } });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.status, "stopped");
+  assert.equal(result.step, "diagnostic");
+  assert.equal(result.code, "CDI-DIRTY-CANDIDATE");
+  const text = result.next.join("\n");
+  assert.match(text, /git worktree add --detach \S+ c{40}/u);
+  assert.match(text, /--root \S+ .*--candidate /u, "the same diagnostic command is printed for the checkout");
+  assert.match(text, /copy/u);
+  assert.deepEqual(calls.map((call) => call.script), ["critic-diagnostic-evidence.mjs"], "no registration is tried after a refused diagnostic");
+  assert.deepEqual(gitCommits(calls), []);
+});
+
+test("CDR03 any other diagnostic failure stops with the verb's own text and no registration", async () => {
+  const { deps, calls } = seam({ verbs: { "critic-diagnostic-evidence.mjs": { status: 1, stdout: "", stderr: "Unknown or duplicate argument" } } });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.status, "stopped");
+  assert.equal(result.step, "diagnostic");
+  assert.match(result.detail, /Unknown or duplicate argument/u);
+  assert.equal(calls.length, 1);
+});
+
+test("CDR04 resumed after the evidence commit: an existing diagnostic is not produced again, and the skeleton stops at the two judgment fields it never fills", async () => {
+  const skeleton = `${JSON.stringify({ pathInvariantMap: { "src/a.mjs": [] } })}\n`;
+  const { deps, calls, fs } = seam({
+    files: { "specs/f/evidence/d.json": "{}" },
+    verbs: {
+      "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json", diagnosticPath: "specs/f/evidence/d.json" }),
+      "--write-delta-skeleton": (args, files) => { files["scratch/delta-input.json"] = skeleton; return json({ status: "delta-skeleton-written", changedPaths: ["src/a.mjs"] }); },
+    },
+  });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.status, "stopped");
+  assert.equal(result.step, "judgment");
+  assert.deepEqual(result.missing, ["coordinatorImpactConfirmed", "impactAmbiguous"]);
+  assert.equal(fs["scratch/delta-input.json"], skeleton, "the input file is exactly what the verb wrote: a judgment is never filled");
+  assert.ok(!calls.some((call) => call.script === "critic-diagnostic-evidence.mjs"), "the existing diagnostic is not produced again");
+  assert.ok(!calls.some((call) => call.args.includes("--add-delta-request")), "the request is not tried before the judgments exist");
+});
+
+test("CDR05 a changed behaviour path without a registered id stops with the missing paths named and no id invented", async () => {
+  const input = `${JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: {} })}\n`;
+  const { deps, calls, fs } = seam({
+    files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": input },
+    verbs: {
+      "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }),
+      "--add-delta-request": json({ status: "refused", code: "FPR-DELTA-INVARIANT-UNKNOWN", reason: "no invariant id", missingPaths: ["src/a.mjs", "src/b.mjs"], inputPath: "scratch/delta-input.json", field: "pathInvariantMap" }, 2),
+    },
+  });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.status, "stopped");
+  assert.equal(result.step, "invariant-ids");
+  assert.deepEqual(result.missing, ["src/a.mjs", "src/b.mjs"]);
+  assert.match(result.next.join("\n"), /pathInvariantMap/u);
+  assert.equal(fs["scratch/delta-input.json"], input, "the input file is untouched: the driver names the ids it needs, a person supplies them");
+  assert.ok(!calls.some((call) => call.args.includes("--confirm-full-round")));
+});
+
+test("CDR06 an ambiguous impact stops at the cost question and --confirm-full-round is passed only when the caller gave it", async () => {
+  const input = `${JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: true, pathInvariantMap: {} })}\n`;
+  const verbs = {
+    "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }),
+    "--add-delta-request": (args) => args.includes("--confirm-full-round")
+      ? json({ status: "delta-request-added", manifestPath: "specs/f/lifecycle.json", deltaRequestPath: "specs/f/evidence/delta.json", commitPaths: ["specs/f/lifecycle.json", "specs/f/evidence/delta.json"], commitMessageHint: "chore(evidence): register the delta request" })
+      : json({ status: "refused", code: "FPR-DELTA-FULL-ROUND-UNCONFIRMED", reason: "impactAmbiguous is true" }, 2),
+  };
+  const files = { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": input };
+  const refused = seam({ files, verbs });
+  const stopped = await runCriticDeltaRound({ argv: ARGV, deps: refused.deps });
+  assert.equal(stopped.step, "full-round-unconfirmed");
+  assert.ok(!refused.calls.some((call) => call.args.includes("--confirm-full-round")));
+  const confirmed = seam({ files, verbs });
+  const added = await runCriticDeltaRound({ argv: [...ARGV.slice(0, ARGV.indexOf("--")), "--confirm-full-round", ...ARGV.slice(ARGV.indexOf("--"))], deps: confirmed.deps });
+  assert.equal(added.step, "commit-delta-request");
+  assert.equal(added.commitStep.message, "chore(evidence): register the delta request");
+});
+
+test("CDR07 after the request commit the dispatch preflight runs with the printed arguments, the evidence and the real registration commit", async () => {
+  const input = `${JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: { "src/a.mjs": ["inv-a"] } })}\n`;
+  const preflight = { candidateCommit: "c".repeat(40), baseCommit: "b".repeat(40), deltaRequestPath: "specs/f/evidence/delta.json", arguments: ["--root", "<root>", "--spec", "specs/f/spec.md", "--evidence", "<the registered diagnostic evidence path of the candidate>", "--base", "b".repeat(40), "--candidate", "c".repeat(40), "--registration-commit", "<the commit that contains commitPaths>", "--delta-request", "specs/f/evidence/delta.json"] };
+  const { deps, calls } = seam({
+    files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": input },
+    verbs: {
+      "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }),
+      "--add-delta-request": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json", deltaRequestPath: "specs/f/evidence/delta.json", preflight }),
+      "critic-dispatch-preflight.mjs": json({ schema: "pipeline.critic-dispatch-preflight.v1", decision: "admit" }),
+    },
+  });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.status, "complete");
+  assert.equal(result.exitCode, 0);
+  const run = calls.find((call) => call.script === "critic-dispatch-preflight.mjs");
+  assert.ok(run, "the preflight ran");
+  const at = (flag) => run.args[run.args.indexOf(flag) + 1];
+  assert.equal(at("--root"), "/r");
+  assert.equal(at("--evidence"), "specs/f/evidence/d.json");
+  assert.equal(at("--registration-commit"), SHA);
+  assert.equal(at("--delta-request"), "specs/f/evidence/delta.json");
+  assert.ok(!run.args.some((arg) => arg.startsWith("<")), "no placeholder is passed on");
+});
+
+test("CDR08 an uncommitted request is printed as a commit step, and the preflight is not run before it is committed", async () => {
+  const input = `${JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: {} })}\n`;
+  const { deps, calls } = seam({
+    files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": input },
+    // the manifest is dirty (the request was registered in it) but the diagnostic files are committed: that is the request commit, not the diagnostic one
+    dirty: { "specs/f/lifecycle.json": true, "specs/f/evidence/delta.json": true },
+    verbs: {
+      "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }),
+      "--add-delta-request": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json", deltaRequestPath: "specs/f/evidence/delta.json", preflight: { arguments: [] } }),
+    },
+  });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.step, "commit-delta-request");
+  assert.deepEqual(result.commitStep.paths, ["specs/f/lifecycle.json", "specs/f/evidence/delta.json"]);
+  assert.ok(!calls.some((call) => call.script === "critic-dispatch-preflight.mjs"));
+});
+
+test("CDR10 a rerun with the registered diagnostic still uncommitted stops at the diagnostic commit with the manifest and the dirty evidence files", async () => {
+  const { deps, calls } = seam({
+    files: { "specs/f/evidence/d.json": "{}" },
+    dirty: { "specs/f/lifecycle.json": true, "specs/f/evidence/d.json": true, "specs/f/evidence/d.log": true },
+    verbs: { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }) },
+  });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.step, "commit-diagnostic");
+  assert.deepEqual(result.commitStep.paths, ["specs/f/lifecycle.json", "specs/f/evidence/d.json", "specs/f/evidence/d.log"]);
+  assert.ok(!calls.some((call) => call.args.includes("--write-delta-skeleton")));
+});
+
+test("CDR09 an unusable command line is refused with the usage and runs nothing; the driver source runs no git commit", async () => {
+  const { deps, calls } = seam();
+  const refused = await runCriticDeltaRound({ argv: ["--root", "/r"], deps });
+  assert.equal(refused.exitCode, 2);
+  assert.equal(refused.status, "refused");
+  assert.match(refused.detail, /--spec/u);
+  assert.equal(calls.length, 0);
+  const source = readFileSync(new URL("./critic-delta-round.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /["']commit["']\s*[,\]]/u, "no spawn argument list names commit");
+  const cli = spawnSync(process.execPath, [new URL("./critic-delta-round.mjs", import.meta.url).pathname], { encoding: "utf8", timeout: 30000 });
+  assert.equal(cli.status, 2);
+  assert.match(cli.stdout, /pipeline\.critic-delta-round\.v1/u);
+});

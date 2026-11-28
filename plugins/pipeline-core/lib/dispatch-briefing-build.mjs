@@ -563,9 +563,20 @@ function generatedOutputBullet(pkg) {
 
 // C18-19 (AC-239): one fixed paragraph, only for a package that carries a criterion and names a test among its paths or its check.
 const TEST_PATH = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:tests?|__tests__)\/)/u;
-function testFirstEvidenceParagraphApplies(pkg) {
-  return typeof pkg?.criterion === "string" && [...(pkg.paths ?? []), ...(typeof pkg.check === "string" ? [pkg.check] : [])].some((path) => TEST_PATH.test(path));
+// C68 D9 (T20, PO tile 2026-11-27): "this briefing required test-first" is ONE predicate. Every generated briefing prescribes the test-first order (QG-04/QG-07) in its field 3;
+// the briefing REQUIRES it for a delivery that carries tests: a test path stands among the write scope paths or the check. The host reads the same fact back from the stored binding
+// (testFirstBriefedFromBinding: an item delivery, and a test path among the write scope and the checks; the binding and the dispatch record have exact key sets, so neither can carry a
+// new key) into the dispatch record's log note, where the Critic rubric (critic-protocol.md) reads it. Never a gate. The evidence paragraph below is narrower (it also needs a
+// criterion): it asks for the optional testFirst return block.
+export function testFirstBriefed(pkg) {
+  return [...(Array.isArray(pkg?.paths) ? pkg.paths : []), ...(typeof pkg?.check === "string" ? [pkg.check] : [])].some((path) => typeof path === "string" && TEST_PATH.test(path));
 }
+export function testFirstBriefedFromBinding(binding) {
+  const delivery = binding?.itemDelivery;
+  if (delivery === null || typeof delivery !== "object") return false;
+  return testFirstBriefed({ paths: [...(Array.isArray(binding.allowedPaths) ? binding.allowedPaths : []), ...(Array.isArray(delivery.checks) ? delivery.checks.map((check) => check?.path) : [])] });
+}
+const testFirstEvidenceParagraphApplies = (pkg) => typeof pkg?.criterion === "string" && testFirstBriefed(pkg);
 export function testFirstEvidenceParagraph(pkg) {
   if (!testFirstEvidenceParagraphApplies(pkg)) return "";
   return `\n\nTest-first evidence in the return (optional, self-attested): add one more key to the JSON object, \`testFirst\`: \`{"red":[{"command":"<the RED command>","exitCode":<its non-zero exit code>,"evidencePath":"<repo-relative evidence file>"}],"greenCommand":"<the GREEN command>"}\`. Write the evidence file${redEvidencePath(pkg) === null ? "" : ` at \`${redEvidencePath(pkg)}\``} with the redacting evidence writer the template names, from the RED run you made before your first production edit: one RED artefact per slice, from a run that failed on a missing-behaviour assertion. A RED run that failed in the test harness (\`require\` in an ES module, a syntax error, a module that cannot be loaded) proves no missing behaviour: the host reads the file and records it as \`red-harness-error\`, not as test-first evidence. The host only checks that each evidence file exists, is a regular non-empty file inside the repository, and shows the result as \`testFirstEvidence\` (attested, unverifiable or absent) in the dispatch record; the flag is for the Critic and the close readback, never a gate, and the host never refuses a commit because of it. It is your own statement plus file existence: nobody observes the order of events.`;

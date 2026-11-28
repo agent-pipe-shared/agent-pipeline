@@ -133,7 +133,7 @@ function prepareNative(root, nativeSubagents) {
     const type = String(entry.TypeName ?? "").replace(/^pipeline-core:/u, "");
     // G20-43 (PO 2026-11-07): the Critic inherits the session model and passes NO Model; the three Goldfish roles pass `flash`.
     if (["consult-advisor"].includes(type)) entry.Model = "pro";
-    else if (["goldfish-deep", "goldfish-implementor", "goldfish-mechanic", "readiness-reviewer"].includes(type)) entry.Model = "flash";
+    else if (["goldfish-deep", "goldfish-implementor", "goldfish-mechanic", "readiness-reviewer", "browser-verifier"].includes(type)) entry.Model = "flash";
   }
   const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
   const tree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], { cwd: root, encoding: "utf8" }).trim();
@@ -1516,6 +1516,26 @@ check("Antigravity pretool guard does not treat a paths-only critic dispatch as 
   }, root));
 
   assert.equal(res.decision, "allow");
+  rmSync(root, { recursive: true, force: true });
+});
+
+// C68 D9 (A5): the write-free browser-verifier on Antigravity. The runner's own `browser` subagent stays refused as no Pipeline role (the 2026-11-27 greenfield),
+// the refusal names the routed role, and a prepared bare `browser-verifier` entry (Model: the configured `read` tier) is admitted; a declared product write is refused.
+const BROWSER_VERIFIER_PROMPT = (scope = "evidence/browser-verify-report.md") => ["Browser check of the built product. Paths only.", "- Product entry: index.html", "- Spec: specs/feat-1/spec.md",
+  "- Report path: evidence/browser-verify-report.md", `- Write scope: ${scope}`, "- Model/effort for this run: claude-sonnet-5 / medium"].join("\n");
+check("Antigravity pretool guard admits a prepared browser-verifier, refuses the runner's `browser` subagent naming the routed role, and refuses a declared product write", () => {
+  const root = nativeFixture();
+  const nativeSubagents = [{ TypeName: "browser-verifier", Role: "Browser Verifier", Prompt: BROWSER_VERIFIER_PROMPT() }];
+  prepareNative(root, nativeSubagents);
+  const admitted = decision(run({ tool_use_id: "agy-browser-verifier", toolCall: { name: "invoke_subagent", args: { model: AGY_TOOL_LAYER_MODEL, Subagents: nativeSubagents } } }, root));
+  assert.equal(admitted.decision, "allow", admitted.reason);
+  const browser = decision(run({ toolCall: { name: "invoke_subagent", args: { model: AGY_TOOL_LAYER_MODEL, Subagents: [{ TypeName: "browser", Role: "Browser", Prompt: BROWSER_VERIFIER_PROMPT(), Model: "flash" }] } } }, root));
+  assert.equal(browser.decision, "deny");
+  assert.match(browser.reason, /DISPATCH-WRITE-CARRIER-REQUIRED/u);
+  assert.match(browser.reason, /browser-verifier/u);
+  const product = decision(run({ toolCall: { name: "invoke_subagent", args: { model: AGY_TOOL_LAYER_MODEL, Subagents: [{ TypeName: "browser-verifier", Role: "Browser Verifier", Prompt: BROWSER_VERIFIER_PROMPT("src/app.js"), Model: "flash" }] } } }, root));
+  assert.equal(product.decision, "deny");
+  assert.match(product.reason, /DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE/u);
   rmSync(root, { recursive: true, force: true });
 });
 

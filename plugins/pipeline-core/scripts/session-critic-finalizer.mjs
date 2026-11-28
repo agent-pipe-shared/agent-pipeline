@@ -355,6 +355,19 @@ export function writeCriticRoundLineage({ root, packetId } = {}, deps = {}) {
   return Object.freeze({ status: "not-written", code, detail: String(outcome?.reason ?? "the lineage write produced no verdict").slice(0, 2000), packetId: packetId ?? null });
 }
 
+/**
+ * C68 D11 (X10): what an earlier finalize of this packet left behind, for the refusal of a replay. Read-only (the lineage probe runs with
+ * `dryRun`, it writes nothing) and it never throws: null means nothing is known (the packet was never consumed, or the probe failed).
+ */
+export function recordedRoundOutcome({ root, packetId } = {}, deps = {}) {
+  try {
+    const probe = (deps.addCriticReviewLineageFn ?? addCriticReviewLineage)({ root, packetId, dryRun: true });
+    if (probe?.status === "already-registered" && typeof probe.lineagePath === "string") return Object.freeze({ status: "recorded", lineagePath: probe.lineagePath, manifestPath: probe.manifestPath });
+    if (probe?.status === "lineage-registrable") return Object.freeze({ status: "consumed-unregistered" });
+  } catch { /* the refusal keeps its plain text */ }
+  return null;
+}
+
 /** Complete one fresh session against its *pre-existing* prelaunch admission. */
 export function finalizeSessionCriticReview(options, deps = {}) {
   const preflight = (deps.preflightCriticDispatchFn ?? preflightCriticDispatch)(options.preflightInput);
@@ -383,6 +396,13 @@ export function finalizeSessionCriticReview(options, deps = {}) {
     const cause = typeof error?.code === "string" && /^[A-Z0-9-]+$/u.test(error.code) ? error.code : undefined;
     const failure = new SessionCriticFinalizerError("SCF-PRELAUNCH-ADMISSION");
     if (cause !== undefined) { failure.cause = cause; failure.message = `Session Critic finalization is invalid (admission cause: ${cause}).`; }
+    // C68 D11 (X10): a replay stays refused; the refusal names what the first run already recorded.
+    const earlier = recordedRoundOutcome({ root, packetId }, deps);
+    if (earlier !== null) {
+      // Short and path-free on purpose: the CLI prints only the first 200 characters of a message with paths redacted; the paths travel in `recordedLineage`.
+      failure.recordedLineage = earlier.status === "recorded" ? earlier : Object.freeze({ ...earlier, command: `register-feature-package.mjs --root <root> --add-review-lineage --packet ${packetId}` });
+      failure.message = `${failure.message} This round was already finalized and no repeated finalize is needed; ${earlier.status === "recorded" ? "its recorded lineage is the result (see recordedLineage)" : "its lineage is not registered yet (see recordedLineage.command)"}.`;
+    }
     throw failure;
   }
   const packet = admitted.packet;
@@ -844,6 +864,7 @@ export function runSessionCriticFinalizerCli(argv, deps = {}) {
         status: "rejected",
         code: typed ? error.code : "SCF-INTERNAL",
         ...(detail === null ? {} : { detail }),
+        ...(typed && error.recordedLineage !== undefined ? { recordedLineage: error.recordedLineage } : {}), // C68 D11 (X10): a replay names the lineage the first run recorded
       }),
     });
   }

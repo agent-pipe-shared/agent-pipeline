@@ -27,6 +27,7 @@ import {
   evaluateProfileDrift,
   evaluateCalibratedFrictionThresholds,
   evaluateSizeBudgets,
+  fitnessCheckVerdict,
   OUTCOME_PASS,
   OUTCOME_FINDING,
   OUTCOME_UNAVAILABLE,
@@ -36,6 +37,7 @@ import {
   SCHEMA_FITNESS_EVIDENCE,
   SCHEMA_ARCHITECTURE_BASELINE
 } from "./architecture-fitness.mjs";
+import { initialGreenfieldAgentEntryTarget, initialGreenfieldMapTargets } from "../lib/architecture-map-scaffold.mjs";
 import { loadMapBundle } from "./module-inventory.mjs";
 import { validateAgainstSchema } from "../lib/schema-lite.mjs";
 import { fixtureAdoption, fixtureGit } from "./architecture-adoption-test-fixture.mjs";
@@ -56,6 +58,53 @@ it("physical fitness rejects empty and whitespace-only contract and verification
     assert.equal(evaluateContractPresenceFreshness({ rootDir, inventory }).outcome, OUTCOME_PASS);
     assert.equal(evaluateVerificationLocality({ rootDir, inventory }).outcome, OUTCOME_PASS);
   } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
+});
+
+// C68 D8 A13 (AC-191 binding; AGY report row A13): `--check` on a greenfield project whose classes 1 to 8 pass and whose classes 9 (profile drift) and 10
+// (calibrated friction thresholds) have no history yet exits 0 as `pass-with-unavailable`; a measured failure, an unmeasured class 1 to 8, an unknown or
+// an unsupported class still exits non-zero.
+describe("C68-D8 A13 the fitness check passes with the two history-bound classes unavailable", () => {
+  const outcome = (classId, kind) => ({ classId, propertyId: `class-${classId}`, outcome: kind, details: `class ${classId} ${kind}`, violations: [] });
+  const result = (overallStatus, outcomes) => ({
+    overallStatus, outcomes,
+    summary: Object.fromEntries(["pass", "finding", "excepted", "unavailable", "unsupported", "unknown"].map((kind) => [`${kind}Count`, outcomes.filter((o) => o.outcome === (kind === "pass" ? OUTCOME_PASS : kind === "finding" ? OUTCOME_FINDING : kind === "excepted" ? OUTCOME_EXCEPTED : kind === "unavailable" ? OUTCOME_UNAVAILABLE : kind === "unsupported" ? OUTCOME_UNSUPPORTED : OUTCOME_UNKNOWN)).length])),
+  });
+  const passing = [1, 2, 3, 4, 5, 6, 7, 8].map((id) => outcome(id, OUTCOME_PASS));
+  it("passes with unavailable classes 9 and 10 only, and names them", () => {
+    const verdict = fitnessCheckVerdict(result(OUTCOME_UNAVAILABLE, [...passing, outcome(9, OUTCOME_UNAVAILABLE), outcome(10, OUTCOME_UNAVAILABLE)]));
+    assert.equal(verdict.pass, true);
+    assert.equal(verdict.label, "pass-with-unavailable");
+    assert.deepEqual(verdict.unavailable.map((entry) => entry.classId), [9, 10]);
+  });
+  it("a plain pass and an excepted pass stay passes", () => {
+    assert.equal(fitnessCheckVerdict(result(OUTCOME_PASS, passing)).pass, true);
+    assert.equal(fitnessCheckVerdict(result(OUTCOME_EXCEPTED, [...passing.slice(1), outcome(1, OUTCOME_EXCEPTED)])).pass, true);
+  });
+  it("never passes a measured failure, an unmeasured class 1 to 8, an unknown or an unsupported class", () => {
+    assert.equal(fitnessCheckVerdict(result("blocked", [...passing.slice(1), outcome(1, OUTCOME_FINDING), outcome(9, OUTCOME_UNAVAILABLE)])).pass, false);
+    assert.equal(fitnessCheckVerdict(result(OUTCOME_UNAVAILABLE, [...passing.slice(1), outcome(1, OUTCOME_UNAVAILABLE), outcome(9, OUTCOME_UNAVAILABLE)])).pass, false);
+    assert.equal(fitnessCheckVerdict(result(OUTCOME_UNAVAILABLE, [...passing.slice(1), outcome(1, OUTCOME_UNKNOWN), outcome(9, OUTCOME_UNAVAILABLE)])).pass, false);
+    assert.equal(fitnessCheckVerdict(result(OUTCOME_UNAVAILABLE, [...passing.slice(1), outcome(1, OUTCOME_UNSUPPORTED), outcome(10, OUTCOME_UNAVAILABLE)])).pass, false);
+    assert.equal(fitnessCheckVerdict(undefined).pass, false);
+  });
+  it("the CLI --check exits 0 for the greenfield verdict and non-zero for a measured failure", () => {
+    const script = fileURLToPath(new URL("./architecture-fitness.mjs", import.meta.url));
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "fitness-a13-"));
+    try {
+      const run = () => spawnSync(process.execPath, [script, "--check", "--root", rootDir], { encoding: "utf8", timeout: 60000 });
+      const missingMap = run();
+      assert.notEqual(missingMap.status, 0, "a measured failure (no navigation map) keeps its non-zero exit");
+      assert.match(missingMap.stderr, /FAILED/u);
+      for (const target of [...initialGreenfieldMapTargets("fresh"), initialGreenfieldAgentEntryTarget("fresh")]) {
+        fs.mkdirSync(path.dirname(path.join(rootDir, target.path)), { recursive: true });
+        fs.writeFileSync(path.join(rootDir, target.path), target.bytes);
+      }
+      const greenfield = run();
+      const text = `${greenfield.stdout}${greenfield.stderr}`;
+      assert.equal(greenfield.status, 0, text);
+      assert.match(greenfield.stdout, /pass-with-unavailable/u, text);
+    } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
+  });
 });
 
 describe("size budgets are an advisory that never changes the evaluation (AC-108)", () => {

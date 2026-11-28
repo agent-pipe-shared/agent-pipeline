@@ -210,7 +210,9 @@ function transcriptShowsPendingSigningCommand(transcriptPath, proofPath) {
       for (const block of message.content) {
         if (!block || typeof block !== "object" || block.type !== "tool_result") continue;
         const text = toolResultText(block.content);
-        if (text.includes("proof-present") && text.includes(proofPath)) shown = false;
+        // C68 D8 R14: only the wait's own completed result (`"status":"proof-present"`) closes a ceremony. A readback that merely names the status in `waitAction.expected.statuses`
+        // (inspect, push-init, push-prepare) also holds the proof path and used to make a command shown earlier unseen again, so a correct flow met this refusal.
+        if (/"status"\s*:\s*"proof-present"/u.test(text) && text.includes(proofPath)) shown = false;
       }
       continue;
     }

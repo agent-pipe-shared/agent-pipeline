@@ -2834,6 +2834,53 @@ test("C18-19: a criterion package with no test among its paths and check renders
   assert.match(testFirstEvidenceParagraph({ criterion: "AC-1", paths: ["plugins/x/y.mjs"], check: "plugins/x/y.test.mjs" }), /testFirst/u);
 });
 
+// C68 D9 (T20): the one predicate "this briefing required test-first" is exported by the builder; the host reads the same fact from the stored binding.
+// A generated briefing prescribes the test-first order for every delivery (field 3); it REQUIRES it for a delivery that carries tests. The binding cannot carry a new key,
+// so the host re-reads that fact from the stored binding. The narrower testFirst return paragraph (criterion packages) is a different, unchanged predicate.
+test("C68 T20: testFirstBriefed is true exactly when a test path stands in the write scope or the check, and the binding form reads the same fact from itemDelivery", async () => {
+  const { testFirstBriefed, testFirstBriefedFromBinding, testFirstEvidenceParagraph } = await buildLib();
+  const matrix = [
+    [{ criterion: "AC-1", paths: ["plugins/x/y.mjs", "plugins/x/y.test.mjs"], check: "scripts/check.mjs" }, true, true],
+    [{ criterion: "AC-1", paths: ["plugins/x/y.mjs"], check: "plugins/x/y.test.mjs" }, true, true],
+    [{ criterion: "AC-1", paths: ["plugins/x/y.mjs"], check: "scripts/check.mjs" }, false, false],
+    [{ paths: ["plugins/x/y.test.mjs"], check: "plugins/x/y.test.mjs" }, true, false],
+    [{ paths: ["docs/x.md"], check: "scripts/check.mjs" }, false, false],
+    [undefined, false, false],
+  ];
+  for (const [pkg, briefed, paragraph] of matrix) {
+    assert.equal(testFirstBriefed(pkg), briefed, JSON.stringify(pkg));
+    assert.equal(testFirstEvidenceParagraph(pkg) !== "", paragraph, `${JSON.stringify(pkg)}: the evidence paragraph keeps its own, narrower gate`);
+  }
+  const binding = (over = {}) => ({ allowedPaths: ["plugins/x/y.mjs"], itemDelivery: { checks: [{ id: "c", path: "plugins/x/y.test.mjs", dependencies: [] }] }, ...over });
+  assert.equal(testFirstBriefedFromBinding(binding()), true, "a test path among the checks");
+  assert.equal(testFirstBriefedFromBinding(binding({ allowedPaths: ["plugins/x/y.test.mjs"], itemDelivery: { checks: [] } })), true, "a test path in the write scope");
+  assert.equal(testFirstBriefedFromBinding(binding({ itemDelivery: { checks: [{ id: "c", path: "scripts/check.mjs", dependencies: [] }] } })), false, "no test path");
+  assert.equal(testFirstBriefedFromBinding({ allowedPaths: ["plugins/x/y.test.mjs"] }), false, "no item delivery: nothing governed required it");
+  for (const garbage of [undefined, null, {}, "x", { itemDelivery: null }, { itemDelivery: { checks: "x" }, allowedPaths: "y" }]) assert.equal(testFirstBriefedFromBinding(garbage), false);
+});
+
+test("C68 T20: the stored binding of a generated briefing says test-first was briefed for both a criterion package and an original-item package that carry tests", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { testFirstBriefedFromBinding } = await buildLib();
+  for (const [over, paragraph] of [[{ criterion: "AC-1" }, true], [{}, false]]) {
+    const { fx, argv } = packageFixture(over);
+    const result = runDispatchBriefing(argv, depsOf(fx));
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.text.includes("testFirstEvidence"), paragraph, `${JSON.stringify(over)}: the evidence paragraph follows the criterion`);
+    assert.ok(result.text.includes("record them RED against the original code, before your first production edit"), "every generated briefing prescribes the order");
+    const parsed = parseNativeGoldfishBriefing(result.text);
+    assert.equal(parsed.ok, true, parsed.code);
+    assert.equal(testFirstBriefedFromBinding(parsed.binding), true, JSON.stringify({ allowed: parsed.binding.allowedPaths, delivery: parsed.binding.itemDelivery }).slice(0, 400));
+  }
+});
+
+test("C68 T20: the Critic protocol's test-integrity point names the testFirstBriefed record marker and says the close does not gate on it", () => {
+  const rubric = readFileSync(join(HERE, "..", "skills", "critic-review", "references", "critic-protocol.md"), "utf8").split("\n").find((line) => line.startsWith("5. **Test integrity**"));
+  assert.ok(rubric, "the numbered rubric point exists");
+  assert.match(rubric, /testFirstBriefed/u);
+  assert.match(rubric, /close does not gate on it/u);
+});
+
 // --- Candidate 19, B1 (role rule GF-10): the smallest-complete-change paragraph ---
 
 test("B1: the smallest-complete-change paragraph renders for a criterion package except the mechanical tier, in at most 130 words", async () => {

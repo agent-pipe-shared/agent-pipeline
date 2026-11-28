@@ -40,6 +40,8 @@ export function antigravityNativeTierForTaskRoute(taskRoute, routeSource = regis
 const AGENT_TYPE_DUTIES = Object.freeze({
   "web-fetch": ["read"],
   "pipeline-core:afk-claude-worker": ["read"],
+  // C68 D9 (A5): the write-free browser verifier reads the built product; its one write is its report, so it is judged on the `read` duty (a duty with a route on every runner).
+  "pipeline-core:browser-verifier": ["read"],
   "pipeline-core:goldfish-implementor": ["implement"],
   "pipeline-core:goldfish-mechanic": ["mechanic"],
   "pipeline-core:goldfish-deep": ["deep"],
