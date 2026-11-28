@@ -173,6 +173,9 @@ import { spawnSync } from "node:child_process";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// A finding names at most this many implicated paths; the rest is counted ("and <n> more").
+const MAX_PRINTED_PATHS = 10;
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_ROOT = resolve(HERE, "..", "..");
 export const ADR_DIR_REL = join("docs", "adr");
@@ -595,7 +598,9 @@ export function checkDocReconciliation({ root = DEFAULT_ROOT, base, candidate, r
   for (const item of implicated) {
     if (satisfied.has(item.number)) continue;
     unreconciled.push(item);
-    const quotedPaths = item.matchedPaths.map((path) => `"${path}"`).join(", ");
+    const shown = item.matchedPaths.slice(0, MAX_PRINTED_PATHS).map((path) => `"${path}"`).join(", ");
+    const more = item.matchedPaths.length - MAX_PRINTED_PATHS;
+    const quotedPaths = more > 0 ? `${shown} and ${more} more (${item.matchedPaths.length} changed path(s) in all)` : shown;
     findings.push(
       `UNRECONCILED-ADR ${item.file}:${item.line} -- implicated by changed path(s) ${quotedPaths} but has no reconciliation ` +
       `record entry for candidate ${candidateSha} in ${RECORD_REL}`,
@@ -648,16 +653,18 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import
   if (!base || !candidate) {
     console.error("USAGE: check-doc-reconciliation.mjs --base <ref> --candidate <ref> [--record-ref <ref>] [--root <dir>]");
     console.error("Both --base and --candidate are required; there is no default range. --record-ref defaults to HEAD.");
-    process.exit(2);
+    process.exitCode = 2;
+  } else {
+    // Exit through process.exitCode, never process.exit(): process.exit ends the process before a
+    // large write to a pipe has drained and cuts the report off (AC-175).
+    const result = checkDocReconciliation({ root, base, candidate, recordRef });
+    if (result.ok) {
+      console.log(successLine(result));
+    } else {
+      for (const finding of result.findings) console.error(finding);
+      const rangeText = result.range ? formatRange(result.range) : `${base}..${candidate} (unresolved)`;
+      console.error(`Doc reconciliation check failed: ${result.findings.length} finding(s) over range ${rangeText}.`);
+      process.exitCode = 2;
+    }
   }
-
-  const result = checkDocReconciliation({ root, base, candidate, recordRef });
-  if (result.ok) {
-    console.log(successLine(result));
-    process.exit(0);
-  }
-  for (const finding of result.findings) console.error(finding);
-  const rangeText = result.range ? formatRange(result.range) : `${base}..${candidate} (unresolved)`;
-  console.error(`Doc reconciliation check failed: ${result.findings.length} finding(s) over range ${rangeText}.`);
-  process.exit(2);
 }
