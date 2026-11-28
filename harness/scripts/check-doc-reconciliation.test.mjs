@@ -31,13 +31,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import {
-  checkDocReconciliation,
-  formatRange,
-  globMatches,
-  globToRegExp,
-  successLine,
-} from "./check-doc-reconciliation.mjs";
+import * as checker from "./check-doc-reconciliation.mjs";
+
+const { checkDocReconciliation, describeGitFailure, formatRange, globMatches, globToRegExp, successLine } = checker;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const checkerPath = join(here, "check-doc-reconciliation.mjs");
@@ -566,6 +562,49 @@ check("a repository whose `git ls-files` output exceeds 1 MiB is listed complete
   );
   assert.equal(result.ok, true, `expected ok, got findings:\n  ${result.findings.join("\n  ").slice(0, 600)}`);
   cleanup(root);
+});
+
+// ------------------------------------------- large range / ls-tree / spawn error
+
+// Justification (AC-175, unchanged Spec text): the doc reconciliation check must run over a whole
+// release range. `git diff --name-only` and `git ls-tree -r --name-only` over a range/tree above
+// 1 MiB of output died with ENOBUFS and the message `git exited null`.
+check("a range whose `git diff --name-only` and ADR `git ls-tree` output exceed 1 MiB is read in full", () => {
+  const root = buildRoot();
+  writeAdr(root, "0001-alpha.md", "**Governs:** src/alpha.txt");
+  writeFileSync(join(root, "docs", "doc-reconciliation.md"), "seed\n");
+  const base = commitAll(root, "base");
+  mkdirSync(join(root, "src"), { recursive: true });
+  writeFileSync(join(root, "src", "alpha.txt"), "changed\n");
+  // Index-only bulk entries under docs/adr (one shared blob, no files on disk), long names.
+  const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: root, encoding: "utf8", input: "bulk\n" }).trim();
+  const pad = "x".repeat(90);
+  const lines = [];
+  for (let i = 0; i < 13000; i += 1) lines.push(`100644 ${blob}\t0\tdocs/adr/pad/${pad}/entry-${String(i).padStart(6, "0")}.txt`);
+  execFileSync("git", ["update-index", "--add", "--index-info"], { cwd: root, encoding: "utf8", input: `${lines.join("\n")}\n`, maxBuffer: 1 << 28 });
+  // `commitAll` would `git add -A` and drop the index-only entries, so stage the real file and commit as is.
+  git(root, "add", "--", "src/alpha.txt");
+  git(root, "commit", "-q", "-m", "candidate");
+  const candidate = git(root, "rev-parse", "HEAD").trim();
+  const diffOut = execFileSync("git", ["diff", "--name-only", `${base}..${candidate}`], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 });
+  assert.ok(diffOut.length > 1048576, `fixture must exceed 1 MiB, got ${diffOut.length}`);
+  writeRecord(root, ["# Doc reconciliation record", "", `## Candidate ${candidate}`, "", "- ADR-0001: checked, no change needed.", ""].join("\n"));
+  commitAll(root, "record: reconcile the candidate");
+
+  const result = run(root, base, candidate);
+  assert.ok(
+    !result.findings.some((f) => /^GIT-(DIFF|LS-TREE)-ERROR/.test(f)),
+    `expected a complete read, got:\n  ${result.findings.join("\n  ").slice(0, 600)}`,
+  );
+  assert.equal(result.ok, true, `expected ok, got findings:\n  ${result.findings.join("\n  ").slice(0, 600)}`);
+  cleanup(root);
+});
+
+check("a git failure with a spawn error and no exit status names the error code, not `git exited null`", () => {
+  assert.equal(describeGitFailure({ status: null, error: { code: "ENOBUFS" }, stderr: "" }), "git failed to run: ENOBUFS");
+  assert.equal(describeGitFailure({ status: null, error: { code: "ENOBUFS" }, stderr: null }), "git failed to run: ENOBUFS");
+  assert.equal(describeGitFailure({ status: 128, stderr: " fatal: bad\n" }), "fatal: bad");
+  assert.equal(describeGitFailure({ status: 3, stderr: "" }), "git exited 3");
 });
 
 // ---------------------------------------------------------- real corpus

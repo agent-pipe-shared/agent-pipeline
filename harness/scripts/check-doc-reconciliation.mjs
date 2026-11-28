@@ -323,6 +323,20 @@ export function parseReconciliationEntries(section, fullRawText, candidateSha, f
 
 // ----------------------------------------------------------------------- git
 
+/** One bound for every git call whose output grows with the repository or the range: Node's 1 MiB
+ *  spawnSync default ends such a call with ENOBUFS and status null. The bound changes how much
+ *  output is read, never which findings are reported. */
+const GIT_MAX_BUFFER = 1 << 28;
+
+/** Failure text for a non-zero git result: stderr when present; otherwise the spawn error code
+ *  (for example ENOBUFS) when git produced no exit status; otherwise the exit status. */
+export function describeGitFailure(result) {
+  const stderr = (result.stderr ?? "").trim();
+  if (stderr) return stderr;
+  if (result.status === null || result.status === undefined) return `git failed to run: ${result.error?.code ?? result.signal ?? "unknown error"}`;
+  return `git exited ${result.status}`;
+}
+
 function gitRevParse(root, ref) {
   const result = spawnSync("git", ["rev-parse", ref], { cwd: root, encoding: "utf8", shell: false });
   if (result.status !== 0) return null;
@@ -347,11 +361,11 @@ function gitVerifyCommit(root, ref) {
  *  has no such path" (an ordinary, expected case for a missing record) from
  *  any other git failure. */
 function gitShowFile(root, sha, relPath) {
-  const result = spawnSync("git", ["show", `${sha}:${toPosixPath(relPath)}`], { cwd: root, encoding: "utf8", shell: false });
+  const result = spawnSync("git", ["show", `${sha}:${toPosixPath(relPath)}`], { cwd: root, encoding: "utf8", shell: false, maxBuffer: GIT_MAX_BUFFER });
   if (result.status === 0) return { ok: true, text: result.stdout, notFound: false, error: null };
   const stderr = (result.stderr ?? "").trim();
   const notFound = /does not exist in|exists on disk, but not in/i.test(stderr);
-  return { ok: false, text: null, notFound, error: notFound ? null : (stderr || `git exited ${result.status}`) };
+  return { ok: false, text: null, notFound, error: notFound ? null : describeGitFailure(result) };
 }
 
 /** Every path under `relDir` in commit `sha`'s own tree (F1 fix) -- the
@@ -359,8 +373,8 @@ function gitShowFile(root, sha, relPath) {
  *  itself an error (e.g. the directory did not exist yet at this commit);
  *  a real git failure is reported separately via `ok: false`. */
 function gitLsTreeFiles(root, sha, relDir) {
-  const result = spawnSync("git", ["ls-tree", "-r", "--name-only", sha, "--", toPosixPath(relDir)], { cwd: root, encoding: "utf8", shell: false });
-  if (result.status !== 0) return { ok: false, paths: [], error: (result.stderr ?? "").trim() || `git exited ${result.status}` };
+  const result = spawnSync("git", ["ls-tree", "-r", "--name-only", sha, "--", toPosixPath(relDir)], { cwd: root, encoding: "utf8", shell: false, maxBuffer: GIT_MAX_BUFFER });
+  if (result.status !== 0) return { ok: false, paths: [], error: describeGitFailure(result) };
   const paths = result.stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "");
   return { ok: true, paths, error: null };
 }
@@ -402,7 +416,7 @@ export function resolveAmendedCommit(root, citedRef, candidateSha, adrRelPath) {
   if (ancestor.status !== 0) {
     return { ok: false, reason: `resolves to ${resolved}, which is not an ancestor of (or equal to) candidate ${candidateSha}` };
   }
-  const touched = spawnSync("git", ["show", "--name-only", "--format=", resolved], { cwd: root, encoding: "utf8", shell: false });
+  const touched = spawnSync("git", ["show", "--name-only", "--format=", resolved], { cwd: root, encoding: "utf8", shell: false, maxBuffer: GIT_MAX_BUFFER });
   if (touched.status !== 0) {
     return { ok: false, reason: `resolves to ${resolved}, but its changed-file list could not be read` };
   }
@@ -414,16 +428,15 @@ export function resolveAmendedCommit(root, citedRef, candidateSha, adrRelPath) {
 }
 
 function gitDiffNameOnly(root, baseSha, candidateSha) {
-  const result = spawnSync("git", ["diff", "--name-only", `${baseSha}..${candidateSha}`], { cwd: root, encoding: "utf8", shell: false });
-  if (result.status !== 0) return { ok: false, error: (result.stderr ?? "").trim() || `git exited ${result.status}` };
+  const result = spawnSync("git", ["diff", "--name-only", `${baseSha}..${candidateSha}`], { cwd: root, encoding: "utf8", shell: false, maxBuffer: GIT_MAX_BUFFER });
+  if (result.status !== 0) return { ok: false, error: describeGitFailure(result) };
   const paths = result.stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "");
   return { ok: true, paths };
 }
 
 function gitLsFiles(root) {
-  // maxBuffer: the tracked-file listing of a large repository exceeds Node's 1 MiB spawnSync default (ENOBUFS, status null).
-  const result = spawnSync("git", ["ls-files"], { cwd: root, encoding: "utf8", shell: false, maxBuffer: 1 << 28 });
-  if (result.status !== 0) return { ok: false, error: (result.stderr ?? "").trim() || `git exited ${result.status}` };
+  const result = spawnSync("git", ["ls-files"], { cwd: root, encoding: "utf8", shell: false, maxBuffer: GIT_MAX_BUFFER });
+  if (result.status !== 0) return { ok: false, error: describeGitFailure(result) };
   const files = result.stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "");
   return { ok: true, files };
 }
