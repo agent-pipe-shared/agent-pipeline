@@ -3760,6 +3760,53 @@
         "maxBytes": 16384
       },
       "previousPolicySha256": "0d69ccef27e95e65cdc9458bc833bae93abe1330d0a29575677484e399d7aa29"
+    },
+    {
+      "name": "commit-msg-hook-install-tests",
+      "file": "plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "CMI001",
+          "CMI002",
+          "CMI003",
+          "CMI004",
+          "CMI005",
+          "CMI006",
+          "CMI007",
+          "CMI008",
+          "CMI009",
+          "CMI010",
+          "CMI011",
+          "CMI012",
+          "CMI013",
+          "CMI014",
+          "CMI015",
+          "CMI016",
+          "CMI017",
+          "CMI018",
+          "CMI019",
+          "CMI020",
+          "CMI021",
+          "CMI022",
+          "CMI023",
+          "CMI024",
+          "CMI025",
+          "CMI026",
+          "CMI027",
+          "CMI028",
+          "CMI029",
+          "CMI030",
+          "CMI031",
+          "CMI032",
+          "CMI033",
+          "CMI034",
+          "CMI035",
+          "CMI036"
+        ],
+        "maxBytes": 65536
+      },
+      "previousPolicySha256": "5c050f36666938880d4d6eacb94469cb477b860c97d807b4adc6eea53a219aff"
     }
   ]
 }
