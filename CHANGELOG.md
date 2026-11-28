@@ -11,9 +11,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 ## [Unreleased] — 0.7.0 local architecture candidate
 
 Not a tag, not a release, not a publication claim. This section accumulates the
-Sprint Alfred scope built locally after `0.6.3` through Candidate 65 (`0` open
-`sprint: alfred` backlog items; clean candidate Full Verify `1,239 / 1,239`
-GREEN on `b7ff07ea1`, security scan CLEAN). Status words follow the same contract as
+Sprint Alfred scope built locally after `0.6.3` through Candidate 68 (`0` open
+`sprint: alfred` backlog items at Candidate 65). The last recorded clean full
+count is the Candidate 65 Full Verify, `1,239 / 1,239` GREEN on `b7ff07ea1`,
+with the security scan CLEAN; the Candidate 68 Full Verify is pending, so no
+full count is claimed for Candidates 66 to 68. Status words follow the same contract as
 `0.6.2`: **built** (committed with green unit/contract tests), **gated**
 (registered in the Verify gate), **wired** (hook/entrypoint active),
 **exercised** (observed in a live consumer/greenfield run). Round 9 greenfield
@@ -99,6 +101,68 @@ remains pending.
   approval cards (`signaturePurpose`) on every critical signing prompt, and
   canonical `authoritativeStatus` in `pipeline-state.mjs inspect`.
   **Built. Gated. Wired.**
+- **A write-free `browser-verifier` role on three runners** (Candidate 68,
+  `c68-d9`, `c68-d13`, `c68-d15`, draft ADR
+  `docs/adr/draft-a-write-free-browser-verifier-role.md`, numbered at
+  acceptance): a role that checks a browser journey and reports without
+  changing files. The dispatch guard knows the role. On Claude and on
+  Antigravity each write is confined per call to the report path. Codex gets a
+  custom agent with a workspace-write sandbox, so there the report-only write is
+  held by the role contract alone, which is weaker. The Antigravity cases ran
+  against a fixture; a host fact (the child's prompt source) is unmeasured.
+  **Built. Gated. Wired.**
+- **Slice bundling and a capped serial depth** (Candidate 68, `c68-d17`):
+  slices that write the same file are one slice. The proposal and
+  `slice-queue.mjs wave` print the serial depth and the critical path before the
+  first dispatch. The cap is 3; `slice-queue.mjs add` refuses a slice that would
+  exceed it (`SQ-SERIAL-DEPTH`), and `--max-serial-depth <1-16>` raises it for a
+  real provider-before-consumer order. A briefing for a non-first member of a
+  bundle is not yet admitted. **Built. Gated.**
+- **A design size budget that scales with complexity** (Candidate 68,
+  `c68-d18`, `design-size-budget.mjs`): a read-only command prints an advisory
+  size budget before the PRD and Spec are written, and `present-plan` shows an
+  advisory line. The budget grows with the feature's complexity, is never a
+  fixed cap and never refuses. The constants are provisional. **Built. Gated.
+  Wired.**
+- **The Codex sandbox route on WSL and an early Critic route probe** (Candidate
+  68, `c68-d4`, draft ADR
+  `docs/adr/draft-codex-strong-sandbox-runtime.md`, numbered at acceptance): the
+  Codex sandbox preflight payload now has a writable temporary directory, so the
+  intermediate route becomes selectable on a merged-`/usr` Linux. The strong
+  level reads the platform runtime through Codex's own `minimal` entry. The
+  Critic route is tried at session start. A real strong receipt was measured on
+  the WSL PC with the preflight, not in a consumer run. **Built. Gated. Wired.**
+- **A production-only contract-bypass ratchet per module** (Candidate 68,
+  `c68-d10`, `c68-d14`): the architecture check counts imports that bypass a
+  module contract and the count may not grow. Only production imports trip it;
+  test imports stay report-only (ADR-0109). A last-segment name wildcard is
+  admitted in `ownedPaths`. The split of `pipeline-core-lib` into domain modules
+  is deferred. **Built. Gated.**
+- **Hardening for a worktree the Pipeline created itself on Windows**
+  (Candidate 68, `c68-d9`, `c68-d13`, `c68-d15`, draft ADR
+  `docs/adr/draft-the-pipeline-hardens-its-own-goldfish-worktree.md`): a pure,
+  tested four-condition predicate and a repair for the `project` folder of a
+  registered Goldfish worktree, with an Antigravity worktree record and an
+  armed-dispatch binding. The native `invoke_subagent` route probably arms no
+  operation. Nothing ran on Windows. **Built. Gated.**
+- **Declared generated paths and one Verify per close** (Candidates 66, 67,
+  ADR-0122, ADR-0124, `c66-wp9`, `c66-tj2`, `c66-tf3b`, `c67-tc2`,
+  `c67-tc2w`): a dispatch package may declare generated paths; a declared
+  generated path is not a dirty baseline and one build-last step regenerates it.
+  The calibration key `productPaths` declares the product set, and a
+  product-set-identical follower reuses the Verify with stored provenance. The
+  Critic diagnostic is derived from a same-candidate Verify receipt instead of a
+  second suite run. **Built. Gated. Wired.**
+- **A Pipeline-owned Codex rules file for read-only verbs** (Candidate 67B,
+  `c67b-ta2b`, ADR-0125): after a written Codex receipt the attestation host
+  writes one `rules/agent-pipeline.rules` under the Codex home. It has ten closed
+  read-only verbs. A generated file loads in the local `codex execpolicy
+  check`. That a live Codex session reads it is not proven, and uninstall does
+  not remove it. **Built. Gated. Wired.**
+- **Usage-ledger timeline and per-bucket tokens** (Candidate 66, `c66-wp1`,
+  `c66-tg`, `c66-tg2`): the timeline classifies signature waits and agent-side
+  stalls, classifies subagents by their recorded agent type and reports tokens
+  per bucket and per phase. **Built. Gated.**
 
 ### Changed
 
@@ -125,6 +189,56 @@ remains pending.
   the typed word). The signing cards state the expiry in the machine's local
   time first, with zone and offset, before the unchanged UTC rendering and
   stored value. **Built.**
+- **Two signatures at the end of a feature** (Candidate 68, `c68-d1`, draft
+  ADR `docs/adr/draft-two-signatures-at-the-end.md`, numbered at acceptance):
+  the PO acceptance signature now names the Critic disposition. The separate
+  Critic acknowledgement signature and the fold of ADR-0123 are superseded. The
+  signing acts are one step, and `render-signing-request` also renders a
+  signed Spec addendum. The Antigravity Critic child is bound by the
+  host-observed id. A Critic round is still suspended for this sprint by a PO
+  decision. **Built. Gated. Wired.**
+- **Partial Critic rounds keep their lineage** (Candidates 66, 67, ADR-0120,
+  `c66-cd1`, `c66-tf1`, `c66-tf1b`, `c67-tf1c`): a split round with partly
+  usable returns finalizes as round 1 and keeps those returns as lineage; an
+  unreviewed entry enters the delta scope and keeps the close refused until a
+  later passing round covers it. Every partial-round hint names the finalize
+  input `acceptPartial`, and `acceptPartial` with no usable return refuses.
+  **Built. Gated. Wired.**
+- **Refusals and close messages name their cause and repair** (Candidates 66,
+  67, `c66-tb`, `c66-cm`, `c66-m1`, `c67-tb2`, `c67-td`, `c68-d13`): a refusal
+  of an external critical proof names which of its three causes fired and the
+  repair for that cause. Close messages name the real proof and bundle paths, a
+  remote-less close says what to do, and open minor findings become backlog
+  items. The close lists what is still unproven, including whether a
+  test-first record was briefed. **Built. Gated. Wired.**
+- **Briefings, start budget and waiting** (Candidates 66 to 68, `c66-wp3`,
+  `c66-wp5`, `c66-tc1`, `c67-to1`, `c67-to1w`, `c67-to3`, `c68-d5`): the
+  briefing generator bounds check lines, validates a package in one pass and
+  prints a package skeleton (`--print-template`); `prepare-dispatch goldfish`
+  takes a batch; the Goldfish start budget follows the estimate and counts the
+  targeted checks; the waiter's answer names the dispatch's latest recorded
+  stop; commit trailers are pre-checked. **Built. Gated. Wired.**
+- **Design intake and readiness** (Candidate 66, 68, `c66-dr`, `c66-te1`,
+  `c66-f23`, `c68-d8`, ADR-0119, ADR-0121): the readiness course ends after a
+  pass unless the documents changed; the readiness reviewer asks about request
+  coverage and in-spec contradictions; a product edit with no active feature is
+  refused; a `mini` feature has a chat approval route; `present-plan` previews
+  the PRD boundary; push threat-model answers go through a sanctioned writer.
+  **Built. Gated. Wired.**
+- **The signing sentence ends the turn** (Candidate 67, `c67-ts2`): the signing
+  sentence is repeated as the final text of the turn, and a hook shows a pending
+  signature's `poNow` to the PO. It is proven by unit cases only; that the
+  swallowed-output finding is gone is confirmed only in a live signing step.
+  **Built. Wired.**
+- **The slice queue hands out each slice when its own dependencies landed**
+  (Candidate 67, `c67-t27`, `c67-ti2`): `proof-wait` lists the other open PO
+  decisions, and `register --commit` gives the running-Goldfish notice.
+  **Built. Gated.**
+- **Documentation correction batches** (Candidates 66, 67F): the documents that
+  the T7 reader review named were corrected in two batches. Setup step 0 now
+  holds the full consent copy and the kickoff contract lives in
+  `docs/onboarding-recovery.md`. Round two of the reader review has not run.
+  **Built.**
 
 ### Fixed
 
@@ -347,6 +461,63 @@ remains pending.
   with per-PID jitter; scaffold `architecture/map/inventory.json` transitions
   from `design-pending` to `designed` upon materialization.
   **Built. Gated. Wired.**
+- **A Git worktree finds the private state, and Windows onboarding is gentler**
+  (Candidate 68, `c68-s1`, `c68-d3`): every private-state path from a working
+  tree now resolves through the Git common directory, so a linked worktree
+  finds the same private state as its primary checkout. The private root of a
+  worktree is judged against its primary checkout. Onboarding sets
+  `core.longpaths` on Windows and the start preflight reports it. A transient
+  native open failure (`WIN-AUTH-OPEN`) is retried once, and the Windows rights
+  steps are bundled into one PO step. The Windows cases are pinned through
+  injected seams on Linux. Nothing here ran on Windows. **Built. Gated.**
+- **The onboarding scaffold commit passes the stage-0 bound again**
+  (Candidate 68, `c68-d11`, `c68-d12`, ADR-0101): the commit-time check exempts
+  exactly the files an onboarding writes (`AGENTS.md`, `CLAUDE.md`,
+  `GEMINI.md`, `architecture/**`, `pipeline.user.yaml`,
+  `project/consumer-verify.mjs`, `README.md`, `VERSION` and the other
+  scaffold files, read from the onboarding's own constants). Product code stays
+  bounded and the edit tripwire is unchanged. A profile change is admitted after
+  `reopen-design`. **Built. Gated. Wired.**
+- **Critic admission, briefing and delta-round defects of the 2026-11-27
+  greenfield runs** (Candidate 68, `c68-d4`, `c68-d11`, `c68-s7`, Candidate
+  67C S3, Candidate 66 `c66-cd1`, `c66-cd3`, `c66-wp7`, `c66-wp8`): the Critic
+  course history passes over a legacy `candidate-evidence` entry outside
+  `evidence/` and names its refusal code; Critic task ids are limited to the
+  reviewed range; dispatch records and `project/pipeline-state.json` are no
+  longer counted as source in delta-round bindings; the delta round gets one
+  driver; the preflight refuses before dispatch when a Goldfish commit has no
+  authorship record or a named evidence file is missing; a merge routes an
+  unusable child by its cause. **Built. Gated.**
+- **Guard false alarms and shell-grammar gaps** (Candidate 68, `c68-d2`,
+  `c68-d5`; Candidate 66, `c66-g1b`, `c66-tb`): four read-only forms no longer
+  raise false alarms (control-plane script scan, protected test paths, verify
+  journal, `git` forms); `git checkout -b` is admitted; the model-identity read
+  is named; `git log` escapes are admitted; a wildcard `git add` is refused
+  (`GG-23`); the proof-wait guard re-reads the transcript. Read-only `git apply`
+  forms are admitted and repeat grammar refusals print the admitted shapes.
+  **Built. Gated. Wired.**
+- **Security and Verify measurement fixes** (Candidate 68, `c68-d6`; Candidate
+  67E; Candidate 66, `c66-th`): Verify's own security outputs no longer cause
+  drift; a medium DOM-sink finding needs a triage receipt; gitleaks names a
+  repair per hit; security evidence carries no absolute working directory and a
+  skipped tool reads `skipped`; the `osv-scanner` adapter now has the same
+  64 MiB output bound as Semgrep, so a report over 1 MiB no longer ends the
+  scan with `ENOBUFS`. **Built. Gated.**
+- **Repeat and retire routes of native Goldfish dispatches** (Candidates 67,
+  67C, `c67-tn1b`, `c67-tn1e`, `c67-tn2`, `c67c-s1`; Candidate 66, `c66-tl`,
+  `c66-tm`, `c66-tk`): a repeated `goldfish-host-commit-recover apply` answers
+  `already-recovered` again; the native terminal routes (cancel `--started`,
+  take-over, recover apply) retire the dispatch's armed registry member in the
+  same call; a settled member and an owner-less settled record each have a
+  retire route; a registry lock whose owner is gone is retired by the briefing
+  build, and a live holder is waited for instead of refused; a transient consent
+  lock is no foreign path in a host commit. The Antigravity terminal routes are
+  not built. **Built. Gated.**
+- **Usage ledger and plan-phase fixes** (Candidate 68, `c68-d6`, `c68-d8`;
+  Candidate 66, `c66-te2`): the usage ledger classifies in-turn signature waits
+  and reads the Antigravity model; a Spec with unfilled double-curly template
+  markers is refused at plan submission; the fitness check passes with
+  unavailable history classes. **Built. Gated.**
 
 ## [0.6.2] — 2026-09-17
 
