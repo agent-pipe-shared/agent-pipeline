@@ -1,0 +1,217 @@
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.mjs b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+index 4ffa91892..a1ebeee12 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+@@ -61,6 +61,13 @@ export class CriticBriefingError extends Error {
+ }
+ const refuse = (code, message) => { throw new CriticBriefingError(code, message); };
+ const fill = (name, hint) => `<FILL ${name}: ${hint}>`;
++const FUNCTIONAL_EQUIVALENT_ASSURANCE = "functional-equivalent-read-only; OS isolation not asserted";
++/**
++ * C70-M: the T1 assurance a Codex Critic briefing states, keyed by the route's adapter. The one adapter the Codex launch defaults to (prepare-dispatch.mjs codexCriticLaunch,
++ * `session-functional-equivalent`) carries the same words the other runners' briefings already state: a read-only functional equivalent, OS isolation never asserted, whether
++ * the launch route is sandboxed or not. An adapter outside this table has no assurance source and is refused by the caller; no value is ever derived or defaulted.
++ */
++export const CODEX_T1_ASSURANCE_BY_ADAPTER = Object.freeze({ "session-functional-equivalent": FUNCTIONAL_EQUIVALENT_ASSURANCE });
+ 
+ /** The body a Critic receives: everything after the copy marker, without the Coordinator-only section at the end. */
+ export function criticTemplateBody(templateText) {
+@@ -216,7 +223,7 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
+     BATCH_SCOPE: scopeValue,
+     MODEL_ID: open("MODEL_ID", "the concrete model id the dispatch call passes as model"),
+     EFFORT: open("EFFORT", "the effort the dispatch call requests"),
+-    T1_ASSURANCE: runner === "codex" ? open("T1_ASSURANCE", "the Codex Critic lane and its assurance") : "functional-equivalent-read-only; OS isolation not asserted",
++    T1_ASSURANCE: runner === "codex" ? open("T1_ASSURANCE", "the Codex Critic lane and its assurance") : FUNCTIONAL_EQUIVALENT_ASSURANCE,
+     // The base cap follows the path count (PO decision 2026-11-10), never above the working cap of the shipped Critic definition; without a count the template default stays.
+     TOOL_BUDGET: paths === null ? "≤30 tool uses" : `≤${criticToolBudget(paths.length)} tool uses`,
+     PROJECT_NAME: projectName,
+@@ -250,7 +257,8 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
+ 
+ // C30D-G3: the fill step. A generated Claude Critic briefing holds `<FILL NAME: hint>` slots; this turns it into the FINAL file a pointer prompt names.
+ // Only a closed table of slots takes a value, and every value is a fixed-vocabulary token (never prose); the bytes outside the slots are copied unchanged.
+-// A slot of another carrier (Codex T1_ASSURANCE) is refused: that carrier hands over the full text. The Antigravity envelope's MODEL row has its own branch below (C70-E).
++// The Codex T1_ASSURANCE slot is refused on the pointer route (no `carrier`): that carrier hands over the full text. `carrier: "codex"` (C70-M, critic-round prepare) takes it from
++// the closed CODEX_T1_ASSURANCE_BY_ADAPTER table only. The Antigravity envelope's MODEL row has its own branch below (C70-E).
+ const FILL_SLOT = /<FILL ([A-Z0-9_]+): [^>\n]*>/gu;
+ const FILL_EFFORTS = Object.freeze(["low", "medium", "high", "xhigh", "max"]);
+ export const CRITIC_FILL_VOCABULARY = Object.freeze({
+@@ -268,7 +276,7 @@ const AGY_FILL_VOCABULARY = Object.freeze({ MODEL: CRITIC_FILL_VOCABULARY.MODEL_
+  * CriticBriefingError: CBB-FILL-SHAPE, CBB-FILL-UNSUPPORTED-SLOT, CBB-FILL-UNKNOWN-SLOT, CBB-FILL-OPEN-SLOT, CBB-FILL-VALUE.
+  * A stamped Antigravity envelope is filled through its own branch and returns `{ text, body: text, slots, carrier: "antigravity" }`.
+  */
+-export function fillCriticBriefing({ text, values }) {
++export function fillCriticBriefing({ text, values, carrier = null }) {
+   if (typeof text !== "string" || /pipeline-(?:critic-)?briefing-generator:/u.test(text) || /\{\{/u.test(text)) {
+     refuse("CBB-FILL-SHAPE", "the draft is not an unfilled generated Critic briefing (it is empty, already carries a generator marker, or holds a template placeholder)");
+   }
+@@ -286,7 +294,10 @@ export function fillCriticBriefing({ text, values }) {
+     if (!verifyAgyCriticEnvelope(filled).ok) refuse("CBB-FILL-SHAPE", "the filled envelope no longer verifies against its generator stamp");
+     return { text: filled, body: filled, slots, carrier: "antigravity" };
+   }
+-  const unsupported = slots.filter((name) => !Object.hasOwn(CRITIC_FILL_VOCABULARY, name));
++  const vocabulary = carrier === "codex"
++    ? { ...CRITIC_FILL_VOCABULARY, T1_ASSURANCE: (value) => Object.values(CODEX_T1_ASSURANCE_BY_ADAPTER).includes(value) }
++    : CRITIC_FILL_VOCABULARY;
++  const unsupported = slots.filter((name) => !Object.hasOwn(vocabulary, name));
+   if (unsupported.length > 0) refuse("CBB-FILL-UNSUPPORTED-SLOT", `the draft has slot(s) ${unsupported.join(", ")} that the pointer route does not fill: the Antigravity and Codex carriers still carry the full briefing text`);
+   if (/<FILL\b/u.test(text.replace(FILL_SLOT, ""))) refuse("CBB-FILL-SHAPE", "the draft holds a <FILL ...> slot of an unknown shape");
+   const missingMarkers = FILL_BODY_MARKERS.filter((marker) => !text.includes(marker));
+@@ -294,7 +305,7 @@ export function fillCriticBriefing({ text, values }) {
+   for (const name of values.keys()) if (!slots.includes(name)) refuse("CBB-FILL-UNKNOWN-SLOT", `${name} is not a slot of this draft (its slots: ${slots.join(", ") || "none"}); a value that belongs to no slot is never placed anywhere`);
+   for (const name of slots) {
+     if (!values.has(name)) refuse("CBB-FILL-OPEN-SLOT", `slot ${name} has no value; pass --fill ${name}=<value> for every slot (${slots.join(", ")})`);
+-    if (!CRITIC_FILL_VOCABULARY[name](values.get(name))) refuse("CBB-FILL-VALUE", `the value for ${name} is outside its fixed vocabulary (${name === "EFFORT" ? FILL_EFFORTS.join(", ") : "one token of letters, digits, dot, underscore and hyphen, never the word inherit"})`);
++    if (!vocabulary[name](values.get(name))) refuse("CBB-FILL-VALUE", `the value for ${name} is outside its fixed vocabulary (${name === "EFFORT" ? FILL_EFFORTS.join(", ") : name === "T1_ASSURANCE" ? "a value of CODEX_T1_ASSURANCE_BY_ADAPTER" : "one token of letters, digits, dot, underscore and hyphen, never the word inherit"})`);
+   }
+   // C34 (peer report 2026-11-21): the MP-07 rationale names the effort of the registered Critic route; an EFFORT slot filled with another
+   // value makes the briefing contradict itself, every Critic reports it as a briefing violation, and the merge refuses its pass. Refused here.
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+index 0740508b5..eb2e33588 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+@@ -440,3 +440,34 @@ test("C70-E G4: the Antigravity envelope's MODEL slot takes a concrete model id
+     assert.throws(() => fillCriticBriefing({ text: briefing(root), values: new Map([["MODEL", "gemini-4-argon"]]) }), { code: "CBB-FILL-UNKNOWN-SLOT" });
+   });
+ });
++
++test("C70-M the Codex carrier fills T1_ASSURANCE from the closed adapter table only; the pointer route and any other value stay refused", async () => {
++  const { fillCriticBriefing, CODEX_T1_ASSURANCE_BY_ADAPTER } = await import("./critic-briefing-build.mjs");
++  const { verifyCriticBriefing } = await import("./briefing-file-reference.mjs");
++  withRoot("# Spec\n", (root) => {
++    const draft = briefing(root, { runner: "codex" });
++    assert.match(draft, /<FILL T1_ASSURANCE: /u, "a Codex draft carries the open slot");
++    const assurance = CODEX_T1_ASSURANCE_BY_ADAPTER["session-functional-equivalent"];
++    assert.equal(typeof assurance, "string", "the adapter the Codex launch defaults to has an assurance");
++    assert.match(assurance, /OS isolation not asserted/u, "never a stronger word than the route proves");
++    const values = (extra = {}) => new Map(Object.entries({ MODEL_ID: "gpt-5.5", EFFORT: "high", T1_ASSURANCE: assurance, ...extra }));
++    const filled = fillCriticBriefing({ text: draft, values: values(), carrier: "codex" });
++    assert.deepEqual(filled.slots, ["MODEL_ID", "EFFORT", "T1_ASSURANCE"]);
++    assert.equal(filled.text.includes("<FILL"), false, "no slot is left open");
++    assert.ok(filled.body.includes(`T1 isolation/assurance: ${assurance}`), "the value sits in its template row");
++    assert.deepEqual(verifyCriticBriefing(filled.text).ok, true, "the filled file is stamped like the Claude one");
++    // only the three slots changed
++    const others = (text) => text.split("\n").filter((line) => !/MODEL_ID|EFFORT|T1_ASSURANCE|GPT|gpt-5\.5|T1 isolation|<!-- pipeline-critic/iu.test(line));
++    assert.deepEqual(others(filled.body), others(draft).filter((line) => !/<FILL/u.test(line)));
++    // the pointer route (no carrier) keeps refusing the slot; so does a Claude-only carrier value
++    assert.throws(() => fillCriticBriefing({ text: draft, values: values() }), { code: "CBB-FILL-UNSUPPORTED-SLOT" });
++    // a value outside the closed table, a missing value and a value for a slot the draft lacks
++    for (const bad of ["runner-native", "OS-isolated sandbox", "", "inherit", `${assurance}\n## Phase C`, "strong"]) {
++      assert.throws(() => fillCriticBriefing({ text: draft, values: values({ T1_ASSURANCE: bad }), carrier: "codex" }), { code: "CBB-FILL-VALUE" }, JSON.stringify(bad));
++    }
++    const open = values(); open.delete("T1_ASSURANCE");
++    assert.throws(() => fillCriticBriefing({ text: draft, values: open, carrier: "codex" }), { code: "CBB-FILL-OPEN-SLOT" });
++    assert.throws(() => fillCriticBriefing({ text: briefing(root), values: values(), carrier: "codex" }), { code: "CBB-FILL-UNKNOWN-SLOT" }, "a Claude draft has no such slot");
++    assert.equal(Object.isFrozen(CODEX_T1_ASSURANCE_BY_ADAPTER), true);
++  });
++});
+diff --git a/plugins/pipeline-core/scripts/critic-round-cli.mjs b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+index ca48d7c61..30b142908 100644
+--- a/plugins/pipeline-core/scripts/critic-round-cli.mjs
++++ b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+@@ -11,7 +11,7 @@
+ import * as nodeFs from "node:fs";
+ import { dirname, join, posix, relative, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+-import { CRITIC_FILL_VOCABULARY } from "../lib/critic-briefing-build.mjs";
++import { CODEX_T1_ASSURANCE_BY_ADAPTER, CRITIC_FILL_VOCABULARY, fillCriticBriefing } from "../lib/critic-briefing-build.mjs";
+ import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
+ import { admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, readRoundState, writeRoundState } from "../lib/critic-round.mjs";
+ import { SAFE_ID, admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
+@@ -71,6 +71,13 @@ export function prepareCriticRound(options, deps, host) {
+   const folderPath = posix.dirname(next.briefings[0].path);
+   const folder = posix.basename(folderPath);
+   // Fill every briefing slot BEFORE anything is admitted: an admitted packet without a dispatchable Critic would be stuck.
++  const defaults = next.codexCriticLaunch?.admitRequestDefaults ?? null;
++  // C70-M: the Codex T1 assurance comes from the route's adapter (the flag, else the launch default) through the closed table of the briefing builder; no source is a typed refusal before any file is written.
++  const adapter = options.adapter ?? defaults?.route?.adapter;
++  const assurance = Object.hasOwn(CODEX_T1_ASSURANCE_BY_ADAPTER, adapter) ? CODEX_T1_ASSURANCE_BY_ADAPTER[adapter] : null;
++  if (runner === "codex" && assurance === null) {
++    return refuse(host, "briefing", "prepare", "PREP-ROUND-NO-T1-ASSURANCE", `no T1 assurance is known for the Codex route adapter ${JSON.stringify(adapter ?? null)}; the briefing's T1_ASSURANCE slot is never guessed`, `omit --adapter (the launch default is ${Object.keys(CODEX_T1_ASSURANCE_BY_ADAPTER).join(", ")}) or pass an adapter with a recorded assurance`);
++  }
+   const spawn = [];
+   for (const [index, file] of next.briefings.entries()) {
+     if (runner === "claude") {
+@@ -85,12 +92,22 @@ export function prepareCriticRound(options, deps, host) {
+       (deps.writeFile ?? nodeFs.writeFileSync)(target, `${JSON.stringify(native.request, null, 2)}\n`, "utf8");
+       spawn.push({ entryId: file.entryId, tool: "invoke_subagent", requestPath: native.suggestedRequestPath, prepareCommand: [process.execPath, join(HERE, "antigravity-native-dispatch-prepare.mjs"), "prepare", "--root", root, "--request", native.suggestedRequestPath] });
+     } else {
+-      spawn.push({ entryId: file.entryId, tool: "spawn_agent", agent_type: options.agentType, fork_turns: "none", briefing: file.path, placeholders: file.placeholders });
++      // C70-M: the Codex draft's three slots are filled here, like the Claude ones; the spawn instruction names the filled file and no slot. The file is the full briefing the
++      // spawn_agent call carries; the draft the admit step lists stays untouched.
++      let text;
++      try { text = String(fs.readFileSync(resolve(root, file.path), "utf8")); } catch (error) { return refuse(host, "briefing", "prepare", "PREP-ROUND-NO-DRAFT", `the draft ${file.path} cannot be read (${error?.code ?? "error"})`, "run the identical command again; it writes the draft"); }
++      let filled;
++      try { filled = fillCriticBriefing({ text, carrier: "codex", values: new Map([["MODEL_ID", options.modelId], ["EFFORT", options.effort], ["T1_ASSURANCE", assurance]]) }); } catch (error) {
++        return refuse(host, "fill", "prepare", String(error?.code ?? "PREP-FILL-FAILED"), String(error?.message ?? error), "fix the named value and run the identical command again; never edit the draft by hand");
++      }
++      const finalPath = file.path.replace(/\.briefing\.md$/u, ".final.md");
++      fs.mkdirSync(dirname(resolve(root, finalPath)), { recursive: true });
++      fs.writeFileSync(resolve(root, finalPath), filled.text, "utf8");
++      spawn.push({ entryId: file.entryId, tool: "spawn_agent", agent_type: options.agentType, fork_turns: "none", briefing: finalPath, placeholders: [] });
+     }
+   }
+   const requestTarget = resolve(root, next.requestPath);
+   const request = JSON.parse(String((deps.readFile ?? nodeFs.readFileSync)(requestTarget, "utf8")));
+-  const defaults = next.codexCriticLaunch?.admitRequestDefaults ?? null;
+   const sessionId = [defaults?.sessionId, `${options.sessionLabel ?? "critic"}-${String(request.packetId).slice(0, 8)}`].find((candidate) => typeof candidate === "string" && SAFE_ID.test(candidate));
+   setIfOpen(request, "sessionId", sessionId);
+   setIfOpen(request, "verdictPath", defaults?.verdictPath ?? `${folderPath}/verdict.json`);
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index 7fc2dd7a7..8faad2f9b 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -1100,16 +1100,50 @@ test("C70-K critic-round prepare reuses the existing critic preparation unchange
+   assert.deepEqual(result.rerun.argv.slice(-4), ["--", "node", "--test", "x.test.mjs"]);
+ });
+ 
+-test("C70-K critic-round prepare on Codex: the route defaults come from the existing helper, the agent type is explicit, the open briefing slots stay named and no message is printed", () => {
+-  const { result, request, admitted } = kPrepare(["--model-id", "gpt-5.5", "--effort", "high", "--agent-type", "critic"], { runner: "codex" });
++test("C70-K critic-round prepare on Codex: the route defaults come from the existing helper, the agent type is explicit and no message is printed", () => {
++  const { result, request, admitted } = kPrepare(["--model-id", "gpt-5.5", "--effort", "max", "--agent-type", "critic"], { runner: "codex" });
+   assert.equal(result.status, "ready", JSON.stringify(result.stop ?? null));
+   assert.equal(admitted.length, 1);
+-  assert.deepEqual(request().route, { routeId: "session-critic", runner: "codex", adapter: "session-functional-equivalent", provider: "openai", modelTier: "gpt-5.5", effortTier: "high" });
++  assert.deepEqual(request().route, { routeId: "session-critic", runner: "codex", adapter: "session-functional-equivalent", provider: "openai", modelTier: "gpt-5.5", effortTier: "max" });
+   assert.equal(request().sessionId, "thread_1", "the Codex session id of the environment, as the helper sanitises it");
+   assert.equal(request().verdictPath, `${K_FOLDER}/verdict.json`);
+   assert.deepEqual(result.next.spawn.map((entry) => Object.keys(entry).sort()), [["agent_type", "briefing", "entryId", "fork_turns", "placeholders", "tool"]]);
+   assert.deepEqual([result.next.spawn[0].tool, result.next.spawn[0].agent_type, result.next.spawn[0].fork_turns], ["spawn_agent", "critic", "none"]);
+-  assert.deepEqual(result.next.spawn[0].placeholders, ["MODEL_ID", "EFFORT", "T1_ASSURANCE"]);
++  assert.deepEqual(result.next.spawn[0].placeholders, [], "C70-M: the three slots the Codex draft held are filled, none stays named");
++});
++
++const M_CODEX = ["--model-id", "gpt-5.5", "--effort", "max", "--agent-type", "critic"];
++const M_ASSURANCE = "functional-equivalent-read-only; OS isolation not asserted";
++
++test("C70-M critic-round prepare on Codex fills MODEL_ID, EFFORT and T1_ASSURANCE: the final briefing has no unfilled slot, the spawn instruction names that file and no slot, and the draft stays as it was", () => {
++  const { result, memory, admitted } = kPrepare(M_CODEX, { runner: "codex" });
++  assert.equal(result.status, "ready", JSON.stringify(result.stop ?? null));
++  assert.equal(admitted.length, 1);
++  const draft = memory.at(`${K_FOLDER}/critic.briefing.md`), final = memory.at(`${K_FOLDER}/critic.final.md`);
++  assert.match(draft, /<FILL T1_ASSURANCE: /u, "the draft the admit step lists is untouched");
++  assert.doesNotMatch(final, /<FILL/u, "no unfilled slot in the written briefing");
++  assert.ok(final.includes(`T1 isolation/assurance: ${M_ASSURANCE}`), "the assurance is the one the route defaults prove, never a stronger word");
++  assert.ok(final.includes("gpt-5.5"), "the model id flag is in the briefing");
++  const mismatch = kPrepare(["--model-id", "gpt-5.5", "--effort", "high", "--agent-type", "critic"], { runner: "codex" });
++  assert.deepEqual([mismatch.result.stop.step, mismatch.result.stop.code], ["fill", "CBB-FILL-EFFORT-MISMATCH"], "the effort must match the briefing's own MP-07 rationale, as on Claude");
++  assert.deepEqual(mismatch.admitted, []);
++  const [entry] = result.next.spawn;
++  assert.deepEqual(Object.keys(entry).sort(), ["agent_type", "briefing", "entryId", "fork_turns", "placeholders", "tool"]);
++  assert.equal(entry.briefing, `${K_FOLDER}/critic.final.md`, "the instruction names the filled file");
++  assert.deepEqual(entry.placeholders, []);
++  assert.equal(JSON.stringify(result.next).includes("T1_ASSURANCE"), false, "no slot is named anywhere in the instruction");
++  assert.deepEqual(kPrepare(M_CODEX, { runner: "codex", memory }).result.next.spawn, result.next.spawn, "a re-run prints the same instruction");
++});
++
++test("C70-M critic-round prepare on Codex refuses with a typed code, before any file or admission, when no assurance source exists for the route's adapter", () => {
++  const { result, memory, admitted, steps } = kPrepare([...M_CODEX, "--adapter", "unknown-adapter"], { runner: "codex" });
++  assert.equal(result.status, "stopped");
++  assert.deepEqual([result.stop.step, result.stop.code], ["briefing", "PREP-ROUND-NO-T1-ASSURANCE"]);
++  assert.match(result.stop.reason, /unknown-adapter/u);
++  assert.deepEqual(admitted, [], "nothing admitted");
++  assert.equal(memory.at(`${K_FOLDER}/critic.final.md`), undefined, "no briefing written");
++  assert.equal(memory.at(`${K_FOLDER}/round.json`), undefined, "no round recorded");
++  assert.ok(steps.calls.length > 0, "the refusal came after the preparation, which is unchanged");
+ });
+ 
+ test("C70-K critic-round prepare on Antigravity: the model row of the native request is filled, the request file is written for the prepare step and printed as the spawn instruction", () => {
