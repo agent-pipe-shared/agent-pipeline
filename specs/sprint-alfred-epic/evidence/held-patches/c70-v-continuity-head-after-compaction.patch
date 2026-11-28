@@ -1,0 +1,306 @@
+diff --git a/plugins/pipeline-core/hooks/post-compact-reground.mjs b/plugins/pipeline-core/hooks/post-compact-reground.mjs
+index e0578c223..53c89503a 100644
+--- a/plugins/pipeline-core/hooks/post-compact-reground.mjs
++++ b/plugins/pipeline-core/hooks/post-compact-reground.mjs
+@@ -52,7 +52,7 @@ const FANOUT_SLICE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+  * resolution of hooks/stop-fanout.mjs (its helpers are not exported): env `PIPELINE_FANOUT_CONFIG`
+  * JSON with `queuePath` (relative to rootDir). Never writes; any fault yields null (fail open).
+  */
+-function buildFanoutSummaryLine(input, rootDir, env) {
++function buildFanoutSummary(input, rootDir, env) {
+   try {
+     const rawConfig = env?.PIPELINE_FANOUT_CONFIG;
+     if (typeof rawConfig !== "string" || rawConfig === "" || !rootDir) return null;
+@@ -90,7 +90,8 @@ function buildFanoutSummaryLine(input, rootDir, env) {
+     const target = resolveFanoutConfig(governorConfig).effectiveTarget;
+     const free = Math.max(0, target - derived.live.length);
+     if (![derived.ready.length, derived.live.length, target].every(Number.isSafeInteger)) return null;
+-    return `Fan-out: ${derived.ready.length} ready, ${derived.live.length} live, ${free} free of target ${target}.`;
++    const liveIds = derived.live.map((entry) => entry?.sliceId).filter((id) => typeof id === "string" && FANOUT_SLICE_ID.test(id));
++    return { line: `Fan-out: ${derived.ready.length} ready, ${derived.live.length} live, ${free} free of target ${target}.`, liveIds };
+   } catch {
+     return null;
+   }
+@@ -410,8 +411,13 @@ export function decideOutput(input, state, { rootDir = null, env = process.env }
+   const baseMessage = buildRegroundMessage(bounded.value, {
+     stateNarrative, handoverStale: stateNarrative ? publicHandoverIsStale(state, rootDir) : false,
+   });
+-  const fanoutLine = projection.runtime === null ? null : buildFanoutSummaryLine(input, rootDir, env);
+-  let message = fanoutLine === null ? baseMessage : `${baseMessage}\n${fanoutLine}`;
++  const fanout = projection.runtime === null ? null : buildFanoutSummary(input, rootDir, env);
++  let message = fanout === null ? baseMessage : `${baseMessage}\n${fanout.line}`;
++  // C70-V (X8): beside a stale planning head the running slices are named; counts alone left the work in progress nowhere in the message.
++  if (fanout !== null && fanout.liveIds.length > 0 && projection.queueHeadStatus?.status === "lagging") {
++    const shown = fanout.liveIds.slice(0, 10).join(", ");
++    message += `\nLive slices: ${shown}${fanout.liveIds.length > 10 ? ", ..." : ""} (running implementation work; the queue head above is a stale planning entry, not the next action).`;
++  }
+   if(rootDir){
+     const governed=resolveGovernedItemQueue({root:rootDir});
+     if(governed.status==='refused')message+=`\nItem delivery: ${governed.code}; productive admission remains refused until governed recovery.`;
+diff --git a/plugins/pipeline-core/hooks/post-compact-reground.test.mjs b/plugins/pipeline-core/hooks/post-compact-reground.test.mjs
+index 3a9a3ac0e..509ec677b 100644
+--- a/plugins/pipeline-core/hooks/post-compact-reground.test.mjs
++++ b/plugins/pipeline-core/hooks/post-compact-reground.test.mjs
+@@ -567,6 +567,59 @@ check("C33-FR4: an Elephant session (no agent identity keys) keeps the Coordinat
+   }
+ });
+ 
++// C70-V (X8): design head consumed, implementation running, then the compact. The real hook on a real state file must label the planning head and must not offer it as the next action.
++check("X8: the real compact CLI after the design head was consumed and implementation runs labels the stale head and offers no continuation from it", () => {
++  const root = freshRoot("cli-x8");
++  const path = join(root, ".claude", "pipeline-state.json");
++  const stale = { packageId: "kickoff-promotion", actionId: "promote-kickoff", nextAction: "dispatch" };
++  const raw = `${JSON.stringify(outer({ queueHead: queueHead(stale) }), null, 2)}\n`;
++  writeFileSync(path, raw);
++  const result = runCli(root, JSON.stringify({ source: "compact" }));
++  assert.equal(result.status, 0, result.stderr);
++  const message = JSON.parse(result.stdout).systemMessage;
++  assert.match(message, /QUEUE-HEAD-LAGGING feature="phase26-test" phase="implementation" head="kickoff-promotion\/promote-kickoff"/);
++  assert.doesNotMatch(message, /CONTINUATION feature=/);
++  assert.equal(readFileSync(path, "utf8"), raw, "the hook never rewrites the state");
++});
++
++// The fixture the reported symptom needs: the design head is consumed and an implementation slice is dispatched and running (a slice queue with an in-progress dispatch record).
++// The message used to label the head and print only fan-out counts, so the work in progress was not named anywhere in it.
++check("X8: with a lagging planning head and an implementation slice running, the re-grounding names the live slice", () => {
++  const root = freshRoot("x8-live");
++  const common = join(root, "common");
++  mkdirSync(common);
++  mkdirSync(join(root, "evidence"));
++  const slice = (id) => ({ id, title: `title of ${id}`, state: "ready", dependsOn: [], writeScope: [`lib/${id.toLowerCase()}.mjs`], tier: "implementor", commitMode: "diff-only", loadClass: "light", briefing: { ref: `specs/unit/briefings/${id}.md` } });
++  writeFileSync(join(root, "queue.json"), JSON.stringify({ schema: "pipeline.slice-queue.v1", feature: "unit", defaults: { commitMode: "diff-only", tier: "implementor" }, monoliths: [], slices: [slice("IMPL1"), slice("IMPL2")] }));
++  writeFileSync(join(root, "evidence", "dispatch-record-IMPL1.json"), JSON.stringify({ taskId: "IMPL1", outcome: "in-progress" }));
++  const env = { PIPELINE_FANOUT_CONFIG: JSON.stringify({ queuePath: "queue.json", commonDir: common }) };
++  const stale = { packageId: "initial-planning", actionId: "review-goal", nextAction: "review" };
++  const input = { source: "compact", session_id: "x8-session" };
++  const output = decideOutput(input, outer({ queueHead: queueHead(stale) }), { rootDir: root, env });
++  const lines = output.payload.systemMessage.split("\n");
++  assert.ok(lines.some((line) => line.startsWith("QUEUE-HEAD-LAGGING ")), "the stale head is labelled");
++  assert.ok(lines.some((line) => /^Fan-out: 1 ready, 1 live,/u.test(line)), "the fan-out counts stay as they were");
++  const named = lines.filter((line) => line.startsWith("Live slices: "));
++  assert.equal(named.length, 1, "exactly one line names the running work");
++  assert.match(named[0], /^Live slices: IMPL1 \(/u);
++  assert.doesNotMatch(named[0], /IMPL2/u, "a ready slice is not live work");
++  // A current head keeps the unchanged output: no extra line.
++  const current = decideOutput(input, outer(), { rootDir: root, env });
++  assert.equal(current.payload.systemMessage.split("\n").some((line) => line.startsWith("Live slices: ")), false);
++  // No live slice: no extra line, the label alone stays.
++  rmSync(join(root, "evidence", "dispatch-record-IMPL1.json"));
++  const idle = decideOutput(input, outer({ queueHead: queueHead(stale) }), { rootDir: root, env });
++  assert.equal(idle.payload.systemMessage.split("\n").some((line) => line.startsWith("Live slices: ")), false);
++});
++
++check("X8: a planning head that carries a live dispatch is that dispatch's own head and stays current (the label is for heads nothing runs under)", () => {
++  const live = identity({ packageId: "initial-planning", actionId: "review-goal", queueRevision: 4 });
++  const projection = resolveRegroundProjection(outer({ queueHead: queueHead({ packageId: "initial-planning", actionId: "review-goal", nextAction: "poll", dispatch: live }) }));
++  assert.equal(projection.code, "PCR-READY");
++  assert.deepEqual(projection.queueHeadStatus, { status: "current" });
++  assert.equal(projection.queueHead.dispatch.dispatchId, "dispatch-p1-04", "the projection names the live dispatch");
++});
++
+ afterTests(() => {
+ for (const root of ROOTS) rmSync(root, { recursive: true, force: true });
+ process.stdout.write(`${passed} post-compact reground tests passed\n`);
+diff --git a/plugins/pipeline-core/lib/continuity-status.mjs b/plugins/pipeline-core/lib/continuity-status.mjs
+index ac0158869..4c65ee307 100644
+--- a/plugins/pipeline-core/lib/continuity-status.mjs
++++ b/plugins/pipeline-core/lib/continuity-status.mjs
+@@ -8,7 +8,7 @@
+  * `pipeline-state.mjs` remains the only writer for the enclosing state and
+  * `validateContinuityState` remains the only continuity-shape authority.
+  */
+-import { validateContinuityState } from "./continuity-state.mjs";
++import { queueHeadLag, validateContinuityState } from "./continuity-state.mjs";
+ import { projectGateEstimate } from "./gate-estimate.mjs";
+ 
+ const HOST_NO_BACKGROUND_RESUME = Object.freeze({
+@@ -182,7 +182,10 @@ export function projectContinuityStatus(state, { hostSupportsBackground = false,
+   const nextAction = continuity.blocker === null
+     ? { state: "known", value: continuity.queueHead.nextAction }
+     : { state: "blocked", value: null };
+-  return status({
++  // C70-V (X8): the same lag rule the post-compact hook applies (C28). A planning-entry head left behind after design is NAMED here, beside the
++  // unchanged `nextAction` shape (its consumers read only the known and blocked states); the key is absent for a current head, so no other projection changes.
++  const lag = continuity.blocker === null ? queueHeadLag(continuity, active.value.phase) : null;
++  const result = status({
+     stateStatus: "ok",
+     lifecycle: "active",
+     code: "CS-STATUS-ACTIVE",
+@@ -193,6 +196,7 @@ export function projectContinuityStatus(state, { hostSupportsBackground = false,
+     resume: projectedResume(continuity, hostSupportsBackground),
+     eta,
+   });
++  return lag === null ? result : { ...result, queueHeadStatus: { status: "lagging", head: `${lag.packageId}/${lag.actionId}`, phase: lag.phase } };
+ }
+ 
+ /** Project a `readState()` result while preserving an absent/malformed source distinction. */
+diff --git a/plugins/pipeline-core/lib/continuity-status.test.mjs b/plugins/pipeline-core/lib/continuity-status.test.mjs
+index 2b1502d95..62ee69b71 100644
+--- a/plugins/pipeline-core/lib/continuity-status.test.mjs
++++ b/plugins/pipeline-core/lib/continuity-status.test.mjs
+@@ -112,6 +112,30 @@ check("valid continuity projects revision and next action but host-without-backg
+   assert.equal(JSON.stringify(input), before, "projection must leave continuity byte-equivalent");
+ });
+ 
++// C70-V (X8): the post-compact hook already labels a planning-entry head that was never advanced after design as lagging (C28); the status projection
++// printed the same head with no label at all, so one stale queue head read as the next action in one surface and as a label in the other.
++// The `nextAction` shape stays (its consumer reads only the known and blocked states); the label rides beside it and is absent for a current head.
++check("a planning-entry head after design is labelled lagging in the status projection (X8); design and a working package carry no label", () => {
++  const planning = { packageId: "initial-planning", actionId: "review-goal", nextAction: "review", productRetryCount: 0, environmentRerouteCount: 0, dispatch: null };
++  const lagging = projectContinuityStatus(state({ continuity: continuity({ queueHead: planning }) }));
++  assert.equal(lagging.code, "CS-STATUS-ACTIVE");
++  assert.deepEqual(lagging.queueHeadStatus, { status: "lagging", head: "initial-planning/review-goal", phase: "implementation" });
++  assert.deepEqual(lagging.nextAction, { state: "known", value: "review" }, "the nextAction shape its consumers read is unchanged");
++  const design = projectContinuityStatus(state({
++    activeFeature: { id: FEATURE, planPath: "specs/plan.md", phase: "design" },
++    continuity: continuity({ queueHead: planning }),
++  }));
++  assert.equal(Object.hasOwn(design, "queueHeadStatus"), false);
++  const working = projectContinuityStatus(state({ continuity: continuity({ queueHead: { ...planning, packageId: "P1", actionId: "implement" } }) }));
++  assert.equal(Object.hasOwn(working, "queueHeadStatus"), false, "a working package head is the next action");
++  const kickoff = projectContinuityStatus(state({ continuity: continuity({ queueHead: { ...planning, packageId: "kickoff-promotion", actionId: "promote", nextAction: "dispatch" } }) }));
++  assert.deepEqual(kickoff.queueHeadStatus, { status: "lagging", head: "kickoff-promotion/promote", phase: "implementation" });
++  const before = JSON.stringify(state({ continuity: continuity({ queueHead: planning }) }));
++  const input = state({ continuity: continuity({ queueHead: planning }) });
++  projectContinuityStatus(input);
++  assert.equal(JSON.stringify(input), before, "the label never rewrites the persisted state");
++});
++
+ check("an evidenced background-capable host retains the sanctioned resume mode", () => {
+   const result = projectContinuityStatus(state({ continuity: continuity() }), { hostSupportsBackground: true });
+   assert.deepEqual(result.resume, { mode: "immediate", reasonCode: "active-turn" });
+diff --git a/plugins/pipeline-core/scripts/slice-queue.mjs b/plugins/pipeline-core/scripts/slice-queue.mjs
+index 597b1981a..1e959c4f2 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.mjs
+@@ -105,6 +105,28 @@ const VERBS = {
+   report: { positional: 0, flags: [...COMMON, ...LEDGER, "evidence-dir", "stale-after-minutes"], repeatable: [] },
+ };
+ 
++// C70-V (X9): a dispatch step that lacked the slice id was answered with a bare positional count. Every verb that takes slice ids names the missing one
++// by its placeholder and prints the working command; the usage line is the one the help text already teaches.
++const POSITIONAL_NAMES = {
++  defer: ["<id>"], hold: ["<id>"], cancel: ["<id>"], reap: ["<id>"], finish: ["<id>"], depend: ["<id>", "<depends-on-id>"],
++};
++const VERB_USAGE = {
++  defer: 'defer <id> --reason "<why>"',
++  hold: 'hold <id> (--po-question "<question>" | --external-reason "<why>")',
++  depend: "depend <id> <depends-on-id>",
++  cancel: 'cancel <id> --reason "<why>" --class <class> [--started]',
++  reap: 'reap <id> --session <session> --reason "<why>"',
++  finish: "finish <id> --session <session> [--how <how>]",
++};
++function positionalUsage(verb, spec, got) {
++  const names = POSITIONAL_NAMES[verb];
++  if (names === undefined) return usage(`${verb}: expected ${spec.positional} positional argument(s), got ${got}`);
++  const message = got < names.length
++    ? `${verb}: the slice id ${names[got]} is missing (expected ${names.length} slice id(s): ${names.join(" ")}; got ${got})`
++    : `${verb}: expected ${names.length} slice id(s) (${names.join(" ")}), got ${got}`;
++  return new CliError("SQ-USAGE", EXIT.USAGE, message, { repair: `node <plugin-root>/scripts/slice-queue.mjs ${VERB_USAGE[verb]} --queue <path>` });
++}
++
+ export function parseArguments(argv) {
+   const [verb, ...rest] = argv;
+   if (typeof verb !== "string" || !Object.hasOwn(VERBS, verb)) throw usage(`verb must be one of ${Object.keys(VERBS).join("|")}`);
+@@ -149,7 +171,7 @@ export function parseArguments(argv) {
+     invocationRoot = requested;
+     if (flags.queue !== undefined) flags.queue = resolve(requested, flags.queue);
+   }
+-  if (positional.length !== spec.positional) throw usage(`${verb}: expected ${spec.positional} positional argument(s), got ${positional.length}`);
++  if (positional.length !== spec.positional) throw positionalUsage(verb, spec, positional.length);
+   if(verb!=="pause"&&flags.queue===undefined){const governed=resolveGovernedItemQueue({root:queueRoot()});if(governed.status==='required')flags.queue=governed.workingPath;else if(governed.status==='refused'&&governed.code==='SQ-AUTHORITY-UNAVAILABLE')throw usage(`${verb}: --queue <path> is required: no governed course is resolvable from this directory (${governed.code}); repair: pass --queue <path>, or run from the repository root`);else if(governed.status==='refused')throw new CliError(governed.code,EXIT.INVALID,governed.repair??'Governed queue unavailable.');else throw usage(`${verb}: --queue <path> is required without an approved governed course`);}
+   return { verb, positional, flags };
+ }
+@@ -183,13 +205,14 @@ function readGovernedSource(target) {
+   catch (error) { if (error?.code === "ENOENT") return null; throw error; }
+ }
+ const CONFLICT_REPAIR = "the handover copy and the working copy both changed and the working copy wins: run push-prepare to export the working copy, or node <plugin-root>/scripts/slice-queue.mjs import --take-handover to take the handover copy instead";
++const ABSENT_QUEUE_REPAIR = "name an existing queue with --queue <path>, or create one with: node <plugin-root>/scripts/slice-queue.mjs add --init-feature <feature> --id <id> --title \"<title>\" --write-scope <path> --queue <path>";
+ function loadRaw(path, { allowAbsent = false } = {}) {
+   const target = governedTargetOf(path);
+   const read = target === null ? null : readGovernedSource(target);
+   const loaded = loadSliceQueue(path, { platform: process.platform, ...(target === null ? {} : { readFile: () => { if (read === null) throw Object.assign(new Error("absent"), { code: "ENOENT" }); return read.bytes.toString("utf8"); } }) });
+   if (loaded.status === "absent") {
+     if (allowAbsent){queuePreimages.set(resolve(path),null);return null;}
+-    throw new CliError("SQ-NOT-FOUND", EXIT.NOT_FOUND, "slice queue file does not exist", { path: displayPath(path) });
++    throw new CliError("SQ-NOT-FOUND", EXIT.NOT_FOUND, "slice queue file does not exist", { path: displayPath(path), ...(target === null ? { repair: ABSENT_QUEUE_REPAIR } : {}) });
+   }
+   queuePreimages.set(resolve(path), target === null ? createHash("sha256").update(readFileSync(path)).digest("hex") : read.sha256);
+   if (target !== null && read !== null) loaded.queueSource = { source: read.source, handoverConflict: read.handoverConflict };
+@@ -243,7 +266,11 @@ function commit(path, mutated, extra, beforeWrite = undefined) {
+ 
+ function findSlice(queue, id) {
+   const found = queue.slices.find((item) => item?.id === id);
+-  if (found === undefined) throw new CliError("SQ-NOT-FOUND", EXIT.NOT_FOUND, `no slice ${String(id).slice(0, 60)} in the queue`, { sliceId: id });
++  if (found === undefined) throw new CliError("SQ-NOT-FOUND", EXIT.NOT_FOUND, `no slice ${String(id).slice(0, 60)} in the queue`, {
++    sliceId: id,
++    knownSliceIds: queue.slices.map((item) => item?.id).filter((known) => typeof known === "string").slice(0, 20),
++    repair: "list the slices with: node <plugin-root>/scripts/slice-queue.mjs next --queue <path>",
++  });
+   return found;
+ }
+ 
+@@ -689,7 +716,7 @@ const HANDLERS = { validate: verbValidate, import: verbImport, next: verbNext, w
+ 
+ /** Runs the CLI; returns `{ exit, output }` (never throws, never writes). */
+ export function runCli(argv) {
+-  let verb = null;
++  let verb = Object.hasOwn(VERBS, argv?.[0]) ? argv[0] : null;
+   try {
+     const parsed = parseArguments(argv);
+     verb = parsed.verb;
+diff --git a/plugins/pipeline-core/scripts/slice-queue.test.mjs b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+index 7ed7eecd5..47d9e8099 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.test.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+@@ -614,7 +614,49 @@ check("wave: the receipt carries serialDepth (longest dependsOn chain over non-t
+   assert.ok(codes(over.json.warnings).includes("SQ-SERIAL-DEPTH"));
+ });
+ 
+-assert.equal(cases.length, 34, "the complete CLI corpus must be registered before execution begins");
++// C70-V (X9): a dispatch step that lacks the slice id was answered with a bare positional count; the missing field, the verb and the working next command must be named.
++check("usage: a verb that needs a slice id and gets none names the missing id, the verb and the working command; nothing is written (X9)", () => {
++  const dir = sandbox();
++  const path = writeQueue(dir, [slice("A", ["a.mjs"])]);
++  const before = readFileSync(path);
++  const flagsOf = { defer: ["--reason", "later"], hold: ["--po-question", "q"], cancel: ["--reason", "x", "--class", "budget"], reap: ["--reason", "x"], finish: [], depend: [] };
++  for (const [verb, flags] of Object.entries(flagsOf)) {
++    const result = cli(dir, [verb, "--queue", REL, ...flags]);
++    assert.equal(result.status, 2, verb);
++    assert.equal(result.json.code, "SQ-USAGE", verb);
++    assert.equal(result.json.verb, verb, `${verb}: the refusal names the verb it refused`);
++    assert.match(result.json.message, /slice id/u, `${verb}: the missing field is named`);
++    assert.match(result.json.message, /<id>/u, `${verb}: the missing field is named as the placeholder`);
++    assert.match(result.json.repair, new RegExp(`slice-queue\\.mjs ${verb} <id>`, "u"), `${verb}: the repair is the working command`);
++  }
++  const depend = cli(dir, ["depend", "A", "--queue", REL]);
++  assert.equal(depend.status, 2);
++  assert.match(depend.json.message, /<depends-on-id>/u, "the second missing positional is named too");
++  assert.match(depend.json.repair, /slice-queue\.mjs depend <id> <depends-on-id>/u);
++  const extra = cli(dir, ["defer", "A", "B", "--queue", REL, "--reason", "x"]);
++  assert.equal(extra.status, 2);
++  assert.match(extra.json.message, /1 slice id/u, "a surplus positional says how many were expected");
++  assert.ok(readFileSync(path).equals(before), "a usage refusal never touches the queue");
++});
++
++check("an absent queue and an unknown slice id each carry the working next command (X9: not a bare missing source)", () => {
++  const dir = sandbox();
++  for (const args of [["next"], ["validate"], ["defer", "A", "--reason", "x"], ["report"]]) {
++    const absent = cli(dir, [args[0], ...args.slice(1), "--queue", REL]);
++    assert.equal(absent.status, 4, args[0]);
++    assert.equal(absent.json.code, "SQ-NOT-FOUND", args[0]);
++    assert.match(absent.json.repair, /slice-queue\.mjs add --init-feature/u, `${args[0]}: the repair creates the queue`);
++    assert.match(absent.json.repair, /--queue <path>/u, `${args[0]}: the repair also names an existing queue`);
++  }
++  writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"])]);
++  const unknown = cli(dir, ["defer", "ZZ", "--queue", REL, "--reason", "x"]);
++  assert.equal(unknown.status, 4);
++  assert.equal(unknown.json.code, "SQ-NOT-FOUND");
++  assert.deepEqual(unknown.json.knownSliceIds, ["A", "B"], "the lookup lists the ids it does know");
++  assert.match(unknown.json.repair, /slice-queue\.mjs next/u, "the repair names the command that lists the slices");
++});
++
++assert.equal(cases.length, 36, "the complete CLI corpus must be registered before execution begins");
+ process.on("exit", () => {
+   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
+ });
