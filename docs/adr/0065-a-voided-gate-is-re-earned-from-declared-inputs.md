@@ -419,3 +419,11 @@ items stay open: this pass supplies the design for parts 3 and 4, while
 implementation, a named membership list, and the fresh measurement remain
 outstanding. Resubmit with the first real measurement of a Tier-B narrowing
 against a live mid-run commit, or by **2026-09-30**, whichever is first.
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+Checked, no change to the supersession record: Decisions 3 and 8 are partially superseded by
+[ADR-0081](0081-boundary-aware-impacted-verify.md), as the header states, and
+[ADR-0122](0122-a-verify-result-is-reused-when-its-product-inputs-are-identical.md) further narrows reuse. One residual
+sentence no longer holds: the Follow-up "Proposed 2026-08-17; a human must accept it before it is cited". The Status
+records the acceptance on 2026-08-17, so the ADR may be cited.

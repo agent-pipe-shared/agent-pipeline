@@ -155,3 +155,11 @@ gap, not that item's full verdict.
 - If Phoenix later wants origin/main's `--human-name`/signer-attribution or
   machine-scoped approval-directory resolution, that is new, separately
   scoped work — not carried by this ADR.
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+Two statements no longer hold. The sentence that this repository's own `0061` "is already taken by
+`0070-local-supervisor-state-authority.md`" was resolved by the renumbering of
+ADR-0069 (ADR numbers are allocated at acceptance): `0061-uniform-human-approval-ceremony.md` is the
+ceremony ADR itself. The Decision that `authorize-critical` "requires the literal token `approve` before OpenSSL is ever
+invoked" no longer holds. The typed approval word no longer exists (C66-SIGNONCE, PO instruction 2026-11-24; [ADR-0064](0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md) Addendum 2026-11-25; `docs/po-human-approval.md`): every command that signs with the passphrase-protected PO key prints the disclosure and leaves the human act to the passphrase.

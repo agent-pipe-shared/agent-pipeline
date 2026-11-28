@@ -313,3 +313,9 @@ acknowledgment that extraction is complete.
 - Revisit `HANDOVER_MAX_BYTES` (12,000) once real rotation cadence across at
   least one full block/feature cycle is observed — it is a reasoned default,
   not a measured one.
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+Two statements no longer hold. Decision 4 and the Follow-up give `HANDOVER_MAX_BYTES = 12,000`; the Follow-up says the
+guard hook "is NOT wired into `hooks.json`" and awaits a signed ceremony. The hard cap is `HANDOVER_MAX_BYTES = 30_000` in `plugins/pipeline-core/lib/handover-rotation.mjs`, not 12,000, and the size-gate hook `plugins/pipeline-core/hooks/guard-handover-size.mjs` is registered in `plugins/pipeline-core/hooks/hooks.json`. The 12,000 figure is kept above as
+history; Decision 5's default follows the same constant, and the "not wired" Follow-up items are closed.

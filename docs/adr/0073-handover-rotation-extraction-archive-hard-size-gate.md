@@ -246,3 +246,13 @@ the hook wiring in particular is a TP-class protected-surface change
 needing its own authorized ceremony). This addendum closes only the
 extraction-completeness and one-time-rotation questions Decision 5/6 left
 open — it does not close this ADR's Follow-up section.
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+Three statements no longer hold: the Consequences sentence that the rotation mechanism "is not built in this repository
+at all yet", Decision 4 ("defaulting to 12,000"), and the Addendum 2026-08-19 sentence that `--execute` "remains an
+unconditionally-refusing stub" with the hook "not wired into `hooks.json`". The mechanism is delivered under
+[ADR-0066](0066-handover-rotation-extraction-archive-hard-size-gate.md) (`plugins/pipeline-core/scripts/handover-rotate.mjs`,
+`plugins/pipeline-core/lib/handover-rotation.mjs`, `plugins/pipeline-core/hooks/guard-handover-size.mjs`), which is the
+authority for it; `handover-rotate.mjs` no longer carries an `--execute` stub. The hard cap is `HANDOVER_MAX_BYTES = 30_000` in `plugins/pipeline-core/lib/handover-rotation.mjs`, not 12,000, and the size-gate hook `plugins/pipeline-core/hooks/guard-handover-size.mjs` is registered in `plugins/pipeline-core/hooks/hooks.json`. The Follow-up items about the build
+and the wiring are closed.

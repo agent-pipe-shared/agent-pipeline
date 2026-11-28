@@ -17,6 +17,8 @@ Specifically: `ruleset-freshness.mjs`'s `selectedChannelTarget`, `pipeline-updat
 channel resolution and the distribution default, `staleness-check.mjs`'s SessionStart observation,
 and `SETUP.md`'s Codex marketplace pin.
 
+**Status note (2026-11-28):** superseded by [ADR-0118](0118-three-update-channels-on-the-published-main-line.md) (three update channels on the published main line).
+
 ## Context
 
 ### What was measured, not assumed
@@ -215,3 +217,10 @@ way to say "not yet".
 - Re-triage `backlog/items/2026-08-27-all-three-runners-should-install-against-the-stable-branch.md`
   to record the mechanism change while preserving its fail-open freshness requirement.
 - Retire `refs/heads/stable` on the remote once the documentation no longer references it.
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+This decision is superseded by [ADR-0118](0118-three-update-channels-on-the-published-main-line.md), whose header states
+"Supersedes: ADR-0078". The channel model described here (`stable` resolves to the highest final tag, `alpha` names its own
+ref, `beta` reserved and inactive) is replaced by the three update channels of ADR-0118; read ADR-0118 for the shipped
+behaviour. This text is kept as the historical record of the 2026-09-01 decision.

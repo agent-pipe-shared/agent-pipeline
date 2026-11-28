@@ -321,3 +321,12 @@ same reasoning.
 
 **Authority.** PO decision and PO-executed edit, 2026-08-16 (`0d3d9bcc`). Recorded by the
 Elephant of the same session; the ADR's own decisions 1-7 are otherwise unchanged.
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+The Correction of 2026-08-16 says the committed trust-anchor set is left **empty**, that the repository-local
+`lib/critical-human-proof-policy.mjs` "does not know v3 at all", and that the PO waits for the next 0.5.5 candidate
+rather than porting it. None of that holds at 0.7.0. `plugins/pipeline-core/lib/critical-human-proof-policy.mjs` reads
+`trustAnchors` and `waivedKinds`, and `project/critical-human-proof.json` is
+`pipeline.critical-human-proof-policy.v3` with one anchor (`keyReference` `local-po-key`) and an empty `waivedKinds`.
+The two "operational consequences" and the 0.5.5 wait are therefore closed.

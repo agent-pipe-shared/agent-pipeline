@@ -160,3 +160,13 @@ and PO decision K5 (2026-10-14,
 - Before then: the three deferred obligations above (`.gitignore` anchoring
   audit, `pipeline-start`/template wiring, Verify gate assertion) each need
   their own dispatch; none is scheduled by this ADR.
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+Two statements no longer hold. Decision 3 ("wiring the pointer into those surfaces is implementation work for a
+follow-up dispatch, not performed here"): the contract is referenced from `harness/session-bootstrap.md` and
+`templates/prompts/goldfish-task.md`. Decision 4 ("No Verify gate exists yet asserting that a tracked file sits only
+in a directory this contract names"): `harness/scripts/check-directory-contract.mjs` now implements the check and its
+test suite is registered in `harness/scripts/verify.mjs` as `check-directory-contract-tests`; the check itself runs as
+a standalone script, as its header states. The full `.gitignore` anchoring audit named in Decision 2 is still not
+performed by this ADR.

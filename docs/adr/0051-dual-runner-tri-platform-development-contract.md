@@ -6,6 +6,8 @@
 
 **Governs:** docs/runner-platform-conformance.md, docs/adr/0067-tri-runner-antigravity-integration.md, plugins/pipeline-core/lib/project-onboarding-v3.mjs, plugins/pipeline-core/lib/project-onboarding-v3.test.mjs, plugins/pipeline-core/scripts/project-onboarding-v3.mjs, plugins/pipeline-core/scripts/onboarding-runner-identity.test.mjs, plugins/pipeline-core/hooks/guard-lifecycle-ready.mjs, plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs, plugins/pipeline-core/hooks/lifecycle-gate-satisfiability.test.mjs, plugins/pipeline-core/hooks/hooks.json, plugins/pipeline-core/hooks/codex-pretool-guard.mjs, plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs, plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs, plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs, plugins/pipeline-core/lib/runner-profiles-v3.mjs, plugins/pipeline-core/lib/runner-profiles-v3.test.mjs, plugins/pipeline-core/config/runner-profiles-v3.json, plugins/pipeline-core/scripts/pipeline-user-v3.schema.json, plugins/pipeline-core/scripts/live-runner-certification.mjs, plugins/pipeline-core/scripts/live-runner-certification.test.mjs, plugins/pipeline-core/lib/windows-private-state.mjs, plugins/pipeline-core/lib/windows-private-state.test.mjs, harness/scripts/verify.mjs, .github/workflows/verify.yml
 
+**Status note (2026-11-28):** the "support" clause is partially superseded by [ADR-0057](0057-runner-platform-support-is-an-implementation-obligation.md), and the third runner (Antigravity) is realized and in scope under [ADR-0067](0067-tri-runner-antigravity-integration.md).
+
 ## Context
 
 This session diagnosed and fixed a concrete defect: a Claude Code bootstrap
@@ -129,3 +131,13 @@ rather than blocking unrelated work.
   scope for commit `7f5ac97` because no concrete Claude Code failure
   evidenced it), and the native-Windows Verify red-suite class from the
   Cyborg-sprint history in `docs/state.md`.
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+Two statements no longer hold: "A third runner, **Antigravity**, is planned but not yet realized ... explicitly **out of
+scope** for this hard requirement until it lands", and the Follow-up trigger "when Antigravity ... is actually
+realized, this ADR is revisited and superseded". Antigravity is a first-class third runner:
+[ADR-0067](0067-tri-runner-antigravity-integration.md) integrates it (`plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs`,
+`plugins/pipeline-core/install-agy.mjs`), so the dual-runner contract applies to all three runners.
+[ADR-0057](0057-runner-platform-support-is-an-implementation-obligation.md) partially supersedes the "support"
+clause; the remainder of this ADR stands.

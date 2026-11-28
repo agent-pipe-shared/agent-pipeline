@@ -37,3 +37,13 @@ Agent-Pipeline formally supports three runners: **Claude Code**, **Codex**, and 
 - All 385+ test suites in `harness/scripts/verify.mjs` pass across all supported runners.
 - The alpha descriptor `antigravity-alpha-adapter.mjs` is retired in favor of full native execution.
 - This headless host boundary is ready for a coordinator to consume, but no in-repository Antigravity coordinator currently calls it. The packet-bound host therefore does not by itself establish an activated production dispatch path.
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+Three statements no longer hold. The Antigravity model list ("`gemini-3.1-pro-high`, `gemini-3.7-flash-high`,
+`gemini-3.7-flash-low`") is superseded by the Gemini 4 routes (`gemini-4-carbon-high`, `gemini-4-neon-high`,
+`gemini-4-hydrogen-high`, `gemini-4-hydrogen-low`); `plugins/pipeline-core/config/runner-profiles-v3.json` is the authority
+for the profile-to-model mapping. The count "All 385+ test suites ... pass" was a point-in-time measurement and is not a
+standing claim; the registered suite list in `harness/scripts/verify.mjs` is the authority. "No in-repository
+Antigravity coordinator currently calls it" no longer holds: `plugins/pipeline-core/lib/agy-session-dispatch.mjs` imports
+`invokeAgy` from `antigravity-execution-host.mjs`.

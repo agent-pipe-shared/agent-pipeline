@@ -198,3 +198,11 @@ signed, expiring approval and wants to be finished.
 because it invites exactly the accretion that produced the current state: every
 individual layer can always argue it is only one more. Three is the number the
 PO named, and it has the property that any addition is visible.
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+The title ("one command, one word, one PIN"), Decision 1 ("Copy one command, type the approval word, enter the
+PIN/passphrase") and the Consequences count ("three is conformant") no longer describe the shipped ceremony. The typed approval word no longer exists (C66-SIGNONCE, PO instruction 2026-11-24; [ADR-0064](0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md) Addendum 2026-11-25; `docs/po-human-approval.md`): every command that signs with the passphrase-protected PO key prints the disclosure and leaves the human act to the passphrase.
+The human part is now copy one command, read the disclosure, enter the passphrase; "three is conformant" reads as two
+typed or pasted acts plus the review. The requirement of this ADR (one invariant ceremony across gate kinds, nothing
+computable asked of the human) is unchanged.

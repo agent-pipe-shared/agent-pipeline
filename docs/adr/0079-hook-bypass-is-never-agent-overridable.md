@@ -160,3 +160,12 @@ an open question above, for the PO to confirm or correct.
   overridable union, following the `GIT-03` precedent (evaluated non-overridably, with a stated
   recoverability rationale). Scheduled for the maintenance window, not immediate implementation.
 - Scope confirmed by the PO 2026-09-06: commit and push (see "Scope question (decided 2026-09-06)" above).
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+Two statements no longer hold. "What this decision does NOT do: It does not change
+`plugins/pipeline-core/hooks/guard-git.mjs` or `guardrails/git.md`": the implementation landed.
+`guardrails/git.md` states that `GG-17` to `GG-20` have no agent-side override route (citing this ADR), and
+`guard-git.mjs` evaluates them non-overridably. "The recommended reading, not yet confirmed by the PO" is closed by the
+PO confirmation of 2026-09-06 recorded at the head of the same section: the whole hook-bypass family is
+non-overridable for `git commit` and `git push` alike.

@@ -358,3 +358,15 @@ the record is.
 - `backlog/items/2026-08-16-every-gate-binds-the-whole-tree-so-any-later-commit-voids-it.md`
   remains open and is not narrowed by this decision, beyond confirming (Context, above) that the
   push-approval slot defect was one specific, now-decided instance of that general shape.
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+The Status calls [ADR-0061](0061-uniform-human-approval-ceremony.md)'s ceremony "one-command/one-word/one-PIN"; the
+typed word is gone, see the addendum of that ADR. The typed approval word no longer exists (C66-SIGNONCE, PO instruction 2026-11-24; [ADR-0064](0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md) Addendum 2026-11-25; `docs/po-human-approval.md`): every command that signs with the passphrase-protected PO key prints the disclosure and leaves the human act to the passphrase. The storage defect described in the Context was
+addressed under another design, not under the `pushApproval.byDestination` key of D1: a signature-mode `approve-push`
+now writes one immutable record per approval into the private critical-approval store
+(`writeCriticalApproval` and `readPrivateApprovals` in `plugins/pipeline-core/lib/critical-action-authorization.mjs`),
+each bound to its commit, remote and destination, so a second approval no longer destroys the first. No
+`byDestination` key exists in the code; the tracked slot `pushApproval.lastApproved` is still the shape the overlay
+`withPrivateCriticalApprovals` exposes (the newest record). Whether the push-time reader resolves an older record for a
+different destination (D2) is not established by this addendum.

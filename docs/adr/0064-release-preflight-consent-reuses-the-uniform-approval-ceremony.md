@@ -337,3 +337,10 @@ for a clean candidate. Update `docs/adr/README.md` and
 `--subject` input. `#56`'s and `#98`'s matrix rows move only on their own
 Verify/Security/Critic-bound evidence, and `#98` stays open on R3/R4/R6
 regardless.
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+Two statements no longer hold. First, the Decision and Consequences call `release-preflight` "a fourth critical-action
+kind" and say the closed enum "starts being four". `CRITICAL_ACTION_KINDS` in `plugins/pipeline-core/lib/critical-action-approval-request.mjs` is the authority for the list of kinds; it holds more than four entries at 0.7.0, so every ordinal such as "fourth" in this decision reads as "a further kind". Second, the Follow-up says "Proposed 2026-08-16; a human
+must accept it before it is cited": the Status records the acceptance on 2026-08-17, so the ADR may be cited. The typed
+`approve` in Decision 3 is already covered by the Addendum 2026-11-25 above.

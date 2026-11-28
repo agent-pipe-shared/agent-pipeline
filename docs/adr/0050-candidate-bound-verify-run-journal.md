@@ -79,3 +79,12 @@ Retention is bounded by the owning session and explicit recovery disposition.
 Review with the first completed #98 interruption/resume evidence and before any
 cross-host or shared-cache design. Owner: Nova Product Owner. No later than
 **2026-08-31**.
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+The sentence "Every run directory is registered with the session cleanup descriptor. Normal close removes only the
+exact descriptor-owned closed run." no longer holds. Verify keeps a run record and no session descriptor exists
+(`plugins/pipeline-core/scripts/verify-journal.mjs`: "`ownsSession` now means this invocation owns a run record (no
+session descriptor exists)"). Each run owns a private run record below the same Pipeline state directory; an
+interrupted run is resumed or retired only after exact repository, run, owner and lock readback, as the next
+sentence of the Decision already requires.
