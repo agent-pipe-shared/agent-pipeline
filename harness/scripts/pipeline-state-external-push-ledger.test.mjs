@@ -27,9 +27,9 @@
  * `rootDir`/HOME override to a fresh temp directory, never this machine's real `$HOME`.
  */
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 
@@ -304,6 +304,115 @@ check("PSXL05 approve-push refuses with PUSH-EXTERNAL-LEDGER-TOPOLOGY-UNRESOLVED
   // (WT-GIT-FAILED); the ledger-side TOPOLOGY-UNRESOLVED refusal is only the later same-failure backstop.
   assert.ok(result.output.some((entry) => entry.stream === "error" && /PUSH-EXTERNAL-LEDGER-TOPOLOGY-UNRESOLVED|State authority route unavailable \(WT-GIT-FAILED\)/u.test(entry.text)), JSON.stringify(result.output));
   assert.ok(!result.output.some((entry) => entry.text.startsWith('Push approved by "PO"')), "success line must be unreachable");
+});
+
+// ---- C68C: the C68 D1 (X4) "already recorded" answer never skips the external ledger -------------
+// The private store and the external ledger are two consumption records of one proof (the second is what makes a proof single-use
+// across clones, PHX-2). A retry may answer "already recorded" with exit 0 only when the gate is off or the external ledger holds
+// this proof for this repository fingerprint.
+const ALREADY_RECORDED = "push: already recorded";
+const answeredAlreadyRecorded = (result) => result.output.some((entry) => entry.stream === "log" && entry.text.startsWith(ALREADY_RECORDED));
+const ledgerFileFor = (dir, home, proofSha256) => {
+  const repo = discoverRepository(dir);
+  const fp = derivePoGateRepositoryFingerprint({ gitCommonDir: repo.commonDir, primaryRoot: repo.primaryRoot });
+  return { fp, path: join(home, ".pipeline", "push-ledger", fp, `${proofSha256}.json`) };
+};
+
+// The half-written state: the private store holds approval and proof consumption, the external ledger does not (a genuine
+// filesystem write failure on the ledger root). Returns null where mode bits do not apply (same skips as PSXL04).
+function halfWritten(prefix) {
+  if (process.platform === "win32") return null;
+  if (typeof process.getuid === "function" && process.getuid() === 0) return null;
+  const dir = freshRoot(`${prefix}-repo`);
+  gitInit(dir);
+  writeGate(dir, "required");
+  const home = freshRoot(`${prefix}-home`);
+  const ledgerRoot = join(home, ".pipeline", "push-ledger");
+  mkdirSync(ledgerRoot, { recursive: true, mode: 0o700 });
+  chmodSync(ledgerRoot, 0o500);
+  const bundle = proofBundle(dir, { candidate: CANDIDATE });
+  let first;
+  try {
+    first = callApprove(bundle.argv, deps(dir, home, CANDIDATE));
+  } finally {
+    chmodSync(ledgerRoot, 0o700);
+  }
+  assert.equal(first.code, 2);
+  assert.ok(first.output.some((entry) => entry.stream === "error" && entry.text.includes("PUSH-EXTERNAL-LEDGER-WRITE-FAILED")));
+  assert.equal(isCriticalProofConsumedPrivately(resolveCriticalApprovalCommonDir(dir), bundle.proofSha256), true, "the half-written state: the private store holds the consumption");
+  assert.equal(existsSync(ledgerFileFor(dir, home, bundle.proofSha256).path), false, "the half-written state: the external ledger lacks the proof");
+  return { dir, home, bundle };
+}
+
+check("PSXL06 a retry in the half-written state (private store written, external ledger missing) never answers already recorded, and does not complete the ledger append", () => {
+  const state = halfWritten("half-retry");
+  if (state === null) return;
+  const { dir, home, bundle } = state;
+  const retry = callApprove(bundle.argv, deps(dir, home, CANDIDATE));
+  assert.equal(retry.code, 2, JSON.stringify(retry.output));
+  assert.equal(answeredAlreadyRecorded(retry), false, "no already-recorded answer without the ledger entry");
+  assert.ok(retry.output.some((entry) => entry.stream === "error" && entry.text.includes("CRITICAL-PROOF-REPLAY")), JSON.stringify(retry.output));
+  assert.ok(retry.output.some((entry) => entry.stream === "error" && entry.text.includes("PUSH-EXTERNAL-LEDGER-MISSING")), "the refusal names that the ledger lacks the proof");
+  assert.ok(!retry.output.some((entry) => entry.text.startsWith('Push approved by "PO"')), "success line must be unreachable");
+  assert.equal(existsSync(ledgerFileFor(dir, home, bundle.proofSha256).path), false, "a retry must not append the ledger entry (recovery is a fresh signing ceremony)");
+  // And it stays refused on every further retry.
+  const again = callApprove(bundle.argv, deps(dir, home, CANDIDATE));
+  assert.equal(again.code, 2);
+  assert.equal(answeredAlreadyRecorded(again), false);
+});
+
+check("PSXL07 the identical request after a successful full write (private store and external ledger) still answers already recorded with exit 0 and changes nothing", () => {
+  const dir = freshRoot("full-retry");
+  gitInit(dir);
+  writeGate(dir, "required");
+  const home = freshRoot("home-full-retry");
+  const bundle = proofBundle(dir, { candidate: CANDIDATE });
+  const first = callApprove(bundle.argv, deps(dir, home, CANDIDATE));
+  assert.equal(first.code, 0);
+  const { path } = ledgerFileFor(dir, home, bundle.proofSha256);
+  const ledgerBefore = readFileSync(path, "utf8");
+  const retry = callApprove(bundle.argv, deps(dir, home, CANDIDATE));
+  assert.equal(retry.code, 0, JSON.stringify(retry.output));
+  assert.equal(answeredAlreadyRecorded(retry), true, JSON.stringify(retry.output));
+  assert.ok(!retry.output.some((entry) => entry.text.startsWith('Push approved by "PO"')), "nothing is approved a second time");
+  assert.equal(readFileSync(path, "utf8"), ledgerBefore, "the ledger entry is byte-identical");
+});
+
+check("PSXL08 with the external ledger gate off the identical request still answers already recorded with exit 0 (the C68 D1 X4 behaviour)", () => {
+  const dir = freshRoot("off-retry");
+  gitInit(dir);
+  const home = freshRoot("home-off-retry");
+  const bundle = proofBundle(dir, { candidate: CANDIDATE });
+  assert.equal(callApprove(bundle.argv, deps(dir, home, CANDIDATE)).code, 0);
+  const retry = callApprove(bundle.argv, deps(dir, home, CANDIDATE));
+  assert.equal(retry.code, 0, JSON.stringify(retry.output));
+  assert.equal(answeredAlreadyRecorded(retry), true);
+  assert.equal(existsSync(join(home, ".pipeline", "push-ledger")), false, "gate off: no external ledger is written");
+});
+
+check("PSXL09 in the half-written state, once the external ledger holds this proof for this repository the identical request answers already recorded with exit 0", () => {
+  const state = halfWritten("half-seeded");
+  if (state === null) return;
+  const { dir, home, bundle } = state;
+  const { fp } = ledgerFileFor(dir, home, bundle.proofSha256);
+  assert.equal(appendExternalPushLedgerConsumption({ repositoryFingerprint: fp, proofSha256: bundle.proofSha256, consumedAt: NOW, rootDir: home }).ok, true);
+  const retry = callApprove(bundle.argv, deps(dir, home, CANDIDATE));
+  assert.equal(retry.code, 0, JSON.stringify(retry.output));
+  assert.equal(answeredAlreadyRecorded(retry), true);
+});
+
+check("PSXL10 in the half-written state a ledger entry that does not read back as this proof for this repository is no evidence: the retry stays refused", () => {
+  const state = halfWritten("half-corrupt");
+  if (state === null) return;
+  const { dir, home, bundle } = state;
+  const { path } = ledgerFileFor(dir, home, bundle.proofSha256);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, "not a ledger record\n");
+  const retry = callApprove(bundle.argv, deps(dir, home, CANDIDATE));
+  assert.equal(retry.code, 2, JSON.stringify(retry.output));
+  assert.equal(answeredAlreadyRecorded(retry), false);
+  assert.ok(retry.output.some((entry) => entry.stream === "error" && entry.text.includes("CRITICAL-PROOF-REPLAY")), JSON.stringify(retry.output));
+  assert.equal(readFileSync(path, "utf8"), "not a ledger record\n", "the refused retry does not touch the ledger");
 });
 
 for (const root of fixtureRoots) rmSync(root, { recursive: true, force: true });

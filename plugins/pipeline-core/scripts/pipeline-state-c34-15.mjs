@@ -30,6 +30,24 @@ import { approvalRecordedUnderProof, approverLabel, criticalProofRefusalHint, ex
 import { runApproveGateChangeAcknowledgement, runApproveMaintenanceRedCheck } from "./pipeline-state-c34-12.mjs";
 import { syncPublicCurrentState } from "./pipeline-state-c34-13.mjs";
 
+/**
+ * C68C: does the second consumption record (PHX-2 external push ledger) hold this proof for this repository? `{ ok: true }` when the gate is off
+ * (there is no second record) or the ledger entry reads back as exactly this proof and fingerprint; otherwise `{ ok: false, code }` with the
+ * ledger's own code (an unresolvable topology counts as not holding it). Reads only; never appends.
+ */
+function externalLedgerHoldsProof(dir, proofSha256) {
+  if (externalPushLedgerGate(dir) === "off") return { ok: true };
+  try {
+    const repository = discoverRepository(dir, { timeout: 5000 });
+    return checkExternalPushLedgerConsumption({
+      repositoryFingerprint: derivePoGateRepositoryFingerprint({ gitCommonDir: repository.commonDir, primaryRoot: repository.primaryRoot }),
+      proofSha256,
+    });
+  } catch {
+    return { ok: false, code: "PUSH-EXTERNAL-LEDGER-TOPOLOGY-UNRESOLVED" };
+  }
+}
+
 export function handleStateVerb_13(sCtx) {
   const { argv, deps, dir, now, gitHead, gitCandidate, poGateAuthority, sub, rest, flags, existing, base } = sCtx;
   {
@@ -435,6 +453,14 @@ export function handleStateVerb_17(sCtx) {
         // C68 D1 (X4): the same proof for the identical push request is the approval already recorded: say so, exit 0, change nothing. A burned proof or any other request stays a replay refusal.
         const already = approvalRecordedUnderProof({ common: approvalCommon, kind: "push", proof: verified.proof });
         if (already !== null && already.approval?.remote === remote && already.approval?.destination === destination && already.approval?.forCommit === head.commit) {
+          // C68C: the private store is only ONE of the two consumption records. With the external push ledger gate on, "already recorded" is answered only
+          // when the ledger holds this proof for this repository too; a half-written state (approval stored, ledger append failed) stays a replay refusal
+          // that names the missing entry. A retry never completes the append: the exclusive `wx` claim is made once, by the ceremony that stored the approval.
+          const ledger = externalLedgerHoldsProof(dir, verified.proof.proofSha256);
+          if (!ledger.ok) {
+            console.error(`Error: approve-push refused (CRITICAL-PROOF-REPLAY); external proof was already consumed. The approval was stored privately but the external push ledger does not hold this proof (${ledger.code}); a retry cannot complete it: recovery is a fresh signing ceremony.`);
+            return 2;
+          }
           console.log(`push: already recorded (approved by "${already.approval?.approvedBy ?? "unknown"}" under this very proof for remote ${remote} and destination ${destination} at commit ${head.commit}); nothing was changed.`);
           return 0;
         }
