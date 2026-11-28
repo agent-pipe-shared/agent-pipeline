@@ -1,0 +1,152 @@
+diff --git a/scripts/clean-repo-scratch.mjs b/scripts/clean-repo-scratch.mjs
+index e77498f81..42ebc8134 100644
+--- a/scripts/clean-repo-scratch.mjs
++++ b/scripts/clean-repo-scratch.mjs
+@@ -11,9 +11,10 @@
+ //          considered; files (the helper scripts, notes, logs) and every other top-level entry of `scratch/` are never touched.
+ //          Kept whatever their age: the names in KEEP_NAMES (shared fixtures, the helper-script folder, the rehearsal folder itself).
+ //          A symbolic link is skipped, never followed. Each planned path must resolve inside `<root>/scratch/` or it is refused.
++//          A planned directory that holds an object store a kept clone borrows (`.git/objects/info/alternates`, directly or by chain) is kept too.
+ // Safety:  `apply` refuses while a Full Verify, a parallel run or a Verify run is active on this machine (checked through `/proc` on
+ //          Linux; on a machine without `/proc` it says so and relies on the person). The home folder, `.fv`, `fvc` and the PO's
+-//          project folders are outside this script's scope. No path is written into this file; the root comes from its own location.
++//          project folders are outside this script's scope. A `git clone --shared` clone that is kept never loses the clone it borrows from, so it keeps working (plan and the unattended Full Verify sweep alike). No path is written into this file; the root comes from its own location.
+ // Data:    writes nothing but the removals of `apply`; reads sizes by walking each planned entry once.
+ import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+ import { join, resolve, sep } from "node:path";
+@@ -56,7 +57,7 @@ export function planScratch({ root, keepDays = 1, now = Date.now(), excludePaths
+     if (typeof raw !== "string" || raw === "") continue;
+     try { excluded.add(realpathSync(raw)); } catch { excluded.add(resolve(raw)); }
+   }
+-  const planned = [], kept = [];
++  const planned = [], kept = [], keptDirs = [];
+   for (const parent of SCAN_PARENTS) {
+     let names;
+     try { names = readdirSync(join(scratch, parent)); } catch { continue; }
+@@ -67,19 +68,44 @@ export function planScratch({ root, keepDays = 1, now = Date.now(), excludePaths
+       try { stat = lstatSync(path); } catch { continue; }
+       if (stat.isSymbolicLink()) { kept.push({ name: label, reason: "symbolic link" }); continue; }
+       if (!stat.isDirectory()) continue;
+-      if (KEEP_NAMES.includes(name)) { kept.push({ name: label, reason: "kept by name" }); continue; }
++      const keep = (reason) => { kept.push({ name: label, reason }); keptDirs.push({ name: label, path }); };
++      if (KEEP_NAMES.includes(name)) { keep("kept by name"); continue; }
+       let realPath = resolve(path);
+       try { realPath = realpathSync(path); } catch { /* handled by isInsideScratch below */ }
+-      if (excluded.has(realPath)) { kept.push({ name: label, reason: "excluded (active)" }); continue; }
++      if (excluded.has(realPath)) { keep("excluded (active)"); continue; }
+       const ageDays = (now - stat.mtimeMs) / 86400000;
+-      if (ageDays < keepDays) { kept.push({ name: label, reason: `younger than ${keepDays} d` }); continue; }
+-      if (!isInsideScratch(root, path)) { kept.push({ name: label, reason: "outside scratch (refused)" }); continue; }
++      if (ageDays < keepDays) { keep(`younger than ${keepDays} d`); continue; }
++      if (!isInsideScratch(root, path)) { keep("outside scratch (refused)"); continue; }
+       planned.push({ name: label, path, ageDays, ...measure(path) });
+     }
+   }
++  keepBorrowedObjectStores(planned, kept, keptDirs);
+   return { planned, kept };
+ }
+ 
++/** The object directories a clone's `.git/objects/info/alternates` names (absolute, or relative to its `objects` directory); [] when unreadable. */
++function alternatesOf(dir) {
++  const objects = join(dir, ".git", "objects");
++  let text;
++  try { text = readFileSync(join(objects, "info", "alternates"), "utf8"); } catch { return []; }
++  return text.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("#")).map((line) => resolve(objects, line));
++}
++
++/** Moves every planned entry whose directory holds an object store a kept entry borrows (directly or by chain) from `planned` to `kept`. */
++function keepBorrowedObjectStores(planned, kept, keptDirs) {
++  const real = (path) => { try { return realpathSync(path); } catch { return resolve(path); } };
++  for (let index = 0; index < keptDirs.length; index += 1) {
++    const borrower = keptDirs[index];
++    for (const store of alternatesOf(borrower.path).map(real)) {
++      const hit = planned.findIndex((item) => { const base = real(item.path); return store === base || store.startsWith(base + sep); });
++      if (hit === -1) continue;
++      const [item] = planned.splice(hit, 1);
++      kept.push({ name: item.name, reason: `object store borrowed by ${borrower.name}` });
++      keptDirs.push({ name: item.name, path: item.path });
++    }
++  }
++}
++
+ /** Command lines of the processes running now (Linux `/proc`), or null when they cannot be read. */
+ export function readActiveCommandLines(proc = "/proc") {
+   try {
+diff --git a/scripts/full-verify.test.mjs b/scripts/full-verify.test.mjs
+index 13a9197ef..48301503e 100644
+--- a/scripts/full-verify.test.mjs
++++ b/scripts/full-verify.test.mjs
+@@ -200,6 +200,73 @@ test("C30-5 scratch: a missing scratch folder plans nothing, and an active run i
+   assert.deepEqual(activeRunsIn(["node scripts/clean-repo-scratch.mjs apply", "claude"]), []);
+ });
+ 
++// ---- C69-I9: a clone whose object store a kept clone borrows (git clone --shared alternates) is never planned ----
++
++function gitIn(cwd, args) { return execFileSync("git", args, { cwd, stdio: "pipe" }); }
++function makeRepoClone(root, relative, { from, ageDays }) {
++  const path = join(root, "scratch", relative);
++  mkdirSync(join(root, "scratch", relative, ".."), { recursive: true });
++  if (from === undefined) {
++    mkdirSync(path);
++    gitIn(path, ["init", "-q", "-b", "main"]);
++    writeFileSync(join(path, "f.txt"), "x");
++    gitIn(path, ["add", "f.txt"]);
++    gitIn(path, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init"]);
++  } else gitIn(root, ["clone", "-q", "--shared", from, path]);
++  const when = new Date(Date.now() - ageDays * DAY);
++  utimesSync(path, when, when);
++  return path;
++}
++
++test("C69-I9 scratch: an old clone whose object store a younger clone borrows is kept with the borrowed reason", (t) => {
++  const root = fakeRoot(t);
++  const old = makeRepoClone(root, "agent-out/w24reh/b-old", { ageDays: 5 });
++  makeRepoClone(root, "agent-out/a-young", { from: old, ageDays: 0.1 });
++  const { planned, kept } = planScratch({ root, keepDays: 1 });
++  assert.deepEqual(planned, []);
++  assert.deepEqual(kept.map((item) => [item.name, item.reason]).sort(), [
++    ["agent-out/a-young", "younger than 1 d"],
++    ["agent-out/w24reh", "kept by name"],
++    ["agent-out/w24reh/b-old", "object store borrowed by agent-out/a-young"],
++  ].sort());
++});
++
++test("C69-I9 scratch: a chain old C <- old B <- young A keeps both B and C", (t) => {
++  const root = fakeRoot(t);
++  const c = makeRepoClone(root, "clones/c-old", { ageDays: 9 });
++  const b = makeRepoClone(root, "clones/b-old", { from: c, ageDays: 8 });
++  makeRepoClone(root, "clones/a-young", { from: b, ageDays: 0.1 });
++  makeRepoClone(root, "clones/z-old", { ageDays: 7 });
++  const { planned, kept } = planScratch({ root, keepDays: 1 });
++  assert.deepEqual(planned.map((item) => item.name), ["clones/z-old"]);
++  const reasons = Object.fromEntries(kept.map((item) => [item.name, item.reason]));
++  assert.equal(reasons["clones/b-old"], "object store borrowed by clones/a-young");
++  assert.equal(reasons["clones/c-old"], "object store borrowed by clones/b-old");
++});
++
++test("C69-I9 scratch: an old clone borrowed only by another planned clone is still removed", (t) => {
++  const root = fakeRoot(t);
++  const b = makeRepoClone(root, "clones/b-old", { ageDays: 8 });
++  makeRepoClone(root, "clones/a-old", { from: b, ageDays: 7 });
++  const { planned, kept } = planScratch({ root, keepDays: 1 });
++  assert.deepEqual(planned.map((item) => item.name).sort(), ["clones/a-old", "clones/b-old"]);
++  assert.deepEqual(kept, []);
++});
++
++test("C69-I9 scratch: a relative alternates line is resolved against the objects directory; borrowed paths outside the planned entries and unreadable files change nothing", (t) => {
++  const root = fakeRoot(t);
++  const old = scratchDir(root, "clones/b-old", 5);
++  const young = scratchDir(root, "clones/a-young", 0.1);
++  const info = join(young, ".git", "objects", "info");
++  mkdirSync(info, { recursive: true });
++  writeFileSync(join(info, "alternates"), `# comment\n\n../../../b-old/.git/objects\n${join(root, "elsewhere", "objects")}\n`);
++  const lone = scratchDir(root, "clones/lone-old", 5);
++  const { planned, kept } = planScratch({ root, keepDays: 1 });
++  assert.deepEqual(planned.map((item) => item.path), [lone]);
++  assert.equal(kept.find((item) => item.name === "clones/b-old").reason, "object store borrowed by clones/a-young");
++  assert.equal(existsSync(old), true);
++});
++
+ test("summarize states the resumed count only when resuming, and keeps the old lines otherwise", () => {
+   const record = { steps: [{ name: "a", exitCode: 0 }, { name: "b", exitCode: 1 }] };
+   const plain = summarize({ exitCode: 1, seconds: 5, outputPath: "o.txt", record });
