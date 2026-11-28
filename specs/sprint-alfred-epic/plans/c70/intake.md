@@ -39,6 +39,7 @@ Triage with evidence: [codex-greenfield-070-12-triage-2026-11-28.md](../c69/code
 | `project/architecture-decisions.compiled.json` has not been recompiled since 2026-11-22 (inventory-only; a recompile changes about 800 lines); it still carries the old ADR-0009 digest | `docs/state.md`, C69 Full Verify notes |
 | `modelRoleBootstrap` reports `MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED` on this checkout (configuration) | C69 findings |
 | ~~After the C69 apply on this checkout: `routine-repair.mjs run stale-record-aside`~~ ran 2026-11-28: 73 dispatch records older than 30 days moved aside (`agent-pipeline/routine-repair-ledger.jsonl`); the command needs `--root` and `--reason` as well | `docs/state.md` C69 block |
+| **Defect found by that run:** `stale-record-aside` (`lib/routine-repair.mjs`) also moves git-TRACKED records; four tracked `evidence/dispatch-record-NVA-*.json` files left the tree and were restored with `git restore` (their aside copies stay). Fix: a tracked record is kept and reported (`keptRecords`, reason `tracked`), with a test | found 2026-11-28, small, implementor |
 | Remove the broken scratch clones `c69b-int`, `c69-i6`, `c69-i7`, `c69-i8` (their borrowed object store is gone) once the new cleaner is applied | `docs/state.md` disk incident |
 
 Not in C70 by PO decision: the two ADR-0057 mechanical checks stay deferred to after 0.7.0 (`backlog/items/2026-11-28-runner-default-and-two-shell-checks-are-not-built.md`).
