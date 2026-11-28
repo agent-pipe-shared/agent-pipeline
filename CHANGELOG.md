@@ -474,7 +474,7 @@ remains pending.
   (Candidate 68, `c68-d11`, `c68-d12`, ADR-0101): the commit-time check exempts
   exactly the files an onboarding writes (`AGENTS.md`, `CLAUDE.md`,
   `GEMINI.md`, `architecture/**`, `pipeline.user.yaml`,
-  `project/consumer-verify.mjs`, `README.md`, `VERSION` and the other
+  the consumer Verify script under `project/`, `README.md`, `VERSION` and the other
   scaffold files, read from the onboarding's own constants). Product code stays
   bounded and the edit tripwire is unchanged. A profile change is admitted after
   `reopen-design`. **Built. Gated. Wired.**
@@ -901,7 +901,7 @@ publication remains contingent on evidence bound to the final candidate.
   Critic-of-Critic loops.
 
 The multi-step installation ceremony and confirmation-count tuning remain
-owned by @skar667 (PO) in Issue #25, with expiry 2026-08-31; this hotfix does
+owned by the PO in Issue #25, with expiry 2026-08-31; this hotfix does
 not broaden lifecycle mutations or delivery authority.
 
 ## [0.4.5] — 2026-07-26
