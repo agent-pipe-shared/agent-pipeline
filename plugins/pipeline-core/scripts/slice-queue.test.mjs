@@ -563,6 +563,31 @@ check("an existing queue over the cap only WARNS (SQ-SERIAL-DEPTH) on validate, 
   assert.ok(codes(depend.json.warnings).includes("SQ-SERIAL-DEPTH"));
 });
 
+// C69 I1 (AC-239): `add` measures the serial depth the way `wave` does, over the slices that are not done or cancelled; a done slice is known by its terminal dispatch record.
+check("add: a queue whose first three chained slices are done accepts a fourth chained slice under the default cap; the same queue with nothing done refuses it", () => {
+  const dir = sandbox();
+  const chain = ["A", "B", "C"].map((id, index, ids) => slice(id, [`${id.toLowerCase()}.mjs`], index === 0 ? {} : { dependsOn: [ids[index - 1]] }));
+  writeQueue(dir, chain);
+  const path = join(dir, ...REL.split("/"));
+  const untouched = readFileSync(path);
+  const refused = cli(dir, addArgs("D", "d.mjs", "C"));
+  assert.equal(refused.status, 3, refused.stdout + refused.stderr);
+  assert.equal(refused.json.code, "SQ-SERIAL-DEPTH");
+  assert.match(JSON.stringify(refused.json), /A -> B -> C -> D/u);
+  assert.ok(readFileSync(path).equals(untouched), "the refused add leaves the queue byte for byte");
+  mkdirSync(join(dir, "evidence"), { recursive: true });
+  for (const id of ["A", "B", "C"]) writeFileSync(join(dir, "evidence", `dispatch-record-${id}.json`), `${JSON.stringify({ taskId: id, outcome: "completed" })}\n`);
+  const accepted = cli(dir, addArgs("D", "d.mjs", "C"));
+  assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).slices.map((item) => item.id), ["A", "B", "C", "D"]);
+  // A hand-back is not done: with A and B done and C only handed back (outcome partial), the live chain C -> D has 2, an E behind D makes 3 and is accepted, a further F makes 4 and is not.
+  writeFileSync(join(dir, "evidence", "dispatch-record-C.json"), `${JSON.stringify({ taskId: "C", outcome: "partial" })}\n`);
+  assert.equal(cli(dir, addArgs("E", "e.mjs", "D")).status, 0, "C -> D -> E is a chain of 3");
+  const deeper = cli(dir, addArgs("F", "f.mjs", "E"));
+  assert.equal(deeper.status, 3, deeper.stdout + deeper.stderr);
+  assert.match(JSON.stringify(deeper.json), /C -> D -> E -> F/u);
+});
+
 check("wave: the receipt carries serialDepth (longest dependsOn chain over non-terminal slices) and criticalPath, and they shrink when a slice is done", () => {
   const dir = sandbox();
   writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"], { dependsOn: ["A"] }), slice("C", ["c.mjs"], { dependsOn: ["B"] }), slice("E", ["e.mjs"])]);
@@ -589,7 +614,7 @@ check("wave: the receipt carries serialDepth (longest dependsOn chain over non-t
   assert.ok(codes(over.json.warnings).includes("SQ-SERIAL-DEPTH"));
 });
 
-assert.equal(cases.length, 33, "the complete CLI corpus must be registered before execution begins");
+assert.equal(cases.length, 34, "the complete CLI corpus must be registered before execution begins");
 process.on("exit", () => {
   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
 });

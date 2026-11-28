@@ -504,10 +504,13 @@ function verbAdd({ flags }) {
   // C68 D17: the one refusal on serial depth. Loading, validating and every other verb only warn (SQ-SERIAL-DEPTH in the library).
   const cap = flags["max-serial-depth"] === undefined ? DEFAULT_MAX_SERIAL_DEPTH : Number(flags["max-serial-depth"]);
   if (!Number.isInteger(cap) || cap < 1 || cap > MAX_SERIAL_DEPTH_LIMIT) throw usage(`add: --max-serial-depth must be an integer from 1 to ${MAX_SERIAL_DEPTH_LIMIT}`);
-  const depthBefore = sliceSerialDepth(loaded?.queue?.slices ?? []).depth;
+  // C69 I1: the depth is measured as `wave` measures it, over the slices that are not done or cancelled; a done slice is the one `deriveStatus` reads from its terminal dispatch record.
+  const doneIds = loaded !== null && loaded.raw.schema === SLICE_QUEUE_SCHEMA ? new Set(deriveStatus(flags, loaded).status.slices.filter((summary) => summary.status === "done").map((summary) => summary.id)) : new Set();
+  const unfinished = (slices) => slices.map((slice) => ({ ...slice, terminal: slice.terminal === true || doneIds.has(slice.id) }));
+  const depthBefore = sliceSerialDepth(unfinished(loaded?.queue?.slices ?? [])).depth;
   raw.slices.push(entry);
   return commit(path, raw, { added: id, created: loaded === null }, (validation) => {
-    const { depth, criticalPath } = sliceSerialDepth(validation.queue.slices);
+    const { depth, criticalPath } = sliceSerialDepth(unfinished(validation.queue.slices));
     if (depth <= cap || depth <= depthBefore) return;
     throw new CliError("SQ-SERIAL-DEPTH", EXIT.INVALID, `adding ${id} makes the queue run ${depth} slices one after the other (cap ${cap}): ${criticalPath.join(" -> ")}; nothing was written`, {
       serialDepth: depth, maxSerialDepth: cap, criticalPath,

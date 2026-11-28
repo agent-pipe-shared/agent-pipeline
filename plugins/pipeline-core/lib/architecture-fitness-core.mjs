@@ -6,7 +6,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { loadMapBundle, resolveModuleForPath } from "./architecture-module-inventory.mjs";
+import { loadMapBundle, pathMatchesPattern, resolveModuleForPath } from "./architecture-module-inventory.mjs";
 import { isMisleadingTinyModuleOptimization, compareRemedies } from "./architecture-remedy.mjs";
 import { adoptionSnapshot } from "./architecture-adoption-authority.mjs";
 import { resolveAdoptionState } from "./architecture-adoption-state.mjs";
@@ -384,7 +384,19 @@ export function evaluateSizeBudgets({ rootDir = DEFAULT_ROOT, inventory = [], fi
   for (const mod of inventory) {
     const candidates = new Set();
     for (const pattern of mod.ownedPaths || []) {
-      const base = pattern.replace(/\\/g, "/").replace(/\/\*\*?$/, "");
+      const normalized = pattern.replace(/\\/g, "/");
+      const base = normalized.replace(/\/\*\*?$/, "");
+      // C69 I1 (AC-239): a wildcard in the last path segment (`lib/critic-*`) lists its folder and keeps the files the shared matcher accepts.
+      if (base === normalized && base.slice(base.lastIndexOf("/") + 1).includes("*")) {
+        const dir = base.slice(0, Math.max(base.lastIndexOf("/"), 0));
+        let entries = [];
+        try { entries = fs.readdirSync(path.join(rootDir, dir), { withFileTypes: true }); } catch { /* a missing folder is skipped */ }
+        for (const entry of entries) {
+          const rel = dir === "" ? entry.name : `${dir}/${entry.name}`;
+          if (entry.isFile() && pathMatchesPattern(rel, base)) candidates.add(rel);
+        }
+        continue;
+      }
       const abs = path.join(rootDir, base);
       let stat = null;
       try { stat = fs.statSync(abs); } catch { /* missing path is skipped */ }

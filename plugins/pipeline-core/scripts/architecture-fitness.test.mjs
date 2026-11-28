@@ -60,6 +60,20 @@ it("physical fitness rejects empty and whitespace-only contract and verification
   } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
 });
 
+// C69 I1 (AC-239): a wildcard entry in publicContracts is a glob over its directory: present when at least one file matches, missing-contract when none does.
+it("a last-segment wildcard publicContracts entry is present when a file matches and missing when none does", () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "fitness-wild-contract-"));
+  try {
+    fs.mkdirSync(path.join(rootDir, "lib"));
+    fs.writeFileSync(path.join(rootDir, "lib/critic-a.mjs"), "export const a = 1;\n");
+    fs.writeFileSync(path.join(rootDir, "lib/other.mjs"), "export const b = 1;\n");
+    const present = evaluateContractPresenceFreshness({ rootDir, inventory: [{ id: "app", publicContracts: ["lib/critic-*"] }] });
+    assert.equal(present.outcome, OUTCOME_PASS, JSON.stringify(present.violations));
+    const absent = evaluateContractPresenceFreshness({ rootDir, inventory: [{ id: "app", publicContracts: ["lib/missing-*", "lib/critic-*.json"] }] });
+    assert.deepEqual(absent.violations.map((v) => [v.ruleId, v.target]), [["missing-contract", "lib/missing-*"], ["missing-contract", "lib/critic-*.json"]]);
+  } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
+});
+
 // C68 D8 A13 (AC-191 binding; AGY report row A13): `--check` on a greenfield project whose classes 1 to 8 pass and whose classes 9 (profile drift) and 10
 // (calibrated friction thresholds) have no history yet exits 0 as `pass-with-unavailable`; a measured failure, an unmeasured class 1 to 8, an unknown or
 // an unsupported class still exits non-zero.
@@ -161,6 +175,23 @@ describe("size budgets are an advisory that never changes the evaluation (AC-108
       assert.equal(res.configured, true);
       assert.deepEqual(res.budgets, { maxFileLines: 10, maxModuleLines: 100 });
       assert.deepEqual(res.overBudget, [{ module: "app", scope: "file", path: "src/a.mjs", lines: 11, budget: 10 }]);
+    } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
+  });
+
+  // C69 I1 (AC-239): a pattern with a wildcard in its last segment is listed through its directory and kept to the files the shared matcher accepts.
+  it("an over-budget file owned only through a last-segment wildcard is measured; a neighbour the pattern does not own is not", () => {
+    const rootDir = makeRoot({ "lib/critic-a.mjs": lines(11), "lib/critic-b.mjs": lines(4), "lib/other.mjs": lines(50), "lib/sub/critic-deep.mjs": lines(50) });
+    try {
+      const wild = [{ id: "crit", ownedPaths: ["lib/critic-*"] }];
+      const res = evaluateSizeBudgets({ rootDir, inventory: wild, fitnessModel: { sizeBudgets: { maxFileLines: 10, maxModuleLines: 100 } } });
+      assert.deepEqual(res.overBudget, [{ module: "crit", scope: "file", path: "lib/critic-a.mjs", lines: 11, budget: 10 }]);
+      const ext = evaluateSizeBudgets({ rootDir, inventory: [{ id: "crit", ownedPaths: ["lib/critic-*.mjs"] }], fitnessModel: { sizeBudgets: { maxFileLines: 10, maxModuleLines: 14 } } });
+      assert.deepEqual(ext.overBudget, [
+        { module: "crit", scope: "file", path: "lib/critic-a.mjs", lines: 11, budget: 10 },
+        { module: "crit", scope: "module", path: null, lines: 15, budget: 14 }
+      ]);
+      const longest = evaluateSizeBudgets({ rootDir, inventory: [{ id: "all", ownedPaths: ["lib/*"] }, ...wild], fitnessModel: { sizeBudgets: { maxFileLines: 10, maxModuleLines: 100 } } });
+      assert.deepEqual(longest.overBudget.map((row) => [row.module, row.path]), [["all", "lib/other.mjs"], ["crit", "lib/critic-a.mjs"]]);
     } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
   });
 

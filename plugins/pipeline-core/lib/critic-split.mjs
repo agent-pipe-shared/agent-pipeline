@@ -17,6 +17,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { deriveCriticCorrectionInputBindings } from "./critic-correction-input-bindings.mjs";
+import { pathMatchesPattern } from "./architecture-module-inventory.mjs";
 import { extractFindingCitations } from "./critic-delta-confinement-core.mjs";
 import { dispatchCheckpointThreshold, dispatchWorkingCap } from "./dispatch-budget-core.mjs";
 import { sha256Canonical } from "./review-economy.mjs";
@@ -136,11 +137,15 @@ function readPlan(root, candidate, specPath) {
   return { status: plans.length === 0 ? "none" : "ambiguous", path: null, modules: [] };
 }
 
-/** How specifically an owned-path pattern matches a changed file: the pattern length, or -1 for no match. `dir/**`, `dir/*` and `dir/` are prefixes; anything else is exact. */
+/**
+ * How specifically an owned-path pattern matches a changed file: the pattern length, or -1 for no match. `dir/**`, `dir/*` and `dir/` are prefixes; a wildcard in the last path
+ * segment (`dir/critic-*`) is decided by the shared matcher and scores its pattern length, so it is more specific than the prefix of its folder; anything else is exact.
+ */
 function matchLength(pattern, file) {
   const prefix = /^(.*\/)\*{1,2}$/u.exec(pattern)?.[1] ?? (pattern.endsWith("/") ? pattern : null);
   if (prefix !== null) return file.startsWith(prefix) ? prefix.length : -1;
-  return file === pattern ? pattern.length + 1 : -1;
+  if (file === pattern) return pattern.length + 1;
+  return pattern.includes("*") && pathMatchesPattern(file, pattern) ? pattern.length : -1;
 }
 
 /**

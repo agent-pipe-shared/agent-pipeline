@@ -178,6 +178,39 @@ test("C37-ENFORCE-PARALLEL-FULL-SPLIT: Full Round 1 with <= 18 files and > 3,000
   }
 });
 
+// C69 I1 (AC-239): a plan module that owns a last-segment wildcard (`lib/critic-*`) owns the changed files the shared matcher accepts; the longest pattern still wins.
+// Two files of 1,800 lines each in two groups make a heavy Full Round 1, so the split names one entry per owning module.
+function wildcardOwnership(modules) {
+  const root = mkdtempSync(join(tmpdir(), "critic-split-wildcard-"));
+  try {
+    git(root, ["init", "-q"]);
+    writeFileSync(join(root, "README.md"), "base\n");
+    mkdirSync(join(root, "specs", "feat"), { recursive: true });
+    writeFileSync(join(root, "specs", "feat", "prd.md"), `# PRD\n\n\`\`\`pipeline-architecture-design\n${JSON.stringify({ schema: "pipeline.architecture-design.v1", modules }, null, 2)}\n\`\`\`\n`);
+    writeFileSync(join(root, "specs", "feat", "spec.md"), "# Spec\n");
+    const base = commit(root, "base");
+    mkdirSync(join(root, "lib"), { recursive: true });
+    for (const name of ["critic-a.mjs", "other.mjs"]) writeFileSync(join(root, "lib", name), lines(1800));
+    const candidate = commit(root, "candidate");
+    const result = { status: "packet-ready", base: { commit: base }, candidate: { commit: candidate }, spec: { path: "specs/feat/spec.md" }, dispatch: { reviewerInput: {} } };
+    const split = buildCriticSplit({ root, result });
+    assert.ok(split !== null, "two heavy files in two groups must split on Round 1");
+    return Object.fromEntries(split.entries.map((entry) => [entry.id, entry.paths]));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+test("C69 I1 (1) a module owning a last-segment wildcard owns lib/critic-a.mjs and not lib/other.mjs", () => {
+  assert.deepEqual(wildcardOwnership([{ id: "crit", ownedPaths: ["lib/critic-*"] }]), { crit: ["lib/critic-a.mjs"], shared: ["lib/other.mjs"] });
+});
+
+test("C69 I1 (1) when lib/* and lib/critic-* both match, the wildcard module wins; the prefix module keeps the rest", () => {
+  assert.deepEqual(wildcardOwnership([{ id: "everything", ownedPaths: ["lib/*"] }, { id: "crit", ownedPaths: ["lib/critic-*"] }]), { crit: ["lib/critic-a.mjs"], everything: ["lib/other.mjs"] });
+});
+
+test("C69 I1 (1) the dir/ and exact forms keep their rules: an exact path beats a prefix, and an exact path is not a wildcard", () => {
+  assert.deepEqual(wildcardOwnership([{ id: "everything", ownedPaths: ["lib/"] }, { id: "one", ownedPaths: ["lib/critic-a.mjs"] }]), { one: ["lib/critic-a.mjs"], everything: ["lib/other.mjs"] });
+});
+
 test("C37-ENFORCE-PARALLEL-FULL-SPLIT: parallel-wave-gate enforces FANOUT-WAVE-INCOMPLETE until all split shards launch and CODEX-WAIT-TIMEOUT-TOO-SHORT on short polls", async () => {
   const { recordSplitWaveLaunches, evaluateParallelWaveGate, evaluateForegroundSplitShard, evaluateCodexWaitTimeout } = await import("./parallel-wave-gate.mjs");
   const commonDir = mkdtempSync(join(tmpdir(), "critic-wave-gate-"));

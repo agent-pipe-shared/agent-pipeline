@@ -6,7 +6,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { resolveModuleForPath } from "./architecture-module-inventory.mjs";
+import { pathMatchesPattern, resolveModuleForPath } from "./architecture-module-inventory.mjs";
 import { isAuthorityCarryExtensionPath, isRecordOnlyPath } from "./record-only-paths.mjs";
 import { DEFAULT_ROOT, SCHEMA_ARCHITECTURE_BASELINE } from "./architecture-fitness-baseline.mjs";
 
@@ -211,6 +211,16 @@ export function evaluateModuleIdentityOwnership({ rootDir, inventory, candidateP
   };
 }
 
+/** Whether at least one file in the folder of a last-segment wildcard pattern is accepted by the shared matcher. */
+function wildcardContractMatches(rootDir, pattern) {
+  const cut = pattern.lastIndexOf("/");
+  const dir = cut < 0 ? "" : pattern.slice(0, cut);
+  try {
+    return fs.readdirSync(path.join(rootDir, dir), { withFileTypes: true })
+      .some((entry) => entry.isFile() && pathMatchesPattern(dir === "" ? entry.name : `${dir}/${entry.name}`, pattern));
+  } catch { return false; }
+}
+
 /**
  * Class 2: Contract Presence & Freshness
  */
@@ -221,14 +231,16 @@ export function evaluateContractPresenceFreshness({ rootDir, inventory }) {
   for (const mod of modules) {
     for (const contract of mod.publicContracts || []) {
       let targetPath = contract;
-      const isGlob = contract.endsWith("/**") || contract.endsWith("/*");
+      // C69 I1 (AC-239): a wildcard in the last path segment (`lib/critic-*`) is a glob over its folder: present when at least one file matches.
+      const isWildcard = !contract.endsWith("/**") && !contract.endsWith("/*") && contract.slice(contract.lastIndexOf("/") + 1).includes("*");
+      const isGlob = isWildcard || contract.endsWith("/**") || contract.endsWith("/*");
       if (contract.endsWith("/**")) {
         targetPath = contract.slice(0, -3);
       } else if (contract.endsWith("/*")) {
         targetPath = contract.slice(0, -2);
       }
       const fullPath = path.join(rootDir, targetPath);
-      if (!fs.existsSync(fullPath)) {
+      if (isWildcard ? !wildcardContractMatches(rootDir, contract) : !fs.existsSync(fullPath)) {
         violations.push({
           ruleId: "missing-contract",
           module: mod.id,
