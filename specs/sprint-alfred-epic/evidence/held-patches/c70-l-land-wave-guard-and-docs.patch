@@ -1,0 +1,251 @@
+diff --git a/plugins/pipeline-core/hooks/guard-land-wave-catalogue.test.mjs b/plugins/pipeline-core/hooks/guard-land-wave-catalogue.test.mjs
+new file mode 100644
+index 000000000..87de9f42e
+--- /dev/null
++++ b/plugins/pipeline-core/hooks/guard-land-wave-catalogue.test.mjs
+@@ -0,0 +1,137 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C70 L (AC-264): the guard catalogue admits `land-wave.mjs` as exactly two argv shapes and nothing else:
++ *   plan  --root <this root> --wave scratch/<manifest>
++ *   apply --root <this root> --wave scratch/<manifest> --expect-sha256 <64 hex>
++ * Each case asks the real hook classifier (`isSanctionedLifecycleCommand`, the hook's own export) and then the real guard entry (`main` of
++ * guard-lifecycle-ready.mjs, in a governed root whose onboarding is NOT ready, the state in which only a sanctioned lifecycle command passes):
++ * exit 0 only where the classifier says admitted, exit 2 otherwise.
++ */
++import assert from "node:assert/strict";
++import { execFileSync } from "node:child_process";
++import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { dirname, join, resolve } from "node:path";
++import { test } from "node:test";
++import { fileURLToPath } from "node:url";
++import { main as guardMain, isSanctionedLifecycleCommand } from "./guard-lifecycle-ready.mjs";
++import { ProjectOnboardingReadyError } from "../lib/project-onboarding-ready-gate.mjs";
++
++const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
++const SCRIPT = join(pluginRoot, "scripts/land-wave.mjs");
++const WAVE = "scratch/wave-example.json";
++const DIGEST = "a".repeat(64);
++
++function governedRoot() {
++  const scratch = resolve(pluginRoot, "../../scratch");
++  mkdirSync(scratch, { recursive: true });
++  const root = mkdtempSync(join(scratch, "lw-guard-"));
++  execFileSync("git", ["init", "-q", root], { env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))) });
++  mkdirSync(join(root, ".agent-pipeline"), { recursive: true });
++  writeFileSync(join(root, ".agent-pipeline/onboarding-consent.json"), JSON.stringify({
++    schema: "pipeline.onboarding-consent-marker.v1", status: "consent-given-onboarding-incomplete", consentGivenAt: "2026-11-28T00:00:00.000Z" }));
++  return root;
++}
++
++// The real guard entry for one Bash command in a session that is not ready: 0 allows, 2 refuses.
++function guard(command, root) {
++  let stderr = "";
++  const code = guardMain({ tool_name: "Bash", tool_input: { command } }, {
++    projectDir: root, runner: "codex",
++    requireProjectOnboardingReadyFn: () => { throw new ProjectOnboardingReadyError("PORG-NOT-READY", "fixture is not ready", { intent: "session", lifecycleStatus: "not-initialized" }); },
++    writeErrorFn: (value) => { stderr += value; },
++    recordHumanGuardDenialFn: () => ({ status: "ineligible" }),
++  });
++  return { code, stderr };
++}
++
++function check(root, command, admitted) {
++  assert.equal(isSanctionedLifecycleCommand(command, root), admitted, `classifier: ${command}`);
++  const verdict = guard(command, root);
++  assert.equal(verdict.code, admitted ? 0 : 2, `guard entry: ${command}\n${verdict.stderr}`);
++}
++
++const plan = (root, extra = "") => `node ${SCRIPT} plan --root ${root} --wave ${WAVE}${extra}`;
++const apply = (root, extra = "") => `node ${SCRIPT} apply --root ${root} --wave ${WAVE} --expect-sha256 ${DIGEST}${extra}`;
++
++test("land-wave plan and apply are admitted as their two exact argv shapes", () => {
++  const root = governedRoot();
++  try {
++    check(root, plan(root), true);
++    check(root, apply(root), true);
++    check(root, `${process.execPath} ${SCRIPT} plan --root ${root} --wave ${WAVE}`, true);
++    // Flag order after --root is free, each flag still exactly once.
++    check(root, `node ${SCRIPT} apply --root ${root} --expect-sha256 ${DIGEST} --wave ${WAVE}`, true);
++    check(root, `node ${SCRIPT} --help`, true);
++    check(root, `node ${SCRIPT} -h`, true);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("apply without its digest and plan with a digest are refused", () => {
++  const root = governedRoot();
++  try {
++    check(root, `node ${SCRIPT} apply --root ${root} --wave ${WAVE}`, false);
++    check(root, plan(root, ` --expect-sha256 ${DIGEST}`), false);
++    for (const bad of ["", "abc", "A".repeat(64), "a".repeat(63), "a".repeat(65), `${"a".repeat(63)}g`]) {
++      check(root, `node ${SCRIPT} apply --root ${root} --wave ${WAVE} --expect-sha256 ${bad === "" ? "''" : bad}`, false);
++    }
++    check(root, `node ${SCRIPT} plan --root ${root}`, false);
++    check(root, `node ${SCRIPT} apply --root ${root} --expect-sha256 ${DIGEST}`, false);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("another --root, an alias of the root and a missing --root are refused", () => {
++  const root = governedRoot();
++  try {
++    for (const other of [dirname(root), `${root}/.`, `${root}/..`, `${root}/scratch`, `${root}x`, "/tmp", "."]) {
++      check(root, `node ${SCRIPT} plan --root ${other} --wave ${WAVE}`, false);
++      check(root, `node ${SCRIPT} apply --root ${other} --wave ${WAVE} --expect-sha256 ${DIGEST}`, false);
++    }
++    check(root, `node ${SCRIPT} plan --wave ${WAVE} --root ${root}`, false);
++    check(root, `node ${SCRIPT} plan --wave ${WAVE}`, false);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("an unknown flag, a repeated flag, a stray word, another verb and another script are refused", () => {
++  const root = governedRoot();
++  try {
++    for (const extra of [" --dry-run", " --force", " --path x", " --allowed-path scratch/x", " --briefing scratch/b.md", " --handback scratch/h.md",
++      " --dispatch-id X1", " --branch subagent-x", " --root " + root, ` --wave ${WAVE}`, " stray", " --wave", " --"]) {
++      check(root, plan(root, extra), false);
++      check(root, apply(root, extra), false);
++    }
++    check(root, apply(root, ` --expect-sha256 ${DIGEST}`), false);
++    for (const verb of ["", "land", "plan2", "PLAN", "heal", "--plan"]) check(root, `node ${SCRIPT} ${verb} --root ${root} --wave ${WAVE}`.replace("  ", " "), false);
++    check(root, `node ${join(root, "scripts/land-wave.mjs")} plan --root ${root} --wave ${WAVE}`, false);
++    check(root, `node ${join(pluginRoot, "scripts/land-wave-copy.mjs")} plan --root ${root} --wave ${WAVE}`, false);
++    check(root, `node ${SCRIPT} --help --root ${root}`, false);
++    check(root, `node ${SCRIPT}`, false);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("a trailing smuggled command, a redirect, a substitution and a newline are refused", () => {
++  const root = governedRoot();
++  try {
++    for (const tail of ["; git push", " && rm -rf scratch", " && git push origin HEAD", " | sh", " > scratch/x", " 2>&1", " `id`", " $(id)", "\ngit push", " || git push", " &"]) {
++      check(root, plan(root, tail), false);
++      check(root, apply(root, tail), false);
++    }
++    check(root, `node ${SCRIPT} plan --root ${root} --wave '${WAVE}; git push'`, false);
++    check(root, `node ${SCRIPT} plan --root ${root} --wave ${WAVE}$(id)`, false);
++    check(root, `node ${SCRIPT} plan --root ${root} --wave "${WAVE} --expect-sha256 ${DIGEST}"`, false);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("a --wave value that is absolute, outside scratch/, dot-segmented, backslashed, empty or flag-shaped is refused", () => {
++  const root = governedRoot();
++  try {
++    for (const wave of ["/etc/passwd", `${root}/scratch/w.json`, "scratch/../w.json", "scratch/./w.json", "scratch//w.json", "../scratch/w.json", "./scratch/w.json",
++      "scratch/..", "scratch/", "scratch", "evidence/w.json", "specs/w.json", "w.json", "docs/scratch/w.json", "scratch\\w.json", "scratch/w .json",
++      "scratch/w.json/", "--root", "-x", "scratch/" + "a".repeat(300), "C:/scratch/w.json", "scratch/w;x.json", "scratch/w$x.json"]) {
++      check(root, `node ${SCRIPT} plan --root ${root} --wave '${wave}'`, false);
++      check(root, `node ${SCRIPT} apply --root ${root} --wave '${wave}' --expect-sha256 ${DIGEST}`, false);
++    }
++    check(root, `node ${SCRIPT} plan --root ${root} --wave ''`, false);
++    // A nested manifest folder under scratch/ keeps its shape.
++    check(root, `node ${SCRIPT} plan --root ${root} --wave scratch/c70/wave-1.json`, true);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index c1c3684b6..14741413b 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -10,7 +10,7 @@ import { inspectOwningVerificationControllerTaskSource } from "../owning-verific
+ import { inspectProjectOnboardingV3, renderProjectOnboardingAction } from "../project-onboarding-v3.mjs";
+ import { AUTHOR_IDENTITY_FIELD_MAX_BYTES } from "../project-onboarding-v3-author-identity.mjs";
+ import { observePipelineStartPreflight } from "../pipeline-start-preflight-observe-core.mjs";
+-import { RUNNER_CAPABILITIES_SCRIPT, CHECK_PRIVATE_IDENTIFIERS_SCRIPT, CHECK_PO_GATE_AUTHORITY_SCRIPT, ANALYSIS_RUN_SCRIPT, AUDIT_PACK_SCRIPT, HUMAN_APPROVAL_TRACE_SCRIPT, AUTHORITY_RESTORE_SCRIPT, ARCHITECTURE_BASELINE_SCRIPT, CREATE_ADR_SCRIPT, BIND_ADR_PROPOSALS_SCRIPT, ARCHITECTURE_ADOPTION_SCRIPT, ARCHITECTURE_MEASURE_SCRIPT, ARCHITECTURE_FITNESS_SCRIPT, PHOENIX_AUTHORITY_REVISION_SCRIPT, DISPATCH_RECOVERY_SCRIPT, DISPATCH_RECORD_WRITE_SCRIPT, DESIGN_REVIEW_RECEIPT_SCRIPT, PREPARE_DISPATCH_SCRIPT, MODEL_ROLE_DISPATCH_SELECT_SCRIPT, REGISTER_FEATURE_PACKAGE_SCRIPT, APP_SERVER_SCRIPT, CLONE_HOOK_READINESS_SCRIPT, DOC_READER_COURSE_SCRIPT, DESIGN_COURSE_SCRIPT, DRIVER_SCRIPT, HEX, HOST_REPOSITORY_INIT_SCRIPT, HUMAN_OVERRIDE_SCRIPT, LAUNCH_SCRIPT, MIGRATION_SCRIPT, OBSERVATION_GOVERNANCE_BOOTSTRAP_SCRIPT, ONBOARDING_CONSENT_MARK_SCRIPT, ONBOARDING_SCRIPT, PIPELINE_STATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT, PO_PROFILE_REPAIR_SCRIPT, PRE_PUSH_HOOK_INSTALL_SCRIPT, PRIVATE_OVERLAY_SCRIPT, PROJECT_AUTHORITY_MIGRATION_SCRIPT, PUSH_INIT_SCRIPT, READBACK_SCRIPT, REFRESH_MANDATORY_HOOKS_SCRIPT, REPAIR_MAP_SCRIPT, SCRATCH_SWEEP_SCRIPT, SESSION_CAPABILITY_DIAGNOSE_SCRIPT, SESSION_CLEANUP_SCRIPT, SESSION_CRITIC_FINALIZER_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT, START_PREFLIGHT_SCRIPT, TRANSCRIPT_RECOVERY_SCRIPT, V3_BOOTSTRAP_AUTHORITY_SCRIPT, VALID_RUNNERS, MODULE_SLICE_PROPOSAL_SCRIPT, DESIGN_SIZE_BUDGET_SCRIPT, DURABLE_EVIDENCE_SCRIPT, MODEL_ROLE_BOOTSTRAP_SCRIPT, ANTIGRAVITY_NATIVE_DISPATCH_PREPARE_SCRIPT, CODEX_NATIVE_DISPATCH_PREPARE_SCRIPT, AGY_NATIVE_INTEGRATE_SCRIPT, HOST_COMMIT_RECOVER_SCRIPT, ROUTINE_REPAIR_SCRIPT, SECURITY_GATE_CONFIGURE_SCRIPT, REPOSITORY_MODE_PROMOTE_SCRIPT, SESSION_AUTHORITY_REPAIR_SCRIPT, PROOF_WAIT_SCRIPT } from "./constants.mjs";
++import { RUNNER_CAPABILITIES_SCRIPT, CHECK_PRIVATE_IDENTIFIERS_SCRIPT, CHECK_PO_GATE_AUTHORITY_SCRIPT, ANALYSIS_RUN_SCRIPT, AUDIT_PACK_SCRIPT, HUMAN_APPROVAL_TRACE_SCRIPT, AUTHORITY_RESTORE_SCRIPT, ARCHITECTURE_BASELINE_SCRIPT, CREATE_ADR_SCRIPT, BIND_ADR_PROPOSALS_SCRIPT, ARCHITECTURE_ADOPTION_SCRIPT, ARCHITECTURE_MEASURE_SCRIPT, ARCHITECTURE_FITNESS_SCRIPT, PHOENIX_AUTHORITY_REVISION_SCRIPT, DISPATCH_RECOVERY_SCRIPT, DISPATCH_RECORD_WRITE_SCRIPT, DESIGN_REVIEW_RECEIPT_SCRIPT, PREPARE_DISPATCH_SCRIPT, MODEL_ROLE_DISPATCH_SELECT_SCRIPT, REGISTER_FEATURE_PACKAGE_SCRIPT, APP_SERVER_SCRIPT, CLONE_HOOK_READINESS_SCRIPT, DOC_READER_COURSE_SCRIPT, DESIGN_COURSE_SCRIPT, DRIVER_SCRIPT, HEX, HOST_REPOSITORY_INIT_SCRIPT, HUMAN_OVERRIDE_SCRIPT, LAUNCH_SCRIPT, MIGRATION_SCRIPT, OBSERVATION_GOVERNANCE_BOOTSTRAP_SCRIPT, ONBOARDING_CONSENT_MARK_SCRIPT, ONBOARDING_SCRIPT, PIPELINE_STATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT, PO_PROFILE_REPAIR_SCRIPT, PRE_PUSH_HOOK_INSTALL_SCRIPT, PRIVATE_OVERLAY_SCRIPT, PROJECT_AUTHORITY_MIGRATION_SCRIPT, PUSH_INIT_SCRIPT, READBACK_SCRIPT, REFRESH_MANDATORY_HOOKS_SCRIPT, REPAIR_MAP_SCRIPT, SCRATCH_SWEEP_SCRIPT, SESSION_CAPABILITY_DIAGNOSE_SCRIPT, SESSION_CLEANUP_SCRIPT, SESSION_CRITIC_FINALIZER_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT, START_PREFLIGHT_SCRIPT, TRANSCRIPT_RECOVERY_SCRIPT, V3_BOOTSTRAP_AUTHORITY_SCRIPT, VALID_RUNNERS, MODULE_SLICE_PROPOSAL_SCRIPT, DESIGN_SIZE_BUDGET_SCRIPT, DURABLE_EVIDENCE_SCRIPT, MODEL_ROLE_BOOTSTRAP_SCRIPT, ANTIGRAVITY_NATIVE_DISPATCH_PREPARE_SCRIPT, CODEX_NATIVE_DISPATCH_PREPARE_SCRIPT, AGY_NATIVE_INTEGRATE_SCRIPT, HOST_COMMIT_RECOVER_SCRIPT, LAND_WAVE_SCRIPT, ROUTINE_REPAIR_SCRIPT, SECURITY_GATE_CONFIGURE_SCRIPT, REPOSITORY_MODE_PROMOTE_SCRIPT, SESSION_AUTHORITY_REPAIR_SCRIPT, PROOF_WAIT_SCRIPT } from "./constants.mjs";
+ import { exactRoot, simpleWords } from "./shell-grammar.mjs";
+ import { isNodeInterpreterWord, relativeUnderRoot, sameNativePath, samePathSpelling } from "../path-spelling.mjs";
+ import { resolveSanctionedScriptInvocation, sanctionedDispatchRecordAttestedWriterArgs, sanctionedDocReaderCourseArgs, sanctionedDriverArgs, sanctionedHumanOverrideArgs, sanctionedMigrationArgs, sanctionedOnboardingConsentMarkArgs, sanctionedPipelineStateArgs, sanctionedPoProfileRepairArgs, sanctionedProjectAuthorityMigrationArgs, sanctionedPushInitArgs, sanctionedScratchSweepRemoveArgs, sanctionedSessionCleanupArgs, sanctionedSessionCriticFinalizerArgs, sanctionedTranscriptRecoveryArgs } from "./sanctioned-args-scripts.mjs";
+@@ -43,6 +43,24 @@ function sanctionedHostCommitRecoverArgs(args, root) {
+   return args[0] === "plan" ? !expect : expect;
+ }
+ 
++// C70 L (AC-264): scripts/land-wave.mjs lands every finished member of a wave of Goldfish slices serially. Exact argv only:
++// `plan --root <root> --wave scratch/<manifest>` or `apply --root <root> --wave scratch/<manifest> --expect-sha256 <64 hex>`, each flag once, in any
++// order after --root. `--expect-sha256` is required for apply and refused for plan; the manifest path is repository-relative under scratch/ with no
++// empty or dot segment. No other flag, no other path folder and no other verb is admitted; the script validates the manifest itself and writes no
++// host-observed record and never pushes.
++function sanctionedLandWaveArgs(args, root) {
++  if ((args[0] !== "plan" && args[0] !== "apply") || !exactRoot(args, root, 1)) return false;
++  let wave = false, expect = false;
++  for (let index = 3; index < args.length; index += 2) {
++    const flag = args[index], value = args[index + 1];
++    if (flag === "--wave" && !wave && typeof value === "string" && value.length <= 300 && /^scratch\/[A-Za-z0-9._/-]+$/u.test(value)
++      && !value.split("/").some((part) => part === "" || part === "." || part === "..")) wave = true;
++    else if (flag === "--expect-sha256" && !expect && args[0] === "apply" && /^[a-f0-9]{64}$/u.test(value ?? "")) expect = true;
++    else return false;
++  }
++  return wave && (args[0] === "apply") === expect;
++}
++
+ // C20 G20-8 B (M4b): scripts/agy-native-integrate.mjs takes over a native Goldfish's branch worktree result. Exact argv only:
+ // `plan --root <root> --branch <subagent-...> --allowed-path <p>...` or the same with `apply` and one `--expect-sha256 <64 hex>`.
+ // plan writes nothing; apply changes the working tree only (never the index, HEAD or a ref), all-or-nothing.
+@@ -110,7 +128,7 @@ const BOTH_HELP_FLAGS = ["--help", "-h"], LONG_HELP_FLAG = ["--help"];
+ export const SCRIPTS_ANSWERING_HELP = new Map([
+   // Candidate 33: audit-bundle, critic-split-merge, finish-feature and usage-ledger gained a help branch of their own (commit 48ca10b0a: --help and -h print the usage and exit zero),
+   // so they are listed here; audit-bundle and finish-feature leave the list below (a script is on one list only).
+-  ...["antigravity-native-dispatch-prepare", "architecture-adoption", "architecture-baseline", "architecture-fitness", "architecture-measure", "audit-bundle", "audit-index", "audit-proof-followup", "bind-adr-proposals", "check-evidence-drift", "codex-native-dispatch-prepare", "create-adr", "critic-bare", "critic-dispatch-preflight", "critic-split-merge", "design-review-receipt", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "finish-feature", "maintenance-red-check", "onboarding-init",
++  ...["antigravity-native-dispatch-prepare", "architecture-adoption", "architecture-baseline", "architecture-fitness", "architecture-measure", "audit-bundle", "audit-index", "audit-proof-followup", "bind-adr-proposals", "check-evidence-drift", "codex-native-dispatch-prepare", "create-adr", "critic-bare", "critic-dispatch-preflight", "critic-split-merge", "design-review-receipt", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "finish-feature", "land-wave", "maintenance-red-check", "onboarding-init",
+     "pipeline-state", "prepare-dispatch", "plan-runtime-projection-v2", "plan-runtime-projection-v3", "po-human-approval", "project-authority-migration", "project-onboarding-v3", "project-uninstall", "proof-wait",
+     "publication-readback", "push-init", "report-interruptions", "runner-profile-migration-v2", "runner-profile-migration-v3", "runner-switch", "scratch-sweep", "security-scan", "settings-allowlist-merge", "slice-queue", "toolchain-defer", "usage-ledger", "v3-bootstrap-authority",
+     "validate-runner-profiles-v2", "wait-host-commit"].map((name) => [`${name}.mjs`, BOTH_HELP_FLAGS]),
+@@ -229,6 +247,7 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
+   if (script === SESSION_AUTHORITY_REPAIR_SCRIPT) return sanctionedSessionAuthorityRepairReadArgs(args, root);
+   if (script === HOST_COMMIT_RECOVER_SCRIPT) return sanctionedHostCommitRecoverArgs(args, root);
+   if (script === AGY_NATIVE_INTEGRATE_SCRIPT) return sanctionedAgyNativeIntegrateArgs(args, root);
++  if (script === LAND_WAVE_SCRIPT) return sanctionedLandWaveArgs(args, root);
+   if (script === ROUTINE_REPAIR_SCRIPT) return sanctionedRoutineRepairArgs(args, root);
+   if (script === PHOENIX_AUTHORITY_REVISION_SCRIPT) return sanctionedPhoenixRevisionArgs(args, root);
+   if (script === ARCHITECTURE_ADOPTION_SCRIPT || script === ARCHITECTURE_MEASURE_SCRIPT || script === ARCHITECTURE_FITNESS_SCRIPT) {
+diff --git a/plugins/pipeline-core/lib/guard/constants.mjs b/plugins/pipeline-core/lib/guard/constants.mjs
+index e4c070ced..c0d80f756 100644
+--- a/plugins/pipeline-core/lib/guard/constants.mjs
++++ b/plugins/pipeline-core/lib/guard/constants.mjs
+@@ -221,6 +221,8 @@ export const ARCHITECTURE_FITNESS_SCRIPT = fileURLToPath(new URL("../../scripts/
+ // exports of this module) resolves every separator / drive-letter-case / MSYS spelling of them, like every other sanctioned script.
+ export const ROUTINE_REPAIR_SCRIPT = fileURLToPath(new URL("../../scripts/routine-repair.mjs", import.meta.url));
+ export const HOST_COMMIT_RECOVER_SCRIPT = fileURLToPath(new URL("../../scripts/goldfish-host-commit-recover.mjs", import.meta.url));
++// C70 L (AC-264): one landing command per finished wave of Goldfish slices (its `plan` and `apply` verbs).
++export const LAND_WAVE_SCRIPT = fileURLToPath(new URL("../../scripts/land-wave.mjs", import.meta.url));
+ // C20 G20-8 B (M4b): the Elephant's take-over of a native Goldfish's branch worktree result; its commit is the recovery script above.
+ export const AGY_NATIVE_INTEGRATE_SCRIPT = fileURLToPath(new URL("../../scripts/agy-native-integrate.mjs", import.meta.url));
+ // C20 G20-20 (Claude on Windows, greenfield): every SDC-AUTHORITY-UNAVAILABLE / SDC-LOCK-HELD refusal names
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md b/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md
+index 93dbdb6a9..5b0a77b7f 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md
+@@ -84,6 +84,13 @@ transport only. Do not `define_subagent` a Pipeline role yourself; `dispatch-bri
+   the fallback reason in the dispatch record (`applyOnly` in the plan is the plain take-over without a commit). **Worktree cleanup (mandatory after landing or discard):** once the child's work is committed on HEAD (or explicitly discarded), immediately call `manage_subagents(Action: "kill", ConversationIds: ["<childId>"])` so Antigravity deletes the child's `Workspace: "branch"` worktree while preserving its logs and artifacts; never delete worktree directories manually with `rm -rf` and never leave finished branch subagents alive across slices. Clean registered Antigravity worktrees idle for more than 24 hours are also retired automatically by `pipeline-start-preflight` (`runBootstrapWorktreeSweep`). **Temporary clone hygiene rule:** throwaway staging, rehearsal, or verification clones (under `scratch/clones/` or `<home>/fvc/`) are caches only — remove each clone immediately after its patch is exported/committed or its verification run is green (keep a red verify clone only for diagnosis; stale clones older than 24 hours are swept automatically). To see what the child committed, stay in the project root: `git log <the child's branch>` and `git show
+   <the child's branch>` read the shared object database, so no `git -C <worktree>` is needed. The tool budget is field 6 of the generated
+   briefing and `guard-dispatch` reads it from there; nothing else is passed on the call. Neither step needs a look into the guard sources.
++- **Landing a wave of finished branches.** For several finished members the landing route is `scripts/land-wave.mjs plan --root <root> --wave
++  scratch/<manifest>.json` (a `pipeline.land-wave-manifest.v1` file, members in landing order, each with its briefing, optional hand-back and
++  `subagent-...` branch), then `apply` with the same flags plus `--expect-sha256 <waveSha256>` from that plan. It runs the take-over and the
++  commit of each branch serially in one process (authorship kept where the plan allows it, else the patch route with its attested record), skips
++  and reports a refused member, and a repeat run reports `already-landed`. It does not push and does not kill a child: the branches whose children
++  to kill with `manage_subagents` are printed, and so are the routine-repair heal and the `commit-pipeline-owned.mjs` commit, which you run
++  yourself. The per-member route above stays valid for one member.
+ - **Briefing text, not a file pointer.** The generated `promptPointer` (`pipeline-briefing-file:` line) is admitted only in a direct
+   Claude Agent call; an Antigravity call carrying it is refused `DBG-REF-CARRIER`. Pass the full generated briefing as `Prompt`,
+   copied verbatim from the `--out` file including its final newline: the marker digest covers every byte, and a retyped or
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md b/plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md
+index 08ae71e39..27d3723bc 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md
+@@ -98,6 +98,17 @@ without a round count, bound to that original batch; renaming or splitting
+ does not reset the course. A singleton batch requires a substantial independent
+ delivery or urgent isolated risk.
+ 
++Landing a wave of finished members is one route: write a manifest under `scratch/`
++(`pipeline.land-wave-manifest.v1`, members in landing order), run
++`land-wave.mjs plan --root <root> --wave scratch/<manifest>.json`, read the
++per-member receipt, then `land-wave.mjs apply` with the same flags plus
++`--expect-sha256 <waveSha256>` from that plan. It lands the members serially in
++one process; a refused member is reported with its code and skipped, and a
++repeat run reports `already-landed`. It does not push, does not kill an
++Antigravity child, and only prints the routine-repair heal and the
++`commit-pipeline-owned.mjs` commit. The per-member route (`goldfish-host-commit-recover.mjs`,
++`agy-native-integrate.mjs`) stays valid for one member.
++
+ ## `isolation: "worktree"` self-heal (mandatory in every such briefing)
+ 
+ See `CLAUDE.md`'s Environment note for the full root-cause writeup (the
