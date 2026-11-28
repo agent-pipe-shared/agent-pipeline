@@ -1,0 +1,89 @@
+diff --git a/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs b/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs
+index 99eec8208..44bdc4b53 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs
+@@ -494,6 +494,17 @@ export function formatHumanApprovalCliResult(result, { humanFacing = process.std
+   return JSON.stringify(result, null, 2) + "\n";
+ }
+ 
++// C70-W (X11, AC-264): one plain line after the JSON on the PO's terminal. Only the two outputs whose proof the agent's own wait
++// (lib/signed-proof-wait.mjs, scripts/proof-wait.mjs) observes carry it; PO-HUMAN-PROOF-READY (the key-directory sign route) has no agent wait and says nothing.
++const SIGNATURE_RECORDED_LINE = Object.freeze({
++  en: "Your signature is recorded. The agent sees it on its own; nothing needs to be pasted into the chat.",
++  de: "Ihre Signatur ist erfasst. Der Agent sieht sie selbst; es muss nichts in den Chat eingefügt werden.",
++});
++export function signatureRecordedLine(result, { humanFacing = process.stdout.isTTY === true, language = "en" } = {}) {
++  if (!humanFacing || result?.ok !== true || !["PO-HUMAN-SIGN-INTENT-READY", "PO-HUMAN-CRITICAL-AUTHORIZATION-READY"].includes(result.code)) return "";
++  return `${SIGNATURE_RECORDED_LINE[language] ?? SIGNATURE_RECORDED_LINE.en}\n`;
++}
++
+ export function checkPortableCriticExportRequestOnHost({ repository, requestPath, packetId, intentSha256 }) {
+   const checked = spawnSync(process.execPath, [PORTABLE_CRITIC_EXPORT_SCRIPT,
+     "check", "--root", repository, "--packet-id", packetId], {
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.mjs b/plugins/pipeline-core/scripts/po-human-approval.mjs
+index ddc852bdf..31241aede 100755
+--- a/plugins/pipeline-core/scripts/po-human-approval.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.mjs
+@@ -34,11 +34,11 @@ import { FEATURE_ACCEPTANCE_REQUEST_SCHEMA, describeFeatureAcceptanceRequest } f
+ import { CRITIC_PO_EXCEPTION_REQUEST_SCHEMA, describeCriticPoExceptionRequest } from "../lib/critic-po-exception.mjs";
+ import { own, text } from "../lib/po-human-approval-read.mjs";
+ import { fail, publicKeyPolicy, externalDirectory, assertUnlinkedRegularFileOrAbsent, artifactPath, RUNNER_SWITCH_REBIND_REQUEST_SCHEMA, describeRunnerSwitchRebindRequest } from "../lib/po-human-approval-core.mjs";
+-import { ADOPTION_APPROVAL_REQUEST_SCHEMA, BOOTSTRAP_ACKNOWLEDGEMENT_REQUEST_SCHEMA, DESIGN_SIGNING_APPROVAL_MODE_UNCOMMITTED, FORK_DISPOSITION_COMMANDS, MINI_PLAN_APPROVAL_REQUEST_SCHEMA, PLUGIN_ROOT, SCRIPT, SETUP_NEW_AUTHORITY_NEEDS_NAME, SET_OPERATOR_LABEL_COMMAND, SET_PO_KEY_DIRECTORY_COMMAND, SHA, SIGNING_REVIEW_MAX_BYTES, USAGE, canonicalJson, checkPortableAgyAuthorshipRequestOnHost, checkPortableCriticExportRequestOnHost, compactSigningDisclosure, describeAdoptionApprovalRequest, describeArchitectureInheritedSourcesRequest, describeBootstrapAcknowledgementRequest, describeMiniPlanApprovalRequest, describePortableAgyAuthorshipRequest, designSigningApprovalModeRefusal, designSigningGit, designSigningHash, directorySourceLabel, formatHumanApprovalCliResult, json, localAuthority, persistExplicitDirectoryPointers, publishSigningReviewMaterial, readDesignSigningFile, repoScratchRelativePath, runSetOperatorLabel, runSetPoKeyDirectory, scratchSiblingPath, signingApprovalModeRefusal, signingConfirmationCard } from "./po-human-approval-part-1.mjs";
++import { ADOPTION_APPROVAL_REQUEST_SCHEMA, BOOTSTRAP_ACKNOWLEDGEMENT_REQUEST_SCHEMA, DESIGN_SIGNING_APPROVAL_MODE_UNCOMMITTED, FORK_DISPOSITION_COMMANDS, MINI_PLAN_APPROVAL_REQUEST_SCHEMA, PLUGIN_ROOT, SCRIPT, SETUP_NEW_AUTHORITY_NEEDS_NAME, SET_OPERATOR_LABEL_COMMAND, SET_PO_KEY_DIRECTORY_COMMAND, SHA, SIGNING_REVIEW_MAX_BYTES, USAGE, canonicalJson, checkPortableAgyAuthorshipRequestOnHost, checkPortableCriticExportRequestOnHost, compactSigningDisclosure, describeAdoptionApprovalRequest, describeArchitectureInheritedSourcesRequest, describeBootstrapAcknowledgementRequest, describeMiniPlanApprovalRequest, describePortableAgyAuthorshipRequest, designSigningApprovalModeRefusal, designSigningGit, designSigningHash, directorySourceLabel, formatHumanApprovalCliResult, json, localAuthority, persistExplicitDirectoryPointers, publishSigningReviewMaterial, readDesignSigningFile, repoScratchRelativePath, runSetOperatorLabel, runSetPoKeyDirectory, scratchSiblingPath, signatureRecordedLine, signingApprovalModeRefusal, signingConfirmationCard } from "./po-human-approval-part-1.mjs";
+ import { assertPoPrivateKeyProtected, assertSigningReadyBeforePrompt, failParse, formatHumanApprovalFailure, inspectKeyDirectory, isPrivateKeyPassphraseProtected, mirrorCriticalArtifacts, parseHumanArgs, probeKeyDirectory, readPoPrivateKeyOrRefuse, readinessFailure, refuseUnencryptedPoPrivateKey, runOpenssl, spawnOpenssl } from "./po-human-approval-part-2.mjs";
+ import { assertPoKeyPairing, confirmBeforeSigning, criticAcknowledgementConfirmationLines, criticalApprovalRequest, forkDispositionSubject, interruptionPromotionConfirmationLines, printDisclosureOnly, releasePreflightConfirmationLines, requireExplicitConfirmation, residualAcceptanceConfirmationLines, resolveHumanFacingLanguage, runRotateTrustAnchor, signIntentIntoProof, specAddendumConfirmationLines } from "./po-human-approval-part-3.mjs";
+ 
+-export { DESIGN_SIGNING_APPROVAL_MODE_UNCOMMITTED, HUMAN_SIGNING_COMMANDS, SIGNING_APPROVAL_MODE_UNCOMMITTED, compactSigningDisclosure, criticalPushScratchArtifactPaths, criticalScratchArtifactPaths, currentGitCandidate, describeArchitectureInheritedSourcesRequest, designSigningApprovalModeRefusal, designSigningGit, formatHumanApprovalCliResult, persistExplicitDirectoryIntoMachinePlane, signingApprovalModeRefusal, signingConfirmationCard, spawnTrustedGit } from "./po-human-approval-part-1.mjs";
++export { DESIGN_SIGNING_APPROVAL_MODE_UNCOMMITTED, HUMAN_SIGNING_COMMANDS, SIGNING_APPROVAL_MODE_UNCOMMITTED, compactSigningDisclosure, criticalPushScratchArtifactPaths, criticalScratchArtifactPaths, currentGitCandidate, describeArchitectureInheritedSourcesRequest, designSigningApprovalModeRefusal, designSigningGit, formatHumanApprovalCliResult, persistExplicitDirectoryIntoMachinePlane, signatureRecordedLine, signingApprovalModeRefusal, signingConfirmationCard, spawnTrustedGit } from "./po-human-approval-part-1.mjs";
+ export { formatHumanApprovalFailure, keyDirectoryUnsetFinding, parseHumanArgs, probeSigningReadiness, resolveOpensslExecutable } from "./po-human-approval-part-2.mjs";
+ export { resolvePoKeyDirectory } from "../lib/po-human-approval-read.mjs";
+ export {
+@@ -972,6 +972,9 @@ if (isDirectInvocation(import.meta.url)) {
+     try {
+       const result = FORK_DISPOSITION_COMMANDS.has(argv[0]) ? await runForkDispositionApproval(argv) : await runHumanApproval(argv);
+       process.stdout.write(formatHumanApprovalCliResult(result));
++      const repoFlag = argv.indexOf("--repo-root");
++      const line = signatureRecordedLine(result, { language: resolveHumanFacingLanguage(resolve(repoFlag >= 0 && argv[repoFlag + 1] ? argv[repoFlag + 1] : "."), {}) });
++      if (line !== "") process.stdout.write(line);
+     } catch (error) { process.stderr.write(formatHumanApprovalFailure(error)); process.exitCode = 2; }
+   }
+ }
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.test.mjs b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+index 1d9b2ee84..9d368790b 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval.test.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+@@ -7873,3 +7873,34 @@ test("C68-D1 R14: after an expired proof the scratch mirrors of that request are
+   } finally { rmSync(repo, { recursive: true, force: true }); }
+ });
+ 
++// C70-W (X11, AC-264): the PO terminal says, in one plain line, that nothing needs to be pasted back where the agent's proof wait sees the record.
++import * as approvalCli from "./po-human-approval.mjs";
++const nothingToPasteResult = (code, extra = {}) => ({ ok: true, code, intentSha256: "a".repeat(64), paths: { proof: "/repo/scratch/p.json" }, ...extra });
++test("C70-W1: the sign-intent success output ends with one English line: recorded, the agent sees it, nothing to paste", () => {
++  assert.equal(typeof approvalCli.signatureRecordedLine, "function", "the line builder is exported");
++  const line = approvalCli.signatureRecordedLine(nothingToPasteResult("PO-HUMAN-SIGN-INTENT-READY"), { humanFacing: true, language: "en" });
++  assert.match(line, /signature is recorded/iu);
++  assert.match(line, /agent sees it on its own/iu);
++  assert.match(line, /nothing needs to be pasted into the chat/iu);
++  assert.equal(line.endsWith("\n"), true);
++  assert.equal(line.trimEnd().includes("\n"), false, "exactly one line");
++});
++test("C70-W2: the critical authorization (authorize-critical, push approval) success output carries the line, in German when the ceremony language is de", () => {
++  const result = nothingToPasteResult("PO-HUMAN-CRITICAL-AUTHORIZATION-READY", { action: { kind: "push" }, externalPaths: { proof: "/keys/proof-x.json" } });
++  assert.match(approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "en" }), /nothing needs to be pasted into the chat/iu);
++  const de = approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "de" });
++  assert.match(de, /Signatur/u);
++  assert.match(de, /nichts in den Chat/u);
++  assert.equal(approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "fr" }), approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "en" }), "an unknown language falls back to English");
++});
++test("C70-W3: no line where no agent wait sees the record, nor for a refusal or a non-terminal output", () => {
++  assert.equal(typeof approvalCli.signatureRecordedLine, "function");
++  assert.equal(approvalCli.signatureRecordedLine(nothingToPasteResult("PO-HUMAN-PROOF-READY"), { humanFacing: true, language: "en" }), "", "the sign route into the key directory has no agent wait");
++  assert.equal(approvalCli.signatureRecordedLine({ ok: false, code: "PO-HUMAN-SIGN-INTENT-READY" }, { humanFacing: true, language: "en" }), "");
++  assert.equal(approvalCli.signatureRecordedLine(nothingToPasteResult("PO-HUMAN-SIGN-INTENT-READY"), { humanFacing: false, language: "en" }), "", "agent-run non-TTY output stays pure JSON");
++});
++test("C70-W4: the JSON output itself is unchanged by the line", () => {
++  const result = nothingToPasteResult("PO-HUMAN-SIGN-INTENT-READY");
++  assert.deepEqual(JSON.parse(approvalCli.formatHumanApprovalCliResult(result, { humanFacing: true })), { ok: true, code: result.code, proofPath: "/repo/scratch/p.json" });
++});
++
