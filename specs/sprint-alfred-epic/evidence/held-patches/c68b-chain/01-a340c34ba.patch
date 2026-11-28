@@ -1,0 +1,109 @@
+diff --git a/plugins/pipeline-core/lib/stage0-commit-footprint.mjs b/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
+index 6675a6d689f75e2300c03710aedf87ab37739a79..a07835c10d53960ee26d8989475387d61746d208 100644
+--- a/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
++++ b/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
+@@ -65,11 +65,12 @@ export function isStage0ExemptPath(candidateRel, { allowPlainScratch = false } =
+ // under `Dispatch: stage-0 (elephant)` (kickoff-design.md) carries them all, so the COMMIT-TIME check alone does not count them.
+ // C68 D12: plus the fixed path set the onboarding itself writes, read from lib/onboarding-scaffold-paths.mjs (the module the onboarding writes them from).
+ const STAGE0_COMMIT_GOVERNANCE_ROOT_FILES = new Set(["agents.md", "claude.md", "gemini.md", ...onboardingScaffoldPaths().map(normalize)]);
+-const STAGE0_COMMIT_GOVERNANCE_PREFIXES = ["architecture/"];
++// C68A: plus the audit bundle the close itself writes under audit-bundles/<feature>/ (evidence of a candidate, not part of it; lib/close-commit-split.mjs).
++const STAGE0_COMMIT_GOVERNANCE_PREFIXES = ["architecture/", "audit-bundles/"];
+ 
+ /**
+  * The commit-time exempt-path rule: `isStage0ExemptPath` plus the Pipeline-generated governance files (AGENTS.md, CLAUDE.md,
+- * GEMINI.md and the fixed onboarding scaffold set of lib/onboarding-scaffold-paths.mjs at the repository root, and everything under architecture/). Used only by
++ * GEMINI.md and the fixed onboarding scaffold set of lib/onboarding-scaffold-paths.mjs at the repository root, and everything under architecture/ and audit-bundles/, the close's own audit bundle). Used only by
+  * `stage0Footprint`; the Edit-time tripwire keeps the shared `isStage0ExemptPath`. Product code, scripts and tests are never exempt.
+  */
+ export function isStage0CommitExemptPath(candidateRel, options = {}) {
+diff --git a/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs b/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
+index d037fefc7c9a2f4019b2721ac1ed59dc8d29e47e..d0805eaefd8fbca3e055308ccc56670edf12a2ba 100644
+--- a/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
++++ b/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
+@@ -424,6 +424,37 @@ test("stage-0 commit: the governance exemption is exact (a nested AGENTS.md, a l
+   for (const rel of SCAFFOLD_SET) assert.equal(isStage0ExemptPath(rel, { allowPlainScratch: true }), false, rel);
+ });
+ 
++// C68A (AC-239): the audit bundle the close itself writes under audit-bundles/<feature>/<commit>/ is evidence of a candidate, exempt at commit time only.
++const AUDIT_BUNDLE_SET = Array.from({ length: 38 }, (_, i) => `audit-bundles/feature-abc/0123abcd/file-${i}.json`);
++function writeAuditBundle(dir) {
++  for (const rel of AUDIT_BUNDLE_SET) {
++    mkdirSync(join(dir, rel, ".."), { recursive: true });
++    writeFileSync(join(dir, rel), `${Array.from({ length: 5 }, (_, i) => `{"line":${i}}`).join("\n")}\n`);
++  }
++}
++
++test("stage-0 commit: the close's audit bundle (38 files under audit-bundles/) with no active feature commits, one product file beside it is still counted", () => {
++  const { dir, git, commitStage0 } = stage0Fixture("stage0-audit-bundle", { activeFeature: false });
++  writeAuditBundle(dir);
++  const admitted = commitStage0(AUDIT_BUNDLE_SET);
++  assert.equal(admitted.status, 0, admitted.stderr);
++  writeAuditBundle(dir);
++  writeFileSync(join(dir, "src", "game.js"), "export const value = 1;\n");
++  writeFileSync(join(dir, "audit-bundles", "feature-abc", "0123abcd", "extra.json"), "{}\n");
++  const refused = commitStage0(["audit-bundles/feature-abc/0123abcd/extra.json", "src/game.js"]);
++  assert.notEqual(refused.status, 0);
++  assert.match(refused.stderr, /GIT-03-STAGE0-PRODUCT-PATH-NO-FEATURE.*"src\/game\.js"/);
++  assert.doesNotMatch(refused.stderr, /product path "audit-bundles\//);
++  assert.equal(git("reset", "-q").status, 0);
++});
++
++test("stage-0 commit: the audit-bundles exemption is commit-time only and exact", async () => {
++  const { isStage0CommitExemptPath, isStage0ExemptPath } = await import("../lib/stage0-commit-footprint.mjs");
++  assert.equal(isStage0CommitExemptPath("audit-bundles/feature-abc/0123abcd/manifest.json"), true);
++  assert.equal(isStage0ExemptPath("audit-bundles/feature-abc/0123abcd/manifest.json", { allowPlainScratch: true }), false, "the Edit-time tripwire rule is not widened");
++  for (const rel of ["src/audit-bundles/x.json", "audit-bundles.js", "my-audit-bundles/x.json"]) assert.equal(isStage0CommitExemptPath(rel), false, rel);
++});
++
+ // C68 D12 (R1, AC-239, PO tile 2026-11-27): the fixed path set a fresh greenfield onboarding writes is exempt at commit time, read from one module.
+ // The set is spelled out here independently of the code under test (the criterion names the files, not the module).
+ const ONBOARDING_ONLY_SET = ["pipeline.user.yaml", "project/consumer-verify.mjs", "project/critical-human-proof.json", "README.md", "backlog/README.md", "VERSION", "third-party-licenses.json"];
+@@ -617,7 +648,7 @@ test("--install CLI: a typed refusal thrown by the install path is reported as i
+   }
+ });
+ 
+-if (completionCases.length !== 34) throw new Error("case completion count drift: expected 34, got " + completionCases.length);
++if (completionCases.length !== 36) throw new Error("case completion count drift: expected 36, got " + completionCases.length);
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index b0f1cb6d87c815336adda9dca905158e37f35725..a3a162ebcd3fcfa23a19832ffaa60e25ab7d0d22 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -528,7 +528,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+       // (VEP-CVL-CARRY-RANGE; a human had to reset). Only a tree whose every dirty path is such an output, with an evidence file proving an earlier attempt, is rolled back; the stages write the same again.
+       // C22: the acceptance record is such an output too (the answer is already held in `recorded` / `accepted`, and written again after the package moves below).
+       // C30G-E1: the call that asked the question stopped after its Verify, so its Verify evidence and package move are exactly such leftovers; the rollback runs before the decline as well, so a decline never commits them.
+-      const ownOutputs = new Set([packageManifest, auditRequestPath, closeRequestPath, verifyPath, acceptanceTarget(root, featureId).path, `specs/${featureId}/acceptance.md`, `${evidenceDir}/human-acceptance.md`, `${evidenceDir}/${SIGNATURE_EVIDENCE.request}`, `${evidenceDir}/${SIGNATURE_EVIDENCE.proof}`, `${evidenceDir}/dispatch-projection.json`, ...SBOM_OUTPUTS.map((name) => `${evidenceDir}/sbom/${name}`)]);
++      const ownOutputs = new Set([packageManifest, auditRequestPath, closeRequestPath, verifyPath, acceptanceTarget(root, featureId).path, `specs/${featureId}/acceptance.md`, `${evidenceDir}/human-acceptance.md`, `${evidenceDir}/${SIGNATURE_EVIDENCE.request}`, `${evidenceDir}/${SIGNATURE_EVIDENCE.proof}`, `${evidenceDir}/dispatch-projection.json`, ...["security-latest.json", "security-latest.v2.json", "security-latest.v2.verdict.json", "security-latest.diagnostics.json"].map((name) => `evidence/${name}`), ...SBOM_OUTPUTS.map((name) => `${evidenceDir}/sbom/${name}`)]);
+       const leftovers = runner("git", ["status", "--porcelain=v1", "--untracked-files=all"]);
+       const dirtyOutputs = leftovers?.status === 0 ? String(leftovers.stdout ?? "").split("\n").filter((line) => line !== "").map((line) => ({ tracked: !line.startsWith("??"), path: line.slice(3) })) : [];
+       // A decline discards exactly the own outputs even beside a foreign dirty path (never that path): its commit sweeps specs/<feature>, and the asking call's Verify evidence and package move must not travel in it.
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 675e794db4607ef1c8ba6c688009e191109f4fbc..87a6957a350b08f771b3be949e8af4268e9a9faf 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -1573,6 +1573,21 @@ test("C33-ACC-S3: signature mode: a valid proof of a trusted key closes and stor
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
+ 
++test("C68A: an untracked leftover of the close's own baseline-security scan no longer blocks the rerun (discard-own-leftovers)", () => {
++  const f = signatureFixture();
++  try {
++    const { passed } = signedClose(f);
++    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 300));
++    rewindClose(f, { onlyOwn: true });
++    for (const name of ["security-latest.json", "security-latest.v2.json", "security-latest.v2.verdict.json", "security-latest.diagnostics.json"]) {
++      mkdirSync(join(f.root, "evidence"), { recursive: true }); writeFileSync(join(f.root, "evidence", name), "{}\n");
++    }
++    const rerun = oneShotClose(f.input, { runCommand: f.runner });
++    assert.equal(rerun.status, "commit-required", JSON.stringify(rerun).slice(0, 500));
++    assert.ok(rerun.stages.includes("discard-own-leftovers"), JSON.stringify(rerun.stages));
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
+ test("C33-ACC-S3: signature mode: a proof for another candidate, other open checks or another note is ACCEPTANCE-PROOF-STALE with a fresh request; the fresh request can then be signed (second action after a refusal)", () => {
+   const f = signatureFixture();
+   try {
