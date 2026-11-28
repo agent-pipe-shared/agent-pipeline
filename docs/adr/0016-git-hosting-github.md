@@ -30,6 +30,10 @@ Checkpoint 2 raised the fundamental question of which git-hosting provider to us
 
 **2026-08-31** — bundled with the general pricing review ([ADR-0006](0006-model-effort-policy.md)); ongoing observation duty for tipping-point triggers GH-T1–GH-T7 in the tooling radar until then.
 
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+The Decision (stay with GitHub) is unchanged; ADR-0049 adds a GitLab CI pilot, not a hosting move. The Re-review sentence above does not hold as written: no record of a 2026-08-31 re-review was found (not in `docs/state.md`, `docs/state-archive/` or the git log), and the triggers GH-T1–GH-T7 are not listed in `policies/tooling-policy.md` or anywhere else outside this ADR and the index. Whether the re-review took place and where the triggers live is an open question for the PO; until it is answered, the observation duty has no recorded home.
+
 <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
 
 # ADR-0016: Git-Hosting — bei GitHub bleiben

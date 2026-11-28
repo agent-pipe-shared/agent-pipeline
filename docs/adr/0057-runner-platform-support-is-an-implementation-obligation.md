@@ -163,3 +163,7 @@ known-red suites green.
 - The native-Windows red-suite class stays a tracked defect class, unchanged.
 - `docs/runner-platform-conformance.md` is rewritten from an evidence matrix into an
   implementation-rules document with an optional evidence log.
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+Decision 4 calls the runner-identity row "in progress" (`RUNNER-THREAD-17`). That item is closed by re-verification in `backlog/items/2026-08-06-onboarding-lifecycle-plan-hardcodes-the-codex-runner.md`; the closure is recorded only there. The two mechanical checks of the Follow-up are still not built: `docs/runner-platform-conformance.md` lists "No literal runner default in gate-critical paths" as review only, and `plugins/pipeline-core/scripts/check-runner-manifest-parity.mjs` checks the parity of the Critic runner manifests, not that property. Whether the runner-identity row may be marked closed here is an open question for the PO.

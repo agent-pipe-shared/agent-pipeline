@@ -136,6 +136,10 @@ uses `nova-a` or `nova-b` once that phase is decided; otherwise it stays
 `nova` and is presented for PO prioritisation. `tracking:` may explain a
 decision but no longer carries the canonical A/B assignment.
 
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+The Decision names dedicated `feat/sprint-<slug>-<runner>` branches. The Alfred sprint of this repository works on `feat/sprint-alfred`, without the runner suffix, and no recorded decision in `docs/state.md` or `docs/state-archive/` drops the suffix or the Phoenix, Nova, Alfred order rule. The unsuffixed branch is therefore a known deviation from this ADR, not a superseding decision; whether the suffix rule still applies is an open question for the PO.
+
 <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation. -->
 
 # ADR-0043: Post-Go-live-Sprint-Modell und Common-Base-Branch-Regel
