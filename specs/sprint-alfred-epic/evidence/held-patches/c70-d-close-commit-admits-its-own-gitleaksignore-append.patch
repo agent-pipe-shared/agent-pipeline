@@ -1,0 +1,306 @@
+diff --git a/plugins/pipeline-core/lib/critic-evidence-carry.mjs b/plugins/pipeline-core/lib/critic-evidence-carry.mjs
+index 5c8a050a2..3fb79cff4 100644
+--- a/plugins/pipeline-core/lib/critic-evidence-carry.mjs
++++ b/plugins/pipeline-core/lib/critic-evidence-carry.mjs
+@@ -173,22 +173,40 @@ function isPushThreatModelChange(entry, ctx) {
+   return Buffer.from(text, "utf8").equals(after) && /^#{1,6}[ \t]+\S/mu.test(text);
+ }
+ 
++/**
++ * C70-D (AC-264; PRD and Spec unchanged): the byte rule of the evidence-only append, one pure function shared with the commit-time stage-0 check
++ * (lib/stage0-commit-footprint.mjs). `afterBytes` must be `beforeBytes` plus whole added lines (every earlier byte unchanged, UTF-8 both sides, a
++ * final newline), and every added line must be a content-v1 entry whose path `isEvidencePath` admits; a comment, a legacy or blank line, a removed or
++ * rewritten entry answers no. Bytes only: the file's status and mode are the caller's checks. Never throws; any fault answers no.
++ */
++export function isGitleaksIgnoreAppend(beforeBytes, afterBytes, isEvidencePath) {
++  try {
++    if (!Buffer.isBuffer(beforeBytes) || !Buffer.isBuffer(afterBytes) || typeof isEvidencePath !== "function" || afterBytes.length <= beforeBytes.length) return false;
++    const prior = beforeBytes.toString("utf8");
++    const next = afterBytes.toString("utf8");
++    if (!Buffer.from(prior, "utf8").equals(beforeBytes) || !Buffer.from(next, "utf8").equals(afterBytes)) return false;
++    const prefix = prior === "" || prior.endsWith("\n") ? prior : `${prior}\n`;
++    if (!next.startsWith(prefix) || !next.endsWith("\n")) return false;
++    const added = next.slice(prefix.length, -1).split("\n");
++    return added.length > 0 && added.every((line) => {
++      const path = CONTENT_V1.exec(line)?.[1];
++      return path !== undefined && isEvidencePath(path) === true;
++    });
++  } catch { return false; }
++}
++
++/** The path shape an evidence-only ignore entry may name: feature evidence or audit bundle, minus the vetoed and malformed paths; `featureIds` (a list) binds it to those features. */
++export function isEvidenceIgnorePath(path, featureIds = null) {
++  return EVIDENCE_IGNORE_PATH.test(path) && administrationDocumentationClassOf(path, { featureIds }) !== null;
++}
++
+ function isEvidenceIgnoreAppend(entry, ctx, featureIds) {
+   if (ctx === null || entry.path !== GITLEAKS_IGNORE_PATH || !["A", "M"].includes(entry.status) || entry.newMode !== "100644"
+     || !REGULAR.has(entry.oldMode)) return false;
+   const before = entry.status === "A" ? Buffer.alloc(0) : blobBytes(ctx.root, ctx.from, entry.path);
+   const after = blobBytes(ctx.root, ctx.to, entry.path);
+-  if (before === null || after === null || after.length <= before.length) return false;
+-  const prior = before.toString("utf8");
+-  const next = after.toString("utf8");
+-  if (!Buffer.from(prior, "utf8").equals(before) || !Buffer.from(next, "utf8").equals(after)) return false;
+-  const prefix = prior === "" || prior.endsWith("\n") ? prior : `${prior}\n`;
+-  if (!next.startsWith(prefix) || !next.endsWith("\n")) return false;
+-  const added = next.slice(prefix.length, -1).split("\n");
+-  return added.length > 0 && added.every((line) => {
+-    const path = CONTENT_V1.exec(line)?.[1];
+-    return path !== undefined && EVIDENCE_IGNORE_PATH.test(path) && administrationDocumentationClassOf(path, { featureIds }) !== null;
+-  });
++  if (before === null || after === null) return false;
++  return isGitleaksIgnoreAppend(before, after, (path) => isEvidenceIgnorePath(path, featureIds));
+ }
+ 
+ /**
+diff --git a/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs b/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
+index 7810644de..659a6e25f 100644
+--- a/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
++++ b/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
+@@ -10,7 +10,7 @@ import test from "node:test";
+ 
+ import { ADMINISTRATION_DOCUMENTATION_CLASSES, administrationDocumentationClassOf, isAdministrationDocumentationPath } from "./administration-documentation-paths.mjs";
+ import { createHash } from "node:crypto";
+-import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds, PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST, PREPARED_CONSUMER_VERIFY_ADAPTER_LOCATION } from "./critic-evidence-carry.mjs";
++import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds, isEvidenceIgnorePath, isGitleaksIgnoreAppend, PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST, PREPARED_CONSUMER_VERIFY_ADAPTER_LOCATION } from "./critic-evidence-carry.mjs";
+ import { postReviewCarryAddendumFinding } from "./critic-dispatch-carry-read.mjs";
+ import { CONSUMER_VERIFY_ADAPTER, CONSUMER_VERIFY_ADAPTER_PATH } from "./consumer-verify.mjs";
+ import { DISPATCH_RECORD_SCHEMA } from "./dispatch-record.mjs";
+@@ -349,6 +349,45 @@ test("every other push-preparation shape stays content", (t) => {
+   }
+ });
+ 
++// C70-D (AC-264; PRD and Spec unchanged): the byte rule of the evidence-only append is one pure function, shared with the commit-time stage-0 check
++// (lib/stage0-commit-footprint.mjs). It sees only bytes and a path predicate: no repository, no mode, no status.
++test("C70-D the shared byte rule admits exactly an append of content-v1 lines whose paths the predicate admits", () => {
++  const bytes = (text) => Buffer.from(text, "utf8");
++  const evidence = (path) => isEvidenceIgnorePath(path);
++  const base = `${ignoreLine("src/legacy.js", 3)}\n`;
++  const added = `${ignoreLine("specs/f/evidence/x.json")}\n${ignoreLine("audit-bundles/f/b/artifacts/03.json", 12)}\n`;
++  assert.equal(isGitleaksIgnoreAppend(bytes(base), bytes(`${base}${added}`), evidence), true, "an append to an existing file");
++  assert.equal(isGitleaksIgnoreAppend(Buffer.alloc(0), bytes(added), evidence), true, "a first file is an append to nothing");
++  assert.equal(isGitleaksIgnoreAppend(bytes(base.slice(0, -1)), bytes(`${base}${added}`), evidence), true, "a prior file without a final newline gains the separator");
++  for (const [name, before, after] of [
++    ["the same bytes", base, base],
++    ["a shorter file", `${base}${added}`, base],
++    ["an entry for a source file", base, `${base}${ignoreLine("src/app.js")}\n`],
++    ["an entry for a Critic export", base, `${base}${ignoreLine("specs/f/evidence/critic/r.json")}\n`],
++    ["an entry that climbs out of the evidence directory", base, `${base}${ignoreLine("specs/f/evidence/../../src/app.js")}\n`],
++    ["a legacy fingerprint line", base, `${base}specs/f/evidence/x.json:generic-api-key:300\n`],
++    ["a comment line", base, `${base}# evidence\n`],
++    ["a blank line", base, `${base}\n${ignoreLine("specs/f/evidence/x.json")}\n`],
++    ["an earlier entry rewritten", base, `${ignoreLine("src/legacy.js", 4)}\n${ignoreLine("specs/f/evidence/x.json")}\n`],
++    ["an earlier entry removed", `${base}${ignoreLine("specs/f/evidence/y.json")}\n`, `${ignoreLine("specs/f/evidence/x.json")}\n${ignoreLine("specs/f/evidence/yy.json")}\n`],
++    ["no final newline", base, `${base}${ignoreLine("specs/f/evidence/x.json")}`],
++    ["a carriage return", base, `${base}${ignoreLine("specs/f/evidence/x.json")}\r\n`],
++  ]) assert.equal(isGitleaksIgnoreAppend(bytes(before), bytes(after), evidence), false, name);
++  assert.equal(isGitleaksIgnoreAppend(Buffer.from([0xff, 0x0a]), bytes(`${base}${added}`), evidence), false, "earlier bytes that are not UTF-8");
++  assert.equal(isGitleaksIgnoreAppend(bytes(base), Buffer.concat([bytes(`${base}${added}`), Buffer.from([0xff, 0x0a])]), evidence), false, "added bytes that are not UTF-8");
++  assert.equal(isGitleaksIgnoreAppend(base, bytes(`${base}${added}`), evidence), false, "a string is not bytes");
++  assert.equal(isGitleaksIgnoreAppend(bytes(base), bytes(`${base}${added}`), () => false), false, "a predicate that admits nothing");
++  assert.equal(isGitleaksIgnoreAppend(bytes(base), bytes(`${base}${added}`), undefined), false, "no predicate");
++  assert.equal(isGitleaksIgnoreAppend(bytes(base), bytes(`${base}${added}`), () => { throw new Error("x"); }), false, "a throwing predicate fails closed");
++});
++
++test("C70-D the evidence path predicate: the evidence and audit-bundle shapes of any feature, minus the vetoed and malformed paths, bound to a feature list when one is given", () => {
++  for (const path of ["specs/f/evidence/x.json", "specs/2026-11-28-a.b/evidence/sub/dir/y.log", "audit-bundles/f/b/artifacts/03.json"]) assert.equal(isEvidenceIgnorePath(path), true, path);
++  for (const path of ["src/app.js", "docs/guide.md", "specs/f/spec.md", "specs/f/evidence/critic/r.json", "specs/f/evidence/../../src/app.js", "specs/f/evidence/", "audit-bundles/f", "/specs/f/evidence/x.json", "specs\\f\\evidence\\x.json", ".gitleaksignore"]) assert.equal(isEvidenceIgnorePath(path), false, path);
++  assert.equal(isEvidenceIgnorePath("specs/f/evidence/x.json", ["f"]), true);
++  assert.equal(isEvidenceIgnorePath("specs/g/evidence/x.json", ["f"]), false, "another feature's evidence is content");
++});
++
+ test("C46: featureBoundDirectoryIds resolves bound dated spec directories for carry-forward while refusing unrelated features", (t) => {
+   const r = repo(t);
+   r.write("src/app.js", "export const v = 1;\n");
+diff --git a/plugins/pipeline-core/lib/stage0-commit-footprint.mjs b/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
+index 52bb0e680..9e37c7e91 100644
+--- a/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
++++ b/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
+@@ -16,7 +16,9 @@
+  * terminal, so the commit-msg hook never runs for it; it needs no exemption and an agent cannot reach that form (the
+  * guard union refuses a hook bypass for agents). A tool-hook-free writer that commits normally meets this check.
+  */
++import { spawnSync } from "node:child_process";
+ import { posix } from "node:path";
++import { GITLEAKS_IGNORE_PATH, isEvidenceIgnorePath, isGitleaksIgnoreAppend } from "./critic-evidence-carry.mjs";
+ import { onboardingRuntimeScaffoldPaths, onboardingScaffoldPaths } from "./onboarding-scaffold-paths.mjs";
+ 
+ export const STAGE0_MAX_FILES = 3;
+@@ -112,15 +114,48 @@ export function stage0Footprint(entries) {
+   return { files: touched.size, lines, touched: [...touched].sort() };
+ }
+ 
++const IGNORE_READ_LIMITS = { timeout: 10_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true };
++
++/** One bounded git read from the project root with the hook's own environment (a partial commit hands the hook a temporary index through GIT_INDEX_FILE); the bytes, or null on any fault. */
++function gitBytes(projectDir, args) {
++  const result = spawnSync("git", args, { cwd: projectDir, ...IGNORE_READ_LIMITS });
++  return result.error || result.signal || result.status !== 0 || !Buffer.isBuffer(result.stdout) ? null : result.stdout;
++}
++
++/**
++ * C70-D (AC-264; PRD and Spec unchanged). The close commit stages `.gitleaksignore` when its postimage stop wrote an ignore line
++ * (scripts/finish-feature.mjs), and after a close no feature is active. The file suppresses secret-scanner findings, so it is NOT exempt as a
++ * whole: it is exempt at commit time only when the staged change is exactly the append the Critic carry already admits (the shared byte rule
++ * `isGitleaksIgnoreAppend`: content-v1 lines added after every earlier byte, each naming a feature-evidence or audit-bundle path of any feature,
++ * since no feature is active), a regular file before and after, added or modified. Anything else, and any unreadable state, answers no and the
++ * file stays a product path. The staged bytes come from the index Git hands the hook, the earlier bytes from HEAD.
++ */
++export function stagedGitleaksIgnoreAppendAdmitted(projectDir) {
++  try {
++    if (typeof projectDir !== "string" || projectDir === "") return false;
++    const raw = gitBytes(projectDir, ["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--", GITLEAKS_IGNORE_PATH]);
++    if (raw === null) return false;
++    const fields = raw.toString("utf8").split("\0").filter(Boolean);
++    const meta = fields.length === 2 && fields[1] === GITLEAKS_IGNORE_PATH ? /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([AM])$/u.exec(fields[0]) : null;
++    if (meta === null || meta[2] !== "100644" || !["000000", "100644"].includes(meta[1])) return false;
++    const after = gitBytes(projectDir, ["cat-file", "blob", `:${GITLEAKS_IGNORE_PATH}`]);
++    const before = meta[3] === "A" ? Buffer.alloc(0) : gitBytes(projectDir, ["cat-file", "blob", `HEAD:${GITLEAKS_IGNORE_PATH}`]);
++    return before !== null && after !== null && isGitleaksIgnoreAppend(before, after, (path) => isEvidenceIgnorePath(path));
++  } catch { return false; }
++}
++
+ /**
+  * @param {{numstat: string, projectDir: string, devPlanGateVerdictFn?: Function}} input `numstat` is the raw `-z` listing
+  * @returns {Promise<{findings: {code: string, detail: string}[]}>} findings is empty when the commit is within stage-0
+  */
+ export async function stage0CommitFindings({ numstat, projectDir, devPlanGateVerdictFn } = {}) {
+-  const entries = parseNumstatZ(numstat);
+-  if (entries === null) {
++  const listed = parseNumstatZ(numstat);
++  if (listed === null) {
+     return { findings: [{ code: STAGE0_EXCEEDS_BOUND_FINDING_CODE, detail: "the staged change listing was malformed, so the stage-0 footprint could not be measured; a commit that cannot be measured is not certifiable as stage-0" }] };
+   }
++  // The exact root `.gitleaksignore` only, and only as the evidence-only append above; the Edit-time rule (isStage0ExemptPath) never sees this.
++  const entries = listed.some((entry) => entry.path === GITLEAKS_IGNORE_PATH) && stagedGitleaksIgnoreAppendAdmitted(projectDir)
++    ? listed.filter((entry) => entry.path !== GITLEAKS_IGNORE_PATH) : listed;
+   const findings = [];
+   const footprint = stage0Footprint(entries);
+   if (footprint.files > STAGE0_MAX_FILES || footprint.lines > STAGE0_MAX_LINES) {
+diff --git a/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs b/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
+index c99453bfa..fcb1c8a95 100644
+--- a/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
++++ b/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
+@@ -501,14 +501,106 @@ test("C70-C close commit (finish-feature.mjs:764): specs, the 42-file audit bund
+   assert.equal(spawnSync("git", ["log", "-1", "--format=%s"], { cwd: dir, encoding: "utf8" }).stdout.trim(), "chore(close): close feature feature-abc");
+ });
+ 
+-// DEFECT (reported, not fixed; test-only dispatch): finish-feature.mjs:766 adds `.gitleaksignore` to the close commit when the postimage stop wrote an ignore line (C29 C2).
+-// `.gitleaksignore` is neither exempt (lib/stage0-commit-footprint.mjs: not in STAGE0_COMMIT_GOVERNANCE_ROOT_FILES / _PREFIXES, lines 68-70) nor a product-free path, so with no active feature (the state after a close) the commit-msg hook refuses
+-// GIT-03-STAGE0-PRODUCT-PATH-NO-FEATURE ("touches the product path .gitleaksignore while no feature is active"). Fix: add ".gitleaksignore" to the exact-file set at stage0-commit-footprint.mjs:68 (and isStage0CommitExemptPath's reading of it).
+-test("C70-C close commit with the .gitleaksignore line the close adds (finish-feature.mjs:766) commits with no active feature", { todo: true }, () => {
+-  const { write, commitByWriterFile } = closeFormFixture("c70c-close-gitleaksignore");
+-  const paths = [write("specs/feature-abc/lifecycle.json", 20), write(`${BUNDLE}/manifest.json`, 60), write(".gitleaksignore", 2)];
++// C70-D (AC-264): finish-feature.mjs:766 adds `.gitleaksignore` to the close commit when the postimage stop wrote an ignore line (C29 C2). The file is NOT exempt as a whole
++// (it suppresses secret-scanner findings); at commit time only an append of content-v1 lines naming a feature-evidence or audit-bundle path is admitted (the byte rule the
++// Critic carry already uses), and only with no other change of the file. The lines are the writer's real shape: `content-v1:<sha256>:<path>:<rule>:<line>:<column>`.
++const IGNORE_DIGEST = "a".repeat(64);
++const ignoreLine = (path, line = 300) => `content-v1:${IGNORE_DIGEST}:${path}:generic-api-key:${line}:6111`;
++const EVIDENCE_LINE = ignoreLine("specs/feature-abc/evidence/dispatch-projection.json");
++const BUNDLE_LINE = ignoreLine(`${BUNDLE}/artifacts/03.json`, 12);
++const SOURCE_LEGACY_LINE = ignoreLine("src/legacy.js", 3);
++function ignoreFixture(name, prior) {
++  const fixture = closeFormFixture(name);
++  const ignorePath = join(fixture.dir, ".gitleaksignore");
++  if (prior !== null) {
++    writeFileSync(ignorePath, prior);
++    assert.equal(fixture.git("add", "--", ".gitleaksignore").status, 0);
++    const seeded = fixture.git("commit", "-m", "chore: seed the ignore file\n\nAI-Assisted: true\nDispatch: administrative (elephant)\n", "--no-verify");
++    assert.equal(seeded.status, 0, seeded.stderr);
++  }
++  const closeWith = (text, { executable = false } = {}) => {
++    writeFileSync(ignorePath, text);
++    if (executable) chmodSync(ignorePath, 0o755);
++    return fixture.commitByWriterFile([fixture.write("specs/feature-abc/lifecycle.json", 20), ".gitleaksignore"], "chore(close): close feature feature-abc");
++  };
++  return { ...fixture, ignorePath, closeWith };
++}
++const IGNORE_REFUSAL = /GIT-03-STAGE0-PRODUCT-PATH-NO-FEATURE.*"\.gitleaksignore"/;
++
++test("C70-D close commit with the .gitleaksignore line the close adds (finish-feature.mjs:766) commits with no active feature", () => {
++  const { write, commitByWriterFile, dir } = closeFormFixture("c70c-close-gitleaksignore");
++  writeFileSync(join(dir, ".gitleaksignore"), `${EVIDENCE_LINE}\n${BUNDLE_LINE}\n`);
++  const paths = [write("specs/feature-abc/lifecycle.json", 20), write(`${BUNDLE}/manifest.json`, 60), ".gitleaksignore"];
+   const admitted = commitByWriterFile(paths, "chore(close): close feature feature-abc");
+   assert.equal(admitted.status, 0, admitted.stderr);
++  assert.equal(readFileSync(join(dir, ".gitleaksignore"), "utf8"), `${EVIDENCE_LINE}\n${BUNDLE_LINE}\n`);
++});
++
++test("C70-D close commit appending evidence lines to an existing .gitleaksignore (an earlier source entry stays as it was) commits with no active feature", () => {
++  const { closeWith } = ignoreFixture("c70d-append", `${SOURCE_LEGACY_LINE}\n`);
++  const admitted = closeWith(`${SOURCE_LEGACY_LINE}\n${EVIDENCE_LINE}\n${BUNDLE_LINE}\n`);
++  assert.equal(admitted.status, 0, admitted.stderr);
++});
++
++// The refusals: every other change of the file stays a product path exactly as before (the prior file: one source entry and one evidence entry).
++const IGNORE_PRIOR = `${SOURCE_LEGACY_LINE}\n${ignoreLine("specs/feature-abc/evidence/x.json")}\n`;
++for (const [title, postimage] of [
++  ["an appended entry naming src/app.js", `${IGNORE_PRIOR}${ignoreLine("src/app.js")}\n`],
++  ["an earlier entry rewritten in place", `${ignoreLine("src/legacy.js", 4)}\n${ignoreLine("specs/feature-abc/evidence/x.json")}\n${EVIDENCE_LINE}\n`],
++  ["an earlier entry removed", `${SOURCE_LEGACY_LINE}\n${EVIDENCE_LINE}\n`],
++  ["an appended comment line", `${IGNORE_PRIOR}# evidence\n`],
++]) {
++  test(`C70-D close commit is refused when the .gitleaksignore change is ${title}`, () => {
++    const { git, closeWith } = ignoreFixture("c70d-refuse", IGNORE_PRIOR);
++    const refused = closeWith(postimage);
++    assert.notEqual(refused.status, 0, "the commit must be refused");
++    assert.match(refused.stderr, IGNORE_REFUSAL);
++    assert.equal(git("reset", "-q").status, 0);
++  });
++}
++
++test("C70-D close commit: the other ways the file can change stay a product path (legacy line, Critic export path, path traversal, no final newline, executable mode, first file with a source entry)", () => {
++  const shapes = [
++    ["a legacy fingerprint line", IGNORE_PRIOR, `${IGNORE_PRIOR}specs/feature-abc/evidence/x.json:generic-api-key:300\n`, false],
++    ["an entry for a Critic export", IGNORE_PRIOR, `${IGNORE_PRIOR}${ignoreLine("specs/feature-abc/evidence/critic/r.json")}\n`, false],
++    ["an entry that climbs out of the evidence directory", IGNORE_PRIOR, `${IGNORE_PRIOR}${ignoreLine("specs/feature-abc/evidence/../../../src/app.js")}\n`, false],
++    ["an entry for a document outside the evidence", IGNORE_PRIOR, `${IGNORE_PRIOR}${ignoreLine("docs/guide.md")}\n`, false],
++    ["no final newline", IGNORE_PRIOR, `${IGNORE_PRIOR}${EVIDENCE_LINE}`, false],
++    ["the ignore file becomes executable", IGNORE_PRIOR, `${IGNORE_PRIOR}${EVIDENCE_LINE}\n`, true],
++    ["a new file that holds a source entry", null, `${SOURCE_LEGACY_LINE}\n${EVIDENCE_LINE}\n`, false],
++  ];
++  for (const [title, prior, postimage, executable] of shapes) {
++    const { git, closeWith } = ignoreFixture("c70d-shapes", prior);
++    const refused = closeWith(postimage, { executable });
++    assert.notEqual(refused.status, 0, title);
++    assert.match(refused.stderr, IGNORE_REFUSAL, title);
++    assert.equal(git("reset", "-q").status, 0);
++  }
++});
++
++test("C70-D close commit: the commit-time check reads the content Git commits for the listed paths, not the shared index", () => {
++  // `git commit -- <paths>` commits the working-tree content of the listed paths through a temporary index; the hook must judge that index.
++  const { dir, git, ignorePath, write } = ignoreFixture("c70d-index", IGNORE_PRIOR);
++  const legitimate = `${IGNORE_PRIOR}${EVIDENCE_LINE}\n`;
++  writeFileSync(ignorePath, `${IGNORE_PRIOR}${ignoreLine("src/app.js")}\n`);
++  const lifecycle = write("specs/feature-abc/lifecycle.json", 20);
++  assert.equal(git("add", "--", ".gitleaksignore", lifecycle).status, 0);
++  writeFileSync(ignorePath, legitimate);
++  const message = join(dir, "scratch", "commit-msg", "writer-output.txt");
++  mkdirSync(dirname(message), { recursive: true });
++  writeFileSync(message, "chore(close): close feature feature-abc\n\nAI-Assisted: true\nDispatch: stage-0 (elephant)\n");
++  const admitted = spawnSync("git", ["commit", "-F", message, "--", ".gitleaksignore", lifecycle], { cwd: dir, encoding: "utf8", timeout: 20_000 });
++  assert.equal(admitted.status, 0, admitted.stderr);
++  assert.equal(git("show", "HEAD:.gitleaksignore").stdout, legitimate);
++});
++
++test("C70-D the exemption is the commit-time append only: neither path rule exempts .gitleaksignore as a whole, and the Edit-time tripwire is not widened", async () => {
++  const { isStage0CommitExemptPath, isStage0ExemptPath, stage0Footprint } = await import("../lib/stage0-commit-footprint.mjs");
++  for (const rel of [".gitleaksignore", "sub/.gitleaksignore", ".gitleaksignore.pipeline-pending"]) {
++    assert.equal(isStage0CommitExemptPath(rel, { allowPlainScratch: true }), false, rel);
++    assert.equal(isStage0ExemptPath(rel, { allowPlainScratch: true }), false, rel);
++  }
++  assert.deepEqual(stage0Footprint([{ path: ".gitleaksignore", lines: 2 }]), { files: 1, lines: 2, touched: [".gitleaksignore"] });
+ });
+ 
+ test("C70-C close follow-up commit (finish-feature-close-messages.mjs:53): the proofs of the bundle commit with -m and two --trailer flags", () => {
+@@ -797,7 +889,7 @@ test("--install CLI: a typed refusal thrown by the install path is reported as i
+   }
+ });
+ 
+-if (completionCases.length !== 46) throw new Error("case completion count drift: expected 46, got " + completionCases.length);
++if (completionCases.length !== 54) throw new Error("case completion count drift: expected 54, got " + completionCases.length);
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
