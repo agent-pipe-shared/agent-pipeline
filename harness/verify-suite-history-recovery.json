@@ -97,5 +97,20 @@
       "signed": false,
       "reason": "Historical, unsigned exception recorded by the Elephant (PO decision 2026-11-21): this one commit moved one test file with its code and changed only the file of the existing read-command-diagnosis-tests row. Narrow and not extendable: bound to this commit, its parent and their registry bytes."
     }
+  ],
+  "invariantRewrites": [
+    {
+      "schema": "pipeline.verify-suite-invariant-rewrite-entry.v1",
+      "commit": "ba1ee7a33ced60a1d48772e595615a04af0c9340",
+      "parent": "c20789b274b99f5a17bce3d5e0353f66a496f8f4",
+      "preimageSha256": "1c4e3f93b6ab6eb12a6434d9eb05fffec2aeace06edf87c3a33dd0ccc764312e",
+      "postimageSha256": "2ddfc379bb2ab17ad949c0a72f343e1b4ed616851646aaf01c71c471a695219c",
+      "name": "module-slice-proposal-tests",
+      "oldInvariantSha256": "db493b272195e1f78e1e7883a9029165dad93bb6b1a1ed29d6ba9a3e626b9deb",
+      "newInvariantSha256": "dbb6da0fb044ff5df647086b1808d5865e520de2dec79624ad3725a4ab01c4e2",
+      "owner": "Elephant",
+      "signed": false,
+      "reason": "Historical, unsigned exception recorded by the Elephant (PO decision of 2026-11-28, narrow exception): this one commit, the C68 wave-7 integration, replaced a middle clause of the pinned invariant of the existing module-slice-proposal-tests registry row in place and inserted one row. Narrow and not extendable by pattern: bound to this commit, its parent and their registry bytes, and the witness re-derives from bytes that every prior row survives in order and that exactly this one row differs, only in its invariantPinned text."
+    }
   ]
 }

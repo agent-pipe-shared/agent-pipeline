@@ -247,11 +247,76 @@ export function evaluateTestFileMove({ entry, commit, parent, beforeBytes, after
   return { ok: true, code: "VSA-MOVE-VERIFIED" };
 }
 
+// C69 I4 (PO tile 2026-11-28, "enge Ausnahme"): the sixth narrow, historical, unsigned exception kind, a recorded
+// IN-PLACE INVARIANT REWRITE. One commit (the C68 wave-7 integration) replaced a middle clause of one row's
+// `invariantPinned`, which is not a prefix extension and carries no case-list extension, next to one inserted row. The
+// entry names that commit and its parent, both registry digests, the row name and the digests of the old and the new
+// invariant text; the witness re-derives from bytes that every prior row survives in order, that exactly one row
+// differs, and that it differs only in `invariantPinned`. Nothing is derived from a pattern: no other commit can use it.
+const INVREWRITE_ENTRY_SCHEMA = "pipeline.verify-suite-invariant-rewrite-entry.v1";
+const INVREWRITE_ENTRY_KEYS = ["commit", "name", "newInvariantSha256", "oldInvariantSha256", "owner", "parent",
+  "postimageSha256", "preimageSha256", "reason", "schema", "signed"].sort().join("\0");
+
+function exactInvariantRewriteShape(entry) {
+  return entry !== null && typeof entry === "object" && !Array.isArray(entry)
+    && Object.keys(entry).sort().join("\0") === INVREWRITE_ENTRY_KEYS
+    && entry.schema === INVREWRITE_ENTRY_SCHEMA
+    && fullOid(entry.commit) && fullOid(entry.parent) && entry.commit !== entry.parent
+    && SHA256.test(entry.preimageSha256 ?? "") && SHA256.test(entry.postimageSha256 ?? "")
+    && SHA256.test(entry.oldInvariantSha256 ?? "") && SHA256.test(entry.newInvariantSha256 ?? "")
+    && entry.oldInvariantSha256 !== entry.newInvariantSha256
+    && typeof entry.name === "string" && entry.name.length > 0
+    && entry.owner === "Elephant" && entry.signed === false
+    && typeof entry.reason === "string" && /unsigned/u.test(entry.reason)
+    && /historical/iu.test(entry.reason) && /2026-11-28/u.test(entry.reason) && entry.reason.length >= 40;
+}
+
+/** Pure witness: `after` is `before` with inserted rows and exactly one row whose only changed field is `invariantPinned`. */
+export function evaluateInvariantRewrite({ entry, commit, parent, beforeBytes, afterBytes } = {}) {
+  if (!exactInvariantRewriteShape(entry)) return fail("VSA-INVREWRITE-SHAPE");
+  if (commit !== entry.commit || parent !== entry.parent
+    || sha256Hex(beforeBytes) !== entry.preimageSha256 || sha256Hex(afterBytes) !== entry.postimageSha256) {
+    return fail("VSA-INVREWRITE-AUTHORIZATION");
+  }
+  const before = parseRegistry(beforeBytes);
+  const after = parseRegistry(afterBytes);
+  if (!before || !after || after.suites.length < before.suites.length) return fail("VSA-INVREWRITE-SHAPE");
+  const sameIdentity = (row, prior) => validIdentity(row) && row.name === prior?.name && row.file === prior?.file;
+  const changed = [];
+  let at = 0;
+  for (const prior of before.suites) {
+    const key = canonical(prior);
+    while (at < after.suites.length && canonical(after.suites[at]) !== key && !sameIdentity(after.suites[at], prior)) at += 1;
+    if (at === after.suites.length) return fail("VSA-INVREWRITE-PRIOR-ENTRY-CHANGED");
+    if (canonical(after.suites[at]) !== key) changed.push([prior, after.suites[at]]);
+    at += 1;
+  }
+  if (changed.length !== 1) return fail("VSA-INVREWRITE-ROWS");
+  const [prior, rewritten] = changed[0];
+  if (prior.name !== entry.name || typeof prior.invariantPinned !== "string" || typeof rewritten.invariantPinned !== "string"
+    || sha256Hex(prior.invariantPinned) !== entry.oldInvariantSha256
+    || sha256Hex(rewritten.invariantPinned) !== entry.newInvariantSha256
+    || canonical({ ...rewritten, invariantPinned: prior.invariantPinned }) !== canonical(prior)) {
+    return fail("VSA-INVREWRITE-ROW-CHANGED");
+  }
+  const names = new Set();
+  const files = new Set();
+  for (const row of after.suites) {
+    if (!validIdentity(row) || names.has(row.name) || files.has(row.file)) return fail("VSA-INVREWRITE-ENTRY");
+    names.add(row.name);
+    files.add(row.file);
+  }
+  return { ok: true, code: "VSA-INVREWRITE-VERIFIED" };
+}
+
 function exactRecoveryShape(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const keys = Object.keys(value);
   if (!keys.includes("entries") || !keys.includes("schema")
-    || !keys.every((key) => ["duplicateRepairs", "entries", "rewrites", "schema", "testFileMoves"].includes(key))) return false;
+    || !keys.every((key) => ["duplicateRepairs", "entries", "invariantRewrites", "rewrites", "schema", "testFileMoves"].includes(key))) return false;
+  if (Object.hasOwn(value, "invariantRewrites")
+    && !(Array.isArray(value.invariantRewrites) && value.invariantRewrites.length === 1
+      && exactInvariantRewriteShape(value.invariantRewrites[0]))) return false;
   if (Object.hasOwn(value, "testFileMoves")
     && !(Array.isArray(value.testFileMoves) && value.testFileMoves.length === 1 && exactMoveShape(value.testFileMoves[0]))) return false;
   if (Object.hasOwn(value, "duplicateRepairs")
@@ -451,6 +516,28 @@ function bindMove({ root, run, read, entry }) {
   } catch { return null; }
 }
 
+function readInvariantRewrites(root, read) {
+  try {
+    const value = parseStrictJson(read(resolve(root, RECOVERY), "utf8"));
+    return exactRecoveryShape(value) && Object.hasOwn(value, "invariantRewrites") ? value.invariantRewrites : [];
+  } catch { return []; }
+}
+
+function bindInvariantRewrite({ root, run, read, entry }) {
+  if (!entry) return null;
+  try {
+    // The entry must be committed and unmodified: a worktree-only edit never unlocks it.
+    if (run(["show", "HEAD:" + RECOVERY]) !== read(resolve(root, RECOVERY), "utf8")) return null;
+    const line = run(["rev-list", "--parents", "-n", "1", entry.commit]).trim().split(/\s+/u);
+    if (line.length !== 2 || line[0] !== entry.commit || line[1] !== entry.parent) return null;
+    const result = evaluateInvariantRewrite({
+      entry, commit: entry.commit, parent: entry.parent,
+      beforeBytes: run(["show", entry.parent + ":" + REGISTRY]), afterBytes: run(["show", entry.commit + ":" + REGISTRY]),
+    });
+    return result.ok ? { entry } : null;
+  } catch { return null; }
+}
+
 function bindDuplicateRepair({ root, run, read, entry }) {
   if (!entry) return null;
   try {
@@ -531,6 +618,8 @@ export function checkVerifySuiteAppend({ rootDir, git = null, read = readFileSyn
     const entry = readRecovery(root, read);
     const rewrites = readRewrites(root, read).map((item) => bindRewrite({ root, run, read, entry: item })).filter(Boolean);
     const moves = readMoves(root, read).map((item) => bindMove({ root, run, read, entry: item })).filter(Boolean);
+    const invariantRewrites = readInvariantRewrites(root, read)
+      .map((item) => bindInvariantRewrite({ root, run, read, entry: item })).filter(Boolean);
     // The b7 restoration is proven against the registry state just before the FIRST (oldest) recorded in-place
     // case-list extension when one is recorded; every commit after it is checked by the walk below.
     const recovery = bindRecovery({ root, run, read, candidateBytes: rewrites.length > 0 ? rewrites[0].beforeBytes : worktree, entry });
@@ -580,6 +669,9 @@ export function checkVerifySuiteAppend({ rootDir, git = null, read = readFileSyn
         } else if (moves.some((item) => commit === item.entry.commit
           && sha256Hex(before) === item.entry.preimageSha256 && sha256Hex(after) === item.entry.postimageSha256)) {
           // A recorded test-file move: one row's file moved with its code (bound to this commit, its bytes and its tree).
+        } else if (invariantRewrites.some((item) => commit === item.entry.commit
+          && sha256Hex(before) === item.entry.preimageSha256 && sha256Hex(after) === item.entry.postimageSha256)) {
+          // A recorded in-place invariant rewrite of one row (bound to this commit and its bytes; C69 I4).
         } else if (dup && !dupAddSeen && commit === dup.entry.addCommit
           && sha256Hex(before) === dup.entry.addPreimageSha256 && sha256Hex(after) === dup.entry.addPostimageSha256) {
           dupAddSeen = true;
