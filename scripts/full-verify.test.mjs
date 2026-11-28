@@ -200,6 +200,73 @@ test("C30-5 scratch: a missing scratch folder plans nothing, and an active run i
   assert.deepEqual(activeRunsIn(["node scripts/clean-repo-scratch.mjs apply", "claude"]), []);
 });
 
+// ---- C69-I9: a clone whose object store a kept clone borrows (git clone --shared alternates) is never planned ----
+
+function gitIn(cwd, args) { return execFileSync("git", args, { cwd, stdio: "pipe" }); }
+function makeRepoClone(root, relative, { from, ageDays }) {
+  const path = join(root, "scratch", relative);
+  mkdirSync(join(root, "scratch", relative, ".."), { recursive: true });
+  if (from === undefined) {
+    mkdirSync(path);
+    gitIn(path, ["init", "-q", "-b", "main"]);
+    writeFileSync(join(path, "f.txt"), "x");
+    gitIn(path, ["add", "f.txt"]);
+    gitIn(path, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init"]);
+  } else gitIn(root, ["clone", "-q", "--shared", from, path]);
+  const when = new Date(Date.now() - ageDays * DAY);
+  utimesSync(path, when, when);
+  return path;
+}
+
+test("C69-I9 scratch: an old clone whose object store a younger clone borrows is kept with the borrowed reason", (t) => {
+  const root = fakeRoot(t);
+  const old = makeRepoClone(root, "agent-out/w24reh/b-old", { ageDays: 5 });
+  makeRepoClone(root, "agent-out/a-young", { from: old, ageDays: 0.1 });
+  const { planned, kept } = planScratch({ root, keepDays: 1 });
+  assert.deepEqual(planned, []);
+  assert.deepEqual(kept.map((item) => [item.name, item.reason]).sort(), [
+    ["agent-out/a-young", "younger than 1 d"],
+    ["agent-out/w24reh", "kept by name"],
+    ["agent-out/w24reh/b-old", "object store borrowed by agent-out/a-young"],
+  ].sort());
+});
+
+test("C69-I9 scratch: a chain old C <- old B <- young A keeps both B and C", (t) => {
+  const root = fakeRoot(t);
+  const c = makeRepoClone(root, "clones/c-old", { ageDays: 9 });
+  const b = makeRepoClone(root, "clones/b-old", { from: c, ageDays: 8 });
+  makeRepoClone(root, "clones/a-young", { from: b, ageDays: 0.1 });
+  makeRepoClone(root, "clones/z-old", { ageDays: 7 });
+  const { planned, kept } = planScratch({ root, keepDays: 1 });
+  assert.deepEqual(planned.map((item) => item.name), ["clones/z-old"]);
+  const reasons = Object.fromEntries(kept.map((item) => [item.name, item.reason]));
+  assert.equal(reasons["clones/b-old"], "object store borrowed by clones/a-young");
+  assert.equal(reasons["clones/c-old"], "object store borrowed by clones/b-old");
+});
+
+test("C69-I9 scratch: an old clone borrowed only by another planned clone is still removed", (t) => {
+  const root = fakeRoot(t);
+  const b = makeRepoClone(root, "clones/b-old", { ageDays: 8 });
+  makeRepoClone(root, "clones/a-old", { from: b, ageDays: 7 });
+  const { planned, kept } = planScratch({ root, keepDays: 1 });
+  assert.deepEqual(planned.map((item) => item.name).sort(), ["clones/a-old", "clones/b-old"]);
+  assert.deepEqual(kept, []);
+});
+
+test("C69-I9 scratch: a relative alternates line is resolved against the objects directory; borrowed paths outside the planned entries and unreadable files change nothing", (t) => {
+  const root = fakeRoot(t);
+  const old = scratchDir(root, "clones/b-old", 5);
+  const young = scratchDir(root, "clones/a-young", 0.1);
+  const info = join(young, ".git", "objects", "info");
+  mkdirSync(info, { recursive: true });
+  writeFileSync(join(info, "alternates"), `# comment\n\n../../../b-old/.git/objects\n${join(root, "elsewhere", "objects")}\n`);
+  const lone = scratchDir(root, "clones/lone-old", 5);
+  const { planned, kept } = planScratch({ root, keepDays: 1 });
+  assert.deepEqual(planned.map((item) => item.path), [lone]);
+  assert.equal(kept.find((item) => item.name === "clones/b-old").reason, "object store borrowed by clones/a-young");
+  assert.equal(existsSync(old), true);
+});
+
 test("summarize states the resumed count only when resuming, and keeps the old lines otherwise", () => {
   const record = { steps: [{ name: "a", exitCode: 0 }, { name: "b", exitCode: 1 }] };
   const plain = summarize({ exitCode: 1, seconds: 5, outputPath: "o.txt", record });

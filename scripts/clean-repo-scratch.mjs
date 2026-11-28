@@ -11,9 +11,10 @@
 //          considered; files (the helper scripts, notes, logs) and every other top-level entry of `scratch/` are never touched.
 //          Kept whatever their age: the names in KEEP_NAMES (shared fixtures, the helper-script folder, the rehearsal folder itself).
 //          A symbolic link is skipped, never followed. Each planned path must resolve inside `<root>/scratch/` or it is refused.
+//          A planned directory that holds an object store a kept clone borrows (`.git/objects/info/alternates`, directly or by chain) is kept too.
 // Safety:  `apply` refuses while a Full Verify, a parallel run or a Verify run is active on this machine (checked through `/proc` on
 //          Linux; on a machine without `/proc` it says so and relies on the person). The home folder, `.fv`, `fvc` and the PO's
-//          project folders are outside this script's scope. No path is written into this file; the root comes from its own location.
+//          project folders are outside this script's scope. A `git clone --shared` clone that is kept never loses the clone it borrows from, so it keeps working (plan and the unattended Full Verify sweep alike). No path is written into this file; the root comes from its own location.
 // Data:    writes nothing but the removals of `apply`; reads sizes by walking each planned entry once.
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
@@ -56,7 +57,7 @@ export function planScratch({ root, keepDays = 1, now = Date.now(), excludePaths
     if (typeof raw !== "string" || raw === "") continue;
     try { excluded.add(realpathSync(raw)); } catch { excluded.add(resolve(raw)); }
   }
-  const planned = [], kept = [];
+  const planned = [], kept = [], keptDirs = [];
   for (const parent of SCAN_PARENTS) {
     let names;
     try { names = readdirSync(join(scratch, parent)); } catch { continue; }
@@ -67,17 +68,42 @@ export function planScratch({ root, keepDays = 1, now = Date.now(), excludePaths
       try { stat = lstatSync(path); } catch { continue; }
       if (stat.isSymbolicLink()) { kept.push({ name: label, reason: "symbolic link" }); continue; }
       if (!stat.isDirectory()) continue;
-      if (KEEP_NAMES.includes(name)) { kept.push({ name: label, reason: "kept by name" }); continue; }
+      const keep = (reason) => { kept.push({ name: label, reason }); keptDirs.push({ name: label, path }); };
+      if (KEEP_NAMES.includes(name)) { keep("kept by name"); continue; }
       let realPath = resolve(path);
       try { realPath = realpathSync(path); } catch { /* handled by isInsideScratch below */ }
-      if (excluded.has(realPath)) { kept.push({ name: label, reason: "excluded (active)" }); continue; }
+      if (excluded.has(realPath)) { keep("excluded (active)"); continue; }
       const ageDays = (now - stat.mtimeMs) / 86400000;
-      if (ageDays < keepDays) { kept.push({ name: label, reason: `younger than ${keepDays} d` }); continue; }
-      if (!isInsideScratch(root, path)) { kept.push({ name: label, reason: "outside scratch (refused)" }); continue; }
+      if (ageDays < keepDays) { keep(`younger than ${keepDays} d`); continue; }
+      if (!isInsideScratch(root, path)) { keep("outside scratch (refused)"); continue; }
       planned.push({ name: label, path, ageDays, ...measure(path) });
     }
   }
+  keepBorrowedObjectStores(planned, kept, keptDirs);
   return { planned, kept };
+}
+
+/** The object directories a clone's `.git/objects/info/alternates` names (absolute, or relative to its `objects` directory); [] when unreadable. */
+function alternatesOf(dir) {
+  const objects = join(dir, ".git", "objects");
+  let text;
+  try { text = readFileSync(join(objects, "info", "alternates"), "utf8"); } catch { return []; }
+  return text.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("#")).map((line) => resolve(objects, line));
+}
+
+/** Moves every planned entry whose directory holds an object store a kept entry borrows (directly or by chain) from `planned` to `kept`. */
+function keepBorrowedObjectStores(planned, kept, keptDirs) {
+  const real = (path) => { try { return realpathSync(path); } catch { return resolve(path); } };
+  for (let index = 0; index < keptDirs.length; index += 1) {
+    const borrower = keptDirs[index];
+    for (const store of alternatesOf(borrower.path).map(real)) {
+      const hit = planned.findIndex((item) => { const base = real(item.path); return store === base || store.startsWith(base + sep); });
+      if (hit === -1) continue;
+      const [item] = planned.splice(hit, 1);
+      kept.push({ name: item.name, reason: `object store borrowed by ${borrower.name}` });
+      keptDirs.push({ name: item.name, path: item.path });
+    }
+  }
 }
 
 /** Command lines of the processes running now (Linux `/proc`), or null when they cannot be read. */
