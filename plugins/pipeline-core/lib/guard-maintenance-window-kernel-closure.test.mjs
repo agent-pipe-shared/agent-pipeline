@@ -318,13 +318,19 @@ const DYNAMIC_IMPORT_EDGES = {
     "node:fs",
   ],
   // Candidate 33 (L3-pub group 2): the code of commit-msg-hook-install.mjs moved byte-identically into lib/commit-msg-hook-install-core.mjs (6 call sites, specifiers relative to lib/).
+  // C68 D16: C68 D2/D11 added a seventh call site, the stage-0 commit footprint, loaded the same way as the others (7 call sites).
   "plugins/pipeline-core/lib/commit-msg-hook-install-core.mjs": [
     "./commit-message-policy.mjs",
+    "./stage0-commit-footprint.mjs",
     "./signed-quality-package.mjs",
     "./project-authority.mjs",
     "./guard-devplan-policy.mjs",
     "./administrative-commit-policy.mjs",
     "./feature-package-registration.mjs",
+  ],
+  // C68 D16: the stage-0 footprint loads the dev-plan gate verdict lazily when the caller injects none (one literal call site).
+  "plugins/pipeline-core/lib/stage0-commit-footprint.mjs": [
+    "./guard-devplan-policy.mjs",
   ],
   // closure repair ALF-C-P3-01D: lazily loaded modules of newly reached kernel files.
   "plugins/pipeline-core/scripts/po-human-approval.mjs": [

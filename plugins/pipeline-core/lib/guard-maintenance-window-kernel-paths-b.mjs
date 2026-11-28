@@ -592,4 +592,15 @@ export const KERNEL_PATHS_B = Object.freeze([
   "plugins/pipeline-core/lib/fanout-governor.mjs",
   "plugins/pipeline-core/lib/module-dispatch-scope.mjs",
   "plugins/pipeline-core/lib/module-slice-proposal.mjs",
+  // C68 D16 kernel-closure repair (GMWKC01): first-party modules that kernel files import since the C68 chain. Importer in brackets.
+  "plugins/pipeline-core/lib/onboarding-scaffold-paths.mjs", // project-onboarding-v3.mjs, stage0-commit-footprint.mjs
+  "plugins/pipeline-core/lib/codex-custom-agents.mjs", // runtime-projection-v3.mjs
+  "plugins/pipeline-core/lib/close-critic-disposition.mjs", // critical-action-approval-card.mjs, close-acceptance-record.mjs, critic-acknowledgement.mjs
+  "plugins/pipeline-core/lib/stage0-commit-footprint.mjs", // commit-msg-hook-install-core.mjs (dynamic edge)
+  "plugins/pipeline-core/scripts/commit-pipeline-owned.mjs", // register-feature-package.mjs
+  "plugins/pipeline-core/lib/security-triage-receipt.mjs", // security-completeness-gate.mjs
+  "plugins/pipeline-core/lib/running-goldfish-scope.mjs", // agy-host-commit-admission.mjs, commit-pipeline-owned.mjs
+  "plugins/pipeline-core/lib/codex-critic-launch-route.mjs", // critic-route-assurance.mjs
+  "plugins/pipeline-core/scripts/architecture-boundary-check.mjs", // pipeline-state-c34-13.mjs
+  "plugins/pipeline-core/lib/architecture-contract-bypass-ratchet.mjs", // architecture-boundary-check.mjs
 ]);

@@ -367,6 +367,27 @@ below assumes it holds and is written to catch a change that would break it.
   import these modules for review-briefing binding, delta-hunk confinement,
   parallel-wave fan-out governance, and module-scoped correction enforcement,
   so a maintenance window must not be able to rewrite any of them.
+- The C68 D16 closure repair (GMWKC01) adds ten first-party modules that
+  already-kernel files import since the C68 chain:
+  `lib/onboarding-scaffold-paths.mjs` (imported by `lib/project-onboarding-v3.mjs`
+  and `lib/stage0-commit-footprint.mjs`), `lib/codex-custom-agents.mjs`
+  (`lib/runtime-projection-v3.mjs`), `lib/close-critic-disposition.mjs`
+  (`lib/critical-action-approval-card.mjs`, `lib/close-acceptance-record.mjs`,
+  `lib/critic-acknowledgement.mjs`), `lib/stage0-commit-footprint.mjs`
+  (`lib/commit-msg-hook-install-core.mjs`, a declared dynamic edge),
+  `scripts/commit-pipeline-owned.mjs` (`scripts/register-feature-package.mjs`),
+  `lib/security-triage-receipt.mjs` (`lib/security-completeness-gate.mjs`),
+  `lib/running-goldfish-scope.mjs` (`lib/agy-host-commit-admission.mjs` and
+  `scripts/commit-pipeline-owned.mjs`), `lib/codex-critic-launch-route.mjs`
+  (`lib/critic-route-assurance.mjs`), `scripts/architecture-boundary-check.mjs`
+  (`scripts/pipeline-state-c34-13.mjs`), and
+  `lib/architecture-contract-bypass-ratchet.mjs`
+  (`scripts/architecture-boundary-check.mjs`). The commit-msg hook core's
+  declared dynamic edges now name its seventh call site, and
+  `lib/stage0-commit-footprint.mjs` declares its one lazy
+  `lib/guard-devplan-policy.mjs` edge, so a maintenance window cannot rewrite
+  what the stage-0 commit footprint, the onboarding scaffold set, the
+  close-critic disposition or the boundary ratchet decide.
 - The 2026-09-18 Nova B candidate promotion and evidence closure adds
   `scripts/capture-evidence.mjs` and `lib/release-promotion-envelope.mjs`.
   `guard-lifecycle-ready.mjs` imports `capture-evidence.mjs` and

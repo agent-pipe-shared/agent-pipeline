@@ -722,7 +722,7 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
     const ratchet = evaluateContractBypassRatchet(contractBypassReport({ listed, modules: bundle.modules, reaches }, true), bypassBaseline);
     for (const row of ratchet.growth) {
       violations.push({ file: CONTRACT_BYPASS_BASELINE_PATH, module: row.module, rule: "contract-bypass-growth",
-        detail: `module ${row.module} grew from its recorded ${row.recorded} to ${row.current} import(s) past the public contracts of an allowed dependency; import the contract file, or add the file to the dependency's publicContracts, rather than raise the ratchet` });
+        detail: `module ${row.module} grew from its recorded ${row.recorded} to ${row.current} imports past the public contracts of an allowed dependency; import the contract file, or add the file to the dependency's publicContracts, rather than raise the ratchet` });
     }
     for (const error of ratchet.errors ?? []) violations.push({ file: CONTRACT_BYPASS_BASELINE_PATH, module: null, rule: "contract-bypass-growth", detail: error });
   }
