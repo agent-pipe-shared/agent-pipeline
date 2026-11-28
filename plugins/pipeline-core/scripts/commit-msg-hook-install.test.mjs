@@ -424,6 +424,37 @@ test("stage-0 commit: the governance exemption is exact (a nested AGENTS.md, a l
   for (const rel of SCAFFOLD_SET) assert.equal(isStage0ExemptPath(rel, { allowPlainScratch: true }), false, rel);
 });
 
+// C68A (AC-239): the audit bundle the close itself writes under audit-bundles/<feature>/<commit>/ is evidence of a candidate, exempt at commit time only.
+const AUDIT_BUNDLE_SET = Array.from({ length: 38 }, (_, i) => `audit-bundles/feature-abc/0123abcd/file-${i}.json`);
+function writeAuditBundle(dir) {
+  for (const rel of AUDIT_BUNDLE_SET) {
+    mkdirSync(join(dir, rel, ".."), { recursive: true });
+    writeFileSync(join(dir, rel), `${Array.from({ length: 5 }, (_, i) => `{"line":${i}}`).join("\n")}\n`);
+  }
+}
+
+test("stage-0 commit: the close's audit bundle (38 files under audit-bundles/) with no active feature commits, one product file beside it is still counted", () => {
+  const { dir, git, commitStage0 } = stage0Fixture("stage0-audit-bundle", { activeFeature: false });
+  writeAuditBundle(dir);
+  const admitted = commitStage0(AUDIT_BUNDLE_SET);
+  assert.equal(admitted.status, 0, admitted.stderr);
+  writeAuditBundle(dir);
+  writeFileSync(join(dir, "src", "game.js"), "export const value = 1;\n");
+  writeFileSync(join(dir, "audit-bundles", "feature-abc", "0123abcd", "extra.json"), "{}\n");
+  const refused = commitStage0(["audit-bundles/feature-abc/0123abcd/extra.json", "src/game.js"]);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /GIT-03-STAGE0-PRODUCT-PATH-NO-FEATURE.*"src\/game\.js"/);
+  assert.doesNotMatch(refused.stderr, /product path "audit-bundles\//);
+  assert.equal(git("reset", "-q").status, 0);
+});
+
+test("stage-0 commit: the audit-bundles exemption is commit-time only and exact", async () => {
+  const { isStage0CommitExemptPath, isStage0ExemptPath } = await import("../lib/stage0-commit-footprint.mjs");
+  assert.equal(isStage0CommitExemptPath("audit-bundles/feature-abc/0123abcd/manifest.json"), true);
+  assert.equal(isStage0ExemptPath("audit-bundles/feature-abc/0123abcd/manifest.json", { allowPlainScratch: true }), false, "the Edit-time tripwire rule is not widened");
+  for (const rel of ["src/audit-bundles/x.json", "audit-bundles.js", "my-audit-bundles/x.json"]) assert.equal(isStage0CommitExemptPath(rel), false, rel);
+});
+
 // C68 D12 (R1, AC-239, PO tile 2026-11-27): the fixed path set a fresh greenfield onboarding writes is exempt at commit time, read from one module.
 // The set is spelled out here independently of the code under test (the criterion names the files, not the module).
 const ONBOARDING_ONLY_SET = ["pipeline.user.yaml", "project/consumer-verify.mjs", "project/critical-human-proof.json", "README.md", "backlog/README.md", "VERSION", "third-party-licenses.json"];
@@ -617,7 +648,7 @@ test("--install CLI: a typed refusal thrown by the install path is reported as i
   }
 });
 
-if (completionCases.length !== 34) throw new Error("case completion count drift: expected 34, got " + completionCases.length);
+if (completionCases.length !== 36) throw new Error("case completion count drift: expected 36, got " + completionCases.length);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

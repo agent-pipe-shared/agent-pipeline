@@ -1573,6 +1573,21 @@ test("C33-ACC-S3: signature mode: a valid proof of a trusted key closes and stor
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test("C68A: an untracked leftover of the close's own baseline-security scan no longer blocks the rerun (discard-own-leftovers)", () => {
+  const f = signatureFixture();
+  try {
+    const { passed } = signedClose(f);
+    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 300));
+    rewindClose(f, { onlyOwn: true });
+    for (const name of ["security-latest.json", "security-latest.v2.json", "security-latest.v2.verdict.json", "security-latest.diagnostics.json"]) {
+      mkdirSync(join(f.root, "evidence"), { recursive: true }); writeFileSync(join(f.root, "evidence", name), "{}\n");
+    }
+    const rerun = oneShotClose(f.input, { runCommand: f.runner });
+    assert.equal(rerun.status, "commit-required", JSON.stringify(rerun).slice(0, 500));
+    assert.ok(rerun.stages.includes("discard-own-leftovers"), JSON.stringify(rerun.stages));
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 test("C33-ACC-S3: signature mode: a proof for another candidate, other open checks or another note is ACCEPTANCE-PROOF-STALE with a fresh request; the fresh request can then be signed (second action after a refusal)", () => {
   const f = signatureFixture();
   try {
