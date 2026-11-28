@@ -1,0 +1,46 @@
+{
+  "id": "C70-J-LAND-WAVE-APPLY",
+  "wave": "c70",
+  "slug": "j-land-wave-apply",
+  "title": "C70 J: land-wave apply lands every finished member of a planned wave in one serial, idempotent run",
+  "goal": "Slice S2 of the design note specs/sprint-alfred-epic/plans/c70/designs/design-g8-land-wave.md (read it first; its file:line references are a scout's and must be re-checked). Slice C70-G delivered `land-wave.mjs plan` (read-only; plugins/pipeline-core/scripts/land-wave.mjs and land-wave.test.mjs, held patch notes specs/sprint-alfred-epic/evidence/held-patches/c70-g-land-wave-plan.notes.md). Greenfield finding G8 (Antigravity): landing ten finished slices took about 50 main-agent turns.\n\nBuild the `apply` verb in plugins/pipeline-core/scripts/land-wave.mjs: `apply --root <repo> --wave <manifest> --expect-sha256 <waveSha256>`:\n- recompute the plan; refuse typed (`LW-WAVE-DRIFT`) when the digest differs, writing nothing;\n- serial loop in landing order, one process, each member on the current HEAD: host-committed / already-landed -> no git write, reported; needs-integrate (Antigravity branch) -> the existing plan+apply of scripts/agy-native-integrate.mjs back to back (re-use its exported functions, as its own `commitThroughRecovery` does; never copy); checkpoint / stop-failed with a diff -> the existing plan+apply of scripts/goldfish-host-commit-recover.mjs (re-use its functions); still-running -> skipped and reported;\n- idempotent: before any integrate, `findLandedCommit` decides already-landed; a second run of the same manifest lands nothing and reports every member already-landed;\n- a refused member is reported with its code and skipped (scopes are disjoint); new foreign dirt after a landing stops the loop with a typed code;\n- evidence: never write a host-observed record; integrator records stay attested exactly as the re-used functions write them; the receipt lists per member `evidence: host-observed|attested|none`;\n- after the loop: print the routine-repair heal command and the commit-pipeline-owned command as `next` lines (do NOT run them in this slice) and the Antigravity kill ids;\n- compact receipt `pipeline.land-wave.v1` on stdout, one line per member, no per-file lists.\nTests in land-wave.test.mjs with real temporary git fixtures (pattern of scripts/goldfish-host-commit-recover.test.mjs): digest drift refusal, a mixed wave (host-committed + recover + already-landed), the repeat run, a refused member that does not stop the others, dirt that stops the loop, no host-observed record written.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-j",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: a landing loop over the authorship and delivery-evidence writers; it must never forge host-observed evidence",
+  "write": [
+    "plugins/pipeline-core/scripts/land-wave.mjs",
+    "plugins/pipeline-core/scripts/land-wave.test.mjs",
+    "plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs",
+    "plugins/pipeline-core/scripts/agy-native-integrate.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c70/designs/design-g8-land-wave.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c70-g-land-wave-plan.notes.md (read only)",
+    "plugins/pipeline-core/lib/dispatch-record-write-core.mjs (read only)",
+    "plugins/pipeline-core/lib/running-goldfish-scope.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries slices A, B, C, G, D, E and A3 of this candidate, so land-wave.mjs plan already exists there.",
+    "Two other dispatches run at the same time in their own clones with disjoint write scopes.",
+    "goldfish-host-commit-recover.mjs and agy-native-integrate.mjs are in your scope ONLY to export existing functions; change no behaviour there.",
+    "Every production file stays at or below 1000 lines; if land-wave.mjs would pass it, split the apply loop into a second scripts/ module and name it in the notes.",
+    "A suite whose case list grows needs its case-completion row: report the suite name and the new case ids in the notes; the Elephant registers them.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-j <the land-wave test file in the clone's plugins/pipeline-core/scripts folder (it exists in the clone from slice G)>",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-j plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs (it also covers agy-native-integrate.mjs)"
+  ],
+  "forbidden": [
+    "Never write a host-observed dispatch record; never run heal or commit-pipeline-owned from apply in this slice.",
+    "No raw git write outside the re-used functions."
+  ],
+  "stops": [
+    "A needed integrate or recover function cannot be exported without changing its behaviour: classify those members `manual` with the exact per-slice command, finish the rest, and report the function."
+  ],
+  "budgetRationale": "one apply loop over existing writers, exports, fixture tests",
+  "estimatedToolCalls": 120
+}

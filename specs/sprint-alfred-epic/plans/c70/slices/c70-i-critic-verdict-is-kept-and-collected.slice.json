@@ -1,0 +1,54 @@
+{
+  "id": "C70-I-CRITIC-VERDICT-IS-KEPT-AND-COLLECTED",
+  "wave": "c70",
+  "slug": "i-critic-verdict-is-kept-and-collected",
+  "title": "C70 I: the Source return keeps the Critic's verdict beside its record, and one collect function reads it back for every runner",
+  "goal": "Slice S2 of the design note specs/sprint-alfred-epic/plans/c70/designs/design-t4-critic-round.md (read it first; its file:line references are a scout's and must be re-checked). Codex greenfield finding X10 (2026-11-28): the non-split Source return stores only `verdictSha256` (plugins/pipeline-core/lib/critic-source-return.mjs about lines 366-367), so the coordinator had to write the verdict JSON to `verdictPath` by hand (skills/critic-review/SKILL.md about line 78); on Codex the verdict file was missing. Antigravity G5: a split round needed `critic-split-merge.mjs --packet`. Re-runs: `SCF-RANGE-ALREADY-ADMITTED` because every preflight run mints a fresh packetId.\n\nBuild (library level only; the `critic-round` verb, its guard admission and the docs are the later slice S3 and NOT part of this slice):\n(1) Sidecar: when the hook path in critic-source-return.mjs issues a non-split Source return, it also writes `source-return-verdict.json` beside the record (mode 0600, exclusive create, the same delta-constrained verdict whose digest the record already binds). The record body and its key set stay unchanged (the finalizer's origin gate checks the exact key set, plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs about line 234).\n(2) New plugins/pipeline-core/lib/critic-round.mjs, pure functions over injected fs/spawn:\n  - `readRoundState(root, folder)` / `writeRoundState(...)` for `scratch/critic-briefing/<folder>/round.json` `{schema:\"pipeline.critic-round.v1\", packetId, requestPath, briefings:[...], runner, createdAt}`;\n  - `collectRoundVerdict({root, round, messageFile?})`: non-split: read the sidecar and re-check its SHA-256 against the record's `verdictSha256` (mismatch refuses typed); split: call the exported packet-form merge of plugins/pipeline-core/scripts/critic-split-merge.mjs (export the existing entry if it is not exported: `runCriticSplitMergeCli` or the function behind `--packet`; no behaviour change there); no record at all (Codex default route): only with `messageFile`, parse the saved runner message with the existing verdict extractor (`extractCriticVerdict` in prepare-dispatch.mjs or wherever it really lives; import it, never copy) and label the result `callerAuthored: true`;\n  - `admitOutcome(code)`: maps `SCF-RANGE-ALREADY-ADMITTED` for the SAME packetId to `{status:\"already-admitted\", next:<finalize step>}`, every other code unchanged.\n  A lib module never imports from scripts/: if the merge or the extractor lives in scripts/, move the pure function into lib (re-exported from its old place) or inject it as a parameter; choose the smaller change and say which in the notes.\n(3) Tests: new plugins/pipeline-core/lib/critic-round.test.mjs (round state round trip, collect for non-split with sidecar, sha mismatch refusal, split via packet, no-record with and without messageFile, already-admitted mapping); a hook-path case proving the sidecar is written with mode 0600 and matches `verdictSha256` (put it in the existing suite that exercises critic-source-return.mjs: plugins/pipeline-core/scripts/critic-split-merge.test.mjs or critic-dispatch-preflight.test.mjs, whichever already drives the hook path).\n\nRED first: the sidecar case fails today.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-i",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: the Critic Source-return evidence the finalizer trusts; a wrong sidecar or a copied extractor weakens review independence",
+  "write": [
+    "plugins/pipeline-core/lib/critic-source-return.mjs",
+    "plugins/pipeline-core/lib/critic-round.mjs",
+    "plugins/pipeline-core/lib/critic-round.test.mjs",
+    "plugins/pipeline-core/scripts/critic-split-merge.mjs",
+    "plugins/pipeline-core/scripts/critic-split-merge.test.mjs"
+  ],
+  "newFiles": [
+    "plugins/pipeline-core/lib/critic-round.mjs",
+    "plugins/pipeline-core/lib/critic-round.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c70/designs/design-t4-critic-round.md (read only)",
+    "plugins/pipeline-core/scripts/session-critic-finalizer.mjs (read only)",
+    "plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs (read only)",
+    "plugins/pipeline-core/scripts/prepare-dispatch.mjs (read only)",
+    "plugins/pipeline-core/skills/critic-review/SKILL.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries slices A, B, C, G, D, E and A3 of this candidate.",
+    "Two other dispatches run at the same time in their own clones with disjoint write scopes; prepare-dispatch.mjs is read-only for you.",
+    "Every production file stays at or below 1000 lines.",
+    "The new lib module and its test need an architecture map owner, a Verify suite registration and an inventory row: name them in the notes; the Elephant registers them.",
+    "A suite whose case list grows needs its case-completion row: report the suite name and the new case ids in the notes; the Elephant registers them.",
+    "If the verdict extractor lives in prepare-dispatch.mjs (outside your scope), inject it as a parameter of collectRoundVerdict instead of moving it.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-i <the new critic-round test file you create in the clone's plugins/pipeline-core/lib folder>",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-i plugins/pipeline-core/scripts/critic-split-merge.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-i plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs"
+  ],
+  "forbidden": [
+    "Never change the Source-return record body, its key set or what the finalizer checks.",
+    "Never let collect produce a non-caller-authored verdict without a matching record digest."
+  ],
+  "stops": [
+    "The hook path that issues the Source return runs where it cannot create a file beside the record (a read-only sandbox, a guard refusal): stop, deliver item 2 without the sidecar read, and report where the hook runs and what blocks the write."
+  ],
+  "budgetRationale": "one sidecar write, one new pure lib with five functions, one export, tests",
+  "estimatedToolCalls": 110
+}
