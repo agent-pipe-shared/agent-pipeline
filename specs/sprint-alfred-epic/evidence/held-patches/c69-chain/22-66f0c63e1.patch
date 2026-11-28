@@ -1,0 +1,73 @@
+diff --git a/docs/adr/0016-git-hosting-github.md b/docs/adr/0016-git-hosting-github.md
+index faadf990cd04b9fe1ecd05e280ba62bcaf020880..b9a0ea8089a9c555921734e14026d8690a718add 100644
+--- a/docs/adr/0016-git-hosting-github.md
++++ b/docs/adr/0016-git-hosting-github.md
+@@ -30,6 +30,10 @@ Checkpoint 2 raised the fundamental question of which git-hosting provider to us
+ 
+ **2026-08-31** — bundled with the general pricing review ([ADR-0006](0006-model-effort-policy.md)); ongoing observation duty for tipping-point triggers GH-T1–GH-T7 in the tooling radar until then.
+ 
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The Decision (stay with GitHub) is unchanged; ADR-0049 adds a GitLab CI pilot, not a hosting move. The Re-review sentence above does not hold as written: no record of a 2026-08-31 re-review was found (not in `docs/state.md`, `docs/state-archive/` or the git log), and the triggers GH-T1–GH-T7 are not listed in `policies/tooling-policy.md` or anywhere else outside this ADR and the index. Whether the re-review took place and where the triggers live is an open question for the PO; until it is answered, the observation duty has no recorded home.
++
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
+ 
+ # ADR-0016: Git-Hosting — bei GitHub bleiben
+diff --git a/docs/adr/0043-post-go-live-sprint-model.md b/docs/adr/0043-post-go-live-sprint-model.md
+index 3d61cd95493435d40730df6abc627e086bcbc88a..2bd0aa091ef6b262a06b43f811961e70b40955ea 100644
+--- a/docs/adr/0043-post-go-live-sprint-model.md
++++ b/docs/adr/0043-post-go-live-sprint-model.md
+@@ -136,6 +136,10 @@ uses `nova-a` or `nova-b` once that phase is decided; otherwise it stays
+ `nova` and is presented for PO prioritisation. `tracking:` may explain a
+ decision but no longer carries the canonical A/B assignment.
+ 
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The Decision names dedicated `feat/sprint-<slug>-<runner>` branches. The Alfred sprint of this repository works on `feat/sprint-alfred`, without the runner suffix, and no recorded decision in `docs/state.md` or `docs/state-archive/` drops the suffix or the Phoenix, Nova, Alfred order rule. The unsuffixed branch is therefore a known deviation from this ADR, not a superseding decision; whether the suffix rule still applies is an open question for the PO.
++
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation. -->
+ 
+ # ADR-0043: Post-Go-live-Sprint-Modell und Common-Base-Branch-Regel
+diff --git a/docs/adr/0057-runner-platform-support-is-an-implementation-obligation.md b/docs/adr/0057-runner-platform-support-is-an-implementation-obligation.md
+index c025e95c74ddf4f3521dfdb1f9db2801a6c50cb3..ed218e1a7ad8655114f140f094e66615692fba9c 100644
+--- a/docs/adr/0057-runner-platform-support-is-an-implementation-obligation.md
++++ b/docs/adr/0057-runner-platform-support-is-an-implementation-obligation.md
+@@ -163,3 +163,7 @@ known-red suites green.
+ - The native-Windows red-suite class stays a tracked defect class, unchanged.
+ - `docs/runner-platform-conformance.md` is rewritten from an evidence matrix into an
+   implementation-rules document with an optional evidence log.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++Decision 4 calls the runner-identity row "in progress" (`RUNNER-THREAD-17`). That item is closed by re-verification in `backlog/items/2026-08-06-onboarding-lifecycle-plan-hardcodes-the-codex-runner.md`; the closure is recorded only there. The two mechanical checks of the Follow-up are still not built: `docs/runner-platform-conformance.md` lists "No literal runner default in gate-critical paths" as review only, and `plugins/pipeline-core/scripts/check-runner-manifest-parity.mjs` checks the parity of the Critic runner manifests, not that property. Whether the runner-identity row may be marked closed here is an open question for the PO.
+diff --git a/docs/adr/README.md b/docs/adr/README.md
+index deb9d2f5165d442a0cfe4d674a93550a3cffe02f..0ca4b559e0a54cf3b37f1f3f2abed28440c4237a 100644
+--- a/docs/adr/README.md
++++ b/docs/adr/README.md
+@@ -27,7 +27,7 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required
+ | [0013](0013-git-guard-union.md) | git-guard as central union + project deny-config (E11) | accepted | 2026-07-03 |
+ | [0014](0014-critic-contract.md) | Critic contract (E12, A10) | accepted | 2026-07-03 |
+ | [0015](0015-self-application.md) | Self-application of the pipeline to the pipeline repo (E13) | accepted; Amended 2026-11-28 | 2026-07-03 |
+-| [0016](0016-git-hosting-github.md) | Git hosting — staying with GitHub (E14) | accepted | 2026-07-06 |
++| [0016](0016-git-hosting-github.md) | Git hosting — staying with GitHub (E14) | accepted; Amended 2026-11-28 (re-review record open) | 2026-07-06 |
+ | [0017](0017-push-policy-standing-approval.md) | Push policy — standing approval for `main` push (E15) | superseded for this repo by the 2026-08-06 PO decision (see 0055/0056) | 2026-07-06 |
+ | [0018](0018-retro-process-elephant-authored.md) | Retro-process revision — Elephant authors the close retro itself (E18) | accepted | 2026-07-06 |
+ | [0019](0019-project-scoping-one-repo-one-elephant.md) | Project boundary — one repo, one Elephant at a time (E19) | accepted | 2026-07-06 |
+@@ -54,7 +54,7 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required
+ | [0040](0040-advisor-consent-and-readonly-bash.md) | Explicit advisor export consent and sandbox-bound Bash | accepted; partially superseded by 0041 and 0047 | 2026-07-19 |
+ | [0041](0041-po-authorized-codex-functional-equivalent.md) | PO-authorized Codex functional-equivalent gate pass | accepted transport; trigger governed by 0047 | 2026-07-20 |
+ | [0042](0042-global-observation-and-document-governance.md) | Global observation intake and document-lifecycle governance | accepted | 2026-07-20 |
+-| [0043](0043-post-go-live-sprint-model.md) | Post-go-live Sprint model and common-base branch rule | accepted | 2026-07-22 |
++| [0043](0043-post-go-live-sprint-model.md) | Post-go-live Sprint model and common-base branch rule | accepted; Amended 2026-11-28 (branch suffix deviation open) | 2026-07-22 |
+ | [0044](0044-control-execution-boundary.md) | Provider-neutral control/execution boundary | accepted | 2026-07-23 |
+ | [0045](0045-canonical-artifact-topology.md) | Canonical artifact topology | accepted | 2026-07-24 |
+ | [0046](0046-project-authority-layering.md) | Project authority layering | accepted | 2026-07-24 |
+@@ -68,7 +68,7 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required
+ | [0054](0054-arbitheon-authority-directory-and-precedence-chain.md) | `.arbitheon/` authority directory, three-tier precedence chain, configurable location | accepted (design + sequencing), implementation staged | 2026-08-06 |
+ | [0055](0055-critical-human-proof-waiver.md) | The Ed25519 human hard gate gets a sanctioned off-switch | accepted, refined by 0056 | 2026-08-06 |
+ | [0056](0056-push-approval-mode.md) | The push gate stays; how a human clears it becomes a configured mode | accepted; Amended 2026-11-28 | 2026-08-06 |
+-| [0057](0057-runner-platform-support-is-an-implementation-obligation.md) | Runner/platform support is an implementation obligation, not a per-cell evidence duty; **2026-08-07 addition (Decision 2a):** no runner may be a precondition for another — each must complete every supported flow alone | accepted | 2026-08-06 |
++| [0057](0057-runner-platform-support-is-an-implementation-obligation.md) | Runner/platform support is an implementation obligation, not a per-cell evidence duty; **2026-08-07 addition (Decision 2a):** no runner may be a precondition for another — each must complete every supported flow alone | accepted; Amended 2026-11-28 | 2026-08-06 |
+ | [0058](0058-guard-maintenance-window.md) | Signed, time-boxed maintenance window lets the PO lift GS-6/TP-* with no in-session activation step | accepted | 2026-08-07 |
+ | [0059](0059-signed-human-guard-override.md) | Human Guard Override gains a signed admission path, usable in `signature` mode for everything else it already classifies | accepted | 2026-08-07 |
+ | [0060](0060-handover-placement-and-rotation.md) | Mid-task findings go into the handover because a fresh context is a Goldfish; durable rules go into ADRs; the handover gains a retention obligation whose mechanism is still open | accepted (placement) / open (rotation) | 2026-08-07 |

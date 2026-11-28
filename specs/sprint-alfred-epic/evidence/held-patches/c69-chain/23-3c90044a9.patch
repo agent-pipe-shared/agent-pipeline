@@ -1,0 +1,13 @@
+diff --git a/docs/adr/0009-session-hygiene-lifecycle.json b/docs/adr/0009-session-hygiene-lifecycle.json
+index 0c9c4f0e2c4f3216dd80f42d719b56f68e3c2c72..9f12f3a3ceb8f4e7ba07bac823b261f669cd1c0c 100644
+--- a/docs/adr/0009-session-hygiene-lifecycle.json
++++ b/docs/adr/0009-session-hygiene-lifecycle.json
+@@ -3,7 +3,7 @@
+   "id": "ADR-0009",
+   "title": "Session Hygiene and Session Lifecycle",
+   "status": "accepted",
+-  "digest": "a976536902b969b6a3b154fc4f69577f12feaf98014e002fdcf64a13ef208c07",
++  "digest": "a4a92051064b52cbf1786f8e68fd99be27a66f1b1f71d7b5cf82980915123722",
+   "scope": "module",
+   "moduleIds": [
+     "governance",
