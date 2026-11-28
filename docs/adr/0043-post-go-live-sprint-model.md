@@ -138,7 +138,7 @@ decision but no longer carries the canonical A/B assignment.
 
 ## Addendum 2026-11-28 (0.7.0 reconciliation)
 
-The Decision names dedicated `feat/sprint-<slug>-<runner>` branches. The Alfred sprint of this repository works on `feat/sprint-alfred`, without the runner suffix, and no recorded decision in `docs/state.md` or `docs/state-archive/` drops the suffix or the Phoenix, Nova, Alfred order rule. The unsuffixed branch is therefore a known deviation from this ADR, not a superseding decision; whether the suffix rule still applies is an open question for the PO.
+The Decision names dedicated `feat/sprint-<slug>-<runner>` branches. The Alfred sprint of this repository works on `feat/sprint-alfred`, without the runner suffix; a search of `docs/state.md`, `docs/state-archive/`, `backlog/items/` and the Alfred PRD found no decision that drops the suffix, so the unsuffixed branch is a known deviation, not a superseding decision. The order rule of the 2026-08-17 amendment ("once Phoenix and Nova are live") has one recorded deviation: the PO gave an explicit go on 2026-08-27 for the Alfred *design* work ahead of the Nova and Phoenix go-live, with the implementation start kept gated on the Nova rebase (`docs/state-archive/2026-08-28--current-handover-alfred-clone-sprint-alfred-epic-opened-in-d.md`). Whether the suffix rule still applies is an open question for the PO.
 
 <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation. -->
 

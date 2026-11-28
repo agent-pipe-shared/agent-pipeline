@@ -32,7 +32,7 @@ Checkpoint 2 raised the fundamental question of which git-hosting provider to us
 
 ## Addendum 2026-11-28 (0.7.0 reconciliation)
 
-The Decision (stay with GitHub) is unchanged; ADR-0049 adds a GitLab CI pilot, not a hosting move. The Re-review sentence above does not hold as written: no record of a 2026-08-31 re-review was found (not in `docs/state.md`, `docs/state-archive/` or the git log), and the triggers GH-T1–GH-T7 are not listed in `policies/tooling-policy.md` or anywhere else outside this ADR and the index. Whether the re-review took place and where the triggers live is an open question for the PO; until it is answered, the observation duty has no recorded home.
+The Decision (stay with GitHub) is unchanged; ADR-0049 adds a GitLab CI pilot, not a hosting move. The Re-review sentence above does not hold as written: a search of `docs/` (including `docs/state.md` and `docs/state-archive/`), `policies/`, `guardrails/`, `specs/`, `backlog/` and the commit messages found no record of a 2026-08-31 re-review, and the triggers GH-T1–GH-T7 appear only in this ADR, the index and the 0.7.0 review records; `backlog/evidence/2026-09-08-adr-contracts-governs-coverage.md` already noted that no tracked tooling-radar file contains them. The addendum of ADR-0006 records the same gap for the bundled pricing review. Whether the re-review took place and where the triggers live is an open question for the PO; until it is answered, the observation duty has no recorded home.
 
 <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
 
