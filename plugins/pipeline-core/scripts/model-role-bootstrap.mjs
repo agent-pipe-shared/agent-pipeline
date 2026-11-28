@@ -17,6 +17,7 @@ import { deriveV3BaselinePolicies } from "../lib/model-role-v3-baseline.mjs";
 import { createModelFamilyInvocationEntry } from "../lib/model-family-invocation.mjs";
 import { createModelFamilyRuntimeHost } from "../lib/model-family-runtime-host.mjs";
 import { registeredModelFamilyTaskRoutes } from "../lib/model-family-route-source.mjs";
+import { resolveGitCommonDir } from "../lib/guard-dispatch-budget-core.mjs";
 import { resolvePluginManifestVersion } from "./pipeline-start-preflight.mjs";
 import { renderHumanCopySafeCommand } from "../lib/copy-safe-command.mjs";
 
@@ -121,7 +122,10 @@ export function observeAgyModelRoleHookSession({ rootDir, sessionId,
   if (typeof expected !== "string" || expected.length === 0) {
     return fail("MODEL-ROLE-AGY-HOOK-VERSION");
   }
-  const target = join(rootDir, ".git", "agent-pipeline", "run",
+  // In a Git worktree `.git` is a pointer file: the private state lives under the Git common directory (C68 S1).
+  const dotGit = join(rootDir, ".git");
+  const gitDir = lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(rootDir) ?? dotGit) : dotGit;
+  const target = join(gitDir, "agent-pipeline", "run",
     `session-${sessionId}`, "requires-bootstrap.lock");
   try {
     const info = lstatSync(target);

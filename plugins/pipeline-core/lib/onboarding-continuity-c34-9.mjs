@@ -9,6 +9,7 @@ import { applyBoundDesignLineEndings, planBoundDesignLineEndings } from "./bound
 import { hasGeneratedCriterionPlaceholder } from "./design-authoring.mjs";
 import { PO_GATE_PRD_ACKNOWLEDGEMENT_MARKER, PRD_ACKNOWLEDGEMENT_MARKER, TECHNICAL_SPEC_MARKER } from "./po-gate-authority.mjs";
 import { readMachinePlane } from "./machine-plane.mjs";
+import { resolveGitCommonDir } from "./guard-dispatch-budget-core.mjs";
 import { resolveRepoScopedDirectory } from "./po-key-directory.mjs";
 import { KickoffError, SHA256_RE, absoluteProjectPath, acquireLock, assertPhysicalChain, authorityPaths, canonicalJson, canonicalSha256, defaultGitSpawn, fail, fsyncDirectory, isObject, observeOptionalProjectFile, physicalRoot, readPhysicalFile, releaseLock, resolvePrivate, sha256, unlinkOwned, writeExclusiveSynced } from "./onboarding-continuity-support.mjs";
 import { BOOTSTRAP_ACKNOWLEDGEMENT_RECEIPT_SCHEMA, BOOTSTRAP_ACKNOWLEDGEMENT_REQUEST_SCHEMA, DEFAULT_ONBOARDING_SCRIPT, DESIGN_INPUT_RECAPTURE_APPLY_SCHEMA, DESIGN_INPUT_RECAPTURE_KIND, DESIGN_INPUT_RECAPTURE_PLAN_SCHEMA, HISTORY_BASENAME, KICKOFF_HISTORY_SCHEMA, observeDetailed, validateHistory } from "./onboarding-continuity-c34-1.mjs";
@@ -90,7 +91,10 @@ export function intakePrivateIdentifierFindings({ root, targets, spawn, patterns
   if (!active) {
     const configured = spawn("git", ["config", "--get", "user.email"], { cwd: root, encoding: "utf8", shell: false });
     const email = configured?.status === 0 ? String(configured.stdout).trim() || null : null;
-    const patternFile = join(root, ".git", "agent-pipeline", "private-identity-patterns.json");
+    // In a Git worktree `.git` is a pointer file: the private state lives under the Git common directory (C68 S1).
+    const dotGit = join(root, ".git");
+    const gitDir = lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(root) ?? dotGit) : dotGit;
+    const patternFile = join(gitDir, "agent-pipeline", "private-identity-patterns.json");
     active = derivePatterns({
       email, localPatterns: existsSync(patternFile) ? JSON.parse(readFileSync(patternFile, "utf8")) : [],
     });

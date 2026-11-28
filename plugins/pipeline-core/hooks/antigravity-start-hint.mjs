@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { machinePlaneFilePath } from '../lib/machine-plane.mjs';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,7 @@ import { nativeHookSessionId } from '../lib/native-hook-failure-memory.mjs';
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
 import { hardenWindowsPrivateDirectory } from "../lib/windows-private-state.mjs";
+import { resolveGitCommonDir } from "../lib/guard-dispatch-budget-core.mjs";
 
 
 const PLUGIN_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -138,7 +139,10 @@ function main() {
       reportFailure('AGY-SESSION-IDENTITY-UNAVAILABLE');
       return;
     }
-    const gitHead = join(rootDir, '.git', 'HEAD');
+    // In a Git worktree `.git` is a pointer file: the control files and the private state live under the Git common directory (C68 S1).
+    const dotGit = join(rootDir, '.git');
+    const gitDir = lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(rootDir) ?? dotGit) : dotGit;
+    const gitHead = join(gitDir, 'HEAD');
     if (!existsSync(gitHead)) {
       process.stdout.write(JSON.stringify({
         injectSteps: [
@@ -149,7 +153,7 @@ function main() {
       }) + '\n');
       return;
     }
-    const privateRoot = join(rootDir, '.git', 'agent-pipeline');
+    const privateRoot = join(gitDir, 'agent-pipeline');
     if (!existsSync(privateRoot)) {
       mkdirSync(privateRoot, { mode: 0o700 });
       if (process.platform === 'win32') {

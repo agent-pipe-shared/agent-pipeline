@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, openSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, devNull } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -394,7 +394,38 @@ test("family bootstrap projection does not silently omit an unavailable task pre
   assert.equal(Object.hasOwn(result, "receipts"), false);
 });
 
-assert.equal(cases.length, 19);
+// C68 S1: a REAL `git worktree add` checkout has a pointer-file `.git`; the hook lock the Antigravity CLI observes is written under the
+// Git common directory of the primary checkout, so a worktree resolves the same private root as the primary checkout.
+test("Antigravity CLI observes the hook lock of the primary checkout from a Git worktree (C68-S1 d)", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "model-role-agy-worktree-")));
+  const primary = join(base, "primary");
+  const worktree = join(base, "worktree");
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args],
+    { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  try {
+    mkdirSync(primary);
+    git(primary, "init", "-q");
+    git(primary, "commit", "--allow-empty", "-q", "-m", "base");
+    git(primary, "worktree", "add", "-q", "--detach", worktree);
+    assert.equal(lstatSync(join(worktree, ".git")).isFile(), true, "the fixture is a real worktree: .git is a pointer file");
+    const pluginRoot = join(base, "plugin");
+    mkdirSync(pluginRoot);
+    writeFileSync(join(pluginRoot, "plugin.json"), JSON.stringify({ version: "0.7.0-test" }));
+    const sessionDir = join(primary, ".git", "agent-pipeline", "run", "session-agy-wt");
+    mkdirSync(sessionDir, { recursive: true });
+    const lock = join(sessionDir, "requires-bootstrap.lock");
+    writeFileSync(lock, JSON.stringify({ locked: true, version: "0.7.0-test" }));
+    const nowEpochMs = statSync(lock).mtimeMs + 1;
+    const input = { pluginRoot, sessionId: "agy-wt", nowEpochMs };
+    assert.equal(observeAgyModelRoleHookSession({ ...input, rootDir: primary }).ok, true, "the primary checkout observes its lock");
+    assert.equal(observeAgyModelRoleHookSession({ ...input, rootDir: worktree }).ok, true, "the worktree resolves the same private root");
+    assert.equal(observeAgyModelRoleHookSession({ ...input, rootDir: worktree, sessionId: "other" }).ok, false, "another session stays unobserved");
+    assert.equal(observeAgyModelRoleHookSession({ ...input, rootDir: worktree, nowEpochMs: nowEpochMs + 31 * 60 * 1000 }).ok, false, "a stale lock stays unobserved");
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+assert.equal(cases.length, 20);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

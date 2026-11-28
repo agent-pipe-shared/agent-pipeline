@@ -16,7 +16,8 @@
 // observed this session (fail-closed).
 
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync, utimesSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { lstatSync, mkdtempSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -337,6 +338,40 @@ test("an unparseable lock body (corrupted, not JSON) is not observed rather than
     assert.equal(result.observed, false);
     assert.notEqual(result.warning, null);
   });
+});
+
+// C68 S1: in a Git worktree `.git` is a pointer FILE, so the private run directory of the repository lives under the
+// Git common directory of the primary checkout. A real `git init` + `git worktree add` fixture (no hand-written pointer).
+function gitWorktreePair(label) {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), `c68-s1-${label}-`)));
+  const primary = join(base, "primary");
+  const worktree = join(base, "worktree");
+  mkdirSync(primary);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args],
+    { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  git(primary, "init", "-q");
+  git(primary, "commit", "--allow-empty", "-q", "-m", "base");
+  git(primary, "worktree", "add", "-q", "--detach", worktree);
+  return { base, primary, worktree };
+}
+
+test("C68-S1 (a): a Git worktree finds the run directory that the primary checkout's private state holds", () => {
+  const { base, primary, worktree } = gitWorktreePair("agy-hard");
+  try {
+    assert.equal(lstatSync(join(worktree, ".git")).isFile(), true, "the fixture is a real worktree: .git is a pointer file");
+    const now = Date.now();
+    writeLock(primary, "wt-session", now - 1000);
+    const fromPrimary = observeAntigravityHardEnforcement({ rootDir: primary, now, currentVersion: TEST_VERSION });
+    const fromWorktree = observeAntigravityHardEnforcement({ rootDir: worktree, now, currentVersion: TEST_VERSION });
+    assert.equal(fromPrimary.observed, true, "the primary checkout still observes its own lock");
+    assert.equal(fromWorktree.observed, true, "the worktree observes the same lock through the Git common directory");
+    assert.equal(fromWorktree.warning, null);
+    const stale = observeAntigravityHardEnforcement({ rootDir: worktree, now: now + ANTIGRAVITY_HARD_ENFORCEMENT_FRESH_WINDOW_MS + 5000, currentVersion: TEST_VERSION });
+    assert.equal(stale.observed, false, "a stale lock is still not observed from the worktree");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
 });
 
 // --- Wiring into observePipelineStartPreflight -----------------------------

@@ -166,17 +166,25 @@ function defaultReadCourseHistory({ root, gitRead, criticPacketId }) {
   const key = `${repoRoot}\0${head}\0${criticPacketId}`;
   if (courseHistoryCache.has(key)) return courseHistoryCache.get(key);
   let found = null;
+  const unreadable = [];
   const listing = gitRead(["ls-tree", "--name-only", "-d", head, "specs/"]);
   for (const entry of listing.split("\n").filter(Boolean).slice(0, COURSE_LINEAGE_FEATURE_LIMIT)) {
     const featureId = entry.replace(/^specs\//u, "");
     let resolved;
-    // The reader of the CURRENT registration route (lineage rows of schema v1 and v2), not the v1-only runtime reader.
-    try { resolved = resolveRetainedCriticCourseRecords({ repoRoot, featureId, candidateCommit: head }); } catch { continue; }
+    // The reader of the CURRENT registration route (lineage rows of schema v1 and v2), not the v1-only runtime reader. A feature without
+    // a course legitimately throws, so the failure never stops the walk; its code is remembered (a directory without a manifest is no
+    // package and stays silent) so that "no course found" can name why a feature's history could not be read (C68 S7).
+    try { resolved = resolveRetainedCriticCourseRecords({ repoRoot, featureId, candidateCommit: head }); } catch (error) {
+      if (typeof error?.code === "string" && error.code !== "CCA-MANIFEST-READ" && unreadable.length < 3) unreadable.push(`the course history of feature ${featureId} could not be read: ${error.code}`);
+      continue;
+    }
     if (Array.isArray(resolved?.history) && resolved.history.some((row) => row?.request?.packetId === criticPacketId)) { found = resolved.history; break; }
   }
+  // No course found: null, or the reasons the walk could not read a history (`courseChainFinding` names them in its refusal text).
+  const result = found ?? (unreadable.length > 0 ? Object.freeze({ unreadable: Object.freeze(unreadable) }) : null);
   if (courseHistoryCache.size > 64) courseHistoryCache.clear();
-  courseHistoryCache.set(key, found);
-  return found;
+  courseHistoryCache.set(key, result);
+  return result;
 }
 
 /**
@@ -188,7 +196,8 @@ function defaultReadCourseHistory({ root, gitRead, criticPacketId }) {
  * corrections. Returns null when covered, else the reason.
  */
 function courseChainFinding(addendum, bound, history, gitRead) {
-  const notRound = "the Critic packet is no round of a registered Critic course";
+  const unreadable = !Array.isArray(history) && Array.isArray(history?.unreadable) ? history.unreadable : [];
+  const notRound = `the Critic packet is no round of a registered Critic course${unreadable.length > 0 ? ` (${unreadable.join("; ")})` : ""}`;
   if (!Array.isArray(history) || history.length === 0) return notRound;
   const index = history.findIndex((row) => row?.request?.packetId === addendum.criticPacketId);
   if (index < 0) return notRound;

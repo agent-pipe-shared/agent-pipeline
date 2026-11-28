@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import {
   closeSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdtempSync,
@@ -1886,6 +1887,37 @@ check("Antigravity pretool guard: a native read of the pipeline-start skill cons
     nativeRead(`${skill}.other`);
     assert.equal(existsSync(marker), true, "a different file next to the skill does not consume it");
   } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// C68 S1 (b): in a REAL `git worktree add` checkout `.git` is a pointer file; the barrier the start hint armed lives under the Git common
+// directory of the primary checkout, and the pretool guard must read and consume it from there.
+check("Antigravity pretool guard: a Git worktree reads and consumes the session bootstrap barrier of the Git common directory (C68-S1 b)", () => {
+  const f = agyHandoffFixture();
+  const worktree = `${f.root}-worktree`;
+  try {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+    const git = (...args) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args],
+      { cwd: f.root, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    git("commit", "--allow-empty", "-q", "-m", "base");
+    git("worktree", "add", "-q", "--detach", worktree);
+    assert.equal(lstatSync(join(worktree, ".git")).isFile(), true, "the fixture is a real worktree: .git is a pointer file");
+    for (const name of [".claude", "project", ".agent-pipeline"]) cpSync(join(f.root, name), join(worktree, name), { recursive: true });
+    const marker = join(f.root, ".git", "agent-pipeline", "run", `session-${AGY_HANDOFF_CONVERSATION}`, "requires-bootstrap.pending");
+    mkdirSync(join(marker, ".."), { recursive: true });
+    writeFileSync(marker, "pending\n");
+    const host = { conversationId: AGY_HANDOFF_CONVERSATION, workspacePaths: [worktree] };
+    const shell = decision(run({ ...host, toolCall: { name: "run_command", args: { CommandLine: "node verify.mjs", Cwd: worktree } } }, worktree));
+    assert.equal(shell.decision, "deny", "the barrier armed in the common directory refuses a shell call from the worktree");
+    assert.match(shell.reason, /Mandatory Session Bootstrap/u);
+    const skill = fileURLToPath(new URL("../skills/pipeline-start/SKILL.md", import.meta.url));
+    assert.equal(decision(run({ ...host, toolCall: { name: "read_file", args: { Path: skill } } }, worktree)).decision, "allow");
+    assert.equal(existsSync(marker), false, "a native read of the pipeline-start skill consumes the barrier in the common directory");
+    const after = decision(run({ ...host, toolCall: { name: "run_command", args: { CommandLine: "node verify.mjs", Cwd: worktree } } }, worktree));
+    assert.doesNotMatch(after.reason ?? "", /Mandatory Session Bootstrap/u, "once consumed, the barrier no longer refuses");
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+    rmSync(worktree, { recursive: true, force: true });
+  }
 });
 
 // AC-175D: a conversation that names another conversation's id in the export would be served that conversation's

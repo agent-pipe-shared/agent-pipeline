@@ -48,9 +48,10 @@ import { fileURLToPath } from "node:url";
 
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { HANDOVER_MEASUREMENT_SCHEMA, measureHandoverBytes, resolveHandoverConfig } from "../lib/handover-rotation.mjs";
+import { resolveGitCommonDir } from "../lib/guard-dispatch-budget-core.mjs";
 
 export const ARCHIVE_DIR = "docs/state-archive";
-const ACK_MARKER_RELATIVE = join(".git", "agent-pipeline", "handover-rotation", "extraction-acknowledged.json");
+const ACK_MARKER_RELATIVE = join("agent-pipeline", "handover-rotation", "extraction-acknowledged.json");
 const ACK_MARKER_SCHEMA = "pipeline.handover-rotation-extraction-ack.v2";
 export const HANDOVER_ROTATE_SCRIPT_PATH = fileURLToPath(import.meta.url);
 
@@ -81,7 +82,10 @@ export class HandoverRotationError extends Error {
 // prior repo-wide grant.
 
 function ackMarkerPath(root) {
-  return join(root, ACK_MARKER_RELATIVE);
+  // In a Git worktree `.git` is a pointer file: the private state lives under the Git common directory (C68 S1).
+  const dotGit = join(root, ".git");
+  const gitDir = lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(root) ?? dotGit) : dotGit;
+  return join(gitDir, ACK_MARKER_RELATIVE);
 }
 
 /** sha256 (hex) of a section's exact line content (title heading line through its last content line). */
@@ -334,16 +338,39 @@ function archivedHistoryTableRows(sectionLines) {
   return rows;
 }
 
+// C68 S1: every non-table line of the index section stays (the release-state line of docs/state.md was silently dropped at the
+// 2026-11-27 rotation). Lines before the first table line stay above the table; all others stay under it. Blank edges are trimmed.
+function archivedHistoryNonTableLines(sectionLines) {
+  const pre = [];
+  const post = [];
+  let seenTable = false;
+  for (const line of sectionLines.slice(1)) {
+    if (/^\|.*\|$/.test(line)) { seenTable = true; continue; }
+    (seenTable ? post : pre).push(line);
+  }
+  const trim = (lines) => {
+    let start = 0;
+    let end = lines.length;
+    while (start < end && lines[start].trim() === "") start++;
+    while (end > start && lines[end - 1].trim() === "") end--;
+    return lines.slice(start, end);
+  };
+  return { pre: trim(pre), post: trim(post) };
+}
+
 export function buildArchivedHistorySection({ existingSection, newRow }) {
   const existingRows = existingSection ? archivedHistoryTableRows(existingSection.lines) : [];
+  const { pre, post } = existingSection ? archivedHistoryNonTableLines(existingSection.lines) : { pre: [], post: [] };
   const rows = [newRow, ...existingRows]; // newest first
   return [
     `## ${ARCHIVED_HISTORY_HEADING}`,
     "",
+    ...(pre.length > 0 ? [...pre, ""] : []),
     "| Date range | Summary | Archive |",
     "|---|---|---|",
     ...rows,
     "",
+    ...(post.length > 0 ? [...post, ""] : []),
   ];
 }
 

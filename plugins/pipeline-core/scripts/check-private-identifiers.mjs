@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: SUL-1.0
 /** Check newly added tracked content without publishing the values being checked. */
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { derivePatterns, inspectAddedLines } from "../lib/check-private-identifiers-core.mjs";
+import { resolveGitCommonDir } from "../lib/guard-dispatch-budget-core.mjs";
 export { derivePatterns, inspectAddedLines } from "../lib/check-private-identifiers-core.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
@@ -24,7 +25,10 @@ function git(root, args, { optional = false } = {}) {
 }
 
 function localPatternFile(root, supplied) {
-  const path = supplied ?? join(root, ".git", "agent-pipeline", "private-identity-patterns.json");
+  // In a Git worktree `.git` is a pointer file: the private state lives under the Git common directory (C68 S1).
+  const dotGit = join(root, ".git");
+  const gitDir = lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(root) ?? dotGit) : dotGit;
+  const path = supplied ?? join(gitDir, "agent-pipeline", "private-identity-patterns.json");
   if (!existsSync(path)) return [];
   const repo = realpathSync(root);
   const actual = realpathSync(path);

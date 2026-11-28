@@ -75,6 +75,7 @@ import { resolveAuthorityArtifactPath } from "../lib/project-authority.mjs";
 import { readRecordedFitnessObservation, readRigorVerifyObservation } from "../lib/rigor-lifecycle.mjs";
 import { architectureVerdictLabel, currentArchitectureProjection, fitnessObservationVerdictLabel } from "../lib/architecture-verdict-label.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
+import { resolveGitCommonDir } from "../lib/guard-dispatch-budget-core.mjs";
 import { describeWindowsAuthorityRefusal } from "../lib/windows-authority-readiness.mjs";
 import { hardenWindowsPrivateDirectory } from "../lib/windows-private-state.mjs";
 import { porcelainPaths } from "../lib/pipeline-owned-files.mjs";
@@ -805,7 +806,10 @@ export function formatVerifyEvidenceFailure(error, { platform = process.platform
   const reason = typeof error?.reason === "string" ? error.reason : error?.message;
   let extra = "";
   try {
-    extra = String(describe({ reason, platform, projectRoot: resolve(rootDir), pluginRoot: resolve(dirname(fileURLToPath(import.meta.url)), ".."), privateRoot: join(resolve(rootDir), ".git", "agent-pipeline") }) ?? "").trim();
+    // In a Git worktree `.git` is a pointer file: the private state lives under the Git common directory (C68 S1).
+    const dotGit = join(resolve(rootDir), ".git");
+    const gitDir = lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(rootDir) ?? dotGit) : dotGit;
+    extra = String(describe({ reason, platform, projectRoot: resolve(rootDir), pluginRoot: resolve(dirname(fileURLToPath(import.meta.url)), ".."), privateRoot: join(gitDir, "agent-pipeline") }) ?? "").trim();
   } catch { extra = ""; }
   return `verify-evidence-producer: ${code}: ${error?.message}${extra === "" ? "" : ` ${extra}`}\n`;
 }

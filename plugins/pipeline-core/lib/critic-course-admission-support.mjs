@@ -445,6 +445,15 @@ export function registeredArtifact(root,commit,featureId,path){
  return {manifest,blob,registration:{manifestPath,manifestSha256:manifest.sha256,path,sha256:blob.sha256,commit,blobOid:blob.blobOid,gitMode:blob.gitMode}};
 }
 
+// C68 S7 (consumer finding 7): an earlier Pipeline version registered verify files directly under the package directory (pushed history,
+// never rewritable; the registration route refuses the path today, FPR-VERIFY-PATH). Such an outside-path entry was never part of a course
+// and is passed over only when its blob at that snapshot matches its digest and is neither a lineage row nor a course alias; every other
+// outside-path entry (unreadable, mismatched, lineage, alias) stays a CCA-REGISTRATION-SHAPE failure.
+function legacyOutsideEvidence(root,snapshot,e){
+ let record;try{const blob=observedBlob(root,snapshot,e.path);if(blob.sha256!==e.sha256)return false;try{record=JSON.parse(blob.bytes.toString('utf8'));}catch{record=null;}}catch{return false;}
+ return !(lineageSchema(record)||record?.schema==='pipeline.critic-course-alias.v1');
+}
+
 export function retainedV2(root,featureId,commit){
  const path=`specs/${featureId}/lifecycle.json`,current=manifestAt(root,commit,path);
  if(current.value.feature?.id!==featureId)fail('CCA-MANIFEST-SHAPE');
@@ -457,6 +466,7 @@ export function retainedV2(root,featureId,commit){
   const currentPaths=new Set(m.artifacts.map(e=>e.path));
   for(const retained of registered.keys())if(!currentPaths.has(retained))fail('CCA-REGISTRATION-REMOVED');
   for(const e of m.artifacts.filter(e=>e.class==='candidate-evidence')){
+   if(goodEvidence(e)&&!e.path.startsWith(`specs/${featureId}/evidence/`)&&legacyOutsideEvidence(root,snapshot,e))continue;
    if(!goodEvidence(e)||!e.path.startsWith(`specs/${featureId}/evidence/`))fail('CCA-REGISTRATION-SHAPE');
    const old=seen.get(e.path);if(old){if(old.sha256!==e.sha256 && old.retained)fail('CCA-REGISTRATION-DRIFT');if(old.sha256===e.sha256)continue;}
    if(seen.size>4096)fail('CCA-SOURCE-BOUND');

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -330,6 +331,70 @@ const SAMPLE = [
     assert.ok(liveContent.includes("C content."), "the still-open block survives two rotations untouched");
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// == C68 S1: the index section keeps every non-table line (the release-state line of docs/state.md was dropped at the 2026-11-27 rotation) ==
+{
+  const liveContent = [
+    "# docs/state.md",
+    "",
+    "## Archived history",
+    "",
+    "Index note above the table.",
+    "",
+    "| Date range | Summary | Archive |",
+    "|---|---|---|",
+    "| 2026-08-01 | earlier | [docs/state-archive/earlier.md](state-archive/earlier.md) |",
+    "",
+    "**Release state:** candidate 1 is stamped.",
+    "",
+    "## Block A",
+    "A content.",
+    "",
+    "## Block B",
+    "B content.",
+    "",
+  ].join("\n");
+  const rotation = planRotation({ liveContent, handoverPath: "docs/state.md", sectionHeadings: ["Block A"], summary: "s", rotationDate: "2026-08-17" });
+  const lines = rotation.newLiveContent.split("\n");
+  assert.equal(lines.filter((line) => line === "**Release state:** candidate 1 is stamped.").length, 1, "the release-state line survives exactly once");
+  assert.equal(lines.filter((line) => line === "Index note above the table.").length, 1, "a non-table line above the table survives exactly once");
+  const rowIndexes = lines.flatMap((line, index) => (/^\|.*\|$/.test(line) ? [index] : []));
+  assert.ok(lines.indexOf("Index note above the table.") < rowIndexes[0], "the note stays above the table");
+  assert.ok(lines.indexOf("**Release state:** candidate 1 is stamped.") > rowIndexes.at(-1), "the release-state line stays under the table");
+  assert.ok(lines.indexOf("**Release state:** candidate 1 is stamped.") < lines.indexOf("## Block B"), "the release-state line stays inside the index section");
+  assert.equal(rowIndexes.length, 4, "header, separator, the new row and the earlier row");
+  assert.equal(rotation.archiveContent.includes("Release state"), false, "the archive holds only the rotated section");
+  assert.equal(rotation.newLiveContent.includes("A content."), false);
+  assert.ok(rotation.newLiveContent.includes("B content."));
+}
+
+// == C68 S1: in a Git worktree the extraction-acknowledgment marker lives under the Git common directory ==
+{
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "handover-rotate-worktree-")));
+  const primary = join(base, "primary");
+  const worktree = join(base, "worktree");
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args],
+    { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  try {
+    mkdirSync(primary);
+    git(primary, "init", "-q");
+    git(primary, "commit", "--allow-empty", "-q", "-m", "base");
+    git(primary, "worktree", "add", "-q", "--detach", worktree);
+    assert.equal(lstatSync(join(worktree, ".git")).isFile(), true, "the fixture is a real worktree: .git is a pointer file");
+    mkdirSync(join(worktree, "docs"), { recursive: true });
+    writeFileSync(join(worktree, "docs", "state.md"), SAMPLE, "utf8");
+    recordExtractionAcknowledged(worktree, { sectionHeadings: ["Block A"], liveContent: SAMPLE });
+    const marker = join(primary, ".git", "agent-pipeline", "handover-rotation", "extraction-acknowledged.json");
+    assert.equal(existsSync(marker), true, "the marker is written under the Git common directory");
+    assert.equal(isSectionExtractionAcknowledged(primary, { title: "Block A", contentHash: sectionContentHash(splitHandoverSections(SAMPLE).sections.find((s) => s.title === "Block A").lines) }), true,
+      "the primary checkout reads the acknowledgment the worktree recorded");
+    rotateHandover({ root: worktree, handoverPath: "docs/state.md", sectionHeadings: ["Block A"], summary: "s", rotationDate: "2026-08-17" });
+    assert.equal(readFileSync(join(worktree, "docs", "state.md"), "utf8").includes("A content."), false, "the rotation ran from the worktree");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
   }
 }
 

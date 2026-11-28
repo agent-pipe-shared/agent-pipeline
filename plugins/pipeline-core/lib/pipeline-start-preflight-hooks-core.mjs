@@ -16,6 +16,7 @@ import { readAntigravityPhysicalJson } from "./antigravity-plugin-topology.mjs";
 import { inspectSessionOwnerRuntime, listActiveSessionDescriptors } from "./worktree-lifecycle.mjs";
 import { planInstall } from "./pre-push-hook-install-core.mjs";
 import { MANDATORY_HOOK_IDS } from "./check-clone-provisioning-core.mjs";
+import { resolveGitCommonDir } from "./guard-dispatch-budget-core.mjs";
 
 export const CONCURRENT_SESSION_WARNING_SCHEMA = "pipeline.concurrent-session-warning.v1";
 
@@ -117,7 +118,10 @@ export function observeAntigravityHardEnforcement({
   let freshestAgeMs = null;
   const mismatchedVersions = new Set();
   try {
-    const runDir = resolve(rootDir, ".git", "agent-pipeline", "run");
+    // In a Git worktree `.git` is a pointer file: the private state lives under the Git common directory (C68 S1).
+    const dotGit = resolve(rootDir, ".git");
+    const gitDir = lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(rootDir) ?? dotGit) : dotGit;
+    const runDir = resolve(gitDir, "agent-pipeline", "run");
     const entries = readdir(runDir, { withFileTypes: true });
     if (entries.length > 256) throw new Error("AGY-LOCK-SCAN-BOUND");
     for (const entry of entries) {

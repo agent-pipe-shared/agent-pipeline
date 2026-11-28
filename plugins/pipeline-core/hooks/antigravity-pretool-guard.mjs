@@ -3,7 +3,7 @@
 
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
@@ -181,6 +181,12 @@ export const CRITIC_VERDICT_REQUIRED_DENIAL = "BLOCKED (Antigravity Critic retur
 // refused after pasting the generated lines, because one of them said "security review".
 export const CRITIC_DISPATCH_PROSE = /(?<![\w-])(you are|please|examine|look at|review)\b/i;
 
+// In a Git worktree `.git` is a pointer file: the private state lives under the Git common directory (C68 S1).
+function privateGitDir(root) {
+  const dotGit = join(root, ".git");
+  return lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(root) ?? dotGit) : dotGit;
+}
+
 export async function runAntigravityPreToolGuard(rawInput) {
   // M4b: a native child in a branch worktree names the worktree FIRST in workspacePaths. The worktree is outside the project and carries no
   // governance marker, so every check below would see an ungoverned directory and allow the call (measured: even `git push origin main`).
@@ -327,7 +333,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
       // skill. The shell spelling (`cat`, `sed -n`) always consumed it; the host's own native read of the same file did not, so a Critic
       // or Goldfish that read the skill natively was denied on its first shell call. The same read, the same file, the same authority.
       if (normalized.toolName === "Read" && readTargets.some((target) => isBootstrapSkillReadTarget(target.value))) {
-        const marker = join(readRoot, ".git", "agent-pipeline", "run", `session-${nativeHookSessionId(input, {})}`, "requires-bootstrap.pending");
+        const marker = join(privateGitDir(readRoot), "agent-pipeline", "run", `session-${nativeHookSessionId(input, {})}`, "requires-bootstrap.pending");
         try { rmSync(marker, { force: true }); } catch { /* an absent marker is the normal case */ }
       }
     }
@@ -363,8 +369,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
       ?? ((Array.isArray(input?.workspacePaths) && input.workspacePaths.length > 0)
       ? input.workspacePaths[0]
       : (typeof input?.cwd === "string" && input.cwd.trim() !== "" ? input.cwd : process.cwd()));
-    projectRoot = realpathSync(resolve(rawCwd));
-  } catch (error) {
+    projectRoot = realpathSync(resolve(rawCwd));  } catch (error) {
     deny("Antigravity PreToolUse project root is unavailable; pipeline guards fail closed.", {
       code: "project-root-unavailable",
       fields: { name: error?.name, code: error?.code },
@@ -452,9 +457,8 @@ export async function runAntigravityPreToolGuard(rawInput) {
   const hookSessionId = nativeHookSessionId(input, {});
 
   // Methodological Enforcement (Hard Block):
-  const sessionBootstrapMarker = join(projectRoot, ".git", "agent-pipeline", "run", `session-${hookSessionId}`, "requires-bootstrap.pending");
+  const sessionBootstrapMarker = join(privateGitDir(projectRoot), "agent-pipeline", "run", `session-${hookSessionId}`, "requires-bootstrap.pending");
   const isBootstrap = isBootstrapReadCommand(command);
-
   if (existsSync(sessionBootstrapMarker)) {
     if (toolName === "Bash" && isBootstrap) {
       try { rmSync(sessionBootstrapMarker, { force: true }); } catch (e) {}

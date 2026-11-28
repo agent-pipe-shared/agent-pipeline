@@ -2,10 +2,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
+import { observeAgyStartHint } from "../lib/agy-start-hint.mjs";
 
 const HOOK = fileURLToPath(new URL("./antigravity-start-hint.mjs", import.meta.url));
 const PRETOOL = fileURLToPath(new URL("./antigravity-pretool-guard.mjs", import.meta.url));
@@ -177,6 +178,81 @@ test("antigravity-start-hint: path-shaped conversationId cannot create a bootstr
     assert.equal(existsSync(join(root, ".git", "agent-pipeline", "outside")), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// C68 S1: a REAL `git worktree add` checkout (its `.git` is a pointer FILE); the private state of the repository lives under the primary
+// checkout's Git common directory, never under the worktree root.
+function worktreePair() {
+  const primary = initializedRoot();
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  const git = (cwd, ...args) => {
+    const result = spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args],
+      { cwd, env, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git(primary, "commit", "--allow-empty", "-q", "-m", "base");
+  const worktree = `${primary}-worktree`;
+  git(primary, "worktree", "add", "-q", "--detach", worktree);
+  assert.equal(lstatSync(join(worktree, ".git")).isFile(), true, "the fixture is a real worktree: .git is a pointer file");
+  return { primary, worktree, commonDir: join(primary, ".git") };
+}
+
+function markWorktreeGoverned(pair) {
+  const controller = createGovernanceScopeController({ hostStateRoot: join(pair.commonDir, "fixture-host-state") });
+  const plan = controller.planDecision({ rootDir: pair.worktree, decision: "enroll", by: "disposable-session-hint-fixture" });
+  assert.equal(controller.applyDecision(plan, { activate: true, planSha256: plan.planSha256 }).state, "active");
+  mkdirSync(join(pair.worktree, ".claude"), { recursive: true });
+  writeFileSync(join(pair.worktree, ".claude", "pipeline.yaml"), "schema: fixture\n");
+}
+
+test("C68-S1 (c): the start hint reports a Git worktree as governed through the Git common directory", async () => {
+  const pair = worktreePair();
+  try {
+    const bare = await observeAgyStartHint({ workspaceRoot: pair.worktree });
+    assert.equal(bare.governed, false, "no calibration file and no private state: not governed");
+    mkdirSync(join(pair.commonDir, "agent-pipeline"), { recursive: true });
+    assert.equal((await observeAgyStartHint({ workspaceRoot: pair.worktree })).governed, true, "the primary checkout's private state governs the worktree");
+    assert.equal((await observeAgyStartHint({ workspaceRoot: pair.primary })).governed, true, "the primary checkout still reports itself governed");
+  } finally {
+    rmSync(pair.primary, { recursive: true, force: true });
+    rmSync(pair.worktree, { recursive: true, force: true });
+  }
+});
+
+test("C68-S1 (b): a governed Git worktree arms, enforces and consumes the session bootstrap barrier in the common directory", () => {
+  const pair = worktreePair();
+  try {
+    // The pretool guard governs a registered worktree as its parent repository, so both scopes are enrolled.
+    markGoverned(pair.primary);
+    markWorktreeGoverned(pair);
+    const session = "agy-worktree-session";
+    const start = spawnSync(process.execPath, [HOOK], {
+      cwd: pair.worktree,
+      input: JSON.stringify({ invocationNum: 1, workspacePaths: [pair.worktree], conversationId: session }), encoding: "utf8",
+    });
+    assert.equal(start.status, 0, start.stderr);
+    assert.doesNotMatch(start.stdout, /no initialized Git control path/u, "a worktree is an initialized Git control path");
+    assert.match(start.stdout, /--runner antigravity --host-session-id/u);
+    const sessionDir = join(pair.commonDir, "agent-pipeline", "run", `session-${session}`);
+    const pendingBarrier = join(sessionDir, "requires-bootstrap.pending");
+    assert.equal(existsSync(join(sessionDir, "requires-bootstrap.lock")), true, "the proof lock lands in the common directory");
+    assert.equal(existsSync(pendingBarrier), true, "the pending barrier lands in the common directory");
+    const pretool = (CommandLine) => spawnSync(process.execPath, [PRETOOL], {
+      cwd: pair.worktree,
+      input: JSON.stringify({ workspacePaths: [pair.worktree], conversationId: session, toolCall: { name: "run_command", args: { CommandLine, Cwd: pair.worktree } } }),
+      encoding: "utf8",
+    });
+    const blocked = pretool("node scratch/script.mjs");
+    assert.equal(blocked.status, 2, blocked.stderr);
+    assert.match(blocked.stderr, /Mandatory Session Bootstrap/u, "the pretool guard reads the barrier of the worktree session");
+    const bootstrapRead = pretool("pwd");
+    assert.equal(bootstrapRead.status, 0, bootstrapRead.stderr);
+    assert.equal(existsSync(pendingBarrier), false, "an admitted bootstrap read consumes the barrier in the common directory");
+    assert.equal(existsSync(join(sessionDir, "requires-bootstrap.lock")), true, "the proof lock stays available to preflight");
+  } finally {
+    rmSync(pair.primary, { recursive: true, force: true });
+    rmSync(pair.worktree, { recursive: true, force: true });
   }
 });
 

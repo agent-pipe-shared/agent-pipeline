@@ -1291,7 +1291,8 @@ const n35H = (c) => c.repeat(64);
 /** A real repository: pre <- genesis <- a <- b <- c1 <- c2 <- c3 <- registered (HEAD, the commit that registers the lineage). */
 const N35_EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /** `emptyTreeGenesis`: the course starts with a ROOT-candidate review, whose base is the empty tree (a greenfield consumer's round 1). */
-function n35Repository({ emptyTreeGenesis = false } = {}) {
+/** `legacy`: { mode: "early" | "head", bytes } registers a verify file DIRECTLY under the package directory (an earlier Pipeline version's path; the registration route refuses it today) in an early manifest revision; "head" keeps it in the final manifest too. */
+function n35Repository({ emptyTreeGenesis = false, feature = "n35-feature", legacy = null } = {}) {
   const root = fixture({ "evidence/.keep": "" });
   const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)));
   const git = (...args) => execFileSync("git", args, { cwd: root, env: cleanEnv, encoding: "utf8" }).trim();
@@ -1326,7 +1327,19 @@ function n35Repository({ emptyTreeGenesis = false } = {}) {
       reviewAttempt: index === 0 ? { round: 1, correctionCommits: 0, requestedMode: "full" }
         : { round: index + 1, correctionCommits: index, requestedMode: "delta", base: round.base, head: round.head, tree: packet.candidate.tree, ...delta } }));
   });
-  const feature = "n35-feature";
+  let legacyEntry = null;
+  if (legacy !== null) {
+    const legacyPath = `specs/${feature}/verify-candidate-${"9".repeat(40)}.json`;
+    mkdirSync(dirname(join(root, legacyPath)), { recursive: true });
+    writeFileSync(join(root, legacyPath), legacy.bytes);
+    legacyEntry = { class: "candidate-evidence", path: legacyPath, sha256: sha256(legacy.bytes), authority: false, mutability: "immutable", retention: "retain" };
+    writeFileSync(join(root, `specs/${feature}/lifecycle.json`), `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: feature, rigor: 1 }, state: "approved", artifacts: [legacyEntry] })}\n`);
+    // The new feature the admit runs for (a package without a course) and a specs/ directory that holds no manifest at all.
+    mkdirSync(join(root, "specs/new-feature"), { recursive: true }); mkdirSync(join(root, "specs/no-manifest"), { recursive: true });
+    writeFileSync(join(root, "specs/new-feature/lifecycle.json"), `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: "new-feature", rigor: 1 }, state: "approved", artifacts: [] })}\n`);
+    writeFileSync(join(root, "specs/no-manifest/README.md"), "no feature package here\n");
+    commit("legacy-registered", [`specs/${feature}`, "specs/new-feature", "specs/no-manifest", "legacy-registered"]);
+  }
   const artifacts = history.map((record, index) => {
     const text = `${JSON.stringify(record)}\n`;
     const evidencePath = `specs/${feature}/evidence/critic-review-${index + 1}.json`;
@@ -1334,7 +1347,7 @@ function n35Repository({ emptyTreeGenesis = false } = {}) {
     writeFileSync(join(root, evidencePath), text);
     return { class: "candidate-evidence", path: evidencePath, sha256: sha256(text), authority: false, mutability: "immutable", retention: "retain" };
   });
-  writeFileSync(join(root, `specs/${feature}/lifecycle.json`), `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: feature, rigor: 1 }, state: "approved", artifacts })}\n`);
+  writeFileSync(join(root, `specs/${feature}/lifecycle.json`), `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: feature, rigor: 1 }, state: "approved", artifacts: legacy?.mode === "head" ? [legacyEntry, ...artifacts] : artifacts })}\n`);
   const registered = commit("registered", [`specs/${feature}`, "registered"]);
   return { root, pre, genesis, a, b, c1, c2, c3, registered, rounds, history };
 }
@@ -1427,6 +1440,46 @@ test("N35 a record outside the union of the registered rounds, a broken chain, a
     assert.deepEqual(result.requiredTaskIds, ["ATT-OUT"], label);
     assert.equal(result.criticEvidenceRecordCount, 0, label);
   }
+});
+
+// C68 S7 (consumer finding 7, AC-108): an older feature registered verify evidence directly under its package directory in an early
+// manifest revision (pushed history, never rewritable; the registration route refuses the path today). The reader of the course used to
+// fail CCA-REGISTRATION-SHAPE on that entry in ANY revision, the caller swallowed the code and the admit said only "no round of a registered
+// Critic course". The entry was never part of a course; the course behind it covers the addendum.
+const S7_LEGACY_BYTES = `${JSON.stringify({ schema: "pipeline.verify-candidate.v1", note: "legacy outside-path verify file" })}\n`;
+for (const mode of ["early", "head"]) {
+  test(`C68 S7 a legacy outside-path verify file registered ${mode === "early" ? "in an early manifest revision only" : "and still present in the HEAD manifest"} does not hide the registered course from the admit`, () => {
+    const repo = n35Repository({ feature: "old-feature", legacy: { mode, bytes: S7_LEGACY_BYTES } });
+    n35Write(repo, "ATT-LEGACY", repo.a);
+    const { options, seen } = n35Reader(repo);
+    const result = evaluate(repo.root, ["src/change.txt"], { ...options, taskIds: ["ATT-LEGACY"] });
+    assert.equal(result.ok, true, result.readFindings.join("\n"));
+    assert.equal(result.criticEvidenceRecordCount, 1);
+    assert.deepEqual(result.requiredTaskIds, []);
+    assert.ok(seen.includes(N35_PACKET_IDS[2]), "the course of the old feature was found and its last round loaded the residual acceptance");
+  });
+}
+
+test("C68 S7 an outside-path entry that is a lineage record still fails closed, and the refusal names the swallowed code of the feature (no course found)", () => {
+  const lineage = (() => { const probe = n35Repository(); return `${JSON.stringify(probe.history[0])}\n`; })();
+  const repo = n35Repository({ feature: "old-feature", legacy: { mode: "head", bytes: lineage } });
+  n35Write(repo, "ATT-LEGACY", repo.a);
+  const result = evaluate(repo.root, ["src/change.txt"], { ...n35Reader(repo).options, taskIds: ["ATT-LEGACY"] });
+  assert.equal(result.ok, false);
+  const text = result.readFindings.join("\n");
+  assert.match(text, /no round of a registered Critic course \(the course history of feature old-feature could not be read: CCA-REGISTRATION-SHAPE\)/u);
+  assert.doesNotMatch(text, /new-feature|no-manifest/u, "a package without a course and a directory without a manifest stay silent");
+  assert.deepEqual(result.requiredTaskIds, ["ATT-LEGACY"]);
+});
+
+test("C68 S7 a feature without any course keeps the plain refusal text and never becomes a hard failure", () => {
+  const repo = n35Repository();
+  n35Write(repo, "ATT-NOCOURSE", repo.a);
+  const result = evaluate(repo.root, ["src/change.txt"], { ...n35Reader(repo).options, readCourseHistory: () => null, taskIds: ["ATT-NOCOURSE"] });
+  assert.equal(result.ok, false);
+  const text = result.readFindings.join("\n");
+  assert.match(text, /no round of a registered Critic course\)/u);
+  assert.doesNotMatch(text, /could not be read/u);
 });
 
 test("D216A the coverage script re-exports every symbol it moved to lib/review-admission-read.mjs under the same name and identity", async () => {

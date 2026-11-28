@@ -164,6 +164,13 @@ const fanoutToken = (value) => (typeof value === "string" && FANOUT_TOKEN.test(v
 
 const inactiveFanoutPlan = () => ({ active: false, mode: "off", findings: [], block: false, findingEvents: [], launchEvents: [] });
 
+// The private state root, for the failure description only. In a Git worktree `.git` is a pointer file: the private state lives under
+// the Git common directory (C68 S1). Unresolvable: the working-tree join, as before.
+function privateStateRoot(rootDir) {
+  const dotGit = join(resolve(rootDir), ".git");
+  return join(lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(rootDir) ?? dotGit) : dotGit, "agent-pipeline");
+}
+
 function fanoutModelOf(prompt) {
   const text = typeof prompt === "string" ? prompt : "";
   const line = /^.*\bModel\/effort\b.*$/imu.exec(text)?.[0] ?? "";
@@ -831,7 +838,7 @@ if (isDirectInvocation(import.meta.url)) {
             envelopeFailedPath = lastWindowsAuthorityFailedPath();
             return attempt;
           },
-          projectRoot: resolve(rootDir), pluginRoot: resolve(fileURLToPath(new URL("..", import.meta.url))), privateRoot: join(resolve(rootDir), ".git", "agent-pipeline"),
+          projectRoot: resolve(rootDir), pluginRoot: resolve(fileURLToPath(new URL("..", import.meta.url))), privateRoot: privateStateRoot(rootDir),
           waitCommand: `node ${fileURLToPath(new URL("../scripts/session-authority-repair.mjs", import.meta.url))} wait --root ${rootDir} --timeout 120`,
         });
         admissionProgress("prepare-done");
@@ -862,7 +869,7 @@ if (isDirectInvocation(import.meta.url)) {
             let windowsAuthorityText = "";
             try {
               windowsAuthorityText = prepared.contention === true ? "" : describeWindowsAuthorityRefusal({ reason: prepared.reason, projectRoot: resolve(rootDir),
-                pluginRoot: resolve(fileURLToPath(new URL("..", import.meta.url))), privateRoot: join(resolve(rootDir), ".git", "agent-pipeline"), failedPath: envelopeFailedPath ?? undefined })
+                pluginRoot: resolve(fileURLToPath(new URL("..", import.meta.url))), privateRoot: privateStateRoot(rootDir), failedPath: envelopeFailedPath ?? undefined })
                 .replace(/[\u0000-\u001f\u007f]+/gu, " ").slice(0, 900);
             } catch { windowsAuthorityText = ""; }
             process.stderr.write(`BLOCKED (guard-dispatch): ${prepared.code}: version 2 native host binding failed before launch.${reasonText}${windowsAuthorityText}${repairText}\n`);
