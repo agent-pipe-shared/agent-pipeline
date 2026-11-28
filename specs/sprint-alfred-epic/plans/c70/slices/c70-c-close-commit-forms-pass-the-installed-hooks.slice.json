@@ -1,0 +1,40 @@
+{
+  "id": "C70-C-CLOSE-COMMIT-FORMS-PASS-THE-INSTALLED-HOOKS",
+  "wave": "c70",
+  "slug": "c-close-commit-forms-pass-the-installed-hooks",
+  "title": "C70 C: every commit form the close and the onboarding write is proven against really installed hooks",
+  "goal": "Greenfield findings G1 (Antigravity) and X1 (Codex) of 2026-11-28, both on the C68 stamp: the commit hook refused the close's audit-bundle commit, the close's follow-up commit (`AB-FOLLOWUP-COMMIT-REFUSED`) and, on Codex, two audit addenda after the push; on Antigravity also the `materialize-architecture` commit. The PO made three commits by hand on Codex. Candidate 69 (chain step 01, commit c86980bab) added `architecture/` and `audit-bundles/` to the commit-time stage-0 exemption (plugins/pipeline-core/lib/stage0-commit-footprint.mjs, `STAGE0_COMMIT_GOVERNANCE_PREFIXES`, about line 70) and ONE installed-hook case to plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs. The report asks for a release condition: an end-to-end case with really installed hooks for exactly the commit forms the Pipeline produces.\n\nBuild, test only:\n\n(1) Read how the close splits and writes its commits (plugins/pipeline-core/lib/close-commit-split.mjs, plugins/pipeline-core/scripts/finish-feature.mjs and the audit-bundle follow-up writer it calls; find the follow-up and the push-proof addendum writers by searching for `AB-FOLLOWUP-COMMIT-REFUSED` and for where a push proof is added to an existing bundle) and how materialize-architecture commits. Write down in the notes, per commit form: which paths it stages, which commit-message trailers it uses, and which code path writes it (file and line).\n\n(2) For each form, one case in commit-msg-hook-install.test.mjs in the style of the existing C68A case: a fixture repository with the Pipeline's pre-commit and commit-msg hooks really installed the way that suite installs them, the file set of that form staged (synthetic content of realistic size, for the bundle form at least 40 files and above 2000 lines, the size the Antigravity run measured), committed with exactly the message shape that writer produces: the commit is accepted. Plus one negative case per distinct trailer: the same file set plus one product file (for example `src/app.js` with 100 lines) is refused with `GIT-03-STAGE0-EXCEEDS-BOUND`.\n\n(3) If a form is refused today, that is a real defect: do NOT change production code; keep the case, mark it `todo` with the refusal text, and report the form, the refusal and the exact file and line that would need to change in the notes. This dispatch writes tests only.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-c",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: test cases in one existing suite after reading the writers; no production change",
+  "write": [
+    "plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs"
+  ],
+  "context": [
+    "plugins/pipeline-core/lib/stage0-commit-footprint.mjs (read only)",
+    "plugins/pipeline-core/lib/close-commit-split.mjs (read only)",
+    "plugins/pipeline-core/scripts/finish-feature.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the repository HEAD after candidate 69 was applied and stamped.",
+    "Two other dispatches run at the same time in their own clones with disjoint write scopes.",
+    "Candidate 69 made this suite remove its fixture repositories in an `after` hook (FIXTURE_DIRS); every new fixture joins that list, because a leak filled the 16 GB /tmp of this machine on 2026-11-28.",
+    "Run the suite with --private-tmp (its auto-install case refuses a world-writable TMPDIR ancestor).",
+    "A suite whose case list grows needs its case-completion row: report the suite name and the new case ids in the notes; the Elephant registers them.",
+    "Write no RED evidence file in the real checkout."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-c plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs --private-tmp"
+  ],
+  "forbidden": [
+    "Never change a production file, a hook or the stage-0 exemption; this dispatch writes test cases only.",
+    "Never relax an assertion of an existing case."
+  ],
+  "stops": [
+    "A commit form cannot be identified in the code (no writer found after reading the three named files and searching the two refusal codes): stop that form, report what was searched, finish the others."
+  ],
+  "budgetRationale": "reading three writers and adding one accepted and one refused case per commit form to one suite",
+  "estimatedToolCalls": 80
+}

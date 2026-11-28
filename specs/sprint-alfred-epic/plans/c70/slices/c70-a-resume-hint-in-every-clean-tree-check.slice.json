@@ -1,0 +1,48 @@
+{
+  "id": "C70-A-RESUME-HINT-IN-EVERY-CLEAN-TREE-CHECK",
+  "wave": "c70",
+  "slug": "a-resume-hint-in-every-clean-tree-check",
+  "title": "C70 A: a consumed, untracked resume hint no longer stops a signature ceremony's clean-tree check",
+  "goal": "Greenfield finding G2 (Antigravity run of 2026-11-28, on the C68 stamp): before the PO signed `configure-verify --replace`, the signature request refused with `these uncommitted files are not the Pipeline's own (project/resume-hint.json)`. The resume hint was written by the Pipeline itself before a context compaction and had already been consumed; the PO had to abort, copy the refusal into the chat and sign again. The close route already handles exactly this file: `discardConsumedUntrackedResumeHint` (scripts/finish-feature-support.mjs, about line 238, candidate 55) removes it only when it is a regular non-link file, strictly untracked (`?? project/resume-hint.json` and nothing else from `git status --porcelain=v1 -- project/resume-hint.json`) and a consumption receipt matches its current card digest. The clean-tree classification every other ceremony uses (`lib/pipeline-owned-files.mjs`, `classifyDirtyTree` / `cleanTreeRemedy` / `pipelineOwnedRemedy`, called by scripts/po-approval-request.mjs about line 42, scripts/push-init.mjs about line 243 and scripts/push-prepare-cli-support.mjs about line 99) does not know it.\n\nBuild:\n\n(1) Move the predicate into a library module so one definition serves every caller: a function in lib/pipeline-owned-files.mjs (or a new small lib module it imports, if the import would otherwise pull a scripts/ module into lib/) that answers whether the file is a consumed, untracked, regular resume hint WITHOUT removing it, and `discardConsumedUntrackedResumeHint` built on it. scripts/finish-feature-support.mjs keeps exporting `discardConsumedUntrackedResumeHint` with the same signature and behaviour (re-export or thin wrapper); the C55 case in scripts/finish-feature.test.mjs must stay green unchanged. A lib/ module never imports from scripts/; if the consumption-receipt reader lives under scripts/, find where it is defined and import it from its lib home, or report that it has none (stop condition).\n\n(2) The clean-tree check of a signature ceremony treats that file like the close does: scripts/po-approval-request.mjs discards a consumed, untracked resume hint before it reads the dirty tree, and says so in its output in one line; an unconsumed or tracked hint stays dirty and foreign exactly as today. Apply the same discard in scripts/push-init.mjs and scripts/push-prepare-cli-support.mjs ONLY if their clean-tree read happens in the same shape (one status read of the working tree before a ceremony); otherwise leave them and list them in the notes with file, line and the change they would need.\n\n(3) `cleanTreeRemedy` names the case it cannot discard: when the only foreign file is an untracked `project/resume-hint.json` that is NOT consumed, the remedy says that it is a resume hint that has not been consumed yet and names the command that consumes or inspects it (read the resume-hint script's usage for the exact verb), instead of the generic commit-or-stash sentence.\n\nRED first, in scripts/commit-pipeline-owned.test.mjs (it already exercises lib/pipeline-owned-files.mjs): a fixture repository with an untracked consumed resume hint (inject the receipt function the way the C55 case does) where today the po-approval-request clean-tree path refuses; after the change it proceeds and the file is gone; a tracked hint and an unconsumed hint still refuse, with the new remedy text in the unconsumed case.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-a",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: one shared predicate moved into lib and called from one more ceremony, with fixture cases; the behaviour exists already in the close route",
+  "write": [
+    "plugins/pipeline-core/lib/pipeline-owned-files.mjs",
+    "plugins/pipeline-core/scripts/finish-feature-support.mjs",
+    "plugins/pipeline-core/scripts/po-approval-request.mjs",
+    "plugins/pipeline-core/scripts/push-init.mjs",
+    "plugins/pipeline-core/scripts/push-prepare-cli-support.mjs",
+    "plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs"
+  ],
+  "context": [
+    "plugins/pipeline-core/scripts/finish-feature.mjs (read only; the call at about line 624)",
+    "plugins/pipeline-core/scripts/finish-feature.test.mjs (read only; the C55 case at about line 2964)",
+    "plugins/pipeline-core/scripts/resume-hint.mjs (read only; the consume and inspect verbs)"
+  ],
+  "facts": [
+    "Your clone starts at the repository HEAD after candidate 69 was applied and stamped.",
+    "Two other dispatches run at the same time in their own clones with disjoint write scopes.",
+    "Every production file stays at or below 1000 lines.",
+    "A new import edge from lib/ to scripts/ fails the boundary check and the ratchet; never add one.",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope and mark that item partial in the notes table with the exact file, line and change it needs.",
+    "A suite whose case list grows needs its case-completion row: report the suite name and the new case ids in the notes; the Elephant registers them.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-a plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-a plugins/pipeline-core/scripts/finish-feature.test.mjs --name C55",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-a plugins/pipeline-core/scripts/push-prepare.test.mjs"
+  ],
+  "forbidden": [
+    "Never treat a tracked or an unconsumed resume hint as the Pipeline's own, and never commit the resume hint: it is discarded or it stays foreign.",
+    "Never widen what any clean-tree check accepts beyond that one file under those three conditions."
+  ],
+  "stops": [
+    "The consumption-receipt reader exists only under scripts/ and moving it would need files outside the write scope: stop item 1's move, keep the predicate where it is, finish item 2 with an import from scripts/ to scripts/ only, and report the exact move it needs."
+  ],
+  "budgetRationale": "a predicate moved into lib, one ceremony call site, one remedy sentence and fixture cases in one existing suite",
+  "estimatedToolCalls": 80
+}

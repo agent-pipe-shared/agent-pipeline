@@ -1,0 +1,42 @@
+{
+  "id": "C70-B-ROUTINE-REPAIR-TRACKED-RECORDS-AND-FLAGS",
+  "wave": "c70",
+  "slug": "b-routine-repair-keeps-tracked-records-and-names-every-missing-flag",
+  "title": "C70 B: stale-record-aside keeps tracked records, routine-repair names every missing flag at once, and its output is compact",
+  "goal": "Measured 2026-11-28 on this repository, first real run of the candidate 69 routine `node plugins/pipeline-core/scripts/routine-repair.mjs run stale-record-aside --root <repo> --older-than-days 30 --no-goldfish-running --reason \"...\"`:\n- It moved 73 open dispatch records aside, and four of them were git-TRACKED files (`evidence/dispatch-record-NVA-B-CONTINUITY-SELF-REPAIR-2.json`, `-3.json`, `evidence/dispatch-record-NVA-B-HGO-AUDIT-REPAIR-2.json`, `evidence/dispatch-record-NVA-GF-TWINDRIFT.json`), so the working tree showed four deletions of committed files. They were restored with `git restore`. The routine's own text says it moves records `never deleted, never edited`, but removing a committed file from the tree is a change to the repository the routine is not allowed to make (lib/routine-repair.mjs, the stale-record-aside path, about lines 600-651 and 732-737, and its kind row at about line 27).\n- The first two calls were refused one flag at a time: first `RR-REASON-REQUIRED` (no `--reason`), then `RR-ARGS --root <root> is required` (lib/routine-repair.mjs `planRoutineRepair`, about lines 183-198).\n- The successful run printed every moved record twice, once in `movedRecords` (task id and age) and again in `moved` (from/to paths), 73 entries each, which fills an agent's context.\n\nBuild:\n\n(1) stale-record-aside never moves a git-tracked record. Determine the tracked set with ONE git call over the candidate records (for example `git ls-files -z -- <paths>` from the repository root), not one call per record. A tracked record is kept and reported in `keptRecords` with the reason `tracked` (the same shape as the other kept reasons). A git failure while reading the tracked set refuses the whole run before any move (fail closed), with its own code. Update the kind row's `does` text by one clause.\n\n(2) `planRoutineRepair` reports every missing or invalid argument of one call in one refusal: the refusal keeps the code it has today when exactly one argument is wrong, and when several are wrong it carries the code of the first one in today's order plus a `missing` (or similarly named) list naming each flag with its expected shape. scripts/routine-repair.mjs prints that list. Existing single-argument cases keep their codes and texts.\n\n(3) The CLI output of stale-record-aside is compact by default: `movedRecords` stays; the per-file `moved` list is replaced on stdout by the aside directory and a count when every entry lies in that one directory; the full list is still written where the routine records its run (the ledger entry or a file in the aside directory; read the code and keep whatever full record exists). Other kinds keep their output.\n\nRED first in lib/routine-repair.test.mjs: a fixture repository with two stale untracked records and one stale committed record (fixture-local commit with a throwaway identity): today the committed one is moved; after the change it is kept with reason `tracked`; a call with neither `--reason` nor `--root` names both; the compact output case.",
+  "criterion": "AC-239",
+  "clone": "scratch/agent-out/c70-b",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: a tracked-file filter, an argument report and an output shape inside one routine, all measured",
+  "write": [
+    "plugins/pipeline-core/lib/routine-repair.mjs",
+    "plugins/pipeline-core/scripts/routine-repair.mjs",
+    "plugins/pipeline-core/lib/routine-repair.test.mjs"
+  ],
+  "context": [
+    "plugins/pipeline-core/lib/dispatch-record-liveness.mjs (read only; the open-record reader the routine uses)",
+    "plugins/pipeline-core/lib/guard/command-catalogue-core.mjs (read only; the admitted argv of routine-repair; change nothing there)"
+  ],
+  "facts": [
+    "Your clone starts at the repository HEAD after candidate 69 was applied and stamped.",
+    "Two other dispatches run at the same time in their own clones with disjoint write scopes.",
+    "Every production file stays at or below 1000 lines; lib/routine-repair.mjs is at 762.",
+    "Never run the routine against the real repository; fixtures only, under a temporary root.",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope and mark that item partial in the notes table with the exact file, line and change it needs.",
+    "A suite whose case list grows needs its case-completion row: report the suite name and the new case ids in the notes; the Elephant registers them.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-b plugins/pipeline-core/lib/routine-repair.test.mjs"
+  ],
+  "forbidden": [
+    "Never widen what stale-record-aside moves: a record it keeps today stays kept.",
+    "Never delete or edit a record; the routine only moves untracked records into the retained aside."
+  ],
+  "stops": [
+    "The RED case for item 1 is green before any production change: stop, report the evidence, write no production change for item 1."
+  ],
+  "budgetRationale": "three measured defects of one routine in one library file, its CLI wrapper and its existing suite",
+  "estimatedToolCalls": 80
+}
