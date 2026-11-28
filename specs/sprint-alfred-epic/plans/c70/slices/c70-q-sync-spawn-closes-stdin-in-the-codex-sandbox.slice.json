@@ -1,0 +1,70 @@
+{
+  "id": "C70-Q-SYNC-SPAWN-CLOSES-STDIN-IN-THE-CODEX-SANDBOX",
+  "wave": "c70",
+  "slug": "q-sync-spawn-closes-stdin-in-the-codex-sandbox",
+  "title": "C70 Q (X3): one synchronous spawn helper that closes stdin, used on the bootstrap path, with a Codex sandbox replay as its red/green check",
+  "goal": "Intake item X3 (Codex greenfield 2026-11-28). The measurement is in specs/sprint-alfred-epic/plans/c70/codex-sandbox-measurement-2026-11-28.md; read it first. Under the default Codex sandbox profile `:workspace` (network off), a synchronous spawn with a stdin PIPE misbehaves in two ways:\n- `spawnSync` with the default stdio reports `error.code = EPERM` although the child ran and exited 0. `execFileSync` and `execSync` throw.\n- `spawnSync` with `input:` delivers the input but never closes stdin, so it hangs until its timeout.\nStdin `ignore`/`inherit`, stdin from a file descriptor, and async `spawn` with `child.stdin.end(input)` all work.\n\nThe effect on the happy path: `pipeline-start-preflight.mjs` run inside `codex sandbox -P :workspace` misreports several fields. It misses the installed plugin version, names `onboarding-init.mjs` as nextAction, reports gitleaks, osv-scanner and semgrep as unobservable, gives the node sandbox probe as unknown, and gives the signing toolchain as openssl-not-on-path. The same tree run with network on reports them correctly.\n\nBuild, with no extra Codex profile and no network:\n1. A write-free module plugins/pipeline-core/lib/sync-process.mjs. It exports a synchronous runner with the spawnSync result shape. The default stdin is `ignore`. When the caller passes `input`, the runner passes it through a file descriptor of a private temporary file. That file is created mode 0600 in a fresh private directory under os.tmpdir() and unlinked right after the child exits, also on error. The runner never uses a stdin pipe. It also exports an execFileSync-shaped variant that throws exactly when execFileSync would, except for the sandbox EPERM case. Callers that pass an explicit `stdio` keep it unchanged.\n2. Move every synchronous spawn reached by the bootstrap preflight run onto the helper. That covers the files in `write` below. Measure which calls are reached from the replay in step 3; do not guess them.\n3. A repository development script scripts/codex-sandbox-replay.mjs with a purpose and usage header. It runs a given node command inside `codex sandbox -P :workspace -C <root> -- ...` and inside a network-on profile built with `-c permissions.<name>.extends=\":workspace\" -c permissions.<name>.network.enabled=true`. It prints the JSON fields that differ between the two runs, and it exits 2 when `codex` is not on the PATH. List it in docs/operating-tools.md.\n\nRED first: record the replay diff of `pipeline-start-preflight.mjs` on the clone before the change, in the notes. Ignore fields that legitimately differ by sandbox and say which: `.git` writes are EROFS inside the sandbox by design, and the system temporary area may differ. GREEN: after the change the replay shows no differing field among installedVersion/installedSource, nextAction, the scanner findings and nodeSandbox. Also write unit cases for the helper outside the sandbox: stdin closed, input delivered through the file and the file removed, error and status shape, explicit stdio respected.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-q",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: a shared process helper on kernel paths of the bootstrap, a sandbox replay measurement, and kernel-closure registration",
+  "write": [
+    "plugins/pipeline-core/lib/sync-process.mjs",
+    "plugins/pipeline-core/lib/sync-process.test.mjs",
+    "scripts/codex-sandbox-replay.mjs",
+    "docs/operating-tools.md",
+    "plugins/pipeline-core/scripts/pipeline-start-preflight.mjs",
+    "plugins/pipeline-core/lib/pipeline-start-preflight-observe-core.mjs",
+    "plugins/pipeline-core/lib/pipeline-start-preflight-plugin-core.mjs",
+    "plugins/pipeline-core/lib/pipeline-start-preflight-hooks-core.mjs",
+    "plugins/pipeline-core/lib/node-sandbox-probe.mjs",
+    "plugins/pipeline-core/scripts/toolchain-preflight.mjs",
+    "plugins/pipeline-core/lib/tool-identity-core.mjs",
+    "plugins/pipeline-core/scripts/security-readiness/probe-retry.mjs",
+    "plugins/pipeline-core/lib/gitleaks-core.mjs",
+    "plugins/pipeline-core/scripts/security-adapters/semgrep.mjs",
+    "plugins/pipeline-core/scripts/security-adapters/osv-scanner.mjs",
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs",
+    "docs/guard-maintenance-window-threat-model.md"
+  ],
+  "newFiles": [
+    "plugins/pipeline-core/lib/sync-process.mjs",
+    "plugins/pipeline-core/lib/sync-process.test.mjs",
+    "scripts/codex-sandbox-replay.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c70/codex-sandbox-measurement-2026-11-28.md (read only)",
+    "specs/sprint-alfred-epic/plans/c70/intake.md (read only)",
+    "plugins/pipeline-core/lib/wsl-ipc-compatibility-support.mjs (read only: the earlier interim profile, which is not the route)",
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries the earlier C70 slices.",
+    "codex-cli is on this machine's PATH. `codex sandbox -P :workspace -C <dir> -- <command>` runs a command in the sandbox in seconds without a model.",
+    "Most files in `write` are never-liftable kernel paths. The new helper module is imported by them, so add it to plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs and as a backticked token in the 'Protected assets' section of docs/guard-maintenance-window-threat-model.md. The helper may import only node builtins.",
+    "Every production file stays at or below 1000 lines. pipeline-start-preflight-observe-core.mjs is at 969.",
+    "A new lib module and a new test file need an architecture map owner, a Verify suite entry and an inventory row. Name them in the notes; the Elephant registers them.",
+    "A suite whose case list grows needs its case-completion row. Report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout. Keep the replay output inside the clone and quote it in the notes.",
+    "Synchronous spawns elsewhere in the product stay as they are in this slice. A ratchet over them is a separate later slice; report the count you see, do not migrate them."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-q <the new sync-process test file in the clone's plugins/pipeline-core/lib folder>",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-q plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-q plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-q plugins/pipeline-core/scripts/toolchain-preflight.test.mjs"
+  ],
+  "forbidden": [
+    "Never add or recommend a Codex permission profile, network access or unix-socket allowance as the fix.",
+    "Never treat an EPERM as success by inspecting error codes; close stdin instead.",
+    "Never pass secret-bearing input through a command-line argument or an environment variable."
+  ],
+  "stops": [
+    "A misreported preflight field traces to a spawn in a file outside `write`: do not edit it. Name the file and line in the notes and deliver the rest.",
+    "A migrated call site needs a stdin pipe for an interactive child: leave it unchanged and report it."
+  ],
+  "budgetRationale": "one helper with tests, a replay script, about a dozen call-site files on the bootstrap path, kernel registration",
+  "estimatedToolCalls": 150
+}
