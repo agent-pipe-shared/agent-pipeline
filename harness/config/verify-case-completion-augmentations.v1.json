@@ -301,7 +301,10 @@
           "SQ37",
           "SQ38",
           "SQ39",
-          "SQ40"
+          "SQ40",
+          "SQ41",
+          "SQ42",
+          "SQ43"
         ],
         "maxBytes": 65536
       }
@@ -529,7 +532,14 @@
           "CCA107",
           "CCA108",
           "CCA109",
-          "CCA110"
+          "CCA110",
+          "CCA111",
+          "CCA112",
+          "CCA113",
+          "CCA114",
+          "CCA115",
+          "CCA116",
+          "CCA117"
         ],
         "maxBytes": 65536
       }
@@ -677,7 +687,8 @@
           "CDPF135",
           "CDPF136",
           "CDPF137",
-          "CDPF138"
+          "CDPF138",
+          "CDPF139"
         ],
         "maxBytes": 65536
       }
@@ -700,10 +711,17 @@
       "caseCompletion": {
         "schema": "pipeline.verify-case-completion-policy.v1",
         "caseIds": [
+          "NGHF-GL1",
+          "NGHF-GL2",
+          "NGHF-GL3",
           "NGHF-TF1",
           "NGHF-TF2",
           "NGHF-TF3",
           "NGHF-TF4",
+          "NGHF-TF5",
+          "NGHF-TF6",
+          "NGHF-TF7",
+          "NGHF-TF8",
           "NGHF01",
           "NGHF01-DEEP",
           "NGHF01-DEEP-C23A",
@@ -777,7 +795,9 @@
           "NGHF63",
           "NGHF64",
           "NGHF65",
-          "NGHF66"
+          "NGHF66",
+          "NGHF67",
+          "NGHF68"
         ],
         "maxBytes": 65536
       }
@@ -1400,7 +1420,10 @@
           "GDM07",
           "GDM08",
           "GDM09",
-          "GDM10"
+          "GDM10",
+          "GDM11",
+          "GDM12",
+          "GDM13"
         ],
         "maxBytes": 65536
       }
@@ -2023,7 +2046,9 @@
           "K152C012",
           "K152C013",
           "K152C014",
-          "K152C015"
+          "K152C015",
+          "K152C016",
+          "K152C017"
         ],
         "maxBytes": 65536
       }
@@ -2059,7 +2084,10 @@
           "AHC23",
           "AHC24",
           "AHC25",
-          "AHC26"
+          "AHC26",
+          "AHC27",
+          "AHC28",
+          "AHC29"
         ],
         "maxBytes": 65536
       },
@@ -2164,7 +2192,10 @@
           "SC27",
           "SC28",
           "SC29",
-          "SC30"
+          "SC30",
+          "SC31",
+          "SC32",
+          "SC33"
         ],
         "maxBytes": 65536
       },
@@ -2348,7 +2379,8 @@
           "CMP046",
           "CMP047",
           "CMP048",
-          "CMP049"
+          "CMP049",
+          "CMP050"
         ],
         "maxBytes": 65536
       },
@@ -2405,7 +2437,12 @@
           "DPT43",
           "DPT44",
           "DPT45",
-          "DPT46"
+          "DPT46",
+          "DPT47",
+          "DPT48",
+          "DPT49",
+          "DPT50",
+          "DPT51"
         ],
         "maxBytes": 65536
       },
@@ -2928,7 +2965,12 @@
           "WAR017",
           "WAR018",
           "WAR019",
-          "WAR020"
+          "WAR020",
+          "WAR021",
+          "WAR022",
+          "WAR023",
+          "WAR024",
+          "WAR025"
         ],
         "maxBytes": 65536
       },
@@ -3648,6 +3690,76 @@
         "maxBytes": 65536
       },
       "previousPolicySha256": "451b7dae1fedc85904a2393096345f730d1231e72d2a25545733722baa465ad5"
+    },
+    {
+      "name": "model-role-bootstrap-tests",
+      "file": "plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "MRB01",
+          "MRB02",
+          "MRB03",
+          "MRB04",
+          "MRB05",
+          "MRB06",
+          "MRB07",
+          "MRB08",
+          "MRB09",
+          "MRB10",
+          "MRB11",
+          "MRB12",
+          "MRB13",
+          "MRB14",
+          "MRB15",
+          "MRB16",
+          "MRB17",
+          "MRB18",
+          "MRB19",
+          "MRB20"
+        ],
+        "maxBytes": 131072
+      },
+      "previousPolicySha256": "69c2fbe0576419fc3969a06de73543ce3052c15f0bf1da1ba4edfd198e77fa37"
+    },
+    {
+      "name": "gitleaks-repair-ignore-cli-tests",
+      "file": "plugins/pipeline-core/scripts/gitleaks-repair-ignore.cli.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "GLCLI001",
+          "GLCLI002",
+          "GLCLI003"
+        ],
+        "maxBytes": 65536
+      },
+      "previousPolicySha256": "4f3882282a45d5e8fec1eed3b9a5ea96de93309c58dea0831c9410a4543d3922"
+    },
+    {
+      "name": "devplan-shell-lane-recovery-tests",
+      "file": "plugins/pipeline-core/lib/guard/devplan-shell-lane-recovery.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "DLR001",
+          "DLR002",
+          "DLR003",
+          "DLR004",
+          "DLR005",
+          "DLR006",
+          "DLR007",
+          "DLR008",
+          "DLR009",
+          "DLR010",
+          "DLR011",
+          "DLR012",
+          "DLR013",
+          "DLR014"
+        ],
+        "maxBytes": 16384
+      },
+      "previousPolicySha256": "0d69ccef27e95e65cdc9458bc833bae93abe1330d0a29575677484e399d7aa29"
     }
   ]
 }
