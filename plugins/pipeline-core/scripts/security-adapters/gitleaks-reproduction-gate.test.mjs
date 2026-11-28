@@ -215,6 +215,10 @@ test("the gate binds the selected finding, not the whole report: unrelated and r
 test("the closed CLI accepts --reason and still refuses unknown or duplicate selectors", () => {
   const base = ["--prepare-gate", "--path", KEY_PATH, "--rule", RULE, "--line", "1", "--column", "14", "--gate-file", "scratch/g.json", "--reviewed-value-file", "scratch/v.txt"];
   assert.equal(parseArgv([...base, "--reason", "IndexNow key, public by protocol"]).reason, "IndexNow key, public by protocol");
-  assert.throws(() => parseArgv([...base, "--reason", "a", "--reason", "b"]), /unknown or duplicate/u);
-  assert.throws(() => parseArgv([...base, "--why", "x"]), /unknown or duplicate/u);
+  // C68B: C68 D6 (R11, wave-2 integration base bac2c7c5a) split the one text into two closed refusals that each name the selector: a duplicate says
+  // `duplicate selector --reason`, an unknown one says `unknown selector --why (accepted: ...)` and lists every accepted selector and action, so the
+  // pin follows the new text and still asserts both refusals, the offending name and, for the unknown one, that the accepted set (incl. --reason) is printed.
+  assert.throws(() => parseArgv([...base, "--reason", "a", "--reason", "b"]), /duplicate selector --reason$/u);
+  assert.throws(() => parseArgv([...base, "--reason=a", "--reason", "b"]), /duplicate selector --reason$/u);
+  assert.throws(() => parseArgv([...base, "--why", "x"]), /unknown selector --why \(accepted: --root, .*--reason, and the actions --recompute, --prepare-gate, --approve-new\)$/u);
 });

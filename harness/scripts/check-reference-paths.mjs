@@ -143,6 +143,16 @@ export const ALLOWLIST = Object.freeze([
     reason: "C67C-S3: the Critic carry admits a consumer close-attempt commit of exactly this generated adapter (bound by the digest of CONSUMER_VERIFY_ADAPTER). The kernel carry module may not import the write-capable lib/consumer-verify.mjs, so it names the consumer-relative path itself; critic-evidence-carry.test.mjs pins it equal to CONSUMER_VERIFY_ADAPTER_PATH. Not an author-repository script reference.",
   },
   {
+    file: "plugins/pipeline-core/lib/onboarding-scaffold-paths.mjs",
+    match: CONSUMER_VERIFY_ADAPTER_PATH,
+    reason: "C68B (C68 D12): the onboarding writes this exact adapter into the consuming project and the commit-time stage-0 check exempts it from the first scaffold commit's bound. The module is dependency-free because the commit-msg hook's import closure includes it, so it names the consumer-relative path itself; commit-msg-hook-install.test.mjs pins it equal to CONSUMER_VERIFY_ADAPTER_PATH. Not an author-repository script reference.",
+  },
+  {
+    file: "plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md",
+    match: CONSUMER_VERIFY_ADAPTER_PATH,
+    reason: "C68B (C68 D12): the kickoff reference lists the fixed scaffold set the first commit of a consuming project carries under the stage-0 trailer, and the Verify adapter is one of its files. It names the consumer-relative path of a file the consuming project gets from the onboarding, not an author-repository script.",
+  },
+  {
     file: "docs/doc-reconciliation.md",
     match: "evidence/acceptance-evidence-map" +
       ".mjs",

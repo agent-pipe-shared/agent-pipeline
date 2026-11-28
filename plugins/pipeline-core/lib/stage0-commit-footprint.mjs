@@ -17,7 +17,7 @@
  * guard union refuses a hook bypass for agents). A tool-hook-free writer that commits normally meets this check.
  */
 import { posix } from "node:path";
-import { onboardingScaffoldPaths } from "./onboarding-scaffold-paths.mjs";
+import { onboardingRuntimeScaffoldPaths, onboardingScaffoldPaths } from "./onboarding-scaffold-paths.mjs";
 
 export const STAGE0_MAX_FILES = 3;
 export const STAGE0_MAX_LINES = 60;
@@ -64,13 +64,14 @@ export function isStage0ExemptPath(candidateRel, { allowPlainScratch = false } =
 // C68 D11 (R1, PO tile 2026-11-27): the files the Pipeline generates when it scaffolds a consumer project. A first scaffold commit
 // under `Dispatch: stage-0 (elephant)` (kickoff-design.md) carries them all, so the COMMIT-TIME check alone does not count them.
 // C68 D12: plus the fixed path set the onboarding itself writes, read from lib/onboarding-scaffold-paths.mjs (the module the onboarding writes them from).
-const STAGE0_COMMIT_GOVERNANCE_ROOT_FILES = new Set(["agents.md", "claude.md", "gemini.md", ...onboardingScaffoldPaths().map(normalize)]);
+// C68B: plus the exact files the runtime initialization of a Codex project writes (`.codex/config.toml`, `.codex/agents/*.toml`), from the same module.
+const STAGE0_COMMIT_GOVERNANCE_ROOT_FILES = new Set(["agents.md", "claude.md", "gemini.md", ...onboardingScaffoldPaths().map(normalize), ...onboardingRuntimeScaffoldPaths().map(normalize)]);
 // C68A: plus the audit bundle the close itself writes under audit-bundles/<feature>/ (evidence of a candidate, not part of it; lib/close-commit-split.mjs).
 const STAGE0_COMMIT_GOVERNANCE_PREFIXES = ["architecture/", "audit-bundles/"];
 
 /**
  * The commit-time exempt-path rule: `isStage0ExemptPath` plus the Pipeline-generated governance files (AGENTS.md, CLAUDE.md,
- * GEMINI.md and the fixed onboarding scaffold set of lib/onboarding-scaffold-paths.mjs at the repository root, and everything under architecture/ and audit-bundles/, the close's own audit bundle). Used only by
+ * GEMINI.md, the fixed onboarding scaffold set and the exact `.codex/` runtime files of lib/onboarding-scaffold-paths.mjs, and everything under architecture/ and audit-bundles/, the close's own audit bundle). Used only by
  * `stage0Footprint`; the Edit-time tripwire keeps the shared `isStage0ExemptPath`. Product code, scripts and tests are never exempt.
  */
 export function isStage0CommitExemptPath(candidateRel, options = {}) {

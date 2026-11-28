@@ -496,6 +496,60 @@ test("stage-0 commit: the onboarding exemption is exactly the set the onboarding
   assert.throws(() => { scaffold.onboardingScaffoldPaths().push("x"); }, TypeError);
 });
 
+// C68B (AC-239): the first scaffold commit of a greenfield project also carries what the runtime initialization writes for the chosen runner. Found by the
+// Full Verify of candidate 68: a Codex project's `.codex/config.toml` and five `.codex/agents/*.toml` files were counted (GIT-03-STAGE0-EXCEEDS-BOUND, 6 files).
+// The sets are spelled out here independently of the code under test (the criterion names the files, not the module). Each runner's set is the
+// `git ls-files --cached --others --exclude-standard` listing of a fresh onboarding root of that runner (project-onboarding-e2e.test.mjs, bootstrap
+// snapshot: 19 paths for Claude and Antigravity, 25 for Codex), widened by `CLAUDE.md`, `GEMINI.md` and `architecture/baseline.json` through SCAFFOLD_SET
+// (a superset on purpose: those are exempt governance files other flows write) and without `docs/adr/templates/adr-template.md` (under `docs/`, exempt by prefix).
+const CLAUDE_RUNTIME_SET = [".claude/settings.json", ".claude/pipeline.json", ".claude/pipeline.yaml", "project/pipeline.json", "project/pipeline.yaml"];
+const CODEX_RUNTIME_SET = [".codex/config.toml", ".codex/agents/implementor.toml", ".codex/agents/critic.toml", ".codex/agents/critic-high-risk.toml", ".codex/agents/browser-verifier.toml", ".codex/agents/consult-advisor.toml"];
+const RUNNER_SCAFFOLD_SETS = {
+  claude: [...SCAFFOLD_SET, ...ONBOARDING_ONLY_SET, "docs/adr/README.txt", ...CLAUDE_RUNTIME_SET],
+  codex: [...SCAFFOLD_SET, ...ONBOARDING_ONLY_SET, "docs/adr/README.txt", ...CLAUDE_RUNTIME_SET, ...CODEX_RUNTIME_SET],
+  antigravity: [...SCAFFOLD_SET, ...ONBOARDING_ONLY_SET, "docs/adr/README.txt", ...CLAUDE_RUNTIME_SET],
+};
+
+for (const [runner, set] of Object.entries(RUNNER_SCAFFOLD_SETS)) {
+  test(`stage-0 commit: the whole ${runner} onboarding scaffold commits under a stage-0 trailer, one product file beside it is still counted`, () => {
+    const { dir, git, commitStage0 } = stage0Fixture(`stage0-runner-${runner}`, { activeFeature: false });
+    for (const rel of set) {
+      mkdirSync(join(dir, rel, ".."), { recursive: true });
+      const lines = Array.from({ length: 30 }, (_, i) => `generated ${rel} ${i}`);
+      // A staged .json file must parse (the commit-msg hook reads settings JSON), so a JSON target carries one JSON value on 30 lines.
+      writeFileSync(join(dir, rel), rel.endsWith(".json") ? `${JSON.stringify({ generated: lines }, null, 1)}\n` : `${lines.join("\n")}\n`);
+    }
+    const admitted = commitStage0(set);
+    assert.equal(admitted.status, 0, admitted.stderr);
+    for (const name of ["a.js", "b.js", "c.js", "d.js"]) writeFileSync(join(dir, name), "export const v = 1;\n");
+    const refused = commitStage0(["a.js", "b.js", "c.js", "d.js"]);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /GIT-03-STAGE0-EXCEEDS-BOUND/);
+    assert.match(refused.stderr, /4 non-exempt file\(s\)/);
+    assert.equal(git("reset", "-q").status, 0);
+  });
+}
+
+test("stage-0 commit: every path the runtime projection owns is exempt at commit time, exactly, and the Edit-time rule is not widened", async () => {
+  const { isStage0CommitExemptPath, isStage0ExemptPath } = await import("../lib/stage0-commit-footprint.mjs");
+  const { loadRuntimeProjectionV3OwnedKeys } = await import("../lib/runtime-projection-v3.mjs");
+  const manifest = loadRuntimeProjectionV3OwnedKeys();
+  const owned = [...manifest.targets, ...manifest.neutralAuthorityMirrors].map((target) => target.path).sort();
+  assert.deepEqual(owned, [...CLAUDE_RUNTIME_SET, ...CODEX_RUNTIME_SET].sort(), "the manifest owns exactly the paths this suite spells out (a new target needs a new exemption decision)");
+  for (const rel of owned) assert.equal(isStage0CommitExemptPath(rel, { allowPlainScratch: true }), true, rel);
+  // The other direction: the module the commit-time check reads lists exactly the `.codex/` manifest targets (a stale entry would exempt a file nothing writes).
+  const scaffold = await import("../lib/onboarding-scaffold-paths.mjs");
+  assert.deepEqual([...scaffold.onboardingRuntimeScaffoldPaths()].sort(), owned.filter((rel) => rel.startsWith(".codex/")));
+  assert.deepEqual([...scaffold.onboardingRuntimeScaffoldPaths()].sort(), [...CODEX_RUNTIME_SET].sort());
+  assert.equal(Object.isFrozen(scaffold.onboardingRuntimeScaffoldPaths()), true);
+  assert.throws(() => { scaffold.onboardingRuntimeScaffoldPaths().push("x"); }, TypeError);
+  for (const rel of CODEX_RUNTIME_SET) assert.equal(isStage0ExemptPath(rel, { allowPlainScratch: true }), false, `${rel}: the Edit-time tripwire rule is not widened`);
+  // Exact files, never a prefix: a sibling, a nested copy or a lookalike under the same directory is product.
+  for (const rel of [".codex/agents/extra.toml", ".codex/agents/implementor.toml.bak", ".codex/hooks.json", ".codex/agents/sub/x.toml", "sub/.codex/config.toml", ".codex/config.toml.bak", ".codexx/config.toml", "codex/config.toml"]) {
+    assert.equal(isStage0CommitExemptPath(rel), false, rel);
+  }
+});
+
 test("upgrade and removal refuse a modified managed hook", () => {
   const { dir } = freshRepo("modified");
   const installed = install(dir);
@@ -648,7 +702,7 @@ test("--install CLI: a typed refusal thrown by the install path is reported as i
   }
 });
 
-if (completionCases.length !== 36) throw new Error("case completion count drift: expected 36, got " + completionCases.length);
+if (completionCases.length !== 40) throw new Error("case completion count drift: expected 40, got " + completionCases.length);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

@@ -26,3 +26,15 @@ const SCAFFOLD_PATHS = Object.freeze([
 
 /** The fixed scaffold path set (frozen, repository-relative, no file-system access). */
 export function onboardingScaffoldPaths() { return SCAFFOLD_PATHS; }
+
+// C68B (AC-239): the runtime initialization of a Codex project writes these files (config/runtime-projection-v3-owned-keys.json `targets`), and they are not
+// ignored, so the first scaffold commit carries them. Exact files, not the `.codex/` prefix: a file a developer adds under `.codex/` is not a generated one.
+// The `.claude/` targets are already exempt through the shared stage-0 rule and `project/pipeline.{json,yaml}` through its governance list. The set is
+// pinned equal to the manifest by scripts/commit-msg-hook-install.test.mjs (the hook cannot read the manifest: this file stays dependency-free).
+const RUNTIME_SCAFFOLD_PATHS = Object.freeze([
+  ".codex/config.toml", ".codex/agents/implementor.toml", ".codex/agents/critic.toml", ".codex/agents/critic-high-risk.toml",
+  ".codex/agents/browser-verifier.toml", ".codex/agents/consult-advisor.toml",
+]);
+
+/** The fixed runtime-initialization path set not exempt through another rule (frozen, repository-relative). */
+export function onboardingRuntimeScaffoldPaths() { return RUNTIME_SCAFFOLD_PATHS; }

@@ -65,8 +65,26 @@ assert.equal(typeof after.pushApproval.lastApproved.criticalProof?.proofSha256, 
 assert.equal(after.pushApproval.lastApproved.remote, pushTarget.remote);
 assert.deepEqual(after.pushApproval.lastApproved.threatModel, threatModel);
 assert.equal(after.criticalProofConsumption?.length, 1);
-assert.equal(run(["approve-push", "--by", "PO", "--remote", pushTarget.remote, "--destination", pushTarget.destination, "--proof-request", requestPath, "--proof-authority", authorityPath, "--proof", proofPath], deps), 2);
-assert.equal(readFileSync(join(root, "project", "pipeline-state.json"), "utf8"), before, "a refused replay must leave the tracked file untouched too");
+// C68B restatement at equal strictness (C68 D1 / X4, wave-1 integration base 5f60cec15; scripts/pipeline-state-c34-15.mjs, the same restatement
+// pipeline-state.test.mjs and critical-action-signature-round-trip.test.mjs already carry): the SAME proof for the IDENTICAL request is the approval
+// already recorded, so the re-call answers "already recorded" with exit 0 and changes nothing; it is not a replay refusal any more. What stays refused is
+// the same proof for ANY OTHER request (here another destination). Both are asserted, together with: the tracked file is untouched, and the private
+// store holds exactly the one approval and the one proof consumption it held before (nothing is recorded or consumed a second time).
+const storeBeforeReplay = JSON.stringify(withPrivateCriticalApprovals(JSON.parse(trackedAfterBytes), root));
+const replayLines = [];
+const originalConsoleLog = console.log;
+console.log = (...parts) => { replayLines.push(parts.join(" ")); };
+let identicalReplayCode;
+try {
+  identicalReplayCode = run(["approve-push", "--by", "PO", "--remote", pushTarget.remote, "--destination", pushTarget.destination, "--proof-request", requestPath, "--proof-authority", authorityPath, "--proof", proofPath], deps);
+} finally { console.log = originalConsoleLog; }
+assert.equal(identicalReplayCode, 0, "the identical request under the consumed proof is answered, not refused");
+assert.ok(replayLines.some((line) => /^push: already recorded \(approved by "PO" under this very proof for remote origin and destination refs\/heads\/main at commit a{40}\); nothing was changed\.$/u.test(line)), replayLines.join(" | "));
+assert.equal(replayLines.some((line) => /^Push approved by/u.test(line)), false, "the replay does not claim a new approval");
+assert.equal(readFileSync(join(root, "project", "pipeline-state.json"), "utf8"), before, "an already-recorded replay must leave the tracked file untouched too");
+assert.equal(JSON.stringify(withPrivateCriticalApprovals(JSON.parse(readFileSync(join(root, "project", "pipeline-state.json"), "utf8")), root)), storeBeforeReplay, "the replay records and consumes nothing a second time");
+assert.equal(run(["approve-push", "--by", "PO", "--remote", pushTarget.remote, "--destination", "refs/heads/other", "--proof-request", requestPath, "--proof-authority", authorityPath, "--proof", proofPath], deps), 2, "the same proof for another request stays refused");
+assert.equal(JSON.stringify(withPrivateCriticalApprovals(JSON.parse(readFileSync(join(root, "project", "pipeline-state.json"), "utf8")), root)), storeBeforeReplay, "a refused other request consumes nothing");
 
 const deploySubject = { artifact: "v0.5.1-rc.1", environment: "production" };
 const deployRequest = createCriticalActionApprovalRequest({

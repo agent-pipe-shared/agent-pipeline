@@ -124,22 +124,29 @@ test("the shipped ALLOWLIST has no unused entries against the real repository", 
   }
 });
 
-test("consumer adapter exceptions bind the actual generated artifact and exactly three live surfaces", () => {
+test("consumer adapter exceptions bind the actual generated artifact and exactly five live surfaces", () => {
   const entries = ALLOWLIST.filter(({ match }) => match === CONSUMER_VERIFY_ADAPTER_PATH);
   // C67C-S3 added the third surface: the Critic carry names the adapter it admits (pinned equal in critic-evidence-carry.test.mjs).
-  assert.deepEqual(entries.map(({ file }) => file).sort(), ["docs/usage.md", "plugins/pipeline-core/lib/consumer-verify.mjs", "plugins/pipeline-core/lib/critic-evidence-carry.mjs"]);
+  // C68B added the fourth and fifth (C68 D12 introduced both references, landed in the integration base ee4fedbdc of the C68 chain): lib/onboarding-scaffold-paths.mjs names the path the onboarding
+  // writes and the stage-0 commit check exempts (dependency-free by design, pinned equal in commit-msg-hook-install.test.mjs), and the kickoff reference
+  // documents the scaffold set a first commit carries. Both name the consumer-relative path of a file the consuming project gets, not an author-repository script.
+  assert.deepEqual(entries.map(({ file }) => file).sort(), ["docs/usage.md", "plugins/pipeline-core/lib/consumer-verify.mjs", "plugins/pipeline-core/lib/critic-evidence-carry.mjs", "plugins/pipeline-core/lib/onboarding-scaffold-paths.mjs", "plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md"]);
   const consumer = mkdtempSync(join(FIXTURE_ROOT, "consumer-"));
   try {
     assert.deepEqual(prepareConsumerVerify({ rootDir: consumer }), { status: "prepared", path: CONSUMER_VERIFY_ADAPTER_PATH });
     assert.equal(assertConsumerVerifyAdapter(consumer), join(consumer, CONSUMER_VERIFY_ADAPTER_PATH));
     assert.equal(readFileSync(join(consumer, CONSUMER_VERIFY_ADAPTER_PATH), "utf8"), CONSUMER_VERIFY_ADAPTER);
     const surfaces = entries.map(({ file }) => file);
-    const result = checkRepository(REPO, { scanPaths: surfaces, trackedPaths: surfaces, allowlist: entries });
+    // C68B: kickoff-design.md also names real tracked scripts, so the surfaces are scanned against the repository's real tracked list (the consumer
+    // adapter itself is not in it, so the allowlist entries stay the only reason these surfaces pass).
+    const tracked = spawnSync("git", ["ls-files", "-z"], { cwd: REPO, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }).stdout.split("\0").filter(Boolean);
+    assert.equal(tracked.includes(CONSUMER_VERIFY_ADAPTER_PATH), false, "the consumer adapter is not an author-repository file");
+    const result = checkRepository(REPO, { scanPaths: surfaces, trackedPaths: tracked, allowlist: entries });
     assert.deepEqual(result.findings, []);
     const missing = checkRepository(FIXTURE_ROOT, { scanPaths: ["docs/unrelated.md"], trackedPaths: [],
       allowlist: entries, readText: () => `See ${CONSUMER_VERIFY_ADAPTER_PATH}` });
     assert.ok(missing.findings.some((finding) => finding.startsWith("docs/unrelated.md:1: references")), "the consumer path is not globally exempt");
-    assert.equal(missing.findings.filter((finding) => finding.startsWith("allowlist:")).length, 3, "every absent surface still expires as a stale entry");
+    assert.equal(missing.findings.filter((finding) => finding.startsWith("allowlist:")).length, 5, "every absent surface still expires as a stale entry");
     const wrongTarget = checkRepository(FIXTURE_ROOT, { scanPaths: ["docs/usage.md"], trackedPaths: [],
       allowlist: entries, readText: () => "See project/missing-verify.mjs" });
     assert.ok(wrongTarget.findings.some((finding) => finding.includes('references "project/missing-verify.mjs"')));
