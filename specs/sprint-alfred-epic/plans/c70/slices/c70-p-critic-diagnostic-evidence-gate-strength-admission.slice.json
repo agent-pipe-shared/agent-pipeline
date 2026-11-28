@@ -1,0 +1,44 @@
+{
+  "id": "C70-P-CRITIC-DIAGNOSTIC-EVIDENCE-GATE-STRENGTH-ADMISSION",
+  "wave": "c70",
+  "slug": "p-critic-diagnostic-evidence-gate-strength-admission",
+  "title": "C70 P (G7): the gate-strength lane admits one exact shape of critic-diagnostic-evidence.mjs that names a gate-strength path only as --guardrail",
+  "goal": "Intake item G7 (specs/sprint-alfred-epic/plans/c70/intake.md, Antigravity greenfield 2026-11-28): preparing Critic diagnostic evidence with `critic-diagnostic-evidence.mjs --guardrail <a gate-strength path>` is refused by the gate-strength guard, because the command line names a protected gate path. The script only READS a --guardrail path; it writes only its --log and --out under specs/<feature>/evidence/. BUT it also runs the command after `--` (the suite it captures), so it is NOT write-free and must not join GATE_STRENGTH_SHELL_READ_ONLY_SCRIPTS (GST33 pins that every listed script is write-free).\n\nBuild, in plugins/pipeline-core/lib/guard/gate-strength-lane.mjs, an own exact-argv admission beside the existing `prepare-dispatch.mjs critic` admission (read it and C70-K's `critic-round prepare` admission first): `node <plugin>/scripts/critic-diagnostic-evidence.mjs --root <root> --spec <spec path> --log specs/<feature>/evidence/<name>.log --out specs/<feature>/evidence/<name>.json [--candidate REF] [--base REF] [--guardrail PATH]... [--full-verify PATH] [--pending ID]... [--label TEXT] -- <command>`, admitted only when: --root equals the project root; --log and --out are under specs/<feature>/evidence/ of one feature and differ; every --guardrail and --full-verify value is a repository-relative path with no dot segment (a gate-strength path is allowed there and ONLY there); and the command after `--` is byte-identical to the project's calibrated verify command (read it the way the Verify producer reads it; never a looser match). Any other gate-strength path anywhere else in the argv, any extra flag, or a different trailing command stays refused as today. Reword the lane's header comment so it states this admission and why it is not a read-only listing.\n\nTests in plugins/pipeline-core/hooks/guard-gate-strength.test.mjs: one admit case, and refusal cases for a trailing command that differs from the calibrated one, a gate-strength path as --out, a gate-strength path as --spec, a smuggled trailing `; git push`, and another --root. GST33 stays unchanged and green.\n\nRED first: the admit case is refused today (record the refusal code in the notes).",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-p",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: a gate-strength guard admission for a command that executes a suite; smuggling resistance is the whole point",
+  "write": [
+    "plugins/pipeline-core/lib/guard/gate-strength-lane.mjs",
+    "plugins/pipeline-core/hooks/guard-gate-strength.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c70/intake.md (read only)",
+    "plugins/pipeline-core/scripts/critic-diagnostic-evidence.mjs (read only)",
+    "plugins/pipeline-core/lib/critic-diagnostic-evidence.mjs (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c70-k-critic-round-verb.notes.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries the earlier C70 slices including K's critic-round admission in the same lane file.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row: report the suite name and the new case ids in the notes; the Elephant registers them.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-p plugins/pipeline-core/hooks/guard-gate-strength.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-p plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-p plugins/pipeline-core/lib/guard/devplan-shell-sanctioned-recovery.test.mjs"
+  ],
+  "forbidden": [
+    "Never add critic-diagnostic-evidence.mjs to GATE_STRENGTH_SHELL_READ_ONLY_SCRIPTS.",
+    "Never admit a trailing command other than the calibrated verify command, and never weaken an existing gate-strength refusal."
+  ],
+  "stops": [
+    "The calibrated verify command cannot be read from inside the guard without a write or a new kernel import: stop before the lane edit and report what the guard would have to read."
+  ],
+  "budgetRationale": "one exact admission with five smuggling cases in one guard file",
+  "estimatedToolCalls": 110
+}

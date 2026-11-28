@@ -1,0 +1,50 @@
+{
+  "id": "C70-N-ACCEPTED-CANDIDATE-FOLLOW-UP-PREDICATE",
+  "wave": "c70",
+  "slug": "n-accepted-candidate-follow-up-predicate",
+  "title": "C70 N (T1 S1): a pure predicate decides whether commits after an accepted candidate are only the close's own follow-ups",
+  "goal": "Slice S1 of specs/sprint-alfred-epic/plans/c70/designs/design-t1-one-closing-signature.md (read it first, sections 2, 4 and 6; its file:line references are a scout's and must be re-checked). The rule itself is fixed by the 2026-11-28 candidate-70 addendum of docs/adr/0056-push-approval-mode.md (in your clone; read the section 'The follow-up rule (closed)'). This slice builds ONLY the pure predicate; nothing calls it yet (enforcement and ceremony are later slices on the protected route).\n\nBuild a new module plugins/pipeline-core/lib/accepted-candidate-follow-up.mjs exporting `authorizeAcceptedCandidateFollowUp({ root, featureId, acceptedCommit, deliveryTip, remoteTip, git })` (git injectable, defaulting to the repository's existing safe git runner in lib/) that returns `{ ok: true, rule: \"close-own-paths.v1\", commits: [...] }` or `{ ok: false, code, reason, offending }` with one typed code per refusal. It admits H only when every condition of the addendum's closed rule holds: A ancestor of H; A..H linear with single parents and 1 to 3 commits; H equals deliveryTip; remote tip absent or an ancestor of A; every change an add or modify (computed with --no-renames) of a regular file with mode 100644 on both sides, at most 1 MiB, with no private-key block; every path in the close-own set of the feature fixed at A (derive each member from the existing readers where they exist: the state file path, specs/<F>/lifecycle.json, result.md, evidence/**, the acceptance record only when it names A, audit-bundles/<F>/** whose manifest candidate is A, backlog/items/*-open-minor-*.md, the .gitleaksignore evidence append of lib/critic-evidence-carry.mjs, the calibrated handover path; Critic exports only through the existing receipt check of lib/critic-course-admission.mjs). The spec, PRD, plan, any other document, an external Result, the threat model, the calibration and any source file are refused. The final-verification and gitleaks conditions are NOT checked here: return them as `pendingChecks: [\"final-verification\", \"secret-scan\"]` for the enforcement slice and say so in the module header.\n\nTests: a new plugins/pipeline-core/lib/accepted-candidate-follow-up.test.mjs on real git fixtures (temporary repositories, removed after each case): one admitted real one-shot close follow-up shape (model it on the commit forms close-path-e2e.test.mjs and finish-feature.test.mjs produce), and one refusal case per condition: non-ancestor, merge commit, 4 commits, tip mismatch, remote ahead, deletion, rename, mode 100755, symlink, 1 MiB + 1 byte, private-key block, a spec file, a source file, another feature's evidence, an audit bundle of another candidate. RED first: the test file fails before the module exists.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-n",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: a push-authority predicate; every admitted path widens what one signature authorizes",
+  "write": [
+    "plugins/pipeline-core/lib/accepted-candidate-follow-up.mjs",
+    "plugins/pipeline-core/lib/accepted-candidate-follow-up.test.mjs"
+  ],
+  "newFiles": [
+    "plugins/pipeline-core/lib/accepted-candidate-follow-up.mjs",
+    "plugins/pipeline-core/lib/accepted-candidate-follow-up.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c70/designs/design-t1-one-closing-signature.md (read only)",
+    "docs/adr/0056-push-approval-mode.md (read only)",
+    "plugins/pipeline-core/lib/critical-action-authorization.mjs (read only)",
+    "plugins/pipeline-core/lib/critic-course-admission.mjs (read only)",
+    "plugins/pipeline-core/lib/critic-evidence-carry.mjs (read only)",
+    "plugins/pipeline-core/scripts/close-path-e2e.test.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries the earlier C70 slices and the ADR-0056 addendum.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "Every production file stays at or below 1000 lines.",
+    "The new module must not import a writer; if it reads the same files as a kernel path, report whether it belongs in the kernel set (the Elephant registers it).",
+    "A new lib module and a new test file need an architecture map owner, a Verify suite entry and an inventory row: name them in the notes; the Elephant registers them.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-n <the new accepted-candidate-follow-up test file in the clone's plugins/pipeline-core/lib folder>",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-n plugins/pipeline-core/lib/critical-action-authorization.test.mjs"
+  ],
+  "forbidden": [
+    "Never call the predicate from a push reader, a guard, a hook or the close in this slice.",
+    "Never admit a path class the addendum does not name."
+  ],
+  "stops": [
+    "A close-own path class of the addendum has no existing reader to derive it from and would need a guessed pattern: stop before writing that class, deliver the rest, and report the class."
+  ],
+  "budgetRationale": "one pure module and one real-git fixture suite with about sixteen cases",
+  "estimatedToolCalls": 140
+}

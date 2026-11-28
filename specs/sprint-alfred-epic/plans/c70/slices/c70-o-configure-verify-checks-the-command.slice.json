@@ -1,0 +1,56 @@
+{
+  "id": "C70-O-CONFIGURE-VERIFY-CHECKS-THE-COMMAND",
+  "wave": "c70",
+  "slug": "o-configure-verify-checks-the-command",
+  "title": "C70 O (G3): every route that records a verify command runs one shared check, which also sees multi-path and package-script forms of node --test",
+  "goal": "Intake item G3 (specs/sprint-alfred-epic/plans/c70/intake.md, Antigravity greenfield 2026-11-28): a consumer froze a verify command whose `node --test tests` form found no test files on Node 24 and failed at Verify, which cost a signature round to replace it. Elephant re-check (2026-11-28): a check already exists, `verifyCommandConfigurationProblem` in plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs (about line 387, added in C48 `a81405aaa`). It is called by the first configure-verify route and the set-phase route (about lines 448 and 610), but (a) NOT by the ADR-0100 replacement route `configure-verify --replace --by <label>` (plugins/pipeline-core/lib/verify-replacement.mjs), and (b) it recognises only the exact form `node --test <one path>` (NODE_TEST_SINGLE_ARG_RE), so `node --test tests other`, `node --test --test-reporter=spec tests`, and an indirection such as `npm test` / `npm run <script>` whose package.json script is `node --test tests` all pass unchecked.\n\nBuild: move the check into a new write-free module plugins/pipeline-core/lib/verify-command-preflight.mjs (keep the existing refusal text for the existing form byte-identical, so its pins stay green), call it from all three routes, and extend it to: several path arguments (each directory argument refused the same way); `node --test` with flags before the paths (flags skipped, paths checked); and `npm test`, `npm run <name>`, `pnpm test`, `yarn test` resolved through the project's package.json `scripts` entry, one level deep, where the script is a `node --test ...` form (the refusal names the package.json script and the working spelling). Every other form passes unchanged. First measure on this machine's Node how `node --test <dir>` behaves and record it in the notes. The preflight runs no test and writes nothing.\n\nThe new module is imported by kernel paths (pipeline-state-c34-13.mjs): add it to plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs and as a backticked token in the 'Protected assets' section of docs/guard-maintenance-window-threat-model.md; the kernel closure suite checks both. If lib/verify-replacement.mjs is not a kernel path, say so in the notes.\n\nRED first: new cases show the replacement route and an `npm test` indirection admitted today.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-o",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: a refusal inside the state writer's configure routes plus kernel-closure registration",
+  "write": [
+    "plugins/pipeline-core/lib/verify-command-preflight.mjs",
+    "plugins/pipeline-core/lib/verify-command-preflight.test.mjs",
+    "plugins/pipeline-core/lib/verify-replacement.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state.test.mjs",
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs",
+    "docs/guard-maintenance-window-threat-model.md"
+  ],
+  "newFiles": [
+    "plugins/pipeline-core/lib/verify-command-preflight.mjs",
+    "plugins/pipeline-core/lib/verify-command-preflight.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c70/intake.md (read only)",
+    "plugins/pipeline-core/scripts/pipeline-state.mjs (read only)",
+    "plugins/pipeline-core/lib/pins/configure-verify-names-the-unmet-approval-condition.test.mjs (read only)",
+    "plugins/pipeline-core/lib/pins/configure-verify-output-lacks-a-walkable-commit-route.test.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries the earlier C70 slices.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "Every production file stays at or below 1000 lines.",
+    "lib/verify-replacement.mjs has no test file of its own: put the replacement-route cases into the new preflight test file (driving the replacement route's exported function) or into pipeline-state.test.mjs if only the CLI reaches it, and say which.",
+    "A new lib module and a new test file need an architecture map owner, a Verify suite entry and an inventory row: name them in the notes; the Elephant registers them.",
+    "A suite whose case list grows needs its case-completion row: report the suite name and the new case ids in the notes; the Elephant registers them.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-o <the new verify-command-preflight test file in the clone's plugins/pipeline-core/lib folder>",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-o plugins/pipeline-core/scripts/pipeline-state.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-o plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-o plugins/pipeline-core/lib/pins/configure-verify-names-the-unmet-approval-condition.test.mjs"
+  ],
+  "forbidden": [
+    "Never run the project's tests from the preflight; it only resolves paths and reads package.json.",
+    "Never refuse a command form the preflight cannot decide."
+  ],
+  "stops": [
+    "The replacement route cannot call the check without changing what its PO signature binds: stop before that edit, deliver the rest, and report the binding consequence."
+  ],
+  "budgetRationale": "move one check into a shared module, three call sites, three new forms, kernel registration",
+  "estimatedToolCalls": 130
+}
