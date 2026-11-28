@@ -1,0 +1,20 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index f53272c1d431a95072ae6d4e0869fa058ab91ab5..7de86af73f236b2ddf88264a09a3797ddead10e7 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -1865,6 +1865,7 @@
+       "benefit": "The plugin supplies named specialist roles with explicit task boundaries.",
+       "status": "shipped",
+       "surfaceIds": [
++        "agent-role:plugins/pipeline-core/agents/browser-verifier.md:browser-verifier",
+         "agent-role:plugins/pipeline-core/agents/consult-advisor.md:consult-advisor",
+         "agent-role:plugins/pipeline-core/agents/critic.md:critic",
+         "agent-role:plugins/pipeline-core/agents/goldfish-deep.md:goldfish-deep",
+@@ -1946,6 +1947,7 @@
+         "template-extension:templates/pipeline.json.example:pipeline.json.example",
+         "template-extension:templates/pipeline.yaml.example:pipeline.yaml.example",
+         "template-extension:templates/prd.md:prd.md",
++        "template-extension:templates/prompts/browser-verifier.md:prompts/browser-verifier.md",
+         "template-extension:templates/prompts/critic-review.md:prompts/critic-review.md",
+         "template-extension:templates/prompts/elephant-kickoff.md:prompts/elephant-kickoff.md",
+         "template-extension:templates/prompts/goldfish-task.md:prompts/goldfish-task.md",
