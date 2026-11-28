@@ -14,6 +14,9 @@
     "harness/scripts/check-verify-case-completion.test.mjs",
     "plugins/pipeline-core/lib/verify-command-preflight.test.mjs"
   ],
+  "newFiles": [
+    "plugins/pipeline-core/lib/verify-command-preflight.test.mjs"
+  ],
   "context": [
     "harness/config/verify-case-completion.v1.json (read only)"
   ],
@@ -25,7 +28,7 @@
   ],
   "targeted": [
     "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-y1 harness/scripts/check-verify-case-completion.test.mjs",
-    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-y1 plugins/pipeline-core/lib/verify-command-preflight.test.mjs"
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-y1 <the verify-command-preflight test file in the clone's plugins/pipeline-core/lib folder (built by slice O, present only in the clone)>"
   ],
   "forbidden": [
     "Never change the registry file harness/config/verify-case-completion.v1.json in this slice."

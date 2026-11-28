@@ -21,6 +21,8 @@
     "docs/guard-maintenance-window-threat-model.md"
   ],
   "newFiles": [
+    "plugins/pipeline-core/lib/accepted-candidate-follow-up.mjs",
+    "plugins/pipeline-core/lib/accepted-candidate-follow-up.test.mjs",
     "plugins/pipeline-core/lib/close-acceptance-record-read.mjs",
     "plugins/pipeline-core/lib/critic-export-receipt-read.mjs"
   ],
@@ -41,7 +43,7 @@
     "The intent field the merged signature binds is described in design section 2 (subject v2). If the record format of today cannot name the intent, admit only on candidate A plus byte identity, and report the gap; do not invent a record field."
   ],
   "targeted": [
-    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-u plugins/pipeline-core/lib/accepted-candidate-follow-up.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-u <the accepted-candidate-follow-up test file in the clone's plugins/pipeline-core/lib folder (built by slice N, present only in the clone)>",
     "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-u plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs",
     "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-u plugins/pipeline-core/scripts/po-human-approval.test.mjs",
     "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-u plugins/pipeline-core/scripts/close-path-e2e.test.mjs",
