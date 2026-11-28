@@ -1,0 +1,654 @@
+diff --git a/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs b/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs
+index 25cc396e4..a9667f803 100644
+--- a/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs
+@@ -908,6 +908,36 @@ try {
+     assert.match(shell(root, smuggledCmd).stderr, /GUARD-GATE-STRENGTH-SHELL/u);
+   });
+ 
++  // C70 K (AC-264): the one more exact argv shape, `prepare-dispatch.mjs critic-round prepare`, beside `critic`; `close` names no guardrail and was never refused.
++  const roundArgs = (root) => `--root ${root} --spec specs/f/spec.md --base 1111111111111111111111111111111111111111 --candidate 2222222222222222222222222222222222222222 --model-id claude-sonnet-5-5 --effort max --guardrail architecture/fitness-model.json`;
++  check("C70-K-ROUND-ADMIT prepare-dispatch.mjs critic-round prepare with --guardrail architecture/fitness-model.json is admitted, and critic-round close is not refused", () => {
++    const root = governed();
++    const prepScript = resolve(dirname(GUARD), "..", "scripts", "prepare-dispatch.mjs");
++    assert.doesNotMatch(shell(root, `node ${prepScript} critic-round prepare ${roundArgs(root)}`).stderr, /GUARD-GATE-STRENGTH-SHELL/u);
++    assert.doesNotMatch(shell(root, `node ${prepScript} critic-round close --root ${root} --folder 111111111111-222222222222 --message-file scratch/message.txt --stage`).stderr, /GUARD-GATE-STRENGTH-SHELL/u);
++  });
++
++  check("C70-K-ROUND-SMUGGLE-TRAILING a gate-strength write behind the trailing -- of critic-round prepare stays refused", () => {
++    const root = governed();
++    const prepScript = resolve(dirname(GUARD), "..", "scripts", "prepare-dispatch.mjs");
++    for (const trailing of ["touch project/guard-config.json", "rm pipeline.user.yaml"]) {
++      assert.match(shell(root, `node ${prepScript} critic-round prepare ${roundArgs(root)} --label l -- ${trailing}`).stderr, /GUARD-GATE-STRENGTH-SHELL/u, trailing);
++    }
++  });
++
++  check("C70-K-ROUND-SMUGGLE-SHAPE only the exact shape is admitted: another --root, no --root, an unknown sub-verb, a close naming a gate-strength guardrail and a copy of the script elsewhere stay refused", () => {
++    const root = governed();
++    const prepScript = resolve(dirname(GUARD), "..", "scripts", "prepare-dispatch.mjs");
++    const refusedCommands = [
++      `node ${prepScript} critic-round prepare ${roundArgs(root).replace(`--root ${root}`, "--root /elsewhere")}`,
++      `node ${prepScript} critic-round prepare ${roundArgs(root).replace(`--root ${root} `, "")}`,
++      `node ${prepScript} critic-round bogus ${roundArgs(root)}`,
++      `node ${prepScript} critic-round close --root ${root} --guardrail architecture/fitness-model.json`,
++      `node /tmp/evil/prepare-dispatch.mjs critic-round prepare ${roundArgs(root)}`,
++    ];
++    for (const command of refusedCommands) assert.match(shell(root, command).stderr, /GUARD-GATE-STRENGTH-SHELL/u, command);
++  });
++
+   check("GST37 every path-table rule stands down, in both lanes, when no governance marker is present", () => {
+     // Mirrors GST17's shape but on the opposite fixture: none of the five governance
+     // markers (pipeline.user.yaml, project/pipeline.yaml, .claude/pipeline.yaml,
+diff --git a/plugins/pipeline-core/lib/guard/gate-strength-lane.mjs b/plugins/pipeline-core/lib/guard/gate-strength-lane.mjs
+index e98347f91..345c006ac 100644
+--- a/plugins/pipeline-core/lib/guard/gate-strength-lane.mjs
++++ b/plugins/pipeline-core/lib/guard/gate-strength-lane.mjs
+@@ -332,19 +332,27 @@ function gateStrengthShellReadOnlyScriptExemption(command, root, dependencies =
+ 
+ /**
+  * C42: `prepare-dispatch.mjs critic` only reads declared `--guardrail` paths (such as
+- * `architecture/fitness-model.json` or `.claude/pipeline.yaml`) and writes exclusively to
+- * `scratch/` and `specs/<feature>/evidence/`. It cannot be placed in
++ * `architecture/fitness-model.json` or `.claude/pipeline.yaml`) and writes only under
++ * `scratch/` and `specs/<feature>/evidence/` (the admit request, the briefing files and, with
++ * `--label`, the diagnostic evidence and its registration). It cannot be placed in
+  * `GATE_STRENGTH_SHELL_READ_ONLY_SCRIPTS` because GST33 requires that list to stay
+  * transitively write-free. Instead, admit only the exact `prepare-dispatch.mjs critic`
+  * invocation bound to this plugin root, and only when any trailing `-- <command>` segment
+  * itself names no gate-strength file.
++ *
++ * C70 K: the identical shape `prepare-dispatch.mjs critic-round prepare` is admitted the same way (same
++ * `--root` equality, same trailing-command scan). Beyond what `critic` writes, it fills the admit request,
++ * writes the round file and the spawn requests under `scratch/critic-briefing/` and admits the packet in
++ * process, which creates the packet in the private store of the Git common directory; it writes no
++ * gate-strength path. `critic-round close` names no `--guardrail` and needs no admission.
+  */
+ function prepareDispatchCriticCommandAdmission(command, root, dependencies = {}) {
+   const words = simpleWords(command, root);
+   if (!words || words.length < 4) return false;
+   const platform = dependencies.platform ?? process.platform;
+   if (!isNodeInterpreterWord(words[0], { root, platform, trustedNode: dependencies.processExecPath ?? process.execPath })) return false;
+-  if (words[2] !== "critic") return false;
++  const roundPrepare = words[2] === "critic-round" && words[3] === "prepare";
++  if (words[2] !== "critic" && !roundPrepare) return false;
+   const scriptArg = words[1];
+   if (typeof scriptArg !== "string" || scriptArg === "" || scriptArg.startsWith("-")) return false;
+   const realpath = dependencies.realpathSyncFn ?? realpathSync;
+@@ -357,7 +365,7 @@ function prepareDispatchCriticCommandAdmission(command, root, dependencies = {})
+   const resolvedScript = resolve(root, scriptArg);
+   const expectedScript = resolve(pluginRoot, "scripts", "prepare-dispatch.mjs");
+   if (resolvedScript !== expectedScript || !isPathWithinRealpathedRoot(resolvedScript, pluginRoot, dependencies)) return false;
+-  const args = words.slice(3);
++  const args = words.slice(roundPrepare ? 4 : 3);
+   const sepIndex = args.indexOf("--");
+   const flagWords = sepIndex < 0 ? args : args.slice(0, sepIndex);
+   const rootFlagIndex = flagWords.indexOf("--root");
+diff --git a/plugins/pipeline-core/scripts/critic-round-cli.mjs b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+new file mode 100644
+index 000000000..ca48d7c61
+--- /dev/null
++++ b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+@@ -0,0 +1,153 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C70 K (design T4, criterion AC-264): the body of `prepare-dispatch.mjs critic-round prepare|close`, one Critic round per runner.
++ *
++ * prepare: runs the existing `critic` preparation unchanged (its `commit-required` stop included), fills the briefing slots and the admit request from flags,
++ *   admits in process through the finalizer's own CLI, records the round (`scratch/critic-briefing/<folder>/round.json`, so a re-run reuses its packet id) and prints one
++ *   spawn instruction per briefing entry. close: collects the verdict (lib/critic-round.mjs), writes it where the request names it and finalizes through the finalizer's own
++ *   CLI; it prints the lineage paths and NEVER stages (unless --stage is passed), commits, signs or approves. Nothing printed here is a claim about the review: paths and arguments only.
++ * The host functions of prepare-dispatch.mjs arrive as `host`, so this module imports nothing from it (no cycle). This module is not in the closure of the preflight (GST33).
++ */
++import * as nodeFs from "node:fs";
++import { dirname, join, posix, relative, resolve } from "node:path";
++import { fileURLToPath } from "node:url";
++import { CRITIC_FILL_VOCABULARY } from "../lib/critic-briefing-build.mjs";
++import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
++import { admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, readRoundState, writeRoundState } from "../lib/critic-round.mjs";
++import { SAFE_ID, admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
++import { runCriticSplitMergeCli } from "./critic-split-merge.mjs";
++import { recordedRoundOutcome, runSessionCriticFinalizerCli } from "./session-critic-finalizer.mjs";
++
++const HERE = dirname(fileURLToPath(import.meta.url));
++const VERB = "critic-round";
++const AGENT_TYPES = ["critic", "critic-high-risk", "default"];
++const LABEL = /^[a-z0-9][a-z0-9._-]{0,40}$/u;
++const CODE_PREFIX = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+: /u;
++
++/** The file functions of the injected `deps` (tests keep the round in memory); the real ones otherwise. */
++const fsOf = (deps) => ({ existsSync: deps.exists ?? nodeFs.existsSync, readFileSync: deps.readFile ?? nodeFs.readFileSync, mkdirSync: deps.mkdir ?? nodeFs.mkdirSync, writeFileSync: deps.writeFile ?? nodeFs.writeFileSync });
++const refuse = (host, step, sub, code, reason, repair = host.usageRepair(`${VERB} ${sub}`)) => host.stopped(VERB, step, { code, reason, repair }, code);
++const argumentRefusal = (host, sub, reason) => refuse(host, "arguments", sub, "PREP-ARGUMENT", reason);
++
++function validatePrepareFlags(options, runner, host) {
++  const { modelId, effort, sessionLabel, agentType, routeId, adapter, provider } = options;
++  if (!["claude", "codex", "antigravity"].includes(runner)) return argumentRefusal(host, "prepare", `the runner cannot be told from the environment (got ${runner}); run this verb inside a Claude, Codex or Antigravity session`);
++  const missing = [["--model-id", modelId], ["--effort", effort], ...(runner === "codex" ? [["--agent-type", agentType]] : [["--route-id", routeId], ["--adapter", adapter], ["--provider", provider]])].filter(([, value]) => value === undefined).map(([flag]) => flag);
++  if (missing.length > 0) return argumentRefusal(host, "prepare", `${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} required on ${runner}`);
++  if (!CRITIC_FILL_VOCABULARY.MODEL_ID(modelId)) return argumentRefusal(host, "prepare", "--model-id takes one concrete model id (letters, digits, dot, underscore and hyphen), never the word inherit");
++  if (!CRITIC_FILL_VOCABULARY.EFFORT(effort)) return argumentRefusal(host, "prepare", "--effort takes one of low, medium, high, xhigh, max");
++  if (sessionLabel !== undefined && !LABEL.test(sessionLabel)) return argumentRefusal(host, "prepare", "--session-label takes lower-case letters, digits, dot, underscore and hyphen");
++  if (agentType !== undefined && (runner !== "codex" || !AGENT_TYPES.includes(agentType))) return argumentRefusal(host, "prepare", `--agent-type is the Codex spawn_agent type, one of ${AGENT_TYPES.join(", ")}`);
++  return null;
++}
++
++const roundFlags = (options) => [["--effort", options.effort], ["--session-label", options.sessionLabel], ["--agent-type", options.agentType], ["--route-id", options.routeId], ["--adapter", options.adapter], ["--provider", options.provider]]
++  .flatMap(([flag, value]) => (value === undefined ? [] : [flag, value]));
++
++/** The `critic` preparation's own rerun, rewritten so that the identical command after the evidence commit is this verb (every flag kept, the check command last). */
++function rerunAsRound(prepared, options, host) {
++  const argv = host.criticArgv(options).slice(1);
++  const at = argv.indexOf("--");
++  return { ...prepared, verb: VERB, rerun: { ...prepared.rerun, argv: [host.SELF, VERB, "prepare", ...(at < 0 ? argv : argv.slice(0, at)), ...roundFlags(options), ...(at < 0 ? [] : argv.slice(at))] } };
++}
++
++const setIfOpen = (target, key, value) => { if (admitRequestPlaceholderPaths({ [key]: target[key] }).length > 0) target[key] = value; };
++
++export function prepareCriticRound(options, deps, host) {
++  const root = options.root;
++  const runner = criticRunnerFromEnv(deps.env ?? process.env);
++  const invalid = validatePrepareFlags(options, runner, host);
++  if (invalid !== null) return invalid;
++  const fs = fsOf(deps);
++  const earlier = (folder) => { try { return readRoundState(root, folder, { fs }); } catch { return null; } };
++  // The `critic` preparation is reused as it is; the one addition is the hook that hands it the packet id of this folder's earlier round (no fresh packet on a re-run).
++  const prepared = host.prepareCriticDispatch(options, { ...deps, reusePacketId: (folderPath) => earlier(posix.basename(folderPath))?.packetId ?? null });
++  if (prepared.status === "commit-required") return rerunAsRound(prepared, options, host);
++  if (prepared.status !== "ready") return { ...prepared, verb: VERB };
++  const next = prepared.next ?? {};
++  if (typeof next.requestPath !== "string" || !Array.isArray(next.briefings) || next.briefings.length === 0) {
++    return refuse(host, "preflight", "prepare", "PREP-ROUND-NO-ADMIT-REQUEST", `the preflight returned no admit request (${String(next.nextStep ?? "a current-artifact review scope").slice(0, 300)})`, "a round needs an exact reviewed range: pass --base and --candidate");
++  }
++  const folderPath = posix.dirname(next.briefings[0].path);
++  const folder = posix.basename(folderPath);
++  // Fill every briefing slot BEFORE anything is admitted: an admitted packet without a dispatchable Critic would be stuck.
++  const spawn = [];
++  for (const [index, file] of next.briefings.entries()) {
++    if (runner === "claude") {
++      const filled = host.prepareCriticFill({ root, briefing: file.path, fills: [`MODEL_ID=${options.modelId}`, `EFFORT=${options.effort}`] }, deps);
++      if (filled.status !== "ready") return { ...filled, verb: VERB };
++      spawn.push({ entryId: file.entryId, tool: "Agent", subagent_type: filled.next.subagent_type, prompt: filled.next.prompt });
++    } else if (runner === "antigravity") {
++      const native = next.agyNativeRequests?.[index];
++      if (native === undefined) return refuse(host, "briefing", "prepare", "PREP-ROUND-NO-NATIVE-REQUEST", `the preparation printed no native request for briefing ${file.path}`, "run the identical command again; report this code if it repeats");
++      const target = resolve(root, native.suggestedRequestPath);
++      (deps.mkdir ?? nodeFs.mkdirSync)(dirname(target), { recursive: true });
++      (deps.writeFile ?? nodeFs.writeFileSync)(target, `${JSON.stringify(native.request, null, 2)}\n`, "utf8");
++      spawn.push({ entryId: file.entryId, tool: "invoke_subagent", requestPath: native.suggestedRequestPath, prepareCommand: [process.execPath, join(HERE, "antigravity-native-dispatch-prepare.mjs"), "prepare", "--root", root, "--request", native.suggestedRequestPath] });
++    } else {
++      spawn.push({ entryId: file.entryId, tool: "spawn_agent", agent_type: options.agentType, fork_turns: "none", briefing: file.path, placeholders: file.placeholders });
++    }
++  }
++  const requestTarget = resolve(root, next.requestPath);
++  const request = JSON.parse(String((deps.readFile ?? nodeFs.readFileSync)(requestTarget, "utf8")));
++  const defaults = next.codexCriticLaunch?.admitRequestDefaults ?? null;
++  const sessionId = [defaults?.sessionId, `${options.sessionLabel ?? "critic"}-${String(request.packetId).slice(0, 8)}`].find((candidate) => typeof candidate === "string" && SAFE_ID.test(candidate));
++  setIfOpen(request, "sessionId", sessionId);
++  setIfOpen(request, "verdictPath", defaults?.verdictPath ?? `${folderPath}/verdict.json`);
++  setIfOpen(request, "event", null);
++  const route = { routeId: options.routeId ?? defaults?.route?.routeId, runner, adapter: options.adapter ?? defaults?.route?.adapter, provider: options.provider ?? defaults?.route?.provider, modelTier: options.modelId, effortTier: options.effort };
++  for (const [key, value] of Object.entries(route)) setIfOpen(request.route, key, value);
++  (deps.writeFile ?? nodeFs.writeFileSync)(requestTarget, `${JSON.stringify(request, null, 2)}\n`, "utf8");
++  const state = { schema: CRITIC_ROUND_SCHEMA, packetId: request.packetId, requestPath: next.requestPath, briefings: next.briefings.map(({ path }) => path), runner, createdAt: earlier(folder)?.createdAt ?? new Date().toISOString() };
++  writeRoundState(root, folder, state, { fs });
++  const admit = (deps.admitCli ?? runSessionCriticFinalizerCli)(["admit", "--root", root, "--request", next.requestPath]);
++  let admission;
++  if (admit.exitCode === 0 && ["admitted", "already-admitted"].includes(admit.output?.status)) admission = admit.output.status;
++  else {
++    const mapped = admitOutcome({ code: admit.output?.code, message: String(admit.output?.detail ?? "").replace(CODE_PREFIX, "") }, state);
++    if (mapped.status !== "already-admitted") {
++      return refuse(host, "admit", "prepare", String(admit.output?.code ?? "SCF-INTERNAL"), String(admit.output?.detail ?? "the admission returned no usable result").slice(0, 1500),
++        `fix the cause the code names (the request stays at ${next.requestPath}) and run the identical command again: it reuses this round's packet id. If the round was already finalized, run the close command: it answers with the recorded outcome`);
++    }
++    admission = "already-admitted";
++  }
++  const herePosix = HERE.replace(/\\/gu, "/");
++  return host.outcome(VERB, "ready", { packetId: state.packetId, candidate: prepared.candidate, admission, folder, ...(prepared.previousRequest === undefined ? {} : { previousRequest: prepared.previousRequest }),
++    next: { spawn, ...(next.splitPath === undefined ? {} : { splitPath: next.splitPath }),
++      close: `node ${herePosix}/prepare-dispatch.mjs ${VERB} close --root ${root} --folder ${folder}${runner === "codex" ? " [--message-file <the Critic's saved final message>] [--allow-caller-authored-fallback]" : ""}`,
++      note: "spawn one fresh Critic per entry, hand over only the printed arguments, then run close" } });
++}
++
++const finished = (host, state, commitPaths, extra = {}) => host.outcome(VERB, "ready", { packetId: state.packetId, finalized: true, commitPaths,
++  next: { commit: "these paths are never committed by this verb: commit exactly commitPaths in one evidence-only commit BEFORE the next correction commit (git add -f -- <paths> when one is ignored)" }, ...extra });
++
++export function closeCriticRound(options, deps, host) {
++  const root = options.root;
++  if (typeof options.folder !== "string" || options.folder === "") return argumentRefusal(host, "close", "--folder is required: the folder name the prepare step printed");
++  let state;
++  try { state = readRoundState(root, options.folder, { fs: fsOf(deps) }); } catch (error) { return refuse(host, "round", "close", String(error?.code ?? "CRR-ROUND-INVALID"), String(error?.message ?? error), "prepare the round again"); }
++  if (state === null) return refuse(host, "round", "close", "PREP-ROUND-MISSING", `no round was prepared in ${options.folder}`, "run the prepare step first; it prints the close command with its folder");
++  if (options.messageFile !== undefined && state.runner !== "codex") return argumentRefusal(host, "close", "--message-file belongs to the no-record Codex route only; this round's Critic returns through its stop, which keeps the verdict");
++  // A finished round answers with what it recorded (exit 0); the finalizer would refuse the replay.
++  const recorded = (deps.recordedOutcome ?? recordedRoundOutcome)({ root, packetId: state.packetId });
++  if (recorded?.status === "recorded") return finished(host, state, [recorded.manifestPath, recorded.lineagePath]);
++  if (recorded?.status === "consumed-unregistered") return refuse(host, "lineage", "close", "PREP-ROUND-LINEAGE-OPEN", "this round was finalized but its lineage is not registered yet", `register-feature-package.mjs --root ${root} --add-review-lineage --packet ${state.packetId}, then commit the paths it prints`);
++  const collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeCli });
++  if (!collected.ok) return refuse(host, "collect", "close", collected.code, collected.message, "fix the named cause and run the identical close command again; nothing was written");
++  const fs = fsOf(deps);
++  let verdictPath;
++  try { verdictPath = JSON.parse(String(fs.readFileSync(resolve(root, state.requestPath), "utf8"))).verdictPath; } catch { verdictPath = null; }
++  const inside = typeof verdictPath === "string" && verdictPath !== "" ? relative(resolve(root), resolve(root, verdictPath)) : "";
++  if (inside === "" || inside.startsWith("..") || /^[A-Za-z]:|^[\\/]/u.test(verdictPath)) return refuse(host, "request", "close", "PREP-ROUND-REQUEST", `the request file ${state.requestPath} names no repository-relative verdictPath`, "run the prepare step again");
++  fs.mkdirSync(dirname(resolve(root, verdictPath)), { recursive: true });
++  fs.writeFileSync(resolve(root, verdictPath), `${JSON.stringify(collected.verdict, null, 2)}\n`, "utf8");
++  const result = (deps.finalizeCli ?? runSessionCriticFinalizerCli)(["finalize", "--root", root, "--request", state.requestPath, ...(options.allowCallerAuthoredFallback === true ? ["--allow-caller-authored-fallback"] : []), ...(options.stage === true ? ["--stage"] : [])]);
++  const output = result.output ?? {};
++  if (result.exitCode !== 0 || output.status !== "completed") {
++    return host.stopped(VERB, "finalize", { code: String(output.code ?? "SCF-INTERNAL"), reason: String(output.detail ?? `finalize returned status ${output.status ?? "none"}`).slice(0, 1500),
++      repair: "fix the cause the code names and run the identical close command again; a round that was already finalized is answered with its recorded outcome" }, "SCF-INTERNAL", output.recordedLineage === undefined ? {} : { recordedLineage: output.recordedLineage });
++  }
++  const lineage = output.lineage ?? null;
++  return finished(host, state, [...(Array.isArray(output.paths) ? output.paths : []), ...(Array.isArray(lineage?.commitPaths) ? lineage.commitPaths : [])],
++    { origin: collected.origin, callerAuthored: collected.callerAuthored, lineage, ...(output.staged === undefined ? {} : { staged: output.staged }), ...(output.stageRefused === undefined ? {} : { stageRefused: output.stageRefused }) });
++}
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index 4536526dd..ab7a1eb3a 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -23,6 +23,7 @@ import { deriveCriticDeltaTargets } from "../lib/critic-delta-targets.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { buildDesignReviewBriefing } from "../lib/design-review-briefing.mjs";
+ import { BRIEFING_PACKAGE_FIELDS_HELP, briefingPackageSkeleton } from "../lib/dispatch-briefing-build.mjs";
++import { closeCriticRound, prepareCriticRound } from "./critic-round-cli.mjs";
+ 
+ export const DISPATCH_PREPARATION_SCHEMA = "pipeline.dispatch-preparation.v1";
+ const HERE = dirname(fileURLToPath(import.meta.url));
+@@ -39,6 +40,9 @@ export const PREPARE_DISPATCH_HELP = `Usage:
+   node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--package <package.json>]... [--out scratch/<briefing>.md] [--no-goldfish-running]
+   node <plugin-root>/scripts/prepare-dispatch.mjs critic --root <root> --spec <path> --base <ref> --candidate <full commit id> [--guardrail <path>]... [--evidence <path>]...
+        [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--correction-input-bindings <file>] [--registration-commit <full commit id>] [--successor-of <feature-id>] [--model-id <concrete model id>] [--label <name> -- <check command> <args>]
++  node <plugin-root>/scripts/prepare-dispatch.mjs critic-round prepare --root <root> --spec <path> --base <ref> --candidate <full commit id> --model-id <id> --effort <effort>
++       [--route-id <id> --adapter <id> --provider <id> | --agent-type <type> on Codex] [--session-label <label>] [other critic flags, --label <name> -- <check command>]
++  node <plugin-root>/scripts/prepare-dispatch.mjs critic-round close --root <root> --folder <folder> [--message-file <path>] [--allow-caller-authored-fallback] [--stage]
+   node <plugin-root>/scripts/prepare-dispatch.mjs critic-fill --root <root> --briefing <path> --fill NAME=value [--fill NAME=value]...
+   node <plugin-root>/scripts/prepare-dispatch.mjs critic-pointer --root <root> --briefing <final path>
+   node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <root> --feature <id> --prd <path> --spec <path> [--companion <path>]... [--previous <receipt>] [--previous-commit <sha>] [--out scratch/<file>.md]
+@@ -62,6 +66,11 @@ critic: with --label, runs the check command as Critic diagnostic evidence under
+   --candidate must be the full commit id, because the evidence commit moves HEAD. The preflight derives the registration commit itself; pass --registration-commit only when it reports several candidates.
+   --successor-of <feature-id> names the DISCARDED predecessor of a feature whose registered manifest does not declare it (supersedes is null): the first full review may then start from the commit before the inherited implementation, a strict ancestor of the commit that first added the feature manifest. The predecessor must be recorded as discarded in the State and, when the manifest declares supersedes, must equal it. It is needed for the first round only; a later round recovers the predecessor from the retained course.
+   --model-id <id> applies to the Antigravity route only: it fills the model row of each printed next.agyNativeRequests[i].request (both prompt copies) with that concrete id (one token, never inherit); the other routes ignore it.
++critic-round prepare: the whole round preparation in one run. It reuses the critic preparation unchanged (its commit-required stop included, the rerun then names this verb), fills every briefing slot and every open
++  request value from its flags (the route and tier flags are required per runner; Codex takes its route defaults from the critic verb's next.codexCriticLaunch), admits the packet in process, records the round in
++  scratch/critic-briefing/<folder>/round.json (a re-run reuses its packet id, so nothing is admitted twice) and prints one spawn instruction per briefing entry plus the close command.
++critic-round close: collects the Critic's verdict (the verdict kept beside its Source return; --message-file only for a Codex round without one, then labelled caller-authored), writes it where the request names it and
++  finalizes through the finalizer; --allow-caller-authored-fallback stays the explicit opt-in and --stage stages exactly the printed paths. It prints the lineage commitPaths and never commits; a finished round answers with its recorded outcome.
+ critic-fill: the Claude route to hand a Critic its briefing as a verified pointer instead of retyping the ~12k-token file. --briefing is a draft the critic verb wrote
+   (scratch/critic-briefing/<folder>/critic[-<part>].briefing.md); every <FILL ...> slot needs one --fill NAME=value: MODEL_ID takes the concrete model id (one token, never
+   inherit) and EFFORT one of low, medium, high, xhigh, max. A value for no slot, an open slot, a value outside that vocabulary and a draft with a Codex slot are
+@@ -83,13 +92,15 @@ function usageRepair(verb) {
+ }
+ 
+ const TEMPLATE_SCHEMA = "pipeline.prepare-dispatch-template.v1";
+-const REPEATED_FLAGS = { critic: { "--guardrail": ["<path>"], "--evidence": ["<path>"] }, "critic-fill": { "--fill": ["<NAME=value>"] }, "design-review": { "--companion": ["<path>"] }, goldfish: { "--package": ["<package.json>"] } };
+-/** C68 D5 (A1): the JSON skeleton of one verb's input, without running anything. goldfish: the package file; every other verb: its flags with their value slots. */
+-function printTemplate(verb) {
+-  const flags = Object.fromEntries(Object.entries(SINGLE_FLAGS[verb]).map(([flag, key]) => [flag, `<${key}>`]));
+-  const skeleton = verb === "goldfish" ? briefingPackageSkeleton() : { ...flags, ...(REPEATED_FLAGS[verb] ?? {}) };
++const CRITIC_REPEATED_FLAGS = { "--guardrail": ["<path>"], "--evidence": ["<path>"] };
++const REPEATED_FLAGS = { critic: CRITIC_REPEATED_FLAGS, "critic-round prepare": CRITIC_REPEATED_FLAGS, "critic-fill": { "--fill": ["<NAME=value>"] }, "design-review": { "--companion": ["<path>"] }, goldfish: { "--package": ["<package.json>"] } };
++/** C68 D5 (A1): the JSON skeleton of one verb's input, without running anything. goldfish: the package file; every other verb: its flags with their value slots. `critic-round` names its sub-verb. */
++function printTemplate(verb, round = null) {
++  const key = round === null ? verb : `${verb} ${round}`;
++  const flags = Object.fromEntries(Object.entries(SINGLE_FLAGS[key]).map(([flag, name]) => [flag, `<${name}>`]));
++  const skeleton = verb === "goldfish" ? briefingPackageSkeleton() : { ...flags, ...(REPEATED_FLAGS[key] ?? {}) };
+   const lines = PREPARE_DISPATCH_HELP.split("\n");
+-  const at = lines.findIndex((line) => line.startsWith(`  node <plugin-root>/scripts/prepare-dispatch.mjs ${verb} `));
++  const at = lines.findIndex((line) => line.startsWith(`  node <plugin-root>/scripts/prepare-dispatch.mjs ${key} `));
+   return outcome(verb, "ready", { template: { schema: TEMPLATE_SCHEMA, kind: verb === "goldfish" ? "package-file" : "flags", skeleton, usage: at < 0 ? null : lines[at].trim(),
+     notes: verb === "goldfish" ? [BRIEFING_PACKAGE_FIELDS_HELP, "write the object to a file under scratch/ and pass it as --package"] : ["replace each <slot> with a value; a flag that holds a list is repeated once per entry"] } });
+ }
+@@ -250,12 +261,15 @@ export function prepareCriticDispatch(input, deps = {}) {
+     ...(priorCritic === null ? [] : ["--prior-critic", priorCritic]), ...(deltaRequest === null ? [] : ["--delta-request", deltaRequest]),
+     ...(correctionInputBindings === null ? [] : ["--correction-input-bindings", correctionInputBindings])]);
+   if (preflight.value?.status !== "packet-ready") return stopped(verb, "preflight", asReason(preflight), "PREP-PREFLIGHT-FAILED");
+-  const value = preflight.value;
++  let value = preflight.value;
+   // A current-artifact review scope prints no admit request; the preflight's own result then says what follows.
+   if (value.admitRequest === undefined) return outcome(verb, "ready", { preflight: value, next: { nextStep: value.nextStep ?? "the preflight returned packet-ready without an admit request; follow its result" } });
+   // The briefing is built before anything is written, so a refusal here leaves no half-prepared state behind.
+   const briefing = buildCriticBriefingFiles({ root, value, run, step, deps });
+   if (briefing.stop !== undefined) return stopped(verb, "briefing", briefing.stop, "PREP-BRIEFING-FAILED");
++  // C70-K: `critic-round prepare` hands the packet id its folder's round recorded (a re-run must not mint another); the fresh id is replaced wherever the printed result carries it.
++  const reusedPacketId = deps.reusePacketId?.(briefing.folder) ?? null;
++  if (typeof reusedPacketId === "string" && /^[a-f0-9]{32}$/u.test(reusedPacketId) && /^[a-f0-9]{32}$/u.test(String(value.admitRequest.packetId))) value = JSON.parse(JSON.stringify(value).replaceAll(value.admitRequest.packetId, reusedPacketId));
+   // C70-E (G4): on Antigravity, --model-id fills the model row of the printed request itself (the written briefing stays the draft the admit step lists). A bad id stops here, before anything is written.
+   const agyPrompts = new Map();
+   if (briefing.runner === "antigravity" && modelId !== null) {
+@@ -522,12 +536,15 @@ function criticArgv(input) {
+     ...((input.command ?? []).length === 0 ? [] : ["--", ...input.command])];
+ }
+ 
++const CRITIC_FLAGS = { "--root": "root", "--spec": "spec", "--base": "base", "--candidate": "candidate", "--task-id": "taskId", "--prior-critic": "priorCritic", "--delta-request": "deltaRequest", "--correction-input-bindings": "correctionInputBindings", "--registration-commit": "registrationCommit", "--successor-of": "successorOf", "--model-id": "modelId", "--label": "label" };
+ const SINGLE_FLAGS = { goldfish: { "--root": "root", "--package": "packagePath", "--out": "out" },
+   "critic-fill": { "--root": "root", "--briefing": "briefing" },
+   "critic-pointer": { "--root": "root", "--briefing": "briefing" },
+   "design-review": { "--root": "root", "--feature": "featureId", "--prd": "prdPath", "--spec": "specPath", "--previous": "previousPath", "--previous-commit": "previousCommit", "--ruleset-sha": "rulesetSha", "--model-id": "modelId", "--effort": "effort", "--out": "outPath" },
+   "reader-review": { "--root": "root", "--feature": "featureId", "--candidate": "candidate", "--previous-round": "previousRound", "--previous-commit": "previousCommit", "--checker": "checkerPath" },
+-  critic: { "--root": "root", "--spec": "spec", "--base": "base", "--candidate": "candidate", "--task-id": "taskId", "--prior-critic": "priorCritic", "--delta-request": "deltaRequest", "--correction-input-bindings": "correctionInputBindings", "--registration-commit": "registrationCommit", "--successor-of": "successorOf", "--model-id": "modelId", "--label": "label" } };
++  critic: CRITIC_FLAGS,
++  "critic-round prepare": { ...CRITIC_FLAGS, "--effort": "effort", "--session-label": "sessionLabel", "--agent-type": "agentType", "--route-id": "routeId", "--adapter": "adapter", "--provider": "provider" },
++  "critic-round close": { "--root": "root", "--folder": "folder", "--message-file": "messageFile" } };
+ 
+ function defaultDesignReviewRulesetSha(readFile = readFileSync) {
+   for (const rel of ["../.claude-plugin/plugin.json", "../.codex-plugin/plugin.json", "../.agents-plugin/plugin.json"]) {
+@@ -649,13 +666,20 @@ export function prepareReaderReviewDispatch(input, deps = {}) {
+ 
+ export function parsePrepareDispatchArgv(argv) {
+   const verb = argv[0];
+-  if (!["goldfish", "critic", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(verb)) return { error: `the verbs are goldfish, critic, critic-fill, critic-pointer, design-review and reader-review; got ${JSON.stringify(verb ?? null)}` };
++  if (!["goldfish", "critic", "critic-round", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(verb)) return { error: `the verbs are goldfish, critic, critic-round, critic-fill, critic-pointer, design-review and reader-review; got ${JSON.stringify(verb ?? null)}` };
++  // C70-K: `critic-round` takes its sub-verb as the second word; its flag table and its critic-style flags are the sub-verb's.
++  const round = verb === "critic-round" ? argv[1] : null;
++  if (verb === "critic-round" && !["prepare", "close"].includes(round)) return { error: `critic-round takes prepare or close; got ${JSON.stringify(round ?? null)}` };
++  const flagKey = round === null ? verb : `${verb} ${round}`;
++  const criticFlags = verb === "critic" || flagKey === "critic-round prepare";
+   const split = argv.indexOf("--");
+-  const flags = split < 0 ? argv.slice(1) : argv.slice(1, split);
+-  const options = { verb, guardrails: [], evidence: [], fills: [], companions: [], packages: [], command: split < 0 ? [] : argv.slice(split + 1) };
++  const flags = split < 0 ? argv.slice(round === null ? 1 : 2) : argv.slice(round === null ? 1 : 2, split);
++  const options = { verb, ...(round === null ? {} : { round }), guardrails: [], evidence: [], fills: [], companions: [], packages: [], command: split < 0 ? [] : argv.slice(split + 1) };
+   for (let index = 0; index < flags.length; index += 1) {
+     const flag = flags[index];
+     if (verb === "goldfish" && flag === "--no-goldfish-running") { options.noGoldfishRunning = true; continue; }
++    if (flagKey === "critic-round close" && flag === "--allow-caller-authored-fallback") { options.allowCallerAuthoredFallback = true; continue; }
++    if (flagKey === "critic-round close" && flag === "--stage") { options.stage = true; continue; }
+     if (flag === "--print-template") { options.printTemplate = true; continue; }
+     const value = flags[index + 1];
+     if (value === undefined || value.startsWith("--")) return { error: `${flag} needs a value` };
+@@ -663,12 +687,12 @@ export function parsePrepareDispatchArgv(argv) {
+     if (verb === "goldfish" && flag === "--package") {
+       if (options.packages.includes(value)) return { error: `--package ${value} was given twice` };
+       options.packages.push(value);
+-    } else if (verb === "critic" && flag === "--guardrail") options.guardrails.push(value);
+-    else if (verb === "critic" && flag === "--evidence") options.evidence.push(value);
++    } else if (criticFlags && flag === "--guardrail") options.guardrails.push(value);
++    else if (criticFlags && flag === "--evidence") options.evidence.push(value);
+     else if (verb === "critic-fill" && flag === "--fill") options.fills.push(value);
+     else if (verb === "design-review" && flag === "--companion") options.companions.push(value);
+     else {
+-      const key = SINGLE_FLAGS[verb][flag];
++      const key = SINGLE_FLAGS[flagKey][flag];
+       if (key === undefined) return { error: `unknown flag ${flag}` };
+       if (options[key] !== undefined) return { error: `${flag} was given twice` };
+       options[key] = value;
+@@ -681,10 +705,14 @@ export function parsePrepareDispatchArgv(argv) {
+   return { options: { ...options, root: resolve(options.root) } };
+ }
+ 
++/** What the critic-round verb body needs from this module (passed in, so that module imports nothing from here). */
++const ROUND_HOST = { prepareCriticDispatch, prepareCriticFill, stopped, outcome, usageRepair, criticArgv, SELF };
++
+ export function runPrepareDispatch(argv, deps = {}) {
+   const parsed = parsePrepareDispatchArgv(argv);
+-  if (parsed.error !== undefined) return stopped(["critic", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(argv[0]) ? argv[0] : "goldfish", "arguments", { code: "PREP-ARGUMENT", reason: parsed.error, repair: usageRepair(argv[0]) }, "PREP-ARGUMENT");
+-  if (parsed.options.printTemplate === true) return printTemplate(parsed.options.verb);
++  if (parsed.error !== undefined) return stopped(["critic", "critic-round", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(argv[0]) ? argv[0] : "goldfish", "arguments", { code: "PREP-ARGUMENT", reason: parsed.error, repair: usageRepair(argv[0] === "critic-round" ? `critic-round ${argv[1]}` : argv[0]) }, "PREP-ARGUMENT");
++  if (parsed.options.printTemplate === true) return printTemplate(parsed.options.verb, parsed.options.round ?? null);
++  if (parsed.options.verb === "critic-round") return (parsed.options.round === "prepare" ? prepareCriticRound : closeCriticRound)(parsed.options, deps, ROUND_HOST);
+   if (parsed.options.packages.length > 1) return prepareGoldfishBatch(parsed.options, deps);
+   if (parsed.options.verb === "critic-fill") return prepareCriticFill(parsed.options, deps);
+   if (parsed.options.verb === "critic-pointer") return prepareCriticPointer(parsed.options, deps);
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index 123456cc8..7fc2dd7a7 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -990,3 +990,218 @@ test("C68 D5 A1: every verb prints its JSON skeleton with --print-template (no -
+   }
+   assert.match(PREPARE_DISPATCH_HELP, /--print-template/u);
+ });
++
++// --- C70 K (design T4, criterion AC-264): one Critic round command per runner, `critic-round prepare` and `critic-round close`. ---
++const K_FOLDER = `scratch/critic-briefing/${PREV.slice(0, 12)}-${HEAD.slice(0, 12)}`;
++const K_REQUEST = "scratch/session-critic-finalization-request.json";
++const K_PLACEHOLDER = (path) => `<FILL ${path}: hint>`;
++const kPreflight = (packetId = PACKET) => ({ ...deltaSplitPreflight(), split: undefined,
++  admitRequest: { schema: "pipeline.session-critic-finalization-request.v2", taskId: "T-1", projectId: "p", sessionId: K_PLACEHOLDER("sessionId"), packetId, trigger: "T1",
++    route: Object.fromEntries(["routeId", "runner", "adapter", "provider", "modelTier", "effortTier"].map((key) => [key, K_PLACEHOLDER(`route.${key}`)])),
++    review: { base: PREV, candidate: HEAD, specPath: "specs/f/spec.md", guardrailPaths: [], evidencePaths: [], priorCriticEvidencePath: null },
++    verdictPath: K_PLACEHOLDER("verdictPath"), event: K_PLACEHOLDER("event") },
++  admitCommand: ["node", "${PIPELINE_PLUGIN_ROOT}/scripts/session-critic-finalizer.mjs", "admit"], nextStep: "write and admit" });
++/** An in-memory file system under ROOT: the verb reads and writes only through these injected functions. */
++function memoryFs() {
++  const files = new Map();
++  const key = (path) => String(path).replace(/\\/gu, "/");
++  return { files, exists: (path) => files.has(key(path)), mkdir: () => {}, writeFile: (path, text) => files.set(key(path), String(text)), rename: (from, to) => { files.set(key(to), files.get(key(from))); files.delete(key(from)); },
++    readFile: (path) => { if (!files.has(key(path))) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); return files.get(key(path)); },
++    at: (relative) => files.get(key(join(ROOT, ...relative.split("/")))) };
++}
++const K_BASE_FLAGS = ["--root", ROOT, "--spec", "specs/f/spec.md", "--base", PREV, "--candidate", HEAD, "--evidence", "specs/f/evidence/suite-2.json"];
++const K_ROUTE = ["--route-id", "session-critic", "--adapter", "session-functional-equivalent", "--provider", "anthropic"];
++const K_CLAUDE = ["--model-id", "claude-sonnet-5-5", "--effort", "max", "--session-label", "review", ...K_ROUTE];
++const K_ENV = { claude: { CLAUDECODE: "1" }, codex: { CODEX_THREAD_ID: "Thread_1" }, antigravity: { AI_AGENT: "antigravity" } };
++/** One `critic-round prepare` run over stubbed steps; `admit` answers the in-process admission and every call to it is recorded. */
++function kPrepare(extra, { runner = "claude", memory = memoryFs(), packets = [PACKET], admit = () => ({ exitCode: 0, output: { status: "admitted" } }) } = {}) {
++  const steps = stub({ "critic-dispatch-preflight.mjs": (count) => ok(kPreflight(packets[Math.min(count, packets.length) - 1])), "critic-correction-input-bindings.mjs derive": ok({ digestSha256: "9".repeat(64), path: BINDINGS_FILE }),
++    "git rev-list": { status: 0, stdout: `${MID}\n${HEAD}\n`, stderr: "" }, "git rev-parse": { status: 0, stdout: `${HEAD}\n`, stderr: "" } });
++  const admitted = [];
++  const result = runPrepareDispatch(["critic-round", "prepare", ...K_BASE_FLAGS, ...extra], { exists: memory.exists, mkdir: memory.mkdir, writeFile: memory.writeFile, rename: memory.rename, readFile: memory.readFile,
++    env: K_ENV[runner], runCommand: steps.runCommand, admitCli: (argv) => { admitted.push(argv); return admit(argv); } });
++  return { result, memory, steps, admitted, request: () => JSON.parse(memory.at(K_REQUEST)), round: () => JSON.parse(memory.at(`${K_FOLDER}/round.json`)) };
++}
++
++test("C70-K critic-round prepare on Claude: one run prepares, fills the request and the briefing, admits in process, writes the round file and prints the pointer prompt per entry", () => {
++  const { result, admitted, request, round, memory } = kPrepare(K_CLAUDE);
++  assert.equal(result.status, "ready", JSON.stringify(result.stop ?? result));
++  assert.equal(result.verb, "critic-round");
++  assert.equal(result.admission, "admitted");
++  assert.deepEqual(admitted, [["admit", "--root", ROOT, "--request", K_REQUEST]], "admitted once, in process, through the finalizer's own CLI");
++  const filled = request();
++  assert.match(filled.sessionId, /^review-[a-f0-9]{8}$/u);
++  assert.deepEqual(filled.route, { routeId: "session-critic", runner: "claude", adapter: "session-functional-equivalent", provider: "anthropic", modelTier: "claude-sonnet-5-5", effortTier: "max" });
++  assert.equal(filled.verdictPath, `${K_FOLDER}/verdict.json`);
++  assert.equal(filled.event, null);
++  assert.equal(filled.packetId, PACKET);
++  assert.deepEqual(round(), { schema: "pipeline.critic-round.v1", packetId: PACKET, requestPath: K_REQUEST, briefings: [`${K_FOLDER}/critic.briefing.md`], runner: "claude", createdAt: round().createdAt });
++  const final = memory.at(`${K_FOLDER}/critic.final.md`);
++  assert.ok(final.includes("claude-sonnet-5-5") && !final.includes("<FILL"), "the final briefing is filled");
++  assert.deepEqual(result.next.spawn.map((entry) => Object.keys(entry).sort()), [["entryId", "prompt", "subagent_type", "tool"]], "paths and arguments only: no verdict, claim or expectation");
++  assert.equal(result.next.spawn[0].tool, "Agent");
++  assert.equal(result.next.spawn[0].subagent_type, "pipeline-core:critic");
++  assert.match(result.next.spawn[0].prompt, /critic\.final\.md/u);
++  assert.match(result.next.close, /critic-round close --root .* --folder 111111111111-333333333333/u);
++});
++
++test("C70-K critic-round prepare keeps its argument contract: the route and model flags are required per runner, a bad value stops before any step, and the verb needs prepare or close", () => {
++  for (const [extra, runner, flag] of [[["--effort", "max", ...K_ROUTE], "claude", "--model-id"], [["--model-id", "m-1", ...K_ROUTE], "claude", "--effort"], [["--model-id", "m-1", "--effort", "max"], "claude", "--route-id"],
++    [["--model-id", "m-1", "--effort", "max", "--adapter", "x-adapter", "--provider", "google"], "antigravity", "--route-id"], [["--model-id", "m-1", "--effort", "max"], "codex", "--agent-type"],
++    [["--model-id", "m-1", "--effort", "max", "--agent-type", "root", ...K_ROUTE], "codex", "--agent-type"], [["--model-id", "m-1", "--effort", "max", ...K_ROUTE, "--session-label", "Bad Label"], "claude", "--session-label"]]) {
++    const { result, steps } = kPrepare(extra, { runner });
++    assert.equal(result.status, "stopped", `${flag}: ${JSON.stringify(result)}`);
++    assert.equal(result.stop.code, "PREP-ARGUMENT");
++    assert.ok(result.stop.reason.includes(flag), `${flag}: ${result.stop.reason}`);
++    assert.deepEqual(steps.calls, [], `${flag}: nothing ran`);
++  }
++  assert.equal(kPrepare(K_CLAUDE, { runner: "claude" }).result.status, "ready");
++  const unknown = runPrepareDispatch(["critic-round", "prepare", ...K_BASE_FLAGS, ...K_CLAUDE], { env: {}, runCommand: stub({}).runCommand });
++  assert.equal(unknown.stop.code, "PREP-ARGUMENT", "a runner the environment does not name cannot be guessed");
++  for (const argv of [["critic-round"], ["critic-round", "bogus", "--root", ROOT], ["critic-round", "--root", ROOT]]) assert.equal(runPrepareDispatch(argv, {}).stop.code, "PREP-ARGUMENT", argv.join(" "));
++  assert.equal(parsePrepareDispatchArgv(["critic-round", "prepare", ...K_BASE_FLAGS, "--session-label", "x-1", "--agent-type", "critic"]).options.agentType, "critic");
++});
++
++test("C70-K critic-round prepare is idempotent: a re-run reuses the recorded packet id and session id, keeps the round's creation time and answers an already admitted packet without a failure", () => {
++  const memory = memoryFs();
++  const first = kPrepare(K_CLAUDE, { memory });
++  assert.equal(first.result.status, "ready");
++  const sessionId = first.request().sessionId, createdAt = first.round().createdAt;
++  const other = "8".repeat(32);
++  const again = kPrepare(K_CLAUDE, { memory, packets: [other], admit: () => ({ exitCode: 0, output: { status: "already-admitted", replay: true } }) });
++  assert.equal(again.result.status, "ready", JSON.stringify(again.result.stop ?? null));
++  assert.equal(again.result.packetId, PACKET, "no fresh packet on a re-run");
++  assert.equal(again.request().packetId, PACKET);
++  assert.equal(again.request().sessionId, sessionId);
++  assert.equal(again.round().createdAt, createdAt);
++  assert.equal(again.result.admission, "already-admitted");
++  assert.equal(JSON.stringify(again.request()).includes(other), false, "the fresh id is nowhere in the request");
++  // the range was admitted under the round's own packet before: that refusal is a state with a next step, any other refusal stays a failure
++  const named = kPrepare(K_CLAUDE, { memory, admit: () => ({ exitCode: 2, output: { code: "SCF-RANGE-ALREADY-ADMITTED", detail: `SCF-RANGE-ALREADY-ADMITTED: packet ${PACKET} already reviewed this exact range; one full round per range` } }) });
++  assert.equal(named.result.status, "ready");
++  assert.equal(named.result.admission, "already-admitted");
++  assert.match(named.result.next.close, /critic-round close/u);
++  const refused = kPrepare(K_CLAUDE, { memory, admit: () => ({ exitCode: 2, output: { code: "SCF-REQUEST-PLACEHOLDER", detail: "SCF-REQUEST-PLACEHOLDER: unfilled placeholders: taskId" } }) });
++  assert.equal(refused.result.status, "stopped");
++  assert.deepEqual([refused.result.stop.step, refused.result.stop.code], ["admit", "SCF-REQUEST-PLACEHOLDER"]);
++  assert.match(refused.result.stop.reason, /taskId/u);
++  const other2 = kPrepare(K_CLAUDE, { memory, packets: [other], admit: () => ({ exitCode: 2, output: { code: "SCF-RANGE-ALREADY-ADMITTED", detail: `SCF-RANGE-ALREADY-ADMITTED: packet ${"a".repeat(32)} already reviewed this exact range` } }) });
++  assert.equal(other2.result.status, "stopped", "another packet's admission of the range is a refusal, not this round's state");
++});
++
++test("C70-K critic-round prepare reuses the existing critic preparation unchanged: its commit-required stop passes through and the rerun names critic-round prepare with every flag", () => {
++  const steps = stub({ "git log": { status: 0, stdout: "\n", stderr: "" }, "critic-diagnostic-evidence.mjs": ok({ path: "x" }), "register-feature-package.mjs": ok({ status: "registered", commitPaths: ["specs/f/manifest.json"] }),
++    "commit-pipeline-owned.mjs": no({ status: "refused", code: "CPO-FOREIGN-CHANGES" }) });
++  const result = runPrepareDispatch(["critic-round", "prepare", ...K_BASE_FLAGS, ...K_CLAUDE, "--label", "suite", "--", "node", "--test", "x.test.mjs"], { ...noFiles, env: K_ENV.claude, runCommand: steps.runCommand, admitCli: () => assert.fail("no admission before the evidence commit") });
++  assert.equal(result.status, "commit-required");
++  assert.equal(result.verb, "critic-round");
++  assert.deepEqual(result.rerun.argv.slice(1, 3), ["critic-round", "prepare"]);
++  for (const flag of ["--model-id", "--effort", "--session-label", "--route-id", "--adapter", "--provider"]) assert.ok(result.rerun.argv.includes(flag), `the rerun keeps ${flag}`);
++  assert.deepEqual(result.rerun.argv.slice(-4), ["--", "node", "--test", "x.test.mjs"]);
++});
++
++test("C70-K critic-round prepare on Codex: the route defaults come from the existing helper, the agent type is explicit, the open briefing slots stay named and no message is printed", () => {
++  const { result, request, admitted } = kPrepare(["--model-id", "gpt-5.5", "--effort", "high", "--agent-type", "critic"], { runner: "codex" });
++  assert.equal(result.status, "ready", JSON.stringify(result.stop ?? null));
++  assert.equal(admitted.length, 1);
++  assert.deepEqual(request().route, { routeId: "session-critic", runner: "codex", adapter: "session-functional-equivalent", provider: "openai", modelTier: "gpt-5.5", effortTier: "high" });
++  assert.equal(request().sessionId, "thread_1", "the Codex session id of the environment, as the helper sanitises it");
++  assert.equal(request().verdictPath, `${K_FOLDER}/verdict.json`);
++  assert.deepEqual(result.next.spawn.map((entry) => Object.keys(entry).sort()), [["agent_type", "briefing", "entryId", "fork_turns", "placeholders", "tool"]]);
++  assert.deepEqual([result.next.spawn[0].tool, result.next.spawn[0].agent_type, result.next.spawn[0].fork_turns], ["spawn_agent", "critic", "none"]);
++  assert.deepEqual(result.next.spawn[0].placeholders, ["MODEL_ID", "EFFORT", "T1_ASSURANCE"]);
++});
++
++test("C70-K critic-round prepare on Antigravity: the model row of the native request is filled, the request file is written for the prepare step and printed as the spawn instruction", () => {
++  const { result, request, memory } = kPrepare(["--model-id", "gemini-4-argon", "--effort", "high", "--route-id", "session-critic", "--adapter", "session-functional-equivalent", "--provider", "google"], { runner: "antigravity" });
++  assert.equal(result.status, "ready", JSON.stringify(result.stop ?? null));
++  assert.equal(request().route.runner, "antigravity");
++  const [entry] = result.next.spawn;
++  assert.deepEqual(Object.keys(entry).sort(), ["entryId", "prepareCommand", "requestPath", "tool"]);
++  assert.equal(entry.tool, "invoke_subagent");
++  assert.equal(entry.requestPath, `${K_FOLDER}/critic.agy-request.json`);
++  const written = JSON.parse(memory.at(entry.requestPath));
++  assert.match(written.Prompt, /^model: gemini-4-argon$/mu);
++  assert.equal(written.packets[0].prompt, written.Prompt);
++  assert.deepEqual(entry.prepareCommand.slice(2), ["prepare", "--root", ROOT, "--request", entry.requestPath]);
++  assert.match(entry.prepareCommand[1], /antigravity-native-dispatch-prepare\.mjs$/u);
++});
++
++/** A real temporary Git repository holding one round, so close runs the real collect over the real Git directory. */
++function kClose({ runner = "codex", verdict = { findings: [], deliberately_not_flagged: ["x"], trajectory_verdict: "consistent", trajectory_evidence: "e", briefing_violations: [], pass: true } } = {}) {
++  const root = mkdtempSync(join(tmpdir(), "critic-round-close-"));
++  assert.equal(spawnSync("git", ["init", "-q"], { cwd: root }).status, 0);
++  mkdirSync(join(root, "scratch", "critic-briefing", "f1"), { recursive: true });
++  const round = { schema: "pipeline.critic-round.v1", packetId: PACKET, requestPath: K_REQUEST, briefings: ["scratch/critic-briefing/f1/critic.briefing.md"], runner, createdAt: "2026-11-28T00:00:00.000Z" };
++  writeFileSync(join(root, "scratch", "critic-briefing", "f1", "round.json"), `${JSON.stringify(round)}\n`);
++  writeFileSync(join(root, K_REQUEST), `${JSON.stringify({ packetId: PACKET, verdictPath: "scratch/critic-briefing/f1/verdict.json" })}\n`);
++  writeFileSync(join(root, "scratch", "message.txt"),`done\n\`\`\`json\n${JSON.stringify(verdict)}\n\`\`\`\n`);
++  const finalized = [];
++  const run = (extra, over = {}) => runPrepareDispatch(["critic-round", "close", "--root", root, "--folder", "f1", ...extra], { finalizeCli: (argv) => { finalized.push(argv); return { exitCode: 0, output: { status: "completed", packetId: PACKET, paths: [], lineage: { status: "written", commitPaths: ["specs/f/manifest.json", "specs/f/evidence/critic-lineage.json"], commitMessageHint: "chore: lineage" } } }; }, recordedOutcome: () => null, ...over });
++  return { root, run, finalized, verdictFile: () => readFileSync(join(root, "scratch", "critic-briefing", "f1", "verdict.json"), "utf8"), cleanup: () => rmSync(root, { recursive: true, force: true }), verdict };
++}
++
++test("C70-K critic-round close on the no-record Codex route: collects the saved message, writes the verdict file, finalizes through the finalizer CLI with the explicit opt-in and prints the lineage paths without committing", () => {
++  const k = kClose();
++  try {
++    const result = k.run(["--message-file", "scratch/message.txt", "--allow-caller-authored-fallback", "--stage"]);
++    assert.equal(result.status, "ready", JSON.stringify(result.stop ?? null));
++    assert.deepEqual(k.finalized, [["finalize", "--root", k.root, "--request", K_REQUEST, "--allow-caller-authored-fallback", "--stage"]], "the opt-in is the sixth token and --stage the last");
++    assert.deepEqual(JSON.parse(k.verdictFile()), k.verdict);
++    assert.deepEqual([result.origin, result.callerAuthored], ["message-file", true]);
++    assert.deepEqual(result.commitPaths, ["specs/f/manifest.json", "specs/f/evidence/critic-lineage.json"]);
++    assert.match(result.next.commit, /never committed by this verb/u);
++    // the opt-in and the staging are explicit: without them neither token reaches the finalizer
++    k.finalized.length = 0;
++    k.run(["--message-file", "scratch/message.txt"]);
++    assert.deepEqual(k.finalized, [["finalize", "--root", k.root, "--request", K_REQUEST]]);
++  } finally { k.cleanup(); }
++});
++
++test("C70-K critic-round close stops with the collect refusal's own code before anything is written or finalized, and only a no-record Codex round takes a message file", () => {
++  const k = kClose();
++  try {
++    const noRecord = k.run([]);
++    assert.deepEqual([noRecord.status, noRecord.stop.step, noRecord.stop.code], ["stopped", "collect", "CRR-NO-RECORD"]);
++    writeFileSync(join(k.root, "scratch", "empty.txt"), "no verdict here\n");
++    assert.equal(k.run(["--message-file", "scratch/empty.txt"]).stop.code, "CRR-MESSAGE-NO-VERDICT");
++    assert.deepEqual(k.finalized, [], "no finalize after a refused collect");
++    assert.throws(() => k.verdictFile(), /ENOENT/u, "no verdict file after a refused collect");
++    const noRound = runPrepareDispatch(["critic-round", "close", "--root", k.root, "--folder", "zz"], {});
++    assert.deepEqual([noRound.status, noRound.stop.code], ["stopped", "PREP-ROUND-MISSING"]);
++    assert.equal(runPrepareDispatch(["critic-round", "close", "--root", k.root], {}).stop.code, "PREP-ARGUMENT", "--folder is required");
++  } finally { k.cleanup(); }
++  const claude = kClose({ runner: "claude" });
++  try {
++    const refused = claude.run(["--message-file", "scratch/message.txt"]);
++    assert.deepEqual([refused.status, refused.stop.code], ["stopped", "PREP-ARGUMENT"]);
++    assert.match(refused.stop.reason, /Codex/u);
++  } finally { claude.cleanup(); }
++});
++
++test("C70-K critic-round close answers a finished round with its recorded outcome at exit 0 and keeps the finalizer's refusal as it is", () => {
++  const k = kClose();
++  try {
++    const done = k.run(["--message-file", "scratch/message.txt"], { recordedOutcome: () => ({ status: "recorded", lineagePath: "specs/f/evidence/critic-lineage.json", manifestPath: "specs/f/manifest.json" }) });
++    assert.equal(done.status, "ready");
++    assert.equal(done.finalized, true);
++    assert.deepEqual(done.commitPaths, ["specs/f/manifest.json", "specs/f/evidence/critic-lineage.json"]);
++    assert.deepEqual(k.finalized, [], "a finished round is not finalized again");
++    const lineageOpen = k.run([], { recordedOutcome: () => ({ status: "consumed-unregistered" }) });
++    assert.equal(lineageOpen.stop.code, "PREP-ROUND-LINEAGE-OPEN");
++    const refused = k.run(["--message-file", "scratch/message.txt"], { finalizeCli: () => ({ exitCode: 2, output: { status: "rejected", code: "SCF-ORIGIN-GATE", detail: "SCF-ORIGIN-GATE: caller-authored fallback needs the opt-in" } }) });
++    assert.deepEqual([refused.status, refused.stop.step, refused.stop.code], ["stopped", "finalize", "SCF-ORIGIN-GATE"]);
++    assert.match(refused.stop.reason, /opt-in/u);
++  } finally { k.cleanup(); }
++});
++
++test("C70-K the verbs are in the help and the argument parser: usage lines for prepare and close, and a skeleton per verb", () => {
++  for (const usage of ["critic-round prepare --root", "critic-round close --root"]) assert.ok(PREPARE_DISPATCH_HELP.includes(`prepare-dispatch.mjs ${usage}`), usage);
++  const prepare = runPrepareDispatch(["critic-round", "prepare", "--print-template"], {}).template.skeleton;
++  for (const flag of ["--root", "--spec", "--base", "--candidate", "--model-id", "--effort", "--session-label", "--agent-type", "--route-id", "--adapter", "--provider"]) assert.ok(flag in prepare, `the prepare skeleton names ${flag}`);
++  const close = runPrepareDispatch(["critic-round", "close", "--print-template"], {}).template.skeleton;
++  for (const flag of ["--root", "--folder", "--message-file"]) assert.ok(flag in close, `the close skeleton names ${flag}`);
++  const repair = runPrepareDispatch(["critic-round", "close", "--root"], {}).stop.repair;
++  assert.match(repair, /critic-round close --root/u);
++  assert.ok(bytes(repair) < REPAIR_LIMIT);
++});
+diff --git a/plugins/pipeline-core/skills/critic-review/SKILL.md b/plugins/pipeline-core/skills/critic-review/SKILL.md
+index 4388fe8b5..e23fe51fa 100644
+--- a/plugins/pipeline-core/skills/critic-review/SKILL.md
++++ b/plugins/pipeline-core/skills/critic-review/SKILL.md
+@@ -49,6 +49,8 @@ binds that evidence to the session packet instead.
+ 
+ **Reference:** the briefing hand-over (`prepare-dispatch.mjs critic`, `critic-fill`) moved to `references/coordinator-course.md` section B; Coordinator, load it when handing the briefing over.
+ 
++**Reference:** the two-command round route (`prepare-dispatch.mjs critic-round prepare` and `critic-round close`, the same on every runner) is `references/coordinator-course.md` section G; Coordinator, load it before the first dispatch.
++
+ The canonical before/after commands are:
+ 
+ ```bash
+diff --git a/plugins/pipeline-core/skills/critic-review/references/coordinator-course.md b/plugins/pipeline-core/skills/critic-review/references/coordinator-course.md
+index c42d8f708..fccad4297 100644
+--- a/plugins/pipeline-core/skills/critic-review/references/coordinator-course.md
++++ b/plugins/pipeline-core/skills/critic-review/references/coordinator-course.md
+@@ -166,3 +166,22 @@ Generic `admit` and `finalize` use `pipeline.session-critic-finalization-request
+ After an actual consumed non-PASS full review, the Coordinator creates one fresh Correction Goldfish task for the whole frozen batch. It owns the coherent findings, tests, fixes and targeted checks, then remains in that same task and context for subsequent correction-diff findings through genuine PASS or an explicit PO decision. Register each correction against the original source-issued batch reference and immediately preceding consumed review receipt. The source derives actual changed paths and correction commits and reuses its impact, invariant and executed-diagnostic predicates. Caller-supplied parent or PASS flags, fake receipt JSON, widened ranges, and missing or failed diagnostics grant nothing. Correction reviews are delta-only; a second full review or a new correction identity to reset the budget is refused.
+ 
+ Registration, immutable review-unit membership, origin/logical indexes, shared round accounting (one full round, then diff rounds with no count limit) and exclusive launch slots live in the canonical private Git-common-dir packet store. Read-only inspection never creates empty history or refunds a reservation. Existing in-flight generic packets require a demonstrably complete adoption; do not silently register a fresh budget. This is Source enforcement of Coordinator-declared membership, not universal host enforcement or proof of semantic coherence. Do not claim the operating policy is enforced until the admitted source/runtime contract is verified.
++
++## G. The one-command round route (added in C70, not moved text)
++
++A Critic round is two commands on every runner; they replace the separate preparation, hand-filling of the request, `admit`, briefing fill, `finalize` and verdict-file steps of sections B and C (those commands stay the fallback):
++
++```bash
++node "${PIPELINE_PLUGIN_ROOT}/scripts/prepare-dispatch.mjs" critic-round prepare --root "$PWD" --spec <spec> --base <ref> --candidate <full commit id> --model-id <concrete model id> --effort <effort> [the other critic flags]
++node "${PIPELINE_PLUGIN_ROOT}/scripts/prepare-dispatch.mjs" critic-round close --root "$PWD" --folder <folder the prepare step printed>
++```
++
++`prepare` runs the `critic` preparation unchanged, so its `commit-required` stop stays: commit exactly the printed paths, then run the printed rerun (it names `critic-round prepare` with every flag). It then fills every briefing slot and every open request value from its flags, admits the packet in process, records the round in `scratch/critic-briefing/<folder>/round.json` and prints one spawn instruction per briefing entry (a split round has one per part). A re-run reuses the recorded packet id and admits nothing twice. Per runner:
++
++- **Claude:** `--route-id`, `--adapter` and `--provider` are required beside `--model-id` and `--effort`. The spawn instruction is the pointer prompt of one direct `pipeline-core:critic` Agent call, passed alone and unchanged.
++- **Antigravity:** the same four flags. The printed native request (model row filled) is written to its request path; run the printed `antigravity-native-dispatch-prepare.mjs prepare` command on it and pass the returned invocation to `invoke_subagent`.
++- **Codex:** `--agent-type` (`critic`, `critic-high-risk` or `default`) replaces the three route flags, whose values come from the preparation's own Codex defaults. The three briefing slots (`MODEL_ID`, `EFFORT`, `T1_ASSURANCE`) are still replaced by hand in the printed briefing file before the `spawn_agent` call; the fill function does not fill the Codex lane slot.
++
++`close` collects the verdict (the one kept beside the Critic's Source return; a split round through the packet-form merge), writes it where the request names it and runs `finalize`; a Codex round whose Critic left no Source return takes `--message-file <the saved final message>` and then needs the explicit `--allow-caller-authored-fallback` (the verdict is labelled caller-authored, so the feature close at rigor 1 or higher, or at high risk, refuses it until the PO acknowledgement named in `SKILL.md` is recorded). It prints the lineage `commitPaths` and never commits; `--stage` stages exactly those paths. A finished round answers with its recorded outcome at exit 0.
++
++The `ruleset-sha` of a session Critic packet is the candidate commit the packet binds, not the plugin version.
