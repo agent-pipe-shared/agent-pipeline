@@ -22,6 +22,7 @@ import {
   scopesOverlap,
   validateSliceQueue,
 } from "./slice-queue.mjs";
+import * as queueLib from "./slice-queue.mjs";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
 
 const NOW = Date.parse("2026-10-05T12:00:00.000Z");
@@ -751,7 +752,58 @@ check("D75 cancel class: readyAndLive reports the class of a cancelled slice, `u
   assert.equal(result.counts.cancelled, 2);
 });
 
-assert.equal(cases.length, 40,"the complete slice-queue corpus must be registered before execution begins");
+// C68 D17: the serial depth of a queue is the longest dependsOn chain over non-terminal slices; the library only WARNS about it
+// (SQ-SERIAL-DEPTH), the `add` verb of the CLI is the one place that refuses.
+const chain = (...ids) => ids.map((id, index) => slice(id, [`lib/${id.toLowerCase()}.mjs`], index === 0 ? {} : { dependsOn: [ids[index - 1]] }));
+check("SQ-SERIAL-DEPTH: a chain over the cap is a WARNING naming the chain and never an error; the cap, terminal slices and an option decide", () => {
+  assert.equal(queueLib.DEFAULT_MAX_SERIAL_DEPTH, 3);
+  const three = validate(chain("A", "B", "C"));
+  assert.equal(three.ok, true);
+  assert.equal(codes(three.warnings).includes("SQ-SERIAL-DEPTH"), false, "depth 3 is at the cap");
+  const four = validate(chain("A", "B", "C", "D"));
+  assert.equal(four.ok, true, JSON.stringify(four.errors));
+  const warning = four.warnings.find((entry) => entry.code === "SQ-SERIAL-DEPTH");
+  assert.ok(warning, JSON.stringify(four.warnings));
+  assert.equal(warning.serialDepth, 4);
+  assert.deepEqual(warning.criticalPath, ["A", "B", "C", "D"]);
+  assert.match(warning.message, /A -> B -> C -> D/u);
+  assert.match(warning.message, /bundl/iu, "the first repair is bundling slices that share a file");
+  assert.equal(codes(validate(chain("A", "B", "C", "D"), {}, { ...LINUX, maxSerialDepth: 4 }).warnings).includes("SQ-SERIAL-DEPTH"), false, "an explicit cap raises the threshold");
+  const terminal = validateSliceQueue(queue(chain("A", "B", "C", "D")), { ...LINUX, terminalIds: ["A"] });
+  assert.equal(codes(terminal.warnings).includes("SQ-SERIAL-DEPTH"), false, "a done slice no longer counts");
+  const cancelled = validate([slice("A", ["lib/a.mjs"], { state: "cancelled", holdReason: "x", cancelClass: "superseded" }), ...chain("B", "C", "D"), slice("E", ["lib/e.mjs"], { dependsOn: ["D"] })]);
+  assert.equal(cancelled.ok, true, JSON.stringify(cancelled.errors));
+  assert.equal(cancelled.warnings.find((entry) => entry.code === "SQ-SERIAL-DEPTH")?.serialDepth, 4);
+  // a queue read by readyAndLive carries the same warning and stays usable
+  const read = readyAndLive({ queue: queue(chain("A", "B", "C", "D")), now: NOW }, LINUX);
+  assert.equal(read.valid, true);
+  assert.equal(codes(read.warnings).includes("SQ-SERIAL-DEPTH"), true);
+});
+
+check("sliceSerialDepth: longest chain in slices, deterministic tie-break, terminal slices skipped, a cycle or unknown dependency never loops or throws", () => {
+  const depth = queueLib.sliceSerialDepth;
+  assert.deepEqual(depth([]), { depth: 0, criticalPath: [] });
+  assert.deepEqual(depth([{ id: "a", dependsOn: [] }, { id: "b", dependsOn: [] }]), { depth: 1, criticalPath: ["a"] });
+  const diamond = [{ id: "top", dependsOn: ["right", "left"] }, { id: "left", dependsOn: ["base"] }, { id: "right", dependsOn: ["base"] }, { id: "base", dependsOn: [] }];
+  assert.deepEqual(depth(diamond), { depth: 3, criticalPath: ["base", "left", "top"] }, "two equal chains: the lexicographically first one");
+  assert.deepEqual(depth([{ id: "a", dependsOn: [] }, { id: "b", dependsOn: ["a"], terminal: true }, { id: "c", dependsOn: ["b"] }]), { depth: 1, criticalPath: ["a"] }, "a terminal slice is neither counted nor a link");
+  assert.equal(depth([{ id: "a", dependsOn: ["b"] }, { id: "b", dependsOn: ["a"] }]).depth >= 1, true, "a cycle is the validator's error; the helper only has to terminate");
+  assert.equal(depth([{ id: "a", dependsOn: ["ghost"] }]).depth, 1);
+});
+
+check("SQ-OVERLAP and SQ-PROTECTED name bundling into one slice as the first repair and dependsOn as the second, codes unchanged", () => {
+  const overlap = validate([slice("A", ["lib/x.mjs"]), slice("B", ["lib/x.mjs"])]);
+  const hit = overlap.errors.find((entry) => entry.code === "SQ-OVERLAP");
+  assert.ok(hit, JSON.stringify(overlap.errors));
+  assert.match(hit.message, /un-ordered slices A and B overlap/u);
+  assert.ok(hit.message.search(/bundl/iu) !== -1 && hit.message.search(/bundl/iu) < hit.message.indexOf("dependsOn"), hit.message);
+  const guarded = validateSliceQueue(queue([slice("P", ["harness/verify-suites.json"]), slice("Q", ["templates/prompts/agent-obligations.md"])]), { ...LINUX, protectedPatterns: ["harness/verify-suites\\.json$", "templates/prompts/agent-obligations\\.md$"] });
+  const protectedHit = guarded.errors.find((entry) => entry.code === "SQ-PROTECTED");
+  assert.ok(protectedHit, JSON.stringify(guarded.errors));
+  assert.ok(protectedHit.message.search(/bundl/iu) !== -1 && protectedHit.message.search(/bundl/iu) < protectedHit.message.indexOf("dependsOn"), protectedHit.message);
+});
+
+assert.equal(cases.length, 43,"the complete slice-queue corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

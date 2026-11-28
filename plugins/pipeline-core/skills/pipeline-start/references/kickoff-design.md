@@ -279,11 +279,17 @@ standalone view; reload in the middle of adding; a second add after an error. As
 still holds the entry, not only that the text shows it. | named suite |`; a criterion no user sees is tagged `[not user-facing: <reason>]`. The Spec's plan
 is sliced vertical first: one thin
 end-to-end path for the most important journey, then widened journey by journey,
-never all of one horizontal layer before the next. Favor thorough, comprehensive coverage of the
-material input over brevity — a short initial goal is not a reason for a
-thin PRD/Spec. When the initial goal is short relative to that coverage
-list, treat the gap as a prompt to ask the user follow-up questions against
-it before drafting, not as license to write a thin PRD from the goal alone.
+never all of one horizontal layer before the next. Cover every material input
+completely. The depth follows the feature's complexity: once the module and
+criterion counts are known, run `node plugins/pipeline-core/scripts/design-size-budget.mjs
+--profile <feature|epic> --modules <n> --criteria <n>` and write to that budget;
+`present-plan` later prints the measured size against the same budget. A large
+domain (for example a banking CRM with many modules and criteria) gets a
+comprehensive PRD and Spec per phase, and a small feature gets a short one. Going
+over the budget is allowed when the reason is told to the PO. A short initial goal
+is not a reason for a thin PRD/Spec. When the initial goal is short relative to
+that coverage list, treat the gap as a prompt to ask the user follow-up questions
+against it before drafting, not as license to write a thin PRD from the goal alone.
 If the input describes an ordered user flow,
 state transition, branching, event handoff, or workflow,
 include a valid Mermaid flow/sequence/state diagram wherever it materially

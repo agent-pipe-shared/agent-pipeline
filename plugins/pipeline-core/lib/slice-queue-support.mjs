@@ -53,6 +53,48 @@ export function validRedProof(value) {
 
 export const DEFAULT_MAX_ATTEMPTS = 2;
 
+/** C68 D17: the serial depth a slice plan may reach before a human or the Elephant must say so (`add --max-serial-depth <n>` raises it, 1 to the limit). */
+export const DEFAULT_MAX_SERIAL_DEPTH = 3;
+export const MAX_SERIAL_DEPTH_LIMIT = 16;
+
+/**
+ * C68 D17: the serial depth of a slice plan = the longest `dependsOn` chain over the non-terminal slices, counted in slices, and one such chain
+ * (`criticalPath`, root first). Among equally long chains the lexicographically first list of ids wins (the planner's tie-break), so the answer
+ * is deterministic. `slices` are `{ id, dependsOn?, terminal? }`; a terminal slice is neither counted nor a link, an unknown dependency is ignored
+ * and a cycle (the validator's SQ-DEP-CYCLE error) only has to terminate. Pure.
+ */
+export function sliceSerialDepth(slices) {
+  const live = new Map(slices.filter((entry) => entry.terminal !== true).map((entry) => [entry.id, entry]));
+  const earlier = (left, right) => {
+    for (let index = 0; index < Math.min(left.length, right.length); index += 1) if (left[index] !== right[index]) return left[index] < right[index];
+    return false;
+  };
+  const better = (candidate, best) => candidate.length > best.length || (candidate.length === best.length && earlier(candidate, best));
+  const memo = new Map();
+  const visiting = new Set();
+  const chainTo = (id) => {
+    if (memo.has(id)) return memo.get(id);
+    if (visiting.has(id)) return [];
+    visiting.add(id);
+    let best = [];
+    for (const dependency of live.get(id).dependsOn ?? []) {
+      if (!live.has(dependency)) continue;
+      const candidate = chainTo(dependency);
+      if (better(candidate, best)) best = candidate;
+    }
+    visiting.delete(id);
+    const chain = [...best, id];
+    memo.set(id, chain);
+    return chain;
+  };
+  let criticalPath = [];
+  for (const id of [...live.keys()].sort()) {
+    const chain = chainTo(id);
+    if (better(chain, criticalPath)) criticalPath = chain;
+  }
+  return { depth: criticalPath.length, criticalPath };
+}
+
 /** Same value as fanout-ledger.mjs `DEFAULT_STALE_AFTER_MINUTES` (pinned by a test). */
 export const DEFAULT_STALE_AFTER_MINUTES = 20;
 

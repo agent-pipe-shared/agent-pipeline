@@ -4,9 +4,9 @@ import { readFileSync, statSync } from "node:fs";
 import { readGovernedItemIntegrationReadiness } from "./native-goldfish-host-state.mjs";
 import { validateItemDeliveryBriefing } from "./native-goldfish-host-return.mjs";
 import { isSafeTaskId, isTerminalOutcome } from "./dispatch-record.mjs";
-import { CANCEL_CLASSES, COMMIT_MODES, CONTROL_CHARS, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_KEYS, DEFAULT_MAX_ATTEMPTS, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, FEATURE, GLOB_CHARS, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ISO_UTC, ITEM_QUEUE_SCHEMA, LIMIT_KEYS, LOAD_CLASSES, MAX_QUEUE_BYTES, MAX_SCOPE_LENGTH, MINUTE_MS, SLICE_KEYS, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, TEST_LOOKING, TOP_KEYS, UNCLASSIFIED_CANCEL, bracketsClosed, checkCancelClass, classEnd, expandBraces, foldsCase, isLine, isObject, isSliceId, parseTime, resolveNow, toIdList, validRedProof } from "./slice-queue-support.mjs";
+import { CANCEL_CLASSES, COMMIT_MODES, CONTROL_CHARS, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_KEYS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, FEATURE, GLOB_CHARS, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ISO_UTC, ITEM_QUEUE_SCHEMA, LIMIT_KEYS, LOAD_CLASSES, MAX_QUEUE_BYTES, MAX_SCOPE_LENGTH, MINUTE_MS, SLICE_KEYS, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, TEST_LOOKING, TOP_KEYS, UNCLASSIFIED_CANCEL, bracketsClosed, checkCancelClass, classEnd, expandBraces, foldsCase, isLine, isObject, isSliceId, parseTime, resolveNow, toIdList, validRedProof, sliceSerialDepth } from "./slice-queue-support.mjs";
 
-export { CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMIT_MODES, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_MAX_ATTEMPTS, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ITEM_QUEUE_SCHEMA, LOAD_CLASSES, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, UNCLASSIFIED_CANCEL, checkCancelClass, validRedProof } from "./slice-queue-support.mjs";
+export { CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMIT_MODES, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ITEM_QUEUE_SCHEMA, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, UNCLASSIFIED_CANCEL, checkCancelClass, sliceSerialDepth, validRedProof } from "./slice-queue-support.mjs";
 
 function normalizeAlternative(alt) {
   if (alt.trim() === "") return { error: "scope has an empty alternative" };
@@ -297,7 +297,7 @@ export function protectedFlag(slice, options = {}) {
 
 /**
  * Validates a parsed queue (design 3.5). Options: `platform`, `terminalIds`,
- * `protectedPatterns`, `protectedPaths`, `sharedSurfaces`, `criticalPathPatterns`.
+ * `protectedPatterns`, `protectedPaths`, `sharedSurfaces`, `criticalPathPatterns`, `maxSerialDepth` (the SQ-SERIAL-DEPTH warning threshold, default 3).
  * Returns `{ ok, errors, warnings, queue }`; `queue` is the normalized form when `ok`.
  * Every error/warning is `{ code, message, sliceId?, slices?, ... }`.
  */
@@ -566,7 +566,7 @@ export function validateSliceQueue(input, options = {}) {
   for (const [a, b] of unorderedPairs(active)) {
     const hit = findOverlap(a.compiled, b.compiled);
     if (hit !== null) {
-      err("SQ-OVERLAP", `un-ordered slices ${a.id} and ${b.id} overlap (${hit.left} / ${hit.right}); order them with dependsOn or split the scope`, { slices: [a.id, b.id], scopes: [hit.left, hit.right] });
+      err("SQ-OVERLAP", `un-ordered slices ${a.id} and ${b.id} overlap (${hit.left} / ${hit.right}); bundle them into one slice (they write the same file), or order them with dependsOn when one really has to follow the other`, { slices: [a.id, b.id], scopes: [hit.left, hit.right] });
     } else if (!foldsCase(platform)) {
       const folded = findOverlap(a.compiledFolded, b.compiledFolded);
       if (folded !== null) warn("SQ-WARN-CASEFOLD", `slices ${a.id} and ${b.id} are disjoint here but collide where paths fold case (${folded.left} / ${folded.right})`, { slices: [a.id, b.id], scopes: [folded.left, folded.right] });
@@ -598,7 +598,7 @@ export function validateSliceQueue(input, options = {}) {
     entry.protectedMatches = flag.matches;
   }
   for (const [a, b] of unorderedPairs(active.filter((entry) => entry.protected))) {
-    err("SQ-PROTECTED", `protected slices ${a.id} and ${b.id} are un-ordered; bundle them into one package or sequence them with dependsOn`, { slices: [a.id, b.id] });
+    err("SQ-PROTECTED", `protected slices ${a.id} and ${b.id} are un-ordered; bundle them into one slice, or sequence them with dependsOn`, { slices: [a.id, b.id] });
   }
   // ---- SQ-COMMIT
   for (const [a, b] of unorderedPairs(active.filter((entry) => entry.commitMode === "self-commit"))) {
@@ -622,6 +622,12 @@ export function validateSliceQueue(input, options = {}) {
     if (!critics.some((critic) => ancestors.get(critic.id).has(entry.id))) {
       err("SQ-TIER", `slice ${entry.id} touches ${touched.canonical} (hook/guard/security/architecture) and needs a critic follow-up slice that depends on it`, { sliceId: entry.id, scope: touched.canonical });
     }
+  }
+  // ---- SQ-SERIAL-DEPTH (C68 D17): a WARNING only, so no live queue strands; `slice-queue.mjs add` is the one place that refuses a deeper queue
+  const serialCap = Number.isSafeInteger(options.maxSerialDepth) && options.maxSerialDepth >= 1 ? options.maxSerialDepth : DEFAULT_MAX_SERIAL_DEPTH;
+  const serial = sliceSerialDepth(entries);
+  if (serial.depth > serialCap) {
+    warn("SQ-SERIAL-DEPTH", `the queue runs ${serial.depth} slices one after the other (cap ${serialCap}): ${serial.criticalPath.join(" -> ")}; repair: bundle slices of this chain that write the same file into one slice, or, when the chain is a real provider-before-consumer order, raise the cap with add --max-serial-depth <n>`, { serialDepth: serial.depth, maxSerialDepth: serialCap, criticalPath: serial.criticalPath });
   }
   // ---- warnings (non-terminal slices only)
   for (const entry of active) {

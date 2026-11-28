@@ -1,0 +1,52 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: SUL-1.0
+/**
+ * C68 D18 (AC-191): the design size budget, read-only and advisory (lib/design-size-budget.mjs holds the formula and the provisional constants).
+ *
+ * Usage:
+ *   node design-size-budget.mjs --profile <feature|epic> --modules <n> --criteria <n> [--adrs <n>]
+ *       prints the word budget before any document exists (write the PRD and Spec to it);
+ *   node design-size-budget.mjs --root <dir> --prd <path> --spec <path> [--adr <path> ...] [--profile <feature|epic>]
+ *       measures the documents against the budget their own module and criterion counts give (profile defaults to feature).
+ * Output: one JSON line, schema pipeline.design-size-budget.v1. Exit 0 for every advisory result (over budget and "not measured" included), 2 for a usage error.
+ * Writes nothing and never refuses: the budget is a size to write to, not a gate.
+ */
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { DESIGN_SIZE_BUDGET_SCHEMA, designSizeBudget, measureDesignSize } from "../lib/design-size-budget.mjs";
+
+const usage = (message) => ({ exitCode: 2, report: { schema: DESIGN_SIZE_BUDGET_SCHEMA, ok: false, code: "DSB-USAGE", message } });
+const COUNT = /^(?:0|[1-9][0-9]{0,6})$/u;
+
+export function runDesignSizeBudget(argv = process.argv.slice(2)) {
+  const single = new Map(), adrPaths = [];
+  const allowed = new Set(["--root", "--prd", "--spec", "--adr", "--profile", "--modules", "--criteria", "--adrs"]);
+  for (let index = 0; index < argv.length; index += 2) {
+    const key = argv[index], value = argv[index + 1];
+    if (!allowed.has(key) || typeof value !== "string" || value === "" || value.startsWith("--")) return usage("expected --flag <value> pairs: --root --prd --spec --adr --profile --modules --criteria --adrs");
+    if (key === "--adr") adrPaths.push(value);
+    else if (single.has(key)) return usage(`${key} given twice`);
+    else single.set(key, value);
+  }
+  const measuring = single.has("--prd") || single.has("--spec") || adrPaths.length > 0;
+  if (measuring) {
+    if (!single.has("--prd") || !single.has("--spec") || single.has("--modules") || single.has("--criteria") || single.has("--adrs")) return usage("measure: --root <dir> --prd <path> --spec <path> [--adr <path> ...] [--profile <feature|epic>]");
+    const profile = single.get("--profile") ?? "feature";
+    if (!["feature", "epic"].includes(profile)) return usage("--profile must be feature or epic");
+    return { exitCode: 0, report: measureDesignSize({ root: resolve(single.get("--root") ?? process.cwd()), prdPath: single.get("--prd"), specPath: single.get("--spec"), adrPaths, profile }) };
+  }
+  const counts = ["--modules", "--criteria", "--adrs"].map((key) => single.get(key) ?? (key === "--adrs" ? "0" : undefined));
+  if (single.has("--root") || !single.has("--profile") || counts.some((value) => value === undefined || !COUNT.test(value))) return usage("budget: --profile <feature|epic> --modules <n> --criteria <n> [--adrs <n>] (counts are whole numbers)");
+  try {
+    const [modules, criteria, adrs] = counts.map(Number);
+    const budget = designSizeBudget({ profile: single.get("--profile"), modules, criteria, adrs });
+    return { exitCode: 0, report: { schema: DESIGN_SIZE_BUDGET_SCHEMA, ok: true, inputs: { profile: budget.profile, modules, criteria, adrs }, budget: { prd: budget.prd, spec: budget.spec, adr: budget.adr } } };
+  } catch { return usage("--profile must be feature or epic"); }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const result = runDesignSizeBudget();
+  process.stdout.write(`${JSON.stringify(result.report)}\n`);
+  process.exitCode = result.exitCode;
+}

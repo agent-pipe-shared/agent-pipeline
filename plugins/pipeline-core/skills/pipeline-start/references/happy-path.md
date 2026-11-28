@@ -81,8 +81,9 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
    Cut the dispatches along the modules of the design (`architecture/fitness-model.json`): one per module, its `ownedPaths` as the `--path` scope, so the
    write scopes are disjoint and the dispatches can run in parallel. A single-module design leaves no parallel slice; take that back to the design
    (the readiness question about decomposition), never split one module by file.
-   `module-slice-proposal.mjs --prd <plan path>` prints that cut read-only: the waves from the module dependencies, the modules it serializes because
-   their owned paths overlap, and the `slice-queue.mjs add` arguments; it writes no queue.
+   `module-slice-proposal.mjs --prd <plan path>` prints that cut read-only: the waves, `serialDepth` and `criticalPath`, the modules it bundles into one slice
+   because their owned paths overlap, and the `slice-queue.mjs add` arguments; it writes no queue. Slices that write the same file are one slice. Read `serialDepth`
+   here or from `slice-queue.mjs wave` before the first dispatch; the cap is 3, raised for a real provider-before-consumer order with `--max-serial-depth <n>`.
    `dispatch-briefing.mjs build` and `probe` enforce it: a package that names `module` and `modulePlan` (the PRD with the design) takes its write scope from
    the module (the exact files its owned paths hold now, warning `DBG-MODULE-SCOPE-DERIVED`), is refused with `DBG-MODULE-SCOPE-CROSSES` when a declared path
    reaches another module, and with `DBG-MODULE-NOT-RUNNABLE` while a module it depends on has no accepted result.

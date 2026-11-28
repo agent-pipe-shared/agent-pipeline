@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,6 +9,7 @@ import { deliversModuleSlice, moduleDispatchScope, readPrdModules } from "./modu
 import { MODULE_SLICE_PROPOSAL_SCHEMA, proposeSlicesFromModules } from "./module-slice-proposal.mjs";
 import { run as runProposal } from "../scripts/module-slice-proposal.mjs";
 import { runCli } from "../scripts/slice-queue.mjs";
+import * as proposalLib from "./module-slice-proposal.mjs";
 import { scopesOverlap } from "./slice-queue.mjs";
 
 const roots = [];
@@ -35,19 +36,27 @@ test("MSP2: a long chain gets one wave per link and a diamond joins after both b
   assert.deepEqual(diamond.waves, [["slice-base"], ["slice-left", "slice-right"], ["slice-top"]]);
 });
 
-test("MSP3: modules with overlapping owned paths are serialized, unless the dependencies already order them", () => {
+// C68 D17 (PO tile 2026-11-27): modules whose owned paths overlap are no longer chained one after the other, they are bundled into ONE
+// slice. MSP3 keeps its invariant (no slice of a wave writes a path another slice of that wave writes) and states it for every pair of
+// slices; only the mechanism it pinned (a `serialized` edge, a second wave) is replaced by the briefed bundle.
+test("MSP3: modules with overlapping owned paths are bundled into one slice, also when a dependency already orders them; no two slices write the same path", () => {
   const overlapping = proposeSlicesFromModules([mod("a", ["src/**"]), mod("b", ["src/b/**"]), mod("c", ["docs/**"])]);
   assert.equal(overlapping.ok, true);
-  assert.deepEqual(overlapping.serialized, [{ after: "a", before: "b", reason: "owned paths overlap" }]);
-  assert.deepEqual(overlapping.waves, [["slice-a", "slice-c"], ["slice-b"]]);
+  assert.deepEqual(overlapping.serialized, [], "nothing is serialized any more");
+  assert.deepEqual(overlapping.waves, [["slice-a", "slice-c"]]);
+  assert.deepEqual(overlapping.bundled, [{ slice: "slice-a", modules: ["a", "b"], reason: "owned paths overlap" }]);
+  const bundle = overlapping.slices.find((slice) => slice.id === "slice-a");
+  assert.deepEqual(bundle.bundledModules, ["a", "b"]);
+  assert.equal(bundle.moduleId, "a", "the lexicographically first module id names the bundle");
+  assert.deepEqual(bundle.writeScope, ["src/**", "src/b/**"]);
+  assert.equal(overlapping.slices.find((slice) => slice.id === "slice-c").bundledModules, undefined, "a slice of one module is not a bundle");
   const ordered = proposeSlicesFromModules([mod("a", ["src/**"]), mod("b", ["src/b/**"], ["a"])]);
-  assert.deepEqual(ordered.serialized, [], "an existing dependency already orders the pair");
-  // No slice of one wave may write a path another slice of the same wave writes.
+  assert.deepEqual(ordered.serialized, []);
+  assert.deepEqual(ordered.slices.map((slice) => [slice.id, slice.dependsOn]), [["slice-a", []]], "the dependency inside the bundle is internal");
+  assert.deepEqual(ordered.bundled, [{ slice: "slice-a", modules: ["a", "b"], reason: "owned paths overlap" }]);
+  // No slice of one wave may write a path another slice of the same wave writes; with bundling this holds for every pair of slices.
   for (const proposal of [overlapping, ordered]) {
-    for (const wave of proposal.waves) {
-      const members = proposal.slices.filter((slice) => wave.includes(slice.id));
-      for (let i = 0; i < members.length; i += 1) for (let j = i + 1; j < members.length; j += 1) assert.equal(scopesOverlap(members[i].writeScope, members[j].writeScope), false);
-    }
+    for (let i = 0; i < proposal.slices.length; i += 1) for (let j = i + 1; j < proposal.slices.length; j += 1) assert.equal(scopesOverlap(proposal.slices[i].writeScope, proposal.slices[j].writeScope), false);
   }
 });
 
@@ -119,6 +128,151 @@ test("MSP6: the script reads the design of a PRD, proposes from its modules and 
     const refused = runProposal(argv);
     assert.equal(refused.exit, 2, JSON.stringify(argv));
     assert.equal(refused.output.code, "MSP-USAGE");
+  }
+});
+
+// C68 D17: bundling, serial depth and the cap.
+test("MSP7: a bundle is one slice with the union of the owned paths and of the dependencies minus its own members; others depend on the bundle's slice", () => {
+  const proposal = proposeSlicesFromModules([
+    mod("x", ["src/x/**"], ["core"]), mod("y", ["src/x/y/**"], ["util", "x"]), mod("z", ["src/z/**"], ["y"]),
+    mod("core", ["src/core/**"]), mod("util", ["src/util/**"]), mod("w", ["src/x/w.mjs", "docs/w/**"]),
+  ]);
+  assert.equal(proposal.ok, true, JSON.stringify(proposal));
+  assert.deepEqual(proposal.bundled, [{ slice: "slice-w", modules: ["w", "x", "y"], reason: "owned paths overlap" }], "w, x and y are connected through the overlap relation; the first id names the bundle");
+  const bundle = proposal.slices.find((slice) => slice.id === "slice-w");
+  assert.deepEqual(bundle.bundledModules, ["w", "x", "y"]);
+  assert.deepEqual(bundle.writeScope, ["src/x/w.mjs", "docs/w/**", "src/x/**", "src/x/y/**"], "the union in module-id order, every path once");
+  assert.deepEqual(bundle.dependsOn, ["slice-core", "slice-util"], "the union of the dependencies minus the bundle's own members (y depends on x)");
+  assert.deepEqual(proposal.slices.find((slice) => slice.id === "slice-z").dependsOn, ["slice-w"], "a dependency on any member is a dependency on the bundle's slice");
+  assert.deepEqual(proposal.waves, [["slice-core", "slice-util"], ["slice-w"], ["slice-z"]]);
+  assert.equal(proposal.serialDepth, 3);
+  // The bundle's `add` command carries the union and the dependencies; z's depends on the bundle.
+  const add = proposal.addCommands.find((command) => command.sliceId === "slice-w").argv;
+  assert.deepEqual(add.filter((_, index) => add[index - 1] === "--write-scope"), bundle.writeScope);
+  assert.ok(add.includes("slice-core,slice-util"));
+});
+
+test("MSP8: bundling that creates a dependency cycle between slices merges the members of the cycle too, and says so; a cycle already in the declared dependencies is still MSP-CYCLE", () => {
+  const proposal = proposeSlicesFromModules([mod("a1", ["src/a/**"], ["b1"]), mod("a2", ["src/a/x/**"]), mod("b1", ["src/b/**"]), mod("b2", ["src/b/y/**"], ["a2"]), mod("c", ["src/c/**"], ["a1"])]);
+  assert.equal(proposal.ok, true, JSON.stringify(proposal));
+  assert.equal(proposal.slices.length, 2, "a1, a2, b1, b2 are one slice; c follows it");
+  assert.deepEqual(proposal.bundled.map((entry) => [entry.slice, entry.modules]), [["slice-a1", ["a1", "a2", "b1", "b2"]]]);
+  assert.match(proposal.bundled[0].reason, /cycle/u, "the merge for a cycle is named");
+  assert.deepEqual(proposal.slices.find((slice) => slice.id === "slice-c").dependsOn, ["slice-a1"]);
+  assert.equal(proposal.serialDepth, 2);
+  const declared = proposeSlicesFromModules([mod("a", ["src/a/**"], ["b"]), mod("b", ["src/a/b/**"], ["a"])]);
+  assert.equal(declared.code, "MSP-CYCLE", "bundling does not hide a cycle the design already declares");
+});
+
+test("MSP9: the proposal reports serialDepth (the number of waves) and criticalPath (one longest chain of slice ids, deterministic), and its cap constant is 3", () => {
+  assert.equal(proposalLib.DEFAULT_MAX_SERIAL_DEPTH, 3);
+  assert.equal(proposalLib.MAX_SERIAL_DEPTH_LIMIT, 16);
+  const independent = proposeSlicesFromModules([mod("a", ["src/a/**"]), mod("b", ["src/b/**"])]);
+  assert.equal(independent.serialDepth, 1);
+  assert.deepEqual(independent.criticalPath, ["slice-a"]);
+  const chain = proposeSlicesFromModules([mod("c", ["src/c/**"], ["b"]), mod("b", ["src/b/**"], ["a"]), mod("a", ["src/a/**"])]);
+  assert.equal(chain.serialDepth, chain.waves.length);
+  assert.deepEqual(chain.criticalPath, ["slice-a", "slice-b", "slice-c"]);
+  const diamond = proposeSlicesFromModules([mod("top", ["src/top/**"], ["left", "right"]), mod("left", ["src/left/**"], ["base"]), mod("right", ["src/right/**"], ["base"]), mod("base", ["src/base/**"])]);
+  assert.equal(diamond.serialDepth, 3);
+  assert.deepEqual(diamond.criticalPath, ["slice-base", "slice-left", "slice-top"]);
+  assert.deepEqual(Object.keys(diamond).slice(-1), ["addCommands"], "the depth fields are printed before the add commands");
+  assert.ok(Object.keys(diamond).indexOf("serialDepth") < Object.keys(diamond).indexOf("addCommands"));
+});
+
+function designPrd(dir, modules) {
+  const design = {
+    schema: "pipeline.architecture-design.v1", repositoryKind: "greenfield",
+    disposition: { decision: "approved-scoped", scope: ["specs/", "src/", "tests/", "architecture/"], rationale: "fixture" },
+    modules: modules.map(({ id, dependencies = [], ownedPaths }) => ({
+      id, responsibility: `the ${id} module`, nonResponsibilities: [], ownedPaths: ownedPaths ?? [`src/${id}/**`], publicContracts: [`src/${id}/index.mjs`],
+      allowedDependencies: dependencies, authorityEffects: [], verificationEntryPoints: [`tests/${id}.test.mjs`], adrReferences: [],
+    })),
+    implementationSurface: modules.map(({ id }) => `src/${id}/index.mjs`),
+    fitnessModel: { schema: "pipeline.fitness-model.v1", profileId: "fixture", revision: 1, allowedBoundaryCrossings: [], antiFragmentationPolicy: { minimumModuleFiles: 1 } },
+  };
+  mkdirSync(join(dir, "specs"), { recursive: true });
+  writeFileSync(join(dir, "specs", "prd.md"), `# PRD\n\n\`\`\`pipeline-architecture-design\n${JSON.stringify(design, null, 2)}\n\`\`\`\n`);
+}
+const CHAIN4 = [{ id: "m1" }, { id: "m2", dependencies: ["m1"] }, { id: "m3", dependencies: ["m2"] }, { id: "m4", dependencies: ["m3"] }];
+
+test("MSP10: the script refuses a plan deeper than the cap with MSP-SERIAL-DEPTH-EXCEEDED (exit 3, the chain, bundling first, then the flag, no add commands); --max-serial-depth raises it", () => {
+  const dir = tempDir();
+  designPrd(dir, CHAIN4.slice(0, 3));
+  const fine = runProposal(["--prd", "specs/prd.md", "--root", dir]);
+  assert.equal(fine.exit, 0, JSON.stringify(fine.output));
+  assert.equal(fine.output.serialDepth, 3);
+  assert.deepEqual(fine.output.criticalPath, ["slice-m1", "slice-m2", "slice-m3"]);
+  designPrd(dir, CHAIN4);
+  const refused = runProposal(["--prd", "specs/prd.md", "--root", dir]);
+  assert.equal(refused.exit, 3, JSON.stringify(refused.output));
+  assert.equal(refused.output.ok, false);
+  assert.equal(refused.output.code, "MSP-SERIAL-DEPTH-EXCEEDED");
+  assert.equal(refused.output.addCommands, undefined, "no add commands on that refusal");
+  assert.deepEqual(refused.output.criticalPath, ["slice-m1", "slice-m2", "slice-m3", "slice-m4"]);
+  assert.equal(refused.output.serialDepth, 4);
+  const text = JSON.stringify(refused.output);
+  assert.match(text, /slice-m1 -> slice-m2 -> slice-m3 -> slice-m4/u);
+  assert.ok(text.search(/bundl/iu) !== -1 && text.search(/bundl/iu) < text.indexOf("--max-serial-depth"), "bundling is the first repair, the flag the second");
+  assert.match(text, /provider-before-consumer/u);
+  const raised = runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "4", "--root", dir]);
+  assert.equal(raised.exit, 0, JSON.stringify(raised.output));
+  assert.equal(raised.output.serialDepth, 4);
+  assert.equal(raised.output.addCommands.length, 4);
+  assert.equal(runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "16", "--root", dir]).exit, 0);
+  for (const bad of [["--max-serial-depth", "0"], ["--max-serial-depth", "17"], ["--max-serial-depth", "x"], ["--max-serial-depth", "2.5"], ["--max-serial-depth"], ["--max-serial-depth", "4", "--max-serial-depth", "4"]]) {
+    const usage = runProposal(["--prd", "specs/prd.md", "--root", dir, ...bad]);
+    assert.equal(usage.exit, 2, JSON.stringify(bad));
+    assert.equal(usage.output.code, "MSP-USAGE");
+  }
+  // bundling is the repair the refusal names: the same four modules with overlapping paths are one slice and pass the default cap
+  designPrd(dir, CHAIN4.map((entry) => ({ ...entry, ownedPaths: [`src/${entry.id}/**`, "src/shared/**"] })));
+  const bundled = runProposal(["--prd", "specs/prd.md", "--root", dir]);
+  assert.equal(bundled.exit, 0, JSON.stringify(bundled.output));
+  assert.equal(bundled.output.serialDepth, 1);
+  assert.deepEqual(bundled.output.bundled.map((entry) => entry.modules), [["m1", "m2", "m3", "m4"]]);
+});
+
+test("MSP11: the add commands of a bundle build a queue the library accepts without SQ-OVERLAP; the proposal itself never refuses on depth (library callers stay unaffected)", () => {
+  const proposal = proposeSlicesFromModules([mod("a", ["src/a/**"]), mod("b", ["src/a/b/**"], ["core"]), mod("core", ["src/core/**"]), mod("top", ["src/top/**"], ["a"])]);
+  assert.equal(proposal.ok, true, JSON.stringify(proposal));
+  const queue = join(tempDir(), "slice-queue.json");
+  let first = true;
+  for (const { argv } of proposal.addCommands) {
+    const result = runCli([...argv, "--queue", queue, ...(first ? ["--init-feature", "demo"] : [])]);
+    assert.equal(result.exit, 0, JSON.stringify(result.output));
+    first = false;
+  }
+  assert.equal(runCli(["validate", "--queue", queue]).exit, 0);
+  const deep = proposeSlicesFromModules(CHAIN4.map(({ id, dependencies = [] }) => mod(id, [`src/${id}/**`], dependencies)).concat(mod("m5", ["src/m5/**"], ["m4"])));
+  assert.equal(deep.ok, true, "the library answers with the depth; only the script refuses");
+  assert.equal(deep.serialDepth, 5);
+  const scope = moduleDispatchScope({ modules: CHAIN4.map(({ id, dependencies = [] }) => mod(id, [`src/${id}/**`], dependencies)).concat(mod("m5", ["src/m5/**"], ["m4"])), moduleId: "m1", integratedSliceIds: [] });
+  assert.equal(scope.ok, true, "a briefing build never refuses on serial depth");
+  // A catch-all bundle of many long module ids still prints an add command the queue accepts (the queue refuses a title over 300 characters).
+  const many = Array.from({ length: 24 }, (_, index) => mod(`module-with-a-long-name-${String(index).padStart(2, "0")}`, [`src/m${index}/**`, "src/shared/**"]));
+  const large = proposeSlicesFromModules(many);
+  assert.equal(large.ok, true, JSON.stringify(large));
+  assert.equal(large.slices.length, 1);
+  assert.equal(large.slices[0].bundledModules.length, 24);
+  assert.ok(large.slices[0].title.length <= 300 && /and \d+ more$/u.test(large.slices[0].title), large.slices[0].title);
+  const largeQueue = join(tempDir(), "slice-queue.json");
+  const added = runCli([...large.addCommands[0].argv, "--queue", largeQueue, "--init-feature", "demo"]);
+  assert.equal(added.exit, 0, JSON.stringify(added.output));
+  const bundle = [mod("a", ["src/a/**"]), mod("b", ["src/a/b/**"])];
+  const derived = moduleDispatchScope({ modules: bundle, moduleId: "a", integratedSliceIds: [] });
+  assert.equal(derived.ok, true, JSON.stringify(derived));
+  assert.deepEqual(derived.writeScope, proposeSlicesFromModules(bundle).slices[0].writeScope, "the first member of a bundle derives the bundle's union scope");
+});
+
+test("MSP12: the three guidance references say that slices writing the same file are one slice, name serialDepth, the cap of 3 and --max-serial-depth", () => {
+  for (const name of ["happy-path.md", "design-course.md", "implementation-continuation.md"]) {
+    const text = readFileSync(join(import.meta.dirname, "..", "skills", "pipeline-start", "references", name), "utf8").replace(/\s+/gu, " ");
+    assert.match(text, /same file are one (?:slice|module)/u, name);
+    assert.match(text, /serialDepth/u, name);
+    assert.match(text, /cap is 3/u, name);
+    assert.match(text, /--max-serial-depth <n>/u, name);
+    assert.match(text, /provider-before-consumer/u, name);
   }
 });
 

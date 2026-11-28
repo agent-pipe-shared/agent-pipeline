@@ -13,6 +13,10 @@
  *     command; `serialized` = ready slices that must wait, each with the planner's reason code; `waiting` = slices blocked by
  *     a dependency or a live slice; `instruction` = what to do next. Dispatch the whole wave in one turn; serializing a member
  *     is a recorded deviation: `defer <id> --reason "<why>"`. It writes nothing and reuses lib/parallel-dispatch-planner.mjs.
+ *     The receipt also names `serialDepth` (the longest dependsOn chain over the slices that are not done or cancelled) and one `criticalPath`.
+ *   add ... [--max-serial-depth <n>] (C68 D17): refuses (exit 3, SQ-SERIAL-DEPTH) a new slice that raises the queue's serial depth above 3, naming
+ *     the chain; bundling slices that write the same file into one slice is the first repair, `--max-serial-depth <n>` (1 to 16) the second, for a
+ *     real provider-before-consumer order. Every other path (validate, load, depend, import, the guards) only WARNS with the same code.
  *   cancel <id> --reason "<why>" --class <budget|wrong-premise|review-defect|integrated-elsewhere|superseded> [--started]
  *     (D75: the class is required; `report` counts cancelled slices per class under queue.cancelClasses)
  *
@@ -52,7 +56,7 @@ import { resolveModelRoleHostSessionIdentity } from "../lib/model-role-host-iden
 import { sessionAuthorityRepairCommand } from "./session-authority-repair.mjs";
 import { retireDispatchMember } from "../lib/routine-repair.mjs";
 import { appendEvent, FANOUT_FINISH_HOWS, FanoutLedgerError, liveSlices, readEvents } from "../lib/fanout-ledger.mjs";
-import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, loadSliceQueue, LOAD_CLASSES, readyAndLive, scopesOverlap, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_TIERS, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
+import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, DEFAULT_MAX_SERIAL_DEPTH, loadSliceQueue, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, readyAndLive, scopesOverlap, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_TIERS, sliceSerialDepth, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
 import { PARALLEL_DISPATCH_BLOCKED_CODES, PARALLEL_DISPATCH_INPUT_SCHEMA, planParallelDispatch } from "../lib/parallel-dispatch-planner.mjs";
 
 export const CLI_SCHEMA = "pipeline.slice-queue-cli.v1";
@@ -87,7 +91,7 @@ const VERBS = {
   wave: { positional: 0, flags: [...COMMON, ...LEDGER, "limit", "evidence-dir", "stale-after-minutes"], repeatable: [] },
   add: {
     positional: 0,
-    flags: [...COMMON, "init-feature", "id", "title", "state", "hold-reason", "tier", "tier-reason", "commit-mode", "load-class", "briefing", "estimated-tool-calls", "write-scope", "read-scope", "depends-on"],
+    flags: [...COMMON, "init-feature", "id", "title", "state", "hold-reason", "tier", "tier-reason", "commit-mode", "load-class", "briefing", "estimated-tool-calls", "write-scope", "read-scope", "depends-on", "max-serial-depth"],
     repeatable: ["write-scope", "read-scope", "depends-on"],
   },
   defer: { positional: 1, flags: [...COMMON, ...LEDGER, "reason"], repeatable: [] },
@@ -228,10 +232,11 @@ function writeQueueAtomicBytes(path, queue) {
   }
 }
 
-/** Validates the mutated raw queue; refuses (exit 3) without writing when it is not valid. */
-function commit(path, mutated, extra) {
+/** Validates the mutated raw queue; refuses (exit 3) without writing when it is not valid. `beforeWrite(validation)` may refuse too (only `add` does, on serial depth). */
+function commit(path, mutated, extra, beforeWrite = undefined) {
   const validation = validateSliceQueue(mutated, { platform: process.platform });
   if (!validation.ok) throw new CliError(validation.errors[0].code, EXIT.INVALID, "the change would make the queue invalid; nothing was written", { errors: validation.errors, warnings: validation.warnings });
+  beforeWrite?.(validation);
   writeQueueAtomic(path, mutated);
   return { warnings: validation.warnings, ...extra };
 }
@@ -438,10 +443,14 @@ function verbWave({ flags }) {
   const rows = status.ready.map((id) => ({ ...summaries.get(id), writeScope: stored.get(id).writeScope, protected: summaries.get(id).protected === true, briefingRef: summaries.get(id).briefingRef ?? null }));
   const { wave, serialized } = planWave(rows, { limit });
   const empty = wave.length === 0;
+  // C68 D17: the planner's own receipt sees only the ready rows (no dependencies), so the queue's chain is measured here, over the slices that are not done or cancelled.
+  const { depth: serialDepth, criticalPath } = sliceSerialDepth(status.slices.map((entry) => ({ id: entry.id, dependsOn: stored.get(entry.id).dependsOn ?? [], terminal: entry.status === "done" || entry.status === "cancelled" })));
   return {
     waveSchema: WAVE_SCHEMA,
     wave,
     serialized,
+    serialDepth,
+    criticalPath,
     waiting: status.blocked,
     reason: empty ? { code: "SQW-NO-READY", text: `no ready slice (${status.counts.live} live, ${status.counts.blocked} waiting on a dependency or a live scope, ${status.counts.held} held, ${status.counts.done} done)` } : null,
     instruction: empty
@@ -492,8 +501,19 @@ function verbAdd({ flags }) {
   for (const [name, allowed, value] of [["tier", SLICE_TIERS, entry.tier], ["commit-mode", COMMIT_MODES, entry.commitMode], ["load-class", LOAD_CLASSES, entry.loadClass]]) {
     if (!allowed.includes(value)) throw usage(`add: --${name} must be one of ${allowed.join("|")}`);
   }
+  // C68 D17: the one refusal on serial depth. Loading, validating and every other verb only warn (SQ-SERIAL-DEPTH in the library).
+  const cap = flags["max-serial-depth"] === undefined ? DEFAULT_MAX_SERIAL_DEPTH : Number(flags["max-serial-depth"]);
+  if (!Number.isInteger(cap) || cap < 1 || cap > MAX_SERIAL_DEPTH_LIMIT) throw usage(`add: --max-serial-depth must be an integer from 1 to ${MAX_SERIAL_DEPTH_LIMIT}`);
+  const depthBefore = sliceSerialDepth(loaded?.queue?.slices ?? []).depth;
   raw.slices.push(entry);
-  return commit(path, raw, { added: id, created: loaded === null });
+  return commit(path, raw, { added: id, created: loaded === null }, (validation) => {
+    const { depth, criticalPath } = sliceSerialDepth(validation.queue.slices);
+    if (depth <= cap || depth <= depthBefore) return;
+    throw new CliError("SQ-SERIAL-DEPTH", EXIT.INVALID, `adding ${id} makes the queue run ${depth} slices one after the other (cap ${cap}): ${criticalPath.join(" -> ")}; nothing was written`, {
+      serialDepth: depth, maxSerialDepth: cap, criticalPath,
+      repair: `first bundle the slices of this chain that write the same file into one slice (one add with the union of their write scopes); when the chain is a real provider-before-consumer order, add ${id} again with --max-serial-depth ${depth}`,
+    });
+  });
 }
 
 function declare(verb, { positional, flags }, state, holdReason, kind) {
@@ -694,6 +714,7 @@ const SLICE_QUEUE_HELP = `Usage: slice-queue.mjs <verb> [<id> [<dep>]] [--queue 
 
 Verbs: validate | import | next | wave | add | defer | hold | depend | cancel | pause | reap | finish | report
   wave [--limit N] [--session <id>]    Print the read-only parallel wave of ready slices (pipeline.slice-queue-wave.v1).
+  add ... [--max-serial-depth <n>]     Refuses a slice that raises the queue's serial depth above 3; --max-serial-depth (1 to 16) raises the cap for that add.
   defer <id> --reason "<why>"          Record a serial deviation for a ready slice.
   cancel <id> --reason "<why>" --class <budget|wrong-premise|review-defect|integrated-elsewhere|superseded> [--started]
 `;

@@ -517,7 +517,79 @@ check("usage: the verb list, the script header and the help text of the usage er
   assert.match(header, /pipeline\.slice-queue-wave\.v1/u);
 });
 
-assert.equal(cases.length, 30, "the complete CLI corpus must be registered before execution begins");
+// C68 D17: slices that share a written file are one slice, and the serial depth of the queue is capped at `add` time only.
+const addArgs = (id, scope, dependsOn) => ["add", "--queue", REL, "--id", id, "--title", `slice ${id}`, "--write-scope", scope, ...(dependsOn === undefined ? [] : ["--depends-on", dependsOn])];
+
+check("add: a slice that would raise the serial depth above 3 is refused SQ-SERIAL-DEPTH naming the chain, the flag and bundling; --max-serial-depth raises the cap", () => {
+  const dir = sandbox();
+  assert.equal(cli(dir, [...addArgs("A", "a.mjs"), "--init-feature", "demo"]).status, 0);
+  assert.equal(cli(dir, addArgs("B", "b.mjs", "A")).status, 0);
+  assert.equal(cli(dir, addArgs("C", "c.mjs", "B")).status, 0, "depth 3 is at the cap");
+  const path = join(dir, ...REL.split("/"));
+  const before = readFileSync(path);
+  const refused = cli(dir, addArgs("D", "d.mjs", "C"));
+  assert.equal(refused.status, 3, refused.stdout + refused.stderr);
+  assert.equal(refused.json.ok, false);
+  assert.equal(refused.json.code, "SQ-SERIAL-DEPTH");
+  const text = JSON.stringify(refused.json);
+  assert.match(text, /A -> B -> C -> D/u);
+  assert.match(text, /--max-serial-depth/u);
+  assert.ok(text.search(/bundl/iu) !== -1 && text.search(/bundl/iu) < text.indexOf("--max-serial-depth"), "bundling is the first repair");
+  assert.ok(readFileSync(path).equals(before), "a refused add leaves the queue byte for byte");
+  for (const bad of ["0", "17", "x", "2.5", "-1"]) assert.equal(cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", bad]).status, 2, bad);
+  const raised = cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", "4"]);
+  assert.equal(raised.status, 0, raised.stdout + raised.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).slices.map((item) => item.id), ["A", "B", "C", "D"]);
+  assert.equal(cli(dir, [...addArgs("E", "e.mjs", "D"), "--max-serial-depth", "4"]).status, 3, "the raise is for that add only and is checked against the new depth");
+});
+
+check("an existing queue over the cap only WARNS (SQ-SERIAL-DEPTH) on validate, an unrelated add and depend; only an add that raises the depth is refused", () => {
+  const dir = sandbox();
+  const chain = ["A", "B", "C", "D", "E"].map((id, index, ids) => slice(id, [`${id.toLowerCase()}.mjs`], index === 0 ? {} : { dependsOn: [ids[index - 1]] }));
+  writeQueue(dir, [...chain, slice("X", ["x.mjs"]), slice("Y", ["y.mjs"])]);
+  const validated = cli(dir, ["validate", "--queue", REL]);
+  assert.equal(validated.status, 0, validated.stdout + validated.stderr);
+  assert.ok(codes(validated.json.warnings).includes("SQ-SERIAL-DEPTH"), JSON.stringify(validated.json.warnings));
+  const unrelated = cli(dir, addArgs("Z", "z.mjs"));
+  assert.equal(unrelated.status, 0, unrelated.stdout + unrelated.stderr);
+  assert.ok(codes(unrelated.json.warnings).includes("SQ-SERIAL-DEPTH"), "the warning stays visible");
+  const shallow = cli(dir, addArgs("W", "w.mjs", "X"));
+  assert.equal(shallow.status, 0, "a slice that does not raise the depth is not refused");
+  const deeper = cli(dir, addArgs("F", "f.mjs", "E"));
+  assert.equal(deeper.status, 3);
+  assert.equal(deeper.json.code, "SQ-SERIAL-DEPTH");
+  const depend = cli(dir, ["depend", "Y", "E", "--queue", REL]);
+  assert.equal(depend.status, 0, "depend extends the queue and only warns: " + depend.stdout + depend.stderr);
+  assert.ok(codes(depend.json.warnings).includes("SQ-SERIAL-DEPTH"));
+});
+
+check("wave: the receipt carries serialDepth (longest dependsOn chain over non-terminal slices) and criticalPath, and they shrink when a slice is done", () => {
+  const dir = sandbox();
+  writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"], { dependsOn: ["A"] }), slice("C", ["c.mjs"], { dependsOn: ["B"] }), slice("E", ["e.mjs"])]);
+  const before = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
+  assert.equal(before.status, 0, before.stdout + before.stderr);
+  assert.equal(before.json.serialDepth, 3);
+  assert.deepEqual(before.json.criticalPath, ["A", "B", "C"]);
+  mkdirSync(join(dir, "evidence"), { recursive: true });
+  writeFileSync(join(dir, "evidence", "dispatch-record-A.json"), `${JSON.stringify({ taskId: "A", outcome: "completed" })}\n`);
+  const after = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
+  assert.equal(after.json.serialDepth, 2);
+  assert.deepEqual(after.json.criticalPath, ["B", "C"]);
+  writeQueue(dir, [slice("H", ["h.mjs"], { state: "deferred", holdReason: "later" })]);
+  const idle = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
+  assert.equal(idle.json.serialDepth, 1, "a held slice is not terminal");
+  assert.deepEqual(idle.json.criticalPath, ["H"]);
+  writeQueue(dir, []);
+  assert.equal(cli(dir, ["wave", "--queue", REL, "--now", NOW]).json.serialDepth, 0, "an empty queue has depth 0");
+  const deep = ["P", "Q", "R", "S"].map((id, index, ids) => slice(id, [`${id.toLowerCase()}.mjs`], index === 0 ? {} : { dependsOn: [ids[index - 1]] }));
+  writeQueue(dir, deep);
+  const over = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
+  assert.equal(over.status, 0);
+  assert.equal(over.json.serialDepth, 4);
+  assert.ok(codes(over.json.warnings).includes("SQ-SERIAL-DEPTH"));
+});
+
+assert.equal(cases.length, 33, "the complete CLI corpus must be registered before execution begins");
 process.on("exit", () => {
   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
 });

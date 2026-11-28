@@ -13,6 +13,10 @@ technically guard-enforced one; a skipped dispatch creates no refusal to
 catch later. Fan-out is the default: with a governed queue, `slice-queue.mjs wave`
 returns the independent ready slices to dispatch together (see "Fan-out is the
 default" in that file); serial is a recorded deviation (`defer` with a reason).
+Slices that write the same file are one slice. Read `serialDepth` from
+`module-slice-proposal.mjs` or `slice-queue.mjs wave` before the first dispatch;
+the cap is 3, and a real provider-before-consumer order raises it with
+`--max-serial-depth <n>`.
 When a ready wave has two or more independent slices on disjoint write scopes
 (such as sibling domain modules after a shared foundation slice is integrated),
 dispatch the ready wave in parallel worktrees on every runner that supports

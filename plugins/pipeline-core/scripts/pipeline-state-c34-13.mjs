@@ -3,6 +3,7 @@
 
 import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { measureDesignSize } from "../lib/design-size-budget.mjs";
 import { featureIdProblem } from "../lib/feature-id.mjs";
 import { dirname, join, resolve, sep } from "node:path";
 import { DESIGN_REVIEW_OBSERVATION_RUNNERS, isHostObservedDesignReview, parseDesignReviewReceipt } from "../lib/design-review-receipt.mjs";
@@ -901,6 +902,9 @@ export function handleStateVerb_8(sCtx) {
       psFacadeOps.syncNextActionDocs(dir, written.transition.state);
       console.log(`Plan presentation recorded by "${by}" on ${presentedAt}; bound to submission ${submissionSha256.slice(0, 12)}....`);
       if (approvalReview !== null) {
+        // C68 D18 (AC-191): one advisory line on design size against a budget scaled by profile, modules and criteria (lib/design-size-budget.mjs; read-only, never throws). It never refuses, never
+        // changes the exit code and writes no state; a document it cannot read prints `Design size: not measured (<reason>)`.
+        console.log(measureDesignSize({ root: dir, prdPath: submitted.planPath, specPath: submitted.specPath, profile: submitted.profile }).line);
         // K128 (PO decision 2026-10-23, batch 12, row 41): a receipt produced on the typed fallback route is named here, so the
         // presented plan never passes a single-review fallback off as an independent native review.
         for (const entry of approvalReview.reviewReceipts) {

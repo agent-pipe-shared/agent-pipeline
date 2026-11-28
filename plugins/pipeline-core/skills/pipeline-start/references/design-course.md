@@ -221,6 +221,10 @@ was needed; capability evidence is not an Advisor answer.
    so `slice-queue.mjs wave` can fan out independent slices in parallel
    worktrees and keep Critic diffs compact. Keep this as a soft design
    guideline: never split a small single-responsibility feature artificially.
+   Modules that write the same file are one module, and the proposal bundles
+   them into one slice. Before the first dispatch read `serialDepth` from
+   `module-slice-proposal.mjs` or `slice-queue.mjs wave`: the cap is 3, and a
+   real provider-before-consumer order raises it with `--max-serial-depth <n>`.
    Architecture Decision Records (ADRs) in draft: before `submit-plan`, author
    a numbered ADR via `node <plugin-root>/scripts/create-adr.mjs --root <root>
    --slug <slug> --title "<title>"` (or `--from-design` after declaring the
