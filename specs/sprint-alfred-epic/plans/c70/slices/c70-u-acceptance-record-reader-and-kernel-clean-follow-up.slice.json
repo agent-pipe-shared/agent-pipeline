@@ -1,0 +1,60 @@
+{
+  "id": "C70-U-ACCEPTANCE-RECORD-READER-AND-KERNEL-CLEAN-FOLLOW-UP",
+  "wave": "c70",
+  "slug": "u-acceptance-record-reader-and-kernel-clean-follow-up",
+  "title": "C70 U (T1 S2a): a read-only acceptance-record reader and a read-only Critic export receipt check, so the accepted-candidate follow-up predicate admits the acceptance record and joins the kernel",
+  "goal": "T1 (ADR-0056 addendum 2026-11-28, candidate 70; design specs/sprint-alfred-epic/plans/c70/designs/design-t1-one-closing-signature.md). Slice N built the pure predicate plugins/pipeline-core/lib/accepted-candidate-follow-up.mjs. Its notes are specs/sprint-alfred-epic/evidence/held-patches/c70-n-accepted-candidate-follow-up-predicate.notes.md; read them first. Two gaps remain, and the enforcement slice cannot start until both are closed.\n\n(1) Every acceptance-record path is refused with ACCEPTANCE-RECORD-NOT-ADMITTED. The reason is that `parseAcceptanceRecord`, `ACCEPTANCE_BEGIN` and `ACCEPTANCE_END` live in lib/close-acceptance-record.mjs next to a writer. Fix: move the parser and both markers into a new read-only module plugins/pipeline-core/lib/close-acceptance-record-read.mjs (node builtins only, no writer). close-acceptance-record.mjs re-exports them unchanged, so no caller changes. Then turn the refused branch into an admission. A record path is admitted only when the record parses, names candidate A (`record.candidate === A`, the commit and the tree), names the signed intent of the merged signature, and is byte-identical at H to what the close wrote. Everything else is still refused, with a typed code per condition. The admitted paths are the ones N lists: `specs/<F>/acceptance.md`, the evidence `human-acceptance.md`, and the path the lifecycle at A registers as the acceptance artifact.\n\n(2) The predicate is not kernel-closure clean. `criticExportDirectoriesBound` sits in lib/critic-course-admission-support.mjs, which is in an import cycle with critic-course-admission.mjs and so loads writers. Fix: move `criticExportDirectoriesBound` and exactly what it needs into a new read-only module plugins/pipeline-core/lib/critic-export-receipt-read.mjs. The support module re-exports it, so no caller changes. The predicate then imports the read-only module and drops the side-effect import of critic-course-admission.mjs. Register accepted-candidate-follow-up.mjs, close-acceptance-record-read.mjs and critic-export-receipt-read.mjs as kernel paths in plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs. Add each as a backticked token in the 'Protected assets' section of docs/guard-maintenance-window-threat-model.md. The kernel closure suite checks both.\n\nRED first: the two existing ACCEPTANCE-RECORD-NOT-ADMITTED cases become admission cases, red before the change. Add one refusal per new condition: another candidate, another tree, a missing intent, a changed record body, a record that does not parse. Also add a kernel-closure red with the predicate added to the kernel list before the receipt check moves.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-u",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: trust-boundary predicate of the merged acceptance and push signature, module splits across an import cycle, kernel-closure registration",
+  "write": [
+    "plugins/pipeline-core/lib/close-acceptance-record.mjs",
+    "plugins/pipeline-core/lib/close-acceptance-record-read.mjs",
+    "plugins/pipeline-core/lib/critic-course-admission-support.mjs",
+    "plugins/pipeline-core/lib/critic-export-receipt-read.mjs",
+    "plugins/pipeline-core/lib/accepted-candidate-follow-up.mjs",
+    "plugins/pipeline-core/lib/accepted-candidate-follow-up.test.mjs",
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs",
+    "docs/guard-maintenance-window-threat-model.md"
+  ],
+  "newFiles": [
+    "plugins/pipeline-core/lib/close-acceptance-record-read.mjs",
+    "plugins/pipeline-core/lib/critic-export-receipt-read.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c70/designs/design-t1-one-closing-signature.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c70-n-accepted-candidate-follow-up-predicate.notes.md (read only)",
+    "docs/adr/0056-push-approval-mode.md (read only: the addendum of 2026-11-28 at the end)",
+    "plugins/pipeline-core/lib/critic-course-admission.mjs (read only)",
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries the earlier C70 slices including N.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "Every production file stays at or below 1000 lines.",
+    "The two new lib modules need an architecture map owner and an inventory row. lib/* is covered by the lib map, but name them in the notes; the Elephant registers them.",
+    "A suite whose case list grows needs its case-completion row. Report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout. Keep RED output inside the clone and quote it in the notes.",
+    "The intent field the merged signature binds is described in design section 2 (subject v2). If the record format of today cannot name the intent, admit only on candidate A plus byte identity, and report the gap; do not invent a record field."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-u plugins/pipeline-core/lib/accepted-candidate-follow-up.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-u plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-u plugins/pipeline-core/scripts/po-human-approval.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-u plugins/pipeline-core/scripts/close-path-e2e.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-u plugins/pipeline-core/lib/critic-course-admission.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-u plugins/pipeline-core/scripts/finish-feature.test.mjs"
+  ],
+  "forbidden": [
+    "Never widen the predicate beyond the acceptance-record class; every other refusal keeps its code and its case.",
+    "Never import a module that writes, directly or through a cycle, from a kernel path."
+  ],
+  "stops": [
+    "Moving the receipt check needs a behaviour change of criticCloseCommit or the close commit itself: stop before it and report the consequence."
+  ],
+  "budgetRationale": "two read-only module splits with re-exports, one predicate branch, kernel registration, about ten new cases",
+  "estimatedToolCalls": 130
+}

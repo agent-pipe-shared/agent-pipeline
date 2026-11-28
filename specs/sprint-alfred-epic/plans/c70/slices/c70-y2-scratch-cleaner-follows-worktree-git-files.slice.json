@@ -1,0 +1,38 @@
+{
+  "id": "C70-Y2-SCRATCH-CLEANER-FOLLOWS-WORKTREE-GIT-FILES",
+  "wave": "c70",
+  "slug": "y2-scratch-cleaner-follows-worktree-git-files",
+  "title": "C70 Y2 (carried from C69 I9): the scratch cleaner keeps an object store that a kept clone borrows through a .git file (linked worktree) or through a quoted alternates line",
+  "goal": "Carried from candidate 69. The I9 notes are specs/sprint-alfred-epic/evidence/held-patches/c69-i9-scratch-cleaner-keeps-borrowed-object-stores.notes.md, lines 34-35. scripts/clean-repo-scratch.mjs keeps every directory that a kept clone's `.git/objects/info/alternates` points into. It still misses two cases:\n(a) The kept directory's `.git` is a FILE (`gitdir: <path>`, a linked worktree or a separate git dir). The cleaner does not follow it, so it never reads that git dir's alternates.\n(b) An alternates line written in git's quoted form (a C-style quoted path, as git writes for unusual characters) is not decoded.\n\nBuild:\n- Follow a `.git` file to its git dir. Use `commondir` when present: a linked worktree's objects live in the common dir.\n- Read the alternates there.\n- Decode quoted alternates lines as git does.\n- Keep every directory that the resolved paths point into.\n- An unreadable or malformed `.git` file keeps the directory (fail safe) and reports it.\n\nThe cleaner never deletes a path it cannot classify.\n\nRED first: one fixture per case in scripts/full-verify.test.mjs (that is where the I9 cases live): a kept linked worktree whose common dir borrows from a doomed clone, and a quoted alternates line. Both are deleted today.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-y2",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: two path-resolution cases in a deletion tool, fail safe",
+  "write": [
+    "scripts/clean-repo-scratch.mjs",
+    "scripts/full-verify.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c69-i9-scratch-cleaner-keeps-borrowed-object-stores.notes.md (read only)",
+    "specs/sprint-alfred-epic/plans/c70/intake.md (read only, section 'Carried from candidate 69')"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries the earlier C70 slices.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "The I9 test cases need a `scratch/` directory inside a fresh clone; read how they build their fixtures and reuse that.",
+    "Every fixture lives under the test's own temporary directory and is removed after the case."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-y2 scripts/full-verify.test.mjs"
+  ],
+  "forbidden": [
+    "Never run the cleaner against the real repository's scratch folder; only against test fixtures.",
+    "Never widen what the cleaner deletes."
+  ],
+  "stops": [
+    "git's quoted form cannot be decoded without spawning git: use `git rev-parse` only if it is a read; otherwise keep the directory and report the case."
+  ],
+  "budgetRationale": "two resolution cases, two fixtures, fail-safe reporting",
+  "estimatedToolCalls": 60
+}

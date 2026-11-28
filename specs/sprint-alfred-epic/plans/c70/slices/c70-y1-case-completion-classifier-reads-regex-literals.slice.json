@@ -1,0 +1,38 @@
+{
+  "id": "C70-Y1-CASE-COMPLETION-CLASSIFIER-READS-REGEX-LITERALS",
+  "wave": "c70",
+  "slug": "y1-case-completion-classifier-reads-regex-literals",
+  "title": "C70 Y1: the case-completion vulnerable-suite classifier masks regex literals, so an apostrophe inside a regex no longer hides every later test case",
+  "goal": "Found by the Elephant on 2026-11-28 while registering the C70 O suite. plugins/pipeline-core/lib/verify-command-preflight.test.mjs has 15 `test(...)` cases, and one assertion uses the regex literal /must name the project's own test command/u. harness/scripts/check-verify-case-completion.mjs `classifyVulnerableSuite` (about line 433) masks the source with `maskNonCode(source)` without the regex flag. The apostrophe in the regex therefore opens a string state that swallows the rest of the file. The suite then counts as `node-test-single` (one test, 49 assertions) and is reported VULNERABLE-UNREGISTERED. The Elephant worked around it by changing the apostrophe to `.` in the test (c70 integration commit 32b5999b). The classifier defect stays.\n\nFix: `classifyVulnerableSuite` masks with regex awareness (`maskNonCode(source, true)`, the flag other readers in the same file already use). Check whether the other callers without the flag (about lines 153, 219, 228, 268, 333 and 341) have the same exposure. Change only those where a regex literal can occur in the masked text, and say which in the notes.\n\nThe registry must keep its verdict for every registered suite. After the change, run the checker on the clone; the entry count and the conservatively classified count must not change, or you name each changed suite in the notes. Restore the original apostrophe in verify-command-preflight.test.mjs (`/must name the project's own test command/u`), so the real case is the regression proof.\n\nRED first: a new case in check-verify-case-completion.test.mjs with a suite source of two `test(...)` calls and an apostrophe inside a regex literal in the first one. Today it is classified `node-test-single`.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-y1",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: one masking flag in a checker, with a regression case",
+  "write": [
+    "harness/scripts/check-verify-case-completion.mjs",
+    "harness/scripts/check-verify-case-completion.test.mjs",
+    "plugins/pipeline-core/lib/verify-command-preflight.test.mjs"
+  ],
+  "context": [
+    "harness/config/verify-case-completion.v1.json (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries the earlier C70 slices.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "Run the checker as `node scratch/agent-out/run-in.mjs scratch/agent-out/c70-y1 harness/scripts/check-verify-case-completion.mjs` and quote its summary line before and after.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-y1 harness/scripts/check-verify-case-completion.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-y1 plugins/pipeline-core/lib/verify-command-preflight.test.mjs"
+  ],
+  "forbidden": [
+    "Never change the registry file harness/config/verify-case-completion.v1.json in this slice."
+  ],
+  "stops": [
+    "The change flips the classification of a registered suite: stop, list each such suite with old and new classification, and deliver nothing else."
+  ],
+  "budgetRationale": "one masking flag, one regression case, one restored test line, a before/after checker run",
+  "estimatedToolCalls": 50
+}

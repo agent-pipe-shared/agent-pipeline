@@ -1,0 +1,48 @@
+{
+  "id": "C70-Q2-GOVERNANCE-READBACK-AND-OPENSSL-PROBE-IN-THE-CODEX-SANDBOX",
+  "wave": "c70",
+  "slug": "q2-governance-readback-and-openssl-probe-in-the-codex-sandbox",
+  "title": "C70 Q2 (X3): the governance retirement readback and the openssl readiness probe run through the sync-process helper, so the bootstrap replay inside the Codex sandbox matches the network-on run",
+  "goal": "Follow-up of slice Q. Read its notes first: specs/sprint-alfred-epic/evidence/held-patches/c70-q-sync-spawn-closes-stdin-in-the-codex-sandbox.notes.md, especially lines 30, 70 and 89. Q built plugins/pipeline-core/lib/sync-process.mjs (`spawnSyncClosed`, `execFileSyncClosed`, opt-in `outputThroughFiles`) and scripts/codex-sandbox-replay.mjs. Q measured that under the Codex `:workspace` profile a Node child writing to a stdout PIPE delivers 0 bytes; native git is unaffected. Its replay of the bootstrap preflight still differs in two places, both outside Q's write scope:\n(1) `nextAction` names onboarding-init. lib/governance-scope.mjs:469 (`readGovernanceEnrollmentRetirement`) and :452 (`invokeEnrollmentRetirement`) run the Node state writer with a stdout pipe. The readback comes back empty (GS-RETIREMENT-READBACK-EMPTY), so onboarding is proposed. Q proved with a reverted clone edit that routing :469 through `execFileSyncClosed(..., { encoding, maxBuffer, outputThroughFiles: true })` removes the difference.\n(2) The signing-toolchain finding says openssl-not-on-path. scripts/po-human-approval-part-2.mjs:372 `spawnOpenssl` uses spawnSync with the default stdin pipe; the readiness probe passes no stdio. The signing spawn `runOpenssl` (stdio 'inherit', the passphrase prompt) must stay exactly as it is.\n\nBuild: move both governance-scope sites onto `execFileSyncClosed` with `outputThroughFiles: true`. Keep the injected `exec` seam of `readGovernanceEnrollmentRetirement`: the default changes, an injected one is called as before. In `spawnOpenssl`, route the real spawn through `spawnSyncClosed` when the caller gives no stdio, and pass an explicit stdio through unchanged, so runOpenssl stays 'inherit'.\n\nGREEN: `node scripts/codex-sandbox-replay.mjs` on the clone's bootstrap preflight shows no differing field except those Q's notes name as legitimate. Read the replay header for the exact argv and the ignore flag. Quote the before and after lines.\n\nRED first: the replay before the change, quoted; plus one unit case per site with an injected spawn that asserts the closed stdin and the file output.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-q2",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: kernel-path governance readback and the signing toolchain probe next to the passphrase spawn",
+  "write": [
+    "plugins/pipeline-core/lib/governance-scope.mjs",
+    "plugins/pipeline-core/lib/governance-scope.test.mjs",
+    "plugins/pipeline-core/scripts/po-human-approval-part-2.mjs",
+    "plugins/pipeline-core/scripts/po-human-approval.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c70-q-sync-spawn-closes-stdin-in-the-codex-sandbox.notes.md (read only)",
+    "specs/sprint-alfred-epic/plans/c70/codex-sandbox-measurement-2026-11-28.md (read only)",
+    "plugins/pipeline-core/lib/sync-process.mjs (read only)",
+    "scripts/codex-sandbox-replay.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries slice Q.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "codex-cli is on this machine's PATH; the replay runs in seconds without a model.",
+    "Every production file stays at or below 1000 lines; po-human-approval.mjs is near 977, part-2 is the place for the change.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep the replay output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-q2 plugins/pipeline-core/lib/governance-scope.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-q2 plugins/pipeline-core/scripts/po-human-approval.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-q2 plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-q2 plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs"
+  ],
+  "forbidden": [
+    "Never change the passphrase-prompt spawn runOpenssl or what it inherits.",
+    "Never treat an empty readback as success; the GS-RETIREMENT-READBACK-EMPTY refusal stays for a real empty output."
+  ],
+  "stops": [
+    "The replay still differs in a field that traces to a file outside `write`: name file and line, deliver the rest."
+  ],
+  "budgetRationale": "two call sites in two files, unit cases, before/after replay",
+  "estimatedToolCalls": 70
+}

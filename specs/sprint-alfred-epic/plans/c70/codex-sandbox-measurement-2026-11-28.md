@@ -23,6 +23,8 @@ codex -c permissions.<name>.extends=":workspace" -c permissions.<name>.network.e
 | `spawnSync` with stdin from a file descriptor (child `cat`) | no error, the input arrives (`abc`) | not measured | not measured |
 | async `spawn` with pipes and `child.stdin.end(input)` (child `cat`) | no error, the input arrives (`abc`) | not measured | not measured |
 
+A further row comes from slice Q, measured in its clone: a **Node** child that writes to a stdout pipe delivers 0 bytes under `:workspace` and still exits 0. Examples are `claude plugin list --json` and the state writer called by `lib/governance-scope.mjs`. With a file as stdout, the same child returns all of its bytes. Native programs such as git are unaffected. The row "stdout delivered" above therefore holds for native programs only.
+
 The input rows were checked against a control run outside the sandbox, where all three input routes print `abc` with no error. The pattern fits a refused close of the synchronous stdin pipe under the network-off filter. That cause is inferred from the rows, not traced.
 | write under `.git/` (index lock, `mkdir`) | `EROFS` | not measured | not measured |
 

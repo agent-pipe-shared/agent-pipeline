@@ -1,0 +1,47 @@
+{
+  "id": "C70-R-SYNC-SPAWN-STDIN-RATCHET",
+  "wave": "c70",
+  "slug": "r-sync-spawn-stdin-ratchet",
+  "title": "C70 R (X3): a ratchet that keeps the number of synchronous spawns with a stdin pipe from growing, per file, outside the sync-process helper",
+  "goal": "Follow-up of slice Q. The measurement is in specs/sprint-alfred-epic/plans/c70/codex-sandbox-measurement-2026-11-28.md. Under the default Codex sandbox profile, a synchronous spawn with a stdin pipe reports EPERM or hangs. Slice Q built plugins/pipeline-core/lib/sync-process.mjs and moved the bootstrap path onto it. Read its notes, specs/sprint-alfred-epic/evidence/held-patches/c70-q-sync-spawn-closes-stdin-in-the-codex-sandbox.notes.md, first. The other calls stay for now and must not grow.\n\nBuild a checker harness/scripts/check-sync-spawn-stdin.mjs and a tracked baseline harness/config/sync-spawn-stdin-baseline.json.\n- The checker counts, per production file, the calls of `spawnSync`, `execFileSync` and `execSync` from `node:child_process` whose stdin can be a pipe. That covers no options, no `stdio`, `stdio` 'pipe', `stdio[0]` 'pipe' or absent, or an `input` option.\n- Calls through lib/sync-process.mjs do not count.\n- Calls that set stdin to 'ignore', 'inherit' or a number do not count.\n- A call whose stdio shape is not statically readable counts, so the check stays conservative.\n- A second class is counted and ratcheted separately: synchronous spawns whose command is `process.execPath` or `node` and whose stdout is a pipe without the helper's `outputThroughFiles`. Slice Q measured that a Node child on a stdout pipe delivers 0 bytes under the sandbox, while native programs are unaffected.\n- Production files are the plugin's lib, scripts and hooks, and the harness and top-level `scripts/` sources, excluding tests and fixtures. Take the exact file rule from an existing checker of the same kind and name it in the notes.\n- The check fails when a file's count exceeds its baseline, or when a file not in the baseline has a count above 0. It reports the file, the line and a working spelling: use lib/sync-process.mjs, or pass stdin 'ignore'.\n- A lower count passes, and `--write-baseline` lowers the baseline. It never raises it.\n\nAdd a test file harness/scripts/check-sync-spawn-stdin.test.mjs with fixtures for each counted and each uncounted shape, growth, a new file, and a lower count passing. Write the baseline from the clone's own tree after Q.\n\nRED first: the fixture with one extra default-pipe call is reported.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-r",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: a static count with a baseline, modelled on existing ratchets",
+  "write": [
+    "harness/scripts/check-sync-spawn-stdin.mjs",
+    "harness/scripts/check-sync-spawn-stdin.test.mjs",
+    "harness/config/sync-spawn-stdin-baseline.json"
+  ],
+  "newFiles": [
+    "harness/scripts/check-sync-spawn-stdin.mjs",
+    "harness/scripts/check-sync-spawn-stdin.test.mjs",
+    "harness/config/sync-spawn-stdin-baseline.json"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c70/codex-sandbox-measurement-2026-11-28.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c70-q-sync-spawn-closes-stdin-in-the-codex-sandbox.notes.md (read only)",
+    "plugins/pipeline-core/lib/sync-process.mjs (read only)",
+    "architecture/baseline.json (read only: the contract-bypass ratchet as a model)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries slice Q.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "A new check and its test need a Verify suite entry (one for the check, one for its tests, as other `*-check` / `*-tests` pairs in harness/verify-suites.json) and inventory rows; name them in the notes; the Elephant registers them.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-r <the new check-sync-spawn-stdin test file in the clone's harness/scripts folder>",
+    "node scratch/agent-out/run-in.mjs scratch/agent-out/c70-r <the new check-sync-spawn-stdin script in the clone's harness/scripts folder>"
+  ],
+  "forbidden": [
+    "Never migrate a call site in this slice; only count.",
+    "Never let --write-baseline raise a count."
+  ],
+  "stops": [
+    "Slice Q's helper is not present in the clone: stop and report."
+  ],
+  "budgetRationale": "one static checker with baseline and fixtures",
+  "estimatedToolCalls": 80
+}
