@@ -1,0 +1,14 @@
+diff --git a/harness/config/verify-case-completion-augmentations.v1.json b/harness/config/verify-case-completion-augmentations.v1.json
+index 7014248d44a90a3235fc2eced1393d85f8bda0d8..eb65126c47385482066ab5ae8e6ee6ba55817d1b 100644
+--- a/harness/config/verify-case-completion-augmentations.v1.json
++++ b/harness/config/verify-case-completion-augmentations.v1.json
+@@ -2195,7 +2195,8 @@
+           "SC30",
+           "SC31",
+           "SC32",
+-          "SC33"
++          "SC33",
++          "SC34"
+         ],
+         "maxBytes": 65536
+       },

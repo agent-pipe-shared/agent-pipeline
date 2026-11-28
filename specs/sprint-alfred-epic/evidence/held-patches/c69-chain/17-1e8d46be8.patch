@@ -1,0 +1,66 @@
+diff --git a/plugins/pipeline-core/hooks/guard-push-external-ledger.test.mjs b/plugins/pipeline-core/hooks/guard-push-external-ledger.test.mjs
+index 4a00c96d72742161dc573b62298d3709ca9b08db..ceb03e63fd04b1078d9aa1c4760ce9f5b4341897 100644
+--- a/plugins/pipeline-core/hooks/guard-push-external-ledger.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-push-external-ledger.test.mjs
+@@ -199,10 +199,13 @@ function runGuard(command, dir, home, extraEnv = {}) {
+ 
+ let pass = 0;
+ const failures = [];
+-function check(id, command, dir, home, expectExit, { stderrIncludes } = {}) {
++function check(id, command, dir, home, expectExit, { stderrIncludes, stderrExcludes } = {}) {
+   const { code, stderr } = runGuard(command, dir, home);
+   const problems = [];
+   if (code !== expectExit) problems.push(`exit ${code} (expected ${expectExit}) -- stderr: ${stderr.trim().slice(0, 400)}`);
++  for (const needle of [].concat(stderrExcludes ?? [])) {
++    if (stderr.includes(needle)) problems.push(`stderr must not contain "${needle}" -- got: ${stderr.trim().slice(0, 400)}`);
++  }
+   for (const needle of [].concat(stderrIncludes ?? [])) {
+     if (!stderr.includes(needle)) problems.push(`stderr missing "${needle}" -- got: ${stderr.trim().slice(0, 400)}`);
+   }
+@@ -295,6 +298,24 @@ const ALLOW = 0, BLOCK = 2;
+   });
+ }
+ 
++// ---- PGXL06b (C69 I5): approval recorded, ledger lacks the proof -> the refusal names the ----
++// recovery that works after C68C: the proof is spent, so a FRESH signing ceremony then
++// approve-push with the new proof; never the bare re-run that now only yields CRITICAL-PROOF-REPLAY.
++{
++  const { dir } = signedPushRepo("gate-required-fresh-ceremony", { userYamlGates: "gates:\n  push_external_ledger: \"required\"\n" });
++  const home = mkdtempSync(join(tmpdir(), "guard-push-xledger-home-"));
++  ALL_DIRS.push(home);
++  check("PGXL06b block  approval recorded but ledger lacks the proof: refusal names a fresh signing ceremony, not a bare re-run", PUSH_CMD, dir, home, BLOCK, {
++    stderrIncludes: [
++      "External push ledger consumption is PUSH-EXTERNAL-LEDGER-MISSING",
++      "fresh signing ceremony",
++      "po-human-approval.mjs authorize-critical",
++      "CRITICAL-PROOF-REPLAY",
++    ],
++    stderrExcludes: ["the same command that already records pushApproval now also writes this"],
++  });
++}
++
+ /**
+  * WP5-phx2-rework-1 F5: an outer repository that is the governed session root, carrying its
+  * own committed `pipeline.user.yaml` (what `fallbackProjectDir()` reads), and a nested inner
+diff --git a/plugins/pipeline-core/hooks/guard-push-part-3.mjs b/plugins/pipeline-core/hooks/guard-push-part-3.mjs
+index af2290ad1e116511f97aa070867934c92b66286e..1aec846595a414fa8e34e750561d3d723b04c257 100644
+--- a/plugins/pipeline-core/hooks/guard-push-part-3.mjs
++++ b/plugins/pipeline-core/hooks/guard-push-part-3.mjs
+@@ -530,9 +530,14 @@ try {
+             });
+             if (!ledgerCheck.ok) {
+               pFailures.push(
+-                `External push ledger consumption is ${ledgerCheck.code}. Record it with: `
+-                + `node ${pCtx.scriptRefFn()} approve-push ... `
+-                + "(the same command that already records pushApproval now also writes this).",
++                `External push ledger consumption is ${ledgerCheck.code}. `
++                + "If no approval is recorded for this candidate yet, record one with: "
++                + `node ${pCtx.scriptRefFn()} approve-push ... . `
++                + "If an approval is already recorded and only the ledger lacks its proof (a half-written state), "
++                + "the proof is spent: approve-push with the same proof is refused (CRITICAL-PROOF-REPLAY) and a retry cannot complete it. "
++                + "Recovery is a fresh signing ceremony for this candidate "
++                + "(node plugins/pipeline-core/scripts/po-human-approval.mjs authorize-critical ..., docs/push-release-flow.md Layers 2+3), "
++                + `then node ${pCtx.scriptRefFn()} approve-push with the new proof.`,
+               );
+             }
+           }

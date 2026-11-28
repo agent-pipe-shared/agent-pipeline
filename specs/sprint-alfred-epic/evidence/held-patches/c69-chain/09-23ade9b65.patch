@@ -1,0 +1,155 @@
+diff --git a/harness/scripts/check-doc-reconciliation.mjs b/harness/scripts/check-doc-reconciliation.mjs
+index d8c303305580d95f07537b7e41e5c3d679264433..bed798fafe40e5a190ba3be459d5815a78be7b12 100644
+--- a/harness/scripts/check-doc-reconciliation.mjs
++++ b/harness/scripts/check-doc-reconciliation.mjs
+@@ -173,6 +173,9 @@ import { spawnSync } from "node:child_process";
+ import { dirname, join, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
++// A finding names at most this many implicated paths; the rest is counted ("and <n> more").
++const MAX_PRINTED_PATHS = 10;
++
+ const HERE = dirname(fileURLToPath(import.meta.url));
+ export const DEFAULT_ROOT = resolve(HERE, "..", "..");
+ export const ADR_DIR_REL = join("docs", "adr");
+@@ -595,7 +598,9 @@ export function checkDocReconciliation({ root = DEFAULT_ROOT, base, candidate, r
+   for (const item of implicated) {
+     if (satisfied.has(item.number)) continue;
+     unreconciled.push(item);
+-    const quotedPaths = item.matchedPaths.map((path) => `"${path}"`).join(", ");
++    const shown = item.matchedPaths.slice(0, MAX_PRINTED_PATHS).map((path) => `"${path}"`).join(", ");
++    const more = item.matchedPaths.length - MAX_PRINTED_PATHS;
++    const quotedPaths = more > 0 ? `${shown} and ${more} more (${item.matchedPaths.length} changed path(s) in all)` : shown;
+     findings.push(
+       `UNRECONCILED-ADR ${item.file}:${item.line} -- implicated by changed path(s) ${quotedPaths} but has no reconciliation ` +
+       `record entry for candidate ${candidateSha} in ${RECORD_REL}`,
+@@ -648,16 +653,18 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import
+   if (!base || !candidate) {
+     console.error("USAGE: check-doc-reconciliation.mjs --base <ref> --candidate <ref> [--record-ref <ref>] [--root <dir>]");
+     console.error("Both --base and --candidate are required; there is no default range. --record-ref defaults to HEAD.");
+-    process.exit(2);
+-  }
+-
+-  const result = checkDocReconciliation({ root, base, candidate, recordRef });
+-  if (result.ok) {
+-    console.log(successLine(result));
+-    process.exit(0);
++    process.exitCode = 2;
++  } else {
++    // Exit through process.exitCode, never process.exit(): process.exit ends the process before a
++    // large write to a pipe has drained and cuts the report off (AC-175).
++    const result = checkDocReconciliation({ root, base, candidate, recordRef });
++    if (result.ok) {
++      console.log(successLine(result));
++    } else {
++      for (const finding of result.findings) console.error(finding);
++      const rangeText = result.range ? formatRange(result.range) : `${base}..${candidate} (unresolved)`;
++      console.error(`Doc reconciliation check failed: ${result.findings.length} finding(s) over range ${rangeText}.`);
++      process.exitCode = 2;
++    }
+   }
+-  for (const finding of result.findings) console.error(finding);
+-  const rangeText = result.range ? formatRange(result.range) : `${base}..${candidate} (unresolved)`;
+-  console.error(`Doc reconciliation check failed: ${result.findings.length} finding(s) over range ${rangeText}.`);
+-  process.exit(2);
+ }
+diff --git a/harness/scripts/check-doc-reconciliation.test.mjs b/harness/scripts/check-doc-reconciliation.test.mjs
+index d4ccfc60b65f46e97257b1b68da31564c9f87ad5..91d07fc06f8fdf0959ae729faea13faba02d12df 100644
+--- a/harness/scripts/check-doc-reconciliation.test.mjs
++++ b/harness/scripts/check-doc-reconciliation.test.mjs
+@@ -25,7 +25,7 @@
+  * run it directly with `node`.
+  */
+ import assert from "node:assert/strict";
+-import { execFileSync, spawnSync } from "node:child_process";
++import { execFileSync, spawn, spawnSync } from "node:child_process";
+ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { dirname, join, resolve } from "node:path";
+@@ -40,6 +40,7 @@ const checkerPath = join(here, "check-doc-reconciliation.mjs");
+ 
+ let passed = 0;
+ function check(name, fn) { fn(); passed += 1; process.stdout.write(`ok ${passed} - ${name}\n`); }
++async function checkAsync(name, fn) { await fn(); passed += 1; process.stdout.write(`ok ${passed} - ${name}\n`); }
+ 
+ // --------------------------------------------------------------- git fixture
+ 
+@@ -607,6 +608,78 @@ check("a git failure with a spawn error and no exit status names the error code,
+   assert.equal(describeGitFailure({ status: 3, stderr: "" }), "git exited 3");
+ });
+ 
++// ------------------------------------------- complete, readable report (AC-175)
++
++// Justification (AC-175, unchanged Spec text): over a release range the report must arrive whole.
++// The CLI used to call process.exit(2) right after a large write to a pipe, which cut the report off
++// before the closing summary line.
++// The checker's stderr is a plain OS pipe (64 KiB buffer) to a reader that starts late, as a busy
++// consumer does: a child that exits right after a large write leaves part of its report behind.
++// (A pipe made by Node's own spawn does not show this, so the pipe is made by the shell.)
++async function runCliSlowReader(args) {
++  const script = '"$0" "$@" 2>&1 >/dev/null | (sleep 1; cat)';
++  const child = spawn("sh", ["-c", script, process.execPath, ...args], { stdio: ["ignore", "pipe", "inherit"] });
++  const chunks = [];
++  child.stdout.on("data", (chunk) => chunks.push(chunk));
++  await new Promise((r) => child.on("close", r));
++  return { stderr: Buffer.concat(chunks).toString("utf8") };
++}
++
++await checkAsync("CLI: a report larger than 1 MiB on a stderr pipe arrives whole, with every finding and the closing line", async () => {
++  const root = buildRoot();
++  const count = 2400;
++  const longGlob = (n) => `nowhere/${String(n).padStart(4, "0")}/${"y".repeat(440)}/*.zzz`;
++  writeFileSync(join(root, "docs", "doc-reconciliation.md"), "seed\n");
++  for (let n = 1; n <= count; n += 1) {
++    writeAdr(root, `${String(n).padStart(4, "0")}-bulk.md`, `**Governs:** ${longGlob(n)}`);
++  }
++  const base = commitAll(root, "base");
++  writeFileSync(join(root, "touch.txt"), "changed\n");
++  const candidate = commitAll(root, "candidate");
++
++  const result = await runCliSlowReader([checkerPath, "--root", root, "--base", base, "--candidate", candidate]);
++  assert.ok(result.stderr.length > 1048576, `fixture report must exceed 1 MiB, got ${result.stderr.length}`);
++  const orphans = result.stderr.split("\n").filter((line) => line.startsWith("ORPHAN-GOVERNS-GLOB "));
++  assert.equal(orphans.length, count, `expected ${count} complete findings, got ${orphans.length}`);
++  assert.ok(orphans.every((line) => line.endsWith('matches no tracked file')), "a finding line was cut off");
++  assert.match(result.stderr, new RegExp(`Doc reconciliation check failed: ${count} finding\\(s\\) over range`));
++  cleanup(root);
++});
++
++check("an UNRECONCILED-ADR finding prints at most 10 implicated paths, then `and <n> more`, and states the full count", () => {
++  const root = buildRoot();
++  writeAdr(root, "0001-alpha.md", "**Governs:** src/**");
++  writeFileSync(join(root, "docs", "doc-reconciliation.md"), "seed\n");
++  const base = commitAll(root, "base");
++  mkdirSync(join(root, "src"), { recursive: true });
++  for (let i = 0; i < 25; i += 1) writeFileSync(join(root, "src", `f${String(i).padStart(2, "0")}.txt`), "changed\n");
++  const candidate = commitAll(root, "candidate");
++
++  const finding = run(root, base, candidate).findings.find((f) => f.startsWith("UNRECONCILED-ADR 0001-alpha.md:"));
++  assert.ok(finding, "expected an UNRECONCILED-ADR finding");
++  assert.equal((finding.match(/"src\/f\d\d\.txt"/g) ?? []).length, 10, finding);
++  assert.ok(finding.includes('"src/f00.txt"') && finding.includes('"src/f09.txt"') && !finding.includes('"src/f10.txt"'), finding);
++  assert.ok(finding.includes("and 15 more"), finding);
++  assert.ok(finding.includes("25 changed path(s)"), finding);
++  assert.ok(finding.includes("but has no reconciliation record entry for candidate"), finding);
++  cleanup(root);
++});
++
++check("an UNRECONCILED-ADR finding with 10 or fewer paths names all of them and no `and <n> more`", () => {
++  const root = buildRoot();
++  writeAdr(root, "0001-alpha.md", "**Governs:** src/**");
++  writeFileSync(join(root, "docs", "doc-reconciliation.md"), "seed\n");
++  const base = commitAll(root, "base");
++  mkdirSync(join(root, "src"), { recursive: true });
++  for (let i = 0; i < 10; i += 1) writeFileSync(join(root, "src", `f${i}.txt`), "changed\n");
++  const candidate = commitAll(root, "candidate");
++
++  const finding = run(root, base, candidate).findings.find((f) => f.startsWith("UNRECONCILED-ADR"));
++  assert.equal((finding.match(/"src\/f\d\.txt"/g) ?? []).length, 10, finding);
++  assert.ok(!/and \d+ more/.test(finding), finding);
++  cleanup(root);
++});
++
+ // ---------------------------------------------------------- real corpus
+ 
+ check("CLI: exits 0 against the real repository over a range that changes nothing implicated (regression proof, DoD 2)", () => {

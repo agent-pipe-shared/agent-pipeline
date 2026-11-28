@@ -1,0 +1,127 @@
+diff --git a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+index f9c1bca50d5ee9d4e39c25006145f5376c39a5cc..07971ac15188af1b32650d9abd3f091a2ec19685 100644
+--- a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+@@ -13350,7 +13350,7 @@ for (const status of ["draft", "approved"]) {
+ 
+ // W7 D197 (item routine-repair-loop-must-not-need-the-human): the lifecycle guard admits exactly the closed D194 argv shapes of the
+ // plugin's OWN routine-repair.mjs in every non-ready lifecycle state, so the repairs are reachable when they are needed.
+-import { runRoutineRepair as rrRun } from "../lib/routine-repair.mjs";
++import { runRoutineRepair as rrRun, STALE_RECORD_MIN_DAYS as RR_STALE_MIN_DAYS } from "../lib/routine-repair.mjs";
+ const RR_SCRIPT = fileURLToPath(new URL("../scripts/routine-repair.mjs", import.meta.url));
+ const RR_STATES = {
+   invalid() { throw new ProjectOnboardingReadyError("PORG-INVALID-OBSERVATION", "raw observation message", { intent: "session" }); },
+@@ -13435,6 +13435,72 @@ for (const state of ["invalid", "notReady", "unavailable"]) {
+   });
+ }
+ 
++// C69-I3B (AC-239): the sixth closed kind `stale-record-aside` is admitted by its exact argv shape only: --older-than-days <digits, no sign, no
++// leading zero, at most 4> at or above the library minimum, --no-goldfish-running exactly once, no --started/--class/positional, no repeated flag.
++function rrStaleAdmitted(path) {
++  const flags = `--root ${path} --reason "stale dispatch records of a closed candidate"`;
++  const base = `node ${RR_SCRIPT} run stale-record-aside`;
++  const days = String(RR_STALE_MIN_DAYS);
++  return [
++    `${base} ${flags} --older-than-days ${days} --no-goldfish-running`,
++    `${base} --older-than-days ${days} --no-goldfish-running ${flags}`,
++    `${base} --no-goldfish-running --older-than-days ${days} ${flags}`,
++    `${base} ${flags} --older-than-days 30 --no-goldfish-running`,
++    `${base} ${flags} --older-than-days 9999 --no-goldfish-running`,
++    `${process.execPath} ${RR_SCRIPT} run stale-record-aside ${flags} --older-than-days ${days} --no-goldfish-running`,
++  ];
++}
++function rrStaleRefused(path) {
++  const flags = `--root ${path} --reason "stale"`;
++  const base = `node ${RR_SCRIPT} run stale-record-aside`;
++  const ok = `--older-than-days ${RR_STALE_MIN_DAYS} --no-goldfish-running`;
++  const days = (value) => `${base} ${flags} --older-than-days ${value} --no-goldfish-running`;
++  return [
++    `${base} ${flags} --no-goldfish-running`,
++    `${base} ${flags}`,
++    `${base} ${flags} --older-than-days ${RR_STALE_MIN_DAYS}`,
++    `${base} ${flags} --older-than-days ${RR_STALE_MIN_DAYS} --older-than-days ${RR_STALE_MIN_DAYS} --no-goldfish-running`,
++    `${base} ${flags} --older-than-days ${RR_STALE_MIN_DAYS} --no-goldfish-running --no-goldfish-running`,
++    `${base} ${flags} ${ok} --started`,
++    `${base} ${flags} ${ok} --class budget`,
++    `${base} ${flags} ${ok} stray`,
++    `${base} ${flags} ${ok} --extra`,
++    `${base} ${flags} --older-than-days --no-goldfish-running`,
++    `${base} ${flags} --no-goldfish-running --older-than-days`,
++    `${base} --root ${path}-other --reason "stale" ${ok}`,
++    `${base} --root ${path} ${ok}`,
++    `${base} --root ${path} --reason "" ${ok}`,
++    days(RR_STALE_MIN_DAYS - 1), days(0), days(`0${RR_STALE_MIN_DAYS}`), days(`+${RR_STALE_MIN_DAYS}`), days(`-${RR_STALE_MIN_DAYS}`),
++    days(`${RR_STALE_MIN_DAYS}.5`), days("1e3"), days("10000"), days("abc"), days('""'), days("0x10"),
++    `${base} ${flags} ${ok} && echo done`,
++  ];
++}
++
++for (const state of ["invalid", "notReady", "unavailable"]) {
++  test(`C69-I3B ${state}: the stale-record-aside argv shape is admitted exactly`, () => {
++    const path = qw04GuardRoot(QW04_STATES.approved);
++    for (const command of rrStaleAdmitted(path)) {
++      const result = rrRunCommand(path, command, state);
++      assert.equal(result.exitCode, 0, `refused an admitted shape: ${command} -- ${result.stderr}`);
++    }
++  });
++
++  test(`C69-I3B ${state}: stale-record-aside stays refused for a missing, repeated, signed, padded, too small or foreign argument, and --older-than-days stays off every other kind`, () => {
++    const path = qw04GuardRoot(QW04_STATES.approved);
++    const flags = `--root ${path} --reason "routine"`;
++    const others = [
++      "heal", "stop-failure-aside", "settled-pending-aside", "move-aside", "slice-cancel S-1 --class budget",
++    ].flatMap((kind) => [
++      `node ${RR_SCRIPT} run ${kind} ${flags} --older-than-days ${RR_STALE_MIN_DAYS}`,
++      `node ${RR_SCRIPT} run ${kind} ${flags} --older-than-days ${RR_STALE_MIN_DAYS} --no-goldfish-running`,
++    ]);
++    for (const command of [...rrStaleRefused(path), ...others]) {
++      const result = rrRunCommand(path, command, state);
++      assert.equal(result.exitCode, 2, `admitted a refused shape: ${command}`);
++    }
++  });
++}
++
+ test("D197 a multi-line reason is refused by the guard and by the verb itself", () => {
+   const path = qw04GuardRoot(QW04_STATES.approved);
+   const result = rrRunCommand(path, `node ${RR_SCRIPT} run heal --root ${path} --reason "two\nlines"`, "invalid");
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs b/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
+index 0bc66206b611faba115f8438e9d635220b185f72..cbfdf5ee9acfb2f7589a1a7600622b5021baa97e 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
+@@ -600,10 +600,14 @@ export function sanctionedPhoenixRevisionArgs(args, root) {
+ // W7 D197: the plugin's OWN routine-repair verb. The closed D194 list must stay reachable exactly when the lifecycle is not ready, so
+ // its argv shapes are admitted here by exact match (never by prefix or basename): `list`, or `run <kind> --root <this root>
+ // --reason <non-empty one-line value>` plus the kind's own flags, each flag at most once, in any order.
+-const ROUTINE_REPAIR_KINDS = new Set(["heal", "stop-failure-aside", "settled-pending-aside", "move-aside", "slice-cancel"]);
++const ROUTINE_REPAIR_KINDS = new Set(["heal", "stop-failure-aside", "settled-pending-aside", "move-aside", "slice-cancel", "stale-record-aside"]);
+ 
+ const ROUTINE_REPAIR_CANCEL_CLASSES = new Set(["budget", "integrated-elsewhere"]);
+ 
++// C69-I3B: restated from STALE_RECORD_MIN_DAYS in lib/routine-repair.mjs (not imported: that module's fs/spawn graph stays out of the guard); the test pins both to one value.
++const ROUTINE_REPAIR_STALE_MIN_DAYS = 7;
++const ROUTINE_REPAIR_STALE_DAYS = /^[1-9][0-9]{0,3}$/u;
++
+ export function sanctionedRoutineRepairArgs(args, root) {
+   if (args[0] === "list") return args.length === 1;
+   if (args[0] !== "run" || !ROUTINE_REPAIR_KINDS.has(args[1])) return false;
+@@ -611,7 +615,7 @@ export function sanctionedRoutineRepairArgs(args, root) {
+   const values = new Map(), booleans = new Set(), positional = [];
+   for (let index = 2; index < args.length; index += 1) {
+     const token = args[index];
+-    if (token === "--root" || token === "--reason" || token === "--class") {
++    if (token === "--root" || token === "--reason" || token === "--class" || (token === "--older-than-days" && kind === "stale-record-aside")) {
+       const value = args[index + 1];
+       if (typeof value !== "string" || value.startsWith("--") || values.has(token)) return false;
+       values.set(token, value);
+@@ -625,6 +629,11 @@ export function sanctionedRoutineRepairArgs(args, root) {
+   const reason = values.get("--reason");
+   if (values.get("--root") !== root
+     || typeof reason !== "string" || reason.trim() === "" || reason.length > 500 || /[\u0000-\u001f\u007f]/u.test(reason)) return false;
++  if (kind === "stale-record-aside") {
++    const days = values.get("--older-than-days");
++    return positional.length === 0 && values.size === 3 && booleans.size === 1 && booleans.has("--no-goldfish-running")
++      && ROUTINE_REPAIR_STALE_DAYS.test(days ?? "") && Number(days) >= ROUTINE_REPAIR_STALE_MIN_DAYS;
++  }
+   if (kind === "slice-cancel") {
+     return positional.length === 1 && ROUTINE_REPAIR_CANCEL_CLASSES.has(values.get("--class")) && !booleans.has("--no-goldfish-running");
+   }

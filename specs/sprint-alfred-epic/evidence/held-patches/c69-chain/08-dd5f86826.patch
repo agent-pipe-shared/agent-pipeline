@@ -1,0 +1,271 @@
+diff --git a/plugins/pipeline-core/lib/architecture-fitness-core.mjs b/plugins/pipeline-core/lib/architecture-fitness-core.mjs
+index 277980b449dd4592b5eca72412ad9201ce6e1062..f5bbee2e06925ce67beaf54329da4ca13d2deac2 100644
+--- a/plugins/pipeline-core/lib/architecture-fitness-core.mjs
++++ b/plugins/pipeline-core/lib/architecture-fitness-core.mjs
+@@ -6,7 +6,7 @@
+  */
+ import fs from "node:fs";
+ import path from "node:path";
+-import { loadMapBundle, resolveModuleForPath } from "./architecture-module-inventory.mjs";
++import { loadMapBundle, pathMatchesPattern, resolveModuleForPath } from "./architecture-module-inventory.mjs";
+ import { isMisleadingTinyModuleOptimization, compareRemedies } from "./architecture-remedy.mjs";
+ import { adoptionSnapshot } from "./architecture-adoption-authority.mjs";
+ import { resolveAdoptionState } from "./architecture-adoption-state.mjs";
+@@ -384,7 +384,19 @@ export function evaluateSizeBudgets({ rootDir = DEFAULT_ROOT, inventory = [], fi
+   for (const mod of inventory) {
+     const candidates = new Set();
+     for (const pattern of mod.ownedPaths || []) {
+-      const base = pattern.replace(/\\/g, "/").replace(/\/\*\*?$/, "");
++      const normalized = pattern.replace(/\\/g, "/");
++      const base = normalized.replace(/\/\*\*?$/, "");
++      // C69 I1 (AC-239): a wildcard in the last path segment (`lib/critic-*`) lists its folder and keeps the files the shared matcher accepts.
++      if (base === normalized && base.slice(base.lastIndexOf("/") + 1).includes("*")) {
++        const dir = base.slice(0, Math.max(base.lastIndexOf("/"), 0));
++        let entries = [];
++        try { entries = fs.readdirSync(path.join(rootDir, dir), { withFileTypes: true }); } catch { /* a missing folder is skipped */ }
++        for (const entry of entries) {
++          const rel = dir === "" ? entry.name : `${dir}/${entry.name}`;
++          if (entry.isFile() && pathMatchesPattern(rel, base)) candidates.add(rel);
++        }
++        continue;
++      }
+       const abs = path.join(rootDir, base);
+       let stat = null;
+       try { stat = fs.statSync(abs); } catch { /* missing path is skipped */ }
+diff --git a/plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs b/plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs
+index d1e833d64c019e69e3917a48560b4bfd6d03364f..6f756c8d9fa53af1de6cd055d99e5cc02903fe98 100644
+--- a/plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs
++++ b/plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs
+@@ -6,7 +6,7 @@
+  */
+ import fs from "node:fs";
+ import path from "node:path";
+-import { resolveModuleForPath } from "./architecture-module-inventory.mjs";
++import { pathMatchesPattern, resolveModuleForPath } from "./architecture-module-inventory.mjs";
+ import { isAuthorityCarryExtensionPath, isRecordOnlyPath } from "./record-only-paths.mjs";
+ import { DEFAULT_ROOT, SCHEMA_ARCHITECTURE_BASELINE } from "./architecture-fitness-baseline.mjs";
+ 
+@@ -211,6 +211,16 @@ export function evaluateModuleIdentityOwnership({ rootDir, inventory, candidateP
+   };
+ }
+ 
++/** Whether at least one file in the folder of a last-segment wildcard pattern is accepted by the shared matcher. */
++function wildcardContractMatches(rootDir, pattern) {
++  const cut = pattern.lastIndexOf("/");
++  const dir = cut < 0 ? "" : pattern.slice(0, cut);
++  try {
++    return fs.readdirSync(path.join(rootDir, dir), { withFileTypes: true })
++      .some((entry) => entry.isFile() && pathMatchesPattern(dir === "" ? entry.name : `${dir}/${entry.name}`, pattern));
++  } catch { return false; }
++}
++
+ /**
+  * Class 2: Contract Presence & Freshness
+  */
+@@ -221,14 +231,16 @@ export function evaluateContractPresenceFreshness({ rootDir, inventory }) {
+   for (const mod of modules) {
+     for (const contract of mod.publicContracts || []) {
+       let targetPath = contract;
+-      const isGlob = contract.endsWith("/**") || contract.endsWith("/*");
++      // C69 I1 (AC-239): a wildcard in the last path segment (`lib/critic-*`) is a glob over its folder: present when at least one file matches.
++      const isWildcard = !contract.endsWith("/**") && !contract.endsWith("/*") && contract.slice(contract.lastIndexOf("/") + 1).includes("*");
++      const isGlob = isWildcard || contract.endsWith("/**") || contract.endsWith("/*");
+       if (contract.endsWith("/**")) {
+         targetPath = contract.slice(0, -3);
+       } else if (contract.endsWith("/*")) {
+         targetPath = contract.slice(0, -2);
+       }
+       const fullPath = path.join(rootDir, targetPath);
+-      if (!fs.existsSync(fullPath)) {
++      if (isWildcard ? !wildcardContractMatches(rootDir, contract) : !fs.existsSync(fullPath)) {
+         violations.push({
+           ruleId: "missing-contract",
+           module: mod.id,
+diff --git a/plugins/pipeline-core/lib/critic-split.mjs b/plugins/pipeline-core/lib/critic-split.mjs
+index a3a9fb649247f4b58f28380ba979fab63a7d0212..36cdddca768830ee3a1bcb310836e890f8d265bf 100644
+--- a/plugins/pipeline-core/lib/critic-split.mjs
++++ b/plugins/pipeline-core/lib/critic-split.mjs
+@@ -17,6 +17,7 @@ import { spawnSync } from "node:child_process";
+ import { existsSync, readFileSync, readdirSync } from "node:fs";
+ import { join, resolve } from "node:path";
+ import { deriveCriticCorrectionInputBindings } from "./critic-correction-input-bindings.mjs";
++import { pathMatchesPattern } from "./architecture-module-inventory.mjs";
+ import { extractFindingCitations } from "./critic-delta-confinement-core.mjs";
+ import { dispatchCheckpointThreshold, dispatchWorkingCap } from "./dispatch-budget-core.mjs";
+ import { sha256Canonical } from "./review-economy.mjs";
+@@ -136,11 +137,15 @@ function readPlan(root, candidate, specPath) {
+   return { status: plans.length === 0 ? "none" : "ambiguous", path: null, modules: [] };
+ }
+ 
+-/** How specifically an owned-path pattern matches a changed file: the pattern length, or -1 for no match. `dir/**`, `dir/*` and `dir/` are prefixes; anything else is exact. */
++/**
++ * How specifically an owned-path pattern matches a changed file: the pattern length, or -1 for no match. `dir/**`, `dir/*` and `dir/` are prefixes; a wildcard in the last path
++ * segment (`dir/critic-*`) is decided by the shared matcher and scores its pattern length, so it is more specific than the prefix of its folder; anything else is exact.
++ */
+ function matchLength(pattern, file) {
+   const prefix = /^(.*\/)\*{1,2}$/u.exec(pattern)?.[1] ?? (pattern.endsWith("/") ? pattern : null);
+   if (prefix !== null) return file.startsWith(prefix) ? prefix.length : -1;
+-  return file === pattern ? pattern.length + 1 : -1;
++  if (file === pattern) return pattern.length + 1;
++  return pattern.includes("*") && pathMatchesPattern(file, pattern) ? pattern.length : -1;
+ }
+ 
+ /**
+diff --git a/plugins/pipeline-core/lib/critic-split.test.mjs b/plugins/pipeline-core/lib/critic-split.test.mjs
+index 64037e0feb62654607674eee834f83f185d4a5b2..da31725abbf78abb286c2a97e07351b9feef6d3c 100644
+--- a/plugins/pipeline-core/lib/critic-split.test.mjs
++++ b/plugins/pipeline-core/lib/critic-split.test.mjs
+@@ -178,6 +178,39 @@ test("C37-ENFORCE-PARALLEL-FULL-SPLIT: Full Round 1 with <= 18 files and > 3,000
+   }
+ });
+ 
++// C69 I1 (AC-239): a plan module that owns a last-segment wildcard (`lib/critic-*`) owns the changed files the shared matcher accepts; the longest pattern still wins.
++// Two files of 1,800 lines each in two groups make a heavy Full Round 1, so the split names one entry per owning module.
++function wildcardOwnership(modules) {
++  const root = mkdtempSync(join(tmpdir(), "critic-split-wildcard-"));
++  try {
++    git(root, ["init", "-q"]);
++    writeFileSync(join(root, "README.md"), "base\n");
++    mkdirSync(join(root, "specs", "feat"), { recursive: true });
++    writeFileSync(join(root, "specs", "feat", "prd.md"), `# PRD\n\n\`\`\`pipeline-architecture-design\n${JSON.stringify({ schema: "pipeline.architecture-design.v1", modules }, null, 2)}\n\`\`\`\n`);
++    writeFileSync(join(root, "specs", "feat", "spec.md"), "# Spec\n");
++    const base = commit(root, "base");
++    mkdirSync(join(root, "lib"), { recursive: true });
++    for (const name of ["critic-a.mjs", "other.mjs"]) writeFileSync(join(root, "lib", name), lines(1800));
++    const candidate = commit(root, "candidate");
++    const result = { status: "packet-ready", base: { commit: base }, candidate: { commit: candidate }, spec: { path: "specs/feat/spec.md" }, dispatch: { reviewerInput: {} } };
++    const split = buildCriticSplit({ root, result });
++    assert.ok(split !== null, "two heavy files in two groups must split on Round 1");
++    return Object.fromEntries(split.entries.map((entry) => [entry.id, entry.paths]));
++  } finally { rmSync(root, { recursive: true, force: true }); }
++}
++
++test("C69 I1 (1) a module owning a last-segment wildcard owns lib/critic-a.mjs and not lib/other.mjs", () => {
++  assert.deepEqual(wildcardOwnership([{ id: "crit", ownedPaths: ["lib/critic-*"] }]), { crit: ["lib/critic-a.mjs"], shared: ["lib/other.mjs"] });
++});
++
++test("C69 I1 (1) when lib/* and lib/critic-* both match, the wildcard module wins; the prefix module keeps the rest", () => {
++  assert.deepEqual(wildcardOwnership([{ id: "everything", ownedPaths: ["lib/*"] }, { id: "crit", ownedPaths: ["lib/critic-*"] }]), { crit: ["lib/critic-a.mjs"], everything: ["lib/other.mjs"] });
++});
++
++test("C69 I1 (1) the dir/ and exact forms keep their rules: an exact path beats a prefix, and an exact path is not a wildcard", () => {
++  assert.deepEqual(wildcardOwnership([{ id: "everything", ownedPaths: ["lib/"] }, { id: "one", ownedPaths: ["lib/critic-a.mjs"] }]), { one: ["lib/critic-a.mjs"], everything: ["lib/other.mjs"] });
++});
++
+ test("C37-ENFORCE-PARALLEL-FULL-SPLIT: parallel-wave-gate enforces FANOUT-WAVE-INCOMPLETE until all split shards launch and CODEX-WAIT-TIMEOUT-TOO-SHORT on short polls", async () => {
+   const { recordSplitWaveLaunches, evaluateParallelWaveGate, evaluateForegroundSplitShard, evaluateCodexWaitTimeout } = await import("./parallel-wave-gate.mjs");
+   const commonDir = mkdtempSync(join(tmpdir(), "critic-wave-gate-"));
+diff --git a/plugins/pipeline-core/scripts/architecture-fitness.test.mjs b/plugins/pipeline-core/scripts/architecture-fitness.test.mjs
+index 6460a50b5d5dcba435446271b72e977f2f4ed890..60c5b19a23b16012955966541288c07d5163b26b 100644
+--- a/plugins/pipeline-core/scripts/architecture-fitness.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-fitness.test.mjs
+@@ -60,6 +60,20 @@ it("physical fitness rejects empty and whitespace-only contract and verification
+   } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
+ });
+ 
++// C69 I1 (AC-239): a wildcard entry in publicContracts is a glob over its directory: present when at least one file matches, missing-contract when none does.
++it("a last-segment wildcard publicContracts entry is present when a file matches and missing when none does", () => {
++  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "fitness-wild-contract-"));
++  try {
++    fs.mkdirSync(path.join(rootDir, "lib"));
++    fs.writeFileSync(path.join(rootDir, "lib/critic-a.mjs"), "export const a = 1;\n");
++    fs.writeFileSync(path.join(rootDir, "lib/other.mjs"), "export const b = 1;\n");
++    const present = evaluateContractPresenceFreshness({ rootDir, inventory: [{ id: "app", publicContracts: ["lib/critic-*"] }] });
++    assert.equal(present.outcome, OUTCOME_PASS, JSON.stringify(present.violations));
++    const absent = evaluateContractPresenceFreshness({ rootDir, inventory: [{ id: "app", publicContracts: ["lib/missing-*", "lib/critic-*.json"] }] });
++    assert.deepEqual(absent.violations.map((v) => [v.ruleId, v.target]), [["missing-contract", "lib/missing-*"], ["missing-contract", "lib/critic-*.json"]]);
++  } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
++});
++
+ // C68 D8 A13 (AC-191 binding; AGY report row A13): `--check` on a greenfield project whose classes 1 to 8 pass and whose classes 9 (profile drift) and 10
+ // (calibrated friction thresholds) have no history yet exits 0 as `pass-with-unavailable`; a measured failure, an unmeasured class 1 to 8, an unknown or
+ // an unsupported class still exits non-zero.
+@@ -164,6 +178,23 @@ describe("size budgets are an advisory that never changes the evaluation (AC-108
+     } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
+   });
+ 
++  // C69 I1 (AC-239): a pattern with a wildcard in its last segment is listed through its directory and kept to the files the shared matcher accepts.
++  it("an over-budget file owned only through a last-segment wildcard is measured; a neighbour the pattern does not own is not", () => {
++    const rootDir = makeRoot({ "lib/critic-a.mjs": lines(11), "lib/critic-b.mjs": lines(4), "lib/other.mjs": lines(50), "lib/sub/critic-deep.mjs": lines(50) });
++    try {
++      const wild = [{ id: "crit", ownedPaths: ["lib/critic-*"] }];
++      const res = evaluateSizeBudgets({ rootDir, inventory: wild, fitnessModel: { sizeBudgets: { maxFileLines: 10, maxModuleLines: 100 } } });
++      assert.deepEqual(res.overBudget, [{ module: "crit", scope: "file", path: "lib/critic-a.mjs", lines: 11, budget: 10 }]);
++      const ext = evaluateSizeBudgets({ rootDir, inventory: [{ id: "crit", ownedPaths: ["lib/critic-*.mjs"] }], fitnessModel: { sizeBudgets: { maxFileLines: 10, maxModuleLines: 14 } } });
++      assert.deepEqual(ext.overBudget, [
++        { module: "crit", scope: "file", path: "lib/critic-a.mjs", lines: 11, budget: 10 },
++        { module: "crit", scope: "module", path: null, lines: 15, budget: 14 }
++      ]);
++      const longest = evaluateSizeBudgets({ rootDir, inventory: [{ id: "all", ownedPaths: ["lib/*"] }, ...wild], fitnessModel: { sizeBudgets: { maxFileLines: 10, maxModuleLines: 100 } } });
++      assert.deepEqual(longest.overBudget.map((row) => [row.module, row.path]), [["all", "lib/other.mjs"], ["crit", "lib/critic-a.mjs"]]);
++    } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
++  });
++
+   it("sizeBudgets overrides one budget and leaves the other default", () => {
+     const rootDir = makeRoot({ "src/a.mjs": lines(11), "src/b.mjs": lines(5) });
+     try {
+diff --git a/plugins/pipeline-core/scripts/slice-queue.mjs b/plugins/pipeline-core/scripts/slice-queue.mjs
+index de269d58f2b368040a11da849fd05099c576dc3c..597b1981a2688e1ad7c40e354184ca35d9ed171d 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.mjs
+@@ -504,10 +504,13 @@ function verbAdd({ flags }) {
+   // C68 D17: the one refusal on serial depth. Loading, validating and every other verb only warn (SQ-SERIAL-DEPTH in the library).
+   const cap = flags["max-serial-depth"] === undefined ? DEFAULT_MAX_SERIAL_DEPTH : Number(flags["max-serial-depth"]);
+   if (!Number.isInteger(cap) || cap < 1 || cap > MAX_SERIAL_DEPTH_LIMIT) throw usage(`add: --max-serial-depth must be an integer from 1 to ${MAX_SERIAL_DEPTH_LIMIT}`);
+-  const depthBefore = sliceSerialDepth(loaded?.queue?.slices ?? []).depth;
++  // C69 I1: the depth is measured as `wave` measures it, over the slices that are not done or cancelled; a done slice is the one `deriveStatus` reads from its terminal dispatch record.
++  const doneIds = loaded !== null && loaded.raw.schema === SLICE_QUEUE_SCHEMA ? new Set(deriveStatus(flags, loaded).status.slices.filter((summary) => summary.status === "done").map((summary) => summary.id)) : new Set();
++  const unfinished = (slices) => slices.map((slice) => ({ ...slice, terminal: slice.terminal === true || doneIds.has(slice.id) }));
++  const depthBefore = sliceSerialDepth(unfinished(loaded?.queue?.slices ?? [])).depth;
+   raw.slices.push(entry);
+   return commit(path, raw, { added: id, created: loaded === null }, (validation) => {
+-    const { depth, criticalPath } = sliceSerialDepth(validation.queue.slices);
++    const { depth, criticalPath } = sliceSerialDepth(unfinished(validation.queue.slices));
+     if (depth <= cap || depth <= depthBefore) return;
+     throw new CliError("SQ-SERIAL-DEPTH", EXIT.INVALID, `adding ${id} makes the queue run ${depth} slices one after the other (cap ${cap}): ${criticalPath.join(" -> ")}; nothing was written`, {
+       serialDepth: depth, maxSerialDepth: cap, criticalPath,
+diff --git a/plugins/pipeline-core/scripts/slice-queue.test.mjs b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+index 2c90d07554519ed0a0be1af275b5630791af0ca7..7ed7eecd5cf29ffb9eb4802d209771def1c09107 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.test.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+@@ -563,6 +563,31 @@ check("an existing queue over the cap only WARNS (SQ-SERIAL-DEPTH) on validate,
+   assert.ok(codes(depend.json.warnings).includes("SQ-SERIAL-DEPTH"));
+ });
+ 
++// C69 I1 (AC-239): `add` measures the serial depth the way `wave` does, over the slices that are not done or cancelled; a done slice is known by its terminal dispatch record.
++check("add: a queue whose first three chained slices are done accepts a fourth chained slice under the default cap; the same queue with nothing done refuses it", () => {
++  const dir = sandbox();
++  const chain = ["A", "B", "C"].map((id, index, ids) => slice(id, [`${id.toLowerCase()}.mjs`], index === 0 ? {} : { dependsOn: [ids[index - 1]] }));
++  writeQueue(dir, chain);
++  const path = join(dir, ...REL.split("/"));
++  const untouched = readFileSync(path);
++  const refused = cli(dir, addArgs("D", "d.mjs", "C"));
++  assert.equal(refused.status, 3, refused.stdout + refused.stderr);
++  assert.equal(refused.json.code, "SQ-SERIAL-DEPTH");
++  assert.match(JSON.stringify(refused.json), /A -> B -> C -> D/u);
++  assert.ok(readFileSync(path).equals(untouched), "the refused add leaves the queue byte for byte");
++  mkdirSync(join(dir, "evidence"), { recursive: true });
++  for (const id of ["A", "B", "C"]) writeFileSync(join(dir, "evidence", `dispatch-record-${id}.json`), `${JSON.stringify({ taskId: id, outcome: "completed" })}\n`);
++  const accepted = cli(dir, addArgs("D", "d.mjs", "C"));
++  assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
++  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).slices.map((item) => item.id), ["A", "B", "C", "D"]);
++  // A hand-back is not done: with A and B done and C only handed back (outcome partial), the live chain C -> D has 2, an E behind D makes 3 and is accepted, a further F makes 4 and is not.
++  writeFileSync(join(dir, "evidence", "dispatch-record-C.json"), `${JSON.stringify({ taskId: "C", outcome: "partial" })}\n`);
++  assert.equal(cli(dir, addArgs("E", "e.mjs", "D")).status, 0, "C -> D -> E is a chain of 3");
++  const deeper = cli(dir, addArgs("F", "f.mjs", "E"));
++  assert.equal(deeper.status, 3, deeper.stdout + deeper.stderr);
++  assert.match(JSON.stringify(deeper.json), /C -> D -> E -> F/u);
++});
++
+ check("wave: the receipt carries serialDepth (longest dependsOn chain over non-terminal slices) and criticalPath, and they shrink when a slice is done", () => {
+   const dir = sandbox();
+   writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"], { dependsOn: ["A"] }), slice("C", ["c.mjs"], { dependsOn: ["B"] }), slice("E", ["e.mjs"])]);
+@@ -589,7 +614,7 @@ check("wave: the receipt carries serialDepth (longest dependsOn chain over non-t
+   assert.ok(codes(over.json.warnings).includes("SQ-SERIAL-DEPTH"));
+ });
+ 
+-assert.equal(cases.length, 33, "the complete CLI corpus must be registered before execution begins");
++assert.equal(cases.length, 34, "the complete CLI corpus must be registered before execution begins");
+ process.on("exit", () => {
+   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
+ });

@@ -1,0 +1,372 @@
+diff --git a/docs/adr/0002-versioning-sha-then-semver.md b/docs/adr/0002-versioning-sha-then-semver.md
+index 8614c8e250df80948939b1245a84d68ea4d7ddef..09968d424b3757a97e3c277e239cfbb4b40efa37 100644
+--- a/docs/adr/0002-versioning-sha-then-semver.md
++++ b/docs/adr/0002-versioning-sha-then-semver.md
+@@ -39,6 +39,10 @@ Switch to SemVer once stable. OPEN (Phase 5): the concrete switchover criterion
+ 
+ **Governs:** .claude-plugin/marketplace.json, plugins/pipeline-core/.claude-plugin/plugin.json, plugins/pipeline-core/scripts/ruleset-freshness.mjs
+ 
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The sentences "Follow-up: Switch to SemVer once stable. OPEN (Phase 5): the concrete switchover criterion ..." and "Versioning: SHA-based initially ..., SemVer + tags from the stability phase onward" describe a future switch. The switch happened: `plugins/pipeline-core/.claude-plugin/plugin.json` carries a SemVer line with a runner, timestamp and SHA build suffix (`0.7.0+claude.20261128070151.5820b48`), stamped by the `chore(release): stamp candidate ...` commits. The OPEN switchover criterion is closed by that; release channels are defined by ADR-0078 and ADR-0118.
++
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
+ 
+ # ADR-0002: Versionierungsstrategie — SHA-Phase, dann SemVer
+diff --git a/docs/adr/0005-quality-gates-dod.md b/docs/adr/0005-quality-gates-dod.md
+index 680e8dacc096e7bd678799b7a621cb1ca23ddbcb..f6a4dae9f7891f87e61e26a4a05641730fe2b4b7 100644
+--- a/docs/adr/0005-quality-gates-dod.md
++++ b/docs/adr/0005-quality-gates-dod.md
+@@ -36,6 +36,10 @@ Clarification:
+ 
+ Accepted 2026-07-03 (Checkpoint 1), grounded in decision register entry E5. Follow-up: none. Per-project verify scripts: Phase 4 (migration dossiers).
+ 
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The sentence "The verify script is the single source of truth and runs identically in three places: stop-hook (Goldfish gate), Goldfish completion report, CI" no longer holds for the stop-hook. The same verify contract is evidenced in the Goldfish completion report and in CI; the scope that runs at each boundary is selected by ADR-0081 (`guardrails/quality-gates.md`: a fixed baseline plus affected areas, the complete chain only for release, tag, marketplace or publication), and the central stop-hook gate framework is not shipped in the plugin (`guardrails/quality-gates.md`, consumer 1 deferred); `close-block` runs the gate at close.
++
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
+ 
+ # ADR-0005: Quality-Gate-Kette und zweigeteilte DoD
+diff --git a/docs/adr/0006-model-effort-policy.md b/docs/adr/0006-model-effort-policy.md
+index 7de4c8c833a0fab00184b6cba05b00a25f309d82..9401a818369bcc82f6ee299d00821e4e4c79677e 100644
+--- a/docs/adr/0006-model-effort-policy.md
++++ b/docs/adr/0006-model-effort-policy.md
+@@ -49,3 +49,7 @@ The active-mode prompt introduces a deliberate operator gate for exceptional wor
+ ## Follow-up
+ 
+ The pricing review scheduled for 2026-08-31 remains a dated evidence check, not a universal pricing claim. It reviews runner presets using accumulated telemetry and compares first-pass rate and rework under each revised or exceptional effort default. An attributable regression in first-pass completion or rework must trigger a dated reversal decision at the PO gate; the runner may not silently retain the regressing default. Any resulting change must be recorded as a dated runner-policy revision and does not alter the capability-tier principle by itself.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The Codex mapping of the Fable duties is no longer `gpt-5.6-sol`: `plugins/pipeline-core/config/runner-profiles-v3.json` is the current mapping (`gpt-6-sol`, `gpt-6-luna`); `gpt-5.6-*` survives only in the historical `runner-profiles-v2.json`. Model ids in this ADR are historical (ADR-0006 index note). The sentence "In the Codex runner, every duty mapped to Fable resolves to `gpt-5.6-sol` at the assigned effort tier" is read accordingly; project routing is user-owned since ADR-0089. The "pricing review scheduled for 2026-08-31" is past; no recorded outcome was found in `docs/state.md`, `docs/state-archive/` or `policies/` (see the open question in the reconciliation notes).
+diff --git a/docs/adr/0009-session-hygiene-lifecycle.md b/docs/adr/0009-session-hygiene-lifecycle.md
+index fe0e173f1a4041f0fcdef8c75bec6a6556efddbc..0da34fdac87e3ccdfa4e611a61d79565012e5439 100644
+--- a/docs/adr/0009-session-hygiene-lifecycle.md
++++ b/docs/adr/0009-session-hygiene-lifecycle.md
+@@ -39,6 +39,10 @@ Full articulation of the lifecycle policy: [operating-model.md §5](../operating
+ 
+ **Status:** accepted (2026-07-03, Checkpoint 1; addendum 2026-07-06) · **Basis:** Register E9 + session lifecycle directive
+ 
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The checkpoint-window thresholds of Addendum 2026-07-06 (mandatory compact block at >= ~100k tokens, target window 100-150k, > 150k overdue) are superseded by the absolute ladder in `roles/elephant.md` (lines 383-384) and EL-25: warn and mandatory compact block at >= 180k tokens, overdue at >= 200k, strongest framing at >= 250k. The citation "`guardrails/token-budget.md` TB-02/TB-07" is stale: TB-02 is now "Route to the lowest validated capability" and TB-07 is "Use bounded tasks and deterministic bulk operations"; the ladder is carried by `roles/elephant.md` EL-25.
++
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
+ 
+ # ADR-0009: Session-Hygiene und Session-Lifecycle
+diff --git a/docs/adr/0015-self-application.md b/docs/adr/0015-self-application.md
+index c0d3c14dd04bf1311871d3c5d02cf152ffbb2f20..ff55e83ae5fd6bf710b3a0a5c7d68d70a33c96e0 100644
+--- a/docs/adr/0015-self-application.md
++++ b/docs/adr/0015-self-application.md
+@@ -38,6 +38,10 @@ Clarifications:
+ 
+ None pending. DoD check of self-application: Phase 5 (Retro).
+ 
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The sentence "as architecture-/guardrail-critical, these reviews run on Fable 5/max (ADR-0006)" no longer holds. These reviews follow the tier rule of the ADR-0014 amendment of 2026-10-09 (`harness/review-protocol.md` line 58): one batched higher-capability Critic only for genuinely critical architecture or security changes, every other Critic on the review-tier route.
++
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
+ 
+ # ADR-0015: Selbstanwendung der Pipeline auf das Pipeline-Repo
+diff --git a/docs/adr/0020-el01-enforcement-goldfish-duty.md b/docs/adr/0020-el01-enforcement-goldfish-duty.md
+index ccb41fe0484e2f19c18e0489d9543233c9979b3f..c4ce0149fef7850ab30efc41fc157e3f7a3fbb7a 100644
+--- a/docs/adr/0020-el01-enforcement-goldfish-duty.md
++++ b/docs/adr/0020-el01-enforcement-goldfish-duty.md
+@@ -43,3 +43,7 @@ The rule creates dispatch overhead even for small changes. The bounded-bundle op
+ ## Follow-up
+ 
+ None.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The Codex mapping of the Fable duties is no longer `gpt-5.6-sol`: `plugins/pipeline-core/config/runner-profiles-v3.json` is the current mapping (`gpt-6-sol`, `gpt-6-luna`); `gpt-5.6-*` survives only in the historical `runner-profiles-v2.json`. Model ids in this ADR are historical (ADR-0006 index note).
+diff --git a/docs/adr/0023-elephant-context-diet.md b/docs/adr/0023-elephant-context-diet.md
+index 1c749889a4bb13fd44857018bfeb292343677232..135eb23d5d057a58a464f542bdbd9d36ebbca2db 100644
+--- a/docs/adr/0023-elephant-context-diet.md
++++ b/docs/adr/0023-elephant-context-diet.md
+@@ -47,3 +47,7 @@ Aggressive report or reading reductions can harm first-pass quality. Context, la
+ ## Follow-up
+ 
+ An attributable first-pass regression or increase in rework triggers a dated reversal decision at the PO gate. The regressing default must not be retained silently.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The Codex mapping of the Fable duties is no longer `gpt-5.6-sol`: `plugins/pipeline-core/config/runner-profiles-v3.json` is the current mapping (`gpt-6-sol`, `gpt-6-luna`); `gpt-5.6-*` survives only in the historical `runner-profiles-v2.json`. Model ids in this ADR are historical (ADR-0006 index note).
+diff --git a/docs/adr/0024-critic-staffing-data-based.md b/docs/adr/0024-critic-staffing-data-based.md
+index 3e4bda0e9c7f73a48a9c233f7c4b0118dbe97dbd..7260d8a4a530fc1b8383f1bdc5543a813ebe33d4 100644
+--- a/docs/adr/0024-critic-staffing-data-based.md
++++ b/docs/adr/0024-critic-staffing-data-based.md
+@@ -41,3 +41,7 @@ The cascade adds classification complexity. Misclassification is controlled by e
+ ## Follow-up
+ 
+ Continue collecting dated review outcomes. Any change to the cascade requires evidence that distinguishes mechanical, low-, medium-, and high-risk work.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The Codex mapping of the Fable duties is no longer `gpt-5.6-sol`: `plugins/pipeline-core/config/runner-profiles-v3.json` is the current mapping (`gpt-6-sol`, `gpt-6-luna`); `gpt-5.6-*` survives only in the historical `runner-profiles-v2.json`. Model ids in this ADR are historical (ADR-0006 index note). The sentences "Escalate to the strongest configured independent review when there is ... an architecture/guardrail/security touch" and "High risk and architecture/guardrail/security: the strongest configured independent review is mandatory, blocking" are narrowed by the ADR-0014 amendment of 2026-10-09 (item 4): a blocking independent review stays mandatory for these classes, but the strongest tier applies only to genuinely critical architecture or security changes as one batched Critic; guardrail-only changes no longer escalate on their own unless security-critical, and every other diff runs on the review-tier route (`roles/critic.md`, `harness/review-protocol.md` line 58).
+diff --git a/docs/adr/0025-haiku-research-fetcher.md b/docs/adr/0025-haiku-research-fetcher.md
+index cf0358399c26cb7bb6bdcd433ba4102f8c4efcc2..395fadc610c3a0a9f240db7a3bc51a9ae6c2d2ce 100644
+--- a/docs/adr/0025-haiku-research-fetcher.md
++++ b/docs/adr/0025-haiku-research-fetcher.md
+@@ -32,6 +32,10 @@ The pipeline's general Haiku ban ([ADR-0006](0006-model-effort-policy.md), E6/MP
+ 
+ Accepted (Wave 2, milestone M12). No fixed follow-up date; the measurement basis (3/3 successful fetcher runs) will be extended by further sessions.
+ 
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++Three sentences no longer match `policies/model-policy.md`. (1) The dispatch metadata is `role=research-fetcher` only, on the smallest model class, with no `model=haiku` (MP-25). (2) "Synthesis/evaluation must stay >= Sonnet" is now "at least Mechanic tier" (MP-25); the Mechanic tier is itself Haiku since the 2026-10-09 route change (Rulings 158/161). (3) "MP-03 rescoped (ban now covers only implementation/judgment/review)" is now a hard floor: no model below the Mechanic tier for repository writing, with the research-fetcher class as exception (c) (MP-03, MP-25).
++
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
+ 
+ # ADR-0025: Haiku-Research-Fetcher — Rescope von MP-03 für read-only Recherche
+diff --git a/docs/adr/0026-role-split-elephant-goldfish-critic.md b/docs/adr/0026-role-split-elephant-goldfish-critic.md
+index 4ecd60fce89c90a10ad9e5aaac39c887a493b9bd..89f083bbcf4f83fee91f1830bef7a15ef34a6bbc 100644
+--- a/docs/adr/0026-role-split-elephant-goldfish-critic.md
++++ b/docs/adr/0026-role-split-elephant-goldfish-critic.md
+@@ -52,3 +52,7 @@ The additional verification step costs a dispatch and can still be wrong. Fresh
+ ## Follow-up
+ 
+ None.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The Codex mapping of the Fable duties is no longer `gpt-5.6-sol`: `plugins/pipeline-core/config/runner-profiles-v3.json` is the current mapping (`gpt-6-sol`, `gpt-6-luna`); `gpt-5.6-*` survives only in the historical `runner-profiles-v2.json`. Model ids in this ADR are historical (ADR-0006 index note). The plugin agents `plan-verifier`, `readiness-reviewer`, `browser-verifier`, `consult-advisor` and `afk-claude-worker` are capability agents beside the three roles, consistent with "not a fourth role".
+diff --git a/docs/adr/0027-gate-philosophy.md b/docs/adr/0027-gate-philosophy.md
+index 7c5764aa42d93680467320254576ac12484d84c6..9a708c20c0e9d3e1101fe4e4c93f4dad2f09143c 100644
+--- a/docs/adr/0027-gate-philosophy.md
++++ b/docs/adr/0027-gate-philosophy.md
+@@ -28,6 +28,10 @@
+ 
+ **Status:** accepted (2026-07-07, PO plan approval "AP1 TUNING"); basis: `.claude/plans/2026-07-07-ap1-pipeline-tuning.md` guiding decision 5, [ADR-0017](0017-push-policy-standing-approval.md), [ADR-0021](0021-prd-po-gate.md), `guardrails/quality-gates.md` QG-06. No follow-up scheduled; first live probe of the two gate hooks: W-WIRE wave of the AP1 plan (`hooks.json` wiring).
+ 
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The sentence "In THIS repo, push human-approval is `standing-approved` (ADR-0017/E15)" no longer holds: the PO decision of 2026-08-06 made the push gate `approval: required` for this repo (ADR-0017 is superseded for this repo, see ADR-0055/ADR-0056), cleared by signature or chat per `gates.push_approval` (ADR-0056; `CLAUDE.md` push policy). Later ADRs add further human-signed acts beside the two gates named here (ADR-0059 signed override, ADR-0064 release-preflight consent, ADR-0085 design approval signature, ADR-0106 signed product acceptance, ADR-0061 ceremonies); whether "exactly two blocking human gates" stays as the historical wording is left to the PO.
++
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
+ 
+ # ADR-0027: Gate-Philosophie — genau 2 blockierende Human-Gates, hook-durchgesetzt, Manifest-Modi als Kalibrierung
+diff --git a/docs/adr/0028-manifest-approach.md b/docs/adr/0028-manifest-approach.md
+index f7f42a6ffa34a578bf7704cf295fed75cc0a3de5..2396cd61f4330bd0b4cfd663cfc92efbe2ceb852 100644
+--- a/docs/adr/0028-manifest-approach.md
++++ b/docs/adr/0028-manifest-approach.md
+@@ -52,6 +52,10 @@ must use the structured result and their documented fail matrix. `setup.mjs` val
+ complete generated manifest through this same authority before writing any source or runtime
+ file, preventing partial compiles from an invalid projection.
+ 
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++Two statements are stale. (1) The failing validation returns `exit 2` with an English message (ADR-0011); `plugins/pipeline-core/lib/manifest.mjs` carries no German message text. (2) Decision 1 places the manifest at `.claude/pipeline.yaml`; it is now read at the resolved authority tier (ADR-0046, ADR-0054), for example `project/pipeline.yaml` in this repo (`CLAUDE.md`).
++
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
+ 
+ # ADR-0028: Manifest-Ansatz — `.claude/pipeline.yaml` additiv, in-house YAML-Parser, Agents bleiben im Plugin
+diff --git a/docs/adr/0029-file-handoffs-status.md b/docs/adr/0029-file-handoffs-status.md
+index 89264a899f81140ff5d474d511d53c71af955fed..8677726cd0accfd939052a078b81d08c20ce0d79 100644
+--- a/docs/adr/0029-file-handoffs-status.md
++++ b/docs/adr/0029-file-handoffs-status.md
+@@ -35,6 +35,10 @@ The two new gates ([ADR-0027](0027-gate-philosophy.md)) need deterministic, git-
+ 
+ Accepted 2026-07-07 (PO plan approval "AP1 TUNING"). Basis: `.claude/plans/2026-07-07-ap1-pipeline-tuning.md` guiding decision 3, [ADR-0012](0012-handover-canonicalization.md), `guardrails/quality-gates.md` QG-03. Open follow-up: a recommended project-specific `guard-config` addition against direct edits of `pipeline-state.json` remains OPEN (no plugin mandate) — see risks section of the AP1 plan.
+ 
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++Four statements are stale. (1) The state file is `project/pipeline-state.json` (present in the tree), not `.claude/pipeline-state.json`; the CLI is `plugins/pipeline-core/scripts/pipeline-state.mjs` with the repository wrapper `harness/scripts/pipeline-state.mjs`. (2) `approve-push --by <name>` still records `forCommit`, but a push approval is now cleared by a signature or an attributed chat approval per ADR-0056 and ADR-0061 (`CLAUDE.md` push policy). (3) Plan artifacts live under `specs/<feature>/plans/` (ADR-0045 topology), not `.claude/plans/<feature>.md`. (4) The CLI refusal messages are English (ADR-0011), not German.
++
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
+ 
+ # ADR-0029: File-Handoffs & Status — `pipeline-state.json`, Plan-Artefakte, Evidenz-Frische statt Selbstberechnung
+diff --git a/docs/adr/0035-codex-native-normal-critic.md b/docs/adr/0035-codex-native-normal-critic.md
+index 7f8484b6bc12f6d138932dc0f48c9ba910e792fa..c6bbf7b34ae6534268f2a3f026dae36eda32c47f 100644
+--- a/docs/adr/0035-codex-native-normal-critic.md
++++ b/docs/adr/0035-codex-native-normal-critic.md
+@@ -188,6 +188,10 @@ Re-evaluate when Codex exposes stable structured lifecycle/tool telemetry, a
+ separately approved OS isolation adapter exists, or a newer CLI demonstrably
+ fixes the archived post-turn stall.
+ 
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The Codex mapping of the Fable duties is no longer `gpt-5.6-sol`: `plugins/pipeline-core/config/runner-profiles-v3.json` is the current mapping (`gpt-6-sol`, `gpt-6-luna`); `gpt-5.6-*` survives only in the historical `runner-profiles-v2.json`. Model ids in this ADR are historical (ADR-0006 index note). The Critic duty for Codex resolves to `gpt-6-sol` there. The presentation of the native host boundary as "the normal Codex path" is narrowed: the ordinary Critic is the session-subagent lane of ADR-0003 and the ADR-0014 amendment of 2026-07-17 ("the autonomous default"), and this host boundary is the explicit selected-runner native-isolation route.
++
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
+ 
+ # ADR-0035: Normaler Codex-Critic über eine native Host-Grenze
+diff --git a/docs/adr/0036-runner-honest-profiles-v2.md b/docs/adr/0036-runner-honest-profiles-v2.md
+index 5fb133a81b2c7df07682ba2d1b4b3a05594dd486..a46aa38ec181c726fe3e37a0e9bfdddbc9cd02a8 100644
+--- a/docs/adr/0036-runner-honest-profiles-v2.md
++++ b/docs/adr/0036-runner-honest-profiles-v2.md
+@@ -2,7 +2,7 @@
+ 
+ > Agent-Pipeline v0.3 candidate · 2026-07-17
+ 
+-**Status:** accepted (PO decisions of 2026-07-16; routing amendment of 2026-07-17)
++**Status:** accepted (PO decisions of 2026-07-16; routing amendment of 2026-07-17); V2 registry superseded as activation authority by ADR-0038 (V3), retained as historical record; amended 2026-11-28
+ 
+ **Governs:** plugins/pipeline-core/config/runner-profiles-v2.json, plugins/pipeline-core/lib/runner-profiles-v2.mjs, plugins/pipeline-core/lib/runner-profiles-v2.test.mjs, plugins/pipeline-core/scripts/pipeline-user-v2.schema.json, plugins/pipeline-core/lib/runner-usage-v1.mjs, plugins/pipeline-core/lib/runner-usage-v1.test.mjs, plugins/pipeline-core/scripts/runner-usage.schema.json, plugins/pipeline-core/scripts/usage-route-binding.schema.json
+ 
+@@ -118,3 +118,7 @@ same-dispatch receipt may report it as `observed`.
+ An extension requires new PO approval only if Codex gains a native Advisor
+ capability, new selector/effort pairs are registered, cross-runner usage
+ semantics are evidenced, or a persistent usage store is introduced.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++Status: the V2 registry is superseded as activation authority by ADR-0038 (V3 registry `plugins/pipeline-core/config/runner-profiles-v3.json`; ADR-0038 states "ADR-0036 remains the historical V2 record but is not an activation authority"). The selectors `gpt-5.6-sol` and `gpt-5.6-terra` are historical. The usage contract `runner-usage-v1` is not part of this supersession.
+diff --git a/docs/adr/0037-batman-bounded-assurance.md b/docs/adr/0037-batman-bounded-assurance.md
+index c8ffd093672988b2f95a4d49d13b942f459666e1..cc7314d5692a5c6ff013e15241638087efb2b69d 100644
+--- a/docs/adr/0037-batman-bounded-assurance.md
++++ b/docs/adr/0037-batman-bounded-assurance.md
+@@ -133,6 +133,10 @@ single PO-readable feature PRD. Any request for stronger isolation, authenticate
+ authority, reusable Verify registration, generic provider activation or separate
+ publication lifecycles requires a superseding ADR and PO product decision.
+ 
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The Codex mapping of the Fable duties is no longer `gpt-5.6-sol`: `plugins/pipeline-core/config/runner-profiles-v3.json` is the current mapping (`gpt-6-sol`, `gpt-6-luna`); `gpt-5.6-*` survives only in the historical `runner-profiles-v2.json`. Model ids in this ADR are historical (ADR-0006 index note). The sentences "Batman adds no signature", "`--by po` ... remain audit attribution, not authentication" and "Batman adds no reusable registry" remain true of Batman itself, but authenticated human approval arrived afterwards with ADR-0055, ADR-0056, ADR-0059 and ADR-0061 (Ed25519 signature or attributed chat), and `harness/verify-suites.json` is now a registered suite list (protected path TP-13, `check-verify-suite-registration.mjs`). The Batman-scoped decisions are kept as historical record.
++
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation. -->
+ 
+ # ADR-0037: Batman — begrenzte Absicherung, statische Verify-Erweiterung und typisierte Auslieferung
+diff --git a/docs/adr/README.md b/docs/adr/README.md
+index c1c225c1a1d5e37ead389e16d63fa08bf790486f..bd1745706378c1352b41a6385a02f2117ae606de 100644
+--- a/docs/adr/README.md
++++ b/docs/adr/README.md
+@@ -13,42 +13,42 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required
+ | No. | Title | Status | Date |
+ |---|---|---|---|
+ | [0001](0001-distribution-plugin-marketplace.md) | Distribution of the operating model as plugin/marketplace (E1) | accepted | 2026-07-03 |
+-| [0002](0002-versioning-sha-then-semver.md) | Versioning strategy — SHA phase, then SemVer (E2) | accepted | 2026-07-03 |
++| [0002](0002-versioning-sha-then-semver.md) | Versioning strategy — SHA phase, then SemVer (E2) | accepted; Amended 2026-11-28 | 2026-07-03 |
+ | [0003](0003-role-implementation-subagents.md) | Role implementation — Goldfish subagent, Critic read-only + `--bare` tier (E3) | accepted | 2026-07-03 |
+ | [0004](0004-spec-rigor-tiers-ears.md) | Spec rigor in three tiers + EARS acceptance criteria (E4) | accepted | 2026-07-03 |
+-| [0005](0005-quality-gates-dod.md) | Quality-gate chain and two-part DoD (E5) | accepted | 2026-07-03 |
+-| [0006](0006-model-effort-policy.md) | Model and effort policy per role (E6) | accepted | 2026-07-03 |
++| [0005](0005-quality-gates-dod.md) | Quality-gate chain and two-part DoD (E5) | accepted; Amended 2026-11-28 | 2026-07-03 |
++| [0006](0006-model-effort-policy.md) | Model and effort policy per role (E6) | accepted; Amended 2026-11-28 | 2026-07-03 |
+ | [0007](0007-workflows-ultracode-opt-in.md) | Dynamic workflows/Ultracode as task opt-in (E7, A2) | accepted | 2026-07-03 |
+ | [0008](0008-permissions-worktree-policy.md) | Permission and worktree policy per project (E8, A4) | accepted | 2026-07-03 |
+-| [0009](0009-session-hygiene-lifecycle.md) | Session hygiene and session lifecycle (E9) | accepted | 2026-07-03 |
++| [0009](0009-session-hygiene-lifecycle.md) | Session hygiene and session lifecycle (E9) | accepted; Amended 2026-11-28 | 2026-07-03 |
+ | [0010](0010-session-bootstrap.md) | Session bootstrap mechanism (A5/A6) | accepted | 2026-07-03 |
+-| [0011](0011-language-policy.md) | Language policy — German for humans, English for agents (A6) | accepted | 2026-07-03 |
++| [0011](0011-language-policy.md) | Language policy for the Public Core and private overlays (A6) | accepted | 2026-07-03 |
+ | [0012](0012-handover-canonicalization.md) | Handover baton — canonicalization of the handover source (E10, A9) | accepted | 2026-07-03 |
+ | [0013](0013-git-guard-union.md) | git-guard as central union + project deny-config (E11) | accepted | 2026-07-03 |
+ | [0014](0014-critic-contract.md) | Critic contract (E12, A10) | accepted | 2026-07-03 |
+-| [0015](0015-self-application.md) | Self-application of the pipeline to the pipeline repo (E13) | accepted | 2026-07-03 |
++| [0015](0015-self-application.md) | Self-application of the pipeline to the pipeline repo (E13) | accepted; Amended 2026-11-28 | 2026-07-03 |
+ | [0016](0016-git-hosting-github.md) | Git hosting — staying with GitHub (E14) | accepted | 2026-07-06 |
+ | [0017](0017-push-policy-standing-approval.md) | Push policy — standing approval for `main` push (E15) | superseded for this repo by the 2026-08-06 PO decision (see 0055/0056) | 2026-07-06 |
+ | [0018](0018-retro-process-elephant-authored.md) | Retro-process revision — Elephant authors the close retro itself (E18) | accepted | 2026-07-06 |
+ | [0019](0019-project-scoping-one-repo-one-elephant.md) | Project boundary — one repo, one Elephant at a time (E19) | accepted | 2026-07-06 |
+-| [0020](0020-el01-enforcement-goldfish-duty.md) | EL-01 enforcement — implementation only as a briefed Goldfish dispatch (E20) | accepted | 2026-07-06 |
++| [0020](0020-el01-enforcement-goldfish-duty.md) | EL-01 enforcement — implementation only as a briefed Goldfish dispatch (E20) | accepted; Amended 2026-11-28 | 2026-07-06 |
+ | [0021](0021-prd-po-gate.md) | PRD/PO gate before the first implementation dispatch (E21) | provisional | 2026-07-06 |
+ | [0022](0022-light-profile-xhigh-default.md) | Light dispatch profile + Goldfish `xhigh` default (E22) | accepted | 2026-07-06 |
+-| [0023](0023-elephant-context-diet.md) | Elephant context diet & latency measure bundle (E23) | accepted | 2026-07-06 |
+-| [0024](0024-critic-staffing-data-based.md) | Critic tiering — data-based revision of the E12/E6 staffing (E24) | accepted | 2026-07-06 |
+-| [0025](0025-haiku-research-fetcher.md) | Haiku research fetcher — rescope of MP-03 (E25) | accepted | 2026-07-06 |
+-| [0026](0026-role-split-elephant-goldfish-critic.md) | Role cut Elephant/Goldfish/Critic — formalization + `plan-verifier` | accepted | 2026-07-07 |
+-| [0027](0027-gate-philosophy.md) | Gate philosophy — exactly 2 blocking human gates, QG-06 revision | accepted | 2026-07-07 |
+-| [0028](0028-manifest-approach.md) | Manifest approach — `.claude/pipeline.yaml` additive, in-house YAML parser | accepted | 2026-07-07 |
+-| [0029](0029-file-handoffs-status.md) | File handoffs & status — `pipeline-state.json`, evidence freshness instead of self-calculation | accepted | 2026-07-07 |
++| [0023](0023-elephant-context-diet.md) | Elephant context diet & latency measure bundle (E23) | accepted; Amended 2026-11-28 | 2026-07-06 |
++| [0024](0024-critic-staffing-data-based.md) | Critic tiering — data-based revision of the E12/E6 staffing (E24) | accepted; Amended 2026-11-28 | 2026-07-06 |
++| [0025](0025-haiku-research-fetcher.md) | Haiku research fetcher — rescope of MP-03 (E25) | accepted; Amended 2026-11-28 | 2026-07-06 |
++| [0026](0026-role-split-elephant-goldfish-critic.md) | Role cut Elephant/Goldfish/Critic — formalization + `plan-verifier` | accepted; Amended 2026-11-28 | 2026-07-07 |
++| [0027](0027-gate-philosophy.md) | Gate philosophy — exactly 2 blocking human gates, QG-06 revision | accepted; Amended 2026-11-28 | 2026-07-07 |
++| [0028](0028-manifest-approach.md) | Manifest approach — `.claude/pipeline.yaml` additive, in-house YAML parser | accepted; Amended 2026-11-28 | 2026-07-07 |
++| [0029](0029-file-handoffs-status.md) | File handoffs & status — `pipeline-state.json`, evidence freshness instead of self-calculation | accepted; Amended 2026-11-28 | 2026-07-07 |
+ | [0030](0030-governance-layer.md) | Governance layer — advisory guidelines vs. enforcing policies | accepted | 2026-07-07 |
+ | [0031](0031-model-routing-manifest.md) | Model routing in the manifest — machine-readable projection (reference ADR-0006) | accepted | 2026-07-07 |
+ | [0032](0032-project-doc-structure.md) | Project documentation structure — release traceability, SBOM convention, living architecture document (GREENFIELD) | accepted | 2026-07-07 |
+ | [0033](0033-release-promotion-phase.md) | Release/Promotion phase — optional, adapter-based SDLC tail phase | accepted | 2026-07-11 |
+ | [0034](0034-deploy-precedence-central-vs-project.md) | Precedence — central deploy policy vs. project manifest, a new axis | accepted | 2026-07-11 |
+-| [0035](0035-codex-native-normal-critic.md) | Codex normal Critic through a native host boundary | accepted | 2026-07-15 |
+-| [0036](0036-runner-honest-profiles-v2.md) | Runner-honest profiles and usage contracts v2 | accepted | 2026-07-17 |
+-| [0037](0037-batman-bounded-assurance.md) | Batman bounded assurance, static Verify extension and typed delivery | accepted | 2026-07-18 |
++| [0035](0035-codex-native-normal-critic.md) | Codex normal Critic through a native host boundary | accepted; Amended 2026-11-28 | 2026-07-15 |
++| [0036](0036-runner-honest-profiles-v2.md) | Runner-honest profiles and usage contracts v2 | accepted; V2 registry superseded as activation authority by 0038; Amended 2026-11-28 | 2026-07-17 |
++| [0037](0037-batman-bounded-assurance.md) | Batman bounded assurance, static Verify extension and typed delivery | accepted; Amended 2026-11-28 | 2026-07-18 |
+ | [0038](0038-runner-neutral-advisory-v3.md) | Runner-neutral advisory duty v3 | accepted route registry; session-trigger and mandatory-receipt semantics superseded by 0047 | 2026-07-19 |
+ | [0039](0039-hawkeye-lifecycle-boundaries.md) | Hawkeye lifecycle boundaries for session power and regulated documents | proposed | 2026-07-19 |
+ | [0040](0040-advisor-consent-and-readonly-bash.md) | Explicit advisor export consent and sandbox-bound Bash | accepted; partially superseded by 0041 and 0047 | 2026-07-19 |
+@@ -142,13 +142,13 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required
+ 
+ | ADR | Date / trigger |
+ |---|---|
+-| [0002](0002-versioning-sha-then-semver.md) | Switch to SemVer once stable (criterion OPEN, phase 5) |
+-| [0006](0006-model-effort-policy.md) | **2026-08-31** — price review (Sonnet-5 introductory pricing ends) |
++| [0002](0002-versioning-sha-then-semver.md) | Switch to SemVer once stable (criterion OPEN, phase 5) | | undefined; Amended 2026-11-28
++| [0006](0006-model-effort-policy.md) | **2026-08-31** — price review (Sonnet-5 introductory pricing ends) | | undefined; Amended 2026-11-28
+ | [0007](0007-workflows-ultracode-opt-in.md) | `<PROJECT_B>` special rule lapses once the guard migration is complete |
+ | [0008](0008-permissions-worktree-policy.md) | **DONE** (phase 4, 2026-07-04) — worktree verdict `worktree: off` per project in the migration dossiers, confirmed by the PO with the phase-4 acceptance (see ADR body "Resubmission") |
+ | [0010](0010-session-bootstrap.md) | Bootstrap building block (phase 3), two-machine validation (phase 4) |
+ | [0016](0016-git-hosting-github.md) | **2026-08-31** — bundled with the price review (0006); tipping triggers GH-T1–GH-T7 tracked ongoing in the tooling radar |
+-| [0023](0023-elephant-context-diet.md) | Measurement-goal check at the next feature session (Elephant share ≤50%, feature session <$30, wall time −30%, first-pass unchanged) |
++| [0023](0023-elephant-context-diet.md) | Measurement-goal check at the next feature session (Elephant share ≤50%, feature session <$30, wall time −30%, first-pass unchanged) | | undefined; Amended 2026-11-28
+ | [0051](0051-dual-runner-tri-platform-development-contract.md) | Revisit/supersede when the planned Antigravity runner is actually realized |
+ | [0052](0052-marketplace-identity-restoration-and-local-dev-separation.md) | PO acceptance required before publication (published supply-chain surface); first confirmed `claude plugin install` against the separate local marketplace root should be recorded here or in a successor entry |
+ | [0053](0053-setup-generator-authority-resolved-targets.md) | Repository-wide legacy-path migration (Full Verify plus roughly a dozen other files) must land before the deferred `.claude/pipeline.json`/`.claude/pipeline.yaml` stale-mirror removal can be completed |
+diff --git a/plugins/pipeline-core/docs/adr/0005-quality-gates-dod.md b/plugins/pipeline-core/docs/adr/0005-quality-gates-dod.md
+index 680e8dacc096e7bd678799b7a621cb1ca23ddbcb..f6a4dae9f7891f87e61e26a4a05641730fe2b4b7 100644
+--- a/plugins/pipeline-core/docs/adr/0005-quality-gates-dod.md
++++ b/plugins/pipeline-core/docs/adr/0005-quality-gates-dod.md
+@@ -36,6 +36,10 @@ Clarification:
+ 
+ Accepted 2026-07-03 (Checkpoint 1), grounded in decision register entry E5. Follow-up: none. Per-project verify scripts: Phase 4 (migration dossiers).
+ 
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The sentence "The verify script is the single source of truth and runs identically in three places: stop-hook (Goldfish gate), Goldfish completion report, CI" no longer holds for the stop-hook. The same verify contract is evidenced in the Goldfish completion report and in CI; the scope that runs at each boundary is selected by ADR-0081 (`guardrails/quality-gates.md`: a fixed baseline plus affected areas, the complete chain only for release, tag, marketplace or publication), and the central stop-hook gate framework is not shipped in the plugin (`guardrails/quality-gates.md`, consumer 1 deferred); `close-block` runs the gate at close.
++
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
+ 
+ # ADR-0005: Quality-Gate-Kette und zweigeteilte DoD
+diff --git a/plugins/pipeline-core/docs/adr/0027-gate-philosophy.md b/plugins/pipeline-core/docs/adr/0027-gate-philosophy.md
+index 7c5764aa42d93680467320254576ac12484d84c6..9a708c20c0e9d3e1101fe4e4c93f4dad2f09143c 100644
+--- a/plugins/pipeline-core/docs/adr/0027-gate-philosophy.md
++++ b/plugins/pipeline-core/docs/adr/0027-gate-philosophy.md
+@@ -28,6 +28,10 @@
+ 
+ **Status:** accepted (2026-07-07, PO plan approval "AP1 TUNING"); basis: `.claude/plans/2026-07-07-ap1-pipeline-tuning.md` guiding decision 5, [ADR-0017](0017-push-policy-standing-approval.md), [ADR-0021](0021-prd-po-gate.md), `guardrails/quality-gates.md` QG-06. No follow-up scheduled; first live probe of the two gate hooks: W-WIRE wave of the AP1 plan (`hooks.json` wiring).
+ 
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The sentence "In THIS repo, push human-approval is `standing-approved` (ADR-0017/E15)" no longer holds: the PO decision of 2026-08-06 made the push gate `approval: required` for this repo (ADR-0017 is superseded for this repo, see ADR-0055/ADR-0056), cleared by signature or chat per `gates.push_approval` (ADR-0056; `CLAUDE.md` push policy). Later ADRs add further human-signed acts beside the two gates named here (ADR-0059 signed override, ADR-0064 release-preflight consent, ADR-0085 design approval signature, ADR-0106 signed product acceptance, ADR-0061 ceremonies); whether "exactly two blocking human gates" stays as the historical wording is left to the PO.
++
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
+ 
+ # ADR-0027: Gate-Philosophie — genau 2 blockierende Human-Gates, hook-durchgesetzt, Manifest-Modi als Kalibrierung
+diff --git a/plugins/pipeline-core/docs/adr/0028-manifest-approach.md b/plugins/pipeline-core/docs/adr/0028-manifest-approach.md
+index f7f42a6ffa34a578bf7704cf295fed75cc0a3de5..2396cd61f4330bd0b4cfd663cfc92efbe2ceb852 100644
+--- a/plugins/pipeline-core/docs/adr/0028-manifest-approach.md
++++ b/plugins/pipeline-core/docs/adr/0028-manifest-approach.md
+@@ -52,6 +52,10 @@ must use the structured result and their documented fail matrix. `setup.mjs` val
+ complete generated manifest through this same authority before writing any source or runtime
+ file, preventing partial compiles from an invalid projection.
+ 
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++Two statements are stale. (1) The failing validation returns `exit 2` with an English message (ADR-0011); `plugins/pipeline-core/lib/manifest.mjs` carries no German message text. (2) Decision 1 places the manifest at `.claude/pipeline.yaml`; it is now read at the resolved authority tier (ADR-0046, ADR-0054), for example `project/pipeline.yaml` in this repo (`CLAUDE.md`).
++
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
+ 
+ # ADR-0028: Manifest-Ansatz — `.claude/pipeline.yaml` additiv, in-house YAML-Parser, Agents bleiben im Plugin
+diff --git a/plugins/pipeline-core/docs/adr/0029-file-handoffs-status.md b/plugins/pipeline-core/docs/adr/0029-file-handoffs-status.md
+index 89264a899f81140ff5d474d511d53c71af955fed..8677726cd0accfd939052a078b81d08c20ce0d79 100644
+--- a/plugins/pipeline-core/docs/adr/0029-file-handoffs-status.md
++++ b/plugins/pipeline-core/docs/adr/0029-file-handoffs-status.md
+@@ -35,6 +35,10 @@ The two new gates ([ADR-0027](0027-gate-philosophy.md)) need deterministic, git-
+ 
+ Accepted 2026-07-07 (PO plan approval "AP1 TUNING"). Basis: `.claude/plans/2026-07-07-ap1-pipeline-tuning.md` guiding decision 3, [ADR-0012](0012-handover-canonicalization.md), `guardrails/quality-gates.md` QG-03. Open follow-up: a recommended project-specific `guard-config` addition against direct edits of `pipeline-state.json` remains OPEN (no plugin mandate) — see risks section of the AP1 plan.
+ 
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++Four statements are stale. (1) The state file is `project/pipeline-state.json` (present in the tree), not `.claude/pipeline-state.json`; the CLI is `plugins/pipeline-core/scripts/pipeline-state.mjs` with the repository wrapper `harness/scripts/pipeline-state.mjs`. (2) `approve-push --by <name>` still records `forCommit`, but a push approval is now cleared by a signature or an attributed chat approval per ADR-0056 and ADR-0061 (`CLAUDE.md` push policy). (3) Plan artifacts live under `specs/<feature>/plans/` (ADR-0045 topology), not `.claude/plans/<feature>.md`. (4) The CLI refusal messages are English (ADR-0011), not German.
++
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
+ 
+ # ADR-0029: File-Handoffs & Status — `pipeline-state.json`, Plan-Artefakte, Evidenz-Frische statt Selbstberechnung
