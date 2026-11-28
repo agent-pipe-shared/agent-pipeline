@@ -384,6 +384,37 @@ export function withPrivateCriticalApprovals(state, projectDir) {
 }
 
 /**
+ * ADR-0077 D2/D4: the state a PUSH-TIME reader consults, with `pushApproval.lastApproved` set to the approval recorded for
+ * THE PUSH'S OWN {remote, destination}. `withPrivateCriticalApprovals` overlays only the NEWEST push record, so approving
+ * destination B would still hide destination A's record behind it; this is the one place that picks the record a push is
+ * checked against, and every push-time reader calls it with the push's binding instead of the plain overlay.
+ *
+ * It SELECTS one record, nothing more (D4): the newest valid private push record whose own `remote` and `destination`
+ * equal the push's. Every other check (commit and tree binding, signature, consumption, waiver) still runs against that
+ * one record in the caller; nothing is pooled across records. When no private record names the push's destination it
+ * returns exactly what `withPrivateCriticalApprovals` returns (the newest record, or the legacy tracked slot), so a
+ * destination without a record of its own is refused as before. Never throws.
+ */
+export function withPushApprovalForDestination(state, projectDir, remote, destination) {
+  const overlaid = withPrivateCriticalApprovals(state, projectDir);
+  try {
+    if (!object(overlaid) || typeof remote !== "string" || remote === "" || typeof destination !== "string" || destination === "") return overlaid;
+    const common = resolveCriticalApprovalCommonDir(projectDir);
+    if (common === null) return overlaid;
+    const records = readPrivateApprovals(common, "push");
+    for (let index = records.length - 1; index >= 0; index -= 1) {
+      const approval = records[index].approval;
+      if (approval.remote === remote && approval.destination === destination) {
+        return { ...overlaid, pushApproval: { ...(object(overlaid.pushApproval) ? overlaid.pushApproval : {}), lastApproved: approval } };
+      }
+    }
+  } catch {
+    // an unreadable store resolves exactly as the plain overlay did
+  }
+  return overlaid;
+}
+
+/**
  * @param {{projectDir: string, state: object, candidate: {commit: string, tree: string},
  *          remote: string, destination: string, now: string, machinePlaneDeps?: object}} input
  *   `machinePlaneDeps` — dependency injection for the trust-on-first-use provenance gate
@@ -397,7 +428,8 @@ export function authorizeRecordedPush({
 } = {}) {
   const prefix = "PUSH-PROOF";
   // D206: the approval and its consumption entry live in the private store; the tracked record is only the legacy fallback.
-  state = withPrivateCriticalApprovals(state, projectDir);
+  // ADR-0077 D2: the record checked is the one approved for THIS remote and destination, not merely the newest.
+  state = withPushApprovalForDestination(state, projectDir, remote, destination);
   if (typeof projectDir !== "string" || typeof anchorDir !== "string" || !object(state) || !validCandidate(candidate)
     || typeof remote !== "string" || remote === ""
     || typeof destination !== "string" || destination === "" || !validNow(now)) {
@@ -486,7 +518,7 @@ export function authorizeRecordedChatPush({
   projectDir, anchorDir = projectDir, state, candidate, remote, destination,
 } = {}) {
   const prefix = "PUSH-PROOF";
-  state = withPrivateCriticalApprovals(state, projectDir);
+  state = withPushApprovalForDestination(state, projectDir, remote, destination);
   if (typeof projectDir !== "string" || typeof anchorDir !== "string" || !object(state) || !validCandidate(candidate)
     || typeof remote !== "string" || remote === ""
     || typeof destination !== "string" || destination === "") {

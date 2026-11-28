@@ -45,7 +45,7 @@
  *    modification into what reads as a staged one (that is refused, which is safe but wrong).
  *  - The mode lookup (`criticalProofWaiverFor`) must use the same governed root.
  */
-import { authorizeRecordedPush, withPrivateCriticalApprovals } from "./critical-action-authorization.mjs";
+import { authorizeRecordedPush, withPushApprovalForDestination } from "./critical-action-authorization.mjs";
 
 const SHA256 = /^[a-f0-9]{64}$/u;
 const VERIFIED = "PUSH-PROOF-VERIFIED";
@@ -138,8 +138,9 @@ export function checkCheckpointPushApproval(input) {
     if (!isObject(input?.state)) return refuse("CHECKPOINT-APPROVAL-STATE-MISSING");
     // D206: the approval and its consumption entry live in the private store (a legacy tracked record is
     // the fallback). One overlay here serves the in-session guard and the pre-push hook alike, so they
-    // cannot read different records.
-    const state = withPrivateCriticalApprovals(input.state, projectDir);
+    // cannot read different records. ADR-0077 D2: the record read is the one approved for this push's own
+    // remote and destination, not merely the newest.
+    const state = withPushApprovalForDestination(input.state, projectDir, remote, destination);
 
     const commit = candidate?.commit;
     // The binding comparisons only mean something for usable operands; unusable ones fall

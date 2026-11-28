@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { authorizeRecordedPush, withPrivateCriticalApprovals } from "../lib/critical-action-authorization.mjs";
+import { authorizeRecordedPush, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
 import { USER_SOURCE_PATH, criticalProofWaiverFor, readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
 import { tokenizeArgv, refMatchesPattern, commandIsGitPush } from "../lib/git-cmd.mjs";
 import { parseGuardCommand } from "./guard-command-grammar.mjs";
@@ -604,8 +604,9 @@ export function attestedMainPublication(binding) {
     return { authorized: false, code: "PUSH-PROOF-STATE-UNREADABLE" };
   }
   // D206: the approval and its consumption entry live in the private store under the git common
-  // directory (the tracked record is only the legacy fallback); every approval read goes through it.
-  state = withPrivateCriticalApprovals(state, binding.projectDir);
+  // directory (the tracked record is only the legacy fallback); every approval read goes through it. ADR-0077 D2: the
+  // record read is the one approved for this push's own remote and destination, not merely the newest.
+  state = withPushApprovalForDestination(state, binding.projectDir, binding.remote, binding.destination);
   // The anchor comes from the GOVERNED session, never from the repository the command
   // named. T6 Critic F1: `<root>/sub/project/critical-human-proof.json` is not a
   // gate-strength path, so reading the anchor from the push target let an agent mint

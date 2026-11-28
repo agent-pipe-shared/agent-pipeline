@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { gateConfig } from "../lib/manifest.mjs";
-import { authorizeRecordedPush, withPrivateCriticalApprovals } from "../lib/critical-action-authorization.mjs";
+import { authorizeRecordedPush, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
 import { criticalProofWaiverFor } from "../lib/critical-human-proof-policy.mjs";
 import { discoverRepository } from "../lib/worktree-lifecycle.mjs";
 import { derivePoGateRepositoryFingerprint } from "../lib/po-gate-authority.mjs";
@@ -332,8 +332,9 @@ try {
           `Rewrite only via ${pCtx.scriptRefFn()}; publication remains blocked.`,
         );
       }
-      // D206: read the approval through the private store (legacy tracked record as the fallback).
-      if (state !== undefined) state = withPrivateCriticalApprovals(state, pCtx.projDir);
+      // D206: read the approval through the private store (legacy tracked record as the fallback). ADR-0077 D2: the
+      // record read is the one approved for this push's own remote and destination, not merely the newest.
+      if (state !== undefined) state = withPushApprovalForDestination(state, pCtx.projDir, pCtx.pBind.remote, pCtx.pBind.destination);
       const approval = state?.pushApproval?.lastApproved;
       const forCommit = approval?.forCommit;
       if (!forCommit || forCommit !== pCtx.srcCommit) {
