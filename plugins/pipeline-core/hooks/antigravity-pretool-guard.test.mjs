@@ -471,7 +471,8 @@ check("D13: the real hook refuses a browser-verifier child's Write outside its r
 // this base (GIT-03-STAGE0-EXCEEDS-BOUND); an unready one ends in the HGO-CAPABILITY-INVALID branch under both behaviours. The predicate itself is pinned by behaviour in M7e.
 check("D13 A11: the adapter skips the override planning for a denial set that declares no override (source pin, as M7e pins the other four sites)", () => {
   const source = readFileSync(join(hookDir, "antigravity-pretool-guard.mjs"), "utf8");
-  assert.match(source, /import \{ denialsDeclareNoOverride \} from "\.\.\/lib\/human-guard-override-c34-2-core\.mjs";/u);
+  // C68 D14 (ADR-0107 Decision 2): the helper is imported through its public contract file, not the split chunk.
+  assert.match(source, /import \{ denialsDeclareNoOverride \} from "\.\.\/lib\/human-guard-override-denial-footer\.mjs";/u);
   assert.match(source, /\(consumed\.status === "absent" \|\| consumed\.status === "replan"\) && !denialsDeclareNoOverride\(denials\)/u);
 });
 

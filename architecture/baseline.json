@@ -10,11 +10,11 @@
       "harness": 73,
       "pipeline-core": 7,
       "pipeline-core-guard": 90,
-      "pipeline-core-hooks": 269,
+      "pipeline-core-hooks": 268,
       "pipeline-core-scripts": 1447,
       "repo-tools": 18
     },
-    "contractBypassDigest": "bc8a8f2fb8cb38051c769b2ccdec43d65d931c9470ef3ee7610f2e02d7763dc0"
+    "contractBypassDigest": "45a2ea488cc0888a3fbee18b97b7a44a7271cd7789aa03a1abe71b8169b99e34"
   },
   "lastEvaluatedAt": "2026-09-14T07:35:00Z"
 }

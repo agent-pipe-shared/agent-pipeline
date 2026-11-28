@@ -12,7 +12,7 @@ import { READ_TARGET_CODE, READ_TARGET_EXACT_FILE_ADVICE, nativeReadCredentialTa
 import { isAllowedPassiveReadTarget, isCredentialReadTarget } from "../lib/passive-read-policy.mjs";
 import { isSanctionedLifecycleCommand } from "./guard-lifecycle-ready.mjs";
 import { consumeHumanGuardOverride, classifyNonLiftableGuardDenials, recordHumanGuardDenial } from "../lib/human-guard-override.mjs";
-import { denialsDeclareNoOverride } from "../lib/human-guard-override-c34-2-core.mjs";
+import { denialsDeclareNoOverride } from "../lib/human-guard-override-denial-footer.mjs";
 import { USER_SOURCE_PATH, readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
 import { boundedCopySafeCommand, placeholder } from "../lib/copy-safe-command.mjs";
 import { nativeHookSessionId, rememberedNativeHookFailure, rememberNativeHookFailure } from "../lib/native-hook-failure-memory.mjs";

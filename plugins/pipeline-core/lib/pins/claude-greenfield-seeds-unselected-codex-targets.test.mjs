@@ -119,6 +119,8 @@ const baselines = {
   // C21H (QG-04, restated in place): the second Codex Critic role is one more owned runtime target.
   ".codex/agents/critic-high-risk.toml": "# critic-high-risk-prefix-sentinel\nmodel = \"old-critic-high-risk\"\nmodel_reasoning_effort = \"medium\"\n",
   ".codex/agents/consult-advisor.toml": "# advisor-prefix-sentinel\nname = \"old-advisor\"\nmodel = \"old-advisor\"\n",
+  // C68 D15: the browser-verifier Codex custom agent is one more owned runtime target.
+  ".codex/agents/browser-verifier.toml": "# browser-verifier-prefix-sentinel\nmodel = \"old-browser-verifier\"\nmodel_reasoning_effort = \"medium\"\n",
 };
 function migrationRoot(label, enabled, { withCodex }) {
   const root = freshRoot(label);
