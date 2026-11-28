@@ -1,0 +1,54 @@
+{
+  "id": "C70-A3-RESUME-RECEIPT-READER-JOINS-THE-KERNEL-READ-ONLY",
+  "wave": "c70",
+  "slug": "a3-resume-receipt-reader-joins-the-kernel-read-only",
+  "title": "C70 A3: the clean-tree check reads the resume-hint receipt through a read-only kernel module, so the never-liftable kernel stays closed and write-free",
+  "goal": "Successor of the cancelled C70-A2 (wrong premise: its scope missed the kernel list file and the threat-model document). Correction of C70 slice A (held patch specs/sprint-alfred-epic/evidence/held-patches/c70-a-resume-hint-in-every-clean-tree-check.patch): slice A made plugins/pipeline-core/lib/pipeline-owned-files.mjs (a never-liftable kernel path, listed in plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs) import `RESUME_HINT_PATH` and `anyResumeHintConsumptionReceipt` from ./resume-hint.mjs. resume-hint.mjs is a writer and not a kernel path, so plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs case GMWKC01 is red (`NEVER_LIFTABLE_KERNEL_PATHS is not transitively closed (1 violation(s))`). Adding resume-hint.mjs to the kernel is NOT acceptable.\n\nElephant ruling on the open design point A2 raised: `readResumeHintCardDigest` (resume-hint.mjs about lines 455-487) promotes a staged pre-git digest with injected write functions. The new module holds a READ-ONLY reader that returns the same record WITHOUT the promotion; `readResumeHintCardDigest` itself stays in resume-hint.mjs with its promotion, built on the read-only reader (the read path is shared, the promotion stays where the writes are). With the default read-only `fs` of `anyResumeHintConsumptionReceipt` the promotion never ran, so moving `anyResumeHintConsumptionReceipt` onto the read-only reader changes nothing for that default; check every caller that passes its own `fs` (scripts/check-resume-consumption.mjs, lib/worktree-lifecycle-cleanup.mjs, lib/resume-hint.test.mjs and any other) and report in the notes that none relies on the promotion through this function (if one does, stop: see stops).\n\nBuild:\n(1) New plugins/pipeline-core/lib/resume-hint-receipt.mjs: `RESUME_HINT_PATH`, `CONSUMPTION_RECEIPT_SCHEMA`, `CARD_DIGEST_RECORD_SCHEMA`, `resolvePrivateStateDir`, `readJsonRecord`, the read-only card-digest reader, `anyResumeHintConsumptionReceipt`, and the private helpers they need. Imports allowed: node:crypto, node:path, the READ functions of node:fs, node:child_process for the read-only git call `resolvePrivateStateDir` already makes, ./successful-spawn.mjs (already a kernel path). No write, rename, unlink, mkdir or open-for-write function is imported.\n(2) resume-hint.mjs imports these from the new module and re-exports every moved name under the same name (every exported name of resume-hint.mjs stays exported with the same behaviour).\n(3) pipeline-owned-files.mjs imports from ./resume-hint-receipt.mjs instead of ./resume-hint.mjs.\n(4) Add one entry `plugins/pipeline-core/lib/resume-hint-receipt.mjs` to guard-maintenance-window-kernel-paths-b.mjs beside its sibling lib entries, with a short comment in the file's existing style (C70-A3: the read-only resume receipt reader the clean-tree check of the signing ceremony uses).\n(5) docs/guard-maintenance-window-threat-model.md, section 'Protected assets': add the token `lib/resume-hint-receipt.mjs` in the form the section uses for its other lib entries (GMWKC03 requires it), with one sentence saying it is read-only and why it is in the kernel.\n(6) A test case in lib/resume-hint.test.mjs: the read-only reader never writes (an injected fs with write functions records no call) and returns the same record as `readResumeHintCardDigest` for a staged pre-git digest.\n\nRED first: GMWKC01 red on your base; record the violation line in the notes (run the single suite file and read its full output). GREEN: the whole kernel-closure suite, resume-hint.test.mjs and commit-pipeline-owned.test.mjs pass.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-a3",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: the never-liftable guard kernel of the signing ceremony and a module split of a writer; the kernel must stay write-free",
+  "write": [
+    "plugins/pipeline-core/lib/resume-hint-receipt.mjs",
+    "plugins/pipeline-core/lib/resume-hint.mjs",
+    "plugins/pipeline-core/lib/resume-hint.test.mjs",
+    "plugins/pipeline-core/lib/pipeline-owned-files.mjs",
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs",
+    "docs/guard-maintenance-window-threat-model.md"
+  ],
+  "newFiles": [
+    "plugins/pipeline-core/lib/resume-hint-receipt.mjs"
+  ],
+  "context": [
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs (read only)",
+    "plugins/pipeline-core/lib/guard-maintenance-window-core.mjs (read only)",
+    "plugins/pipeline-core/scripts/check-resume-consumption.mjs (read only)",
+    "plugins/pipeline-core/lib/worktree-lifecycle-cleanup.mjs (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c70-a-resume-hint-in-every-clean-tree-check.notes.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries slices A, B, C, G, D and E of this candidate.",
+    "No other dispatch runs at the same time.",
+    "Every production file stays at or below 1000 lines.",
+    "Name the new lib module in the notes: the Elephant registers it in the architecture map and the inventory.",
+    "If another test or pin counts or lists kernel paths and goes red only because of the one new entry, it is in scope to update that count or list in the clone: name it in the notes and in the check file's allowed list.",
+    "A suite whose case list grows needs its case-completion row: report the suite name and the new case ids in the notes; the Elephant registers them.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-a3 plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-a3 plugins/pipeline-core/lib/resume-hint.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-a3 plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs"
+  ],
+  "forbidden": [
+    "Never add resume-hint.mjs or any module that imports a write function to the never-liftable kernel lists.",
+    "Never weaken, skip or re-scope GMWKC01, GMWKC03 or any kernel-closure case."
+  ],
+  "stops": [
+    "A caller relies on the staged-digest promotion through anyResumeHintConsumptionReceipt: stop before editing, and report the caller, the line and the behaviour it relies on."
+  ],
+  "budgetRationale": "one read-only module split with a read-only reader, one import change, one kernel list entry, one threat-model token, one test case",
+  "estimatedToolCalls": 80
+}
