@@ -895,6 +895,7 @@
 | pipeline.routine-repair-loop-must-not-need-the-human | closed | defect | pipeline | alfred | 2026-10-27 | — | — |
 | pipeline.ruleset-freshness-wsl-subsystem-absent | closed | defect | pipeline | — | 2026-08-07 | 2026-09-06 | — |
 | pipeline.ruleset-source-test-unregistered-in-the-verify-gate | closed | defect | pipeline | — | 2026-08-07 | 2026-09-06 | — |
+| pipeline.runner-default-and-two-shell-checks-are-not-built | open | workflow-improvement | pipeline | none | 2026-11-28 | — | — |
 | pipeline.runner-fallback-defaults-to-codex-without-explicit-signal | closed | defect | pipeline | nova | 2026-08-30 | — | NOW / Nova A -- surfaced 2026-08-30 while cross-checking the Claude/Windows greenfield retrospective (docs/pipeline-retrospective-claude-060-78.md, section 8) against current code; confirmed still present, unfixed. |
 | pipeline.runner-native-subagent-tool-identity-is-not-portable | closed | defect | pipeline | nova-b | 2026-09-13 | — | Nova B — Antigravity reports DBB-PARENT-TOOL-USE-ID-MISSING for ordinary roles; do not weaken dispatch binding before collecting the native sanitized payload. |
 | pipeline.runner-neutrality-before-third-runner | closed | workflow-improvement | pipeline | — | 2026-08-08 | 2026-12-31 | — |
@@ -1111,7 +1112,7 @@
 
 ## Counts
 
-- open: 174
+- open: 175
 - in_progress: 0
 - closed: 914
 - rejected: 3

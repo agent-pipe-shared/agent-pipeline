@@ -3,10 +3,10 @@
   "generatedFrom": {
     "items": "backlog/items/*.md",
     "ledger": "backlog/transitions.ndjson",
-    "transitionHead": "104f76df23e2fc5cc0c59a75aa8bdc166792ee2f800ba19d4c735607eec603bd"
+    "transitionHead": "e7a4dc4ed5b2ee6cf3908193a8b3d61aa038b468eac471ef07de24a98e60a0ab"
   },
   "counts": {
-    "open": 174,
+    "open": 175,
     "in_progress": 0,
     "closed": 914,
     "rejected": 3,
@@ -11852,6 +11852,16 @@
       "closureRepository": "self",
       "closureCommit": "badde56d93ef9f792e31820d111238d4ff64d594",
       "closureEvidence": "backlog/items/2026-08-07-ruleset-source-test-unregistered-in-the-verify-gate.md"
+    },
+    {
+      "id": "pipeline.runner-default-and-two-shell-checks-are-not-built",
+      "status": "open",
+      "type": "workflow-improvement",
+      "owner": "pipeline",
+      "created": "2026-11-28",
+      "source": "PO tile of 2026-11-28 (0.7.0 ADR reconciliation, ADR-0057): close the runner-identity row, keep the two mechanical Follow-up checks open for after 0.7.0",
+      "deferred": true,
+      "sprint": "none"
     },
     {
       "id": "pipeline.runner-fallback-defaults-to-codex-without-explicit-signal",
