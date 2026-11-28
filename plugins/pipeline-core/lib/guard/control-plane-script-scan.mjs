@@ -155,10 +155,37 @@ function copyOnlyReadsControlPlane(parts, root) {
   return operands.length >= 2 && !namesControlPlane(operands.at(-1), root);
 }
 
+// C68 D2 (R7): cut a command at `;`, `&`, `|` and newline only OUTSIDE quotes, so a quoted search pattern such as 'x|.git/agent-pipeline' stays one
+// word of its read-only command. A backslash outside single quotes escapes the next character. An unbalanced quote runs to the end of the command.
+function splitSegments(command) {
+  const segments = [];
+  let current = "";
+  let quote = null;
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index];
+    if (quote === null && /[;&|\n]/u.test(char)) {
+      segments.push(current);
+      current = "";
+      continue;
+    }
+    if (char === "\\" && quote !== "'" && index + 1 < command.length) {
+      current += char + command[index + 1];
+      index += 1;
+      continue;
+    }
+    if (quote === null && (char === "'" || char === '"')) quote = char;
+    else if (quote === char) quote = null;
+    current += char;
+  }
+  segments.push(current);
+  return segments;
+}
+const QUOTED_SPAN = /"(?:\\.|[^"\\])*"|'[^']*'/gu;
+
 /** Returns { segment } for the first shell segment that would write the control-plane directory, else null. */
 export function controlPlaneShellWriteHit(command, root) {
   if (typeof command !== "string") return null;
-  for (const segment of command.split(/[;&|\n]+|&&|\|\|/u)) {
+  for (const segment of splitSegments(command)) {
     const parts = words(segment);
     if (parts.length === 0 || !parts.some((word) => namesControlPlane(word, root))) continue;
     const executable = basename(String(parts[0]).replaceAll("\\", "/"));
@@ -166,7 +193,7 @@ export function controlPlaneShellWriteHit(command, root) {
     const findMutates = executable === "find" && parts.some((word) => ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls"].includes(word));
     const readOnly = (READ_ONLY_COMMANDS.has(executable) || (executable === "sed" && !sedInPlace) || (executable === "find" && !findMutates)
       || (executable === "cp" && copyOnlyReadsControlPlane(parts, root)))
-      && !REDIRECT.test(segment.replace(DISCARD_REDIRECT, ""));
+      && !REDIRECT.test(segment.replace(QUOTED_SPAN, '""').replace(DISCARD_REDIRECT, ""));
     if (!readOnly) return { segment: segment.trim().slice(0, 200) };
   }
   return null;

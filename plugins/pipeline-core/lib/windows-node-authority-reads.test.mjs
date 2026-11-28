@@ -206,3 +206,49 @@ test('NR10 an intermediate component that is a link or not a directory is still 
   refused(() => owner.observedWindowsChain(join(repo, 'plain', 'deep'), repo), 'domain-ancestor-unsafe');
   assert.equal(calls.filter((name) => name.startsWith('ancestor')).length <= 2, true, 'at most the repository root of each of the two walks started anything');
 }));
+
+// ---- C68 A20: a transient native WIN-AUTH-OPEN on a read-only observation is retried, a mutation never is ----
+
+function openRefusingSeam(refusals) {
+  const dir = join(realpathSync(tmpdir()), `c68-a20-${process.pid}-${Math.random().toString(16).slice(2)}`);
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, 'a.txt');
+  writeFileSync(file, 'hello');
+  const calls = [];
+  const spawn = (_executable, _args, options) => {
+    const request = JSON.parse(options.input);
+    calls.push(request.operation);
+    const reply = (body, status = 0) => ({ status, signal: null, stderr: '', stdout: JSON.stringify(body) });
+    if (calls.length <= refusals) return reply({ ok: false, code: 'WIN-AUTH-OPEN', committed: false }, 1);
+    if (request.operation === 'read') return reply({ ok: true, facts: nativeFacts(request.path, false), bytes: readFileSync(request.path).toString('base64'), committed: false });
+    return reply({ ok: true, facts: nativeFacts(request.path, false), bytes: null, committed: true });
+  };
+  backend.setWindowsOwnedAuthorityBackendTestSeam({ platform: 'win32', spawn, nodeReads: false });
+  backend.resetWindowsOwnedAuthorityBackendMemo();
+  return { dir, file, calls, done() { backend.setWindowsOwnedAuthorityBackendTestSeam(undefined); backend.resetWindowsOwnedAuthorityBackendMemo(); rmSync(dir, { recursive: true, force: true }); } };
+}
+
+test('NR11 (C68 A20) a native read that is refused with a transient WIN-AUTH-OPEN twice is retried and returns the bytes', () => {
+  const seam = openRefusingSeam(2);
+  try {
+    const read = backend.readWindowsOwnedAuthorityFile({ path: seam.file, maxBytes: 100 });
+    assert.deepEqual(read.bytes, Buffer.from('hello'));
+    assert.deepEqual(seam.calls, ['read', 'read', 'read'], 'two refused attempts and one answer');
+  } finally { seam.done(); }
+});
+
+test('NR12 (C68 A20) a native read that stays WIN-AUTH-OPEN fails with that code after a bounded number of attempts', () => {
+  const seam = openRefusingSeam(100);
+  try {
+    refused(() => backend.readWindowsOwnedAuthorityFile({ path: seam.file, maxBytes: 100 }), 'WIN-AUTH-OPEN');
+    assert.equal(seam.calls.length, 4, 'the same bound as the Node-side retry');
+  } finally { seam.done(); }
+});
+
+test('NR13 (C68 A20) a native mutation refused with WIN-AUTH-OPEN is never repeated', () => {
+  const seam = openRefusingSeam(100);
+  try {
+    refused(() => backend.createWindowsOwnedAuthorityExclusiveFile({ path: join(seam.dir, 'b.txt'), bytes: Buffer.from('x') }), 'WIN-AUTH-OPEN');
+    assert.deepEqual(seam.calls, ['publish']);
+  } finally { seam.done(); }
+});

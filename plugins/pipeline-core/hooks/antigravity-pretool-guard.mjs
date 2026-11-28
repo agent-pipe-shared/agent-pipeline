@@ -20,7 +20,7 @@ import { commandIsGitPush } from "../lib/git-cmd.mjs";
 import { classifyGhCommand } from "../lib/gh-cmd.mjs";
 import { antigravityNativeDispatchInternals, verifyAntigravityNativeDispatch } from "../lib/antigravity-native-dispatch-coordinator.mjs";
 import { bareNativeType, decodeNativeInvokeArgs, evaluateNativeChildCall, evaluateNativeGoldfishParentCall, isNativeCodeWriterType, nativeBrainWriteRefusal, nativeChildWriteRefusal, projectNativeChildInput, resolveNativeChildGovernance } from "../lib/agy-native-goldfish.mjs";
-import { issueCriticSourceReturnFromMessage } from "../lib/critic-source-return.mjs";
+import { extractCriticVerdict, issueCriticSourceReturnFromMessage } from "../lib/critic-source-return.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { evaluateParallelWaveGate, recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
 import { isShippedPipelineAgentType } from "../lib/dispatch-policy.mjs";
@@ -162,8 +162,15 @@ export function issueAntigravityCriticReturn(input, attributed, { nowMs = Date.n
     if (input?.toolCall?.name !== "send_message" || attributed === null || typeof attributed !== "object") return { status: "not-applicable" };
     if (!isCriticName(attributed.typeName) && !isCriticName(attributed.role)) return { status: "not-applicable" };
     const args = decodeNativeInvokeArgs(input.toolCall.args ?? {});
-    if (typeof args?.Recipient !== "string" || args.Recipient !== attributed.parentConversationId || typeof args.Message !== "string") return { status: "not-applicable" };
+    if (typeof args?.Message !== "string") return { status: "not-applicable" };
     if (typeof input.artifactDirectoryPath !== "string" || basename(input.artifactDirectoryPath) !== attributed.childConversationId) return { status: "not-applicable" };
+    if (args.Recipient !== attributed.parentConversationId) {
+      // C68 D1 (A7): the child is bound by the parent id the HOST observed (its descriptor under the parent's brain directory), never by an id it types. A verdict sent to another Recipient (or none) is refused here with the
+      // observed id, so the child retries with the right one; before, the send went through unrecorded and the round finalized as caller-authored-fallback. Stateless: both firings of the hook for one call agree.
+      return typeof attributed.parentConversationId === "string" && attributed.parentConversationId !== "" && extractCriticVerdict(args.Message) !== null
+        ? { status: "recipient-mismatch", refuse: true, observedParent: attributed.parentConversationId, sentRecipient: typeof args.Recipient === "string" ? args.Recipient : null }
+        : { status: "not-applicable" };
+    }
     // The packet lives in the repository's common git directory; every workspace of the child (its worktree, then the main repository) resolves to the same one.
     const workspaces = (Array.isArray(input.workspacePaths) ? input.workspacePaths : []).filter((value) => typeof value === "string" && value.trim() !== "");
     let commonDir = null;
@@ -172,6 +179,9 @@ export function issueAntigravityCriticReturn(input, attributed, { nowMs = Date.n
     return issueCriticSourceReturnFromMessage({ commonDir, runner: "antigravity", text: args.Message, nowMs, child: attributed.childConversationId, stepIdx: input.stepIdx });
   } catch { return { status: "unavailable" }; }
 }
+
+/** C68 D1 (A7): the refusal a Critic child gets when its verdict goes to a Recipient other than the parent the host observed; it names the observed id so the retry binds the round to the real parent. */
+export const criticReturnRecipientDenial = ({ observedParent, sentRecipient }) => `BLOCKED (Antigravity Critic return): CRITIC-RETURN-RECIPIENT-MISMATCH: your verdict was addressed to ${sentRecipient === null ? "no Recipient" : `the conversation ${sentRecipient}`}, but the host observed your parent conversation as ${observedParent}. Send the same message again with Recipient set to exactly ${observedParent}: a verdict sent anywhere else cannot be bound to its review packet, so the round would be recorded as authored by the calling agent. Nothing was recorded for this send.`;
 
 /** C21B: the one refusal a Critic child gets when its message to the parent carries no verdict while its packet waits for one. */
 export const CRITIC_VERDICT_REQUIRED_DENIAL = "BLOCKED (Antigravity Critic return): CRITIC-VERDICT-JSON-REQUIRED: this message to your parent carries no machine-readable verdict that holds together (pass may be true only when no finding is blocker or major, briefing_violations is empty and trajectory_verdict is consistent), so the review cannot be bound to its packet and the feature close would need a PO signature. Send the same report again and end it with one fenced json block holding exactly the keys findings, deliberately_not_flagged, trajectory_verdict, trajectory_evidence, briefing_violations and pass (each finding: gap, risk, severity blocker|major|minor, evidence, spec_ref; trajectory_verdict: consistent|inconsistent|not verifiable). If you cannot state a verdict, send your message unchanged: this refusal happens once.";
@@ -248,6 +258,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
   if (input?.toolCall?.name === "send_message") {
     const criticReturn = issueAntigravityCriticReturn(input, nativeChild.attributed);
     if (criticReturn.status !== "not-applicable") diagnostic("critic-source-return", { status: criticReturn.status, packetId: criticReturn.packetId });
+    if (criticReturn.status === "recipient-mismatch") deny(criticReturnRecipientDenial(criticReturn));
     if (criticReturn.refuse === true) {
       const detail = typeof criticReturn.problem === "string" && criticReturn.problem !== ""
         ? ` Schema/validation detail: ${criticReturn.problem}.`

@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: SUL-1.0
+/**
+ * C68 D2 / R1: the commit-time check of a `Dispatch: stage-0 (elephant)` commit.
+ *
+ * WHY. The stage-0 trailer is admitted by its text alone (commit-message-policy.mjs ADMITTED_DISPATCH_FORMS). The
+ * Edit/Write tool hook (hooks/guard-el01-tripwire.mjs) measures the ADR-0101 footprint per tool call, but it cannot see a
+ * `node scratch/<file>.mjs` writer, so the commit is the control point. The installed commit-msg hook calls
+ * `stage0CommitFindings` with the staged numstat and refuses a stage-0 commit that
+ *   (a) touches a product path while no feature is active (the classification of GUARD-DEVPLAN-NO-ACTIVE-FEATURE, reused
+ *       through `devPlanGateVerdict`, not copied), or
+ *   (b) goes over the ADR-0101 bound (more than STAGE0_MAX_FILES non-exempt files or more than STAGE0_MAX_LINES changed
+ *       lines), counted with the exempt-path rule below, which is the tripwire's own (the tripwire imports it from here).
+ *
+ * NO EXEMPTION BY SIGNAL. Nothing here reads an environment variable, a message text or an agent-writable file to waive
+ * the check. The PO's signed candidate apply (the po-apply script) commits with `git commit --no-verify` in the PO's own
+ * terminal, so the commit-msg hook never runs for it; it needs no exemption and an agent cannot reach that form (the
+ * guard union refuses a hook bypass for agents). A tool-hook-free writer that commits normally meets this check.
+ */
+import { posix } from "node:path";
+
+export const STAGE0_MAX_FILES = 3;
+export const STAGE0_MAX_LINES = 60;
+
+export const STAGE0_NO_FEATURE_FINDING_CODE = "GIT-03-STAGE0-PRODUCT-PATH-NO-FEATURE";
+export const STAGE0_EXCEEDS_BOUND_FINDING_CODE = "GIT-03-STAGE0-EXCEEDS-BOUND";
+
+export const EXEMPT_PREFIXES = ["docs/", "specs/", "backlog/items/", ".claude/"];
+export const DISPATCH_RECORD_BASENAME =/^dispatch-record(-[^/]*)?\.json$/i;
+const STAGE0_GOVERNANCE_EXACT_FILES = new Set([
+  "project/resume-hint.json",
+  "project/.resume-hint-input.json",
+  "project/pipeline-state.json",
+  "project/pipeline.yaml",
+  "project/pipeline.json",
+  "project/guard-config.json",
+  "project/guard-audit.jsonl",
+  "project/architecture-decisions.compiled.json",
+]);
+const STAGE0_GOVERNANCE_PREFIXES = [
+  "project/evidence/",
+  "project/architecture-chat-selections/",
+  "project/design-decision-selections/",
+  "project/.onboarding-staging/",
+  "evidence/",
+];
+
+function normalize(p) {
+  return String(p ?? "").replace(/\\/g, "/").toLowerCase();
+}
+
+/** The ADR-0101 exempt-path rule (moved verbatim from hooks/guard-el01-tripwire.mjs, which now imports it). */
+export function isStage0ExemptPath(candidateRel, { allowPlainScratch = false } = {}) {
+  const norm = normalize(posix.normalize(String(candidateRel ?? "").replace(/\\/g, "/")));
+  const base = norm.split("/").pop() ?? "";
+  if (!norm || norm === "." || DISPATCH_RECORD_BASENAME.test(base)) return true;
+  if (EXEMPT_PREFIXES.some((prefix) => norm.startsWith(normalize(prefix)))) return true;
+  if (STAGE0_GOVERNANCE_EXACT_FILES.has(norm)) return true;
+  if (STAGE0_GOVERNANCE_PREFIXES.some((prefix) => norm.startsWith(prefix))) return true;
+  if (allowPlainScratch && norm.startsWith("scratch/")) return true;
+  return false;
+}
+
+/**
+ * Parse `git diff --cached --numstat -z --no-renames` output (records `added TAB deleted TAB path NUL`). A binary file
+ * reads `-` for both counts and counts as a file with no lines, as in the tripwire. Returns null for a malformed listing.
+ * @param {string} raw
+ * @returns {{path: string, lines: number}[] | null}
+ */
+export function parseNumstatZ(raw) {
+  const text = String(raw ?? "");
+  if (text === "") return [];
+  if (!text.endsWith("\0")) return null;
+  const entries = [];
+  for (const record of text.slice(0, -1).split("\0")) {
+    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/u.exec(record);
+    if (!match) return null;
+    const lines = (match[1] === "-" ? 0 : Number.parseInt(match[1], 10)) + (match[2] === "-" ? 0 : Number.parseInt(match[2], 10));
+    entries.push({ path: posix.normalize(match[3].replace(/\\/g, "/")), lines });
+  }
+  return entries;
+}
+
+/** The ADR-0101 footprint of a staged change: non-exempt files and the changed lines in them. */
+export function stage0Footprint(entries) {
+  const touched = new Set();
+  let lines = 0;
+  for (const entry of entries) {
+    if (isStage0ExemptPath(entry.path, { allowPlainScratch: true })) continue;
+    touched.add(entry.path);
+    lines += entry.lines;
+  }
+  return { files: touched.size, lines, touched: [...touched].sort() };
+}
+
+/**
+ * @param {{numstat: string, projectDir: string, devPlanGateVerdictFn?: Function}} input `numstat` is the raw `-z` listing
+ * @returns {Promise<{findings: {code: string, detail: string}[]}>} findings is empty when the commit is within stage-0
+ */
+export async function stage0CommitFindings({ numstat, projectDir, devPlanGateVerdictFn } = {}) {
+  const entries = parseNumstatZ(numstat);
+  if (entries === null) {
+    return { findings: [{ code: STAGE0_EXCEEDS_BOUND_FINDING_CODE, detail: "the staged change listing was malformed, so the stage-0 footprint could not be measured; a commit that cannot be measured is not certifiable as stage-0" }] };
+  }
+  const findings = [];
+  const footprint = stage0Footprint(entries);
+  if (footprint.files > STAGE0_MAX_FILES || footprint.lines > STAGE0_MAX_LINES) {
+    findings.push({
+      code: STAGE0_EXCEEDS_BOUND_FINDING_CODE,
+      detail: `a \`Dispatch: stage-0 (elephant)\` commit is bounded by ADR-0101 (at most ${STAGE0_MAX_FILES} non-exempt files and ${STAGE0_MAX_LINES} changed lines); this one changes ${footprint.files} non-exempt file(s) (${footprint.touched.slice(0, 5).join(", ")}) and ${footprint.lines} line(s). Repair: dispatch a Goldfish worker (templates/prompts/goldfish-task.md, EL-05 / EL-16) and commit its result under \`Dispatch: <TASK_ID> (goldfish)\`; for the output of a verified generator script use \`Dispatch: <script path> (elephant-generated)\``,
+    });
+  }
+  if (typeof projectDir === "string" && projectDir !== "") {
+    const verdictFn = devPlanGateVerdictFn ?? (await import("./guard-devplan-policy.mjs")).devPlanGateVerdict;
+    for (const entry of footprint.touched) {
+      let verdict;
+      try { verdict = verdictFn({ filePath: entry, projectDir, stagedCommit: true, stage0Commit: true }); } catch { continue; }
+      if (verdict?.verdict === "block" && verdict.code === "GUARD-DEVPLAN-NO-ACTIVE-FEATURE") {
+        findings.push({
+          code: STAGE0_NO_FEATURE_FINDING_CODE,
+          detail: `a \`Dispatch: stage-0 (elephant)\` commit touches the product path "${entry}" while no feature is active in Pipeline State (GUARD-DEVPLAN-NO-ACTIVE-FEATURE, ADR-0119). Repair: start a feature or a \`mini\` first (set-feature, then submit-plan --profile mini) and dispatch a Goldfish worker for product code`,
+        });
+        break;
+      }
+    }
+  }
+  return { findings };
+}

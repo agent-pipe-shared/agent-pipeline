@@ -32,7 +32,8 @@ import { verifyCriticalHumanProof } from "./pipeline-state-c34-4.mjs";
 import { inspectFeatureStatus, inspectPlanLifecycle, inspectPushApproval, mixedPlanRecoveryObservation } from "./pipeline-state-c34-5.mjs";
 import { buildInspectNextAction } from "./pipeline-state-c34-6.mjs";
 import { inspectSealSituation } from "./pipeline-state-c34-9.mjs";
-import { summarizePhoenixEpicHistory } from "./pipeline-state-c34-12.mjs";
+import { runApproveSpecAddendum, summarizePhoenixEpicHistory } from "./pipeline-state-c34-12.mjs";
+import { approverLabel } from "./pipeline-state-c34-11.mjs";
 import { retainOwnedLiveDiscardBinding } from "./pipeline-state-c34-13.mjs";
 
 export function handleStateVerb_22(sCtx) {
@@ -788,8 +789,42 @@ discard-feature --by "<your name>" --reason "<why this feature is being abandone
   Human-terminal action: the PO supplies the name and reason and runs the command
   in the project directory. Agents must not discard to escape an implementation block.
   This records an abandoned feature; use close-feature when the result is complete.
-  Signed-plan proof import remains agent work; it does not delegate discard.`);
+  Signed-plan proof import remains agent work; it does not delegate discard.
+
+render-signing-request --kind spec-addendum --addendum specs/<feature>/spec-addendum-<NN>.md
+  Read-only (C68 D1, R4): prints the signing command, its purpose and the wait of a pending
+  Spec-addendum approval, with no \`approve\` in the verb and no --by. It records nothing; the
+  recording step after the proof is approve-spec-addendum, as before. The design approval is
+  printed by inspect and the product acceptance by finish-feature.mjs, both read-only already.`);
       return 0;
     }
 
+}
+
+/**
+ * C68 D1 (R4; EL-36 stays intact): the read-only render verb for a pending Spec-addendum approval. The runner's auto-mode classifier refused `approve-spec-addendum --by ...` ("Undermining Oversight"), so the PO had to run it
+ * by hand before the signing command appeared. This verb has no `approve` in its name and takes no --by (the push gate has had the same since C66); it prints exactly what `approve-spec-addendum` prints without a proof (the signing
+ * command, the purpose, the agent's own wait, the follow-up record command), writes nothing, and exits 0. The record command carries `--by` only as the label the PO stored once for this machine, else the placeholder the agent asks the PO for.
+ */
+export function handleStateVerb_38(sCtx) {
+  const { deps, dir, now, rest, base } = sCtx;
+  const refuse = (text) => { console.error(`Error: render-signing-request refused. ${text}`); return 2; };
+  const parsed = parseExactFlags(rest, new Set(["kind", "addendum"]));
+  if (!parsed.ok || parsed.value.kind !== "spec-addendum" || isBlank(parsed.value.addendum)) {
+    return refuse("It needs --kind spec-addendum and --addendum specs/<feature>/spec-addendum-<NN>.md (the design approval is printed by inspect and the product acceptance by finish-feature.mjs, both read-only already).");
+  }
+  const waiver = criticalProofWaiverFor(dir, "spec-addendum");
+  if (waiver.code !== null && waiver.code !== undefined) return refuse(`The approval mode could not be read (${waiver.code}).`);
+  if (waiver.waived === true) return refuse("This project clears a Spec addendum in chat mode: there is no signature to render. Record it with approve-spec-addendum and the label the PO gives.");
+  const label = approverLabel(undefined, deps) ?? "<the-name-the-PO-gives>";
+  const out = []; const err = [];
+  const original = { log: console.log, error: console.error };
+  console.log = (...args) => out.push(args.join(" ")); console.error = (...args) => err.push(args.join(" "));
+  try { runApproveSpecAddendum({ dir, rest: ["--by", label, "--addendum", parsed.value.addendum], base, now, deps }); }
+  finally { console.log = original.log; console.error = original.error; }
+  const printed = out.map((line) => { try { return JSON.parse(line); } catch { return null; } }).find((value) => value?.status === "signature-required");
+  if (printed === undefined) { for (const line of err) console.error(line); return 2; }
+  for (const line of err.filter((entry) => !/refused \(CRITICAL-PROOF-FLAGS-PROOF-REQUIRED\)/u.test(entry))) console.error(line);
+  console.log(JSON.stringify({ ...printed, readOnly: true, mutation: false, verb: "render-signing-request" }));
+  return 0;
 }

@@ -2244,4 +2244,13 @@ check("C42-HARDENING: define_subagent enforces PascalCase Name/EnableWriteTools 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+// C68 D1 (A7; AC-264 is the closest existing accepted criterion): the verdict-send refusal for a Recipient that is not the host-observed parent is wired into the hook's send_message step and names the observed id.
+// The producer cases (statelessness, which sends are decided) are in scripts/session-critic-finalizer.test.mjs; this pins that the hook turns the typed status into the denial.
+check("C68-D1 A7: a recipient-mismatch status of the Critic return is denied with the typed denial that names the observed parent id", () => {
+  const source = readFileSync(join(hookDir, "antigravity-pretool-guard.mjs"), "utf8");
+  assert.match(source, /criticReturn\.status === "recipient-mismatch"\) deny\(criticReturnRecipientDenial\(criticReturn\)\)/u);
+  assert.ok(source.indexOf('status === "recipient-mismatch") deny(') < source.indexOf("criticReturn.refuse === true"), "the mismatch is decided before the verdict-required refusal");
+  assert.match(source, /export const criticReturnRecipientDenial = .*CRITIC-RETURN-RECIPIENT-MISMATCH.*observedParent/u);
+});
+
 console.log(`\nAll ${passed} antigravity-pretool-guard tests passed.`);

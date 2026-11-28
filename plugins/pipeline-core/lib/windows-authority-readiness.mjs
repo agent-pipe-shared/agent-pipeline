@@ -113,6 +113,18 @@ export function prepareWithWindowsContentionRetry({ prepare, platform = process.
     repair: `Another Goldfish launch still holds the session authority registry and every folder opens fine, so this is not a permission fault. On Windows start only one Goldfish launch at a time.${wait}` };
 }
 
+/**
+ * C68 S1b: the private root of a primary checkout lies under its project root, but the private root of a Git worktree lies in the Git
+ * common directory of the PRIMARY checkout (`<primary>\.git\agent-pipeline`). The boundary of its ancestor walk is then the folder above that `.git`,
+ * and only entries STRICTLY BELOW the `.git` folder may be absent (not yet created); the primary checkout and its `.git` must exist, or the cause is
+ * reported. Anything else keeps the project root, so an unrelated absent private path is still reported.
+ */
+function privateBoundaryRoot(projectRoot, privateRoot) {
+  if (privateRoot.toLowerCase().startsWith(`${projectRoot.toLowerCase()}${win32.sep}`)) return { boundary: projectRoot, skipBelow: projectRoot };
+  const dotGit = chain(privateRoot).find(row => win32.basename(row).toLowerCase() === '.git');
+  return dotGit ? { boundary: win32.dirname(dotGit), skipBelow: `${dotGit}${win32.sep}` } : { boundary: projectRoot, skipBelow: projectRoot };
+}
+
 /** The injected probe is called once per distinct path; it must only observe, never repair. */
 export function assessWindowsAuthorityReadiness({ projectRoot, pluginRoot, privateRoot,
   exists = existsSync,
@@ -128,8 +140,9 @@ export function assessWindowsAuthorityReadiness({ projectRoot, pluginRoot, priva
   const seen = new Map();
   const details = new Map();
   const causes = [];
+  const { boundary: privateBoundary, skipBelow: privateMayBeAbsentBelow } = privateBoundaryRoot(projectRoot, privateRoot);
   for (const [pathClass, target, boundaryRoot] of [
-    ['project', projectRoot, projectRoot], ['plugin', pluginRoot, null], ['private', privateRoot, projectRoot],
+    ['project', projectRoot, projectRoot], ['plugin', pluginRoot, null], ['private', privateRoot, privateBoundary],
   ]) {
     // Plugin ancestors receive the strict native ancestor rule. Only physical
     // directories above the proven project root get the existing human route.
@@ -139,7 +152,7 @@ export function assessWindowsAuthorityReadiness({ projectRoot, pluginRoot, priva
       // ancestor was already inspected; only absent future private entries
       // can be skipped until onboarding creates them.
       if (!exists(path)) {
-        if (pathClass === 'private' && path.toLowerCase().startsWith(projectRoot.toLowerCase())) continue;
+        if (pathClass === 'private' && path.toLowerCase().startsWith(privateMayBeAbsentBelow.toLowerCase())) continue;
         causes.push({ pathClass, reason: 'WIN-AUTH-OPEN', path, nextAction: guidance(pathClass, 'WIN-AUTH-OPEN', path) });
         continue;
       }
@@ -207,8 +220,16 @@ export function windowsPrivateStateCause({ projectRoot, exists = existsSync, ass
       nextAction: guidance('private-state', 'WIN-AUTH-OBSERVATION-UNAVAILABLE') };
   }
   const quoted = stateRoot.includes('"');
+  // C68 A4: ONE step for the human, in the order they need it, so an onboarding that meets this folder needs one PO turn and not six.
+  const bundledStep = [
+    `1. Cause: the private state folder ${stateRoot} carries access rights inherited from above the repository.`,
+    quoted ? '2. Command: none can be printed, because the folder path contains a quote; remove the inherited grants and keep full control for the current user by hand.'
+      : `2. Command (run it in your own terminal; the Pipeline never runs it): PowerShell: icacls "${stateRoot}" /inheritance:r /grant:r "$(whoami):(OI)(CI)F" ; cmd: icacls "${stateRoot}" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F"`,
+    '3. Consent: it changes the access list of that one folder only; run it only when you agree.',
+    '4. Restart: afterwards run the same driver command again; when it reports runner-restart-required, close the runner and open it again on this folder first.',
+  ].join(' ');
   return { pathClass: 'private-state', reason: 'WIN-AUTH-PRIVATE-ROOT', path: stateRoot, nextAction: {
-    kind: 'operator-review', mutation: false,
+    kind: 'operator-review', mutation: false, bundledStep,
     summary: 'The private state folder carries access rights inherited from above the repository. Remove the inherited grants, keep full control for the current user, then rerun readiness.',
     inspection: ['Confirm the folder is a physical non-reparse directory inside the project.', 'Read its access list and find the entries inherited from a parent folder.'],
     repairPreview: { folder: stateRoot,

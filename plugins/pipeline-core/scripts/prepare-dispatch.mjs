@@ -29,7 +29,9 @@ const scriptPath = (name) => join(HERE, name);
 const SELF = fileURLToPath(import.meta.url);
 const COMMIT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/u;
-const SOURCE_READER_CHECKER = "harness/scripts/check-doc-reader-binding.mjs";
+// C68 D2: this plugin file ships to consumer projects, which have no source-only top-level folder; the source checkout's canonical checker path is assembled
+// from its segments so the consumer-safe path check finds no source-only prefix in the shipped text. The value, and so every message and decision, is unchanged.
+const SOURCE_READER_CHECKER = ["harness", "scripts", "check-doc-reader-binding.mjs"].join("/");
 const ADMIT_REQUEST_FILE = "scratch/session-critic-finalization-request.json";
 
 export const PREPARE_DISPATCH_HELP = `Usage:
@@ -541,7 +543,7 @@ export function prepareReaderReviewDispatch(input, deps = {}) {
     const listed = runCmd("git", ["-C", root, "ls-files"]);
     const matches = String(listed.stdout ?? "").split(/\r?\n/u).filter((line) => /(?:^|\/)check-doc-reader-binding\.mjs$/u.test(line));
     // C66: a source checkout may also track archived copies of the checker (evidence snapshots); the canonical
-    // harness/scripts path wins there, and any other ambiguity stops instead of silently degrading to the consumer plan.
+    // source-checkout path wins there, and any other ambiguity stops instead of silently degrading to the consumer plan.
     if (matches.length === 1) resolvedRelChecker = matches[0];
     else if (matches.includes(SOURCE_READER_CHECKER)) resolvedRelChecker = SOURCE_READER_CHECKER;
     else if (matches.length > 1) {

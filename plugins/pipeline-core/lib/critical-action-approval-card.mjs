@@ -14,6 +14,7 @@
  * Localization follows the existing frame mechanism of the confirmation (`humanFacingLanguage`, `en` or `de`; anything else is English);
  * names, paths, ids and hashes are data and are never translated.
  */
+import { criticDispositionSentence } from "./close-critic-disposition.mjs";
 
 /** The fixed line that ends the card, so a reader (and a test) can tell the card from the evidence lines that follow it. */
 export const CARD_END_LINE = "-----";
@@ -677,16 +678,20 @@ export function wrapSignaturePurposeLines(text, maxColumns = 72) {
   return Object.freeze(out);
 }
 
-export function signatureHandoverPurpose({ kind, language = "en" } = {}) {
+// C68 D1: the acceptance request of a close whose Critic assurance is reduced names that disposition (round, route, reason, open findings) in this text and in its signed binding.
+export function signatureHandoverPurpose({ kind, language = "en", criticDisposition = null } = {}) {
   if (!Object.hasOwn(HANDOVER_PURPOSES, kind)) return null;
   const lang = language === "de" ? "de" : "en";
   const entry = HANDOVER_PURPOSES[kind][lang];
-  const text = `${entry.approves} ${entry.binds} ${entry.afterSigning} ${entry.withoutSigning}`;
+  const named = kind === "feature-acceptance" ? criticDispositionSentence(criticDisposition, lang) : "";
+  const approves = named === "" ? entry.approves : `${entry.approves} ${named}`;
+  const binds = named === "" ? entry.binds : `${entry.binds} ${lang === "de" ? "Bindet zusätzlich die genannte Critic-Zusicherung." : "Also binds the Critic disposition named above."}`;
+  const text = `${approves} ${binds} ${entry.afterSigning} ${entry.withoutSigning}`;
   return Object.freeze({
     kind,
     language: lang,
-    approves: entry.approves,
-    binds: entry.binds,
+    approves,
+    binds,
     afterSigning: entry.afterSigning,
     withoutSigning: entry.withoutSigning,
     text,

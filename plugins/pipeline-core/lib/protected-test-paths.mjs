@@ -177,6 +177,12 @@ function writeTargetOperands(executable, argv) {
  */
 function gitWriteTargetOperands(verb, postVerbArgv) {
   if (GIT_NO_PATHSPEC_VERBS.has(verb)) return [];
+  // C68 D2 (A15): `git checkout -b <name>` / `git switch -c <name>` with NO start point creates a branch at the current commit; the index and the working
+  // tree stay as they are, so the name is not a path and no file is written. Exactly the flag and one plain branch name: a start point (which can move the
+  // tree), a second operand or any other option keeps the conservative reading below.
+  if ((verb === "checkout" || verb === "switch") && postVerbArgv.length === 2
+    && postVerbArgv[0] === (verb === "checkout" ? "-b" : "-c")
+    && /^[A-Za-z0-9][A-Za-z0-9._/-]*$/u.test(postVerbArgv[1]) && !postVerbArgv[1].includes("..") && !postVerbArgv[1].endsWith("/")) return [];
   if (GIT_TREEISH_PATHSPEC_VERBS.has(verb)) {
     const dashDashIndex = postVerbArgv.indexOf("--");
     // An explicit `--` is the unambiguous git-grammar boundary: everything at-or-after it is
@@ -632,6 +638,31 @@ function gitChainWriteTargets(command) {
   return targets;
 }
 
+// C68 D2 (R7): in the payload of a code-language interpreter (not a shell: `sh -c "rm Makefile"` names its files bare) a word OUTSIDE every quoted literal is code,
+// never a path: `const`, `fs`, `console.log`, `1`. Inside a literal, or after an unterminated quote, every word stays a candidate (fail closed).
+const CODE_LANGUAGE_EXECUTABLES = new Set(["node", "deno", "bun", "python", "python3", "py", "perl", "ruby", "php"]);
+const CODE_WORD = /^(?:[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\.?|\d+(?:\.\d+)?)$/u;
+function opaquePayloadTokens(text, executable) {
+  const tokens = [];
+  const dropCode = CODE_LANGUAGE_EXECUTABLES.has(executable);
+  let quote = null;
+  let cursor = 0;
+  let escaped = false;
+  for (const match of text.matchAll(PATH_TOKEN)) {
+    for (; cursor < match.index; cursor += 1) {
+      if (escaped) { escaped = false; continue; }
+      const char = text[cursor];
+      if (char === "\\" && quote !== null) { cursor += 1; continue; }
+      if (quote === null && (char === "'" || char === '"' || char === "`")) quote = char;
+      else if (quote === char) quote = null;
+    }
+    if (!(dropCode && quote === null && CODE_WORD.test(match[0]))) tokens.push(match[0]);
+    cursor = match.index + match[0].length;
+    escaped = quote !== null && match[0].endsWith("\\");
+  }
+  return tokens;
+}
+
 export function extractShellWriteTargets({ command, root, toolName = "Bash", platform = process.platform } = {}) {
   if (typeof command !== "string" || command.trim() === "") return [];
 
@@ -659,7 +690,7 @@ export function extractShellWriteTargets({ command, root, toolName = "Bash", pla
         const payload = argv.join(" ");
         const { regions } = opaqueLanguagePayloadRegions(payload);
         for (const region of regions) {
-          for (const token of region.text.match(PATH_TOKEN) ?? []) {
+          for (const token of opaquePayloadTokens(region.text, executable)) {
             targets.push(region.classification === undefined
               ? { candidate: token, lane: "opaque-interpreter-code" }
               : { candidate: token, lane: "opaque-interpreter-code", classification: region.classification });

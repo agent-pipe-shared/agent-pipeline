@@ -493,7 +493,7 @@ export function completedFeaturePackageEditDenial(relPath, projectDir) {
  *   multi-line message text `guard-devplan.mjs` has always emitted to stderr for a
  *   BLOCKED/WARN outcome; absent for a plain "allow".
  */
-export function devPlanGateVerdict({ filePath, projectDir, forceLifecycleGate = false, stagedCommit = false }) {
+export function devPlanGateVerdict({ filePath, projectDir, forceLifecycleGate = false, stagedCommit = false, stage0Commit = false }) {
   if (typeof filePath !== "string" || filePath === "") return { verdict: "allow" };
 
   // ---- resolve absolute file_path against the project root (C1 fix) ----------------
@@ -570,9 +570,10 @@ export function devPlanGateVerdict({ filePath, projectDir, forceLifecycleGate = 
 
   const activeFeature = state && typeof state === "object" ? state.activeFeature : undefined;
   if (!activeFeature || typeof activeFeature !== "object" || typeof activeFeature.id !== "string" || activeFeature.id === "") {
-    if (!stagedCommit && !forceLifecycleGate) {
+    // C68 D2: `stage0Commit` is set only by lib/stage0-commit-footprint.mjs, the commit-msg check of a `Dispatch: stage-0 (elephant)` commit.
+    if ((!stagedCommit || stage0Commit) && !forceLifecycleGate) {
       const noFeature = noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate, { state, projectDir });
-      if (noFeature !== null && noFeature.blocking) return { verdict: "block", reason: noFeature.text };
+      if (noFeature !== null && noFeature.blocking) return { verdict: "block", reason: noFeature.text, code: noFeature.code };
       // gates.dev-plan = warn keeps the admission with the warning; the shell lane reads `advisory`.
       if (noFeature !== null) return { verdict: "allow", advisory: noFeature.text, advisoryCode: noFeature.code };
     }

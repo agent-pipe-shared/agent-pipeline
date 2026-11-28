@@ -2641,6 +2641,33 @@ function freshRepoIn(parentDir, name, { approvedMini = false } = {}) {
   }
 }
 
+// C68 D2 (X13, AC-239): a read-only history query is no push: `git -C <path> log` with a quoted parenthesis in --grep, and a backslash INSIDE single quotes (literal there), are
+// proven plain reads. A backslash outside single quotes, an unquoted marker, a push after `-C`, a pipe or a chained push stay refused.
+{
+  const { dir } = freshRepo("x13-history-query");
+  writeManifest(dir, manifestPush({ approval: "required" }));
+  for (const [id, command] of [
+    ["PG-X13-01", `git -C ${dir} log -n 60 --format=%h --grep="Dispatch: stage-0 (elephant)"`],
+    ["PG-X13-02", `git -C ${dir} log -n 5 --format='%h\\t%s' --grep='a\\|b (c)'`],
+    ["PG-X13-03", `git log --format='%h\\t%s' --grep='stage-0 \\(elephant\\)'`],
+    ["PG-X13-04", `git -C ${dir} --literal-pathspecs log --format=%h --grep='(x)'`],
+    ["PG-X13-05", `git -C '${dir}' show --format='%h %s' 'HEAD:(x)'`],
+  ]) {
+    check(`${id} allow  read-only history query: ${command}`, command, dir, ALLOW, { stderrEmpty: true });
+  }
+  for (const [id, command] of [
+    ["PG-X13-06", `git -C ${dir} push origin 'main:refs/heads/(x)'`],
+    ["PG-X13-07", `git log --grep=\\(elephant\\)`],
+    ["PG-X13-08", `git log --grep="a\\(b"`],
+    ["PG-X13-09", `git -C ${dir} log --grep=(elephant)`],
+    ["PG-X13-10", `git -C ${dir} log --grep='(x)' | head -3`],
+    ["PG-X13-11", `git -C ${dir} log --grep='(x)' && git push origin main:refs/heads/feature-test`],
+    ["PG-X13-12", `git -c core.pager=cat log --grep='(x)'`],
+  ]) {
+    check(`${id} block  not proven a plain read: ${command}`, command, dir, BLOCK);
+  }
+}
+
 // ---- PG-N27-TAG: a tag on an already published commit passes; every other tag stays gated (D206, N27a) ------------------
 // Trust assumption pinned here: a commit reachable from a LOCAL remote-tracking ref of the SAME remote name counts as published.
 {

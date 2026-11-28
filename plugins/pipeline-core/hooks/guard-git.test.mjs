@@ -786,6 +786,24 @@ check(
   'git commit -m "chore: run git config core.hooksPath"',
   ALLOW,
 );
+// C68 D2 (R7, AC-239): reading the key is not a rebind, whatever the order of the read flags or the discarded stderr.
+for (const command of [
+  "git config --get core.hooksPath",
+  "git config --get core.hooksPath 2>/dev/null",
+  "git config --get core.hooksPath 2>&1",
+  "git config --get --local core.hooksPath",
+  "git config --local --get core.hooksPath",
+  "git config --null --get core.hooksPath",
+  "git config --type=path --get core.hooksPath",
+  "git config --get-all core.hooksPath 2>/dev/null",
+]) check(`R20 allow  read-only ${command}`, command, ALLOW);
+for (const command of [
+  "git config --get core.hooksPath; git config core.hooksPath /tmp/x",
+  "git config --local core.hooksPath /tmp/x 2>/dev/null",
+  "git config --get --local core.hooksPath /tmp/x",
+  "git config --unset core.hooksPath",
+  "git config --get core.hooksPath > /tmp/x",
+]) check(`R20 block  write or non-read form still refused: ${command}`, command, BLOCK, { stderrIncludes: ["GG-20"] });
 for (const [rule, command] of [
   ["GG-17", 'git commit --no-verify -m "chore: x"'],
   ["GG-18", 'git commit -n -m "chore: x"'],

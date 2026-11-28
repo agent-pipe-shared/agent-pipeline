@@ -4109,12 +4109,16 @@ n26Test("N26-b every gate reader admits the approved push from the private store
 n26Test("N26-c the same proof replayed is refused, and the replay entry lives outside the tracked state", () => {
   const fx = n26Fixture();
   assert.equal(capturedStderr(() => run(fx.pushArgv, fx.deps)).result, 0);
+  // C68 D1 (X4) restatement at equal strictness: the identical request under the already consumed proof answers "already recorded" (exit 0) and records nothing a second time; the proof is never consumed twice
+  // (one private consumption marker before and after). A replay for any other request, or of a proof consumed without a stored approval, stays CRITICAL-PROOF-REPLAY (round-trip suite, C68-D1 X4).
+  const consumedBefore = n26Authorization.readPrivateCriticalConsumption(fx.common).length;
   const second = capturedStderr(() => run(fx.pushArgv, fx.deps));
-  assert.equal(second.result, 2);
-  assert.ok(second.lines.some((line) => line.includes("CRITICAL-PROOF-REPLAY")), second.lines.join(" "));
-  // The PO's manual `git checkout -- <state file>` used to drop the replay entry with it; now it cannot.
+  assert.equal(second.result, 0, second.lines.join(" "));
+  assert.equal(n26Authorization.readPrivateCriticalConsumption(fx.common).length, consumedBefore, "the proof is not consumed a second time");
+  // The PO's manual `git checkout -- <state file>` used to drop the replay entry with it; now it cannot: the private record still answers, and nothing is written.
   n26Git(fx.root, "checkout", "--", "project/pipeline-state.json");
-  assert.equal(capturedStderr(() => run(fx.pushArgv, fx.deps)).result, 2, "a reset of the tracked file must not reopen the replay");
+  assert.equal(capturedStderr(() => run(fx.pushArgv, fx.deps)).result, 0, "a reset of the tracked file must not reopen the replay");
+  assert.equal(n26Authorization.readPrivateCriticalConsumption(fx.common).length, consumedBefore);
   assert.equal(n26Git(fx.root, "status", "--porcelain"), "");
 });
 

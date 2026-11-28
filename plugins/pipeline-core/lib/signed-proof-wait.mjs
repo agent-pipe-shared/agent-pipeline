@@ -167,6 +167,7 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
       kind: "command", ...wait, mutation: false, requiresConfirmation: false,
       expected: { schema: PROOF_WAIT_SCHEMA, statuses: ["proof-present"] },
     },
+    // C68 D1 (A17): all three runners saw the PO paste a proof that this wait had already collected. The PO has nothing to paste back: the proof file is the whole hand-over.
     afterSigning: `Hand the PO the poNow sentence once, verbatim, as the last thing before the wait. `
       // C33A (Claude greenfield 2026-11-21, again after P2-6): the agent started the wait first and then wrote "with the command above"; the PO
       // never sees a tool result, so the command never reached them.
@@ -176,7 +177,7 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
       // C67 TS2 (PO 2026-11-27, Claude Code: the signing output was still swallowed): the remote and desktop views fold the text that precedes a tool call together with it and
       // reliably show only the final text of a turn, so the same sentence is written once more after the background call has started. The guard still wants the first copy before the wait.
       + "Once that call has started, write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it, and end the turn: the remote and desktop views fold the text that precedes a tool call, so the PO reliably sees only the final text of a turn. This second copy is the only permitted repeat. "
-      + `The exit of the background call wakes you for your next turn, then read the next step from the same inspect readback. A runner without such a wake, or a refused background call, runs waitAction in the same turn directly after the sentence instead. Signing is a human step and can take many minutes: PROOF-WAIT-TIMEOUT only means the file is not there yet, so run waitAction again, silently: no status message and no repeated signing command between waits. ${PROOF_WAIT_GIVE_UP} The waited time (waitedSeconds, waitClass "${PROOF_WAIT_CLASS}") is PO wait, never active agent time. Tell the PO which command to run, never that it happens automatically.`
+      + `The exit of the background call wakes you for your next turn, then read the next step from the same inspect readback. A runner without such a wake, or a refused background call, runs waitAction in the same turn directly after the sentence instead. Signing is a human step and can take many minutes: PROOF-WAIT-TIMEOUT only means the file is not there yet, so run waitAction again, silently: no status message and no repeated signing command between waits. ${PROOF_WAIT_GIVE_UP} The waited time (waitedSeconds, waitClass "${PROOF_WAIT_CLASS}") is PO wait, never active agent time. Tell the PO which command to run, never that it happens automatically. Nothing to paste back: the PO pastes no proof, no output and no confirmation; the proof file written at ${proofPath} is the whole hand-over and this wait collects it.`
       + (subjectSha256 === null ? "" : ` The wait ends only for the expected subject ${subjectSha256}: an older signature's file at that path does not end it.`),
   };
 }
@@ -257,7 +258,7 @@ export function waitForSignedProof({ root, proof, timeoutSeconds = PROOF_WAIT_DE
   let last;
   for (;;) {
     last = observe(root, proof, subjectSha256);
-    if (last.state === "present") return { status: "proof-present", proofPath: proof, ...waited() };
+    if (last.state === "present") return { status: "proof-present", proofPath: proof, ...waited(), pasteBack: false, next: "The proof is collected: there is nothing to paste back and the PO reports nothing. Run the recording step that the signing step printed, unchanged, now." };
     if (now() >= deadline) break;
     pause(Math.min(500, Math.max(1, deadline - now())));
   }

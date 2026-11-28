@@ -43,6 +43,17 @@ node "${PIPELINE_PLUGIN_ROOT}/scripts/push-init.mjs" --root <repo> --by <name> -
 
 `--by` is an actor attribution, not a substitute for approval. Fill it only with
 a value the PO supplied for this exact command, never with a name you inferred.
+The name the PO recorded once for this machine (`po-human-approval.mjs set-operator-label`)
+is PO-supplied: the recording verbs (`approve-push`, `approve-spec-addendum`,
+`approve-critic-acknowledgement`, `approve-gate-change-acknowledgement`,
+`approve-maintenance-red-check`) use it when `--by` is left out, so the actor name is not
+asked again. Every signing step waits for the proof itself (`proof-wait.mjs`, started after the
+signing command is in your message text): the PO has nothing to paste back. A re-call of a
+recording verb with the proof it already consumed for the identical request answers
+"already recorded" with exit 0 and changes nothing. After an expired proof the old scratch
+mirrors are set aside (renamed `*.expired-*`) before the next signing request.
+`pipeline-state.mjs render-signing-request --kind spec-addendum --addendum <path>` prints a
+pending Spec-addendum signing command read-only (no `approve`, no `--by`).
 
 A calibration that still says `repositoryMode: local-only` on a project that now
 has a remote is corrected with `node "${PIPELINE_PLUGIN_ROOT}/scripts/repository-mode-promote.mjs" --root <repo> --to remote-tracked`.

@@ -2036,6 +2036,27 @@ test("C19 KEEP: a red suite leaves a bounded redacted excerpt referenced by the 
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+// C68 D2 (R7, AC-239): the journal named the excerpt only as `logs/<suite>.red-excerpt.log`, relative to a run directory nobody was told, so no reader could be spelled.
+// The emitted progress line (not the journal bytes, which stay as they were) now also carries the exact file and its reader.
+test("C68 D2: the emitted progress line of a red suite names the excerpt file and its admitted reader; the journal line and a green suite do not", async () => {
+  const f = c19Fixture();
+  const output = [];
+  const original = console.log;
+  console.log = (line) => output.push(line);
+  try {
+    const result = await runVerifyJournal({ gitCommonDir: f.common, repoRoot: f.root, candidate, suites: f.suites, policyInputs: { harness: "test" }, runId: "verify-excerpt-path", spawn: spawnByName([]), registerRun, reuseReceipts: false });
+    const red = verifySuiteArtifactName("red-suite");
+    const emitted = output.map((line) => JSON.parse(line)).filter((event) => event.state === "completed");
+    const redEvent = emitted.find((event) => event.suite === "red-suite");
+    assert.equal(redEvent.excerptFile, join(result.runDir, "logs", `${red}.red-excerpt.log`));
+    assert.match(redEvent.excerptReader, /Read tool/u);
+    assert.equal("excerptFile" in emitted.find((event) => event.suite === "green-suite"), false);
+    const journal = progressEvents(result.runDir).filter((event) => event.state === "completed");
+    assert.equal("excerptFile" in journal.find((event) => event.suite === "red-suite"), false, "the journal line keeps its bytes");
+    assert.equal(journal.find((event) => event.suite === "red-suite").excerpt, `logs/${red}.red-excerpt.log`);
+  } finally { console.log = original; rmSync(f.root, { recursive: true, force: true }); }
+});
+
 test("C19 RESUME: completed suites of the same candidate are skipped and recorded as resumed; others run", async () => {
   const f = c19Fixture();
   try {

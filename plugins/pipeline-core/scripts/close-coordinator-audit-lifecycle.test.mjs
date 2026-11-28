@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -13,6 +13,8 @@ import { registerGenericCriticBatch } from "../lib/critic-generic-batch.mjs";imp
 import { admitSessionCriticReview, finalizeSessionCriticReview, runSessionCriticFinalizerCli } from "./session-critic-finalizer.mjs";
 import { preflightCriticDispatchWithAdmitRequest } from "./critic-dispatch-preflight.mjs";
 import { finishFeature } from "./finish-feature.mjs";
+import { assertCriticIndependenceForClose } from "./close-coordinator-support.mjs";
+import { createFeatureAcceptanceRequest, verifyFeatureAcceptanceProof, writeAcceptanceRecord } from "../lib/close-acceptance-record.mjs";
 import { readConsumedCandidateReceipt } from "../lib/critic-packet-preflight-read.mjs";
 import { CRITIC_ACKNOWLEDGEMENT_KIND, criticAcknowledgementSubject } from "../lib/critic-acknowledgement.mjs";
 import { writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
@@ -190,13 +192,14 @@ const auditReceipt = (f) => JSON.parse(readFileSync(join(f.root, ".git", "agent-
 // D229 (2026-11-01), written from the decision before the implementation: a consumer without an organization
 // policy names the shipped core baseline pack in its audit request and closes on the audit route.
 // C19-D2b (PO 2026-11-03), written from the decision before the implementation (AC-108 closest accepted criterion).
-test("D2b a caller-authored Critic verdict is refused CLOSE-CRITIC-CALLER-AUTHORED at rigor 1, naming the packet, the rigor and the repair", t => {
+test("D2b a caller-authored Critic verdict is refused at rigor 1, naming the packet, the rigor and the repair", t => {
   const f = fixture(t, { origin: "fallback" });
   const refused = planPrepared(f, 2);
-  assert.equal(refused.code, "CLOSE-CRITIC-CALLER-AUTHORED");
-  // Restated 2026-11-07 (G20-39, QG-04, same strictness): the old repair ("finalize WITHOUT the fallback") was not runnable, because finalizing
-  // without the flag is exactly what produces the fallback label. The refusal now names the one runnable repair, the PO acknowledgement command.
-  assert.match(refused.message ?? JSON.stringify(refused), new RegExp(`${"1".repeat(32)}[\\s\\S]*rigor 1[\\s\\S]*approve-critic-acknowledgement --by <name> --critic-packet ${"1".repeat(32)}`, "iu"));
+  // C68 D1 (PO decision 2026-11-27, docs/adr/draft-two-signatures-at-the-end.md, Decision 4): restated at equal strictness. The refusal stays a refusal at rigor 1 and names the packet and the rigor,
+  // but its code is now CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED and its repair is no separate acknowledgement signature: the acceptance request is re-rendered so that it names the disposition.
+  assert.equal(refused.code, "CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED");
+  assert.match(refused.message ?? JSON.stringify(refused), new RegExp(`${"1".repeat(32)}[\\s\\S]*rigor 1[\\s\\S]*re-render the acceptance request`, "iu"));
+  assert.doesNotMatch(refused.message ?? JSON.stringify(refused), /approve-critic-acknowledgement --by/u, "no separate acknowledgement signature is asked any more");
   assert.equal(existsSync(join(f.root, "audit-bundles")), false);
 });
 // G20-39 (AC-108): the acknowledgement is recorded the way the command records it (same private store, same record shape); the command itself is walked in close-path-e2e.
@@ -209,7 +212,7 @@ function acknowledge(f, overrides = {}, packetId = "1".repeat(32)) {
 }
 test("G20-39 an acknowledged caller-authored Critic admits the identical close at rigor 1, and the receipt keeps the caller-authored label", t => {
   const f = fixture(t, { origin: "fallback" });
-  assert.equal(planPrepared(f, 2).code, "CLOSE-CRITIC-CALLER-AUTHORED");
+  assert.equal(planPrepared(f, 2).code, "CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED"); // C68 D1: restated code; an acknowledgement recorded by an older run still admits the identical close below
   acknowledge(f);
   const plan = invoke(f.root, ["plan-transition", "--root", f.root, "--lifecycle", "close-audit", "--actor", "PO", "--phase", "feature-close-prepared", "--architecture-impact", "no-architecture-impact", "--continuity-close-request", "evidence/close-request.json", "--audit-request", "evidence/audit-request.json", "--critic-verify-lifecycle", f.lifecycle.receipt.id]);
   invokeAction(f.root, plan.nextAction);
@@ -224,8 +227,82 @@ test("G20-39 an acknowledgement for another packet, another receipt or another c
   acknowledge(f, { forCommit: "d".repeat(40) });
   acknowledge(f, { forTree: "c".repeat(40) });
   const refused = planPrepared(f, 2);
-  assert.equal(refused.code, "CLOSE-CRITIC-CALLER-AUTHORED");
+  assert.equal(refused.code, "CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED"); // C68 D1: restated code, same strictness
   assert.equal(existsSync(join(f.root, "audit-bundles")), false);
+});
+
+// ---- C68 D1 (two signatures at the end; AC-264 is the closest existing accepted criterion, Spec unchanged): the close admits a caller-authored Critic only when the verified acceptance names exactly that disposition ----
+const D1_PACKET = "1".repeat(32);
+const D1_CHECKS = ["any manual or real-device check of the product, which this close does not run"];
+const d1Receipt = (f) => readConsumedCandidateReceipt({ controlRoot: join(f.root, ".git", "agent-pipeline", "critic-packets"), packetId: D1_PACKET }).receipt;
+const d1Gate = (f) => assertCriticIndependenceForClose({ root: f.root, common: join(f.root, ".git"), lifecycle: { receipt: { critic: { packetId: D1_PACKET } } } });
+const d1Refused = (f, code = "CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED") => assert.throws(() => d1Gate(f), (error) => error?.code === code, `expected ${code}`);
+async function d1Disposition(f, overrides = {}) {
+  const { criticDispositionOf } = await import("../lib/critic-acknowledgement.mjs");
+  return { ...criticDispositionOf({ packetId: D1_PACKET, receipt: d1Receipt(f) }), ...overrides };
+}
+/** The acceptance the close reads: signed (a trusted fixture key, request and proof kept in the feature's evidence folder) or a chat attribution record, naming `disposition`. */
+function d1Accept(f, disposition, { chat = false, requestDisposition = disposition } = {}) {
+  const featureId = "audit-feature";
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pem = publicKey.export({ type: "spki", format: "pem" });
+  const anchor = { keyReference: "po-key", publicKeySha256: sha(pem) };
+  put(f.root, "project/critical-human-proof.json", JSON.stringify({ schema: "pipeline.critical-human-proof-policy.v3", requiredKinds: ["push"], waivedKinds: [], trustAnchors: [anchor] }));
+  put(f.root, "pipeline.user.yaml", `gates:\n  human_approval: ${chat ? "chat" : "signature"}\n`);
+  git(f.root, ["add", "project/critical-human-proof.json", "pipeline.user.yaml"]); git(f.root, ["commit", "-qm", "acceptance mode"]);
+  const base = { featureId, candidate: f.candidate, criticCourseKey: null, openChecks: D1_CHECKS, startedNote: null };
+  const request = createFeatureAcceptanceRequest({ ...base, criticDisposition: requestDisposition });
+  const proof = { schema: "pipeline.po-approval-proof.v1", intentSha256: request.approvalIntent.sha256, keyReference: "po-key", publicKey: pem, signatureBase64: nodeSign(null, Buffer.from(request.approvalIntent.sha256, "utf8"), privateKey).toString("base64") };
+  const verified = verifyFeatureAcceptanceProof({ ...base, criticDisposition: requestDisposition, proof, trustAnchors: [anchor] });
+  assert.equal(verified.verified, true, JSON.stringify(verified));
+  const record = chat ? { candidate: f.candidate.commit, answer: "yes, I accept", openChecks: D1_CHECKS, criticDisposition: disposition }
+    : { candidate: f.candidate.commit, answer: `accepted by signature (intent ${request.intentSha256.slice(0, 16)})`, openChecks: D1_CHECKS, basis: "signature", authority: verified.authority, criticDisposition: disposition };
+  writeAcceptanceRecord({ root: f.root, featureId, record });
+  if (!chat) { put(f.root, `specs/${featureId}/evidence/acceptance-signature-request.json`, JSON.stringify(request)); put(f.root, `specs/${featureId}/evidence/acceptance-signature-proof.json`, JSON.stringify(proof)); }
+}
+test("C68-D1 SIG: a signed acceptance that names exactly the recorded disposition admits a caller-authored Critic at rigor 1 with no acknowledgement", async t => {
+  const f = fixture(t, { origin: "fallback" });
+  d1Refused(f);
+  const disposition = await d1Disposition(f);
+  assert.deepEqual([disposition.route, disposition.independence, disposition.packetId], ["caller-authored", "caller-authored-fallback", D1_PACKET]);
+  d1Accept(f, disposition);
+  const admitted = d1Gate(f);
+  assert.equal(admitted.independence, "caller-authored-fallback"); assert.equal(admitted.acknowledgement, null, "no separate acknowledgement carries this close");
+  assert.deepEqual(admitted.disposition, disposition);
+});
+test("C68-D1 SIG: an acceptance that names no disposition, another round or a changed disposition leaves the close refused (an unnamed reduced-assurance Critic stays refused)", async t => {
+  for (const [label, disposition, accepted] of [["unnamed", null, null], ["another round", { packetId: "2".repeat(32) }, undefined], ["other open findings", { openFindings: 4 }, undefined], ["another route", { route: "instruction-bound-fallback" }, undefined]]) {
+    const f = fixture(t, { origin: "fallback" });
+    const actual = await d1Disposition(f);
+    d1Accept(f, accepted === null ? null : { ...actual, ...disposition });
+    assert.throws(() => d1Gate(f), (error) => error?.code === "CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED" && /re-render the acceptance request/u.test(error.message), label);
+  }
+});
+test("C68-D1 SIG: the disposition counts only through the verified signature: a request changed after signing, an attribution record in a signature project and a missing proof are all refused", async t => {
+  const tampered = fixture(t, { origin: "fallback" });
+  const actual = await d1Disposition(tampered);
+  d1Accept(tampered, actual, { requestDisposition: null }); // the proof signed a request WITHOUT the disposition, while the record claims one
+  d1Refused(tampered);
+  const handEdited = fixture(t, { origin: "fallback" });
+  d1Accept(handEdited, actual, { chat: true }); handEdited.chat = true;
+  put(handEdited.root, "pipeline.user.yaml", "gates:\n  human_approval: signature\n"); git(handEdited.root, ["add", "pipeline.user.yaml"]); git(handEdited.root, ["commit", "-qm", "back to signature mode"]);
+  d1Refused(handEdited);
+  const noProof = fixture(t, { origin: "fallback" });
+  d1Accept(noProof, actual); rmSync(join(noProof.root, "specs/audit-feature/evidence/acceptance-signature-proof.json"));
+  d1Refused(noProof);
+});
+test("C68-D1 SIG: in chat mode the attributed acceptance record that names the disposition admits it; one that names another is refused", async t => {
+  const f = fixture(t, { origin: "fallback" });
+  const actual = await d1Disposition(f);
+  d1Accept(f, { ...actual, openFindings: 7 }, { chat: true });
+  d1Refused(f);
+  d1Accept(f, actual, { chat: true });
+  assert.deepEqual(d1Gate(f).disposition, actual);
+});
+test("C68-D1 SIG: a full native isolated Critic needs no disposition and no acceptance text", t => {
+  const f = fixture(t); // source-issued by default
+  assert.equal(d1Gate(f).independence, "source-issued-origin");
+  assert.equal(d1Gate(f).acknowledgement, null);
 });
 test("D2b a Source-issued Critic verdict closes at rigor 1 and its consumed receipt says so", t => {
   const f = prepare(t);

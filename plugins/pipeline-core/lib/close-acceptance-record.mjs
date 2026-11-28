@@ -12,6 +12,9 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { canonical, createPoApprovalIntent, verifyPoApprovalProof } from "./po-approval-proof.mjs";
+import { criticDispositionLines, criticDispositionSentence, isCriticDisposition, orderedCriticDisposition } from "./close-critic-disposition.mjs";
+import { readHumanApprovalMode } from "./critical-human-proof-policy-read.mjs";
+import { readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
 
 export const ACCEPTANCE_BEGIN = "<!-- close-acceptance:begin -->";
 export const ACCEPTANCE_END = "<!-- close-acceptance:end -->";
@@ -97,12 +100,14 @@ export function acceptanceYesAnswersText(form) {
 }
 
 /** The one sentence the agent asks the human in the chat, in the project's language (the form's language); it names the clear yes answers. */
-export function acceptanceQuestion({ featureId, candidate, openChecks, form = ACCEPTANCE_YES_FORMS.en, verifyPassed = false }) {
+export function acceptanceQuestion({ featureId, candidate, openChecks, form = ACCEPTANCE_YES_FORMS.en, verifyPassed = false, criticDisposition = null }) {
   // C30G-E1: the question is asked after the candidate Verify, and says so (verifyPassed); a caller that did not run the Verify keeps the text as it was.
+  // C68 D1: a reduced-assurance Critic disposition is named in the question, so the answer accepts it knowingly; a full native Critic adds nothing.
+  const disposition = criticDispositionSentence(criticDisposition, formLanguage(form) === "de" ? "de" : "en");
   if (formLanguage(form) === "de") {
-    return `Nehmen Sie das Feature-Paket ${featureId} beim Kandidaten ${candidate} ab? ${verifyPassed ? "Der Kandidaten-Verify für diesen Kandidaten ist bestanden. " : ""}Der durchgeführte Close gilt als menschliche Abnahme dieses Feature-Pakets. Noch offene Prüfungen: ${openChecks.join("; ")}. Zur Abnahme antworten Sie mit einer dieser Formen: ${acceptanceYesAnswersText(form)}; steht eine dieser Formen als erster Satz, darf danach Ihr nächster Auftrag folgen (er wird festgehalten, nicht als Teil der Abnahme gelesen); jede andere Antwort ist keine Abnahme.`;
+    return `Nehmen Sie das Feature-Paket ${featureId} beim Kandidaten ${candidate} ab? ${verifyPassed ? "Der Kandidaten-Verify für diesen Kandidaten ist bestanden. " : ""}Der durchgeführte Close gilt als menschliche Abnahme dieses Feature-Pakets. ${disposition === "" ? "" : `${disposition} `}Noch offene Prüfungen: ${openChecks.join("; ")}. Zur Abnahme antworten Sie mit einer dieser Formen: ${acceptanceYesAnswersText(form)}; steht eine dieser Formen als erster Satz, darf danach Ihr nächster Auftrag folgen (er wird festgehalten, nicht als Teil der Abnahme gelesen); jede andere Antwort ist keine Abnahme.`;
   }
-  return `Do you accept the feature package ${featureId} at candidate ${candidate}? ${verifyPassed ? "The candidate Verify has passed for this candidate. " : ""}The performed close counts as the human acceptance of this feature package. Checks still open: ${openChecks.join("; ")}. To accept, answer with one of these forms: ${acceptanceYesAnswersText(form)}; when one of them is the first sentence, your next request may follow it (it is recorded, not read as part of the acceptance); any other answer is not an acceptance.`;
+  return `Do you accept the feature package ${featureId} at candidate ${candidate}? ${verifyPassed ? "The candidate Verify has passed for this candidate. " : ""}The performed close counts as the human acceptance of this feature package. ${disposition === "" ? "" : `${disposition} `}Checks still open: ${openChecks.join("; ")}. To accept, answer with one of these forms: ${acceptanceYesAnswersText(form)}; when one of them is the first sentence, your next request may follow it (it is recorded, not read as part of the acceptance); any other answer is not an acceptance.`;
 }
 
 export const DECLINE_BEGIN = "<!-- close-decline:begin -->";
@@ -152,6 +157,8 @@ export const FEATURE_ACCEPTANCE_CODES = Object.freeze({ invalid: "ACCEPTANCE-PRO
 const OID = /^[a-f0-9]{40,64}$/u;
 const SHA = /^[a-f0-9]{64}$/u;
 const REQUEST_KEYS = ["schema", "intentSha256", "approvalIntent", "featureId", "criticCourseKey", "openChecks", "startedNote", "candidate"];
+// C68 D1: a request whose Critic assurance is reduced carries ONE more key, the disposition; a request without it keeps exactly the keys and digest older plugins wrote.
+const REQUEST_KEYS_WITH_DISPOSITION = [...REQUEST_KEYS, "criticDisposition"];
 const exact = (value, keys) => value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 const validCandidate = (candidate) => exact(candidate, ["commit", "tree"]) && OID.test(candidate.commit) && OID.test(candidate.tree) && candidate.commit !== candidate.tree;
 const validOpenChecks = (checks) => Array.isArray(checks) && checks.length >= 1 && checks.length <= 9 && checks.every((check) => typeof check === "string" && check !== "" && check.length <= 200 && check === check.replace(/\s+/gu, " ").trim());
@@ -162,18 +169,20 @@ const validCourseKey = (key) => key === null || (typeof key === "string" && SHA.
 const subjectSha256Of = (subject) => createHash("sha256").update(canonical({ schema: FEATURE_ACCEPTANCE_REQUEST_SCHEMA, ...subject })).digest("hex");
 
 /** The request the human signs; null when its inputs are not a feature id, a candidate, a Critic course key (or null), a list of open checks and (optionally) a safe note. */
-export function createFeatureAcceptanceRequest({ featureId, candidate, criticCourseKey, openChecks, startedNote = null } = {}) {
+export function createFeatureAcceptanceRequest({ featureId, candidate, criticCourseKey, openChecks, startedNote = null, criticDisposition = null } = {}) {
   const note = startedNote ?? null;
+  const disposition = criticDisposition ?? null;
   if (typeof featureId !== "string" || !FEATURE.test(featureId) || !validCandidate(candidate) || !validCourseKey(criticCourseKey) || !validOpenChecks(openChecks) || !validNote(note)) return null;
-  const subjectSha256 = subjectSha256Of({ featureId, criticCourseKey, openChecks, startedNote: note });
+  if (disposition !== null && !isCriticDisposition(disposition)) return null;
+  const subjectSha256 = subjectSha256Of({ featureId, criticCourseKey, openChecks, startedNote: note, ...(disposition === null ? {} : { criticDisposition: orderedCriticDisposition(disposition) }) });
   const approvalIntent = createPoApprovalIntent({ kind: FEATURE_ACCEPTANCE_KIND, featureId, planSha256: subjectSha256, specSha256: subjectSha256, candidate: { commit: candidate.commit, tree: candidate.tree }, policyRevision: "feature-acceptance-1", subjectSha256, decision: "accept-feature" });
-  return { schema: FEATURE_ACCEPTANCE_REQUEST_SCHEMA, intentSha256: approvalIntent.sha256, approvalIntent, featureId, criticCourseKey, openChecks: [...openChecks], startedNote: note, candidate: { commit: candidate.commit, tree: candidate.tree } };
+  return { schema: FEATURE_ACCEPTANCE_REQUEST_SCHEMA, intentSha256: approvalIntent.sha256, approvalIntent, featureId, criticCourseKey, openChecks: [...openChecks], startedNote: note, candidate: { commit: candidate.commit, tree: candidate.tree }, ...(disposition === null ? {} : { criticDisposition: orderedCriticDisposition(disposition) }) };
 }
 
 /** What the signer is shown, derived from the request alone and only when it re-derives to the digest being signed; null otherwise (the signature then refuses). */
 export function describeFeatureAcceptanceRequest(record, intentSha256) {
-  if (!exact(record, REQUEST_KEYS) || record.schema !== FEATURE_ACCEPTANCE_REQUEST_SCHEMA || record.intentSha256 !== intentSha256) return null;
-  const rebuilt = createFeatureAcceptanceRequest({ featureId: record.featureId, candidate: record.candidate, criticCourseKey: record.criticCourseKey, openChecks: record.openChecks, startedNote: record.startedNote });
+  if (!(exact(record, REQUEST_KEYS) || exact(record, REQUEST_KEYS_WITH_DISPOSITION)) || record.schema !== FEATURE_ACCEPTANCE_REQUEST_SCHEMA || record.intentSha256 !== intentSha256) return null;
+  const rebuilt = createFeatureAcceptanceRequest({ featureId: record.featureId, candidate: record.candidate, criticCourseKey: record.criticCourseKey, openChecks: record.openChecks, startedNote: record.startedNote, criticDisposition: record.criticDisposition });
   if (rebuilt === null || canonical(rebuilt) !== canonical(record)) return null;
   return {
     resolved: true,
@@ -183,6 +192,7 @@ export function describeFeatureAcceptanceRequest(record, intentSha256) {
       `candidate commit: ${record.candidate.commit}`,
       `candidate tree: ${record.candidate.tree}`,
       record.criticCourseKey === null ? "Critic course: not bound (no Critic course key was available at the close)" : `Critic course: ${record.criticCourseKey}`,
+      ...criticDispositionLines(record.criticDisposition),
       "the close ran the candidate Verify before asking and it passed (a statement of the close; the proof does not bind the Verify result)",
       ...record.openChecks.map((check) => `open check: ${check}`),
       record.startedNote === null ? "how it was really started: no note was given" : `how it was really started (the agent's note): ${record.startedNote}`,
@@ -195,8 +205,8 @@ export function describeFeatureAcceptanceRequest(record, intentSha256) {
  * Verifies a detached proof for exactly this feature, candidate, Critic course, open checks and note. `trustAnchors` comes from the project's configured policy, never from the proof.
  * Returns { verified: true, request, authority } with the record fields the close keeps, or { verified: false, code }.
  */
-export function verifyFeatureAcceptanceProof({ featureId, candidate, criticCourseKey, openChecks, startedNote, proof, trustAnchors } = {}) {
-  const request = createFeatureAcceptanceRequest({ featureId, candidate, criticCourseKey, openChecks, startedNote });
+export function verifyFeatureAcceptanceProof({ featureId, candidate, criticCourseKey, openChecks, startedNote, proof, trustAnchors, criticDisposition = null } = {}) {
+  const request = createFeatureAcceptanceRequest({ featureId, candidate, criticCourseKey, openChecks, startedNote, criticDisposition });
   if (request === null || !exact(proof, ["schema", "intentSha256", "keyReference", "publicKey", "signatureBase64"])) return { verified: false, code: FEATURE_ACCEPTANCE_CODES.invalid };
   if (!Array.isArray(trustAnchors) || trustAnchors.length === 0) return { verified: false, code: FEATURE_ACCEPTANCE_CODES.noAnchor };
   const anchor = trustAnchors.find((entry) => entry?.keyReference === proof.keyReference);
@@ -222,10 +232,14 @@ function basisLineOf(basis, authority) {
 const CHAT_RECORD_TYPE = "- Record type: an attribution record of the human's answer in the chat, not a signature and not proof; the performed close counts as the human acceptance of this feature package.";
 const SIGNED_RECORD_TYPE = "- Record type: a signed acceptance by the PO's key; the proof and its request are kept in this feature's evidence folder; the performed close counts as the human acceptance of this feature package.";
 
-export function renderAcceptanceSection({ candidate, answer, openChecks, basis, authority }) {
+// C68 D1: the Critic disposition the acceptance names, one line of its closed shape (absent for a full native Critic, so such a record stays byte-identical to what the close always wrote).
+const DISPOSITION_LINE = /^- Critic disposition: (\{.*\})\s*$/u;
+export function renderAcceptanceSection({ candidate, answer, openChecks, basis, authority, criticDisposition = null }) {
   const basisLine = basisLineOf(basis, authority);
+  if (criticDisposition !== null && !isCriticDisposition(criticDisposition)) throw new TypeError("the acceptance record names a Critic disposition only in its closed shape");
   return [ACCEPTANCE_BEGIN, "## Human acceptance of this feature package", "",
-    `- Candidate: \`${candidate}\``, `- Answer (literal): ${JSON.stringify(answer)}`, ...(basisLine === null ? [] : [basisLine]), "- Open checks:", ...openChecks.map((check) => `  - ${check}`),
+    `- Candidate: \`${candidate}\``, `- Answer (literal): ${JSON.stringify(answer)}`, ...(basisLine === null ? [] : [basisLine]),
+    ...(criticDisposition === null ? [] : [`- Critic disposition: ${JSON.stringify(orderedCriticDisposition(criticDisposition))}`]), "- Open checks:", ...openChecks.map((check) => `  - ${check}`),
     basisLine === null ? CHAT_RECORD_TYPE : SIGNED_RECORD_TYPE,
     ACCEPTANCE_END].join("\n");
 }
@@ -242,7 +256,34 @@ export function parseAcceptanceRecord(text) {
   const openChecks = checksAt < 0 ? [] : block.slice(checksAt + 1).filter((line) => /^ {2}- /u.test(line)).map((line) => line.slice(4).trim());
   // `signature` only for a well-formed Basis line inside the managed section; every other record (chat, or written by an older plugin) is an attribution record.
   const signedAt = block.map((line) => BASIS_LINE.exec(line)).find((match) => match !== null);
-  return { candidate: found[1], answer: literal, openChecks, basis: signedAt ? "signature" : "attribution", signature: signedAt ? { keyReference: signedAt[1], intent: signedAt[2], proof: signedAt[3] } : null };
+  let disposition = null;
+  for (const line of block) { const match = DISPOSITION_LINE.exec(line); if (match !== null) { try { const value = JSON.parse(match[1]); if (isCriticDisposition(value)) disposition = value; } catch { disposition = null; } } }
+  return { candidate: found[1], answer: literal, openChecks, basis: signedAt ? "signature" : "attribution", signature: signedAt ? { keyReference: signedAt[1], intent: signedAt[2], proof: signedAt[3] } : null, ...(disposition === null ? {} : { criticDisposition: disposition }) };
+}
+
+/**
+ * C68 D1: the Critic disposition the recorded acceptance of `featureId` names, and how it is vouched for, or null when there is no usable acceptance. A signed record counts only through its own
+ * evidence: the request and the proof kept in the feature's evidence folder must verify against the project's trust anchors, and the request is what names the disposition (`{ disposition, source: "signature" }`;
+ * disposition null when the signed request names none). An attribution record counts only in a project whose approval mode is chat (`{ disposition, source: "attribution" }`): in a signature project a record
+ * without a verified signature is never an acceptance, whatever it says.
+ */
+export function acceptedCriticDisposition({ root, featureId, readApprovalMode = (dir) => readHumanApprovalMode(dir, { legacyKind: "push" }) } = {}) {
+  const record = readAcceptanceRecord(root, featureId);
+  if (record === null) return null;
+  if (record.basis === "signature") {
+    if (record.signature === null) return null;
+    const read = (name) => { try { return JSON.parse(readFileSync(resolve(root, `specs/${featureId}/evidence/${name}`), "utf8")); } catch { return null; } };
+    const request = read("acceptance-signature-request.json"); const proof = read("acceptance-signature-proof.json");
+    if (request === null || proof === null || request.candidate === undefined) return null;
+    const policy = readCriticalHumanProofPolicy(root);
+    const trustAnchors = policy?.ok === true ? (policy.trustAnchors ?? (policy.trustAnchor ? [policy.trustAnchor] : [])) : [];
+    const verified = verifyFeatureAcceptanceProof({ featureId, candidate: request.candidate, criticCourseKey: request.criticCourseKey, openChecks: request.openChecks, startedNote: request.startedNote, criticDisposition: request.criticDisposition ?? null, proof, trustAnchors });
+    if (verified.verified !== true || canonical(verified.request) !== canonical(request) || record.signature.intent !== verified.authority.intentSha256.slice(0, 16) || record.candidate !== request.candidate.commit) return null;
+    return { disposition: verified.request.criticDisposition ?? null, source: "signature" };
+  }
+  let mode = null;
+  try { mode = readApprovalMode(root)?.mode ?? null; } catch { mode = null; }
+  return mode === "chat" ? { disposition: record.criticDisposition ?? null, source: "attribution" } : null;
 }
 
 /** The text with the managed section replaced (or appended), in the line ending the text already uses; a missing text becomes a small document. */

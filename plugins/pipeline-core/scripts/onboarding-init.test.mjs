@@ -435,6 +435,25 @@ test("Windows rights step: an insecure state folder stands beside the first-roun
   }
 });
 
+test("C68 A4 the Windows rights ask carries the bundled step (cause, command, consent, restart) and only when the readiness cause names one", () => {
+  const root = freshRoot();
+  const home = freshHome();
+  try {
+    const env = withConflictingAmbientRunner({ ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home }, "claude");
+    const cause = (bundledStep) => () => ({ reason: "WIN-AUTH-PRIVATE-ROOT", path: "D:\\work\\project",
+      nextAction: { summary: "narrow the rights", ...(bundledStep === undefined ? {} : { bundledStep }), repairPreview: { commands: [{ shell: "cmd", command: "icacls x" }] } } });
+    const bundled = driveOnboardingInit({ rootDir: root, runner: "claude", env, platform: "win32", privateStateCause: cause("1. Cause 2. Command 3. Consent 4. Restart") });
+    const ask = bundled.pendingAsks.at(-1);
+    assert.equal(ask.name, "windowsPrivateStateRights");
+    assert.equal(ask.bundledStep, "1. Cause 2. Command 3. Consent 4. Restart");
+    assert.equal(bundled.final.nextAction.pendingAsks.at(-1).bundledStep, ask.bundledStep, "both copies of the ask carry it");
+    const plain = driveOnboardingInit({ rootDir: root, runner: "claude", env, platform: "win32", privateStateCause: cause(undefined) });
+    assert.equal(Object.hasOwn(plain.pendingAsks.at(-1), "bundledStep"), false);
+  } finally {
+    for (const dir of [root, home]) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("initial answer CLI refuses absent or invalid language before any source or receipt write", () => {
   const root = freshRoot();
   const home = freshHome();

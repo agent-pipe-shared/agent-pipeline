@@ -10,13 +10,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { finishFeature, oneShotClose } from "./finish-feature.mjs";
 import { gateChangeAcknowledgementRepair } from "../lib/gate-definition-changes.mjs";
-import { canonical } from "../lib/po-approval-proof.mjs";
+import { canonical, createPoApprovalIntent } from "../lib/po-approval-proof.mjs";
 import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.mjs";
 import { humanCommandLine } from "../lib/human-command-render.mjs";
 import { renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
 import { validateFeaturePackage } from "../lib/feature-package-topology.mjs";
 import { closeSbom } from "../lib/sbom-close.mjs";
-import { applyAcceptanceSection, describeFeatureAcceptanceRequest, readAcceptanceRecord, renderAcceptanceSection } from "../lib/close-acceptance-record.mjs";
+import { applyAcceptanceSection, createFeatureAcceptanceRequest as d1CreateRequest, describeFeatureAcceptanceRequest, readAcceptanceRecord, renderAcceptanceSection } from "../lib/close-acceptance-record.mjs";
 import { syncPublicCurrentState } from "./pipeline-state.mjs";
 import { buildAuditBundle, planAuditBundle, verifyAuditBundleSync } from "../lib/audit-bundle.mjs";
 import { prepareAuditProofFollowUp } from "../lib/audit-proof-collection.mjs";
@@ -3097,5 +3097,90 @@ test("C66-CM F28: the close writes one backlog item per open minor into the one 
     assert.ok(texts.includes(`specs/feature-abc/evidence/critic/${f.packetId}/report.md`), "links the Critic report path");
     assert.match(readFileSync(join(f.root, "docs/state.md"), "utf8"), /## Open minor findings/u, "the handover section stays");
     assert.match(result.openMinors, /2 open/u);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// ---- C68 D1 (two signatures at the end; AC-264 is the closest existing accepted criterion, Spec unchanged): the acceptance names a reduced-assurance Critic disposition, in its card and in its signed binding ----
+// Written from the PO decision (docs/adr/draft-two-signatures-at-the-end.md, Decision 3 and 4) before the producer existed. No separate acknowledgement signature is asked any more.
+const D1_DISPOSITION = Object.freeze({ schema: "pipeline.close-critic-disposition.v1", packetId: "1".repeat(32), criticReceiptSha256: "a".repeat(64), route: "caller-authored", independence: "caller-authored-fallback", reason: "no-source-return", reviewPass: true, openFindings: 0 });
+const D1_CANDIDATE = Object.freeze({ commit: "a".repeat(40), tree: "b".repeat(40) });
+const D1_REQUEST_BASE = Object.freeze({ featureId: "feature-abc", candidate: D1_CANDIDATE, criticCourseKey: null, openChecks: [STANDING_CHECK], startedNote: null });
+
+test("C68-D1 SIG: an acceptance request without a disposition keeps the keys and the subject digest it always had, so an older signed acceptance still verifies; a disposition adds one key and changes the digest", () => {
+  const plain = d1CreateRequest(D1_REQUEST_BASE);
+  assert.deepEqual(Object.keys(plain), ["schema", "intentSha256", "approvalIntent", "featureId", "criticCourseKey", "openChecks", "startedNote", "candidate"]);
+  const oldSubject = createHash("sha256").update(canonical({ schema: "pipeline.feature-acceptance-request.v1", featureId: "feature-abc", criticCourseKey: null, openChecks: [STANDING_CHECK], startedNote: null })).digest("hex");
+  const oldIntent = createPoApprovalIntent({ kind: "feature-acceptance", featureId: "feature-abc", planSha256: oldSubject, specSha256: oldSubject, candidate: D1_CANDIDATE, policyRevision: "feature-acceptance-1", subjectSha256: oldSubject, decision: "accept-feature" });
+  assert.equal(plain.intentSha256, oldIntent.sha256, "the intent digest of a request without a disposition is the one the earlier plugin computed");
+  assert.equal(d1CreateRequest({ ...D1_REQUEST_BASE, criticDisposition: null }).intentSha256, plain.intentSha256, "an explicit null is the same request");
+  const named = d1CreateRequest({ ...D1_REQUEST_BASE, criticDisposition: D1_DISPOSITION });
+  assert.deepEqual(named.criticDisposition, D1_DISPOSITION, "the binding carries the disposition");
+  assert.notEqual(named.intentSha256, plain.intentSha256, "the signature covers the disposition");
+  assert.equal(d1CreateRequest({ ...D1_REQUEST_BASE, criticDisposition: { ...D1_DISPOSITION, route: "somewhere-else" } }), null, "a disposition outside the closed shape builds no request");
+  assert.equal(d1CreateRequest({ ...D1_REQUEST_BASE, criticDisposition: { ...D1_DISPOSITION, extra: 1 } }), null);
+});
+
+test("C68-D1 SIG: the signer is shown the disposition (round, route, reason, open findings) and a request whose disposition was changed after it was written describes nothing", () => {
+  const named = d1CreateRequest({ ...D1_REQUEST_BASE, criticDisposition: D1_DISPOSITION });
+  const described = describeFeatureAcceptanceRequest(named, named.intentSha256);
+  assert.notEqual(described, null);
+  const text = described.lines.join("\n");
+  assert.match(text, /Critic round: 1{32}/u); assert.match(text, /Critic route: caller-authored/u); assert.match(text, /assurance is reduced because/u); assert.match(text, /open findings: 0/u);
+  assert.equal(describeFeatureAcceptanceRequest({ ...named, criticDisposition: { ...D1_DISPOSITION, openFindings: 3 } }, named.intentSha256), null, "a changed disposition no longer re-derives to the signed digest");
+  assert.equal(describeFeatureAcceptanceRequest({ ...named, criticDisposition: undefined }, named.intentSha256), null, "a dropped disposition no longer re-derives either");
+  assert.doesNotMatch(describeFeatureAcceptanceRequest(d1CreateRequest(D1_REQUEST_BASE), d1CreateRequest(D1_REQUEST_BASE).intentSha256).lines.join("\n"), /Critic route/u, "a full native Critic adds no text");
+});
+
+test("C68-D1 SIG: signature mode with a caller-authored Critic: the card and the request name the disposition, the signed record keeps it, a rerun finds the acceptance, and another disposition asks again", () => {
+  const f = signatureFixture();
+  try {
+    const deps = (disposition) => ({ runCommand: f.runner, criticDispositionFn: () => disposition });
+    const asked = oneShotClose(f.input, deps(D1_DISPOSITION));
+    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 400));
+    const requestPath = requestPathOf(asked.stop);
+    const request = JSON.parse(readFileSync(join(f.root, requestPath), "utf8"));
+    assert.deepEqual(request.criticDisposition, D1_DISPOSITION, "the request file binds the disposition");
+    assert.match(asked.signaturePurpose.text, /caller-authored/u, "the purpose text names the route");
+    assert.match(asked.signaturePurpose.text, /1{32}/u, "the purpose text names the round");
+    assert.match(asked.signaturePurpose.text, /reduced/u);
+    assert.match(asked.stop.reason, /caller-authored/u, "the stop reason says what the signature accepts");
+    const signed = signAcceptance(f, requestPath);
+    const passed = oneShotClose({ ...f.input, acceptanceProof: signed.proofPath }, deps(D1_DISPOSITION));
+    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 500));
+    assert.deepEqual(readAcceptanceRecord(f.root, "feature-abc").criticDisposition, D1_DISPOSITION, "the record keeps the disposition next to the acceptance");
+    assert.deepEqual(JSON.parse(readFileSync(join(f.root, SIG_REQUEST_EVIDENCE), "utf8")).criticDisposition, D1_DISPOSITION, "the tracked copy of the request binds it");
+    rewindClose(f);
+    const again = oneShotClose(f.input, deps(D1_DISPOSITION));
+    assert.equal(again.status, "commit-required", "the rerun finds the signed acceptance of this very disposition");
+    rewindClose(f, { onlyOwn: true });
+    const other = oneShotClose(f.input, deps({ ...D1_DISPOSITION, packetId: "2".repeat(32) }));
+    assert.equal(other.stop?.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", "an acceptance of another Critic round does not cover this one: it asks again");
+    assert.notEqual(requestPathOf(other.stop), requestPath);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C68-D1 SIG: a full native isolated Critic adds nothing to the request or the card; the request is the one signed before", () => {
+  const f = signatureFixture();
+  try {
+    const asked = oneShotClose(f.input, { runCommand: f.runner, criticDispositionFn: () => null });
+    const request = JSON.parse(readFileSync(join(f.root, requestPathOf(asked.stop)), "utf8"));
+    assert.equal(Object.hasOwn(request, "criticDisposition"), false);
+    assert.doesNotMatch(asked.signaturePurpose.text, /caller-authored|reduced/u);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C68-D1 SIG: chat mode names the disposition in the question and records it with the answer; an answer recorded for another disposition asks again", () => {
+  const f = oneShotFixture({ acceptance: false });
+  try {
+    const deps = (disposition) => ({ runCommand: f.runner, criticDispositionFn: () => disposition });
+    const asked = oneShotClose(f.input, deps(D1_DISPOSITION));
+    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED", JSON.stringify(asked).slice(0, 300));
+    assert.match(asked.stop.reason, /caller-authored/u); assert.match(asked.stop.reason, /1{32}/u);
+    const accepted = oneShotClose({ ...f.input, humanAcceptance: "yes, I accept" }, deps(D1_DISPOSITION));
+    assert.equal(accepted.status, "commit-required", JSON.stringify(accepted).slice(0, 400));
+    assert.deepEqual(readAcceptanceRecord(f.root, "feature-abc").criticDisposition, D1_DISPOSITION);
+    rewindClose(f);
+    const other = oneShotClose(f.input, deps({ ...D1_DISPOSITION, openFindings: 2 }));
+    assert.equal(other.stop?.code, "ONESHOT-ACCEPTANCE-REQUIRED", "a record of another disposition is not this acceptance");
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });

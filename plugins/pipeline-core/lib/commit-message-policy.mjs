@@ -143,6 +143,11 @@ export function parseCommitTrailerBlock(message) {
   return entries;
 }
 
+/** C68 D2: does the final trailer block carry the direct-Elephant `Dispatch: stage-0 (elephant)` binding? The commit-msg hook then measures the staged diff (lib/stage0-commit-footprint.mjs). */
+export function hasStage0Dispatch(message) {
+  return parseCommitTrailerBlock(message).some((entry) => entry.key === DISPATCH_KEY && entry.value === dispatchForm("stage-0"));
+}
+
 /** The one-command spelling every GIT-03 refusal teaches first; the message file (`git commit -F`) is the fallback for a long body. */
 export const ONE_COMMAND_TRAILER_FORM = 'git commit -m <subject> [-m <body>] --trailer "AI-Assisted: true" --trailer "Dispatch: <id>"';
 const MESSAGE_FILE_FORM = "git commit -F scratch/<message-file>";

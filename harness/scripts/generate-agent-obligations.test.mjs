@@ -64,6 +64,19 @@ test("AC-2b: the vendored plugin copy is byte-identical to the canonical documen
   );
 });
 
+test("C68 A12: the document states the Windows spelling of its POSIX examples, platform-neutral and without a refused form", () => {
+  const document = renderAgentObligations();
+  const windows = /^On Windows[^\n]*(?:\n(?!\n)[^\n]*)*/mu.exec(document)?.[0] ?? "";
+  assert.notEqual(windows, "", "a paragraph that starts with 'On Windows' exists");
+  assert.match(windows, /`rg`/u);
+  assert.match(windows, /`ls -1`/u);
+  assert.match(windows, /`node <script>/u, "the neutral form is a plain node call");
+  assert.match(windows, /PowerShell/u);
+  assert.match(windows, /`& "node"`/u, "the refused wrapper is named so that nobody reaches for it");
+  assert.match(windows, /native Read, Glob and Grep/u, "the runner's own tools stand in for rg and grep");
+  assert.doesNotMatch(windows.replace(/`& "node"`/gu, ""), /&\s*"/u, "no example of the paragraph uses the call operator");
+});
+
 test("AC-3 (drift): a protected path added at the source changes the generated document", () => {
   const root = tempRootWithGuardConfig((config) => {
     config.protectedTestPaths.push({

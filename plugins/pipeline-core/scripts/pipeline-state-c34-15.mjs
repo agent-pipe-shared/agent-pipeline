@@ -26,7 +26,7 @@ import { buildRequestedGovernanceGateAction, evaluateOptInDecisionReference, pub
 import { LEGACY_V2_RECOVERY_PLAN_FLAGS, legacyV2RecoveryApplyAction, legacyV2RecoveryPlanRecord, verifyCriticalHumanProof } from "./pipeline-state-c34-4.mjs";
 import { projectV1LegacyApprovalForSpecBind, resolvePushThreatModelArtifact } from "./pipeline-state-c34-5.mjs";
 import { currentSealDocuments, printSealRefusal, removeSealPlanFile, writeSealPlanFile } from "./pipeline-state-c34-9.mjs";
-import { criticalProofRefusalHint } from "./pipeline-state-c34-11.mjs";
+import { approvalRecordedUnderProof, approverLabel, criticalProofRefusalHint, expiredMirrorNote, flagNamesWithOptionalBy } from "./pipeline-state-c34-11.mjs";
 import { runApproveGateChangeAcknowledgement, runApproveMaintenanceRedCheck } from "./pipeline-state-c34-12.mjs";
 import { syncPublicCurrentState } from "./pipeline-state-c34-13.mjs";
 
@@ -253,13 +253,13 @@ export function handleStateVerb_17(sCtx) {
         ? ["by", "remote", "destination"]
         : ["by", "remote", "destination", "proof-request", "proof-authority", "proof"];
       const expectedFlags = new Set([
-        ...pushBaseFlags,
+        ...flagNamesWithOptionalBy(pushBaseFlags, rest), // C68 D1 (X2): without --by the name the PO recorded once for this machine stands in (never invented, EL-36)
         ...(decisionReferenceRequested ? ["decision-reference"] : []),
         ...(actionEventRequested ? ["action-event-out"] : []),
       ]);
       const parsed = parseExactFlags(rest, expectedFlags);
-      const by = parsed.value?.by;
-      if (!parsed.ok || isBlank(by)) {
+      const by = approverLabel(parsed.value?.by, deps);
+      if (!parsed.ok || by === null) {
         console.error(pushWaived
           ? 'Error: approve-push requires --by, --remote and --destination (gates.push_approval is "chat"; no external proof is demanded).'
           // NVA-R37-SIGWALKIT (backlog/items/2026-08-28-agents-talk-the-po-out-of-the-
@@ -407,7 +407,9 @@ export function handleStateVerb_17(sCtx) {
         // Candidate 29 (Codex run 3, T3): name the one in-repository form a push admits, the exact scratch mirror.
         const mirrorCommon = defaultGitCommonDir(dir);
         const mirror = mirrorCommon.ok ? criticalScratchArtifactPaths(dir, mirrorCommon.path, "push") : null;
-        console.error(`Error: approve-push refused (${verified.code}); external proof was not consumed.${criticalProofRefusalHint(verified.code, "", mirror, verified.cause)}`);
+        // C68 D1 (R14/A7): an expired signature leaves its four fixed-name scratch mirrors behind, and the next wait would see them as the awaited proof: they are set aside first.
+        const aside = expiredMirrorNote({ dir, kind: "push", code: verified.code });
+        console.error(`Error: approve-push refused (${verified.code}); external proof was not consumed.${aside === "" ? "" : ` ${aside}`}${criticalProofRefusalHint(verified.code, "", mirror, verified.cause)}`);
         return 2;
       }
       const priorConsumption = base.criticalProofConsumption;
@@ -430,6 +432,12 @@ export function handleStateVerb_17(sCtx) {
         return 2;
       }
       if (verified.proof !== null && isCriticalProofConsumedPrivately(approvalCommon, verified.proof.proofSha256)) {
+        // C68 D1 (X4): the same proof for the identical push request is the approval already recorded: say so, exit 0, change nothing. A burned proof or any other request stays a replay refusal.
+        const already = approvalRecordedUnderProof({ common: approvalCommon, kind: "push", proof: verified.proof });
+        if (already !== null && already.approval?.remote === remote && already.approval?.destination === destination && already.approval?.forCommit === head.commit) {
+          console.log(`push: already recorded (approved by "${already.approval?.approvedBy ?? "unknown"}" under this very proof for remote ${remote} and destination ${destination} at commit ${head.commit}); nothing was changed.`);
+          return 0;
+        }
         console.error("Error: approve-push refused (CRITICAL-PROOF-REPLAY); external proof was already consumed.");
         return 2;
       }

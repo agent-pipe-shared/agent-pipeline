@@ -62,6 +62,13 @@ One more, not enforced by a guard and therefore easy to miss: `rg -r` is
 *replace*, so `rg -rn 'x'` silently means `rg -r n 'x'` and prints nonsense.
 Use `rg -n`.
 
+On Windows the examples above are POSIX-shaped and three of them were refused there: `rg` and
+`grep` are not on PATH, `ls -1` is a different command, and `& "node"` is outside the grammar
+(`GUARD-PARSE-UNSUPPORTED`). Use the runner's native Read, Glob and Grep tools for reading and
+searching, a plain `node <script> <args>` call for every Pipeline script (no `&` call operator, no
+quoted executable), and explicit PowerShell (`powershell -NoProfile -Command ...`) only for what
+those two cannot do.
+
 ### 1a. What a NON-READY session may still run
 
 Measured at generation time via `isReadOnlyDiagnosticCommand()`. This is the

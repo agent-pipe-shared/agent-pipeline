@@ -1272,7 +1272,8 @@ test("TF2-8: the close takes the design-signed acknowledgement after the separat
   const source = readFileSync(new URL("../scripts/close-coordinator-support.mjs", import.meta.url), "utf8");
   const separate = source.indexOf("findCriticAcknowledgement({ gitCommonDir: common, packetId, receipt })");
   const design = source.indexOf("criticFallbackAckAtClose(");
-  const refusal = source.indexOf('fail("CLOSE-CRITIC-CALLER-AUTHORED", `the Critic verdict of packet');
+  // C68 D1 restatement: the refusal after the older-record admissions is now the typed CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED (the verified acceptance is admitted before it, see the C68-D1 cases in close-coordinator-audit-lifecycle.test.mjs); the order of the older admissions before it is unchanged.
+  const refusal = source.indexOf('fail("CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED", `the Critic verdict of packet');
   assert.ok(separate > 0 && design > separate && refusal > design, "separate acknowledgement first, then the design signature, then the refusal");
   assert.match(source, /criticFallbackAckAtClose\(\{[^}]*runner:[^}]*packet\?\.route\?\.runner/u, "the runner comes from the consumed packet's own route, never from the calling session");
   assert.match(source, /design signature/u, "the refusal names the design signature when its route differs");
@@ -1292,29 +1293,29 @@ const c67Source = (relative) => readFileSync(new URL(relative, import.meta.url),
 const c67Ack = (deps) => presentationCore.criticFallbackAckForPresentation(deps);
 const c67Codex = (fields) => ({ env: { CODEX_SESSION_ID: "session" }, criticReceiptPath: C67_RECEIPT, criticReceiptReadText: () => c67ReceiptText(fields) });
 
-test("C67-1: the presentation adds the acknowledgement only when the probe shows the fallback is needed; unknown, sandboxed and native add nothing", () => {
-  assert.equal(typeof presentationCore.criticFallbackAckForPresentation, "function");
-  const needed = c67Ack(c67Codex({ eligibility: "none" }));
-  assert.deepStrictEqual(Object.keys(needed), ["criticFallbackAck"]);
-  assert.equal(needed.criticFallbackAck.route, "codex:caller-authored-fallback");
-  assert.match(needed.criticFallbackAck.probeSha256, /^[a-f0-9]{64}$/u);
-  assert.deepStrictEqual(c67Ack(c67Codex({ terminalCode: "child-stdio-error" })).criticFallbackAck?.route, "codex:caller-authored-fallback", "a terminal code other than ok is evidence too");
-  assert.deepStrictEqual(c67Ack(c67Codex({})), {}, "a usable sandbox needs no fallback");
-  assert.deepStrictEqual(c67Ack({ env: { CODEX_SESSION_ID: "session" } }), {}, "no receipt path: the probe answers unknown and nothing is added");
-  assert.deepStrictEqual(c67Ack({ env: { CODEX_SESSION_ID: "session" }, criticReceiptPath: C67_RECEIPT, criticReceiptReadText: () => { throw new Error("EACCES"); } }), {}, "an unreadable receipt decides nothing");
-  assert.deepStrictEqual(c67Ack({ env: { CLAUDECODE: "1" } }), {}, "a native Claude route");
-  assert.deepStrictEqual(c67Ack({ env: { ANTIGRAVITY_AGENT: "1" } }), {}, "a native Antigravity route");
-  assert.deepStrictEqual(c67Ack({ env: {} }), {}, "an unknown runner");
-  for (const input of [undefined, null, 7, "x", [], { env: null }]) assert.deepStrictEqual(c67Ack(input), {}, `never throws on ${JSON.stringify(input)}`);
+// C68 D1 restatement (PO decision 2026-11-27, docs/adr/draft-two-signatures-at-the-end.md): ADR-0123 Decision 2 is no longer PRODUCED. The presentation helper adds nothing whatever the probe shows; the probe itself
+// (Decision 1) still reports the fallback as a status warning; a binding an older run signed with the key still verifies and is described (C67-2, restated to build the key from the probe directly).
+import { criticRunnerFromEnv as c68RunnerFromEnv, probeCriticRoute as c68Probe } from "./critic-route-assurance.mjs";
+const c68ProbeAck = (deps) => c68Probe({ runner: c68RunnerFromEnv(deps.env), receiptPath: deps.criticReceiptPath, readText: deps.criticReceiptReadText }).criticFallbackAck;
+
+test("C67-1 (restated, C68 D1): the presentation helper no longer adds an acknowledgement for any route; the probe still shows the fallback as a warning", () => {
+  assert.equal(typeof presentationCore.criticFallbackAckForPresentation, "function", "both builders still call one helper");
+  const needed = c67Codex({ eligibility: "none" });
+  assert.deepStrictEqual(c67Ack(needed), {}, "Decision 2 is not produced: a needed fallback adds nothing to the signed design binding");
+  assert.equal(c68ProbeAck(needed).route, "codex:caller-authored-fallback", "the probe (Decision 1) stays as the status warning");
+  assert.match(c68ProbeAck(needed).probeSha256, /^[a-f0-9]{64}$/u);
+  assert.equal(c68ProbeAck(c67Codex({ terminalCode: "child-stdio-error" })).route, "codex:caller-authored-fallback", "a terminal code other than ok is evidence too");
+  assert.equal(c68ProbeAck(c67Codex({})), null, "a usable sandbox needs no fallback");
+  for (const input of [undefined, null, 7, "x", [], { env: null }, c67Codex({}), { env: { CLAUDECODE: "1" } }, { env: { ANTIGRAVITY_AGENT: "1" } }, { env: {} }]) assert.deepStrictEqual(c67Ack(input), {}, `never produces and never throws on ${JSON.stringify(input)}`);
 });
 
-test("C67-2: a binding built with an unknown or native probe is byte-identical to before; one built with the needed acknowledgement verifies and is described", () => {
+test("C67-2 (restated, C68 D1): a binding built without the key is byte-identical to before; one an older run built WITH the acknowledgement still verifies and is described", () => {
   const scenario = passScenario();
   const plain = create(scenario, c67Ack({ env: { CLAUDECODE: "1" } }));
   assert.equal(plain.ok, true);
   assert.equal(plain.bindingSha256, TF2_PASS_BINDING_SHA256, "a native route leaves the signed bytes unchanged");
-  assert.equal(create(scenario, c67Ack({ env: { CODEX_SESSION_ID: "s" } })).bindingSha256, TF2_PASS_BINDING_SHA256, "an unknown probe leaves the signed bytes unchanged");
-  const made = create(scenario, c67Ack(c67Codex({ eligibility: "none" })));
+  assert.equal(create(scenario, c67Ack(c67Codex({ eligibility: "none" }))).bindingSha256, TF2_PASS_BINDING_SHA256, "a needed fallback no longer changes the signed bytes either");
+  const made = create(scenario, { criticFallbackAck: c68ProbeAck(c67Codex({ eligibility: "none" })) });
   assert.equal(made.ok, true, JSON.stringify(made));
   assert.notEqual(made.bindingSha256, TF2_PASS_BINDING_SHA256);
   const request = mustRequest(made).request;

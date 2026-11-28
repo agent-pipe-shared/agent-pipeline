@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { isSessionCapabilityFailurePhase } from "../codex-onboarding-capabilities.mjs";
 import { placeholder, renderHumanCopySafeCommand } from "../copy-safe-command.mjs";
 import { consumeHumanGuardOverride, humanGuardRouteUnavailableReason, recordHumanGuardDenial } from "../human-guard-override.mjs";
+import { denialsDeclareNoOverride } from "../human-guard-override-c34-2-core.mjs";
 import { readHumanApprovalMode } from "../critical-human-proof-policy.mjs";
 import { readAuthoritySeal } from "../authority-seal-reader.mjs";
 import { AUTHORITY_RESTORE_SCRIPT, CONTROLLING_NON_READY_STATUSES, INTAKE_LIFECYCLE_STATUSES, PARTIAL_LIFECYCLE_INCIDENT_REPORT_PATH, PARTIAL_LIFECYCLE_SCRATCH_DIR, PLUGIN_ROOT } from "./constants.mjs";
@@ -185,7 +186,8 @@ export function humanOverrideRoute(code, reason, subject, root, toolName, toolIn
   }
   // C28-GUARD-LANES (AC-108): `offer: false` is a refusal that is about a READ (a flag, a spelling, a composition of admitted readers). An already armed capability
   // above still lifts it, but no plan request is recorded and no signature is offered: the caller names the admitted read form instead.
-  if (options.offer === false) return { admitted: null, overrideGuidance: "", repeatOverrideGuidance: "" };
+  // C68 D2 (A11): a reason that itself declares no override (a read refusal, GG-17 to GG-20) gets no footer either.
+  if (options.offer === false || denialsDeclareNoOverride(denials)) return { admitted: null, overrideGuidance: "", repeatOverrideGuidance: "" };
   let overrideGuidance = "";
   let repeatOverrideGuidance = "";
   if (consumed.status === "absent" || consumed.status === "replan") {

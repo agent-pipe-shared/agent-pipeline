@@ -76,10 +76,11 @@ export function compileVerifySuites({ repoRoot, suites, candidateTree, environme
   });
 }
 
-function appendProgress(run, event, emit) {
+// `emitOnly` fields reach the emitted line and never the journal bytes (the journal line is digest-bound by resume and the terminal).
+function appendProgress(run, event, emit, emitOnly = {}) {
   const line = `${JSON.stringify(event)}\n`;
   writeDurable(run.journalPath, Buffer.from(line), "a");
-  emit(JSON.stringify(event));
+  emit(JSON.stringify({ ...event, ...emitOnly }));
 }
 
 // ADR-0065 candidate (b): a registration is Tier B iff it declares no "declared-tree:*" input --
@@ -535,7 +536,9 @@ async function executeSuite({ suite, registration, run, candidate, policySha256,
     completedAt,
   });
   atomicJson(join(run.receiptsDir, `${artifact}.json`), receipt);
-  appendProgress(run, { schema: VERIFY_PROGRESS_SCHEMA, runId: run.manifest.runId, candidate, suite: suite.name, index, total, state: "completed", startedAt, completedAt, receiptSha256: receipt.receiptSha256, diagnosticDigest: digestJson({ exitCode, error: result.error?.code ?? null, caseCompletionError: completionError?.message ?? null }), ...(excerptPath === null ? {} : { excerpt: excerptPath }) }, console.log);
+  appendProgress(run, { schema: VERIFY_PROGRESS_SCHEMA, runId: run.manifest.runId, candidate, suite: suite.name, index, total, state: "completed", startedAt, completedAt, receiptSha256: receipt.receiptSha256, diagnosticDigest: digestJson({ exitCode, error: result.error?.code ?? null, caseCompletionError: completionError?.message ?? null }), ...(excerptPath === null ? {} : { excerpt: excerptPath }) }, console.log,
+    // C68 D2 (R7): the exact file and its reader; `excerpt` alone is relative to a run directory the reader was never told.
+    excerptPath === null ? {} : { excerptFile: join(run.logsDir, `${artifact}.red-excerpt.log`), excerptReader: "read it with the native Read tool, file_path set to excerptFile (a bounded, redacted tail of the red suite's log)" });
   return {
     receipt,
     childCloseProved: spawn === spawnAsync && result.closeStatusProved === true && Number.isSafeInteger(result.status),

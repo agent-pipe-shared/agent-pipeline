@@ -186,15 +186,18 @@ async function main() {
   let NEUTRAL_GUARD_CONFIG;
   let LEGACY_GUARD_CONFIG;
   let evaluateStagedDevPlanPaths;
+  let hasStage0Dispatch;
+  let stage0CommitFindings;
   try {
     ({ inspectAdministrativeCommit, hasAdministrativeDispatch } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "administrative-commit-policy.mjs")).href));
-    ({ finishedCommitMessageFindings, markerPolicyMode, parseIntegrationTrailerBlock } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "commit-message-policy.mjs")).href));
+    ({ finishedCommitMessageFindings, markerPolicyMode, parseIntegrationTrailerBlock, hasStage0Dispatch } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "commit-message-policy.mjs")).href));
+    ({ stage0CommitFindings } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "stage0-commit-footprint.mjs")).href));
     ({ verifyQualityPackageIntegrationPreCommit } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "signed-quality-package.mjs")).href));
     ({ resolveProjectAuthorityPaths, NEUTRAL_GUARD_CONFIG, LEGACY_GUARD_CONFIG } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "project-authority.mjs")).href));
     ({ evaluateStagedDevPlanPaths } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "guard-devplan-policy.mjs")).href));
     if (typeof finishedCommitMessageFindings !== "function" || typeof markerPolicyMode !== "function" || typeof resolveProjectAuthorityPaths !== "function"
       || typeof parseIntegrationTrailerBlock !== "function" || typeof verifyQualityPackageIntegrationPreCommit !== "function"
-      || typeof evaluateStagedDevPlanPaths !== "function") {
+      || typeof evaluateStagedDevPlanPaths !== "function" || typeof hasStage0Dispatch !== "function" || typeof stage0CommitFindings !== "function") {
       throw new TypeError("required policy authority is unavailable");
     }
   } catch (error) {
@@ -357,6 +360,28 @@ async function main() {
   } catch (error) {
     block([\`the commit-message policy could not produce a verdict (\${error?.name ?? "Error"}); policy evaluation cannot continue.\`]);
     return;
+  }
+  // C68 D2 (R1): a \`Dispatch: stage-0 (elephant)\` commit is admitted by its text alone above; the staged diff is the control point a
+  // tool-hook-free writer cannot avoid. No environment variable, message text or file waives it: the PO's signed apply commits with
+  // --no-verify in the PO's terminal and never reaches this hook.
+  if (mode !== "off" && hasStage0Dispatch(message)) {
+    let stage0;
+    try {
+      const numstat = spawnSync("git", ["diff", "--cached", "--numstat", "-z", "--no-renames"], {
+        cwd: root, timeout: 10_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true,
+      });
+      if (numstat.error || numstat.status !== 0 || !Buffer.isBuffer(numstat.stdout)) throw new Error("numstat unavailable");
+      stage0 = await stage0CommitFindings({ numstat: new TextDecoder("utf-8", { fatal: true }).decode(numstat.stdout), projectDir: root });
+      if (!stage0 || !Array.isArray(stage0.findings)) throw new TypeError("invalid stage-0 verdict");
+    } catch (error) {
+      block(["the stage-0 footprint of this commit could not be measured (" + (error?.name ?? "Error") + "); a stage-0 commit that cannot be measured is not admitted."]);
+      return;
+    }
+    if (stage0.findings.length > 0) {
+      const lines = stage0.findings.map((finding) => finding.code + ": " + finding.detail);
+      if (mode === "warn") warn(lines);
+      else { block(lines, "a stage-0 commit outside the ADR-0101 fast-path bounds."); return; }
+    }
   }
   const provenanceCodes = new Set([
     "GIT-03-MARKER-MISSING", "GIT-03-MARKER-AMBIGUOUS",

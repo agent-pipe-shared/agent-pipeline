@@ -247,7 +247,7 @@ function invoke(request){
  const operation=request.operation;
  if(MEMO_MUTATING.has(operation)){forgetMemoAround(request.path);try{return nodeReadsEnabled()?invokeMutating(request):invokeNative(request);}finally{forgetMemoAround(request.path);}}
  if(NODE_OPERATIONS.has(operation)&&nodeReadsEnabled())return nodeInvoke(request);
- if(!MEMO_READ_ONLY.has(operation)||process.env.PIPELINE_AUTHORITY_NO_MEMO==='1')return invokeNative(request);
+ if(!MEMO_READ_ONLY.has(operation)||process.env.PIPELINE_AUTHORITY_NO_MEMO==='1')return invokeNativeRead(request);
  const key=JSON.stringify([operation,request.path,request.directory??null,request.boundaryRoot??null,request.maxBytes??null]);
  const before=memoIdentity(request.path);
  const entry=authorityMemo.get(key);
@@ -262,9 +262,21 @@ function invoke(request){
  // A read-only observation is the unit of cost on Windows (one PowerShell start); the admission deadline stops a long run of them. Never on
  // the mutating operations above: publish, remove and create-directory are the cleanup path and must always be allowed to finish.
  assertAdmissionDeadline();
- const value=invokeNative(request);
+ const value=invokeNativeRead(request);
  if(before!==null&&memoIdentity(request.path)===before){authorityMemo.delete(key);authorityMemo.set(key,{identity:before,value,path:request.path});while(authorityMemo.size>MEMO_MAX)authorityMemo.delete(authorityMemo.keys().next().value);rememberPersisted(key,request,before,value);}
  return value;
+}
+// C68 A20: a read-only native observation meets the same transient open refusal as the Node-side reads above (a scanner or an indexer holds the
+// file for a moment) and changed nothing, so it gets the same bounded retry. A mutating operation is never repeated, and a refusal that says
+// it committed something is never retried.
+function invokeNativeRead(request){
+ if(!MEMO_READ_ONLY.has(request.operation))return invokeNative(request);
+ for(let attempt=0;attempt<4;attempt+=1){
+  try{return invokeNative(request);}catch(error){
+   if(error?.reason!=='WIN-AUTH-OPEN'||error.committed===true||attempt===3)throw error;
+   retrySleep(25*(attempt+1));
+  }
+ }
 }
 function invokeNative(request){
  if((testSeam.platform??process.platform)!=='win32')fail('WIN-AUTH-PLATFORM-UNAVAILABLE');

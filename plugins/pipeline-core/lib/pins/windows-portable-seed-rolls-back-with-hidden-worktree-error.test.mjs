@@ -19,7 +19,7 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -27,7 +27,7 @@ import { fileURLToPath } from "node:url";
 import { discoverRepository } from "../worktree-lifecycle.mjs";
 import { observeGovernanceScope } from "../governance-scope.mjs";
 import { applyProjectOnboardingLifecycleV4, planProjectOnboardingLifecycleV4 } from "../project-onboarding-v3.mjs";
-import { driveOnboardingInit } from "../../scripts/onboarding-init.mjs";
+import { driveOnboardingInit, setRepositoryLongPaths } from "../../scripts/onboarding-init.mjs";
 
 const SCRATCH = resolve(fileURLToPath(new URL("../../../../scratch/", import.meta.url)));
 mkdirSync(SCRATCH, { recursive: true });
@@ -209,6 +209,46 @@ test("C41: portable seed on win32 hardens newly created project/ directory via h
   });
   assert.equal(rolledBack.status, "rolled-back");
   assert.equal(existsSync(join(failRoot, "project")), false, "failed Windows ACL hardening must roll back newly created project/");
+});
+
+// C68 F3: `git worktree add` failed with "Filename too long" because core.longpaths was set only in Critic checkouts.
+const longpaths = (cwd) => spawnSync("git", ["config", "--local", "--get", "core.longpaths"], { cwd, encoding: "utf8", shell: false }).stdout.trim();
+
+test("C68 F3 the onboarding driver writes core.longpaths=true to the repository's local config on win32, never inside the apply transaction", () => {
+  const primary = gitFixture();
+  assert.equal(longpaths(primary), "", "the fixture starts without the key");
+  assert.equal(setRepositoryLongPaths({ projectRoot: primary }), true);
+  assert.equal(longpaths(primary), "true");
+  assert.equal(setRepositoryLongPaths({ projectRoot: primary }), true, "idempotent");
+  const source = readFileSync(fileURLToPath(new URL("../project-onboarding-v3-c34-5.mjs", import.meta.url)), "utf8");
+  assert.doesNotMatch(source, /core\.longpaths/u, "the portable seed records the Git tree it created and refuses its rollback when that tree changed");
+});
+
+test("C68 F3 a root without Git is left alone and a failing git never throws", () => {
+  const noGit = freshDir("wps-nogit");
+  assert.equal(setRepositoryLongPaths({ projectRoot: noGit }), false);
+  assert.equal(existsSync(join(noGit, ".git")), false, "no repository is created by the config step");
+  const other = gitFixture();
+  assert.equal(setRepositoryLongPaths({ projectRoot: other, spawn: () => { throw new Error("no git"); } }), false);
+  assert.equal(setRepositoryLongPaths({ projectRoot: other, spawn: () => ({ status: 128 }) }), false);
+  assert.equal(longpaths(other), "");
+});
+
+test("C68 F3 the driver calls it on win32 only", () => {
+  const calls = [];
+  const run = () => respond({ schema: "pipeline.project-onboarding.v4", status: "ready", nextAction: null });
+  for (const platform of ["win32", "linux"]) {
+    driveOnboardingInit({ rootDir: freshDir("wps-drv"), runner: "claude", run, platform, privateStateCause: () => null, setLongPaths: (input) => { calls.push([platform, input.projectRoot]); return true; } });
+  }
+  assert.deepEqual(calls.map((row) => row[0]), ["win32"]);
+});
+
+test("C68 F3 a worktree created after the driver ran inherits the repository-local core.longpaths", () => {
+  const primary = gitFixture();
+  setRepositoryLongPaths({ projectRoot: primary });
+  const worktree = join(freshDir("wps-wt"), "wt");
+  git(primary, ["worktree", "add", "--detach", worktree]);
+  assert.equal(spawnSync("git", ["config", "--get", "core.longpaths"], { cwd: worktree, encoding: "utf8", shell: false }).stdout.trim(), "true");
 });
 
 test("A5 installed Claude candidate observed in a fresh Windows session", { skip: "not verifiable: manual post-install observation (named in the item itself)" }, () => {});

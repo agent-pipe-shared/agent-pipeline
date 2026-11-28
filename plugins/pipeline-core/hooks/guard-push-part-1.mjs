@@ -150,7 +150,8 @@ const REV_PARSE_TREE_READ_RE = /^git rev-parse [A-Za-z0-9_][A-Za-z0-9_./@-]*\^\{
 export function provenNonPushMarkerCandidate(text) {
   if (typeof text !== "string" || text === "" || text.length > 4096) return false;
   if (REV_PARSE_TREE_READ_RE.test(text)) return true;
-  if (/[^\x20-\x7e\t]/u.test(text) || text.includes("\\")) return false;
+  // C68 D2 (X13): a backslash is literal INSIDE single quotes (the scan below keeps those spans whole); outside them, and inside double quotes, it escapes and stays unproven.
+  if (/[^\x20-\x7e\t]/u.test(text)) return false;
   const words = [];
   const bodies = [];
   let cur = null;
@@ -177,6 +178,7 @@ export function provenNonPushMarkerCandidate(text) {
         if (i >= text.length) return false;
         const c = text[i];
         if (c === '"') { i += 1; break; }
+        if (c === "\\") return false;
         if (c === "`") {
           const close = text.indexOf("`", i + 1);
           if (close === -1) return false;
@@ -206,8 +208,16 @@ export function provenNonPushMarkerCandidate(text) {
   }
   if (cur !== null) words.push(cur);
   if (words.length < 2 || words[0].quoted || words[0].text !== "git") return false;
-  const literal = !words[1].quoted && words[1].text === "--literal-pathspecs" ? 1 : 0;
-  const subcommand = words[1 + literal];
+  // C68 D2 (X13): one optional `-C <path>` and one optional `--literal-pathspecs` may precede the subcommand, in either order.
+  let at = 1;
+  for (let step = 0; step < 2; step += 1) {
+    const word = words[at];
+    if (word === undefined || word.quoted) break;
+    if (word.text === "--literal-pathspecs") at += 1;
+    else if (word.text === "-C" && words[at + 1] !== undefined && !words[at + 1].text.startsWith("-")) at += 2;
+    else break;
+  }
+  const subcommand = words[at];
   if (subcommand === undefined || subcommand.quoted || !NON_PUSH_MARKER_SUBCOMMANDS.has(subcommand.text)) return false;
   if (words.some((word) => word.text.startsWith("-O") || word.text.startsWith("--open-files-in-pager"))) return false;
   return bodies.every(substitutionBodyIsPlain);

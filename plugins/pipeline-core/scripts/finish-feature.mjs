@@ -10,6 +10,8 @@ import { humanCommandLine } from "../lib/human-command-render.mjs";
 import { signatureHandoverPurpose } from "../lib/critical-action-approval-card.mjs";
 import { armWriterCommitCapability, armWrittenSince, captureWorktree, formatWriterCommitNextStep, writerCommitSteps } from "../lib/writer-commit-capability.mjs";
 import { ensurePrivateDirectory, writePrivateJsonAtomic } from "../lib/private-boundary.mjs";
+import { criticDispositionForPacket } from "../lib/critic-acknowledgement.mjs";
+import { criticDispositionSentence, sameCriticDisposition } from "../lib/close-critic-disposition.mjs";
 import { FEATURE_ACCEPTANCE_CODES, STANDING_OPEN_CHECK, acceptanceQuestion, acceptanceTarget, acceptanceYesAnswersText, acceptanceYesForm, createFeatureAcceptanceRequest, isAcceptanceYes, openChecksOf, readAcceptanceRecord, verifyFeatureAcceptanceProof, writeAcceptanceRecord, writeDeclineRecord } from "../lib/close-acceptance-record.mjs";
 import { readConsumedCandidateResult } from "../lib/critic-packet-preflight-read.mjs";
 import { residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readiness.mjs";
@@ -501,6 +503,8 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
       // C29 (L1): an earlier major the PO accepted as uncorrectable stays uncorrected; the question names it, so the human accepts knowing it.
       const earlierAccepted = (Array.isArray(standing?.settled) ? standing.settled : []).map((finding) => `earlier Critic ${finding.severity} ${finding.findingId}${finding.originPacketId ? ` (round ${finding.originPacketId})` : ""} is not corrected; the PO accepted it as uncorrectable`);
       const askedChecks = openChecksOf([...earlierAccepted, ...(openChecks ?? [])]);
+      // C68 D1 (two signatures at the end): the Critic disposition of the bound round (null for a full native Critic) is named in the question or the signing card and bound into the signed request; the close admits a caller-authored Critic only on exactly it.
+      const criticDisposition = (deps.criticDispositionFn ?? ((id) => criticDispositionForPacket({ common: common(), packetId: id })))(packet) ?? null;
       // C33-ACC-S3: a recorded acceptance of this candidate with basis signature counts only while its two evidence files still verify against the trust anchors and the recorded candidate (commit and tree). They are read HERE, with
       // the record and before the rollback below deletes uncommitted own outputs, are carried inside `accepted` and written again with the record, so a rerun without --acceptance-proof still finds its acceptance.
       const headTree = signatureMode ? rawGit(["rev-parse", "HEAD^{tree}"]) : null;
@@ -508,8 +512,8 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
       if (humanDecline === null && recorded !== null && recorded.candidate === candidateHead && recorded.basis === "signature" && recorded.signature !== null && headTree !== null) {
         const request = readJsonFile(root, `${evidenceDir}/${SIGNATURE_EVIDENCE.request}`); const proof = readJsonFile(root, `${evidenceDir}/${SIGNATURE_EVIDENCE.proof}`);
         if (request !== null && proof !== null) {
-          const verified = verifyFeatureAcceptanceProof({ featureId, candidate: { commit: candidateHead, tree: headTree }, criticCourseKey: request.criticCourseKey, openChecks: request.openChecks, startedNote: request.startedNote, proof, trustAnchors: trustAnchorsOf(root) });
-          if (verified.verified === true && JSON.stringify(verified.request) === JSON.stringify(request) && recorded.signature.keyReference === verified.authority.keyReference && recorded.signature.intent === verified.authority.intentSha256.slice(0, 16)
+          const verified = verifyFeatureAcceptanceProof({ featureId, candidate: { commit: candidateHead, tree: headTree }, criticCourseKey: request.criticCourseKey, openChecks: request.openChecks, startedNote: request.startedNote, criticDisposition: request.criticDisposition ?? null, proof, trustAnchors: trustAnchorsOf(root) });
+          if (verified.verified === true && sameCriticDisposition(request.criticDisposition ?? null, criticDisposition) && JSON.stringify(verified.request) === JSON.stringify(request) && recorded.signature.keyReference === verified.authority.keyReference && recorded.signature.intent === verified.authority.intentSha256.slice(0, 16)
             && recorded.signature.proof === verified.authority.proofSha256.slice(0, 16) && JSON.stringify(recorded.openChecks) === JSON.stringify(request.openChecks)) recordedSigned = { request: verified.request, proof, authority: verified.authority };
         }
       }
@@ -588,14 +592,15 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
       }
       // C30G-E1: the answer given on this call, or an acceptance recorded for this very candidate (read above, before the rollback removed its uncommitted file). The QUESTION is asked below, after the Verify.
       // C33-ACC-S3: in signature mode only a verified signed record is reused (an attribution record, or a signed one whose evidence no longer verifies, asks again) and an answer in words records nothing.
-      if (recorded !== null && recorded.candidate === candidateHead && recordedSigned !== null) accepted = { candidate: candidateHead, answer: recorded.answer, openChecks: recorded.openChecks, basis: "signature", authority: recordedSigned.authority, signed: recordedSigned };
-      else if (recorded !== null && recorded.candidate === candidateHead && !signatureMode) accepted = { candidate: candidateHead, answer: recorded.answer, openChecks: recorded.openChecks };
-      else if (!signatureMode && humanAcceptance !== null) accepted = { candidate: candidateHead, answer: humanAcceptance, openChecks: askedChecks };
+      const withDisposition = criticDisposition === null ? {} : { criticDisposition };
+      if (recorded !== null && recorded.candidate === candidateHead && recordedSigned !== null) accepted = { candidate: candidateHead, answer: recorded.answer, openChecks: recorded.openChecks, basis: "signature", authority: recordedSigned.authority, signed: recordedSigned, ...withDisposition };
+      else if (recorded !== null && recorded.candidate === candidateHead && !signatureMode && sameCriticDisposition(recorded.criticDisposition ?? null, criticDisposition)) accepted = { candidate: candidateHead, answer: recorded.answer, openChecks: recorded.openChecks, ...withDisposition };
+      else if (!signatureMode && humanAcceptance !== null) accepted = { candidate: candidateHead, answer: humanAcceptance, openChecks: askedChecks, ...withDisposition };
       // The request the PO signs binds the feature, the candidate commit and tree, the exact open checks the PO is shown and the note. The Critic course key is NOT bound: `resolveRegisteredCriticCourseIdentity` needs a base commit, a
       // registration commit and an accepted reference of the course, none of which this close holds (it holds only the packet id), so the request carries null ("not bound", the signer is told) and this never stops the close.
       let signaturePending = null;
       if (signatureMode && accepted === null) {
-        const request = headTree === null ? null : createFeatureAcceptanceRequest({ featureId, candidate: { commit: candidateHead, tree: headTree }, criticCourseKey: null, openChecks: askedChecks, startedNote });
+        const request = headTree === null ? null : createFeatureAcceptanceRequest({ featureId, candidate: { commit: candidateHead, tree: headTree }, criticCourseKey: null, openChecks: askedChecks, startedNote, criticDisposition });
         if (request !== null) {
           const requestPath = `scratch/acceptance-request-${request.intentSha256.slice(0, 16)}.json`; const proofPath = requestPath.replace("request", "proof");
           signaturePending = { request, requestPath, proofPath, code: "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", refused: null };
@@ -604,8 +609,8 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
             const proof = readJsonFile(root, proofPath);
             if (proof === null) Object.assign(signaturePending, { code: FEATURE_ACCEPTANCE_CODES.unreadable, refused: `The proof file ${proofPath} could not be read as JSON.` });
             else {
-              const verified = verifyFeatureAcceptanceProof({ featureId, candidate: { commit: candidateHead, tree: headTree }, criticCourseKey: null, openChecks: askedChecks, startedNote, proof, trustAnchors: trustAnchorsOf(root) });
-              if (verified.verified === true) accepted = { candidate: candidateHead, answer: `accepted by signature (intent ${verified.authority.intentSha256.slice(0, 16)})`, openChecks: askedChecks, basis: "signature", authority: verified.authority, signed: { request: verified.request, proof } };
+              const verified = verifyFeatureAcceptanceProof({ featureId, candidate: { commit: candidateHead, tree: headTree }, criticCourseKey: null, openChecks: askedChecks, startedNote, criticDisposition, proof, trustAnchors: trustAnchorsOf(root) });
+              if (verified.verified === true) accepted = { candidate: candidateHead, answer: `accepted by signature (intent ${verified.authority.intentSha256.slice(0, 16)})`, openChecks: askedChecks, basis: "signature", authority: verified.authority, signed: { request: verified.request, proof }, ...withDisposition };
               else Object.assign(signaturePending, { code: verified.code, refused: `The signed proof was refused (${verified.code}).${verified.code === FEATURE_ACCEPTANCE_CODES.noAnchor ? ` The project's trust anchors (project/critical-human-proof.json) hold no key, so no signature can pass yet: the PO runs the one-time key setup first: node ${PO_HUMAN_APPROVAL} setup --repo-root ${root} --directory <an external directory outside the repository>.` : verified.code === FEATURE_ACCEPTANCE_CODES.untrusted ? ` The project's trust anchors (project/critical-human-proof.json) do not name the signing key. Normal case, the proof was signed from the wrong key directory: node ${PO_HUMAN_APPROVAL} set-po-key-directory --directory <directory that holds the anchored key> [--replace <current value>], then sign the request again and rerun the identical command with the new proof. Lost key or an intended key change: rotate the trust anchor in an attended terminal with node ${PO_HUMAN_APPROVAL} rotate-trust-anchor --repo-root ${root} --new-directory <new-key-dir> --reason "<reason>" (passing --directory <current-key-dir> to sign with the retiring key, or --lost-current-key --confirm-recovery when the old key is lost), then commit project/critical-human-proof.json and evidence/trust-anchor-rotations.ndjson.` : ""}` });
             }
           }
@@ -659,15 +664,15 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
         writeRepoJson(root, requestPath, request);
         const noteArg = startedNote === null ? "" : ` --started-note ${JSON.stringify(startedNote)}`;
         const poCommand = poSignBlock("PO signs the feature acceptance", root, requestPath);
-        const acceptancePurpose = signatureHandoverPurpose({ kind: "feature-acceptance", language: state.continuity?.runtime?.humanFacingLanguage });
+        const acceptancePurpose = signatureHandoverPurpose({ kind: "feature-acceptance", language: state.continuity?.runtime?.humanFacingLanguage, criticDisposition });
         const awaitSignature = closeSignatureWait(root, proofPath, poCommand);
         const lead = refused ?? (humanAcceptance === null ? "" : "The answer given with --human-acceptance was not recorded: in signature mode no sentence is an acceptance, only the PO's signature is. ");
-        return stopResult("acceptance", code, `${lead}Product acceptance of the feature package ${featureId} at candidate ${candidateHead} needs the PO's signature (this project's approval mode is signature). The candidate Verify has passed for this candidate. Checks still open: ${askedChecks.join("; ")}.`,
+        return stopResult("acceptance", code, `${lead}Product acceptance of the feature package ${featureId} at candidate ${candidateHead} needs the PO's signature (this project's approval mode is signature). The candidate Verify has passed for this candidate. ${criticDispositionSentence(criticDisposition)}${criticDisposition === null ? "" : " "}Checks still open: ${askedChecks.join("; ")}.`,
           `${refused === null ? "" : `${refused} `}${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it and do not change the tree. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. Tell the human in one line how you really started or opened the delivered result and what it showed (or that you could not and why); if you want that line in the signed card, rerun this command first with --started-note "<that one line>" (and --open-checks "<check; check>" for a check you know is missing), which prints a new request. The signature is the PO's, never the agent's: first state signaturePurpose to the PO, then hand the PO awaitSignature.poNow (containing the copy-safe sign-intent block in poCommand, never re-typed or joined into one line -- it signs the request ${requestPath}, shows the feature, the candidate, the open checks and the note, and writes the proof to ${proofPath}), start awaitSignature.waitAction (proof-wait.mjs --proof ${proofPath}, never asking the PO to report back), and once ${proofPath} is present rerun the identical command with the proof added: ${rerun(again)}${named}${noteArg} --acceptance-proof ${proofPath}. If the human does not accept, no signature is needed: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design. The signature names this candidate commit and tree: do not commit or change the tree between the signature and the rerun.`,
           { acceptanceRequest: requestPath, poCommand, signaturePurpose: acceptancePurpose, awaitSignature, verify: verifyReport });
       }
       if (accepted === null) {
-        return stopResult("acceptance", "ONESHOT-ACCEPTANCE-REQUIRED", acceptanceQuestion({ featureId, candidate: candidateHead, openChecks: askedChecks, form: yesForm, verifyPassed: true }),
+        return stopResult("acceptance", "ONESHOT-ACCEPTANCE-REQUIRED", acceptanceQuestion({ featureId, candidate: candidateHead, openChecks: askedChecks, form: yesForm, verifyPassed: true, criticDisposition }),
           `${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. In the same message, say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why, and then also name it with --open-checks. Ask the human exactly this one sentence in the chat (reason above), then ${bothWays} If a check you know about is missing from the sentence (for example a real device check), first rerun with --open-checks "<check; check>" so the sentence names it, then ask. The answer is recorded in the feature's acceptance record as an attribution record; nothing is signed.`, { verify: verifyReport });
       }
       // C22 (CGR-06): after the Verify and the package moves, so the Verify ran on the tree the candidate names; the record then travels in the one close commit (specs/<feature>).

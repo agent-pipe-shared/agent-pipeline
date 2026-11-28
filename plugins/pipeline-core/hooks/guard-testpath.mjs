@@ -124,6 +124,7 @@ import {
   isBriefedTestChangeEligible,
   recordHumanGuardDenial,
 } from "../lib/human-guard-override.mjs";
+import { denialsDeclareNoOverride } from "../lib/human-guard-override-c34-2-core.mjs";
 // NVA-W12-COPYSAFE: the shared argv-native renderer builds every human
 // ceremony step below. The default denial is therefore bounded and copy-safe
 // without asking the human to run a second rendering command.
@@ -299,7 +300,8 @@ if (matched) {
   // no override at all. Both no-route outcomes now render a bounded typed reason instead
   // (humanGuardRouteUnavailableReason(); see its header for the disclosure bound).
   let overrideGuidance = "";
-  if (consumed.status === "absent" || consumed.status === "replan") {
+  // C68 D2 (A11): a denial that declares no override is not followed by an override footer.
+  if ((consumed.status === "absent" || consumed.status === "replan") && !denialsDeclareNoOverride(denials)) {
     try {
       const planned = recordHumanGuardDenial({ rootDir: projectDir, pluginRoot: PLUGIN_ROOT, toolName, toolInput, denials });
       if (planned.status === "planned") {

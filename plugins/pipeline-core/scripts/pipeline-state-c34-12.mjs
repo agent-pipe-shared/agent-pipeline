@@ -40,19 +40,20 @@ import { verifyCriticalHumanProof } from "./pipeline-state-c34-4.mjs";
 import { committedGlobalChatHumanApproval, inspectSelectedPlanProfile, securityScannerEntryCheck } from "./pipeline-state-c34-5.mjs";
 import { PO_ACK_APPLY_CONFIRMATION_TOKEN } from "./pipeline-state-c34-8.mjs";
 import { PLAN_APPROVAL_BRIEFING_CHANGE_KEYS, PLAN_APPROVAL_BRIEFING_KEYS, PLAN_APPROVAL_BRIEFING_SCOPE_KEYS, checkPreparedSealPlan } from "./pipeline-state-c34-9.mjs";
-import { PLAN_APPROVAL_BRIEFING_CHANGE_KINDS, criticalProofRefusalHint } from "./pipeline-state-c34-11.mjs";
+import { PLAN_APPROVAL_BRIEFING_CHANGE_KINDS, approvalRecordedUnderProof, approverLabel, criticalProofRefusalHint, expiredMirrorNote, flagNamesWithOptionalBy } from "./pipeline-state-c34-11.mjs";
 
 export function runApproveCriticAcknowledgement({ dir, rest, base, now, deps }) {
   const kind = CRITIC_ACKNOWLEDGEMENT_KIND;
-  const refuse = (code, detail = "", cause = undefined) => { console.error(`Error: approve-critic-acknowledgement refused (${code}).${criticalProofRefusalHint(code, " When its window has passed, run this command again without the proof flags to get a fresh one.", null, cause)}`); return 2; };
+  const refuse = (code, detail = "", cause = undefined) => { console.error(`Error: approve-critic-acknowledgement refused (${code}).${detail ? ` ${detail}` : ""}${criticalProofRefusalHint(code, " When its window has passed, run this command again without the proof flags to get a fresh one.", null, cause)}`); return 2; };
   const configured = criticalProofWaiverFor(dir, kind);
   if (configured.code !== null && configured.code !== undefined) return refuse(configured.code);
   const waived = configured.waived === true;
   // C21B: leaving all three proof flags out asks for the signing command, the same answer blank values get below; a partial set stays an error.
   const proofOmitted = !["--proof-request", "--proof-authority", "--proof"].some((flag) => rest.includes(flag));
-  const parsed = parseExactFlags(rest, new Set(waived || proofOmitted ? ["by", "critic-packet"] : ["by", "critic-packet", "proof-request", "proof-authority", "proof"]));
+  const parsed = parseExactFlags(rest, new Set(flagNamesWithOptionalBy(waived || proofOmitted ? ["by", "critic-packet"] : ["by", "critic-packet", "proof-request", "proof-authority", "proof"], rest)));
   const flags = parsed.value ?? {};
-  if (!parsed.ok || isBlank(flags.by) || isBlank(flags["critic-packet"])) {
+  const by = approverLabel(flags.by, deps); // C68 D1 (X2)
+  if (!parsed.ok || by === null || isBlank(flags["critic-packet"])) {
     console.error("Error: approve-critic-acknowledgement requires --by and --critic-packet and, when critical proof is enabled, exactly --proof-request/--proof-authority/--proof.");
     return 2;
   }
@@ -86,27 +87,33 @@ export function runApproveCriticAcknowledgement({ dir, rest, base, now, deps }) 
       console.log(JSON.stringify({ schema: "pipeline.critic-acknowledgement-signing.v1", status: "signature-required", code: "CRITICAL-PROOF-FLAGS-PROOF-REQUIRED",
         signatureCommand: { ...rendered, kind, subjectSha256, subject, candidate, expiresAt, requiresPoApproval: true, executionBoundary: "attended-external-terminal", executed: false },
         ...(waiting === null ? {} : { ...waiting, afterSigning: `${waiting.afterSigning.replace("then read the next step from the same inspect readback", "then run acknowledgeCommand unchanged and the identical close command again")}` }),
-        acknowledgeCommand: { executable: process.execPath, argv: [fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), "approve-critic-acknowledgement", "--by", flags.by, "--critic-packet", packetId, "--proof-request", mirror?.request ?? "<proof-request>", "--proof-authority", mirror?.authority ?? "<proof-authority>", "--proof", mirror?.proof ?? "<proof>"],
+        acknowledgeCommand: { executable: process.execPath, argv: [fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), "approve-critic-acknowledgement", "--by", by, "--critic-packet", packetId, "--proof-request", mirror?.request ?? "<proof-request>", "--proof-authority", mirror?.authority ?? "<proof-authority>", "--proof", mirror?.proof ?? "<proof>"],
           note: mirror === null ? "run after the PO signed; the three proof paths are printed by the signing step" : "run unchanged once the proof is there; the three paths are the repository mirror the signing step writes" } }));
     } catch { /* the refusal below still names the missing flags */ }
     return refuse("CRITICAL-PROOF-FLAGS-PROOF-REQUIRED");
   }
   const verified = verifyCriticalHumanProof({ dir, state: base, kind, candidate, subject, flags, now: approvedAt, required: true });
-  if (!verified.ok) return refuse(verified.code, "", verified.cause);
+  if (!verified.ok) return refuse(verified.code, expiredMirrorNote({ dir, kind, code: verified.code }), verified.cause);
   const priorConsumption = base.criticalProofConsumption;
   if (priorConsumption !== undefined && (!Array.isArray(priorConsumption) || priorConsumption.some((entry) => !entry || typeof entry !== "object" || typeof entry.proofSha256 !== "string"))) return refuse("CRITICAL-PROOF-CONSUMPTION-INVALID");
   if (verified.proof !== null && ((Array.isArray(priorConsumption) ? priorConsumption : []).some((entry) => entry.proofSha256 === verified.proof.proofSha256)
-    || isCriticalProofConsumedPrivately(common, verified.proof.proofSha256))) return refuse("CRITICAL-PROOF-REPLAY");
-  const approval = { approvedBy: flags.by, approvedAt, forCommit: candidate.commit, forTree: candidate.tree, packetId, criticReceiptSha256: subject.criticReceiptSha256,
+    || isCriticalProofConsumedPrivately(common, verified.proof.proofSha256))) {
+    // C68 D1 (X4): the same proof for the identical request is the approval already recorded: say so, exit 0, change nothing. A burned proof (consumed without a record) or any other request stays a replay refusal.
+    const already = approvalRecordedUnderProof({ common, kind, proof: verified.proof });
+    if (already === null) return refuse("CRITICAL-PROOF-REPLAY");
+    console.log(`${kind}: already recorded (approved by "${already.approval?.approvedBy ?? "unknown"}" at ${already.approvedAt ?? already.approval?.approvedAt ?? "an earlier time"} under this very proof for this identical request); nothing was changed.`);
+    return 0;
+  }
+  const approval = { approvedBy: by, approvedAt, forCommit: candidate.commit, forTree: candidate.tree, packetId, criticReceiptSha256: subject.criticReceiptSha256,
     independence: subject.independence, criticalProof: verified.proof };
   if (waived) {
     // Chat mode is always an attributed, unattested approval carrying the live waiver source (mirrors the reconcile and residual records).
     approval.criticalProofWaiver = { ...(verified.waived ?? {}), kind, mode: "chat-attributed-unattested" };
-    approval.humanApproval = chatAttributionRecord({ kind, by: flags.by });
+    approval.humanApproval = chatAttributionRecord({ kind, by });
   } else if (verified.waived !== undefined) approval.criticalProofWaiver = verified.waived;
   const stored = writeCriticalApproval({ gitCommonDir: common, kind, approval, consumedAt: approvedAt });
   if (!stored.ok) return refuse(stored.code);
-  console.log(`Caller-authored Critic acknowledged by "${flags.by}" for packet ${packetId} and commit ${candidate.commit} (critic receipt ${subject.criticReceiptSha256}); run the identical close command again.`);
+  console.log(`Caller-authored Critic acknowledged by "${by}" for packet ${packetId} and commit ${candidate.commit} (critic receipt ${subject.criticReceiptSha256}); run the identical close command again.`);
   return 0;
 }
 
@@ -122,9 +129,10 @@ export function runApproveSpecAddendum({ dir, rest, base, now, deps }) {
   if (configured.code !== null && configured.code !== undefined) return refuse(configured.code);
   const waived = configured.waived === true;
   const proofOmitted = !["--proof-request", "--proof-authority", "--proof"].some((flag) => rest.includes(flag));
-  const parsed = parseExactFlags(rest, new Set(waived || proofOmitted ? ["by", "addendum"] : ["by", "addendum", "proof-request", "proof-authority", "proof"]));
+  const parsed = parseExactFlags(rest, new Set(flagNamesWithOptionalBy(waived || proofOmitted ? ["by", "addendum"] : ["by", "addendum", "proof-request", "proof-authority", "proof"], rest)));
   const flags = parsed.value ?? {};
-  if (!parsed.ok || isBlank(flags.by) || isBlank(flags.addendum)) {
+  const by = approverLabel(flags.by, deps); // C68 D1 (X2)
+  if (!parsed.ok || by === null || isBlank(flags.addendum)) {
     console.error("Error: approve-spec-addendum requires --by (the label the PO gave for this command) and --addendum specs/<feature>/spec-addendum-<NN>.md and, when critical proof is enabled, exactly --proof-request/--proof-authority/--proof.");
     return 2;
   }
@@ -155,30 +163,36 @@ export function runApproveSpecAddendum({ dir, rest, base, now, deps }) {
       console.log(JSON.stringify({ schema: "pipeline.spec-addendum-signing.v1", status: "signature-required", code: "CRITICAL-PROOF-FLAGS-PROOF-REQUIRED",
         signatureCommand: { ...rendered, kind, subjectSha256, subject, candidate, expiresAt, requiresPoApproval: true, executionBoundary: "attended-external-terminal", executed: false },
         ...(waiting === null ? {} : { ...waiting, afterSigning: `${waiting.afterSigning.replace("then read the next step from the same inspect readback", "then run recordCommand unchanged")}` }),
-        recordCommand: { executable: process.execPath, argv: [fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), "approve-spec-addendum", "--by", flags.by, "--addendum", subject.addendumPath, "--proof-request", mirror?.request ?? "<proof-request>", "--proof-authority", mirror?.authority ?? "<proof-authority>", "--proof", mirror?.proof ?? "<proof>"],
+        recordCommand: { executable: process.execPath, argv: [fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), "approve-spec-addendum", "--by", by, "--addendum", subject.addendumPath, "--proof-request", mirror?.request ?? "<proof-request>", "--proof-authority", mirror?.authority ?? "<proof-authority>", "--proof", mirror?.proof ?? "<proof>"],
           note: mirror === null ? "run after the PO signed; the three proof paths are printed by the signing step" : "run unchanged once the proof is there; the three paths are the repository mirror the signing step writes" } }));
     } catch { /* the refusal below still names the missing flags */ }
     return refuse("CRITICAL-PROOF-FLAGS-PROOF-REQUIRED");
   }
   const verified = verifyCriticalHumanProof({ dir, state: base, kind, candidate, subject, flags, now: approvedAt, required: true });
-  if (!verified.ok) return refuse(verified.code, "", verified.cause);
+  if (!verified.ok) return refuse(verified.code, expiredMirrorNote({ dir, kind, code: verified.code }), verified.cause);
   const priorConsumption = base.criticalProofConsumption;
   if (priorConsumption !== undefined && (!Array.isArray(priorConsumption) || priorConsumption.some((entry) => !entry || typeof entry !== "object" || typeof entry.proofSha256 !== "string"))) return refuse("CRITICAL-PROOF-CONSUMPTION-INVALID");
   if (verified.proof !== null && ((Array.isArray(priorConsumption) ? priorConsumption : []).some((entry) => entry.proofSha256 === verified.proof.proofSha256)
-    || isCriticalProofConsumedPrivately(common, verified.proof.proofSha256))) return refuse("CRITICAL-PROOF-REPLAY");
+    || isCriticalProofConsumedPrivately(common, verified.proof.proofSha256))) {
+    // C68 D1 (X4): the same proof for the identical request is the approval already recorded: say so, exit 0, change nothing. A burned proof (consumed without a record) or any other request stays a replay refusal.
+    const already = approvalRecordedUnderProof({ common, kind, proof: verified.proof });
+    if (already === null) return refuse("CRITICAL-PROOF-REPLAY");
+    console.log(`${kind}: already recorded (approved by "${already.approval?.approvedBy ?? "unknown"}" at ${already.approvedAt ?? already.approval?.approvedAt ?? "an earlier time"} under this very proof for this identical request); nothing was changed.`);
+    return 0;
+  }
   const mode = verified.proof === null ? "chat-attributed-unattested" : "signature";
-  const approval = { approvedBy: flags.by, approvedAt, forCommit: candidate.commit, forTree: candidate.tree, ...subject, subjectSha256, criticalProof: verified.proof };
+  const approval = { approvedBy: by, approvedAt, forCommit: candidate.commit, forTree: candidate.tree, ...subject, subjectSha256, criticalProof: verified.proof };
   if (waived) {
     approval.criticalProofWaiver = { ...(verified.waived ?? {}), kind, mode: "chat-attributed-unattested" };
-    approval.humanApproval = chatAttributionRecord({ kind, by: flags.by });
+    approval.humanApproval = chatAttributionRecord({ kind, by });
   } else if (verified.waived !== undefined) approval.criticalProofWaiver = verified.waived;
-  const bytes = specAddendumApprovalBytes({ subject, candidate, subjectSha256, approvedBy: flags.by, approvedAt, mode, proofSha256: verified.proof?.proofSha256 ?? null });
+  const bytes = specAddendumApprovalBytes({ subject, candidate, subjectSha256, approvedBy: by, approvedAt, mode, proofSha256: verified.proof?.proofSha256 ?? null });
   const recordPath = specAddendumApprovalPath(featureId, bytes);
   try { mkdirSync(join(root, dirname(recordPath)), { recursive: true }); writeFileSync(join(root, recordPath), bytes, { flag: "wx", mode: 0o644 }); }
   catch (error) { return refuse("SPEC-ADDENDUM-RECORD-WRITE", `${recordPath} could not be created (${error?.code ?? "error"})`); }
   const stored = writeCriticalApproval({ gitCommonDir: common, kind, approval, consumedAt: approvedAt });
   if (!stored.ok) { try { unlinkSync(join(root, recordPath)); } catch { /* created above */ } return refuse(stored.code); }
-  console.log(`Spec addendum ${subject.addendumPath} approved by "${flags.by}" (${mode}) at commit ${candidate.commit}. `
+  console.log(`Spec addendum ${subject.addendumPath} approved by "${by}" (${mode}) at commit ${candidate.commit}. `
     + `Next: node ${join(dirname(fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url))), "./register-feature-package.mjs")} --root ${root} --add-spec-addendum ${recordPath}, `
     + "commit the record, the addendum entry and the manifest together, then hand the correction to the Goldfish with the addendum in its context; the next Critic round is a delta round.");
   return 0;
@@ -197,9 +211,10 @@ export function runApproveGateChangeAcknowledgement({ dir, rest, base, now, deps
   if (configured.code !== null && configured.code !== undefined) return refuse(configured.code);
   const waived = configured.waived === true;
   const proofOmitted = !["--proof-request", "--proof-authority", "--proof"].some((flag) => rest.includes(flag));
-  const parsed = parseExactFlags(rest, new Set(waived || proofOmitted ? ["by"] : ["by", "proof-request", "proof-authority", "proof"]));
+  const parsed = parseExactFlags(rest, new Set(flagNamesWithOptionalBy(waived || proofOmitted ? ["by"] : ["by", "proof-request", "proof-authority", "proof"], rest)));
   const flags = parsed.value ?? {};
-  if (!parsed.ok || isBlank(flags.by)) {
+  const by = approverLabel(flags.by, deps); // C68 D1 (X2): the name the PO recorded once for this machine stands in for --by; never invented (EL-36)
+  if (!parsed.ok || by === null) {
     console.error("Error: approve-gate-change-acknowledgement requires --by (the label the PO gave for this command) and, when critical proof is enabled, exactly --proof-request/--proof-authority/--proof.");
     return 2;
   }
@@ -228,26 +243,32 @@ export function runApproveGateChangeAcknowledgement({ dir, rest, base, now, deps
       console.log(JSON.stringify({ schema: "pipeline.gate-change-acknowledgement-signing.v1", status: "signature-required", code: "CRITICAL-PROOF-FLAGS-PROOF-REQUIRED",
         signatureCommand: { ...rendered, kind, subjectSha256, subject, candidate, expiresAt, requiresPoApproval: true, executionBoundary: "attended-external-terminal", executed: false },
         ...(waiting === null ? {} : { ...waiting, afterSigning: `${waiting.afterSigning.replace("then read the next step from the same inspect readback", "then run recordCommand unchanged and the identical close command again")}` }),
-        recordCommand: { executable: process.execPath, argv: [fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), "approve-gate-change-acknowledgement", "--by", flags.by, "--proof-request", mirror?.request ?? "<proof-request>", "--proof-authority", mirror?.authority ?? "<proof-authority>", "--proof", mirror?.proof ?? "<proof>"],
+        recordCommand: { executable: process.execPath, argv: [fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), "approve-gate-change-acknowledgement", "--by", by, "--proof-request", mirror?.request ?? "<proof-request>", "--proof-authority", mirror?.authority ?? "<proof-authority>", "--proof", mirror?.proof ?? "<proof>"],
           note: mirror === null ? "run after the PO signed; the three proof paths are printed by the signing step" : "run unchanged once the proof is there; the three paths are the repository mirror the signing step writes" } }));
     } catch { /* the refusal below still names the missing flags */ }
     return refuse("CRITICAL-PROOF-FLAGS-PROOF-REQUIRED");
   }
   const verified = verifyCriticalHumanProof({ dir, state: base, kind, candidate, subject, flags, now: approvedAt, required: true });
-  if (!verified.ok) return refuse(verified.code, "", verified.cause);
+  if (!verified.ok) return refuse(verified.code, expiredMirrorNote({ dir, kind, code: verified.code }), verified.cause);
   const priorConsumption = base.criticalProofConsumption;
   if (priorConsumption !== undefined && (!Array.isArray(priorConsumption) || priorConsumption.some((entry) => !entry || typeof entry !== "object" || typeof entry.proofSha256 !== "string"))) return refuse("CRITICAL-PROOF-CONSUMPTION-INVALID");
   if (verified.proof !== null && ((Array.isArray(priorConsumption) ? priorConsumption : []).some((entry) => entry.proofSha256 === verified.proof.proofSha256)
-    || isCriticalProofConsumedPrivately(common, verified.proof.proofSha256))) return refuse("CRITICAL-PROOF-REPLAY");
-  const approval = { approvedBy: flags.by, approvedAt, forCommit: candidate.commit, forTree: candidate.tree, featureId, rangeBase: subject.rangeBase,
+    || isCriticalProofConsumedPrivately(common, verified.proof.proofSha256))) {
+    // C68 D1 (X4): the same proof for the identical request is the approval already recorded: say so, exit 0, change nothing. A burned proof (consumed without a record) or any other request stays a replay refusal.
+    const already = approvalRecordedUnderProof({ common, kind, proof: verified.proof });
+    if (already === null) return refuse("CRITICAL-PROOF-REPLAY");
+    console.log(`${kind}: already recorded (approved by "${already.approval?.approvedBy ?? "unknown"}" at ${already.approvedAt ?? already.approval?.approvedAt ?? "an earlier time"} under this very proof for this identical request); nothing was changed.`);
+    return 0;
+  }
+  const approval = { approvedBy: by, approvedAt, forCommit: candidate.commit, forTree: candidate.tree, featureId, rangeBase: subject.rangeBase,
     changesSha256: subject.changesSha256, changes: subject.changes, subjectSha256, label: "acknowledged after the fact", criticalProof: verified.proof };
   if (waived) {
     approval.criticalProofWaiver = { ...(verified.waived ?? {}), kind, mode: "chat-attributed-unattested" };
-    approval.humanApproval = chatAttributionRecord({ kind, by: flags.by });
+    approval.humanApproval = chatAttributionRecord({ kind, by });
   } else if (verified.waived !== undefined) approval.criticalProofWaiver = verified.waived;
   const stored = writeCriticalApproval({ gitCommonDir: common, kind, approval, consumedAt: approvedAt });
   if (!stored.ok) return refuse(stored.code);
-  console.log(`Gate-definition changes acknowledged by "${flags.by}" (${verified.proof === null ? "chat-attributed-unattested" : "signature"}) for ${subject.changes.length} change(s) of feature ${featureId} up to commit ${candidate.commit}; run the identical close command again.`);
+  console.log(`Gate-definition changes acknowledged by "${by}" (${verified.proof === null ? "chat-attributed-unattested" : "signature"}) for ${subject.changes.length} change(s) of feature ${featureId} up to commit ${candidate.commit}; run the identical close command again.`);
   return 0;
 }
 
@@ -263,9 +284,10 @@ export function runApproveMaintenanceRedCheck({ dir, rest, base, now, deps }) {
   if (configured.code !== null && configured.code !== undefined) return refuse(configured.code);
   const waived = configured.waived === true;
   const proofOmitted = !["--proof-request", "--proof-authority", "--proof"].some((flag) => rest.includes(flag));
-  const parsed = parseExactFlags(rest, new Set(waived || proofOmitted ? ["by"] : ["by", "proof-request", "proof-authority", "proof"]));
+  const parsed = parseExactFlags(rest, new Set(flagNamesWithOptionalBy(waived || proofOmitted ? ["by"] : ["by", "proof-request", "proof-authority", "proof"], rest)));
   const flags = parsed.value ?? {};
-  if (!parsed.ok || isBlank(flags.by)) {
+  const by = approverLabel(flags.by, deps); // C68 D1 (X2): the name the PO recorded once for this machine stands in for --by; never invented (EL-36)
+  if (!parsed.ok || by === null) {
     console.error("Error: approve-maintenance-red-check requires --by (the label the PO gave for this command) and, when critical proof is enabled, exactly --proof-request/--proof-authority/--proof.");
     return 2;
   }
@@ -291,26 +313,32 @@ export function runApproveMaintenanceRedCheck({ dir, rest, base, now, deps }) {
       console.log(JSON.stringify({ schema: "pipeline.maintenance-red-check-signing.v1", status: "signature-required", code: "CRITICAL-PROOF-FLAGS-PROOF-REQUIRED",
         signatureCommand: { ...rendered, kind, subjectSha256, subject, candidate, expiresAt, requiresPoApproval: true, executionBoundary: "attended-external-terminal", executed: false },
         ...(waiting === null ? {} : { ...waiting, afterSigning: `${waiting.afterSigning.replace("then read the next step from the same inspect readback", "then run recordCommand unchanged and generate the maintenance binding again")}` }),
-        recordCommand: { executable: process.execPath, argv: [fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), "approve-maintenance-red-check", "--by", flags.by, "--proof-request", mirror?.request ?? "<proof-request>", "--proof-authority", mirror?.authority ?? "<proof-authority>", "--proof", mirror?.proof ?? "<proof>"],
+        recordCommand: { executable: process.execPath, argv: [fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), "approve-maintenance-red-check", "--by", by, "--proof-request", mirror?.request ?? "<proof-request>", "--proof-authority", mirror?.authority ?? "<proof-authority>", "--proof", mirror?.proof ?? "<proof>"],
           note: mirror === null ? "run after the PO signed; the three proof paths are printed by the signing step" : "run unchanged once the proof is there; the three paths are the repository mirror the signing step writes" } }));
     } catch { /* the refusal below still names the missing flags */ }
     return refuse("CRITICAL-PROOF-FLAGS-PROOF-REQUIRED");
   }
   const verified = verifyCriticalHumanProof({ dir, state: base, kind, candidate, subject, flags, now: approvedAt, required: true });
-  if (!verified.ok) return refuse(verified.code, "", verified.cause);
+  if (!verified.ok) return refuse(verified.code, expiredMirrorNote({ dir, kind, code: verified.code }), verified.cause);
   const priorConsumption = base.criticalProofConsumption;
   if (priorConsumption !== undefined && (!Array.isArray(priorConsumption) || priorConsumption.some((entry) => !entry || typeof entry !== "object" || typeof entry.proofSha256 !== "string"))) return refuse("CRITICAL-PROOF-CONSUMPTION-INVALID");
   if (verified.proof !== null && ((Array.isArray(priorConsumption) ? priorConsumption : []).some((entry) => entry.proofSha256 === verified.proof.proofSha256)
-    || isCriticalProofConsumedPrivately(common, verified.proof.proofSha256))) return refuse("CRITICAL-PROOF-REPLAY");
-  const approval = { approvedBy: flags.by, approvedAt, forCommit: candidate.commit, forTree: candidate.tree, featureId, approvalSha256: subject.approvalSha256,
+    || isCriticalProofConsumedPrivately(common, verified.proof.proofSha256))) {
+    // C68 D1 (X4): the same proof for the identical request is the approval already recorded: say so, exit 0, change nothing. A burned proof (consumed without a record) or any other request stays a replay refusal.
+    const already = approvalRecordedUnderProof({ common, kind, proof: verified.proof });
+    if (already === null) return refuse("CRITICAL-PROOF-REPLAY");
+    console.log(`${kind}: already recorded (approved by "${already.approval?.approvedBy ?? "unknown"}" at ${already.approvedAt ?? already.approval?.approvedAt ?? "an earlier time"} under this very proof for this identical request); nothing was changed.`);
+    return 0;
+  }
+  const approval = { approvedBy: by, approvedAt, forCommit: candidate.commit, forTree: candidate.tree, featureId, approvalSha256: subject.approvalSha256,
     checksSha256: subject.checksSha256, checks: subject.checks, subjectSha256, label: MAINTENANCE_ACK_LABEL, criticalProof: verified.proof };
   if (waived) {
     approval.criticalProofWaiver = { ...(verified.waived ?? {}), kind, mode: "chat-attributed-unattested" };
-    approval.humanApproval = chatAttributionRecord({ kind, by: flags.by });
+    approval.humanApproval = chatAttributionRecord({ kind, by });
   } else if (verified.waived !== undefined) approval.criticalProofWaiver = verified.waived;
   const stored = writeCriticalApproval({ gitCommonDir: common, kind, approval, consumedAt: approvedAt });
   if (!stored.ok) return refuse(stored.code);
-  console.log(`Red maintenance check(s) acknowledged by "${flags.by}" (${verified.proof === null ? "chat-attributed-unattested" : "signature"}) for ${subject.checks.length} check(s) of feature ${featureId} at commit ${candidate.commit}; generate the maintenance binding again.`);
+  console.log(`Red maintenance check(s) acknowledged by "${by}" (${verified.proof === null ? "chat-attributed-unattested" : "signature"}) for ${subject.checks.length} check(s) of feature ${featureId} at commit ${candidate.commit}; generate the maintenance binding again.`);
   return 0;
 }
 

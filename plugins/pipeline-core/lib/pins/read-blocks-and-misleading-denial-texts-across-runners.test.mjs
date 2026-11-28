@@ -11,7 +11,7 @@
 // glob/type/subtree shapes, plugins/pipeline-core/lib/passive-read-policy.mjs rawCandidate for WSL UNC paths).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -179,6 +179,32 @@ test("U1b the exact-file glob lane is restricted to the project root: an exact f
     assert.equal(r.exitCode, 2, r.text);
     assert.deepEqual(denialProblems(r.text), [], r.text);
   });
+}));
+
+// C68 D2 (A16, AC-239): the Pipeline's own model-identity file is one exact file per session in the hidden .claude directory. A wildcard over it is still not admitted,
+// but the refusal now names the sanctioned reader (list the names with the shell, then Read the one exact file) instead of leaving the agent to guess.
+test("P8 (C68 D2) a wildcard read of .claude/.main-session-model-identity-* is refused with the sanctioned reader named; the exact file and the shell listing are admitted", () => withFixture((path) => {
+  mkdirSync(join(path, ".claude"), { recursive: true });
+  const identity = join(path, ".claude", ".main-session-model-identity-abc-123.json");
+  writeFileSync(identity, "{}\n");
+  for (const input of [
+    { tool_name: "Glob", tool_input: { path: join(path, ".claude"), pattern: ".main-session-model-identity-*" } },
+    { tool_name: "Glob", tool_input: { path, pattern: ".claude/.main-session-model-identity-*.json" } },
+    { tool_name: "Grep", tool_input: { path, pattern: "model", glob: ".claude/.main-session-model-identity-*.json" } },
+  ]) {
+    const denied = run(input, path);
+    assert.equal(denied.exitCode, 2, JSON.stringify(input));
+    assert.match(denied.text, /GUARD-READ-TARGET/u);
+    assert.match(denied.text, /\.claude\/\.main-session-model-identity-<session id>\.json/u, `names the file shape: ${denied.text}`);
+    assert.match(denied.text, /ls -la \.claude/u, `names the shell listing: ${denied.text}`);
+    assert.match(denied.text, /Read tool/u, `names the exact-file reader: ${denied.text}`);
+  }
+  assert.equal(run({ tool_name: "Read", tool_input: { file_path: identity } }, path).exitCode, 0, "the exact file is read with the native Read tool");
+  assert.equal(run({ tool_name: "Grep", tool_input: { path: identity, pattern: "model" } }, path).exitCode, 0, "or with an exact-file Grep");
+  assert.equal(run(bash("ls -la .claude"), path).exitCode, 0, "the shell lists the names inside the project");
+  const other = run({ tool_name: "Glob", tool_input: { path, pattern: ".claude/*" } }, path);
+  assert.equal(other.exitCode, 2);
+  assert.doesNotMatch(other.text, /main-session-model-identity/u, "no other refusal carries the hint");
 }));
 
 test("P7 a glob filter does not widen native Grep: secret file, subtree and out-of-root targets stay denied with a glob", () => withFixture((path) => {
@@ -428,6 +454,23 @@ test("M7c a credential read offers no human override on any shell runner: the re
     assert.doesNotMatch(decision.text, /Human override available|signed one-time override|prepare-authorization|plan --request/u, `${runner}: no override route is printed\n${decision.text}`);
   }
 }));
+
+// C68 D2 (A11, AC-239): a rule that declares no override must not be followed by a 'Human override available' footer. GG-17 to GG-20 say "No agent-side
+// override exists"; the Antigravity adapter (hooks/antigravity-pretool-guard.mjs, another bundle) keeps its own copy of the footer and is not asserted here.
+test("M7e (C68 D2) one predicate says when a denial declares no override, and every footer site except the Antigravity adapter asks it", async () => {
+  const { denialsDeclareNoOverride } = await import("../human-guard-override-c34-2-core.mjs");
+  const reason = (text) => [{ guard: "guard-x.mjs", reason: `BLOCKED (guard-x, plugin pipeline-core): ${text}` }];
+  assert.equal(denialsDeclareNoOverride(reason("GUARD-READ-CREDENTIAL-TARGET: the read target is a credential.\nA read needs no human override and none is offered: there is never a signature for a read.")), true);
+  for (const id of ["GG-17", "GG-18", "GG-19", "GG-20"]) assert.equal(denialsDeclareNoOverride(reason(`${id}: x\nNo agent-side override exists for ${id}: changing or bypassing the hook erases the boundary.`)), true, id);
+  assert.equal(denialsDeclareNoOverride([...reason("GUARD-TESTPATH-SHELL: a protected test path."), ...reason("No agent-side override exists for GG-17: x")]), true, "one declaring denial lifts none of the set");
+  assert.equal(denialsDeclareNoOverride(reason("GUARD-TESTPATH-SHELL: a protected test path.")), false);
+  assert.equal(denialsDeclareNoOverride([]), false);
+  assert.equal(denialsDeclareNoOverride(undefined), false);
+  const read = (rel) => readFileSync(join(HOOKS_DIR, "..", rel), "utf8");
+  for (const rel of ["hooks/codex-pretool-guard.mjs", "hooks/guard-testpath.mjs", "hooks/guard-gate-strength.mjs", "lib/guard/denial-route.mjs"]) {
+    assert.match(read(rel), /denialsDeclareNoOverride\(denials\)/u, `${rel} asks the predicate before it plans a footer`);
+  }
+});
 
 test("M7d negative control: refusals that are not about a credential keep their codes (a flag the grammar does not know, an unsupported recursive grep, a missing file)", { timeout: 300000 }, () => withRunnerFixture((path) => {
   for (const runner of RUNNERS) {

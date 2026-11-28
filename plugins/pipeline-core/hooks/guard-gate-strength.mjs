@@ -79,6 +79,7 @@ import {
   planHumanGuardOverride,
   recordHumanGuardDenial,
 } from "../lib/human-guard-override.mjs";
+import { denialsDeclareNoOverride } from "../lib/human-guard-override-c34-2-core.mjs";
 import { discoverRepository } from "../lib/worktree-lifecycle.mjs";
 import { readLocalRepositoryFingerprint } from "../lib/governance-event-store.mjs";
 import { canonicalSha256, parseStrictJson } from "../lib/governance-event.mjs";
@@ -502,7 +503,8 @@ if (process.argv[1] && resolve(process.argv[1]).endsWith("guard-gate-strength.mj
       process.exit(0);
     }
 
-    if (consumed.status === "absent" || consumed.status === "replan") {
+    // C68 D2 (A11): a denial that declares no override is not followed by an override footer.
+    if ((consumed.status === "absent" || consumed.status === "replan") && !denialsDeclareNoOverride(denials)) {
       try {
         const planned = recordHumanGuardDenial({ rootDir: projectDir, pluginRoot: PLUGIN_ROOT, toolName, toolInput, denials });
         if (planned.status === "planned") {

@@ -204,6 +204,41 @@ test("extractShellWriteTargets: an opaque payload naming only a bare basename yi
   assert.ok(targets.some((t) => t.candidate === "guard-push.test.mjs" && t.lane === "opaque-interpreter-code"));
 });
 
+// C68 D2 (A15, AC-239): creating a new branch from the current commit changes no file, so its branch name is no path candidate; a start point can move the tree and keeps the old reading.
+test("extractShellWriteTargets: creating a new branch with no start point yields no candidate, a start point or a pathspec still does", () => {
+  const cands = (command) => extractShellWriteTargets({ command, root: "/repo" }).map((t) => t.candidate);
+  for (const command of ["git checkout -b feat/new-branch", "git switch -c feat/new-branch", "git -C /repo checkout -b feat/new-branch"]) {
+    assert.deepEqual(cands(command), [], command);
+  }
+  assert.deepEqual(cands("git checkout -B feat/new-branch"), ["feat/new-branch"], "a reset of an existing branch keeps the conservative reading");
+  assert.deepEqual(cands("git checkout -b feat/new-branch origin/main"), ["feat/new-branch", "origin/main"], "a start point can switch the tree");
+  assert.deepEqual(cands("git switch -c feat/new-branch origin/main"), ["feat/new-branch", "origin/main"]);
+  assert.ok(cands("git checkout feat/x -- src/app.js").includes("src/app.js"), "a pathspec checkout is still a write");
+  assert.ok(cands("git checkout feat/x").includes("feat/x"), "a plain switch keeps its conservative reading");
+  assert.deepEqual(cands("git checkout -b ../escape"), ["../escape"], "a name that is not a plain branch name keeps the old reading");
+});
+
+// C68 D2 (R7, AC-239): `node -e "const ..."` named the keyword `const` as a product path in the design phase. A bare identifier OUTSIDE a quoted literal of a code-language
+// payload is code, never a path; the same word INSIDE a literal stays a candidate, and a shell payload (`sh -c`) keeps every word.
+test("extractShellWriteTargets: code words outside the quoted literals of a node -e payload are not candidates", () => {
+  const candidates = (command) => extractShellWriteTargets({ command, root: "/repo" }).filter((t) => t.lane === "opaque-interpreter-code").map((t) => t.candidate);
+  for (const word of ["const", "fs", "let", "console", "require", "process"]) {
+    assert.ok(!candidates(`node -e "const fs = require('fs'); let x = 1; console.log(process.argv.length)"`).includes(word), word);
+  }
+  // A property chain outside a literal is code too (`console.log`, `process.argv.length`); a path with a slash or a dash is not.
+  assert.deepEqual(candidates(`node -e "const n = 1; console.log(process.argv.length + n)"`).filter((c) => c !== "-e"), []);
+  assert.ok(candidates(`node -e "const n = 1; ./scratch/run.mjs"`).includes("./scratch/run.mjs"));
+});
+
+test("extractShellWriteTargets: a literal inside the code stays a candidate, also a bare name held in a variable or in a shell payload", () => {
+  const candidates = (command) => extractShellWriteTargets({ command, root: "/repo" }).filter((t) => t.lane === "opaque-interpreter-code").map((t) => t.candidate);
+  assert.ok(candidates(`node -e "var p = 'Makefile'; require('fs').writeFileSync(p, 'x')"`).includes("Makefile"));
+  assert.ok(candidates(`node -e "require('fs').writeFileSync('Makefile', 'x')"`).includes("Makefile"));
+  assert.ok(candidates(`python3 -c "p = 'Makefile'; open(p, 'w')"`).includes("Makefile"));
+  assert.ok(candidates(`sh -c "rm Makefile"`).includes("Makefile"), "a shell payload keeps every word");
+  assert.ok(candidates(`node -e "const p = 'unterminated; require('fs')"`).includes("unterminated"), "an unbalanced quote keeps its words");
+});
+
 test("extractShellWriteTargets: an unparseable command with a named write executable falls back to path tokens on the 'unparsed-command' lane", () => {
   // A `;`-composed command is refused by the closed shell grammar and therefore unparseable
   // by parseGuardCommand -- the same shape guard-lifecycle-ready.mjs's own grammar tests use.

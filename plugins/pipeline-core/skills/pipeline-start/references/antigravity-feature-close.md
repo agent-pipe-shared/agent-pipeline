@@ -14,6 +14,14 @@ adding `--critic-packet-id <32-hex>` when it asks for the packet and
 rerun command. The explicit form below is for a close that already holds
 those inputs.
 
+At most two signatures close a feature (C68): product acceptance and push. A Critic
+round that finalized as `caller-authored-fallback` is not a signature of its own; the
+acceptance request names it (round, route, reason, open findings) and signing that one
+request accepts it. A Critic child binds its verdict to the parent conversation id the
+host observed: a `send_message` verdict whose Recipient differs is refused with
+`CRITIC-RETURN-RECIPIENT-MISMATCH` and the observed id, so send the same message again
+with that exact Recipient; nothing is recorded for the refused send.
+
 Before invocation, read back the active feature and its approved Result,
 the exact Critic/Verify lifecycle receipt ID, the architecture-impact
 disposition, and the repository-relative feature-close audit request. If the

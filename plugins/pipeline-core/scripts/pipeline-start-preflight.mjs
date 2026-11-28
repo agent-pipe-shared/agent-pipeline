@@ -239,6 +239,27 @@ export function observeCloseAndPushCapability({
   return { schema: CLOSE_PUSH_CAPABILITY_SCHEMA, status, platform, checks: rows };
 }
 
+export const WINDOWS_LONGPATHS_SCHEMA = "pipeline.windows-longpaths.v1";
+
+/**
+ * C68 F3: on Windows `git worktree add` fails with "Filename too long" for the 64-hex evidence names unless the repository-local
+ * `core.longpaths` is true (it applies to every worktree of the repository). The onboarding apply sets it; this reports its value, read-only.
+ * Null off Windows. A probe that cannot judge is `unknown`, never `set`. Platform and the git probe are injected.
+ */
+export function observeWindowsLongPaths({
+  platform = process.platform, rootDir = process.cwd(),
+  runGit = (args) => spawnSync("git", args, { cwd: rootDir, encoding: "utf8", shell: false, windowsHide: true, timeout: 10_000 }),
+} = {}) {
+  if (platform !== "win32") return null;
+  let result;
+  try { result = runGit(["config", "--local", "--get", "core.longpaths"]); } catch { return { schema: WINDOWS_LONGPATHS_SCHEMA, status: "unknown", value: null, nextAction: null }; }
+  if (result?.status !== 0 && result?.status !== 1) return { schema: WINDOWS_LONGPATHS_SCHEMA, status: "unknown", value: null, nextAction: null };
+  const value = result.status === 0 ? String(result.stdout ?? "").trim() : null;
+  if (value === "true") return { schema: WINDOWS_LONGPATHS_SCHEMA, status: "set", value, nextAction: null };
+  return { schema: WINDOWS_LONGPATHS_SCHEMA, status: "missing", value,
+    nextAction: "Run in this repository: git config --local core.longpaths true (without it git worktree add fails with Filename too long on the long evidence file names; it is a repository-local setting that every worktree shares)." };
+}
+
 /** W1: the plain sentence for a `hook-refresh-required` status. The exit code stays 2 (enforcement tests pin it), so a runner that shows exit 2 as a tool error also shows why and what to run. */
 export function hookRefreshNotice(result) {
   if (result?.status !== "hook-refresh-required") return "";
@@ -519,8 +540,11 @@ export function main(options = {}) {
   let bootstrapFacts;
   try { bootstrapFacts = observeBootstrapFacts({ rootDir: process.cwd(), status: result.status, role, modelRoleBootstrap }); } catch { bootstrapFacts = undefined; }
   const originHeadNotice = observeOriginHeadNotice({ rootDir: process.cwd() });
+  let windowsLongPaths = null;
+  try { windowsLongPaths = observeWindowsLongPaths({ rootDir: process.cwd() }); } catch { windowsLongPaths = null; }
   const envelope = {
     ...result,
+    ...(windowsLongPaths === null ? {} : { windowsLongPaths }),
     ...(originHeadNotice === null ? {} : { originHeadNotice }),
     ...(Object.keys(bootstrapHousekeeping).length === 0 ? {} : { bootstrapHousekeeping }),
     ...(closeAndPushCapability === undefined ? {} : { closeAndPushCapability }),

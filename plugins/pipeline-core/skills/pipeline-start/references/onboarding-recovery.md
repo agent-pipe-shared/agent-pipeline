@@ -101,7 +101,10 @@ in the Codex workspace sandbox first, and never probe both sandbox and
 host views. Runner-owned structured `executable`/`argv` actions are
 primary; a human copy-only rendering must use a tested native Bash/zsh,
 PowerShell or cmd.exe renderer with explicit safe continuation, never a
-visually wrapped long command. When a tool result already carries such a
+visually wrapped long command. A command the agent itself runs on Windows is
+a plain `node <script> <args>` call, never `& "node"`, and never `rg`, `grep`
+or `ls -1`, which Windows does not provide in the admitted form (use the
+runner's native Read, Glob and Grep tools). When a tool result already carries such a
 pre-rendered field — for example `launch.copyCommand` in
 `project-onboarding-v3.mjs`'s `restartCopyCommands`, whose `posix`/
 `powershell`/`cmd` arrays are each a line already bounded under

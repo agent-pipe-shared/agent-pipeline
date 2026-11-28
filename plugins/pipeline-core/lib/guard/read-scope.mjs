@@ -934,7 +934,12 @@ export function readToolScopeVerdict(input, root, dependencies) {
   if (pluginMissing !== null) {
     return verdict(2, missingPluginFileDenialText(pluginMissing, `with Glob (path ${pluginMissing.listDirectory}, pattern *)`));
   }
+  // C68 D2 (A16): a wildcard over the Pipeline's own per-session model-identity file sits in the hidden .claude directory and was refused with no word on what to do instead.
+  const identityHint = [path, selector].some((operand) => typeof operand === "string" && operand.includes(".main-session-model-identity"))
+    ? "The Pipeline's model-identity file is one exact file per session, .claude/.main-session-model-identity-<session id>.json: list the names with the shell (ls -la .claude is admitted inside the project), then read the one file with the native Read tool, file_path set to its exact path.\n"
+    : "";
   return verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${READ_TARGET_CODE}: use an exact passive path outside protected credential roots.\n`
+    + identityHint
     + `${READ_TARGET_EXACT_FILE_ADVICE}\n${readTargetProtectedRootsAdvice()}\n`
     + (toolName === "Glob"
       ? "A Glob pattern is admitted when it ends in one literal non-credential extension (*.md, **/*.mjs, *.{md,mjs}) or lists one non-hidden project directory: <directory>/* or <directory>/**/* (a subtree), also with a name filter as the last part (<directory>/**/*ledger*), either with path set to that directory and the pattern * or **/*, or with the directory inside the pattern; a bare ** or * over the project root is not, because the root holds hidden directories.\n"

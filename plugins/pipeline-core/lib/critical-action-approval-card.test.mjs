@@ -376,6 +376,23 @@ test("C34-SIG: every signature kind carries a plain-language handover purpose in
   }
 });
 
+// C68 D1 (two signatures at the end; AC-264 is the closest existing accepted criterion, Spec unchanged): the acceptance purpose names a reduced-assurance Critic disposition; the other kinds and a full native Critic are unchanged.
+const D1_DISPOSITION = { schema: "pipeline.close-critic-disposition.v1", packetId: "1".repeat(32), criticReceiptSha256: "a".repeat(64), route: "caller-authored", independence: "caller-authored-fallback", reason: "no-source-return", reviewPass: true, openFindings: 2 };
+test("C68-D1 SIG: the feature-acceptance purpose names the Critic round, route, reason and open findings, in both languages, and only when a disposition is given", () => {
+  const plain = cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language: "en" });
+  assert.deepEqual(cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language: "en", criticDisposition: null }), plain, "a full native Critic adds no text");
+  for (const language of ["en", "de"]) {
+    const named = cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language, criticDisposition: D1_DISPOSITION });
+    assert.notEqual(named.text, cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language }).text, language);
+    assert.match(named.text, /1{32}/u, `${language}: the round`);
+    assert.match(named.text, /caller-authored/u, `${language}: the route`);
+    assert.match(named.text, /\b2\b/u, `${language}: the open findings`);
+    assert.equal(named.lines.every((line) => line.length > 0 && line.length <= 72), true, `${language}: lines fit 72 columns`);
+    assert.doesNotMatch(named.text, /undefined|\bnull\b|NaN|<[a-z-]+>/u, `${language}: plain language`);
+  }
+  assert.deepEqual(cardModule.signatureHandoverPurpose({ kind: "design-approval", language: "en", criticDisposition: D1_DISPOSITION }), cardModule.signatureHandoverPurpose({ kind: "design-approval", language: "en" }), "no other kind carries a disposition");
+});
+
 test("C34-SIG: every signing-command emitter in scripts/ and lib/ attaches or prints signaturePurpose / Purpose", async () => {
   const { readdirSync } = await import("node:fs");
   const { join } = await import("node:path");

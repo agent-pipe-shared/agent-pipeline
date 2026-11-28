@@ -16,8 +16,10 @@ import { collectAuditIndex, readAuditIndexEvidence, writeAuditIndexEvidence } fr
 import { walkDispatchRecords } from "./check-critic-skip-coverage.mjs";
 import { criticDispositionAddendumPath } from "../lib/critic-disposition-addendum.mjs";
 import { canonicalJson as criticPacketCanonicalJson, readConsumedCandidateReceipt } from "../lib/critic-packet-preflight-read.mjs";
-import { findCriticAcknowledgement } from "../lib/critic-acknowledgement.mjs";
-import { criticFallbackAckAtClose, criticFallbackAckOfBinding } from "../lib/design-approval-binding.mjs";
+import { criticDispositionOf, findCriticAcknowledgement } from "../lib/critic-acknowledgement.mjs";
+import { acceptedCriticDisposition } from "../lib/close-acceptance-record.mjs";
+import { sameCriticDisposition } from "../lib/close-critic-disposition.mjs";
+import { criticFallbackAckAtClose } from "../lib/design-approval-binding.mjs";
 import { CRITIC_PO_EXCEPTION_KIND, criticPoExceptionReportLines, requireCriticPoException } from "../lib/critic-po-exception.mjs";
 import { readPrivateApprovals } from "../lib/critical-action-authorization.mjs";
 import { describeCriticStopNote, readCriticStopNote } from "../lib/critic-source-return.mjs";
@@ -335,30 +337,34 @@ export function assertCriticIndependenceForClose({ root, common, lifecycle }) {
   }
   if (independence !== "caller-authored-fallback") return Object.freeze({ independence: independence ?? null, acknowledgement: null });
   let rigor = null;
+  let featureId = null;
   try {
     const state = stateSnapshot(root).state;
+    featureId = state.activeFeature?.id ?? state.closedFeatures?.at(-1)?.id ?? null;
     if (resolvePublicationReviewRequirement(state, { rootDir: root }).code === "REVIEW-LOW-RIGOR") rigor = 0;
     else {
-      const id = state.activeFeature?.id ?? state.closedFeatures?.at(-1)?.id;
-      const value = readJsonFile(root, `specs/${id}/lifecycle.json`, "feature package").value?.feature?.rigor;
+      const value = readJsonFile(root, `specs/${featureId}/lifecycle.json`, "feature package").value?.feature?.rigor;
       if (Number.isInteger(value) && value >= 0) rigor = value;
     }
   } catch { /* unreadable rigor refuses below */ }
   const highRisk = walkDispatchRecords(root).records.some(({ record }) => record?.criticRequired?.trigger?.riskClass === "high" || record?.criticRequired?.trigger?.riskFlag === true);
   if (rigor === 0 && !highRisk) return Object.freeze({ independence, acknowledgement: null });
-  // G20-39: the one runnable bridge. A PO acknowledgement of exactly this packet, receipt and candidate (recorded through the human-approval
-  // route) admits the identical close; the label stays caller-authored-fallback and travels with the acknowledgement reference.
+  // An acknowledgement an older run recorded (G20-39: a PO acknowledgement of exactly this packet, receipt and candidate) stays readable and still admits the identical close;
+  // the label stays caller-authored-fallback and travels with the acknowledgement reference. No new one is asked (C68 D1).
   const acknowledgement = findCriticAcknowledgement({ gitCommonDir: common, packetId, receipt });
   if (acknowledgement !== null) return Object.freeze({ independence, acknowledgement });
-  // TF2 (ADR-0123): the one design signature may already carry that acknowledgement for the route probed before the approval. It is accepted only when the route
-  // observed now (the consumed packet's runner and the receipt's label) is exactly the acknowledged one; otherwise the separate acknowledgement is asked as before.
+  // TF2 (ADR-0123 Decision 2, retired by C68 D1 and no longer produced): a design signature of an older run may still carry that acknowledgement; it counts only for the route observed now.
   let planApproval = null;
-  try { planApproval = stateSnapshot(root).state.planApproval ?? null; } catch { /* no readable approval: the separate acknowledgement is asked */ }
+  try { planApproval = stateSnapshot(root).state.planApproval ?? null; } catch { /* no readable approval: the acceptance must name the disposition */ }
   const designAcknowledgement = criticFallbackAckAtClose({ planApproval, packetId, runner: packet?.route?.runner, independence });
   if (designAcknowledgement !== null) return Object.freeze({ independence, acknowledgement: designAcknowledgement });
-  const designRoute = criticFallbackAckOfBinding(planApproval?.designApprovalBinding)?.route;
-  const routeNote = designRoute === undefined ? "" : ` the design signature acknowledged the route ${designRoute}, which is not the route observed at Critic time (${packet?.route?.runner}:${independence}), so it does not apply;`;
-  fail("CLOSE-CRITIC-CALLER-AUTHORED", `the Critic verdict of packet ${packetId} was authored by the calling agent (caller-authored fallback), which satisfies the feature close only at rigor 0 and low risk; found rigor ${rigor ?? "unreadable"} and ${highRisk ? "high" : "low"} risk;${routeNote}${describeCriticStopNote(readCriticStopNote({ controlRoot: join(common, "agent-pipeline", "critic-packets") }))} repair: record the PO acknowledgement of this caller-authored Critic for exactly this packet and its candidate with node ${STATE_WRITER} approve-critic-acknowledgement --by <name> --critic-packet ${packetId}, where <name> is the name the PO gives for this command (in signature mode that exact command prints the signing command for this packet, the wait for its proof and the follow-up command: hand the PO only the signing command, the PO reports nothing back, then run the wait and the follow-up yourself), then run the identical close command again; a runner whose Critic subagent stop issues the Source return record needs no acknowledgement`);
+  // C68 D1 (PO decision 2026-11-27, docs/adr/draft-two-signatures-at-the-end.md Decision 3 and 4): the PO's product acceptance names the Critic disposition; the close admits it only when the
+  // VERIFIED acceptance (a signature checked against the trust anchors, or an attribution record in a chat project) names exactly the disposition derived from the consumed round.
+  const disposition = criticDispositionOf({ packetId, receipt });
+  const accepted = featureId === null ? null : acceptedCriticDisposition({ root, featureId });
+  if (disposition !== null && accepted !== null && sameCriticDisposition(accepted.disposition, disposition)) return Object.freeze({ independence, acknowledgement: null, disposition, dispositionAcceptedBy: accepted.source });
+  const onRecord = accepted === null ? "no usable acceptance is on record yet" : accepted.disposition === null ? `the ${accepted.source === "signature" ? "signed" : "recorded"} acceptance names no Critic disposition` : `the ${accepted.source === "signature" ? "signed" : "recorded"} acceptance names a different Critic disposition (round ${accepted.disposition.packetId})`;
+  fail("CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED", `the Critic verdict of packet ${packetId} was authored by the calling agent (caller-authored fallback), which the feature close admits at rigor >= 1 or high risk only when the product acceptance names exactly this disposition (round, route, reason, open findings); found rigor ${rigor ?? "unreadable"} and ${highRisk ? "high" : "low"} risk; ${onRecord};${describeCriticStopNote(readCriticStopNote({ controlRoot: join(common, "agent-pipeline", "critic-packets") }))} repair: re-render the acceptance request, so that the signing card and the signed binding name this Critic disposition: run the identical finish-feature.mjs --one-shot close command again (a chat project records the disposition with the human's answer), have the PO sign the one request it prints, and run the identical close command once more; no separate acknowledgement is asked`);
 }
 
 export function startPlan(values) {

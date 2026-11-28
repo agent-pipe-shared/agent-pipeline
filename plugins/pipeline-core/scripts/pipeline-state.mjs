@@ -44,7 +44,7 @@ import { designApprovalRequestIsSuperseded, enrollmentJournal, runClosedEvidence
 import { STATE_AUTHORITY_OWNER_CLAIM_WHY, WRITER_COMMIT_COMMANDS, authorityRefusalFrames, criticFallbackAckForPresentation, handleStateVerb_0, handleStateVerb_2, handleStateVerb_24, handleStateVerb_3, handleStateVerb_4, handleStateVerb_6, handleStateVerb_7, handleStateVerb_8, runEnrollmentRetirement, writeAuthorityTrace } from "./pipeline-state-c34-13.mjs";
 import { handleStateVerb_10, handleStateVerb_11, handleStateVerb_12, handleStateVerb_25, handleStateVerb_26, handleStateVerb_5, handleStateVerb_9 } from "./pipeline-state-c34-14.mjs";
 import { handleStateVerb_13, handleStateVerb_14, handleStateVerb_15, handleStateVerb_16, handleStateVerb_17, handleStateVerb_18, handleStateVerb_19, handleStateVerb_20, handleStateVerb_21, handleStateVerb_27, handleStateVerb_28, handleStateVerb_30, handleStateVerb_32 } from "./pipeline-state-c34-15.mjs";
-import { handleStateVerb_22, handleStateVerb_23, handleStateVerb_29, handleStateVerb_31, handleStateVerb_33, handleStateVerb_34, handleStateVerb_37 } from "./pipeline-state-c34-16.mjs";
+import { handleStateVerb_22, handleStateVerb_23, handleStateVerb_29, handleStateVerb_31, handleStateVerb_33, handleStateVerb_34, handleStateVerb_37, handleStateVerb_38 } from "./pipeline-state-c34-16.mjs";
 export { ARCHITECTURE_IMPACT_VALUES, RECOVERY_BRIDGE_DECISION_SCHEMA, RECOVERY_BRIDGE_ISSUANCE_CUTOFF, recoveryBridgeDecisionDigest, validateRecoveryBridgeDecision } from "./pipeline-state-c34-1.mjs";
 export { statePhaseProjectionMarker } from "./pipeline-state-c34-2.mjs";
 export { buildLateVerifyRecoveryAction, externalPathIsOutsideRoot } from "./pipeline-state-c34-4.mjs";
@@ -604,6 +604,7 @@ function runStateSource(argv = process.argv.slice(2), deps = {}) {
     case "update-public-handover": { return handleStateVerb_32(sCtx); }
     case "inspect": { return handleStateVerb_33(sCtx); }
     case "rebind-approval": { return handleStateVerb_34(sCtx); }
+    case "render-signing-request": { return handleStateVerb_38(sCtx); }
     case "--help":
     case "-h":
     case "help": { return handleStateVerb_37(sCtx); }

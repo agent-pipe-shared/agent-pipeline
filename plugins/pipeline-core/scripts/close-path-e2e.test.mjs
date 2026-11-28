@@ -683,13 +683,16 @@ async function walkTheClosePath({ identity, criticReturn, catalogue, oneShot = f
         const closeArgs = ["plan-transition", "--root", fx.root, "--lifecycle", lifecycle, "--actor", "PO", "--phase", "feature-close-prepared", "--audit-request", "evidence/audit-request.json",
           "--critic-verify-lifecycle", lifecycleIds[0], "--architecture-impact", "architecture-conforms", "--continuity-close-request", "evidence/close-request.json"];
         const refusedClose = step(log, `${identity.runner}: close without the acknowledgement`, process.execPath, [script("close-coordinator.mjs"), ...closeArgs], { cwd: fx.root, expectedStatus: 2 });
-        assert.equal(json(refusedClose).code, "CLOSE-CRITIC-CALLER-AUTHORED", refusedClose.stdout);
-        assert.match(refusedClose.stdout, new RegExp(`approve-critic-acknowledgement --by <name> --critic-packet ${packetId}`, "u"));
+        // C68 D1 restatement (PO decision 2026-11-27, two signatures): the refusal is the typed CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED, whose repair re-renders the acceptance request instead of asking a separate acknowledgement. The
+        // bridge itself stays at equal strictness: an unnamed disposition is refused, an acknowledgement of another packet does not admit it, and an acknowledgement an older run recorded for THIS packet still admits (below).
+        assert.equal(json(refusedClose).code, "CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED", refusedClose.stdout);
+        assert.match(refusedClose.stdout, /re-render the acceptance request/u);
+        assert.doesNotMatch(refusedClose.stdout, /approve-critic-acknowledgement --by/u, "the separate acknowledgement is no longer asked");
         const wrongPacket = step(log, `${identity.runner}: acknowledgement of a packet that does not exist`, process.execPath,
           [script("pipeline-state.mjs"), "approve-critic-acknowledgement", "--by", "Fixture PO", "--critic-packet", "2".repeat(32)], { cwd: fx.root, expectedStatus: 2 });
         assert.match(wrongPacket.stderr, /refused/u);
         const stillRefused = step(log, `${identity.runner}: close after an acknowledgement of another packet`, process.execPath, [script("close-coordinator.mjs"), ...closeArgs], { cwd: fx.root, expectedStatus: 2 });
-        assert.equal(json(stillRefused).code, "CLOSE-CRITIC-CALLER-AUTHORED");
+        assert.equal(json(stillRefused).code, "CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED");
         const acknowledged = step(log, `${identity.runner}: approve-critic-acknowledgement (the command the refusal named)`, process.execPath,
           [script("pipeline-state.mjs"), "approve-critic-acknowledgement", "--by", "Fixture PO", "--critic-packet", packetId], { cwd: fx.root });
         assert.match(acknowledged.stdout, /acknowledged/u);

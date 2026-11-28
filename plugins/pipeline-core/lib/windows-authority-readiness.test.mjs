@@ -258,4 +258,59 @@ test('D50 windowsAuthorityDetail returns only a closed DACL detail', () => {
   assert.equal(windowsAuthorityDetail(undefined), null);
 });
 
+test('C68-A4 an inherited-rights private-state folder prints ONE bundled step: cause, exact icacls command, consent, restart, in that order', () => {
+  const { result } = withVerdict({ status: 'insecure', reason: 'inherited grants' });
+  const cause = result.causes.find(row => row.reason === 'WIN-AUTH-PRIVATE-ROOT');
+  assert.ok(cause);
+  const step = cause.nextAction.bundledStep;
+  assert.equal(typeof step, 'string', 'one bundled operator step is carried next to the repair preview');
+  const at = pattern => step.search(pattern);
+  const order = [at(/inherited/iu), at(/icacls "D:\\work\\repo\\project" \/inheritance:r/u), at(/consent|agree|confirm/iu), at(/restart/iu)];
+  assert.ok(order.every(index => index >= 0), `every part is named: ${JSON.stringify(order)}`);
+  assert.deepEqual([...order].sort((a, b) => a - b), order, 'cause, command, consent, restart: in that order');
+  assert.equal(cause.nextAction.mutation, false, 'the Pipeline still never runs the repair itself');
+});
+
+test('C68-A4 a quote in the folder yields no bundled command and no bundled step text with a command', () => {
+  const quoted = assessWindowsAuthorityReadiness({ ...roots, projectRoot: 'D:\\wo"rk\\repo', privateRoot: 'D:\\wo"rk\\repo\\.git\\agent-pipeline',
+    exists: () => true, probe: okProbe, assessPrivateRoot: path => ({ status: 'insecure', reason: 'x', rootPath: path }) });
+  const cause = quoted.causes.find(row => row.reason === 'WIN-AUTH-PRIVATE-ROOT');
+  assert.doesNotMatch(cause.nextAction.bundledStep ?? '', /icacls/u);
+});
+
+test('C68-S1b the private root of a Git worktree lies in the primary checkout: it is judged against that repository, not the worktree', () => {
+  const calls = [];
+  const privateRoot = 'D:\\work\\repo\\.git\\agent-pipeline';
+  const result = assessWindowsAuthorityReadiness({ projectRoot: 'D:\\agy\\wt\\subagent-1', pluginRoot: roots.pluginRoot, privateRoot,
+    assessPrivateRoot: () => ({ status: 'secure', reason: 'fixture' }),
+    exists: path => path.toLowerCase() !== privateRoot.toLowerCase(),
+    probe(input) { calls.push(input); return syntheticObservation(); } });
+  assert.equal(result.status, 'ready', JSON.stringify(result.causes));
+  const ancestor = calls.find(row => row.pathClass === 'private' && row.path === 'D:\\work\\repo\\.git');
+  assert.equal(ancestor.boundaryRoot, 'D:\\work\\repo', 'the boundary of a private ancestor is the repository that owns the private root');
+});
+
+test('C68-S1b a worktree whose primary checkout is gone is still reported: only entries strictly below the .git folder may be absent', () => {
+  const privateRoot = 'D:\\work\\repo\\.git\\agent-pipeline';
+  const result = assessWindowsAuthorityReadiness({ projectRoot: 'D:\\agy\\wt\\subagent-1', pluginRoot: roots.pluginRoot, privateRoot,
+    assessPrivateRoot: () => ({ status: 'secure', reason: 'fixture' }),
+    exists: path => !path.toLowerCase().startsWith('d:\\work\\repo'),
+    probe: okProbe });
+  assert.equal(result.status, 'unavailable');
+  assert.ok(result.causes.some(row => row.reason === 'WIN-AUTH-OPEN' && row.path === 'D:\\work\\repo'), JSON.stringify(result.causes));
+  const dotGitGone = assessWindowsAuthorityReadiness({ projectRoot: 'D:\\agy\\wt\\subagent-1', pluginRoot: roots.pluginRoot, privateRoot,
+    assessPrivateRoot: () => ({ status: 'secure', reason: 'fixture' }),
+    exists: path => !path.toLowerCase().startsWith('d:\\work\\repo\\.git'),
+    probe: okProbe });
+  assert.ok(dotGitGone.causes.some(row => row.reason === 'WIN-AUTH-OPEN' && row.path === 'D:\\work\\repo\\.git'), 'the .git folder itself is never skipped');
+});
+
+test('C68-S1b an absent private root that is not under the project root and not under a .git folder is still reported', () => {
+  const result = assessWindowsAuthorityReadiness({ projectRoot: 'D:\\agy\\wt\\subagent-1', pluginRoot: roots.pluginRoot, privateRoot: 'D:\\elsewhere\\state',
+    assessPrivateRoot: () => ({ status: 'secure', reason: 'fixture' }),
+    exists: path => path.toLowerCase() !== 'd:\\elsewhere\\state',
+    probe: okProbe });
+  assert.ok(result.causes.some(row => row.reason === 'WIN-AUTH-OPEN' && row.path === 'D:\\elsewhere\\state'));
+});
+
 registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? '3'), maxBytes: 65536 });

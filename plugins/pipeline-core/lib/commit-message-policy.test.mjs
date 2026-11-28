@@ -17,6 +17,7 @@ import {
   commitTypeFindingsForRange,
   finishedCommitMessageFindings,
   GIT01_COMMIT_TYPES,
+  hasStage0Dispatch,
   markerPolicyMode,
   parseCommitTrailerBlock,
   parseIntegrationTrailerBlock,
@@ -497,6 +498,14 @@ check("CMP048 the Dispatch-missing repair names the one-command --trailer form f
     const fileRoute = finding.detail.indexOf("git commit -F scratch/<message-file>");
     assert.ok(oneCommand >= 0 && fileRoute > oneCommand, message);
   }
+});
+
+check("CMP049 (C68 D2, AC-239) hasStage0Dispatch reads only the final trailer block: stage-0 prose in the body or another binding does not select the footprint check", () => {
+  assert.equal(hasStage0Dispatch("fix(x): x\n\nAI-Assisted: true\nDispatch: stage-0 (elephant)\n"), true);
+  assert.equal(hasStage0Dispatch("fix(x): x\n\nAI-Assisted: true\n\nDispatch: stage-0 (elephant)\n"), true);
+  assert.equal(hasStage0Dispatch("fix(x): x\n\nDispatch: stage-0 (elephant) is how I commit\n\nAI-Assisted: true\nDispatch: NVA (goldfish)\n"), false);
+  assert.equal(hasStage0Dispatch("fix(x): x\n\nAI-Assisted: true\nDispatch: design (elephant)\n"), false);
+  assert.equal(hasStage0Dispatch(""), false);
 });
 
 afterTests(() => {

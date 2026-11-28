@@ -132,6 +132,34 @@ test("reading .git/agent-pipeline and writing elsewhere are not this refusal", (
   ]) assert.equal(writeRefused(run(command)), false, command);
 });
 
+// C68 D2 (R7, AC-239): a search pattern that names the control directory was read as a shell segment: its `|`, `;` or `>` inside the quotes cut the
+// command apart (the tail became an unknown "executable") or looked like a redirect. The split and the redirect test now respect quotes.
+test("C68 D2: a read-only search whose quoted pattern names the control directory is not a write", () => {
+  put("scratch/forged.json", "{}\n");
+  for (const command of [
+    "rg -n 'x|.git/agent-pipeline' scratch/forged.json",
+    'rg -n "foo|\\.git/agent-pipeline" scratch/forged.json',
+    "rg -n '=>.git/agent-pipeline' scratch/forged.json",
+    "rg -n 'a;.git/hooks' scratch/forged.json",
+    "rg -n 'a&&.git/agent-pipeline' scratch/forged.json",
+    "grep -n '.git/agent-pipeline|x' scratch/forged.json",
+    "rg -n '\\.git/agent-pipeline' scratch/forged.json",
+  ]) assert.equal(writeRefused(run(command)), false, command);
+});
+
+test("C68 D2: quotes protect only their own content, so a real write next to a quoted pattern is still refused", () => {
+  mkdirSync(join(root, ".git", "agent-pipeline"), { recursive: true });
+  put("scratch/forged.json", "{}\n");
+  for (const command of [
+    "rg -n 'x|y' scratch/forged.json > .git/agent-pipeline/x.json",
+    "rg -n 'x|y' scratch/forged.json >> '.git/agent-pipeline/x.json'",
+    "rg -n 'a;b' scratch/forged.json; rm .git/agent-pipeline/x.json",
+    "rg -n 'a|b' scratch/forged.json && cp scratch/forged.json .git/agent-pipeline/x.json",
+    "echo 'a|b' | tee .git/agent-pipeline/x.json",
+    "echo '>' > .git/agent-pipeline/x.json",
+  ]) assert.ok(writeRefused(run(command)), command);
+});
+
 test("a copy that could write the control plane or aim a later write at it is still refused", () => {
   mkdirSync(join(root, ".git", "agent-pipeline"), { recursive: true });
   put("scratch/forged.json", "{}\n");

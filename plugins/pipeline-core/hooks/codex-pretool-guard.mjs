@@ -20,6 +20,7 @@ import {
   humanGuardOverrideInternals,
   recordHumanGuardDenial,
 } from "../lib/human-guard-override.mjs";
+import { denialsDeclareNoOverride } from "../lib/human-guard-override-c34-2-core.mjs";
 import { USER_SOURCE_PATH, readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
 import { loadRuntimeProjectionV3OwnedKeys } from "../lib/runtime-projection-v3.mjs";
 import {
@@ -691,7 +692,8 @@ if (denials.length > 0) {
     deny(`${denials.map((entry) => entry.reason).join("\n")}\nHGO-INPUT-MISMATCH: differing digest inputs: toolInputSha256\n${JSON.stringify(consumed.inputMismatch)}`);
   }
   let overrideGuidance = "";
-  if (consumed.status === "absent" || consumed.status === "replan") {
+  // C68 D2 (A11): a denial that declares no override (a read refusal, GG-17 to GG-20) is not followed by an override footer.
+  if ((consumed.status === "absent" || consumed.status === "replan") && !denialsDeclareNoOverride(denials)) {
     try {
       const planned = recordHumanGuardDenial({
         rootDir: projectRoot,

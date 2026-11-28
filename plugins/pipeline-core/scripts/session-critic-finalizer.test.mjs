@@ -2252,6 +2252,49 @@ test("G20-41 (b) a send_message that the runner-written facts do not identify as
   } finally { for (const dir of [goldfishBrain, criticBrain, bareBrain]) rmSync(dir, { recursive: true, force: true }); cleanup(fx); }
 });
 
+// C68 D1 (A7; AC-264 is the closest existing accepted criterion, Spec unchanged): a Critic child that sends its verdict to a Recipient other than the host-observed parent is refused AT THE SEND with a typed repair naming the observed id,
+// so the child retries with the right id; it is never silently recorded as a caller-authored round (the Antigravity greenfield of 2026-11-27: a mistyped parent id downgraded an isolated round 3).
+test("C68-D1 A7 a verdict sent to a Recipient that is not the host-observed parent is refused at the send with the observed id, statelessly, and issues no record; the retry with the observed id issues it", async () => {
+  const fx = fixture();
+  const brain = agyBrain();
+  const wrong = "00000000-0000-4000-8000-000000000000";
+  try {
+    const admitted = admitAntigravity(fx);
+    const target = join(admitted.controlRoot, admitted.packetId, SOURCE_RETURN_FILE);
+    const refused = await agyIssue(agySendMessage(fx, brain, { recipient: wrong }));
+    assert.deepEqual([refused.status, refused.refuse, refused.observedParent, refused.sentRecipient], ["recipient-mismatch", true, AGY_PARENT, wrong], JSON.stringify(refused));
+    assert.equal((await agyIssue(agySendMessage(fx, brain, { recipient: wrong }))).refuse, true, "the hook fires twice per call and both firings agree: the refusal keeps no state");
+    assert.equal(existsSync(target), false, "nothing is recorded for a refused send");
+    const missing = await agyIssue({ ...agySendMessage(fx, brain), toolCall: { name: "send_message", args: { Message: criticReturn() } } });
+    assert.deepEqual([missing.status, missing.refuse, missing.observedParent, missing.sentRecipient], ["recipient-mismatch", true, AGY_PARENT, null], "a missing Recipient is the same failure class");
+    const retried = await agyIssue(agySendMessage(fx, brain));
+    assert.equal(retried.status, "issued", JSON.stringify(retried));
+    writeFileSync(join(fx.root, "evidence", "critic-verdict.json"), `${JSON.stringify(verdict())}\n`);
+    assert.equal(runSessionCriticFinalizerCli(["finalize", "--root", fx.root, "--request", admitted.requestPath]).output.independence, "source-issued-origin", "the round stays isolated");
+  } finally { rmSync(brain, { recursive: true, force: true }); cleanup(fx); }
+});
+
+test("C68-D1 A7 the mismatch refusal needs the Critic child, its own artifact directory and a verdict: a message without a verdict, another child or another conversation stays a silent no-op", async () => {
+  const fx = fixture();
+  const goldfishBrain = agyBrain({ typeName: "goldfish-implementor", role: "implementer" });
+  const criticBrain = agyBrain();
+  const bareBrain = agyBrain({ withDescriptor: false });
+  const wrong = "00000000-0000-4000-8000-000000000000";
+  try {
+    admitAntigravity(fx);
+    for (const [label, input] of [["a message without a verdict", agySendMessage(fx, criticBrain, { recipient: wrong, message: "The review is finished; no verdict block." })],
+      ["a non-Critic child", agySendMessage(fx, goldfishBrain, { recipient: wrong })], ["no host descriptor", agySendMessage(fx, bareBrain, { recipient: wrong })],
+      ["an artifact directory of another conversation", agySendMessage(fx, criticBrain, { recipient: wrong, artifact: join(criticBrain, AGY_PARENT) })], ["another tool", agySendMessage(fx, criticBrain, { recipient: wrong, name: "view_file" })]]) {
+      const outcome = await agyIssue(input);
+      assert.notEqual(outcome.refuse, true, label); assert.notEqual(outcome.status, "recipient-mismatch", label);
+    }
+    const { criticReturnRecipientDenial } = await import("../hooks/antigravity-pretool-guard.mjs");
+    const text = criticReturnRecipientDenial({ observedParent: AGY_PARENT, sentRecipient: wrong });
+    assert.match(text, /CRITIC-RETURN-RECIPIENT-MISMATCH/u); assert.ok(text.includes(AGY_PARENT) && text.includes(wrong), "the denial names the observed parent id and the id that was sent");
+    assert.match(text, /send the same message again/iu);
+  } finally { for (const dir of [goldfishBrain, criticBrain, bareBrain]) rmSync(dir, { recursive: true, force: true }); cleanup(fx); }
+});
+
 test("C21B a Critic child's message without a verdict is sent back once while its packet waits, the same hook step stays refused, a later step passes, and the corrected message still issues", async () => {
   const fx = fixture();
   const brain = agyBrain();

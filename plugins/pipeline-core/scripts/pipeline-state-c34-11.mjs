@@ -6,7 +6,8 @@ import { dirname, join, resolve } from "node:path";
 import { awaitSignatureFields } from "../lib/signed-proof-wait.mjs";
 import { fileURLToPath } from "node:url";
 import { validateContinuityState } from "../lib/continuity-state.mjs";
-import { AGENT_RESULT_ONLY_RECONCILE_BASIS, isCriticalProofConsumedPrivately, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
+import { AGENT_RESULT_ONLY_RECONCILE_BASIS, isCriticalProofConsumedPrivately, readPrivateApprovals, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
+import { readMachineOperatorLabel } from "../lib/machine-plane.mjs";
 import { runConfigureVerifyReplaceRoute } from "../lib/verify-replacement.mjs";
 import { derivePlanLifecycle, sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
 import { inventoryFeaturePackages, planFeaturePackageBootstrap, planFeaturePackageReconcile, planFeaturePackageTransition, reconcilePlanIsResultOnly, validateFeaturePackage } from "../lib/feature-package-topology.mjs";
@@ -801,6 +802,54 @@ const EXTERNAL_PATH_CAUSE_HINTS = {
   "inside-repository": " Cause: inside-repository. A proof path lies inside this repository (after symbolic links are resolved). Repair: pass the three files at the external paths the signing step printed, never a copy kept in the project.",
   "unreadable": " Cause: unreadable. A proof path does not exist or cannot be resolved. Repair: wait until the signing step has written the file, or correct the path to the one it printed.",
 };
+
+/**
+ * C68 D1 (X2; EL-36 stays intact): the label an approval verb records. The explicit `--by` wins; without it the name the PO recorded ONCE for this machine and user (`set-operator-label`, the machine plane)
+ * is used, so a later approval of the same signer never asks for the actor name again. Only that PO-supplied label is ever used: never Git's user.name and never a value the agent invented.
+ * Returns null when there is neither (the verb then refuses as before and the agent asks the PO).
+ */
+export function approverLabel(by, deps = {}) {
+  if (typeof by === "string" && !isBlank(by)) return by;
+  const stored = readMachineOperatorLabel({ homedirFn: deps.homedirFn });
+  return typeof stored === "string" && stored !== "" ? stored : null;
+}
+
+/** C68 D1 (X2): `parseExactFlags` needs every named flag present, so `--by` is named only when the caller passed it; without it the stored label (approverLabel) stands in, or the verb refuses as before. */
+export const flagNamesWithOptionalBy = (names, rest) => (rest.includes("--by") ? names : names.filter((name) => name !== "by"));
+
+/**
+ * C68 D1 (X4): the approval of `kind` already recorded under exactly this verified proof, or null. A re-call of a recording verb whose proof was consumed by that very approval (same kind, same request digest:
+ * the proof only verified for this request) answers "already recorded" and changes nothing. A proof that is consumed without such a record (a burned proof) or by another request stays a replay refusal.
+ */
+export function approvalRecordedUnderProof({ common, kind, proof }) {
+  if (typeof proof?.proofSha256 !== "string") return null;
+  return readPrivateApprovals(common, kind).find((envelope) => envelope?.approval?.criticalProof?.proofSha256 === proof.proofSha256) ?? null;
+}
+
+/**
+ * C68 D1 (R14/A7): after CRITICAL-ACTION-PROOF-EXPIRED the signature's four scratch mirrors (request, proof, authority, signer; one fixed name per repository and kind) are set aside, renamed with the suffix
+ * `.expired-<ms>` and never deleted, so the next wait cannot see the expired signature as the awaited proof (the Antigravity run signed twice because of it). Any other code moves nothing; returns the new paths.
+ */
+export function setAsideExpiredMirrors({ dir, kind, code, nowMs = Date.now() }) {
+  const moved = [];
+  if (code !== "CRITICAL-ACTION-PROOF-EXPIRED") return moved;
+  try {
+    const common = defaultGitCommonDir(dir);
+    const mirror = common.ok ? criticalScratchArtifactPaths(dir, common.path, kind) : null;
+    if (mirror === null) return moved;
+    for (const role of ["request", "proof", "authority", "signer"]) {
+      const path = mirror[role];
+      if (typeof path !== "string" || !existsSync(path)) continue;
+      try { renameSync(path, `${path}.expired-${nowMs}`); moved.push(`${path}.expired-${nowMs}`); } catch { /* a mirror that cannot be moved stays and the wait reports it stale */ }
+    }
+  } catch { /* nothing to set aside */ }
+  return moved;
+}
+
+/** The sentence a refusal appends after `setAsideExpiredMirrors` moved something (the set-aside runs here, in the one place every recording verb calls); empty when nothing moved. */
+export function expiredMirrorNote({ dir, kind, code }) {
+  return setAsideExpiredMirrors({ dir, kind, code }).length === 0 ? "" : "The expired signature's scratch mirrors were set aside (renamed *.expired-*, not deleted), so the next signing request and its wait start clean.";
+}
 
 /** C67 TB2: `cause` is the typed trigger the CRITICAL-PROOF-EXTERNAL-PATH refusal carried (`verified.cause`); it adds the one repair for that trigger. */
 export function criticalProofRefusalHint(code, renewal = "", mirror = null, cause = undefined) {

@@ -73,6 +73,11 @@ function wildcardAddMatcher() {
   };
 }
 
+// C68 D2 (R7): the READ of core.hooksPath is not a rebind. One definition, in the rule's own `re` (guard-git.mjs tests every UNION_BLOCKERS `re` against the whole
+// command, so a carve-out kept in dangerousGitFindings alone never reached the hook). The read flags may stand on either side of `--get`, `--null`/`-z`/`--type=<t>`
+// are read-only formatting, and a discarded stderr (`2>/dev/null`, or the `2>` left of `2>&1`) is not a value; a value after the key (a write) is not a read.
+const GG20_READ_FLAG = '(?:--local|--global|--system|--worktree|--includes|--no-includes|--show-origin|--show-scope|--null|-z|--name-only|--bool|--int|--path|--type=[a-z-]+)';
+const GG20_READ_FORM = `\\s+(?:${GG20_READ_FLAG}\\s+)*(?:(?:--get|--get-all|--get-regexp|get)\\s+)?(?:${GG20_READ_FLAG}\\s+)*core\\.hookspath\\s*(?:\\d?>\\s*(?:\\/dev\\/null)?\\s*)?(?=$|[|&;])`;
 export const UNION_BLOCKERS = [
   {
     id: "GG-01",
@@ -222,7 +227,7 @@ export const UNION_BLOCKERS = [
     // Persistent form (`git config` / `git config set`, git >= 2.46) — errs safe: a bare
     // read of the same key (`git config core.hooksPath` with no value) is also blocked,
     // accepted (rare; override/manual path exists).
-    re: /\bgit\s+config\b[^|&;]*core\.hookspath/,
+    re: new RegExp(`\\bgit\\s+config\\b(?!${GG20_READ_FORM})[^|&;]*core\\.hookspath`),
     why: "git config core.hooksPath persistently rebinds the hooks path to disable hooks.",
     origin: "hook-bypass enforcement, 2026-07-09",
   },
@@ -278,7 +283,6 @@ export function dangerousGitFindings(command) {
  const stripped=stripQuotedSegments(command).toLowerCase(),normalized=normalizeGlobalGitOptions(stripped);
  const arm=command.match(BASH_ARM_RE),ps=command.match(PS_ARM_RE);
  const raw=((arm?.[4]??ps?.[3])??command).toLowerCase();
- const configRead=/^\s*git\s+config\s+(?:(?:--local|--global|--system|--worktree|--includes|--no-includes|--show-origin|--show-scope)\s+)*(?:(?:--get|--get-all|--get-regexp|get)\s+)?core\.hookspath\s*$/;
- const segments=normalized.split(/[|&;]/);
- return [...UNION_BLOCKERS.filter(r=>r.id==='GG-20'?segments.some(segment=>r.re.test(segment)&&!configRead.test(segment)):r.re.test(normalized)),...RAW_BLOCKERS.filter(r=>r.re.test(raw)),...PRENORM_BLOCKERS.filter(r=>r.re.test(stripped))];
+ // GG-20's own `re` carries the read-form carve-out (GG20_READ_FORM above), so the same verdict holds here and in guard-git.mjs.
+ return [...UNION_BLOCKERS.filter(r=>r.re.test(normalized)),...RAW_BLOCKERS.filter(r=>r.re.test(raw)),...PRENORM_BLOCKERS.filter(r=>r.re.test(stripped))];
 }

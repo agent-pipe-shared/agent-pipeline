@@ -288,6 +288,91 @@ test("commit hook blocks unapproved staged implementation paths but still permit
   assert.match(stagedSettings.stderr, /PIPELINE-HOOKS-DISABLE-FORBIDDEN/);
 });
 
+// C68 D2 (R1, AC-239): the commit-msg hook measures the staged diff of a `Dispatch: stage-0 (elephant)` commit.
+function stage0Fixture(name, { activeFeature }) {
+  const { dir, git } = freshRepo(name);
+  install(dir);
+  for (const sub of ["src", "docs"]) mkdirSync(join(dir, sub), { recursive: true });
+  // `activeFeature: false` seeds a blocking dev-plan gate with no feature in state; `true` leaves the project without a gate manifest.
+  if (activeFeature === false) {
+    mkdirSync(join(dir, ".claude"), { recursive: true });
+    writeFileSync(join(dir, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  dev-plan:\n    mode: blocking\n    type: human\n");
+    writeFileSync(join(dir, ".claude", "pipeline-state.json"), `${JSON.stringify({ schema: "pipeline.state.v0", closedFeatures: [] })}\n`);
+    assert.equal(git("add", ".claude/pipeline.yaml", ".claude/pipeline-state.json").status, 0);
+    const seeded = git("commit", "-m", "chore: seed the fixture\n\nAI-Assisted: true\nDispatch: administrative (elephant)\n", "--no-verify");
+    assert.equal(seeded.status, 0, seeded.stderr);
+  }
+  const commitStage0 = (paths, env = {}) => {
+    const path = join(dir, "message.txt");
+    writeFileSync(path, "feat: a stage-0 change\n\nAI-Assisted: true\nDispatch: stage-0 (elephant)\n");
+    assert.equal(git("add", ...paths).status, 0);
+    return spawnSync("git", ["commit", "-F", path], { cwd: dir, encoding: "utf8", timeout: 20_000, env: { ...process.env, ...env } });
+  };
+  return { dir, git, commitStage0 };
+}
+
+test("stage-0 commit: more than 3 non-exempt files is refused with the typed code and the Goldfish repair", () => {
+  const { dir, commitStage0 } = stage0Fixture("stage0-files", { activeFeature: true });
+  const paths = ["a.js", "b.js", "c.js", "d.js"];
+  for (const name of paths) writeFileSync(join(dir, name), "export const v = 1;\n");
+  const refused = commitStage0(paths);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /GIT-03-STAGE0-EXCEEDS-BOUND/);
+  assert.match(refused.stderr, /4 non-exempt file\(s\)/);
+  assert.match(refused.stderr, /dispatch a Goldfish worker/);
+});
+
+test("stage-0 commit: more than 60 changed lines is refused, within-bound and exempt-only commits are admitted", () => {
+  const { dir, git, commitStage0 } = stage0Fixture("stage0-lines", { activeFeature: true });
+  writeFileSync(join(dir, "big.js"), `${Array.from({ length: 61 }, (_, i) => `export const v${i} = ${i};`).join("\n")}\n`);
+  const refused = commitStage0(["big.js"]);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /GIT-03-STAGE0-EXCEEDS-BOUND/);
+  assert.match(refused.stderr, /61 line\(s\)/);
+  assert.equal(git("reset", "-q").status, 0);
+  writeFileSync(join(dir, "big.js"), `${Array.from({ length: 60 }, (_, i) => `export const v${i} = ${i};`).join("\n")}\n`);
+  const within = commitStage0(["big.js"]);
+  assert.equal(within.status, 0, within.stderr);
+  // Exempt paths (docs/) are not counted: 200 lines of documentation plus one source file stays inside the bound.
+  writeFileSync(join(dir, "docs", "long.md"), `${Array.from({ length: 200 }, (_, i) => `line ${i}`).join("\n")}\n`);
+  writeFileSync(join(dir, "small.js"), "export const s = 1;\n");
+  const exempt = commitStage0(["docs/long.md", "small.js"]);
+  assert.equal(exempt.status, 0, exempt.stderr);
+});
+
+test("stage-0 commit: no environment variable or message text waives the footprint check", () => {
+  const { dir, commitStage0 } = stage0Fixture("stage0-no-waiver", { activeFeature: true });
+  const paths = ["a.js", "b.js", "c.js", "d.js"];
+  for (const name of paths) writeFileSync(join(dir, name), "export const v = 1;\n");
+  const refused = commitStage0(paths, { PIPELINE_APPLY_PATCH_PATHS: JSON.stringify(paths), PIPELINE_APPLY_PATCH_LINES: "0", PIPELINE_STAGE0_EXEMPT: "1", PIPELINE_PO_APPLY: "1" });
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /GIT-03-STAGE0-EXCEEDS-BOUND/);
+});
+
+test("stage-0 commit: a product path with no active feature is refused, a documentation path is admitted", () => {
+  const { dir, commitStage0 } = stage0Fixture("stage0-no-feature", { activeFeature: false });
+  writeFileSync(join(dir, "src", "game.js"), "export const value = 1;\n");
+  const refused = commitStage0(["src/game.js"]);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /GIT-03-STAGE0-PRODUCT-PATH-NO-FEATURE/);
+  assert.match(refused.stderr, /GUARD-DEVPLAN-NO-ACTIVE-FEATURE/);
+  assert.equal(spawnSync("git", ["reset", "-q"], { cwd: dir }).status, 0);
+  writeFileSync(join(dir, "docs", "notes.md"), "documentation\n");
+  const admitted = commitStage0(["docs/notes.md"]);
+  assert.equal(admitted.status, 0, admitted.stderr);
+});
+
+test("a commit under another binding is not measured by the stage-0 check", () => {
+  const { dir, git } = stage0Fixture("stage0-other-binding", { activeFeature: true });
+  const paths = ["a.js", "b.js", "c.js", "d.js"];
+  for (const name of paths) writeFileSync(join(dir, name), "export const v = 1;\n");
+  assert.equal(git("add", ...paths).status, 0);
+  const path = join(dir, "message.txt");
+  writeFileSync(path, "feat: four files under the design binding\n\nAI-Assisted: true\nDispatch: design (elephant)\n");
+  const result = git("commit", "-F", path);
+  assert.doesNotMatch(result.stderr, /GIT-03-STAGE0/);
+});
+
 test("upgrade and removal refuse a modified managed hook", () => {
   const { dir } = freshRepo("modified");
   const installed = install(dir);
@@ -440,7 +525,7 @@ test("--install CLI: a typed refusal thrown by the install path is reported as i
   }
 });
 
-if (completionCases.length !== 24) throw new Error("case completion count drift: expected 24, got " + completionCases.length);
+if (completionCases.length !== 29) throw new Error("case completion count drift: expected 29, got " + completionCases.length);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

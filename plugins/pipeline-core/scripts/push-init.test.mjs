@@ -694,6 +694,28 @@ test("drivePushInit: a proof that can be watched is handed over with its wait ac
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+// C68 D1 (R14 + A17; AC-264 is the closest existing accepted criterion, Spec unchanged): the push step that prints the signing command also hands over the wait in the order the guard needs, and says plainly that nothing is pasted back.
+test("C68-D1 R14 drivePushInit: the signature stop names the order (command text first, then the background wait) and that the PO pastes nothing back", async () => {
+  const { pushPrepareReport: real } = await import("./push-prepare.mjs");
+  const { awaitSignatureFields } = await import("../lib/signed-proof-wait.mjs");
+  const root = freshFixtureRoot();
+  try {
+    const watched = drivePushInit({
+      rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main",
+      satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen(),
+      pushPrepareReport: (...args) => { const prepared = real(...args); prepared.report.awaitSignature = awaitSignatureFields({ root, proofPath: "scratch/critical-push-proof-0123456789ab.json", signCommand: "node sign-this" }); return prepared; },
+    });
+    assert.equal(watched.outcome, "signature-required", JSON.stringify(watched));
+    assert.match(watched.humanGate, /awaitSignature\.poNow[^.]*message text/u, "the command text comes first");
+    assert.match(watched.humanGate, /only then start awaitSignature\.waitAction, in the background/u, "then the wait, in the background");
+    assert.match(watched.humanGate, /run awaitSignature\.waitAction as awaitSignature\.afterSigning says/u, "the earlier wording stays");
+    assert.match(watched.humanGate, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "the refusal an out-of-order wait meets is named");
+    assert.match(watched.humanGate, /nothing to paste back/iu);
+    assert.match(watched.awaitSignature.afterSigning, /nothing to paste back/iu);
+    assert.doesNotMatch(watched.humanGate, /exactly once/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("drivePushInit: precondition failure remains precondition-unmet and has no chat or signature terminal output", () => {
   const root = freshFixtureRoot();
   try {

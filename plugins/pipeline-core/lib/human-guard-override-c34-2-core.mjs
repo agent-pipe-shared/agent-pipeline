@@ -621,6 +621,19 @@ function dropNodeProcessWarnings(value) {
   return kept.join("\n");
 }
 
+// C68 D2 (A11): a refusal that itself says no override exists must not be followed by a "Human override available" footer. The two declarations are the
+// read refusals (grammar-denials-core.mjs: "A read needs no human override and none is offered") and the non-overridable hook-bypass rules GG-17 to GG-20
+// (guard-git.mjs: "No agent-side override exists for GG-<n>"). One declaring denial in the set is enough: no capability could lift the whole set.
+const NO_OVERRIDE_DECLARATIONS = Object.freeze([
+  /needs no human override and none is offered/u,
+  /No agent-side override exists for GG-\d+/u,
+]);
+
+export function denialsDeclareNoOverride(denials) {
+  return Array.isArray(denials)
+    && denials.some((denial) => NO_OVERRIDE_DECLARATIONS.some((pattern) => pattern.test(String(denial?.reason ?? denial ?? ""))));
+}
+
 function bindingDenialReason(reason) {
   const value = dropNodeProcessWarnings(String(reason));
   const starts = HUMAN_GUARD_HANDOFF_HEADLINES

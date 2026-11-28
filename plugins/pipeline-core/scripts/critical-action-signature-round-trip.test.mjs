@@ -29,7 +29,7 @@
 import assert from "node:assert/strict";
 import { createHash, createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { after } from "node:test";
@@ -49,7 +49,9 @@ import { renderHumanCopySafeCommand } from "../lib/copy-safe-command.mjs";
 import { GIT_NULL_DEVICE } from "../lib/git-null-device.mjs";
 import { nativeContractFixtureParent, prepareApprovedItemCourseFixture } from "../lib/test-item-approved-course-fixture.mjs";
 import { inspectCalibrationVerifyCommitTransition, inspectCurrentCalibrationVerifyReady } from "../lib/calibration-verify-commit-transition.mjs";
-import { criticalApprovalStoreRoot } from "../lib/critical-action-authorization.mjs";
+import { criticalApprovalStoreRoot, readPrivateApprovals } from "../lib/critical-action-authorization.mjs";
+import { CRITIC_ACKNOWLEDGEMENT_KIND } from "../lib/critic-acknowledgement.mjs";
+import { MACHINE_PLANE_SCHEMA, writeMachinePlane } from "../lib/machine-plane.mjs";
 import { buildVerifyReplacementSubject, runVerifyReplacementTestRun } from "../lib/verify-replacement.mjs";
 
 /* ---------------------------------------------------------------------------------------------- *
@@ -543,7 +545,10 @@ test("C22B consumer leg: acknowledge-caller-authored-critic -- the line approve-
   assert.equal(acknowledged.code, 0, describeRun(acknowledged));
   assert.match(acknowledged.stdout, /Caller-authored Critic acknowledged by "PO"/u);
   const replay = runPipelineStateVerb(follow.slice(1), { dir: repoRoot, home, keys, dependencies: stateDependencies });
-  assert.notEqual(replay.code, 0, "the same proof is not consumed twice");
+  // C68 D1 (X4), restated at equal strictness: the same proof for the IDENTICAL request is the approval already recorded, so the re-call answers "already recorded" with exit 0, and it records nothing a second time
+  // (one stored approval before and after). A replay for any other request, or of a burned proof, stays refused (see the C68-D1 X4 case below).
+  assert.equal(replay.code, 0, describeRun(replay)); assert.match(replay.stdout, /already recorded/u);
+  assert.equal(readPrivateApprovals(join(repoRoot, ".git"), CRITIC_ACKNOWLEDGEMENT_KIND).length, 1, "the same proof is not consumed twice: still one stored approval");
 });
 
 test("ADR-0095 consumer leg: spec-addendum -- the line approve-spec-addendum prints is signed by the verb, the follow-up records it once and writes the committed approval record", () => {
@@ -572,7 +577,9 @@ test("ADR-0095 consumer leg: spec-addendum -- the line approve-spec-addendum pri
   assert.deepEqual(record.subject, fixture.subject);
   assert.equal(record.candidate.commit, fixture.head.commit);
   const replay = runPipelineStateVerb(follow.slice(1), { dir: fixture.root, home, keys, dependencies: fixture.readers });
-  assert.notEqual(replay.code, 0, "the same proof is not consumed twice");
+  // C68 D1 (X4), restated at equal strictness: already recorded, exit 0, nothing recorded or written a second time.
+  assert.equal(replay.code, 0, describeRun(replay)); assert.match(replay.stdout, /already recorded/u);
+  assert.equal(readPrivateApprovals(join(fixture.root, ".git"), printed.signatureCommand.kind).length, 1, "the same proof is not consumed twice: still one stored approval");
   // The registration step finds the private approval the verb stored (same store, same subject digest, commit, time and proof).
   const registered = addSpecAddendum({ root: fixture.root, state: { activeFeature: { id: FEATURE_ID } }, approvalPath: recordPath });
   assert.equal(registered.status, "spec-addendum-added", JSON.stringify(registered));
@@ -607,7 +614,9 @@ test("ADR-0096 consumer leg: acknowledge-gate-definition-changes -- the line app
   assert.equal(after.status, "proven", JSON.stringify(after.unproven));
   assert.deepEqual([after.changes.at(-1).proof.kind, after.changes.at(-1).proof.label], ["po-acknowledgement", "acknowledged after the fact"]);
   const replay = runPipelineStateVerb(follow.slice(1), { dir: fixture.root, home, keys });
-  assert.notEqual(replay.code, 0, "the same proof is not consumed twice");
+  // C68 D1 (X4), restated at equal strictness: already recorded, exit 0, nothing recorded a second time.
+  assert.equal(replay.code, 0, describeRun(replay)); assert.match(replay.stdout, /already recorded/u);
+  assert.equal(readPrivateApprovals(common, printed.signatureCommand.kind).length, 1, "the same proof is not consumed twice: still one stored approval");
 });
 
 test("ADR-0097 consumer leg: acknowledge-maintenance-red-check -- the line approve-maintenance-red-check prints is signed by the verb, the follow-up records it once, and the admission's proof reader then finds it", () => {
@@ -643,7 +652,75 @@ test("ADR-0097 consumer leg: acknowledge-maintenance-red-check -- the line appro
   assert.deepEqual([proof?.kind, proof?.mode, proof?.label], ["po-acknowledgement", "signature", "red before the feature acknowledged by the PO"]);
   assert.equal(buildMaintenanceAcknowledgementSubjectAtHead({ root, commonDir: common }).code, "MRA-NOTHING-TO-ACKNOWLEDGE", "an acknowledged check is not listed again");
   const replay = runPipelineStateVerb(printed.recordCommand.argv.slice(1), { dir: root, home, keys });
-  assert.notEqual(replay.code, 0, "the same proof is not consumed twice");
+  // C68 D1 (X4): unchanged strictness. The maintenance verb answers a re-call BEFORE its proof gate (the builder lists nothing: every red check already has a proof, MRA-NOTHING-TO-ACKNOWLEDGE), so it never consumes a proof twice and stays a refusal.
+  assert.notEqual(replay.code, 0, "the same proof is not consumed twice"); assert.match(replay.stderr, /MRA-NOTHING-TO-ACKNOWLEDGE/u);
+  assert.equal(readPrivateApprovals(common, printed.signatureCommand.kind).length, 1, "still one stored approval");
+});
+
+// ---- C68 D1 (R4, X2, X4, R14; AC-264 is the closest existing accepted criterion, Spec unchanged) ----
+const d1StoreLabel = (home, label) => writeMachinePlane({ schema: MACHINE_PLANE_SCHEMA, poKeyDirectory: null, pushApprovalDefault: "signature", routing: null, language: null, session: null, usage: null, operatorLabel: label, updatedAt: new Date().toISOString() }, { homedirFn: () => home });
+test("C68-D1 R4: render-signing-request prints the signing command, purpose and wait of a pending Spec addendum without `approve` in the verb and without --by, records nothing, and matches what approve-spec-addendum prints", () => {
+  const fixture = specAddendumRepository();
+  const keys = keyDirectory();
+  const home = fixtureDir("home");
+  const before = readPrivateApprovals(join(fixture.root, ".git"), "spec-addendum").length;
+  const approve = runPipelineStateVerb(["approve-spec-addendum", "--by", "PO", "--addendum", SPEC_ADDENDUM_PATH], { dir: fixture.root, home, keys, dependencies: fixture.readers });
+  const expected = JSON.parse(approve.lines.at(-1));
+  const verb = ["render-signing-request", "--kind", "spec-addendum", "--addendum", SPEC_ADDENDUM_PATH];
+  assert.ok(!verb.some((part) => /approve|--by/u.test(part)), "no approve and no --by in the call");
+  const render = runPipelineStateVerb(verb, { dir: fixture.root, home, keys, dependencies: fixture.readers });
+  assert.equal(render.code, 0, describeRun(render));
+  const printed = JSON.parse(render.lines.at(-1));
+  assert.deepEqual([printed.status, printed.readOnly, printed.mutation], ["signature-required", true, false]);
+  const withoutExpiry = (argv) => argv.slice(0, argv.indexOf("--expires-at"));
+  assert.deepEqual(withoutExpiry(printed.signatureCommand.argv), withoutExpiry(expected.signatureCommand.argv), "the same signing command (the expiry is the clock of each call)");
+  assert.equal(typeof printed.poNow, "string"); assert.deepEqual(printed.waitAction.argv, expected.waitAction.argv, "the same agent-run wait");
+  assert.equal(printed.recordCommand.argv[printed.recordCommand.argv.indexOf("--by") + 1], "<the-name-the-PO-gives>", "no stored label: the agent asks the PO, it never invents one (EL-36)");
+  assert.equal(readPrivateApprovals(join(fixture.root, ".git"), "spec-addendum").length, before, "nothing recorded");
+  const refused = runPipelineStateVerb(["render-signing-request", "--kind", "nope", "--addendum", SPEC_ADDENDUM_PATH], { dir: fixture.root, home, keys, dependencies: fixture.readers });
+  assert.equal(refused.code, 2, describeRun(refused));
+});
+test("C68-D1 X2: the name the PO stored once for this machine stands in for --by on every approval verb; without a stored name the verb still refuses and never invents one", () => {
+  const fixture = specAddendumRepository();
+  const keys = keyDirectory();
+  const home = fixtureDir("home");
+  const noLabel = runPipelineStateVerb(["approve-spec-addendum", "--addendum", SPEC_ADDENDUM_PATH], { dir: fixture.root, home, keys, dependencies: fixture.readers });
+  assert.equal(noLabel.code, 2, describeRun(noLabel)); assert.match(noLabel.stderr, /requires --by/u, "no stored name: asked as before");
+  d1StoreLabel(home, "Stored PO");
+  const first = runPipelineStateVerb(["approve-spec-addendum", "--addendum", SPEC_ADDENDUM_PATH], { dir: fixture.root, home, keys, dependencies: fixture.readers });
+  assert.equal(first.code, 2, describeRun(first));
+  const printed = JSON.parse(first.lines.at(-1));
+  assert.equal(printed.recordCommand.argv[printed.recordCommand.argv.indexOf("--by") + 1], "Stored PO", "the record command carries the PO-supplied stored label");
+  const render = runPipelineStateVerb(["render-signing-request", "--kind", "spec-addendum", "--addendum", SPEC_ADDENDUM_PATH], { dir: fixture.root, home, keys, dependencies: fixture.readers });
+  assert.equal(JSON.parse(render.lines.at(-1)).recordCommand.argv.at(JSON.parse(render.lines.at(-1)).recordCommand.argv.indexOf("--by") + 1), "Stored PO");
+  const signed = runPrintedArgv({ argv: printed.signatureCommand.argv.slice(1), keys, home, dependencies: { observeCandidate: () => fixture.head, ...fixture.readers } });
+  assert.equal(signed.code, "PO-HUMAN-CRITICAL-AUTHORIZATION-READY");
+  const recordedWithoutBy = runPipelineStateVerb(printed.recordCommand.argv.slice(1).filter((part, index, all) => part !== "--by" && all[index - 1] !== "--by"), { dir: fixture.root, home, keys, dependencies: fixture.readers });
+  assert.equal(recordedWithoutBy.code, 0, describeRun(recordedWithoutBy));
+  assert.match(recordedWithoutBy.stdout, /approved by "Stored PO"/u);
+  assert.equal(readPrivateApprovals(join(fixture.root, ".git"), "spec-addendum").at(-1).approval.approvedBy, "Stored PO");
+  const explicit = runPipelineStateVerb(["approve-spec-addendum", "--by", "Typed PO", "--addendum", SPEC_ADDENDUM_PATH], { dir: fixture.root, home, keys, dependencies: fixture.readers });
+  assert.equal(JSON.parse(explicit.lines.at(-1)).recordCommand.argv[JSON.parse(explicit.lines.at(-1)).recordCommand.argv.indexOf("--by") + 1], "Typed PO", "an explicit --by still wins");
+});
+test("C68-D1 X4: a re-call with a proof already consumed by the identical request answers already-recorded; a burned proof (consumed, no record) stays CRITICAL-PROOF-REPLAY", () => {
+  const fixture = specAddendumRepository();
+  const keys = keyDirectory();
+  const home = fixtureDir("home");
+  const first = runPipelineStateVerb(["approve-spec-addendum", "--by", "PO", "--addendum", SPEC_ADDENDUM_PATH], { dir: fixture.root, home, keys, dependencies: fixture.readers });
+  const printed = JSON.parse(first.lines.at(-1));
+  assert.equal(runPrintedArgv({ argv: printed.signatureCommand.argv.slice(1), keys, home, dependencies: { observeCandidate: () => fixture.head, ...fixture.readers } }).code, "PO-HUMAN-CRITICAL-AUTHORIZATION-READY");
+  const follow = printed.recordCommand.argv.slice(1);
+  assert.equal(runPipelineStateVerb(follow, { dir: fixture.root, home, keys, dependencies: fixture.readers }).code, 0);
+  const common = join(fixture.root, ".git");
+  const stored = readPrivateApprovals(common, "spec-addendum");
+  const again = runPipelineStateVerb(follow, { dir: fixture.root, home, keys, dependencies: fixture.readers });
+  assert.equal(again.code, 0, describeRun(again)); assert.match(again.stdout, /already recorded/u);
+  assert.deepEqual(readPrivateApprovals(common, "spec-addendum"), stored, "no mutation: the stored approvals are byte-identical");
+  // A proof that was consumed WITHOUT a stored approval (a failed second step burned it) is a replay, never "recorded".
+  const approvalsDir = join(criticalApprovalStoreRoot(common), "approvals", "spec-addendum");
+  for (const name of readdirSync(approvalsDir)) rmSync(join(approvalsDir, name), { force: true });
+  const burned = runPipelineStateVerb(follow, { dir: fixture.root, home, keys, dependencies: fixture.readers });
+  assert.notEqual(burned.code, 0, describeRun(burned)); assert.match(burned.stderr, /CRITICAL-PROOF-REPLAY/u);
 });
 
 /** An approved, implementing consumer (the production plan writers) whose two calibration tiers carry the same configured command, committed. */

@@ -346,6 +346,8 @@ function withWindowsRightsAsk(result, root, platform, privateStateCause) {
   const ask = {
     kind: "operator-step", name: "windowsPrivateStateRights", path: cause.path,
     summary: cause.nextAction.summary, commands: cause.nextAction.repairPreview.commands,
+    // C68 A4: the cause, the exact command, the consent and the restart as ONE text, relayed to the human in this order before the apply is tried.
+    ...(typeof cause.nextAction.bundledStep === "string" && cause.nextAction.bundledStep !== "" ? { bundledStep: cause.nextAction.bundledStep } : {}),
     guidance: "Show this step together with the other questions of this round. The human runs the one command for their shell in their own terminal; the agent never runs it. Afterwards run the same driver command again; the step disappears once the folder is secure.",
   };
   const extend = (action) => (Array.isArray(action?.pendingAsks) ? { ...action, pendingAsks: [...action.pendingAsks, ask] } : action);
@@ -357,8 +359,21 @@ function withWindowsRightsAsk(result, root, platform, privateStateCause) {
   };
 }
 
+/**
+ * C68 F3: on Windows `git worktree add` fails with "Filename too long" for the 64-hex evidence names unless the repository-local `core.longpaths` is
+ * true (a repository-local setting applies to every worktree). Set after the driver's steps, never inside an apply transaction: the portable seed
+ * records the Git control tree it created and refuses its own rollback when that tree changed. Idempotent; the start preflight reports the value.
+ * Returns whether the key was written; never throws.
+ */
+export function setRepositoryLongPaths({ projectRoot, spawn = spawnSync, exists = actorExistsSync } = {}) {
+  try {
+    if (!exists(join(projectRoot, ".git"))) return false;
+    return spawn("git", ["config", "--local", "core.longpaths", "true"], { cwd: projectRoot, encoding: "utf8", shell: false, windowsHide: true, timeout: 10_000 })?.status === 0;
+  } catch { return false; }
+}
+
 export function driveOnboardingInit(options = {}) {
-  const { exists = actorExistsSync, platform = process.platform, privateStateCause = windowsPrivateStateCause, narrowNewPrivateState = narrowOwnNewPrivateState } = options;
+  const { exists = actorExistsSync, platform = process.platform, privateStateCause = windowsPrivateStateCause, narrowNewPrivateState = narrowOwnNewPrivateState, setLongPaths = setRepositoryLongPaths } = options;
   const hadRepository = options?.rootDir ? exists(join(resolve(options.rootDir), ".git")) : true;
   const hadStateFolder = options?.rootDir ? exists(join(resolve(options.rootDir), "project")) : true;
   const core = driveOnboardingInitCore(options);
@@ -368,6 +383,7 @@ export function driveOnboardingInit(options = {}) {
   if (platform === "win32" && !hadStateFolder && exists(join(root, "project"))) {
     try { narrowNewPrivateState({ projectRoot: root }); } catch { /* the readback below still names the human step */ }
   }
+  if (platform === "win32") { try { setLongPaths({ projectRoot: root }); } catch { /* the preflight reports a missing value */ } }
   const restart = antigravityRestartStop(core, root, hadRepository, exists);
   if (restart !== null) return restart;
   const result = withWindowsRightsAsk(core, root, platform, privateStateCause);

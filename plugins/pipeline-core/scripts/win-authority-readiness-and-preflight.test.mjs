@@ -232,6 +232,30 @@ test("W1: a hook-refresh-required status prints a plain sentence with the runnab
   assert.equal(preflight.pipelineStartPreflightExitCode(result), 2, "the exit code is pinned by the enforcement tests");
 });
 
+// --- C68 F3: core.longpaths is set by the onboarding apply on Windows and reported by the start preflight ----------------------------
+
+test("C68-F3: the preflight reports the repository-local core.longpaths value on Windows only, with the one command that sets it", () => {
+  assert.equal(typeof preflight.observeWindowsLongPaths, "function");
+  const asked = [];
+  const answer = (stdout, status = 0) => (args) => { asked.push(args); return { status, stdout }; };
+  assert.equal(preflight.observeWindowsLongPaths({ platform: "linux", rootDir: "C:\\proj", runGit: answer("true\n") }), null);
+  assert.deepEqual(asked, [], "another platform never asks");
+  const set = preflight.observeWindowsLongPaths({ platform: "win32", rootDir: "C:\\proj", runGit: answer("true\n") });
+  assert.equal(set.status, "set");
+  assert.equal(set.value, "true");
+  assert.equal(set.nextAction, null);
+  assert.deepEqual(asked[0], ["config", "--local", "--get", "core.longpaths"]);
+  const missing = preflight.observeWindowsLongPaths({ platform: "win32", rootDir: "C:\\proj", runGit: answer("", 1) });
+  assert.equal(missing.status, "missing");
+  assert.equal(missing.value, null);
+  assert.match(missing.nextAction, /git config --local core\.longpaths true/u);
+  const off = preflight.observeWindowsLongPaths({ platform: "win32", rootDir: "C:\\proj", runGit: answer("false\n") });
+  assert.equal(off.status, "missing", "a value other than true does not lift the 260 character limit");
+  assert.equal(off.value, "false");
+  const unreadable = preflight.observeWindowsLongPaths({ platform: "win32", rootDir: "C:\\proj", runGit: () => { throw new Error("no git"); } });
+  assert.equal(unreadable.status, "unknown", "a probe that cannot judge is never read as set");
+});
+
 // --- W7: one JSON document on stdout, nothing structured on stderr ---------------------------------------------------------------
 
 test("W7: the process prints one JSON document on stdout and no housekeeping object on stderr; the receipts ride under named keys", () => {

@@ -55,7 +55,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { after } from "node:test";
 
-import { authorizeCriticalActionCommand, authorizeCriticalPushCommand, describeArchitectureInheritedSourcesRequest, keyDirectoryUnsetFinding, outside, parseHumanArgs as parseHumanArgsUnguarded, persistExplicitDirectoryIntoMachinePlane, poHumanApprovalSetupCommand, readPoHumanApprovalAuthority, resolvePoKeyDirectory, runForkDispositionApproval as runForkDispositionApprovalUnguarded, runHumanApproval as runHumanApprovalUnguarded } from "./po-human-approval.mjs";
+import { authorizeCriticalActionCommand, authorizeCriticalPushCommand, criticalScratchArtifactPaths, describeArchitectureInheritedSourcesRequest, keyDirectoryUnsetFinding, outside, parseHumanArgs as parseHumanArgsUnguarded, persistExplicitDirectoryIntoMachinePlane, poHumanApprovalSetupCommand, readPoHumanApprovalAuthority, resolvePoKeyDirectory, runForkDispositionApproval as runForkDispositionApprovalUnguarded, runHumanApproval as runHumanApprovalUnguarded } from "./po-human-approval.mjs";
 import { organizationArchitectureConfigIntentSha256 } from "../lib/organization-architecture-source-store.mjs";
 import { run as runApprovalGate } from "./po-approval-gate.mjs";
 import { canonical, createPoApprovalIntent, PO_APPROVAL_PROOF_SCHEMA, verifyPoApprovalProof } from "../lib/po-approval-proof.mjs";
@@ -7792,5 +7792,41 @@ test("ADR-0117 rotate-trust-anchor: human-only, rotates by current-anchor signat
     cleanup(dirs);
     rmSync(newKeyDir, { recursive: true, force: true });
   }
+});
+
+// ---- C68 D1 (R14 + A17; AC-264 is the closest existing accepted criterion, Spec unchanged): nothing to paste back, and the mirrors of an expired proof are set aside before the next wait ----
+test("C68-D1 A17: every after-signing text and the collected proof say plainly that the PO pastes nothing back", async () => {
+  const { awaitSignatureFields, waitForSignedProof } = await import("../lib/signed-proof-wait.mjs");
+  const fields = awaitSignatureFields({ root: tmpdir(), proofPath: "scratch/x-proof-1.json", signCommand: "node sign-this" });
+  assert.match(fields.poNow, /do not need to report back/u, "the sentence the PO is handed keeps its pinned wording (P2-6)");
+  assert.match(fields.afterSigning, /nothing to paste back/iu, "the agent's own after-signing instruction");
+  assert.equal(fields.reportBackRequired, false);
+  const present = waitForSignedProof({ root: tmpdir(), proof: "scratch/x-proof-1.json", timeoutSeconds: 1, observe: () => ({ state: "present" }) });
+  assert.equal(present.status, "proof-present");
+  assert.equal(present.pasteBack, false, "the collected proof carries the fact");
+  assert.match(present.next, /nothing to paste back/iu);
+});
+
+test("C68-D1 R14: after an expired proof the scratch mirrors of that request are set aside (renamed, never deleted), so the next wait cannot see the old signature; any other refusal leaves them alone", async () => {
+  const { setAsideExpiredMirrors } = await import("./pipeline-state-c34-11.mjs");
+  const { observeProofFile } = await import("../lib/signed-proof-wait.mjs");
+  const repo = mkdtempSync(join(tmpdir(), "c68-d1-expired-"));
+  try {
+    execFileSync("git", ["init", "-q", repo]);
+    mkdirSync(join(repo, "scratch"), { recursive: true });
+    const common = join(repo, ".git");
+    const mirror = criticalScratchArtifactPaths(repo, common, "push");
+    for (const role of ["request", "proof", "authority", "signer"]) writeFileSync(mirror[role], JSON.stringify({ schema: role === "proof" ? "pipeline.po-approval-proof.v1" : "x" }));
+    const proofRelative = `scratch/${basename(mirror.proof)}`;
+    assert.equal(observeProofFile(repo, proofRelative).state, "present", "before: the old signature is there");
+    assert.deepEqual(setAsideExpiredMirrors({ dir: repo, kind: "push", code: "CRITICAL-ACTION-REQUEST-MISMATCH" }), [], "another refusal moves nothing");
+    assert.equal(existsSync(mirror.proof), true);
+    const moved = setAsideExpiredMirrors({ dir: repo, kind: "push", code: "CRITICAL-ACTION-PROOF-EXPIRED" });
+    assert.equal(moved.length, 4, JSON.stringify(moved));
+    for (const role of ["request", "proof", "authority", "signer"]) assert.equal(existsSync(mirror[role]), false, `${role} mirror no longer sits at the fixed name`);
+    for (const path of moved) assert.equal(existsSync(path), true, "set aside, never deleted");
+    assert.equal(observeProofFile(repo, proofRelative).state, "absent", "after: the next wait starts from an empty path");
+    assert.deepEqual(setAsideExpiredMirrors({ dir: repo, kind: "push", code: "CRITICAL-ACTION-PROOF-EXPIRED" }), [], "nothing left to move: idempotent");
+  } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 

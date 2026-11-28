@@ -7,7 +7,6 @@ import { featureIdProblem } from "../lib/feature-id.mjs";
 import { dirname, join, resolve, sep } from "node:path";
 import { DESIGN_REVIEW_OBSERVATION_RUNNERS, isHostObservedDesignReview, parseDesignReviewReceipt } from "../lib/design-review-receipt.mjs";
 import { createDesignApprovalBinding, createDesignApprovalRequest } from "../lib/design-approval-binding.mjs";
-import { criticRunnerFromEnv, probeCriticRoute } from "../lib/critic-route-assurance.mjs";
 import { inspectApprovedDesignDecisionBindings } from "../lib/design-decision-bindings.mjs";
 import { entryGateRepair, renderImplementationEntryGate, runImplementationEntryGate } from "../lib/implementation-entry-gate.mjs";
 import { commandText as proofCommandText, proofWaitCommand } from "../lib/signed-proof-wait.mjs";
@@ -796,11 +795,10 @@ export function handleStateVerb_7(sCtx) {
  * It lives here, not in lib/pipeline-state-plan-approval-core.mjs: that module is in the guard kernel's import closure (GMWKC01), this script is not. Never throws.
  */
 export function criticFallbackAckForPresentation(deps) {
-  try {
-    const { env, criticReceiptPath, criticReceiptReadText } = deps !== null && typeof deps === "object" ? deps : {};
-    const probed = probeCriticRoute({ runner: criticRunnerFromEnv(env ?? process.env), receiptPath: criticReceiptPath, readText: criticReceiptReadText });
-    return probed.criticFallbackAck === null ? {} : { criticFallbackAck: probed.criticFallbackAck };
-  } catch { return {}; }
+  // C68 D1 (PO decision 2026-11-27, docs/adr/draft-two-signatures-at-the-end.md; ADR-0123 Decision 2 retired): the design signature no longer carries a Critic fallback acknowledgement, so no new binding gets the
+  // key. The product-acceptance request names the Critic disposition instead. The early route probe (`probeCriticRoute`, lib/critic-route-assurance.mjs, ADR-0123 Decision 1) stays as a status warning with no signature;
+  // a binding an older run signed still carries and verifies the key (lib/design-approval-binding.mjs). Both presentation builders keep asking this one helper, so a later producer needs no new call site.
+  return {};
 }
 
 export function handleStateVerb_8(sCtx) {

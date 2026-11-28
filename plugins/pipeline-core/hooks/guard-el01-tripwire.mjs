@@ -169,6 +169,7 @@ import {
   NEUTRAL_STATE,
   resolveProjectAuthorityPaths,
 } from "../lib/project-authority.mjs";
+import { DISPATCH_RECORD_BASENAME, EXEMPT_PREFIXES, STAGE0_MAX_FILES, STAGE0_MAX_LINES, isStage0ExemptPath } from "../lib/stage0-commit-footprint.mjs";
 import { writeTargetPath } from "../lib/tool-write-target.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
@@ -176,10 +177,7 @@ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.m
 if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
 
 
-const EXEMPT_PREFIXES = ["docs/", "specs/", "backlog/items/", ".claude/"];
-const STAGE0_MAX_FILES = 3;
-const STAGE0_MAX_LINES = 60;
-const DISPATCH_RECORD_BASENAME = /^dispatch-record(-[^/]*)?\.json$/i;
+// C68 D2: the ADR-0101 exempt-path rule and bound live in lib/stage0-commit-footprint.mjs (the commit-msg hook uses them too).
 const SKIP_DIR = /^(?:\.|node_modules$|coverage$|dist$|build$)/;
 const SHA256 = /^[a-f0-9]{64}$/i;
 const MAX_WALK_ENTRIES = 200000; // defensive cap; see header NOT COVERED
@@ -367,35 +365,6 @@ const evalRelPath = nestedGitRoot
   : relPath;
 const normalizedEvalPath = normalize(evalRelPath);
 const evalBaseName = evalRelPath.split("/").pop() ?? "";
-
-const STAGE0_GOVERNANCE_EXACT_FILES = new Set([
-  "project/resume-hint.json",
-  "project/.resume-hint-input.json",
-  "project/pipeline-state.json",
-  "project/pipeline.yaml",
-  "project/pipeline.json",
-  "project/guard-config.json",
-  "project/guard-audit.jsonl",
-  "project/architecture-decisions.compiled.json",
-]);
-const STAGE0_GOVERNANCE_PREFIXES = [
-  "project/evidence/",
-  "project/architecture-chat-selections/",
-  "project/design-decision-selections/",
-  "project/.onboarding-staging/",
-  "evidence/",
-];
-
-function isStage0ExemptPath(candidateRel, { allowPlainScratch = false } = {}) {
-  const norm = normalize(posix.normalize(String(candidateRel ?? "").replace(/\\/g, "/")));
-  const base = norm.split("/").pop() ?? "";
-  if (!norm || norm === "." || DISPATCH_RECORD_BASENAME.test(base)) return true;
-  if (EXEMPT_PREFIXES.some((prefix) => norm.startsWith(normalize(prefix)))) return true;
-  if (STAGE0_GOVERNANCE_EXACT_FILES.has(norm)) return true;
-  if (STAGE0_GOVERNANCE_PREFIXES.some((prefix) => norm.startsWith(prefix))) return true;
-  if (allowPlainScratch && norm.startsWith("scratch/")) return true;
-  return false;
-}
 
 function estimateIncomingDeltaLines(toolName, toolInput) {
   if (process.env.PIPELINE_APPLY_PATCH_LINES !== undefined) {

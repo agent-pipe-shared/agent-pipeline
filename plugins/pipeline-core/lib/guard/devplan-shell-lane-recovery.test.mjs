@@ -47,6 +47,16 @@ check('currently offered exact read-only rebind planner crosses draft shell lane
   assert.equal(devPlanShellRefusalHit(command, root, deps), null,
     'the exact read-only recovery action must not be blocked as opaque implementation');
 });
+// C68 D2 (A15, AC-239): in the design phase creating a new branch from the current commit writes no file; a start point or a pathspec still reads as a write.
+check('draft shell admits creating a new branch with no start point and still refuses a start point or a pathspec checkout', () => {
+  const deps = dependencies();
+  for (const command of ['git checkout -b feat/new-branch', 'git switch -c feat/new-branch']) {
+    assert.equal(devPlanShellRefusalHit(command, root, deps), null, command);
+  }
+  for (const command of ['git checkout -b feat/new-branch origin/main', 'git checkout feat/x -- src/app.js']) {
+    assert.equal(devPlanShellRefusalHit(command, root, deps)?.verdict, 'block', command);
+  }
+});
 const controls = [
   ['changed executable', { ...action, executable: '/opt/other-node/bin/node' }, observed],
   ['changed argv', { ...action, argv: [...action.argv, '--unexpected'] }, observed],
