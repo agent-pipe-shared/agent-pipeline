@@ -21,6 +21,7 @@ import {
   previewArchitectureBoundaries,
 } from "./architecture-boundary-check.mjs";
 import { extractJsImports } from "./architecture-fitness.mjs";
+import { CONTRACT_BYPASS_BASELINE_PATH, contractBypassBaselineFields } from "../lib/architecture-contract-bypass-ratchet.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./architecture-boundary-check.mjs", import.meta.url));
 const roots = [];
@@ -816,6 +817,59 @@ test("BYP05 the report changes no status, finding, exit code, verdict class or e
   const failing = fixture({ deps: {}, contracts: { lib: ["src/lib/api.mjs"] }, files: bypassFiles(["../lib/internal.mjs"]) });
   assert.equal(exitCodeForBoundaryCheck(measureArchitecture({ rootDir: failing }, bypassSeams)), 1, "a blocking finding still blocks, as before");
   assert.deepEqual(Object.keys(checkArchitectureBoundaries({ rootDir: withContracts })).filter((key) => /contract/iu.test(key)), [], "the blocking check result has no new key");
+});
+
+// C68-D10 step B (AC-239): the per-module ratchet over that report. A recorded count per importing module (architecture/baseline.json) may fall or stay; growth is a blocking finding of the check.
+const ratchetBaseline = (counts) => JSON.stringify({ schema: "pipeline.architecture-baseline.v1", baselineRevision: 1, acceptedViolations: [], ratchetMetrics: { totalAcceptedViolations: 0, cycleCount: 0, boundaryCrossingsCount: 0, ...contractBypassBaselineFields(counts) }, lastEvaluatedAt: "2026-11-27T00:00:00Z" });
+const ratchetFixture = (recordedCounts, imports) => fixture({ contracts: { lib: ["src/lib/api.mjs"] }, files: { ...bypassFiles(imports), ...(recordedCounts === null ? {} : { [CONTRACT_BYPASS_BASELINE_PATH]: ratchetBaseline(recordedCounts) }) } });
+
+test("BYP07 a module whose contract-bypass count grew past the recorded baseline is a blocking finding on the baseline file; an equal or a lower count passes", () => {
+  const grown = checkArchitectureBoundaries({ rootDir: ratchetFixture({ app: 1 }, ["../lib/internal.mjs", "../lib/more.mjs"]) });
+  assert.equal(grown.status, "findings");
+  assert.deepEqual(rules(grown), [["contract-bypass-growth", CONTRACT_BYPASS_BASELINE_PATH, null]]);
+  assert.equal(grown.violations[0].module, "app");
+  assert.match(grown.violations[0].detail, /app.*1.*2/u);
+  assert.equal(exitCodeForBoundaryCheck(grown), 1);
+  for (const imports of [["../lib/internal.mjs"], ["../lib/api.mjs"]]) {
+    const held = checkArchitectureBoundaries({ rootDir: ratchetFixture({ app: 1 }, imports) });
+    assert.equal(held.status, "pass", JSON.stringify(held.violations));
+  }
+});
+
+test("BYP08 no recorded baseline, no check: a project without the recorded counts passes however many imports bypass a contract, and the result has no new key", () => {
+  const root = ratchetFixture(null, ["../lib/internal.mjs", "../lib/more.mjs", "../lib/last.mjs"]);
+  const result = checkArchitectureBoundaries({ rootDir: root });
+  assert.equal(result.status, "pass");
+  assert.deepEqual(Object.keys(result).filter((key) => /contract|ratchet/iu.test(key)), []);
+});
+
+test("BYP09 a hand-edited recorded baseline fails the check as a finding on the baseline file, never a pass", () => {
+  const edited = JSON.parse(ratchetBaseline({ app: 1 }));
+  edited.ratchetMetrics.contractBypassByModule.app = 50; // raised by hand, digest left as recorded
+  const root = fixture({ contracts: { lib: ["src/lib/api.mjs"] }, files: { ...bypassFiles(["../lib/internal.mjs"]), [CONTRACT_BYPASS_BASELINE_PATH]: JSON.stringify(edited) } });
+  const result = checkArchitectureBoundaries({ rootDir: root });
+  assert.equal(result.status, "findings");
+  assert.deepEqual(rules(result), [["contract-bypass-growth", CONTRACT_BYPASS_BASELINE_PATH, null]]);
+  assert.match(result.violations[0].detail, /digest|edited|invalid/iu);
+});
+
+test("BYP10 the sanctioned record route writes the baseline once, refuses to raise it, and the Verify adapter goes red on growth", () => {
+  const root = ratchetFixture(null, ["../lib/internal.mjs"]);
+  writeFileSync(path.join(root, CONTRACT_BYPASS_BASELINE_PATH), JSON.stringify({ schema: "pipeline.architecture-baseline.v1", baselineRevision: 1, acceptedViolations: [], ratchetMetrics: { totalAcceptedViolations: 0, cycleCount: 0, boundaryCrossingsCount: 0 }, lastEvaluatedAt: "2026-11-27T00:00:00Z" }));
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, "--root", root, ...args], { cwd: root, encoding: "utf8" });
+  const record = run("--record-contract-bypass-baseline");
+  assert.equal(record.status, 0, record.stderr + record.stdout);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(root, CONTRACT_BYPASS_BASELINE_PATH), "utf8")).ratchetMetrics.contractBypassByModule, { app: 1 });
+  assert.equal(run().status, 0, "the recorded state passes");
+  writeFileSync(path.join(root, "src/app/main.mjs"), 'import a from "../lib/internal.mjs";\nimport b from "../lib/more.mjs";\n');
+  spawnSync("git", ["add", "-A"], { cwd: root });
+  const bytes = readFileSync(path.join(root, CONTRACT_BYPASS_BASELINE_PATH), "utf8");
+  const refused = run("--record-contract-bypass-baseline");
+  assert.equal(refused.status, 1, "growth is never recorded");
+  assert.match(refused.stderr, /app/u);
+  assert.equal(readFileSync(path.join(root, CONTRACT_BYPASS_BASELINE_PATH), "utf8"), bytes, "a refused record writes nothing");
+  assert.equal(run().status, 1, "the check goes red on growth");
+  assert.equal(run("--record-contract-bypass-baseline", "--write-policy").status, 2, "the record route excludes the other writing modes");
 });
 
 test("BYP06 the text output and the Verify adapter print one summary line, and only when there is something to report", () => {

@@ -36,7 +36,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { planGovernanceScopeDecision, applyGovernanceScopeDecision, observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { dirname, join } from "node:path";
@@ -2573,4 +2573,113 @@ test("CRITIC-CKPT-T3 (g, control): a goldfish-deep Write to plugins/pipeline-cor
   const steps = [{ op: "guard", input: trgDeepCall("Write", { file_path: "plugins/pipeline-core/lib/x.mjs", content: "export {};" }) }];
   const { results } = run({ rootDir: FAKE_ROOT, files: seedSubagentFiles(20), steps });
   assert.equal(results[0].exitCode, 0, `a goldfish-deep source Write at call 1 must stay admitted -- got: ${results[0].stderr.trim().slice(0, 300)}`);
+});
+
+// ---------------------------------------------------------------------------
+// C68 D13 (A5, AC-146 closest criterion): a running browser-verifier writes only the `Report path:` of its briefing, read at call time from the first user row of the child's own
+// transcript; anything but exactly one valid path leaves every write refused. The runner's in-memory file map stands in for the transcript (BV7 uses real files).
+// ---------------------------------------------------------------------------
+const BV_REPORT = "evidence/c68-d13-browser-report.md";
+const BV_PARENT_TRANSCRIPT = "/fake/session/bv-parent.jsonl";
+const BV_CHILD_TRANSCRIPT = "/fake/session/bv-parent/subagents/agent-abc123.jsonl";
+const bvRow = (text) => `${JSON.stringify({ type: "user", message: { role: "user", content: text } })}\n`;
+const bvBriefing = (report = BV_REPORT) => `Dispatch.\n- Report path: ${report}\n- Write scope: ${report}\n`;
+const bvFiles = (transcript) => ({
+  [agentDefPath("browser-verifier")]: "---\nname: browser-verifier\nmodel: sonnet\nmaxTurns: 40\ntools: Read\n---\nbody\n",
+  ...(transcript === null ? {} : { [BV_CHILD_TRANSCRIPT]: transcript }),
+});
+const bvCall = (tool_name, tool_input, agent_type = "pipeline-core:browser-verifier") => ({
+  op: "guard", input: { transcript_path: BV_PARENT_TRANSCRIPT, tool_name, tool_input, agent_id: "abc123", agent_type },
+});
+const bvRun = (transcript, calls) => run({ rootDir: FAKE_ROOT, files: bvFiles(transcript), steps: calls.map(([tool, input, type]) => bvCall(tool, input, type)) }).results;
+const bvRefused = (verdict) => verdict.exitCode === 2 && /DISPATCH-BUDGET-BROWSER-VERIFIER-WRITE-CONFINED/u.test(verdict.stderr);
+
+test("C68-D13 BV1: a browser-verifier Write or Edit of its briefed report path is admitted, by an absolute or a relative spelling", () => {
+  const results = bvRun(bvRow(bvBriefing()), [
+    ["Write", { file_path: `${FAKE_ROOT}/${BV_REPORT}`, content: "r" }],
+    ["Write", { file_path: BV_REPORT, content: "r" }],
+    ["Edit", { file_path: BV_REPORT, old_string: "a", new_string: "b" }],
+  ]);
+  results.forEach((verdict, index) => assert.equal(verdict.exitCode, 0, `call ${index + 1} must be admitted -- got: ${verdict.stderr.trim().slice(0, 300)}`));
+});
+
+test("C68-D13 BV2: a browser-verifier Write, Edit or NotebookEdit of any other path is refused with the typed code", () => {
+  const results = bvRun(bvRow(bvBriefing()), [
+    ["Write", { file_path: "evidence/other-report.md", content: "x" }],
+    ["Write", { file_path: "src/app.js", content: "x" }],
+    ["Edit", { file_path: "plugins/pipeline-core/lib/x.mjs", old_string: "a", new_string: "b" }],
+    ["Write", { file_path: "scratch/dispatch/critic-abc123/critic-notes.md", content: "x" }],
+    ["Write", { file_path: "evidence/dispatch-record-x.json", content: "{}" }],
+    ["Write", { file_path: "evidence/c68-d13-browser-report.md.bak", content: "x" }],
+    ["Write", { file_path: `${FAKE_ROOT}/../${BV_REPORT}`, content: "x" }],
+    ["NotebookEdit", { notebook_path: BV_REPORT, new_source: "x" }],
+  ]);
+  results.forEach((verdict, index) => assert.ok(bvRefused(verdict), `call ${index + 1} must be refused with the typed code -- got: ${verdict.exitCode} ${verdict.stderr.trim().slice(0, 300)}`));
+});
+
+test("C68-D13 BV3: no readable single report path leaves every write refused, the report path included", () => {
+  const writeReport = [["Write", { file_path: BV_REPORT, content: "r" }]];
+  const cases = [
+    ["no child transcript", null],
+    ["no Report path line", bvRow("Dispatch without a report line.\n")],
+    ["two Report path lines", bvRow(`${bvBriefing()}- Report path: evidence/second.md\n`)],
+    ["a report path outside evidence/", bvRow(bvBriefing("src/report.md"))],
+    ["a report path with a .. segment", bvRow(bvBriefing("evidence/../src/report.md"))],
+    ["a corrupt first row", "{not json\n"],
+    ["no user row", `${JSON.stringify({ type: "assistant", message: { role: "assistant", content: bvBriefing() } })}\n`],
+  ];
+  for (const [label, transcript] of cases) {
+    const [verdict] = bvRun(transcript, writeReport);
+    assert.ok(bvRefused(verdict), `${label}: the report write must be refused -- got: ${verdict.exitCode} ${verdict.stderr.trim().slice(0, 300)}`);
+  }
+});
+
+test("C68-D13 BV4: only the FIRST user row is the briefing, and a content-block briefing reads like a string one", () => {
+  const blocks = `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text: bvBriefing() }] } })}\n`;
+  const later = `${bvRow("Dispatch without a path.\n")}${bvRow(bvBriefing())}`;
+  const [fromBlocks] = bvRun(blocks, [["Write", { file_path: BV_REPORT, content: "r" }]]);
+  assert.equal(fromBlocks.exitCode, 0, `a text-block briefing resolves the report path -- got: ${fromBlocks.stderr.trim().slice(0, 300)}`);
+  const [fromLater] = bvRun(later, [["Write", { file_path: BV_REPORT, content: "r" }]]);
+  assert.ok(bvRefused(fromLater), "a later user row never supplies the report path");
+});
+
+test("C68-D13 BV6: a Write naming the browser-verifier type with no usable agent id is refused (not recorded as unresolved and admitted); a read of it is admitted", () => {
+  const withoutId = (tool_name, tool_input) => ({ op: "guard", input: { transcript_path: BV_PARENT_TRANSCRIPT, tool_name, tool_input, agent_type: "pipeline-core:browser-verifier" } });
+  const { results } = run({ rootDir: FAKE_ROOT, files: bvFiles(bvRow(bvBriefing())), steps: [withoutId("Write", { file_path: BV_REPORT, content: "r" }), withoutId("Read", { file_path: "/x" })] });
+  assert.ok(bvRefused(results[0]), `the write must be refused -- got: ${results[0].exitCode} ${results[0].stderr.trim().slice(0, 300)}`);
+  assert.equal(results[1].exitCode, 0, `a read stays admitted -- got: ${results[1].stderr.trim().slice(0, 300)}`);
+});
+
+// The runner above injects its file reads. The hook itself reads the child transcript from disk, bounded to a PREFIX: the report is the role's LAST act, when its transcript is largest.
+test("C68-D13 BV7: from disk, the briefing is read from a bounded prefix, so a transcript far larger than the bound still admits the report write; a link, an oversized first row and a missing file refuse everything", async () => {
+  const { writesOutsideBrowserVerifierReport, readTranscriptPrefixRows } = await import("../lib/guard-dispatch-budget-part-1.mjs");
+  const root = activeGovernanceRoot("bv7");
+  try {
+    const session = join(root, "session");
+    mkdirSync(join(session, "parent", "subagents"), { recursive: true });
+    const identity = { agentId: "abc123", agentType: "pipeline-core:browser-verifier" };
+    const child = join(session, "parent", "subagents", "agent-abc123.jsonl");
+    const input = (path = BV_REPORT) => ({ transcript_path: join(session, "parent.jsonl"), tool_name: "Write", tool_input: { file_path: path, content: "r" } });
+    const filler = `${JSON.stringify({ type: "assistant", message: { role: "assistant", content: "x".repeat(8192) } })}\n`.repeat(640);
+    writeFileSync(child, bvRow(bvBriefing()) + filler);
+    assert.ok(readFileSync(child).length > 5 * 1024 * 1024, "the fixture is well beyond the prefix bound");
+    assert.equal(writesOutsideBrowserVerifierReport(input(), root, identity), false, "the report write is admitted from a 5 MiB transcript");
+    assert.equal(writesOutsideBrowserVerifierReport(input("evidence/other.md"), root, identity), true, "any other path is refused");
+    assert.equal(writesOutsideBrowserVerifierReport(input(), root, { ...identity, agentId: "zzz" }), true, "no transcript of that agent: refused");
+    const real = join(session, "real.jsonl"); writeFileSync(real, bvRow(bvBriefing()));
+    rmSync(child); symlinkSync(real, child);
+    assert.equal(writesOutsideBrowserVerifierReport(input(), root, identity), true, "a symlinked transcript is refused");
+    rmSync(child); writeFileSync(child, `${JSON.stringify({ type: "user", message: { role: "user", content: "x".repeat(1100 * 1024) } })}\n${bvRow(bvBriefing())}`);
+    assert.equal(writesOutsideBrowserVerifierReport(input(), root, identity), true, "a first row larger than the prefix is cut: unresolvable, so refused");
+    assert.deepEqual(readTranscriptPrefixRows(join(session, "missing.jsonl")), null);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C68-D13 BV5: the confinement is the browser-verifier's alone; a read stays admitted and a goldfish-deep Write is not judged by it", () => {
+  const results = bvRun(bvRow(bvBriefing()), [
+    ["Read", { file_path: "/x" }],
+    ["Write", { file_path: "src/app.js", content: "x" }, "pipeline-core:goldfish-deep"],
+  ]);
+  assert.equal(results[0].exitCode, 0, `a browser-verifier read stays admitted -- got: ${results[0].stderr.trim().slice(0, 300)}`);
+  assert.doesNotMatch(results[1].stderr, /BROWSER-VERIFIER-WRITE-CONFINED/u, "a goldfish-deep write is not a browser-verifier write");
 });

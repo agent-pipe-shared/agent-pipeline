@@ -20,7 +20,7 @@ import { allowContextStdout, checkpointNoticeText, criticRepairCode, criticRepai
 import { CLOSING_ALLOWANCE, DENIAL_CODE, INVALID_INPUT_CODE, SAFETY_MARGIN, appendGrant, decideDispatchBudgetCall, dispatchCheckpointDecision, dispatchGrantHeadroom, dispatchWorkingCap, isValidGrantAgentId, validateGrantRecord } from "../lib/dispatch-budget-core.mjs";
 import { dispatchBudgetCallerIdentity, launchActivate, launchCanonical, launchDirectoryIdentity, launchError, launchExact, launchFailure, launchHash, launchLockAbsent, launchOwners, launchPhysical, launchRead, launchSame, launchSnapshot, launchSync, readOwnedDispatchBudgetLaunchObservation, resolveGitCommonDir, resolveParentDispatchToolUseId } from "../lib/guard-dispatch-budget-core.mjs";
 import { createGovernanceScopeController, observeGovernanceScope } from "../lib/governance-scope.mjs";
-import { COMMIT_FLOW_PRODUCER_SCRIPT, DISPATCH_RECORD_PATTERN, DISPATCH_RECORD_WRITER_SCRIPT, NATIVE_HOST_COMMIT_MODE, WRITE_TOOLS, blocked, comparableScriptPath, counterLockTimeoutBlocked, counterPath, criticNotesNotice, criticWriteConfined, grantNoticeContext, grantPath, grantRefused, invalidBudgetInputBlocked, isCommitFlowProducerCommand, isCriticAgentType, isNativeHostMode, isOwnedCriticNotesTarget, isSingleGitClosingCommand, loadCounter, modelExceptionRefused, parseClosingWriterCommand, physicalClosingWriterDirectory, prepareOwnedCriticNotesDirectory, readClosingWriterRequest, readGrantedCalls, releaseDispatchBudgetCounterLock, saveCounter, touchesGrantStore, touchesModelExceptionStore, verdict, writesOutsideCriticNotes } from "../lib/guard-dispatch-budget-part-1.mjs";
+import { COMMIT_FLOW_PRODUCER_SCRIPT, DISPATCH_RECORD_PATTERN, DISPATCH_RECORD_WRITER_SCRIPT, NATIVE_HOST_COMMIT_MODE, WRITE_TOOLS, blocked, browserVerifierWriteConfined, comparableScriptPath, counterLockTimeoutBlocked, counterPath, criticNotesNotice, criticWriteConfined, grantNoticeContext, grantPath, grantRefused, invalidBudgetInputBlocked, isBrowserVerifierAgentType, isCommitFlowProducerCommand, isCriticAgentType, isNativeHostMode, isOwnedCriticNotesTarget, isSingleGitClosingCommand, loadCounter, modelExceptionRefused, parseClosingWriterCommand, physicalClosingWriterDirectory, prepareOwnedCriticNotesDirectory, readClosingWriterRequest, readGrantedCalls, releaseDispatchBudgetCounterLock, saveCounter, touchesGrantStore, touchesModelExceptionStore, verdict, writesOutsideBrowserVerifierReport, writesOutsideCriticNotes } from "../lib/guard-dispatch-budget-part-1.mjs";
 import { acquireDispatchBudgetCounterLock } from "../lib/guard-dispatch-budget-part-2.mjs";
 
 export { COUNTER_LOCK_TIMEOUT_CODE, CRITIC_WRITE_CONFINED_CODE, GRANT_REFUSAL_CODE, MODEL_EXCEPTION_REFUSAL_CODE, criticNotesNotice, releaseDispatchBudgetCounterLock } from "../lib/guard-dispatch-budget-part-1.mjs";
@@ -598,6 +598,11 @@ export function evaluateDispatchBudgetGuard(input, options = {}) {
     return modelExceptionRefused({ agentId: identity.agentId ?? "unresolved", agentType: identity.agentType ?? "unresolved" });
   }
 
+  // C68 D13 (A5): a write that names the browser-verifier type but carries no usable agent id cannot be tied to a briefing, so it is refused before the fail-open branches below.
+  if ((identity.kind === "unresolved" || identity.kind === "invalid-identity") && isBrowserVerifierAgentType(input?.agent_type) && WRITE_TOOLS.includes(String(input?.tool_name ?? ""))) {
+    return browserVerifierWriteConfined({ agentId: identity.agentId ?? "unresolved", agentType: input.agent_type });
+  }
+
   if (identity.kind === "unresolved") {
     recordUnresolved(commonDir, {
       ...identity, branch: "unresolved-identity", root: rootDir, commonDir, transcriptPath: rawTranscriptPath, sessionId: input?.session_id, at: nowFn(),
@@ -653,6 +658,11 @@ export function evaluateDispatchBudgetGuard(input, options = {}) {
       ...identity, branch: "invalid-identity", root: rootDir, commonDir, transcriptPath: rawTranscriptPath, at: nowFn(),
     }, options);
     return verdict(0);
+  }
+
+  // C68 D13 (A5): a running browser-verifier writes only the Report path of its briefing. Ahead of the budget on purpose: the confinement does not depend on a resolvable turn limit.
+  if (isBrowserVerifierAgentType(identity.agentType) && writesOutsideBrowserVerifierReport(input, rootDir, identity, options)) {
+    return browserVerifierWriteConfined({ agentId: identity.agentId, agentType: identity.agentType });
   }
 
   const maxTurns = (options.resolveMaxTurnsFn ?? resolveMaxTurns)(identity.agentType, rootDir, options);

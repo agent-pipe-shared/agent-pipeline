@@ -19,6 +19,7 @@ import { restoreAdvice } from "../lib/authority-restore.mjs";
 import { featurePackageReadRelative, parseFeaturePackageReadFlags, psFacadeOps, readStateRaw, refuseFeaturePackageRead, writeRebindFile } from "./pipeline-state-c34-1.mjs";
 import { sameJson } from "./pipeline-state-c34-2.mjs";
 import { DRAFT_PLAN_PROFILES, canonicalIso, committedGlobalChatHumanApproval, inspectSelectedPlanProfile, rebindMarker, resolvePoRebindRunner, validProfileChangeBinding, validProfileChangeReason } from "./pipeline-state-c34-5.mjs";
+import { isDraftAuthority } from "./pipeline-state-c34-6.mjs";
 import { PO_ACK_PLAN_SCHEMA } from "./pipeline-state-c34-7.mjs";
 import { PO_ACK_APPLY_CONFIRMATION_TOKEN, PO_ACK_APPLY_SCHEMA, PO_DECISION_SELECTION_SCHEMA, PO_REBIND_LOCK_TOKEN, PO_REBIND_TXN_SCHEMA, continuityRefusal, rebindTransactionPath, replaceRebindMarker, validCurrentPoProfile } from "./pipeline-state-c34-8.mjs";
 import { FEATURE_PACKAGE_REBIND_MUTABLE_FLAGS, FEATURE_PACKAGE_REBIND_MUTABLE_SCHEMA, appendAcknowledgementMarker, buildPoAuthorityDecisionPlan, buildPoAuthorityRebindPlan, clearRebindTransaction, describeFailedPostimagePredicates, eligibleAcknowledgeContinuity, parsePoAcknowledgeFlags, parsePoDecisionApply, parsePoDecisionSelection, parsePoRebindApply, publishRebindTransaction, recoverRebindTransaction, restoreRebindFile } from "./pipeline-state-c34-9.mjs";
@@ -84,7 +85,9 @@ function buildPoAuthorityAcknowledgePlan(dir, deps, existing, plannedAt = deps.n
   if (!changingProfile && acknowledgementMarkers.length === 1 && !acknowledgedStaleSpec) {
     return { ok: false, code: "PO-ACK-ALREADY-ACKNOWLEDGED" };
   }
-  const continuity = eligibleAcknowledgeContinuity(state, prd, spec, changingProfile ? false : reopenedApprovedDraft);
+  // C68 D12: a profile change on a recorded invalidation (reopenedApprovedDraft, the c34-10:59-67 predicate) is eligible although the PRD was edited after
+  // `reopen-design` (the continuity still binds the invalidated submission) or the authority is a draft; every other eligibility condition is unchanged.
+  const continuity = eligibleAcknowledgeContinuity(state, prd, spec, reopenedApprovedDraft, changingProfile && reopenedApprovedDraft);
   if (continuity === null) return continuityRefusal("PO-ACK-CONTINUITY", state);
   if (changingProfile && (continuity.authority.result !== null || continuity.acknowledgedFinal !== null
     || continuity.recovery !== null || (marker !== null && marker.digest !== spec.sha256))) {
@@ -127,8 +130,10 @@ function buildPoAuthorityAcknowledgePlan(dir, deps, existing, plannedAt = deps.n
   if (!canonicalIso(plannedAt)) return { ok: false, code: "PO-ACK-TIMESTAMP" };
   const nextContinuity = structuredClone(continuity);
   nextContinuity.revision += 1;
-  nextContinuity.authority.prd.sha256 = nextPrdSha256;
-  nextContinuity.authority.spec.sha256 = spec.sha256;
+  if (!isDraftAuthority(nextContinuity)) { // a draft authority binds no PRD or Spec digest before the seal
+    nextContinuity.authority.prd.sha256 = nextPrdSha256;
+    nextContinuity.authority.spec.sha256 = spec.sha256;
+  }
   if (!validateContinuityState(nextContinuity, state.activeFeature.id).ok) return { ok: false, code: "PO-ACK-CONTINUITY" };
   let profileChange = null;
   let reopened = null;
@@ -142,7 +147,7 @@ function buildPoAuthorityAcknowledgePlan(dir, deps, existing, plannedAt = deps.n
       prd: { path: prd.path, sha256: prd.sha256 }, spec: { path: spec.path, sha256: spec.sha256 },
     };
     if (!validProfileChangeBinding(profileChange)) return { ok: false, code: "PO-ACK-PROFILE-BINDING" };
-    if (state.planSubmission !== undefined || state.planApproval !== undefined) {
+    if (!reopenedApprovedDraft && (state.planSubmission !== undefined || state.planApproval !== undefined)) { // an already reopened draft is not reopened a second time
       reopened = reopenPlanDesign({ state, expectedStateSha256: sha256CanonicalJson(state), by, at: plannedAt });
       if (!reopened.ok) return reopened;
     }

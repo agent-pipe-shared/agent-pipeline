@@ -93,6 +93,7 @@ publicContracts:
   - plugins/pipeline-core/lib/design-decision-bindings.mjs
   - plugins/pipeline-core/lib/correction-module-scope.mjs
   - plugins/pipeline-core/lib/runner-switch.mjs
+  - plugins/pipeline-core/lib/architecture-contract-bypass-ratchet.mjs
 allowedDependencies: []
 authorityEffects:
   - read-write-workspace

@@ -172,8 +172,12 @@ export function escapeMarkdownCell(value) {
     .replace(/\n/gu, "&#10;");
 }
 
-function sourceLink(path) {
-  return `[\`${path}\`](../${path})`;
+const PLUGIN_SOURCE_PREFIX = "plugins/pipeline-core/";
+
+// C68-D10 (reader review finding 60, course decision 2026-11-27 decision 1): a consumer project has no `plugins/pipeline-core/` folder, so a repository link to a hook or
+// manifest file would not resolve for the page's reader. A plugin file is named as code text relative to the root of the installed plugin instead.
+function installedPluginPath(path) {
+  return `\`<plugin root>/${path.startsWith(PLUGIN_SOURCE_PREFIX) ? path.slice(PLUGIN_SOURCE_PREFIX.length) : path}\``;
 }
 
 function commandCell(row) {
@@ -226,8 +230,10 @@ export function renderEnforcementDocument({ rootDir = REPO_ROOT } = {}) {
   put("separate from the derived rows because the manifests describe invocation, while the");
   put("adapter source explains behavior.");
   put();
-  put(`- **Direct hooks and native bridges.** Claude Code registers direct hook commands in ${sourceLink(MANIFEST_PATHS["Claude Code"])}. Codex and Antigravity register their own native bridge/wrapper commands in ${sourceLink(MANIFEST_PATHS.Codex)} and ${sourceLink(MANIFEST_PATHS.Antigravity)}; neither registration imports Claude Code coverage into another runner.`);
-  put("- **Advisory slicing.** The slicing adapters are expressly advisory: [Codex](../plugins/pipeline-core/hooks/codex-slicing-hint.mjs), [Antigravity](../plugins/pipeline-core/hooks/antigravity-slicing-hint.mjs), and [the Claude Code slicing hook](../plugins/pipeline-core/hooks/guard-slicing.mjs). Their registrations therefore do not establish a blocking rail. The table does not classify any other registered command as blocking.");
+  put("Plugin file paths on this page are code text relative to `<plugin root>`, the root folder of the installed `pipeline-core` plugin; they are not links, because a project that installed the plugin does not hold the plugin's source repository.");
+  put();
+  put(`- **Direct hooks and native bridges.** Claude Code registers direct hook commands in ${installedPluginPath(MANIFEST_PATHS["Claude Code"])}. Codex and Antigravity register their own native bridge/wrapper commands in ${installedPluginPath(MANIFEST_PATHS.Codex)} and ${installedPluginPath(MANIFEST_PATHS.Antigravity)}; neither registration imports Claude Code coverage into another runner.`);
+  put(`- **Advisory slicing.** The slicing adapters are expressly advisory: Codex (${installedPluginPath("plugins/pipeline-core/hooks/codex-slicing-hint.mjs")}), Antigravity (${installedPluginPath("plugins/pipeline-core/hooks/antigravity-slicing-hint.mjs")}), and the Claude Code slicing hook (${installedPluginPath("plugins/pipeline-core/hooks/guard-slicing.mjs")}). Their registrations therefore do not establish a blocking rail. The table does not classify any other registered command as blocking.`);
   put("- **Missing or unavailable native coverage.** A missing row means only that the installed release manifest has no matching registration. It does not prove a provider lacks a hook API, that an adapter is absent elsewhere, or that a local installed plugin has the same bytes. Confirm installed delivery and candidate-specific behavior separately.");
   put();
   put("## Source hashes");
@@ -236,7 +242,7 @@ export function renderEnforcementDocument({ rootDir = REPO_ROOT } = {}) {
   put();
   put("| Runner | Manifest | SHA-256 |");
   put("| --- | --- | --- |");
-  for (const source of sources) put(`| ${escapeMarkdownCell(source.runner)} | ${sourceLink(source.path)} | \`${source.sha256}\` |`);
+  for (const source of sources) put(`| ${escapeMarkdownCell(source.runner)} | ${installedPluginPath(source.path)} | \`${source.sha256}\` |`);
   return `${lines.join("\n")}\n`;
 }
 

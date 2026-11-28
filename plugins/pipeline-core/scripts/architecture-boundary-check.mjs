@@ -28,7 +28,10 @@
  * later edit is a gate-protected change (GS-16, ADR-0096), and nothing about it ever stops a close
  * for age.
  *
- * Usage: node architecture-boundary-check.mjs [--root <dir>] [--json] [--write-policy | --preview-prd <repo-relative PRD path>]
+ * C68-D10 (AC-239): `contract-bypass-growth` is the per-module ratchet over the contract-bypass report (lib/architecture-contract-bypass-ratchet.mjs): the counts recorded in
+ * `architecture/baseline.json` may fall, never grow; `--record-contract-bypass-baseline` is the one route that writes them and it refuses to raise a count.
+ *
+ * Usage: node architecture-boundary-check.mjs [--root <dir>] [--json] [--write-policy | --record-contract-bypass-baseline | --preview-prd <repo-relative PRD path>]
  * `--preview-prd` (read-only, no signature) checks the tree against the PROPOSED design of a PRD before the PO signs it.
  * Exit: 0 pass or not-applicable, 1 findings or an invalid map/policy, 2 unavailable or usage.
  */
@@ -42,12 +45,13 @@ import { evaluateSizeBudgets, extractJsImports, loadFitnessModel } from "./archi
 import { CONSUMER_VERIFY_ADAPTER_PATH } from "../lib/consumer-verify.mjs";
 import { architectureVerdictLabel } from "../lib/architecture-verdict-label.mjs";
 import { readPrdModules } from "../lib/module-dispatch-scope.mjs";
+import { CONTRACT_BYPASS_BASELINE_PATH, evaluateContractBypassRatchet, readContractBypassBaseline, recordContractBypassBaseline } from "../lib/architecture-contract-bypass-ratchet.mjs";
 
 export const BOUNDARY_CHECK_SCHEMA = "pipeline.architecture-boundary-check.v1";
 export const BOUNDARY_POLICY_SCHEMA = "pipeline.architecture-boundary-policy.v1";
 export const BOUNDARY_POLICY_PATH = "architecture/boundary-policy.json";
 export const DEFAULT_LINE_BOUND = 1000;
-export const BOUNDARY_RULES = Object.freeze(["unowned-path", "ambiguous-ownership", "forbidden-dependency", "over-line-bound"]);
+export const BOUNDARY_RULES = Object.freeze(["unowned-path", "ambiguous-ownership", "forbidden-dependency", "over-line-bound", "contract-bypass-growth"]);
 /** What a pass of this check does and does not say (Codex greenfield report): a green verdict must not read as "every dependency was seen". */
 export const BOUNDARY_COVERAGE = "Checked: file ownership, file length, relative imports written in JavaScript or TypeScript files, and the local <script src> of HTML files that belong to a module. Not seen: runtime or browser globals, CSS references, scripts an inline script loads, bundler output, imports in other languages, import paths built at runtime, and whether code honours a module's contract.";
 export const DEFAULT_SOURCE_EXTENSIONS = Object.freeze([
@@ -709,6 +713,17 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
     }
     violations.push({ ...violation, detail: `${violation.detail}; fix it, or accept it in ${BOUNDARY_POLICY_PATH} exceptions with a reason` });
   }
+  // C68-D10 step B (AC-239): the per-module ratchet over the contract-bypass report below. A project that recorded no baseline is not checked; growth, or a baseline edited by hand, is a finding on the baseline file
+  // and no policy exception covers it (a ratchet lowers by the record route, it is never excepted).
+  const bypassBaseline = readContractBypassBaseline(root);
+  if (bypassBaseline.status !== "not-recorded") {
+    const ratchet = evaluateContractBypassRatchet(contractBypassReport({ listed, modules: bundle.modules, reaches }), bypassBaseline);
+    for (const row of ratchet.growth) {
+      violations.push({ file: CONTRACT_BYPASS_BASELINE_PATH, module: row.module, rule: "contract-bypass-growth",
+        detail: `module ${row.module} grew from its recorded ${row.recorded} to ${row.current} import(s) past the public contracts of an allowed dependency; import the contract file, or add the file to the dependency's publicContracts, rather than raise the ratchet` });
+    }
+    for (const error of ratchet.errors ?? []) violations.push({ file: CONTRACT_BYPASS_BASELINE_PATH, module: null, rule: "contract-bypass-growth", detail: error });
+  }
   // An exception no violation used any more (fixed, removed, or now under the bound) can be dropped; never a failure.
   const staleExceptions = policy.exceptions
     .filter((entry) => !used.has(exceptionKey(entry.rule, entry.path, entry.target ?? null)))
@@ -861,15 +876,26 @@ function runCli(argv) {
   let json = false;
   let writePolicy = false;
   let previewPrd = null;
+  let recordBypass = false;
   for (let index = 0; index < argv.length; index += 1) {
     if (argv[index] === "--root" && argv[index + 1]) rootDir = argv[++index];
     else if (argv[index] === "--json") json = true;
     else if (argv[index] === "--write-policy") writePolicy = true;
+    else if (argv[index] === "--record-contract-bypass-baseline") recordBypass = true;
     else if (argv[index] === "--preview-prd" && argv[index + 1]) previewPrd = argv[++index];
     else {
-      process.stderr.write("usage: architecture-boundary-check.mjs [--root <dir>] [--json] [--write-policy | --preview-prd <repo-relative PRD path>]\n");
+      process.stderr.write("usage: architecture-boundary-check.mjs [--root <dir>] [--json] [--write-policy | --record-contract-bypass-baseline | --preview-prd <repo-relative PRD path>]\n");
       return 2;
     }
+  }
+  if (recordBypass) {
+    if (writePolicy || previewPrd !== null) { process.stderr.write("--record-contract-bypass-baseline writes only the contract-bypass baseline and excludes --write-policy and --preview-prd\n"); return 2; }
+    const observed = checkArchitectureBoundaries({ rootDir });
+    if (!observed._measured) { process.stderr.write(`no baseline recorded: the check is ${observed.status}\n`); return exitCodeForBoundaryCheck(observed) || 1; }
+    const recorded = recordContractBypassBaseline(path.resolve(rootDir), contractBypassReport(observed._measured));
+    if (!recorded.ok) { process.stderr.write(`no baseline recorded: ${recorded.reason}\n`); return 1; }
+    process.stdout.write(`${recorded.status === "written" ? "recorded" : "kept"} ${CONTRACT_BYPASS_BASELINE_PATH} contract-bypass counts: ${JSON.stringify(recorded.counts)}\n`);
+    return 0;
   }
   if (previewPrd !== null) {
     if (writePolicy) { process.stderr.write("--preview-prd writes nothing and excludes --write-policy\n"); return 2; }

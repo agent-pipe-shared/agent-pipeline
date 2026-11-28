@@ -14,6 +14,8 @@ import {
   realpathSync,
   readFileSync,
   rmSync,
+  statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -28,6 +30,7 @@ import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
 // AC-175C: reached through a namespace so only the handoff cases fail on code without the helpers.
 import * as exportLib from "../lib/current-session-artifact-export.mjs";
 import { prepareAntigravityNativeDispatch } from "../lib/antigravity-native-dispatch-coordinator.mjs";
+import { evaluateNativeChildCall, nativeBrowserVerifierWriteRefusal } from "../lib/agy-native-goldfish.mjs";
 import { ROLE_DISPATCH_REQUEST_SCHEMA } from "../lib/role-dispatch-preflight.mjs";
 import { consumeRuntimeReadback, issueLaunchTicket, readRestartBarrier, sha256 } from "../lib/codex-onboarding-runtime.mjs";
 import { statePath as pipelineStatePath } from "../scripts/pipeline-state.mjs";
@@ -348,6 +351,129 @@ function decision(result) {
     assert.fail(`guard produced unparseable decision output: ${trimmed}\n${error.message}`);
   }
 }
+
+// C68 D13 (A5, per-call half; AC-146 closest criterion): a browser-verifier child writes only the `Report path:` its Prompt named. The descriptor the host wrote
+// binds the child to its parent and names its typeName; the Prompt is read from the child's own brain transcript (first USER_INPUT row; that the host records it so is
+// NOT measured, see lib/agy-native-goldfish.mjs). Placed ahead of the fixtures below on purpose: they need none of the heavy lifecycle fixture.
+const D13_REPORT = "evidence/d13-browser-report.md";
+const d13Prompt = (extra = "") => `Browser check of the built product. Paths only.\n- Report path: ${D13_REPORT}\n- Write scope: ${D13_REPORT}\n${extra}`;
+function d13Child({ typeName = "browser-verifier", prompt = d13Prompt(), transcript = true } = {}) {
+  const brain = mkdtempSync(join(tmpdir(), "agy-d13-brain-"));
+  const parent = "d13-parent", child = "d13-child";
+  mkdirSync(join(brain, parent, ".system_generated", "subagents"), { recursive: true });
+  writeFileSync(join(brain, parent, ".system_generated", "subagents", `${child}.json`), JSON.stringify({
+    conversationId: child, subagentDescriptor: { typeName, role: "Browser Verifier" }, state: "SUBAGENT_STATE_ALIVE", spawnStepIndex: 4,
+  }));
+  if (transcript) {
+    mkdirSync(join(brain, child, ".system_generated", "logs"), { recursive: true });
+    writeFileSync(join(brain, child, ".system_generated", "logs", "transcript.jsonl"), `${JSON.stringify({ type: "USER_INPUT", step_index: 0, created_at: "2026-11-27T00:00:00Z", content: prompt })}\n`);
+  }
+  return { brain, child, input: { conversationId: child, artifactDirectoryPath: join(brain, child) } };
+}
+function d13Refusal(setup, root, toolName, filePath) {
+  const { input } = setup;
+  const bound = evaluateNativeChildCall(input);
+  assert.equal(bound.ok, true, JSON.stringify(bound));
+  return nativeBrowserVerifierWriteRefusal({ ...input, workspacePaths: [root] }, bound.attributed, { toolName, filePath, root });
+}
+const D13_CODE = /AGY-NATIVE-BROWSER-VERIFIER-WRITE-CONFINED/u;
+function d13With(options, body) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "agy-d13-root-"))), setup = d13Child(options);
+  try { body(root, setup); } finally { rmSync(root, { recursive: true, force: true }); rmSync(setup.brain, { recursive: true, force: true }); }
+}
+check("D13: a browser-verifier child's Write or Edit of its briefed report path is admitted, relative or absolute", () => d13With({}, (root, setup) => {
+  for (const [tool, path] of [["Write", D13_REPORT], ["Write", join(root, D13_REPORT)], ["Edit", D13_REPORT]]) assert.equal(d13Refusal(setup, root, tool, path), null, `${tool} ${path} must be admitted`);
+}));
+check("D13: a browser-verifier child's Write or Edit of any other path is refused with the typed code", () => d13With({}, (root, setup) => {
+  for (const [tool, path] of [["Write", "evidence/other.md"], ["Write", "src/app.js"], ["Edit", "plugins/pipeline-core/lib/x.mjs"], ["Write", `${D13_REPORT}.bak`], ["Write", join(root, "..", D13_REPORT)], ["Write", "evidence/../src/x.js"], ["Write", ""]]) {
+    assert.match(d13Refusal(setup, root, tool, path) ?? "", D13_CODE, `${tool} ${path} must be refused`);
+  }
+}));
+check("D13: a report path reached through a link that leaves the workspace is refused", () => d13With({}, (root, setup) => {
+  if (process.platform === "win32") return;
+  const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), "agy-d13-elsewhere-")));
+  try { symlinkSync(elsewhere, join(root, "evidence")); assert.match(d13Refusal(setup, root, "Write", D13_REPORT) ?? "", D13_CODE); } finally { rmSync(elsewhere, { recursive: true, force: true }); }
+}));
+check("D13: no readable single report path leaves every write of the child refused, the report path included", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "agy-d13-root-")));
+  try {
+    for (const [label, options] of [["no transcript", { transcript: false }], ["no Report path line", { prompt: "Browser check.\n" }], ["two Report path lines", { prompt: d13Prompt("- Report path: evidence/second.md\n") }], ["a report path outside evidence/", { prompt: "- Report path: src/report.md\n" }]]) {
+      const setup = d13Child(options);
+      try { assert.match(d13Refusal(setup, root, "Write", D13_REPORT) ?? "", /AGY-NATIVE-BROWSER-VERIFIER-WRITE-CONFINED/u, label); }
+      finally { rmSync(setup.brain, { recursive: true, force: true }); }
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+check("D13: the confinement is the browser-verifier's alone: a read, a goldfish-deep child and a non-child are not judged by it", () => d13With({}, (root, verifier) => {
+  assert.equal(d13Refusal(verifier, root, "Read", "src/app.js"), null, "a read is not a write");
+  assert.equal(nativeBrowserVerifierWriteRefusal({ conversationId: "x" }, null, { toolName: "Write", filePath: "src/app.js", root }), null, "a call that is no child's is not judged here");
+  d13With({ typeName: "goldfish-deep" }, (deepRoot, deep) => assert.equal(d13Refusal(deep, deepRoot, "Write", "src/app.js"), null, "another role is not judged here"));
+}));
+check("D13: the briefing is read from a bounded prefix: a transcript far beyond the bound still admits the report; a linked transcript refuses everything", () => d13With({}, (root, setup) => {
+  if (process.platform === "win32") return;
+  const transcript = join(setup.brain, setup.child, ".system_generated", "logs", "transcript.jsonl");
+  const first = readFileSync(transcript, "utf8");
+  writeFileSync(transcript, first + `${JSON.stringify({ type: "PLANNER_RESPONSE", step_index: 1, content: "x".repeat(8192) })}\n`.repeat(640));
+  assert.ok(statSync(transcript).size > 5 * 1024 * 1024, "the fixture is well beyond the prefix bound");
+  assert.equal(d13Refusal(setup, root, "Write", D13_REPORT), null, "the report write is admitted from a 5 MiB transcript");
+  assert.match(d13Refusal(setup, root, "Write", "src/app.js") ?? "", D13_CODE);
+  const real = join(setup.brain, "real-transcript.jsonl"); writeFileSync(real, first);
+  rmSync(transcript); symlinkSync(real, transcript);
+  assert.match(d13Refusal(setup, root, "Write", D13_REPORT) ?? "", D13_CODE, "a symlinked transcript is refused");
+}));
+check("D13 F2: the real hook, called by a governed goldfish child, leaves its decision unchanged, reports an unbound child cheaply, and records the worktree once exactly one dispatch is armed", () => {
+  const root = nativeFixture();
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "agy-d13-wt-")));
+  const worktree = join(base, "child-worktree");
+  execFileSync("git", ["worktree", "add", "-q", "-b", "d13-child-branch", worktree], { cwd: root });
+  const { brain, child, input: childInput } = d13Child({ typeName: "goldfish-deep", transcript: false }), parent = "d13-parent";
+  const call = (extra = {}) => {
+    const started = Date.now();
+    const result = run({ workspacePaths: [worktree, root], toolCall: { name: "read_file", args: { Path: join(worktree, "input.txt") } }, ...extra }, root);
+    return { result, ms: Date.now() - started };
+  };
+  try {
+    const baseline = call({ conversationId: "d13-unrelated", artifactDirectoryPath: join(brain, "d13-unrelated") });
+    const unbound = call(childInput);
+    assert.equal(unbound.result.status, baseline.result.status, `the child's decision is the unrelated call's (${unbound.result.stderr})`);
+    assert.match(unbound.result.stderr, /code=agy-child-worktree status="not-bound" reason="none"/u, unbound.result.stderr);
+    const commonDir = realpathSync(join(root, ".git"));
+    assert.equal(existsSync(join(commonDir, "agent-pipeline", "run", "agy-child-worktrees")), false, "an unbound child wrote nothing");
+    const journal = join(commonDir, "agent-pipeline", "run", "agy-authority-contexts");
+    for (const dir of [join(commonDir, "agent-pipeline"), join(commonDir, "agent-pipeline", "run")]) mkdirSync(dir, { recursive: true });
+    mkdirSync(journal, { mode: 0o700, recursive: true });
+    const row = join(journal, `op.${"a".repeat(32)}.1.1.json`);
+    writeFileSync(row, JSON.stringify({ operationId: "a".repeat(32), phase: "armed", revision: 1, bindingSha256: "a".repeat(64), basis: { purpose: "family-dispatch", association: { state: "bound", target: { sessionId: parent, descriptorSha256: "d".repeat(64), ownerNonceSha256: "e".repeat(64) } }, itemDelivery: { sliceId: "slice-1" } } }) + "\n", { mode: 0o600 });
+    const bound = call(childInput);
+    assert.equal(bound.result.status, baseline.result.status, "recording changes no decision");
+    assert.match(bound.result.stderr, /code=agy-child-worktree status="recorded"/u, bound.result.stderr);
+    const recorded = JSON.parse(readFileSync(join(commonDir, "agent-pipeline", "run", "agy-child-worktrees", `${child}.json`), "utf8"));
+    assert.equal(recorded.operationId, "a".repeat(32)); assert.equal(recorded.branch, "d13-child-branch"); assert.equal(recorded.worktreePath, worktree);
+    const again = call(childInput);
+    assert.doesNotMatch(again.result.stderr, /code=agy-child-worktree/u, "a recorded child costs one file check and says nothing");
+    assert.ok(unbound.ms < 8000 && bound.ms < 8000, `the hook stayed inside its wall-clock budget (unrecorded ${unbound.ms} ms, recording ${bound.ms} ms, baseline ${baseline.ms} ms)`);
+  } finally { for (const path of [root, base, brain]) rmSync(path, { recursive: true, force: true }); }
+});
+check("D13: the real hook refuses a browser-verifier child's Write outside its report path with the typed code, and does not for the report path", () => {
+  const root = nativeFixture();
+  const setup = d13Child();
+  try {
+    const call = (path) => decision(run({ ...setup.input, workspacePaths: [root], toolCall: { name: "write_to_file", args: { TargetFile: path, CodeContent: "x" } } }, root));
+    const other = call(join(root, "src", "app.js"));
+    assert.equal(other.decision, "deny");
+    assert.match(other.reason, /AGY-NATIVE-BROWSER-VERIFIER-WRITE-CONFINED/u);
+    const report = call(join(root, D13_REPORT));
+    assert.doesNotMatch(report.reason ?? "", /AGY-NATIVE-BROWSER-VERIFIER-WRITE-CONFINED/u, "the report path is not refused by the confinement (a later gate may still judge it)");
+  } finally { rmSync(root, { recursive: true, force: true }); rmSync(setup.brain, { recursive: true, force: true }); }
+});
+
+// C68 D13 (A11, from bundle D2): a denial that declares "no override is offered" prints no override footer on Antigravity either. A behavioural case needs the READY lifecycle fixture, red on
+// this base (GIT-03-STAGE0-EXCEEDS-BOUND); an unready one ends in the HGO-CAPABILITY-INVALID branch under both behaviours. The predicate itself is pinned by behaviour in M7e.
+check("D13 A11: the adapter skips the override planning for a denial set that declares no override (source pin, as M7e pins the other four sites)", () => {
+  const source = readFileSync(join(hookDir, "antigravity-pretool-guard.mjs"), "utf8");
+  assert.match(source, /import \{ denialsDeclareNoOverride \} from "\.\.\/lib\/human-guard-override-c34-2-core\.mjs";/u);
+  assert.match(source, /\(consumed\.status === "absent" \|\| consumed\.status === "replan"\) && !denialsDeclareNoOverride\(denials\)/u);
+});
 
 // Controlled lifecycle/readback/chat inputs qualify Source composition only.
 // No nested guard result is mocked and no native or human authority is claimed.

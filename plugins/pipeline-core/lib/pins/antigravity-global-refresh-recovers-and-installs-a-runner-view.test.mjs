@@ -563,7 +563,7 @@ test('option 3: an unmapped model value is refused AGV-AGENT-MODEL-UNMAPPED and 
 // ---- C30I-S1B: every shipped agent is marked subagent-only in the runner view (AC-108) -------------------------------------------
 
 const PINNED_KEYS = ['mainAgent: false', 'subagent: true', 'commandExecutionPolicy: sandbox', 'inheritCustomizations: true'];
-const SHIPPED_AGENTS = ['afk-claude-worker', 'consult-advisor', 'critic', 'goldfish-deep', 'goldfish-implementor', 'goldfish-mechanic', 'plan-verifier', 'readiness-reviewer'];
+const SHIPPED_AGENTS = ['afk-claude-worker', 'browser-verifier', 'consult-advisor', 'critic', 'goldfish-deep', 'goldfish-implementor', 'goldfish-mechanic', 'plan-verifier', 'readiness-reviewer'];
 const SHIPPED_AGENT_DIR = join(import.meta.dirname, '..', '..', 'agents');
 
 test('the runner view pins mainAgent false, subagent true, sandbox and inheritCustomizations in this order just before the closing line', () => {
@@ -571,7 +571,7 @@ test('the runner view pins mainAgent false, subagent true, sandbox and inheritCu
   assert.equal(out, `---\nname: x\nmodel: flash\n${PINNED_KEYS.join('\n')}\n---\nbody\n`);
 });
 
-test('all eight shipped agent files carry the four keys in order, keep their model and tools rewrites, and the Claude sources stay unchanged', () => {
+test('all nine shipped agent files carry the four keys in order, keep their model and tools rewrites, and the Claude sources stay unchanged', () => {
   assert.deepEqual(readdirSync(SHIPPED_AGENT_DIR).filter((name) => name.endsWith('.md')).map((name) => name.slice(0, -3)).sort(), SHIPPED_AGENTS);
   for (const name of SHIPPED_AGENTS) {
     const source = readFileSync(join(SHIPPED_AGENT_DIR, `${name}.md`));

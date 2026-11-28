@@ -3340,6 +3340,103 @@ for (const startingLifecycle of ['approved', 'implementing']) {
   assert.equal(reversed.selectedProfile, 'feature');
   console.log(`PASS ${startingLifecycle} choice reopens real design and invalidates exact approval; chained change`);
 }
+// C68 D12 (F4 rest, AC-239, finding 4 of agy-windows-consumer-findings-2026-11-27): the profile change after `reopen-design`. A reopened approved plan retains its
+// submission and approval and records a `planInvalidation` that binds both. The PO then edits the PRD, and the profile change used to be refused
+// PO-ACK-CONTINUITY: for a sealed package the continuity still binds the invalidated submission while the edited PRD no longer equals it (cause 2 of
+// c68-d8 item 1b); for a late-binding package the authority is a draft that binds no digest and the acknowledge route refuses a draft (cause 1).
+function reopenedProfileFixture({ draftAuthority = false, editPrd = true } = {}) {
+  const fixture = persistedProfileFixture('feature');
+  const { root, deps, planPath, specPath } = fixture;
+  const state = JSON.parse(readFileSync(statePath(root), 'utf8'));
+  const planSha = sha256Hex(readFileSync(join(root, planPath)));
+  const specSha = sha256Hex(readFileSync(join(root, specPath)));
+  const submission = { schema: 'pipeline.plan-submission.v1', featureId: state.activeFeature.id, planPath, planSha256: planSha, specPath, specSha256: specSha,
+    profile: 'feature', profileSha256: '5'.repeat(64), submittedBy: 'coordinator', submittedAt: '2026-08-27T09:00:00.000Z' };
+  const approval = { schema: 'pipeline.plan-approval.v4', approvedBy: 'PO', approvedAt: '2026-08-27T09:05:00.000Z', submissionSha256: sha256CanonicalJson(submission),
+    profileSha256: submission.profileSha256, poGateAuthority: { ...deps.poGateAuthority().value, planSha256: planSha, specSha256: specSha }, priorInvalidationSha256: null };
+  state.planSubmission = submission;
+  state.planApproval = approval;
+  state.selectedProfile = 'feature';
+  state.planInvalidation = { schema: 'pipeline.plan-invalidation.v1', featureId: state.activeFeature.id, invalidatedSubmissionSha256: sha256CanonicalJson(submission),
+    invalidatedApprovalSha256: sha256CanonicalJson(approval), invalidatedBy: 'PO', invalidatedAt: '2026-08-27T09:30:00.000Z', reason: 'reopen-design' };
+  if (draftAuthority) state.continuity.authority = { sealed: false, prd: { path: planPath }, spec: { path: specPath }, result: null };
+  writeFileSync(statePath(root), JSON.stringify(state, null, 2) + '\n');
+  if (editPrd) writeFileSync(join(root, planPath), `${readFileSync(join(root, planPath), 'utf8')}\nEdited after reopen-design.\n`);
+  // The shared fixture's PO-authority stub ignores the digests it is asked about; an edited PRD needs the stub that reports them back (as acknowledgeFixture does).
+  const honestDeps = { ...deps, poGateAuthority: ({ expectedPlanSha256, expectedSpecSha256 }) => ({ ok: true,
+    value: { ...deps.poGateProfile().value, schema: 'pipeline.po-gate-authority.v2', planPath, planSha256: expectedPlanSha256, specPath, specSha256: expectedSpecSha256 } }) };
+  return { ...fixture, deps: honestDeps, state };
+}
+function reopenedProfileArgs(fixture, to = 'mini', reason = 'The PO chooses the smaller course after reopening the design.') {
+  return ['po-authority-acknowledge-plan', '--root', fixture.root, '--by', 'PO', '--runner', 'codex', '--profile', to, '--reason', reason];
+}
+{
+  // Which cause applies: an unedited sealed PRD is admitted, an edited sealed PRD and a draft authority are the two refused shapes.
+  const diagnostics = {};
+  for (const [name, options] of [['sealed-unedited', { editPrd: false }], ['sealed-edited', {}], ['draft-edited', { draftAuthority: true }]]) {
+    const fixture = reopenedProfileFixture(options);
+    const result = invokeCaptured(reopenedProfileArgs(fixture), fixture.deps);
+    diagnostics[name] = { status: result.status, refusal: /PO-ACK-[A-Z-]+/.exec(result.err)?.[0] ?? null };
+  }
+  console.log(`D12 diagnostics ${JSON.stringify(diagnostics)}`);
+  assert.deepEqual(diagnostics, { 'sealed-unedited': { status: 0, refusal: null }, 'sealed-edited': { status: 0, refusal: null }, 'draft-edited': { status: 0, refusal: null } });
+  console.log('PASS D12 reopened approved plan: the profile change is planned for a sealed edited PRD and for a draft authority');
+}
+for (const draftAuthority of [false, true]) {
+  // Through apply: the stored State changes the profile only, retains the evidence byte for byte, binds no digest into a draft and resubmits.
+  const fixture = reopenedProfileFixture({ draftAuthority });
+  const before = JSON.parse(readFileSync(statePath(fixture.root), 'utf8'));
+  const plan = profilePlan(fixture, 'mini', 'The PO chooses the smaller course after reopening the design.');
+  const applied = invokeCaptured(acknowledgedApplyArgs(plan), attendedProfileDeps(fixture));
+  assert.equal(applied.status, 0, applied.err);
+  const after = JSON.parse(readFileSync(statePath(fixture.root), 'utf8'));
+  assert.equal(after.selectedProfile, 'mini');
+  assert.equal(after.planApproved, false);
+  assert.equal(after.activeFeature.phase, 'design');
+  for (const key of ['planSubmission', 'planApproval', 'planInvalidation']) assert.deepEqual(after[key], before[key], `${key} is retained, not reopened a second time`);
+  assert.equal(after.poGateAcknowledgement.profileChanges.at(-1).binding.to, 'mini');
+  if (draftAuthority) {
+    assert.equal(after.continuity.authority.sealed, false);
+    assert.equal(after.continuity.authority.prd.sha256, undefined, 'a draft authority binds no PRD digest');
+    assert.equal(after.continuity.authority.spec.sha256, undefined, 'a draft authority binds no Spec digest');
+  } else {
+    assert.equal(after.continuity.authority.prd.sha256, sha256Hex(readFileSync(join(fixture.root, fixture.planPath))));
+  }
+  // Not asserted: a following `submit-plan`. The shared fixture's design package binds the ORIGINAL PRD digest, so the edited PRD is refused there
+  // (PLAN-SUBMIT-SOURCE-DRIFT) for a reason that has nothing to do with the profile change; the stored State above is what this case proves.
+  console.log(`PASS D12 reopened approved plan: profile change applied (${draftAuthority ? 'draft' : 'sealed'} authority)`);
+}
+{
+  // Nothing else is weakened: without `--profile` a draft authority is still refused, and the profile change still needs the recorded invalidation
+  // to bind the exact retained submission and approval, an idle dispatch queue and no blocker.
+  const plain = reopenedProfileFixture({ draftAuthority: true });
+  const plainBefore = profileSourceBytes(plain);
+  const refusedPlain = invokeCaptured(['po-authority-acknowledge-plan', '--root', plain.root, '--by', 'PO', '--runner', 'codex'], plain.deps);
+  assert.equal(refusedPlain.status, 2);
+  assert.match(refusedPlain.err, /PO-ACK-CONTINUITY/);
+  assertProfileBytesUnchanged(plainBefore);
+  const mutations = {
+    'no invalidation record': (state) => { delete state.planInvalidation; },
+    'invalidation binds another approval': (state) => { state.planInvalidation.invalidatedApprovalSha256 = '0'.repeat(64); },
+    'invalidation binds another submission': (state) => { state.planInvalidation.invalidatedSubmissionSha256 = '0'.repeat(64); },
+    'a dispatch is queued': (state) => { state.continuity.queueHead.dispatch = { dispatchId: 'queued' }; },
+    'a blocker is recorded': (state) => { state.continuity.blocker = { code: 'blocked' }; },
+  };
+  for (const draftAuthority of [true, false]) {
+    for (const [name, mutate] of Object.entries(mutations)) {
+      const fixture = reopenedProfileFixture({ draftAuthority });
+      const state = JSON.parse(readFileSync(statePath(fixture.root), 'utf8'));
+      mutate(state);
+      writeFileSync(statePath(fixture.root), JSON.stringify(state, null, 2) + '\n');
+      const before = profileSourceBytes(fixture);
+      const refused = invokeCaptured(reopenedProfileArgs(fixture), fixture.deps);
+      assert.equal(refused.status, 2, `${draftAuthority ? 'draft' : 'sealed'} authority, ${name}: ${refused.out}`);
+      assert.match(refused.err, /PO-ACK-(STATE|CONTINUITY)/, `${draftAuthority ? 'draft' : 'sealed'} authority, ${name}`);
+      assertProfileBytesUnchanged(before);
+    }
+  }
+  console.log('PASS D12 reopened approved plan: no other acknowledge condition is weakened');
+}
 // C57: feature-scoped profile selection after close-feature + single-ceremony profile change on fresh unacknowledged PRD.
 {
   const fixture = persistedProfileFixture('epic');

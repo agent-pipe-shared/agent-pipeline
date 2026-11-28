@@ -116,6 +116,23 @@ export function stageZeroCommitsWithoutTest({ root, featureId, runner }) {
   } catch { return null; }
 }
 
+// C68 D13 (T20, a warning, no gate): a dispatch of the feature whose record note (the host finalizer's `testFirstBriefed: yes.`) says it was briefed test-first, and whose same note does not
+// say `testFirstEvidence: attested`. The feature scope is the dispatch projection's own (a briefing naming another feature's item is left out). Null when none is listed or the source cannot be read.
+export function testFirstBriefedWithoutEvidence({ root, featureId, readInputs }) {
+  try {
+    const { records = [], briefings = new Map() } = (readInputs ?? readCloseDispatchInputs)(root);
+    const dispatches = [];
+    for (const { record } of records) {
+      if ((briefings.get(record.taskId) ?? []).some((hit) => typeof hit.itemId === "string" && !hit.itemId.startsWith(`${featureId}.`))) continue;
+      const notes = (Array.isArray(record.log) ? record.log : []).map((entry) => (typeof entry?.note === "string" ? entry.note : ""));
+      if (notes.some((note) => /\btestFirstBriefed: yes\b/u.test(note)) && !notes.some((note) => /\btestFirstEvidence: attested\b/u.test(note))) dispatches.push(record.taskId);
+    }
+    if (dispatches.length === 0) return null;
+    dispatches.sort();
+    return { status: "listed", dispatches, notice: `Warning: ${dispatches.length} dispatch(es) of this feature were briefed test-first and carry no attested RED evidence: ${dispatches.slice(0, 8).join("; ")}${dispatches.length > 8 ? "; ..." : ""}. Nothing is refused; the Critic rubric names the point.` };
+  } catch { return null; }
+}
+
 // C28 (AC-108, WSL run): the tracked, redacted projection of the feature's dispatches (briefing texts with digests, dispatch records) goes into the feature's evidence directory, so it travels in the
 // one close commit and the bundle carries it. Nothing to project, or a source that cannot be read, writes nothing and never stops the close. Returns the written path or null.
 export function writeDispatchProjection({ root, evidenceDir, featureId, readInputs }) {

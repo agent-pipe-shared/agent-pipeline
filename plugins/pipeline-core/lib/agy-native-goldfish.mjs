@@ -34,6 +34,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "
 import { spawnSync } from "node:child_process";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 
+import { briefedReportPathFromPrompt, readTranscriptPrefixRows } from "./guard-dispatch-budget-part-1.mjs";
 import { registeredFunctionalTaskRoutes } from "./model-role-route-source.mjs";
 
 const DUTY_OF = Object.freeze({ "goldfish-implementor": "implement", "goldfish-mechanic": "mechanic", "goldfish-deep": "deep" });
@@ -239,7 +240,55 @@ export function resolveNativeChildGovernance(input) {
   return { status: "governed", repoRoot, worktreeRoot, adminDir };
 }
 
-const OUTSIDE_WORKTREE = (worktreeRoot, what) => `AGY-NATIVE-CHILD-WRITE-OUTSIDE-WORKTREE: ${what} is outside this child's own worktree ${worktreeRoot}. A code-writing child changes only its own branch worktree; the project tree is changed only by the Elephant, who takes the child's branch over after it reported. Repair: write below ${worktreeRoot} (a relative path resolves there), and run commands with it as the working directory.`;
+/** Operation ids of the armed or running `family-dispatch` operations of one parent session, read raw and import-free as a PRE-FILTER only (the store's strict binding decides). Null: unreadable. */
+function armedFamilyDispatchIds(commonDir, parentConversationId) {
+  const directory = join(commonDir, "agent-pipeline", "run", "agy-authority-contexts");
+  let names;
+  try { names = readdirSync(directory); } catch (error) { return error?.code === "ENOENT" ? [] : null; }
+  const rank = { armed: 1, running: 2, "terminal-observed": 3 };
+  const latest = new Map();
+  for (const name of names) {
+    if (!/^op\.[a-f0-9]{32}\.[0-9]+(?:\.[0-9]+)?\.json$/u.test(name)) continue;
+    let value;
+    try { value = JSON.parse(readFileSync(join(directory, name), "utf8")); } catch { return null; }
+    if (typeof value?.operationId !== "string" || rank[value.phase] === undefined) continue;
+    const prior = latest.get(value.operationId);
+    if (!prior || rank[value.phase] > rank[prior.phase] || (rank[value.phase] === rank[prior.phase] && (value.revision ?? 0) > (prior.revision ?? 0))) latest.set(value.operationId, value);
+  }
+  return [...latest.values()].filter((value) => ["armed", "running"].includes(value.phase) && value.basis?.purpose === "family-dispatch" && value.basis?.association?.target?.sessionId === parentConversationId).map((value) => value.operationId).sort();
+}
+
+/**
+ * C68 D13 (F2 a): at a governed code-writing child's call, record its worktree against the ONE armed dispatch of its parent session, then offer the record to the Windows hardening
+ * predicate. Refuses nothing. The descriptor names no operation and the journal keeps the packet as a digest, so several armed dispatches cannot be told apart: nothing is written.
+ * Never bound by branch name or HEAD. `deps` (tests): `inspectRepository`, `store`, `harden`.
+ */
+export async function recordNativeChildWorktree({ attributed, governed, platform = process.platform, deps = {} } = {}) {
+  if (attributed === null || typeof attributed !== "object" || governed?.status !== "governed" || !isNativeCodeWriterType(attributed.typeName)) return { status: "not-applicable" };
+  const commonDir = dirname(dirname(governed.adminDir));
+  if (existsSync(join(commonDir, "agent-pipeline", "run", "agy-child-worktrees", `${attributed.childConversationId}.json`))) return { status: "already-recorded" };
+  // Every call of the child while it is unbound lands here, so the heavy path (imports, custody checks) starts only when the cheap pre-filter sees exactly one armed dispatch.
+  const armed = armedFamilyDispatchIds(commonDir, attributed.parentConversationId);
+  if (armed !== null && armed.length !== 1) return { status: "not-bound", reason: armed.length === 0 ? "none" : "ambiguous", ...(armed.length > 1 ? { operationIds: armed } : {}) };
+  const store = deps.store ?? await import("./agy-host-observed-store.mjs");
+  const repository = (deps.inspectRepository ?? (await import("./worktree-lifecycle.mjs")).inspectSignedDescriptorCustodyRepository)(governed.repoRoot);
+  const bound = store.bindAgyChildToOneArmedDispatch({ repository, parentConversationId: attributed.parentConversationId });
+  if (bound.status !== "bound") return { status: "not-bound", reason: bound.status, ...(bound.operationIds === undefined ? {} : { operationIds: bound.operationIds }) };
+  let branch = null;
+  try { branch = /^ref:\s*refs\/heads\/(\S+)\s*$/u.exec(readFileSync(join(governed.adminDir, "HEAD"), "utf8"))?.[1] ?? null; } catch { branch = null; }
+  const record = {
+    schema: store.AGY_CHILD_WORKTREE_SCHEMA, operationId: bound.operationId, operationBindingSha256: bound.bindingSha256,
+    parentConversationId: attributed.parentConversationId, childConversationId: attributed.childConversationId, typeName: attributed.typeName,
+    role: typeof attributed.role === "string" && attributed.role !== "" ? attributed.role : null,
+    spawnStepIndex: Number.isSafeInteger(attributed.spawnStepIndex) ? attributed.spawnStepIndex : null,
+    worktreePath: governed.worktreeRoot, branch, adminDir: governed.adminDir, sliceId: bound.sliceId, recordedAt: new Date().toISOString(),
+  };
+  store.publishAgyChildWorktreeRecord({ repository, record });
+  const harden = deps.harden ?? (await import("./windows-worktree-hardening.mjs")).hardenGoldfishWorktree;
+  return { status: "recorded", record, hardening: harden({ record: { worktreePath: record.worktreePath, sliceId: record.sliceId, operationId: record.operationId }, primaryRoot: governed.repoRoot, platform }) };
+}
+
+const OUTSIDE_WORKTREE =(worktreeRoot, what) => `AGY-NATIVE-CHILD-WRITE-OUTSIDE-WORKTREE: ${what} is outside this child's own worktree ${worktreeRoot}. A code-writing child changes only its own branch worktree; the project tree is changed only by the Elephant, who takes the child's branch over after it reported. Repair: write below ${worktreeRoot} (a relative path resolves there), and run commands with it as the working directory.`;
 
 /** M4b item 5: a governed child's file writes and shell working directory stay inside its own worktree. */
 export function nativeChildWriteRefusal(governed, { filePath, cwd } = {}) {
@@ -275,7 +324,39 @@ export function projectNativeChildInput(input, governed) {
   return projected;
 }
 
-const BRAIN_REFUSAL = `AGY-NATIVE-BRAIN-WRITE: the Antigravity brain and config directories are written by the host only (subagent descriptors, messages, credentials); a file written there would forge a child's identity or a completion message. Repair: write inside the project workspace (scratch/ for temporary files) or, for a branch child, inside its own worktree; to stop a child use manage_subagents.`;
+// C68 D13 (A5, Antigravity): a browser-verifier child writes only the `Report path:` of its Prompt. The descriptor carries no Prompt, so it is read from the child's brain transcript
+// (<brain root>/<childId>/.system_generated/logs/transcript.jsonl, first USER_INPUT row's `content`). NOT MEASURED that the host records it so; if not, every write is refused.
+export function readNativeChildBriefing(input) {
+  const context = brainContext(input);
+  if (context === null) return null;
+  // Only the first MiB is read (the briefing is the first USER_INPUT row; the report write comes when the transcript is largest).
+  const rows = readTranscriptPrefixRows(join(context.brainRoot, context.conversationId, ".system_generated", "logs", "transcript.jsonl"));
+  if (rows === null) return null;
+  for (const line of rows) {
+    if (line.trim() === "") continue;
+    let row;
+    try { row = JSON.parse(line); } catch { return null; }
+    if (row?.type === "USER_INPUT") return typeof row.content === "string" ? row.content : null;
+  }
+  return null;
+}
+
+/**
+ * The refusal text for a Write or Edit by a browser-verifier child to anything but its briefed report path, or null (not such a child or call, or the write is the report).
+ * `attributed` is evaluateNativeChildCall's attribution; `root` is the workspace the call resolves a relative path against.
+ */
+export function nativeBrowserVerifierWriteRefusal(input, attributed, { toolName, filePath, root } = {}) {
+  if (attributed?.typeName !== "browser-verifier" || (toolName !== "Write" && toolName !== "Edit")) return null;
+  const report = briefedReportPathFromPrompt(readNativeChildBriefing(input));
+  const base = typeof root === "string" && root !== "" ? realOrNull(root) : null;
+  if (report !== null && base !== null && typeof filePath === "string" && filePath !== "") {
+    const physical = physicalPath(isAbsolute(filePath) ? filePath : resolve(base, filePath));
+    if (samePath(relative(base, physical).split(sep).join("/"), report)) return null;
+  }
+  return `AGY-NATIVE-BROWSER-VERIFIER-WRITE-CONFINED: the child ${attributed.typeName} (conversation ${attributed.childConversationId}) tried to write ${typeof filePath === "string" && filePath !== "" ? filePath : "a file"}, which is not the Report path its briefing names, or its briefing names none the guard can read. A browser-verifier is write-free toward the repository; its one writable file is that report (Write or Edit, that exact path only). Return the report as text if its path is unavailable.`;
+}
+
+const BRAIN_REFUSAL =`AGY-NATIVE-BRAIN-WRITE: the Antigravity brain and config directories are written by the host only (subagent descriptors, messages, credentials); a file written there would forge a child's identity or a completion message. Repair: write inside the project workspace (scratch/ for temporary files) or, for a branch child, inside its own worktree; to stop a child use manage_subagents.`;
 const ANTIGRAVITY_CLI = /\/\.gemini\/antigravity(?:-cli)?(?=\/|$)(\/worktrees(?=\/|$))?/giu;
 const LEDGER_NODE = String.raw`(?:node(?:\.exe)?|"(?:[^"]*[\\/])?node(?:\.exe)?"|'(?:[^']*[\\/])?node(?:\.exe)?')`;
 const LEDGER_SCRIPT = String.raw`(?:"[^"]*[\\/]scripts[\\/]usage-ledger\.mjs"|'[^']*[\\/]scripts[\\/]usage-ledger\.mjs'|\S*[\\/]scripts[\\/]usage-ledger\.mjs)`;

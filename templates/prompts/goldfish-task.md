@@ -28,7 +28,7 @@ USAGE (Elephant)
    learned them by being refused, and each refusal cost a retry out of the
    budget that is also the stop condition. Do not retype the rules here — the
    copy drifts, which is the defect the generated file exists to remove.
-   A repeat grammar refusal prints only a short list of admitted shapes; the complete list is the generated "Admitted shell shapes" block of the briefing.
+   A repeat grammar refusal prints only a short list of admitted shapes; the complete list is the generated "Admitted shell shapes" block of the briefing, which opens with that short list and says that inline `node -e` code is refused (write a script file under scratch/ instead).
 1. **One briefing, one independently verifiable outcome — or one coherent
    correction assignment for a frozen batch.** The item owner receives analysis,
    test cases, implementation and targeted checks together. Do not split those

@@ -712,9 +712,13 @@ export function recoverRebindTransaction(dir, planSha256, nonce, io, stateIo) {
 // call this route after the PO has actually reviewed the content and named
 // themself; the attribution field exists so that instruction is recorded,
 // not merely trusted.
-export function eligibleAcknowledgeContinuity(state, prd, spec, reopenedApprovedDraft = false) {
+// C68 D12 (F4 rest): `profileChangeOnInvalidation` is passed only by a profile change on a State whose recorded `planInvalidation` binds the retained
+// submission and approval (c34-10's `reopenedApprovedDraft`). Only then is a draft authority (a late-binding package after `reopen-design` binds no digest)
+// admitted; every other condition below still applies.
+export function eligibleAcknowledgeContinuity(state, prd, spec, reopenedApprovedDraft = false, profileChangeOnInvalidation = false) {
   const continuity = state?.continuity;
-  if (isDraftAuthority(continuity)) return null;
+  const draft = isDraftAuthority(continuity);
+  if (draft && !profileChangeOnInvalidation) return null;
   const currentBinding = continuity?.authority?.prd?.sha256 === prd.sha256
     && continuity?.authority?.spec?.sha256 === spec.sha256;
   const invalidatedBinding = reopenedApprovedDraft
@@ -722,7 +726,7 @@ export function eligibleAcknowledgeContinuity(state, prd, spec, reopenedApproved
     && continuity?.authority?.spec?.sha256 === state.planSubmission.specSha256;
   if (!continuity || !validateContinuityState(continuity, state.activeFeature?.id).ok
     || continuity.authority.prd.path !== prd.path || continuity.authority.spec.path !== spec.path
-    || (!currentBinding && !invalidatedBinding)
+    || (!draft && !currentBinding && !invalidatedBinding)
     || continuity.queueHead?.dispatch !== null || continuity.blocker !== null
     || continuity.decisionTxn !== null || continuity.closeTransition != null
     || continuity.revision === Number.MAX_SAFE_INTEGER) return null;

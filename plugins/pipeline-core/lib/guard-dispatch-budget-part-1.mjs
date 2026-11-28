@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "guard-dispatch-budget-part-1" (layer 0), split out of guard-dispatch-budget.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { constants, closeSync, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { constants, closeSync, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { hostname, uptime } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -174,10 +174,14 @@ export function criticNotesNotice(identity, count) {
 }
 
 export function isOwnedCriticNotesTarget(input, rootDir, identity, dependencies = {}) {
+  const expected = ownedCriticNotesPath(identity);
+  return expected !== null && isOwnedWriteTarget(input, rootDir, expected, dependencies);
+}
+
+/** Write or Edit that names exactly `expected` (repository-relative) and reaches it through no link, no non-directory parent and no multiply linked file. */
+function isOwnedWriteTarget(input, rootDir, expected, dependencies) {
   const toolName = String(input?.tool_name ?? "");
   if (toolName !== "Write" && toolName !== "Edit") return false;
-  const expected = ownedCriticNotesPath(identity);
-  if (expected === null) return false;
   const filePath = String(writeTargetPath(input?.tool_input, toolName) ?? "");
   const rel = (isAbsolute(filePath) ? relative(rootDir, filePath) : filePath).replaceAll("\\", "/");
   if (rel !== expected) return false;
@@ -269,6 +273,92 @@ export function prepareOwnedCriticNotesDirectory({ path, counter, identity, inpu
 export function writesOutsideCriticNotes(input, rootDir, identity, dependencies) {
   if (!WRITE_TOOLS.includes(String(input?.tool_name ?? ""))) return false;
   return !isOwnedCriticNotesTarget(input, rootDir, identity, dependencies);
+}
+
+// C68 D13 (A5, per-call half): the browser-verifier writes only the `Report path:` its briefing names, read at call time from the first user row of its own transcript (the path
+// is not derivable from the agent id). The two patterns restate lib/dispatch-policy.mjs (not exported there). Anything but exactly one valid path: no write is admitted.
+export const BROWSER_VERIFIER_WRITE_CONFINED_CODE = "DISPATCH-BUDGET-BROWSER-VERIFIER-WRITE-CONFINED";
+const BROWSER_VERIFIER_REPORT_LINE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Report path:(?:\*\*)?[ \t]*(.*?)[ \t]*\r?$/gmu;
+const BROWSER_VERIFIER_REPORT_PATH = /^(?:specs\/[A-Za-z0-9._-]+\/)?evidence\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/u;
+const BROWSER_VERIFIER_TRANSCRIPT_PREFIX = 1024 * 1024;
+
+export function isBrowserVerifierAgentType(agentType) {
+  return normalizedAgentType(agentType) === "browser-verifier";
+}
+
+/** The one repository-relative report path a briefing names, or null (none, several, or one outside evidence/ or with a `.`/`..` segment). */
+export function briefedReportPathFromPrompt(prompt) {
+  if (typeof prompt !== "string") return null;
+  const named = [...prompt.matchAll(BROWSER_VERIFIER_REPORT_LINE)].map((match) => match[1].trim().replace(/^[`"']+|[`"']+$/gu, "").trim());
+  const [path] = named;
+  return named.length === 1 && BROWSER_VERIFIER_REPORT_PATH.test(path) && !path.split("/").some((segment) => segment === "." || segment === "..") ? path : null;
+}
+
+/**
+ * The complete rows of the first 1 MiB of a child's transcript, or null. The briefing is the FIRST user row, so only a prefix is read (the report is the role's last act, when the
+ * transcript is largest). A symlink or non-regular file is refused; a last row cut by the bound is dropped. `readFileSyncFn` (tests) replaces the disk read.
+ */
+export function readTranscriptPrefixRows(file, readFileSyncFn) {
+  let text;
+  let cut;
+  if (readFileSyncFn === undefined) {
+    let fd = null;
+    try {
+      const named = lstatSync(file);
+      if (named.isSymbolicLink() || !named.isFile()) return null;
+      fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      const info = fstatSync(fd);
+      if (!info.isFile()) return null;
+      const length = Math.min(info.size, BROWSER_VERIFIER_TRANSCRIPT_PREFIX), buffer = Buffer.alloc(length);
+      let offset = 0;
+      while (offset < length) { const read = readSync(fd, buffer, offset, length - offset, offset); if (read <= 0) break; offset += read; }
+      text = buffer.subarray(0, offset).toString("utf8");
+      cut = info.size > length;
+    } catch { return null; } finally { if (fd !== null) closeSync(fd); }
+  } else {
+    try { text = String(readFileSyncFn(file, "utf8")); } catch { return null; }
+    cut = text.length > BROWSER_VERIFIER_TRANSCRIPT_PREFIX;
+    text = text.slice(0, BROWSER_VERIFIER_TRANSCRIPT_PREFIX);
+  }
+  const rows = text.split("\n");
+  if (cut) rows.pop();
+  return rows;
+}
+
+/** The briefing of a Claude child: the first user row of <transcript_path without .jsonl>/subagents/agent-<id>.jsonl. Null when it cannot be read. */
+function readClaudeChildBriefing(input, identity, dependencies) {
+  const transcriptPath = input?.transcript_path;
+  const agentId = identity?.agentId;
+  if (typeof transcriptPath !== "string" || !isAbsolute(transcriptPath) || !transcriptPath.endsWith(".jsonl")) return null;
+  if (typeof agentId !== "string" || agentId.trim() === "" || agentId.includes("/") || agentId.includes("\\")) return null;
+  const rows = readTranscriptPrefixRows(join(transcriptPath.slice(0, -".jsonl".length), "subagents", `agent-${agentId}.jsonl`), dependencies.readFileSyncFn);
+  if (rows === null) return null;
+  for (const line of rows) {
+    if (line.trim() === "") continue;
+    let row;
+    try { row = JSON.parse(line); } catch { return null; }
+    if (row?.type !== "user" && row?.message?.role !== "user") continue;
+    const content = row?.message?.content;
+    if (typeof content === "string") return content;
+    return Array.isArray(content) ? content.filter((block) => block?.type === "text" && typeof block.text === "string").map((block) => block.text).join("\n") : null;
+  }
+  return null;
+}
+
+/** Budget-independent: does this Write/Edit/NotebookEdit aim anywhere but the briefed report path (or is that path unresolvable)? */
+export function writesOutsideBrowserVerifierReport(input, rootDir, identity, dependencies = {}) {
+  if (!WRITE_TOOLS.includes(String(input?.tool_name ?? ""))) return false;
+  const report = briefedReportPathFromPrompt(readClaudeChildBriefing(input, identity, dependencies));
+  return report === null || !isOwnedWriteTarget(input, rootDir, report, dependencies);
+}
+
+export function browserVerifierWriteConfined({ agentId, agentType }) {
+  return verdict(
+    2,
+    "BLOCKED (guard-dispatch-budget, plugin pipeline-core): "
+      + `${BROWSER_VERIFIER_WRITE_CONFINED_CODE}: this dispatch (${agentType}, agent ${agentId}) tried to write a file other than the Report path its briefing names, or its briefing names none the guard can read. `
+      + "A browser-verifier is write-free toward the repository; its one writable file is that report (Write or Edit, that exact path only). Return the report as text if its path is unavailable.\n",
+  );
 }
 
 /**

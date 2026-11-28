@@ -12,6 +12,7 @@ import { READ_TARGET_CODE, READ_TARGET_EXACT_FILE_ADVICE, nativeReadCredentialTa
 import { isAllowedPassiveReadTarget, isCredentialReadTarget } from "../lib/passive-read-policy.mjs";
 import { isSanctionedLifecycleCommand } from "./guard-lifecycle-ready.mjs";
 import { consumeHumanGuardOverride, classifyNonLiftableGuardDenials, recordHumanGuardDenial } from "../lib/human-guard-override.mjs";
+import { denialsDeclareNoOverride } from "../lib/human-guard-override-c34-2-core.mjs";
 import { USER_SOURCE_PATH, readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
 import { boundedCopySafeCommand, placeholder } from "../lib/copy-safe-command.mjs";
 import { nativeHookSessionId, rememberedNativeHookFailure, rememberNativeHookFailure } from "../lib/native-hook-failure-memory.mjs";
@@ -19,7 +20,7 @@ import { WHO_ACTS_NEXT_AUTHOR_REPAIR, WHO_ACTS_NEXT_EXTERNAL_OPERATOR } from "..
 import { commandIsGitPush } from "../lib/git-cmd.mjs";
 import { classifyGhCommand } from "../lib/gh-cmd.mjs";
 import { antigravityNativeDispatchInternals, verifyAntigravityNativeDispatch } from "../lib/antigravity-native-dispatch-coordinator.mjs";
-import { bareNativeType, decodeNativeInvokeArgs, evaluateNativeChildCall, evaluateNativeGoldfishParentCall, isNativeCodeWriterType, nativeBrainWriteRefusal, nativeChildWriteRefusal, projectNativeChildInput, resolveNativeChildGovernance } from "../lib/agy-native-goldfish.mjs";
+import { bareNativeType, decodeNativeInvokeArgs, evaluateNativeChildCall, evaluateNativeGoldfishParentCall, isNativeCodeWriterType, nativeBrainWriteRefusal, nativeBrowserVerifierWriteRefusal, nativeChildWriteRefusal, projectNativeChildInput, recordNativeChildWorktree, resolveNativeChildGovernance } from "../lib/agy-native-goldfish.mjs";
 import { extractCriticVerdict, issueCriticSourceReturnFromMessage } from "../lib/critic-source-return.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { evaluateParallelWaveGate, recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
@@ -251,6 +252,13 @@ export async function runAntigravityPreToolGuard(rawInput) {
   // checked (lib/agy-native-goldfish.mjs); every other check below still governs the child's call unchanged (M2/M7/M9).
   const nativeChild = evaluateNativeChildCall(input);
   if (!nativeChild.ok) deny(`BLOCKED (Antigravity native child): ${nativeChild.reason}`);
+  // C68 D13 (F2 a): a governed code-writing child's worktree is recorded against the one armed dispatch of its parent, then offered to the Windows hardening predicate. Observation only: never a refusal.
+  if (childWorktree.status === "governed" && nativeChild.attributed) {
+    try {
+      const recorded = await recordNativeChildWorktree({ attributed: nativeChild.attributed, governed: childWorktree });
+      if (!["not-applicable", "already-recorded"].includes(recorded.status)) diagnostic("agy-child-worktree", { status: recorded.status, reason: recorded.reason, operationIds: recorded.operationIds, hardening: recorded.hardening?.status, failed: recorded.hardening?.failed, effect: "evidence only, this refuses nothing" });
+    } catch (error) { diagnostic("agy-child-worktree-failed", { name: error?.name, code: error?.code, effect: "evidence only, this refuses nothing" }); }
+  }
   // G20-43: a resolved model that differs from the registry cell is recorded in the verdict and noticed here (one stderr line), never denied.
   if (nativeChild.notice) diagnostic("agy-native-child-model-mismatch", { child: nativeChild.attributed.typeName, resolved: nativeChild.modelCheck.resolved, expected: nativeChild.modelCheck.expected.value, duty: nativeChild.modelCheck.expected.duty, effect: "notice only, this refuses nothing; a refusal of this call has its own BLOCKED line" });
   // G20-41: the Critic child's final send_message to its parent issues the Source return record, and one diagnostic line says what became of it when it was applicable.
@@ -270,6 +278,12 @@ export async function runAntigravityPreToolGuard(rawInput) {
   const brainRefusal = ["Edit", "Write", "Bash"].includes(normalized.toolName)
     ? nativeBrainWriteRefusal({ filePath: normalized.filePath, command: normalized.command }) : null;
   if (brainRefusal !== null) deny(`BLOCKED (Antigravity native child): ${brainRefusal}`);
+  // C68 D13 (A5): a browser-verifier child writes only the Report path of its Prompt, the Claude route's per-call confinement keyed on the descriptor's typeName.
+  const verifierRefusal = nativeBrowserVerifierWriteRefusal(input, nativeChild.attributed, {
+    toolName: normalized.toolName, filePath: normalized.filePath,
+    root: Array.isArray(input?.workspacePaths) && typeof input.workspacePaths[0] === "string" ? input.workspacePaths[0] : (typeof input?.cwd === "string" ? input.cwd : null),
+  });
+  if (verifierRefusal !== null) deny(`BLOCKED (Antigravity native child): ${verifierRefusal}`);
   if (input?.toolCall?.name === "invoke_subagent"
     && normalized.nativeSubagents?.some((entry) => isNativeCodeWriterType(entry?.TypeName))) {
     // A native Goldfish is admitted like a Claude Agent call: guard-dispatch judges the generated briefing, the selected model and the
@@ -731,7 +745,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
     }
 
     let overrideGuidance = "";
-    if (consumed.status === "absent" || consumed.status === "replan") {
+    if ((consumed.status === "absent" || consumed.status === "replan") && !denialsDeclareNoOverride(denials)) { // C68 D13 (A11): a denial that declares no override offers no ceremony footer
       try {
         const planned = recordHumanGuardDenial({
           rootDir: projectRoot,

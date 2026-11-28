@@ -56,6 +56,8 @@ import {
 import { ProjectOnboardingReadyError } from "./project-onboarding-ready-gate.mjs";
 import { evaluateLifecycleReadyGuard, isSanctionedLifecycleCommand } from "../hooks/guard-lifecycle-ready.mjs";
 import { confirmTrustAnchorKey, readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
+import { onboardingScaffoldPaths } from "./onboarding-scaffold-paths.mjs";
+import { isStage0CommitExemptPath } from "./stage0-commit-footprint.mjs";
 import { applyRunnerProfileMigrationV3, planRunnerProfileMigrationV3 } from "./runner-profile-migration-v3.mjs";
 import { main as runnerProfileMigrationCli } from "../scripts/runner-profile-migration-v3.mjs";
 import { planInstall as planPrePushHookInstall } from "../scripts/pre-push-hook-install.mjs";
@@ -6657,6 +6659,26 @@ test("the commit-msg hook onboarding installs rejects a structurally broken prov
     const result = spawnSync(hookPath, [messagePath], { cwd: path, encoding: "utf8" });
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /GIT-03-DISPATCH-MISSING/u);
+    // C68 D12 (R1, AC-239, PO tile 2026-11-27; a body of this callback, the closed partition fixes the callback count): the documented
+    // scaffold commit (kickoff-design.md) is admitted by the hook this apply installed. No `--no-verify`: the earlier fixtures committed
+    // with it and so hid that the scaffold commit was refused (GIT-03-STAGE0-EXCEEDS-BOUND).
+    const commit = (message, paths) => {
+      const git = (args) => spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd: path, encoding: "utf8", shell: false, env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: GIT_NULL_DEVICE, LC_ALL: "C" } });
+      const staged = git(["add", "--force", "--", ...paths]);
+      assert.equal(staged.status, 0, staged.stderr);
+      return git(["commit", "-q", "-m", message, "-m", "AI-Assisted: true\nDispatch: stage-0 (elephant)"]);
+    };
+    // Two-way pin against the real apply: no written target escapes the commit-time exemption (a small new target would pass the commit
+    // bound unnoticed), and every name of the one source is really written (a stale entry would exempt a path the onboarding never writes).
+    for (const written of applied.changes) assert.equal(isStage0CommitExemptPath(written), true, `${written} is written by the onboarding but counted by the stage-0 commit check`);
+    for (const named of onboardingScaffoldPaths()) assert.ok(applied.changes.includes(named), `${named} is in the scaffold set but not written by a fresh apply: ${JSON.stringify(applied.changes)}`);
+    const scaffold = commit("chore: onboarding scaffold", applied.changes);
+    assert.equal(scaffold.status, 0, scaffold.stderr);
+    writeFileSync(join(path, "big.js"), `${Array.from({ length: 61 }, (_, i) => `export const v${i} = ${i};`).join("\n")}\n`);
+    const tooBig = commit("feat: one product file over the bound", ["big.js"]);
+    assert.notEqual(tooBig.status, 0);
+    assert.match(tooBig.stderr, /GIT-03-STAGE0-EXCEEDS-BOUND/u);
+    assert.match(tooBig.stderr, /61 line\(s\)/u);
   } finally { dispose(path); }
 });
 

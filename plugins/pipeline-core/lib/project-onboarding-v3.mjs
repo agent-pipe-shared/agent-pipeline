@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 
 import { randomBytes } from "node:crypto";
-import { CONSUMER_VERIFY_ADAPTER, CONSUMER_VERIFY_ADAPTER_PATH } from "./consumer-verify.mjs";
+import { CONSUMER_VERIFY_ADAPTER } from "./consumer-verify.mjs";
 import { CONSUMER_VERSION_INITIAL } from "./consumer-release.mjs";
 import { initialGreenfieldAgentEntryTarget, initialGreenfieldDecisionRecordTargets, initialGreenfieldMapTargets, initialGreenfieldProjectDocTargets } from "./architecture-map-scaffold.mjs";
 import { dirname, join, resolve } from "node:path";
@@ -17,6 +17,7 @@ import { planRuntimeProjectionV3 } from "./runtime-projection-v3.mjs";
 import { prepareRuntimeRestartBinding, persistRestartBarrier, removeRestartBarrierCas, requiresNativeRuntimeReadback } from "./codex-onboarding-runtime.mjs";
 import { NEUTRAL_CALIBRATION, NEUTRAL_MANIFEST } from "./project-authority.mjs";
 import { CRITICAL_HUMAN_PROOF_POLICY_PATH } from "./critical-human-proof-policy.mjs";
+import { ONBOARDING_ATTRIBUTES_PATH, ONBOARDING_BACKLOG_README_PATH, ONBOARDING_IGNORE_PATH, ONBOARDING_LICENSES_PATH, ONBOARDING_PROOF_POLICY_PATH, ONBOARDING_README_PATH, ONBOARDING_SOURCE_PATH, ONBOARDING_VERIFY_ADAPTER_PATH, ONBOARDING_VERSION_PATH } from "./onboarding-scaffold-paths.mjs";
 import { clearConsentMarker } from "./onboarding-consent-marker.mjs";
 import { readGovernanceEnrollmentRetirement, governanceEnrollmentRecoveryAction, observeGovernanceScope, planGovernanceScopeDecision, applyGovernanceScopeDecision } from "./governance-scope.mjs";
 import { MANIFEST_REPAIR_SCHEMA, ONBOARDING_SCRIPT, REINSTALL_PLAN_SCHEMA, SCHEMA, SOURCE, SOURCE_RECOVERY_SCHEMA, commandAction, deps, describe, diagnostic, directoryIdentity, fileIdentity, freshBaselines, lifecycleArgv, lifecycleDiagnostic, readBoundPhysicalFile, safePath, safeRoot, sameIdentity, sha256, stable } from "./project-onboarding-v3-core.mjs";
@@ -397,21 +398,23 @@ export function planProjectOnboardingV3({ rootDir = process.cwd(), deps: overrid
   // Any root README (any case, any extension) or backlog entry is the project's own, and the match is case-insensitive for case-insensitive filesystems.
   const existingRootNames = inspected.entries ?? [];
   const projectDocs = initialGreenfieldProjectDocTargets(scaffoldClassification).filter((target) =>
-    !existingRootNames.some((name) => (target.path === "README.md" ? /^readme(\..*)?$/iu : /^backlog$/iu).test(name)));
+    !existingRootNames.some((name) => (target.path === ONBOARDING_README_PATH ? /^readme(\..*)?$/iu : /^backlog$/iu).test(name)));
   const internal = [
     ...initialGreenfieldMapTargets(scaffoldClassification),
     ...(agentEntry ? [agentEntry] : []), ...initialGreenfieldDecisionRecordTargets(scaffoldClassification), ...projectDocs,
+    // C68 D12: the scaffold names written here come from lib/onboarding-scaffold-paths.mjs, the module the stage-0 commit check reads. A name that
+    // drifted from its owner's baseline key fails loudly (`baselines[path]` is undefined); the other owners are pinned equal in the hook suite.
     ...[
       NEUTRAL_CALIBRATION,
       NEUTRAL_MANIFEST,
-      CRITICAL_HUMAN_PROOF_POLICY_PATH,
+      ONBOARDING_PROOF_POLICY_PATH,
     ].map((path) => ({ path, bytes: baselines[path].bytes })),
-    { path: SOURCE, bytes: renderYaml(intent) },
-    { path: CONSUMER_VERIFY_ADAPTER_PATH, bytes: CONSUMER_VERIFY_ADAPTER },
-    ...(seedsProjectIgnore ? [{ path: ".gitignore", bytes: PROJECT_IGNORE_SEED }] : []),
-    ...(seedsProjectAttributes ? [{ path: ".gitattributes", bytes: PROJECT_ATTRIBUTES_SEED }] : []),
-    ...(seedsProjectLicenses ? [{ path: "third-party-licenses.json", bytes: '{\n  "dependencies": []\n}\n' }] : []),
-    ...(seedsProjectVersion ? [{ path: "VERSION", bytes: `${CONSUMER_VERSION_INITIAL}\n` }] : []),
+    { path: ONBOARDING_SOURCE_PATH, bytes: renderYaml(intent) },
+    { path: ONBOARDING_VERIFY_ADAPTER_PATH, bytes: CONSUMER_VERIFY_ADAPTER },
+    ...(seedsProjectIgnore ? [{ path: ONBOARDING_IGNORE_PATH, bytes: PROJECT_IGNORE_SEED }] : []),
+    ...(seedsProjectAttributes ? [{ path: ONBOARDING_ATTRIBUTES_PATH, bytes: PROJECT_ATTRIBUTES_SEED }] : []),
+    ...(seedsProjectLicenses ? [{ path: ONBOARDING_LICENSES_PATH, bytes: '{\n  "dependencies": []\n}\n' }] : []),
+    ...(seedsProjectVersion ? [{ path: ONBOARDING_VERSION_PATH, bytes: `${CONSUMER_VERSION_INITIAL}\n` }] : []),
   ].sort((left, right) => {
     // Publish the physical map before its root entry pointer. The remaining
     // scaffold retains deterministic path order; apply uses this same array.
@@ -426,7 +429,7 @@ export function planProjectOnboardingV3({ rootDir = process.cwd(), deps: overrid
       : (target.path === ".gitignore" || target.path === ".gitattributes" || target.path === "VERSION" || target.path === "third-party-licenses.json"
         ? (target.path === ".gitignore" ? "project-ignore" : (target.path === "VERSION" ? "project-version" : (target.path === "third-party-licenses.json" ? "project-licenses" : "project-attributes")))
         : (target.path === "AGENTS.md" ? "project-entry" : (target.path.startsWith("docs/adr/") ? "project-decision-records"
-          : (target.path === "README.md" ? "project-readme" : (target.path === "backlog/README.md" ? "project-backlog"
+          : (target.path === ONBOARDING_README_PATH ? "project-readme" : (target.path === ONBOARDING_BACKLOG_README_PATH ? "project-backlog"
             : (target.path.startsWith("project/") ? "project-authority" : "runtime")))))),
     before: describe(null),
     after: describe(target.bytes),

@@ -4993,6 +4993,24 @@
       "file": "plugins/pipeline-core/lib/guard/denial-telemetry.test.mjs",
       "invariantPinned": "The repeated grammar refusal is trimmed per scope: the Antigravity conversation id is a valid scope key, the four listing codes share one class, the first refusal in a scope stays full, the short text keeps the retry actions, the rejected element and the override guidance, and every store failure fails open to the full text",
       "nonOverlapNote": "Unique unit suite for denial-telemetry.mjs; grammar-listing-once-per-context-window-tests pins the rendered refusal through the hook"
+    },
+    {
+      "name": "critic-delta-round-tests",
+      "file": "plugins/pipeline-core/scripts/critic-delta-round.test.mjs",
+      "invariantPinned": "The Critic delta-round driver orchestrates the diagnostic, its registration, the delta skeleton and request and the dispatch preflight through an injected seam, stops where a person must act with the missing facts named, never invents an id, never fills a judgment field and never commits",
+      "nonOverlapNote": "Unique unit suite for critic-delta-round.mjs; the verbs it calls (diagnostic, registration, delta skeleton, preflight) keep their own suites"
+    },
+    {
+      "name": "windows-worktree-hardening-tests",
+      "file": "plugins/pipeline-core/lib/windows-worktree-hardening.test.mjs",
+      "invariantPinned": "The Goldfish worktree class predicate and the private-folder repair of a Windows worktree the Pipeline registered, with Windows-shaped paths and every reader, lister and ACL function injected so the repair is never called for real",
+      "nonOverlapNote": "Unique unit suite for windows-worktree-hardening.mjs; the Windows authority readiness suites pin the readiness decision that calls it"
+    },
+    {
+      "name": "architecture-contract-bypass-ratchet-tests",
+      "file": "plugins/pipeline-core/lib/architecture-contract-bypass-ratchet.test.mjs",
+      "invariantPinned": "The per-module contract-bypass ratchet: growth past the recorded count fails, an equal or lower count passes, a hand-edited or malformed baseline is invalid and the one record route never raises a count",
+      "nonOverlapNote": "Unique unit suite for architecture-contract-bypass-ratchet.mjs; the boundary-check suite pins the finding and the CLI route that use it"
     }
   ]
 }

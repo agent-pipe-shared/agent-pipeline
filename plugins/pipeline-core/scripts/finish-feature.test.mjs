@@ -3121,6 +3121,58 @@ test("C67-TD T11: a stage-0 commit of the feature that adds or changes no test f
   } finally { rmSync(r.root, { recursive: true, force: true }); }
 });
 
+// C68 D13 (T20, AC-146 closest criterion): the close names every dispatch whose note says `testFirstBriefed: yes` without `testFirstEvidence: attested`: a warning, never a refusal.
+test("C68-D13 T20: a dispatch briefed test-first without attested RED evidence is listed as a warning; attested, not briefed, unmarked and other-feature dispatches are not", async () => {
+  const { testFirstBriefedWithoutEvidence } = await import("../lib/finish-feature-close-messages.mjs");
+  const note = (status, briefed) => `Dispatch completed. testFirstEvidence: ${status} (self-attested; evidence file existence only, the order of events was not observed). testFirstBriefed: ${briefed ? "yes" : "no"}.${briefed && status !== "attested" ? " No RED evidence attested for a briefed test-first dispatch (a Critic rubric point, never a gate)." : ""}`;
+  const entry = (taskId, text) => ({ record: { taskId, log: [{ phase: "implement", toolUseCount: 3 }, ...(text === null ? [] : [{ phase: "close", toolUseCount: 9, note: text }])] }, source: null });
+  const records = [
+    entry("T-ABSENT", "Dispatch completed. testFirstEvidence: absent (the return carried no testFirst block). testFirstBriefed: yes. No RED evidence attested for a briefed test-first dispatch (a Critic rubric point, never a gate)."),
+    entry("T-HARNESS", note("red-harness-error", true)),
+    entry("T-ATTESTED", note("attested", true)),
+    entry("T-NOT-BRIEFED", note("absent", false)),
+    entry("T-OLD", "Dispatch completed. testFirstEvidence: absent (the return carried no testFirst block)."),
+    entry("T-NO-NOTE", null),
+    entry("T-OTHER-FEATURE", note("absent", true)),
+  ];
+  const briefings = new Map([["T-OTHER-FEATURE", [{ itemId: "other-feature.item-1", sha256: "a".repeat(64) }]], ["T-ABSENT", [{ itemId: "shop-demo.item-1", sha256: "b".repeat(64) }]]]);
+  const listed = testFirstBriefedWithoutEvidence({ root: "unused", featureId: "shop-demo", readInputs: () => ({ records, briefings }) });
+  assert.equal(listed?.status, "listed", JSON.stringify(listed));
+  assert.deepEqual(listed.dispatches, ["T-ABSENT", "T-HARNESS"]);
+  assert.match(listed.notice, /Warning/u); assert.match(listed.notice, /T-ABSENT/u); assert.match(listed.notice, /T-HARNESS/u); assert.match(listed.notice, /Nothing is refused/u);
+  assert.doesNotMatch(listed.notice, /T-ATTESTED|T-NOT-BRIEFED|T-OLD|T-NO-NOTE|T-OTHER-FEATURE/u);
+  assert.equal(testFirstBriefedWithoutEvidence({ root: "unused", featureId: "shop-demo", readInputs: () => ({ records: [entry("T-OK", note("attested", true))], briefings: new Map() }) }), null, "nothing to list: nothing is claimed");
+  assert.equal(testFirstBriefedWithoutEvidence({ root: "unused", featureId: "shop-demo", readInputs: () => { throw new Error("unreadable"); } }), null, "an unreadable source never stops the close");
+  const many = Array.from({ length: 12 }, (_, index) => entry(`T-M${String(index).padStart(2, "0")}`, note("absent", true)));
+  const capped = testFirstBriefedWithoutEvidence({ root: "unused", featureId: "shop-demo", readInputs: () => ({ records: many, briefings: new Map() }) });
+  assert.equal(capped.dispatches.length, 12); assert.match(capped.notice, /; \.\.\./u, "a long list is cut in the sentence, not in the field");
+});
+
+test("C68-D13 T20: real dispatch record files (no injected inputs) keep their log notes through the close's own reader", async () => {
+  const { testFirstBriefedWithoutEvidence } = await import("../lib/finish-feature-close-messages.mjs");
+  const { CRITIC_SKIP_SCHEMA, CRITIC_TRIGGER_INPUT_SCHEMA } = await import("../lib/critic-skip-decision.mjs");
+  const trigger = { schema: CRITIC_TRIGGER_INPUT_SCHEMA, rigorLevel: 2, riskClass: "low", riskFlag: false, diff: { mechanical: false, architecture: false, guardrails: false, security: false } };
+  const record = (taskId, note) => ({ schema: "pipeline.dispatch-record.v3", taskId, agentType: "goldfish-implementor", model: "claude-sonnet-5", effort: "medium", rulesetSha: "0.6.2+local",
+    dispatcher: "Elephant", candidateCommit: "b".repeat(40), resultSha256: "d".repeat(64), outcome: "completed", commits: ["b".repeat(40)], log: [{ phase: "done", toolUseCount: 4, note }],
+    report: { text: "Done.", changedFiles: ["src/x.mjs"] }, criticSkip: { schema: CRITIC_SKIP_SCHEMA, trigger: { ...trigger, rigorLevel: 0 }, appliedRow: "T5", reason: "fast path" } });
+  const root = mkdtempSync(join(tmpdir(), "c68-d13-t20-"));
+  try {
+    mkdirSync(join(root, "evidence"), { recursive: true }); mkdirSync(join(root, "scratch"), { recursive: true });
+    writeFileSync(join(root, "evidence", "dispatch-record-T-REAL-OPEN.json"), `${JSON.stringify(record("T-REAL-OPEN", "testFirstEvidence: absent (the return carried no testFirst block). testFirstBriefed: yes."))}\n`);
+    writeFileSync(join(root, "evidence", "dispatch-record-T-REAL-OK.json"), `${JSON.stringify(record("T-REAL-OK", "testFirstEvidence: attested (self-attested; evidence file existence only, the order of events was not observed). testFirstBriefed: yes."))}\n`);
+    const listed = testFirstBriefedWithoutEvidence({ root, featureId: "shop-demo" });
+    assert.deepEqual(listed?.dispatches, ["T-REAL-OPEN"], JSON.stringify(listed));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C68-D13 T20: the one-shot close carries the warning in its result and message, and no refusal path reads it", () => {
+  const source = readFileSync(fileURLToPath(new URL("./finish-feature.mjs", import.meta.url)), "utf8");
+  assert.match(source, /testFirstBriefedWithoutEvidence\(\{ root, featureId: closedFeatureId/u);
+  assert.match(source, /\.\.\.\(testFirstOpen === null \? \{\} : \{ testFirstOpen \}\)/u);
+  assert.match(source, /\$\{testFirstOpen === null \? "" : ` \$\{testFirstOpen\.notice\}`\}/u);
+  assert.doesNotMatch(source, /testFirstOpen[^;\n]*(?:refuse|return Object\.freeze\(\{ status: "refused")/u);
+});
+
 test("C67-TD T22: writeReleasedRoundsRecord returns the path it wrote, and null when no round was released", async () => {
   const { writeReleasedRoundsRecord } = await import("../lib/finish-feature-close-messages.mjs");
   const r = c67Repo();

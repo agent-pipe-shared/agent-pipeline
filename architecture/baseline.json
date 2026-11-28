@@ -5,7 +5,16 @@
   "ratchetMetrics": {
     "totalAcceptedViolations": 0,
     "cycleCount": 0,
-    "boundaryCrossingsCount": 0
+    "boundaryCrossingsCount": 0,
+    "contractBypassByModule": {
+      "harness": 136,
+      "pipeline-core": 513,
+      "pipeline-core-guard": 111,
+      "pipeline-core-hooks": 461,
+      "pipeline-core-scripts": 2176,
+      "repo-tools": 23
+    },
+    "contractBypassDigest": "7c9f5ce4715ad745acf56d58c854025cfd08bb72e420a0a964a833de65b18a55"
   },
   "lastEvaluatedAt": "2026-09-14T07:35:00Z"
 }

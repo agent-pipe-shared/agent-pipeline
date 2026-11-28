@@ -9,7 +9,9 @@ tools: [Read, Grep, Glob, Bash, Write]
 #   Write is in `tools` for that single file; there is NO Edit, NO `memory` field (memory would add persistent write surfaces).
 #   The dispatch guard enforces the declared write target at dispatch time (DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE: the briefing's `Write scope:`
 #   must be the report path or `none`; DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH: the report path must sit under evidence/). The tools field cannot
-#   scope a path, so a write to any other file is a breach of this contract that the briefing's declared scope makes visible, not one a hook stops per call.
+#   scope a path, so the per-call half is a guard's: guard-dispatch-budget (Claude, keyed on agent_type) and the Antigravity pretool guard (keyed on the descriptor's
+#   typeName) refuse a Write or Edit to any path but the briefing's `Report path:`, and every write when that path cannot be read (C68 D13). Codex projects no
+#   custom agent for this role, so a Codex run reports the check UNAVAILABLE. A shell redirect from Bash is not covered by that per-call check: the contract above stands.
 # model: sonnet = the implement-tier default for a bounded check (duty `read` in the routing); a higher tier only by an Elephant dispatch decision (MP-05/MP-07).
 # maxTurns: 40 = a bounded browser session (open, look, report); a longer run is a finding about the product or the setup, not a reason to widen it.
 ---

@@ -78,8 +78,10 @@ This section is maintained prose, not a second registration inventory. It is kep
 separate from the derived rows because the manifests describe invocation, while the
 adapter source explains behavior.
 
-- **Direct hooks and native bridges.** Claude Code registers direct hook commands in [`plugins/pipeline-core/hooks/hooks.json`](../plugins/pipeline-core/hooks/hooks.json). Codex and Antigravity register their own native bridge/wrapper commands in [`plugins/pipeline-core/hooks/codex-hooks.json`](../plugins/pipeline-core/hooks/codex-hooks.json) and [`plugins/pipeline-core/hooks.json`](../plugins/pipeline-core/hooks.json); neither registration imports Claude Code coverage into another runner.
-- **Advisory slicing.** The slicing adapters are expressly advisory: [Codex](../plugins/pipeline-core/hooks/codex-slicing-hint.mjs), [Antigravity](../plugins/pipeline-core/hooks/antigravity-slicing-hint.mjs), and [the Claude Code slicing hook](../plugins/pipeline-core/hooks/guard-slicing.mjs). Their registrations therefore do not establish a blocking rail. The table does not classify any other registered command as blocking.
+Plugin file paths on this page are code text relative to `<plugin root>`, the root folder of the installed `pipeline-core` plugin; they are not links, because a project that installed the plugin does not hold the plugin's source repository.
+
+- **Direct hooks and native bridges.** Claude Code registers direct hook commands in `<plugin root>/hooks/hooks.json`. Codex and Antigravity register their own native bridge/wrapper commands in `<plugin root>/hooks/codex-hooks.json` and `<plugin root>/hooks.json`; neither registration imports Claude Code coverage into another runner.
+- **Advisory slicing.** The slicing adapters are expressly advisory: Codex (`<plugin root>/hooks/codex-slicing-hint.mjs`), Antigravity (`<plugin root>/hooks/antigravity-slicing-hint.mjs`), and the Claude Code slicing hook (`<plugin root>/hooks/guard-slicing.mjs`). Their registrations therefore do not establish a blocking rail. The table does not classify any other registered command as blocking.
 - **Missing or unavailable native coverage.** A missing row means only that the installed release manifest has no matching registration. It does not prove a provider lacks a hook API, that an adapter is absent elsewhere, or that a local installed plugin has the same bytes. Confirm installed delivery and candidate-specific behavior separately.
 
 ## Source hashes
@@ -88,6 +90,6 @@ The hashes bind this generated page to the exact manifest bytes it read.
 
 | Runner | Manifest | SHA-256 |
 | --- | --- | --- |
-| Claude Code | [`plugins/pipeline-core/hooks/hooks.json`](../plugins/pipeline-core/hooks/hooks.json) | `e5895c9ce3fa52c1a9bc591b77f41856e296435ea18824bd91f9c7fe56c17b5e` |
-| Codex | [`plugins/pipeline-core/hooks/codex-hooks.json`](../plugins/pipeline-core/hooks/codex-hooks.json) | `9ec0305e54edabc55612407426ff3cdd3e286fe353d469e402dcb7204f98b5b9` |
-| Antigravity | [`plugins/pipeline-core/hooks.json`](../plugins/pipeline-core/hooks.json) | `38a8af5f8bacface9ad5e1e3086167098e77f95408f989ccd97d404fc9feb36f` |
+| Claude Code | `<plugin root>/hooks/hooks.json` | `e5895c9ce3fa52c1a9bc591b77f41856e296435ea18824bd91f9c7fe56c17b5e` |
+| Codex | `<plugin root>/hooks/codex-hooks.json` | `9ec0305e54edabc55612407426ff3cdd3e286fe353d469e402dcb7204f98b5b9` |
+| Antigravity | `<plugin root>/hooks.json` | `38a8af5f8bacface9ad5e1e3086167098e77f95408f989ccd97d404fc9feb36f` |

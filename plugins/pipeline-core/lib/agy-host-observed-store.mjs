@@ -33,6 +33,8 @@ const AUTHORITY_ROOTS = Object.freeze({
   "agy-session-consent-revocations": "agent-pipeline/run/agy-session-consent-revocations",
   "agy-host-observed": "agent-pipeline/run/agy-host-observed",
   "registered-opaque-context-lifetimes": "agent-pipeline/run/agy-authority-contexts",
+  // C68 D13: the post-create child worktree record (below). Its own flat directory; no producer's namespace list names it, so no existing reader or reconcile sees it.
+  "agy-child-worktrees": "agent-pipeline/run/agy-child-worktrees",
 });
 const AUTHORITY_BYTES = 1024 * 1024;
 let authorityTransaction = null;
@@ -418,6 +420,79 @@ function persistReceiptBytes({ commonDir, receipt, record, recordBytes }) {
   } catch (error) {
     return { ok: false, code: error?.code?.startsWith("AGY-HOST-") ? error.code : "AGY-HOST-STORE-UNAVAILABLE" };
   }
+}
+
+// ---- C68 D13 (F2 a): the post-create fact of ONE child worktree ----
+// The journal basis is immutable and written before the host creates the worktree, so path and branch cannot live in it: they are a SEPARATE record kind in their own flat directory,
+// `<childConversationId>.json` plus an exclusive claim `operation.<operationId>.json` (one operation, one child). Evidence only: no journal, producer or registry row is touched.
+export const AGY_CHILD_WORKTREE_SCHEMA = "pipeline.agy-child-worktree.v1";
+const CHILD_WORKTREE_NAMESPACE = "agy-child-worktrees";
+const CHILD_WORKTREE_KEYS = ["schema", "operationId", "operationBindingSha256", "parentConversationId", "childConversationId", "typeName", "role", "spawnStepIndex", "worktreePath", "branch", "adminDir", "sliceId", "recordedAt"];
+const CHILD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+const nullableString = (value) => value === null || (typeof value === "string" && value !== "");
+function validChildWorktreeRecord(record) {
+  return record !== null && typeof record === "object" && !Array.isArray(record)
+    && Object.keys(record).sort().join("\0") === [...CHILD_WORKTREE_KEYS].sort().join("\0")
+    && record.schema === AGY_CHILD_WORKTREE_SCHEMA
+    && /^[a-f0-9]{32}$/u.test(record.operationId) && /^[a-f0-9]{64}$/u.test(record.operationBindingSha256)
+    && CHILD_ID.test(record.parentConversationId) && CHILD_ID.test(record.childConversationId)
+    && typeof record.typeName === "string" && record.typeName !== "" && nullableString(record.role)
+    && (record.spawnStepIndex === null || Number.isSafeInteger(record.spawnStepIndex))
+    && typeof record.worktreePath === "string" && isAbsolute(record.worktreePath) && typeof record.adminDir === "string" && isAbsolute(record.adminDir)
+    && nullableString(record.branch) && nullableString(record.sliceId) && typeof record.recordedAt === "string" && Number.isFinite(Date.parse(record.recordedAt));
+}
+/** The child worktree records of the repository, read bounded and strictly; an unreadable or malformed entry is a failure, never a skipped row. */
+export function readAgyChildWorktreeRecords({ repository } = {}) {
+  const records = [];
+  for (const entry of readAgyAuthorityInventory({ repository, namespaceIds: [CHILD_WORKTREE_NAMESPACE] }).entries) {
+    const claim = entry.name.startsWith("operation.");
+    if (!validChildWorktreeRecord(entry.value) || entry.name !== (claim ? `operation.${entry.value.operationId}.json` : `${entry.value.childConversationId}.json`)) fail("AGY-CHILD-WORKTREE-RECORD");
+    if (!claim) records.push(entry.value);
+  }
+  return records;
+}
+function publishChildWorktreeEntry(repository, name, value) {
+  const bytes = Buffer.from(`${canonical(value)}\n`);
+  const parent = authorityRoot(repository, CHILD_WORKTREE_NAMESPACE, true);
+  inPinnedParent(parent.path, () => {
+    const fd = openSync(name, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
+    try { completeWrite(fd, bytes); fsyncSync(fd); own(fstatSync(fd)); } finally { closeSync(fd); }
+    syncDirectory();
+    if (!authorityRead(name).bytes.equals(bytes)) fail("AGY-AUTHORITY-CAS");
+  });
+}
+/** Publish the record of one child worktree. Refuses (nothing written for the second) a child or an operation that already has one. */
+export function publishAgyChildWorktreeRecord({ repository, record } = {}) {
+  inspectAgyAuthorityRepository(repository);
+  if (!validChildWorktreeRecord(record)) fail("AGY-CHILD-WORKTREE-RECORD");
+  const existing = readAgyChildWorktreeRecords({ repository });
+  if (existing.some((entry) => entry.childConversationId === record.childConversationId)) fail("AGY-CHILD-WORKTREE-RECORDED");
+  if (existing.some((entry) => entry.operationId === record.operationId)) fail("AGY-CHILD-WORKTREE-OPERATION-BOUND");
+  try { publishChildWorktreeEntry(repository, `operation.${record.operationId}.json`, record); }
+  catch (error) { if (error?.code === "EEXIST") fail("AGY-CHILD-WORKTREE-OPERATION-BOUND"); throw error; }
+  publishChildWorktreeEntry(repository, `${record.childConversationId}.json`, record);
+  return record;
+}
+/**
+ * What the armed authority journal shows for the dispatching parent session: the ONE armed or running `family-dispatch` operation of that session, or why there is none.
+ * Read only. The basis keeps the packet as a digest, so the role of an operation cannot be read from it and the child's descriptor cannot choose between several: with more
+ * than one armed operation the answer is `ambiguous` and no record may be written.
+ */
+export function bindAgyChildToOneArmedDispatch({ repository, parentConversationId } = {}) {
+  if (typeof parentConversationId !== "string" || !CHILD_ID.test(parentConversationId)) return { status: "none" };
+  const rank = { armed: 1, running: 2, "terminal-observed": 3 };
+  const latest = new Map();
+  for (const entry of readAgyAuthorityInventory({ repository, namespaceIds: ["registered-opaque-context-lifetimes"] }).entries) {
+    const value = entry.value;
+    if (!entry.name.startsWith("op.") || typeof value?.operationId !== "string" || rank[value.phase] === undefined) continue;
+    const prior = latest.get(value.operationId);
+    if (!prior || rank[value.phase] > rank[prior.phase] || (rank[value.phase] === rank[prior.phase] && (value.revision ?? 0) > (prior.revision ?? 0))) latest.set(value.operationId, value);
+  }
+  const armed = [...latest.values()].filter((value) => ["armed", "running"].includes(value.phase) && value.basis?.purpose === "family-dispatch" && value.basis?.association?.target?.sessionId === parentConversationId);
+  if (armed.length === 0) return { status: "none" };
+  if (armed.length > 1) return { status: "ambiguous", operationIds: armed.map((value) => value.operationId).sort() };
+  const [only] = armed;
+  return { status: "bound", operationId: only.operationId, bindingSha256: only.bindingSha256, phase: only.phase, sliceId: only.basis.itemDelivery?.sliceId ?? null };
 }
 
 /** Physical local readback only; this is not a signature or provider attestation. */
