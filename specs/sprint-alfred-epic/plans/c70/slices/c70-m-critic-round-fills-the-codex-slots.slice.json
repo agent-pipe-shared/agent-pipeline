@@ -1,0 +1,46 @@
+{
+  "id": "C70-M-CRITIC-ROUND-FILLS-THE-CODEX-SLOTS",
+  "wave": "c70",
+  "slug": "m-critic-round-fills-the-codex-slots",
+  "title": "C70 M: critic-round prepare fills the Codex briefing slots MODEL_ID, EFFORT and T1_ASSURANCE like the other runners",
+  "goal": "Follow-up of C70-K (read specs/sprint-alfred-epic/evidence/held-patches/c70-k-critic-round-verb.notes.md, interpretation (b), first). `prepare-dispatch.mjs critic-round prepare` fills every briefing slot for Claude and Antigravity, but for Codex it leaves MODEL_ID, EFFORT and T1_ASSURANCE unfilled and only names them in the spawn instruction, because the fill function in plugins/pipeline-core/lib/critic-briefing-build.mjs refuses T1_ASSURANCE on the Codex route. Toil T4: the Codex main agent then fills them by hand.\n\nBuild: give the fill function a Codex branch for T1_ASSURANCE whose value comes from the same source the Codex launch already uses (find it: the Codex Critic launch defaults or route assurance; never invent a value), and let critic-round prepare pass MODEL_ID and EFFORT from its `--model-id` and `--effort` flags for Codex as it does for the other runners. A refused or missing source stays a typed refusal, never a placeholder. The spawn instruction then names no unfilled slot for Codex.\n\nRED first: a new case in plugins/pipeline-core/scripts/prepare-dispatch.test.mjs asserts that a Codex `critic-round prepare` writes a briefing with no unfilled slot; it is red on your base.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-m",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: the Critic briefing fill decides what an independent reviewer is told about its own assurance level",
+  "write": [
+    "plugins/pipeline-core/lib/critic-briefing-build.mjs",
+    "plugins/pipeline-core/scripts/critic-round-cli.mjs",
+    "plugins/pipeline-core/scripts/prepare-dispatch.test.mjs",
+    "plugins/pipeline-core/lib/critic-briefing-build.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c70-k-critic-round-verb.notes.md (read only)",
+    "specs/sprint-alfred-epic/plans/c70/designs/design-t4-critic-round.md (read only)",
+    "templates/prompts/critic-review.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries the earlier C70 slices including K (critic-round-cli.mjs exists there).",
+    "Another dispatch may run at the same time in its own clone with a disjoint write scope.",
+    "Every production file stays at or below 1000 lines.",
+    "The Critic constructs its own input from paths and refs only; a filled slot may never carry a claim, a hunt list or an expected outcome.",
+    "A suite whose case list grows needs its case-completion row: report the suite name and the new case ids in the notes; the Elephant registers them.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-m plugins/pipeline-core/scripts/prepare-dispatch.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-m plugins/pipeline-core/lib/critic-briefing-build.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-m plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs"
+  ],
+  "forbidden": [
+    "Never invent a T1_ASSURANCE value or default it to a stronger assurance than the route proves.",
+    "Never change what the finalizer or the admit step checks."
+  ],
+  "stops": [
+    "No existing source states the Codex route's T1 assurance: stop before the lib edit and report where the value would have to come from."
+  ],
+  "budgetRationale": "one fill branch, two flag pass-throughs, two new cases",
+  "estimatedToolCalls": 90
+}

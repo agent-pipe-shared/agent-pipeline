@@ -1,0 +1,54 @@
+{
+  "id": "C70-L-LAND-WAVE-GUARD-AND-DOCS",
+  "wave": "c70",
+  "slug": "l-land-wave-guard-and-docs",
+  "title": "C70 L: the land-wave command is an exact-argv catalogue entry, and the dispatch references name it as the landing route of a wave",
+  "goal": "Slice S3 of the design note specs/sprint-alfred-epic/plans/c70/designs/design-g8-land-wave.md (read it first; its file:line references are a scout's and must be re-checked). Slices C70-G (`land-wave.mjs plan`) and C70-J (`land-wave.mjs apply --expect-sha256 <waveSha256>`) are in your clone; read their notes in specs/sprint-alfred-epic/evidence/held-patches/ (c70-g-land-wave-plan.notes.md, c70-j-land-wave-apply.notes.md) for the exact argv the script accepts.\n\nBuild:\n(1) Guard: first measure in the clone whether the guard union admits `node <plugin>/scripts/land-wave.mjs plan --root <root> ...` and `... apply --root <root> ... --expect-sha256 <64 hex>` today (record the measured verdict of each in the notes). Then admit exactly those argv shapes as one catalogue entry, following the pattern of `sanctionedHostCommitRecoverArgs` in plugins/pipeline-core/lib/guard/command-catalogue.mjs: `--root` equal to the project root, every flag the script accepts listed by name with its value shape, `--expect-sha256` required for apply and refused for plan, nothing else. Add the script constant beside HOST_COMMIT_RECOVER_SCRIPT in plugins/pipeline-core/lib/guard/constants.mjs. command-catalogue.mjs is at about 902 lines: put the argv predicate into the new module plugins/pipeline-core/lib/guard/sanctioned-args-land-wave.mjs if the catalogue would pass 1000 lines. If land-wave.mjs answers or refuses `--help`, add it to the matching help set (SCRIPTS_ANSWERING_HELP or SCRIPTS_PRINTING_USAGE_ON_HELP) only after measuring what it does. No new raw git allowance.\n(2) Tests: a new test file plugins/pipeline-core/hooks/guard-land-wave-catalogue.test.mjs with: plan admitted, apply with digest admitted, apply without digest refused, plan with digest refused, another --root refused, an unknown flag refused, a trailing smuggled command (`; git push`, `&& rm`) refused, and a dot-segment path value refused. Drive the real guard entry the existing catalogue tests use (find how codex-pretool-guard.test.mjs or guard-dispatch-budget.test.mjs drives it).\n(3) Docs: plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md and plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md name `land-wave.mjs plan` then `apply --expect-sha256 <waveSha256>` as the landing route for a wave of finished members (per member route as today stays valid for one member); say what it does not do (no push, no kill of an Antigravity child, heal and the pipeline-owned commit only printed). Read the pins that cover those two files first and keep every pinned sentence.\n\nRED first: the new test file's admit cases are red before the catalogue entry. A second RED exists on your base and is yours to turn green: `G23C003 every plugin script with a help branch is admitted for its own flags and only prints its usage` in plugins/pipeline-core/lib/guard/g23-read-help.test.mjs fails with actual ['land-wave.mjs'] (land-wave.mjs has a help branch and is on no help list).",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-l",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: a new guard catalogue admission for a script that commits; smuggling resistance is at stake",
+  "write": [
+    "plugins/pipeline-core/lib/guard/constants.mjs",
+    "plugins/pipeline-core/lib/guard/command-catalogue.mjs",
+    "plugins/pipeline-core/lib/guard/sanctioned-args-land-wave.mjs",
+    "plugins/pipeline-core/hooks/guard-land-wave-catalogue.test.mjs",
+    "plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md",
+    "plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md"
+  ],
+  "newFiles": [
+    "plugins/pipeline-core/lib/guard/sanctioned-args-land-wave.mjs",
+    "plugins/pipeline-core/hooks/guard-land-wave-catalogue.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c70/designs/design-g8-land-wave.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c70-g-land-wave-plan.notes.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c70-j-land-wave-apply.notes.md (read only)",
+    "plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs (read only)",
+    "plugins/pipeline-core/hooks/guard-dispatch-budget.test.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries the earlier C70 slices including G and J.",
+    "Another dispatch may run at the same time in its own clone with a disjoint write scope.",
+    "Every production file stays at or below 1000 lines.",
+    "A new lib/ module and a new test file need an architecture map owner, a Verify suite entry and an inventory row: name them in the notes; the Elephant registers them.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-l <the new land-wave catalogue test file in the clone's plugins/pipeline-core/hooks folder>",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-l plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-l plugins/pipeline-core/hooks/guard-dispatch-budget.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-l plugins/pipeline-core/lib/guard/g23-read-help.test.mjs"
+  ],
+  "forbidden": [
+    "Never widen an existing catalogue entry; the new admission is one exact argv shape per verb.",
+    "Never add a raw git allowance."
+  ],
+  "stops": [
+    "land-wave.mjs accepts a flag whose value could name a path outside the root or a command: stop before the catalogue edit and report the flag."
+  ],
+  "budgetRationale": "one catalogue entry with a smuggling test file, two doc additions",
+  "estimatedToolCalls": 110
+}
