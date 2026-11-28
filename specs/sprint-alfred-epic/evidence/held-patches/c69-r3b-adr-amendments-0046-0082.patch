@@ -1,0 +1,267 @@
+diff --git a/docs/adr/0050-candidate-bound-verify-run-journal.md b/docs/adr/0050-candidate-bound-verify-run-journal.md
+index fc21a3162..c616f24c0 100644
+--- a/docs/adr/0050-candidate-bound-verify-run-journal.md
++++ b/docs/adr/0050-candidate-bound-verify-run-journal.md
+@@ -79,3 +79,12 @@ Retention is bounded by the owning session and explicit recovery disposition.
+ Review with the first completed #98 interruption/resume evidence and before any
+ cross-host or shared-cache design. Owner: Nova Product Owner. No later than
+ **2026-08-31**.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The sentence "Every run directory is registered with the session cleanup descriptor. Normal close removes only the
++exact descriptor-owned closed run." no longer holds. Verify keeps a run record and no session descriptor exists
++(`plugins/pipeline-core/scripts/verify-journal.mjs`: "`ownsSession` now means this invocation owns a run record (no
++session descriptor exists)"). Each run owns a private run record below the same Pipeline state directory; an
++interrupted run is resumed or retired only after exact repository, run, owner and lock readback, as the next
++sentence of the Decision already requires.
+diff --git a/docs/adr/0051-dual-runner-tri-platform-development-contract.md b/docs/adr/0051-dual-runner-tri-platform-development-contract.md
+index 8ec7b12af..c355d93a6 100644
+--- a/docs/adr/0051-dual-runner-tri-platform-development-contract.md
++++ b/docs/adr/0051-dual-runner-tri-platform-development-contract.md
+@@ -6,6 +6,8 @@
+ 
+ **Governs:** docs/runner-platform-conformance.md, docs/adr/0067-tri-runner-antigravity-integration.md, plugins/pipeline-core/lib/project-onboarding-v3.mjs, plugins/pipeline-core/lib/project-onboarding-v3.test.mjs, plugins/pipeline-core/scripts/project-onboarding-v3.mjs, plugins/pipeline-core/scripts/onboarding-runner-identity.test.mjs, plugins/pipeline-core/hooks/guard-lifecycle-ready.mjs, plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs, plugins/pipeline-core/hooks/lifecycle-gate-satisfiability.test.mjs, plugins/pipeline-core/hooks/hooks.json, plugins/pipeline-core/hooks/codex-pretool-guard.mjs, plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs, plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs, plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs, plugins/pipeline-core/lib/runner-profiles-v3.mjs, plugins/pipeline-core/lib/runner-profiles-v3.test.mjs, plugins/pipeline-core/config/runner-profiles-v3.json, plugins/pipeline-core/scripts/pipeline-user-v3.schema.json, plugins/pipeline-core/scripts/live-runner-certification.mjs, plugins/pipeline-core/scripts/live-runner-certification.test.mjs, plugins/pipeline-core/lib/windows-private-state.mjs, plugins/pipeline-core/lib/windows-private-state.test.mjs, harness/scripts/verify.mjs, .github/workflows/verify.yml
+ 
++**Status note (2026-11-28):** the "support" clause is partially superseded by [ADR-0057](0057-runner-platform-support-is-an-implementation-obligation.md), and the third runner (Antigravity) is realized and in scope under [ADR-0067](0067-tri-runner-antigravity-integration.md).
++
+ ## Context
+ 
+ This session diagnosed and fixed a concrete defect: a Claude Code bootstrap
+@@ -129,3 +131,13 @@ rather than blocking unrelated work.
+   scope for commit `7f5ac97` because no concrete Claude Code failure
+   evidenced it), and the native-Windows Verify red-suite class from the
+   Cyborg-sprint history in `docs/state.md`.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++Two statements no longer hold: "A third runner, **Antigravity**, is planned but not yet realized ... explicitly **out of
++scope** for this hard requirement until it lands", and the Follow-up trigger "when Antigravity ... is actually
++realized, this ADR is revisited and superseded". Antigravity is a first-class third runner:
++[ADR-0067](0067-tri-runner-antigravity-integration.md) integrates it (`plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs`,
++`plugins/pipeline-core/install-agy.mjs`), so the dual-runner contract applies to all three runners.
++[ADR-0057](0057-runner-platform-support-is-an-implementation-obligation.md) partially supersedes the "support"
++clause; the remainder of this ADR stands.
+diff --git a/docs/adr/0056-push-approval-mode.md b/docs/adr/0056-push-approval-mode.md
+index db7e006ad..74cf94559 100644
+--- a/docs/adr/0056-push-approval-mode.md
++++ b/docs/adr/0056-push-approval-mode.md
+@@ -321,3 +321,12 @@ same reasoning.
+ 
+ **Authority.** PO decision and PO-executed edit, 2026-08-16 (`0d3d9bcc`). Recorded by the
+ Elephant of the same session; the ADR's own decisions 1-7 are otherwise unchanged.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The Correction of 2026-08-16 says the committed trust-anchor set is left **empty**, that the repository-local
++`lib/critical-human-proof-policy.mjs` "does not know v3 at all", and that the PO waits for the next 0.5.5 candidate
++rather than porting it. None of that holds at 0.7.0. `plugins/pipeline-core/lib/critical-human-proof-policy.mjs` reads
++`trustAnchors` and `waivedKinds`, and `project/critical-human-proof.json` is
++`pipeline.critical-human-proof-policy.v3` with one anchor (`keyReference` `local-po-key`) and an empty `waivedKinds`.
++The two "operational consequences" and the 0.5.5 wait are therefore closed.
+diff --git a/docs/adr/0061-uniform-human-approval-ceremony.md b/docs/adr/0061-uniform-human-approval-ceremony.md
+index 53b950f37..985621cae 100644
+--- a/docs/adr/0061-uniform-human-approval-ceremony.md
++++ b/docs/adr/0061-uniform-human-approval-ceremony.md
+@@ -198,3 +198,11 @@ signed, expiring approval and wants to be finished.
+ because it invites exactly the accretion that produced the current state: every
+ individual layer can always argue it is only one more. Three is the number the
+ PO named, and it has the property that any addition is visible.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The title ("one command, one word, one PIN"), Decision 1 ("Copy one command, type the approval word, enter the
++PIN/passphrase") and the Consequences count ("three is conformant") no longer describe the shipped ceremony. The typed approval word no longer exists (C66-SIGNONCE, PO instruction 2026-11-24; [ADR-0064](0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md) Addendum 2026-11-25; `docs/po-human-approval.md`): every command that signs with the passphrase-protected PO key prints the disclosure and leaves the human act to the passphrase.
++The human part is now copy one command, read the disclosure, enter the passphrase; "three is conformant" reads as two
++typed or pasted acts plus the review. The requirement of this ADR (one invariant ceremony across gate kinds, nothing
++computable asked of the human) is unchanged.
+diff --git a/docs/adr/0063-repository-directory-contract.md b/docs/adr/0063-repository-directory-contract.md
+index ea9d4dd79..e7ecded0f 100644
+--- a/docs/adr/0063-repository-directory-contract.md
++++ b/docs/adr/0063-repository-directory-contract.md
+@@ -160,3 +160,13 @@ and PO decision K5 (2026-10-14,
+ - Before then: the three deferred obligations above (`.gitignore` anchoring
+   audit, `pipeline-start`/template wiring, Verify gate assertion) each need
+   their own dispatch; none is scheduled by this ADR.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++Two statements no longer hold. Decision 3 ("wiring the pointer into those surfaces is implementation work for a
++follow-up dispatch, not performed here"): the contract is referenced from `harness/session-bootstrap.md` and
++`templates/prompts/goldfish-task.md`. Decision 4 ("No Verify gate exists yet asserting that a tracked file sits only
++in a directory this contract names"): `harness/scripts/check-directory-contract.mjs` now implements the check and its
++test suite is registered in `harness/scripts/verify.mjs` as `check-directory-contract-tests`; the check itself runs as
++a standalone script, as its header states. The full `.gitignore` anchoring audit named in Decision 2 is still not
++performed by this ADR.
+diff --git a/docs/adr/0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md b/docs/adr/0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md
+index 47aec4da3..6fa1e1e60 100644
+--- a/docs/adr/0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md
++++ b/docs/adr/0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md
+@@ -337,3 +337,10 @@ for a clean candidate. Update `docs/adr/README.md` and
+ `--subject` input. `#56`'s and `#98`'s matrix rows move only on their own
+ Verify/Security/Critic-bound evidence, and `#98` stays open on R3/R4/R6
+ regardless.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++Two statements no longer hold. First, the Decision and Consequences call `release-preflight` "a fourth critical-action
++kind" and say the closed enum "starts being four". `CRITICAL_ACTION_KINDS` in `plugins/pipeline-core/lib/critical-action-approval-request.mjs` is the authority for the list of kinds; it holds more than four entries at 0.7.0, so every ordinal such as "fourth" in this decision reads as "a further kind". Second, the Follow-up says "Proposed 2026-08-16; a human
++must accept it before it is cited": the Status records the acceptance on 2026-08-17, so the ADR may be cited. The typed
++`approve` in Decision 3 is already covered by the Addendum 2026-11-25 above.
+diff --git a/docs/adr/0065-a-voided-gate-is-re-earned-from-declared-inputs.md b/docs/adr/0065-a-voided-gate-is-re-earned-from-declared-inputs.md
+index e36011d2f..787e2550c 100644
+--- a/docs/adr/0065-a-voided-gate-is-re-earned-from-declared-inputs.md
++++ b/docs/adr/0065-a-voided-gate-is-re-earned-from-declared-inputs.md
+@@ -419,3 +419,11 @@ items stay open: this pass supplies the design for parts 3 and 4, while
+ implementation, a named membership list, and the fresh measurement remain
+ outstanding. Resubmit with the first real measurement of a Tier-B narrowing
+ against a live mid-run commit, or by **2026-09-30**, whichever is first.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++Checked, no change to the supersession record: Decisions 3 and 8 are partially superseded by
++[ADR-0081](0081-boundary-aware-impacted-verify.md), as the header states, and
++[ADR-0122](0122-a-verify-result-is-reused-when-its-product-inputs-are-identical.md) further narrows reuse. One residual
++sentence no longer holds: the Follow-up "Proposed 2026-08-17; a human must accept it before it is cited". The Status
++records the acceptance on 2026-08-17, so the ADR may be cited.
+diff --git a/docs/adr/0066-handover-rotation-extraction-archive-hard-size-gate.md b/docs/adr/0066-handover-rotation-extraction-archive-hard-size-gate.md
+index 3f59dde99..03ca25eb3 100644
+--- a/docs/adr/0066-handover-rotation-extraction-archive-hard-size-gate.md
++++ b/docs/adr/0066-handover-rotation-extraction-archive-hard-size-gate.md
+@@ -313,3 +313,9 @@ acknowledgment that extraction is complete.
+ - Revisit `HANDOVER_MAX_BYTES` (12,000) once real rotation cadence across at
+   least one full block/feature cycle is observed — it is a reasoned default,
+   not a measured one.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++Two statements no longer hold. Decision 4 and the Follow-up give `HANDOVER_MAX_BYTES = 12,000`; the Follow-up says the
++guard hook "is NOT wired into `hooks.json`" and awaits a signed ceremony. The hard cap is `HANDOVER_MAX_BYTES = 30_000` in `plugins/pipeline-core/lib/handover-rotation.mjs`, not 12,000, and the size-gate hook `plugins/pipeline-core/hooks/guard-handover-size.mjs` is registered in `plugins/pipeline-core/hooks/hooks.json`. The 12,000 figure is kept above as
++history; Decision 5's default follows the same constant, and the "not wired" Follow-up items are closed.
+diff --git a/docs/adr/0067-tri-runner-antigravity-integration.md b/docs/adr/0067-tri-runner-antigravity-integration.md
+index d19a274fc..56f0e7337 100644
+--- a/docs/adr/0067-tri-runner-antigravity-integration.md
++++ b/docs/adr/0067-tri-runner-antigravity-integration.md
+@@ -37,3 +37,13 @@ Agent-Pipeline formally supports three runners: **Claude Code**, **Codex**, and
+ - All 385+ test suites in `harness/scripts/verify.mjs` pass across all supported runners.
+ - The alpha descriptor `antigravity-alpha-adapter.mjs` is retired in favor of full native execution.
+ - This headless host boundary is ready for a coordinator to consume, but no in-repository Antigravity coordinator currently calls it. The packet-bound host therefore does not by itself establish an activated production dispatch path.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++Three statements no longer hold. The Antigravity model list ("`gemini-3.1-pro-high`, `gemini-3.7-flash-high`,
++`gemini-3.7-flash-low`") is superseded by the Gemini 4 routes (`gemini-4-carbon-high`, `gemini-4-neon-high`,
++`gemini-4-hydrogen-high`, `gemini-4-hydrogen-low`); `plugins/pipeline-core/config/runner-profiles-v3.json` is the authority
++for the profile-to-model mapping. The count "All 385+ test suites ... pass" was a point-in-time measurement and is not a
++standing claim; the registered suite list in `harness/scripts/verify.mjs` is the authority. "No in-repository
++Antigravity coordinator currently calls it" no longer holds: `plugins/pipeline-core/lib/agy-session-dispatch.mjs` imports
++`invokeAgy` from `antigravity-execution-host.mjs`.
+diff --git a/docs/adr/0072-fork-disposition-approval-proof.md b/docs/adr/0072-fork-disposition-approval-proof.md
+index 7d4218d33..b2fb9ddd8 100644
+--- a/docs/adr/0072-fork-disposition-approval-proof.md
++++ b/docs/adr/0072-fork-disposition-approval-proof.md
+@@ -50,3 +50,9 @@ Clarification:
+   - **Correction and closure, 2026-08-10 (round 2, WP-K-AC05-REWORK2).** The sentence above says in the PRESENT TENSE that no such tool exists. That stopped being true at commit `22650672`, which added the `prepare-`/`approve-`/`verify-fork-disposition` trio; read literally afterwards, this entry described a gap that no longer existed while the gap that did exist went unnamed. What `22650672` left open, and what round 2 closed: (a) `prepare-critical --kind governance-fork-disposition` still parsed and still built the unverifiable request — worse, into the SAME artifact filename the correct command owns, so it silently overwrote a valid prepared request, and a request carrying the correct subject digest passed `approve-fork-disposition`'s re-check and reached a real private-key operation before failing; (b) no agent-executable route to the public half existed, because `po-approval-gate.mjs`'s closed command set excluded all three commands. Fixed by narrowing the `-critical` trio's accepted `--kind` to the three ORIGINAL kinds (`CRITICAL_ACTION_KINDS` itself stays at four members — its other consumers need all four) and by admitting exactly `prepare-fork-disposition` and `verify-fork-disposition` to `po-approval-gate.mjs`. `approve-fork-disposition` stays human-terminal-only: it delegates to the `approve-critical` signing branch and therefore reads the private key. The CLI gap is closed, not merely disclosed.
+   - **Remaining, with a trigger rather than a date:** `hooks/guard-lifecycle-ready.mjs`'s `isAgentPoPublicCommand` allowlist — the mechanism that decides what an agent may actually execute in THIS repository — still admits only `prepare`, `prepare-all`, `verify` and `verify-all` through `po-approval-gate.mjs`. The `-critical` and `-fork-disposition` commands are public and now reachable through the sanctioned control-plane script, but not yet through that allowlist, so they are operator-run here; the same pre-existing limit already applied to `prepare-critical`/`verify-critical`, so this is not a regression introduced by the fix above. Owner `pipeline`; resolved when that allowlist gains the argument-shape entries for those commands, or when a decision records that operator-run is the intended end state for them.
+ - **Tracked residual, disclosed rather than silently accepted:** the signed subject (Decision, third bullet) binds `repositoryFingerprint`/`streamId`/`sequence`/`forkedEventDigests` only. `reasonCode`, `idempotencyKey`, and `disposedAtEpochMs` are caller-chosen and not covered by the signature, so a valid proof for one disposition does not constrain what those three fields say in the persisted record. Owner `pipeline`, no date; resolved if/when the subject binding is deliberately widened, tracked as a follow-up narrowing rather than folded into this pass under time pressure.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The Decision adds `governance-fork-disposition` "as a fourth `CRITICAL_ACTION_KINDS` entry" and the Consequences say the
++enum grows "for the first time since its three original members"; [ADR-0064](0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md)
++makes the same ordinal claim for `release-preflight`. `CRITICAL_ACTION_KINDS` in `plugins/pipeline-core/lib/critical-action-approval-request.mjs` is the authority for the list of kinds; it holds more than four entries at 0.7.0, so every ordinal such as "fourth" in this decision reads as "a further kind".
+diff --git a/docs/adr/0073-handover-rotation-extraction-archive-hard-size-gate.md b/docs/adr/0073-handover-rotation-extraction-archive-hard-size-gate.md
+index 9652f9400..ece0193bb 100644
+--- a/docs/adr/0073-handover-rotation-extraction-archive-hard-size-gate.md
++++ b/docs/adr/0073-handover-rotation-extraction-archive-hard-size-gate.md
+@@ -246,3 +246,13 @@ the hook wiring in particular is a TP-class protected-surface change
+ needing its own authorized ceremony). This addendum closes only the
+ extraction-completeness and one-time-rotation questions Decision 5/6 left
+ open — it does not close this ADR's Follow-up section.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++Three statements no longer hold: the Consequences sentence that the rotation mechanism "is not built in this repository
++at all yet", Decision 4 ("defaulting to 12,000"), and the Addendum 2026-08-19 sentence that `--execute` "remains an
++unconditionally-refusing stub" with the hook "not wired into `hooks.json`". The mechanism is delivered under
++[ADR-0066](0066-handover-rotation-extraction-archive-hard-size-gate.md) (`plugins/pipeline-core/scripts/handover-rotate.mjs`,
++`plugins/pipeline-core/lib/handover-rotation.mjs`, `plugins/pipeline-core/hooks/guard-handover-size.mjs`), which is the
++authority for it; `handover-rotate.mjs` no longer carries an `--execute` stub. The hard cap is `HANDOVER_MAX_BYTES = 30_000` in `plugins/pipeline-core/lib/handover-rotation.mjs`, not 12,000, and the size-gate hook `plugins/pipeline-core/hooks/guard-handover-size.mjs` is registered in `plugins/pipeline-core/hooks/hooks.json`. The Follow-up items about the build
++and the wiring are closed.
+diff --git a/docs/adr/0074-port-authorize-critical-ceremony.md b/docs/adr/0074-port-authorize-critical-ceremony.md
+index b7f405950..dec2f9aef 100644
+--- a/docs/adr/0074-port-authorize-critical-ceremony.md
++++ b/docs/adr/0074-port-authorize-critical-ceremony.md
+@@ -155,3 +155,11 @@ gap, not that item's full verdict.
+ - If Phoenix later wants origin/main's `--human-name`/signer-attribution or
+   machine-scoped approval-directory resolution, that is new, separately
+   scoped work — not carried by this ADR.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++Two statements no longer hold. The sentence that this repository's own `0061` "is already taken by
++`0070-local-supervisor-state-authority.md`" was resolved by the renumbering of
++ADR-0069 (ADR numbers are allocated at acceptance): `0061-uniform-human-approval-ceremony.md` is the
++ceremony ADR itself. The Decision that `authorize-critical` "requires the literal token `approve` before OpenSSL is ever
++invoked" no longer holds. The typed approval word no longer exists (C66-SIGNONCE, PO instruction 2026-11-24; [ADR-0064](0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md) Addendum 2026-11-25; `docs/po-human-approval.md`): every command that signs with the passphrase-protected PO key prints the disclosure and leaves the human act to the passphrase.
+diff --git a/docs/adr/0077-push-approvals-per-destination.md b/docs/adr/0077-push-approvals-per-destination.md
+index 2d5a9e2c1..ff49363af 100644
+--- a/docs/adr/0077-push-approvals-per-destination.md
++++ b/docs/adr/0077-push-approvals-per-destination.md
+@@ -358,3 +358,15 @@ the record is.
+ - `backlog/items/2026-08-16-every-gate-binds-the-whole-tree-so-any-later-commit-voids-it.md`
+   remains open and is not narrowed by this decision, beyond confirming (Context, above) that the
+   push-approval slot defect was one specific, now-decided instance of that general shape.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++The Status calls [ADR-0061](0061-uniform-human-approval-ceremony.md)'s ceremony "one-command/one-word/one-PIN"; the
++typed word is gone, see the addendum of that ADR. The typed approval word no longer exists (C66-SIGNONCE, PO instruction 2026-11-24; [ADR-0064](0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md) Addendum 2026-11-25; `docs/po-human-approval.md`): every command that signs with the passphrase-protected PO key prints the disclosure and leaves the human act to the passphrase. The storage defect described in the Context was
++addressed under another design, not under the `pushApproval.byDestination` key of D1: a signature-mode `approve-push`
++now writes one immutable record per approval into the private critical-approval store
++(`writeCriticalApproval` and `readPrivateApprovals` in `plugins/pipeline-core/lib/critical-action-authorization.mjs`),
++each bound to its commit, remote and destination, so a second approval no longer destroys the first. No
++`byDestination` key exists in the code; the tracked slot `pushApproval.lastApproved` is still the shape the overlay
++`withPrivateCriticalApprovals` exposes (the newest record). Whether the push-time reader resolves an older record for a
++different destination (D2) is not established by this addendum.
+diff --git a/docs/adr/0078-distribution-channels-on-main.md b/docs/adr/0078-distribution-channels-on-main.md
+index e52536d56..6f1125425 100644
+--- a/docs/adr/0078-distribution-channels-on-main.md
++++ b/docs/adr/0078-distribution-channels-on-main.md
+@@ -17,6 +17,8 @@ Specifically: `ruleset-freshness.mjs`'s `selectedChannelTarget`, `pipeline-updat
+ channel resolution and the distribution default, `staleness-check.mjs`'s SessionStart observation,
+ and `SETUP.md`'s Codex marketplace pin.
+ 
++**Status note (2026-11-28):** superseded by [ADR-0118](0118-three-update-channels-on-the-published-main-line.md) (three update channels on the published main line).
++
+ ## Context
+ 
+ ### What was measured, not assumed
+@@ -215,3 +217,10 @@ way to say "not yet".
+ - Re-triage `backlog/items/2026-08-27-all-three-runners-should-install-against-the-stable-branch.md`
+   to record the mechanism change while preserving its fail-open freshness requirement.
+ - Retire `refs/heads/stable` on the remote once the documentation no longer references it.
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++This decision is superseded by [ADR-0118](0118-three-update-channels-on-the-published-main-line.md), whose header states
++"Supersedes: ADR-0078". The channel model described here (`stable` resolves to the highest final tag, `alpha` names its own
++ref, `beta` reserved and inactive) is replaced by the three update channels of ADR-0118; read ADR-0118 for the shipped
++behaviour. This text is kept as the historical record of the 2026-09-01 decision.
+diff --git a/docs/adr/0079-hook-bypass-is-never-agent-overridable.md b/docs/adr/0079-hook-bypass-is-never-agent-overridable.md
+index ffc949a19..252d6827a 100644
+--- a/docs/adr/0079-hook-bypass-is-never-agent-overridable.md
++++ b/docs/adr/0079-hook-bypass-is-never-agent-overridable.md
+@@ -160,3 +160,12 @@ an open question above, for the PO to confirm or correct.
+   overridable union, following the `GIT-03` precedent (evaluated non-overridably, with a stated
+   recoverability rationale). Scheduled for the maintenance window, not immediate implementation.
+ - Scope confirmed by the PO 2026-09-06: commit and push (see "Scope question (decided 2026-09-06)" above).
++
++## Addendum 2026-11-28 (0.7.0 reconciliation)
++
++Two statements no longer hold. "What this decision does NOT do: It does not change
++`plugins/pipeline-core/hooks/guard-git.mjs` or `guardrails/git.md`": the implementation landed.
++`guardrails/git.md` states that `GG-17` to `GG-20` have no agent-side override route (citing this ADR), and
++`guard-git.mjs` evaluates them non-overridably. "The recommended reading, not yet confirmed by the PO" is closed by the
++PO confirmation of 2026-09-06 recorded at the head of the same section: the whole hook-bypass family is
++non-overridable for `git commit` and `git push` alike.
