@@ -1,0 +1,339 @@
+diff --git a/harness/scripts/check-verify-suite-append.mjs b/harness/scripts/check-verify-suite-append.mjs
+index 1b589ddc8..01fd15a04 100644
+--- a/harness/scripts/check-verify-suite-append.mjs
++++ b/harness/scripts/check-verify-suite-append.mjs
+@@ -247,11 +247,76 @@ export function evaluateTestFileMove({ entry, commit, parent, beforeBytes, after
+   return { ok: true, code: "VSA-MOVE-VERIFIED" };
+ }
+ 
++// C69 I4 (PO tile 2026-11-28, "enge Ausnahme"): the sixth narrow, historical, unsigned exception kind, a recorded
++// IN-PLACE INVARIANT REWRITE. One commit (the C68 wave-7 integration) replaced a middle clause of one row's
++// `invariantPinned`, which is not a prefix extension and carries no case-list extension, next to one inserted row. The
++// entry names that commit and its parent, both registry digests, the row name and the digests of the old and the new
++// invariant text; the witness re-derives from bytes that every prior row survives in order, that exactly one row
++// differs, and that it differs only in `invariantPinned`. Nothing is derived from a pattern: no other commit can use it.
++const INVREWRITE_ENTRY_SCHEMA = "pipeline.verify-suite-invariant-rewrite-entry.v1";
++const INVREWRITE_ENTRY_KEYS = ["commit", "name", "newInvariantSha256", "oldInvariantSha256", "owner", "parent",
++  "postimageSha256", "preimageSha256", "reason", "schema", "signed"].sort().join("\0");
++
++function exactInvariantRewriteShape(entry) {
++  return entry !== null && typeof entry === "object" && !Array.isArray(entry)
++    && Object.keys(entry).sort().join("\0") === INVREWRITE_ENTRY_KEYS
++    && entry.schema === INVREWRITE_ENTRY_SCHEMA
++    && fullOid(entry.commit) && fullOid(entry.parent) && entry.commit !== entry.parent
++    && SHA256.test(entry.preimageSha256 ?? "") && SHA256.test(entry.postimageSha256 ?? "")
++    && SHA256.test(entry.oldInvariantSha256 ?? "") && SHA256.test(entry.newInvariantSha256 ?? "")
++    && entry.oldInvariantSha256 !== entry.newInvariantSha256
++    && typeof entry.name === "string" && entry.name.length > 0
++    && entry.owner === "Elephant" && entry.signed === false
++    && typeof entry.reason === "string" && /unsigned/u.test(entry.reason)
++    && /historical/iu.test(entry.reason) && /2026-11-28/u.test(entry.reason) && entry.reason.length >= 40;
++}
++
++/** Pure witness: `after` is `before` with inserted rows and exactly one row whose only changed field is `invariantPinned`. */
++export function evaluateInvariantRewrite({ entry, commit, parent, beforeBytes, afterBytes } = {}) {
++  if (!exactInvariantRewriteShape(entry)) return fail("VSA-INVREWRITE-SHAPE");
++  if (commit !== entry.commit || parent !== entry.parent
++    || sha256Hex(beforeBytes) !== entry.preimageSha256 || sha256Hex(afterBytes) !== entry.postimageSha256) {
++    return fail("VSA-INVREWRITE-AUTHORIZATION");
++  }
++  const before = parseRegistry(beforeBytes);
++  const after = parseRegistry(afterBytes);
++  if (!before || !after || after.suites.length < before.suites.length) return fail("VSA-INVREWRITE-SHAPE");
++  const sameIdentity = (row, prior) => validIdentity(row) && row.name === prior?.name && row.file === prior?.file;
++  const changed = [];
++  let at = 0;
++  for (const prior of before.suites) {
++    const key = canonical(prior);
++    while (at < after.suites.length && canonical(after.suites[at]) !== key && !sameIdentity(after.suites[at], prior)) at += 1;
++    if (at === after.suites.length) return fail("VSA-INVREWRITE-PRIOR-ENTRY-CHANGED");
++    if (canonical(after.suites[at]) !== key) changed.push([prior, after.suites[at]]);
++    at += 1;
++  }
++  if (changed.length !== 1) return fail("VSA-INVREWRITE-ROWS");
++  const [prior, rewritten] = changed[0];
++  if (prior.name !== entry.name || typeof prior.invariantPinned !== "string" || typeof rewritten.invariantPinned !== "string"
++    || sha256Hex(prior.invariantPinned) !== entry.oldInvariantSha256
++    || sha256Hex(rewritten.invariantPinned) !== entry.newInvariantSha256
++    || canonical({ ...rewritten, invariantPinned: prior.invariantPinned }) !== canonical(prior)) {
++    return fail("VSA-INVREWRITE-ROW-CHANGED");
++  }
++  const names = new Set();
++  const files = new Set();
++  for (const row of after.suites) {
++    if (!validIdentity(row) || names.has(row.name) || files.has(row.file)) return fail("VSA-INVREWRITE-ENTRY");
++    names.add(row.name);
++    files.add(row.file);
++  }
++  return { ok: true, code: "VSA-INVREWRITE-VERIFIED" };
++}
++
+ function exactRecoveryShape(value) {
+   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+   const keys = Object.keys(value);
+   if (!keys.includes("entries") || !keys.includes("schema")
+-    || !keys.every((key) => ["duplicateRepairs", "entries", "rewrites", "schema", "testFileMoves"].includes(key))) return false;
++    || !keys.every((key) => ["duplicateRepairs", "entries", "invariantRewrites", "rewrites", "schema", "testFileMoves"].includes(key))) return false;
++  if (Object.hasOwn(value, "invariantRewrites")
++    && !(Array.isArray(value.invariantRewrites) && value.invariantRewrites.length === 1
++      && exactInvariantRewriteShape(value.invariantRewrites[0]))) return false;
+   if (Object.hasOwn(value, "testFileMoves")
+     && !(Array.isArray(value.testFileMoves) && value.testFileMoves.length === 1 && exactMoveShape(value.testFileMoves[0]))) return false;
+   if (Object.hasOwn(value, "duplicateRepairs")
+@@ -451,6 +516,28 @@ function bindMove({ root, run, read, entry }) {
+   } catch { return null; }
+ }
+ 
++function readInvariantRewrites(root, read) {
++  try {
++    const value = parseStrictJson(read(resolve(root, RECOVERY), "utf8"));
++    return exactRecoveryShape(value) && Object.hasOwn(value, "invariantRewrites") ? value.invariantRewrites : [];
++  } catch { return []; }
++}
++
++function bindInvariantRewrite({ root, run, read, entry }) {
++  if (!entry) return null;
++  try {
++    // The entry must be committed and unmodified: a worktree-only edit never unlocks it.
++    if (run(["show", "HEAD:" + RECOVERY]) !== read(resolve(root, RECOVERY), "utf8")) return null;
++    const line = run(["rev-list", "--parents", "-n", "1", entry.commit]).trim().split(/\s+/u);
++    if (line.length !== 2 || line[0] !== entry.commit || line[1] !== entry.parent) return null;
++    const result = evaluateInvariantRewrite({
++      entry, commit: entry.commit, parent: entry.parent,
++      beforeBytes: run(["show", entry.parent + ":" + REGISTRY]), afterBytes: run(["show", entry.commit + ":" + REGISTRY]),
++    });
++    return result.ok ? { entry } : null;
++  } catch { return null; }
++}
++
+ function bindDuplicateRepair({ root, run, read, entry }) {
+   if (!entry) return null;
+   try {
+@@ -531,6 +618,8 @@ export function checkVerifySuiteAppend({ rootDir, git = null, read = readFileSyn
+     const entry = readRecovery(root, read);
+     const rewrites = readRewrites(root, read).map((item) => bindRewrite({ root, run, read, entry: item })).filter(Boolean);
+     const moves = readMoves(root, read).map((item) => bindMove({ root, run, read, entry: item })).filter(Boolean);
++    const invariantRewrites = readInvariantRewrites(root, read)
++      .map((item) => bindInvariantRewrite({ root, run, read, entry: item })).filter(Boolean);
+     // The b7 restoration is proven against the registry state just before the FIRST (oldest) recorded in-place
+     // case-list extension when one is recorded; every commit after it is checked by the walk below.
+     const recovery = bindRecovery({ root, run, read, candidateBytes: rewrites.length > 0 ? rewrites[0].beforeBytes : worktree, entry });
+@@ -580,6 +669,9 @@ export function checkVerifySuiteAppend({ rootDir, git = null, read = readFileSyn
+         } else if (moves.some((item) => commit === item.entry.commit
+           && sha256Hex(before) === item.entry.preimageSha256 && sha256Hex(after) === item.entry.postimageSha256)) {
+           // A recorded test-file move: one row's file moved with its code (bound to this commit, its bytes and its tree).
++        } else if (invariantRewrites.some((item) => commit === item.entry.commit
++          && sha256Hex(before) === item.entry.preimageSha256 && sha256Hex(after) === item.entry.postimageSha256)) {
++          // A recorded in-place invariant rewrite of one row (bound to this commit and its bytes; C69 I4).
+         } else if (dup && !dupAddSeen && commit === dup.entry.addCommit
+           && sha256Hex(before) === dup.entry.addPreimageSha256 && sha256Hex(after) === dup.entry.addPostimageSha256) {
+           dupAddSeen = true;
+diff --git a/harness/scripts/check-verify-suite-append.test.mjs b/harness/scripts/check-verify-suite-append.test.mjs
+index 2d6b8ffcd..ee6103760 100644
+--- a/harness/scripts/check-verify-suite-append.test.mjs
++++ b/harness/scripts/check-verify-suite-append.test.mjs
+@@ -10,6 +10,7 @@ import { canonical } from "../../plugins/pipeline-core/lib/po-approval-proof.mjs
+ import { checkVerifySuiteAppend, evaluateCaseListExtension, evaluateDuplicateRepair, evaluateSignedHistoryRestoration, integrationTrailerWitness } from "./check-verify-suite-append.mjs";
+ import { evaluateVerifySuiteAppend } from "../../plugins/pipeline-core/lib/verify-suite-append-policy.mjs";
+ import * as check from "./check-verify-suite-append.mjs";
++import { fileURLToPath } from "node:url";
+ 
+ function fixture(run) {
+   const root = mkdtempSync(join(tmpdir(), "verify-suite-append-history-"));
+@@ -605,3 +606,171 @@ test("the recovery file admits at most eight rewrites, each commit once, and a r
+     assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED", "a signed-looking entry voids the list");
+   });
+ });
++
++// Recorded in-place invariant rewrite (C69 I4, PO tile 2026-11-28, "enge Ausnahme"): the sixth narrow, historical,
++// unsigned exception kind. One commit (ba1ee7a33) replaced a middle clause of one row's `invariantPinned` (not a prefix
++// extension) and inserted one row. The entry binds that one commit, both registry digests, the row name and the digests of
++// the old and the new invariant text; the witness re-derives from bytes that nothing else changed.
++const INV_SCHEMA = "pipeline.verify-suite-invariant-rewrite-entry.v1";
++const iRow = (name, text, extra = {}) => ({ name, file: `${name}.test.mjs`, invariantPinned: text, nonOverlapNote: `${name} note`, ...extra });
++const iEntry = (before, after, over = {}) => ({
++  schema: INV_SCHEMA, commit: "b".repeat(40), parent: "a".repeat(40),
++  preimageSha256: sha256(before), postimageSha256: sha256(after), name: "b",
++  oldInvariantSha256: sha256("keep one; old middle; keep two"), newInvariantSha256: sha256("keep one; new middle; keep two"),
++  owner: "Elephant", signed: false,
++  reason: "Historical, unsigned exception recorded by the Elephant (PO decision of 2026-11-28) for a test of a recorded invariant rewrite.", ...over,
++});
++const iRun = (entryValue, before, after, over = {}) => check.evaluateInvariantRewrite({
++  entry: entryValue, commit: "b".repeat(40), parent: "a".repeat(40), beforeBytes: before, afterBytes: after, ...over,
++});
++const OLD_TEXT = "keep one; old middle; keep two";
++const NEW_TEXT = "keep one; new middle; keep two";
++
++test("evaluateInvariantRewrite admits one row that differs only in invariantPinned, with inserted rows", () => {
++  const before = registryText([iRow("a", "a pin"), iRow("b", OLD_TEXT), iRow("c", "c pin")]);
++  const after = registryText([iRow("a", "a pin"), iRow("b", NEW_TEXT), iRow("x", "inserted"), iRow("c", "c pin")]);
++  const result = iRun(iEntry(before, after), before, after);
++  assert.equal(result.ok, true, JSON.stringify(result));
++  assert.equal(result.code, "VSA-INVREWRITE-VERIFIED");
++  const plain = registryText([iRow("a", "a pin"), iRow("b", NEW_TEXT), iRow("c", "c pin")]);
++  assert.equal(iRun(iEntry(before, plain), before, plain).ok, true, "the insertion is optional");
++});
++
++test("evaluateInvariantRewrite refuses a wrong digest, commit or parent, a second changed field, a second changed row and every other difference with a typed code", () => {
++  const before = registryText([iRow("a", "a pin"), iRow("b", OLD_TEXT), iRow("c", "c pin")]);
++  const after = registryText([iRow("a", "a pin"), iRow("b", NEW_TEXT), iRow("x", "inserted"), iRow("c", "c pin")]);
++  const good = iEntry(before, after);
++  assert.equal(iRun({ ...good, postimageSha256: "0".repeat(64) }, before, after).code, "VSA-INVREWRITE-AUTHORIZATION");
++  assert.equal(iRun({ ...good, preimageSha256: "0".repeat(64) }, before, after).code, "VSA-INVREWRITE-AUTHORIZATION");
++  assert.equal(iRun(good, before, after, { commit: "c".repeat(40) }).code, "VSA-INVREWRITE-AUTHORIZATION");
++  assert.equal(iRun(good, before, after, { parent: "c".repeat(40) }).code, "VSA-INVREWRITE-AUTHORIZATION");
++  assert.equal(iRun(good, before, before + " ").code, "VSA-INVREWRITE-AUTHORIZATION", "bytes that do not hash to the entry");
++  const secondField = registryText([iRow("a", "a pin"), iRow("b", NEW_TEXT, { nonOverlapNote: "weakened" }), iRow("c", "c pin")]);
++  assert.equal(iRun(iEntry(before, secondField), before, secondField).code, "VSA-INVREWRITE-ROW-CHANGED");
++  const fileMoved = registryText([iRow("a", "a pin"), iRow("b", NEW_TEXT, { file: "elsewhere/b.test.mjs" }), iRow("c", "c pin")]);
++  assert.equal(iRun(iEntry(before, fileMoved), before, fileMoved).code, "VSA-INVREWRITE-PRIOR-ENTRY-CHANGED");
++  const addedField = registryText([iRow("a", "a pin"), iRow("b", NEW_TEXT, { caseCompletion: { schema: "x", caseIds: ["B1"], maxBytes: 1 } }), iRow("c", "c pin")]);
++  assert.equal(iRun(iEntry(before, addedField), before, addedField).code, "VSA-INVREWRITE-ROW-CHANGED");
++  const secondRow = registryText([iRow("a", "a pin"), iRow("b", NEW_TEXT), iRow("c", "c pin changed")]);
++  assert.equal(iRun(iEntry(before, secondRow), before, secondRow).code, "VSA-INVREWRITE-ROWS");
++  const twoInvariants = registryText([iRow("a", "a pin changed"), iRow("b", NEW_TEXT), iRow("c", "c pin")]);
++  assert.equal(iRun(iEntry(before, twoInvariants), before, twoInvariants).code, "VSA-INVREWRITE-ROWS");
++  assert.equal(iRun(iEntry(before, before), before, before).code, "VSA-INVREWRITE-ROWS", "no row changed: nothing to except");
++  const otherText = registryText([iRow("a", "a pin"), iRow("b", "keep one; other middle; keep two"), iRow("c", "c pin")]);
++  assert.equal(iRun(iEntry(before, otherText), before, otherText).code, "VSA-INVREWRITE-ROW-CHANGED", "new text hashing to something else");
++  assert.equal(iRun({ ...good, oldInvariantSha256: "0".repeat(64) }, before, after).code, "VSA-INVREWRITE-ROW-CHANGED");
++  assert.equal(iRun({ ...good, newInvariantSha256: "0".repeat(64) }, before, after).code, "VSA-INVREWRITE-ROW-CHANGED");
++  assert.equal(iRun({ ...good, name: "c" }, before, after).code, "VSA-INVREWRITE-ROW-CHANGED");
++  const dropped = registryText([iRow("a", "a pin"), iRow("b", NEW_TEXT)]);
++  assert.equal(iRun(iEntry(before, dropped), before, dropped).code, "VSA-INVREWRITE-SHAPE", "a dropped row");
++  const reordered = registryText([iRow("b", NEW_TEXT), iRow("a", "a pin"), iRow("c", "c pin")]);
++  assert.equal(iRun(iEntry(before, reordered), before, reordered).code, "VSA-INVREWRITE-PRIOR-ENTRY-CHANGED", "reordered rows");
++  const renamedAway = registryText([iRow("a", "a pin"), iRow("c", "c pin"), iRow("b", NEW_TEXT)]);
++  assert.equal(iRun(iEntry(before, renamedAway), before, renamedAway).code, "VSA-INVREWRITE-PRIOR-ENTRY-CHANGED", "a row moved later");
++  const duplicate = registryText([iRow("a", "a pin"), iRow("b", NEW_TEXT), iRow("c", "c pin"), iRow("c", "inserted twin")]);
++  assert.equal(iRun(iEntry(before, duplicate), before, duplicate).code, "VSA-INVREWRITE-ENTRY");
++  for (const bad of [{ signed: true }, { owner: "Someone" }, { extra: 1 }, { schema: "other" }, { commit: "b".repeat(39) },
++    { reason: "Historical record recorded by the Elephant, without the other required word, long enough." },
++    { reason: "An unsigned record recorded by the Elephant, without the other required word, long enough." },
++    { reason: "unsigned historical" }, { name: "" }, { oldInvariantSha256: "zz" }, { newInvariantSha256: good.oldInvariantSha256 }]) {
++    assert.equal(iRun({ ...good, ...bad }, before, after).code, "VSA-INVREWRITE-SHAPE", JSON.stringify(bad));
++  }
++  const noReason = { ...good }; delete noReason.reason;
++  assert.equal(iRun(noReason, before, after).code, "VSA-INVREWRITE-SHAPE");
++  assert.equal(iRun({ ...good, reason: good.reason.replace("PO decision of 2026-11-28", "") }, before, after).code, "VSA-INVREWRITE-SHAPE", "the reason names the PO decision");
++});
++
++/** Registry history with one commit that rewrites the invariant of row b in place and inserts a row. */
++function invariantHistory(f, { second = false, commitRecovery = true, recordIt = true, mutateEntry = (e) => e, changeNote = false } = {}) {
++  const write = (rows) => writeFileSync(join(f.root, "harness", "verify-suites.json"), registryText(rows));
++  const sha = (rev) => f.git("rev-parse", rev).trim();
++  const bytes = (rev) => f.git("show", rev + ":harness/verify-suites.json");
++  const keep = { name: "a", file: "a.test.mjs" }; // the row the shared fixture starts with
++  f.writeConfig([f.tp13]);
++  write([keep, iRow("b", OLD_TEXT), iRow("c", "c pin")]);
++  f.commit("introduce protected registry");
++  write([keep, iRow("b", NEW_TEXT, changeNote ? { nonOverlapNote: "weakened" } : {}), iRow("x", "inserted"), iRow("c", "c pin")]);
++  f.commit("rewrite the invariant of one row and insert one row");
++  const rewriteCommit = sha("HEAD");
++  const rewrite = mutateEntry({
++    schema: INV_SCHEMA, commit: rewriteCommit, parent: sha(rewriteCommit + "^"),
++    preimageSha256: sha256(bytes(rewriteCommit + "^")), postimageSha256: sha256(bytes(rewriteCommit)), name: "b",
++    oldInvariantSha256: sha256(OLD_TEXT), newInvariantSha256: sha256(NEW_TEXT), owner: "Elephant", signed: false,
++    reason: "Historical, unsigned exception recorded by the Elephant (PO decision of 2026-11-28): one commit rewrote one invariant, bound to this commit.",
++  });
++  if (second) {
++    write([keep, iRow("b", NEW_TEXT), iRow("x", "inserted"), iRow("c", "c pin rewritten")]);
++    f.commit("a second invariant rewrite, not recorded");
++  }
++  writeFileSync(join(f.root, "harness", "verify-suite-history-recovery.json"), JSON.stringify({
++    schema: "pipeline.verify-suite-history-recovery.v1", entries: [entry], ...(recordIt ? { invariantRewrites: [rewrite] } : {}),
++  }, null, 2) + "\n");
++  if (commitRecovery) f.commit("record recovery");
++  return { rewrite, rewriteCommit };
++}
++
++test("full history traversal admits the one recorded invariant rewrite and nothing else", () => {
++  fixture((f) => {
++    invariantHistory(f);
++    const result = checkVerifySuiteAppend({ rootDir: f.root });
++    assert.equal(result.ok, true, JSON.stringify(result));
++  });
++  fixture((f) => {
++    invariantHistory(f, { recordIt: false });
++    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED", "an unrecorded rewrite stays refused");
++  });
++  fixture((f) => {
++    invariantHistory(f, { second: true });
++    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED", "a second, unrecorded rewrite stays refused");
++  });
++  fixture((f) => {
++    invariantHistory(f, { changeNote: true });
++    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED", "a second changed field is not covered by the recording");
++  });
++});
++
++test("a recorded invariant rewrite is refused when an entry value is wrong or the recording is uncommitted", () => {
++  fixture((f) => {
++    invariantHistory(f, { commitRecovery: false });
++    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED");
++  });
++  for (const mutate of [
++    (e) => ({ ...e, commit: "f".repeat(40) }),
++    (e) => ({ ...e, parent: "f".repeat(40) }),
++    (e) => ({ ...e, postimageSha256: "0".repeat(64) }),
++    (e) => ({ ...e, preimageSha256: "0".repeat(64) }),
++    (e) => ({ ...e, name: "c" }),
++    (e) => ({ ...e, oldInvariantSha256: "0".repeat(64) }),
++    (e) => ({ ...e, newInvariantSha256: "0".repeat(64) }),
++    (e) => ({ ...e, signed: true }),
++    (e) => ({ ...e, extra: 1 }),
++  ]) fixture((f) => {
++    invariantHistory(f, { mutateEntry: mutate });
++    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED", mutate.toString());
++  });
++});
++
++test("a malformed invariant-rewrite list voids the recovery file (fail closed as before)", () => {
++  const lists = [(item) => [], (item) => "x", (item) => [null], (item) => [item, { ...item, commit: "e".repeat(40) }],
++    (item) => [item, { schema: INV_SCHEMA, commit: "0".repeat(40) }]];
++  for (const make of lists) fixture((f) => {
++    const { rewrite } = invariantHistory(f);
++    writeFileSync(join(f.root, "harness", "verify-suite-history-recovery.json"), JSON.stringify({
++      schema: "pipeline.verify-suite-history-recovery.v1", entries: [entry], invariantRewrites: make(rewrite),
++    }));
++    f.commit("malformed recording");
++    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED");
++  });
++});
++
++test("the recorded invariant rewrite is bound to the one real commit and the real repository passes the history check", () => {
++  const root = fileURLToPath(new URL("../..", import.meta.url));
++  const recovery = JSON.parse(execFileSync("git", ["-C", root, "show", "HEAD:harness/verify-suite-history-recovery.json"], { encoding: "utf8" }));
++  assert.equal(recovery.invariantRewrites?.length, 1);
++  const [item] = recovery.invariantRewrites;
++  assert.equal(item.commit, "ba1ee7a33ced60a1d48772e595615a04af0c9340");
++  assert.equal(item.name, "module-slice-proposal-tests");
++  assert.equal(item.signed, false);
++  const result = checkVerifySuiteAppend({ rootDir: root });
++  assert.equal(result.ok, true, JSON.stringify(result));
++});
+diff --git a/harness/verify-suite-history-recovery.json b/harness/verify-suite-history-recovery.json
+index 9bf1c70a1..ca28387ec 100644
+--- a/harness/verify-suite-history-recovery.json
++++ b/harness/verify-suite-history-recovery.json
+@@ -97,5 +97,20 @@
+       "signed": false,
+       "reason": "Historical, unsigned exception recorded by the Elephant (PO decision 2026-11-21): this one commit moved one test file with its code and changed only the file of the existing read-command-diagnosis-tests row. Narrow and not extendable: bound to this commit, its parent and their registry bytes."
+     }
++  ],
++  "invariantRewrites": [
++    {
++      "schema": "pipeline.verify-suite-invariant-rewrite-entry.v1",
++      "commit": "ba1ee7a33ced60a1d48772e595615a04af0c9340",
++      "parent": "c20789b274b99f5a17bce3d5e0353f66a496f8f4",
++      "preimageSha256": "1c4e3f93b6ab6eb12a6434d9eb05fffec2aeace06edf87c3a33dd0ccc764312e",
++      "postimageSha256": "2ddfc379bb2ab17ad949c0a72f343e1b4ed616851646aaf01c71c471a695219c",
++      "name": "module-slice-proposal-tests",
++      "oldInvariantSha256": "db493b272195e1f78e1e7883a9029165dad93bb6b1a1ed29d6ba9a3e626b9deb",
++      "newInvariantSha256": "dbb6da0fb044ff5df647086b1808d5865e520de2dec79624ad3725a4ab01c4e2",
++      "owner": "Elephant",
++      "signed": false,
++      "reason": "Historical, unsigned exception recorded by the Elephant (PO decision of 2026-11-28, narrow exception): this one commit, the C68 wave-7 integration, replaced a middle clause of the pinned invariant of the existing module-slice-proposal-tests registry row in place and inserted one row. Narrow and not extendable by pattern: bound to this commit, its parent and their registry bytes, and the witness re-derives from bytes that every prior row survives in order and that exactly this one row differs, only in its invariantPinned text."
++    }
+   ]
+ }
