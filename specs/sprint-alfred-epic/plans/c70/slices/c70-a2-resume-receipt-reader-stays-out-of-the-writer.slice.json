@@ -1,0 +1,50 @@
+{
+  "id": "C70-A2-RESUME-RECEIPT-READER-STAYS-OUT-OF-THE-WRITER",
+  "wave": "c70",
+  "slug": "a2-resume-receipt-reader-stays-out-of-the-writer",
+  "title": "C70 A2: the clean-tree check reads the resume-hint receipt through a read-only module, so the never-liftable kernel stays closed",
+  "goal": "Correction of C70 slice A (held patch specs/sprint-alfred-epic/evidence/held-patches/c70-a-resume-hint-in-every-clean-tree-check.patch, notes beside it). Slice A made plugins/pipeline-core/lib/pipeline-owned-files.mjs import `RESUME_HINT_PATH` and `anyResumeHintConsumptionReceipt` from ./resume-hint.mjs. pipeline-owned-files.mjs is reached from the never-liftable kernel set, so plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs case GMWKC01 is now red: `NEVER_LIFTABLE_KERNEL_PATHS is not transitively closed (1 violation(s))` (the list lives in plugins/pipeline-core/lib/guard-maintenance-window-core.mjs). Adding resume-hint.mjs to that list is NOT acceptable: it is a writer (capture, consume and discard write and rename files).\n\nBuild: move the read-only receipt reader into a new small module plugins/pipeline-core/lib/resume-hint-receipt.mjs: `RESUME_HINT_PATH`, `CONSUMPTION_RECEIPT_SCHEMA`, `anyResumeHintConsumptionReceipt` and exactly the read helpers it needs (`readResumeHintCardDigest`, `resolvePrivateStateDir`, `readJsonRecord` or whatever their real names are; read each one first). The new module may import only node:crypto, node:path, the READ functions of node:fs (existsSync, lstatSync, readFileSync, readdirSync, realpathSync), node:child_process for a read-only git call if a moved helper already does that, and ./successful-spawn.mjs if needed; no write, rename, unlink or mkdir function. resume-hint.mjs imports these from the new module and re-exports every moved name under the same name, so every other caller (scripts/check-resume-consumption.mjs, lib/worktree-lifecycle-cleanup.mjs, lib/resume-hint.test.mjs and any other) keeps working unchanged. pipeline-owned-files.mjs imports from ./resume-hint-receipt.mjs instead of ./resume-hint.mjs. Add the new module to `NEVER_LIFTABLE_KERNEL_PATHS` in guard-maintenance-window-core.mjs (and only that module; read how the list and its comment are written and follow that form), so GMWKC01 is green again.\n\nRED first: GMWKC01 is red on your base (record the violation text in the notes). GREEN: GMWKC01 and the whole kernel-closure suite pass, resume-hint.test.mjs and commit-pipeline-owned.test.mjs (slice A's four C70-A cases) pass unchanged.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-a2",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: the never-liftable guard kernel closure and a module split of a writer; the kernel must stay write-free",
+  "write": [
+    "plugins/pipeline-core/lib/resume-hint-receipt.mjs",
+    "plugins/pipeline-core/lib/resume-hint.mjs",
+    "plugins/pipeline-core/lib/pipeline-owned-files.mjs",
+    "plugins/pipeline-core/lib/guard-maintenance-window-core.mjs"
+  ],
+  "newFiles": [
+    "plugins/pipeline-core/lib/resume-hint-receipt.mjs"
+  ],
+  "context": [
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs (read only)",
+    "plugins/pipeline-core/scripts/check-resume-consumption.mjs (read only)",
+    "plugins/pipeline-core/lib/worktree-lifecycle-cleanup.mjs (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c70-a-resume-hint-in-every-clean-tree-check.notes.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries slices A, B, C, G and D of this candidate.",
+    "One other dispatch runs at the same time in its own clone with a disjoint write scope.",
+    "Every production file stays at or below 1000 lines.",
+    "Name the new lib module in the notes: the Elephant registers it in the architecture map and the inventory.",
+    "This is a pure move: no behaviour of any moved function changes, and every exported name of resume-hint.mjs stays exported.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-a2 plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-a2 plugins/pipeline-core/lib/resume-hint.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-a2 plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs"
+  ],
+  "forbidden": [
+    "Never add resume-hint.mjs or any module with a write function to NEVER_LIFTABLE_KERNEL_PATHS.",
+    "Never weaken, skip or re-scope GMWKC01 or any kernel-closure case."
+  ],
+  "stops": [
+    "A moved helper turns out to need a write function: stop, leave the code unchanged, and report the helper and the write it needs."
+  ],
+  "budgetRationale": "one read-only module split, one import change, one kernel list entry",
+  "estimatedToolCalls": 60
+}
