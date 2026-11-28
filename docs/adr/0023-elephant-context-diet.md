@@ -47,3 +47,7 @@ Aggressive report or reading reductions can harm first-pass quality. Context, la
 ## Follow-up
 
 An attributable first-pass regression or increase in rework triggers a dated reversal decision at the PO gate. The regressing default must not be retained silently.
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+The Codex mapping of the Fable duties is no longer `gpt-5.6-sol`: `plugins/pipeline-core/config/runner-profiles-v3.json` is the current mapping (`gpt-6-sol`, `gpt-6-luna`); `gpt-5.6-*` survives only in the historical `runner-profiles-v2.json`. Model ids in this ADR are historical (ADR-0006 index note).

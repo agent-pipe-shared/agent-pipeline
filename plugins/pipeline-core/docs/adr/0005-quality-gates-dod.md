@@ -36,6 +36,10 @@ Clarification:
 
 Accepted 2026-07-03 (Checkpoint 1), grounded in decision register entry E5. Follow-up: none. Per-project verify scripts: Phase 4 (migration dossiers).
 
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+The sentence "The verify script is the single source of truth and runs identically in three places: stop-hook (Goldfish gate), Goldfish completion report, CI" no longer holds for the stop-hook. The same verify contract is evidenced in the Goldfish completion report and in CI; the scope that runs at each boundary is selected by ADR-0081 (`guardrails/quality-gates.md`: a fixed baseline plus affected areas, the complete chain only for release, tag, marketplace or publication), and the central stop-hook gate framework is not shipped in the plugin (`guardrails/quality-gates.md`, consumer 1 deferred); `close-block` runs the gate at close.
+
 <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
 
 # ADR-0005: Quality-Gate-Kette und zweigeteilte DoD

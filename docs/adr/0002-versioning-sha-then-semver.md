@@ -39,6 +39,10 @@ Switch to SemVer once stable. OPEN (Phase 5): the concrete switchover criterion 
 
 **Governs:** .claude-plugin/marketplace.json, plugins/pipeline-core/.claude-plugin/plugin.json, plugins/pipeline-core/scripts/ruleset-freshness.mjs
 
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+The sentences "Follow-up: Switch to SemVer once stable. OPEN (Phase 5): the concrete switchover criterion ..." and "Versioning: SHA-based initially ..., SemVer + tags from the stability phase onward" describe a future switch. The switch happened: `plugins/pipeline-core/.claude-plugin/plugin.json` carries a SemVer line with a runner, timestamp and SHA build suffix (`0.7.0+claude.20261128070151.5820b48`), stamped by the `chore(release): stamp candidate ...` commits. The OPEN switchover criterion is closed by that; release channels are defined by ADR-0078 and ADR-0118.
+
 <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
 
 # ADR-0002: Versionierungsstrategie — SHA-Phase, dann SemVer

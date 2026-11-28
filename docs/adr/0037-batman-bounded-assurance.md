@@ -133,6 +133,10 @@ single PO-readable feature PRD. Any request for stronger isolation, authenticate
 authority, reusable Verify registration, generic provider activation or separate
 publication lifecycles requires a superseding ADR and PO product decision.
 
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+The Codex mapping of the Fable duties is no longer `gpt-5.6-sol`: `plugins/pipeline-core/config/runner-profiles-v3.json` is the current mapping (`gpt-6-sol`, `gpt-6-luna`); `gpt-5.6-*` survives only in the historical `runner-profiles-v2.json`. Model ids in this ADR are historical (ADR-0006 index note). The sentences "Batman adds no signature", "`--by po` ... remain audit attribution, not authentication" and "Batman adds no reusable registry" remain true of Batman itself, but authenticated human approval arrived afterwards with ADR-0055, ADR-0056, ADR-0059 and ADR-0061 (Ed25519 signature or attributed chat), and `harness/verify-suites.json` is now a registered suite list (protected path TP-13, `check-verify-suite-registration.mjs`). The Batman-scoped decisions are kept as historical record.
+
 <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation. -->
 
 # ADR-0037: Batman — begrenzte Absicherung, statische Verify-Erweiterung und typisierte Auslieferung

@@ -39,6 +39,10 @@ Full articulation of the lifecycle policy: [operating-model.md §5](../operating
 
 **Status:** accepted (2026-07-03, Checkpoint 1; addendum 2026-07-06) · **Basis:** Register E9 + session lifecycle directive
 
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+The checkpoint-window thresholds of Addendum 2026-07-06 (mandatory compact block at >= ~100k tokens, target window 100-150k, > 150k overdue) are superseded by the absolute ladder in `roles/elephant.md` (lines 383-384) and EL-25: warn and mandatory compact block at >= 180k tokens, overdue at >= 200k, strongest framing at >= 250k. The citation "`guardrails/token-budget.md` TB-02/TB-07" is stale: TB-02 is now "Route to the lowest validated capability" and TB-07 is "Use bounded tasks and deterministic bulk operations"; the ladder is carried by `roles/elephant.md` EL-25.
+
 <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
 
 # ADR-0009: Session-Hygiene und Session-Lifecycle

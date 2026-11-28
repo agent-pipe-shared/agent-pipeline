@@ -35,6 +35,10 @@ The two new gates ([ADR-0027](0027-gate-philosophy.md)) need deterministic, git-
 
 Accepted 2026-07-07 (PO plan approval "AP1 TUNING"). Basis: `.claude/plans/2026-07-07-ap1-pipeline-tuning.md` guiding decision 3, [ADR-0012](0012-handover-canonicalization.md), `guardrails/quality-gates.md` QG-03. Open follow-up: a recommended project-specific `guard-config` addition against direct edits of `pipeline-state.json` remains OPEN (no plugin mandate) — see risks section of the AP1 plan.
 
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+Four statements are stale. (1) The state file is `project/pipeline-state.json` (present in the tree), not `.claude/pipeline-state.json`; the CLI is `plugins/pipeline-core/scripts/pipeline-state.mjs` with the repository wrapper `harness/scripts/pipeline-state.mjs`. (2) `approve-push --by <name>` still records `forCommit`, but a push approval is now cleared by a signature or an attributed chat approval per ADR-0056 and ADR-0061 (`CLAUDE.md` push policy). (3) Plan artifacts live under `specs/<feature>/plans/` (ADR-0045 topology), not `.claude/plans/<feature>.md`. (4) The CLI refusal messages are English (ADR-0011), not German.
+
 <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
 
 # ADR-0029: File-Handoffs & Status — `pipeline-state.json`, Plan-Artefakte, Evidenz-Frische statt Selbstberechnung

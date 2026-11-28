@@ -38,6 +38,10 @@ Clarifications:
 
 None pending. DoD check of self-application: Phase 5 (Retro).
 
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+The sentence "as architecture-/guardrail-critical, these reviews run on Fable 5/max (ADR-0006)" no longer holds. These reviews follow the tier rule of the ADR-0014 amendment of 2026-10-09 (`harness/review-protocol.md` line 58): one batched higher-capability Critic only for genuinely critical architecture or security changes, every other Critic on the review-tier route.
+
 <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
 
 # ADR-0015: Selbstanwendung der Pipeline auf das Pipeline-Repo

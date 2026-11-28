@@ -13,42 +13,42 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required 
 | No. | Title | Status | Date |
 |---|---|---|---|
 | [0001](0001-distribution-plugin-marketplace.md) | Distribution of the operating model as plugin/marketplace (E1) | accepted | 2026-07-03 |
-| [0002](0002-versioning-sha-then-semver.md) | Versioning strategy — SHA phase, then SemVer (E2) | accepted | 2026-07-03 |
+| [0002](0002-versioning-sha-then-semver.md) | Versioning strategy — SHA phase, then SemVer (E2) | accepted; Amended 2026-11-28 | 2026-07-03 |
 | [0003](0003-role-implementation-subagents.md) | Role implementation — Goldfish subagent, Critic read-only + `--bare` tier (E3) | accepted | 2026-07-03 |
 | [0004](0004-spec-rigor-tiers-ears.md) | Spec rigor in three tiers + EARS acceptance criteria (E4) | accepted | 2026-07-03 |
-| [0005](0005-quality-gates-dod.md) | Quality-gate chain and two-part DoD (E5) | accepted | 2026-07-03 |
-| [0006](0006-model-effort-policy.md) | Model and effort policy per role (E6) | accepted | 2026-07-03 |
+| [0005](0005-quality-gates-dod.md) | Quality-gate chain and two-part DoD (E5) | accepted; Amended 2026-11-28 | 2026-07-03 |
+| [0006](0006-model-effort-policy.md) | Model and effort policy per role (E6) | accepted; Amended 2026-11-28 | 2026-07-03 |
 | [0007](0007-workflows-ultracode-opt-in.md) | Dynamic workflows/Ultracode as task opt-in (E7, A2) | accepted | 2026-07-03 |
 | [0008](0008-permissions-worktree-policy.md) | Permission and worktree policy per project (E8, A4) | accepted | 2026-07-03 |
-| [0009](0009-session-hygiene-lifecycle.md) | Session hygiene and session lifecycle (E9) | accepted | 2026-07-03 |
+| [0009](0009-session-hygiene-lifecycle.md) | Session hygiene and session lifecycle (E9) | accepted; Amended 2026-11-28 | 2026-07-03 |
 | [0010](0010-session-bootstrap.md) | Session bootstrap mechanism (A5/A6) | accepted | 2026-07-03 |
-| [0011](0011-language-policy.md) | Language policy — German for humans, English for agents (A6) | accepted | 2026-07-03 |
+| [0011](0011-language-policy.md) | Language policy for the Public Core and private overlays (A6) | accepted | 2026-07-03 |
 | [0012](0012-handover-canonicalization.md) | Handover baton — canonicalization of the handover source (E10, A9) | accepted | 2026-07-03 |
 | [0013](0013-git-guard-union.md) | git-guard as central union + project deny-config (E11) | accepted | 2026-07-03 |
 | [0014](0014-critic-contract.md) | Critic contract (E12, A10) | accepted | 2026-07-03 |
-| [0015](0015-self-application.md) | Self-application of the pipeline to the pipeline repo (E13) | accepted | 2026-07-03 |
+| [0015](0015-self-application.md) | Self-application of the pipeline to the pipeline repo (E13) | accepted; Amended 2026-11-28 | 2026-07-03 |
 | [0016](0016-git-hosting-github.md) | Git hosting — staying with GitHub (E14) | accepted | 2026-07-06 |
 | [0017](0017-push-policy-standing-approval.md) | Push policy — standing approval for `main` push (E15) | superseded for this repo by the 2026-08-06 PO decision (see 0055/0056) | 2026-07-06 |
 | [0018](0018-retro-process-elephant-authored.md) | Retro-process revision — Elephant authors the close retro itself (E18) | accepted | 2026-07-06 |
 | [0019](0019-project-scoping-one-repo-one-elephant.md) | Project boundary — one repo, one Elephant at a time (E19) | accepted | 2026-07-06 |
-| [0020](0020-el01-enforcement-goldfish-duty.md) | EL-01 enforcement — implementation only as a briefed Goldfish dispatch (E20) | accepted | 2026-07-06 |
+| [0020](0020-el01-enforcement-goldfish-duty.md) | EL-01 enforcement — implementation only as a briefed Goldfish dispatch (E20) | accepted; Amended 2026-11-28 | 2026-07-06 |
 | [0021](0021-prd-po-gate.md) | PRD/PO gate before the first implementation dispatch (E21) | provisional | 2026-07-06 |
 | [0022](0022-light-profile-xhigh-default.md) | Light dispatch profile + Goldfish `xhigh` default (E22) | accepted | 2026-07-06 |
-| [0023](0023-elephant-context-diet.md) | Elephant context diet & latency measure bundle (E23) | accepted | 2026-07-06 |
-| [0024](0024-critic-staffing-data-based.md) | Critic tiering — data-based revision of the E12/E6 staffing (E24) | accepted | 2026-07-06 |
-| [0025](0025-haiku-research-fetcher.md) | Haiku research fetcher — rescope of MP-03 (E25) | accepted | 2026-07-06 |
-| [0026](0026-role-split-elephant-goldfish-critic.md) | Role cut Elephant/Goldfish/Critic — formalization + `plan-verifier` | accepted | 2026-07-07 |
-| [0027](0027-gate-philosophy.md) | Gate philosophy — exactly 2 blocking human gates, QG-06 revision | accepted | 2026-07-07 |
-| [0028](0028-manifest-approach.md) | Manifest approach — `.claude/pipeline.yaml` additive, in-house YAML parser | accepted | 2026-07-07 |
-| [0029](0029-file-handoffs-status.md) | File handoffs & status — `pipeline-state.json`, evidence freshness instead of self-calculation | accepted | 2026-07-07 |
+| [0023](0023-elephant-context-diet.md) | Elephant context diet & latency measure bundle (E23) | accepted; Amended 2026-11-28 | 2026-07-06 |
+| [0024](0024-critic-staffing-data-based.md) | Critic tiering — data-based revision of the E12/E6 staffing (E24) | accepted; Amended 2026-11-28 | 2026-07-06 |
+| [0025](0025-haiku-research-fetcher.md) | Haiku research fetcher — rescope of MP-03 (E25) | accepted; Amended 2026-11-28 | 2026-07-06 |
+| [0026](0026-role-split-elephant-goldfish-critic.md) | Role cut Elephant/Goldfish/Critic — formalization + `plan-verifier` | accepted; Amended 2026-11-28 | 2026-07-07 |
+| [0027](0027-gate-philosophy.md) | Gate philosophy — exactly 2 blocking human gates, QG-06 revision | accepted; Amended 2026-11-28 | 2026-07-07 |
+| [0028](0028-manifest-approach.md) | Manifest approach — `.claude/pipeline.yaml` additive, in-house YAML parser | accepted; Amended 2026-11-28 | 2026-07-07 |
+| [0029](0029-file-handoffs-status.md) | File handoffs & status — `pipeline-state.json`, evidence freshness instead of self-calculation | accepted; Amended 2026-11-28 | 2026-07-07 |
 | [0030](0030-governance-layer.md) | Governance layer — advisory guidelines vs. enforcing policies | accepted | 2026-07-07 |
 | [0031](0031-model-routing-manifest.md) | Model routing in the manifest — machine-readable projection (reference ADR-0006) | accepted | 2026-07-07 |
 | [0032](0032-project-doc-structure.md) | Project documentation structure — release traceability, SBOM convention, living architecture document (GREENFIELD) | accepted | 2026-07-07 |
 | [0033](0033-release-promotion-phase.md) | Release/Promotion phase — optional, adapter-based SDLC tail phase | accepted | 2026-07-11 |
 | [0034](0034-deploy-precedence-central-vs-project.md) | Precedence — central deploy policy vs. project manifest, a new axis | accepted | 2026-07-11 |
-| [0035](0035-codex-native-normal-critic.md) | Codex normal Critic through a native host boundary | accepted | 2026-07-15 |
-| [0036](0036-runner-honest-profiles-v2.md) | Runner-honest profiles and usage contracts v2 | accepted | 2026-07-17 |
-| [0037](0037-batman-bounded-assurance.md) | Batman bounded assurance, static Verify extension and typed delivery | accepted | 2026-07-18 |
+| [0035](0035-codex-native-normal-critic.md) | Codex normal Critic through a native host boundary | accepted; Amended 2026-11-28 | 2026-07-15 |
+| [0036](0036-runner-honest-profiles-v2.md) | Runner-honest profiles and usage contracts v2 | accepted; V2 registry superseded as activation authority by 0038; Amended 2026-11-28 | 2026-07-17 |
+| [0037](0037-batman-bounded-assurance.md) | Batman bounded assurance, static Verify extension and typed delivery | accepted; Amended 2026-11-28 | 2026-07-18 |
 | [0038](0038-runner-neutral-advisory-v3.md) | Runner-neutral advisory duty v3 | accepted route registry; session-trigger and mandatory-receipt semantics superseded by 0047 | 2026-07-19 |
 | [0039](0039-hawkeye-lifecycle-boundaries.md) | Hawkeye lifecycle boundaries for session power and regulated documents | proposed | 2026-07-19 |
 | [0040](0040-advisor-consent-and-readonly-bash.md) | Explicit advisor export consent and sandbox-bound Bash | accepted; partially superseded by 0041 and 0047 | 2026-07-19 |
@@ -142,13 +142,13 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required 
 
 | ADR | Date / trigger |
 |---|---|
-| [0002](0002-versioning-sha-then-semver.md) | Switch to SemVer once stable (criterion OPEN, phase 5) |
-| [0006](0006-model-effort-policy.md) | **2026-08-31** — price review (Sonnet-5 introductory pricing ends) |
+| [0002](0002-versioning-sha-then-semver.md) | Switch to SemVer once stable (criterion OPEN, phase 5) | | undefined; Amended 2026-11-28
+| [0006](0006-model-effort-policy.md) | **2026-08-31** — price review (Sonnet-5 introductory pricing ends) | | undefined; Amended 2026-11-28
 | [0007](0007-workflows-ultracode-opt-in.md) | `<PROJECT_B>` special rule lapses once the guard migration is complete |
 | [0008](0008-permissions-worktree-policy.md) | **DONE** (phase 4, 2026-07-04) — worktree verdict `worktree: off` per project in the migration dossiers, confirmed by the PO with the phase-4 acceptance (see ADR body "Resubmission") |
 | [0010](0010-session-bootstrap.md) | Bootstrap building block (phase 3), two-machine validation (phase 4) |
 | [0016](0016-git-hosting-github.md) | **2026-08-31** — bundled with the price review (0006); tipping triggers GH-T1–GH-T7 tracked ongoing in the tooling radar |
-| [0023](0023-elephant-context-diet.md) | Measurement-goal check at the next feature session (Elephant share ≤50%, feature session <$30, wall time −30%, first-pass unchanged) |
+| [0023](0023-elephant-context-diet.md) | Measurement-goal check at the next feature session (Elephant share ≤50%, feature session <$30, wall time −30%, first-pass unchanged) | | undefined; Amended 2026-11-28
 | [0051](0051-dual-runner-tri-platform-development-contract.md) | Revisit/supersede when the planned Antigravity runner is actually realized |
 | [0052](0052-marketplace-identity-restoration-and-local-dev-separation.md) | PO acceptance required before publication (published supply-chain surface); first confirmed `claude plugin install` against the separate local marketplace root should be recorded here or in a successor entry |
 | [0053](0053-setup-generator-authority-resolved-targets.md) | Repository-wide legacy-path migration (Full Verify plus roughly a dozen other files) must land before the deferred `.claude/pipeline.json`/`.claude/pipeline.yaml` stale-mirror removal can be completed |

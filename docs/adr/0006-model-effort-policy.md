@@ -49,3 +49,7 @@ The active-mode prompt introduces a deliberate operator gate for exceptional wor
 ## Follow-up
 
 The pricing review scheduled for 2026-08-31 remains a dated evidence check, not a universal pricing claim. It reviews runner presets using accumulated telemetry and compares first-pass rate and rework under each revised or exceptional effort default. An attributable regression in first-pass completion or rework must trigger a dated reversal decision at the PO gate; the runner may not silently retain the regressing default. Any resulting change must be recorded as a dated runner-policy revision and does not alter the capability-tier principle by itself.
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+The Codex mapping of the Fable duties is no longer `gpt-5.6-sol`: `plugins/pipeline-core/config/runner-profiles-v3.json` is the current mapping (`gpt-6-sol`, `gpt-6-luna`); `gpt-5.6-*` survives only in the historical `runner-profiles-v2.json`. Model ids in this ADR are historical (ADR-0006 index note). The sentence "In the Codex runner, every duty mapped to Fable resolves to `gpt-5.6-sol` at the assigned effort tier" is read accordingly; project routing is user-owned since ADR-0089. The "pricing review scheduled for 2026-08-31" is past; no recorded outcome was found in `docs/state.md`, `docs/state-archive/` or `policies/` (see the open question in the reconciliation notes).

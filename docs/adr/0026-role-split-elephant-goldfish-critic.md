@@ -52,3 +52,7 @@ The additional verification step costs a dispatch and can still be wrong. Fresh 
 ## Follow-up
 
 None.
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+The Codex mapping of the Fable duties is no longer `gpt-5.6-sol`: `plugins/pipeline-core/config/runner-profiles-v3.json` is the current mapping (`gpt-6-sol`, `gpt-6-luna`); `gpt-5.6-*` survives only in the historical `runner-profiles-v2.json`. Model ids in this ADR are historical (ADR-0006 index note). The plugin agents `plan-verifier`, `readiness-reviewer`, `browser-verifier`, `consult-advisor` and `afk-claude-worker` are capability agents beside the three roles, consistent with "not a fourth role".

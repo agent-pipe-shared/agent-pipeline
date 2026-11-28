@@ -52,6 +52,10 @@ must use the structured result and their documented fail matrix. `setup.mjs` val
 complete generated manifest through this same authority before writing any source or runtime
 file, preventing partial compiles from an invalid projection.
 
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+Two statements are stale. (1) The failing validation returns `exit 2` with an English message (ADR-0011); `plugins/pipeline-core/lib/manifest.mjs` carries no German message text. (2) Decision 1 places the manifest at `.claude/pipeline.yaml`; it is now read at the resolved authority tier (ADR-0046, ADR-0054), for example `project/pipeline.yaml` in this repo (`CLAUDE.md`).
+
 <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
 
 # ADR-0028: Manifest-Ansatz — `.claude/pipeline.yaml` additiv, in-house YAML-Parser, Agents bleiben im Plugin

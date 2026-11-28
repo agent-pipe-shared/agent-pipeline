@@ -28,6 +28,10 @@
 
 **Status:** accepted (2026-07-07, PO plan approval "AP1 TUNING"); basis: `.claude/plans/2026-07-07-ap1-pipeline-tuning.md` guiding decision 5, [ADR-0017](0017-push-policy-standing-approval.md), [ADR-0021](0021-prd-po-gate.md), `guardrails/quality-gates.md` QG-06. No follow-up scheduled; first live probe of the two gate hooks: W-WIRE wave of the AP1 plan (`hooks.json` wiring).
 
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+The sentence "In THIS repo, push human-approval is `standing-approved` (ADR-0017/E15)" no longer holds: the PO decision of 2026-08-06 made the push gate `approval: required` for this repo (ADR-0017 is superseded for this repo, see ADR-0055/ADR-0056), cleared by signature or chat per `gates.push_approval` (ADR-0056; `CLAUDE.md` push policy). Later ADRs add further human-signed acts beside the two gates named here (ADR-0059 signed override, ADR-0064 release-preflight consent, ADR-0085 design approval signature, ADR-0106 signed product acceptance, ADR-0061 ceremonies); whether "exactly two blocking human gates" stays as the historical wording is left to the PO.
+
 <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
 
 # ADR-0027: Gate-Philosophie — genau 2 blockierende Human-Gates, hook-durchgesetzt, Manifest-Modi als Kalibrierung

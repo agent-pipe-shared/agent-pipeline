@@ -2,7 +2,7 @@
 
 > Agent-Pipeline v0.3 candidate · 2026-07-17
 
-**Status:** accepted (PO decisions of 2026-07-16; routing amendment of 2026-07-17)
+**Status:** accepted (PO decisions of 2026-07-16; routing amendment of 2026-07-17); V2 registry superseded as activation authority by ADR-0038 (V3), retained as historical record; amended 2026-11-28
 
 **Governs:** plugins/pipeline-core/config/runner-profiles-v2.json, plugins/pipeline-core/lib/runner-profiles-v2.mjs, plugins/pipeline-core/lib/runner-profiles-v2.test.mjs, plugins/pipeline-core/scripts/pipeline-user-v2.schema.json, plugins/pipeline-core/lib/runner-usage-v1.mjs, plugins/pipeline-core/lib/runner-usage-v1.test.mjs, plugins/pipeline-core/scripts/runner-usage.schema.json, plugins/pipeline-core/scripts/usage-route-binding.schema.json
 
@@ -118,3 +118,7 @@ same-dispatch receipt may report it as `observed`.
 An extension requires new PO approval only if Codex gains a native Advisor
 capability, new selector/effort pairs are registered, cross-runner usage
 semantics are evidenced, or a persistent usage store is introduced.
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+Status: the V2 registry is superseded as activation authority by ADR-0038 (V3 registry `plugins/pipeline-core/config/runner-profiles-v3.json`; ADR-0038 states "ADR-0036 remains the historical V2 record but is not an activation authority"). The selectors `gpt-5.6-sol` and `gpt-5.6-terra` are historical. The usage contract `runner-usage-v1` is not part of this supersession.

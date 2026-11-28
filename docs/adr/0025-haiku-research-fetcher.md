@@ -32,6 +32,10 @@ The pipeline's general Haiku ban ([ADR-0006](0006-model-effort-policy.md), E6/MP
 
 Accepted (Wave 2, milestone M12). No fixed follow-up date; the measurement basis (3/3 successful fetcher runs) will be extended by further sessions.
 
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+Three sentences no longer match `policies/model-policy.md`. (1) The dispatch metadata is `role=research-fetcher` only, on the smallest model class, with no `model=haiku` (MP-25). (2) "Synthesis/evaluation must stay >= Sonnet" is now "at least Mechanic tier" (MP-25); the Mechanic tier is itself Haiku since the 2026-10-09 route change (Rulings 158/161). (3) "MP-03 rescoped (ban now covers only implementation/judgment/review)" is now a hard floor: no model below the Mechanic tier for repository writing, with the research-fetcher class as exception (c) (MP-03, MP-25).
+
 <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
 
 # ADR-0025: Haiku-Research-Fetcher — Rescope von MP-03 für read-only Recherche

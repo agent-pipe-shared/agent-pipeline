@@ -41,3 +41,7 @@ The cascade adds classification complexity. Misclassification is controlled by e
 ## Follow-up
 
 Continue collecting dated review outcomes. Any change to the cascade requires evidence that distinguishes mechanical, low-, medium-, and high-risk work.
+
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+The Codex mapping of the Fable duties is no longer `gpt-5.6-sol`: `plugins/pipeline-core/config/runner-profiles-v3.json` is the current mapping (`gpt-6-sol`, `gpt-6-luna`); `gpt-5.6-*` survives only in the historical `runner-profiles-v2.json`. Model ids in this ADR are historical (ADR-0006 index note). The sentences "Escalate to the strongest configured independent review when there is ... an architecture/guardrail/security touch" and "High risk and architecture/guardrail/security: the strongest configured independent review is mandatory, blocking" are narrowed by the ADR-0014 amendment of 2026-10-09 (item 4): a blocking independent review stays mandatory for these classes, but the strongest tier applies only to genuinely critical architecture or security changes as one batched Critic; guardrail-only changes no longer escalate on their own unless security-critical, and every other diff runs on the review-tier route (`roles/critic.md`, `harness/review-protocol.md` line 58).

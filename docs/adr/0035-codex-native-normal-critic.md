@@ -188,6 +188,10 @@ Re-evaluate when Codex exposes stable structured lifecycle/tool telemetry, a
 separately approved OS isolation adapter exists, or a newer CLI demonstrably
 fixes the archived post-turn stall.
 
+## Addendum 2026-11-28 (0.7.0 reconciliation)
+
+The Codex mapping of the Fable duties is no longer `gpt-5.6-sol`: `plugins/pipeline-core/config/runner-profiles-v3.json` is the current mapping (`gpt-6-sol`, `gpt-6-luna`); `gpt-5.6-*` survives only in the historical `runner-profiles-v2.json`. Model ids in this ADR are historical (ADR-0006 index note). The Critic duty for Codex resolves to `gpt-6-sol` there. The presentation of the native host boundary as "the normal Codex path" is narrowed: the ordinary Critic is the session-subagent lane of ADR-0003 and the ADR-0014 amendment of 2026-07-17 ("the autonomous default"), and this host boundary is the explicit selected-runner native-isolation route.
+
 <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
 
 # ADR-0035: Normaler Codex-Critic über eine native Host-Grenze
