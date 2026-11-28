@@ -13350,7 +13350,7 @@ for (const status of ["draft", "approved"]) {
 
 // W7 D197 (item routine-repair-loop-must-not-need-the-human): the lifecycle guard admits exactly the closed D194 argv shapes of the
 // plugin's OWN routine-repair.mjs in every non-ready lifecycle state, so the repairs are reachable when they are needed.
-import { runRoutineRepair as rrRun } from "../lib/routine-repair.mjs";
+import { runRoutineRepair as rrRun, STALE_RECORD_MIN_DAYS as RR_STALE_MIN_DAYS } from "../lib/routine-repair.mjs";
 const RR_SCRIPT = fileURLToPath(new URL("../scripts/routine-repair.mjs", import.meta.url));
 const RR_STATES = {
   invalid() { throw new ProjectOnboardingReadyError("PORG-INVALID-OBSERVATION", "raw observation message", { intent: "session" }); },
@@ -13429,6 +13429,72 @@ for (const state of ["invalid", "notReady", "unavailable"]) {
   test(`D197 ${state}: unknown kinds, missing or bad reasons, foreign roots, extra flags and foreign scripts stay refused`, () => {
     const path = qw04GuardRoot(QW04_STATES.approved);
     for (const command of rrRefused(path)) {
+      const result = rrRunCommand(path, command, state);
+      assert.equal(result.exitCode, 2, `admitted a refused shape: ${command}`);
+    }
+  });
+}
+
+// C69-I3B (AC-239): the sixth closed kind `stale-record-aside` is admitted by its exact argv shape only: --older-than-days <digits, no sign, no
+// leading zero, at most 4> at or above the library minimum, --no-goldfish-running exactly once, no --started/--class/positional, no repeated flag.
+function rrStaleAdmitted(path) {
+  const flags = `--root ${path} --reason "stale dispatch records of a closed candidate"`;
+  const base = `node ${RR_SCRIPT} run stale-record-aside`;
+  const days = String(RR_STALE_MIN_DAYS);
+  return [
+    `${base} ${flags} --older-than-days ${days} --no-goldfish-running`,
+    `${base} --older-than-days ${days} --no-goldfish-running ${flags}`,
+    `${base} --no-goldfish-running --older-than-days ${days} ${flags}`,
+    `${base} ${flags} --older-than-days 30 --no-goldfish-running`,
+    `${base} ${flags} --older-than-days 9999 --no-goldfish-running`,
+    `${process.execPath} ${RR_SCRIPT} run stale-record-aside ${flags} --older-than-days ${days} --no-goldfish-running`,
+  ];
+}
+function rrStaleRefused(path) {
+  const flags = `--root ${path} --reason "stale"`;
+  const base = `node ${RR_SCRIPT} run stale-record-aside`;
+  const ok = `--older-than-days ${RR_STALE_MIN_DAYS} --no-goldfish-running`;
+  const days = (value) => `${base} ${flags} --older-than-days ${value} --no-goldfish-running`;
+  return [
+    `${base} ${flags} --no-goldfish-running`,
+    `${base} ${flags}`,
+    `${base} ${flags} --older-than-days ${RR_STALE_MIN_DAYS}`,
+    `${base} ${flags} --older-than-days ${RR_STALE_MIN_DAYS} --older-than-days ${RR_STALE_MIN_DAYS} --no-goldfish-running`,
+    `${base} ${flags} --older-than-days ${RR_STALE_MIN_DAYS} --no-goldfish-running --no-goldfish-running`,
+    `${base} ${flags} ${ok} --started`,
+    `${base} ${flags} ${ok} --class budget`,
+    `${base} ${flags} ${ok} stray`,
+    `${base} ${flags} ${ok} --extra`,
+    `${base} ${flags} --older-than-days --no-goldfish-running`,
+    `${base} ${flags} --no-goldfish-running --older-than-days`,
+    `${base} --root ${path}-other --reason "stale" ${ok}`,
+    `${base} --root ${path} ${ok}`,
+    `${base} --root ${path} --reason "" ${ok}`,
+    days(RR_STALE_MIN_DAYS - 1), days(0), days(`0${RR_STALE_MIN_DAYS}`), days(`+${RR_STALE_MIN_DAYS}`), days(`-${RR_STALE_MIN_DAYS}`),
+    days(`${RR_STALE_MIN_DAYS}.5`), days("1e3"), days("10000"), days("abc"), days('""'), days("0x10"),
+    `${base} ${flags} ${ok} && echo done`,
+  ];
+}
+
+for (const state of ["invalid", "notReady", "unavailable"]) {
+  test(`C69-I3B ${state}: the stale-record-aside argv shape is admitted exactly`, () => {
+    const path = qw04GuardRoot(QW04_STATES.approved);
+    for (const command of rrStaleAdmitted(path)) {
+      const result = rrRunCommand(path, command, state);
+      assert.equal(result.exitCode, 0, `refused an admitted shape: ${command} -- ${result.stderr}`);
+    }
+  });
+
+  test(`C69-I3B ${state}: stale-record-aside stays refused for a missing, repeated, signed, padded, too small or foreign argument, and --older-than-days stays off every other kind`, () => {
+    const path = qw04GuardRoot(QW04_STATES.approved);
+    const flags = `--root ${path} --reason "routine"`;
+    const others = [
+      "heal", "stop-failure-aside", "settled-pending-aside", "move-aside", "slice-cancel S-1 --class budget",
+    ].flatMap((kind) => [
+      `node ${RR_SCRIPT} run ${kind} ${flags} --older-than-days ${RR_STALE_MIN_DAYS}`,
+      `node ${RR_SCRIPT} run ${kind} ${flags} --older-than-days ${RR_STALE_MIN_DAYS} --no-goldfish-running`,
+    ]);
+    for (const command of [...rrStaleRefused(path), ...others]) {
       const result = rrRunCommand(path, command, state);
       assert.equal(result.exitCode, 2, `admitted a refused shape: ${command}`);
     }

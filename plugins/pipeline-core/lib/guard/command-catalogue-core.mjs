@@ -600,9 +600,13 @@ export function sanctionedPhoenixRevisionArgs(args, root) {
 // W7 D197: the plugin's OWN routine-repair verb. The closed D194 list must stay reachable exactly when the lifecycle is not ready, so
 // its argv shapes are admitted here by exact match (never by prefix or basename): `list`, or `run <kind> --root <this root>
 // --reason <non-empty one-line value>` plus the kind's own flags, each flag at most once, in any order.
-const ROUTINE_REPAIR_KINDS = new Set(["heal", "stop-failure-aside", "settled-pending-aside", "move-aside", "slice-cancel"]);
+const ROUTINE_REPAIR_KINDS = new Set(["heal", "stop-failure-aside", "settled-pending-aside", "move-aside", "slice-cancel", "stale-record-aside"]);
 
 const ROUTINE_REPAIR_CANCEL_CLASSES = new Set(["budget", "integrated-elsewhere"]);
+
+// C69-I3B: restated from STALE_RECORD_MIN_DAYS in lib/routine-repair.mjs (not imported: that module's fs/spawn graph stays out of the guard); the test pins both to one value.
+const ROUTINE_REPAIR_STALE_MIN_DAYS = 7;
+const ROUTINE_REPAIR_STALE_DAYS = /^[1-9][0-9]{0,3}$/u;
 
 export function sanctionedRoutineRepairArgs(args, root) {
   if (args[0] === "list") return args.length === 1;
@@ -611,7 +615,7 @@ export function sanctionedRoutineRepairArgs(args, root) {
   const values = new Map(), booleans = new Set(), positional = [];
   for (let index = 2; index < args.length; index += 1) {
     const token = args[index];
-    if (token === "--root" || token === "--reason" || token === "--class") {
+    if (token === "--root" || token === "--reason" || token === "--class" || (token === "--older-than-days" && kind === "stale-record-aside")) {
       const value = args[index + 1];
       if (typeof value !== "string" || value.startsWith("--") || values.has(token)) return false;
       values.set(token, value);
@@ -625,6 +629,11 @@ export function sanctionedRoutineRepairArgs(args, root) {
   const reason = values.get("--reason");
   if (values.get("--root") !== root
     || typeof reason !== "string" || reason.trim() === "" || reason.length > 500 || /[\u0000-\u001f\u007f]/u.test(reason)) return false;
+  if (kind === "stale-record-aside") {
+    const days = values.get("--older-than-days");
+    return positional.length === 0 && values.size === 3 && booleans.size === 1 && booleans.has("--no-goldfish-running")
+      && ROUTINE_REPAIR_STALE_DAYS.test(days ?? "") && Number(days) >= ROUTINE_REPAIR_STALE_MIN_DAYS;
+  }
   if (kind === "slice-cancel") {
     return positional.length === 1 && ROUTINE_REPAIR_CANCEL_CLASSES.has(values.get("--class")) && !booleans.has("--no-goldfish-running");
   }
