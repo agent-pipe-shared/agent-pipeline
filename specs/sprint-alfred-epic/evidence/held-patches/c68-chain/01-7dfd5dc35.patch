@@ -1,0 +1,935 @@
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+index 945bcee86f11eab94a11696db3b3a716a6db2020..35b83e24e47bf536fd2e4711084dcbbf707e9f5a 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+@@ -3,7 +3,7 @@
+ 
+ import { createHash } from "node:crypto";
+ import { spawnSync } from "node:child_process";
+-import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
++import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+ import { basename, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+@@ -181,6 +181,12 @@ export const CRITIC_VERDICT_REQUIRED_DENIAL = "BLOCKED (Antigravity Critic retur
+ // refused after pasting the generated lines, because one of them said "security review".
+ export const CRITIC_DISPATCH_PROSE = /(?<![\w-])(you are|please|examine|look at|review)\b/i;
+ 
++// In a Git worktree `.git` is a pointer file: the private state lives under the Git common directory (C68 S1).
++function privateGitDir(root) {
++  const dotGit = join(root, ".git");
++  return lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(root) ?? dotGit) : dotGit;
++}
++
+ export async function runAntigravityPreToolGuard(rawInput) {
+   // M4b: a native child in a branch worktree names the worktree FIRST in workspacePaths. The worktree is outside the project and carries no
+   // governance marker, so every check below would see an ungoverned directory and allow the call (measured: even `git push origin main`).
+@@ -327,7 +333,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
+       // skill. The shell spelling (`cat`, `sed -n`) always consumed it; the host's own native read of the same file did not, so a Critic
+       // or Goldfish that read the skill natively was denied on its first shell call. The same read, the same file, the same authority.
+       if (normalized.toolName === "Read" && readTargets.some((target) => isBootstrapSkillReadTarget(target.value))) {
+-        const marker = join(readRoot, ".git", "agent-pipeline", "run", `session-${nativeHookSessionId(input, {})}`, "requires-bootstrap.pending");
++        const marker = join(privateGitDir(readRoot), "agent-pipeline", "run", `session-${nativeHookSessionId(input, {})}`, "requires-bootstrap.pending");
+         try { rmSync(marker, { force: true }); } catch { /* an absent marker is the normal case */ }
+       }
+     }
+@@ -363,8 +369,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
+       ?? ((Array.isArray(input?.workspacePaths) && input.workspacePaths.length > 0)
+       ? input.workspacePaths[0]
+       : (typeof input?.cwd === "string" && input.cwd.trim() !== "" ? input.cwd : process.cwd()));
+-    projectRoot = realpathSync(resolve(rawCwd));
+-  } catch (error) {
++    projectRoot = realpathSync(resolve(rawCwd));  } catch (error) {
+     deny("Antigravity PreToolUse project root is unavailable; pipeline guards fail closed.", {
+       code: "project-root-unavailable",
+       fields: { name: error?.name, code: error?.code },
+@@ -452,9 +457,8 @@ export async function runAntigravityPreToolGuard(rawInput) {
+   const hookSessionId = nativeHookSessionId(input, {});
+ 
+   // Methodological Enforcement (Hard Block):
+-  const sessionBootstrapMarker = join(projectRoot, ".git", "agent-pipeline", "run", `session-${hookSessionId}`, "requires-bootstrap.pending");
++  const sessionBootstrapMarker = join(privateGitDir(projectRoot), "agent-pipeline", "run", `session-${hookSessionId}`, "requires-bootstrap.pending");
+   const isBootstrap = isBootstrapReadCommand(command);
+-
+   if (existsSync(sessionBootstrapMarker)) {
+     if (toolName === "Bash" && isBootstrap) {
+       try { rmSync(sessionBootstrapMarker, { force: true }); } catch (e) {}
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+index 342cab0e91a0a221402af59b22226fc756a0ad3d..3f8723a8131cf54c89ef07ac057d461204bf4905 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+@@ -4,6 +4,7 @@
+ import assert from "node:assert/strict";
+ import {
+   closeSync,
++  cpSync,
+   existsSync,
+   lstatSync,
+   mkdtempSync,
+@@ -1888,6 +1889,37 @@ check("Antigravity pretool guard: a native read of the pipeline-start skill cons
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
+ 
++// C68 S1 (b): in a REAL `git worktree add` checkout `.git` is a pointer file; the barrier the start hint armed lives under the Git common
++// directory of the primary checkout, and the pretool guard must read and consume it from there.
++check("Antigravity pretool guard: a Git worktree reads and consumes the session bootstrap barrier of the Git common directory (C68-S1 b)", () => {
++  const f = agyHandoffFixture();
++  const worktree = `${f.root}-worktree`;
++  try {
++    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
++    const git = (...args) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args],
++      { cwd: f.root, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
++    git("commit", "--allow-empty", "-q", "-m", "base");
++    git("worktree", "add", "-q", "--detach", worktree);
++    assert.equal(lstatSync(join(worktree, ".git")).isFile(), true, "the fixture is a real worktree: .git is a pointer file");
++    for (const name of [".claude", "project", ".agent-pipeline"]) cpSync(join(f.root, name), join(worktree, name), { recursive: true });
++    const marker = join(f.root, ".git", "agent-pipeline", "run", `session-${AGY_HANDOFF_CONVERSATION}`, "requires-bootstrap.pending");
++    mkdirSync(join(marker, ".."), { recursive: true });
++    writeFileSync(marker, "pending\n");
++    const host = { conversationId: AGY_HANDOFF_CONVERSATION, workspacePaths: [worktree] };
++    const shell = decision(run({ ...host, toolCall: { name: "run_command", args: { CommandLine: "node verify.mjs", Cwd: worktree } } }, worktree));
++    assert.equal(shell.decision, "deny", "the barrier armed in the common directory refuses a shell call from the worktree");
++    assert.match(shell.reason, /Mandatory Session Bootstrap/u);
++    const skill = fileURLToPath(new URL("../skills/pipeline-start/SKILL.md", import.meta.url));
++    assert.equal(decision(run({ ...host, toolCall: { name: "read_file", args: { Path: skill } } }, worktree)).decision, "allow");
++    assert.equal(existsSync(marker), false, "a native read of the pipeline-start skill consumes the barrier in the common directory");
++    const after = decision(run({ ...host, toolCall: { name: "run_command", args: { CommandLine: "node verify.mjs", Cwd: worktree } } }, worktree));
++    assert.doesNotMatch(after.reason ?? "", /Mandatory Session Bootstrap/u, "once consumed, the barrier no longer refuses");
++  } finally {
++    rmSync(f.root, { recursive: true, force: true });
++    rmSync(worktree, { recursive: true, force: true });
++  }
++});
++
+ // AC-175D: a conversation that names another conversation's id in the export would be served that conversation's
+ // unconsumed handoff by the CLI, so the hook refuses such an export before it runs.
+ check("Antigravity pretool guard refuses an Antigravity export naming another conversation and leaves that conversation's handoff untouched (AC-175D)", () => {
+diff --git a/plugins/pipeline-core/hooks/antigravity-start-hint.mjs b/plugins/pipeline-core/hooks/antigravity-start-hint.mjs
+index 81fe1515e48762822c8e53e0cc74a5089ce05413..2496b46a5e2d408cc5f24425414a61baaf08a4c9 100644
+--- a/plugins/pipeline-core/hooks/antigravity-start-hint.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-start-hint.mjs
+@@ -1,6 +1,6 @@
+ #!/usr/bin/env node
+ // SPDX-License-Identifier: SUL-1.0
+-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
++import { existsSync, lstatSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+ import { dirname, isAbsolute, join, resolve } from 'node:path';
+ import { machinePlaneFilePath } from '../lib/machine-plane.mjs';
+ import { fileURLToPath } from 'node:url';
+@@ -11,6 +11,7 @@ import { nativeHookSessionId } from '../lib/native-hook-failure-memory.mjs';
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+ import { hardenWindowsPrivateDirectory } from "../lib/windows-private-state.mjs";
++import { resolveGitCommonDir } from "../lib/guard-dispatch-budget-core.mjs";
+ 
+ 
+ const PLUGIN_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
+@@ -138,7 +139,10 @@ function main() {
+       reportFailure('AGY-SESSION-IDENTITY-UNAVAILABLE');
+       return;
+     }
+-    const gitHead = join(rootDir, '.git', 'HEAD');
++    // In a Git worktree `.git` is a pointer file: the control files and the private state live under the Git common directory (C68 S1).
++    const dotGit = join(rootDir, '.git');
++    const gitDir = lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(rootDir) ?? dotGit) : dotGit;
++    const gitHead = join(gitDir, 'HEAD');
+     if (!existsSync(gitHead)) {
+       process.stdout.write(JSON.stringify({
+         injectSteps: [
+@@ -149,7 +153,7 @@ function main() {
+       }) + '\n');
+       return;
+     }
+-    const privateRoot = join(rootDir, '.git', 'agent-pipeline');
++    const privateRoot = join(gitDir, 'agent-pipeline');
+     if (!existsSync(privateRoot)) {
+       mkdirSync(privateRoot, { mode: 0o700 });
+       if (process.platform === 'win32') {
+diff --git a/plugins/pipeline-core/hooks/antigravity-start-hint.test.mjs b/plugins/pipeline-core/hooks/antigravity-start-hint.test.mjs
+index d206653ac9db5f6ed9204a6ae846585ec641c656..b931cf1d6df46d64f31ed6265859f12c7a999cdc 100644
+--- a/plugins/pipeline-core/hooks/antigravity-start-hint.test.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-start-hint.test.mjs
+@@ -2,10 +2,11 @@
+ import test from "node:test";
+ import assert from "node:assert/strict";
+ import { spawnSync } from "node:child_process";
+-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
++import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+ import { join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
++import { observeAgyStartHint } from "../lib/agy-start-hint.mjs";
+ 
+ const HOOK = fileURLToPath(new URL("./antigravity-start-hint.mjs", import.meta.url));
+ const PRETOOL = fileURLToPath(new URL("./antigravity-pretool-guard.mjs", import.meta.url));
+@@ -180,6 +181,81 @@ test("antigravity-start-hint: path-shaped conversationId cannot create a bootstr
+   }
+ });
+ 
++// C68 S1: a REAL `git worktree add` checkout (its `.git` is a pointer FILE); the private state of the repository lives under the primary
++// checkout's Git common directory, never under the worktree root.
++function worktreePair() {
++  const primary = initializedRoot();
++  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
++  const git = (cwd, ...args) => {
++    const result = spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args],
++      { cwd, env, encoding: "utf8" });
++    assert.equal(result.status, 0, result.stderr);
++  };
++  git(primary, "commit", "--allow-empty", "-q", "-m", "base");
++  const worktree = `${primary}-worktree`;
++  git(primary, "worktree", "add", "-q", "--detach", worktree);
++  assert.equal(lstatSync(join(worktree, ".git")).isFile(), true, "the fixture is a real worktree: .git is a pointer file");
++  return { primary, worktree, commonDir: join(primary, ".git") };
++}
++
++function markWorktreeGoverned(pair) {
++  const controller = createGovernanceScopeController({ hostStateRoot: join(pair.commonDir, "fixture-host-state") });
++  const plan = controller.planDecision({ rootDir: pair.worktree, decision: "enroll", by: "disposable-session-hint-fixture" });
++  assert.equal(controller.applyDecision(plan, { activate: true, planSha256: plan.planSha256 }).state, "active");
++  mkdirSync(join(pair.worktree, ".claude"), { recursive: true });
++  writeFileSync(join(pair.worktree, ".claude", "pipeline.yaml"), "schema: fixture\n");
++}
++
++test("C68-S1 (c): the start hint reports a Git worktree as governed through the Git common directory", async () => {
++  const pair = worktreePair();
++  try {
++    const bare = await observeAgyStartHint({ workspaceRoot: pair.worktree });
++    assert.equal(bare.governed, false, "no calibration file and no private state: not governed");
++    mkdirSync(join(pair.commonDir, "agent-pipeline"), { recursive: true });
++    assert.equal((await observeAgyStartHint({ workspaceRoot: pair.worktree })).governed, true, "the primary checkout's private state governs the worktree");
++    assert.equal((await observeAgyStartHint({ workspaceRoot: pair.primary })).governed, true, "the primary checkout still reports itself governed");
++  } finally {
++    rmSync(pair.primary, { recursive: true, force: true });
++    rmSync(pair.worktree, { recursive: true, force: true });
++  }
++});
++
++test("C68-S1 (b): a governed Git worktree arms, enforces and consumes the session bootstrap barrier in the common directory", () => {
++  const pair = worktreePair();
++  try {
++    // The pretool guard governs a registered worktree as its parent repository, so both scopes are enrolled.
++    markGoverned(pair.primary);
++    markWorktreeGoverned(pair);
++    const session = "agy-worktree-session";
++    const start = spawnSync(process.execPath, [HOOK], {
++      cwd: pair.worktree,
++      input: JSON.stringify({ invocationNum: 1, workspacePaths: [pair.worktree], conversationId: session }), encoding: "utf8",
++    });
++    assert.equal(start.status, 0, start.stderr);
++    assert.doesNotMatch(start.stdout, /no initialized Git control path/u, "a worktree is an initialized Git control path");
++    assert.match(start.stdout, /--runner antigravity --host-session-id/u);
++    const sessionDir = join(pair.commonDir, "agent-pipeline", "run", `session-${session}`);
++    const pendingBarrier = join(sessionDir, "requires-bootstrap.pending");
++    assert.equal(existsSync(join(sessionDir, "requires-bootstrap.lock")), true, "the proof lock lands in the common directory");
++    assert.equal(existsSync(pendingBarrier), true, "the pending barrier lands in the common directory");
++    const pretool = (CommandLine) => spawnSync(process.execPath, [PRETOOL], {
++      cwd: pair.worktree,
++      input: JSON.stringify({ workspacePaths: [pair.worktree], conversationId: session, toolCall: { name: "run_command", args: { CommandLine, Cwd: pair.worktree } } }),
++      encoding: "utf8",
++    });
++    const blocked = pretool("node scratch/script.mjs");
++    assert.equal(blocked.status, 2, blocked.stderr);
++    assert.match(blocked.stderr, /Mandatory Session Bootstrap/u, "the pretool guard reads the barrier of the worktree session");
++    const bootstrapRead = pretool("pwd");
++    assert.equal(bootstrapRead.status, 0, bootstrapRead.stderr);
++    assert.equal(existsSync(pendingBarrier), false, "an admitted bootstrap read consumes the barrier in the common directory");
++    assert.equal(existsSync(join(sessionDir, "requires-bootstrap.lock")), true, "the proof lock stays available to preflight");
++  } finally {
++    rmSync(pair.primary, { recursive: true, force: true });
++    rmSync(pair.worktree, { recursive: true, force: true });
++  }
++});
++
+ test("antigravity-start-hint: initialized but ungoverned Git root remains optional", () => {
+   const root = initializedRoot();
+   const { home, env } = fixtureEnv();
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch.mjs b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+index f83307454f0b3b4eed79a59f7e32ef1a28326d1f..859b98063e85a83997a161212be1ff71d3ee5a1a 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+@@ -164,6 +164,13 @@ const fanoutToken = (value) => (typeof value === "string" && FANOUT_TOKEN.test(v
+ 
+ const inactiveFanoutPlan = () => ({ active: false, mode: "off", findings: [], block: false, findingEvents: [], launchEvents: [] });
+ 
++// The private state root, for the failure description only. In a Git worktree `.git` is a pointer file: the private state lives under
++// the Git common directory (C68 S1). Unresolvable: the working-tree join, as before.
++function privateStateRoot(rootDir) {
++  const dotGit = join(resolve(rootDir), ".git");
++  return join(lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(rootDir) ?? dotGit) : dotGit, "agent-pipeline");
++}
++
+ function fanoutModelOf(prompt) {
+   const text = typeof prompt === "string" ? prompt : "";
+   const line = /^.*\bModel\/effort\b.*$/imu.exec(text)?.[0] ?? "";
+@@ -831,7 +838,7 @@ if (isDirectInvocation(import.meta.url)) {
+             envelopeFailedPath = lastWindowsAuthorityFailedPath();
+             return attempt;
+           },
+-          projectRoot: resolve(rootDir), pluginRoot: resolve(fileURLToPath(new URL("..", import.meta.url))), privateRoot: join(resolve(rootDir), ".git", "agent-pipeline"),
++          projectRoot: resolve(rootDir), pluginRoot: resolve(fileURLToPath(new URL("..", import.meta.url))), privateRoot: privateStateRoot(rootDir),
+           waitCommand: `node ${fileURLToPath(new URL("../scripts/session-authority-repair.mjs", import.meta.url))} wait --root ${rootDir} --timeout 120`,
+         });
+         admissionProgress("prepare-done");
+@@ -862,7 +869,7 @@ if (isDirectInvocation(import.meta.url)) {
+             let windowsAuthorityText = "";
+             try {
+               windowsAuthorityText = prepared.contention === true ? "" : describeWindowsAuthorityRefusal({ reason: prepared.reason, projectRoot: resolve(rootDir),
+-                pluginRoot: resolve(fileURLToPath(new URL("..", import.meta.url))), privateRoot: join(resolve(rootDir), ".git", "agent-pipeline"), failedPath: envelopeFailedPath ?? undefined })
++                pluginRoot: resolve(fileURLToPath(new URL("..", import.meta.url))), privateRoot: privateStateRoot(rootDir), failedPath: envelopeFailedPath ?? undefined })
+                 .replace(/[\u0000-\u001f\u007f]+/gu, " ").slice(0, 900);
+             } catch { windowsAuthorityText = ""; }
+             process.stderr.write(`BLOCKED (guard-dispatch): ${prepared.code}: version 2 native host binding failed before launch.${reasonText}${windowsAuthorityText}${repairText}\n`);
+diff --git a/plugins/pipeline-core/lib/agy-start-hint.mjs b/plugins/pipeline-core/lib/agy-start-hint.mjs
+index 23c2f56d0a1ee250ac311c506615a47853c2a2a1..c842335c880d08c8d9858c164c1cc0481fa4fd47 100644
+--- a/plugins/pipeline-core/lib/agy-start-hint.mjs
++++ b/plugins/pipeline-core/lib/agy-start-hint.mjs
+@@ -1,12 +1,16 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // Read-only start hint: reports whether the workspace is Pipeline-governed and what agy has loaded.
+ // Writes nothing (no lock, no state, no registration).
+-import { existsSync } from 'node:fs';
++import { existsSync, lstatSync } from 'node:fs';
+ import { join } from 'node:path';
+ import { observeAntigravityLoadedTopology } from './antigravity-plugin-topology.mjs';
++import { resolveGitCommonDir } from './guard-dispatch-budget-core.mjs';
+ 
+ export async function observeAgyStartHint({ workspaceRoot, configRoot, loadedPluginRoot } = {}) {
+-  const governed = ['project/pipeline.json', 'pipeline.user.yaml', '.git/agent-pipeline'].some((rel) => existsSync(join(workspaceRoot, rel)));
++  // In a Git worktree `.git` is a pointer file: the private state lives under the Git common directory (C68 S1).
++  const dotGit = join(workspaceRoot, '.git');
++  const gitDir = lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(workspaceRoot) ?? dotGit) : dotGit;
++  const governed = ['project/pipeline.json', 'pipeline.user.yaml'].some((rel) => existsSync(join(workspaceRoot, rel))) || existsSync(join(gitDir, 'agent-pipeline'));
+   const loaded = observeAntigravityLoadedTopology({ loadedPluginRoot, configRoot, workspaceRoot });
+   return { governed, loaded };
+ }
+diff --git a/plugins/pipeline-core/lib/critic-course-admission-support.mjs b/plugins/pipeline-core/lib/critic-course-admission-support.mjs
+index 4affda4d1cda1012b3d018310e2f7788162076c5..cf9697c290ad0b6f45da497c8652c7167f346772 100644
+--- a/plugins/pipeline-core/lib/critic-course-admission-support.mjs
++++ b/plugins/pipeline-core/lib/critic-course-admission-support.mjs
+@@ -445,6 +445,15 @@ export function registeredArtifact(root,commit,featureId,path){
+  return {manifest,blob,registration:{manifestPath,manifestSha256:manifest.sha256,path,sha256:blob.sha256,commit,blobOid:blob.blobOid,gitMode:blob.gitMode}};
+ }
+ 
++// C68 S7 (consumer finding 7): an earlier Pipeline version registered verify files directly under the package directory (pushed history,
++// never rewritable; the registration route refuses the path today, FPR-VERIFY-PATH). Such an outside-path entry was never part of a course
++// and is passed over only when its blob at that snapshot matches its digest and is neither a lineage row nor a course alias; every other
++// outside-path entry (unreadable, mismatched, lineage, alias) stays a CCA-REGISTRATION-SHAPE failure.
++function legacyOutsideEvidence(root,snapshot,e){
++ let record;try{const blob=observedBlob(root,snapshot,e.path);if(blob.sha256!==e.sha256)return false;try{record=JSON.parse(blob.bytes.toString('utf8'));}catch{record=null;}}catch{return false;}
++ return !(lineageSchema(record)||record?.schema==='pipeline.critic-course-alias.v1');
++}
++
+ export function retainedV2(root,featureId,commit){
+  const path=`specs/${featureId}/lifecycle.json`,current=manifestAt(root,commit,path);
+  if(current.value.feature?.id!==featureId)fail('CCA-MANIFEST-SHAPE');
+@@ -457,6 +466,7 @@ export function retainedV2(root,featureId,commit){
+   const currentPaths=new Set(m.artifacts.map(e=>e.path));
+   for(const retained of registered.keys())if(!currentPaths.has(retained))fail('CCA-REGISTRATION-REMOVED');
+   for(const e of m.artifacts.filter(e=>e.class==='candidate-evidence')){
++   if(goodEvidence(e)&&!e.path.startsWith(`specs/${featureId}/evidence/`)&&legacyOutsideEvidence(root,snapshot,e))continue;
+    if(!goodEvidence(e)||!e.path.startsWith(`specs/${featureId}/evidence/`))fail('CCA-REGISTRATION-SHAPE');
+    const old=seen.get(e.path);if(old){if(old.sha256!==e.sha256 && old.retained)fail('CCA-REGISTRATION-DRIFT');if(old.sha256===e.sha256)continue;}
+    if(seen.size>4096)fail('CCA-SOURCE-BOUND');
+diff --git a/plugins/pipeline-core/lib/critic-course-admission.test.mjs b/plugins/pipeline-core/lib/critic-course-admission.test.mjs
+index c608a0874d5194c5b1a013c4c7d32a3044faf8e9..f91d41a3970d4a23ca0c20886f8e2c74539ca41d 100644
+--- a/plugins/pipeline-core/lib/critic-course-admission.test.mjs
++++ b/plugins/pipeline-core/lib/critic-course-admission.test.mjs
+@@ -1930,4 +1930,74 @@ test("C30I-S3 (b) the control: the same successor registered WITHOUT the flag st
+   assert.equal(successorIdentity(fx, fx.pre).code, "CCA-MANIFEST-READ");
+   assert.equal(successorOfIdentity(fx, {successorOf: PREDECESSOR}).ok, true, "the supported route for an already registered successor is unchanged");
+ });
++
++// C68 S7 (consumer finding 7, AC-108): retainedV2 passes over a candidate-evidence entry OUTSIDE specs/<feature>/evidence/ (an earlier
++// Pipeline version registered verify files directly under the package directory; pushed history, never rewritable) only when it is
++// well-formed, its blob matches its digest and it is neither a lineage row nor a course alias. Everything else fails as before.
++function s7LegacyFixture({ bytes = `${JSON.stringify({ schema: "pipeline.verify-candidate.v1" })}\n`, entry = {}, writeBlob = true, keepInHead = true, deleteBlobLater = false } = {}) {
++  const fx = registeredFixture();
++  const baseline = m11Cca.resolveRetainedCriticCourseRecords({ repoRoot: fx.root, featureId: fx.featureId, candidateCommit: fx.candidateCommit });
++  const legacyPath = `specs/${fx.featureId}/verify-candidate-${"9".repeat(40)}.json`;
++  if (writeBlob) writeFileSync(join(fx.root, legacyPath), bytes);
++  const legacy = { ...fx.entry, path: legacyPath, sha256: hash(bytes), ...entry };
++  writeFileSync(join(fx.root, fx.manifestPath), `${JSON.stringify(fx.manifest([fx.entry, legacy]))}\n`);
++  git(fx.root, ["add", "."]); git(fx.root, ["commit", "-qm", "legacy outside-path registration"]);
++  if (deleteBlobLater) { // the manifest keeps listing the entry, a later commit no longer holds its file
++    rmSync(join(fx.root, legacyPath));
++    git(fx.root, ["add", "."]); git(fx.root, ["commit", "-qm", "the legacy file leaves the tree"]);
++  }
++  if (!keepInHead) {
++    writeFileSync(join(fx.root, fx.manifestPath), `${JSON.stringify(fx.manifest([fx.entry]))}\n`);
++    git(fx.root, ["add", "."]); git(fx.root, ["commit", "-qm", "drop the legacy entry"]);
++  }
++  const resolve = () => m11Cca.resolveRetainedCriticCourseRecords({ repoRoot: fx.root, featureId: fx.featureId, candidateCommit: git(fx.root, ["rev-parse", "HEAD"]) });
++  return { ...fx, baseline, resolve };
++}
++
++test("C68 S7 (a) a well-formed outside-path legacy verify entry is passed over: not registered, not counted, not read as lineage, in an early revision and in the HEAD manifest", () => {
++  for (const keepInHead of [false, true]) {
++    const fx = s7LegacyFixture({ keepInHead });
++    const resolved = fx.resolve();
++    assert.equal(resolved.history.length, 1, `keepInHead ${keepInHead}`);
++    assert.equal(resolved.history[0].recordSha256, fx.first.recordSha256);
++    assert.equal(resolved.historySha256, fx.baseline.historySha256, "the legacy entry changes nothing in the derived history");
++  }
++});
++
++test("C68 S7 (c) an outside-path entry whose blob is a lineage record or a course alias still fails CCA-REGISTRATION-SHAPE, in the HEAD manifest and in an early revision", () => {
++  const alias = `${JSON.stringify({ schema: "pipeline.critic-course-alias.v1", note: "outside path" })}\n`;
++  for (const [label, bytes] of [["lineage record", `${JSON.stringify(registeredFixture().first)}\n`], ["course alias", alias]]) {
++    for (const keepInHead of [true, false]) {
++      const fx = s7LegacyFixture({ bytes, keepInHead });
++      assert.throws(() => fx.resolve(), rejects("CCA-REGISTRATION-SHAPE"), `${label} keepInHead ${keepInHead}`);
++    }
++  }
++});
++
++test("C68 S7 (d) a malformed, digest-mismatched, unreadable or unsafe outside-path entry still fails closed with its current code", () => {
++  const goodBytes = `${JSON.stringify({ schema: "pipeline.verify-candidate.v1" })}\n`;
++  const cases = [
++    ["authority true", { entry: { authority: true } }],
++    ["mutable", { entry: { mutability: "mutable" } }],
++    ["not retained", { entry: { retention: "discard" } }],
++    ["bad digest shape", { entry: { sha256: "xyz" } }],
++    ["digest of other bytes", { entry: { sha256: hash("other") } }],
++    ["blob missing at that commit", { writeBlob: false }],
++    ["blob present in the early revision, gone at HEAD while the manifest still lists it (checked at each snapshot)", { deleteBlobLater: true }],
++    ["path escapes the package", { entry: { path: "specs/../outside.json" } }],
++  ];
++  for (const [label, options] of cases) {
++    const fx = s7LegacyFixture({ bytes: goodBytes, ...options });
++    assert.throws(() => fx.resolve(), rejects("CCA-REGISTRATION-SHAPE"), label);
++  }
++});
++
++test("C68 S7 an entry inside specs/<feature>/evidence/ with a digest mismatch keeps its own code (the pass-over is for outside paths only)", () => {
++  const fx = registeredFixture();
++  const inside = `specs/${fx.featureId}/evidence/other.json`;
++  writeFileSync(join(fx.root, inside), "{}\n");
++  writeFileSync(join(fx.root, fx.manifestPath), `${JSON.stringify(fx.manifest([fx.entry, { ...fx.entry, path: inside, sha256: hash("other") }]))}\n`);
++  git(fx.root, ["add", "."]); git(fx.root, ["commit", "-qm", "inside entry, wrong digest"]);
++  assert.throws(() => m11Cca.resolveRetainedCriticCourseRecords({ repoRoot: fx.root, featureId: fx.featureId, candidateCommit: git(fx.root, ["rev-parse", "HEAD"]) }), rejects("CCA-EVIDENCE-DIGEST"));
++});
+ registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 16384});
+diff --git a/plugins/pipeline-core/lib/onboarding-continuity-c34-9.mjs b/plugins/pipeline-core/lib/onboarding-continuity-c34-9.mjs
+index 6bf835fe785a3ae0b1cc8f939b8c836c5f24ad06..24dd92f44853ec5205feb1d269ddc4f53ed6cd34 100644
+--- a/plugins/pipeline-core/lib/onboarding-continuity-c34-9.mjs
++++ b/plugins/pipeline-core/lib/onboarding-continuity-c34-9.mjs
+@@ -9,6 +9,7 @@ import { applyBoundDesignLineEndings, planBoundDesignLineEndings } from "./bound
+ import { hasGeneratedCriterionPlaceholder } from "./design-authoring.mjs";
+ import { PO_GATE_PRD_ACKNOWLEDGEMENT_MARKER, PRD_ACKNOWLEDGEMENT_MARKER, TECHNICAL_SPEC_MARKER } from "./po-gate-authority.mjs";
+ import { readMachinePlane } from "./machine-plane.mjs";
++import { resolveGitCommonDir } from "./guard-dispatch-budget-core.mjs";
+ import { resolveRepoScopedDirectory } from "./po-key-directory.mjs";
+ import { KickoffError, SHA256_RE, absoluteProjectPath, acquireLock, assertPhysicalChain, authorityPaths, canonicalJson, canonicalSha256, defaultGitSpawn, fail, fsyncDirectory, isObject, observeOptionalProjectFile, physicalRoot, readPhysicalFile, releaseLock, resolvePrivate, sha256, unlinkOwned, writeExclusiveSynced } from "./onboarding-continuity-support.mjs";
+ import { BOOTSTRAP_ACKNOWLEDGEMENT_RECEIPT_SCHEMA, BOOTSTRAP_ACKNOWLEDGEMENT_REQUEST_SCHEMA, DEFAULT_ONBOARDING_SCRIPT, DESIGN_INPUT_RECAPTURE_APPLY_SCHEMA, DESIGN_INPUT_RECAPTURE_KIND, DESIGN_INPUT_RECAPTURE_PLAN_SCHEMA, HISTORY_BASENAME, KICKOFF_HISTORY_SCHEMA, observeDetailed, validateHistory } from "./onboarding-continuity-c34-1.mjs";
+@@ -90,7 +91,10 @@ export function intakePrivateIdentifierFindings({ root, targets, spawn, patterns
+   if (!active) {
+     const configured = spawn("git", ["config", "--get", "user.email"], { cwd: root, encoding: "utf8", shell: false });
+     const email = configured?.status === 0 ? String(configured.stdout).trim() || null : null;
+-    const patternFile = join(root, ".git", "agent-pipeline", "private-identity-patterns.json");
++    // In a Git worktree `.git` is a pointer file: the private state lives under the Git common directory (C68 S1).
++    const dotGit = join(root, ".git");
++    const gitDir = lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(root) ?? dotGit) : dotGit;
++    const patternFile = join(gitDir, "agent-pipeline", "private-identity-patterns.json");
+     active = derivePatterns({
+       email, localPatterns: existsSync(patternFile) ? JSON.parse(readFileSync(patternFile, "utf8")) : [],
+     });
+diff --git a/plugins/pipeline-core/lib/pipeline-start-preflight-hooks-core.mjs b/plugins/pipeline-core/lib/pipeline-start-preflight-hooks-core.mjs
+index 15474c5b789a580391a56671b8193533d09b4a19..8a7a62d2b3569ea95a85787d303b9aabafd5d70b 100644
+--- a/plugins/pipeline-core/lib/pipeline-start-preflight-hooks-core.mjs
++++ b/plugins/pipeline-core/lib/pipeline-start-preflight-hooks-core.mjs
+@@ -16,6 +16,7 @@ import { readAntigravityPhysicalJson } from "./antigravity-plugin-topology.mjs";
+ import { inspectSessionOwnerRuntime, listActiveSessionDescriptors } from "./worktree-lifecycle.mjs";
+ import { planInstall } from "./pre-push-hook-install-core.mjs";
+ import { MANDATORY_HOOK_IDS } from "./check-clone-provisioning-core.mjs";
++import { resolveGitCommonDir } from "./guard-dispatch-budget-core.mjs";
+ 
+ export const CONCURRENT_SESSION_WARNING_SCHEMA = "pipeline.concurrent-session-warning.v1";
+ 
+@@ -117,7 +118,10 @@ export function observeAntigravityHardEnforcement({
+   let freshestAgeMs = null;
+   const mismatchedVersions = new Set();
+   try {
+-    const runDir = resolve(rootDir, ".git", "agent-pipeline", "run");
++    // In a Git worktree `.git` is a pointer file: the private state lives under the Git common directory (C68 S1).
++    const dotGit = resolve(rootDir, ".git");
++    const gitDir = lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(rootDir) ?? dotGit) : dotGit;
++    const runDir = resolve(gitDir, "agent-pipeline", "run");
+     const entries = readdir(runDir, { withFileTypes: true });
+     if (entries.length > 256) throw new Error("AGY-LOCK-SCAN-BOUND");
+     for (const entry of entries) {
+diff --git a/plugins/pipeline-core/lib/review-admission-read-support-1.mjs b/plugins/pipeline-core/lib/review-admission-read-support-1.mjs
+index 67d106a1fb82cf12f07eac9df6c97cf282b1e63c..8164dceb2d26aea8ad7026e70ea1362dc8f3a47c 100644
+--- a/plugins/pipeline-core/lib/review-admission-read-support-1.mjs
++++ b/plugins/pipeline-core/lib/review-admission-read-support-1.mjs
+@@ -166,17 +166,25 @@ function defaultReadCourseHistory({ root, gitRead, criticPacketId }) {
+   const key = `${repoRoot}\0${head}\0${criticPacketId}`;
+   if (courseHistoryCache.has(key)) return courseHistoryCache.get(key);
+   let found = null;
++  const unreadable = [];
+   const listing = gitRead(["ls-tree", "--name-only", "-d", head, "specs/"]);
+   for (const entry of listing.split("\n").filter(Boolean).slice(0, COURSE_LINEAGE_FEATURE_LIMIT)) {
+     const featureId = entry.replace(/^specs\//u, "");
+     let resolved;
+-    // The reader of the CURRENT registration route (lineage rows of schema v1 and v2), not the v1-only runtime reader.
+-    try { resolved = resolveRetainedCriticCourseRecords({ repoRoot, featureId, candidateCommit: head }); } catch { continue; }
++    // The reader of the CURRENT registration route (lineage rows of schema v1 and v2), not the v1-only runtime reader. A feature without
++    // a course legitimately throws, so the failure never stops the walk; its code is remembered (a directory without a manifest is no
++    // package and stays silent) so that "no course found" can name why a feature's history could not be read (C68 S7).
++    try { resolved = resolveRetainedCriticCourseRecords({ repoRoot, featureId, candidateCommit: head }); } catch (error) {
++      if (typeof error?.code === "string" && error.code !== "CCA-MANIFEST-READ" && unreadable.length < 3) unreadable.push(`the course history of feature ${featureId} could not be read: ${error.code}`);
++      continue;
++    }
+     if (Array.isArray(resolved?.history) && resolved.history.some((row) => row?.request?.packetId === criticPacketId)) { found = resolved.history; break; }
+   }
++  // No course found: null, or the reasons the walk could not read a history (`courseChainFinding` names them in its refusal text).
++  const result = found ?? (unreadable.length > 0 ? Object.freeze({ unreadable: Object.freeze(unreadable) }) : null);
+   if (courseHistoryCache.size > 64) courseHistoryCache.clear();
+-  courseHistoryCache.set(key, found);
+-  return found;
++  courseHistoryCache.set(key, result);
++  return result;
+ }
+ 
+ /**
+@@ -188,7 +196,8 @@ function defaultReadCourseHistory({ root, gitRead, criticPacketId }) {
+  * corrections. Returns null when covered, else the reason.
+  */
+ function courseChainFinding(addendum, bound, history, gitRead) {
+-  const notRound = "the Critic packet is no round of a registered Critic course";
++  const unreadable = !Array.isArray(history) && Array.isArray(history?.unreadable) ? history.unreadable : [];
++  const notRound = `the Critic packet is no round of a registered Critic course${unreadable.length > 0 ? ` (${unreadable.join("; ")})` : ""}`;
+   if (!Array.isArray(history) || history.length === 0) return notRound;
+   const index = history.findIndex((row) => row?.request?.packetId === addendum.criticPacketId);
+   if (index < 0) return notRound;
+diff --git a/plugins/pipeline-core/scripts/check-critic-skip-coverage.test.mjs b/plugins/pipeline-core/scripts/check-critic-skip-coverage.test.mjs
+index c1df7c2611e8671b7d0f302d8aa40d85a2040397..aa45aec3ca8b4c8e5eb867d13d37cf5adab15c80 100644
+--- a/plugins/pipeline-core/scripts/check-critic-skip-coverage.test.mjs
++++ b/plugins/pipeline-core/scripts/check-critic-skip-coverage.test.mjs
+@@ -1291,7 +1291,8 @@ const n35H = (c) => c.repeat(64);
+ /** A real repository: pre <- genesis <- a <- b <- c1 <- c2 <- c3 <- registered (HEAD, the commit that registers the lineage). */
+ const N35_EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+ /** `emptyTreeGenesis`: the course starts with a ROOT-candidate review, whose base is the empty tree (a greenfield consumer's round 1). */
+-function n35Repository({ emptyTreeGenesis = false } = {}) {
++/** `legacy`: { mode: "early" | "head", bytes } registers a verify file DIRECTLY under the package directory (an earlier Pipeline version's path; the registration route refuses it today) in an early manifest revision; "head" keeps it in the final manifest too. */
++function n35Repository({ emptyTreeGenesis = false, feature = "n35-feature", legacy = null } = {}) {
+   const root = fixture({ "evidence/.keep": "" });
+   const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)));
+   const git = (...args) => execFileSync("git", args, { cwd: root, env: cleanEnv, encoding: "utf8" }).trim();
+@@ -1326,7 +1327,19 @@ function n35Repository({ emptyTreeGenesis = false } = {}) {
+       reviewAttempt: index === 0 ? { round: 1, correctionCommits: 0, requestedMode: "full" }
+         : { round: index + 1, correctionCommits: index, requestedMode: "delta", base: round.base, head: round.head, tree: packet.candidate.tree, ...delta } }));
+   });
+-  const feature = "n35-feature";
++  let legacyEntry = null;
++  if (legacy !== null) {
++    const legacyPath = `specs/${feature}/verify-candidate-${"9".repeat(40)}.json`;
++    mkdirSync(dirname(join(root, legacyPath)), { recursive: true });
++    writeFileSync(join(root, legacyPath), legacy.bytes);
++    legacyEntry = { class: "candidate-evidence", path: legacyPath, sha256: sha256(legacy.bytes), authority: false, mutability: "immutable", retention: "retain" };
++    writeFileSync(join(root, `specs/${feature}/lifecycle.json`), `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: feature, rigor: 1 }, state: "approved", artifacts: [legacyEntry] })}\n`);
++    // The new feature the admit runs for (a package without a course) and a specs/ directory that holds no manifest at all.
++    mkdirSync(join(root, "specs/new-feature"), { recursive: true }); mkdirSync(join(root, "specs/no-manifest"), { recursive: true });
++    writeFileSync(join(root, "specs/new-feature/lifecycle.json"), `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: "new-feature", rigor: 1 }, state: "approved", artifacts: [] })}\n`);
++    writeFileSync(join(root, "specs/no-manifest/README.md"), "no feature package here\n");
++    commit("legacy-registered", [`specs/${feature}`, "specs/new-feature", "specs/no-manifest", "legacy-registered"]);
++  }
+   const artifacts = history.map((record, index) => {
+     const text = `${JSON.stringify(record)}\n`;
+     const evidencePath = `specs/${feature}/evidence/critic-review-${index + 1}.json`;
+@@ -1334,7 +1347,7 @@ function n35Repository({ emptyTreeGenesis = false } = {}) {
+     writeFileSync(join(root, evidencePath), text);
+     return { class: "candidate-evidence", path: evidencePath, sha256: sha256(text), authority: false, mutability: "immutable", retention: "retain" };
+   });
+-  writeFileSync(join(root, `specs/${feature}/lifecycle.json`), `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: feature, rigor: 1 }, state: "approved", artifacts })}\n`);
++  writeFileSync(join(root, `specs/${feature}/lifecycle.json`), `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: feature, rigor: 1 }, state: "approved", artifacts: legacy?.mode === "head" ? [legacyEntry, ...artifacts] : artifacts })}\n`);
+   const registered = commit("registered", [`specs/${feature}`, "registered"]);
+   return { root, pre, genesis, a, b, c1, c2, c3, registered, rounds, history };
+ }
+@@ -1429,6 +1442,46 @@ test("N35 a record outside the union of the registered rounds, a broken chain, a
+   }
+ });
+ 
++// C68 S7 (consumer finding 7, AC-108): an older feature registered verify evidence directly under its package directory in an early
++// manifest revision (pushed history, never rewritable; the registration route refuses the path today). The reader of the course used to
++// fail CCA-REGISTRATION-SHAPE on that entry in ANY revision, the caller swallowed the code and the admit said only "no round of a registered
++// Critic course". The entry was never part of a course; the course behind it covers the addendum.
++const S7_LEGACY_BYTES = `${JSON.stringify({ schema: "pipeline.verify-candidate.v1", note: "legacy outside-path verify file" })}\n`;
++for (const mode of ["early", "head"]) {
++  test(`C68 S7 a legacy outside-path verify file registered ${mode === "early" ? "in an early manifest revision only" : "and still present in the HEAD manifest"} does not hide the registered course from the admit`, () => {
++    const repo = n35Repository({ feature: "old-feature", legacy: { mode, bytes: S7_LEGACY_BYTES } });
++    n35Write(repo, "ATT-LEGACY", repo.a);
++    const { options, seen } = n35Reader(repo);
++    const result = evaluate(repo.root, ["src/change.txt"], { ...options, taskIds: ["ATT-LEGACY"] });
++    assert.equal(result.ok, true, result.readFindings.join("\n"));
++    assert.equal(result.criticEvidenceRecordCount, 1);
++    assert.deepEqual(result.requiredTaskIds, []);
++    assert.ok(seen.includes(N35_PACKET_IDS[2]), "the course of the old feature was found and its last round loaded the residual acceptance");
++  });
++}
++
++test("C68 S7 an outside-path entry that is a lineage record still fails closed, and the refusal names the swallowed code of the feature (no course found)", () => {
++  const lineage = (() => { const probe = n35Repository(); return `${JSON.stringify(probe.history[0])}\n`; })();
++  const repo = n35Repository({ feature: "old-feature", legacy: { mode: "head", bytes: lineage } });
++  n35Write(repo, "ATT-LEGACY", repo.a);
++  const result = evaluate(repo.root, ["src/change.txt"], { ...n35Reader(repo).options, taskIds: ["ATT-LEGACY"] });
++  assert.equal(result.ok, false);
++  const text = result.readFindings.join("\n");
++  assert.match(text, /no round of a registered Critic course \(the course history of feature old-feature could not be read: CCA-REGISTRATION-SHAPE\)/u);
++  assert.doesNotMatch(text, /new-feature|no-manifest/u, "a package without a course and a directory without a manifest stay silent");
++  assert.deepEqual(result.requiredTaskIds, ["ATT-LEGACY"]);
++});
++
++test("C68 S7 a feature without any course keeps the plain refusal text and never becomes a hard failure", () => {
++  const repo = n35Repository();
++  n35Write(repo, "ATT-NOCOURSE", repo.a);
++  const result = evaluate(repo.root, ["src/change.txt"], { ...n35Reader(repo).options, readCourseHistory: () => null, taskIds: ["ATT-NOCOURSE"] });
++  assert.equal(result.ok, false);
++  const text = result.readFindings.join("\n");
++  assert.match(text, /no round of a registered Critic course\)/u);
++  assert.doesNotMatch(text, /could not be read/u);
++});
++
+ test("D216A the coverage script re-exports every symbol it moved to lib/review-admission-read.mjs under the same name and identity", async () => {
+   const script = await import("./check-critic-skip-coverage.mjs");
+   const read = await import("../lib/review-admission-read.mjs");
+diff --git a/plugins/pipeline-core/scripts/check-private-identifiers.mjs b/plugins/pipeline-core/scripts/check-private-identifiers.mjs
+index 795780fc05f567902c589a52839fb4f41e58b3e8..766d7fb64fc12b02eab9146b799b8c9bb01ef8d8 100644
+--- a/plugins/pipeline-core/scripts/check-private-identifiers.mjs
++++ b/plugins/pipeline-core/scripts/check-private-identifiers.mjs
+@@ -2,10 +2,11 @@
+ // SPDX-License-Identifier: SUL-1.0
+ /** Check newly added tracked content without publishing the values being checked. */
+ import { spawnSync } from "node:child_process";
+-import { existsSync, readFileSync, realpathSync } from "node:fs";
++import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+ import { isAbsolute, join, relative, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { derivePatterns, inspectAddedLines } from "../lib/check-private-identifiers-core.mjs";
++import { resolveGitCommonDir } from "../lib/guard-dispatch-budget-core.mjs";
+ export { derivePatterns, inspectAddedLines } from "../lib/check-private-identifiers-core.mjs";
+ 
+ const SELF = fileURLToPath(import.meta.url);
+@@ -24,7 +25,10 @@ function git(root, args, { optional = false } = {}) {
+ }
+ 
+ function localPatternFile(root, supplied) {
+-  const path = supplied ?? join(root, ".git", "agent-pipeline", "private-identity-patterns.json");
++  // In a Git worktree `.git` is a pointer file: the private state lives under the Git common directory (C68 S1).
++  const dotGit = join(root, ".git");
++  const gitDir = lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(root) ?? dotGit) : dotGit;
++  const path = supplied ?? join(gitDir, "agent-pipeline", "private-identity-patterns.json");
+   if (!existsSync(path)) return [];
+   const repo = realpathSync(root);
+   const actual = realpathSync(path);
+diff --git a/plugins/pipeline-core/scripts/handover-rotate.mjs b/plugins/pipeline-core/scripts/handover-rotate.mjs
+index 3494e252abae8984a6bf5f27079ad9515697e2a1..62f5f90acaf061c4a6e600a950dd94a3eed3bbb7 100644
+--- a/plugins/pipeline-core/scripts/handover-rotate.mjs
++++ b/plugins/pipeline-core/scripts/handover-rotate.mjs
+@@ -48,9 +48,10 @@ import { fileURLToPath } from "node:url";
+ 
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { HANDOVER_MEASUREMENT_SCHEMA, measureHandoverBytes, resolveHandoverConfig } from "../lib/handover-rotation.mjs";
++import { resolveGitCommonDir } from "../lib/guard-dispatch-budget-core.mjs";
+ 
+ export const ARCHIVE_DIR = "docs/state-archive";
+-const ACK_MARKER_RELATIVE = join(".git", "agent-pipeline", "handover-rotation", "extraction-acknowledged.json");
++const ACK_MARKER_RELATIVE = join("agent-pipeline", "handover-rotation", "extraction-acknowledged.json");
+ const ACK_MARKER_SCHEMA = "pipeline.handover-rotation-extraction-ack.v2";
+ export const HANDOVER_ROTATE_SCRIPT_PATH = fileURLToPath(import.meta.url);
+ 
+@@ -81,7 +82,10 @@ export class HandoverRotationError extends Error {
+ // prior repo-wide grant.
+ 
+ function ackMarkerPath(root) {
+-  return join(root, ACK_MARKER_RELATIVE);
++  // In a Git worktree `.git` is a pointer file: the private state lives under the Git common directory (C68 S1).
++  const dotGit = join(root, ".git");
++  const gitDir = lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(root) ?? dotGit) : dotGit;
++  return join(gitDir, ACK_MARKER_RELATIVE);
+ }
+ 
+ /** sha256 (hex) of a section's exact line content (title heading line through its last content line). */
+@@ -334,16 +338,39 @@ function archivedHistoryTableRows(sectionLines) {
+   return rows;
+ }
+ 
++// C68 S1: every non-table line of the index section stays (the release-state line of docs/state.md was silently dropped at the
++// 2026-11-27 rotation). Lines before the first table line stay above the table; all others stay under it. Blank edges are trimmed.
++function archivedHistoryNonTableLines(sectionLines) {
++  const pre = [];
++  const post = [];
++  let seenTable = false;
++  for (const line of sectionLines.slice(1)) {
++    if (/^\|.*\|$/.test(line)) { seenTable = true; continue; }
++    (seenTable ? post : pre).push(line);
++  }
++  const trim = (lines) => {
++    let start = 0;
++    let end = lines.length;
++    while (start < end && lines[start].trim() === "") start++;
++    while (end > start && lines[end - 1].trim() === "") end--;
++    return lines.slice(start, end);
++  };
++  return { pre: trim(pre), post: trim(post) };
++}
++
+ export function buildArchivedHistorySection({ existingSection, newRow }) {
+   const existingRows = existingSection ? archivedHistoryTableRows(existingSection.lines) : [];
++  const { pre, post } = existingSection ? archivedHistoryNonTableLines(existingSection.lines) : { pre: [], post: [] };
+   const rows = [newRow, ...existingRows]; // newest first
+   return [
+     `## ${ARCHIVED_HISTORY_HEADING}`,
+     "",
++    ...(pre.length > 0 ? [...pre, ""] : []),
+     "| Date range | Summary | Archive |",
+     "|---|---|---|",
+     ...rows,
+     "",
++    ...(post.length > 0 ? [...post, ""] : []),
+   ];
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/handover-rotate.test.mjs b/plugins/pipeline-core/scripts/handover-rotate.test.mjs
+index 1215378cdc1cb64292b932e8b46bc327b78a0095..dc6cfacb6da9b604dccacb41bc43fbffb810a41b 100644
+--- a/plugins/pipeline-core/scripts/handover-rotate.test.mjs
++++ b/plugins/pipeline-core/scripts/handover-rotate.test.mjs
+@@ -1,8 +1,9 @@
+ #!/usr/bin/env node
+ // SPDX-License-Identifier: SUL-1.0
+-import { spawnSync } from "node:child_process";
++import { execFileSync, spawnSync } from "node:child_process";
+ import assert from "node:assert/strict";
+-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
++import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
+ import { dirname, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+@@ -333,6 +334,70 @@ const SAMPLE = [
+   }
+ }
+ 
++// == C68 S1: the index section keeps every non-table line (the release-state line of docs/state.md was dropped at the 2026-11-27 rotation) ==
++{
++  const liveContent = [
++    "# docs/state.md",
++    "",
++    "## Archived history",
++    "",
++    "Index note above the table.",
++    "",
++    "| Date range | Summary | Archive |",
++    "|---|---|---|",
++    "| 2026-08-01 | earlier | [docs/state-archive/earlier.md](state-archive/earlier.md) |",
++    "",
++    "**Release state:** candidate 1 is stamped.",
++    "",
++    "## Block A",
++    "A content.",
++    "",
++    "## Block B",
++    "B content.",
++    "",
++  ].join("\n");
++  const rotation = planRotation({ liveContent, handoverPath: "docs/state.md", sectionHeadings: ["Block A"], summary: "s", rotationDate: "2026-08-17" });
++  const lines = rotation.newLiveContent.split("\n");
++  assert.equal(lines.filter((line) => line === "**Release state:** candidate 1 is stamped.").length, 1, "the release-state line survives exactly once");
++  assert.equal(lines.filter((line) => line === "Index note above the table.").length, 1, "a non-table line above the table survives exactly once");
++  const rowIndexes = lines.flatMap((line, index) => (/^\|.*\|$/.test(line) ? [index] : []));
++  assert.ok(lines.indexOf("Index note above the table.") < rowIndexes[0], "the note stays above the table");
++  assert.ok(lines.indexOf("**Release state:** candidate 1 is stamped.") > rowIndexes.at(-1), "the release-state line stays under the table");
++  assert.ok(lines.indexOf("**Release state:** candidate 1 is stamped.") < lines.indexOf("## Block B"), "the release-state line stays inside the index section");
++  assert.equal(rowIndexes.length, 4, "header, separator, the new row and the earlier row");
++  assert.equal(rotation.archiveContent.includes("Release state"), false, "the archive holds only the rotated section");
++  assert.equal(rotation.newLiveContent.includes("A content."), false);
++  assert.ok(rotation.newLiveContent.includes("B content."));
++}
++
++// == C68 S1: in a Git worktree the extraction-acknowledgment marker lives under the Git common directory ==
++{
++  const base = realpathSync(mkdtempSync(join(tmpdir(), "handover-rotate-worktree-")));
++  const primary = join(base, "primary");
++  const worktree = join(base, "worktree");
++  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
++  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args],
++    { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
++  try {
++    mkdirSync(primary);
++    git(primary, "init", "-q");
++    git(primary, "commit", "--allow-empty", "-q", "-m", "base");
++    git(primary, "worktree", "add", "-q", "--detach", worktree);
++    assert.equal(lstatSync(join(worktree, ".git")).isFile(), true, "the fixture is a real worktree: .git is a pointer file");
++    mkdirSync(join(worktree, "docs"), { recursive: true });
++    writeFileSync(join(worktree, "docs", "state.md"), SAMPLE, "utf8");
++    recordExtractionAcknowledged(worktree, { sectionHeadings: ["Block A"], liveContent: SAMPLE });
++    const marker = join(primary, ".git", "agent-pipeline", "handover-rotation", "extraction-acknowledged.json");
++    assert.equal(existsSync(marker), true, "the marker is written under the Git common directory");
++    assert.equal(isSectionExtractionAcknowledged(primary, { title: "Block A", contentHash: sectionContentHash(splitHandoverSections(SAMPLE).sections.find((s) => s.title === "Block A").lines) }), true,
++      "the primary checkout reads the acknowledgment the worktree recorded");
++    rotateHandover({ root: worktree, handoverPath: "docs/state.md", sectionHeadings: ["Block A"], summary: "s", rotationDate: "2026-08-17" });
++    assert.equal(readFileSync(join(worktree, "docs", "state.md"), "utf8").includes("A content."), false, "the rotation ran from the worktree");
++  } finally {
++    rmSync(base, { recursive: true, force: true });
++  }
++}
++
+ // == Rotating an already-archived (now-missing) heading refuses with a typed error, zero mutation ==
+ {
+   const root = fixtureRoot("repeated-heading");
+diff --git a/plugins/pipeline-core/scripts/model-role-bootstrap.mjs b/plugins/pipeline-core/scripts/model-role-bootstrap.mjs
+index 3407c0055bff51a8d1bd08756597a7a9bcf909bd..2cf4ec3d4dadcf9e8073ad489c0f9095c805d945 100644
+--- a/plugins/pipeline-core/scripts/model-role-bootstrap.mjs
++++ b/plugins/pipeline-core/scripts/model-role-bootstrap.mjs
+@@ -17,6 +17,7 @@ import { deriveV3BaselinePolicies } from "../lib/model-role-v3-baseline.mjs";
+ import { createModelFamilyInvocationEntry } from "../lib/model-family-invocation.mjs";
+ import { createModelFamilyRuntimeHost } from "../lib/model-family-runtime-host.mjs";
+ import { registeredModelFamilyTaskRoutes } from "../lib/model-family-route-source.mjs";
++import { resolveGitCommonDir } from "../lib/guard-dispatch-budget-core.mjs";
+ import { resolvePluginManifestVersion } from "./pipeline-start-preflight.mjs";
+ import { renderHumanCopySafeCommand } from "../lib/copy-safe-command.mjs";
+ 
+@@ -121,7 +122,10 @@ export function observeAgyModelRoleHookSession({ rootDir, sessionId,
+   if (typeof expected !== "string" || expected.length === 0) {
+     return fail("MODEL-ROLE-AGY-HOOK-VERSION");
+   }
+-  const target = join(rootDir, ".git", "agent-pipeline", "run",
++  // In a Git worktree `.git` is a pointer file: the private state lives under the Git common directory (C68 S1).
++  const dotGit = join(rootDir, ".git");
++  const gitDir = lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(rootDir) ?? dotGit) : dotGit;
++  const target = join(gitDir, "agent-pipeline", "run",
+     `session-${sessionId}`, "requires-bootstrap.lock");
+   try {
+     const info = lstatSync(target);
+diff --git a/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs b/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs
+index f39c2a1f6934126b7ad5cbdb3dd7dfb1e863d51d..d350e29de0a8331ed11be3fa43de0a24bb793bee 100644
+--- a/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs
++++ b/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import assert from "node:assert/strict";
+ import { execFileSync } from "node:child_process";
+-import { mkdirSync, mkdtempSync, openSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
++import { lstatSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+ import { tmpdir, devNull } from "node:os";
+ import { join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+@@ -394,7 +394,38 @@ test("family bootstrap projection does not silently omit an unavailable task pre
+   assert.equal(Object.hasOwn(result, "receipts"), false);
+ });
+ 
+-assert.equal(cases.length, 19);
++// C68 S1: a REAL `git worktree add` checkout has a pointer-file `.git`; the hook lock the Antigravity CLI observes is written under the
++// Git common directory of the primary checkout, so a worktree resolves the same private root as the primary checkout.
++test("Antigravity CLI observes the hook lock of the primary checkout from a Git worktree (C68-S1 d)", () => {
++  const base = realpathSync(mkdtempSync(join(tmpdir(), "model-role-agy-worktree-")));
++  const primary = join(base, "primary");
++  const worktree = join(base, "worktree");
++  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
++  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args],
++    { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
++  try {
++    mkdirSync(primary);
++    git(primary, "init", "-q");
++    git(primary, "commit", "--allow-empty", "-q", "-m", "base");
++    git(primary, "worktree", "add", "-q", "--detach", worktree);
++    assert.equal(lstatSync(join(worktree, ".git")).isFile(), true, "the fixture is a real worktree: .git is a pointer file");
++    const pluginRoot = join(base, "plugin");
++    mkdirSync(pluginRoot);
++    writeFileSync(join(pluginRoot, "plugin.json"), JSON.stringify({ version: "0.7.0-test" }));
++    const sessionDir = join(primary, ".git", "agent-pipeline", "run", "session-agy-wt");
++    mkdirSync(sessionDir, { recursive: true });
++    const lock = join(sessionDir, "requires-bootstrap.lock");
++    writeFileSync(lock, JSON.stringify({ locked: true, version: "0.7.0-test" }));
++    const nowEpochMs = statSync(lock).mtimeMs + 1;
++    const input = { pluginRoot, sessionId: "agy-wt", nowEpochMs };
++    assert.equal(observeAgyModelRoleHookSession({ ...input, rootDir: primary }).ok, true, "the primary checkout observes its lock");
++    assert.equal(observeAgyModelRoleHookSession({ ...input, rootDir: worktree }).ok, true, "the worktree resolves the same private root");
++    assert.equal(observeAgyModelRoleHookSession({ ...input, rootDir: worktree, sessionId: "other" }).ok, false, "another session stays unobserved");
++    assert.equal(observeAgyModelRoleHookSession({ ...input, rootDir: worktree, nowEpochMs: nowEpochMs + 31 * 60 * 1000 }).ok, false, "a stale lock stays unobserved");
++  } finally { rmSync(base, { recursive: true, force: true }); }
++});
++
++assert.equal(cases.length, 20);
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight-antigravity-hard-enforcement.test.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight-antigravity-hard-enforcement.test.mjs
+index 86d670fba3a6b083ca5d010bd890bbe821d1a256..0a66b3fedd4839bd0da6faa5232922681f63aa1f 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight-antigravity-hard-enforcement.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight-antigravity-hard-enforcement.test.mjs
+@@ -16,7 +16,8 @@
+ // observed this session (fail-closed).
+ 
+ import assert from "node:assert/strict";
+-import { mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync, utimesSync } from "node:fs";
++import { execFileSync } from "node:child_process";
++import { lstatSync, mkdtempSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync, utimesSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import test from "node:test";
+@@ -339,6 +340,40 @@ test("an unparseable lock body (corrupted, not JSON) is not observed rather than
+   });
+ });
+ 
++// C68 S1: in a Git worktree `.git` is a pointer FILE, so the private run directory of the repository lives under the
++// Git common directory of the primary checkout. A real `git init` + `git worktree add` fixture (no hand-written pointer).
++function gitWorktreePair(label) {
++  const base = realpathSync(mkdtempSync(join(tmpdir(), `c68-s1-${label}-`)));
++  const primary = join(base, "primary");
++  const worktree = join(base, "worktree");
++  mkdirSync(primary);
++  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
++  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args],
++    { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
++  git(primary, "init", "-q");
++  git(primary, "commit", "--allow-empty", "-q", "-m", "base");
++  git(primary, "worktree", "add", "-q", "--detach", worktree);
++  return { base, primary, worktree };
++}
++
++test("C68-S1 (a): a Git worktree finds the run directory that the primary checkout's private state holds", () => {
++  const { base, primary, worktree } = gitWorktreePair("agy-hard");
++  try {
++    assert.equal(lstatSync(join(worktree, ".git")).isFile(), true, "the fixture is a real worktree: .git is a pointer file");
++    const now = Date.now();
++    writeLock(primary, "wt-session", now - 1000);
++    const fromPrimary = observeAntigravityHardEnforcement({ rootDir: primary, now, currentVersion: TEST_VERSION });
++    const fromWorktree = observeAntigravityHardEnforcement({ rootDir: worktree, now, currentVersion: TEST_VERSION });
++    assert.equal(fromPrimary.observed, true, "the primary checkout still observes its own lock");
++    assert.equal(fromWorktree.observed, true, "the worktree observes the same lock through the Git common directory");
++    assert.equal(fromWorktree.warning, null);
++    const stale = observeAntigravityHardEnforcement({ rootDir: worktree, now: now + ANTIGRAVITY_HARD_ENFORCEMENT_FRESH_WINDOW_MS + 5000, currentVersion: TEST_VERSION });
++    assert.equal(stale.observed, false, "a stale lock is still not observed from the worktree");
++  } finally {
++    rmSync(base, { recursive: true, force: true });
++  }
++});
++
+ // --- Wiring into observePipelineStartPreflight -----------------------------
+ // Every test below injects `observe: readyObservation` to hold the separate
+ // self-application origin/content attestation hermetically at "ready" -- so
+diff --git a/plugins/pipeline-core/scripts/verify-evidence-producer.mjs b/plugins/pipeline-core/scripts/verify-evidence-producer.mjs
+index 1309b45d5a28908ac326df5c6995c07c83e65509..ff6b56ca9ead281b3967ec9b813698832a511923 100644
+--- a/plugins/pipeline-core/scripts/verify-evidence-producer.mjs
++++ b/plugins/pipeline-core/scripts/verify-evidence-producer.mjs
+@@ -75,6 +75,7 @@ import { resolveAuthorityArtifactPath } from "../lib/project-authority.mjs";
+ import { readRecordedFitnessObservation, readRigorVerifyObservation } from "../lib/rigor-lifecycle.mjs";
+ import { architectureVerdictLabel, currentArchitectureProjection, fitnessObservationVerdictLabel } from "../lib/architecture-verdict-label.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
++import { resolveGitCommonDir } from "../lib/guard-dispatch-budget-core.mjs";
+ import { describeWindowsAuthorityRefusal } from "../lib/windows-authority-readiness.mjs";
+ import { hardenWindowsPrivateDirectory } from "../lib/windows-private-state.mjs";
+ import { porcelainPaths } from "../lib/pipeline-owned-files.mjs";
+@@ -805,7 +806,10 @@ export function formatVerifyEvidenceFailure(error, { platform = process.platform
+   const reason = typeof error?.reason === "string" ? error.reason : error?.message;
+   let extra = "";
+   try {
+-    extra = String(describe({ reason, platform, projectRoot: resolve(rootDir), pluginRoot: resolve(dirname(fileURLToPath(import.meta.url)), ".."), privateRoot: join(resolve(rootDir), ".git", "agent-pipeline") }) ?? "").trim();
++    // In a Git worktree `.git` is a pointer file: the private state lives under the Git common directory (C68 S1).
++    const dotGit = join(resolve(rootDir), ".git");
++    const gitDir = lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(rootDir) ?? dotGit) : dotGit;
++    extra = String(describe({ reason, platform, projectRoot: resolve(rootDir), pluginRoot: resolve(dirname(fileURLToPath(import.meta.url)), ".."), privateRoot: join(gitDir, "agent-pipeline") }) ?? "").trim();
+   } catch { extra = ""; }
+   return `verify-evidence-producer: ${code}: ${error?.message}${extra === "" ? "" : ` ${extra}`}\n`;
+ }

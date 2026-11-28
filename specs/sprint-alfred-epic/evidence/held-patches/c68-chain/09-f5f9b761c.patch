@@ -1,0 +1,90 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index 663b120508b754bbc137f51cc08c9ab214cd9569..399478fd45d572eb76961bbd7b677b8fde54a89e 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -367,6 +367,27 @@ below assumes it holds and is written to catch a change that would break it.
+   import these modules for review-briefing binding, delta-hunk confinement,
+   parallel-wave fan-out governance, and module-scoped correction enforcement,
+   so a maintenance window must not be able to rewrite any of them.
++- The C68 D16 closure repair (GMWKC01) adds ten first-party modules that
++  already-kernel files import since the C68 chain:
++  `lib/onboarding-scaffold-paths.mjs` (imported by `lib/project-onboarding-v3.mjs`
++  and `lib/stage0-commit-footprint.mjs`), `lib/codex-custom-agents.mjs`
++  (`lib/runtime-projection-v3.mjs`), `lib/close-critic-disposition.mjs`
++  (`lib/critical-action-approval-card.mjs`, `lib/close-acceptance-record.mjs`,
++  `lib/critic-acknowledgement.mjs`), `lib/stage0-commit-footprint.mjs`
++  (`lib/commit-msg-hook-install-core.mjs`, a declared dynamic edge),
++  `scripts/commit-pipeline-owned.mjs` (`scripts/register-feature-package.mjs`),
++  `lib/security-triage-receipt.mjs` (`lib/security-completeness-gate.mjs`),
++  `lib/running-goldfish-scope.mjs` (`lib/agy-host-commit-admission.mjs` and
++  `scripts/commit-pipeline-owned.mjs`), `lib/codex-critic-launch-route.mjs`
++  (`lib/critic-route-assurance.mjs`), `scripts/architecture-boundary-check.mjs`
++  (`scripts/pipeline-state-c34-13.mjs`), and
++  `lib/architecture-contract-bypass-ratchet.mjs`
++  (`scripts/architecture-boundary-check.mjs`). The commit-msg hook core's
++  declared dynamic edges now name its seventh call site, and
++  `lib/stage0-commit-footprint.mjs` declares its one lazy
++  `lib/guard-devplan-policy.mjs` edge, so a maintenance window cannot rewrite
++  what the stage-0 commit footprint, the onboarding scaffold set, the
++  close-critic disposition or the boundary ratchet decide.
+ - The 2026-09-18 Nova B candidate promotion and evidence closure adds
+   `scripts/capture-evidence.mjs` and `lib/release-promotion-envelope.mjs`.
+   `guard-lifecycle-ready.mjs` imports `capture-evidence.mjs` and
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
+index 1e6c65b53bb80ae4d1b18be28fcaf81be3f989c8..2cb78357d644473cc3f6dfa486ad0c213a230739 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
+@@ -318,14 +318,20 @@ const DYNAMIC_IMPORT_EDGES = {
+     "node:fs",
+   ],
+   // Candidate 33 (L3-pub group 2): the code of commit-msg-hook-install.mjs moved byte-identically into lib/commit-msg-hook-install-core.mjs (6 call sites, specifiers relative to lib/).
++  // C68 D16: C68 D2/D11 added a seventh call site, the stage-0 commit footprint, loaded the same way as the others (7 call sites).
+   "plugins/pipeline-core/lib/commit-msg-hook-install-core.mjs": [
+     "./commit-message-policy.mjs",
++    "./stage0-commit-footprint.mjs",
+     "./signed-quality-package.mjs",
+     "./project-authority.mjs",
+     "./guard-devplan-policy.mjs",
+     "./administrative-commit-policy.mjs",
+     "./feature-package-registration.mjs",
+   ],
++  // C68 D16: the stage-0 footprint loads the dev-plan gate verdict lazily when the caller injects none (one literal call site).
++  "plugins/pipeline-core/lib/stage0-commit-footprint.mjs": [
++    "./guard-devplan-policy.mjs",
++  ],
+   // closure repair ALF-C-P3-01D: lazily loaded modules of newly reached kernel files.
+   "plugins/pipeline-core/scripts/po-human-approval.mjs": [
+     "../lib/portable-critic-export.mjs",
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
+index 651b591461dd4e70b8852f782f39f43e49b089d1..3005620b018dcd46464867914382d1e9c7eeac5c 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
+@@ -592,4 +592,15 @@ export const KERNEL_PATHS_B = Object.freeze([
+   "plugins/pipeline-core/lib/fanout-governor.mjs",
+   "plugins/pipeline-core/lib/module-dispatch-scope.mjs",
+   "plugins/pipeline-core/lib/module-slice-proposal.mjs",
++  // C68 D16 kernel-closure repair (GMWKC01): first-party modules that kernel files import since the C68 chain. Importer in brackets.
++  "plugins/pipeline-core/lib/onboarding-scaffold-paths.mjs", // project-onboarding-v3.mjs, stage0-commit-footprint.mjs
++  "plugins/pipeline-core/lib/codex-custom-agents.mjs", // runtime-projection-v3.mjs
++  "plugins/pipeline-core/lib/close-critic-disposition.mjs", // critical-action-approval-card.mjs, close-acceptance-record.mjs, critic-acknowledgement.mjs
++  "plugins/pipeline-core/lib/stage0-commit-footprint.mjs", // commit-msg-hook-install-core.mjs (dynamic edge)
++  "plugins/pipeline-core/scripts/commit-pipeline-owned.mjs", // register-feature-package.mjs
++  "plugins/pipeline-core/lib/security-triage-receipt.mjs", // security-completeness-gate.mjs
++  "plugins/pipeline-core/lib/running-goldfish-scope.mjs", // agy-host-commit-admission.mjs, commit-pipeline-owned.mjs
++  "plugins/pipeline-core/lib/codex-critic-launch-route.mjs", // critic-route-assurance.mjs
++  "plugins/pipeline-core/scripts/architecture-boundary-check.mjs", // pipeline-state-c34-13.mjs
++  "plugins/pipeline-core/lib/architecture-contract-bypass-ratchet.mjs", // architecture-boundary-check.mjs
+ ]);
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
+index 9f5bf43968f9c06ff1ca06eabaaaa31224ccaf15..e94c38a04dbaa755855b3f80fe1a5098c9b8ff0d 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
+@@ -722,7 +722,7 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
+     const ratchet = evaluateContractBypassRatchet(contractBypassReport({ listed, modules: bundle.modules, reaches }, true), bypassBaseline);
+     for (const row of ratchet.growth) {
+       violations.push({ file: CONTRACT_BYPASS_BASELINE_PATH, module: row.module, rule: "contract-bypass-growth",
+-        detail: `module ${row.module} grew from its recorded ${row.recorded} to ${row.current} import(s) past the public contracts of an allowed dependency; import the contract file, or add the file to the dependency's publicContracts, rather than raise the ratchet` });
++        detail: `module ${row.module} grew from its recorded ${row.recorded} to ${row.current} imports past the public contracts of an allowed dependency; import the contract file, or add the file to the dependency's publicContracts, rather than raise the ratchet` });
+     }
+     for (const error of ratchet.errors ?? []) violations.push({ file: CONTRACT_BYPASS_BASELINE_PATH, module: null, rule: "contract-bypass-growth", detail: error });
+   }

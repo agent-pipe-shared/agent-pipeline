@@ -1,0 +1,98 @@
+diff --git a/.codex/agents/browser-verifier.toml b/.codex/agents/browser-verifier.toml
+new file mode 100644
+index 0000000000000000000000000000000000000000..1bba68df657ee07fc4a45d1b713d21cc90a51dbb
+--- /dev/null
++++ b/.codex/agents/browser-verifier.toml
+@@ -0,0 +1,6 @@
++name = "browser-verifier"
++description = "Write-free browser verifier for the Verify phase; writes one report only"
++model = "gpt-6-luna"
++model_reasoning_effort = "medium"
++developer_instructions = "Act as the write-free browser verifier of the Verify phase. Receive paths only. Detect the browser first and report a missing browser as UNAVAILABLE, never as passed. Open the built product headless or over file://, check the console, the declared viewports and the core user paths of the acceptance criteria, and report only what you observed. Write exactly one report, at the Report path the briefing names under evidence/, and no other file: no product, test, state, plan or configuration write, no Edit, no commit, no push, no install. On Codex the browser-verifier's report-only write is held by this role contract only, not by a per-call guard, so it is weaker than on Claude and Antigravity. Never claim unobserved model identity."
++sandbox_mode = "workspace-write"
+diff --git a/architecture/baseline.json b/architecture/baseline.json
+index 58d44064eb11e113b6b9dd6cefc40a8c9fb37191..621a0befda6e08d4f2a6f8fc6b3fc2e9f971c760 100644
+--- a/architecture/baseline.json
++++ b/architecture/baseline.json
+@@ -10,11 +10,11 @@
+       "harness": 73,
+       "pipeline-core": 7,
+       "pipeline-core-guard": 90,
+-      "pipeline-core-hooks": 269,
++      "pipeline-core-hooks": 268,
+       "pipeline-core-scripts": 1447,
+       "repo-tools": 18
+     },
+-    "contractBypassDigest": "bc8a8f2fb8cb38051c769b2ccdec43d65d931c9470ef3ee7610f2e02d7763dc0"
++    "contractBypassDigest": "45a2ea488cc0888a3fbee18b97b7a44a7271cd7789aa03a1abe71b8169b99e34"
+   },
+   "lastEvaluatedAt": "2026-09-14T07:35:00Z"
+ }
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+index 9989e0f4ead892e8cc30547d0ab472b53485b17c..179b72ec7954f402d1d415a4501b09f45e6b4b21 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+@@ -12,7 +12,7 @@ import { READ_TARGET_CODE, READ_TARGET_EXACT_FILE_ADVICE, nativeReadCredentialTa
+ import { isAllowedPassiveReadTarget, isCredentialReadTarget } from "../lib/passive-read-policy.mjs";
+ import { isSanctionedLifecycleCommand } from "./guard-lifecycle-ready.mjs";
+ import { consumeHumanGuardOverride, classifyNonLiftableGuardDenials, recordHumanGuardDenial } from "../lib/human-guard-override.mjs";
+-import { denialsDeclareNoOverride } from "../lib/human-guard-override-c34-2-core.mjs";
++import { denialsDeclareNoOverride } from "../lib/human-guard-override-denial-footer.mjs";
+ import { USER_SOURCE_PATH, readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
+ import { boundedCopySafeCommand, placeholder } from "../lib/copy-safe-command.mjs";
+ import { nativeHookSessionId, rememberedNativeHookFailure, rememberNativeHookFailure } from "../lib/native-hook-failure-memory.mjs";
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+index b78a41daa96a6205be856794eeb4eda61ce45235..ea4f8ad76bedc59e64508f49f128dc93b37598f9 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+@@ -471,7 +471,8 @@ check("D13: the real hook refuses a browser-verifier child's Write outside its r
+ // this base (GIT-03-STAGE0-EXCEEDS-BOUND); an unready one ends in the HGO-CAPABILITY-INVALID branch under both behaviours. The predicate itself is pinned by behaviour in M7e.
+ check("D13 A11: the adapter skips the override planning for a denial set that declares no override (source pin, as M7e pins the other four sites)", () => {
+   const source = readFileSync(join(hookDir, "antigravity-pretool-guard.mjs"), "utf8");
+-  assert.match(source, /import \{ denialsDeclareNoOverride \} from "\.\.\/lib\/human-guard-override-c34-2-core\.mjs";/u);
++  // C68 D14 (ADR-0107 Decision 2): the helper is imported through its public contract file, not the split chunk.
++  assert.match(source, /import \{ denialsDeclareNoOverride \} from "\.\.\/lib\/human-guard-override-denial-footer\.mjs";/u);
+   assert.match(source, /\(consumed\.status === "absent" \|\| consumed\.status === "replan"\) && !denialsDeclareNoOverride\(denials\)/u);
+ });
+ 
+diff --git a/plugins/pipeline-core/lib/codex-onboarding-runtime.test.mjs b/plugins/pipeline-core/lib/codex-onboarding-runtime.test.mjs
+index d2d50d9beaa0c9f50ac1559c3e9c53754c7edac8..9dd7f381fe604776c874d82f0320a16c3f6c70cb 100644
+--- a/plugins/pipeline-core/lib/codex-onboarding-runtime.test.mjs
++++ b/plugins/pipeline-core/lib/codex-onboarding-runtime.test.mjs
+@@ -988,7 +988,8 @@ test("the strict host helper requires a bound executable, ticket, fresh generati
+     assert.equal(produced.receipt.effectiveConfigSha256, canonicalSha256({}));
+     // QG-04, restated in place with a comment: the strict helper reads one agent per `.codex/agents/` target of the owned-key manifest, which has
+     // listed four since the second Critic role (C21H: implementor, critic, critic-high-risk, consult-advisor); the old count of 3 predates it.
+-    assert.equal(produced.agents.length, 4);
++    // C68 D15: the browser-verifier Codex custom agent is the fifth `.codex/agents/` target of the manifest.
++    assert.equal(produced.agents.length, 5);
+     assert.deepEqual(Object.keys(produced.agents.find((agent) => agent.path.endsWith("implementor.toml")).route).sort(), ["model", "model_reasoning_effort"]);
+     // C22: both Critic roles also own the sandbox key, so their read-back route carries it (the fixture writes placeholder values for every owned key).
+     for (const critic of ["critic.toml", "critic-high-risk.toml"]) {
+diff --git a/plugins/pipeline-core/lib/pins/claude-greenfield-seeds-unselected-codex-targets.test.mjs b/plugins/pipeline-core/lib/pins/claude-greenfield-seeds-unselected-codex-targets.test.mjs
+index 47ddf97459e3a9aa24b22957eaf5f11b21633b20..e6c1944c4c6efcfebd2d274a026c00c20218017e 100644
+--- a/plugins/pipeline-core/lib/pins/claude-greenfield-seeds-unselected-codex-targets.test.mjs
++++ b/plugins/pipeline-core/lib/pins/claude-greenfield-seeds-unselected-codex-targets.test.mjs
+@@ -119,6 +119,8 @@ const baselines = {
+   // C21H (QG-04, restated in place): the second Codex Critic role is one more owned runtime target.
+   ".codex/agents/critic-high-risk.toml": "# critic-high-risk-prefix-sentinel\nmodel = \"old-critic-high-risk\"\nmodel_reasoning_effort = \"medium\"\n",
+   ".codex/agents/consult-advisor.toml": "# advisor-prefix-sentinel\nname = \"old-advisor\"\nmodel = \"old-advisor\"\n",
++  // C68 D15: the browser-verifier Codex custom agent is one more owned runtime target.
++  ".codex/agents/browser-verifier.toml": "# browser-verifier-prefix-sentinel\nmodel = \"old-browser-verifier\"\nmodel_reasoning_effort = \"medium\"\n",
+ };
+ function migrationRoot(label, enabled, { withCodex }) {
+   const root = freshRoot(label);
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+index a15debe4f8ee99c0b8f886c6dcd5c09f364d3ae5..b10d848ddd264c59a9ab14afafcfedf9d8ca5f27 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+@@ -2855,7 +2855,8 @@ test("the codex runtime apply is unchanged: bound executable, frozen .codex dige
+     assert.equal(bindings[0].codexExecutable, process.execPath);
+     assert.deepEqual(bindings[0].runtimeTargets.map((target) => target.path), [
+       // C21H (QG-04, restated in place): the second Codex Critic role is one more frozen .codex target of the runtime apply.
+-      ".codex/agents/consult-advisor.toml", ".codex/agents/critic-high-risk.toml", ".codex/agents/critic.toml", ".codex/agents/implementor.toml", ".codex/config.toml",
++      // C68 D15: the browser-verifier Codex custom agent is one more frozen .codex target of the runtime apply.
++      ".codex/agents/browser-verifier.toml", ".codex/agents/consult-advisor.toml", ".codex/agents/critic-high-risk.toml", ".codex/agents/critic.toml", ".codex/agents/implementor.toml", ".codex/config.toml",
+     ]);
+     assert.equal(publications[0].codexTargetWritten, false);
+     assert.equal(publications[0].claudeTargetWritten, false);

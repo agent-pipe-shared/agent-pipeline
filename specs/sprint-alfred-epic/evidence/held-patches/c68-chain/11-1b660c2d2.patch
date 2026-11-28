@@ -1,0 +1,290 @@
+diff --git a/architecture/map/pipeline-core-lib.md b/architecture/map/pipeline-core-lib.md
+index 8ccadf5bc98aae1092924ff74d0a164216997783..34de21cc78f064660de87a7388cdf8c29d789089 100644
+--- a/architecture/map/pipeline-core-lib.md
++++ b/architecture/map/pipeline-core-lib.md
+@@ -95,6 +95,7 @@ publicContracts:
+   - plugins/pipeline-core/lib/runner-switch.mjs
+   - plugins/pipeline-core/lib/architecture-contract-bypass-ratchet.mjs
+   - plugins/pipeline-core/lib/human-guard-override-denial-footer.mjs
++  - plugins/pipeline-core/lib/design-size-budget.mjs
+ allowedDependencies: []
+ authorityEffects:
+   - read-write-workspace
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index 399478fd45d572eb76961bbd7b677b8fde54a89e..4cc64019d474c82df3ee197cebadfb089fc8b365 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -380,9 +380,10 @@ below assumes it holds and is written to catch a change that would break it.
+   `lib/running-goldfish-scope.mjs` (`lib/agy-host-commit-admission.mjs` and
+   `scripts/commit-pipeline-owned.mjs`), `lib/codex-critic-launch-route.mjs`
+   (`lib/critic-route-assurance.mjs`), `scripts/architecture-boundary-check.mjs`
+-  (`scripts/pipeline-state-c34-13.mjs`), and
++  (`scripts/pipeline-state-c34-13.mjs`),
+   `lib/architecture-contract-bypass-ratchet.mjs`
+-  (`scripts/architecture-boundary-check.mjs`). The commit-msg hook core's
++  (`scripts/architecture-boundary-check.mjs`), and `lib/design-size-budget.mjs`
++  (`scripts/pipeline-state-c34-13.mjs`). The commit-msg hook core's
+   declared dynamic edges now name its seventh call site, and
+   `lib/stage0-commit-footprint.mjs` declares its one lazy
+   `lib/guard-devplan-policy.mjs` edge, so a maintenance window cannot rewrite
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index 9e515dc4698ae18acda448182ec75e358e4f498f..f53272c1d431a95072ae6d4e0869fa058ab91ab5 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -442,6 +442,7 @@
+         "verify-phase:harness/scripts/verify.mjs:design-package-parent-metadata-false-drift-pin",
+         "verify-phase:harness/scripts/verify.mjs:design-review-receipt-producer-tests",
+         "verify-phase:harness/scripts/verify.mjs:design-review-receipt-write-guard-tests",
++        "verify-phase:harness/scripts/verify.mjs:design-size-budget-tests",
+         "verify-phase:harness/scripts/verify.mjs:design-workflow-candidate-binding-codex-tests",
+         "verify-phase:harness/scripts/verify.mjs:design-workflow-candidate-binding-tests",
+         "verify-phase:harness/scripts/verify.mjs:design-workflow-evidence-descendant-tests",
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index 87c718e9682a774c1c365f804cde4515ecd37ee8..7ffc0d9e29729440baa08344fa4fe193138855b7 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -4701,7 +4701,7 @@
+     {
+       "name": "module-slice-proposal-tests",
+       "file": "plugins/pipeline-core/lib/module-slice-proposal.test.mjs",
+-      "invariantPinned": "The slice proposal cuts one slice per module of an approved architecture design, orders the slices in waves from the module dependencies, serializes modules whose owned paths overlap so that no wave holds two slices writing the same path, refuses a dependency cycle and every invalid input with a typed code and never throws, prints add commands that the slice queue library accepts, reads the design through the approval parser and writes nothing (C19 M1.4)",
++      "invariantPinned": "The slice proposal cuts one slice per module of an approved architecture design, orders the slices in waves from the module dependencies, bundles modules whose owned paths overlap into one slice (and the members of a cycle that bundling creates) so that no two slices write the same path, reports the serial depth and one critical path and refuses a depth over the cap with MSP-SERIAL-DEPTH-EXCEEDED unless --max-serial-depth raises it (C68 D17), refuses a dependency cycle and every invalid input with a typed code and never throws, prints add commands that the slice queue library accepts, reads the design through the approval parser and writes nothing (C19 M1.4)",
+       "nonOverlapNote": "Unique cases: lib/module-slice-proposal.mjs and scripts/module-slice-proposal.mjs; slice-queue.test.mjs and slice-queue-cli tests pin the queue itself, architecture-design tests pin the design parser"
+     },
+     {
+@@ -5000,6 +5000,12 @@
+       "invariantPinned": "The Critic delta-round driver orchestrates the diagnostic, its registration, the delta skeleton and request and the dispatch preflight through an injected seam, stops where a person must act with the missing facts named, never invents an id, never fills a judgment field and never commits",
+       "nonOverlapNote": "Unique unit suite for critic-delta-round.mjs; the verbs it calls (diagnostic, registration, delta skeleton, preflight) keep their own suites"
+     },
++    {
++      "name": "design-size-budget-tests",
++      "file": "plugins/pipeline-core/lib/design-size-budget.test.mjs",
++      "invariantPinned": "The design size budget scales with profile, module count and criterion count and is never one fixed size, counts words without fenced code and without the German reference part, treats a missing architecture block as zero modules, and stays advisory: present-plan prints one Design size line and never refuses or records state on it (C68 D18, AC-191)",
++      "nonOverlapNote": "Unique unit suite for design-size-budget.mjs and its CLI; the present-plan route itself is pinned by design-approval-route-e2e-tests"
++    },
+     {
+       "name": "windows-worktree-hardening-tests",
+       "file": "plugins/pipeline-core/lib/windows-worktree-hardening.test.mjs",
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
+index 3005620b018dcd46464867914382d1e9c7eeac5c..08230c1bbd0200949ce08e96de8c04a4f7056537 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
+@@ -603,4 +603,5 @@ export const KERNEL_PATHS_B = Object.freeze([
+   "plugins/pipeline-core/lib/codex-critic-launch-route.mjs", // critic-route-assurance.mjs
+   "plugins/pipeline-core/scripts/architecture-boundary-check.mjs", // pipeline-state-c34-13.mjs
+   "plugins/pipeline-core/lib/architecture-contract-bypass-ratchet.mjs", // architecture-boundary-check.mjs
++  "plugins/pipeline-core/lib/design-size-budget.mjs", // pipeline-state-c34-13.mjs (C68 D18)
+ ]);
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index c92c987373c3a39cbf35513bba636b1c18eba58c..c1c3684b621afe6bc7bd610be37a7e5c7fc8964f 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -10,7 +10,7 @@ import { inspectOwningVerificationControllerTaskSource } from "../owning-verific
+ import { inspectProjectOnboardingV3, renderProjectOnboardingAction } from "../project-onboarding-v3.mjs";
+ import { AUTHOR_IDENTITY_FIELD_MAX_BYTES } from "../project-onboarding-v3-author-identity.mjs";
+ import { observePipelineStartPreflight } from "../pipeline-start-preflight-observe-core.mjs";
+-import { RUNNER_CAPABILITIES_SCRIPT, CHECK_PRIVATE_IDENTIFIERS_SCRIPT, CHECK_PO_GATE_AUTHORITY_SCRIPT, ANALYSIS_RUN_SCRIPT, AUDIT_PACK_SCRIPT, HUMAN_APPROVAL_TRACE_SCRIPT, AUTHORITY_RESTORE_SCRIPT, ARCHITECTURE_BASELINE_SCRIPT, CREATE_ADR_SCRIPT, BIND_ADR_PROPOSALS_SCRIPT, ARCHITECTURE_ADOPTION_SCRIPT, ARCHITECTURE_MEASURE_SCRIPT, ARCHITECTURE_FITNESS_SCRIPT, PHOENIX_AUTHORITY_REVISION_SCRIPT, DISPATCH_RECOVERY_SCRIPT, DISPATCH_RECORD_WRITE_SCRIPT, DESIGN_REVIEW_RECEIPT_SCRIPT, PREPARE_DISPATCH_SCRIPT, MODEL_ROLE_DISPATCH_SELECT_SCRIPT, REGISTER_FEATURE_PACKAGE_SCRIPT, APP_SERVER_SCRIPT, CLONE_HOOK_READINESS_SCRIPT, DOC_READER_COURSE_SCRIPT, DESIGN_COURSE_SCRIPT, DRIVER_SCRIPT, HEX, HOST_REPOSITORY_INIT_SCRIPT, HUMAN_OVERRIDE_SCRIPT, LAUNCH_SCRIPT, MIGRATION_SCRIPT, OBSERVATION_GOVERNANCE_BOOTSTRAP_SCRIPT, ONBOARDING_CONSENT_MARK_SCRIPT, ONBOARDING_SCRIPT, PIPELINE_STATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT, PO_PROFILE_REPAIR_SCRIPT, PRE_PUSH_HOOK_INSTALL_SCRIPT, PRIVATE_OVERLAY_SCRIPT, PROJECT_AUTHORITY_MIGRATION_SCRIPT, PUSH_INIT_SCRIPT, READBACK_SCRIPT, REFRESH_MANDATORY_HOOKS_SCRIPT, REPAIR_MAP_SCRIPT, SCRATCH_SWEEP_SCRIPT, SESSION_CAPABILITY_DIAGNOSE_SCRIPT, SESSION_CLEANUP_SCRIPT, SESSION_CRITIC_FINALIZER_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT, START_PREFLIGHT_SCRIPT, TRANSCRIPT_RECOVERY_SCRIPT, V3_BOOTSTRAP_AUTHORITY_SCRIPT, VALID_RUNNERS, MODULE_SLICE_PROPOSAL_SCRIPT, DURABLE_EVIDENCE_SCRIPT, MODEL_ROLE_BOOTSTRAP_SCRIPT, ANTIGRAVITY_NATIVE_DISPATCH_PREPARE_SCRIPT, CODEX_NATIVE_DISPATCH_PREPARE_SCRIPT, AGY_NATIVE_INTEGRATE_SCRIPT, HOST_COMMIT_RECOVER_SCRIPT, ROUTINE_REPAIR_SCRIPT, SECURITY_GATE_CONFIGURE_SCRIPT, REPOSITORY_MODE_PROMOTE_SCRIPT, SESSION_AUTHORITY_REPAIR_SCRIPT, PROOF_WAIT_SCRIPT } from "./constants.mjs";
++import { RUNNER_CAPABILITIES_SCRIPT, CHECK_PRIVATE_IDENTIFIERS_SCRIPT, CHECK_PO_GATE_AUTHORITY_SCRIPT, ANALYSIS_RUN_SCRIPT, AUDIT_PACK_SCRIPT, HUMAN_APPROVAL_TRACE_SCRIPT, AUTHORITY_RESTORE_SCRIPT, ARCHITECTURE_BASELINE_SCRIPT, CREATE_ADR_SCRIPT, BIND_ADR_PROPOSALS_SCRIPT, ARCHITECTURE_ADOPTION_SCRIPT, ARCHITECTURE_MEASURE_SCRIPT, ARCHITECTURE_FITNESS_SCRIPT, PHOENIX_AUTHORITY_REVISION_SCRIPT, DISPATCH_RECOVERY_SCRIPT, DISPATCH_RECORD_WRITE_SCRIPT, DESIGN_REVIEW_RECEIPT_SCRIPT, PREPARE_DISPATCH_SCRIPT, MODEL_ROLE_DISPATCH_SELECT_SCRIPT, REGISTER_FEATURE_PACKAGE_SCRIPT, APP_SERVER_SCRIPT, CLONE_HOOK_READINESS_SCRIPT, DOC_READER_COURSE_SCRIPT, DESIGN_COURSE_SCRIPT, DRIVER_SCRIPT, HEX, HOST_REPOSITORY_INIT_SCRIPT, HUMAN_OVERRIDE_SCRIPT, LAUNCH_SCRIPT, MIGRATION_SCRIPT, OBSERVATION_GOVERNANCE_BOOTSTRAP_SCRIPT, ONBOARDING_CONSENT_MARK_SCRIPT, ONBOARDING_SCRIPT, PIPELINE_STATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT, PO_PROFILE_REPAIR_SCRIPT, PRE_PUSH_HOOK_INSTALL_SCRIPT, PRIVATE_OVERLAY_SCRIPT, PROJECT_AUTHORITY_MIGRATION_SCRIPT, PUSH_INIT_SCRIPT, READBACK_SCRIPT, REFRESH_MANDATORY_HOOKS_SCRIPT, REPAIR_MAP_SCRIPT, SCRATCH_SWEEP_SCRIPT, SESSION_CAPABILITY_DIAGNOSE_SCRIPT, SESSION_CLEANUP_SCRIPT, SESSION_CRITIC_FINALIZER_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT, START_PREFLIGHT_SCRIPT, TRANSCRIPT_RECOVERY_SCRIPT, V3_BOOTSTRAP_AUTHORITY_SCRIPT, VALID_RUNNERS, MODULE_SLICE_PROPOSAL_SCRIPT, DESIGN_SIZE_BUDGET_SCRIPT, DURABLE_EVIDENCE_SCRIPT, MODEL_ROLE_BOOTSTRAP_SCRIPT, ANTIGRAVITY_NATIVE_DISPATCH_PREPARE_SCRIPT, CODEX_NATIVE_DISPATCH_PREPARE_SCRIPT, AGY_NATIVE_INTEGRATE_SCRIPT, HOST_COMMIT_RECOVER_SCRIPT, ROUTINE_REPAIR_SCRIPT, SECURITY_GATE_CONFIGURE_SCRIPT, REPOSITORY_MODE_PROMOTE_SCRIPT, SESSION_AUTHORITY_REPAIR_SCRIPT, PROOF_WAIT_SCRIPT } from "./constants.mjs";
+ import { exactRoot, simpleWords } from "./shell-grammar.mjs";
+ import { isNodeInterpreterWord, relativeUnderRoot, sameNativePath, samePathSpelling } from "../path-spelling.mjs";
+ import { resolveSanctionedScriptInvocation, sanctionedDispatchRecordAttestedWriterArgs, sanctionedDocReaderCourseArgs, sanctionedDriverArgs, sanctionedHumanOverrideArgs, sanctionedMigrationArgs, sanctionedOnboardingConsentMarkArgs, sanctionedPipelineStateArgs, sanctionedPoProfileRepairArgs, sanctionedProjectAuthorityMigrationArgs, sanctionedPushInitArgs, sanctionedScratchSweepRemoveArgs, sanctionedSessionCleanupArgs, sanctionedSessionCriticFinalizerArgs, sanctionedTranscriptRecoveryArgs } from "./sanctioned-args-scripts.mjs";
+@@ -166,6 +166,27 @@ export function scriptHelpRefusalHint(command, root, options = {}) {
+   return `${name} has no usable help: ${resolved.args[0]} would start the script or be refused by it without a usage text, so it is refused here. This refusal is about that, not about the feature's lifecycle, and it offers no signature: it is not a write. Read the comment at the top of ${resolved.script} for its usage; the admitted read is \`head -n 40 ${resolved.script}\`.`;
+ }
+ 
++// A repo-relative Markdown path with no `..` segment (the slice proposal and the design size budget read only such paths from the current directory).
++function relativeMarkdown(value) {
++  return /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.md$/u.test(value ?? "") && !value.split("/").includes("..");
++}
++
++// C68 D18: `design-size-budget.mjs` is read-only and advisory. Budget form, counts in this order: --profile <feature|epic> --modules <n> --criteria <n>
++// [--adrs <n>]. Measure form: --prd <md> --spec <md> [--profile <feature|epic>] [--adr <md>]... (repo-relative paths, no --root).
++function sanctionedDesignSizeBudgetArgs(args) {
++  const count = (value) => /^(?:0|[1-9][0-9]{0,6})$/u.test(value ?? "");
++  const profile = (value) => value === "feature" || value === "epic";
++  if (args[0] === "--profile") {
++    return (args.length === 6 || args.length === 8) && profile(args[1]) && args[2] === "--modules" && count(args[3]) && args[4] === "--criteria" && count(args[5])
++      && (args.length === 6 || (args[6] === "--adrs" && count(args[7])));
++  }
++  if (args[0] !== "--prd" || args.length < 4 || args.length % 2 !== 0 || !relativeMarkdown(args[1]) || args[2] !== "--spec" || !relativeMarkdown(args[3])) return false;
++  let rest = args.slice(4);
++  if (rest[0] === "--profile") { if (!profile(rest[1])) return false; rest = rest.slice(2); }
++  for (let index = 0; index < rest.length; index += 2) if (rest[index] !== "--adr" || !relativeMarkdown(rest[index + 1])) return false;
++  return true;
++}
++
+ // C42: `prepare-dispatch.mjs design-review` writes only a readiness-review briefing under `scratch/`
+ // during the `draft` design phase (before plan approval). Admit only this exact closed argv shape
+ // bound to `--root <root>`; `goldfish`/`critic` stay governed by normal lifecycle rules.
+@@ -232,7 +253,10 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
+   // Read-only by construction: each prints a verdict and writes nothing. No other flag (the detector's --patterns-file included) is admitted.
+   if (script === RUNNER_CAPABILITIES_SCRIPT) return args.length === 2 && args[0] === "--runner" && VALID_RUNNERS.has(args[1]);
+   // The PRD path only: the script prints the slice proposal and writes nothing. Its optional --root is not admitted, the project root is the current directory.
+-  if (script === MODULE_SLICE_PROPOSAL_SCRIPT) return args.length === 2 && args[0] === "--prd" && /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.md$/u.test(args[1] ?? "") && !args[1].split("/").includes("..");
++  // C68 D17: optionally followed by --max-serial-depth <1..16>, the raised cap for a real provider-before-consumer chain.
++  if (script === MODULE_SLICE_PROPOSAL_SCRIPT) return (args.length === 2 || (args.length === 4 && args[2] === "--max-serial-depth" && /^(?:[1-9]|1[0-6])$/u.test(args[3] ?? ""))) && args[0] === "--prd" && relativeMarkdown(args[1]);
++  // C68 D18: the design size budget, read-only; the budget form takes the counts in a fixed order, the measure form repo-relative .md paths only (no --root).
++  if (script === DESIGN_SIZE_BUDGET_SCRIPT) return sanctionedDesignSizeBudgetArgs(args);
+   if (script === CHECK_PRIVATE_IDENTIFIERS_SCRIPT || script === CHECK_PO_GATE_AUTHORITY_SCRIPT) return args.length === 2 && exactRoot(args, root, 0);
+   if (script === DESIGN_REVIEW_RECEIPT_SCRIPT) return sanctionedDesignReviewReceiptArgs(args, root);
+   if (script === PREPARE_DISPATCH_SCRIPT) return sanctionedPrepareDispatchDesignReviewArgs(args, root);
+diff --git a/plugins/pipeline-core/lib/guard/constants.mjs b/plugins/pipeline-core/lib/guard/constants.mjs
+index bf23cb326752f2bc60e389e594a766757818e470..e4c070cedf9924826b1b1089aa999c932be7e240 100644
+--- a/plugins/pipeline-core/lib/guard/constants.mjs
++++ b/plugins/pipeline-core/lib/guard/constants.mjs
+@@ -235,6 +235,8 @@ export const CHECK_PRIVATE_IDENTIFIERS_SCRIPT = fileURLToPath(new URL("../../scr
+ export const CHECK_PO_GATE_AUTHORITY_SCRIPT = fileURLToPath(new URL("../../scripts/check-po-gate-authority.mjs", import.meta.url));
+ // Live Antigravity greenfield 2026-11-08: the documented read-only slice proposal was refused in draft as an opaque script (admitted by exact grammar in command-catalogue.mjs).
+ export const MODULE_SLICE_PROPOSAL_SCRIPT = fileURLToPath(new URL("../../scripts/module-slice-proposal.mjs", import.meta.url));
++// C68 D18: the read-only design size budget that kickoff-design.md asks the agent to run while it writes the PRD and Spec (admitted by exact grammar in command-catalogue.mjs).
++export const DESIGN_SIZE_BUDGET_SCRIPT = fileURLToPath(new URL("../../scripts/design-size-budget.mjs", import.meta.url));
+ 
+ export const DESIGN_COURSE_SCRIPT = fileURLToPath(new URL("../../scripts/design-course-session.mjs", import.meta.url));
+ 
+diff --git a/plugins/pipeline-core/lib/module-dispatch-scope.mjs b/plugins/pipeline-core/lib/module-dispatch-scope.mjs
+index 67c7ecb1c5c3dbe49e11acad400fd29fddf1bb82..322adf1fc3bbdae7711979ab0e9b65a2833561aa 100644
+--- a/plugins/pipeline-core/lib/module-dispatch-scope.mjs
++++ b/plugins/pipeline-core/lib/module-dispatch-scope.mjs
+@@ -69,8 +69,10 @@ export function moduleDispatchScope(input) {
+     const { modules, moduleId, paths, integratedSliceIds, check } = input ?? {};
+     const proposal = proposeSlicesFromModules(modules);
+     if (!proposal.ok) return refuse("DBG-MODULE-CUT-INVALID", `the module cut cannot be proposed (${proposal.code}: ${proposal.reason}); repair: fix the architecture design of the plan`);
+-    const slice = proposal.slices.find((entry) => entry.moduleId === moduleId);
+-    if (slice === undefined) return refuse("DBG-MODULE-UNKNOWN", `module ${JSON.stringify(String(moduleId).slice(0, 64))} is not a module of the plan; repair: use one of ${proposal.slices.map((entry) => entry.moduleId).sort().join(", ")}`);
++    // C68 D17: modules whose owned paths overlap are proposed as one bundled slice; any member names that slice, and the members are one write scope.
++    const slice = proposal.slices.find((entry) => entry.moduleId === moduleId || (entry.bundledModules ?? []).includes(moduleId));
++    if (slice === undefined) return refuse("DBG-MODULE-UNKNOWN", `module ${JSON.stringify(String(moduleId).slice(0, 64))} is not a module of the plan; repair: use one of ${proposal.slices.flatMap((entry) => entry.bundledModules ?? [entry.moduleId]).sort().join(", ")}`);
++    const members = new Set(slice.bundledModules ?? [moduleId]);
+     const own = modules.find((module) => module.id === moduleId);
+     const documentationOnly = isDocumentationOnlyModule(own);
+     // G20-65: the document check form is judged here, with the module in hand; the generator only sees its syntax.
+@@ -83,7 +85,7 @@ export function moduleDispatchScope(input) {
+       if (!Array.isArray(paths) || paths.length === 0 || !paths.every((path) => typeof path === "string" && path !== "")) return refuse("DBG-MODULE-SCOPE-CROSSES", "the declared paths must be a non-empty list of paths; repair: omit them to derive the scope from the module");
+       for (const path of paths) {
+         for (const other of modules) {
+-          if (other.id === moduleId || !scopesOverlap([path], other.ownedPaths)) continue;
++          if (members.has(other.id) || !scopesOverlap([path], other.ownedPaths)) continue;
+           if (scopesOverlap([path], own.ownedPaths) && scopesOverlap(own.ownedPaths, other.ownedPaths)) continue;
+           const hint = documentationOnly ? `; module ${moduleId} owns only documents, so its check is one of them: ${ownDocuments(own).map((document) => `${DOCUMENT_CHECK_PREFIX}${document}`).join(" or ")}` : "";
+           return refuse("DBG-MODULE-SCOPE-CROSSES", `${path} reaches the owned paths of module ${other.id}, not of module ${moduleId}; repair: narrow the path to ${own.ownedPaths.join(", ")}, or dispatch the change to module ${other.id} as its own slice (one module per dispatch)${hint}`, { moduleId, path, ownerModule: other.id });
+diff --git a/plugins/pipeline-core/lib/pins/antigravity-design-phase-scripts-refused-in-draft.test.mjs b/plugins/pipeline-core/lib/pins/antigravity-design-phase-scripts-refused-in-draft.test.mjs
+index 39da26e0de0052f3a0a80bb05864fb8a85ae6ed5..06828e7a4fdef35fed4be7f04e43b91d2be13f00 100644
+--- a/plugins/pipeline-core/lib/pins/antigravity-design-phase-scripts-refused-in-draft.test.mjs
++++ b/plugins/pipeline-core/lib/pins/antigravity-design-phase-scripts-refused-in-draft.test.mjs
+@@ -185,6 +185,26 @@ test("C20K: module-slice-proposal stays refused for any other argv shape", () =>
+     assert.equal(admitted(`node ${sliceProposal} ${tail}`.trim()), false, tail);
+   }
+ });
++// C68 D17: the raised serial-depth cap is admitted for a real provider-before-consumer chain, with a bounded value only.
++test("C68-D17: module-slice-proposal --prd <path> --max-serial-depth <1..16> is admitted, other values and orders are not", () => {
++  for (const depth of ["1", "4", "16"]) assert.equal(admitted(`node ${sliceProposal} --prd specs/g7/prd.md --max-serial-depth ${depth}`), true, depth);
++  for (const tail of ["--prd specs/g7/prd.md --max-serial-depth 0", "--prd specs/g7/prd.md --max-serial-depth 17", "--prd specs/g7/prd.md --max-serial-depth", "--max-serial-depth 4 --prd specs/g7/prd.md", "--prd specs/g7/prd.md --max-serial-depth 04"]) {
++    assert.equal(admitted(`node ${sliceProposal} ${tail}`), false, tail);
++  }
++});
++// C68 D18: the design size budget kickoff-design.md asks for while the PRD and Spec are written is read-only and admitted in draft.
++const designSizeBudget = join(scripts, "design-size-budget.mjs");
++test("C68-D18: design-size-budget passes the actual draft lifecycle admission in its two read-only forms", () => {
++  const fx = draftFixture();
++  try { assert.equal(fx.run(`node ${designSizeBudget} --profile feature --modules 3 --criteria 12`).exitCode, 0); }
++  finally { fx.cleanup(); }
++  for (const tail of ["--profile epic --modules 40 --criteria 150 --adrs 6", "--prd specs/g7/prd.md --spec specs/g7/spec.md", "--prd specs/g7/prd.md --spec specs/g7/spec.md --profile epic --adr docs/adr/0001-a.md --adr docs/adr/0002-b.md"]) {
++    assert.equal(admitted(`node ${designSizeBudget} ${tail}`), true, tail);
++  }
++  for (const tail of ["", "--profile mini --modules 1 --criteria 1", "--modules 1 --criteria 1 --profile feature", "--prd specs/g7/prd.md --spec specs/g7/spec.md --root /tmp", "--prd ../outside.md --spec specs/g7/spec.md", "--prd specs/g7/prd.md --spec specs/g7/spec.sh", "--prd specs/g7/prd.md --spec specs/g7/spec.md --adr /etc/x.md"]) {
++    assert.equal(admitted(`node ${designSizeBudget} ${tail}`.trim()), false, tail);
++  }
++});
+ // Candidate 29 (AGY run 3, R7): the bootstrap's resume-hint consumption record is observation only and runs in draft; the
+ // nonexistent `pipeline-state.mjs status` is refused with the name of the read-only verb, and no signature is offered for it.
+ const resumeHint = join(scripts, "resume-hint.mjs");
+diff --git a/plugins/pipeline-core/scripts/design-approval-route.e2e.test.mjs b/plugins/pipeline-core/scripts/design-approval-route.e2e.test.mjs
+index d5f8d0af7c192154427f1172f66a0c454b3b2858..93aaf36ae106e81f35ba410fc16c59957a1ea71b 100644
+--- a/plugins/pipeline-core/scripts/design-approval-route.e2e.test.mjs
++++ b/plugins/pipeline-core/scripts/design-approval-route.e2e.test.mjs
+@@ -1126,6 +1126,8 @@ test("rebind 4: a request created after the move is signed and approved by the r
+   let out;
+   try { out = await presentOwned(fx); } catch (error) { const limitation = hostLimitationOf(error); if (limitation === null) throw error; t.skip(`HOST-LIMITATION ${limitation.reason}`); return; }
+   assert.equal(out.present.status, 0, `present-plan; stderr: ${out.present.stderr}`);
++  // C68 D18: the advisory design size line is printed by the real present-plan route and changes neither the exit code nor the approval below.
++  assert.match(out.present.stdout, /^Design size: (?:PRD \d+ of \d+ words, Spec \d+ of \d+ words \(budget from profile (?:feature|epic), \d+ modules, \d+ criteria\)|not measured \()/mu, `present-plan prints the design size line; stdout: ${out.present.stdout}`);
+   const requestRel = signRequest(fx, out.requestAbs, out.request);
+   const approved = await ownedCli(fx, ["approve-plan", "--by", "po-test", "--design-approval-request", requestRel]);
+   assert.equal(approved.status, 0, `approve-plan over the post-move request; stderr: ${approved.stderr}`);
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+index 25a3d6783c03c618cf23ee4e62c16aec5f5cce03..af44ccb297920c9a32d249c8dded2573f324bade 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+@@ -49,7 +49,7 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
+    names the next command in every state (`none`, `draft`, `bound-unapproved`, `sealed`).
+ 4. `pipeline-state.mjs present-plan --by <name> [--review-receipt <repo-relative-json>]` (agent). Needs the exact current submission from step 3 and, for a draft, the prepared seal plan (step 3b):
+    present the plan to the PO; its digest is part of what the one signature covers. Pass every receipt of the review chain, initial first; while the last one is `open-findings` and a delta round is left it refuses (`PLAN-DESIGN-REVIEW-OPEN`) until a delta round passes; the review is one full round and at most two delta rounds, and after round 3 the open findings go to the PO's signature (C30-6). This step and `set-phase implementation` also check the scanners the close will need: in a critical calibration a missing one is refused with its install guidance or the named exception route, otherwise a notice prints; ask the PO to install it now, while nothing waits on it. The first `pipeline-start-preflight` output carries the same facts in `environmentReadiness` once the manifest enables scanners.
+-   Before asking for a signature on a design that changes the architecture rules of code that already exists, preview what the check will say: `architecture-boundary-check.mjs --root <root> --preview-prd <repo-relative PRD path>` (read-only, writes nothing). It checks the tracked tree against the modules of the PRD's PROPOSED design block with the real check's rules (ownership, forbidden dependency, line bound: the project's line bound (default 1000) in lines per hand-written source file; generated output such as `*.bundle.js`, `*.min.js` and `dist/` and the files the Pipeline keeps in the project are no source, and a test file has no hard line bound); the real check's map exists only after the signature. Fix the PRD, not the code, when it names a finding the design should have allowed. A pass is a preview, not an approval.
++   `present-plan` checks the tracked tree against the PRD's PROPOSED design block with the real boundary rules and refuses with `ARCHITECTURE-BOUNDARY-PREVIEW-REFUSED`; preview it read-only first with `architecture-boundary-check.mjs --root <root> --preview-prd <repo-relative PRD path>` and fix the PRD, not the code, when it names a finding the design should have allowed (line bound and generated-output rules: `references/design-course.md`). `present-plan` also prints one advisory `Design size:` line (`design-size-budget.mjs`, `references/kickoff-design.md`); it never refuses.
+ 5. `pipeline-state.mjs approve-plan` (PO ceremony): in `signature` mode the flag `--by` is forbidden; in `chat` mode the PO's explicit actor name is
+    required. It needs a bootstrap acknowledgement receipt and a prior `present-plan` for this exact submission. **No further syntax documented**: follow
+    the action `pipeline-state.mjs inspect` returns. Whenever you wait for a PO signature (this one, a push, a residual acceptance), the
+@@ -61,8 +61,7 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
+ 6. `register-feature-package.mjs --root <root>` (agent). It prints `commitPaths`: commit them BEFORE the binding is generated. After registration do not edit
+    the PRD, Spec, `acceptance.md`, `result.md` or the envelope. Owner: `references/implementation-continuation.md`.
+    When the push gate is configured `approval: required`, also run `pipeline-state.mjs materialize-push-threat-model` now (agent, no flags; it refuses
+-   if the file exists) and commit `project/push-threat-model.md` with the draft commit: one first created at the Close moves the candidate after the Critic and
+-   Verify ran and forces a second round for no product change (finding D4a). The `register-feature-package.mjs` result carries `pushThreatModel`: `present: false`
++   if the file exists) and commit `project/push-threat-model.md` with the draft commit: created at the Close it would move the candidate after Critic and Verify (finding D4a). The `register-feature-package.mjs` result carries `pushThreatModel`: `present: false`
+    names the command. This is enforced: while the push approval is active, `pipeline-state.mjs submit-plan`, `push-prepare.mjs` and the feature close
+    (`feature-close-prepared`) refuse with `PUSH-THREAT-MODEL-MISSING`, `-EMPTY` or `-INVALID` (no markdown heading) and print the repair command and commit rule.
+ 7. Greenfield only: `pipeline-state.mjs materialize-architecture` (agent, no flags, no PO step). The approved PRD's architecture design block carries the
+@@ -89,23 +88,21 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
+    reaches another module, and with `DBG-MODULE-NOT-RUNNABLE` while a module it depends on has no accepted result.
+    Its package `id` is the module's slice id from the proposal (`slice-<module>`; a further attempt: `slice-<module>-r2`, `-r3`, ...); the waves track a
+    module by this id only, so any other id is refused with `DBG-MODULE-SLICE-ID`.
+-   A documentation-only module (every owned path is a document: `docs/` or `.md`, `.mdx`, `.txt`, `.rst`, `.adoc`) names one of its own documents as the check, `document:<owned path>` (package `check`, `--check`); the host verifies the delivery changed it as a non-empty committed file. A code module keeps a test it owns or `command:<id>`.
++   A documentation-only module (every owned path a document: `docs/` or `.md`, `.mdx`, `.txt`, `.rst`, `.adoc`) names `document:<owned path>` as its check (package `check`, `--check`); the host verifies the delivery changed it. A code module keeps a test it owns or `command:<id>`.
+ 3. Dispatch by runner:
+    - **Claude**: `Agent` / `Task` with the functional `agentType`.
+    - **Codex**: Codex runs no PreToolUse hook for `spawn_agent`, so the governed admission is run by hand first. Write the briefing (`dispatch-briefing.mjs build --package <package.json> --out scratch/<briefing>.md`),
+-     run `codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing scratch/<briefing>.md` (the guard's admission: route record, governed queue row, pending state; a refusal carries the guard's
+-     code and repair and leaves no state), and only after exit 0 and `status: "prepared"` call `spawn_agent` with exactly the printed `spawn_agent.agent_type` (`worker`) and `spawn_agent.message`, keeping the
++     run `codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing scratch/<briefing>.md` (the guard's admission; a refusal leaves no state), and only after exit 0 and `status: "prepared"` call `spawn_agent` with exactly the printed `spawn_agent.agent_type` (`worker`) and `spawn_agent.message`, keeping the
+      `pipeline-core:goldfish-implementor` (or `-mechanic`) role, within the printed `bindWindowSeconds`. Preparing the same briefing again is safe. A `worker` started without a prepared dispatch gets a SubagentStart notice that its work will not be integrated. Wait with `wait_agent` and `timeout_ms: 300000`: shorter polls cost a turn each.
+    - **Antigravity**: `antigravity-native-dispatch-prepare.mjs prepare --root <repository-root> --request <native-dispatch-request.json>`; after exit 0 and
+      `status: "prepared"` call `invoke_subagent` with the returned `invocation` fields unchanged (flat arguments, one child per call). No native implementation consent exists: read
+      `references/antigravity-native-dispatch.md` first and ask the PO when the route returns no authored commit.
+ 4. Commit what the dispatch produced under its runner's host-commit rules; never hand-build a record the writer refuses (the refusal names its repair).
+-   On Claude the host commit of a background Goldfish lands at its SubagentStop, Its hand-back message can arrive before that commit, and the later "Agent finished"
+-   task-notification starts no turn. So when the hand-back arrives, run the exact `wait-host-commit.mjs` command from the launch notice in that same turn,
+-   run it once more on `still-waiting`, and dispatch the next ready slice from its answer (after a compaction, `--help` names what to pass instead of the launch time).
++   On Claude a background Goldfish is committed at its SubagentStop; its hand-back message can arrive before that commit, and the "Agent finished"
++   task-notification starts no turn: run the exact `wait-host-commit.mjs` command from the launch notice in that same turn (again on `still-waiting`), dispatch the next ready slice from its answer (after a compaction, `--help` names what to pass instead of the launch time).
+    While ready slices remain, never end a turn with a status report or to wait for the pipeline to commit; a turn that ends there waits for the PO.
+-5. After the last slice and before the project's Verify, where the project has an architecture model: `architecture-fitness.mjs --root <root> --check` and `architecture-boundary-check.mjs --root <root> --json` (both read-only). Fix a violation before the Critic reads the candidate. They differ in reach: `architecture-boundary-check.mjs` reads the whole tracked tree; `architecture-fitness.mjs` judges the model's property classes for one `--mode candidate|pre-close|push|ci` (default `candidate`) and, with `--diff <path>...`, only the paths of the change; a run bound to the candidate commit is `architecture-fitness.mjs --root <root> --qualify --commit <full candidate commit>`.
+-6. The browser check of a built product that has a screen (C68, `docs/adr/draft-a-write-free-browser-verifier-role.md`): dispatch ONE `pipeline-core:browser-verifier` with a briefing built from `templates/prompts/browser-verifier.md` (paths only: the product entry, the Spec, the `Report path:` under `evidence/`; the `Write scope:` line is that one path or `none`). It is write-free (its only write is that report), adds no PO gate and does not replace the Critic. A runner or machine with no headless browser (`node <plugin-root>/scripts/browser-evidence-preflight.mjs` says so) returns the check as typed UNAVAILABLE: it is never recorded as passed, and the PO's own look at the product stays an acceptance item where the Spec names one. A red report is a Verify finding you route like any other. Antigravity: `references/antigravity-native-dispatch.md`.
++5. After the last slice and before the project's Verify, where the project has an architecture model: `architecture-fitness.mjs --root <root> --check` and `architecture-boundary-check.mjs --root <root> --json` (both read-only). Fix a violation before the Critic reads the candidate. `architecture-boundary-check.mjs` reads the whole tracked tree; `architecture-fitness.mjs` judges one `--mode candidate|pre-close|push|ci` (default `candidate`), with `--diff <path>...` only the change, and `--qualify --commit <full candidate commit>` binds it to the candidate.
++6. A built product with a screen gets a browser check (C68, `docs/adr/draft-a-write-free-browser-verifier-role.md`): dispatch ONE `pipeline-core:browser-verifier` from `templates/prompts/browser-verifier.md` (paths only; its one write is the `Report path:` under `evidence/`). It adds no PO gate and does not replace the Critic. Without a headless browser (`node <plugin-root>/scripts/browser-evidence-preflight.mjs`) the check is typed UNAVAILABLE, never passed. A red report is a Verify finding. Antigravity: `references/antigravity-native-dispatch.md`.
+ 
+ ## 3. Critic
+ 
+@@ -115,12 +112,11 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
+    then `register-feature-package.mjs --root <root> --add-diagnostic-evidence <path>` BEFORE committing (registration reads the working tree), then one evidence-only commit of artifact, log and manifest. The preflight in step 1 then takes `--registration-commit <that commit>`.
+ 1. `critic-dispatch-preflight.mjs` immediately before every Critic spawn, against the fixed base and candidate (`--base <ref> --candidate <ref>`, not `--range`;
+    `--task-id` on every later round). Dispatch only on `pipeline.critic-dispatch-preflight.v1` = `packet-ready`. It has no `--help`; its argument refusal
+-   (`CDP-ARGUMENT`) names the complete flag set, each with a value: `--root --base --candidate --spec --guardrail --evidence --prior-critic --sweep-evidence --task-id
+-   --registration-commit --accepted-contract --criterion-locator --delta-request --correction-input-bindings`. A first round needs `--root`, `--base`,
++   (`CDP-ARGUMENT`) names the complete flag set, each with a value. A first round needs `--root`, `--base`,
+    `--candidate`, `--spec`, `--guardrail` and `--evidence` (repository-relative paths for the last three); the refusal chain names the next missing input.
+ 2. `session-critic-finalizer.mjs admit --root "$PWD" --request scratch/session-critic-finalization-request.json`, then dispatch one fresh read-only Critic
+    (Antigravity: no external process; refs-only packets per `references/antigravity-native-dispatch.md`).
+-   Codex: both projected Critic roles, `critic` and `critic-high-risk` (a higher effort, from the `critic_high_risk` duty), carry a read-only sandbox a host may not be able to run. Run the preflight once on this machine (no model call): `node <plugin-root>/scripts/codex-sandbox-preflight.mjs --run --kind intermediate --codex <absolute codex path> --receipt <absolute path of a new file under scratch/>`. Then `node <plugin-root>/scripts/codex-critic-launch-route.mjs --role critic --receipt <that path>` (`--role critic-high-risk` for a higher effort; the receipt is optional; it always exits 0) prints one JSON object. Call `spawn_agent` with exactly the `agentType` it prints: the role itself (sandboxed) or `default`. With `default`, set the model and `reasoning_effort` on the call, record the round as `caller-authored-fallback` (no separate acknowledgement at the close: the product-acceptance request names this disposition, and the PO's acceptance signature accepts it) and name it in your final message as protected by instruction only. A sandboxed Critic that still fails on `EPERM` at run time is launched once more through `default`, labelled the same.
++   Codex: both projected Critic roles, `critic` and `critic-high-risk` (a higher effort, from the `critic_high_risk` duty), carry a read-only sandbox a host may not be able to run. Run the preflight once on this machine (no model call): `node <plugin-root>/scripts/codex-sandbox-preflight.mjs --run --kind intermediate --codex <absolute codex path> --receipt <absolute path of a new file under scratch/>`. Then `node <plugin-root>/scripts/codex-critic-launch-route.mjs --role critic --receipt <that path>` (`--role critic-high-risk` for a higher effort; the receipt is optional; it always exits 0) prints one JSON object. Call `spawn_agent` with exactly the `agentType` it prints: the role itself (sandboxed) or `default`. With `default`, set the model and `reasoning_effort` on the call, record the round as `caller-authored-fallback` (no separate acknowledgement: the acceptance signature covers it) and name it in your final message as protected by instruction only. A sandboxed Critic that still fails on `EPERM` at run time is launched once more through `default`, labelled the same.
+ 3. `session-critic-finalizer.mjs finalize --root "$PWD" --request scratch/session-critic-finalization-request.json`. The close later exports each round's verdict into the feature by itself; `... export --root "$PWD" --request scratch/session-critic-export-request.json` is only for publishing fuller notes.
+    `finalize --help` prints the closed request keys. A split review: `critic-split-merge.mjs --root <root> --packet <packetId>` once every child returned, before `finalize`.
+    A round with no blocker or major finding, a consistent trajectory and no briefing violation has passed, whatever the Critic set for `pass`. Its minors stay open and need no further round; name them in your report.
+@@ -134,7 +130,7 @@ Owner: `skills/close-feature/SKILL.md`. **The normal entry on every runner is on
+ 
+ `finish-feature.mjs --one-shot --by <name> --architecture-impact <impact> [--root <root>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>]`
+ 
+-It collects the close evidence itself, in this order: candidate Verify bound to the Critic packet, its registration, the package moves to `verifying` and `completed`, the audit request, the Continuity Result bootstrap where the feature needs one, and the coordinator phases. At most two signatures close a feature, product acceptance and push (C68, `docs/adr/draft-two-signatures-at-the-end.md`): a Critic round recorded as `caller-authored-fallback` is never a signature of its own, because the acceptance request (the signing card and its signed binding) names the Critic round, route, reason and open findings, and the close admits it only when the verified acceptance names exactly that disposition (`CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED` otherwise: rerun the identical command, which re-renders the request). An acknowledgement an older run recorded still counts. The close asks the acceptance question after the Verify passed, prints the one commit the close needs, and every stop names its code and the rerun command. The Critic addenda of the dispatch records are its job too: do not build them ahead (a `CRITIC-COVERAGE-PENDING` notice asks for nothing yet); it writes them and stops once with `CLOSE-CRITIC-ADDENDA-WRITTEN` and the commit. A rerun after a commit qualifies the new HEAD again.
++It collects the close evidence itself, in this order: candidate Verify bound to the Critic packet, its registration, the package moves to `verifying` and `completed`, the audit request, the Continuity Result bootstrap where the feature needs one, and the coordinator phases. At most two signatures close a feature, acceptance and push (C68, `docs/adr/draft-two-signatures-at-the-end.md`): a `caller-authored-fallback` Critic round needs no signature of its own; the acceptance request names it, and a mismatch stops with `CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED` (rerun the identical command). An older recorded acknowledgement still counts. The close asks the acceptance question after the Verify passed, prints the one commit the close needs, and every stop names its code and the rerun command. The Critic addenda of the dispatch records are its job too: do not build them ahead (a `CRITIC-COVERAGE-PENDING` notice asks for nothing yet); it writes them and stops once with `CLOSE-CRITIC-ADDENDA-WRITTEN` and the commit. A rerun after a commit qualifies the new HEAD again.
+ 
+ When the PRD's optional "User documentation" section names documents (ADR-0105), run `pipeline-core:reader-review` once on them before this command; resolve its findings or name them in your report. It is no gate: the close neither waits for it nor reads its result; a PRD without the section needs nothing.
+ 

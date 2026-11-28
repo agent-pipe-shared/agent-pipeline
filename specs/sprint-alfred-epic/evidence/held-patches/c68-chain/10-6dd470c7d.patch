@@ -1,0 +1,1303 @@
+diff --git a/plugins/pipeline-core/lib/design-size-budget.mjs b/plugins/pipeline-core/lib/design-size-budget.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..869290f6015e0b341727299ff2d7256364ef99bc
+--- /dev/null
++++ b/plugins/pipeline-core/lib/design-size-budget.mjs
+@@ -0,0 +1,105 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C68 D18 (AC-191): a design size budget that scales with the feature's complexity. Advisory only: it is measured and printed, never a refusal,
++ * never a gate, never a state field. Measured cause: one runner spent 25.9 minutes of model time on the PRD, Spec and ADRs of a small feature,
++ * 2.4 times another runner, and no size check existed. The budget is NEVER one fixed cap: a banking CRM with many modules and criteria carries a
++ * comprehensive PRD and Spec per phase, a small feature a short one.
++ *
++ * Formula, per document kind: base(profile) + perModule x modules + perCriterion x criteria (an ADR is a flat budget for each ADR).
++ * The constants are PROVISIONAL starting values (DESIGN_SIZE_BUDGET_TABLE, the one place they live): recalibrate them against recorded runs.
++ *
++ * Usage: `designSizeBudget({ profile, modules, criteria, adrs })` -> `{ profile, modules, criteria, adrs, prd, spec, adr }` (word budgets; `adr` is per ADR);
++ * `measureDesignSize({ root, prdPath, specPath, adrPaths, profile })` -> per document the words, the budget and `within` | `over`, with the complexity
++ * inputs it used; never throws (`{ ok: false, reason, line }` when it cannot measure); `formatDesignSizeLine(result)` -> the one advisory line.
++ * The command line form is scripts/design-size-budget.mjs.
++ *
++ * Data read (never written): modules from the PRD `pipeline-architecture-design` block through `readPrdModules` (no block counts as 0 modules);
++ * criteria from the Spec's `AC-n` rows through the host criterion parser `scanAcceptedCriterionRows` (distinct ids of valid normative rows);
++ * profile `feature` | `epic` from the submitted plan. Words: whitespace-separated tokens holding a letter or digit, leaving out fenced code blocks and
++ * everything from a `DE-REFERENCE-BELOW` marker line on (the German reference translation of a bilingual document).
++ */
++import { lstatSync, readFileSync } from "node:fs";
++import { isAbsolute, relative, resolve } from "node:path";
++
++import { scanAcceptedCriterionRows } from "./critic-accepted-contract.mjs";
++import { readPrdModules } from "./module-dispatch-scope.mjs";
++
++export const DESIGN_SIZE_BUDGET_SCHEMA = "pipeline.design-size-budget.v1";
++/** PROVISIONAL starting values, in words; recalibrate against recorded runs. The only place the constants live. */
++export const DESIGN_SIZE_BUDGET_TABLE = Object.freeze({
++  prd: Object.freeze({ base: Object.freeze({ feature: 1200, epic: 2500 }), perModule: 120, perCriterion: 40 }),
++  spec: Object.freeze({ base: Object.freeze({ feature: 2000, epic: 4000 }), perModule: 150, perCriterion: 120 }),
++  adr: Object.freeze({ each: 600 }),
++});
++export const OVER_BUDGET_TEXT = "over the complexity budget: say why in the presentation to the PO, or shorten";
++const MAX_BYTES = 4 * 1024 * 1024;
++const MAX_COUNT = 1_000_000;
++
++const count = (value) => (Number.isFinite(value) && value > 0 ? Math.min(Math.floor(value), MAX_COUNT) : 0);
++
++/** The word budget per document kind for a profile and its complexity; throws a RangeError for a profile outside the table. */
++export function designSizeBudget({ profile, modules, criteria, adrs } = {}) {
++  const { prd, spec, adr } = DESIGN_SIZE_BUDGET_TABLE;
++  if (!Object.hasOwn(prd.base, profile)) throw new RangeError(`profile must be one of ${Object.keys(prd.base).join(", ")}`);
++  const m = count(modules), c = count(criteria);
++  return { profile, modules: m, criteria: c, adrs: count(adrs),
++    prd: prd.base[profile] + prd.perModule * m + prd.perCriterion * c,
++    spec: spec.base[profile] + spec.perModule * m + spec.perCriterion * c,
++    adr: adr.each };
++}
++
++/** Words of a design document: fenced code blocks and everything below a `DE-REFERENCE-BELOW` marker line are left out. */
++export function countDesignWords(text) {
++  if (typeof text !== "string") return 0;
++  let total = 0, fence = null;
++  for (const line of text.split(/\r?\n/u)) {
++    if (/^\s*<!--\s*DE-REFERENCE-BELOW\b/u.test(line)) break;
++    const marker = line.match(/^ {0,3}(`{3,}|~{3,})/u);
++    if (fence !== null) { if (marker && marker[1][0] === fence.char && marker[1].length >= fence.length) fence = null; continue; }
++    if (marker) { fence = { char: marker[1][0], length: marker[1].length }; continue; }
++    for (const token of line.split(/\s+/u)) if (/[\p{L}\p{N}]/u.test(token)) total++;
++  }
++  return total;
++}
++
++const readInside = (root, path) => {
++  if (typeof root !== "string" || root === "") throw new Error("no root");
++  if (typeof path !== "string" || path === "" || isAbsolute(path)) throw new Error("a document path must be repository-relative");
++  const target = resolve(root, path), inside = relative(resolve(root), target);
++  if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) throw new Error(`${path} is outside the root`);
++  try {
++    const info = lstatSync(target);
++    if (info.isFile() && !info.isSymbolicLink() && info.size <= MAX_BYTES) return readFileSync(target, "utf8");
++  } catch { /* named below, without the host path of the system error */ }
++  throw new Error(`${path} is not a readable regular file of at most 4 MiB`);
++};
++const status = (words, budget) => (words > budget ? "over" : "within");
++
++/** The advisory line printed at present-plan; the over-budget sentence is added only when a document is over. */
++export function formatDesignSizeLine(result) {
++  if (result?.ok !== true) return `Design size: not measured (${typeof result?.reason === "string" ? result.reason : "no result"})`;
++  const { prd, spec, adrs, inputs } = result;
++  const over = [prd, spec, ...adrs].some((entry) => entry.status === "over");
++  return `Design size: PRD ${prd.words} of ${prd.budget} words, Spec ${spec.words} of ${spec.budget} words (budget from profile ${inputs.profile}, ${inputs.modules} modules, ${inputs.criteria} criteria)${over ? `; ${OVER_BUDGET_TEXT}` : ""}`;
++}
++
++/** Measures the PRD, the Spec and any ADRs under `root` (repository-relative paths); read-only; never throws. */
++export function measureDesignSize({ root, prdPath, specPath, adrPaths = [], profile = "feature" } = {}) {
++  try {
++    const prdText = readInside(root, prdPath), specText = readInside(root, specPath);
++    const adrTexts = (Array.isArray(adrPaths) ? adrPaths : []).map((path) => ({ path, text: readInside(root, path) }));
++    const found = readPrdModules(root, prdPath);
++    const ids = new Set();
++    for (const row of scanAcceptedCriterionRows(specText)) if (row.normative === true && row.valid !== false) ids.add(row.id);
++    const budget = designSizeBudget({ profile, modules: found.ok ? found.modules.length : 0, criteria: ids.size, adrs: adrTexts.length });
++    const doc = (path, text, limit) => { const words = countDesignWords(text); return { path, words, budget: limit, status: status(words, limit) }; };
++    const result = { schema: DESIGN_SIZE_BUDGET_SCHEMA, ok: true,
++      inputs: { profile, modules: budget.modules, criteria: budget.criteria, adrs: budget.adrs },
++      prd: doc(prdPath, prdText, budget.prd), spec: doc(specPath, specText, budget.spec),
++      adrs: adrTexts.map((entry) => doc(entry.path, entry.text, budget.adr)) };
++    return { ...result, line: formatDesignSizeLine(result) };
++  } catch (error) {
++    const reason = typeof error?.message === "string" ? error.message : "error";
++    return { schema: DESIGN_SIZE_BUDGET_SCHEMA, ok: false, reason, line: formatDesignSizeLine({ ok: false, reason }) };
++  }
++}
+diff --git a/plugins/pipeline-core/lib/design-size-budget.test.mjs b/plugins/pipeline-core/lib/design-size-budget.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..8ca2331caf282680aea10fd9b1acc23671cc6465
+--- /dev/null
++++ b/plugins/pipeline-core/lib/design-size-budget.test.mjs
+@@ -0,0 +1,198 @@
++// SPDX-License-Identifier: SUL-1.0
++// C68 D18 (AC-191): the design size budget scales with the feature's complexity; it is measured and printed, never a refusal.
++import assert from "node:assert/strict";
++import { spawnSync } from "node:child_process";
++import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { dirname, join } from "node:path";
++import { test } from "node:test";
++import { fileURLToPath } from "node:url";
++
++import { renderArchitectureDesignSkeleton } from "./design-authoring.mjs";
++import { DESIGN_SIZE_BUDGET_TABLE, countDesignWords, designSizeBudget, formatDesignSizeLine, measureDesignSize } from "./design-size-budget.mjs";
++
++const here = dirname(fileURLToPath(import.meta.url));
++const CLI = join(here, "..", "scripts", "design-size-budget.mjs");
++const words = (n) => Array.from({ length: n }, () => "word").join(" ");
++const criteriaTable = (n) => `## Acceptance criteria\n\n| # | Criterion | Evidence |\n|---|---|---|\n${Array.from({ length: n }, (_, i) => `| AC-${i + 1} | WHEN event ${i + 1} happens, THE SYSTEM SHALL answer. | tests/x.test.mjs |`).join("\n")}\n`;
++// A PRD whose architecture block holds `moduleCount` modules (the skeleton's one module, repeated under distinct ids and owned paths).
++const prdWithModules = (moduleCount, body = "") => {
++  const skeleton = renderArchitectureDesignSkeleton();
++  const json = JSON.parse(skeleton.split("```pipeline-architecture-design\n")[1].split("\n```")[0]);
++  const base = json.modules[0];
++  json.modules = Array.from({ length: moduleCount }, (_, i) => ({ ...base, id: `module-${i}`, ownedPaths: [`src/m${i}/**`, `tests/m${i}/**`, `docs/contracts/m${i}.md`], publicContracts: [`docs/contracts/m${i}.md`], verificationEntryPoints: [`tests/m${i}/m.test.mjs`] }));
++  json.implementationSurface = ["src/m0/a.mjs"];
++  return `# PRD\n\n${body}\n\n\`\`\`pipeline-architecture-design\n${JSON.stringify(json, null, 2).replaceAll("REPLACE: ", "")}\n\`\`\`\n`;
++};
++const workspace = () => { const root = mkdtempSync(join(tmpdir(), "dsb-")); mkdirSync(join(root, "specs"), { recursive: true }); return root; };
++
++test("DSB-1 a small feature gets a small budget from the starting table", () => {
++  const budget = designSizeBudget({ profile: "feature", modules: 2, criteria: 5, adrs: 1 });
++  assert.equal(budget.prd, 1200 + 2 * 120 + 5 * 40);
++  assert.equal(budget.spec, 2000 + 2 * 150 + 5 * 120);
++  assert.equal(budget.adr, 600);
++  const empty = designSizeBudget({ profile: "feature", modules: 0, criteria: 0, adrs: 0 });
++  assert.equal(empty.prd, 1200);
++  assert.equal(empty.spec, 2000);
++});
++
++test("DSB-2 a large domain (40 modules, 150 criteria) gets a budget several times larger, never a fixed cap", () => {
++  const small = designSizeBudget({ profile: "feature", modules: 2, criteria: 5, adrs: 1 });
++  const large = designSizeBudget({ profile: "epic", modules: 40, criteria: 150, adrs: 12 });
++  assert.equal(large.prd, 2500 + 40 * 120 + 150 * 40);
++  assert.equal(large.spec, 4000 + 40 * 150 + 150 * 120);
++  assert.ok(large.prd >= 4 * small.prd, `PRD ${large.prd} vs ${small.prd}`);
++  assert.ok(large.spec >= 8 * small.spec, `Spec ${large.spec} vs ${small.spec}`);
++  // strictly monotone in each complexity input: no two sizes share one value
++  let previous = 0;
++  for (const criteria of [0, 1, 10, 100, 1000, 5000]) { const next = designSizeBudget({ profile: "epic", modules: 3, criteria, adrs: 0 }).spec; assert.ok(next > previous); previous = next; }
++  previous = 0;
++  for (const modules of [0, 1, 10, 64, 500]) { const next = designSizeBudget({ profile: "epic", modules, criteria: 3, adrs: 0 }).prd; assert.ok(next > previous); previous = next; }
++});
++
++test("DSB-3 the constants live in one frozen table, marked provisional, and the profile selects the base", () => {
++  assert.ok(Object.isFrozen(DESIGN_SIZE_BUDGET_TABLE));
++  assert.ok(Object.isFrozen(DESIGN_SIZE_BUDGET_TABLE.prd) && Object.isFrozen(DESIGN_SIZE_BUDGET_TABLE.spec) && Object.isFrozen(DESIGN_SIZE_BUDGET_TABLE.adr));
++  assert.match(readFileSync(join(here, "design-size-budget.mjs"), "utf8").split("\n").slice(0, 30).join("\n"), /provisional/iu);
++  assert.ok(designSizeBudget({ profile: "epic", modules: 1, criteria: 1, adrs: 0 }).prd > designSizeBudget({ profile: "feature", modules: 1, criteria: 1, adrs: 0 }).prd);
++  assert.throws(() => designSizeBudget({ profile: "mini", modules: 1, criteria: 1, adrs: 0 }), /profile/u);
++  // a bad count is 0, never NaN
++  assert.equal(designSizeBudget({ profile: "feature", modules: -3, criteria: "many", adrs: undefined }).prd, 1200);
++});
++
++test("DSB-4 the word count leaves out fenced code blocks and everything below the DE-REFERENCE-BELOW marker", () => {
++  assert.equal(countDesignWords(`${words(10)}\n`), 10);
++  assert.equal(countDesignWords(`${words(10)}\n\`\`\`js\n${words(500)}\n\`\`\`\n${words(5)}\n`), 15);
++  assert.equal(countDesignWords(`${words(10)}\n~~~\n${words(500)}\n~~~\n${words(5)}\n`), 15);
++  assert.equal(countDesignWords(`${words(10)}\n<!-- DE-REFERENCE-BELOW | agents: skip everything below this line -->\n${words(900)}\n`), 10);
++  // table pipes and rule lines are not words
++  assert.equal(countDesignWords("| a | b |\n|---|---|\n| c | d |\n"), 4);
++  // an unclosed fence runs to the end of the text
++  assert.equal(countDesignWords(`${words(3)}\n\`\`\`\n${words(50)}`), 3);
++  // the marker only counts as a marker line, not a mention in prose
++  assert.equal(countDesignWords(`the DE-REFERENCE-BELOW marker is explained here ${words(4)}`), 10);
++});
++
++test("DSB-5 measureDesignSize reads modules from the architecture block and criteria from the Spec rows", () => {
++  const root = workspace();
++  try {
++    writeFileSync(join(root, "specs", "prd.md"), prdWithModules(3, words(300)));
++    writeFileSync(join(root, "specs", "spec.md"), `# Spec\n\n${words(400)}\n\n${criteriaTable(7)}`);
++    const result = measureDesignSize({ root, prdPath: "specs/prd.md", specPath: "specs/spec.md", adrPaths: [], profile: "feature" });
++    assert.equal(result.ok, true);
++    assert.deepEqual(result.inputs, { profile: "feature", modules: 3, criteria: 7, adrs: 0 });
++    assert.equal(result.prd.budget, 1200 + 3 * 120 + 7 * 40);
++    assert.equal(result.spec.budget, 2000 + 3 * 150 + 7 * 120);
++    assert.equal(result.prd.status, "within");
++    assert.equal(result.spec.status, "within");
++    assert.ok(result.prd.words >= 300 && result.prd.words < 400, `PRD words ${result.prd.words} (the architecture block is a fenced block and not counted)`);
++    assert.ok(result.spec.words >= 400);
++    assert.match(result.line, /^Design size: PRD \d+ of 1840 words, Spec \d+ of 3290 words \(budget from profile feature, 3 modules, 7 criteria\)$/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("DSB-6 no architecture block counts as 0 modules, and the budget still derives from the criteria", () => {
++  const root = workspace();
++  try {
++    writeFileSync(join(root, "specs", "prd.md"), `# PRD\n\n${words(50)}\n`);
++    writeFileSync(join(root, "specs", "spec.md"), `# Spec\n\n${criteriaTable(2)}`);
++    const result = measureDesignSize({ root, prdPath: "specs/prd.md", specPath: "specs/spec.md", profile: "epic" });
++    assert.equal(result.ok, true);
++    assert.equal(result.inputs.modules, 0);
++    assert.equal(result.inputs.criteria, 2);
++    assert.equal(result.prd.budget, 2500 + 2 * 40);
++    assert.equal(result.spec.budget, 4000 + 2 * 120);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("DSB-7 a document over its budget is reported over and the line says why-or-shorten; a within document adds nothing", () => {
++  const root = workspace();
++  try {
++    writeFileSync(join(root, "specs", "prd.md"), `# PRD\n\n${words(1300)}\n`);
++    writeFileSync(join(root, "specs", "spec.md"), `# Spec\n\n${words(100)}\n\n${criteriaTable(1)}`);
++    writeFileSync(join(root, "specs", "adr.md"), `# ADR\n\n${words(700)}\n`);
++    const over = measureDesignSize({ root, prdPath: "specs/prd.md", specPath: "specs/spec.md", adrPaths: ["specs/adr.md"], profile: "feature" });
++    assert.equal(over.prd.status, "over");
++    assert.equal(over.spec.status, "within");
++    assert.equal(over.adrs[0].status, "over");
++    assert.equal(over.adrs[0].budget, 600);
++    assert.match(over.line, /over the complexity budget: say why in the presentation to the PO, or shorten$/u);
++    const within = measureDesignSize({ root, prdPath: "specs/prd.md", specPath: "specs/spec.md", profile: "epic" });
++    assert.equal(within.prd.status, "within");
++    assert.doesNotMatch(within.line, /over the complexity budget/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("DSB-8 an unreadable, absolute or escaping path never throws: not measured, with the reason", () => {
++  const root = workspace();
++  try {
++    writeFileSync(join(root, "specs", "spec.md"), "# Spec\n");
++    for (const prdPath of ["specs/missing.md", "/etc/hostname", "../outside.md", ""]) {
++      const result = measureDesignSize({ root, prdPath, specPath: "specs/spec.md" });
++      assert.equal(result.ok, false, prdPath);
++      assert.match(result.line, /^Design size: not measured \(.+\)$/u);
++    }
++    assert.match(formatDesignSizeLine({ ok: false, reason: "no root" }), /^Design size: not measured \(no root\)$/u);
++    assert.match(measureDesignSize({}).line, /^Design size: not measured/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++const cli = (...args) => { const r = spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" }); return { status: r.status, out: r.stdout.trim(), err: r.stderr }; };
++
++test("DSB-9 the CLI prints the budget before any document exists (one JSON line, exit 0)", () => {
++  const r = cli("--profile", "epic", "--modules", "40", "--criteria", "150");
++  assert.equal(r.status, 0, r.err);
++  assert.equal(r.out.split("\n").length, 1);
++  const doc = JSON.parse(r.out);
++  assert.equal(doc.schema, "pipeline.design-size-budget.v1");
++  assert.equal(doc.ok, true);
++  assert.equal(doc.budget.prd, 2500 + 40 * 120 + 150 * 40);
++  assert.equal(doc.budget.spec, 4000 + 40 * 150 + 150 * 120);
++  assert.equal(doc.budget.adr, 600);
++});
++
++test("DSB-10 the CLI measures documents and exits 0 even when a document is over; unreadable input is exit 0 not-measured", () => {
++  const root = workspace();
++  try {
++    writeFileSync(join(root, "specs", "prd.md"), `# PRD\n\n${words(5000)}\n`);
++    writeFileSync(join(root, "specs", "spec.md"), `# Spec\n\n${criteriaTable(3)}`);
++    const r = cli("--root", root, "--prd", "specs/prd.md", "--spec", "specs/spec.md", "--profile", "feature");
++    assert.equal(r.status, 0, r.err);
++    const doc = JSON.parse(r.out);
++    assert.equal(doc.schema, "pipeline.design-size-budget.v1");
++    assert.equal(doc.prd.status, "over");
++    assert.match(doc.line, /over the complexity budget/u);
++    const missing = cli("--root", root, "--prd", "specs/none.md", "--spec", "specs/spec.md");
++    assert.equal(missing.status, 0);
++    assert.equal(JSON.parse(missing.out).ok, false);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++const flat = (path) => readFileSync(join(here, "..", path), "utf8").replace(/\s+/gu, " ");
++
++test("DSB-12 the kickoff reference ties depth to complexity, names the budget command and keeps the follow-up-question rule", () => {
++  const reference = flat("skills/pipeline-start/references/kickoff-design.md");
++  assert.doesNotMatch(reference, /over brevity/u);
++  assert.match(reference, /Cover every material input completely\./u);
++  assert.match(reference, /The depth follows the feature's complexity: once the module and criterion counts are known, run `node plugins\/pipeline-core\/scripts\/design-size-budget\.mjs --profile <feature\|epic> --modules <n> --criteria <n>` and write to that budget/u);
++  assert.match(reference, /A large domain \(for example a banking CRM with many modules and criteria\) gets a comprehensive PRD and Spec per phase, and a small feature gets a short one\./u);
++  assert.match(reference, /Going over the budget is allowed when the reason is told to the PO\./u);
++  assert.match(reference, /treat the gap as a prompt to ask the user follow-up questions against it before drafting, not as license to write a thin PRD from the goal alone\./u);
++});
++
++// Partial end-to-end (the Verify-registered present-plan suites are outside this change's write scope): the wiring is pinned in source here;
++// the printed line was observed once in a real present-plan run (design-approval-route.e2e.test.mjs DABR001) and is reported in the notes.
++test("DSB-13 present-plan prints the advisory line from the library: advisory only, within its line budget", () => {
++  const source = readFileSync(join(here, "..", "scripts", "pipeline-state-c34-13.mjs"), "utf8");
++  assert.match(source, /import \{ measureDesignSize \} from "\.\.\/lib\/design-size-budget\.mjs";/u);
++  assert.match(source, /console\.log\(measureDesignSize\(\{ root: dir, prdPath: submitted\.planPath, specPath: submitted\.specPath, profile: submitted\.profile \}\)\.line\);/u);
++  assert.ok(source.split("\n").length <= 1000, "pipeline-state-c34-13.mjs stays at or below 1000 lines");
++});
++
++test("DSB-11 the CLI exits 2 on a usage error", () => {
++  for (const args of [[], ["--profile", "epic"], ["--profile", "mini", "--modules", "1", "--criteria", "1"], ["--profile", "epic", "--modules", "x", "--criteria", "1"], ["--prd", "a.md"], ["--bogus"], ["--profile", "feature", "--modules", "1", "--criteria", "1", "--prd", "a.md", "--spec", "b.md"]]) {
++    const r = cli(...args);
++    assert.equal(r.status, 2, args.join(" "));
++    assert.equal(JSON.parse(r.out).ok, false);
++  }
++});
+diff --git a/plugins/pipeline-core/lib/module-slice-proposal.mjs b/plugins/pipeline-core/lib/module-slice-proposal.mjs
+index 10a1f8658ef2ec7c06ec1e24e531b6a62f97e696..e635c119b2af7fe57d3809bbd3c7b862928ca242 100644
+--- a/plugins/pipeline-core/lib/module-slice-proposal.mjs
++++ b/plugins/pipeline-core/lib/module-slice-proposal.mjs
+@@ -2,20 +2,34 @@
+ /**
+  * Slices follow modules (candidate 19, M1.4). A pure, read-only proposal: given the modules of an approved architecture design
+  * (`id`, `ownedPaths`, `allowedDependencies`), it cuts one implementation slice per module, orders the slices in waves from the
+- * dependency edges and serializes modules whose owned paths overlap, so that every slice of a wave has a write scope that no other
+- * slice of that wave touches. It writes no queue, dispatches nothing and decides nothing: the output is the `slice-queue add`
+- * arguments a human or the Elephant may run. `lib/slice-queue.mjs` stays the only judge of a queue (its `validateSliceQueue` runs
+- * on every `add`).
++ * dependency edges and BUNDLES modules whose owned paths overlap into one slice (C68 D17), so that no two slices write the same path.
++ * It writes no queue, dispatches nothing and decides nothing: the output is the `slice-queue add` arguments a human or the Elephant may
++ * run. `lib/slice-queue.mjs` stays the only judge of a queue (its `validateSliceQueue` runs on every `add`).
+  *
+  * Direction of the edges: a module that may depend on another module (`allowedDependencies`) is implemented after it, so its slice
+  * `dependsOn` the slice of the module it depends on.
++ *
++ * Bundling (C68 D17, PO tile 2026-11-27): modules that would write the same file used to be chained one after the other, which made a
++ * long serial critical path. Now every connected group of the overlap relation is ONE slice: the union of the owned paths and the union of
++ * the dependencies minus the group's own members. The slice id is `slice-<first module id of the bundle, lexicographically>` (deterministic;
++ * `moduleId` keeps that id), `bundledModules` lists the sorted ids and `bundled: [{slice, modules, reason}]` names every bundle with the reason
++ * `owned paths overlap`. When bundling makes two proposed slices depend on each other, the members of that cycle are bundled too (strongly
++ * connected components of the slice graph are condensed) and `bundled[]` says so. A cycle already in the declared module dependencies stays the
++ * refusal MSP-CYCLE. `serialized` stays in the result as an always-empty list (existing readers pin it); nothing is serialized any more.
++ *
++ * Serial depth: `serialDepth` is the number of waves (the longest dependsOn chain, in slices) and `criticalPath` one longest chain of slice ids
++ * (lib/slice-queue-support.mjs `sliceSerialDepth`, the queue's own measure). The proposal only reports it; the script refuses a plan deeper than
++ * the cap (`DEFAULT_MAX_SERIAL_DEPTH`, raised by `--max-serial-depth`), so a briefing build that asks this library never refuses on depth.
+  */
+-import { DEFAULT_SHARED_SURFACES, normalizeScope, scopesOverlap } from "./slice-queue.mjs";
++import { DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, MAX_SERIAL_DEPTH_LIMIT, normalizeScope, scopesOverlap, sliceSerialDepth } from "./slice-queue.mjs";
+ 
++export { DEFAULT_MAX_SERIAL_DEPTH, MAX_SERIAL_DEPTH_LIMIT };
+ export const MODULE_SLICE_PROPOSAL_SCHEMA = "pipeline.module-slice-proposal.v1";
+ export const MAX_MODULES = 64;
+ export const MAX_OWNED_PATHS = 32;
+ const MODULE_ID = /^[a-z][a-z0-9-]*$/u;
++const OVERLAP_REASON = "owned paths overlap";
++const CYCLE_REASON = "bundling made the slices depend on each other; the members of the cycle are bundled too";
+ 
+ const refuse = (code, reason, extra = {}) => ({ ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code, reason, ...extra });
+ 
+@@ -49,20 +63,6 @@ function validate(modules) {
+   return null;
+ }
+ 
+-/** Transitive reachability over `edges` (module id -> ids it depends on). */
+-function reaches(edges, from, to) {
+-  const seen = new Set();
+-  const stack = [from];
+-  while (stack.length > 0) {
+-    const current = stack.pop();
+-    for (const next of edges.get(current) ?? []) {
+-      if (next === to) return true;
+-      if (!seen.has(next)) { seen.add(next); stack.push(next); }
+-    }
+-  }
+-  return false;
+-}
+-
+ function findCycle(edges, ids) {
+   const state = new Map();
+   const visit = (id, path) => {
+@@ -78,9 +78,48 @@ function findCycle(edges, ids) {
+   return null;
+ }
+ 
++/**
++ * Groups the sorted module `ids` into bundles: connected components of the overlap relation, then (for a cycle that bundling created between
++ * two groups) the strongly connected components of the group graph merged as well. Returns `Map<module id, group key>` plus the keys of the
++ * groups that absorbed a cycle. The module graph is acyclic here (MSP-CYCLE was refused), so every cycle between groups is bundling's own.
++ */
++function bundleGroups(ids, byId, edges) {
++  const parent = new Map(ids.map((id) => [id, id]));
++  const find = (id) => { let root = id; while (parent.get(root) !== root) root = parent.get(root); parent.set(id, root); return root; };
++  const union = (a, b) => { const [ra, rb] = [find(a), find(b)]; if (ra !== rb) parent.set(ra < rb ? rb : ra, ra < rb ? ra : rb); };
++  for (let i = 0; i < ids.length; i += 1) {
++    for (let j = i + 1; j < ids.length; j += 1) if (scopesOverlap(byId.get(ids[i]).ownedPaths, byId.get(ids[j]).ownedPaths)) union(ids[i], ids[j]);
++  }
++  const cycleMerged = new Set();
++  const groupEdges = () => {
++    const graph = new Map();
++    for (const id of ids) {
++      for (const dependency of edges.get(id)) {
++        if (find(id) !== find(dependency)) graph.set(find(id), new Set([...(graph.get(find(id)) ?? []), find(dependency)]));
++      }
++    }
++    return graph;
++  };
++  const graph = groupEdges();
++  const reach = (from) => {
++    const seen = new Set();
++    const stack = [from];
++    while (stack.length > 0) for (const next of graph.get(stack.pop()) ?? []) if (!seen.has(next)) { seen.add(next); stack.push(next); }
++    return seen;
++  };
++  const roots = [...new Set(ids.map(find))];
++  const reachable = new Map(roots.map((root) => [root, reach(root)]));
++  for (const left of roots) {
++    for (const right of roots) {
++      if (left < right && reachable.get(left).has(right) && reachable.get(right).has(left)) { union(left, right); cycleMerged.add(left); cycleMerged.add(right); }
++    }
++  }
++  return { find, cycleMerged: new Set([...cycleMerged].map(find)) };
++}
++
+ /**
+  * @param {Array<{id: string, ownedPaths: string[], allowedDependencies?: string[]}>} modules
+- * @returns the proposal `{ok: true, waves, slices, serialized, addCommands}` or a refusal `{ok: false, code, reason}`; never throws
++ * @returns the proposal `{ok: true, serialDepth, criticalPath, waves, slices, bundled, serialized, warnings, addCommands}` or a refusal `{ok: false, code, reason}`; never throws
+  */
+ export function proposeSlicesFromModules(modules) {
+   try {
+@@ -92,40 +131,52 @@ export function proposeSlicesFromModules(modules) {
+     const cycle = findCycle(edges, ids);
+     if (cycle) return refuse("MSP-CYCLE", `the module dependencies form a cycle (${cycle.join(", ")}); a cycle cannot be ordered into waves`, { members: cycle });
+ 
+-    // Modules whose owned paths overlap must not be written at the same time: the later id waits for the earlier one,
+-    // unless the dependency edges already order the two.
+-    const serialized = [];
+-    for (let i = 0; i < ids.length; i += 1) {
+-      for (let j = i + 1; j < ids.length; j += 1) {
+-        const [first, second] = [ids[i], ids[j]];
+-        if (!scopesOverlap(byId.get(first).ownedPaths, byId.get(second).ownedPaths)) continue;
+-        if (reaches(edges, first, second) || reaches(edges, second, first)) continue;
+-        edges.get(second).add(first);
+-        serialized.push({ after: first, before: second, reason: "owned paths overlap" });
+-      }
+-    }
++    // Every connected group of modules that write the same paths is ONE slice (see the header); the slice is named after its first module.
++    const { find, cycleMerged } = bundleGroups(ids, byId, edges);
++    const members = new Map();
++    for (const id of ids) members.set(find(id), [...(members.get(find(id)) ?? []), id]);
++    const sliceId = (id) => `slice-${members.get(find(id))[0]}`;
++    const groupDependencies = new Map([...members].map(([key, list]) => [key, new Set(list.flatMap((id) => [...edges.get(id)]).filter((dependency) => find(dependency) !== key).map(find))]));
+ 
+     const wave = new Map();
+-    const waveOf = (id) => {
+-      if (wave.has(id)) return wave.get(id);
++    const waveOf = (key) => {
++      if (wave.has(key)) return wave.get(key);
+       let depth = 0;
+-      for (const dependency of edges.get(id)) depth = Math.max(depth, waveOf(dependency) + 1);
+-      wave.set(id, depth);
++      for (const dependency of groupDependencies.get(key)) depth = Math.max(depth, waveOf(dependency) + 1);
++      wave.set(key, depth);
+       return depth;
+     };
+-    ids.forEach(waveOf);
++    const keys = [...members.keys()];
++    keys.forEach(waveOf);
+ 
+-    const sliceId = (id) => `slice-${id}`;
+-    const slices = ids.map((id) => ({
+-      id: sliceId(id),
+-      moduleId: id,
+-      title: `Implement module ${id}`,
+-      writeScope: [...byId.get(id).ownedPaths],
+-      dependsOn: [...edges.get(id)].sort().map(sliceId),
+-      wave: wave.get(id),
+-    })).sort((a, b) => a.wave - b.wave || a.id.localeCompare(b.id));
++    // The queue refuses a title over 300 characters, so a large bundle names the first modules that fit and counts the rest.
++    const bundleTitle = (list) => {
++      const shown = [];
++      let used = 0;
++      for (const id of list) {
++        if (used + id.length + 2 > 200) break;
++        shown.push(id);
++        used += id.length + 2;
++      }
++      return `Implement modules ${shown.join(", ")}${shown.length < list.length ? ` and ${list.length - shown.length} more` : ""}`;
++    };
++    const slices = keys.map((key) => {
++      const list = members.get(key);
++      const bundle = list.length > 1;
++      return {
++        id: sliceId(list[0]),
++        moduleId: list[0],
++        title: bundle ? bundleTitle(list) : `Implement module ${list[0]}`,
++        writeScope: [...new Set(list.flatMap((id) => byId.get(id).ownedPaths))],
++        dependsOn: [...groupDependencies.get(key)].map((dependency) => sliceId(members.get(dependency)[0])).sort(),
++        wave: wave.get(key),
++        ...(bundle ? { bundledModules: [...list], bundleReason: cycleMerged.has(key) ? CYCLE_REASON : OVERLAP_REASON } : {}),
++      };
++    }).sort((a, b) => a.wave - b.wave || a.id.localeCompare(b.id));
++    const bundled = slices.filter((slice) => slice.bundledModules !== undefined).map((slice) => ({ slice: slice.id, modules: slice.bundledModules, reason: slice.bundleReason }));
+     const waves = [];
+     for (const slice of slices) (waves[slice.wave] ??= []).push(slice.id);
++    const { depth: serialDepth, criticalPath } = sliceSerialDepth(slices);
+     const addCommands = slices.map((slice) => ({
+       sliceId: slice.id,
+       argv: ["add", "--id", slice.id, "--title", slice.title,
+@@ -137,10 +188,10 @@ export function proposeSlicesFromModules(modules) {
+     for (const slice of slices) {
+       const surface = DEFAULT_SHARED_SURFACES.find((candidate) => scopesOverlap(slice.writeScope, [candidate]));
+       if (surface !== undefined) {
+-        warnings.push({ code: "MSP-SHARED-SURFACE", sliceId: slice.id, surface, message: `the queue refuses the write scope of ${slice.id}: it covers ${surface}, which only the Elephant writes; narrow the owned paths of module ${slice.moduleId} or keep that module out of the queue` });
++        warnings.push({ code: "MSP-SHARED-SURFACE", sliceId: slice.id, surface, message: `the queue refuses the write scope of ${slice.id}: it covers ${surface}, which only the Elephant writes; narrow the owned paths of module ${(slice.bundledModules ?? [slice.moduleId]).join(", ")} or keep that module out of the queue` });
+       }
+     }
+-    return { ok: true, schema: MODULE_SLICE_PROPOSAL_SCHEMA, modules: ids.length, waves, slices, serialized, warnings, addCommands };
++    return { ok: true, schema: MODULE_SLICE_PROPOSAL_SCHEMA, modules: ids.length, serialDepth, criticalPath, waves, slices, bundled, serialized: [], warnings, addCommands };
+   } catch (error) {
+     return refuse("MSP-INTERNAL", `the proposal failed (${error?.name ?? "error"})`);
+   }
+diff --git a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+index 6d60140db08d7f90c015d698e747211790dc4980..cfcb3fee751fe258e1ab31858fdd7924c31ac48b 100644
+--- a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
++++ b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import assert from "node:assert/strict";
+-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
++import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import test from "node:test";
+@@ -9,6 +9,7 @@ import { deliversModuleSlice, moduleDispatchScope, readPrdModules } from "./modu
+ import { MODULE_SLICE_PROPOSAL_SCHEMA, proposeSlicesFromModules } from "./module-slice-proposal.mjs";
+ import { run as runProposal } from "../scripts/module-slice-proposal.mjs";
+ import { runCli } from "../scripts/slice-queue.mjs";
++import * as proposalLib from "./module-slice-proposal.mjs";
+ import { scopesOverlap } from "./slice-queue.mjs";
+ 
+ const roots = [];
+@@ -35,19 +36,27 @@ test("MSP2: a long chain gets one wave per link and a diamond joins after both b
+   assert.deepEqual(diamond.waves, [["slice-base"], ["slice-left", "slice-right"], ["slice-top"]]);
+ });
+ 
+-test("MSP3: modules with overlapping owned paths are serialized, unless the dependencies already order them", () => {
++// C68 D17 (PO tile 2026-11-27): modules whose owned paths overlap are no longer chained one after the other, they are bundled into ONE
++// slice. MSP3 keeps its invariant (no slice of a wave writes a path another slice of that wave writes) and states it for every pair of
++// slices; only the mechanism it pinned (a `serialized` edge, a second wave) is replaced by the briefed bundle.
++test("MSP3: modules with overlapping owned paths are bundled into one slice, also when a dependency already orders them; no two slices write the same path", () => {
+   const overlapping = proposeSlicesFromModules([mod("a", ["src/**"]), mod("b", ["src/b/**"]), mod("c", ["docs/**"])]);
+   assert.equal(overlapping.ok, true);
+-  assert.deepEqual(overlapping.serialized, [{ after: "a", before: "b", reason: "owned paths overlap" }]);
+-  assert.deepEqual(overlapping.waves, [["slice-a", "slice-c"], ["slice-b"]]);
++  assert.deepEqual(overlapping.serialized, [], "nothing is serialized any more");
++  assert.deepEqual(overlapping.waves, [["slice-a", "slice-c"]]);
++  assert.deepEqual(overlapping.bundled, [{ slice: "slice-a", modules: ["a", "b"], reason: "owned paths overlap" }]);
++  const bundle = overlapping.slices.find((slice) => slice.id === "slice-a");
++  assert.deepEqual(bundle.bundledModules, ["a", "b"]);
++  assert.equal(bundle.moduleId, "a", "the lexicographically first module id names the bundle");
++  assert.deepEqual(bundle.writeScope, ["src/**", "src/b/**"]);
++  assert.equal(overlapping.slices.find((slice) => slice.id === "slice-c").bundledModules, undefined, "a slice of one module is not a bundle");
+   const ordered = proposeSlicesFromModules([mod("a", ["src/**"]), mod("b", ["src/b/**"], ["a"])]);
+-  assert.deepEqual(ordered.serialized, [], "an existing dependency already orders the pair");
+-  // No slice of one wave may write a path another slice of the same wave writes.
++  assert.deepEqual(ordered.serialized, []);
++  assert.deepEqual(ordered.slices.map((slice) => [slice.id, slice.dependsOn]), [["slice-a", []]], "the dependency inside the bundle is internal");
++  assert.deepEqual(ordered.bundled, [{ slice: "slice-a", modules: ["a", "b"], reason: "owned paths overlap" }]);
++  // No slice of one wave may write a path another slice of the same wave writes; with bundling this holds for every pair of slices.
+   for (const proposal of [overlapping, ordered]) {
+-    for (const wave of proposal.waves) {
+-      const members = proposal.slices.filter((slice) => wave.includes(slice.id));
+-      for (let i = 0; i < members.length; i += 1) for (let j = i + 1; j < members.length; j += 1) assert.equal(scopesOverlap(members[i].writeScope, members[j].writeScope), false);
+-    }
++    for (let i = 0; i < proposal.slices.length; i += 1) for (let j = i + 1; j < proposal.slices.length; j += 1) assert.equal(scopesOverlap(proposal.slices[i].writeScope, proposal.slices[j].writeScope), false);
+   }
+ });
+ 
+@@ -122,6 +131,151 @@ test("MSP6: the script reads the design of a PRD, proposes from its modules and
+   }
+ });
+ 
++// C68 D17: bundling, serial depth and the cap.
++test("MSP7: a bundle is one slice with the union of the owned paths and of the dependencies minus its own members; others depend on the bundle's slice", () => {
++  const proposal = proposeSlicesFromModules([
++    mod("x", ["src/x/**"], ["core"]), mod("y", ["src/x/y/**"], ["util", "x"]), mod("z", ["src/z/**"], ["y"]),
++    mod("core", ["src/core/**"]), mod("util", ["src/util/**"]), mod("w", ["src/x/w.mjs", "docs/w/**"]),
++  ]);
++  assert.equal(proposal.ok, true, JSON.stringify(proposal));
++  assert.deepEqual(proposal.bundled, [{ slice: "slice-w", modules: ["w", "x", "y"], reason: "owned paths overlap" }], "w, x and y are connected through the overlap relation; the first id names the bundle");
++  const bundle = proposal.slices.find((slice) => slice.id === "slice-w");
++  assert.deepEqual(bundle.bundledModules, ["w", "x", "y"]);
++  assert.deepEqual(bundle.writeScope, ["src/x/w.mjs", "docs/w/**", "src/x/**", "src/x/y/**"], "the union in module-id order, every path once");
++  assert.deepEqual(bundle.dependsOn, ["slice-core", "slice-util"], "the union of the dependencies minus the bundle's own members (y depends on x)");
++  assert.deepEqual(proposal.slices.find((slice) => slice.id === "slice-z").dependsOn, ["slice-w"], "a dependency on any member is a dependency on the bundle's slice");
++  assert.deepEqual(proposal.waves, [["slice-core", "slice-util"], ["slice-w"], ["slice-z"]]);
++  assert.equal(proposal.serialDepth, 3);
++  // The bundle's `add` command carries the union and the dependencies; z's depends on the bundle.
++  const add = proposal.addCommands.find((command) => command.sliceId === "slice-w").argv;
++  assert.deepEqual(add.filter((_, index) => add[index - 1] === "--write-scope"), bundle.writeScope);
++  assert.ok(add.includes("slice-core,slice-util"));
++});
++
++test("MSP8: bundling that creates a dependency cycle between slices merges the members of the cycle too, and says so; a cycle already in the declared dependencies is still MSP-CYCLE", () => {
++  const proposal = proposeSlicesFromModules([mod("a1", ["src/a/**"], ["b1"]), mod("a2", ["src/a/x/**"]), mod("b1", ["src/b/**"]), mod("b2", ["src/b/y/**"], ["a2"]), mod("c", ["src/c/**"], ["a1"])]);
++  assert.equal(proposal.ok, true, JSON.stringify(proposal));
++  assert.equal(proposal.slices.length, 2, "a1, a2, b1, b2 are one slice; c follows it");
++  assert.deepEqual(proposal.bundled.map((entry) => [entry.slice, entry.modules]), [["slice-a1", ["a1", "a2", "b1", "b2"]]]);
++  assert.match(proposal.bundled[0].reason, /cycle/u, "the merge for a cycle is named");
++  assert.deepEqual(proposal.slices.find((slice) => slice.id === "slice-c").dependsOn, ["slice-a1"]);
++  assert.equal(proposal.serialDepth, 2);
++  const declared = proposeSlicesFromModules([mod("a", ["src/a/**"], ["b"]), mod("b", ["src/a/b/**"], ["a"])]);
++  assert.equal(declared.code, "MSP-CYCLE", "bundling does not hide a cycle the design already declares");
++});
++
++test("MSP9: the proposal reports serialDepth (the number of waves) and criticalPath (one longest chain of slice ids, deterministic), and its cap constant is 3", () => {
++  assert.equal(proposalLib.DEFAULT_MAX_SERIAL_DEPTH, 3);
++  assert.equal(proposalLib.MAX_SERIAL_DEPTH_LIMIT, 16);
++  const independent = proposeSlicesFromModules([mod("a", ["src/a/**"]), mod("b", ["src/b/**"])]);
++  assert.equal(independent.serialDepth, 1);
++  assert.deepEqual(independent.criticalPath, ["slice-a"]);
++  const chain = proposeSlicesFromModules([mod("c", ["src/c/**"], ["b"]), mod("b", ["src/b/**"], ["a"]), mod("a", ["src/a/**"])]);
++  assert.equal(chain.serialDepth, chain.waves.length);
++  assert.deepEqual(chain.criticalPath, ["slice-a", "slice-b", "slice-c"]);
++  const diamond = proposeSlicesFromModules([mod("top", ["src/top/**"], ["left", "right"]), mod("left", ["src/left/**"], ["base"]), mod("right", ["src/right/**"], ["base"]), mod("base", ["src/base/**"])]);
++  assert.equal(diamond.serialDepth, 3);
++  assert.deepEqual(diamond.criticalPath, ["slice-base", "slice-left", "slice-top"]);
++  assert.deepEqual(Object.keys(diamond).slice(-1), ["addCommands"], "the depth fields are printed before the add commands");
++  assert.ok(Object.keys(diamond).indexOf("serialDepth") < Object.keys(diamond).indexOf("addCommands"));
++});
++
++function designPrd(dir, modules) {
++  const design = {
++    schema: "pipeline.architecture-design.v1", repositoryKind: "greenfield",
++    disposition: { decision: "approved-scoped", scope: ["specs/", "src/", "tests/", "architecture/"], rationale: "fixture" },
++    modules: modules.map(({ id, dependencies = [], ownedPaths }) => ({
++      id, responsibility: `the ${id} module`, nonResponsibilities: [], ownedPaths: ownedPaths ?? [`src/${id}/**`], publicContracts: [`src/${id}/index.mjs`],
++      allowedDependencies: dependencies, authorityEffects: [], verificationEntryPoints: [`tests/${id}.test.mjs`], adrReferences: [],
++    })),
++    implementationSurface: modules.map(({ id }) => `src/${id}/index.mjs`),
++    fitnessModel: { schema: "pipeline.fitness-model.v1", profileId: "fixture", revision: 1, allowedBoundaryCrossings: [], antiFragmentationPolicy: { minimumModuleFiles: 1 } },
++  };
++  mkdirSync(join(dir, "specs"), { recursive: true });
++  writeFileSync(join(dir, "specs", "prd.md"), `# PRD\n\n\`\`\`pipeline-architecture-design\n${JSON.stringify(design, null, 2)}\n\`\`\`\n`);
++}
++const CHAIN4 = [{ id: "m1" }, { id: "m2", dependencies: ["m1"] }, { id: "m3", dependencies: ["m2"] }, { id: "m4", dependencies: ["m3"] }];
++
++test("MSP10: the script refuses a plan deeper than the cap with MSP-SERIAL-DEPTH-EXCEEDED (exit 3, the chain, bundling first, then the flag, no add commands); --max-serial-depth raises it", () => {
++  const dir = tempDir();
++  designPrd(dir, CHAIN4.slice(0, 3));
++  const fine = runProposal(["--prd", "specs/prd.md", "--root", dir]);
++  assert.equal(fine.exit, 0, JSON.stringify(fine.output));
++  assert.equal(fine.output.serialDepth, 3);
++  assert.deepEqual(fine.output.criticalPath, ["slice-m1", "slice-m2", "slice-m3"]);
++  designPrd(dir, CHAIN4);
++  const refused = runProposal(["--prd", "specs/prd.md", "--root", dir]);
++  assert.equal(refused.exit, 3, JSON.stringify(refused.output));
++  assert.equal(refused.output.ok, false);
++  assert.equal(refused.output.code, "MSP-SERIAL-DEPTH-EXCEEDED");
++  assert.equal(refused.output.addCommands, undefined, "no add commands on that refusal");
++  assert.deepEqual(refused.output.criticalPath, ["slice-m1", "slice-m2", "slice-m3", "slice-m4"]);
++  assert.equal(refused.output.serialDepth, 4);
++  const text = JSON.stringify(refused.output);
++  assert.match(text, /slice-m1 -> slice-m2 -> slice-m3 -> slice-m4/u);
++  assert.ok(text.search(/bundl/iu) !== -1 && text.search(/bundl/iu) < text.indexOf("--max-serial-depth"), "bundling is the first repair, the flag the second");
++  assert.match(text, /provider-before-consumer/u);
++  const raised = runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "4", "--root", dir]);
++  assert.equal(raised.exit, 0, JSON.stringify(raised.output));
++  assert.equal(raised.output.serialDepth, 4);
++  assert.equal(raised.output.addCommands.length, 4);
++  assert.equal(runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "16", "--root", dir]).exit, 0);
++  for (const bad of [["--max-serial-depth", "0"], ["--max-serial-depth", "17"], ["--max-serial-depth", "x"], ["--max-serial-depth", "2.5"], ["--max-serial-depth"], ["--max-serial-depth", "4", "--max-serial-depth", "4"]]) {
++    const usage = runProposal(["--prd", "specs/prd.md", "--root", dir, ...bad]);
++    assert.equal(usage.exit, 2, JSON.stringify(bad));
++    assert.equal(usage.output.code, "MSP-USAGE");
++  }
++  // bundling is the repair the refusal names: the same four modules with overlapping paths are one slice and pass the default cap
++  designPrd(dir, CHAIN4.map((entry) => ({ ...entry, ownedPaths: [`src/${entry.id}/**`, "src/shared/**"] })));
++  const bundled = runProposal(["--prd", "specs/prd.md", "--root", dir]);
++  assert.equal(bundled.exit, 0, JSON.stringify(bundled.output));
++  assert.equal(bundled.output.serialDepth, 1);
++  assert.deepEqual(bundled.output.bundled.map((entry) => entry.modules), [["m1", "m2", "m3", "m4"]]);
++});
++
++test("MSP11: the add commands of a bundle build a queue the library accepts without SQ-OVERLAP; the proposal itself never refuses on depth (library callers stay unaffected)", () => {
++  const proposal = proposeSlicesFromModules([mod("a", ["src/a/**"]), mod("b", ["src/a/b/**"], ["core"]), mod("core", ["src/core/**"]), mod("top", ["src/top/**"], ["a"])]);
++  assert.equal(proposal.ok, true, JSON.stringify(proposal));
++  const queue = join(tempDir(), "slice-queue.json");
++  let first = true;
++  for (const { argv } of proposal.addCommands) {
++    const result = runCli([...argv, "--queue", queue, ...(first ? ["--init-feature", "demo"] : [])]);
++    assert.equal(result.exit, 0, JSON.stringify(result.output));
++    first = false;
++  }
++  assert.equal(runCli(["validate", "--queue", queue]).exit, 0);
++  const deep = proposeSlicesFromModules(CHAIN4.map(({ id, dependencies = [] }) => mod(id, [`src/${id}/**`], dependencies)).concat(mod("m5", ["src/m5/**"], ["m4"])));
++  assert.equal(deep.ok, true, "the library answers with the depth; only the script refuses");
++  assert.equal(deep.serialDepth, 5);
++  const scope = moduleDispatchScope({ modules: CHAIN4.map(({ id, dependencies = [] }) => mod(id, [`src/${id}/**`], dependencies)).concat(mod("m5", ["src/m5/**"], ["m4"])), moduleId: "m1", integratedSliceIds: [] });
++  assert.equal(scope.ok, true, "a briefing build never refuses on serial depth");
++  // A catch-all bundle of many long module ids still prints an add command the queue accepts (the queue refuses a title over 300 characters).
++  const many = Array.from({ length: 24 }, (_, index) => mod(`module-with-a-long-name-${String(index).padStart(2, "0")}`, [`src/m${index}/**`, "src/shared/**"]));
++  const large = proposeSlicesFromModules(many);
++  assert.equal(large.ok, true, JSON.stringify(large));
++  assert.equal(large.slices.length, 1);
++  assert.equal(large.slices[0].bundledModules.length, 24);
++  assert.ok(large.slices[0].title.length <= 300 && /and \d+ more$/u.test(large.slices[0].title), large.slices[0].title);
++  const largeQueue = join(tempDir(), "slice-queue.json");
++  const added = runCli([...large.addCommands[0].argv, "--queue", largeQueue, "--init-feature", "demo"]);
++  assert.equal(added.exit, 0, JSON.stringify(added.output));
++  const bundle = [mod("a", ["src/a/**"]), mod("b", ["src/a/b/**"])];
++  const derived = moduleDispatchScope({ modules: bundle, moduleId: "a", integratedSliceIds: [] });
++  assert.equal(derived.ok, true, JSON.stringify(derived));
++  assert.deepEqual(derived.writeScope, proposeSlicesFromModules(bundle).slices[0].writeScope, "the first member of a bundle derives the bundle's union scope");
++});
++
++test("MSP12: the three guidance references say that slices writing the same file are one slice, name serialDepth, the cap of 3 and --max-serial-depth", () => {
++  for (const name of ["happy-path.md", "design-course.md", "implementation-continuation.md"]) {
++    const text = readFileSync(join(import.meta.dirname, "..", "skills", "pipeline-start", "references", name), "utf8").replace(/\s+/gu, " ");
++    assert.match(text, /same file are one (?:slice|module)/u, name);
++    assert.match(text, /serialDepth/u, name);
++    assert.match(text, /cap is 3/u, name);
++    assert.match(text, /--max-serial-depth <n>/u, name);
++    assert.match(text, /provider-before-consumer/u, name);
++  }
++});
++
+ // M1.4 enforcement (candidate 19): the briefing tool derives a dispatch's write scope from the same cut and refuses a scope that crosses it.
+ const SCOPE_MODULES = [mod("core", ["src/core/**"]), mod("api", ["src/api/**"], ["core"]), mod("docs", ["docs/guide/**"])];
+ 
+diff --git a/plugins/pipeline-core/lib/slice-queue-support.mjs b/plugins/pipeline-core/lib/slice-queue-support.mjs
+index c0091096b9754d696956a073829514a8883c9afd..294ba3f2043898ad2b43510f0c11bb9be4869209 100644
+--- a/plugins/pipeline-core/lib/slice-queue-support.mjs
++++ b/plugins/pipeline-core/lib/slice-queue-support.mjs
+@@ -53,6 +53,48 @@ export function validRedProof(value) {
+ 
+ export const DEFAULT_MAX_ATTEMPTS = 2;
+ 
++/** C68 D17: the serial depth a slice plan may reach before a human or the Elephant must say so (`add --max-serial-depth <n>` raises it, 1 to the limit). */
++export const DEFAULT_MAX_SERIAL_DEPTH = 3;
++export const MAX_SERIAL_DEPTH_LIMIT = 16;
++
++/**
++ * C68 D17: the serial depth of a slice plan = the longest `dependsOn` chain over the non-terminal slices, counted in slices, and one such chain
++ * (`criticalPath`, root first). Among equally long chains the lexicographically first list of ids wins (the planner's tie-break), so the answer
++ * is deterministic. `slices` are `{ id, dependsOn?, terminal? }`; a terminal slice is neither counted nor a link, an unknown dependency is ignored
++ * and a cycle (the validator's SQ-DEP-CYCLE error) only has to terminate. Pure.
++ */
++export function sliceSerialDepth(slices) {
++  const live = new Map(slices.filter((entry) => entry.terminal !== true).map((entry) => [entry.id, entry]));
++  const earlier = (left, right) => {
++    for (let index = 0; index < Math.min(left.length, right.length); index += 1) if (left[index] !== right[index]) return left[index] < right[index];
++    return false;
++  };
++  const better = (candidate, best) => candidate.length > best.length || (candidate.length === best.length && earlier(candidate, best));
++  const memo = new Map();
++  const visiting = new Set();
++  const chainTo = (id) => {
++    if (memo.has(id)) return memo.get(id);
++    if (visiting.has(id)) return [];
++    visiting.add(id);
++    let best = [];
++    for (const dependency of live.get(id).dependsOn ?? []) {
++      if (!live.has(dependency)) continue;
++      const candidate = chainTo(dependency);
++      if (better(candidate, best)) best = candidate;
++    }
++    visiting.delete(id);
++    const chain = [...best, id];
++    memo.set(id, chain);
++    return chain;
++  };
++  let criticalPath = [];
++  for (const id of [...live.keys()].sort()) {
++    const chain = chainTo(id);
++    if (better(chain, criticalPath)) criticalPath = chain;
++  }
++  return { depth: criticalPath.length, criticalPath };
++}
++
+ /** Same value as fanout-ledger.mjs `DEFAULT_STALE_AFTER_MINUTES` (pinned by a test). */
+ export const DEFAULT_STALE_AFTER_MINUTES = 20;
+ 
+diff --git a/plugins/pipeline-core/lib/slice-queue.mjs b/plugins/pipeline-core/lib/slice-queue.mjs
+index b01eda862f1aae445b90724e1f2f3787488f6769..77da10d566a8e8eb174cbf0c5af7b38a8a0e957f 100644
+--- a/plugins/pipeline-core/lib/slice-queue.mjs
++++ b/plugins/pipeline-core/lib/slice-queue.mjs
+@@ -4,9 +4,9 @@ import { readFileSync, statSync } from "node:fs";
+ import { readGovernedItemIntegrationReadiness } from "./native-goldfish-host-state.mjs";
+ import { validateItemDeliveryBriefing } from "./native-goldfish-host-return.mjs";
+ import { isSafeTaskId, isTerminalOutcome } from "./dispatch-record.mjs";
+-import { CANCEL_CLASSES, COMMIT_MODES, CONTROL_CHARS, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_KEYS, DEFAULT_MAX_ATTEMPTS, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, FEATURE, GLOB_CHARS, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ISO_UTC, ITEM_QUEUE_SCHEMA, LIMIT_KEYS, LOAD_CLASSES, MAX_QUEUE_BYTES, MAX_SCOPE_LENGTH, MINUTE_MS, SLICE_KEYS, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, TEST_LOOKING, TOP_KEYS, UNCLASSIFIED_CANCEL, bracketsClosed, checkCancelClass, classEnd, expandBraces, foldsCase, isLine, isObject, isSliceId, parseTime, resolveNow, toIdList, validRedProof } from "./slice-queue-support.mjs";
++import { CANCEL_CLASSES, COMMIT_MODES, CONTROL_CHARS, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_KEYS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, FEATURE, GLOB_CHARS, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ISO_UTC, ITEM_QUEUE_SCHEMA, LIMIT_KEYS, LOAD_CLASSES, MAX_QUEUE_BYTES, MAX_SCOPE_LENGTH, MINUTE_MS, SLICE_KEYS, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, TEST_LOOKING, TOP_KEYS, UNCLASSIFIED_CANCEL, bracketsClosed, checkCancelClass, classEnd, expandBraces, foldsCase, isLine, isObject, isSliceId, parseTime, resolveNow, toIdList, validRedProof, sliceSerialDepth } from "./slice-queue-support.mjs";
+ 
+-export { CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMIT_MODES, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_MAX_ATTEMPTS, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ITEM_QUEUE_SCHEMA, LOAD_CLASSES, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, UNCLASSIFIED_CANCEL, checkCancelClass, validRedProof } from "./slice-queue-support.mjs";
++export { CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMIT_MODES, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ITEM_QUEUE_SCHEMA, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, UNCLASSIFIED_CANCEL, checkCancelClass, sliceSerialDepth, validRedProof } from "./slice-queue-support.mjs";
+ 
+ function normalizeAlternative(alt) {
+   if (alt.trim() === "") return { error: "scope has an empty alternative" };
+@@ -297,7 +297,7 @@ export function protectedFlag(slice, options = {}) {
+ 
+ /**
+  * Validates a parsed queue (design 3.5). Options: `platform`, `terminalIds`,
+- * `protectedPatterns`, `protectedPaths`, `sharedSurfaces`, `criticalPathPatterns`.
++ * `protectedPatterns`, `protectedPaths`, `sharedSurfaces`, `criticalPathPatterns`, `maxSerialDepth` (the SQ-SERIAL-DEPTH warning threshold, default 3).
+  * Returns `{ ok, errors, warnings, queue }`; `queue` is the normalized form when `ok`.
+  * Every error/warning is `{ code, message, sliceId?, slices?, ... }`.
+  */
+@@ -566,7 +566,7 @@ export function validateSliceQueue(input, options = {}) {
+   for (const [a, b] of unorderedPairs(active)) {
+     const hit = findOverlap(a.compiled, b.compiled);
+     if (hit !== null) {
+-      err("SQ-OVERLAP", `un-ordered slices ${a.id} and ${b.id} overlap (${hit.left} / ${hit.right}); order them with dependsOn or split the scope`, { slices: [a.id, b.id], scopes: [hit.left, hit.right] });
++      err("SQ-OVERLAP", `un-ordered slices ${a.id} and ${b.id} overlap (${hit.left} / ${hit.right}); bundle them into one slice (they write the same file), or order them with dependsOn when one really has to follow the other`, { slices: [a.id, b.id], scopes: [hit.left, hit.right] });
+     } else if (!foldsCase(platform)) {
+       const folded = findOverlap(a.compiledFolded, b.compiledFolded);
+       if (folded !== null) warn("SQ-WARN-CASEFOLD", `slices ${a.id} and ${b.id} are disjoint here but collide where paths fold case (${folded.left} / ${folded.right})`, { slices: [a.id, b.id], scopes: [folded.left, folded.right] });
+@@ -598,7 +598,7 @@ export function validateSliceQueue(input, options = {}) {
+     entry.protectedMatches = flag.matches;
+   }
+   for (const [a, b] of unorderedPairs(active.filter((entry) => entry.protected))) {
+-    err("SQ-PROTECTED", `protected slices ${a.id} and ${b.id} are un-ordered; bundle them into one package or sequence them with dependsOn`, { slices: [a.id, b.id] });
++    err("SQ-PROTECTED", `protected slices ${a.id} and ${b.id} are un-ordered; bundle them into one slice, or sequence them with dependsOn`, { slices: [a.id, b.id] });
+   }
+   // ---- SQ-COMMIT
+   for (const [a, b] of unorderedPairs(active.filter((entry) => entry.commitMode === "self-commit"))) {
+@@ -623,6 +623,12 @@ export function validateSliceQueue(input, options = {}) {
+       err("SQ-TIER", `slice ${entry.id} touches ${touched.canonical} (hook/guard/security/architecture) and needs a critic follow-up slice that depends on it`, { sliceId: entry.id, scope: touched.canonical });
+     }
+   }
++  // ---- SQ-SERIAL-DEPTH (C68 D17): a WARNING only, so no live queue strands; `slice-queue.mjs add` is the one place that refuses a deeper queue
++  const serialCap = Number.isSafeInteger(options.maxSerialDepth) && options.maxSerialDepth >= 1 ? options.maxSerialDepth : DEFAULT_MAX_SERIAL_DEPTH;
++  const serial = sliceSerialDepth(entries);
++  if (serial.depth > serialCap) {
++    warn("SQ-SERIAL-DEPTH", `the queue runs ${serial.depth} slices one after the other (cap ${serialCap}): ${serial.criticalPath.join(" -> ")}; repair: bundle slices of this chain that write the same file into one slice, or, when the chain is a real provider-before-consumer order, raise the cap with add --max-serial-depth <n>`, { serialDepth: serial.depth, maxSerialDepth: serialCap, criticalPath: serial.criticalPath });
++  }
+   // ---- warnings (non-terminal slices only)
+   for (const entry of active) {
+     if (entry.estimatedToolCalls !== null && entry.estimatedToolCalls > 40) warn("SQ-WARN-TOOLCALLS", `slice ${entry.id} estimates ${entry.estimatedToolCalls} tool calls (> 40, near the ~50-call cliff)`, { sliceId: entry.id });
+diff --git a/plugins/pipeline-core/lib/slice-queue.test.mjs b/plugins/pipeline-core/lib/slice-queue.test.mjs
+index 0d836e0012aad70652706c27ec2a0f02ffcc49cf..f7a756a18e440a5af1e922661f1584a2e3484a0e 100644
+--- a/plugins/pipeline-core/lib/slice-queue.test.mjs
++++ b/plugins/pipeline-core/lib/slice-queue.test.mjs
+@@ -22,6 +22,7 @@ import {
+   scopesOverlap,
+   validateSliceQueue,
+ } from "./slice-queue.mjs";
++import * as queueLib from "./slice-queue.mjs";
+ import { registerTestCaseCompletion } from "./test-case-completion.mjs";
+ 
+ const NOW = Date.parse("2026-10-05T12:00:00.000Z");
+@@ -751,7 +752,58 @@ check("D75 cancel class: readyAndLive reports the class of a cancelled slice, `u
+   assert.equal(result.counts.cancelled, 2);
+ });
+ 
+-assert.equal(cases.length, 40,"the complete slice-queue corpus must be registered before execution begins");
++// C68 D17: the serial depth of a queue is the longest dependsOn chain over non-terminal slices; the library only WARNS about it
++// (SQ-SERIAL-DEPTH), the `add` verb of the CLI is the one place that refuses.
++const chain = (...ids) => ids.map((id, index) => slice(id, [`lib/${id.toLowerCase()}.mjs`], index === 0 ? {} : { dependsOn: [ids[index - 1]] }));
++check("SQ-SERIAL-DEPTH: a chain over the cap is a WARNING naming the chain and never an error; the cap, terminal slices and an option decide", () => {
++  assert.equal(queueLib.DEFAULT_MAX_SERIAL_DEPTH, 3);
++  const three = validate(chain("A", "B", "C"));
++  assert.equal(three.ok, true);
++  assert.equal(codes(three.warnings).includes("SQ-SERIAL-DEPTH"), false, "depth 3 is at the cap");
++  const four = validate(chain("A", "B", "C", "D"));
++  assert.equal(four.ok, true, JSON.stringify(four.errors));
++  const warning = four.warnings.find((entry) => entry.code === "SQ-SERIAL-DEPTH");
++  assert.ok(warning, JSON.stringify(four.warnings));
++  assert.equal(warning.serialDepth, 4);
++  assert.deepEqual(warning.criticalPath, ["A", "B", "C", "D"]);
++  assert.match(warning.message, /A -> B -> C -> D/u);
++  assert.match(warning.message, /bundl/iu, "the first repair is bundling slices that share a file");
++  assert.equal(codes(validate(chain("A", "B", "C", "D"), {}, { ...LINUX, maxSerialDepth: 4 }).warnings).includes("SQ-SERIAL-DEPTH"), false, "an explicit cap raises the threshold");
++  const terminal = validateSliceQueue(queue(chain("A", "B", "C", "D")), { ...LINUX, terminalIds: ["A"] });
++  assert.equal(codes(terminal.warnings).includes("SQ-SERIAL-DEPTH"), false, "a done slice no longer counts");
++  const cancelled = validate([slice("A", ["lib/a.mjs"], { state: "cancelled", holdReason: "x", cancelClass: "superseded" }), ...chain("B", "C", "D"), slice("E", ["lib/e.mjs"], { dependsOn: ["D"] })]);
++  assert.equal(cancelled.ok, true, JSON.stringify(cancelled.errors));
++  assert.equal(cancelled.warnings.find((entry) => entry.code === "SQ-SERIAL-DEPTH")?.serialDepth, 4);
++  // a queue read by readyAndLive carries the same warning and stays usable
++  const read = readyAndLive({ queue: queue(chain("A", "B", "C", "D")), now: NOW }, LINUX);
++  assert.equal(read.valid, true);
++  assert.equal(codes(read.warnings).includes("SQ-SERIAL-DEPTH"), true);
++});
++
++check("sliceSerialDepth: longest chain in slices, deterministic tie-break, terminal slices skipped, a cycle or unknown dependency never loops or throws", () => {
++  const depth = queueLib.sliceSerialDepth;
++  assert.deepEqual(depth([]), { depth: 0, criticalPath: [] });
++  assert.deepEqual(depth([{ id: "a", dependsOn: [] }, { id: "b", dependsOn: [] }]), { depth: 1, criticalPath: ["a"] });
++  const diamond = [{ id: "top", dependsOn: ["right", "left"] }, { id: "left", dependsOn: ["base"] }, { id: "right", dependsOn: ["base"] }, { id: "base", dependsOn: [] }];
++  assert.deepEqual(depth(diamond), { depth: 3, criticalPath: ["base", "left", "top"] }, "two equal chains: the lexicographically first one");
++  assert.deepEqual(depth([{ id: "a", dependsOn: [] }, { id: "b", dependsOn: ["a"], terminal: true }, { id: "c", dependsOn: ["b"] }]), { depth: 1, criticalPath: ["a"] }, "a terminal slice is neither counted nor a link");
++  assert.equal(depth([{ id: "a", dependsOn: ["b"] }, { id: "b", dependsOn: ["a"] }]).depth >= 1, true, "a cycle is the validator's error; the helper only has to terminate");
++  assert.equal(depth([{ id: "a", dependsOn: ["ghost"] }]).depth, 1);
++});
++
++check("SQ-OVERLAP and SQ-PROTECTED name bundling into one slice as the first repair and dependsOn as the second, codes unchanged", () => {
++  const overlap = validate([slice("A", ["lib/x.mjs"]), slice("B", ["lib/x.mjs"])]);
++  const hit = overlap.errors.find((entry) => entry.code === "SQ-OVERLAP");
++  assert.ok(hit, JSON.stringify(overlap.errors));
++  assert.match(hit.message, /un-ordered slices A and B overlap/u);
++  assert.ok(hit.message.search(/bundl/iu) !== -1 && hit.message.search(/bundl/iu) < hit.message.indexOf("dependsOn"), hit.message);
++  const guarded = validateSliceQueue(queue([slice("P", ["harness/verify-suites.json"]), slice("Q", ["templates/prompts/agent-obligations.md"])]), { ...LINUX, protectedPatterns: ["harness/verify-suites\\.json$", "templates/prompts/agent-obligations\\.md$"] });
++  const protectedHit = guarded.errors.find((entry) => entry.code === "SQ-PROTECTED");
++  assert.ok(protectedHit, JSON.stringify(guarded.errors));
++  assert.ok(protectedHit.message.search(/bundl/iu) !== -1 && protectedHit.message.search(/bundl/iu) < protectedHit.message.indexOf("dependsOn"), protectedHit.message);
++});
++
++assert.equal(cases.length, 43,"the complete slice-queue corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/design-size-budget.mjs b/plugins/pipeline-core/scripts/design-size-budget.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bd966084bd1887ae6fdfffd9bf4819308f602e37
+--- /dev/null
++++ b/plugins/pipeline-core/scripts/design-size-budget.mjs
+@@ -0,0 +1,52 @@
++#!/usr/bin/env node
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C68 D18 (AC-191): the design size budget, read-only and advisory (lib/design-size-budget.mjs holds the formula and the provisional constants).
++ *
++ * Usage:
++ *   node design-size-budget.mjs --profile <feature|epic> --modules <n> --criteria <n> [--adrs <n>]
++ *       prints the word budget before any document exists (write the PRD and Spec to it);
++ *   node design-size-budget.mjs --root <dir> --prd <path> --spec <path> [--adr <path> ...] [--profile <feature|epic>]
++ *       measures the documents against the budget their own module and criterion counts give (profile defaults to feature).
++ * Output: one JSON line, schema pipeline.design-size-budget.v1. Exit 0 for every advisory result (over budget and "not measured" included), 2 for a usage error.
++ * Writes nothing and never refuses: the budget is a size to write to, not a gate.
++ */
++import { resolve } from "node:path";
++import { fileURLToPath } from "node:url";
++
++import { DESIGN_SIZE_BUDGET_SCHEMA, designSizeBudget, measureDesignSize } from "../lib/design-size-budget.mjs";
++
++const usage = (message) => ({ exitCode: 2, report: { schema: DESIGN_SIZE_BUDGET_SCHEMA, ok: false, code: "DSB-USAGE", message } });
++const COUNT = /^(?:0|[1-9][0-9]{0,6})$/u;
++
++export function runDesignSizeBudget(argv = process.argv.slice(2)) {
++  const single = new Map(), adrPaths = [];
++  const allowed = new Set(["--root", "--prd", "--spec", "--adr", "--profile", "--modules", "--criteria", "--adrs"]);
++  for (let index = 0; index < argv.length; index += 2) {
++    const key = argv[index], value = argv[index + 1];
++    if (!allowed.has(key) || typeof value !== "string" || value === "" || value.startsWith("--")) return usage("expected --flag <value> pairs: --root --prd --spec --adr --profile --modules --criteria --adrs");
++    if (key === "--adr") adrPaths.push(value);
++    else if (single.has(key)) return usage(`${key} given twice`);
++    else single.set(key, value);
++  }
++  const measuring = single.has("--prd") || single.has("--spec") || adrPaths.length > 0;
++  if (measuring) {
++    if (!single.has("--prd") || !single.has("--spec") || single.has("--modules") || single.has("--criteria") || single.has("--adrs")) return usage("measure: --root <dir> --prd <path> --spec <path> [--adr <path> ...] [--profile <feature|epic>]");
++    const profile = single.get("--profile") ?? "feature";
++    if (!["feature", "epic"].includes(profile)) return usage("--profile must be feature or epic");
++    return { exitCode: 0, report: measureDesignSize({ root: resolve(single.get("--root") ?? process.cwd()), prdPath: single.get("--prd"), specPath: single.get("--spec"), adrPaths, profile }) };
++  }
++  const counts = ["--modules", "--criteria", "--adrs"].map((key) => single.get(key) ?? (key === "--adrs" ? "0" : undefined));
++  if (single.has("--root") || !single.has("--profile") || counts.some((value) => value === undefined || !COUNT.test(value))) return usage("budget: --profile <feature|epic> --modules <n> --criteria <n> [--adrs <n>] (counts are whole numbers)");
++  try {
++    const [modules, criteria, adrs] = counts.map(Number);
++    const budget = designSizeBudget({ profile: single.get("--profile"), modules, criteria, adrs });
++    return { exitCode: 0, report: { schema: DESIGN_SIZE_BUDGET_SCHEMA, ok: true, inputs: { profile: budget.profile, modules, criteria, adrs }, budget: { prd: budget.prd, spec: budget.spec, adr: budget.adr } } };
++  } catch { return usage("--profile must be feature or epic"); }
++}
++
++if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
++  const result = runDesignSizeBudget();
++  process.stdout.write(`${JSON.stringify(result.report)}\n`);
++  process.exitCode = result.exitCode;
++}
+diff --git a/plugins/pipeline-core/scripts/module-slice-proposal.mjs b/plugins/pipeline-core/scripts/module-slice-proposal.mjs
+index 260f562a24714acc3f321d3067fee088b7110272..de62451b409edd381ea15dec96f5dd66de2c70c2 100644
+--- a/plugins/pipeline-core/scripts/module-slice-proposal.mjs
++++ b/plugins/pipeline-core/scripts/module-slice-proposal.mjs
+@@ -3,21 +3,26 @@
+ /**
+  * Slices follow modules (candidate 19, M1.4): print the slice-queue proposal for the modules of an approved architecture design.
+  *
+- *   module-slice-proposal.mjs --prd <repository-relative PRD path> [--root <dir>]
++ *   module-slice-proposal.mjs --prd <repository-relative PRD path> [--root <dir>] [--max-serial-depth <1-16>]
+  *
+  * Read-only: it parses the `pipeline-architecture-design` block of the PRD with the same parser the design approval uses, cuts one
+- * slice per module (lib/module-slice-proposal.mjs) and prints ONE JSON document. It never writes a queue and never dispatches.
++ * slice per module (modules that write the same path are bundled into one slice; lib/module-slice-proposal.mjs) and prints ONE JSON
++ * document: `serialDepth` and `criticalPath` first, then the waves, slices and `addCommands`. It never writes a queue and never dispatches.
+  * Run the printed `addCommands` as `slice-queue.mjs <argv> --queue <path>` (the first with `--init-feature <feature>` when the queue
+  * does not exist yet); the queue library validates every add. Exit 0 proposal, 2 usage, 3 design or proposal refused.
++ *
++ * C68 D17: a plan deeper than the cap (3 by default) is refused with exit 3 and MSP-SERIAL-DEPTH-EXCEEDED, names the chain and prints no
++ * add commands; the repair is first bundling modules of the chain in the PRD design block, second `--max-serial-depth <n>` for a real
++ * provider-before-consumer order.
+  */
+ import { resolve } from "node:path";
+ 
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { readPrdModules } from "../lib/module-dispatch-scope.mjs";
+-import { MODULE_SLICE_PROPOSAL_SCHEMA, proposeSlicesFromModules } from "../lib/module-slice-proposal.mjs";
++import { DEFAULT_MAX_SERIAL_DEPTH, MAX_SERIAL_DEPTH_LIMIT, MODULE_SLICE_PROPOSAL_SCHEMA, proposeSlicesFromModules } from "../lib/module-slice-proposal.mjs";
+ 
+ export const EXIT = Object.freeze({ OK: 0, USAGE: 2, REFUSED: 3 });
+-const USAGE = "usage: module-slice-proposal.mjs --prd <repository-relative path> [--root <dir>]";
++const USAGE = `usage: module-slice-proposal.mjs --prd <repository-relative path> [--root <dir>] [--max-serial-depth <1-${MAX_SERIAL_DEPTH_LIMIT}>]`;
+ 
+ function usage(reason) { return { exit: EXIT.USAGE, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: "MSP-USAGE", reason, usage: USAGE } }; }
+ 
+@@ -26,12 +31,14 @@ export function run(argv, cwd = process.cwd()) {
+   for (let index = 0; index < argv.length; index += 2) {
+     const name = argv[index];
+     const value = argv[index + 1];
+-    if (!["--prd", "--root"].includes(name)) return usage(`unknown argument ${String(name).slice(0, 40)}`);
++    if (!["--prd", "--root", "--max-serial-depth"].includes(name)) return usage(`unknown argument ${String(name).slice(0, 40)}`);
+     if (typeof value !== "string" || value.startsWith("--")) return usage(`${name} needs a value`);
+     if (Object.hasOwn(flags, name)) return usage(`${name} given twice`);
+     flags[name] = value;
+   }
+   if (flags["--prd"] === undefined) return usage("--prd is required");
++  const cap = flags["--max-serial-depth"] === undefined ? DEFAULT_MAX_SERIAL_DEPTH : Number(flags["--max-serial-depth"]);
++  if (!/^\d{1,2}$/u.test(flags["--max-serial-depth"] ?? "1") || cap < 1 || cap > MAX_SERIAL_DEPTH_LIMIT) return usage(`--max-serial-depth must be an integer from 1 to ${MAX_SERIAL_DEPTH_LIMIT}`);
+   const root = resolve(cwd, flags["--root"] ?? ".");
+   // M1.4: the briefing tool reads the modules through this same function (lib/module-dispatch-scope.mjs), so both tools see one cut.
+   const read = readPrdModules(root, flags["--prd"]);
+@@ -40,6 +47,10 @@ export function run(argv, cwd = process.cwd()) {
+     return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: read.code, reason: "the architecture design of the PRD is not valid; the proposal needs the approved design package", ...(typeof read.field === "string" ? { field: read.field } : {}) } };
+   }
+   const proposal = proposeSlicesFromModules(read.modules);
++  if (proposal.ok && proposal.serialDepth > cap) {
++    const chain = proposal.criticalPath.join(" -> ");
++    return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: "MSP-SERIAL-DEPTH-EXCEEDED", reason: `the plan runs ${proposal.serialDepth} slices one after the other (cap ${cap}): ${chain}`, serialDepth: proposal.serialDepth, maxSerialDepth: cap, criticalPath: proposal.criticalPath, repair: `first, bundle modules on this chain in the PRD design block (modules that write the same file are one slice); second, when the chain is a real provider-before-consumer order, run this again with --max-serial-depth ${proposal.serialDepth} (1 to ${MAX_SERIAL_DEPTH_LIMIT})` } };
++  }
+   return { exit: proposal.ok ? EXIT.OK : EXIT.REFUSED, output: proposal };
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
+index ebd000536651410f6ba950e0b5a55c2a7ff0b30e..9b6baf7a40a3cfa78ab8626740067967d7a48e7e 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
+@@ -3,6 +3,7 @@
+ 
+ import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+ import { createHash } from "node:crypto";
++import { measureDesignSize } from "../lib/design-size-budget.mjs";
+ import { featureIdProblem } from "../lib/feature-id.mjs";
+ import { dirname, join, resolve, sep } from "node:path";
+ import { DESIGN_REVIEW_OBSERVATION_RUNNERS, isHostObservedDesignReview, parseDesignReviewReceipt } from "../lib/design-review-receipt.mjs";
+@@ -901,6 +902,9 @@ export function handleStateVerb_8(sCtx) {
+       psFacadeOps.syncNextActionDocs(dir, written.transition.state);
+       console.log(`Plan presentation recorded by "${by}" on ${presentedAt}; bound to submission ${submissionSha256.slice(0, 12)}....`);
+       if (approvalReview !== null) {
++        // C68 D18 (AC-191): one advisory line on design size against a budget scaled by profile, modules and criteria (lib/design-size-budget.mjs; read-only, never throws). It never refuses, never
++        // changes the exit code and writes no state; a document it cannot read prints `Design size: not measured (<reason>)`.
++        console.log(measureDesignSize({ root: dir, prdPath: submitted.planPath, specPath: submitted.specPath, profile: submitted.profile }).line);
+         // K128 (PO decision 2026-10-23, batch 12, row 41): a receipt produced on the typed fallback route is named here, so the
+         // presented plan never passes a single-review fallback off as an independent native review.
+         for (const entry of approvalReview.reviewReceipts) {
+diff --git a/plugins/pipeline-core/scripts/slice-queue.mjs b/plugins/pipeline-core/scripts/slice-queue.mjs
+index cdfc9f804767314e79f561ed80a6ad9283cd3d04..de269d58f2b368040a11da849fd05099c576dc3c 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.mjs
+@@ -13,6 +13,10 @@
+  *     command; `serialized` = ready slices that must wait, each with the planner's reason code; `waiting` = slices blocked by
+  *     a dependency or a live slice; `instruction` = what to do next. Dispatch the whole wave in one turn; serializing a member
+  *     is a recorded deviation: `defer <id> --reason "<why>"`. It writes nothing and reuses lib/parallel-dispatch-planner.mjs.
++ *     The receipt also names `serialDepth` (the longest dependsOn chain over the slices that are not done or cancelled) and one `criticalPath`.
++ *   add ... [--max-serial-depth <n>] (C68 D17): refuses (exit 3, SQ-SERIAL-DEPTH) a new slice that raises the queue's serial depth above 3, naming
++ *     the chain; bundling slices that write the same file into one slice is the first repair, `--max-serial-depth <n>` (1 to 16) the second, for a
++ *     real provider-before-consumer order. Every other path (validate, load, depend, import, the guards) only WARNS with the same code.
+  *   cancel <id> --reason "<why>" --class <budget|wrong-premise|review-defect|integrated-elsewhere|superseded> [--started]
+  *     (D75: the class is required; `report` counts cancelled slices per class under queue.cancelClasses)
+  *
+@@ -52,7 +56,7 @@ import { resolveModelRoleHostSessionIdentity } from "../lib/model-role-host-iden
+ import { sessionAuthorityRepairCommand } from "./session-authority-repair.mjs";
+ import { retireDispatchMember } from "../lib/routine-repair.mjs";
+ import { appendEvent, FANOUT_FINISH_HOWS, FanoutLedgerError, liveSlices, readEvents } from "../lib/fanout-ledger.mjs";
+-import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, loadSliceQueue, LOAD_CLASSES, readyAndLive, scopesOverlap, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_TIERS, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
++import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, DEFAULT_MAX_SERIAL_DEPTH, loadSliceQueue, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, readyAndLive, scopesOverlap, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_TIERS, sliceSerialDepth, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
+ import { PARALLEL_DISPATCH_BLOCKED_CODES, PARALLEL_DISPATCH_INPUT_SCHEMA, planParallelDispatch } from "../lib/parallel-dispatch-planner.mjs";
+ 
+ export const CLI_SCHEMA = "pipeline.slice-queue-cli.v1";
+@@ -87,7 +91,7 @@ const VERBS = {
+   wave: { positional: 0, flags: [...COMMON, ...LEDGER, "limit", "evidence-dir", "stale-after-minutes"], repeatable: [] },
+   add: {
+     positional: 0,
+-    flags: [...COMMON, "init-feature", "id", "title", "state", "hold-reason", "tier", "tier-reason", "commit-mode", "load-class", "briefing", "estimated-tool-calls", "write-scope", "read-scope", "depends-on"],
++    flags: [...COMMON, "init-feature", "id", "title", "state", "hold-reason", "tier", "tier-reason", "commit-mode", "load-class", "briefing", "estimated-tool-calls", "write-scope", "read-scope", "depends-on", "max-serial-depth"],
+     repeatable: ["write-scope", "read-scope", "depends-on"],
+   },
+   defer: { positional: 1, flags: [...COMMON, ...LEDGER, "reason"], repeatable: [] },
+@@ -228,10 +232,11 @@ function writeQueueAtomicBytes(path, queue) {
+   }
+ }
+ 
+-/** Validates the mutated raw queue; refuses (exit 3) without writing when it is not valid. */
+-function commit(path, mutated, extra) {
++/** Validates the mutated raw queue; refuses (exit 3) without writing when it is not valid. `beforeWrite(validation)` may refuse too (only `add` does, on serial depth). */
++function commit(path, mutated, extra, beforeWrite = undefined) {
+   const validation = validateSliceQueue(mutated, { platform: process.platform });
+   if (!validation.ok) throw new CliError(validation.errors[0].code, EXIT.INVALID, "the change would make the queue invalid; nothing was written", { errors: validation.errors, warnings: validation.warnings });
++  beforeWrite?.(validation);
+   writeQueueAtomic(path, mutated);
+   return { warnings: validation.warnings, ...extra };
+ }
+@@ -438,10 +443,14 @@ function verbWave({ flags }) {
+   const rows = status.ready.map((id) => ({ ...summaries.get(id), writeScope: stored.get(id).writeScope, protected: summaries.get(id).protected === true, briefingRef: summaries.get(id).briefingRef ?? null }));
+   const { wave, serialized } = planWave(rows, { limit });
+   const empty = wave.length === 0;
++  // C68 D17: the planner's own receipt sees only the ready rows (no dependencies), so the queue's chain is measured here, over the slices that are not done or cancelled.
++  const { depth: serialDepth, criticalPath } = sliceSerialDepth(status.slices.map((entry) => ({ id: entry.id, dependsOn: stored.get(entry.id).dependsOn ?? [], terminal: entry.status === "done" || entry.status === "cancelled" })));
+   return {
+     waveSchema: WAVE_SCHEMA,
+     wave,
+     serialized,
++    serialDepth,
++    criticalPath,
+     waiting: status.blocked,
+     reason: empty ? { code: "SQW-NO-READY", text: `no ready slice (${status.counts.live} live, ${status.counts.blocked} waiting on a dependency or a live scope, ${status.counts.held} held, ${status.counts.done} done)` } : null,
+     instruction: empty
+@@ -492,8 +501,19 @@ function verbAdd({ flags }) {
+   for (const [name, allowed, value] of [["tier", SLICE_TIERS, entry.tier], ["commit-mode", COMMIT_MODES, entry.commitMode], ["load-class", LOAD_CLASSES, entry.loadClass]]) {
+     if (!allowed.includes(value)) throw usage(`add: --${name} must be one of ${allowed.join("|")}`);
+   }
++  // C68 D17: the one refusal on serial depth. Loading, validating and every other verb only warn (SQ-SERIAL-DEPTH in the library).
++  const cap = flags["max-serial-depth"] === undefined ? DEFAULT_MAX_SERIAL_DEPTH : Number(flags["max-serial-depth"]);
++  if (!Number.isInteger(cap) || cap < 1 || cap > MAX_SERIAL_DEPTH_LIMIT) throw usage(`add: --max-serial-depth must be an integer from 1 to ${MAX_SERIAL_DEPTH_LIMIT}`);
++  const depthBefore = sliceSerialDepth(loaded?.queue?.slices ?? []).depth;
+   raw.slices.push(entry);
+-  return commit(path, raw, { added: id, created: loaded === null });
++  return commit(path, raw, { added: id, created: loaded === null }, (validation) => {
++    const { depth, criticalPath } = sliceSerialDepth(validation.queue.slices);
++    if (depth <= cap || depth <= depthBefore) return;
++    throw new CliError("SQ-SERIAL-DEPTH", EXIT.INVALID, `adding ${id} makes the queue run ${depth} slices one after the other (cap ${cap}): ${criticalPath.join(" -> ")}; nothing was written`, {
++      serialDepth: depth, maxSerialDepth: cap, criticalPath,
++      repair: `first bundle the slices of this chain that write the same file into one slice (one add with the union of their write scopes); when the chain is a real provider-before-consumer order, add ${id} again with --max-serial-depth ${depth}`,
++    });
++  });
+ }
+ 
+ function declare(verb, { positional, flags }, state, holdReason, kind) {
+@@ -694,6 +714,7 @@ const SLICE_QUEUE_HELP = `Usage: slice-queue.mjs <verb> [<id> [<dep>]] [--queue
+ 
+ Verbs: validate | import | next | wave | add | defer | hold | depend | cancel | pause | reap | finish | report
+   wave [--limit N] [--session <id>]    Print the read-only parallel wave of ready slices (pipeline.slice-queue-wave.v1).
++  add ... [--max-serial-depth <n>]     Refuses a slice that raises the queue's serial depth above 3; --max-serial-depth (1 to 16) raises the cap for that add.
+   defer <id> --reason "<why>"          Record a serial deviation for a ready slice.
+   cancel <id> --reason "<why>" --class <budget|wrong-premise|review-defect|integrated-elsewhere|superseded> [--started]
+ `;
+diff --git a/plugins/pipeline-core/scripts/slice-queue.test.mjs b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+index 6a2cd5e6c6c1eb5c2629beb79277d54d98793268..2c90d07554519ed0a0be1af275b5630791af0ca7 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.test.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+@@ -517,7 +517,79 @@ check("usage: the verb list, the script header and the help text of the usage er
+   assert.match(header, /pipeline\.slice-queue-wave\.v1/u);
+ });
+ 
+-assert.equal(cases.length, 30, "the complete CLI corpus must be registered before execution begins");
++// C68 D17: slices that share a written file are one slice, and the serial depth of the queue is capped at `add` time only.
++const addArgs = (id, scope, dependsOn) => ["add", "--queue", REL, "--id", id, "--title", `slice ${id}`, "--write-scope", scope, ...(dependsOn === undefined ? [] : ["--depends-on", dependsOn])];
++
++check("add: a slice that would raise the serial depth above 3 is refused SQ-SERIAL-DEPTH naming the chain, the flag and bundling; --max-serial-depth raises the cap", () => {
++  const dir = sandbox();
++  assert.equal(cli(dir, [...addArgs("A", "a.mjs"), "--init-feature", "demo"]).status, 0);
++  assert.equal(cli(dir, addArgs("B", "b.mjs", "A")).status, 0);
++  assert.equal(cli(dir, addArgs("C", "c.mjs", "B")).status, 0, "depth 3 is at the cap");
++  const path = join(dir, ...REL.split("/"));
++  const before = readFileSync(path);
++  const refused = cli(dir, addArgs("D", "d.mjs", "C"));
++  assert.equal(refused.status, 3, refused.stdout + refused.stderr);
++  assert.equal(refused.json.ok, false);
++  assert.equal(refused.json.code, "SQ-SERIAL-DEPTH");
++  const text = JSON.stringify(refused.json);
++  assert.match(text, /A -> B -> C -> D/u);
++  assert.match(text, /--max-serial-depth/u);
++  assert.ok(text.search(/bundl/iu) !== -1 && text.search(/bundl/iu) < text.indexOf("--max-serial-depth"), "bundling is the first repair");
++  assert.ok(readFileSync(path).equals(before), "a refused add leaves the queue byte for byte");
++  for (const bad of ["0", "17", "x", "2.5", "-1"]) assert.equal(cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", bad]).status, 2, bad);
++  const raised = cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", "4"]);
++  assert.equal(raised.status, 0, raised.stdout + raised.stderr);
++  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).slices.map((item) => item.id), ["A", "B", "C", "D"]);
++  assert.equal(cli(dir, [...addArgs("E", "e.mjs", "D"), "--max-serial-depth", "4"]).status, 3, "the raise is for that add only and is checked against the new depth");
++});
++
++check("an existing queue over the cap only WARNS (SQ-SERIAL-DEPTH) on validate, an unrelated add and depend; only an add that raises the depth is refused", () => {
++  const dir = sandbox();
++  const chain = ["A", "B", "C", "D", "E"].map((id, index, ids) => slice(id, [`${id.toLowerCase()}.mjs`], index === 0 ? {} : { dependsOn: [ids[index - 1]] }));
++  writeQueue(dir, [...chain, slice("X", ["x.mjs"]), slice("Y", ["y.mjs"])]);
++  const validated = cli(dir, ["validate", "--queue", REL]);
++  assert.equal(validated.status, 0, validated.stdout + validated.stderr);
++  assert.ok(codes(validated.json.warnings).includes("SQ-SERIAL-DEPTH"), JSON.stringify(validated.json.warnings));
++  const unrelated = cli(dir, addArgs("Z", "z.mjs"));
++  assert.equal(unrelated.status, 0, unrelated.stdout + unrelated.stderr);
++  assert.ok(codes(unrelated.json.warnings).includes("SQ-SERIAL-DEPTH"), "the warning stays visible");
++  const shallow = cli(dir, addArgs("W", "w.mjs", "X"));
++  assert.equal(shallow.status, 0, "a slice that does not raise the depth is not refused");
++  const deeper = cli(dir, addArgs("F", "f.mjs", "E"));
++  assert.equal(deeper.status, 3);
++  assert.equal(deeper.json.code, "SQ-SERIAL-DEPTH");
++  const depend = cli(dir, ["depend", "Y", "E", "--queue", REL]);
++  assert.equal(depend.status, 0, "depend extends the queue and only warns: " + depend.stdout + depend.stderr);
++  assert.ok(codes(depend.json.warnings).includes("SQ-SERIAL-DEPTH"));
++});
++
++check("wave: the receipt carries serialDepth (longest dependsOn chain over non-terminal slices) and criticalPath, and they shrink when a slice is done", () => {
++  const dir = sandbox();
++  writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"], { dependsOn: ["A"] }), slice("C", ["c.mjs"], { dependsOn: ["B"] }), slice("E", ["e.mjs"])]);
++  const before = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
++  assert.equal(before.status, 0, before.stdout + before.stderr);
++  assert.equal(before.json.serialDepth, 3);
++  assert.deepEqual(before.json.criticalPath, ["A", "B", "C"]);
++  mkdirSync(join(dir, "evidence"), { recursive: true });
++  writeFileSync(join(dir, "evidence", "dispatch-record-A.json"), `${JSON.stringify({ taskId: "A", outcome: "completed" })}\n`);
++  const after = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
++  assert.equal(after.json.serialDepth, 2);
++  assert.deepEqual(after.json.criticalPath, ["B", "C"]);
++  writeQueue(dir, [slice("H", ["h.mjs"], { state: "deferred", holdReason: "later" })]);
++  const idle = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
++  assert.equal(idle.json.serialDepth, 1, "a held slice is not terminal");
++  assert.deepEqual(idle.json.criticalPath, ["H"]);
++  writeQueue(dir, []);
++  assert.equal(cli(dir, ["wave", "--queue", REL, "--now", NOW]).json.serialDepth, 0, "an empty queue has depth 0");
++  const deep = ["P", "Q", "R", "S"].map((id, index, ids) => slice(id, [`${id.toLowerCase()}.mjs`], index === 0 ? {} : { dependsOn: [ids[index - 1]] }));
++  writeQueue(dir, deep);
++  const over = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
++  assert.equal(over.status, 0);
++  assert.equal(over.json.serialDepth, 4);
++  assert.ok(codes(over.json.warnings).includes("SQ-SERIAL-DEPTH"));
++});
++
++assert.equal(cases.length, 33, "the complete CLI corpus must be registered before execution begins");
+ process.on("exit", () => {
+   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
+ });
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/design-course.md b/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
+index 44d8ae58b0b25dd6f31c32e50a992cfa0d4aeb61..2eb4f4f482045fa07b749e67de3131ccae5028c5 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
+@@ -221,6 +221,10 @@ was needed; capability evidence is not an Advisor answer.
+    so `slice-queue.mjs wave` can fan out independent slices in parallel
+    worktrees and keep Critic diffs compact. Keep this as a soft design
+    guideline: never split a small single-responsibility feature artificially.
++   Modules that write the same file are one module, and the proposal bundles
++   them into one slice. Before the first dispatch read `serialDepth` from
++   `module-slice-proposal.mjs` or `slice-queue.mjs wave`: the cap is 3, and a
++   real provider-before-consumer order raises it with `--max-serial-depth <n>`.
+    Architecture Decision Records (ADRs) in draft: before `submit-plan`, author
+    a numbered ADR via `node <plugin-root>/scripts/create-adr.mjs --root <root>
+    --slug <slug> --title "<title>"` (or `--from-design` after declaring the
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+index 7e35e16160b7eaf480611f65e321b053a44e7689..25a3d6783c03c618cf23ee4e62c16aec5f5cce03 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+@@ -81,8 +81,9 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
+    Cut the dispatches along the modules of the design (`architecture/fitness-model.json`): one per module, its `ownedPaths` as the `--path` scope, so the
+    write scopes are disjoint and the dispatches can run in parallel. A single-module design leaves no parallel slice; take that back to the design
+    (the readiness question about decomposition), never split one module by file.
+-   `module-slice-proposal.mjs --prd <plan path>` prints that cut read-only: the waves from the module dependencies, the modules it serializes because
+-   their owned paths overlap, and the `slice-queue.mjs add` arguments; it writes no queue.
++   `module-slice-proposal.mjs --prd <plan path>` prints that cut read-only: the waves, `serialDepth` and `criticalPath`, the modules it bundles into one slice
++   because their owned paths overlap, and the `slice-queue.mjs add` arguments; it writes no queue. Slices that write the same file are one slice. Read `serialDepth`
++   here or from `slice-queue.mjs wave` before the first dispatch; the cap is 3, raised for a real provider-before-consumer order with `--max-serial-depth <n>`.
+    `dispatch-briefing.mjs build` and `probe` enforce it: a package that names `module` and `modulePlan` (the PRD with the design) takes its write scope from
+    the module (the exact files its owned paths hold now, warning `DBG-MODULE-SCOPE-DERIVED`), is refused with `DBG-MODULE-SCOPE-CROSSES` when a declared path
+    reaches another module, and with `DBG-MODULE-NOT-RUNNABLE` while a module it depends on has no accepted result.
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md b/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
+index 5654c55984005fb5e720d71f78c1544f7654eab0..3e43e6fd510b3878b20a9710fe466223ab5d9d38 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
+@@ -13,6 +13,10 @@ technically guard-enforced one; a skipped dispatch creates no refusal to
+ catch later. Fan-out is the default: with a governed queue, `slice-queue.mjs wave`
+ returns the independent ready slices to dispatch together (see "Fan-out is the
+ default" in that file); serial is a recorded deviation (`defer` with a reason).
++Slices that write the same file are one slice. Read `serialDepth` from
++`module-slice-proposal.mjs` or `slice-queue.mjs wave` before the first dispatch;
++the cap is 3, and a real provider-before-consumer order raises it with
++`--max-serial-depth <n>`.
+ When a ready wave has two or more independent slices on disjoint write scopes
+ (such as sibling domain modules after a shared foundation slice is integrated),
+ dispatch the ready wave in parallel worktrees on every runner that supports
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md b/plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md
+index 315c9995f09a300aab7218b656ad889d3e384f73..ce1596ad850dbdb717595fa99d77b18f33a574fa 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md
+@@ -279,11 +279,17 @@ standalone view; reload in the middle of adding; a second add after an error. As
+ still holds the entry, not only that the text shows it. | named suite |`; a criterion no user sees is tagged `[not user-facing: <reason>]`. The Spec's plan
+ is sliced vertical first: one thin
+ end-to-end path for the most important journey, then widened journey by journey,
+-never all of one horizontal layer before the next. Favor thorough, comprehensive coverage of the
+-material input over brevity — a short initial goal is not a reason for a
+-thin PRD/Spec. When the initial goal is short relative to that coverage
+-list, treat the gap as a prompt to ask the user follow-up questions against
+-it before drafting, not as license to write a thin PRD from the goal alone.
++never all of one horizontal layer before the next. Cover every material input
++completely. The depth follows the feature's complexity: once the module and
++criterion counts are known, run `node plugins/pipeline-core/scripts/design-size-budget.mjs
++--profile <feature|epic> --modules <n> --criteria <n>` and write to that budget;
++`present-plan` later prints the measured size against the same budget. A large
++domain (for example a banking CRM with many modules and criteria) gets a
++comprehensive PRD and Spec per phase, and a small feature gets a short one. Going
++over the budget is allowed when the reason is told to the PO. A short initial goal
++is not a reason for a thin PRD/Spec. When the initial goal is short relative to
++that coverage list, treat the gap as a prompt to ask the user follow-up questions
++against it before drafting, not as license to write a thin PRD from the goal alone.
+ If the input describes an ordered user flow,
+ state transition, branching, event handoff, or workflow,
+ include a valid Mermaid flow/sequence/state diagram wherever it materially

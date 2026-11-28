@@ -1,0 +1,85 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index 912cd212602296254b9f649b1ff217bb8406c078..9e515dc4698ae18acda448182ec75e358e4f498f 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -236,6 +236,7 @@
+         "verify-phase:harness/scripts/verify.mjs:agy-final-return-tests",
+         "verify-phase:harness/scripts/verify.mjs:agy-host-commit-admission-tests",
+         "verify-phase:harness/scripts/verify.mjs:agy-host-commit-execution-tests",
++        "verify-phase:harness/scripts/verify.mjs:agy-host-observed-store-tests",
+         "verify-phase:harness/scripts/verify.mjs:agy-item-delivery-tests",
+         "verify-phase:harness/scripts/verify.mjs:agy-native-implementation-admission-tests",
+         "verify-phase:harness/scripts/verify.mjs:agy-session-authority-tests",
+@@ -388,6 +389,7 @@
+         "verify-phase:harness/scripts/verify.mjs:critic-briefing-build-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-capture-header-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-course-admission-tests",
++        "verify-phase:harness/scripts/verify.mjs:critic-delta-round-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-diagnostic-evidence-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-diagnostic-packet-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-dispatch-preflight-tests",
+@@ -1240,6 +1242,7 @@
+         "verify-phase:harness/scripts/verify.mjs:windows-node-authority-reads-tests",
+         "verify-phase:harness/scripts/verify.mjs:windows-private-state-observation-memo-tests",
+         "verify-phase:harness/scripts/verify.mjs:windows-private-state-tests",
++        "verify-phase:harness/scripts/verify.mjs:windows-worktree-hardening-tests",
+         "verify-phase:harness/scripts/verify.mjs:wire-dispatch-budget-hook-tests",
+         "verify-phase:harness/scripts/verify.mjs:workflow-runner-boundary-tests",
+         "verify-phase:harness/scripts/verify.mjs:workflow-writer-preflight-tests",
+@@ -3483,6 +3486,7 @@
+         "verify-phase:harness/scripts/verify.mjs:architecture-adoption-tests",
+         "verify-phase:harness/scripts/verify.mjs:architecture-baseline-tests",
+         "verify-phase:harness/scripts/verify.mjs:architecture-boundary-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:architecture-contract-bypass-ratchet-tests",
+         "verify-phase:harness/scripts/verify.mjs:architecture-decision-continuity-tests",
+         "verify-phase:harness/scripts/verify.mjs:architecture-decision-waiver-store-tests",
+         "verify-phase:harness/scripts/verify.mjs:architecture-design-test-fixture-tests",
+diff --git a/harness/scripts/verify.mjs b/harness/scripts/verify.mjs
+index 0efcc979a4be0d8ef1e795d3c81d0b3f53b74327..035f71a67e105685f45d26d3d8fce8e46c3df8f0 100644
+--- a/harness/scripts/verify.mjs
++++ b/harness/scripts/verify.mjs
+@@ -904,7 +904,7 @@ const TEST_SUITES = [
+   { name: "check-state-phase-consistency-tests", file: join(pluginScriptsDir, "check-state-phase-consistency.test.mjs") },
+   { name: "check-private-identifiers-tests", file: join(pluginScriptsDir, "check-private-identifiers.test.mjs") },
+   { name: "pre-commit-hook-install-tests", file: join(pluginScriptsDir, "pre-commit-hook-install.test.mjs") },
+-  { name: "commit-msg-hook-install-tests", file: join(pluginScriptsDir, "commit-msg-hook-install.test.mjs"), caseCompletion: { schema: "pipeline.verify-case-completion-policy.v1", caseIds: ["CMI001", "CMI002", "CMI003", "CMI004", "CMI005", "CMI006", "CMI007", "CMI008", "CMI009", "CMI010", "CMI011", "CMI012", "CMI013", "CMI014", "CMI015", "CMI016", "CMI017", "CMI018", "CMI019", "CMI020", "CMI021", "CMI022", "CMI023", "CMI024"], maxBytes: 65_536 } },
++  { name: "commit-msg-hook-install-tests", file: join(pluginScriptsDir, "commit-msg-hook-install.test.mjs"), caseCompletion: { schema: "pipeline.verify-case-completion-policy.v1", caseIds: ["CMI001", "CMI002", "CMI003", "CMI004", "CMI005", "CMI006", "CMI007", "CMI008", "CMI009", "CMI010", "CMI011", "CMI012", "CMI013", "CMI014", "CMI015", "CMI016", "CMI017", "CMI018", "CMI019", "CMI020", "CMI021", "CMI022", "CMI023", "CMI024", "CMI025", "CMI026", "CMI027", "CMI028", "CMI029", "CMI030", "CMI031", "CMI032", "CMI033", "CMI034"], maxBytes: 65_536 } },
+   { name: "manual-check-logic-tests", file: join(repoRoot, "harness", "scripts", "manual-check-logic.test.mjs") },
+   { name: "pre-commit-hook-install-trust-anchor-bootstrap-tests", file: join(pluginScriptsDir, "pre-commit-hook-install.trust-anchor-bootstrap.test.mjs") },
+   { name: "project-onboarding-v3-unborn-head-tests", file: join(pluginScriptsDir, "project-onboarding-v3-unborn-head.test.mjs") },
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index 0a7761265fc78bab8d961b6b82d35eaa20419e8a..87c718e9682a774c1c365f804cde4515ecd37ee8 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -5011,6 +5011,12 @@
+       "file": "plugins/pipeline-core/lib/architecture-contract-bypass-ratchet.test.mjs",
+       "invariantPinned": "The per-module contract-bypass ratchet: growth past the recorded count fails, an equal or lower count passes, a hand-edited or malformed baseline is invalid and the one record route never raises a count",
+       "nonOverlapNote": "Unique unit suite for architecture-contract-bypass-ratchet.mjs; the boundary-check suite pins the finding and the CLI route that use it"
++    },
++    {
++      "name": "agy-host-observed-store-tests",
++      "file": "plugins/pipeline-core/lib/agy-host-observed-store.test.mjs",
++      "invariantPinned": "The separate post-create worktree record of an Antigravity Goldfish: one claim file per operation, written only when the child is bound to exactly one armed dispatch, never touching an existing journal row or the owner baseline",
++      "nonOverlapNote": "Unique unit suite for the worktree record in agy-host-observed-store.mjs; the Antigravity pretool suite pins the guard call site that writes it"
+     }
+   ]
+ }
+diff --git a/plugins/pipeline-core/lib/dispatch-policy.mjs b/plugins/pipeline-core/lib/dispatch-policy.mjs
+index 0cccfb8c502db3d1a301a430300f3f0403460938..2eb59e986d1bc413dfd05e68f8efc945332f4185 100644
+--- a/plugins/pipeline-core/lib/dispatch-policy.mjs
++++ b/plugins/pipeline-core/lib/dispatch-policy.mjs
+@@ -265,10 +265,10 @@ export function designReviewRoundFinding({ subagentType, unreceiptedRounds } = {
+ 
+ // C68 D9 (A5; draft ADR "a write-free browser-verifier role checks the built product in Verify", Decision 3): the role is write-free and its one write
+ // is its report, at the `Report path:` its briefing names under evidence/. This is the DISPATCH-TIME half: the briefing's declared write target must be
+-// that one path (or `none`). The tools field cannot scope a path; the per-call half (a Write by this role to any other path) is NOT enforced here or anywhere yet: the Critic's
+-// equivalent is hooks/guard-dispatch-budget.mjs with lib/guard-dispatch-budget-part-1.mjs (isCriticAgentType, criticWriteConfined, writesOutsideCriticNotes, keyed on the
+-// subagent PreToolUse payload's agent_type), and a browser-verifier needs the same confinement to its briefed report path. Until then the per-call half is the role contract
+-// (agents/browser-verifier.md); this check makes a declared product, test, state or plan write a refused dispatch.
++// that one path (or `none`). The tools field cannot scope a path; the per-call half (C68 D13) is hooks/guard-dispatch-budget.mjs with lib/guard-dispatch-budget-part-1.mjs
++// (isBrowserVerifierAgentType, browserVerifierWriteConfined, writesOutsideBrowserVerifierReport) on Claude and nativeBrowserVerifierWriteRefusal in lib/agy-native-goldfish.mjs
++// on Antigravity; it covers Write and Edit calls, not a Bash redirect. The two report-path patterns below are restated in guard-dispatch-budget-part-1.mjs and change together.
++// This check makes a declared product, test, state or plan write a refused dispatch.
+ const BROWSER_VERIFIER_REPORT_LINE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Report path:(?:\*\*)?[ \t]*(.*?)[ \t]*\r?$/gmu;
+ const BROWSER_VERIFIER_REPORT_PATH = /^(?:specs\/[A-Za-z0-9._-]+\/)?evidence\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/u;
+ const browserVerifierReportPath = (prompt) => {
