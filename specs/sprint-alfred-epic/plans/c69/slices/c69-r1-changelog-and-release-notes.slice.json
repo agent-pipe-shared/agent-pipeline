@@ -1,0 +1,48 @@
+{
+  "id": "C69-R1-CHANGELOG-AND-RELEASE-NOTES",
+  "wave": "c69",
+  "slug": "r1-changelog-and-release-notes",
+  "title": "C69 R1: bring the CHANGELOG [Unreleased] section and the 0.7.0 release notes draft up to candidate 68, without freezing the version",
+  "goal": "Release preparation for 0.7.0. The CHANGELOG `[Unreleased] — 0.7.0 local architecture candidate` section stops at candidate 65 and one candidate 66 entry (\"One human act per signature, expiry in local time\"). Candidates 66, 66x, 67, 67B to 67F and 68 have since been built, applied and stamped. The release notes draft `specs/sprint-alfred-epic/plans/release-notes-0.7.0-draft.md` is older still.\n\nBuild the following two items.\n\n(1) CHANGELOG.md, `[Unreleased]` section only:\n- Add one bullet per user-visible change of candidates 66 to 68 under `### Added`, `### Changed` or `### Fixed`, in the style of the existing bullets: a bold one-line title, the candidate in parentheses, the ADR or file names that carry it, two to five plain sentences on what changed for a user, and the status words of the section's own contract (built, gated, wired, exercised). Use `exercised` only where a source below records an observed live consumer or greenfield run of that exact change; everything built after the last greenfield report is `Built. Gated.` at most, and `Wired.` only where a hook or entry point calls it.\n- Group closely related small fixes into one bullet. Aim for 15 to 30 new bullets in all; do not list internal test helpers, scratch tools or Elephant integration commits.\n- Rewrite the section's intro paragraph so it says the section accumulates the scope through Candidate 68, names the last recorded Full Verify of candidate 65 as the last clean full count, and says the candidate 68 Full Verify is pending. Keep the sentence that lists the remaining release qualification steps.\n- Do not add a `[0.7.0]` heading, a release date or a tag claim. Do not touch any section below `[Unreleased]`.\n\n(2) specs/sprint-alfred-epic/plans/release-notes-0.7.0-draft.md:\n- Keep it a draft and keep its headings. Add the candidate 66 to 68 highlights a user would notice (for example: two signatures at the end of a feature with the Critic disposition named in the acceptance, the write-free browser-verifier role, slice bundling with a capped serial depth, the complexity-scaled design size budget, the Windows worktree hardening, the Codex sandbox route on WSL) to the fitting Highlights subsections or one new subsection, and the open limits to `Known limits and host limits` (for example: the Codex browser-verifier write limit held by the role contract only; the provisional design budget constants; the deferred split of the plugin library into domain modules; the ADR drafts A6, X6 and X7 deferred to the next version).\n- Update `Evidence and acceptance status` so it states plainly that the candidate 68 Full Verify, the second T7 reader round, the Critic or ADR-0110 disposition and the signed PO acceptance are still open.\n\nEvery statement must be traceable to a source listed in `context`; when a source is ambiguous, leave the claim out and list it in the notes.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c69-r1",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: documentation synthesis from recorded sources, no code and no design latitude",
+  "write": [
+    "CHANGELOG.md",
+    "specs/sprint-alfred-epic/plans/release-notes-0.7.0-draft.md"
+  ],
+  "context": [
+    "docs/state.md (read only; the Active goal section carries the C68 record)",
+    "docs/state-archive/2026-11-27--candidates-65-to-66x.md (read only)",
+    "docs/state-archive/2026-11-28--candidate-history-c67-to-c67f.md (read only)",
+    "specs/sprint-alfred-epic/plans/c68/build-plan.md (read only)",
+    "specs/sprint-alfred-epic/plans/c68/third-signature-at-close-2026-11-27.md (read only)",
+    "specs/sprint-alfred-epic/plans/c68/codex-wsl-critic-route-root-cause-2026-11-27.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c66-*.notes.md, c67-*.notes.md, c68-*.notes.md (read only; the per-slice notes)",
+    "docs/adr/README.md and the ADRs and ADR drafts the notes name (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the repository HEAD after candidate 68 was applied, stamped and installed.",
+    "The CHANGELOG is not in the documentation set of the running reader course t7-release-070; its edits do not count against that course's correction budget. The 16 reviewed documents (README.md, SETUP.md, GEMINI.md, PIPELINE_FLOW.md, PIPELINE_FLOW.de.md and eleven pages under docs/) are outside your write scope.",
+    "The repository language is English (ADR-0011). Write short plain sentences.",
+    "No private names, user names, machine paths, drive letters or account names may appear anywhere: describe a consumer as an existing consumer project and a machine as the WSL PC or a Windows PC.",
+    "The Critic review is suspended for this sprint by a PO decision; do not describe any candidate 66 to 68 change as Critic-reviewed.",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope and list the needed change in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c69-r1 harness/scripts/check-doc-contracts.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c69-r1 harness/scripts/check-consumer-safe-paths.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c69-r1 plugins/pipeline-core/scripts/check-artifact-lifecycle.test.mjs"
+  ],
+  "forbidden": [
+    "Never freeze the version: no `[0.7.0]` heading, no release date, no tag or publication claim, no change to any plugin manifest.",
+    "Never claim `exercised`, a green Full Verify or a Critic review that no listed source records."
+  ],
+  "stops": [
+    "The sources disagree about whether a candidate 66 to 68 change shipped or was reverted: leave that change out, finish the rest and list it in the notes."
+  ],
+  "budgetRationale": "two documentation files, synthesis from about twenty recorded notes",
+  "estimatedToolCalls": 120
+}
