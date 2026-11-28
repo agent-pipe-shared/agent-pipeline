@@ -31,6 +31,10 @@ Triage with evidence: [codex-greenfield-070-12-triage-2026-11-28.md](../c69/code
 | X6, X7, X10, X11 | Mode-switch timing, evidence freeze / `TypeError` driver, Codex Critic return file, "nothing to paste back" wording | small each | read first; X7 needs the driver name |
 | X12 | Measure the Codex host approval-review cost (about 38 % of uncached input) and what triggers it | measurement | no change before the measurement |
 
+## Toil scan of both reports (PO request 2026-11-28)
+
+[toil-scan-2026-11-28.md](toil-scan-2026-11-28.md): T1 to T15, toil that the ranked findings do not name. T1 (one closing ceremony for acceptance and push) needs a PO decision; T4 (one Critic round command per runner) absorbs G4, G5, G7 and X10; T15 is G8/X3 and T14 is X12.
+
 ## Carried from candidate 69
 
 | What | Source |
