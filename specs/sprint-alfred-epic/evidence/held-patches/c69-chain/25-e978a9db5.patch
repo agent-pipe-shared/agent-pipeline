@@ -1,0 +1,26 @@
+diff --git a/docs/adr/0016-git-hosting-github.md b/docs/adr/0016-git-hosting-github.md
+index b9a0ea8089a9c555921734e14026d8690a718add..6ec0589e1a76ac32a37d1b2a8398db4b82bb2b55 100644
+--- a/docs/adr/0016-git-hosting-github.md
++++ b/docs/adr/0016-git-hosting-github.md
+@@ -32,7 +32,7 @@ Checkpoint 2 raised the fundamental question of which git-hosting provider to us
+ 
+ ## Addendum 2026-11-28 (0.7.0 reconciliation)
+ 
+-The Decision (stay with GitHub) is unchanged; ADR-0049 adds a GitLab CI pilot, not a hosting move. The Re-review sentence above does not hold as written: no record of a 2026-08-31 re-review was found (not in `docs/state.md`, `docs/state-archive/` or the git log), and the triggers GH-T1–GH-T7 are not listed in `policies/tooling-policy.md` or anywhere else outside this ADR and the index. Whether the re-review took place and where the triggers live is an open question for the PO; until it is answered, the observation duty has no recorded home.
++The Decision (stay with GitHub) is unchanged; ADR-0049 adds a GitLab CI pilot, not a hosting move. The Re-review sentence above does not hold as written: a search of `docs/` (including `docs/state.md` and `docs/state-archive/`), `policies/`, `guardrails/`, `specs/`, `backlog/` and the commit messages found no record of a 2026-08-31 re-review, and the triggers GH-T1–GH-T7 appear only in this ADR, the index and the 0.7.0 review records; `backlog/evidence/2026-09-08-adr-contracts-governs-coverage.md` already noted that no tracked tooling-radar file contains them. The addendum of ADR-0006 records the same gap for the bundled pricing review. Whether the re-review took place and where the triggers live is an open question for the PO; until it is answered, the observation duty has no recorded home.
+ 
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
+ 
+diff --git a/docs/adr/0043-post-go-live-sprint-model.md b/docs/adr/0043-post-go-live-sprint-model.md
+index 2bd0aa091ef6b262a06b43f811961e70b40955ea..c7776e3f4ee6bcf50c2298905ea58447f913fd9e 100644
+--- a/docs/adr/0043-post-go-live-sprint-model.md
++++ b/docs/adr/0043-post-go-live-sprint-model.md
+@@ -138,7 +138,7 @@ decision but no longer carries the canonical A/B assignment.
+ 
+ ## Addendum 2026-11-28 (0.7.0 reconciliation)
+ 
+-The Decision names dedicated `feat/sprint-<slug>-<runner>` branches. The Alfred sprint of this repository works on `feat/sprint-alfred`, without the runner suffix, and no recorded decision in `docs/state.md` or `docs/state-archive/` drops the suffix or the Phoenix, Nova, Alfred order rule. The unsuffixed branch is therefore a known deviation from this ADR, not a superseding decision; whether the suffix rule still applies is an open question for the PO.
++The Decision names dedicated `feat/sprint-<slug>-<runner>` branches. The Alfred sprint of this repository works on `feat/sprint-alfred`, without the runner suffix; a search of `docs/state.md`, `docs/state-archive/`, `backlog/items/` and the Alfred PRD found no decision that drops the suffix, so the unsuffixed branch is a known deviation, not a superseding decision. The order rule of the 2026-08-17 amendment ("once Phoenix and Nova are live") has one recorded deviation: the PO gave an explicit go on 2026-08-27 for the Alfred *design* work ahead of the Nova and Phoenix go-live, with the implementation start kept gated on the Nova rebase (`docs/state-archive/2026-08-28--current-handover-alfred-clone-sprint-alfred-epic-opened-in-d.md`). Whether the suffix rule still applies is an open question for the PO.
+ 
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation. -->
+ 

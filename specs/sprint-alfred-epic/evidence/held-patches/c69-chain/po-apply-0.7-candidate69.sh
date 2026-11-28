@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PO apply script for candidate 69: 24 held patches exported from the build clone chain a7d701955..e65075a87
+# PO apply script for candidate 69: 25 held patches exported from the build clone chain a7d701955..e978a9db5
 # by scripts/export-held-chain.mjs, each applied as one commit with its original subject, then the derived files in ONE follow-up commit.
 # Run from the repository root with a clean tree: bash <this script>
 # Idempotent: a patch whose exact subject is already in the history of HEAD is skipped. `git apply --index` stages exactly the
@@ -38,6 +38,7 @@ step 21-b88259162 'feat(guard): the command catalogue admits the routine-repair 
 step 22-66f0c63e1 'docs(adr): record what the 0.7.0 review found for ADR-0016, ADR-0043 and ADR-0057 and name the open questions'
 step 23-3c90044a9 'fix(adr): bind the ADR-0009 decision sidecar to its amended Markdown'
 step 24-e65075a87 'chore(architecture): regenerate the overview after the lib public-contract addition'
+step 25-e978a9db5 'docs(adr): record what the 0.7.0 review found for ADR-0016 and ADR-0043, corrected against the state archive'
 
 node scripts/refresh-derived-files.mjs || { echo "the derived-files refresh failed once (an intermittent suite; nothing was moved): running it once more"; node scripts/refresh-derived-files.mjs; }
 git add -A -- docs plugins/pipeline-core backlog harness/config
