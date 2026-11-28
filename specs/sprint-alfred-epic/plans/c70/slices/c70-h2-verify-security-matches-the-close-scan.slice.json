@@ -1,0 +1,45 @@
+{
+  "id": "C70-H2-VERIFY-SECURITY-MATCHES-THE-CLOSE-SCAN",
+  "wave": "c70",
+  "slug": "h2-verify-security-matches-the-close-scan",
+  "title": "C70 H2: the candidate Verify's security check blocks exactly where the close's secret scan will block, so a finding surfaces before the first Critic round",
+  "goal": "Successor of the item-1 part of C70-H (held patch notes specs/sprint-alfred-epic/evidence/held-patches/c70-h-secret-scan-before-the-first-critic-round.notes.md, section STOP): spawning the scan from the Critic preflight is refused, because security-scan.mjs registers a git worktree and writes evidence, which breaks the write-free claim the gate-strength lane admits the preflight on. Elephant ruling: the early scan belongs in the candidate Verify, which runs before every Critic round and already writes evidence. Codex greenfield finding X5 (2026-11-28): the candidate Verify was green, the Critic accepted, and the close's own scan then blocked on a gitleaks finding in product source.\n\nToday the two disagree in two ways (re-check both in the code): (a) plugins/pipeline-core/scripts/security-close-check.mjs `runSecurityCloseCheck` returns 0 with `not applicable` when the manifest has no active security gate and the stakes are not critical, while the close (plugins/pipeline-core/scripts/finish-feature.mjs, stage `security-scan`, about lines 828-830) runs `security-scan.mjs --root <root>` unconditionally; (b) the Verify check spawns the scan with `--scan-mode snapshot` and accepts exit 1 as `the scan's own warn-mode exit`, while the close blocks on every non-zero exit.\n\nBuild: the Verify check gives the same blocking verdict the close's scan step would give on the same tree, at least for the secret-scanner (gitleaks) result: run the scan in the way the close runs it (same mode and flags, or a reading of the same verdict file the close relies on), and return non-zero whenever the close's `ONESHOT-SECURITY-BLOCKING` stop would fire, naming the finding, the close stop it prevents and the remedy (rename the binding or move the value; the scanner's own ignore route with a reason). Keep every existing refusal (gate not configured with declared capabilities, critical stakes, not-executed scanners) unchanged. If the close and the Verify must keep different scan modes for a reason the code states, keep both modes but compare on the gitleaks result only, and say so in the notes. Add cases to plugins/pipeline-core/lib/pins/security-close-chain-is-hard-per-calibration.test.mjs: a project with no security gate and a gitleaks finding is refused by the Verify check; a warn-mode project with a gitleaks finding is refused by the Verify check exactly when the close would stop; a clean project stays green in both.\n\nRED first: the no-gate case is green today.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-h2",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: the security gate's blocking decision in Verify versus the close",
+  "write": [
+    "plugins/pipeline-core/scripts/security-close-check.mjs",
+    "plugins/pipeline-core/lib/pins/security-close-chain-is-hard-per-calibration.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c70-h-secret-scan-before-the-first-critic-round.notes.md (read only)",
+    "specs/sprint-alfred-epic/plans/c70/designs/design-x5-public-identifier.md (read only, section 4)",
+    "plugins/pipeline-core/scripts/finish-feature.mjs (read only)",
+    "plugins/pipeline-core/scripts/security-scan.mjs (read only)",
+    "plugins/pipeline-core/lib/security-completeness-gate.mjs (read only)",
+    "plugins/pipeline-core/lib/security-close-status.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries the earlier C70 slices including C70-H's remedy texts.",
+    "Every production file stays at or below 1000 lines.",
+    "security-close-check.mjs is reached by URL from the consumer adapter and must not be imported by a kernel file (its header explains GMWKC01); do not add an import of it anywhere.",
+    "A suite whose case list grows needs its case-completion row: report the suite name and the new case ids in the notes; the Elephant registers them.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-h2 plugins/pipeline-core/lib/pins/security-close-chain-is-hard-per-calibration.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-h2 plugins/pipeline-core/scripts/verify-evidence-producer.test.mjs"
+  ],
+  "forbidden": [
+    "Never weaken the close's own scan step or any existing Verify refusal.",
+    "No new suppression class or ignore authority."
+  ],
+  "stops": [
+    "Making the Verify block like the close would turn a currently green suite of this repository red for a reason other than a real finding (for example every consumer fixture without gitleaks installed): stop, and report the suites and the reason."
+  ],
+  "budgetRationale": "one verdict alignment in one dispatcher, three pin cases",
+  "estimatedToolCalls": 80
+}

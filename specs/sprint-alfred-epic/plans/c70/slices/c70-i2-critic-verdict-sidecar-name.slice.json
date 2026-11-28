@@ -1,0 +1,36 @@
+{
+  "id": "C70-I2-CRITIC-VERDICT-SIDECAR-NAME",
+  "wave": "c70",
+  "slug": "i2-critic-verdict-sidecar-name",
+  "title": "C70 I2: the Critic verdict sidecar gets a name the Source-return file pins never count",
+  "goal": "Successor of the cancelled C70-I (held patch specs/sprint-alfred-epic/evidence/held-patches/c70-i-critic-verdict-is-kept-and-collected.patch and its notes; your clone already carries it). C70-I writes the verdict sidecar `source-return-verdict.json` beside a non-split Source-return record. The existing case `G20-72 a child verdict that names no split entry issues nothing; a packet without a split keeps the single source-return.json` in plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs (about line 3285) asserts that the only file in the packet directory whose name starts with `source-return` is `source-return.json`, so it is red with the sidecar. Elephant ruling: the pin is right and stays untouched; the sidecar is renamed.\n\nBuild: rename the sidecar to `critic-verdict-sidecar.json`: the constant `CRITIC_SOURCE_RETURN_VERDICT_FILE` in plugins/pipeline-core/lib/critic-source-return.mjs and every literal of the old name in plugins/pipeline-core/lib/critic-round.mjs and plugins/pipeline-core/lib/critic-round.test.mjs (search the clone for `source-return-verdict` and change every hit inside your scope; report any hit outside it). No other behaviour changes.\n\nRED first: the G20-72 case is red on your base (record its assertion text in the notes). GREEN: session-critic-finalizer.test.mjs fully green, critic-round.test.mjs and critic-split-merge.test.mjs green.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-i2",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "write": [
+    "plugins/pipeline-core/lib/critic-source-return.mjs",
+    "plugins/pipeline-core/lib/critic-round.mjs",
+    "plugins/pipeline-core/lib/critic-round.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c70-i-critic-verdict-is-kept-and-collected.notes.md (read only)",
+    "plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries the earlier C70 slices including C70-I.",
+    "Every production file stays at or below 1000 lines.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-i2 plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-i2 plugins/pipeline-core/scripts/critic-split-merge.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-i2 <the critic-round test file in the clone's plugins/pipeline-core/lib folder (it exists in the clone from C70-I)>"
+  ],
+  "forbidden": [
+    "Never edit session-critic-finalizer.test.mjs or weaken any assertion."
+  ],
+  "stops": [],
+  "budgetRationale": "one constant and its literals, three suite runs",
+  "estimatedToolCalls": 30
+}

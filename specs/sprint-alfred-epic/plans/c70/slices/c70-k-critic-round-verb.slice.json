@@ -1,0 +1,56 @@
+{
+  "id": "C70-K-CRITIC-ROUND-VERB",
+  "wave": "c70",
+  "slug": "k-critic-round-verb",
+  "title": "C70 K: one critic-round prepare/close command per runner, admitted by the gate-strength lane, documented in the coordinator course",
+  "goal": "Slice S3 of the design note specs/sprint-alfred-epic/plans/c70/designs/design-t4-critic-round.md (read it first; its file:line references are a scout's and must be re-checked). Slices C70-E (Antigravity MODEL fill, packet-form merge hints) and C70-I (verdict sidecar, lib/critic-round.mjs with readRoundState/writeRoundState/collectRoundVerdict/admitOutcome) are in your clone; read their notes in specs/sprint-alfred-epic/evidence/held-patches/. Toil T4 (greenfield 2026-11-28): preparing and closing a Critic round takes many separate commands on every runner and is the largest main-agent phase.\n\nBuild:\n(1) `prepare-dispatch.mjs critic-round prepare` and `critic-round close` (put the verb body into a new module plugins/pipeline-core/scripts/critic-round-cli.mjs if prepare-dispatch.mjs would pass 1000 lines; it is at about 702). `prepare`: takes the `critic` flags plus `--model-id`, `--effort`, `--session-label` and for Codex `--agent-type`; reuses the existing `critic` preparation unchanged (including its `commit-required` stop); reuses the packetId from an existing round file (no fresh packet on a re-run); fills the request defaults (generated sessionId, verdictPath `<folder>/verdict.json`, Codex route defaults from the existing defaults helper; Claude and Antigravity route values from flags when given, otherwise the existing placeholder behaviour); fills every briefing slot per runner with the existing fill function; admits in process through the existing admit function, mapping the result with `admitOutcome`; writes the round file; prints one spawn instruction per entry (Claude: the pointer prompt; Antigravity: the native request file; Codex: the spawn_agent arguments). `close`: reads the round file; collects with `collectRoundVerdict` (`--message-file` only for the no-record Codex route); finalizes with the existing finalize function with its stage semantics; prints the lineage paths to commit; never commits; `--allow-caller-authored-fallback` stays an explicit opt-in. A completed round answers with its recorded outcome at exit 0.\n(2) Guard: plugins/pipeline-core/lib/guard/gate-strength-lane.mjs admits the exact argv shape `prepare-dispatch.mjs critic-round prepare ...` beside the existing `prepare-dispatch.mjs critic` admission (about lines 342-374), with the same `--root` equality and the same needle scan of a trailing `--` command; `close` needs no lane admission unless it is refused today (check). Reword the lane comment that says the command only reads and writes scratch and evidence so it states what the verb now writes. Add an admit case and two smuggling cases to plugins/pipeline-core/hooks/guard-gate-strength.test.mjs; GST33 stays unchanged and green.\n(3) Docs: plugins/pipeline-core/skills/critic-review/references/coordinator-course.md and plugins/pipeline-core/skills/critic-review/SKILL.md name the two commands as the round route per runner (read the pins in plugins/pipeline-core/skills/critic-review/critic-review-scope.test.mjs first; the course file says it was moved byte for byte, so add rather than rewrite, and keep every pinned sentence). Also add ONE sentence to the critic-review SKILL or coordinator course: the `ruleset-sha` of a session Critic packet is the candidate commit the packet binds, not the plugin version.\n\nRED first: `critic-round prepare` is an unknown verb today.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-k",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: a new verb over the Critic admit/finalize path plus a gate-strength guard admission; independence and guard semantics are at stake",
+  "write": [
+    "plugins/pipeline-core/scripts/prepare-dispatch.mjs",
+    "plugins/pipeline-core/scripts/critic-round-cli.mjs",
+    "plugins/pipeline-core/scripts/prepare-dispatch.test.mjs",
+    "plugins/pipeline-core/lib/guard/gate-strength-lane.mjs",
+    "plugins/pipeline-core/hooks/guard-gate-strength.test.mjs",
+    "plugins/pipeline-core/skills/critic-review/references/coordinator-course.md",
+    "plugins/pipeline-core/skills/critic-review/SKILL.md"
+  ],
+  "newFiles": [
+    "plugins/pipeline-core/scripts/critic-round-cli.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c70/designs/design-t4-critic-round.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c70-e-critic-round-fill-and-merge-hints.notes.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c70-i-critic-verdict-is-kept-and-collected.notes.md (read only)",
+    "plugins/pipeline-core/scripts/session-critic-finalizer.mjs (read only)",
+    "plugins/pipeline-core/skills/critic-review/critic-review-scope.test.mjs (read only)",
+    "templates/prompts/critic-review.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries the earlier C70 slices including E and I.",
+    "Two other dispatches run at the same time in their own clones with disjoint write scopes (one renames the verdict sidecar file inside lib/critic-source-return.mjs and lib/critic-round.mjs; use the exported constant, never the literal file name).",
+    "Every production file stays at or below 1000 lines.",
+    "The Critic constructs its own input from paths and refs only; nothing the verb prints may hand it a claim, a hunt list or an expected outcome.",
+    "A new scripts/ module needs an architecture map owner and an inventory row: name it in the notes; the Elephant registers it.",
+    "A suite whose case list grows needs its case-completion row: report the suite name and the new case ids in the notes; the Elephant registers them.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-k plugins/pipeline-core/scripts/prepare-dispatch.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-k plugins/pipeline-core/hooks/guard-gate-strength.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-k plugins/pipeline-core/skills/critic-review/critic-review-scope.test.mjs"
+  ],
+  "forbidden": [
+    "Never weaken a gate-strength refusal; the new admission is one exact argv shape.",
+    "Never commit from the verb; never change what the finalizer checks."
+  ],
+  "stops": [
+    "The lane admission cannot be added without changing what GST33 proves: stop before editing the lane, deliver items 1 and 3, and report the exact GST33 consequence."
+  ],
+  "budgetRationale": "one verb over existing functions, one guard admission with smuggling cases, two doc additions",
+  "estimatedToolCalls": 130
+}
