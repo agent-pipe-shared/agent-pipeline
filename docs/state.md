@@ -79,9 +79,9 @@ is historical (superseded goals and counts).
     - The rehearsal in a fresh clone of `a12571f47` exited 0, with 1242 suites registered and 393 case-completion entries.
     - On the applied tree: `post-sitting-checks` 10 of 10 green, kernel closure green, capability-inventory pin green, boundary check 0 findings.
     - The second sweep, before the last fixes, had 3 reds, all fixed: the happy-path line-bound phrase, a stale architecture overview, and two inventory surfaces for `browser-verifier`.
-    - The third sweep on the applied tree (`run-parallel`, 3 workers): 285 files, every changed test file, every pin, `guard-lifecycle-ready` and the design-approval e2e, all GREEN.
-      - It includes `revised-native-design-cannot-reach-a-new-advisor-course`. That pin's case (iii) is red only under the single-file `test-in` helper, on the pre-C68 HEAD as well. It is an artefact of the test environment, not a product red.
-    - Pending: the PO apply, then the stamp (Elephant), install (PO), Full Verify, the batch Critic review (suspended for Alfred) and PO acceptance.
+    - Third sweep on the applied tree: 285 files (changed tests, all pins, guard-lifecycle-ready, design-approval e2e) GREEN. The advisor-course pin (iii) is red only under the single-file `test-in` helper (pre-C68 too): a test-environment artefact.
+    - Applied 2026-11-28, stamped `2cf5d05e8`. **Publication:** refs/heads/feat/sprint-alfred on remote upstream holds 2cf5d05e8344, read back 2026-11-28T07:11:17.112Z (confirmed).
+    - Pending: install (PO), Full Verify, greenfield timing runs, batch Critic review (suspended for Alfred), PO acceptance.
   - Known pre-existing red, independent of C68: `pins/revised-native-design-cannot-reach-a-new-advisor-course` case (iii), `SDC-AUTHORITY-UNAVAILABLE`, which fails identically on the pre-C68 HEAD.
   - Open: the native Antigravity `invoke_subagent` route arms no operation (D15, item e).
   - Open: `critic-split.mjs` and the size-budget reader do not yet understand the wildcard.
