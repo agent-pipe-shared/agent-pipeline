@@ -1,0 +1,355 @@
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.mjs b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+index e3db2c9f3..4ffa91892 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+@@ -250,7 +250,7 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
+ 
+ // C30D-G3: the fill step. A generated Claude Critic briefing holds `<FILL NAME: hint>` slots; this turns it into the FINAL file a pointer prompt names.
+ // Only a closed table of slots takes a value, and every value is a fixed-vocabulary token (never prose); the bytes outside the slots are copied unchanged.
+-// A slot of another carrier (Codex T1_ASSURANCE, the Antigravity MODEL row) is refused: those carriers hand over the full text.
++// A slot of another carrier (Codex T1_ASSURANCE) is refused: that carrier hands over the full text. The Antigravity envelope's MODEL row has its own branch below (C70-E).
+ const FILL_SLOT = /<FILL ([A-Z0-9_]+): [^>\n]*>/gu;
+ const FILL_EFFORTS = Object.freeze(["low", "medium", "high", "xhigh", "max"]);
+ export const CRITIC_FILL_VOCABULARY = Object.freeze({
+@@ -259,16 +259,33 @@ export const CRITIC_FILL_VOCABULARY = Object.freeze({
+ });
+ // The same template markers guard-dispatch's shape check reads (promptTemplateShapeWarning): a text without them is not a generated Critic briefing.
+ const FILL_BODY_MARKERS = Object.freeze(["Fail-closed reference boundary", "## Phase A", "## Phase B"]);
++// C70-E (G4): the Antigravity envelope has one slot, `model:`, under the same token rule as MODEL_ID. Only an envelope whose generator stamp verifies takes it, so the fill changes that one row
++// and nothing else (the stamp ignores `model:` lines); it gets no Claude marker, because the Antigravity carrier hands over the full text.
++const AGY_FILL_VOCABULARY = Object.freeze({ MODEL: CRITIC_FILL_VOCABULARY.MODEL_ID });
+ 
+ /**
+  * `values` is a Map of slot name to value. Returns `{ text, body, slots }` (`text` = the body plus the Critic marker line) or throws a
+  * CriticBriefingError: CBB-FILL-SHAPE, CBB-FILL-UNSUPPORTED-SLOT, CBB-FILL-UNKNOWN-SLOT, CBB-FILL-OPEN-SLOT, CBB-FILL-VALUE.
++ * A stamped Antigravity envelope is filled through its own branch and returns `{ text, body: text, slots, carrier: "antigravity" }`.
+  */
+ export function fillCriticBriefing({ text, values }) {
+   if (typeof text !== "string" || /pipeline-(?:critic-)?briefing-generator:/u.test(text) || /\{\{/u.test(text)) {
+     refuse("CBB-FILL-SHAPE", "the draft is not an unfilled generated Critic briefing (it is empty, already carries a generator marker, or holds a template placeholder)");
+   }
+   const slots = [...new Set([...text.matchAll(FILL_SLOT)].map((match) => match[1]))];
++  if (verifyAgyCriticEnvelope(text).ok) {
++    if (/<FILL\b/u.test(text.replace(FILL_SLOT, ""))) refuse("CBB-FILL-SHAPE", "the envelope holds a <FILL ...> slot of an unknown shape");
++    const foreign = slots.filter((name) => !Object.hasOwn(AGY_FILL_VOCABULARY, name));
++    if (foreign.length > 0) refuse("CBB-FILL-UNSUPPORTED-SLOT", `the Antigravity envelope has slot(s) ${foreign.join(", ")} that this route does not fill; only MODEL is filled`);
++    for (const name of values.keys()) if (!slots.includes(name)) refuse("CBB-FILL-UNKNOWN-SLOT", `${name} is not a slot of this envelope (its slots: ${slots.join(", ") || "none"}); a value that belongs to no slot is never placed anywhere`);
++    for (const name of slots) {
++      if (!values.has(name)) refuse("CBB-FILL-OPEN-SLOT", `slot ${name} has no value; pass --fill ${name}=<value> for every slot (${slots.join(", ")})`);
++      if (!AGY_FILL_VOCABULARY[name](values.get(name))) refuse("CBB-FILL-VALUE", `the value for ${name} is outside its fixed vocabulary (one token of letters, digits, dot, underscore and hyphen, never the word inherit)`);
++    }
++    const filled = text.replace(FILL_SLOT, (whole, name) => values.get(name));
++    if (!verifyAgyCriticEnvelope(filled).ok) refuse("CBB-FILL-SHAPE", "the filled envelope no longer verifies against its generator stamp");
++    return { text: filled, body: filled, slots, carrier: "antigravity" };
++  }
+   const unsupported = slots.filter((name) => !Object.hasOwn(CRITIC_FILL_VOCABULARY, name));
+   if (unsupported.length > 0) refuse("CBB-FILL-UNSUPPORTED-SLOT", `the draft has slot(s) ${unsupported.join(", ")} that the pointer route does not fill: the Antigravity and Codex carriers still carry the full briefing text`);
+   if (/<FILL\b/u.test(text.replace(FILL_SLOT, ""))) refuse("CBB-FILL-SHAPE", "the draft holds a <FILL ...> slot of an unknown shape");
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+index 15c0dbe9c..0740508b5 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+@@ -407,3 +407,36 @@ test("C68 F6: the Antigravity envelope carries the stripped dispatch paths as ev
+     assert.ok(pathsBuild(fx, { runner: "claude", strippedDispatchPaths: [stripped] }).briefings[0].text.includes("dispatch-record-FIX1.stripped.json"));
+   } finally { rmSync(fx.root, { recursive: true, force: true }); }
+ });
++
++test("C70-E G4: the Antigravity envelope's MODEL slot takes a concrete model id under the MODEL_ID token rule, keeps the envelope stamp, adds no Claude marker, and changes no other line", async () => {
++  const { fillCriticBriefing, verifyAgyCriticEnvelope } = await import("./critic-briefing-build.mjs");
++  withRoot("# Spec\n", (root) => {
++    const draft = briefing(root, { runner: "antigravity" });
++    assert.match(draft, /^model: <FILL MODEL: /mu);
++    const filled = fillCriticBriefing({ text: draft, values: new Map([["MODEL", "gemini-4-argon"]]) });
++    assert.deepEqual(filled.slots, ["MODEL"]);
++    assert.match(filled.text, /^model: gemini-4-argon$/mu);
++    assert.equal(filled.text.includes("<FILL"), false, "no slot is left open");
++    assert.deepEqual(verifyAgyCriticEnvelope(filled.text), { ok: true }, "the generator stamp still verifies after the fill");
++    assert.doesNotMatch(filled.text, /pipeline-(?:critic-)?briefing-generator:/u, "an Antigravity envelope never carries the Claude pointer marker");
++    const others = (text) => text.split("\n").filter((line) => !line.startsWith("model: "));
++    assert.deepEqual(others(filled.text), others(draft), "only the model row changed");
++    // The same token rule as MODEL_ID: one token, never the word inherit; a value for another slot or none at all is refused.
++    const refusals = [
++      [new Map([["MODEL", "inherit"]]), "CBB-FILL-VALUE"],
++      [new Map([["MODEL", "gemini 4"]]), "CBB-FILL-VALUE"],
++      [new Map([["MODEL", "a>b"]]), "CBB-FILL-VALUE"],
++      [new Map([["MODEL", "gemini-4-argon\nscope-path: /etc/passwd"]]), "CBB-FILL-VALUE"],
++      [new Map([["MODEL", ""]]), "CBB-FILL-VALUE"],
++      [new Map(), "CBB-FILL-OPEN-SLOT"],
++      [new Map([["MODEL", "gemini-4-argon"], ["MODEL_ID", "gemini-4-argon"]]), "CBB-FILL-UNKNOWN-SLOT"],
++    ];
++    for (const [values, code] of refusals) assert.throws(() => fillCriticBriefing({ text: draft, values }), { code }, JSON.stringify([...values]));
++    // An envelope that is not the generated one (a hand-edited budget breaks the stamp) is not filled through the Antigravity branch.
++    const edited = draft.replace(/≤\d+ tool uses\./u, "≤999 tool uses.");
++    assert.notEqual(edited, draft);
++    assert.throws(() => fillCriticBriefing({ text: edited, values: new Map([["MODEL", "gemini-4-argon"]]) }), { code: "CBB-FILL-UNSUPPORTED-SLOT" });
++    // A Claude draft keeps its own slots: MODEL belongs to no slot of it.
++    assert.throws(() => fillCriticBriefing({ text: briefing(root), values: new Map([["MODEL", "gemini-4-argon"]]) }), { code: "CBB-FILL-UNKNOWN-SLOT" });
++  });
++});
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index e4d42c5a6..4536526dd 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -38,7 +38,7 @@ const ADMIT_REQUEST_FILE = "scratch/session-critic-finalization-request.json";
+ export const PREPARE_DISPATCH_HELP = `Usage:
+   node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--package <package.json>]... [--out scratch/<briefing>.md] [--no-goldfish-running]
+   node <plugin-root>/scripts/prepare-dispatch.mjs critic --root <root> --spec <path> --base <ref> --candidate <full commit id> [--guardrail <path>]... [--evidence <path>]...
+-       [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--correction-input-bindings <file>] [--registration-commit <full commit id>] [--successor-of <feature-id>] [--label <name> -- <check command> <args>]
++       [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--correction-input-bindings <file>] [--registration-commit <full commit id>] [--successor-of <feature-id>] [--model-id <concrete model id>] [--label <name> -- <check command> <args>]
+   node <plugin-root>/scripts/prepare-dispatch.mjs critic-fill --root <root> --briefing <path> --fill NAME=value [--fill NAME=value]...
+   node <plugin-root>/scripts/prepare-dispatch.mjs critic-pointer --root <root> --briefing <final path>
+   node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <root> --feature <id> --prd <path> --spec <path> [--companion <path>]... [--previous <receipt>] [--previous-commit <sha>] [--out scratch/<file>.md]
+@@ -61,10 +61,11 @@ critic: with --label, runs the check command as Critic diagnostic evidence under
+   A request you had already filled is kept and named in "previousRequest": if that Critic still runs, finalize it with that file. A --label that recorded another candidate is refused.
+   --candidate must be the full commit id, because the evidence commit moves HEAD. The preflight derives the registration commit itself; pass --registration-commit only when it reports several candidates.
+   --successor-of <feature-id> names the DISCARDED predecessor of a feature whose registered manifest does not declare it (supersedes is null): the first full review may then start from the commit before the inherited implementation, a strict ancestor of the commit that first added the feature manifest. The predecessor must be recorded as discarded in the State and, when the manifest declares supersedes, must equal it. It is needed for the first round only; a later round recovers the predecessor from the retained course.
++  --model-id <id> applies to the Antigravity route only: it fills the model row of each printed next.agyNativeRequests[i].request (both prompt copies) with that concrete id (one token, never inherit); the other routes ignore it.
+ critic-fill: the Claude route to hand a Critic its briefing as a verified pointer instead of retyping the ~12k-token file. --briefing is a draft the critic verb wrote
+   (scratch/critic-briefing/<folder>/critic[-<part>].briefing.md); every <FILL ...> slot needs one --fill NAME=value: MODEL_ID takes the concrete model id (one token, never
+-  inherit) and EFFORT one of low, medium, high, xhigh, max. A value for no slot, an open slot, a value outside that vocabulary and a draft with a Codex or Antigravity slot are
+-  refused; nothing else in the file can change. It writes critic[-<part>].final.md beside the draft (never over it) with a Critic generator marker and prints "promptPointer": the two-line prompt
++  inherit) and EFFORT one of low, medium, high, xhigh, max. A value for no slot, an open slot, a value outside that vocabulary and a draft with a Codex slot are
++  refused; nothing else in the file can change. An Antigravity envelope draft takes only --fill MODEL=<concrete model id>: its filled copy is written as final.md with no pointer (that carrier hands over the full text). It writes critic[-<part>].final.md beside the draft (never over it) with a Critic generator marker and prints "promptPointer": the two-line prompt
+   to pass, unchanged and alone, to a direct Claude Agent call of pipeline-core:critic. The dispatch guard verifies the file and the Critic receives the filled briefing exactly.
+   Antigravity and Codex carriers still carry the full text; a Workflow carrier refuses a pointer.
+ critic-pointer: prints the same promptPointer again for a critic[-<part>].final.md that critic-fill already wrote, after checking its Critic marker; it writes nothing.
+@@ -212,7 +213,7 @@ function commitStepFor({ root, commitPaths, step }) {
+ 
+ export function prepareCriticDispatch(input, deps = {}) {
+   const verb = "critic";
+-  const { root, spec, base, candidate, guardrails = [], evidence = [], taskId = null, priorCritic = null, deltaRequest = null, correctionInputBindings = null, registrationCommit = null, successorOf = null, label = null, command = [] } = input;
++  const { root, spec, base, candidate, guardrails = [], evidence = [], taskId = null, priorCritic = null, deltaRequest = null, correctionInputBindings = null, registrationCommit = null, successorOf = null, label = null, modelId = null, command = [] } = input;
+   for (const [flag, value] of [["--spec", spec], ["--base", base], ["--candidate", candidate]]) {
+     if (typeof value !== "string" || value === "") return stopped(verb, "arguments", { code: "PREP-ARGUMENT", reason: `${flag} is required`, repair: usageRepair(verb) }, "PREP-ARGUMENT");
+   }
+@@ -255,6 +256,13 @@ export function prepareCriticDispatch(input, deps = {}) {
+   // The briefing is built before anything is written, so a refusal here leaves no half-prepared state behind.
+   const briefing = buildCriticBriefingFiles({ root, value, run, step, deps });
+   if (briefing.stop !== undefined) return stopped(verb, "briefing", briefing.stop, "PREP-BRIEFING-FAILED");
++  // C70-E (G4): on Antigravity, --model-id fills the model row of the printed request itself (the written briefing stays the draft the admit step lists). A bad id stops here, before anything is written.
++  const agyPrompts = new Map();
++  if (briefing.runner === "antigravity" && modelId !== null) {
++    try { for (const file of briefing.files) agyPrompts.set(file.path, fillCriticBriefing({ text: file.text, values: new Map([["MODEL", modelId]]) }).text); } catch (error) {
++      return stopped(verb, "briefing", { code: error?.code ?? "PREP-BRIEFING-FAILED", reason: String(error?.message ?? error), repair: "pass --model-id <the concrete model id this session runs on>: one token of letters, digits, dot, underscore and hyphen, never the word inherit" }, "PREP-BRIEFING-FAILED");
++    }
++  }
+   const target = resolve(root, ADMIT_REQUEST_FILE);
+   const previousRequest = setAsideFilledRequest(target, deps);
+   (deps.mkdir ?? mkdirSync)(dirname(target), { recursive: true });
+@@ -282,6 +290,7 @@ export function prepareCriticDispatch(input, deps = {}) {
+       }))
+     : null;
+   const agyNativeRequests = briefing.runner !== "antigravity" ? null : briefing.files.map((file) => {
++    const prompt = agyPrompts.get(file.path) ?? file.text;
+     const dispatchId = `critic-${String(value.admitRequest.packetId ?? "round").slice(0, 12)}${file.entryId === null ? "" : `-${file.entryId}`}`.toLowerCase().replace(/[^a-z0-9._-]/gu, "-");
+     return {
+       suggestedRequestPath: file.path.replace(/\.briefing\.md$/u, ".agy-request.json"),
+@@ -291,7 +300,7 @@ export function prepareCriticDispatch(input, deps = {}) {
+           dispatchId,
+           transport: "antigravity",
+           role: "critic",
+-          prompt: file.text,
++          prompt,
+           candidate: { commit: agyHeadCommit, tree: agyHeadTree },
+           requiredPaths: agyRequiredPaths,
+           requiredPathSha256: agyRequiredSha256,
+@@ -299,7 +308,7 @@ export function prepareCriticDispatch(input, deps = {}) {
+         }],
+         TypeName: "critic",
+         Role: "Critic Review",
+-        Prompt: file.text,
++        Prompt: prompt,
+       },
+     };
+   });
+@@ -333,7 +342,10 @@ export function prepareCriticDispatch(input, deps = {}) {
+       admit: `node ${herePosix}/session-critic-finalizer.mjs admit --root ${root} --request ${ADMIT_REQUEST_FILE}`,
+       spawn: "spawn_agent with agent_type: 'default', fork_turns: 'none', and the filled briefing text as message (one call per split entry when split is present)",
+       ...(splitPath === null ? {} : {
+-        merge: `node ${herePosix}/critic-split-merge.mjs --root ${root} --split ${splitPath} --child <entryId>=${briefing.folder}/verdict-<entryId>.json ... --out ${suggestedVerdictPath}`,
++        // C70-E (G5): the packet form is the route (it settles the packet's Source returns exactly as the finalizer re-derives them); the --child form is the offline form for a packet that holds no Source return.
++        merge: `node ${herePosix}/critic-split-merge.mjs --root ${root} --packet ${value.admitRequest.packetId} --out ${suggestedVerdictPath}`,
++        mergeOffline: `node ${herePosix}/critic-split-merge.mjs --root ${root} --split ${splitPath} --child <entryId>=${briefing.folder}/verdict-<entryId>.json ... --out ${suggestedVerdictPath}`,
++        mergeOfflineNote: "mergeOffline is the offline form, only for a packet that holds no Source return (the instruction-only default carrier): it skips the settled returns, so its output is refused SCF-SPLIT-MERGE-MISMATCH at finalize when the packet holds records; use merge otherwise",
+       }),
+       finalize: `node ${herePosix}/session-critic-finalizer.mjs finalize --root ${root} --request ${ADMIT_REQUEST_FILE} --allow-caller-authored-fallback`,
+       poAcknowledgement: `node ${herePosix}/pipeline-state.mjs approve-critic-acknowledgement --by <name> --critic-packet ${value.admitRequest.packetId} (run AFTER finalize when rigor >= 1 or trigger is T1/T2)`,
+@@ -358,7 +370,7 @@ export function prepareCriticDispatch(input, deps = {}) {
+       ...(briefing.bindingsPath === null ? {} : { correctionInputBindings: briefing.bindingsPath }),
+       ...(briefing.deltaTargetsPath === null ? {} : { deltaTargets: briefing.deltaTargetsPath }),
+       briefingUse: briefing.runner === "antigravity"
+-        ? "After admit, each briefing file is the Prompt of one invoke_subagent call (TypeName critic, no Model), verbatim; replace only its <FILL ...> values. The `model:` row takes the concrete model id this session runs on (the Critic inherits it), never the word inherit; the call itself still passes no Model. It holds paths and refs only: add nothing. A Critic is a read-only role, so prepare each call before issuing it: take the ready request skeleton in next.agyNativeRequests[i].request (bound to HEAD with requiredPaths and requiredPathSha256, flat TypeName, Role and Prompt), replace <FILL MODEL: ...> identically in both packets[0].prompt and Prompt, save it to suggestedRequestPath, run `antigravity-native-dispatch-prepare.mjs prepare --root <root> --request <file>`, and pass the returned invocation's fields unchanged; an unprepared call is refused AGY-NATIVE-ARTIFACT-MISSING (skills/pipeline-start/references/antigravity-native-dispatch.md). This carrier carries the full text; the pointer route (critic-fill) is for a direct Claude call only."
++        ? "After admit, each briefing file is the Prompt of one invoke_subagent call (TypeName critic, no Model), verbatim; replace only its <FILL ...> values. The `model:` row takes the concrete model id this session runs on (the Critic inherits it), never the word inherit; the call itself still passes no Model. It holds paths and refs only: add nothing. A Critic is a read-only role, so prepare each call before issuing it: take the ready request skeleton in next.agyNativeRequests[i].request (bound to HEAD with requiredPaths and requiredPathSha256, flat TypeName, Role and Prompt), replace <FILL MODEL: ...> identically in both packets[0].prompt and Prompt (already done in both when this verb ran with --model-id <that concrete id>), save it to suggestedRequestPath, run `antigravity-native-dispatch-prepare.mjs prepare --root <root> --request <file>`, and pass the returned invocation's fields unchanged; an unprepared call is refused AGY-NATIVE-ARTIFACT-MISSING (skills/pipeline-start/references/antigravity-native-dispatch.md). This carrier carries the full text; the pointer route (critic-fill) is for a direct Claude call only."
+         : briefing.runner === "codex"
+           ? "After admit, each briefing file is the full prompt of one fresh Codex Critic spawn_agent call; replace only its <FILL ...> values and add nothing. Before the first Critic on this machine, run `codex-sandbox-preflight.mjs --run --kind intermediate` to write a receipt under scratch/, then run `codex-critic-launch-route.mjs --role critic --receipt <that absolute receipt>` (or `--role critic-high-risk` for higher effort) and pass the printed `agentType` (`critic` or `critic-high-risk`) explicitly as `agent_type` on `spawn_agent` (see `next.codexCriticLaunch`); omitting `agent_type` or `--receipt` falls back to `default` (`caller-authored-fallback`, requiring PO acknowledgement at close)."
+           : "After admit, each briefing file is the prompt of one fresh Critic dispatch, verbatim; replace only its <FILL ...> values. Add nothing to it: no earlier round, no verdict, no explanation (critic-review.md, fail-closed reference boundary). "
+@@ -398,6 +410,11 @@ export function prepareCriticFill({ root, briefing, fills = [] }, deps = {}) {
+   const path = `scratch/critic-briefing/${match[1]}/${match[2]}.final.md`;
+   (deps.mkdir ?? mkdirSync)(dirname(resolve(root, path)), { recursive: true });
+   (deps.writeFile ?? writeFileSync)(resolve(root, path), filled.text, "utf8");
++  // C70-E (G4): the Antigravity carrier hands over the full text, never a pointer; the filled envelope is the Prompt of the invoke_subagent call.
++  if (filled.carrier === "antigravity") {
++    return outcome(verb, "ready", { path, sha256: createHash("sha256").update(filled.text, "utf8").digest("hex"), slots: filled.slots,
++      next: { tool: "invoke_subagent", use: "Antigravity carrier: the filled envelope at path is the Prompt of one invoke_subagent call (TypeName critic, no Model), verbatim; there is no pointer prompt. Prepare the call with antigravity-native-dispatch-prepare.mjs as the critic verb's briefingUse says; its next.agyNativeRequests[i].request already holds this value when the critic verb ran with --model-id." } });
++  }
+   const promptPointer = renderPointerPrompt({ text: filled.text, path });
+   return outcome(verb, "ready", { path, sha256: createHash("sha256").update(filled.text, "utf8").digest("hex"), slots: filled.slots, promptPointer,
+     next: { tool: "Agent", subagent_type: CRITIC_BRIEFING_ROLE, prompt: promptPointer,
+@@ -501,7 +518,7 @@ function criticArgv(input) {
+   return ["critic", "--root", input.root, "--spec", input.spec, "--base", input.base, "--candidate", input.candidate,
+     ...(input.guardrails ?? []).flatMap((path) => ["--guardrail", path]), ...(input.evidence ?? []).flatMap((path) => ["--evidence", path]),
+     ...pair("--task-id", input.taskId), ...pair("--prior-critic", input.priorCritic), ...pair("--delta-request", input.deltaRequest),
+-    ...pair("--correction-input-bindings", input.correctionInputBindings), ...pair("--registration-commit", input.registrationCommit), ...pair("--successor-of", input.successorOf), ...pair("--label", input.label),
++    ...pair("--correction-input-bindings", input.correctionInputBindings), ...pair("--registration-commit", input.registrationCommit), ...pair("--successor-of", input.successorOf), ...pair("--model-id", input.modelId), ...pair("--label", input.label),
+     ...((input.command ?? []).length === 0 ? [] : ["--", ...input.command])];
+ }
+ 
+@@ -510,7 +527,7 @@ const SINGLE_FLAGS = { goldfish: { "--root": "root", "--package": "packagePath",
+   "critic-pointer": { "--root": "root", "--briefing": "briefing" },
+   "design-review": { "--root": "root", "--feature": "featureId", "--prd": "prdPath", "--spec": "specPath", "--previous": "previousPath", "--previous-commit": "previousCommit", "--ruleset-sha": "rulesetSha", "--model-id": "modelId", "--effort": "effort", "--out": "outPath" },
+   "reader-review": { "--root": "root", "--feature": "featureId", "--candidate": "candidate", "--previous-round": "previousRound", "--previous-commit": "previousCommit", "--checker": "checkerPath" },
+-  critic: { "--root": "root", "--spec": "spec", "--base": "base", "--candidate": "candidate", "--task-id": "taskId", "--prior-critic": "priorCritic", "--delta-request": "deltaRequest", "--correction-input-bindings": "correctionInputBindings", "--registration-commit": "registrationCommit", "--successor-of": "successorOf", "--label": "label" } };
++  critic: { "--root": "root", "--spec": "spec", "--base": "base", "--candidate": "candidate", "--task-id": "taskId", "--prior-critic": "priorCritic", "--delta-request": "deltaRequest", "--correction-input-bindings": "correctionInputBindings", "--registration-commit": "registrationCommit", "--successor-of": "successorOf", "--model-id": "modelId", "--label": "label" } };
+ 
+ function defaultDesignReviewRulesetSha(readFile = readFileSync) {
+   for (const rel of ["../.claude-plugin/plugin.json", "../.codex-plugin/plugin.json", "../.agents-plugin/plugin.json"]) {
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index 95a6cacce..123456cc8 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -375,6 +375,56 @@ test("R14 (Antigravity run 3): on Antigravity the briefing use names the prepare
+   assert.equal(reqObj.packets[0].resultDestination.kind, "return");
+ });
+ 
++function agyCriticRun(extra = {}, env = { AI_AGENT: "antigravity" }) {
++  const steps = stub({ "critic-dispatch-preflight.mjs": ok({ ...deltaSplitPreflight(), split: undefined }), "critic-correction-input-bindings.mjs derive": ok({ digestSha256: "9".repeat(64), path: BINDINGS_FILE }), "git rev-list": { status: 0, stdout: `${MID}\n${HEAD}\n`, stderr: "" }, "git rev-parse": { status: 0, stdout: `${HEAD}\n`, stderr: "" } });
++  const written = new Map();
++  const result = prepareCriticDispatch({ root: ROOT, spec: "specs/f/spec.md", base: PREV, candidate: HEAD, evidence: ["specs/f/evidence/suite-2.json"], ...extra },
++    { exists: () => false, mkdir: () => {}, writeFile: (p, t) => written.set(p.replace(/\\/gu, "/"), t), readFile: () => Buffer.from("spec-bytes"), env, runCommand: steps.runCommand });
++  return { result, written };
++}
++
++test("C70-E G4: critic --model-id fills the Antigravity request's model row in both prompt copies, keeps the stamp, leaves the written briefing a draft, and a bad id stops before anything is written", () => {
++  const { verifyAgyCriticEnvelope } = criticBriefingLib;
++  const open = agyCriticRun();
++  assert.equal(open.result.status, "ready", JSON.stringify(open.result.stop ?? null));
++  assert.match(open.result.next.agyNativeRequests[0].request.Prompt, /^model: <FILL MODEL: /mu, "without --model-id the request still carries the open slot");
++  const { result, written } = agyCriticRun({ modelId: "gemini-4-argon" });
++  assert.equal(result.status, "ready", JSON.stringify(result.stop ?? null));
++  const request = result.next.agyNativeRequests[0].request;
++  assert.match(request.Prompt, /^model: gemini-4-argon$/mu);
++  assert.equal(request.Prompt.includes("<FILL"), false);
++  assert.equal(request.packets[0].prompt, request.Prompt, "both copies are identical");
++  assert.deepEqual(verifyAgyCriticEnvelope(request.Prompt), { ok: true });
++  assert.equal(Object.hasOwn(request, "Model"), false, "the call itself still passes no Model");
++  const [[, draft]] = [...written].filter(([path]) => path.endsWith("critic.briefing.md"));
++  assert.match(draft, /^model: <FILL MODEL: /mu, "the written briefing stays the draft the admit step lists");
++  assert.equal(request.Prompt, draft.replace(/^model: <FILL MODEL: [^>\n]+>$/mu, "model: gemini-4-argon"));
++  for (const modelId of ["inherit", "gemini 4", "a>b"]) {
++    const refused = agyCriticRun({ modelId });
++    assert.equal(refused.result.status, "stopped", modelId);
++    assert.equal(refused.result.stop.code, "CBB-FILL-VALUE", modelId);
++    assert.deepEqual([...refused.written.keys()], [], `${modelId}: nothing is written`);
++  }
++  assert.equal(parsePrepareDispatchArgv(["critic", "--root", ROOT, "--spec", "s", "--base", "b", "--candidate", "c", "--model-id", "gemini-4-argon"]).options.modelId, "gemini-4-argon");
++});
++
++test("C70-E G4: --model-id leaves the Claude and Codex routes byte for byte as they are", () => {
++  for (const env of [{ CLAUDECODE: "1" }, { CODEX_THREAD_ID: "t-1" }]) {
++    const without = agyCriticRun({}, env);
++    const given = agyCriticRun({ modelId: "gemini-4-argon" }, env);
++    assert.equal(given.result.status, "ready", JSON.stringify(given.result.stop ?? null));
++    assert.equal(given.result.next.agyNativeRequests, undefined, "not the Antigravity route");
++    assert.equal(given.result.next.codexCriticLaunch !== undefined, env.CODEX_THREAD_ID !== undefined, "the runner really was the one the case names");
++    assert.deepEqual(given.result, without.result, JSON.stringify(env));
++    assert.deepEqual([...given.written], [...without.written], JSON.stringify(env));
++  }
++});
++
++test("C70-E G4: the Antigravity briefing use names --model-id as the way the printed request arrives with its model row filled", () => {
++  const { result } = agyCriticRun();
++  assert.match(result.next.briefingUse, /already done in both when this verb ran with --model-id/u);
++});
++
+ test("C30d: the Antigravity envelope's model row asks for the session's concrete id, and the policy finding says what to write for it", () => {
+   const { briefings: [{ text }] } = criticBriefingLib.renderCriticBriefings({ preflight: { ...deltaSplitPreflight(), split: undefined }, templateText: TEMPLATE, commits: [MID, HEAD], bindingsPath: BINDINGS_FILE, runner: "antigravity", root: "/repo/root", projectName: "p" });
+   const row = text.split("\n").find((line) => line.startsWith("model: "));
+@@ -562,11 +612,34 @@ test("C34 the fill step refuses an EFFORT that contradicts the effort the draft'
+   assert.equal(free.result.status, "ready", `a draft without a rationale line takes any effort of the vocabulary: ${JSON.stringify(free.result.stop ?? null)}`);
+ });
+ 
+-test("C30D-G3 the fill step takes only a Claude-carrier draft: a Codex slot, the Antigravity envelope, a marked, hand-edited or not template-shaped draft are refused", () => {
++test("C70-E G4: critic-fill takes the Antigravity envelope's MODEL slot, writes the filled envelope beside the draft with its own stamp, and prints no Claude pointer", () => {
++  const draft = draftFor("antigravity");
++  const { result, written } = fillRun(draft, ["MODEL=gemini-4-argon"], DRAFT_PATH);
++  assert.equal(result.status, "ready", JSON.stringify(result.stop ?? null));
++  assert.deepEqual(result.slots, ["MODEL"]);
++  assert.equal(result.path, `${DRAFT_DIR}/critic.final.md`);
++  assert.equal(Object.hasOwn(result, "promptPointer"), false, "the Antigravity carrier takes the full text, never a pointer");
++  const [[path, text]] = written;
++  assert.equal(path.endsWith(result.path), true);
++  assert.equal(text, draft.replace(/^model: <FILL MODEL: [^>\n]+>$/mu, "model: gemini-4-argon").replace(/\n*$/u, "\n"));
++  assert.deepEqual(criticBriefingLib.verifyAgyCriticEnvelope(text), { ok: true });
++  assert.doesNotMatch(text, /pipeline-(?:critic-)?briefing-generator:/u);
++  assert.match(result.next.use, /Antigravity/u);
++  for (const bad of ["inherit", "gemini 4"]) {
++    const refused = fillRun(draft, [`MODEL=${bad}`]);
++    assert.equal(refused.result.stop.code, "CBB-FILL-VALUE", bad);
++    assert.deepEqual(refused.written, [], bad);
++  }
++});
++
++test("C30D-G3 the fill step takes only a Claude-carrier draft (the Antigravity envelope only for MODEL): a Codex slot, an edited or foreign-slot Antigravity envelope, a marked, hand-edited or not template-shaped draft are refused", () => {
+   const codex = fillRun(draftFor("codex"), [...FILL_VALUES, "T1_ASSURANCE=runner-native"]);
+   assert.equal(codex.result.stop.code, "CBB-FILL-UNSUPPORTED-SLOT", "Codex carries the full text");
+-  const antigravity = fillRun(draftFor("antigravity"), ["MODEL=claude-opus-4-1"]);
+-  assert.equal(antigravity.result.stop.code, "CBB-FILL-UNSUPPORTED-SLOT", "Antigravity carries the full text");
++  // C70-E G4: the Antigravity envelope's MODEL slot IS filled now (see the C70-E critic-fill test below); its other slots, an unstamped or edited envelope stay refused.
++  const antigravity = fillRun(draftFor("antigravity"), ["MODEL_ID=claude-opus-4-1", "EFFORT=max"]);
++  assert.equal(antigravity.result.stop.code, "CBB-FILL-UNKNOWN-SLOT", "an Antigravity envelope has no MODEL_ID or EFFORT slot");
++  const editedEnvelope = fillRun(draftFor("antigravity").replace(/≤\d+ tool uses\./u, "≤999 tool uses."), ["MODEL=claude-opus-4-1"]);
++  assert.equal(editedEnvelope.result.stop.code, "CBB-FILL-UNSUPPORTED-SLOT", "an edited envelope is not a generated one");
+   const draft = draftFor();
+   const refused = [
+     ["marked", `${draft}<!-- pipeline-critic-briefing-generator:v1 sha256=${"a".repeat(64)} -->\n`],
+@@ -774,7 +847,12 @@ test("C41-WSL-CODEX-CRITIC: prepareCriticDispatch on Codex + WSL emits wslNote,
+   assert.equal(launch.admitRequestDefaults.sessionId, "01a20374-thread");
+   assert.equal(launch.admitRequestDefaults.route.routeId, "session-critic");
+   assert.equal(launch.admitRequestDefaults.route.adapter, "session-functional-equivalent");
+-  assert.match(launch.fallbackWorkflow.merge, /critic-split-merge\.mjs --root .* --split .*split\.json --child/u);
++  // C70-E G5: the printed route is the packet form (the finalizer re-derives the merge from the packet's Source returns); the --child form is named as the offline form only.
++  assert.match(launch.fallbackWorkflow.merge, /^node .*critic-split-merge\.mjs --root \S+ --packet c{32} --out \S+$/u);
++  assert.doesNotMatch(launch.fallbackWorkflow.merge, /--child|--split/u);
++  assert.match(launch.fallbackWorkflow.mergeOffline, /critic-split-merge\.mjs --root .* --split .*split\.json --child/u);
++  assert.match(launch.fallbackWorkflow.mergeOfflineNote, /offline form/u);
++  assert.match(launch.fallbackWorkflow.mergeOfflineNote, /SCF-SPLIT-MERGE-MISMATCH/u);
+   assert.match(launch.fallbackWorkflow.finalize, /--allow-caller-authored-fallback/u);
+   assert.match(launch.fallbackWorkflow.poAcknowledgement, /approve-critic-acknowledgement --by <name> --critic-packet c{32}/u);
+ });
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs
+index 91dd74ec2..7dfd39435 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs
+@@ -215,7 +215,7 @@ function splitOriginGate(query, context, deps, controlRoot) {
+   const merged = mergeSplitVerdicts(context.split, [...byEntry].map(([entryId, verdict]) => ({ entryId, verdict })), excepted.length === 0 ? null : { entries: excepted }, partial ? { partial: true } : null);
+   // C33-T29: an unusable child names the fresh-Critic route first (the CLI keeps only the first 200 characters of the first line); the library message follows in full.
+   if (!merged.ok) fail("SCF-SPLIT-MERGE", typeof merged.entryId === "string" ? `${merged.code}; repair: ${splitFreshCriticRoute(merged.entryId)}; ${merged.message}` : `${merged.code}: ${merged.message}`);
+-  if (criticSplitDigest(merged.verdict) !== criticSplitDigest(context.verdict)) fail("SCF-SPLIT-MERGE-MISMATCH", "the verdict is not the merge of exactly the returned child verdicts; repair: finalize the output of critic-split-merge.mjs unchanged");
++  if (criticSplitDigest(merged.verdict) !== criticSplitDigest(context.verdict)) fail("SCF-SPLIT-MERGE-MISMATCH", `not the merge of the returned verdicts; repair: critic-split-merge.mjs --root <repo> --packet ${query.packetId}, never --child; finalize its output as is`);
+   return Object.freeze({ independence: excepted.length === 0 ? "source-issued-origin" : "po-exception", origin: excepted.length === 0 ? "source" : "po-exception", nativeAttestation: false,
+     ...(merged.unreviewed === undefined ? {} : { unreviewedEntries: Object.freeze(merged.unreviewed) }) });
+ }
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index f41e37047..8953e4e92 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -3521,6 +3521,9 @@ test("C33-T29 the finalizer re-derives the merge from the settled returns: a ver
+     const result = t29Finalize(fx, admitted);
+     assert.equal(result.exitCode, 2);
+     assert.equal(result.output.code, "SCF-SPLIT-MERGE-MISMATCH");
++    // C70-E G5: the repair names the packet form with this packet's id, and says the --child form is what produced a mismatching merge.
++    assert.match(result.output.detail, new RegExp(`critic-split-merge\\.mjs --root <repo> --packet ${admitted.packetId}, never --child; `, "u"), result.output.detail);
++    assert.ok(!result.output.detail.includes("\n") && result.output.detail.length <= 200, "the whole repair fits the CLI's one-line detail");
+   } finally { cleanup(fx); }
+ });
+ 

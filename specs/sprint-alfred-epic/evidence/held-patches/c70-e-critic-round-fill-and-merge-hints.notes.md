@@ -1,0 +1,59 @@
+# C70 E — Antigravity Critic requests get their model slot filled by the Pipeline, and every merge hint names the packet form
+
+Delta patch on the C70 wave 1 chain (A, B, C and the case-completion row). Source of the findings: greenfield reports G4 and G5 of 2026-11-28 (Antigravity); design note `specs/sprint-alfred-epic/plans/c70/designs/design-t4-critic-round.md`, slice S1 (the `critic-round` verb itself, slices S2 and S3, is not part of this patch).
+Criterion binding: AC-264 is the closest existing accepted criterion (fresh bounded attempt under its unchanged Spec text); the PRD and the Spec are unchanged.
+
+## Required order
+
+The patch is the delta `ee3a8c66c..HEAD` of the clone and applies only after C70 wave 1 (A, B, C and the case-completion row) is applied: `git apply --check` against the real HEAD exits 1 by design; against the integration clone holding wave 1 it exits 0 (saved with `apply --check on scratch/agent-out/c70-int: exit 0`). The check file (`...check.test.mjs`) therefore asserts only that the patch exists and touches the six briefed files.
+
+## What it changes
+
+| Finding | Change | File |
+|---|---|---|
+| G4: `critic-fill` refused the Antigravity `MODEL` slot (`CBB-FILL-UNSUPPORTED-SLOT`, seven times) | `fillCriticBriefing` has an Antigravity branch, taken only when the text carries a verifying Antigravity envelope stamp. The one slot `MODEL` takes the `MODEL_ID` token rule (one token, never `inherit`); an unknown or open slot, a bad value, an unstamped or edited envelope keep their refusal codes. It returns the text with only the `model:` row changed (`envelopeCanonicalText` already ignores `model:` lines, confirmed and kept; a test asserts every other line is byte-identical and the stamp still verifies) and adds no Claude marker. | `lib/critic-briefing-build.mjs` |
+| G4: the printed Antigravity request needed a hand edit | `prepare-dispatch.mjs critic` takes `--model-id <id>` (also repeated in the `commit-required` rerun argv, help and `--print-template`). On the Antigravity route it fills the model row of both prompt copies (`packets[0].prompt` and `Prompt`) of every `next.agyNativeRequests[i].request`; the written briefing file stays the draft the admit step lists. A bad id stops with the lib's `CBB-FILL-VALUE` before anything is written. Claude and Codex ignore the flag; a test asserts their whole result and writes are deep-equal with and without it. | `scripts/prepare-dispatch.mjs` |
+| G4: `critic-fill` on an Antigravity draft | It now writes the filled envelope as `critic[-part].final.md` and prints no `promptPointer` (that carrier takes the full text); the Claude path is untouched. | `scripts/prepare-dispatch.mjs` |
+| G5: the printed merge hint named the `--child` form, which the finalizer later refused (`SCF-SPLIT-MERGE-MISMATCH`) | `codexCriticLaunch.fallbackWorkflow.merge` is now `critic-split-merge.mjs --root <root> --packet <packetId> --out <verdict path>`; the `--child` form moved to `mergeOffline` with `mergeOfflineNote` (offline form, only for a packet that holds no Source return, otherwise refused at finalize). | `scripts/prepare-dispatch.mjs` |
+| G5: repair text of `SCF-SPLIT-MERGE-MISMATCH` | Names `critic-split-merge.mjs --root <repo> --packet <this packet's id>, never --child; finalize its output as is`. The whole detail stays one line within the CLI's 200-character cut (the test asserts it). | `scripts/session-critic-finalizer-cli-support.mjs` |
+| ruleset-sha wording | Not changed (the text is out of scope, see "Not changed / not proven"). The Antigravity `briefingUse` only gains the clause that the request is already filled when the verb ran with `--model-id`. | `scripts/prepare-dispatch.mjs` |
+
+## Test-first record (RED, run in the clone before any production edit)
+
+- `lib/critic-briefing-build.test.mjs`: 1 fail — `CBB-FILL-UNSUPPORTED-SLOT: the draft has slot(s) MODEL that the pointer route does not fill` (exit 1).
+- `scripts/prepare-dispatch.test.mjs`: 5 fail — `critic --model-id` did not fill the request (`/^model: gemini-4-argon$/` unmatched, the row stayed `<FILL MODEL: ...>`), the briefing use lacked the `--model-id` clause (this case was first written against a ruleset-sha sentence that was dropped afterwards, see Deviations), `critic-fill` of `MODEL` on an Antigravity draft stopped (`stopped` vs `ready`), the rewritten Antigravity line of the fill-refusal case, and the merge hint still read `--split ... --child` (exit 1).
+- `scripts/session-critic-finalizer.test.mjs`: 1 fail — detail was `...repair: finalize the output of critic-split-merge.mjs unchanged`, expected the packet form with the packet id (exit 1).
+
+GREEN after the change: `critic-briefing-build.test.mjs` 18/18, `prepare-dispatch.test.mjs` 57/57, `session-critic-finalizer.test.mjs` 150/150. Also run as extra checks, all green: `critic-dispatch-preflight.test.mjs` 139/139, `dispatch-policy.test.mjs` 51/51. No RED evidence file was written in the real checkout (briefing rule).
+
+## Existing case changed, with justification
+
+`prepare-dispatch.test.mjs`, the case `C30D-G3 the fill step takes only a Claude-carrier draft ...`: two lines pinned exactly the behaviour G4 removes (an Antigravity `MODEL` fill is refused `CBB-FILL-UNSUPPORTED-SLOT`) and one other line pinned the old `--child` merge hint (case `C41-WSL-CODEX-CRITIC`). They were not weakened: the Antigravity line now asserts the refusals that remain (an Antigravity draft with Claude slots is `CBB-FILL-UNKNOWN-SLOT`; an edited envelope is `CBB-FILL-UNSUPPORTED-SLOT`; the Codex slot and the marked, placeholder and freehand drafts are untouched), and the merge line now asserts the packet form on `merge` and the old `--child` shape on `mergeOffline`. The title of the first was renamed to say so. The finalizer case `C33-T29 the finalizer re-derives the merge ...` gained three assertions on the detail.
+
+## Deviations from the briefing
+
+- An early version added a ruleset-sha sentence to the Antigravity `briefingUse`; it was dropped and its case rewritten, because the text the finding is about is the Critic's own and out of scope (briefing item 3: report, not repair). The rewritten case is the one named `C70-E G4: the Antigravity briefing use names --model-id ...`.
+- `critic-fill` on an Antigravity draft now writes a `final.md` (item 1 named the request fill only); without it the lib branch would have made `critic-fill` crash on the Claude pointer renderer for an Antigravity draft.
+
+## Suite case-completion row
+
+New cases (the Elephant registers them):
+- `plugins/pipeline-core/lib/critic-briefing-build.test.mjs`: 17 -> 18; new `C70-E G4: the Antigravity envelope's MODEL slot takes a concrete model id under the MODEL_ID token rule, ...`.
+- `plugins/pipeline-core/scripts/prepare-dispatch.test.mjs`: 53 -> 57; new `C70-E G4: critic --model-id fills the Antigravity request's model row ...`, `C70-E G4: --model-id leaves the Claude and Codex routes byte for byte as they are`, `C70-E G4: the Antigravity briefing use names --model-id as the way the printed request arrives with its model row filled`, `C70-E G4: critic-fill takes the Antigravity envelope's MODEL slot ...`.
+- `plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs`: 150 -> 150 (assertions added to an existing case).
+
+## Failure class covered
+
+G4 is "a slot of a carrier the Pipeline knows the value for is left to the agent": covered the same fix for the lib route (`critic-fill`) and the request route (`critic --model-id`), with the value rules and the stamp invariant tested for both. G5 is "a printed hint names a form the finalizer refuses": the hint in `prepare-dispatch.mjs` and the finalizer's own repair text were both corrected; the `--child` mentions inside `critic-split-merge.mjs` itself (its usage and `CSM-PACKET-*` repairs, which name `--child` as the form for a packet without records) are accurate and out of the write scope.
+
+## Not changed / not proven
+
+- What `ruleset-sha` binds is unchanged (candidate commit; preflight and every reader untouched). I did NOT find one text that tells an Antigravity Critic to expect a plugin ruleset; a search for `ruleset` and `briefing_violation` in `templates/`, `roles/`, `plugins/pipeline-core/agents/` and the skills found only these candidates, all outside the write scope: `templates/prompts/critic-review.md` line 202 (envelope row `ruleset-sha: {{RULESET_SHA}}`, no statement of what the value is), lines 333 and 352 (`Ruleset SHA: {{RULESET_SHA}} (echo in your confirmation line)` and the confirmation line `ruleset {{RULESET_SHA}} loaded`), `roles/critic.md` lines 147-149 and 228-230 and `plugins/pipeline-core/agents/critic.md` lines 70, 77 and 129 (the verdict precondition "a concrete ruleset SHA actually loaded"; "loaded" reads as a plugin ruleset where the value is the candidate commit). The envelope row needs one line saying what the value is; that is a template (and Critic definition) change for the Elephant. Nothing in the six scope files carries that text, so none was changed.
+- Which hint reaches which runner (briefing-versus-repo observation): the changed `merge` hint exists only in `next.codexCriticLaunch.fallbackWorkflow`, whose own `when` is "agentType default, instruction-only; SubagentStop emits no Source return record". Under exactly that condition `critic-split-merge.mjs --packet` refuses `CSM-PACKET-NO-RECORDS` (`critic-split-merge.mjs:47`) and the finalizer takes a no-record round as caller-authored without re-deriving the merge (`session-critic-finalizer-cli-support.mjs:190`), so for that fallback `mergeOffline` is the command that works, and `merge` applies when a Source return was issued (`agentType` critic). The note field says so. On Antigravity and Claude `prepare-dispatch.mjs critic` prints the preflight's own `next.nextStep` (`critic-dispatch-preflight.mjs:768`), which already names `--packet` first and the `--child` form only for a child without a Source return; other places already read that way (`native-goldfish-host.mjs:281`, `skills/pipeline-start/references/happy-path.md:121`, `lib/runbook-paths.mjs:224`). No remaining `--child`-first hint was found in the plugin outside `critic-split-merge.mjs` itself.
+- The `SCF-SPLIT-MERGE-MISMATCH` repair names the plain `--packet` form; a round finalized with `acceptPartial: true` needs `--partial` on that command as well (the SCF-SPLIT-CHILD-MISSING repair already says so). The one-line 200-character cut leaves no room to name both.
+- `--model-id` on the critic verb: `gate-strength-lane.mjs` `prepareDispatchCriticCommandAdmission` (lines 342-374) and `command-catalogue.mjs` (lines 114 and 190) do not enumerate flags (only `--root` equality and the trailing `-- <command>` needle scan), so the new flag needs no guard change; this was read, not run through a live guard.
+- The checks were run directly with the clone's `test-in.mjs` helper, not through `capture-evidence.mjs`; the counts above are the printed result lines, with no evidence file.
+- The Critic's own text and the template, Claude and Codex fill output, the `critic-round` verb, `critic-split-merge.mjs`, the guard grammar and `antigravity-native-dispatch-prepare.mjs` are untouched.
+- `--model-id` is only the Antigravity request fill; a Claude or Codex call is not validated against it. The `critic-fill` Antigravity branch does not feed the request skeleton (use `--model-id` on the critic verb for that).
+- Not run: the full Verify and the other suites that import `prepare-dispatch.mjs` (`guard-gate-strength`, `devplan-shell-sanctioned-recovery`, `close-path-e2e`, `finish-feature`, `dispatch-briefing`), and no hosted Antigravity run. No help-parity or `--print-template` suite beyond `prepare-dispatch.test.mjs` was run; the new flag changes the help text and the critic skeleton there.
+- `prepare-dispatch.mjs` is at 702 lines, `critic-briefing-build.mjs` at 351.
