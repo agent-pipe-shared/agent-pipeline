@@ -394,9 +394,10 @@ const trackedTarget = (target, tracked) => (tracked.has(target) ? target : RESOL
 
 /**
  * F row 7: per importing module, how many of its imports of an allowed dependency reach a file outside that dependency's `publicContracts`, and the first few. A dependency whose contracts
- * are empty, or match no tracked file, has no interface to bypass and is never reported (not every import as "outside"). Test files count: a contract is the interface for them as well.
+ * are empty, or match no tracked file, has no interface to bypass and is never reported (not every import as "outside"). Test files count in the report: a contract is the interface for them as well.
+ * `productionOnly` (the count the ratchet and its record route read, C68-D14, PO tile 2026-11-27, ADR-0109) leaves out the imports of a test or test-support file, by the same predicate as the import rule.
  */
-function contractBypassReport(measured) {
+function contractBypassReport(measured, productionOnly = false) {
   const tracked = new Set(measured.listed);
   const contractFiles = new Map(); // module id -> Set of tracked files its publicContracts entries match
   for (const mod of measured.modules) {
@@ -407,6 +408,7 @@ function contractBypassReport(measured) {
   }
   const found = new Map(); // importing module id -> Map of "file\0target" -> example, so a file that imports one target twice counts once
   for (const reach of measured.reaches ?? []) {
+    if (productionOnly && isTestOrSupportFile(reach.file)) continue;
     const contracts = contractFiles.get(reach.targetModule);
     const file = trackedTarget(reach.target, tracked);
     if (!contracts || contracts.size === 0 || file === null || contracts.has(file)) continue;
@@ -717,7 +719,7 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
   // and no policy exception covers it (a ratchet lowers by the record route, it is never excepted).
   const bypassBaseline = readContractBypassBaseline(root);
   if (bypassBaseline.status !== "not-recorded") {
-    const ratchet = evaluateContractBypassRatchet(contractBypassReport({ listed, modules: bundle.modules, reaches }), bypassBaseline);
+    const ratchet = evaluateContractBypassRatchet(contractBypassReport({ listed, modules: bundle.modules, reaches }, true), bypassBaseline);
     for (const row of ratchet.growth) {
       violations.push({ file: CONTRACT_BYPASS_BASELINE_PATH, module: row.module, rule: "contract-bypass-growth",
         detail: `module ${row.module} grew from its recorded ${row.recorded} to ${row.current} import(s) past the public contracts of an allowed dependency; import the contract file, or add the file to the dependency's publicContracts, rather than raise the ratchet` });
@@ -892,7 +894,7 @@ function runCli(argv) {
     if (writePolicy || previewPrd !== null) { process.stderr.write("--record-contract-bypass-baseline writes only the contract-bypass baseline and excludes --write-policy and --preview-prd\n"); return 2; }
     const observed = checkArchitectureBoundaries({ rootDir });
     if (!observed._measured) { process.stderr.write(`no baseline recorded: the check is ${observed.status}\n`); return exitCodeForBoundaryCheck(observed) || 1; }
-    const recorded = recordContractBypassBaseline(path.resolve(rootDir), contractBypassReport(observed._measured));
+    const recorded = recordContractBypassBaseline(path.resolve(rootDir), contractBypassReport(observed._measured, true));
     if (!recorded.ok) { process.stderr.write(`no baseline recorded: ${recorded.reason}\n`); return 1; }
     process.stdout.write(`${recorded.status === "written" ? "recorded" : "kept"} ${CONTRACT_BYPASS_BASELINE_PATH} contract-bypass counts: ${JSON.stringify(recorded.counts)}\n`);
     return 0;

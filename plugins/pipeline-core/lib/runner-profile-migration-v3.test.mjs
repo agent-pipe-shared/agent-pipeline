@@ -97,6 +97,8 @@ function fixture(source, { omitCodex = false, omitRuntime = [] } = {}) {
     ".codex/agents/critic.toml": '# critic-prefix-sentinel\nmodel = "old-critic"\nmodel_reasoning_effort = "medium"\nname = "keep-critic"\n[metadata]\nmodel_reasoning_effort = "nested-must-stay"\n',
     // C21H (AC-108, CGF-03): the second Codex Critic role is an owned runtime target too, restated in place with its own sentinel.
     ".codex/agents/critic-high-risk.toml": '# critic-high-risk-prefix-sentinel\nmodel = "old-critic-high-risk"\nmodel_reasoning_effort = "medium"\nname = "keep-critic-high-risk"\n[metadata]\nmodel_reasoning_effort = "nested-must-stay"\n',
+    // C68-D15: the browser-verifier Codex agent is an owned runtime target too (its own workspace-write sandbox), restated in place with its own sentinel.
+    ".codex/agents/browser-verifier.toml": '# browser-verifier-prefix-sentinel\nmodel = "old-browser-verifier"\nmodel_reasoning_effort = "low"\nname = "keep-browser-verifier"\nsandbox_mode = "read-only"\n[metadata]\nmodel_reasoning_effort = "nested-must-stay"\n',
     ".codex/agents/consult-advisor.toml": '# advisor-prefix-sentinel\nname = "old-advisor"\nmodel = "old-advisor"\n',
   };
   for (const path of runtimePaths) {
@@ -1395,6 +1397,10 @@ record("legacy V3 Critic route and runnerRoutes refresh through sanctioned re-ap
     assert.match(readFileSync(join(root, ".codex/agents/critic-high-risk.toml"), "utf8"), /name = "keep-critic-high-risk"\nsandbox_mode = "read-only"\n\[metadata\]\n/u);
     assert.doesNotMatch(readFileSync(join(root, ".codex/agents/critic-high-risk.toml"), "utf8"), /workspace-write/u);
     assert.doesNotMatch(readFileSync(join(root, ".codex/agents/implementor.toml"), "utf8"), /sandbox_mode/u);
+    // C68-D15: the fixed sandbox is per role. The browser-verifier fixture carries the old global value (read-only); the same route re-projects it to
+    // the role's own workspace-write, and the Critics above stayed read-only.
+    assert.match(readFileSync(join(root, ".codex/agents/browser-verifier.toml"), "utf8"), /name = "keep-browser-verifier"\nsandbox_mode = "workspace-write"\n\[metadata\]\n/u);
+    assert.doesNotMatch(readFileSync(join(root, ".codex/agents/browser-verifier.toml"), "utf8"), /read-only/u);
     assert.doesNotMatch(readFileSync(join(root, ".claude/pipeline.yaml"), "utf8"), /runnerRoutes|worktype_mini_advisor/u);
     assert.match(readFileSync(join(root, ".claude/pipeline.yaml"), "utf8"), /criticExport:\n  policy: pipeline\.critic-export-policy\.v1/u);
     assert.equal(planRunnerProfileMigrationV3({ rootDir: root }).status, "noop");

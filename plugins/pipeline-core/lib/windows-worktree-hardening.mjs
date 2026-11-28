@@ -8,7 +8,9 @@
  *   listed         `git worktree list` run from the primary checkout lists it (drive paths compared after normalising forward and back
  *                  slashes, case-insensitively, trailing separators ignored);
  *   physical       it is a physical directory, no link or reparse point (lstat);
- *   dispatchRecord `evidence/dispatch-record-<sliceId>.json` exists in the primary checkout as a regular file.
+ *   armedOperation the caller's verifier confirms that the worktree's child is bound to ONE armed dispatch operation (C68 D15). This replaces the old
+ *                  `evidence/dispatch-record-<sliceId>.json` condition: on the Antigravity route that file exists only once the host finalizes the run, so
+ *                  at the child's first call it failed every time. The bound operation is a fact that exists at the first call. No verifier: not in class.
  * A worktree that fails any one is reported with the failed condition names and is NEVER repaired: the primary checkout, a user-made worktree and a
  * linked folder keep today's rule (report the cause, never repair). The repair hardens only `<worktree>\project`, requires that folder to be a
  * physical directory, never creates it, and reads the result back; a failed read-back stays `windows-authority-unavailable`.
@@ -45,25 +47,27 @@ function defaultListWorktrees(primaryRoot) {
 
 const probe = (lstat, path) => { try { return lstat(path); } catch { return null; } };
 const isPhysicalDirectory = (stat) => stat !== null && stat.isDirectory() && !stat.isSymbolicLink();
-const isRegularFile = (stat) => stat !== null && stat.isFile() && !stat.isSymbolicLink();
 
 /**
  * The four conditions for one dispatch record, judged and never acted on.
- * @returns {{ ok: boolean, failed: string[], conditions: { recorded: boolean, listed: boolean, physical: boolean, dispatchRecord: boolean } }}
+ * @returns {{ ok: boolean, failed: string[], conditions: { recorded: boolean, listed: boolean, physical: boolean, armedOperation: boolean } }}
  */
-export function assessGoldfishWorktreeClass({ record, primaryRoot, listWorktrees = defaultListWorktrees, lstat = lstatSync } = {}) {
+export function assessGoldfishWorktreeClass({ record, primaryRoot, listWorktrees = defaultListWorktrees, lstat = lstatSync, armedOperation } = {}) {
   const path = record?.worktreePath;
   const recorded = typeof path === "string" && DRIVE_PATH.test(path) && !/(?:^|[\\/])\.\.(?:[\\/]|$)/u.test(path)
     && typeof primaryRoot === "string" && primaryRoot !== "" && comparable(path) !== comparable(primaryRoot)
     && typeof record.sliceId === "string" && SLICE_ID.test(record.sliceId)
     && typeof record.operationId === "string" && OPERATION_ID.test(record.operationId);
-  const conditions = { recorded, listed: false, physical: false, dispatchRecord: false };
+  const conditions = { recorded, listed: false, physical: false, armedOperation: false };
   if (recorded) {
     let listed = null;
     try { listed = listWorktrees(primaryRoot); } catch { listed = null; }
     conditions.listed = Array.isArray(listed) && listed.some((entry) => typeof entry === "string" && comparable(entry) === comparable(path));
     conditions.physical = isPhysicalDirectory(probe(lstat, path));
-    conditions.dispatchRecord = isRegularFile(probe(lstat, win32.join(primaryRoot, "evidence", `dispatch-record-${record.sliceId}.json`)));
+    // Only a recorded, listed, physical worktree is worth the journal read; a verifier that throws or answers anything but `true` is "no".
+    if (conditions.listed && conditions.physical && typeof armedOperation === "function") {
+      try { conditions.armedOperation = armedOperation() === true; } catch { conditions.armedOperation = false; }
+    }
   }
   const failed = Object.entries(conditions).filter(([, held]) => held !== true).map(([name]) => name);
   return { ok: failed.length === 0, failed, conditions };
@@ -75,9 +79,9 @@ export function assessGoldfishWorktreeClass({ record, primaryRoot, listWorktrees
  * `project-folder-absent` / `project-folder-linked` (nothing touched, nothing created); `windows-authority-unavailable` (the repair or its read-back
  * did not end secure; reported, never retried here).
  */
-export function hardenGoldfishWorktree({ record, primaryRoot, platform = process.platform, listWorktrees, lstat = lstatSync, harden = hardenWindowsPrivateDirectory, assess = assessWindowsPrivateRoot } = {}) {
+export function hardenGoldfishWorktree({ record, primaryRoot, platform = process.platform, listWorktrees, lstat = lstatSync, armedOperation, harden = hardenWindowsPrivateDirectory, assess = assessWindowsPrivateRoot } = {}) {
   if (platform !== "win32") return { status: "not-applicable", reason: "the repair exists for Windows ACLs only" };
-  const verdict = assessGoldfishWorktreeClass({ record, primaryRoot, listWorktrees, lstat });
+  const verdict = assessGoldfishWorktreeClass({ record, primaryRoot, listWorktrees, lstat, armedOperation });
   if (!verdict.ok) return { status: "not-in-class", failed: verdict.failed, conditions: verdict.conditions, reason: `the worktree does not meet every condition (${verdict.failed.join(", ")}); it is reported, never repaired` };
   const target = (DRIVE_PATH.test(record.worktreePath) ? win32 : posix).join(record.worktreePath, "project");
   const folder = probe(lstat, target);

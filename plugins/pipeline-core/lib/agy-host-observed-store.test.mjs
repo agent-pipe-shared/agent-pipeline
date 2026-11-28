@@ -28,9 +28,10 @@ function fixture() {
   const journal = join(repository.commonDir, "agent-pipeline", "run", "agy-authority-contexts");
   for (const dir of [join(repository.commonDir, "agent-pipeline"), join(repository.commonDir, "agent-pipeline", "run"), journal]) { mkdirSync(dir, { recursive: true }); chmodSync(dir, dir === journal ? 0o700 : 0o755); }
   /** A journal row reduced to the fields the binding reads. */
-  const seed = (operationId, { phase = "armed", revision = 1, sessionId = "parent-1", purpose = "family-dispatch", sliceId = "slice-1" } = {}) => {
+  // C68 D15: `childBinding` (optional) is the arm-time fact record a new operation carries; a row without it is a row armed before D15.
+  const seed = (operationId, { phase = "armed", revision = 1, sessionId = "parent-1", purpose = "family-dispatch", sliceId = "slice-1", childBinding } = {}) => {
     const path = join(journal, `op.${operationId}.${{ armed: 1, running: 2, "terminal-observed": 3 }[phase]}.${revision}.json`);
-    writeFileSync(path, `${JSON.stringify({ operationId, phase, revision, bindingSha256: SHA(operationId[0]), basis: { purpose, association: { state: "bound", target: { sessionId, descriptorSha256: SHA("d"), ownerNonceSha256: SHA("e") } }, itemDelivery: sliceId === null ? null : { sliceId } } })}\n`, { mode: 0o600 });
+    writeFileSync(path, `${JSON.stringify({ operationId, phase, revision, bindingSha256: SHA(operationId[0]), basis: { purpose, association: { state: "bound", target: { sessionId, descriptorSha256: SHA("d"), ownerNonceSha256: SHA("e") } }, itemDelivery: sliceId === null ? null : { sliceId }, ...(childBinding === undefined ? {} : { childBinding }) } })}\n`, { mode: 0o600 });
     chmodSync(path, 0o600);
   };
   return { root, worktree, repository, journal, seed, cleanup: () => rmSync(base, { recursive: true, force: true }) };
@@ -40,7 +41,8 @@ const governedOf = (f) => resolveNativeChildGovernance({ workspacePaths: [f.work
 const recordDir = (f) => join(f.repository.commonDir, "agent-pipeline", "run", "agy-child-worktrees");
 const recordOf = (f, childConversationId, operationId = OP_A) => ({ schema: AGY_CHILD_WORKTREE_SCHEMA, operationId, operationBindingSha256: SHA("a"), parentConversationId: "parent-1", childConversationId, typeName: "goldfish-deep", role: "Implementer", spawnStepIndex: 3,
   worktreePath: f.worktree, branch: "subagent-branch-1", adminDir: join(f.repository.commonDir, "worktrees", "subagent-1"), sliceId: "slice-1", recordedAt: "2026-11-27T00:00:00.000Z" });
-const bindOf = (f, parentConversationId = "parent-1") => bindAgyChildToOneArmedDispatch({ repository: f.repository, parentConversationId });
+const bindOf = (f, parentConversationId = "parent-1", descriptor) => bindAgyChildToOneArmedDispatch({ repository: f.repository, parentConversationId, ...(descriptor === undefined ? {} : { descriptor }) });
+const facts = (typeName, role) => ({ schema: "pipeline.agy-child-binding.v1", typeName, role });
 
 test("D13-S1: the binding names the ONE armed or running family-dispatch operation of the parent session, and says why when there is none or several", () => {
   const f = fixture();
@@ -134,6 +136,78 @@ test("D13-S5: off Windows the real hardening is called and calls nothing (not-ap
     assert.equal(onWindows.hardening.status, "not-in-class", "no slice id: the recorded condition fails, the worktree is reported and never repaired");
     assert.ok(onWindows.hardening.failed.includes("recorded"));
   } finally { f.cleanup(); f2.cleanup(); }
+});
+
+// ---- C68 D15 (F2 a, PO tile 2026-11-27): the child is bound by the facts recorded at ARM time (typeName, and the Role label when the armer knew it), never by branch or HEAD ----
+test("D15-S1: two armed dispatches of one parent are told apart by the facts recorded at arm time; a descriptor that matches none binds nothing", () => {
+  const f = fixture();
+  try {
+    f.seed(OP_A, { childBinding: facts("goldfish-deep", "label-a") }); f.seed(OP_B, { childBinding: facts("goldfish-deep", "label-b") });
+    assert.deepEqual(bindOf(f), { status: "ambiguous", operationIds: [OP_A, OP_B] }, "no descriptor given: the D13 answer, unchanged");
+    assert.deepEqual(bindOf(f, "parent-1", { typeName: "goldfish-deep", role: "label-a" }), { status: "bound", operationId: OP_A, bindingSha256: SHA("a"), phase: "armed", sliceId: "slice-1", basis: "facts" });
+    assert.equal(bindOf(f, "parent-1", { typeName: "goldfish-deep", role: "label-b" }).operationId, OP_B);
+    for (const descriptor of [{ typeName: "goldfish-deep", role: "label-c" }, { typeName: "goldfish-mechanic", role: "label-a" }, { typeName: "goldfish-deep", role: null }, { typeName: "goldfish-deep" }]) {
+      assert.deepEqual(bindOf(f, "parent-1", descriptor), { status: "none", reason: "facts-differ", operationIds: [OP_A, OP_B] }, JSON.stringify(descriptor));
+    }
+    f.seed(OP_A, { phase: "terminal-observed", revision: 2, childBinding: facts("goldfish-deep", "label-a") });
+    assert.equal(bindOf(f, "parent-1", { typeName: "goldfish-deep", role: "label-b" }).operationId, OP_B, "a settled operation is no candidate");
+  } finally { f.cleanup(); }
+});
+
+test("D15-S2: a row the facts cannot exclude stays a candidate (armed before D15, or armed without a Role label): more ambiguity, never a wrong binding; unreadable facts bind nothing", () => {
+  const f = fixture();
+  try {
+    f.seed(OP_A, { childBinding: facts("goldfish-deep", "label-a") }); f.seed(OP_B);
+    assert.deepEqual(bindOf(f, "parent-1", { typeName: "goldfish-deep", role: "label-a" }), { status: "ambiguous", operationIds: [OP_A, OP_B] }, "the older row might be the target too");
+    assert.deepEqual(bindOf(f, "parent-1", { typeName: "goldfish-deep", role: "label-z" }), { status: "bound", operationId: OP_B, bindingSha256: SHA("b"), phase: "armed", sliceId: "slice-1", basis: "sole-candidate" }, "bound without facts: said so");
+    f.seed(OP_C, { childBinding: facts("goldfish-deep", null) });
+    assert.deepEqual(bindOf(f, "parent-1", { typeName: "goldfish-deep", role: "label-z" }), { status: "ambiguous", operationIds: [OP_B, OP_C] }, "a null label matches any label");
+    assert.deepEqual(bindOf(f, "parent-1", { typeName: "goldfish-mechanic", role: "x" }), { status: "bound", operationId: OP_B, bindingSha256: SHA("b"), phase: "armed", sliceId: "slice-1", basis: "sole-candidate" }, "the type excludes the labelled and the null-label rows; only the older row stays");
+    const g = fixture();
+    try {
+      for (const bad of [{ schema: "pipeline.agy-child-binding.v1", typeName: 7, role: null }, { schema: "other", typeName: "goldfish-deep", role: null }, null, "x", { ...facts("goldfish-deep", null), extra: 1 }]) {
+        g.seed(OP_A, { childBinding: bad });
+        assert.deepEqual(bindOf(g, "parent-1", { typeName: "goldfish-deep", role: "label-a" }), { status: "none", reason: "facts-unreadable", operationIds: [OP_A] }, JSON.stringify(bad));
+      }
+    } finally { g.cleanup(); }
+  } finally { f.cleanup(); }
+});
+
+test("D15-S3: through the hook's call, two armed dispatches are told apart by the descriptor's Role label, the record names the right operation, and the hardening gets a verifier of the bound operation itself", async () => {
+  const f = fixture();
+  try {
+    f.seed(OP_A, { childBinding: facts("goldfish-deep", "label-a"), sliceId: "slice-a" }); f.seed(OP_B, { childBinding: facts("goldfish-deep", "label-b"), sliceId: "slice-b" });
+    const governed = governedOf(f), calls = [];
+    const harden = (args) => { calls.push(args); return { status: "not-in-class", failed: ["armedOperation"] }; };
+    const run = (role, options = {}) => recordNativeChildWorktree({ attributed: attributed({ role }), governed, platform: "win32", deps: { harden }, ...options });
+    assert.deepEqual(await run("label-z"), { status: "not-bound", reason: "none" }, "a Role label no armed operation carries: nothing is written");
+    assert.equal(existsSync(recordDir(f)), false);
+    const first = await run("label-b");
+    assert.deepEqual([first.status, first.record.operationId, first.record.sliceId, first.record.role], ["recorded", OP_B, "slice-b", "label-b"]);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].record, { worktreePath: governed.worktreeRoot, sliceId: "slice-b", operationId: OP_B }, "the record handed to the hardening keeps its shape");
+    assert.equal(typeof calls[0].armedOperation, "function");
+    assert.equal(calls[0].armedOperation(), true, "the verifier re-reads the journal: the operation is still armed and still the only match");
+    f.seed(OP_B, { phase: "terminal-observed", revision: 2, childBinding: facts("goldfish-deep", "label-b"), sliceId: "slice-b" });
+    assert.equal(calls[0].armedOperation(), false, "a settled operation no longer vouches for the worktree");
+    // The old rule would have said ambiguous (two armed operations): the facts decided, and nothing was bound by branch or HEAD.
+    assert.equal(readAgyChildWorktreeRecords({ repository: f.repository }).length, 1);
+  } finally { f.cleanup(); }
+});
+
+test("D15-S4: the hook's cheap pre-filter and the store's strict binder exclude by the same rule", async () => {
+  const { childBindingExcludes: nativeExcludes } = await import("./agy-native-goldfish.mjs");
+  const { childBindingExcludes: storeExcludes } = await import("./agy-host-observed-store.mjs");
+  const table = [undefined, facts("goldfish-deep", "a"), facts("goldfish-deep", null), facts("goldfish-mechanic", "a"), { ...facts("goldfish-deep", "a"), extra: 1 }, null, "x", { schema: "s", typeName: "goldfish-deep", role: "a" }];
+  for (const recorded of table) {
+    for (const descriptor of [{ typeName: "goldfish-deep", role: "a" }, { typeName: "goldfish-deep", role: "b" }, { typeName: "goldfish-deep", role: null }, { typeName: "goldfish-mechanic" }]) {
+      assert.equal(nativeExcludes(recorded, descriptor), storeExcludes(recorded, descriptor), JSON.stringify([recorded, descriptor]));
+    }
+  }
+  assert.equal(storeExcludes(undefined, { typeName: "goldfish-deep", role: "a" }), "keep", "no facts: kept");
+  assert.equal(storeExcludes(facts("goldfish-deep", "a"), { typeName: "goldfish-deep", role: "a" }), "keep");
+  assert.equal(storeExcludes(facts("goldfish-deep", "a"), { typeName: "goldfish-deep", role: "b" }), "exclude");
+  assert.equal(storeExcludes({ typeName: 1 }, { typeName: "goldfish-deep", role: "b" }), "unreadable");
 });
 
 test("D13-S6: the existing dispatch owner reads its baseline unchanged after a child worktree record was published (its namespace list is closed)", () => {

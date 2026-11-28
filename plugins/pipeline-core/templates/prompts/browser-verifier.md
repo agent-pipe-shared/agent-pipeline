@@ -9,9 +9,8 @@ USAGE (Elephant)
    product is built (Claude: the Agent tool with the tool-layer `model` of the
    configured `read` duty; Antigravity: the bare `browser-verifier` with the
    configured `read` duty tier as `Model`). It is not a gate and not a Critic.
-   Codex: the dispatch guard admits the role, but no Codex custom-agent
-   definition is projected for it yet, so a Codex run reports the browser check
-   as UNAVAILABLE until one is (see the C68 D9 notes).
+   Codex: the `browser-verifier` custom agent (workspace-write sandbox) is
+   projected. On Codex the browser-verifier's report-only write is held by this role contract only, not by a per-call guard, so it is weaker than on Claude and Antigravity.
 2. PATHS ONLY. Name the product entry, the Spec and the report path. Never add a
    claims-to-verify list, a hunt list, an expectation or a characterisation of the
    implementation: the dispatch guard refuses them like a Critic's

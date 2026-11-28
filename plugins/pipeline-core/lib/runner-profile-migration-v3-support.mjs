@@ -95,6 +95,7 @@ export const LEGACY_CLASSIFIER_BASELINES = Object.freeze({
   ".codex/agents/implementor.toml": codexCustomAgentSeed("implementor"),
   ".codex/agents/critic.toml": codexCustomAgentSeed("critic"),
   ".codex/agents/critic-high-risk.toml": codexCustomAgentSeed("critic-high-risk"),
+  ".codex/agents/browser-verifier.toml": codexCustomAgentSeed("browser-verifier"),
   ".codex/agents/consult-advisor.toml": "",
 });
 
@@ -107,6 +108,7 @@ const LEGACY_V3_RUNTIME_SEEDS = Object.freeze({
   ".codex/agents/implementor.toml": codexCustomAgentSeed("implementor"),
   ".codex/agents/critic.toml": codexCustomAgentSeed("critic"),
   ".codex/agents/critic-high-risk.toml": codexCustomAgentSeed("critic-high-risk"),
+  ".codex/agents/browser-verifier.toml": codexCustomAgentSeed("browser-verifier"),
   ".codex/agents/consult-advisor.toml": "",
 });
 
@@ -162,6 +164,7 @@ const SLIM_V3_RUNTIME_SEEDS = Object.freeze({
   ".codex/agents/implementor.toml": codexCustomAgentSeed("implementor"),
   ".codex/agents/critic.toml": codexCustomAgentSeed("critic"),
   ".codex/agents/critic-high-risk.toml": codexCustomAgentSeed("critic-high-risk"),
+  ".codex/agents/browser-verifier.toml": codexCustomAgentSeed("browser-verifier"),
   ".codex/agents/consult-advisor.toml": "",
 });
 

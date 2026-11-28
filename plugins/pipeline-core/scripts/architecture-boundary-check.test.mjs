@@ -21,6 +21,7 @@ import {
   previewArchitectureBoundaries,
 } from "./architecture-boundary-check.mjs";
 import { extractJsImports } from "./architecture-fitness.mjs";
+import { loadMapBundle } from "./module-inventory.mjs";
 import { CONTRACT_BYPASS_BASELINE_PATH, contractBypassBaselineFields } from "../lib/architecture-contract-bypass-ratchet.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./architecture-boundary-check.mjs", import.meta.url));
@@ -870,6 +871,68 @@ test("BYP10 the sanctioned record route writes the baseline once, refuses to rai
   assert.equal(readFileSync(path.join(root, CONTRACT_BYPASS_BASELINE_PATH), "utf8"), bytes, "a refused record writes nothing");
   assert.equal(run().status, 1, "the check goes red on growth");
   assert.equal(run("--record-contract-bypass-baseline", "--write-policy").status, 2, "the record route excludes the other writing modes");
+});
+
+// C68-D14 item 1 (AC-239, PO tile 2026-11-27, ADR-0109): only an import from a PRODUCTION file can trip the ratchet. A test file's import (and a test-support file's, the same predicate as the import rule) stays in the report-only
+// `contractBypass` report, listed and counted there, but is no longer counted toward the recorded baseline.
+const testBypassFiles = { "src/app/main.test.mjs": 'import a from "../lib/more.mjs";\n', "src/app/support.fixture.mjs": 'import a from "../lib/last.mjs";\n', "src/app/__tests__/deep.mjs": 'import a from "../../lib/more.mjs";\n' };
+
+test("BYP11 a new bypass from a test file does not fail the ratchet and a new one from a production file does; the report still lists both", () => {
+  const recorded = { [CONTRACT_BYPASS_BASELINE_PATH]: ratchetBaseline({ app: 1 }) };
+  const withTests = fixture({ contracts: { lib: ["src/lib/api.mjs"] }, files: { ...bypassFiles(["../lib/internal.mjs"]), ...recorded, ...testBypassFiles } });
+  const held = checkArchitectureBoundaries({ rootDir: withTests });
+  assert.equal(held.status, "pass", JSON.stringify(held.violations));
+  assert.equal(exitCodeForBoundaryCheck(held), 0);
+  const report = measureArchitecture({ rootDir: withTests }, bypassSeams).measurement.context.contractBypass;
+  assert.deepEqual([report.open, report.modules.map((row) => [row.id, row.imports])], [4, [["app", 4]]], "the report-only count still lists the test and the test-support imports");
+  assert.deepEqual(report.modules[0].examples.map((row) => row.file), ["src/app/__tests__/deep.mjs", "src/app/main.mjs", "src/app/main.test.mjs"], "the first examples are in file order, tests among them");
+  const grown = checkArchitectureBoundaries({ rootDir: fixture({ contracts: { lib: ["src/lib/api.mjs"] }, files: { ...bypassFiles(["../lib/internal.mjs"]), ...recorded, ...testBypassFiles, "src/app/second.mjs": 'import b from "../lib/more.mjs";\n' } }) });
+  assert.equal(grown.status, "findings");
+  assert.deepEqual(rules(grown), [["contract-bypass-growth", CONTRACT_BYPASS_BASELINE_PATH, null]]);
+  assert.match(grown.violations[0].detail, /app.*1.*2/u, "recorded 1, now 2 production imports: the three test imports are not in the count");
+});
+
+test("BYP12 the record route records the production count only, and a baseline recorded before tests were left out can only fall to it", () => {
+  const root = fixture({ contracts: { lib: ["src/lib/api.mjs"] }, files: { ...bypassFiles(["../lib/internal.mjs"]), ...testBypassFiles } });
+  writeFileSync(path.join(root, CONTRACT_BYPASS_BASELINE_PATH), JSON.stringify({ schema: "pipeline.architecture-baseline.v1", baselineRevision: 1, acceptedViolations: [], ratchetMetrics: { totalAcceptedViolations: 0, cycleCount: 0, boundaryCrossingsCount: 0, ...contractBypassBaselineFields({ app: 4 }) }, lastEvaluatedAt: "2026-11-27T00:00:00Z" }));
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, "--root", root, ...args], { cwd: root, encoding: "utf8" });
+  assert.equal(run().status, 0, "a baseline that still counts tests is above the production count: it passes");
+  const record = run("--record-contract-bypass-baseline");
+  assert.equal(record.status, 0, record.stderr + record.stdout);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(root, CONTRACT_BYPASS_BASELINE_PATH), "utf8")).ratchetMetrics.contractBypassByModule, { app: 1 }, "lowered to the production count");
+  assert.equal(run().status, 0);
+});
+
+// C68-D14 item 3 (AC-239): a name-prefix ownership pattern is read by the check like every other reader of ownedPaths (resolveModuleForPath, the fitness evaluator).
+test("OWN-WC a module owning a name-prefix pattern beside the directory module owns exactly those files; an equal-length tie is an ambiguous-ownership finding", () => {
+  const files = {
+    "src/lib/critic-a.mjs": 'import u from "./util.mjs";\nexport default u;\n', "src/lib/critic-a.test.mjs": 'import a from "./critic-a.mjs";\nexport default a;\n', "src/lib/util.mjs": "export default 1;\n",
+    "src/app/main.mjs": 'import c from "../lib/critic-a.mjs";\nimport u from "../lib/util.mjs";\nexport default [c, u];\n',
+  };
+  const modules = { app: ["src/app/**"], lib: ["src/lib/*"], critic: ["src/lib/critic-*"] };
+  const deps = { app: ["lib", "critic"], critic: ["lib"] };
+  const owned = fixture({ modules, deps, files });
+  const result = checkArchitectureBoundaries({ rootDir: owned });
+  assert.equal(result.status, "pass", JSON.stringify(result.violations));
+  const loaded = measureArchitecture({ rootDir: owned }, bypassSeams).measurement.modules;
+  assert.deepEqual(Object.fromEntries(loaded.map((row) => [row.id, row.sourceFiles])), { app: 1, critic: 2, lib: 1 });
+  const upward = checkArchitectureBoundaries({ rootDir: fixture({ modules, deps, files: { ...files, "src/lib/util.mjs": 'import c from "./critic-a.mjs";\nexport default c;\n' } }) });
+  assert.deepEqual(rules(upward), [["forbidden-dependency", "src/lib/util.mjs", "src/lib/critic-a.mjs"]], "the directory module may not import the prefix module it does not declare");
+  const tie = checkArchitectureBoundaries({ rootDir: fixture({ modules: { ...modules, other: ["src/lib/critic-*"] }, deps, files }) });
+  assert.deepEqual(rules(tie).filter(([rule]) => rule === "ambiguous-ownership").map(([, file]) => file), ["src/lib/critic-a.mjs", "src/lib/critic-a.test.mjs"]);
+});
+
+// C68-D14 item 2 (AC-239; PO tile 2026-11-27): a hook reaches the denial predicate through a public contract of the plugin library, never through a split chunk (ADR-0107 Decision 2: the facade path is the contract, a chunk is not).
+test("BYP13 the Codex guard imports the denial predicate from the footer contract file, which the plugin library publishes, not from a split chunk", () => {
+  const live = fileURLToPath(new URL("../../..", import.meta.url));
+  const source = readFileSync(path.join(live, "plugins/pipeline-core/hooks/codex-pretool-guard.mjs"), "utf8");
+  assert.ok(/import \{ denialsDeclareNoOverride \} from "\.\.\/lib\/human-guard-override-denial-footer\.mjs";/u.test(source), "the hook imports the predicate from the footer contract file");
+  assert.ok(!/human-guard-override-c34-2-core/u.test(source), "the hook names no split chunk");
+  const contract = readFileSync(path.join(live, "plugins/pipeline-core/lib/human-guard-override-denial-footer.mjs"), "utf8");
+  assert.ok(/export \{ denialsDeclareNoOverride \} from "\.\/human-guard-override-c34-2-core\.mjs";/u.test(contract), "the contract file re-exports the one name");
+  const lib = loadMapBundle(live).modules.find((mod) => mod.id === "pipeline-core-lib");
+  assert.ok(lib.publicContracts.includes("plugins/pipeline-core/lib/human-guard-override-denial-footer.mjs"), "published as a contract of pipeline-core-lib");
+  assert.ok(!lib.publicContracts.some((entry) => /c34-\d+-core/u.test(entry)), "no split chunk is declared a contract");
 });
 
 test("BYP06 the text output and the Verify adapter print one summary line, and only when there is something to report", () => {

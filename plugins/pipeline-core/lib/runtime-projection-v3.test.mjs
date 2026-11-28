@@ -890,6 +890,116 @@ test("C23 a Claude selector that is not in the native alias catalog plans a proj
   }
 });
 
+// C68-D15 (closest accepted criterion AC-146; PO tile 2026-11-27): `browser-verifier` gets a Codex custom agent with a workspace-write sandbox.
+// The fixed owned sandbox value is per role: the Critics stay read-only, only this role writes (its one report), and the table moved out of this
+// module into lib/codex-custom-agents.mjs without a behaviour change.
+const BV_PATH = ".codex/agents/browser-verifier.toml";
+const BV_SANDBOX_LINE = 'sandbox_mode = "workspace-write"';
+const BV_SENTENCE = "On Codex the browser-verifier's report-only write is held by this role contract only, not by a per-call guard, so it is weaker than on Claude and Antigravity.";
+const D15_LIB = fileURLToPath(new URL(".", import.meta.url));
+const customAgents = await import("./codex-custom-agents.mjs").catch((error) => ({ importError: error.message }));
+const { hasCodexExistingGitControlMount } = await import("./codex-host-layout.mjs");
+
+test("C68-D15 the Codex custom-agent table lives in codex-custom-agents.mjs and this module re-exports the same objects", () => {
+  assert.equal(customAgents.importError, undefined, customAgents.importError);
+  assert.equal(customAgents.CODEX_CUSTOM_AGENT_METADATA, CODEX_CUSTOM_AGENT_METADATA);
+  assert.equal(customAgents.codexCustomAgentSeed, codexCustomAgentSeed);
+  assert.doesNotMatch(readFileSync(join(D15_LIB, "runtime-projection-v3.mjs"), "utf8"), /Briefed scoped implementor/u, "the table text is no longer defined here");
+});
+
+test("C68-D15 the browser-verifier seed is workspace-write and states the Codex role-contract-only limit; the others keep their sandbox", () => {
+  const lines = codexCustomAgentSeed("browser-verifier").split("\n");
+  assert.equal(lines.at(-2), BV_SANDBOX_LINE);
+  assert.match(lines.at(-3), /^developer_instructions = /u);
+  assert.match(codexCustomAgentSeed("browser-verifier"), /^name = "browser-verifier"\n/u);
+  assert.ok(codexCustomAgentSeed("browser-verifier").includes(BV_SENTENCE), "the instructions carry the sentence");
+  for (const role of ["critic", "critic-high-risk"]) assert.match(codexCustomAgentSeed(role), /\nsandbox_mode = "read-only"\n$/u, role);
+  assert.doesNotMatch(codexCustomAgentSeed("implementor"), /sandbox_mode/u);
+  const entry = loadRuntimeProjectionV3OwnedKeys().targets.find((item) => item.path === BV_PATH);
+  assert.ok(entry, "the owned-key manifest names the browser-verifier agent");
+  assert.equal(entry.projection, "codex-custom-agent-v3");
+  assert.deepEqual(entry.ownedKeys, ["model", "model_reasoning_effort", "sandbox_mode"]);
+  assert.deepEqual(entry.cell, { kind: "duty", dutyId: "read" });
+});
+
+test("C68-D15 the plan projects browser-verifier workspace-write from the read duty, re-projects a hand edit, and leaves the Critics read-only", () => {
+  const root = fixtureRoot();
+  try {
+    const absent = planNoThrow(root);
+    const duty = registry.duties.read.codex;
+    const fresh = target(absent, BV_PATH);
+    assert.ok(fresh, "an absent file is planned as a first-time addition");
+    assert.equal(fresh.before.status, "absent");
+    assert.equal(fresh.after.bytes, codexCustomAgentSeed("browser-verifier").replace('model = ""', `model = "${duty.selector.value}"`).replace('model_reasoning_effort = ""', `model_reasoning_effort = "${duty.effort}"`));
+    assert.deepEqual(fresh.route.cell, { kind: "duty", dutyId: "read" });
+    for (const path of CRITIC_PATHS) assert.match(target(absent, path).after.bytes, /^sandbox_mode = "read-only"$/mu, path);
+    // A hand-edited read-only value (the old global fixed value) is re-projected to the role's own value; a Critic hand-edited to workspace-write goes back.
+    writeFileSync(join(root, BV_PATH), 'model = "old"\nmodel_reasoning_effort = "low"\nsandbox_mode = "read-only"\nname = "browser-verifier"\n');
+    writeFileSync(join(root, CRITIC_PATHS[0]), 'model = "old"\nmodel_reasoning_effort = "low"\nsandbox_mode = "workspace-write"\n');
+    const edited = planNoThrow(root);
+    assert.match(target(edited, BV_PATH).after.bytes, /^sandbox_mode = "workspace-write"$/mu);
+    assert.doesNotMatch(target(edited, BV_PATH).after.bytes, /read-only/u);
+    assert.match(target(edited, CRITIC_PATHS[0]).after.bytes, /^sandbox_mode = "read-only"$/mu);
+    // A file that predates the key gets it inserted, and a second plan from the planned bytes is a no-change plan.
+    writeFileSync(join(root, BV_PATH), 'model = "old"\nmodel_reasoning_effort = "low"\nname = "browser-verifier"\n[metadata]\nx = 1\n');
+    const inserted = target(planNoThrow(root), BV_PATH);
+    assert.match(inserted.after.bytes, /name = "browser-verifier"\nsandbox_mode = "workspace-write"\n\[metadata\]\n/u);
+    writeFileSync(join(root, BV_PATH), inserted.after.bytes);
+    assert.equal(target(planNoThrow(root), BV_PATH).changed, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("C68-D15 the baseline reader reads the browser-verifier file, present or absent, and a caller that predates it still plans", () => {
+  const root = fixtureRoot();
+  try {
+    assert.equal(readRuntimeProjectionV3Baselines(root)[BV_PATH].status, "absent");
+    writeFileSync(join(root, BV_PATH), codexCustomAgentSeed("browser-verifier"));
+    assert.equal(readRuntimeProjectionV3Baselines(root)[BV_PATH].status, "present");
+    const withoutKey = { ...readRuntimeProjectionV3Baselines(root) };
+    delete withoutKey[BV_PATH];
+    assert.equal(planRuntimeProjectionV3(completeIntent(), { baselines: withoutKey }).status, "ready");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("C68-D15 the Codex host layout recognises the four-file profile set of an older project and the five-file set, and nothing else", () => {
+  const four = ["consult-advisor.toml", "critic-high-risk.toml", "critic.toml", "implementor.toml"];
+  const layout = (names) => {
+    const root = mkdtempSync(join(tmpdir(), "codex-layout-d15-"));
+    mkdirSync(join(root, ".codex", "agents"), { recursive: true });
+    writeFileSync(join(root, ".codex", "config.toml"), "");
+    for (const name of names) writeFileSync(join(root, ".codex", "agents", name), "");
+    mkdirSync(join(root, ".git", "objects"), { recursive: true });
+    mkdirSync(join(root, ".git", "refs"));
+    writeFileSync(join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(root, ".git", "config"), "");
+    return root;
+  };
+  const readOnlyGit = { access: () => { throw new Error("read-only"); } };
+  const cases = [[four, true], [[...four, "browser-verifier.toml"], true], [["critic.toml", "implementor.toml"], false], [[...four, "browser-verifier.toml", "extra.toml"], false]];
+  for (const [names, expected] of cases) {
+    const root = layout(names);
+    try { assert.equal(hasCodexExistingGitControlMount(root, readOnlyGit), expected, names.join(",")); }
+    finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+test("C68-D15 the role definition and both template copies say the Codex write is held by the role contract only; the copies stay byte-identical", () => {
+  const agent = readFileSync(join(D15_LIB, "..", "agents", "browser-verifier.md"), "utf8");
+  const pluginTemplate = readFileSync(join(D15_LIB, "..", "templates", "prompts", "browser-verifier.md"), "utf8");
+  const repoTemplate = readFileSync(join(D15_LIB, "..", "..", "..", "templates", "prompts", "browser-verifier.md"), "utf8");
+  assert.equal(pluginTemplate, repoTemplate, "the two template copies are byte-identical");
+  for (const [name, text] of [["agent", agent.split("\n---\n").slice(1).join("\n---\n")], ["plugin template", pluginTemplate], ["repo template", repoTemplate]]) {
+    assert.ok(text.includes(BV_SENTENCE), `${name} carries the sentence`);
+  }
+  for (const [name, text] of [["agent", agent], ["template", pluginTemplate]]) {
+    assert.doesNotMatch(text, /no Codex custom-agent\s+definition is projected|Codex projects no\s+custom agent/u, `${name}: the Codex UNAVAILABLE statement is gone`);
+  }
+});
+
 console.log(`\n${passed}/${passed + failures.length} tests passed.`);
 if (failures.length > 0) {
   for (const failure of failures) console.error(`  - ${failure}`);

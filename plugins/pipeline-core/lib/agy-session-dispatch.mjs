@@ -83,7 +83,11 @@ function observeDispatchRequester(repository, explicit = null) {
   if (observed?.status !== "bound" || !observed.currentInvocationHandle || !observed.runtimePort) authorityFailure("AGY-SESSION-NATIVE-CARRIER-UNAVAILABLE");
   return observed;
 }
-function beginDispatchLifetime({ root, sessionId, descriptorSha256, packet, purpose, currentInvocationHandle, runtimePort, itemBriefing }) {
+// C68 D15: the facts the host descriptor of the child will carry, recorded in the basis of a NEW operation (a row armed earlier keeps its basis untouched): the type of its role and, when the
+// armer knows it, the Role label the parent will pass to `invoke_subagent`. agy-host-observed-store.mjs `childBindingExcludes` reads them back.
+const CHILD_ROLE_LABEL = /^[A-Za-z0-9._-]{1,128}$/u;
+const childBindingOf = (packet, childRoleLabel) => ({ schema: "pipeline.agy-child-binding.v1", typeName: String(packet.role).replace(/^pipeline-core:/u, ""), role: childRoleLabel ?? null });
+function beginDispatchLifetime({ root, sessionId, descriptorSha256, packet, purpose, currentInvocationHandle, runtimePort, itemBriefing, childRoleLabel = null }) {
   const repository = inspectSignedDescriptorCustodyRepository(root), producerPort = createAgyFamilyDispatchAuthorityProducerPort({ repository });
   const { owner } = dispatchProducerPorts.get(producerPort);
   return withSessionAuthorityBoundary({ repository }, boundary => {
@@ -118,7 +122,7 @@ function beginDispatchLifetime({ root, sessionId, descriptorSha256, packet, purp
       }
     }
     const association = { state: "bound", target: { sessionId, descriptorSha256, ownerNonceSha256: target.ownerNonceSha256 } };
-    const operationHandle = owner.create({ purpose, association, packetSha256: familyDigest(packet), candidate:repository.candidate, itemDelivery, itemBriefing:itemBriefing??null, controllerIdentity: requester.controllerIdentity,
+    const operationHandle = owner.create({ purpose, association, packetSha256: familyDigest(packet), childBinding: childBindingOf(packet, childRoleLabel), candidate:repository.candidate, itemDelivery, itemBriefing:itemBriefing??null, controllerIdentity: requester.controllerIdentity,
       sourceRef: requester.sourceRef, invocationBindingSha256: requester.invocationBindingSha256, assurance: requester.assurance });
     const reservation = reserveSessionAuthorityMember({ boundary, producerPort, association, operationHandle });
     return withAgyAuthorityStoreTransaction({ repository, boundary, producerPort }, () => {
@@ -444,10 +448,11 @@ export async function cancelSourceOwnedAgyItemDispatch({context}={}) {
  * substitute opaque selections or launch methods. All ports are host seams. */
 export async function prepareAgyFamilyNativeDispatch({ root, packet, sessionId, descriptorSha256, resultPath,
   consentAuthority, runtimeHost, routeSource,
-  scope, fallbackPolicy, currentInvocationHandle, runtimePort, itemDelivery, nowEpochMs = Date.now() } = {}) {
+  scope, fallbackPolicy, currentInvocationHandle, runtimePort, itemDelivery, childRoleLabel = null, nowEpochMs = Date.now() } = {}) {
   try {
     if (!IMPLEMENTATION_ROLES.has(packet?.role)) return { ok: false, code: "AGY-SESSION-ROLE-FORBIDDEN" };
-    const authorityLifetime = beginDispatchLifetime({ root, sessionId, descriptorSha256, packet, purpose: "family-dispatch", currentInvocationHandle, runtimePort, itemBriefing:itemDelivery });
+    if (childRoleLabel !== null && !(typeof childRoleLabel === "string" && CHILD_ROLE_LABEL.test(childRoleLabel))) return { ok: false, code: "AGY-SESSION-CHILD-ROLE-LABEL" };
+    const authorityLifetime = beginDispatchLifetime({ root, sessionId, descriptorSha256, packet, purpose: "family-dispatch", currentInvocationHandle, runtimePort, itemBriefing:itemDelivery, childRoleLabel });
     const taskRoute = packet.role.endsWith("mechanic") ? "duty.mechanic" : "duty.implement";
     const entry = createModelFamilyInvocationEntry({ runtimeHost: runtimeHost ?? createModelFamilyRuntimeHost({ cwd: root }), ...(routeSource ? { routeSource } : {}) });
     const selected = await entry.prepareCurrentModelFamilyInvocation({ kind: "dispatch", runner: "antigravity", taskRoute, invocationId: packet.dispatchId });

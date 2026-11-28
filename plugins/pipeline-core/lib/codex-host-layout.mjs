@@ -38,6 +38,12 @@ const CODEX_PROJECT_AGENT_PROFILES = Object.freeze([
   "critic.toml",
   "implementor.toml",
 ]);
+// C68 D15: the browser-verifier profile is one more owned file. A project onboarded before it existed still has the four profiles above and stays
+// recognised (never stranded behind a layout check); with it, the exact five-file set is recognised too. Any other set is still a closed near miss.
+const CODEX_PROJECT_AGENT_PROFILE_SETS = Object.freeze([
+  CODEX_PROJECT_AGENT_PROFILES,
+  Object.freeze([...CODEX_PROJECT_AGENT_PROFILES, "browser-verifier.toml"]),
+]);
 function projectAuthorityPaths(root) {
   const authority = resolveProjectAuthorityPaths({ rootDir: root });
   if (authority.status === "ready") return authority;
@@ -80,8 +86,8 @@ function codexProjectRuntimeDirectory(root, { lstat = lstatSync, readdir = readd
     const topLevel = readdir(codex).sort();
     const profiles = readdir(agents).sort();
     return JSON.stringify(topLevel) === JSON.stringify(["agents", "config.toml"])
-      && JSON.stringify(profiles) === JSON.stringify([...CODEX_PROJECT_AGENT_PROFILES].sort())
-      && CODEX_PROJECT_AGENT_PROFILES.every((name) => physicalRegularFile(join(agents, name), { lstat }));
+      && CODEX_PROJECT_AGENT_PROFILE_SETS.some((set) => JSON.stringify(profiles) === JSON.stringify([...set].sort())
+        && set.every((name) => physicalRegularFile(join(agents, name), { lstat })));
   } catch {
     return false;
   }

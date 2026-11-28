@@ -28,54 +28,15 @@ import {
 } from "./runner-profiles-v3.mjs";
 import { criticExportPolicyDigest } from "./critic-export-policy.mjs";
 import { LEGACY_CALIBRATION } from "./project-authority-read.mjs";
+import { CODEX_CUSTOM_AGENT_METADATA, codexCustomAgentSeed, codexFixedOwnedValues } from "./codex-custom-agents.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OWNED_KEYS_PATH = join(HERE, "..", "config", "runtime-projection-v3-owned-keys.json");
 const PLAN_SCHEMA = "pipeline.runtime-projection-plan.v3";
 const EFFECTIVE_MODEL_UNKNOWN = "effective-model-not-observed";
 
-// C21H (AC-108, CGF-03): `critic` and `critic-high-risk` are the same closed read-only Critic; only the effort of their duty cell differs.
-const CRITIC_DEVELOPER_INSTRUCTIONS = "Act as an independent, read-only Critic. Your bootstrap role is closed as critic: when pipeline-start is required, use its compact critic path and never Elephant onboarding, State, handover, or history. Inspect only the explicitly provided scope, preserve privacy boundaries, and report evidence-backed findings without mutating files or claiming unobserved model identity.";
-
-const CRITIC_SANDBOX_MODE = "read-only";
-
-export const CODEX_CUSTOM_AGENT_METADATA = Object.freeze({
-  implementor: Object.freeze({
-    name: "implementor",
-    description: "Briefed scoped implementor",
-    developerInstructions: "Act as a briefed Implementor. Work only within the explicitly provided scope, preserve project privacy boundaries, run the requested verification, and report evidence without claiming unobserved model identity.",
-  }),
-  critic: Object.freeze({
-    name: "critic",
-    description: "Independent read-only critic",
-    developerInstructions: CRITIC_DEVELOPER_INSTRUCTIONS,
-    sandboxMode: CRITIC_SANDBOX_MODE,
-  }),
-  "critic-high-risk": Object.freeze({
-    name: "critic-high-risk",
-    description: "Independent read-only critic for high-risk reviews",
-    developerInstructions: CRITIC_DEVELOPER_INSTRUCTIONS,
-    sandboxMode: CRITIC_SANDBOX_MODE,
-  }),
-});
-
-export function codexCustomAgentSeed(role) {
-  const metadata = CODEX_CUSTOM_AGENT_METADATA[role];
-  if (!metadata) throw new Error(`unknown Codex custom-agent role: ${role}`);
-  return [
-    `name = ${JSON.stringify(metadata.name)}`,
-    `description = ${JSON.stringify(metadata.description)}`,
-    'model = ""',
-    'model_reasoning_effort = ""',
-    `developer_instructions = ${JSON.stringify(metadata.developerInstructions)}`,
-    ...(metadata.sandboxMode ? [`sandbox_mode = ${JSON.stringify(metadata.sandboxMode)}`] : []),
-    "",
-  ].join("\n");
-}
-
-// C22 (AC-108, PO decision 2026-11-09): both Critic roles run in a read-only sandbox. `sandbox_mode` is an owned key whose value is fixed
-// (not routed from a duty cell): a hand-edited value is re-projected, a baseline that predates the key gets it inserted.
-const CODEX_FIXED_OWNED_VALUES = Object.freeze({ sandbox_mode: CRITIC_SANDBOX_MODE });
+// The Codex custom-agent role table and the per-role fixed owned value live in codex-custom-agents.mjs (C68 D15); the table names stay exported here.
+export { CODEX_CUSTOM_AGENT_METADATA, codexCustomAgentSeed };
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -526,9 +487,11 @@ function replaceCodexAgentTarget(v2Target, target, intent) {
   const cell = intent.routing.duties[target.cell.dutyId]?.codex;
   if (!cell?.selector?.value || !cell.effort) throw new Error(`V3 Codex duty is not projectable: ${target.cell.dutyId}`);
   const keys = target.ownedKeys;
-  const fixedKeys = keys.filter((key) => Object.hasOwn(CODEX_FIXED_OWNED_VALUES, key));
+  // The fixed value is the ROLE's own (Critics read-only, browser-verifier workspace-write), never one global value.
+  const fixedValues = codexFixedOwnedValues(basename(target.path, ".toml"));
+  const fixedKeys = keys.filter((key) => Object.hasOwn(fixedValues, key));
   const locations = locateTomlTopLevelValues(v2Target.after.bytes, keys, fixedKeys);
-  const wanted = { model: cell.selector.value, model_reasoning_effort: cell.effort, ...CODEX_FIXED_OWNED_VALUES };
+  const wanted = { model: cell.selector.value, model_reasoning_effort: cell.effort, ...fixedValues };
   const patched = patchTomlValues(v2Target.after.bytes, locations, wanted);
   const afterBytes = insertTomlTopLevelValues(patched, fixedKeys.filter((key) => !locations.has(key)).map((key) => [key, wanted[key]]));
   return {
@@ -850,7 +813,8 @@ function projectValidatedIntent(intent, { source, baselines }) {
     const bytes = baselineBytes(baselines?.[target.path]);
     if (bytes === null) return [];
     // C22: only the routed keys carry a model decision; the fixed sandbox value is never a decision conflict.
-    const routedKeys = target.ownedKeys.filter((key) => !Object.hasOwn(CODEX_FIXED_OWNED_VALUES, key));
+    const fixedValues = codexFixedOwnedValues(basename(target.path, ".toml"));
+    const routedKeys = target.ownedKeys.filter((key) => !Object.hasOwn(fixedValues, key));
     const observed = Object.fromEntries(locateTomlTopLevelValues(bytes, routedKeys).entries()
       .map(([key, location]) => [key, location.value]));
     const cell = intent.routing.duties[target.cell.dutyId].codex;
@@ -923,9 +887,10 @@ export function readRuntimeProjectionV3Baselines(rootDir) {
   const target = ownedTargets.find((entry) => entry.path === LEGACY_CALIBRATION);
   const advisor = ownedTargets.find((entry) => entry.path === ".codex/agents/consult-advisor.toml");
   const criticHighRisk = ownedTargets.find((entry) => entry.path === ".codex/agents/critic-high-risk.toml");
-  if (!target || !advisor || !criticHighRisk) throw new Error("V3 owned target is missing");
+  const browserVerifier = ownedTargets.find((entry) => entry.path === ".codex/agents/browser-verifier.toml");
+  if (!target || !advisor || !criticHighRisk || !browserVerifier) throw new Error("V3 owned target is missing");
   const root = resolve(rootDir);
-  for (const entry of [target, advisor, criticHighRisk]) {
+  for (const entry of [target, advisor, criticHighRisk, browserVerifier]) {
     const path = resolve(root, entry.path);
     if (!isPhysicalPathContained(root, path)) throw new Error(`Unsafe owned target path: ${entry.path}`);
     baselines[entry.path] = existsSync(path)

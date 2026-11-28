@@ -220,6 +220,16 @@ export function pathMatchesPattern(relPath, pattern) {
     return !remainder.includes("/");
   }
 
+  // C68-D14 (AC-239): a wildcard in the LAST path segment only (`lib/critic-*`, `lib/critic-*.mjs`), matched like `<dir>/*`: what the `*` covers holds no `/`,
+  // so the pattern owns files directly in that folder. Every other character is literal; a `*` in an earlier segment is not a wildcard (exact comparison, as before).
+  const cut = normalizedPattern.lastIndexOf("/") + 1;
+  const segment = normalizedPattern.slice(cut);
+  if (segment.includes("*") && !normalizedPattern.slice(0, cut).includes("*")) {
+    if (!normalizedPath.startsWith(normalizedPattern.slice(0, cut))) return false;
+    const name = normalizedPath.slice(cut);
+    return !name.includes("/") && new RegExp(`^${segment.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/gu, "\\$&")).join("[^/]*")}$`, "u").test(name);
+  }
+
   return normalizedPath === normalizedPattern;
 }
 

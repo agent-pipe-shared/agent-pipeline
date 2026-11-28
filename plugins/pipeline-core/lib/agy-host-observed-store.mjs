@@ -473,12 +473,24 @@ export function publishAgyChildWorktreeRecord({ repository, record } = {}) {
   publishChildWorktreeEntry(repository, `${record.childConversationId}.json`, record);
   return record;
 }
+// C68 D15: the facts an operation records AT ARM TIME (`basis.childBinding`, new operations only) about the child the host will describe: the type, and the Role label when the armer
+// supplied one. A row without them was armed before D15 and cannot be excluded. The same rule is restated, import-free, as the hook's pre-filter (agy-native-goldfish.mjs).
+export const AGY_CHILD_BINDING_SCHEMA = "pipeline.agy-child-binding.v1";
+/** "keep" (no facts, or they match), "exclude" (they differ) or "unreadable" (a childBinding that is present but not exactly the recorded shape). `recorded` undefined = absent. */
+export function childBindingExcludes(recorded, descriptor) {
+  if (recorded === undefined) return "keep";
+  if (recorded === null || typeof recorded !== "object" || Array.isArray(recorded) || Object.keys(recorded).sort().join("\0") !== "role\0schema\0typeName"
+    || recorded.schema !== AGY_CHILD_BINDING_SCHEMA || typeof recorded.typeName !== "string" || recorded.typeName === "" || !(recorded.role === null || (typeof recorded.role === "string" && recorded.role !== ""))) return "unreadable";
+  return recorded.typeName === descriptor?.typeName && (recorded.role === null || recorded.role === descriptor?.role) ? "keep" : "exclude";
+}
+
 /**
  * What the armed authority journal shows for the dispatching parent session: the ONE armed or running `family-dispatch` operation of that session, or why there is none.
- * Read only. The basis keeps the packet as a digest, so the role of an operation cannot be read from it and the child's descriptor cannot choose between several: with more
- * than one armed operation the answer is `ambiguous` and no record may be written.
+ * Read only. The basis keeps the packet as a digest. With the child's `descriptor` ({ typeName, role }, as the host wrote it) the candidates are narrowed by the facts each operation
+ * recorded at arm time; a row that carries none stays a candidate. Whatever is left must be exactly one: with several the answer is `ambiguous` and no record may be written; with
+ * none left, `none` (`facts-differ`), and with an unreadable fact `none` (`facts-unreadable`): a wrong binding is worse than none. Without a descriptor nothing is narrowed (the D13 answer).
  */
-export function bindAgyChildToOneArmedDispatch({ repository, parentConversationId } = {}) {
+export function bindAgyChildToOneArmedDispatch({ repository, parentConversationId, descriptor } = {}) {
   if (typeof parentConversationId !== "string" || !CHILD_ID.test(parentConversationId)) return { status: "none" };
   const rank = { armed: 1, running: 2, "terminal-observed": 3 };
   const latest = new Map();
@@ -490,9 +502,19 @@ export function bindAgyChildToOneArmedDispatch({ repository, parentConversationI
   }
   const armed = [...latest.values()].filter((value) => ["armed", "running"].includes(value.phase) && value.basis?.purpose === "family-dispatch" && value.basis?.association?.target?.sessionId === parentConversationId);
   if (armed.length === 0) return { status: "none" };
-  if (armed.length > 1) return { status: "ambiguous", operationIds: armed.map((value) => value.operationId).sort() };
-  const [only] = armed;
-  return { status: "bound", operationId: only.operationId, bindingSha256: only.bindingSha256, phase: only.phase, sliceId: only.basis.itemDelivery?.sliceId ?? null };
+  const ids = (list) => list.map((value) => value.operationId).sort();
+  let candidates = armed;
+  if (descriptor !== undefined && descriptor !== null) {
+    const verdicts = armed.map((value) => [value, childBindingExcludes(value.basis.childBinding, descriptor)]);
+    const unreadable = verdicts.filter(([, verdict]) => verdict === "unreadable").map(([value]) => value);
+    if (unreadable.length > 0) return { status: "none", reason: "facts-unreadable", operationIds: ids(unreadable) };
+    candidates = verdicts.filter(([, verdict]) => verdict === "keep").map(([value]) => value);
+    if (candidates.length === 0) return { status: "none", reason: "facts-differ", operationIds: ids(armed) };
+  }
+  if (candidates.length > 1) return { status: "ambiguous", operationIds: ids(candidates) };
+  const [only] = candidates;
+  return { status: "bound", operationId: only.operationId, bindingSha256: only.bindingSha256, phase: only.phase, sliceId: only.basis.itemDelivery?.sliceId ?? null,
+    ...(descriptor === undefined || descriptor === null ? {} : { basis: only.basis.childBinding === undefined ? "sole-candidate" : "facts" }) };
 }
 
 /** Physical local readback only; this is not a signature or provider attestation. */

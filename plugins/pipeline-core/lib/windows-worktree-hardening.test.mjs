@@ -21,11 +21,13 @@ const key = (path) => path.replaceAll("\\", "/").toLowerCase();
 // A healthy world: both worktrees listed (git prints forward slashes), the worktree and its project folder are physical directories, the record exists.
 function world(over = {}) {
   const entries = new Map(Object.entries({ [WORKTREE]: "dir", [PROJECT]: "dir", [RECORD_FILE]: "file", ...(over.entries ?? {}) }).map(([path, kind]) => [key(path), kind]));
-  const calls = { lstat: [], list: 0, harden: [], assess: [] };
+  const calls = { lstat: [], list: 0, harden: [], assess: [], armed: 0 };
   return {
     calls,
     args: {
       record: record(over.record), primaryRoot: over.primaryRoot ?? PRIMARY, platform: over.platform ?? "win32",
+      // C68 D15: the fourth condition is the bound armed operation itself, judged by the caller's verifier (default: it still holds).
+      armedOperation: "armedOperation" in over ? over.armedOperation : () => { calls.armed += 1; return true; },
       listWorktrees: () => { calls.list += 1; if (over.listThrows) throw new Error("git failed"); return over.listed ?? ["D:/Work/proj", "c:/users/dev/.gemini/antigravity-cli/worktrees/proj-ab12"]; },
       lstat: (path) => { calls.lstat.push(path); const kind = entries.get(key(path)); if (kind === undefined || kind === null) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); return entry(kind); },
       harden: (path) => { calls.harden.push(path); return over.hardenResult ?? { status: "secure" }; },
@@ -38,7 +40,9 @@ test("F2-1 all four conditions hold: the project folder is hardened once and rea
   const { args, calls } = world();
   const verdict = assessGoldfishWorktreeClass(args);
   assert.equal(verdict.ok, true, JSON.stringify(verdict));
-  assert.deepEqual(verdict.conditions, { recorded: true, listed: true, physical: true, dispatchRecord: true });
+  // C68 D15, restated in place (AC-146 closest criterion; PO tile 2026-11-27): the fourth condition is the bound armed operation, a fact that exists at the child's first call,
+  // not `evidence/dispatch-record-<slice>.json`, which on the Antigravity route exists only when the host finalizes the run. The other three are unchanged.
+  assert.deepEqual(verdict.conditions, { recorded: true, listed: true, physical: true, armedOperation: true });
   const second = world();
   const done = hardenGoldfishWorktree(second.args);
   assert.equal(done.status, "hardened");
@@ -68,9 +72,12 @@ test("F2-2 a worktree that fails ANY one condition is reported and never repaire
     ["physical: absent", { entries: { [WORKTREE]: null } }, "physical"],
     ["physical: a junction or link", { entries: { [WORKTREE]: "link" } }, "physical"],
     ["physical: a file", { entries: { [WORKTREE]: "file" } }, "physical"],
-    ["dispatch record: absent (a user-made worktree)", { entries: { [RECORD_FILE]: null } }, "dispatchRecord"],
-    ["dispatch record: a directory", { entries: { [RECORD_FILE]: "dir" } }, "dispatchRecord"],
-    ["dispatch record: a link", { entries: { [RECORD_FILE]: "link" } }, "dispatchRecord"],
+    // C68 D15, restated in place: the three `dispatch record` cases (absent, a directory, a link) became the armed-operation cases below; the user-made worktree they stood for
+    // is still refused, because it has no bound armed operation.
+    ["armed operation: the verifier does not confirm it (a user-made worktree, a settled or ambiguous operation)", { armedOperation: () => false }, "armedOperation"],
+    ["armed operation: the verifier answers something else than true", { armedOperation: () => "yes" }, "armedOperation"],
+    ["armed operation: the verifier throws", { armedOperation: () => { throw new Error("journal unreadable"); } }, "armedOperation"],
+    ["armed operation: no verifier is supplied (fail closed)", { armedOperation: undefined }, "armedOperation"],
   ];
   for (const [label, over, failed] of cases) {
     const { args, calls } = world(over);
@@ -84,6 +91,17 @@ test("F2-2 a worktree that fails ANY one condition is reported and never repaire
     assert.deepEqual([fresh.calls.harden, fresh.calls.assess], [[], []], `${label}: never repaired`);
     assert.equal(calls.harden.length, 0, label);
   }
+});
+
+test("F2-2b C68-D15 the dispatch record file no longer decides: its absence, a directory or a link there changes nothing; the verifier is asked only for a recorded, listed, physical worktree", () => {
+  for (const kind of [null, "dir", "link"]) {
+    const { args, calls } = world({ entries: { [RECORD_FILE]: kind } });
+    assert.equal(assessGoldfishWorktreeClass(args).ok, true, String(kind));
+    assert.equal(calls.armed, 1, "one question to the verifier");
+  }
+  const unrecorded = world({ record: { sliceId: "" } });
+  assert.equal(assessGoldfishWorktreeClass(unrecorded.args).conditions.armedOperation, false, "a record that fails `recorded` never reaches the verifier");
+  assert.equal(unrecorded.calls.armed, 0);
 });
 
 test("F2-3 the slice id is validated before any path is built from it", () => {

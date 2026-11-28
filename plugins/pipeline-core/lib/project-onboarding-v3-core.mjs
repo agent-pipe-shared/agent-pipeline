@@ -427,6 +427,7 @@ export function freshBaselines(intent, { rootDir, hostManaged = false, profile =
     ".codex/agents/implementor.toml": { status: "present", bytes: codexCustomAgentSeed("implementor") },
     ".codex/agents/critic.toml": { status: "present", bytes: codexCustomAgentSeed("critic") },
     ".codex/agents/critic-high-risk.toml": { status: "present", bytes: codexCustomAgentSeed("critic-high-risk") },
+    ".codex/agents/browser-verifier.toml": { status: "present", bytes: codexCustomAgentSeed("browser-verifier") },
     ".codex/agents/consult-advisor.toml": { status: "present", bytes: "" },
   };
   const projection = planRuntimeProjectionV3(intent, { baselines });

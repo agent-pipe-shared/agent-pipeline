@@ -12,7 +12,7 @@ import { assessAgyHostCommit, captureAgyHostCommitBaseline } from "./agy-host-co
 import { classifyCriticChangedPaths, CRITIC_REQUIRED_SCHEMA, CRITIC_TRIGGER_INPUT_SCHEMA, evaluateCriticTriggerRow } from "./critic-skip-decision.mjs";
 import { finalizeAgyFamilyHostObservedReturn } from "../scripts/agy-host-observed-finalize.mjs";
 import { inspectAgyHostObservedLocalReadback, withAgyFamilyLocalReadback } from "./agy-host-observed-local-readback.mjs";
-import { readAgyHostObservedReceipt, readAgyAuthorityInventory } from "./agy-host-observed-store.mjs";
+import { readAgyHostObservedReceipt, readAgyAuthorityInventory, bindAgyChildToOneArmedDispatch } from "./agy-host-observed-store.mjs";
 import { resolveModelRoleSession } from "./model-role-session.mjs";
 import { ROLE_DISPATCH_REQUEST_SCHEMA } from "./role-dispatch-preflight.mjs";
 import { buildSignatureIntent, consentSubject as legacyConsentSubject, createAgyFamilyConsentAuthority, digest as canonicalDigest, familyConsentAssignment } from "./agy-session-authority.mjs";
@@ -193,6 +193,19 @@ test("actual Agy S2 S4 S5 native callers launch each signed successor once and r
       const missingNative = await prepareAgyFamilyNativeDispatch(makePreparation("missing-native", missingNativeHost).input); assert.equal(missingNative.ok, true, missingNative.code);
       assert.equal((await dispatchAgyFamilyNativeContext({ context: missingNative.context, inputSha256: hash("input"), timeoutMs: 1000, nowEpochMs: f.now })).code, "MODEL-FAMILY-NATIVE-PORT-UNQUALIFIED");
       assert.equal(launches.length, 0); assert.equal(admissions.length, 0);
+      // C68 D15 (F2 a): an operation armed through the REAL owner carries, in its new basis only, the facts of the child it expects: the type always, the Role label when the armer supplied one.
+      const childBase = nativeRole.replace(/^pipeline-core:/u, ""), otherType = childBase === "goldfish-mechanic" ? "goldfish-implementor" : "goldfish-mechanic";
+      assert.equal((await prepareAgyFamilyNativeDispatch({ ...makePreparation("label-bad").input, childRoleLabel: "../x" })).code, "AGY-SESSION-CHILD-ROLE-LABEL", "an unsafe label is refused before anything is armed");
+      const labelled = await prepareAgyFamilyNativeDispatch({ ...makePreparation("label-child").input, childRoleLabel: "label-child" }); assert.equal(labelled.ok, true, labelled.code);
+      const authorityRepository = inspectSignedDescriptorCustodyRepository(f.root);
+      const armedRows = readAgyAuthorityInventory({ repository: authorityRepository, namespaceIds: ["registered-opaque-context-lifetimes"] }).entries.filter((entry) => entry.name.startsWith("op.") && entry.value.basis?.purpose === "family-dispatch" && entry.value.phase === "armed");
+      assert.ok(armedRows.length >= 2, "the preparations above armed at least two operations of this session");
+      for (const row of armedRows) assert.deepEqual(JSON.parse(JSON.stringify(row.value.basis.childBinding)), { schema: "pipeline.agy-child-binding.v1", typeName: childBase, role: row.value.basis.childBinding?.role === "label-child" ? "label-child" : null });
+      assert.equal(armedRows.filter((row) => row.value.basis.childBinding.role === "label-child").length, 1);
+      const bindFor = (descriptor) => bindAgyChildToOneArmedDispatch({ repository: authorityRepository, parentConversationId: session.id, descriptor });
+      assert.deepEqual([bindFor({ typeName: otherType, role: "label-child" }).status, bindFor({ typeName: otherType, role: "label-child" }).reason], ["none", "facts-differ"], "the row the real owner wrote is read by the binder: another type matches none of it");
+      const matching = bindFor({ typeName: childBase, role: "label-child" });
+      assert.ok(["bound", "ambiguous"].includes(matching.status) && (matching.status === "bound" || matching.operationIds.length >= 2), `the matching type keeps the labelled and the unlabelled operations as candidates: ${JSON.stringify(matching)}`);
       for (const n of [1, 2]) {
         version = n; const p = packet({ role: nativeRole, candidate: f.candidate, dispatchId: "native-" + n }), requestPath = join(f.root, "request-" + n + ".json"); writeFileSync(requestPath, JSON.stringify(p));
         const args = { root: f.root, dispatchRequestPath: requestPath, resultPath: "results/native-" + n + ".json", sessionId: session.id, descriptorSha256: f.boundSession.descriptorSha256 };

@@ -2,8 +2,8 @@
 /**
  * architecture-contract-bypass-ratchet.mjs -- the per-module contract-bypass ratchet (C68-D10 step B, PO tile 2026-11-27 "A+B in C68", AC-239).
  *
- * The count per importing module is the `contractBypass` report of the boundary check (architecture-boundary-check.mjs): how many of
- * its imports of an allowed dependency reach a file outside that dependency's `publicContracts`. The recorded baseline sits in
+ * The count per importing module is the `contractBypass` report of the boundary check (architecture-boundary-check.mjs) over PRODUCTION files only (C68-D14, ADR-0109: a test file's
+ * imports stay in the report-only count, not in this one): how many of its imports of an allowed dependency reach a file outside that dependency's `publicContracts`. The recorded baseline sits in
  * `architecture/baseline.json` under `ratchetMetrics.contractBypassByModule`, beside the existing ratchet numbers, with a digest of the counts in
  * `ratchetMetrics.contractBypassDigest`. It is a ratchet in the sense of the line-bound exceptions of the boundary policy: a count may
  * fall or stay, never grow. It is written only by `recordContractBypassBaseline` (`architecture-boundary-check.mjs --record-contract-bypass-baseline`),

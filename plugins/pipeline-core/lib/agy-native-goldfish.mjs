@@ -240,8 +240,22 @@ export function resolveNativeChildGovernance(input) {
   return { status: "governed", repoRoot, worktreeRoot, adminDir };
 }
 
-/** Operation ids of the armed or running `family-dispatch` operations of one parent session, read raw and import-free as a PRE-FILTER only (the store's strict binding decides). Null: unreadable. */
-function armedFamilyDispatchIds(commonDir, parentConversationId) {
+/**
+ * C68 D15: the rule of `childBindingExcludes` in agy-host-observed-store.mjs, restated here because this pre-filter must stay import-free (the store pulls in the dispatch owner).
+ * Pinned equal to it by agy-host-observed-store.test.mjs D15-S4. "keep" | "exclude" | "unreadable"; `recorded` undefined = the row carries no facts.
+ */
+export function childBindingExcludes(recorded, descriptor) {
+  if (recorded === undefined) return "keep";
+  if (recorded === null || typeof recorded !== "object" || Array.isArray(recorded) || Object.keys(recorded).sort().join("\0") !== "role\0schema\0typeName"
+    || recorded.schema !== "pipeline.agy-child-binding.v1" || typeof recorded.typeName !== "string" || recorded.typeName === "" || !(recorded.role === null || (typeof recorded.role === "string" && recorded.role !== ""))) return "unreadable";
+  return recorded.typeName === descriptor?.typeName && (recorded.role === null || recorded.role === descriptor?.role) ? "keep" : "exclude";
+}
+
+/**
+ * Operation ids of the armed or running `family-dispatch` operations of one parent session that the child's descriptor does not exclude, read raw and import-free as a PRE-FILTER only
+ * (the store's strict binding decides). Null: unreadable. A row with unreadable facts is counted as a candidate: the strict binder then answers `none`.
+ */
+function armedFamilyDispatchIds(commonDir, parentConversationId, descriptor) {
   const directory = join(commonDir, "agent-pipeline", "run", "agy-authority-contexts");
   let names;
   try { names = readdirSync(directory); } catch (error) { return error?.code === "ENOENT" ? [] : null; }
@@ -255,7 +269,8 @@ function armedFamilyDispatchIds(commonDir, parentConversationId) {
     const prior = latest.get(value.operationId);
     if (!prior || rank[value.phase] > rank[prior.phase] || (rank[value.phase] === rank[prior.phase] && (value.revision ?? 0) > (prior.revision ?? 0))) latest.set(value.operationId, value);
   }
-  return [...latest.values()].filter((value) => ["armed", "running"].includes(value.phase) && value.basis?.purpose === "family-dispatch" && value.basis?.association?.target?.sessionId === parentConversationId).map((value) => value.operationId).sort();
+  return [...latest.values()].filter((value) => ["armed", "running"].includes(value.phase) && value.basis?.purpose === "family-dispatch" && value.basis?.association?.target?.sessionId === parentConversationId
+    && childBindingExcludes(value.basis.childBinding, descriptor) !== "exclude").map((value) => value.operationId).sort();
 }
 
 /**
@@ -268,11 +283,14 @@ export async function recordNativeChildWorktree({ attributed, governed, platform
   const commonDir = dirname(dirname(governed.adminDir));
   if (existsSync(join(commonDir, "agent-pipeline", "run", "agy-child-worktrees", `${attributed.childConversationId}.json`))) return { status: "already-recorded" };
   // Every call of the child while it is unbound lands here, so the heavy path (imports, custody checks) starts only when the cheap pre-filter sees exactly one armed dispatch.
-  const armed = armedFamilyDispatchIds(commonDir, attributed.parentConversationId);
+  // C68 D15: the child is bound by what the host descriptor holds (type and Role label), compared with the facts each operation recorded when it was armed.
+  const descriptor = { typeName: attributed.typeName, role: attributed.role };
+  const armed = armedFamilyDispatchIds(commonDir, attributed.parentConversationId, descriptor);
   if (armed !== null && armed.length !== 1) return { status: "not-bound", reason: armed.length === 0 ? "none" : "ambiguous", ...(armed.length > 1 ? { operationIds: armed } : {}) };
   const store = deps.store ?? await import("./agy-host-observed-store.mjs");
   const repository = (deps.inspectRepository ?? (await import("./worktree-lifecycle.mjs")).inspectSignedDescriptorCustodyRepository)(governed.repoRoot);
-  const bound = store.bindAgyChildToOneArmedDispatch({ repository, parentConversationId: attributed.parentConversationId });
+  const binder = () => store.bindAgyChildToOneArmedDispatch({ repository, parentConversationId: attributed.parentConversationId, descriptor });
+  const bound = binder();
   if (bound.status !== "bound") return { status: "not-bound", reason: bound.status, ...(bound.operationIds === undefined ? {} : { operationIds: bound.operationIds }) };
   let branch = null;
   try { branch = /^ref:\s*refs\/heads\/(\S+)\s*$/u.exec(readFileSync(join(governed.adminDir, "HEAD"), "utf8"))?.[1] ?? null; } catch { branch = null; }
@@ -285,7 +303,9 @@ export async function recordNativeChildWorktree({ attributed, governed, platform
   };
   store.publishAgyChildWorktreeRecord({ repository, record });
   const harden = deps.harden ?? (await import("./windows-worktree-hardening.mjs")).hardenGoldfishWorktree;
-  return { status: "recorded", record, hardening: harden({ record: { worktreePath: record.worktreePath, sliceId: record.sliceId, operationId: record.operationId }, primaryRoot: governed.repoRoot, platform }) };
+  // The fourth hardening condition is the bound armed operation itself, read again from the journal at the moment of the call: still armed, still the one match.
+  const armedOperation = () => { const again = binder(); return again.status === "bound" && again.operationId === bound.operationId && again.bindingSha256 === bound.bindingSha256; };
+  return { status: "recorded", record, hardening: harden({ record: { worktreePath: record.worktreePath, sliceId: record.sliceId, operationId: record.operationId }, primaryRoot: governed.repoRoot, platform, armedOperation }) };
 }
 
 const OUTSIDE_WORKTREE =(worktreeRoot, what) => `AGY-NATIVE-CHILD-WRITE-OUTSIDE-WORKTREE: ${what} is outside this child's own worktree ${worktreeRoot}. A code-writing child changes only its own branch worktree; the project tree is changed only by the Elephant, who takes the child's branch over after it reported. Repair: write below ${worktreeRoot} (a relative path resolves there), and run commands with it as the working directory.`;

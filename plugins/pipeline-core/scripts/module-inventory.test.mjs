@@ -14,6 +14,7 @@ import {
   extractFrontmatter,
   loadConceptFile,
   loadMapBundle,
+  pathMatchesPattern,
   resolveModuleForPath,
   getReentryReadingOrder,
   inspectArchitectureReentryPointer,
@@ -207,6 +208,37 @@ describe("module-inventory (WP-D2, AC-8, AC-22, AC-23)", () => {
       ];
       assert.equal(resolveModuleForPath("src/main.mjs", overlapping), null);
       assert.equal(resolveModuleForPath("src/main.mjs", overlapping.reverse()), null);
+    });
+
+    // C68-D14 item 3 (AC-239): a wildcard in the LAST path segment of an owned path, matched like `<dir>/*` (no `/` in what the `*` covers).
+    it("matches a wildcard in the last path segment only, never across a slash, with every other character literal", () => {
+      assert.equal(pathMatchesPattern("src/lib/critic-a.mjs", "src/lib/critic-*"), true);
+      assert.equal(pathMatchesPattern("src/lib/critic-.mjs", "src/lib/critic-*"), true, "the wildcard may cover nothing");
+      assert.equal(pathMatchesPattern("src/lib/critic.mjs", "src/lib/critic-*"), false, "the literal prefix includes the dash");
+      assert.equal(pathMatchesPattern("src/lib/critic-a/b.mjs", "src/lib/critic-*"), false, "no slash in what the wildcard covers");
+      assert.equal(pathMatchesPattern("src/lib/x/critic-a.mjs", "src/lib/critic-*"), false);
+      assert.equal(pathMatchesPattern("other/lib/critic-a.mjs", "src/lib/critic-*"), false);
+      assert.equal(pathMatchesPattern("src/lib/critic-a.mjs", "src/lib/critic-*.mjs"), true, "a suffix after the wildcard is literal");
+      assert.equal(pathMatchesPattern("src/lib/critic-a.json", "src/lib/critic-*.mjs"), false);
+      assert.equal(pathMatchesPattern("src/lib/aXb-1", "src/lib/a.b-*"), false, "a dot in the pattern is a dot, not any character");
+      assert.equal(pathMatchesPattern("src/x/a.mjs", "src/*/a.mjs"), false, "a wildcard outside the last segment is not a wildcard");
+      assert.equal(pathMatchesPattern("src/lib/a.mjs", "src/lib/*"), true, "the existing directory form is unchanged");
+      assert.equal(pathMatchesPattern("src/lib/sub/a.mjs", "src/lib/**"), true, "the existing subtree form is unchanged");
+    });
+
+    it("resolves a name-prefix pattern against the directory pattern by the longest pattern, and an equal-length tie is not chosen", () => {
+      const modules = [
+        { id: "lib", ownedPaths: ["src/lib/*"] },
+        { id: "critic", ownedPaths: ["src/lib/critic-*"] },
+        { id: "critic-route", ownedPaths: ["src/lib/critic-route-*"] },
+      ];
+      assert.equal(resolveModuleForPath("src/lib/critic-a.mjs", modules)?.id, "critic");
+      assert.equal(resolveModuleForPath("src/lib/critic-route-a.mjs", modules)?.id, "critic-route", "the longest pattern wins");
+      assert.equal(resolveModuleForPath("src/lib/other.mjs", modules)?.id, "lib");
+      assert.equal(resolveModuleForPath("src/lib/critic-a.mjs", modules.slice().reverse())?.id, "critic", "the order of the modules does not matter");
+      const tie = [{ id: "first", ownedPaths: ["src/lib/a-*.mjs"] }, { id: "second", ownedPaths: ["src/lib/*-b.mjs"] }];
+      assert.equal(resolveModuleForPath("src/lib/a-b.mjs", tie), null, "two modules with equally long matching patterns stay ambiguous");
+      assert.equal(resolveModuleForPath("src/lib/a-c.mjs", tie)?.id, "first");
     });
   });
 

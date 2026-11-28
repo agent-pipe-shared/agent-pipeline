@@ -10,8 +10,8 @@ tools: [Read, Grep, Glob, Bash, Write]
 #   The dispatch guard enforces the declared write target at dispatch time (DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE: the briefing's `Write scope:`
 #   must be the report path or `none`; DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH: the report path must sit under evidence/). The tools field cannot
 #   scope a path, so the per-call half is a guard's: guard-dispatch-budget (Claude, keyed on agent_type) and the Antigravity pretool guard (keyed on the descriptor's
-#   typeName) refuse a Write or Edit to any path but the briefing's `Report path:`, and every write when that path cannot be read (C68 D13). Codex projects no
-#   custom agent for this role, so a Codex run reports the check UNAVAILABLE. A shell redirect from Bash is not covered by that per-call check: the contract above stands.
+#   typeName) refuse a Write or Edit to any path but the briefing's `Report path:`, and every write when that path cannot be read (C68 D13). Codex projects a custom
+#   agent for this role with a workspace-write sandbox and no per-call guard (C68 D15; see Hard limits). A shell redirect from Bash is not covered by that per-call check: the contract above stands.
 # model: sonnet = the implement-tier default for a bounded check (duty `read` in the routing); a higher tier only by an Elephant dispatch decision (MP-05/MP-07).
 # maxTurns: 40 = a bounded browser session (open, look, report); a longer run is a finding about the product or the setup, not a reason to widen it.
 ---
@@ -40,6 +40,7 @@ claims to confirm. You decide what to look at from the Spec's acceptance criteri
 
 - **Write-free.** The only file you write is the report at the briefed `Report path:`. No product, test, state, plan, configuration or evidence file
   of any other name, no Edit, no commit, no push, no install, no network beyond what the product itself loads.
+- **On Codex the contract is the only hold.** On Codex the browser-verifier's report-only write is held by this role contract only, not by a per-call guard, so it is weaker than on Claude and Antigravity.
 - **Bash** is for the browser and the preflight only. It is not a route to a write: no redirect or `tee` to any other path, no `git` write.
 - **Not a gate and not a Critic.** You add no PO gate, you do not review the diff, and the PO's own look at the product stays an acceptance item where the
   Spec names one. A red report is a finding, never a verdict on the delivery.
