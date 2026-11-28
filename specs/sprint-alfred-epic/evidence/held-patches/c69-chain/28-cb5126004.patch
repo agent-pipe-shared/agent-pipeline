@@ -1,0 +1,131 @@
+diff --git a/plugins/pipeline-core/lib/pre-push-hook-install-core.mjs b/plugins/pipeline-core/lib/pre-push-hook-install-core.mjs
+index fd1130e7905315a44cca47233e50830088a90b14..8216dda9c23c393a80bc487532c406923cb45295 100644
+--- a/plugins/pipeline-core/lib/pre-push-hook-install-core.mjs
++++ b/plugins/pipeline-core/lib/pre-push-hook-install-core.mjs
+@@ -473,7 +473,7 @@ async function evaluateOneCommit({ projectRoot, evidenceProjectRoot, commit, rem
+   // D206: an approval (and its consumption entry) lives in the private store under the git common directory;
+   // the tracked state record is only the legacy fallback. Reused from the shared owner, never copied.
+   // PO tile 2026-11-10: the follow-up commit, the push a release includes and the release tag are decided by the same predicates the push guard uses.
+-  const { withPrivateCriticalApprovals, authorizeAuditProofFollowUp, authorizeRecordedReleaseTag, authorizeReleaseIncludedPush, isConsumerReleaseProject } = await import(pathToFileURL(join(PLUGIN_LIB_DIR, "critical-action-authorization.mjs")).href);
++  const { withPushApprovalForDestination, authorizeAuditProofFollowUp, authorizeRecordedReleaseTag, authorizeReleaseIncludedPush, isConsumerReleaseProject } = await import(pathToFileURL(join(PLUGIN_LIB_DIR, "critical-action-authorization.mjs")).href);
+   // N27a / D206: the ONE predicate guard-push.mjs also uses for "a tag on an already published commit". Reused, never copied.
+   const { classifyPublishedTagPush, RELEASE_TAG_REF } = await import(pathToFileURL(join(PLUGIN_LIB_DIR, "published-tag-push.mjs")).href);
+   // The repository-relative path of the pipeline state record: the one place a push approval is
+@@ -598,7 +598,7 @@ async function evaluateOneCommit({ projectRoot, evidenceProjectRoot, commit, rem
+       failures.push(\`push approval state \${stateRelPath} is missing or unreadable (\${error.code ?? "unparseable"}); cannot confirm approval.\`);
+     }
+     if (state) {
+-      state = withPrivateCriticalApprovals(state, projectRoot);
++      state = withPushApprovalForDestination(state, projectRoot, remote, remoteRef);
+       const approval = state?.pushApproval?.lastApproved;
+       if (!approval || approval.forCommit !== commit) {
+         failures.push(\`push approval missing or stale: expected state.pushApproval.lastApproved.forCommit=\${commit}, found \${JSON.stringify(approval?.forCommit ?? null)}.\`);
+diff --git a/plugins/pipeline-core/scripts/pre-push-hook-install.test.mjs b/plugins/pipeline-core/scripts/pre-push-hook-install.test.mjs
+index baef24f298a9226eff36c2dfa85669839a2776df..757b79354f3eaf5fd4db9a92013527bd3ee8f12a 100644
+--- a/plugins/pipeline-core/scripts/pre-push-hook-install.test.mjs
++++ b/plugins/pipeline-core/scripts/pre-push-hook-install.test.mjs
+@@ -20,6 +20,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
+ import { criticalActionSha256, criticalActionSubjectSha256 } from "../lib/critical-action-approval-request.mjs";
+ import { createPoApprovalIntent } from "../lib/po-approval-proof.mjs";
+ import { inspectGitHookSourceSnapshot } from "../lib/git-hook-runtime-snapshot.mjs";
++import { writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
+ 
+ import {
+   renderShim,
+@@ -698,6 +699,34 @@ test("installed hook: fresh verify evidence + recorded approval (general mode) -
+   assert.equal(code, 0, stderr);
+ });
+ 
++// C69-I7 (ADR-0077 D2/D4): the generated hook reads the approval recorded for the push's OWN remote and destination.
++test("C69-I7-1 installed hook: with approvals for destination A then B in the private store, a push to A is not blocked on approval; a push to a third destination still is", () => {
++  const { dir, head } = freshRepo("i7-two-destinations");
++  writeManifest(dir, { approval: "required" });
++  writeEvidence(dir, "evidence/verify-latest.json", { exitCode: 0, commit: head });
++  writeState(dir, { schema: "pipeline.state.v0" });
++  const at = Date.now();
++  const store = (destination, offsetMs) => {
++    const written = writeCriticalApproval({
++      gitCommonDir: join(dir, ".git"), kind: "push",
++      approval: { approvedBy: "Human", approvedAt: new Date(at + offsetMs).toISOString(), forCommit: head, remote: "origin", destination },
++    });
++    assert.equal(written.ok, true, JSON.stringify(written));
++  };
++  store("refs/heads/feat/a", 0);
++  store("refs/heads/feat/b", 1000);
++  const toA = runInstalledHook(dir, `refs/heads/feat/a ${head} refs/heads/feat/a ${ZERO40}\n`);
++  assert.equal(toA.code, 0, toA.stderr);
++  assert.doesNotMatch(toA.stderr, /different destination ref/);
++  const toB = runInstalledHook(dir, `refs/heads/feat/b ${head} refs/heads/feat/b ${ZERO40}\n`);
++  assert.equal(toB.code, 0, toB.stderr);
++  const toC = runInstalledHook(dir, `refs/heads/feat/c ${head} refs/heads/feat/c ${ZERO40}\n`);
++  assert.equal(toC.code, 1, toC.stderr);
++  assert.match(toC.stderr, /different destination ref/);
++  const toOtherRemote = runInstalledHook(dir, `refs/heads/feat/a ${head} refs/heads/feat/a ${ZERO40}\n`, { remote: "backup" });
++  assert.equal(toOtherRemote.code, 1, toOtherRemote.stderr);
++});
++
+ // ---- delete case: fail-closed and recorded ---------------------------------------------
+ 
+ test("installed hook: ref deletion is blocked without evidence evaluation, and recorded", () => {
+diff --git a/plugins/pipeline-core/scripts/push-init.mjs b/plugins/pipeline-core/scripts/push-init.mjs
+index e8db3525ad05419a05d9cc824471165fbad2b95b..c898bf4fa7589293a7754c9917a51b4cb86c165e 100644
+--- a/plugins/pipeline-core/scripts/push-init.mjs
++++ b/plugins/pipeline-core/scripts/push-init.mjs
+@@ -115,7 +115,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { attachRunbookLink } from "../lib/runbook-link.mjs";
+ import { describeArchitectureCurrencyRefusal, inspectArchitecturePushCurrency } from "../lib/architecture-push-currency.mjs";
+ import { classifyVerifiedDeliveryTail } from "../lib/critic-course-admission.mjs";
+-import { withPrivateCriticalApprovals } from "../lib/critical-action-authorization.mjs";
++import { withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
+ import { LEGACY_STATE, NEUTRAL_STATE, resolveAuthorityArtifactPath, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
+ import { VERIFY_EVIDENCE_DEFAULT_PATH } from "../lib/verify-evidence-path.mjs";
+ import { boundedCopySafeCommand } from "../lib/copy-safe-command.mjs";
+@@ -367,7 +367,7 @@ function approvalBoundTo(root, commit, remote, destination) {
+     const stateRelPath = authority.status === "ready"
+       ? authority.state
+       : (existsSync(join(root, NEUTRAL_STATE)) ? NEUTRAL_STATE : LEGACY_STATE);
+-    const state = withPrivateCriticalApprovals(JSON.parse(readFileSync(join(root, stateRelPath), "utf8")), root);
++    const state = withPushApprovalForDestination(JSON.parse(readFileSync(join(root, stateRelPath), "utf8")), root, remote, destination);
+     const approval = state?.pushApproval?.lastApproved;
+     return approval?.forCommit === commit && approval?.destination === destination
+       && (approval?.remote === undefined || approval?.remote === remote);
+diff --git a/plugins/pipeline-core/scripts/push-init.test.mjs b/plugins/pipeline-core/scripts/push-init.test.mjs
+index 975fef00d7164c9e6f8f86bfda3640badeb3b961..e2faa8f3bd05953506e2d4579837654b3762dea3 100644
+--- a/plugins/pipeline-core/scripts/push-init.test.mjs
++++ b/plugins/pipeline-core/scripts/push-init.test.mjs
+@@ -43,6 +43,7 @@ import { hardenWindowsPrivateDirectory } from "../lib/windows-private-state.mjs"
+ import { createWindowsOwnedAuthorityDirectory, createWindowsOwnedAuthorityExclusiveFile } from "../lib/windows-owned-authority-backend.mjs";
+ import { chmodSync, existsSync } from "node:fs";
+ import { renderImpl, renderShim } from "./pre-push-hook-install.mjs";
++import { writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
+ import { canonicalJson as packetCanonicalJson } from "./critic-packet-preflight.mjs";
+ 
+ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+@@ -1666,6 +1667,27 @@ test("N27 anchor: staging push, handover and Critic-export commits, rollback tag
+   } finally { rmSync(repo.base, { recursive: true, force: true }); }
+ });
+ 
++test("C69-I7 push-init offers the verified-commit delivery for destination A after destination B was approved later (ADR-0077 D2)", () => {
++  const repo = deliveryRepo("per-destination");
++  try {
++    const at = Date.now();
++    const store = (destination, offsetMs) => {
++      const written = writeCriticalApproval({
++        gitCommonDir: join(repo.root, ".git"), kind: "push",
++        approval: { approvedBy: "Human", approvedAt: new Date(at + offsetMs).toISOString(), forCommit: repo.verified, remote: "origin", destination },
++      });
++      assert.equal(written.ok, true, JSON.stringify(written));
++    };
++    store("refs/heads/main", 0);
++    store("refs/heads/other", 1000);
++    const result = repo.drive();
++    assert.equal(result.outcome, "deliver-verified-candidate", JSON.stringify(result, null, 2));
++    assert.equal(result.verifiedCommit, repo.verified);
++    const third = repo.drive({ destination: "refs/heads/third" });
++    assert.notEqual(third.outcome, "deliver-verified-candidate", JSON.stringify(third, null, 2));
++  } finally { rmSync(repo.base, { recursive: true, force: true }); }
++});
++
+ test("N27 negative pins: a code commit between the verified candidate and HEAD keeps stale-commit; a release tag stays refused, published or not", () => {
+   const repo = deliveryRepo("negative", { codeCommitBetween: true });
+   try {

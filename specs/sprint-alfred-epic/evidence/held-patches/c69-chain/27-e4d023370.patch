@@ -1,0 +1,345 @@
+diff --git a/plugins/pipeline-core/hooks/guard-push-part-1.mjs b/plugins/pipeline-core/hooks/guard-push-part-1.mjs
+index e19a4c72fc424c5bc421b4ea10b413f6742a0c0d..e4d8c847adefd51ff38ba9f719111c19fe6fe293 100644
+--- a/plugins/pipeline-core/hooks/guard-push-part-1.mjs
++++ b/plugins/pipeline-core/hooks/guard-push-part-1.mjs
+@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
+ import { basename, dirname, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { spawnSync } from "node:child_process";
+-import { authorizeRecordedPush, withPrivateCriticalApprovals } from "../lib/critical-action-authorization.mjs";
++import { authorizeRecordedPush, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
+ import { USER_SOURCE_PATH, criticalProofWaiverFor, readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
+ import { tokenizeArgv, refMatchesPattern, commandIsGitPush } from "../lib/git-cmd.mjs";
+ import { parseGuardCommand } from "./guard-command-grammar.mjs";
+@@ -604,8 +604,9 @@ export function attestedMainPublication(binding) {
+     return { authorized: false, code: "PUSH-PROOF-STATE-UNREADABLE" };
+   }
+   // D206: the approval and its consumption entry live in the private store under the git common
+-  // directory (the tracked record is only the legacy fallback); every approval read goes through it.
+-  state = withPrivateCriticalApprovals(state, binding.projectDir);
++  // directory (the tracked record is only the legacy fallback); every approval read goes through it. ADR-0077 D2: the
++  // record read is the one approved for this push's own remote and destination, not merely the newest.
++  state = withPushApprovalForDestination(state, binding.projectDir, binding.remote, binding.destination);
+   // The anchor comes from the GOVERNED session, never from the repository the command
+   // named. T6 Critic F1: `<root>/sub/project/critical-human-proof.json` is not a
+   // gate-strength path, so reading the anchor from the push target let an agent mint
+diff --git a/plugins/pipeline-core/hooks/guard-push-part-3.mjs b/plugins/pipeline-core/hooks/guard-push-part-3.mjs
+index 1aec846595a414fa8e34e750561d3d723b04c257..f7ef156c8087dd9f28e4ef39a9b3caa1a4143cfd 100644
+--- a/plugins/pipeline-core/hooks/guard-push-part-3.mjs
++++ b/plugins/pipeline-core/hooks/guard-push-part-3.mjs
+@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
+ import { join } from "node:path";
+ import { spawnSync } from "node:child_process";
+ import { gateConfig } from "../lib/manifest.mjs";
+-import { authorizeRecordedPush, withPrivateCriticalApprovals } from "../lib/critical-action-authorization.mjs";
++import { authorizeRecordedPush, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
+ import { criticalProofWaiverFor } from "../lib/critical-human-proof-policy.mjs";
+ import { discoverRepository } from "../lib/worktree-lifecycle.mjs";
+ import { derivePoGateRepositoryFingerprint } from "../lib/po-gate-authority.mjs";
+@@ -332,8 +332,9 @@ try {
+           `Rewrite only via ${pCtx.scriptRefFn()}; publication remains blocked.`,
+         );
+       }
+-      // D206: read the approval through the private store (legacy tracked record as the fallback).
+-      if (state !== undefined) state = withPrivateCriticalApprovals(state, pCtx.projDir);
++      // D206: read the approval through the private store (legacy tracked record as the fallback). ADR-0077 D2: the
++      // record read is the one approved for this push's own remote and destination, not merely the newest.
++      if (state !== undefined) state = withPushApprovalForDestination(state, pCtx.projDir, pCtx.pBind.remote, pCtx.pBind.destination);
+       const approval = state?.pushApproval?.lastApproved;
+       const forCommit = approval?.forCommit;
+       if (!forCommit || forCommit !== pCtx.srcCommit) {
+diff --git a/plugins/pipeline-core/lib/checkpoint-push-approval.mjs b/plugins/pipeline-core/lib/checkpoint-push-approval.mjs
+index 4afae61b5ca8c256b2680bb6058351ea405b1eb0..5a391a16e7fcd8b69f27082e3ebfdf03617434c5 100644
+--- a/plugins/pipeline-core/lib/checkpoint-push-approval.mjs
++++ b/plugins/pipeline-core/lib/checkpoint-push-approval.mjs
+@@ -45,7 +45,7 @@
+  *    modification into what reads as a staged one (that is refused, which is safe but wrong).
+  *  - The mode lookup (`criticalProofWaiverFor`) must use the same governed root.
+  */
+-import { authorizeRecordedPush, withPrivateCriticalApprovals } from "./critical-action-authorization.mjs";
++import { authorizeRecordedPush, withPushApprovalForDestination } from "./critical-action-authorization.mjs";
+ 
+ const SHA256 = /^[a-f0-9]{64}$/u;
+ const VERIFIED = "PUSH-PROOF-VERIFIED";
+@@ -138,8 +138,9 @@ export function checkCheckpointPushApproval(input) {
+     if (!isObject(input?.state)) return refuse("CHECKPOINT-APPROVAL-STATE-MISSING");
+     // D206: the approval and its consumption entry live in the private store (a legacy tracked record is
+     // the fallback). One overlay here serves the in-session guard and the pre-push hook alike, so they
+-    // cannot read different records.
+-    const state = withPrivateCriticalApprovals(input.state, projectDir);
++    // cannot read different records. ADR-0077 D2: the record read is the one approved for this push's own
++    // remote and destination, not merely the newest.
++    const state = withPushApprovalForDestination(input.state, projectDir, remote, destination);
+ 
+     const commit = candidate?.commit;
+     // The binding comparisons only mean something for usable operands; unusable ones fall
+diff --git a/plugins/pipeline-core/lib/critical-action-authorization.mjs b/plugins/pipeline-core/lib/critical-action-authorization.mjs
+index da2a652880e8cb6a1dad91d1e7b0163174d244fd..3d9debf711aa65490990dd99c0dbb5c7365d4dae 100644
+--- a/plugins/pipeline-core/lib/critical-action-authorization.mjs
++++ b/plugins/pipeline-core/lib/critical-action-authorization.mjs
+@@ -383,6 +383,37 @@ export function withPrivateCriticalApprovals(state, projectDir) {
+   }
+ }
+ 
++/**
++ * ADR-0077 D2/D4: the state a PUSH-TIME reader consults, with `pushApproval.lastApproved` set to the approval recorded for
++ * THE PUSH'S OWN {remote, destination}. `withPrivateCriticalApprovals` overlays only the NEWEST push record, so approving
++ * destination B would still hide destination A's record behind it; this is the one place that picks the record a push is
++ * checked against, and every push-time reader calls it with the push's binding instead of the plain overlay.
++ *
++ * It SELECTS one record, nothing more (D4): the newest valid private push record whose own `remote` and `destination`
++ * equal the push's. Every other check (commit and tree binding, signature, consumption, waiver) still runs against that
++ * one record in the caller; nothing is pooled across records. When no private record names the push's destination it
++ * returns exactly what `withPrivateCriticalApprovals` returns (the newest record, or the legacy tracked slot), so a
++ * destination without a record of its own is refused as before. Never throws.
++ */
++export function withPushApprovalForDestination(state, projectDir, remote, destination) {
++  const overlaid = withPrivateCriticalApprovals(state, projectDir);
++  try {
++    if (!object(overlaid) || typeof remote !== "string" || remote === "" || typeof destination !== "string" || destination === "") return overlaid;
++    const common = resolveCriticalApprovalCommonDir(projectDir);
++    if (common === null) return overlaid;
++    const records = readPrivateApprovals(common, "push");
++    for (let index = records.length - 1; index >= 0; index -= 1) {
++      const approval = records[index].approval;
++      if (approval.remote === remote && approval.destination === destination) {
++        return { ...overlaid, pushApproval: { ...(object(overlaid.pushApproval) ? overlaid.pushApproval : {}), lastApproved: approval } };
++      }
++    }
++  } catch {
++    // an unreadable store resolves exactly as the plain overlay did
++  }
++  return overlaid;
++}
++
+ /**
+  * @param {{projectDir: string, state: object, candidate: {commit: string, tree: string},
+  *          remote: string, destination: string, now: string, machinePlaneDeps?: object}} input
+@@ -397,7 +428,8 @@ export function authorizeRecordedPush({
+ } = {}) {
+   const prefix = "PUSH-PROOF";
+   // D206: the approval and its consumption entry live in the private store; the tracked record is only the legacy fallback.
+-  state = withPrivateCriticalApprovals(state, projectDir);
++  // ADR-0077 D2: the record checked is the one approved for THIS remote and destination, not merely the newest.
++  state = withPushApprovalForDestination(state, projectDir, remote, destination);
+   if (typeof projectDir !== "string" || typeof anchorDir !== "string" || !object(state) || !validCandidate(candidate)
+     || typeof remote !== "string" || remote === ""
+     || typeof destination !== "string" || destination === "" || !validNow(now)) {
+@@ -486,7 +518,7 @@ export function authorizeRecordedChatPush({
+   projectDir, anchorDir = projectDir, state, candidate, remote, destination,
+ } = {}) {
+   const prefix = "PUSH-PROOF";
+-  state = withPrivateCriticalApprovals(state, projectDir);
++  state = withPushApprovalForDestination(state, projectDir, remote, destination);
+   if (typeof projectDir !== "string" || typeof anchorDir !== "string" || !object(state) || !validCandidate(candidate)
+     || typeof remote !== "string" || remote === ""
+     || typeof destination !== "string" || destination === "") {
+diff --git a/plugins/pipeline-core/lib/critical-action-authorization.test.mjs b/plugins/pipeline-core/lib/critical-action-authorization.test.mjs
+index 50cfcf58f990b4f6de0ae546964a4734fdd2bb46..3943411efa3d6f819509a2a0ea41d5cedadd542f 100644
+--- a/plugins/pipeline-core/lib/critical-action-authorization.test.mjs
++++ b/plugins/pipeline-core/lib/critical-action-authorization.test.mjs
+@@ -10,16 +10,20 @@ import assert from "node:assert/strict";
+ import { createHash, generateKeyPairSync, sign } from "node:crypto";
+ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+-import { join } from "node:path";
++import { dirname, join } from "node:path";
+ 
+ import { criticalActionSha256, criticalActionSubjectSha256 } from "./critical-action-approval-request.mjs";
+ import { createPoApprovalIntent } from "./po-approval-proof.mjs";
+ import { criticalActionAuthority } from "./critical-action-authorization-read.mjs";
+-import { execFileSync } from "node:child_process";
++import { execFileSync, spawnSync } from "node:child_process";
++import { fileURLToPath } from "node:url";
+ import {
+-  authorizeRecordedChatResidualAcceptance, authorizeRecordedDeploy, authorizeRecordedPush,
+-  authorizeRecordedResidualAcceptance, authorizeRecordedResidualAcceptanceByMode,
++  authorizeRecordedChatPush, authorizeRecordedChatResidualAcceptance, authorizeRecordedDeploy, authorizeRecordedPush,
++  authorizeRecordedResidualAcceptance, authorizeRecordedResidualAcceptanceByMode, writeCriticalApproval,
+ } from "./critical-action-authorization.mjs";
++import { checkCheckpointPushApproval } from "./checkpoint-push-approval.mjs";
++import { createGovernanceScopeController } from "./governance-scope.mjs";
++import { attestedMainPublication, projectStateRelPath } from "../hooks/guard-push-part-1.mjs";
+ 
+ const roots = [];
+ let checks = 0;
+@@ -1021,6 +1025,179 @@ try {
+     assert.equal(raCall(authorizeRecordedResidualAcceptance, root, ambiguousState, { candidate: reviewed }).code, "RESIDUAL-PROOF-STATE-AUTHORITY");
+   });
+ 
++  // C69-I6 (ADR-0077 D2/D4): the push-time readers resolve the approval recorded for the push's OWN {remote, destination};
++  // approving destination B must leave destination A's approval usable. The private store holds one immutable record per
++  // approval; each case below writes real records through the store's writer and drives the real readers.
++  const DEST_A = "refs/heads/feat/a";
++  const DEST_B = "refs/heads/feat/b";
++  const DEST_C = "refs/heads/feat/c";
++  const stamp = (seconds) => new Date(Date.parse(NOW) + seconds * 1000).toISOString();
++  const noPushState = () => ({
++    activeFeature: { id: "demo-feature" },
++    planApproval: { poGateAuthority: { planSha256: PLAN_SHA, specSha256: SPEC_SHA } },
++  });
++  function repoFixture(options) {
++    const made = fixture(options);
++    execFileSync("git", ["-C", made.root, "init", "--quiet"], { stdio: ["ignore", "pipe", "pipe"] });
++    return made;
++  }
++  const store = (root, record) => {
++    const written = writeCriticalApproval({ gitCommonDir: join(root, ".git"), kind: "push", approval: record });
++    assert.equal(written.ok, true, JSON.stringify(written));
++  };
++  const anchorFor = (key) => ({ keyReference: "po-key-1", publicKeySha256: key.publicKeySha256 });
++
++  check("I6-1 two stored approvals for one candidate: a push to either destination resolves its own record, a third is refused", () => {
++    const key = keypair();
++    const { root, threatModel } = repoFixture({ anchor: anchorFor(key) });
++    store(root, { ...approvalRecord({ key, threatModel, destination: DEST_A }), approvedAt: stamp(0) });
++    store(root, { ...approvalRecord({ key, threatModel, destination: DEST_B }), approvedAt: stamp(1) });
++    assert.equal(call(root, noPushState(), { destination: DEST_A }).code, "PUSH-PROOF-VERIFIED", "A was approved first and B second: A stays usable");
++    assert.equal(call(root, noPushState(), { destination: DEST_B }).code, "PUSH-PROOF-VERIFIED");
++    assert.equal(call(root, noPushState(), { destination: DEST_C }).code, "PUSH-PROOF-BINDING-MISMATCH", "the newest record does not authorize a destination it does not name (D4)");
++    assert.equal(call(root, noPushState(), { destination: DEST_A, remote: "origin" }).code, "PUSH-PROOF-BINDING-MISMATCH", "the remote is part of the key");
++  });
++
++  check("I6-2 the resolution does not depend on the write order of the two approvals", () => {
++    const key = keypair();
++    const { root, threatModel } = repoFixture({ anchor: anchorFor(key) });
++    store(root, { ...approvalRecord({ key, threatModel, destination: DEST_B }), approvedAt: stamp(0) });
++    store(root, { ...approvalRecord({ key, threatModel, destination: DEST_A }), approvedAt: stamp(1) });
++    assert.equal(call(root, noPushState(), { destination: DEST_A }).code, "PUSH-PROOF-VERIFIED");
++    assert.equal(call(root, noPushState(), { destination: DEST_B }).code, "PUSH-PROOF-VERIFIED", "the older record of the pair is the one named");
++  });
++
++  check("I6-3 a store with one record behaves exactly as before", () => {
++    const key = keypair();
++    const { root, threatModel } = repoFixture({ anchor: anchorFor(key) });
++    store(root, { ...approvalRecord({ key, threatModel, destination: DEST_A }), approvedAt: stamp(0) });
++    assert.equal(call(root, noPushState(), { destination: DEST_A }).code, "PUSH-PROOF-VERIFIED");
++    assert.equal(call(root, noPushState(), { destination: DEST_B }).code, "PUSH-PROOF-BINDING-MISMATCH");
++    assert.equal(call(root, noPushState(), { destination: DEST_A, remote: "origin" }).code, "PUSH-PROOF-BINDING-MISMATCH");
++  });
++
++  check("I6-4 a legacy tracked pushApproval.lastApproved with no private store behaves exactly as before", () => {
++    const key = keypair();
++    const { root, threatModel } = repoFixture({ anchor: anchorFor(key) });
++    const legacy = approvalRecord({ key, threatModel, destination: DEST_A });
++    assert.equal(call(root, stateFor(legacy), { destination: DEST_A }).code, "PUSH-PROOF-VERIFIED");
++    assert.equal(call(root, stateFor(legacy), { destination: DEST_B }).code, "PUSH-PROOF-BINDING-MISMATCH");
++  });
++
++  check("I6-5 no record is read against another record: B's own commit binding is not rescued by A's", () => {
++    const key = keypair();
++    const { root, threatModel } = repoFixture({ anchor: anchorFor(key) });
++    const other = { commit: "e".repeat(40), tree: "f".repeat(40) };
++    store(root, { ...approvalRecord({ key, threatModel, destination: DEST_A }), approvedAt: stamp(0) });
++    store(root, { ...approvalRecord({ key, threatModel, destination: DEST_B, candidate: other }), approvedAt: stamp(1) });
++    assert.equal(call(root, noPushState(), { destination: DEST_A }).code, "PUSH-PROOF-VERIFIED");
++    assert.equal(call(root, noPushState(), { destination: DEST_B }).code, "PUSH-PROOF-COMMIT-MISMATCH", "B was approved for another commit: A matching this commit does not authorize B");
++  });
++
++  check("I6-6 no record is read against another record: a forged older record for A is refused although B verifies", () => {
++    const operator = keypair();
++    const attacker = keypair();
++    const { root, threatModel } = repoFixture({ anchor: anchorFor(operator) });
++    store(root, { ...approvalRecord({ key: attacker, threatModel, destination: DEST_A }), approvedAt: stamp(0) });
++    store(root, { ...approvalRecord({ key: operator, threatModel, destination: DEST_B }), approvedAt: stamp(1) });
++    assert.equal(call(root, noPushState(), { destination: DEST_B }).code, "PUSH-PROOF-VERIFIED");
++    assert.equal(call(root, noPushState(), { destination: DEST_A }).code, "PUSH-PROOF-TRUST-MISMATCH", "A's own proof is verified, never B's");
++  });
++
++  const chatRecord = (threatModel, destination, approvedAt) => ({
++    approvedBy: "Human", approvedAt, forCommit: COMMIT, remote: REMOTE, destination, criticalProof: null, threatModel,
++    criticalProofWaiver: { kind: "push", mode: "chat-attributed-unattested", source: "pipeline.user.yaml", reason: "gates.human_approval: chat (pipeline.user.yaml)" },
++    humanApproval: { kind: "push", mode: "chat-attributed-unattested" },
++  });
++  const chatCall = (root, destination) => authorizeRecordedChatPush({
++    projectDir: root, anchorDir: root, state: noPushState(), candidate: { commit: COMMIT, tree: TREE }, remote: REMOTE, destination,
++  });
++
++  check("I6-7 the chat lane resolves the record of the push's own destination as well", () => {
++    const { root, threatModel } = repoFixture({ anchor: null });
++    writeFileSync(join(root, "pipeline.user.yaml"), "schema: \"pipeline.user.v3\"\ngates:\n  human_approval: chat\n");
++    writeFileSync(join(root, "project", "critical-human-proof.json"), `${JSON.stringify({
++      schema: "pipeline.critical-human-proof-policy.v3", requiredKinds: ["push"], waivedKinds: [], trustAnchors: [],
++    })}\n`);
++    const git = (...args) => execFileSync("git", ["-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], { stdio: ["ignore", "pipe", "pipe"] });
++    git("add", "--", ".");
++    git("commit", "--quiet", "-m", "fixture");
++    store(root, chatRecord(threatModel, DEST_A, stamp(0)));
++    store(root, chatRecord(threatModel, DEST_B, stamp(1)));
++    assert.equal(chatCall(root, DEST_A).code, "PUSH-PROOF-WAIVED", "A was approved first and B second: A stays usable");
++    assert.equal(chatCall(root, DEST_B).code, "PUSH-PROOF-WAIVED");
++    assert.equal(chatCall(root, DEST_C).code, "PUSH-PROOF-BINDING-MISMATCH");
++  });
++
++  check("I6-8 the checkpoint-branch reader resolves the record of the push's own destination", () => {
++    const key = keypair();
++    const { root, threatModel } = repoFixture({ anchor: anchorFor(key) });
++    store(root, { ...approvalRecord({ key, threatModel, destination: DEST_A }), approvedAt: stamp(0) });
++    store(root, { ...approvalRecord({ key, threatModel, destination: DEST_B }), approvedAt: stamp(1) });
++    const checkpoint = (destination) => checkCheckpointPushApproval({
++      projectDir: root, state: noPushState(), candidate: { commit: COMMIT, tree: TREE }, remote: REMOTE, destination, now: NOW,
++    });
++    assert.equal(checkpoint(DEST_A).ok, true, JSON.stringify(checkpoint(DEST_A)));
++    assert.equal(checkpoint(DEST_B).ok, true);
++    assert.equal(checkpoint(DEST_C).code, "CHECKPOINT-APPROVAL-BINDING");
++    assert.equal(checkpoint(DEST_A).proofSha256, approvalRecord({ key, threatModel, destination: DEST_A }).criticalProof.proofSha256, "the audited proof is A's own");
++  });
++
++  check("I6-9 the real guard-push hook reads the record of the push's own destination in the general (non-checkpoint) route", () => {
++    const key = keypair();
++    const { root, threatModel } = repoFixture({ anchor: anchorFor(key) });
++    // The hook enforces only in an enrolled governance scope (same enrollment as guard-push-checkpoint-approval.test.mjs).
++    const governance = createGovernanceScopeController({ hostStateRoot: join(root, ".git", "fixture-hoststate") });
++    governance.observe({ rootDir: root });
++    const enrollment = governance.planDecision({ rootDir: root, decision: "enroll", by: "disposable-guard-fixture" });
++    assert.equal(governance.applyDecision(enrollment, { activate: true, planSha256: enrollment.planSha256 }).requiresEnforcement, true);
++    mkdirSync(join(root, ".claude"), { recursive: true });
++    writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  push:\n    mode: blocking\n    type: human\n    approval: required\n");
++    writeFileSync(join(root, ".claude", "pipeline-state.json"), JSON.stringify({ schema: "pipeline.state.v0", ...noPushState() }));
++    const git = (...args) => execFileSync("git", ["-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
++    git("add", "--", ".");
++    git("commit", "--quiet", "-m", "fixture");
++    const candidate = { commit: git("rev-parse", "HEAD"), tree: git("rev-parse", "HEAD^{tree}") };
++    const signed = (destination, seconds) => ({ ...approvalRecord({ key, threatModel, destination, candidate, remote: "origin", expiresAt: "2099-01-01T00:00:00.000Z" }), approvedAt: stamp(seconds) });
++    store(root, signed(DEST_A, 0));
++    store(root, signed(DEST_B, 1));
++    const guard = (destination) => spawnSync(process.execPath, [fileURLToPath(new URL("../hooks/guard-push.mjs", import.meta.url))], {
++      input: JSON.stringify({ tool_name: "Bash", tool_input: { command: `git push origin HEAD:${destination}` } }),
++      encoding: "utf8", cwd: root, env: { ...process.env, CLAUDE_PROJECT_DIR: root }, timeout: 30000,
++    }).stderr ?? "";
++    const approvalComplaints = (stderr) => ["bound to a different remote or destination", "Push approval missing or stale", "not externally attested"].filter((needle) => stderr.includes(needle));
++    const refusedA = guard(DEST_A);
++    assert.ok(refusedA.includes("Push-Gate check failed"), "the hook is live: the missing Verify evidence is still reported");
++    assert.deepEqual(approvalComplaints(refusedA), [], "A was approved first and B second: the hook finds A's record");
++    assert.deepEqual(approvalComplaints(guard(DEST_B)), []);
++    assert.deepEqual(approvalComplaints(guard(DEST_C)), ["bound to a different remote or destination", "not externally attested"], "a destination without a record of its own is still refused");
++  });
++
++  check("I6-10 the main-publication reader resolves the record of the push's own remote when two remotes were approved for main", () => {
++    const key = keypair();
++    const { root, threatModel } = repoFixture({ anchor: anchorFor(key) });
++    const git = (...args) => execFileSync("git", ["-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
++    const stateRel = projectStateRelPath(root);
++    mkdirSync(dirname(join(root, stateRel)), { recursive: true });
++    writeFileSync(join(root, stateRel), JSON.stringify({ schema: "pipeline.state.v0", ...noPushState() }));
++    git("add", "--", ".");
++    git("commit", "--quiet", "-m", "fixture");
++    const candidate = { commit: git("rev-parse", "HEAD"), tree: git("rev-parse", "HEAD^{tree}") };
++    const signed = (remote, seconds) => ({ ...approvalRecord({ key, threatModel, destination: "refs/heads/main", candidate, remote, expiresAt: "2099-01-01T00:00:00.000Z" }), approvedAt: stamp(seconds) });
++    store(root, signed("upstream", 0));
++    store(root, signed("origin", 1));
++    const before = process.env.CLAUDE_PROJECT_DIR;
++    process.env.CLAUDE_PROJECT_DIR = root;
++    try {
++      const publish = (remote) => attestedMainPublication({ ok: true, projectDir: root, remote, destination: "refs/heads/main", source: "HEAD" });
++      assert.equal(publish("upstream").code, "PUSH-PROOF-VERIFIED", "upstream was approved first and origin second: upstream stays usable");
++      assert.equal(publish("origin").code, "PUSH-PROOF-VERIFIED");
++      assert.equal(publish("elsewhere").authorized, false, "a remote without a record of its own is still refused");
++    } finally {
++      if (before === undefined) delete process.env.CLAUDE_PROJECT_DIR; else process.env.CLAUDE_PROJECT_DIR = before;
++    }
++  });
++
+   process.stdout.write(`\n${checks}/${checks} critical-action authorization checks passed\n`);
+ } finally {
+   for (const root of roots) rmSync(root, { recursive: true, force: true });

@@ -1,0 +1,34 @@
+diff --git a/docs/adr/0077-push-approvals-per-destination.md b/docs/adr/0077-push-approvals-per-destination.md
+index ff49363af55f68431e7b010d3ecb176624d2168d..873f6416759d3db2f475d91d356fb5f867d8c4a4 100644
+--- a/docs/adr/0077-push-approvals-per-destination.md
++++ b/docs/adr/0077-push-approvals-per-destination.md
+@@ -368,5 +368,14 @@ now writes one immutable record per approval into the private critical-approval
+ (`writeCriticalApproval` and `readPrivateApprovals` in `plugins/pipeline-core/lib/critical-action-authorization.mjs`),
+ each bound to its commit, remote and destination, so a second approval no longer destroys the first. No
+ `byDestination` key exists in the code; the tracked slot `pushApproval.lastApproved` is still the shape the overlay
+-`withPrivateCriticalApprovals` exposes (the newest record). Whether the push-time reader resolves an older record for a
+-different destination (D2) is not established by this addendum.
++`withPrivateCriticalApprovals` exposes (the newest record). The review found that every push-time reader read only that
++newest record, so approving destination B still hid destination A (D2 not met). PO tile 2026-11-28: D2 is tested and
++fixed before the freeze. Candidate 69 adds `withPushApprovalForDestination` to the same module: it selects the newest
++private push record whose own `remote` and `destination` equal the push's, and otherwise returns exactly the plain
++overlay. Every push-time reader calls it with the push's binding: `authorizeRecordedPush` and `authorizeRecordedChatPush`,
++the main-publication and branch routes of the push guard, the checkpoint lane, the generated pre-push hook and the
++delivery offer of `push-init.mjs`. D4 holds: one record is selected and every binding, signature, consumption and waiver
++check runs against it; nothing is pooled across records (cases I6-1 to I6-10 of
++`plugins/pipeline-core/lib/critical-action-authorization.test.mjs`, C69-I7-1 of `pre-push-hook-install.test.mjs`,
++C69-I7 of `push-init.test.mjs`). D5 no longer applies: new private records never carry `pendingAuditWrite`, and
++`foldPendingPushApprovalWrite` folds only the legacy tracked slot.
+diff --git a/docs/adr/README.md b/docs/adr/README.md
+index da41a87c02787ad6b00ba85db572c6d496316852..0b50336cf579d7f0435a22f5093855c072d6b022 100644
+--- a/docs/adr/README.md
++++ b/docs/adr/README.md
+@@ -83,7 +83,7 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required
+ | [0066](0066-handover-rotation-extraction-archive-hard-size-gate.md) | The handover rotates via extraction-then-archive (`docs/state-archive/`), gated by two independent triggers — block/feature-boundary rotation AND a hard size cap that fires even mid-sprint, closing ADR-0060 Decision 5 | accepted; Amended 2026-11-28 | 2026-08-17 |
+ | [0075](0075-publication-approval-time-signature-accepted-tradeoff.md) | Publication's approval-time-only Ed25519 signature check is an accepted, bounded tradeoff (no execution-time re-verification; previously numbered ADR-0066 until 2026-08-27) | accepted | 2026-08-19 |
+ | [0076](0076-global-chat-attributed-unattested-approval-mode.md) | Global human approval mode — `chat` is deliberately attributed but unattested; `signature` remains the only strong option | accepted | 2026-08-30 |
+-| [0077](0077-push-approvals-per-destination.md) | Push approvals are stored per `{remote, destination}`, not in a single overwritable slot; the reader resolves the keyed entry first and falls back to `lastApproved` | accepted; Amended 2026-11-28 (storage addressed in a private approval store; byDestination not built) | 2026-09-01 |
++| [0077](0077-push-approvals-per-destination.md) | Push approvals are stored per `{remote, destination}`, not in a single overwritable slot; the reader resolves the keyed entry first and falls back to `lastApproved` | accepted; Amended 2026-11-28 (storage in a private approval store, byDestination not built; D2 reader built in C69) | 2026-09-01 |
+ | [0078](0078-distribution-channels-on-main.md) | `main` is the only published channel and the `stable` branch is retired; `alpha` names its own ref instead of resolving to `main`, `beta` is reserved and inactive, and a release tag must be reachable from `main` | superseded by 0118 | 2026-09-01 |
+ | [0079](0079-hook-bypass-is-never-agent-overridable.md) | Hook-bypass (`--no-verify` and its `GG-17`…`GG-20` variants) has no agent-side override route, following the `GIT-03` non-overridable precedent; a PO's own manual `--no-verify` push in their own terminal is a documented human exception outside the Pipeline's authority | accepted; Amended 2026-11-28 | 2026-09-01 |
+ | [0080](0080-parallel-dispatch-slicing-enforcement.md) | Machine-delivered default task-slicing into parallel dispatch — a stateful `PreToolUse` hook nudges toward parallel slicing through `additionalContext` when the Parallel-Safety Predicate holds (three or more packages with disjoint write scopes); increment 1 delivers a default and a ledger entry, never a block | accepted | 2026-09-06 |

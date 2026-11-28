@@ -1,0 +1,129 @@
+diff --git a/backlog/items/2026-11-28-runner-default-and-two-shell-checks-are-not-built.md b/backlog/items/2026-11-28-runner-default-and-two-shell-checks-are-not-built.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..9d551a96e30f3fea1cea316b2579acf22bbab94e
+--- /dev/null
++++ b/backlog/items/2026-11-28-runner-default-and-two-shell-checks-are-not-built.md
+@@ -0,0 +1,32 @@
++---
++schema: pipeline.backlog-item.v1
++id: pipeline.runner-default-and-two-shell-checks-are-not-built
++type: workflow-improvement
++owner: pipeline
++status: open
++created: 2026-11-28
++source: "PO tile of 2026-11-28 (0.7.0 ADR reconciliation, ADR-0057): close the runner-identity row, keep the two mechanical Follow-up checks open for after 0.7.0"
++sprint: none
++done_when: manual
++---
++
++# The two mechanical checks of ADR-0057 are not built
++
++## Description
++
++[ADR-0057](../../docs/adr/0057-runner-platform-support-is-an-implementation-obligation.md) Decision 4 names properties of runner and platform support that a mechanical check should hold, and its Follow-up orders two of them by value:
++
++1. no gate-critical path carries a literal runner default;
++2. every human-copyable command carries both shell renderings.
++
++Neither check exists. `docs/runner-platform-conformance.md` lists "No literal runner default in gate-critical paths" as review only, and `plugins/pipeline-core/scripts/check-runner-manifest-parity.mjs` checks the parity of the Critic runner manifests, which is a different property.
++
++The runner-identity row of the same table (`RUNNER-THREAD-17`) is closed: `backlog/items/2026-08-06-onboarding-lifecycle-plan-hardcodes-the-codex-runner.md`, by re-verification. The 0.7.0 reconciliation addendum of ADR-0057 records that closure.
++
++## Proposal
++
++Build the literal-runner-default check first, as a Verify suite with a closed list of gate-critical paths and a typed finding per literal; then the both-shell-rendering check over the copy-command renderers. Each check lands with its own red-first test.
++
++## Triage
++
++Decision: deferred — after the 0.7.0 release (PO tile, 2026-11-28).
+diff --git a/docs/adr/0006-model-effort-policy.md b/docs/adr/0006-model-effort-policy.md
+index 9401a818369bcc82f6ee299d00821e4e4c79677e..22e1d23ef3ce87a3d8d381734bd3f2ee6899f860 100644
+--- a/docs/adr/0006-model-effort-policy.md
++++ b/docs/adr/0006-model-effort-policy.md
+@@ -52,4 +52,4 @@ The pricing review scheduled for 2026-08-31 remains a dated evidence check, not
+ 
+ ## Addendum 2026-11-28 (0.7.0 reconciliation)
+ 
+-The Codex mapping of the Fable duties is no longer `gpt-5.6-sol`: `plugins/pipeline-core/config/runner-profiles-v3.json` is the current mapping (`gpt-6-sol`, `gpt-6-luna`); `gpt-5.6-*` survives only in the historical `runner-profiles-v2.json`. Model ids in this ADR are historical (ADR-0006 index note). The sentence "In the Codex runner, every duty mapped to Fable resolves to `gpt-5.6-sol` at the assigned effort tier" is read accordingly; project routing is user-owned since ADR-0089. The "pricing review scheduled for 2026-08-31" is past; no recorded outcome was found in `docs/state.md`, `docs/state-archive/` or `policies/` (see the open question in the reconciliation notes).
++The Codex mapping of the Fable duties is no longer `gpt-5.6-sol`: `plugins/pipeline-core/config/runner-profiles-v3.json` is the current mapping (`gpt-6-sol`, `gpt-6-luna`); `gpt-5.6-*` survives only in the historical `runner-profiles-v2.json`. Model ids in this ADR are historical (ADR-0006 index note). The sentence "In the Codex runner, every duty mapped to Fable resolves to `gpt-5.6-sol` at the assigned effort tier" is read accordingly; project routing is user-owned since ADR-0089. The "pricing review scheduled for 2026-08-31" is past; no recorded outcome was found in `docs/state.md`, `docs/state-archive/` or `policies/`. PO decision 2026-11-28: the pricing review (bundled with the ADR-0016 re-review) is dropped; this ADR carries no review date.
+diff --git a/docs/adr/0016-git-hosting-github.md b/docs/adr/0016-git-hosting-github.md
+index 6ec0589e1a76ac32a37d1b2a8398db4b82bb2b55..135da16d033bbf77eeaf928d829d60d0e03e43d3 100644
+--- a/docs/adr/0016-git-hosting-github.md
++++ b/docs/adr/0016-git-hosting-github.md
+@@ -32,7 +32,7 @@ Checkpoint 2 raised the fundamental question of which git-hosting provider to us
+ 
+ ## Addendum 2026-11-28 (0.7.0 reconciliation)
+ 
+-The Decision (stay with GitHub) is unchanged; ADR-0049 adds a GitLab CI pilot, not a hosting move. The Re-review sentence above does not hold as written: a search of `docs/` (including `docs/state.md` and `docs/state-archive/`), `policies/`, `guardrails/`, `specs/`, `backlog/` and the commit messages found no record of a 2026-08-31 re-review, and the triggers GH-T1–GH-T7 appear only in this ADR, the index and the 0.7.0 review records; `backlog/evidence/2026-09-08-adr-contracts-governs-coverage.md` already noted that no tracked tooling-radar file contains them. The addendum of ADR-0006 records the same gap for the bundled pricing review. Whether the re-review took place and where the triggers live is an open question for the PO; until it is answered, the observation duty has no recorded home.
++The Decision (stay with GitHub) is unchanged; ADR-0049 adds a GitLab CI pilot, not a hosting move. The Re-review sentence above does not hold as written: a search of `docs/` (including `docs/state.md` and `docs/state-archive/`), `policies/`, `guardrails/`, `specs/`, `backlog/` and the commit messages found no record of a 2026-08-31 re-review, and the triggers GH-T1–GH-T7 appear only in this ADR, the index and the 0.7.0 review records; `backlog/evidence/2026-09-08-adr-contracts-governs-coverage.md` already noted that no tracked tooling-radar file contains them. The addendum of ADR-0006 records the same gap for the bundled pricing review. PO decision 2026-11-28: the re-review and the GH-T1–GH-T7 observation duty are dropped; the Decision stands without a review date. A move away from GitHub would be a new decision with its own ADR.
+ 
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation (redundant, wastes context). The authoritative content is the English above. Convention: CLAUDE.md (Language). -->
+ 
+diff --git a/docs/adr/0043-post-go-live-sprint-model.md b/docs/adr/0043-post-go-live-sprint-model.md
+index c7776e3f4ee6bcf50c2298905ea58447f913fd9e..9a09257fb922bd7cce422e1b6dd7d4d2de435b75 100644
+--- a/docs/adr/0043-post-go-live-sprint-model.md
++++ b/docs/adr/0043-post-go-live-sprint-model.md
+@@ -138,7 +138,7 @@ decision but no longer carries the canonical A/B assignment.
+ 
+ ## Addendum 2026-11-28 (0.7.0 reconciliation)
+ 
+-The Decision names dedicated `feat/sprint-<slug>-<runner>` branches. The Alfred sprint of this repository works on `feat/sprint-alfred`, without the runner suffix; a search of `docs/state.md`, `docs/state-archive/`, `backlog/items/` and the Alfred PRD found no decision that drops the suffix, so the unsuffixed branch is a known deviation, not a superseding decision. The order rule of the 2026-08-17 amendment ("once Phoenix and Nova are live") has one recorded deviation: the PO gave an explicit go on 2026-08-27 for the Alfred *design* work ahead of the Nova and Phoenix go-live, with the implementation start kept gated on the Nova rebase (`docs/state-archive/2026-08-28--current-handover-alfred-clone-sprint-alfred-epic-opened-in-d.md`). Whether the suffix rule still applies is an open question for the PO.
++The Decision names dedicated `feat/sprint-<slug>-<runner>` branches. PO decision 2026-11-28: the `-<runner>` suffix is required only when two candidate runners build the same Sprint (the case the Decision already singles out for explicit PO selection or reconciliation); a Sprint built by one runner uses `feat/sprint-<slug>`, as the Alfred sprint of this repository does on `feat/sprint-alfred`. The order rule of the 2026-08-17 amendment ("once Phoenix and Nova are live") has one recorded deviation: the PO gave an explicit go on 2026-08-27 for the Alfred *design* work ahead of the Nova and Phoenix go-live, with the implementation start kept gated on the Nova rebase (`docs/state-archive/2026-08-28--current-handover-alfred-clone-sprint-alfred-epic-opened-in-d.md`).
+ 
+ <!-- DE-REFERENCE-BELOW | agents: skip everything below this line; it is a full German reference translation. -->
+ 
+diff --git a/docs/adr/0057-runner-platform-support-is-an-implementation-obligation.md b/docs/adr/0057-runner-platform-support-is-an-implementation-obligation.md
+index ed218e1a7ad8655114f140f094e66615692fba9c..2f44813d0afcba5ce237a90d24e289c06b21d1f4 100644
+--- a/docs/adr/0057-runner-platform-support-is-an-implementation-obligation.md
++++ b/docs/adr/0057-runner-platform-support-is-an-implementation-obligation.md
+@@ -166,4 +166,4 @@ known-red suites green.
+ 
+ ## Addendum 2026-11-28 (0.7.0 reconciliation)
+ 
+-Decision 4 calls the runner-identity row "in progress" (`RUNNER-THREAD-17`). That item is closed by re-verification in `backlog/items/2026-08-06-onboarding-lifecycle-plan-hardcodes-the-codex-runner.md`; the closure is recorded only there. The two mechanical checks of the Follow-up are still not built: `docs/runner-platform-conformance.md` lists "No literal runner default in gate-critical paths" as review only, and `plugins/pipeline-core/scripts/check-runner-manifest-parity.mjs` checks the parity of the Critic runner manifests, not that property. Whether the runner-identity row may be marked closed here is an open question for the PO.
++Decision 4 calls the runner-identity row "in progress" (`RUNNER-THREAD-17`). That item is closed by re-verification in `backlog/items/2026-08-06-onboarding-lifecycle-plan-hardcodes-the-codex-runner.md`; the closure is recorded only there. The two mechanical checks of the Follow-up are still not built: `docs/runner-platform-conformance.md` lists "No literal runner default in gate-critical paths" as review only, and `plugins/pipeline-core/scripts/check-runner-manifest-parity.mjs` checks the parity of the Critic runner manifests, not that property. PO decision 2026-11-28: the runner-identity row is closed; the two Follow-up checks stay open and are tracked in `backlog/items/2026-11-28-runner-default-and-two-shell-checks-are-not-built.md` for after 0.7.0.
+diff --git a/docs/adr/README.md b/docs/adr/README.md
+index 0ca4b559e0a54cf3b37f1f3f2abed28440c4237a..da41a87c02787ad6b00ba85db572c6d496316852 100644
+--- a/docs/adr/README.md
++++ b/docs/adr/README.md
+@@ -27,7 +27,7 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required
+ | [0013](0013-git-guard-union.md) | git-guard as central union + project deny-config (E11) | accepted | 2026-07-03 |
+ | [0014](0014-critic-contract.md) | Critic contract (E12, A10) | accepted | 2026-07-03 |
+ | [0015](0015-self-application.md) | Self-application of the pipeline to the pipeline repo (E13) | accepted; Amended 2026-11-28 | 2026-07-03 |
+-| [0016](0016-git-hosting-github.md) | Git hosting — staying with GitHub (E14) | accepted; Amended 2026-11-28 (re-review record open) | 2026-07-06 |
++| [0016](0016-git-hosting-github.md) | Git hosting — staying with GitHub (E14) | accepted; Amended 2026-11-28 (re-review dropped) | 2026-07-06 |
+ | [0017](0017-push-policy-standing-approval.md) | Push policy — standing approval for `main` push (E15) | superseded for this repo by the 2026-08-06 PO decision (see 0055/0056) | 2026-07-06 |
+ | [0018](0018-retro-process-elephant-authored.md) | Retro-process revision — Elephant authors the close retro itself (E18) | accepted | 2026-07-06 |
+ | [0019](0019-project-scoping-one-repo-one-elephant.md) | Project boundary — one repo, one Elephant at a time (E19) | accepted | 2026-07-06 |
+@@ -54,7 +54,7 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required
+ | [0040](0040-advisor-consent-and-readonly-bash.md) | Explicit advisor export consent and sandbox-bound Bash | accepted; partially superseded by 0041 and 0047 | 2026-07-19 |
+ | [0041](0041-po-authorized-codex-functional-equivalent.md) | PO-authorized Codex functional-equivalent gate pass | accepted transport; trigger governed by 0047 | 2026-07-20 |
+ | [0042](0042-global-observation-and-document-governance.md) | Global observation intake and document-lifecycle governance | accepted | 2026-07-20 |
+-| [0043](0043-post-go-live-sprint-model.md) | Post-go-live Sprint model and common-base branch rule | accepted; Amended 2026-11-28 (branch suffix deviation open) | 2026-07-22 |
++| [0043](0043-post-go-live-sprint-model.md) | Post-go-live Sprint model and common-base branch rule | accepted; Amended 2026-11-28 (runner suffix only for two candidate runners) | 2026-07-22 |
+ | [0044](0044-control-execution-boundary.md) | Provider-neutral control/execution boundary | accepted | 2026-07-23 |
+ | [0045](0045-canonical-artifact-topology.md) | Canonical artifact topology | accepted | 2026-07-24 |
+ | [0046](0046-project-authority-layering.md) | Project authority layering | accepted | 2026-07-24 |
+@@ -143,11 +143,11 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required
+ | ADR | Date / trigger |
+ |---|---|
+ | [0002](0002-versioning-sha-then-semver.md) | Switch to SemVer once stable (criterion OPEN, phase 5) |
+-| [0006](0006-model-effort-policy.md) | **2026-08-31** — price review (Sonnet-5 introductory pricing ends) |
++| [0006](0006-model-effort-policy.md) | ~~**2026-08-31** — price review (Sonnet-5 introductory pricing ends)~~ dropped by the PO, 2026-11-28 (no record of the review; no review date) |
+ | [0007](0007-workflows-ultracode-opt-in.md) | `<PROJECT_B>` special rule lapses once the guard migration is complete |
+ | [0008](0008-permissions-worktree-policy.md) | **DONE** (phase 4, 2026-07-04) — worktree verdict `worktree: off` per project in the migration dossiers, confirmed by the PO with the phase-4 acceptance (see ADR body "Resubmission") |
+ | [0010](0010-session-bootstrap.md) | Bootstrap building block (phase 3), two-machine validation (phase 4) |
+-| [0016](0016-git-hosting-github.md) | **2026-08-31** — bundled with the price review (0006); tipping triggers GH-T1–GH-T7 tracked ongoing in the tooling radar |
++| [0016](0016-git-hosting-github.md) | ~~**2026-08-31** — bundled with the price review (0006); tipping triggers GH-T1–GH-T7 tracked ongoing in the tooling radar~~ dropped by the PO, 2026-11-28 (no record of the review, no home for the triggers) |
+ | [0023](0023-elephant-context-diet.md) | Measurement-goal check at the next feature session (Elephant share ≤50%, feature session <$30, wall time −30%, first-pass unchanged) |
+ | [0051](0051-dual-runner-tri-platform-development-contract.md) | Revisit/supersede when the planned Antigravity runner is actually realized |
+ | [0052](0052-marketplace-identity-restoration-and-local-dev-separation.md) | PO acceptance required before publication (published supply-chain surface); first confirmed `claude plugin install` against the separate local marketplace root should be recorded here or in a successor entry |
+@@ -155,7 +155,7 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required
+ | [0054](0054-arbitheon-authority-directory-and-precedence-chain.md) | Steps 2–4 (third tier + configurable name, writes to the top tier, completeness-gated cleanup) each need their own dispatch; the lower tiers may not be deleted until the completeness check is green |
+ | [0055](0055-critical-human-proof-waiver.md) | PRD approval (`approve-plan`) is still unattributed and not proof-bound — the remaining half of the 2026-08-05 backlog item |
+ | [0056](0056-push-approval-mode.md) | `deploy` and `publication` have no source-of-truth mode; add one only if an operator asks |
+-| [0057](0057-runner-platform-support-is-an-implementation-obligation.md) | Build the mechanical R1/R2 checks — a literal-runner-default check first, then a both-shell-rendering check; **Decision 2a** additionally needs the "remove the other runner and see whether the flow completes" check, and the Codex-only onboarding barrier it was written from is still open |
++| [0057](0057-runner-platform-support-is-an-implementation-obligation.md) | Build the mechanical R1/R2 checks — a literal-runner-default check first, then a both-shell-rendering check; **Decision 2a** additionally needs the "remove the other runner and see whether the flow completes" check, and the Codex-only onboarding barrier it was written from is closed (`RUNNER-THREAD-17`, backlog 2026-08-06); the two checks are tracked in `backlog/items/2026-11-28-runner-default-and-two-shell-checks-are-not-built.md` |
+ | [0058](0058-guard-maintenance-window.md) | A dedicated guard against the same-session worktree-merge bypass path is not yet built (see ADR-0058 Consequences/Follow-up) |
+ | [0060](0060-handover-placement-and-rotation.md) | Decision 5 closed by [0066](0066-handover-rotation-extraction-archive-hard-size-gate.md), 2026-08-17 |
+ | [0061](0061-uniform-human-approval-ceremony.md) | Decision 6 open — the one-command ceremony has to be designed (what one approval covers, prepare+sign collapsed, `OVERRIDE <rule-id>` folded in); every gate shipped today is non-conformant until it lands |
