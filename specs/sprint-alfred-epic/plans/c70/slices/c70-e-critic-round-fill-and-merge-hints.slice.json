@@ -1,0 +1,49 @@
+{
+  "id": "C70-E-CRITIC-ROUND-FILL-AND-MERGE-HINTS",
+  "wave": "c70",
+  "slug": "e-critic-round-fill-and-merge-hints",
+  "title": "C70 E: Antigravity Critic requests get their model slot filled by the Pipeline, and every merge hint names the packet form",
+  "goal": "Slice S1 of the design note specs/sprint-alfred-epic/plans/c70/designs/design-t4-critic-round.md (read it first; its file:line references are a scout's and must be re-checked). Greenfield findings G4 and G5 of 2026-11-28 (Antigravity): `critic-fill` refused the `MODEL` slot seven times (`CBB-FILL-UNSUPPORTED-SLOT`) and the agent wrote its own request generator; `critic-split-merge.mjs --child id=file`, which the `prepare-dispatch.mjs critic` output prints, was later refused by the finalizer (`SCF-SPLIT-MERGE-MISMATCH`), which needs the `--packet <id>` form.\n\nBuild:\n(1) G4: `fillCriticBriefing` (plugins/pipeline-core/lib/critic-briefing-build.mjs, about line 267) accepts a `MODEL` slot for the Antigravity carrier, under the same token rule as `MODEL_ID`, and keeps the Antigravity envelope stamp (no Claude marker added); the envelope canonical text ignores `model:` lines already (about lines 27-31): confirm and keep it so. `prepare-dispatch.mjs critic` (plugins/pipeline-core/scripts/prepare-dispatch.mjs, about lines 284-305) fills the model into `next.agyNativeRequests[i].request` itself when `--model-id` (or the existing flag that names the model) is given, so the printed request needs no hand edit. The Claude and Codex routes keep their behaviour byte for byte.\n(2) G5: the merge hint `prepare-dispatch.mjs` prints (about line 336) names `critic-split-merge.mjs --root <root> --packet <packetId>` as the route; the `--child` form is described as the offline form only where it is printed at all. The repair text of `SCF-SPLIT-MERGE-MISMATCH` (plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs, about line 218) names the packet form with the packet id.\n(3) ruleset-sha: do NOT change what is bound (the preflight defines it as the candidate commit and several readers bind it). Find the text that told the Antigravity Critic to expect a plugin ruleset value and made it report a `briefing_violation`; if that text is in your write scope, make it state what the value is (the candidate commit the packet binds); otherwise report the file and line in the notes.\n\nRED first: a case where the Antigravity fill of `MODEL` is refused today, and a case pinning the printed merge hint.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-e",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: the Critic briefing contract and its envelope stamp; a wrong fill weakens Critic independence",
+  "write": [
+    "plugins/pipeline-core/lib/critic-briefing-build.mjs",
+    "plugins/pipeline-core/lib/critic-briefing-build.test.mjs",
+    "plugins/pipeline-core/scripts/prepare-dispatch.mjs",
+    "plugins/pipeline-core/scripts/prepare-dispatch.test.mjs",
+    "plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs",
+    "plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c70/designs/design-t4-critic-round.md (read only)",
+    "plugins/pipeline-core/scripts/critic-split-merge.mjs (read only)",
+    "plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.mjs (read only)",
+    "templates/prompts/critic-review.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries slices A, B and C of this candidate.",
+    "Two other dispatches run at the same time in their own clones with disjoint write scopes.",
+    "Every production file stays at or below 1000 lines; check prepare-dispatch.mjs's length before you add to it.",
+    "The Critic constructs its own input from paths and refs only; nothing you add may hand it a claim, a hunt list or an expected outcome.",
+    "A suite whose case list grows needs its case-completion row: report the suite name and the new case ids in the notes; the Elephant registers them.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-e plugins/pipeline-core/lib/critic-briefing-build.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-e plugins/pipeline-core/scripts/prepare-dispatch.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-e plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs"
+  ],
+  "forbidden": [
+    "Never change the value `ruleset-sha` binds or any reader of it.",
+    "Never change the Claude or Codex fill output."
+  ],
+  "stops": [
+    "prepare-dispatch.mjs would pass 1000 lines: put the new fill code into lib/critic-briefing-build.mjs and call it from prepare-dispatch.mjs; if that is not enough, stop item 1's request fill and report the line count."
+  ],
+  "budgetRationale": "one slot in the briefing builder, one request fill, two hint texts and their cases",
+  "estimatedToolCalls": 100
+}

@@ -1,0 +1,46 @@
+{
+  "id": "C70-D-CLOSE-COMMIT-ADMITS-ITS-OWN-GITLEAKSIGNORE-APPEND",
+  "wave": "c70",
+  "slug": "d-close-commit-admits-its-own-gitleaksignore-append",
+  "title": "C70 D: the commit-time stage-0 check admits the close's own .gitleaksignore append and nothing else of that file",
+  "goal": "Found by C70 slice C (held patch c70-c-close-commit-forms-pass-the-installed-hooks, notes): when the close's postimage stop wrote an ignore line, the close commit stages `.gitleaksignore` (plugins/pipeline-core/scripts/finish-feature.mjs about line 766). `.gitleaksignore` is not exempt at commit time and after a close no feature is active, so the really installed commit-msg hook refuses the close commit with `GIT-03-STAGE0-PRODUCT-PATH-NO-FEATURE` (`touches the product path \".gitleaksignore\" while no feature is active`). Slice C kept that case as a `todo` in plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs. Simply adding `.gitleaksignore` to the exempt file set (plugins/pipeline-core/lib/stage0-commit-footprint.mjs about line 68) is NOT acceptable: the file suppresses secret-scanner findings, and a stage-0 commit could then add a suppression for product source without any feature or review.\n\nThe Critic carry already defines the narrow admitted shape: `isEvidenceIgnoreAppend` (plugins/pipeline-core/lib/critic-evidence-carry.mjs about lines 154-192): an append of content-v1 lines to the root `.gitleaksignore`, every earlier byte unchanged, each added line naming a path under `specs/<feature>/evidence/` or `audit-bundles/<feature>/`, regular file mode, no deletion, no rewrite, no comment or legacy line.\n\nBuild:\n(1) Move the byte-level append rule into one pure function both callers use (in critic-evidence-carry.mjs as an export, or a new small pure lib module imported by both; the carry file is a kernel file that must not import a write-capable module, keep the new module pure: node:buffer and string work only, no fs or child_process). Its inputs are the before and after bytes and the feature-path predicate; the carry keeps its current behaviour exactly (its suite stays green unchanged).\n(2) The commit-time check in stage0-commit-footprint.mjs (the commit-time path only, never the Edit-time tripwire `isStage0ExemptPath`) counts a staged `.gitleaksignore` as exempt only when HEAD's bytes and the staged bytes satisfy that rule with the evidence or audit-bundle path shape (any feature id, because after the close no feature is active; the content-v1 digest still binds path, rule, line, column and value). Read the staged bytes from the index and HEAD's bytes from HEAD the way the module already reads the staged diff; if it has no byte read, add one bounded `git show :<path>` / `git show HEAD:<path>` read. Any other change of `.gitleaksignore` (a source path entry, a removed or rewritten line, a comment) stays a product path exactly as today.\n(3) Turn slice C's `todo` case into a normal case (accepted), and add refused cases: an append naming `src/app.js`, a rewritten earlier line, a removed line, a comment line.\n\nRED first: the slice C todo case is the RED (it is refused today); record the refusal text in the notes.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-d",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: commit-time guard code that decides when a secret-scanner suppression file may be committed without a feature; the admitted shape must not widen",
+  "write": [
+    "plugins/pipeline-core/lib/stage0-commit-footprint.mjs",
+    "plugins/pipeline-core/lib/critic-evidence-carry.mjs",
+    "plugins/pipeline-core/lib/critic-evidence-carry.test.mjs",
+    "plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs"
+  ],
+  "context": [
+    "plugins/pipeline-core/scripts/finish-feature.mjs (read only; the close pathspec about lines 764-768)",
+    "plugins/pipeline-core/scripts/gitleaks-repair-ignore.mjs (read only; the writer of such append lines)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c70-c-close-commit-forms-pass-the-installed-hooks.notes.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries slices A, B and C of this candidate.",
+    "Two other dispatches run at the same time in their own clones with disjoint write scopes.",
+    "Every production file stays at or below 1000 lines.",
+    "If you add a new lib module, name it in the notes: the Elephant registers it in the architecture map and the inventory.",
+    "Run commit-msg-hook-install.test.mjs with --private-tmp; it takes about three minutes.",
+    "A suite whose case list grows needs its case-completion row: report the suite name and the new case ids in the notes; the Elephant registers them.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-d plugins/pipeline-core/lib/critic-evidence-carry.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-d plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs --private-tmp"
+  ],
+  "forbidden": [
+    "Never exempt `.gitleaksignore` as a whole, and never touch the Edit-time tripwire.",
+    "Never widen what the Critic carry admits."
+  ],
+  "stops": [
+    "The shared rule cannot be made pure without importing fs or child_process into critic-evidence-carry.mjs: keep the carry's own copy unchanged, implement the commit-time rule in stage0-commit-footprint.mjs alone, and report the duplication in the notes."
+  ],
+  "budgetRationale": "one byte-level rule shared by two callers, one commit-time branch and five hook cases",
+  "estimatedToolCalls": 90
+}

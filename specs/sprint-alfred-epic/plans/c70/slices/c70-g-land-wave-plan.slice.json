@@ -1,0 +1,50 @@
+{
+  "id": "C70-G-LAND-WAVE-PLAN",
+  "wave": "c70",
+  "slug": "g-land-wave-plan",
+  "title": "C70 G: land-wave plan, the read-only first stage of one landing command per finished wave",
+  "goal": "Slice S1 of the design note specs/sprint-alfred-epic/plans/c70/designs/design-g8-land-wave.md (read it first; its file:line references are a scout's and must be re-checked). Greenfield finding G8 (Antigravity, 2026-11-28): landing ten finished Goldfish slices took about 50 main-agent turns (per slice plan, apply, attested record, dispatch record, kill); X3 (Codex): delivery records ended up orchestrator-attested and nobody saw it until the audit.\n\nBuild a new script plugins/pipeline-core/scripts/land-wave.mjs with ONE verb in this slice, `plan`, that writes nothing:\n- input `--root <repo> --wave <manifest file>`; the manifest is a JSON file under scratch/ listing the members `{dispatchId, briefing, handback?, branch?}` in landing order (schema id `pipeline.land-wave-manifest.v1`);\n- for each member, classify with the existing readers (re-use, never copy): host-committed (the stop outcome reader the Claude route uses, `wait-host-commit.mjs` / lib/native-goldfish-host-finalizer.mjs), checkpoint, stop-failed, still-running, needs-integrate (an Antigravity branch, via the plan function of scripts/agy-native-integrate.mjs) and already-landed (the commit `Dispatch: <id> (goldfish)` exists after the member's candidate commit: re-use `findLandedCommit` of scripts/goldfish-host-commit-recover.mjs if it is exported, else report that it needs an export);\n- preflight facts: staged index (refuse), foreign dirt on a member path (refuse), an overlapping running scope (refuse, via lib/running-goldfish-scope.mjs);\n- `waveSha256`: SHA-256 over HEAD and, in order, each member's dispatch id, branch tip (or null), briefing digest, hand-back digest (or null) and allowed paths;\n- a compact JSON receipt `pipeline.land-wave-plan.v1` on stdout: `{waveSha256, head, members:[{dispatchId, class, evidence:\"host-observed\"|\"attested\"|\"none\", next}], refusals:[...]}`, one line per member, no per-file lists;\n- `--help` prints the usage; unknown flags are reported all at once.\nThe later `apply` verb, the guard catalogue entry and the docs are NOT part of this slice.\n\nTests in a new plugins/pipeline-core/scripts/land-wave.test.mjs with real temporary git fixtures (pattern of scripts/goldfish-host-commit-recover.test.mjs): classification per class, `waveSha256` stable and sensitive to each input, the three refusals, an already-landed member.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-g",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: a new integration surface over the authorship and delivery-evidence readers, with real design latitude in how it re-uses them",
+  "write": [
+    "plugins/pipeline-core/scripts/land-wave.mjs",
+    "plugins/pipeline-core/scripts/land-wave.test.mjs",
+    "plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs"
+  ],
+  "newFiles": [
+    "plugins/pipeline-core/scripts/land-wave.mjs",
+    "plugins/pipeline-core/scripts/land-wave.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c70/designs/design-g8-land-wave.md (read only)",
+    "plugins/pipeline-core/scripts/wait-host-commit.mjs (read only)",
+    "plugins/pipeline-core/scripts/agy-native-integrate.mjs (read only)",
+    "plugins/pipeline-core/lib/running-goldfish-scope.mjs (read only)",
+    "plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries slices A, B and C of this candidate.",
+    "Two other dispatches run at the same time in their own clones with disjoint write scopes.",
+    "goldfish-host-commit-recover.mjs is in your scope ONLY to add an export of an existing function; change no behaviour there.",
+    "A lib/ module never imports from scripts/; the new code lives in scripts/.",
+    "The new test file needs a Verify suite registration, an architecture map owner and an inventory row: name them in the notes; the Elephant registers them.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-g plugins/pipeline-core/scripts/land-wave.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-g plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs"
+  ],
+  "forbidden": [
+    "The plan verb writes nothing: no file, no git write, no record, no lock.",
+    "Never mark a member host-observed unless the host-observed reader says so."
+  ],
+  "stops": [
+    "A classification needs a reader that does not exist and would have to be written from scratch: classify that member `unknown` with the reason, finish the rest, and report what the reader would need."
+  ],
+  "budgetRationale": "one new read-only verb over existing readers, with fixture tests",
+  "estimatedToolCalls": 110
+}
