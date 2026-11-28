@@ -20,6 +20,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { criticalActionSha256, criticalActionSubjectSha256 } from "../lib/critical-action-approval-request.mjs";
 import { createPoApprovalIntent } from "../lib/po-approval-proof.mjs";
 import { inspectGitHookSourceSnapshot } from "../lib/git-hook-runtime-snapshot.mjs";
+import { writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
 
 import {
   renderShim,
@@ -696,6 +697,34 @@ test("installed hook: fresh verify evidence + recorded approval (general mode) -
   writeState(dir, { schema: "pipeline.state.v0", pushApproval: { lastApproved: { forCommit: head, destination: "refs/heads/main" } } });
   const { code, stderr } = runInstalledHook(dir, `refs/heads/main ${head} refs/heads/main ${ZERO40}\n`);
   assert.equal(code, 0, stderr);
+});
+
+// C69-I7 (ADR-0077 D2/D4): the generated hook reads the approval recorded for the push's OWN remote and destination.
+test("C69-I7-1 installed hook: with approvals for destination A then B in the private store, a push to A is not blocked on approval; a push to a third destination still is", () => {
+  const { dir, head } = freshRepo("i7-two-destinations");
+  writeManifest(dir, { approval: "required" });
+  writeEvidence(dir, "evidence/verify-latest.json", { exitCode: 0, commit: head });
+  writeState(dir, { schema: "pipeline.state.v0" });
+  const at = Date.now();
+  const store = (destination, offsetMs) => {
+    const written = writeCriticalApproval({
+      gitCommonDir: join(dir, ".git"), kind: "push",
+      approval: { approvedBy: "Human", approvedAt: new Date(at + offsetMs).toISOString(), forCommit: head, remote: "origin", destination },
+    });
+    assert.equal(written.ok, true, JSON.stringify(written));
+  };
+  store("refs/heads/feat/a", 0);
+  store("refs/heads/feat/b", 1000);
+  const toA = runInstalledHook(dir, `refs/heads/feat/a ${head} refs/heads/feat/a ${ZERO40}\n`);
+  assert.equal(toA.code, 0, toA.stderr);
+  assert.doesNotMatch(toA.stderr, /different destination ref/);
+  const toB = runInstalledHook(dir, `refs/heads/feat/b ${head} refs/heads/feat/b ${ZERO40}\n`);
+  assert.equal(toB.code, 0, toB.stderr);
+  const toC = runInstalledHook(dir, `refs/heads/feat/c ${head} refs/heads/feat/c ${ZERO40}\n`);
+  assert.equal(toC.code, 1, toC.stderr);
+  assert.match(toC.stderr, /different destination ref/);
+  const toOtherRemote = runInstalledHook(dir, `refs/heads/feat/a ${head} refs/heads/feat/a ${ZERO40}\n`, { remote: "backup" });
+  assert.equal(toOtherRemote.code, 1, toOtherRemote.stderr);
 });
 
 // ---- delete case: fail-closed and recorded ---------------------------------------------

@@ -43,6 +43,7 @@ import { hardenWindowsPrivateDirectory } from "../lib/windows-private-state.mjs"
 import { createWindowsOwnedAuthorityDirectory, createWindowsOwnedAuthorityExclusiveFile } from "../lib/windows-owned-authority-backend.mjs";
 import { chmodSync, existsSync } from "node:fs";
 import { renderImpl, renderShim } from "./pre-push-hook-install.mjs";
+import { writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
 import { canonicalJson as packetCanonicalJson } from "./critic-packet-preflight.mjs";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -1663,6 +1664,27 @@ test("N27 anchor: staging push, handover and Critic-export commits, rollback tag
     // No circle: once the verified commit is on the remote, the later commits keep their own route and push-init no longer offers it.
     const again = repo.drive({ prepareDeps: prepareDepsAllGreen({ gitHead: () => repo.head }) });
     assert.notEqual(again.outcome, "deliver-verified-candidate", JSON.stringify(again, null, 2));
+  } finally { rmSync(repo.base, { recursive: true, force: true }); }
+});
+
+test("C69-I7 push-init offers the verified-commit delivery for destination A after destination B was approved later (ADR-0077 D2)", () => {
+  const repo = deliveryRepo("per-destination");
+  try {
+    const at = Date.now();
+    const store = (destination, offsetMs) => {
+      const written = writeCriticalApproval({
+        gitCommonDir: join(repo.root, ".git"), kind: "push",
+        approval: { approvedBy: "Human", approvedAt: new Date(at + offsetMs).toISOString(), forCommit: repo.verified, remote: "origin", destination },
+      });
+      assert.equal(written.ok, true, JSON.stringify(written));
+    };
+    store("refs/heads/main", 0);
+    store("refs/heads/other", 1000);
+    const result = repo.drive();
+    assert.equal(result.outcome, "deliver-verified-candidate", JSON.stringify(result, null, 2));
+    assert.equal(result.verifiedCommit, repo.verified);
+    const third = repo.drive({ destination: "refs/heads/third" });
+    assert.notEqual(third.outcome, "deliver-verified-candidate", JSON.stringify(third, null, 2));
   } finally { rmSync(repo.base, { recursive: true, force: true }); }
 });
 

@@ -473,7 +473,7 @@ async function evaluateOneCommit({ projectRoot, evidenceProjectRoot, commit, rem
   // D206: an approval (and its consumption entry) lives in the private store under the git common directory;
   // the tracked state record is only the legacy fallback. Reused from the shared owner, never copied.
   // PO tile 2026-11-10: the follow-up commit, the push a release includes and the release tag are decided by the same predicates the push guard uses.
-  const { withPrivateCriticalApprovals, authorizeAuditProofFollowUp, authorizeRecordedReleaseTag, authorizeReleaseIncludedPush, isConsumerReleaseProject } = await import(pathToFileURL(join(PLUGIN_LIB_DIR, "critical-action-authorization.mjs")).href);
+  const { withPushApprovalForDestination, authorizeAuditProofFollowUp, authorizeRecordedReleaseTag, authorizeReleaseIncludedPush, isConsumerReleaseProject } = await import(pathToFileURL(join(PLUGIN_LIB_DIR, "critical-action-authorization.mjs")).href);
   // N27a / D206: the ONE predicate guard-push.mjs also uses for "a tag on an already published commit". Reused, never copied.
   const { classifyPublishedTagPush, RELEASE_TAG_REF } = await import(pathToFileURL(join(PLUGIN_LIB_DIR, "published-tag-push.mjs")).href);
   // The repository-relative path of the pipeline state record: the one place a push approval is
@@ -598,7 +598,7 @@ async function evaluateOneCommit({ projectRoot, evidenceProjectRoot, commit, rem
       failures.push(\`push approval state \${stateRelPath} is missing or unreadable (\${error.code ?? "unparseable"}); cannot confirm approval.\`);
     }
     if (state) {
-      state = withPrivateCriticalApprovals(state, projectRoot);
+      state = withPushApprovalForDestination(state, projectRoot, remote, remoteRef);
       const approval = state?.pushApproval?.lastApproved;
       if (!approval || approval.forCommit !== commit) {
         failures.push(\`push approval missing or stale: expected state.pushApproval.lastApproved.forCommit=\${commit}, found \${JSON.stringify(approval?.forCommit ?? null)}.\`);

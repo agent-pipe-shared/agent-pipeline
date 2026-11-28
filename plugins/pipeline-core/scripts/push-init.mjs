@@ -115,7 +115,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { attachRunbookLink } from "../lib/runbook-link.mjs";
 import { describeArchitectureCurrencyRefusal, inspectArchitecturePushCurrency } from "../lib/architecture-push-currency.mjs";
 import { classifyVerifiedDeliveryTail } from "../lib/critic-course-admission.mjs";
-import { withPrivateCriticalApprovals } from "../lib/critical-action-authorization.mjs";
+import { withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
 import { LEGACY_STATE, NEUTRAL_STATE, resolveAuthorityArtifactPath, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
 import { VERIFY_EVIDENCE_DEFAULT_PATH } from "../lib/verify-evidence-path.mjs";
 import { boundedCopySafeCommand } from "../lib/copy-safe-command.mjs";
@@ -367,7 +367,7 @@ function approvalBoundTo(root, commit, remote, destination) {
     const stateRelPath = authority.status === "ready"
       ? authority.state
       : (existsSync(join(root, NEUTRAL_STATE)) ? NEUTRAL_STATE : LEGACY_STATE);
-    const state = withPrivateCriticalApprovals(JSON.parse(readFileSync(join(root, stateRelPath), "utf8")), root);
+    const state = withPushApprovalForDestination(JSON.parse(readFileSync(join(root, stateRelPath), "utf8")), root, remote, destination);
     const approval = state?.pushApproval?.lastApproved;
     return approval?.forCommit === commit && approval?.destination === destination
       && (approval?.remote === undefined || approval?.remote === remote);
