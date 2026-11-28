@@ -199,10 +199,13 @@ function runGuard(command, dir, home, extraEnv = {}) {
 
 let pass = 0;
 const failures = [];
-function check(id, command, dir, home, expectExit, { stderrIncludes } = {}) {
+function check(id, command, dir, home, expectExit, { stderrIncludes, stderrExcludes } = {}) {
   const { code, stderr } = runGuard(command, dir, home);
   const problems = [];
   if (code !== expectExit) problems.push(`exit ${code} (expected ${expectExit}) -- stderr: ${stderr.trim().slice(0, 400)}`);
+  for (const needle of [].concat(stderrExcludes ?? [])) {
+    if (stderr.includes(needle)) problems.push(`stderr must not contain "${needle}" -- got: ${stderr.trim().slice(0, 400)}`);
+  }
   for (const needle of [].concat(stderrIncludes ?? [])) {
     if (!stderr.includes(needle)) problems.push(`stderr missing "${needle}" -- got: ${stderr.trim().slice(0, 400)}`);
   }
@@ -292,6 +295,24 @@ const ALLOW = 0, BLOCK = 2;
   ALL_DIRS.push(home);
   check("PGXL06 block  uncommitted working-tree edit to \"off\" cannot weaken a committed \"required\" gate", PUSH_CMD, dir, home, BLOCK, {
     stderrIncludes: ["External push ledger consumption is PUSH-EXTERNAL-LEDGER-MISSING"],
+  });
+}
+
+// ---- PGXL06b (C69 I5): approval recorded, ledger lacks the proof -> the refusal names the ----
+// recovery that works after C68C: the proof is spent, so a FRESH signing ceremony then
+// approve-push with the new proof; never the bare re-run that now only yields CRITICAL-PROOF-REPLAY.
+{
+  const { dir } = signedPushRepo("gate-required-fresh-ceremony", { userYamlGates: "gates:\n  push_external_ledger: \"required\"\n" });
+  const home = mkdtempSync(join(tmpdir(), "guard-push-xledger-home-"));
+  ALL_DIRS.push(home);
+  check("PGXL06b block  approval recorded but ledger lacks the proof: refusal names a fresh signing ceremony, not a bare re-run", PUSH_CMD, dir, home, BLOCK, {
+    stderrIncludes: [
+      "External push ledger consumption is PUSH-EXTERNAL-LEDGER-MISSING",
+      "fresh signing ceremony",
+      "po-human-approval.mjs authorize-critical",
+      "CRITICAL-PROOF-REPLAY",
+    ],
+    stderrExcludes: ["the same command that already records pushApproval now also writes this"],
   });
 }
 

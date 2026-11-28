@@ -530,9 +530,14 @@ try {
             });
             if (!ledgerCheck.ok) {
               pFailures.push(
-                `External push ledger consumption is ${ledgerCheck.code}. Record it with: `
-                + `node ${pCtx.scriptRefFn()} approve-push ... `
-                + "(the same command that already records pushApproval now also writes this).",
+                `External push ledger consumption is ${ledgerCheck.code}. `
+                + "If no approval is recorded for this candidate yet, record one with: "
+                + `node ${pCtx.scriptRefFn()} approve-push ... . `
+                + "If an approval is already recorded and only the ledger lacks its proof (a half-written state), "
+                + "the proof is spent: approve-push with the same proof is refused (CRITICAL-PROOF-REPLAY) and a retry cannot complete it. "
+                + "Recovery is a fresh signing ceremony for this candidate "
+                + "(node plugins/pipeline-core/scripts/po-human-approval.mjs authorize-critical ..., docs/push-release-flow.md Layers 2+3), "
+                + `then node ${pCtx.scriptRefFn()} approve-push with the new proof.`,
               );
             }
           }
