@@ -368,5 +368,14 @@ now writes one immutable record per approval into the private critical-approval 
 (`writeCriticalApproval` and `readPrivateApprovals` in `plugins/pipeline-core/lib/critical-action-authorization.mjs`),
 each bound to its commit, remote and destination, so a second approval no longer destroys the first. No
 `byDestination` key exists in the code; the tracked slot `pushApproval.lastApproved` is still the shape the overlay
-`withPrivateCriticalApprovals` exposes (the newest record). Whether the push-time reader resolves an older record for a
-different destination (D2) is not established by this addendum.
+`withPrivateCriticalApprovals` exposes (the newest record). The review found that every push-time reader read only that
+newest record, so approving destination B still hid destination A (D2 not met). PO tile 2026-11-28: D2 is tested and
+fixed before the freeze. Candidate 69 adds `withPushApprovalForDestination` to the same module: it selects the newest
+private push record whose own `remote` and `destination` equal the push's, and otherwise returns exactly the plain
+overlay. Every push-time reader calls it with the push's binding: `authorizeRecordedPush` and `authorizeRecordedChatPush`,
+the main-publication and branch routes of the push guard, the checkpoint lane, the generated pre-push hook and the
+delivery offer of `push-init.mjs`. D4 holds: one record is selected and every binding, signature, consumption and waiver
+check runs against it; nothing is pooled across records (cases I6-1 to I6-10 of
+`plugins/pipeline-core/lib/critical-action-authorization.test.mjs`, C69-I7-1 of `pre-push-hook-install.test.mjs`,
+C69-I7 of `push-init.test.mjs`). D5 no longer applies: new private records never carry `pendingAuditWrite`, and
+`foldPendingPushApprovalWrite` folds only the legacy tracked slot.
