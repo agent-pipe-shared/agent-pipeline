@@ -24,7 +24,9 @@ export const ROUTINE_REPAIRS = Object.freeze([
   Object.freeze({ kind: "stop-failure-aside", usage: "run stop-failure-aside --root <root> --reason \"<why>\"", does: "moves each finalizer stop-failure record aside under session-authority-abandoned, unless its dispatch has an unsettled pending state" }),
   Object.freeze({ kind: "move-aside", usage: "run move-aside --no-goldfish-running --root <root> --reason \"<why>\"", does: "session-authority-repair move-aside, only when inspect reports nothing but unknown-registry-entry or native-managed-unknown-native-entry, or only a member left armed (the case heal defers on); an open item reservation does not block it (move-aside does not touch reservations); D203: a producer that is reconcile-refused or drifted (with the registry read refusal naming it) is healed first, and moved aside only when it is still refused after that heal", findings: Object.freeze(["unknown-registry-entry", "native-managed-unknown-native-entry"]) }),
   Object.freeze({ kind: "settled-pending-aside", usage: "run settled-pending-aside --root <root> --reason \"<why>\"", does: "moves aside the pending states (with their authority-terminal and authority-integration siblings) of dispatches that session-authority-repair inspect reports settled (integrated, integrated-by-commit, cancelled), then the stop-failure records that no longer have an unsettled pending state; heal does the same before its delegate, except while a producer reports a bound member armed or running: it then defers the retirement and reports settledPending.deferred (count, reason); run heal again when nothing is armed" }),
+  Object.freeze({ kind: "stale-record-aside", usage: "run stale-record-aside --no-goldfish-running --older-than-days <n, at least 7> --root <root> --reason \"<why>\"", does: "with --no-goldfish-running (you assert that no dispatch runs) moves each open dispatch record that has no owner claim, no governed queue row, no generated briefing under scratch/, no pending host-commit state, no reservation, no armed registry member and a last write older than n days into a retained -stale-dispatch-records aside (never deleted, never edited), so the running-scope check (DBG-RUNNING-SCOPE-UNKNOWN) sees only real dispatches again; reports movedRecords and keptRecords with the reason each was kept; a second run moves nothing" }),
 ]);
+export const STALE_RECORD_MIN_DAYS = 7;
 const KINDS = new Set(ROUTINE_REPAIRS.map((row) => row.kind));
 const SLICE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const STOP_FAILURE_NAME = /^stop-failure-[a-f0-9]{32}\.json$/u;
@@ -178,7 +180,7 @@ function humanStep(kind, args = {}) {
 const outside = (what, kind, args) => refuse("RR-OUTSIDE-LIST", `${what} is not on the closed routine-repair list (${ROUTINE_REPAIRS.map((row) => row.kind).join(", ")})`, `this repair is decided by the human; the original tool's own command: ${humanStep(kind, args)}`);
 
 /** Validates a request and returns the plan; mutates nothing. */
-export function planRoutineRepair({ kind, reason, root, sliceId, cancelClass, started, noGoldfishRunning } = {}) {
+export function planRoutineRepair({ kind, reason, root, sliceId, cancelClass, started, noGoldfishRunning, olderThanDays } = {}) {
   if (typeof kind !== "string" || !KINDS.has(kind)) return outside(`repair kind ${JSON.stringify(String(kind).slice(0, 40))}`, kind);
   if (!validRoutineReason(reason)) return refuse("RR-REASON-REQUIRED", "a routine repair is recorded with its reason: pass --reason \"<one line, at most 500 characters>\"");
   if (typeof root !== "string" || root === "") return refuse("RR-ARGS", "--root <root> is required");
@@ -187,7 +189,13 @@ export function planRoutineRepair({ kind, reason, root, sliceId, cancelClass, st
     const allowed = ROUTINE_REPAIRS.find((row) => row.kind === kind).classes;
     if (!allowed.includes(cancelClass)) return outside(`cancel class ${JSON.stringify(String(cancelClass).slice(0, 40))}`, kind, { started });
   }
-  return { ok: true, kind, reason: reason.trim(), root, ...(kind === "slice-cancel" ? { sliceId, cancelClass, started: started === true } : {}), ...(kind === "heal" && noGoldfishRunning === true ? { noGoldfishRunning: true } : {}) };
+  let days;
+  if (kind === "stale-record-aside") {
+    if (noGoldfishRunning !== true) return refuse("RR-NO-GOLDFISH-RUNNING", "stale-record-aside needs --no-goldfish-running (you assert that no dispatch runs)");
+    days = typeof olderThanDays === "number" ? olderThanDays : /^[0-9]{1,5}$/u.test(String(olderThanDays)) ? Number(olderThanDays) : Number.NaN;
+    if (!Number.isInteger(days) || days < STALE_RECORD_MIN_DAYS) return refuse("RR-OLDER-THAN-DAYS", `stale-record-aside needs --older-than-days <n>, a whole number of at least ${STALE_RECORD_MIN_DAYS}`);
+  }
+  return { ok: true, kind, reason: reason.trim(), root, ...(kind === "slice-cancel" ? { sliceId, cancelClass, started: started === true } : {}), ...(kind === "heal" && noGoldfishRunning === true ? { noGoldfishRunning: true } : {}), ...(kind === "stale-record-aside" ? { olderThanDays: days } : {}) };
 }
 
 /** Sorted finding names of one inspect result, each classified; used only by move-aside. */
@@ -342,7 +350,7 @@ export function runRoutineRepair(request, deps = {}) {
   else if (commonDir === null) result = refuse("RR-ROOT", "--root is not a git repository");
   else {
     // ownerRouteSpawn (tests only): the owner-route orphan release is its own delegate, separate from the session-authority-repair stub.
-    try { result = execute(plan, { root, commonDir, spawn, ownerSpawn: deps.ownerRouteSpawn ?? defaultSpawn, now, moved, retained, pointers }); }
+    try { result = execute(plan, { root, commonDir, spawn, ownerSpawn: deps.ownerRouteSpawn ?? defaultSpawn, livenessFn: deps.livenessFn, queueFn: deps.queueFn, parseBriefing: deps.parseBriefing, now, moved, retained, pointers }); }
     catch (error) { result = refuse("RR-FAILED", short(error)); }
   }
   const code = result.ok ? (result.code ?? "done") : result.code;
@@ -520,6 +528,129 @@ function releaseOwnerRouteOrphan(spawn, root) {
   } catch (error) { return { status: "unverifiable", reason: short(error) }; }
 }
 
+const DAY_MS = 86_400_000;
+const BRIEFING_MARKER = "<!-- pipeline-native-goldfish-host-commit:v";
+const RECORD_FILE_LIMIT = 1 << 20;
+const RECORD_TIMESTAMP_FIELDS = ["updatedAt", "createdAt"];
+
+/** The dispatch ids that a pending host-commit state names (any state, settled or not); `problem` when one cannot be read. */
+function pendingDispatchIds(commonDir) {
+  const dir = pendingDirOf(commonDir), ids = new Set();
+  if (!existsSync(dir)) return { ids, problem: null };
+  for (const name of readdirSync(dir).filter((entry) => PENDING_NAME.test(entry))) {
+    try {
+      const id = JSON.parse(readFileSync(join(dir, name), "utf8"))?.binding?.dispatchId;
+      if (typeof id !== "string") throw new Error("no binding.dispatchId");
+      ids.add(id);
+    } catch (error) { return { ids, problem: `pending host-commit state ${name} cannot be read (${short(error)}), so it cannot be ruled out that it names this dispatch` }; }
+  }
+  return { ids, problem: null };
+}
+
+/**
+ * The dispatch ids of the generated briefings under scratch/ (every `.md` file with the host-commit marker, no cap). A block that does not parse still counts
+ * for every candidate id its text contains; a file that cannot be read keeps everything (`problem`).
+ */
+function briefedDispatchIds(root, parseBriefing, candidates) {
+  const ids = new Set(), dir = join(root, "scratch");
+  if (!existsSync(dir)) return { ids, problem: null };
+  for (const name of readdirSync(dir).filter((entry) => entry.endsWith(".md"))) {
+    try {
+      const info = lstatSync(join(dir, name));
+      if (!info.isFile() || info.isSymbolicLink() || info.size > RECORD_FILE_LIMIT) continue;
+      const text = readFileSync(join(dir, name), "utf8");
+      if (!text.includes(BRIEFING_MARKER)) continue;
+      let parsed = null;
+      try { parsed = parseBriefing(text); } catch { parsed = null; }
+      if (parsed?.ok && typeof parsed.binding?.dispatchId === "string") ids.add(parsed.binding.dispatchId);
+      else for (const id of candidates) if (text.includes(id)) ids.add(id);
+    } catch (error) { return { ids, problem: `scratch/${name} cannot be read (${short(error)}), so a briefing for this record cannot be ruled out` }; }
+  }
+  return { ids, problem: null };
+}
+
+/**
+ * The armed or running members of every producer, attributed to dispatches by the binding digest of their reservation row (the way `proveNothingInFlight`
+ * maps them). A member that maps to no reservation, or a producer that lists fewer members than it counts, is `unattributed`: no record is moved then.
+ */
+function armedDispatchIds(inspect) {
+  const ids = new Set(), rows = Array.isArray(inspect?.reservations) ? inspect.reservations : [];
+  let unattributed = null;
+  for (const producer of Array.isArray(inspect?.registry?.producers) ? inspect.registry.producers : []) {
+    const count = Number(producer?.inFlight) || 0;
+    if (count === 0) continue;
+    const listed = Array.isArray(producer.inFlightMembers) ? producer.inFlightMembers : [];
+    if (listed.length !== count) unattributed = `producer ${producer.producerId} holds ${count} member(s) armed or running that are not listed`;
+    for (const member of listed) {
+      const mine = rows.filter((row) => typeof row?.bindingSha256 === "string" && row.bindingSha256 === member?.bindingSha256 && typeof row.dispatchId === "string");
+      if (mine.length === 0) unattributed = `armed registry member ${member?.memberId ?? "?"} maps to no reservation`;
+      for (const row of mine) ids.add(row.dispatchId);
+    }
+  }
+  return { ids, unattributed };
+}
+
+/** Age of a record in whole days from its OWN timestamp field (the latest of RECORD_TIMESTAMP_FIELDS), else the file mtime; `source` says which. */
+function recordAge(record, info, nowMs) {
+  const own = RECORD_TIMESTAMP_FIELDS.map((field) => [field, typeof record?.[field] === "string" ? Date.parse(record[field]) : Number.NaN]).filter(([, at]) => Number.isFinite(at)).sort((a, b) => b[1] - a[1])[0];
+  const at = own ? own[1] : info.mtimeMs;
+  return { ageMs: nowMs - at, ageDays: Math.floor((nowMs - at) / DAY_MS), source: own ? `record-timestamp:${own[0]}` : "file-mtime" };
+}
+
+/**
+ * C69-I3: moves each open dispatch record with no owner claim, no reservation, no pending state, no armed member, no governed queue row and no generated briefing
+ * whose last write is older than `days` into a retained `-stale-dispatch-records` aside (renamed, never deleted, never edited). `inspect` is one parsed
+ * session-authority-repair inspect (reservations, armed members); the liveness, queue and briefing readers are injected (`ctx.livenessFn`, `ctx.queueFn`,
+ * `ctx.parseBriefing`; the CLI wires the real ones). Inspect reports its own liveness only while a member is armed, so the records are read here, with their claim kind.
+ */
+function retireStaleRecords(ctx, inspect, days) {
+  const { root, commonDir, now } = ctx;
+  const nowMs = now();
+  let records;
+  try {
+    records = ctx.livenessFn(root)?.records;
+    if (!Array.isArray(records)) throw new Error("the liveness reader returned no records");
+  } catch (error) { return refuse("RR-LIVENESS-UNREADABLE", `the open dispatch records cannot be read (${short(error)}), so no record can be classified`); }
+  records = records.filter((row) => typeof row?.taskId === "string");
+  let queueIds;
+  try {
+    queueIds = ctx.queueFn(root)?.ids;
+    if (!(queueIds instanceof Set)) throw new Error("the queue reader returned no id set");
+  } catch (error) { return refuse("RR-QUEUE-UNREADABLE", `the governed queue cannot be read (${short(error)}), so no record can be proven to have no queue row`); }
+  const pending = pendingDispatchIds(commonDir), briefed = briefedDispatchIds(root, ctx.parseBriefing, records.map((row) => row.taskId)), armed = armedDispatchIds(inspect);
+  const asideName = `${stamp(now)}-${randomBytes(4).toString("hex")}-stale-dispatch-records`;
+  const asideDir = join(commonDir, "agent-pipeline", "session-authority-abandoned", asideName);
+  const movedRecords = [], keptRecords = [];
+  for (const row of records) {
+    const id = row.taskId, file = `dispatch-record-${id}.json`, path = join(root, "evidence", file);
+    const keep = (reason) => { keptRecords.push({ taskId: id, reason }); ctx.retained.push(`evidence/${file}`); };
+    if (row.claimKind !== "none" || row.verdict !== "unjudgeable" || row.reason !== "no-owner-claim") { keep(`it has an owner claim or cannot be read (claim ${row.claimKind}, ${row.reason}); only a record with no owner claim is moved`); continue; }
+    if (!/^[A-Za-z0-9._-]+$/u.test(id)) { keep("not a safe task id"); continue; }
+    if (armed.unattributed !== null) { keep(`${armed.unattributed}, so an armed registry member cannot be ruled out for this record`); continue; }
+    if (armed.ids.has(id)) { keep("an armed registry member belongs to this dispatch"); continue; }
+    if ((Array.isArray(inspect.reservations) ? inspect.reservations : []).some((entry) => entry?.dispatchId === id)) { keep("a reservation names this dispatch"); continue; }
+    if (pending.problem !== null) { keep(pending.problem); continue; }
+    if (pending.ids.has(id)) { keep("a pending host-commit state names this dispatch"); continue; }
+    if (queueIds.has(id)) { keep("the governed queue has a row for this dispatch"); continue; }
+    if (briefed.problem !== null) { keep(briefed.problem); continue; }
+    if (briefed.ids.has(id)) { keep("a generated briefing under scratch/ names this dispatch"); continue; }
+    try {
+      const info = lstatSync(path);
+      if (!info.isFile() || info.isSymbolicLink() || info.size > RECORD_FILE_LIMIT) { keep("not a regular file of a readable size"); continue; }
+      let record;
+      try { record = JSON.parse(readFileSync(path, "utf8")); } catch (error) { keep(`the record cannot be read (${short(error)}), so its age is unknown`); continue; }
+      const age = recordAge(record, info, nowMs);
+      if (age.ageMs < 0) { keep(`its last write (${age.source}) is in the future`); continue; }
+      if (age.ageMs <= days * DAY_MS) { keep(`its last write (${age.source}) is ${age.ageDays} days ago, not older than ${days} days`); continue; }
+      mkdirSync(asideDir, { recursive: true, mode: 0o700 });
+      renameSync(path, join(asideDir, file));
+      ctx.moved.push({ from: `evidence/${file}`, to: `${abandonedRel(asideName)}/${file}` });
+      movedRecords.push({ taskId: id, ageDays: age.ageDays, ageSource: age.source });
+    } catch (error) { keep(short(error)); }
+  }
+  return { ok: true, code: movedRecords.length ? "moved-aside" : "nothing-to-move", olderThanDays: days, movedRecords, keptRecords };
+}
+
 function execute(plan, ctx) {
   const { root, commonDir, spawn, now } = ctx;
   if (plan.kind === "heal") {
@@ -597,6 +728,13 @@ function execute(plan, ctx) {
     for (const row of retired) ctx.moved.push({ from: relative(commonDir, join(sourceDir, row.name)).split("\\").join("/"), to: `${abandonedRel(asideName)}/${row.name}` });
     for (const row of kept) ctx.retained.push(relative(commonDir, join(sourceDir, row.name)).split("\\").join("/"));
     return { ok: true, code: retired.length ? "moved-aside" : "nothing-to-move", retiredStopFailures: retired, keptStopFailures: kept };
+  }
+  if (plan.kind === "stale-record-aside") {
+    const run = spawn(SAR, ["inspect", "--root", root], root);
+    const inspect = run.status === 0 ? parseJson(run.stdout) : null;
+    if (inspect === null) return refuse("RR-INSPECT-FAILED", "session-authority-repair inspect did not report, so no reservation or armed member can be ruled out", `node ${SAR} inspect --root <root>`);
+    if (typeof ctx.livenessFn !== "function" || typeof ctx.queueFn !== "function" || typeof ctx.parseBriefing !== "function") return refuse("RR-READERS-UNAVAILABLE", "the dispatch-record, governed-queue and briefing readers are not wired into this call (the CLI wires them for a direct run), so no record can be proven stale");
+    return retireStaleRecords(ctx, inspect, plan.olderThanDays);
   }
   // move-aside: only for a registry that holds nothing but the two named findings.
   const inspectRun = spawn(SAR, ["inspect", "--root", root], root);

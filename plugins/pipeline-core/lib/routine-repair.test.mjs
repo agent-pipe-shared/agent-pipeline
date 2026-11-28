@@ -6,11 +6,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ROUTINE_REPAIRS, classifyInspectFindings, planRoutineRepair, runRoutineRepair } from "./routine-repair.mjs";
 import { runRoutineRepairCli } from "../scripts/routine-repair.mjs";
+import { readDispatchRecordLiveness, readRunningDispatches } from "./dispatch-record-liveness.mjs";
 import { bindNativeCodexStart, createNativeGoldfishAuthorityProducerPort, prepareNativeGoldfishHostState } from "./native-goldfish-host-state.mjs";
 import { NATIVE_GOLDFISH_HOST_DIRECTIVE } from "./native-goldfish-host-return.mjs";
 import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
@@ -547,8 +548,8 @@ test("C19: a deferred retirement is not 'clear' for the automatic move-aside, so
   assert.ok(existsSync(join(commitDir(ap), settled.name)), "the settled pending state stays");
 }));
 
-test("the closed list is frozen, names exactly five kinds, and plan refuses everything else without mutating", () => {
-  assert.deepEqual(ROUTINE_REPAIRS.map((row) => row.kind), ["heal", "slice-cancel", "stop-failure-aside", "move-aside", "settled-pending-aside"]);
+test("the closed list is frozen, names exactly six kinds, and plan refuses everything else without mutating", () => {
+  assert.deepEqual(ROUTINE_REPAIRS.map((row) => row.kind), ["heal", "slice-cancel", "stop-failure-aside", "move-aside", "settled-pending-aside", "stale-record-aside"]);
   assert.ok(Object.isFrozen(ROUTINE_REPAIRS) && ROUTINE_REPAIRS.every((row) => Object.isFrozen(row)));
   assert.throws(() => ROUTINE_REPAIRS.push({ kind: "rm" }), TypeError);
   assert.equal(planRoutineRepair({ kind: "rm", reason: "r", root: "x" }).code, "RR-OUTSIDE-LIST");
@@ -578,7 +579,7 @@ test("CLI: list prints the closed list, an unknown kind is refused outside the l
   const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", shell: false });
   const listed = run("list");
   assert.equal(listed.status, 0);
-  assert.deepEqual(JSON.parse(listed.stdout).repairs.map((row) => row.kind), ["heal", "slice-cancel", "stop-failure-aside", "move-aside", "settled-pending-aside"]);
+  assert.deepEqual(JSON.parse(listed.stdout).repairs.map((row) => row.kind), ["heal", "slice-cancel", "stop-failure-aside", "move-aside", "settled-pending-aside", "stale-record-aside"]);
   const unknown = run("run", "release-lock", "--root", root, "--reason", "r");
   assert.equal(unknown.status, 2);
   assert.equal(JSON.parse(unknown.stdout).code, "RR-OUTSIDE-LIST");
@@ -736,6 +737,194 @@ test("C67-TN2-5 heal moves an owner-less dispatch record of a settled reservatio
   assert.doesNotMatch(result.settledPending.deferred.reason, /D-1/u, "the retired record is not counted as running");
   assert.match(result.settledPending.deferred.reason, /D-2/u);
   assert.ok(ledger(ap)[0].moved.some((row) => row.from === "evidence/dispatch-record-D-1.json"), JSON.stringify(ledger(ap)));
+}));
+
+// C69-I3 (PO tile 2026-11-28, AC-239 binding): `stale-record-aside` moves the stale owner-less OPEN dispatch records that have no reservation at all (the
+// 73 records of 2026-10) into a retained aside, so the running-scope check sees only real dispatches again. Written before the production edit.
+const DAY_MS = 86_400_000;
+const STALE_NOW = Date.parse("2026-11-28T12:00:00Z");
+const STALE = "stale-record-aside";
+const staleRequest = (root, extra = {}) => ({ kind: STALE, root, reason: "stale owner-less dispatch records of 2026-10", noGoldfishRunning: true, olderThanDays: 7, ...extra });
+function writeStaleRecord(root, id, { ageDays = 30, fields = {} } = {}) {
+  mkdirSync(join(root, "evidence"), { recursive: true });
+  const path = join(root, "evidence", `dispatch-record-${id}.json`);
+  writeFileSync(path, JSON.stringify({ schema: "pipeline.dispatch-record.v4", taskId: id, outcome: "in-progress", log: [], ...fields }));
+  const when = new Date(STALE_NOW - ageDays * DAY_MS);
+  utimesSync(path, when, when);
+  return path;
+}
+// The liveness entry of readDispatchRecordLiveness (claimKind included); the inspect of session-authority-repair carries liveness only while a member is armed.
+const ownerless = (id, reason = "no-owner-claim") => ({ taskId: id, record: `evidence/dispatch-record-${id}.json`, outcome: "in-progress", claimKind: reason === "no-owner-claim" ? "none" : "attempted-v1", verdict: "unjudgeable", reason });
+const BRIEFING_MARKER_LINE = "<!-- pipeline-native-goldfish-host-commit:v3";
+const fakeBriefing = (text) => { const match = /"dispatchId":"([^"]+)"/u.exec(text); return match ? { ok: true, binding: { dispatchId: match[1] } } : { ok: false }; };
+const staleInspect = ({ reservations = [], members = [] } = {}) => ({ ...emptyInspect, reservations, registry: { status: "present", producers: [tn2Producer(members)], read: { status: "ok" } } });
+const staleDeps = (spawn, records, over = {}) => ({ spawn, now: () => STALE_NOW, livenessFn: () => ({ records }), queueFn: () => ({ ids: new Set() }), parseBriefing: fakeBriefing, ...over });
+const staleRun = (root, records, { request = {}, deps = {}, reservations, members } = {}) => runRoutineRepair(staleRequest(root, request), staleDeps(stub(staleInspect({ reservations, members })).spawn, records, deps));
+
+test("C69-I3-1 stale-record-aside is on the closed list with a one-line description and the CLI lists it", () => {
+  const row = ROUTINE_REPAIRS.find((entry) => entry.kind === STALE);
+  assert.ok(row && Object.isFrozen(row), "the kind is a frozen row of the closed list");
+  assert.match(row.usage, /--no-goldfish-running/u);
+  assert.match(row.usage, /--older-than-days/u);
+  assert.ok(row.does.length > 20 && !row.does.includes("\n"));
+  const listed = spawnSync(process.execPath, [CLI, "list"], { encoding: "utf8", shell: false });
+  assert.equal(JSON.parse(listed.stdout).repairs.find((entry) => entry.kind === STALE)?.does, row.does);
+});
+
+test("C69-I3-2 a stale owner-less record is moved into a retained aside byte-identical, one ledger line is written, and the result lists moved and kept records with the reason", () => withRepo((root, ap) => {
+  const oldPath = writeStaleRecord(root, "D-OLD", { ageDays: 30 });
+  const young = writeStaleRecord(root, "D-YOUNG", { ageDays: 2 });
+  const bytes = readFileSync(oldPath);
+  const { exit, result } = staleRun(root, [ownerless("D-OLD"), ownerless("D-YOUNG")]);
+  assert.equal(exit, 0, JSON.stringify(result));
+  assert.equal(result.code, "moved-aside");
+  assert.equal(existsSync(oldPath), false);
+  assert.equal(existsSync(young), true, "a record that is not older than the threshold stays");
+  const aside = files(join(ap, "session-authority-abandoned")).filter((file) => file.endsWith("/dispatch-record-D-OLD.json"));
+  assert.equal(aside.length, 1, "the record is retained aside, never deleted");
+  assert.match(aside[0], /-stale-dispatch-records\//u);
+  assert.deepEqual(readFileSync(join(ap, "session-authority-abandoned", aside[0])), bytes, "the record is moved, never edited");
+  assert.deepEqual(result.movedRecords, [{ taskId: "D-OLD", ageDays: 30, ageSource: "file-mtime" }]);
+  assert.equal(result.keptRecords.length, 1);
+  assert.equal(result.keptRecords[0].taskId, "D-YOUNG");
+  assert.match(result.keptRecords[0].reason, /7 days/u);
+  const lines = ledger(ap);
+  assert.equal(lines.length, 1, "one ledger line per run");
+  assert.equal(lines[0].kind, STALE);
+  assert.equal(lines[0].result, "moved-aside");
+  assert.deepEqual(lines[0].moved.map((row) => row.from), ["evidence/dispatch-record-D-OLD.json"]);
+  assert.ok(lines[0].moved[0].to.startsWith("agent-pipeline/session-authority-abandoned/") && !lines[0].moved[0].to.includes(root));
+}));
+
+// One case per exclusion criterion of the briefing: each keeps an otherwise stale, owner-less record, whatever its age.
+const ID = "D-1";
+const EXCLUSIONS = [
+  { name: "an owner claim", records: [ownerless(ID, "claim-v1-has-no-owner-process")], reason: /owner claim/u },
+  { name: "a governed queue row", deps: { queueFn: () => ({ ids: new Set([ID]) }) }, reason: /queue/u },
+  { name: "a generated briefing under scratch/", setup: (root) => { mkdirSync(join(root, "scratch")); writeFileSync(join(root, "scratch", "briefing.md"), `${BRIEFING_MARKER_LINE}\n{"dispatchId":"${ID}"}\n-->\n`); }, reason: /briefing/u },
+  { name: "a briefing whose block cannot be parsed but names the dispatch", setup: (root) => { mkdirSync(join(root, "scratch")); writeFileSync(join(root, "scratch", "broken.md"), `${BRIEFING_MARKER_LINE}\n{ ${ID} \n`); }, reason: /briefing/u },
+  { name: "a pending host-commit state (settled as well)", setup: (root, ap) => { writePending(ap, ID, { settled: true }); }, reason: /pending host-commit state/u },
+  { name: "a pending host-commit state that cannot be read", setup: (root, ap) => { mkdirSync(commitDir(ap), { recursive: true }); writeFileSync(join(commitDir(ap), `pending-claude-${hex("c", 64)}.json`), "not json"); }, reason: /cannot be read/u },
+  { name: "a reservation", reservations: [tn2Row("1", "integrated", "f".repeat(64))], reason: /reservation/u },
+  { name: "an armed registry member of the dispatch", reservations: [tn2Row("1", null, BINDING)], members: [{ memberId: "m-1", phase: "armed", bindingSha256: BINDING }], reason: /armed/u },
+  { name: "an armed registry member that cannot be attributed to any dispatch", members: [{ memberId: "m-x", phase: "armed", bindingSha256: "9".repeat(64) }], reason: /armed/u },
+  { name: "an age equal to the threshold (older means strictly older)", age: 7, reason: /7 days/u },
+  { name: "an age below the threshold", age: 5, reason: /7 days/u },
+  { name: "a recent timestamp of its own, whatever the file mtime says", fields: { updatedAt: "2026-11-27T00:00:00Z" }, reason: /7 days/u },
+  { name: "a timestamp of its own in the future", fields: { updatedAt: "2026-12-30T00:00:00Z" }, reason: /future/u },
+  { name: "an unreadable record", content: "not json", reason: /cannot be read|unreadable/u },
+  { name: "a symlink instead of a regular file", symlink: true, reason: /regular file/u },
+];
+for (const row of EXCLUSIONS) {
+  test(`C69-I3-3 ${row.name} keeps the record, nothing moves, and the result names why`, () => withRepo((root, ap) => {
+    let path = writeStaleRecord(root, ID, { ageDays: row.age ?? 40, fields: row.fields });
+    if (row.content !== undefined) writeFileSync(path, row.content);
+    if (row.symlink) { const target = join(root, "target.json"); renameSync(path, target); symlinkSync(target, path); }
+    row.setup?.(root, ap);
+    const before = files(ap);
+    const { exit, result } = staleRun(root, row.records ?? [ownerless(ID)], { deps: row.deps, reservations: row.reservations, members: row.members });
+    assert.equal(exit, 0, JSON.stringify(result));
+    assert.equal(result.code, "nothing-to-move");
+    assert.deepEqual(result.movedRecords, []);
+    assert.deepEqual(result.moved, []);
+    assert.equal(result.keptRecords.length, 1);
+    assert.equal(result.keptRecords[0].taskId, ID);
+    assert.match(result.keptRecords[0].reason, row.reason);
+    assert.equal(existsSync(path), true, "the record stays in evidence/");
+    assert.deepEqual(files(ap).filter((file) => !before.includes(file) && file !== "routine-repair-ledger.jsonl"), [], "nothing was written aside");
+    assert.equal(ledger(ap).length, 1);
+  }));
+}
+
+test("C69-I3-4 a record's own timestamp decides its age before the file mtime, and the result says which source was used", () => withRepo((root) => {
+  const own = writeStaleRecord(root, "D-OWN", { ageDays: 1, fields: { updatedAt: "2026-10-05T00:00:00Z" } });
+  const { result } = staleRun(root, [ownerless("D-OWN")]);
+  assert.equal(existsSync(own), false);
+  assert.deepEqual(result.movedRecords, [{ taskId: "D-OWN", ageDays: 54, ageSource: "record-timestamp:updatedAt" }]);
+}));
+
+test("C69-I3-5 a missing --no-goldfish-running and an --older-than-days below 7 or not a whole number are refused with a typed code, nothing runs and nothing moves", () => withRepo((root, ap) => {
+  const record = writeStaleRecord(root, ID);
+  const missing = staleRun(root, [ownerless(ID)], { request: { noGoldfishRunning: false } });
+  assert.equal(missing.exit, 2);
+  assert.equal(missing.result.code, "RR-NO-GOLDFISH-RUNNING");
+  for (const bad of [6, 0, -7, 7.5, "6", "abc", "7.5", "", undefined, null]) {
+    const refused = staleRun(root, [ownerless(ID)], { request: { olderThanDays: bad } });
+    assert.equal(refused.exit, 2, `n=${String(bad)}`);
+    assert.equal(refused.result.code, "RR-OLDER-THAN-DAYS", `n=${String(bad)}`);
+  }
+  assert.equal(planRoutineRepair({ ...staleRequest(root), olderThanDays: "7" }).ok, true, "a whole number of days given as text (the CLI form) is admitted");
+  assert.equal(planRoutineRepair({ ...staleRequest(root), olderThanDays: 7 }).olderThanDays, 7);
+  assert.equal(existsSync(record), true);
+  assert.ok(ledger(ap).every((line) => line.result.startsWith("RR-")));
+}));
+
+test("C69-I3-6 a second run moves nothing and says so", () => withRepo((root, ap) => {
+  writeStaleRecord(root, "D-OLD");
+  const first = staleRun(root, [ownerless("D-OLD")]);
+  assert.equal(first.result.code, "moved-aside");
+  const second = staleRun(root, []);
+  assert.equal(second.exit, 0);
+  assert.equal(second.result.code, "nothing-to-move");
+  assert.deepEqual(second.result.movedRecords, []);
+  assert.deepEqual(second.result.keptRecords, []);
+  assert.equal(ledger(ap).length, 2);
+  assert.equal(files(join(ap, "session-authority-abandoned")).length, 1, "the second run created no second aside");
+}));
+
+test("C69-I3-7 an inspect that does not report, a liveness or queue reader that fails and missing readers each refuse and move nothing", () => withRepo((root) => {
+  const record = writeStaleRecord(root, ID);
+  const dead = (script, args) => ({ status: 1, stdout: "", stderr: "boom" });
+  assert.equal(runRoutineRepair(staleRequest(root), staleDeps(dead, [ownerless(ID)])).result.code, "RR-INSPECT-FAILED");
+  const noLiveness = staleRun(root, [ownerless(ID)], { deps: { livenessFn: () => { throw new Error("custody repository unreadable"); } } });
+  assert.equal(noLiveness.exit, 2);
+  assert.equal(noLiveness.result.code, "RR-LIVENESS-UNREADABLE");
+  assert.equal(staleRun(root, [ownerless(ID)], { deps: { livenessFn: () => ({ status: "unavailable" }) } }).result.code, "RR-LIVENESS-UNREADABLE");
+  const throwing = staleRun(root, [ownerless(ID)], { deps: { queueFn: () => { throw new Error("SQ-DELIVERY-STATE-UNAVAILABLE"); } } });
+  assert.equal(throwing.exit, 2);
+  assert.equal(throwing.result.code, "RR-QUEUE-UNREADABLE");
+  const bare = runRoutineRepair(staleRequest(root), { spawn: stub(staleInspect()).spawn, now: () => STALE_NOW });
+  assert.equal(bare.result.code, "RR-READERS-UNAVAILABLE");
+  assert.equal(existsSync(record), true);
+}));
+
+test("C69-I3-8 after the move readRunningDispatches no longer reports the moved id (real liveness reader, real running-scope reader)", () => withRepo((root) => {
+  writeStaleRecord(root, "D-OLD", { ageDays: 40 });
+  writeStaleRecord(root, "D-NEW", { ageDays: 1 });
+  assert.deepEqual(readRunningDispatches(root).map((row) => row.dispatchId).sort(), ["D-NEW", "D-OLD"], "both count as running before the move");
+  assert.ok(readDispatchRecordLiveness(root).records.every((row) => row.claimKind === "none" && row.reason === "no-owner-claim"), "the real reader reports the claim kind the selection needs");
+  const { exit, result } = runRoutineRepair(staleRequest(root), staleDeps(stub(staleInspect()).spawn, null, { livenessFn: () => readDispatchRecordLiveness(root) }));
+  assert.equal(exit, 0, JSON.stringify(result));
+  assert.deepEqual(result.movedRecords.map((row) => row.taskId), ["D-OLD"]);
+  assert.deepEqual(readRunningDispatches(root).map((row) => row.dispatchId), ["D-NEW"]);
+  assert.deepEqual(readDispatchRecordLiveness(root).records.map((row) => row.taskId), ["D-NEW"]);
+}));
+
+test("C69-I3-9 CLI: flags parse, a missing flag is a typed refusal, --older-than-days belongs to this kind only, and the real readers are wired for a direct run", () => withRepo((root) => {
+  const record = writeStaleRecord(root, ID);
+  const lines = [];
+  const cli = (argv, deps) => { const out = []; const code = runRoutineRepairCli(argv, (text) => out.push(text), deps); lines.push(...out); return { code, json: JSON.parse(out.join("")) }; };
+  const base = ["run", STALE, "--root", root, "--reason", "stale records"];
+  const deps = staleDeps(stub(staleInspect()).spawn, [ownerless(ID)]);
+  assert.equal(cli([...base, "--older-than-days", "9"], deps).json.code, "RR-NO-GOLDFISH-RUNNING");
+  assert.equal(cli([...base, "--no-goldfish-running"], deps).json.code, "RR-OLDER-THAN-DAYS");
+  assert.equal(cli([...base, "--no-goldfish-running", "--older-than-days", "3"], deps).json.code, "RR-OLDER-THAN-DAYS");
+  assert.equal(cli(["run", "heal", "--root", root, "--reason", "r", "--older-than-days", "9"], deps).json.code, "RR-ARGS");
+  assert.equal(existsSync(record), true);
+  const done = cli([...base, "--no-goldfish-running", "--older-than-days", "9"], deps);
+  assert.equal(done.code, 0, JSON.stringify(done.json));
+  assert.equal(done.json.code, "moved-aside");
+  assert.equal(existsSync(record), false);
+  // A direct run loads the real liveness, queue and briefing readers itself (they are not loaded for any other kind), reads the real inspect, and moves the stale
+  // record while a young one stays.
+  const stale = writeStaleRecord(root, "D-DIRECT", { ageDays: 40 });
+  utimesSync(writeStaleRecord(root, "D-FRESH", { ageDays: 0 }), new Date(), new Date());
+  const direct = spawnSync(process.execPath, [CLI, ...base, "--no-goldfish-running", "--older-than-days", "9"], { encoding: "utf8", shell: false });
+  const directResult = JSON.parse(direct.stdout);
+  assert.equal(direct.status, 0, direct.stdout);
+  assert.deepEqual(directResult.movedRecords.map((row) => row.taskId), ["D-DIRECT"]);
+  assert.deepEqual(directResult.keptRecords.map((row) => row.taskId), ["D-FRESH"]);
+  assert.equal(existsSync(stale), false);
 }));
 
 test("interim: heal on a clean project does exactly what it did before and records no automatic move-aside", () => withRepo((root) => {
