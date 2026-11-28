@@ -164,7 +164,7 @@ function boundExclusions(root, base, candidate) {
  * a file with a script extension in those folders stays review source. Keep this list and that section identical.
  */
 // C68 D4 (F6): the repository-root dispatch records `evidence/dispatch-record-<task id>.json` are delivery records too; the split names them itself, because the bound exclusions
-// that normally drop them are empty whenever their derivation fails. Review protocol 2.2 needs the same line (harness/review-protocol.md, outside this change).
+// that normally drop them are empty whenever their derivation fails. Section 2.2 of the source repository's review protocol needs the same line (outside this change).
 const DELIVERY_RECORD_PATH = /^(?:specs\/[^/]+\/evidence\/|backlog\/(?:items|evidence|dispatch-specs)\/|evidence\/dispatch-record-[A-Za-z0-9._-]+\.json$)/u;
 const SCRIPT_EXTENSION = /\.(?:mjs|cjs|js|ts|sh|ps1|py)$/u;
 export const isDeliveryRecord = (file) => DELIVERY_RECORD_PATH.test(file) && !SCRIPT_EXTENSION.test(file);
