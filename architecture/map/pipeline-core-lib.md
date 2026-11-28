@@ -95,6 +95,7 @@ publicContracts:
   - plugins/pipeline-core/lib/runner-switch.mjs
   - plugins/pipeline-core/lib/architecture-contract-bypass-ratchet.mjs
   - plugins/pipeline-core/lib/human-guard-override-denial-footer.mjs
+  - plugins/pipeline-core/lib/design-size-budget.mjs
 allowedDependencies: []
 authorityEffects:
   - read-write-workspace

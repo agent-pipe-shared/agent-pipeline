@@ -603,4 +603,5 @@ export const KERNEL_PATHS_B = Object.freeze([
   "plugins/pipeline-core/lib/codex-critic-launch-route.mjs", // critic-route-assurance.mjs
   "plugins/pipeline-core/scripts/architecture-boundary-check.mjs", // pipeline-state-c34-13.mjs
   "plugins/pipeline-core/lib/architecture-contract-bypass-ratchet.mjs", // architecture-boundary-check.mjs
+  "plugins/pipeline-core/lib/design-size-budget.mjs", // pipeline-state-c34-13.mjs (C68 D18)
 ]);

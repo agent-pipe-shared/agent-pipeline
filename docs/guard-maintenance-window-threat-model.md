@@ -380,9 +380,10 @@ below assumes it holds and is written to catch a change that would break it.
   `lib/running-goldfish-scope.mjs` (`lib/agy-host-commit-admission.mjs` and
   `scripts/commit-pipeline-owned.mjs`), `lib/codex-critic-launch-route.mjs`
   (`lib/critic-route-assurance.mjs`), `scripts/architecture-boundary-check.mjs`
-  (`scripts/pipeline-state-c34-13.mjs`), and
+  (`scripts/pipeline-state-c34-13.mjs`),
   `lib/architecture-contract-bypass-ratchet.mjs`
-  (`scripts/architecture-boundary-check.mjs`). The commit-msg hook core's
+  (`scripts/architecture-boundary-check.mjs`), and `lib/design-size-budget.mjs`
+  (`scripts/pipeline-state-c34-13.mjs`). The commit-msg hook core's
   declared dynamic edges now name its seventh call site, and
   `lib/stage0-commit-footprint.mjs` declares its one lazy
   `lib/guard-devplan-policy.mjs` edge, so a maintenance window cannot rewrite

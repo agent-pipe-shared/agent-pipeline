@@ -442,6 +442,7 @@
         "verify-phase:harness/scripts/verify.mjs:design-package-parent-metadata-false-drift-pin",
         "verify-phase:harness/scripts/verify.mjs:design-review-receipt-producer-tests",
         "verify-phase:harness/scripts/verify.mjs:design-review-receipt-write-guard-tests",
+        "verify-phase:harness/scripts/verify.mjs:design-size-budget-tests",
         "verify-phase:harness/scripts/verify.mjs:design-workflow-candidate-binding-codex-tests",
         "verify-phase:harness/scripts/verify.mjs:design-workflow-candidate-binding-tests",
         "verify-phase:harness/scripts/verify.mjs:design-workflow-evidence-descendant-tests",

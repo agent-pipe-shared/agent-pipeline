@@ -1126,6 +1126,8 @@ test("rebind 4: a request created after the move is signed and approved by the r
   let out;
   try { out = await presentOwned(fx); } catch (error) { const limitation = hostLimitationOf(error); if (limitation === null) throw error; t.skip(`HOST-LIMITATION ${limitation.reason}`); return; }
   assert.equal(out.present.status, 0, `present-plan; stderr: ${out.present.stderr}`);
+  // C68 D18: the advisory design size line is printed by the real present-plan route and changes neither the exit code nor the approval below.
+  assert.match(out.present.stdout, /^Design size: (?:PRD \d+ of \d+ words, Spec \d+ of \d+ words \(budget from profile (?:feature|epic), \d+ modules, \d+ criteria\)|not measured \()/mu, `present-plan prints the design size line; stdout: ${out.present.stdout}`);
   const requestRel = signRequest(fx, out.requestAbs, out.request);
   const approved = await ownedCli(fx, ["approve-plan", "--by", "po-test", "--design-approval-request", requestRel]);
   assert.equal(approved.status, 0, `approve-plan over the post-move request; stderr: ${approved.stderr}`);

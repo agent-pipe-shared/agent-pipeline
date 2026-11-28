@@ -185,6 +185,26 @@ test("C20K: module-slice-proposal stays refused for any other argv shape", () =>
     assert.equal(admitted(`node ${sliceProposal} ${tail}`.trim()), false, tail);
   }
 });
+// C68 D17: the raised serial-depth cap is admitted for a real provider-before-consumer chain, with a bounded value only.
+test("C68-D17: module-slice-proposal --prd <path> --max-serial-depth <1..16> is admitted, other values and orders are not", () => {
+  for (const depth of ["1", "4", "16"]) assert.equal(admitted(`node ${sliceProposal} --prd specs/g7/prd.md --max-serial-depth ${depth}`), true, depth);
+  for (const tail of ["--prd specs/g7/prd.md --max-serial-depth 0", "--prd specs/g7/prd.md --max-serial-depth 17", "--prd specs/g7/prd.md --max-serial-depth", "--max-serial-depth 4 --prd specs/g7/prd.md", "--prd specs/g7/prd.md --max-serial-depth 04"]) {
+    assert.equal(admitted(`node ${sliceProposal} ${tail}`), false, tail);
+  }
+});
+// C68 D18: the design size budget kickoff-design.md asks for while the PRD and Spec are written is read-only and admitted in draft.
+const designSizeBudget = join(scripts, "design-size-budget.mjs");
+test("C68-D18: design-size-budget passes the actual draft lifecycle admission in its two read-only forms", () => {
+  const fx = draftFixture();
+  try { assert.equal(fx.run(`node ${designSizeBudget} --profile feature --modules 3 --criteria 12`).exitCode, 0); }
+  finally { fx.cleanup(); }
+  for (const tail of ["--profile epic --modules 40 --criteria 150 --adrs 6", "--prd specs/g7/prd.md --spec specs/g7/spec.md", "--prd specs/g7/prd.md --spec specs/g7/spec.md --profile epic --adr docs/adr/0001-a.md --adr docs/adr/0002-b.md"]) {
+    assert.equal(admitted(`node ${designSizeBudget} ${tail}`), true, tail);
+  }
+  for (const tail of ["", "--profile mini --modules 1 --criteria 1", "--modules 1 --criteria 1 --profile feature", "--prd specs/g7/prd.md --spec specs/g7/spec.md --root /tmp", "--prd ../outside.md --spec specs/g7/spec.md", "--prd specs/g7/prd.md --spec specs/g7/spec.sh", "--prd specs/g7/prd.md --spec specs/g7/spec.md --adr /etc/x.md"]) {
+    assert.equal(admitted(`node ${designSizeBudget} ${tail}`.trim()), false, tail);
+  }
+});
 // Candidate 29 (AGY run 3, R7): the bootstrap's resume-hint consumption record is observation only and runs in draft; the
 // nonexistent `pipeline-state.mjs status` is refused with the name of the read-only verb, and no signature is offered for it.
 const resumeHint = join(scripts, "resume-hint.mjs");

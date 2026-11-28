@@ -10,7 +10,7 @@ import { inspectOwningVerificationControllerTaskSource } from "../owning-verific
 import { inspectProjectOnboardingV3, renderProjectOnboardingAction } from "../project-onboarding-v3.mjs";
 import { AUTHOR_IDENTITY_FIELD_MAX_BYTES } from "../project-onboarding-v3-author-identity.mjs";
 import { observePipelineStartPreflight } from "../pipeline-start-preflight-observe-core.mjs";
-import { RUNNER_CAPABILITIES_SCRIPT, CHECK_PRIVATE_IDENTIFIERS_SCRIPT, CHECK_PO_GATE_AUTHORITY_SCRIPT, ANALYSIS_RUN_SCRIPT, AUDIT_PACK_SCRIPT, HUMAN_APPROVAL_TRACE_SCRIPT, AUTHORITY_RESTORE_SCRIPT, ARCHITECTURE_BASELINE_SCRIPT, CREATE_ADR_SCRIPT, BIND_ADR_PROPOSALS_SCRIPT, ARCHITECTURE_ADOPTION_SCRIPT, ARCHITECTURE_MEASURE_SCRIPT, ARCHITECTURE_FITNESS_SCRIPT, PHOENIX_AUTHORITY_REVISION_SCRIPT, DISPATCH_RECOVERY_SCRIPT, DISPATCH_RECORD_WRITE_SCRIPT, DESIGN_REVIEW_RECEIPT_SCRIPT, PREPARE_DISPATCH_SCRIPT, MODEL_ROLE_DISPATCH_SELECT_SCRIPT, REGISTER_FEATURE_PACKAGE_SCRIPT, APP_SERVER_SCRIPT, CLONE_HOOK_READINESS_SCRIPT, DOC_READER_COURSE_SCRIPT, DESIGN_COURSE_SCRIPT, DRIVER_SCRIPT, HEX, HOST_REPOSITORY_INIT_SCRIPT, HUMAN_OVERRIDE_SCRIPT, LAUNCH_SCRIPT, MIGRATION_SCRIPT, OBSERVATION_GOVERNANCE_BOOTSTRAP_SCRIPT, ONBOARDING_CONSENT_MARK_SCRIPT, ONBOARDING_SCRIPT, PIPELINE_STATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT, PO_PROFILE_REPAIR_SCRIPT, PRE_PUSH_HOOK_INSTALL_SCRIPT, PRIVATE_OVERLAY_SCRIPT, PROJECT_AUTHORITY_MIGRATION_SCRIPT, PUSH_INIT_SCRIPT, READBACK_SCRIPT, REFRESH_MANDATORY_HOOKS_SCRIPT, REPAIR_MAP_SCRIPT, SCRATCH_SWEEP_SCRIPT, SESSION_CAPABILITY_DIAGNOSE_SCRIPT, SESSION_CLEANUP_SCRIPT, SESSION_CRITIC_FINALIZER_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT, START_PREFLIGHT_SCRIPT, TRANSCRIPT_RECOVERY_SCRIPT, V3_BOOTSTRAP_AUTHORITY_SCRIPT, VALID_RUNNERS, MODULE_SLICE_PROPOSAL_SCRIPT, DURABLE_EVIDENCE_SCRIPT, MODEL_ROLE_BOOTSTRAP_SCRIPT, ANTIGRAVITY_NATIVE_DISPATCH_PREPARE_SCRIPT, CODEX_NATIVE_DISPATCH_PREPARE_SCRIPT, AGY_NATIVE_INTEGRATE_SCRIPT, HOST_COMMIT_RECOVER_SCRIPT, ROUTINE_REPAIR_SCRIPT, SECURITY_GATE_CONFIGURE_SCRIPT, REPOSITORY_MODE_PROMOTE_SCRIPT, SESSION_AUTHORITY_REPAIR_SCRIPT, PROOF_WAIT_SCRIPT } from "./constants.mjs";
+import { RUNNER_CAPABILITIES_SCRIPT, CHECK_PRIVATE_IDENTIFIERS_SCRIPT, CHECK_PO_GATE_AUTHORITY_SCRIPT, ANALYSIS_RUN_SCRIPT, AUDIT_PACK_SCRIPT, HUMAN_APPROVAL_TRACE_SCRIPT, AUTHORITY_RESTORE_SCRIPT, ARCHITECTURE_BASELINE_SCRIPT, CREATE_ADR_SCRIPT, BIND_ADR_PROPOSALS_SCRIPT, ARCHITECTURE_ADOPTION_SCRIPT, ARCHITECTURE_MEASURE_SCRIPT, ARCHITECTURE_FITNESS_SCRIPT, PHOENIX_AUTHORITY_REVISION_SCRIPT, DISPATCH_RECOVERY_SCRIPT, DISPATCH_RECORD_WRITE_SCRIPT, DESIGN_REVIEW_RECEIPT_SCRIPT, PREPARE_DISPATCH_SCRIPT, MODEL_ROLE_DISPATCH_SELECT_SCRIPT, REGISTER_FEATURE_PACKAGE_SCRIPT, APP_SERVER_SCRIPT, CLONE_HOOK_READINESS_SCRIPT, DOC_READER_COURSE_SCRIPT, DESIGN_COURSE_SCRIPT, DRIVER_SCRIPT, HEX, HOST_REPOSITORY_INIT_SCRIPT, HUMAN_OVERRIDE_SCRIPT, LAUNCH_SCRIPT, MIGRATION_SCRIPT, OBSERVATION_GOVERNANCE_BOOTSTRAP_SCRIPT, ONBOARDING_CONSENT_MARK_SCRIPT, ONBOARDING_SCRIPT, PIPELINE_STATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT, PO_PROFILE_REPAIR_SCRIPT, PRE_PUSH_HOOK_INSTALL_SCRIPT, PRIVATE_OVERLAY_SCRIPT, PROJECT_AUTHORITY_MIGRATION_SCRIPT, PUSH_INIT_SCRIPT, READBACK_SCRIPT, REFRESH_MANDATORY_HOOKS_SCRIPT, REPAIR_MAP_SCRIPT, SCRATCH_SWEEP_SCRIPT, SESSION_CAPABILITY_DIAGNOSE_SCRIPT, SESSION_CLEANUP_SCRIPT, SESSION_CRITIC_FINALIZER_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT, START_PREFLIGHT_SCRIPT, TRANSCRIPT_RECOVERY_SCRIPT, V3_BOOTSTRAP_AUTHORITY_SCRIPT, VALID_RUNNERS, MODULE_SLICE_PROPOSAL_SCRIPT, DESIGN_SIZE_BUDGET_SCRIPT, DURABLE_EVIDENCE_SCRIPT, MODEL_ROLE_BOOTSTRAP_SCRIPT, ANTIGRAVITY_NATIVE_DISPATCH_PREPARE_SCRIPT, CODEX_NATIVE_DISPATCH_PREPARE_SCRIPT, AGY_NATIVE_INTEGRATE_SCRIPT, HOST_COMMIT_RECOVER_SCRIPT, ROUTINE_REPAIR_SCRIPT, SECURITY_GATE_CONFIGURE_SCRIPT, REPOSITORY_MODE_PROMOTE_SCRIPT, SESSION_AUTHORITY_REPAIR_SCRIPT, PROOF_WAIT_SCRIPT } from "./constants.mjs";
 import { exactRoot, simpleWords } from "./shell-grammar.mjs";
 import { isNodeInterpreterWord, relativeUnderRoot, sameNativePath, samePathSpelling } from "../path-spelling.mjs";
 import { resolveSanctionedScriptInvocation, sanctionedDispatchRecordAttestedWriterArgs, sanctionedDocReaderCourseArgs, sanctionedDriverArgs, sanctionedHumanOverrideArgs, sanctionedMigrationArgs, sanctionedOnboardingConsentMarkArgs, sanctionedPipelineStateArgs, sanctionedPoProfileRepairArgs, sanctionedProjectAuthorityMigrationArgs, sanctionedPushInitArgs, sanctionedScratchSweepRemoveArgs, sanctionedSessionCleanupArgs, sanctionedSessionCriticFinalizerArgs, sanctionedTranscriptRecoveryArgs } from "./sanctioned-args-scripts.mjs";
@@ -166,6 +166,27 @@ export function scriptHelpRefusalHint(command, root, options = {}) {
   return `${name} has no usable help: ${resolved.args[0]} would start the script or be refused by it without a usage text, so it is refused here. This refusal is about that, not about the feature's lifecycle, and it offers no signature: it is not a write. Read the comment at the top of ${resolved.script} for its usage; the admitted read is \`head -n 40 ${resolved.script}\`.`;
 }
 
+// A repo-relative Markdown path with no `..` segment (the slice proposal and the design size budget read only such paths from the current directory).
+function relativeMarkdown(value) {
+  return /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.md$/u.test(value ?? "") && !value.split("/").includes("..");
+}
+
+// C68 D18: `design-size-budget.mjs` is read-only and advisory. Budget form, counts in this order: --profile <feature|epic> --modules <n> --criteria <n>
+// [--adrs <n>]. Measure form: --prd <md> --spec <md> [--profile <feature|epic>] [--adr <md>]... (repo-relative paths, no --root).
+function sanctionedDesignSizeBudgetArgs(args) {
+  const count = (value) => /^(?:0|[1-9][0-9]{0,6})$/u.test(value ?? "");
+  const profile = (value) => value === "feature" || value === "epic";
+  if (args[0] === "--profile") {
+    return (args.length === 6 || args.length === 8) && profile(args[1]) && args[2] === "--modules" && count(args[3]) && args[4] === "--criteria" && count(args[5])
+      && (args.length === 6 || (args[6] === "--adrs" && count(args[7])));
+  }
+  if (args[0] !== "--prd" || args.length < 4 || args.length % 2 !== 0 || !relativeMarkdown(args[1]) || args[2] !== "--spec" || !relativeMarkdown(args[3])) return false;
+  let rest = args.slice(4);
+  if (rest[0] === "--profile") { if (!profile(rest[1])) return false; rest = rest.slice(2); }
+  for (let index = 0; index < rest.length; index += 2) if (rest[index] !== "--adr" || !relativeMarkdown(rest[index + 1])) return false;
+  return true;
+}
+
 // C42: `prepare-dispatch.mjs design-review` writes only a readiness-review briefing under `scratch/`
 // during the `draft` design phase (before plan approval). Admit only this exact closed argv shape
 // bound to `--root <root>`; `goldfish`/`critic` stay governed by normal lifecycle rules.
@@ -232,7 +253,10 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
   // Read-only by construction: each prints a verdict and writes nothing. No other flag (the detector's --patterns-file included) is admitted.
   if (script === RUNNER_CAPABILITIES_SCRIPT) return args.length === 2 && args[0] === "--runner" && VALID_RUNNERS.has(args[1]);
   // The PRD path only: the script prints the slice proposal and writes nothing. Its optional --root is not admitted, the project root is the current directory.
-  if (script === MODULE_SLICE_PROPOSAL_SCRIPT) return args.length === 2 && args[0] === "--prd" && /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.md$/u.test(args[1] ?? "") && !args[1].split("/").includes("..");
+  // C68 D17: optionally followed by --max-serial-depth <1..16>, the raised cap for a real provider-before-consumer chain.
+  if (script === MODULE_SLICE_PROPOSAL_SCRIPT) return (args.length === 2 || (args.length === 4 && args[2] === "--max-serial-depth" && /^(?:[1-9]|1[0-6])$/u.test(args[3] ?? ""))) && args[0] === "--prd" && relativeMarkdown(args[1]);
+  // C68 D18: the design size budget, read-only; the budget form takes the counts in a fixed order, the measure form repo-relative .md paths only (no --root).
+  if (script === DESIGN_SIZE_BUDGET_SCRIPT) return sanctionedDesignSizeBudgetArgs(args);
   if (script === CHECK_PRIVATE_IDENTIFIERS_SCRIPT || script === CHECK_PO_GATE_AUTHORITY_SCRIPT) return args.length === 2 && exactRoot(args, root, 0);
   if (script === DESIGN_REVIEW_RECEIPT_SCRIPT) return sanctionedDesignReviewReceiptArgs(args, root);
   if (script === PREPARE_DISPATCH_SCRIPT) return sanctionedPrepareDispatchDesignReviewArgs(args, root);

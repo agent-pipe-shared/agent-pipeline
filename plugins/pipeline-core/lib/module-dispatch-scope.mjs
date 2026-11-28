@@ -69,8 +69,10 @@ export function moduleDispatchScope(input) {
     const { modules, moduleId, paths, integratedSliceIds, check } = input ?? {};
     const proposal = proposeSlicesFromModules(modules);
     if (!proposal.ok) return refuse("DBG-MODULE-CUT-INVALID", `the module cut cannot be proposed (${proposal.code}: ${proposal.reason}); repair: fix the architecture design of the plan`);
-    const slice = proposal.slices.find((entry) => entry.moduleId === moduleId);
-    if (slice === undefined) return refuse("DBG-MODULE-UNKNOWN", `module ${JSON.stringify(String(moduleId).slice(0, 64))} is not a module of the plan; repair: use one of ${proposal.slices.map((entry) => entry.moduleId).sort().join(", ")}`);
+    // C68 D17: modules whose owned paths overlap are proposed as one bundled slice; any member names that slice, and the members are one write scope.
+    const slice = proposal.slices.find((entry) => entry.moduleId === moduleId || (entry.bundledModules ?? []).includes(moduleId));
+    if (slice === undefined) return refuse("DBG-MODULE-UNKNOWN", `module ${JSON.stringify(String(moduleId).slice(0, 64))} is not a module of the plan; repair: use one of ${proposal.slices.flatMap((entry) => entry.bundledModules ?? [entry.moduleId]).sort().join(", ")}`);
+    const members = new Set(slice.bundledModules ?? [moduleId]);
     const own = modules.find((module) => module.id === moduleId);
     const documentationOnly = isDocumentationOnlyModule(own);
     // G20-65: the document check form is judged here, with the module in hand; the generator only sees its syntax.
@@ -83,7 +85,7 @@ export function moduleDispatchScope(input) {
       if (!Array.isArray(paths) || paths.length === 0 || !paths.every((path) => typeof path === "string" && path !== "")) return refuse("DBG-MODULE-SCOPE-CROSSES", "the declared paths must be a non-empty list of paths; repair: omit them to derive the scope from the module");
       for (const path of paths) {
         for (const other of modules) {
-          if (other.id === moduleId || !scopesOverlap([path], other.ownedPaths)) continue;
+          if (members.has(other.id) || !scopesOverlap([path], other.ownedPaths)) continue;
           if (scopesOverlap([path], own.ownedPaths) && scopesOverlap(own.ownedPaths, other.ownedPaths)) continue;
           const hint = documentationOnly ? `; module ${moduleId} owns only documents, so its check is one of them: ${ownDocuments(own).map((document) => `${DOCUMENT_CHECK_PREFIX}${document}`).join(" or ")}` : "";
           return refuse("DBG-MODULE-SCOPE-CROSSES", `${path} reaches the owned paths of module ${other.id}, not of module ${moduleId}; repair: narrow the path to ${own.ownedPaths.join(", ")}, or dispatch the change to module ${other.id} as its own slice (one module per dispatch)${hint}`, { moduleId, path, ownerModule: other.id });

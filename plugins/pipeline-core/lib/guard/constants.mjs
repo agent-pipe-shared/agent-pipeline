@@ -235,6 +235,8 @@ export const CHECK_PRIVATE_IDENTIFIERS_SCRIPT = fileURLToPath(new URL("../../scr
 export const CHECK_PO_GATE_AUTHORITY_SCRIPT = fileURLToPath(new URL("../../scripts/check-po-gate-authority.mjs", import.meta.url));
 // Live Antigravity greenfield 2026-11-08: the documented read-only slice proposal was refused in draft as an opaque script (admitted by exact grammar in command-catalogue.mjs).
 export const MODULE_SLICE_PROPOSAL_SCRIPT = fileURLToPath(new URL("../../scripts/module-slice-proposal.mjs", import.meta.url));
+// C68 D18: the read-only design size budget that kickoff-design.md asks the agent to run while it writes the PRD and Spec (admitted by exact grammar in command-catalogue.mjs).
+export const DESIGN_SIZE_BUDGET_SCRIPT = fileURLToPath(new URL("../../scripts/design-size-budget.mjs", import.meta.url));
 
 export const DESIGN_COURSE_SCRIPT = fileURLToPath(new URL("../../scripts/design-course-session.mjs", import.meta.url));
 

@@ -4701,7 +4701,7 @@
     {
       "name": "module-slice-proposal-tests",
       "file": "plugins/pipeline-core/lib/module-slice-proposal.test.mjs",
-      "invariantPinned": "The slice proposal cuts one slice per module of an approved architecture design, orders the slices in waves from the module dependencies, serializes modules whose owned paths overlap so that no wave holds two slices writing the same path, refuses a dependency cycle and every invalid input with a typed code and never throws, prints add commands that the slice queue library accepts, reads the design through the approval parser and writes nothing (C19 M1.4)",
+      "invariantPinned": "The slice proposal cuts one slice per module of an approved architecture design, orders the slices in waves from the module dependencies, bundles modules whose owned paths overlap into one slice (and the members of a cycle that bundling creates) so that no two slices write the same path, reports the serial depth and one critical path and refuses a depth over the cap with MSP-SERIAL-DEPTH-EXCEEDED unless --max-serial-depth raises it (C68 D17), refuses a dependency cycle and every invalid input with a typed code and never throws, prints add commands that the slice queue library accepts, reads the design through the approval parser and writes nothing (C19 M1.4)",
       "nonOverlapNote": "Unique cases: lib/module-slice-proposal.mjs and scripts/module-slice-proposal.mjs; slice-queue.test.mjs and slice-queue-cli tests pin the queue itself, architecture-design tests pin the design parser"
     },
     {
@@ -4999,6 +4999,12 @@
       "file": "plugins/pipeline-core/scripts/critic-delta-round.test.mjs",
       "invariantPinned": "The Critic delta-round driver orchestrates the diagnostic, its registration, the delta skeleton and request and the dispatch preflight through an injected seam, stops where a person must act with the missing facts named, never invents an id, never fills a judgment field and never commits",
       "nonOverlapNote": "Unique unit suite for critic-delta-round.mjs; the verbs it calls (diagnostic, registration, delta skeleton, preflight) keep their own suites"
+    },
+    {
+      "name": "design-size-budget-tests",
+      "file": "plugins/pipeline-core/lib/design-size-budget.test.mjs",
+      "invariantPinned": "The design size budget scales with profile, module count and criterion count and is never one fixed size, counts words without fenced code and without the German reference part, treats a missing architecture block as zero modules, and stays advisory: present-plan prints one Design size line and never refuses or records state on it (C68 D18, AC-191)",
+      "nonOverlapNote": "Unique unit suite for design-size-budget.mjs and its CLI; the present-plan route itself is pinned by design-approval-route-e2e-tests"
     },
     {
       "name": "windows-worktree-hardening-tests",
