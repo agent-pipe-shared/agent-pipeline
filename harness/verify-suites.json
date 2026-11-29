@@ -2491,6 +2491,24 @@
       "nonOverlapNote": "Hook-level D84 cases kept apart from the guard-dispatch corpus, which sits at its accepted line bound"
     },
     {
+      "name": "guard-evaluate-equality-s2b-tests",
+      "file": "plugins/pipeline-core/hooks/guard-evaluate-equality-s2b.test.mjs",
+      "invariantPinned": "guard-gate-strength and guard-worktree-isolation expose evaluatePreToolUse(input, ctx), which returns { exitCode, stdout, stderr } without process.exit or process stream writes and is byte-equal to the spawned guard: same exit code, same stderr, same files written (ADR-0127 Decision 2, slice S2b)",
+      "nonOverlapNote": "Evaluate-versus-spawn equality of these two guards only; each guard's rules are pinned by its own suite"
+    },
+    {
+      "name": "guard-evaluate-equality-s4-tests",
+      "file": "plugins/pipeline-core/hooks/guard-evaluate-equality-s4.test.mjs",
+      "invariantPinned": "guard-git and guard-push expose evaluatePreToolUse(input, ctx) and, for each case, the evaluator and a spawned guard give the same exit code, the same stderr and the same files written (ADR-0127 Decision 2, slice S4)",
+      "nonOverlapNote": "Evaluate-versus-spawn equality of these two guards only; each guard's rules are pinned by its own suite"
+    },
+    {
+      "name": "guard-evaluate-equality-s5-tests",
+      "file": "plugins/pipeline-core/hooks/guard-evaluate-equality-s5.test.mjs",
+      "invariantPinned": "guard-dispatch exposes evaluatePreToolUse(input, ctx), which returns the exit code, the stdout (updatedInput answer) and the stderr without process.exit or process stream writes, and equals a spawned guard-dispatch on verdict and files written (ADR-0127 Decision 2, slice S5)",
+      "nonOverlapNote": "Evaluate-versus-spawn equality of guard-dispatch only; its rules are pinned by the guard-dispatch suites"
+    },
+    {
       "name": "dispatch-briefing-route-record-tests",
       "file": "plugins/pipeline-core/lib/dispatch-briefing-route-record.test.mjs",
       "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/dispatch-briefing-route-record.test.mjs",

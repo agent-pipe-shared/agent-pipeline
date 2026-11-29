@@ -28,6 +28,9 @@ verificationEntryPoints:
   - plugins/pipeline-core/hooks/hook-governance-scope.test.mjs
   - plugins/pipeline-core/hooks/lifecycle-denial-loop-guard.test.mjs
   - plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs
+  - plugins/pipeline-core/hooks/guard-evaluate-equality-s2b.test.mjs
+  - plugins/pipeline-core/hooks/guard-evaluate-equality-s4.test.mjs
+  - plugins/pipeline-core/hooks/guard-evaluate-equality-s5.test.mjs
 adrReferences:
   - ADR-0107
   - ADR-0113

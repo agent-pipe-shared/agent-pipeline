@@ -1480,6 +1480,32 @@ function assertPresentRetired(root, deps) {
   assert.equal(miniPreviews, 0, "a mini plan carries no architecture design, so it is never previewed");
 }
 
+// C71 R3b (AC-264; follow-up of C71-S): a ready plan hand-off may carry advisories (inspectPlanDeliveryHandoff -> `advisories`, never a refusal). submit-plan and
+// present-plan print each one as ONE line and carry on: the verb succeeds exactly as it does without the advisory, and a verdict without advisories prints none.
+{
+  const featureId = "c71-r3b-handoff-advisory";
+  const planPath = `specs/${featureId}/prd_${featureId}.md`;
+  const specPath = `specs/${featureId}/spec.md`;
+  const { root, deps } = planAuthorityFixture({ featureId, planPath, specPath });
+  const advisory = { code: "PLR-HANDOFF-USER-GUIDE-MISSING", message: "the PRD names a non-technical audience,\nbut the Spec has no user-guide criterion (advisory, never a block)" };
+  const ready = (advisories) => () => ({ ok: true, code: "PLR-HANDOFF-READY", admittedCriteria: ["AC-1"], checks: [], ...(advisories === undefined ? {} : { advisories }) });
+  const advisoryLines = (attempt) => attempt.lines.join("\n").split("\n").filter((line) => line.includes("PLR-HANDOFF-USER-GUIDE-MISSING"));
+  const plain = capturedStderr(() => run(["submit-plan", "--by", "coordinator", "--profile", "feature"], { ...deps, inspectPlanDeliveryHandoff: ready() }));
+  assert.equal(plain.result, 0, plain.lines.join("\n"));
+  assert.deepEqual(advisoryLines(plain), [], "a hand-off without advisories prints none");
+  assert.equal(capturedStderr(() => run(["reopen-design", "--by", "po-test"], deps)).result, 0);
+  const submitted = capturedStderr(() => run(["submit-plan", "--by", "coordinator", "--profile", "feature"], { ...deps, now: () => "2026-08-27T11:00:00.000Z", inspectPlanDeliveryHandoff: ready([advisory]) }));
+  assert.equal(submitted.result, 0, `an advisory never refuses submit-plan: ${submitted.lines.join("\n")}`);
+  const submitLines = advisoryLines(submitted);
+  assert.equal(submitLines.length, 1, `submit-plan prints the advisory as one line: ${submitted.lines.join("\n")}`);
+  assert.ok(submitLines[0].includes("non-technical audience") && submitLines[0].includes("user-guide criterion"), `the line carries the whole message: ${submitLines[0]}`);
+  const presented = capturedStderr(() => run(["present-plan", "--by", "coordinator"], { ...deps, previewArchitectureBoundaries: () => ({ status: "pass", violations: [] }), inspectPlanDeliveryHandoff: ready([advisory]) }));
+  const presentLines = advisoryLines(presented);
+  assert.equal(presentLines.length, 1, `present-plan prints the advisory as one line: ${presented.lines.join("\n")}`);
+  assert.ok(!presented.lines.join("\n").includes("present-plan refused (PLR-HANDOFF"), "an advisory never turns present-plan into a hand-off refusal");
+  void root;
+}
+
 // Claude greenfield 2026-11-08: a second reopen of a NEW submission records its own time, not the first reopen's.
 {
   const featureId = "reopen-own-time";

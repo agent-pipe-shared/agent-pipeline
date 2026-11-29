@@ -7,14 +7,14 @@
     "cycleCount": 0,
     "boundaryCrossingsCount": 0,
     "contractBypassByModule": {
-      "harness": 73,
-      "pipeline-core": 7,
-      "pipeline-core-guard": 90,
-      "pipeline-core-hooks": 268,
-      "pipeline-core-scripts": 1447,
-      "repo-tools": 18
+      "harness": 64,
+      "pipeline-core": 5,
+      "pipeline-core-guard": 84,
+      "pipeline-core-hooks": 225,
+      "pipeline-core-scripts": 1240,
+      "repo-tools": 16
     },
-    "contractBypassDigest": "45a2ea488cc0888a3fbee18b97b7a44a7271cd7789aa03a1abe71b8169b99e34"
+    "contractBypassDigest": "ad281eb985d814f139edf1db6e8ed29b9964d5af282a75b08af8191d57f528d4"
   },
   "lastEvaluatedAt": "2026-09-14T07:35:00Z"
 }

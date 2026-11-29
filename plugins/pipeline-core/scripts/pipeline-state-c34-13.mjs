@@ -827,7 +827,10 @@ export function handleStateVerb_8(sCtx) {
           return 2;
         }
         // The entry gate: every condition the signature will later meet, all at once, before a request exists (PO 2026-11-08: no reopen-design in the happy path).
-        const presentHandoff = planHandoffRefusal("present-plan", inspectPlanDeliveryHandoff({ rootDir: dir, specPath: submitted.specPath, expectedSpecSha256: submitted.specSha256 }));
+        const presentHandoffVerdict = (deps.inspectPlanDeliveryHandoff ?? inspectPlanDeliveryHandoff)({ rootDir: dir, specPath: submitted.specPath, expectedSpecSha256: submitted.specSha256 });
+        const presentHandoff = planHandoffRefusal("present-plan", presentHandoffVerdict);
+        // C71 S advisories of a ready hand-off: one line each, never a refusal.
+        for (const advisory of Array.isArray(presentHandoffVerdict?.advisories) ? presentHandoffVerdict.advisories : []) console.error(`Advisory (${advisory?.code}): ${String(advisory?.message ?? "").replace(/\s+/gu, " ").trim()}`);
         const entry = beforeSignatureEntryGate(dir, base, submitted, reviewPaths, deps, { handoffRefusal: presentHandoff, submissionSha256 });
         if (entry.result.status !== "ready") { console.error(renderImplementationEntryGate({ verb: "present-plan", result: entry.result })); return 2; }
         const { inputs, sealGate } = entry;

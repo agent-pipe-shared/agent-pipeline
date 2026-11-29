@@ -184,7 +184,10 @@ export function handleStateVerb_5(sCtx) {
           return 2;
         }
       }
-      const submitHandoff = planHandoffRefusal("submit-plan", inspectPlanDeliveryHandoff({ rootDir: dir, specPath: authority.value.specPath, expectedSpecSha256: authority.value.specSha256 })); if (submitHandoff) { console.error(submitHandoff); return 2; } // AC-264/D30/D85: refused before any write
+      const submitHandoffVerdict = (deps.inspectPlanDeliveryHandoff ?? inspectPlanDeliveryHandoff)({ rootDir: dir, specPath: authority.value.specPath, expectedSpecSha256: authority.value.specSha256 });
+      const submitHandoff = planHandoffRefusal("submit-plan", submitHandoffVerdict); if (submitHandoff) { console.error(submitHandoff); return 2; } // AC-264/D30/D85: refused before any write
+      // C71 S advisories of a ready hand-off (e.g. a user-guide criterion the PRD's audience calls for): one line each, never a refusal.
+      for (const advisory of Array.isArray(submitHandoffVerdict?.advisories) ? submitHandoffVerdict.advisories : []) console.error(`Advisory (${advisory?.code}): ${String(advisory?.message ?? "").replace(/\s+/gu, " ").trim()}`);
       // After the submission the PRD and Spec are immutable and the commit guard refuses them, so uncommitted bytes here could only leave through a cancel or reopen.
       if (["epic", "feature"].includes(profileName)) {
         const uncommittedSources = uncommittedSubmissionSources(dir, authority.value.planPath, authority.value.specPath);

@@ -234,6 +234,13 @@ const V10_BRIEFING = [
   "- **Tool budget (hard cap, first-class field):** ≤24 tool uses.",
   `- **Slice:** ${V10_SLICE}`,
 ].join("\n");
+// C71-F3/R3b: the Critic these V-10 cases dispatch is the NORMAL Critic on its configured route (Sonnet, effort high). An Opus Critic is the
+// high-risk route and is admitted only for a touched zone of the signed Spec (DISPATCH-CRITIC-HIGH-RISK-NO-ZONE), a rule judged before the
+// briefing route; the signed-zone case at the end of the first V-10 block dispatches that route. What V-10 pins (the digest of the text
+// sent) is independent of the route, so the route is the one the guard admits for a briefing with no zone.
+const V10_CRITIC_TYPE = "pipeline-core:critic";
+const V10_CRITIC_MODEL = "sonnet";
+const V10_CRITIC_EFFORT = "high";
 const sha256Of = (text) => createHash("sha256").update(text, "utf8").digest("hex");
 
 // The hook module is exercised through a child process, never imported into this one: its entrypoint gate
@@ -249,17 +256,17 @@ function guardExport(name, argument, runnerDir) {
 }
 
 /** The V-10 clause as one reusable check: bind a route to the sent briefing; same text admitted, one byte off refused typed. */
-function checkV10({ bind, send }) {
-  bind(V10_SLICE, V10_BRIEFING);
-  const admitted = send(V10_BRIEFING);
+function checkV10({ bind, send, briefing = V10_BRIEFING }) {
+  bind(V10_SLICE, briefing);
+  const admitted = send(briefing);
   assert.equal(admitted.code, 0, `the briefing the route names must be admitted: ${admitted.stderr.slice(0, 300)}`);
-  const altered = V10_BRIEFING.replace("risk class high", "risk class hugh"); // exactly one byte differs
-  assert.equal(altered.length, V10_BRIEFING.length);
-  assert.notEqual(altered, V10_BRIEFING);
+  const altered = briefing.replace("risk class high", "risk class hugh"); // exactly one byte differs
+  assert.equal(altered.length, briefing.length);
+  assert.notEqual(altered, briefing);
   const refused = send(altered);
   assert.equal(refused.code, 2, `a one-byte-changed briefing must be refused: ${refused.stderr.slice(0, 300)}`);
   assert.ok(refused.stderr.includes("DISPATCH-BRIEFING-DIGEST-MISMATCH"), refused.stderr.slice(0, 300));
-  assert.ok(refused.stderr.includes(sha256Of(V10_BRIEFING)), "the refusal names the expected digest");
+  assert.ok(refused.stderr.includes(sha256Of(briefing)), "the refusal names the expected digest");
   assert.ok(refused.stderr.includes(sha256Of(altered)), "the refusal names the observed digest");
 }
 
@@ -270,7 +277,7 @@ describe("V-10 route digest is bound to the inline briefing actually sent", () =
     sequence += 1;
     const res = spawnSync(process.execPath, [GUARD], {
       input: JSON.stringify({ tool_use_id: `v10-pin-${process.pid}-${sequence}`, tool_name: "Task",
-        tool_input: { subagent_type: "pipeline-core:critic", model: "opus", prompt } }),
+        tool_input: { subagent_type: V10_CRITIC_TYPE, model: V10_CRITIC_MODEL, effort: V10_CRITIC_EFFORT, prompt } }),
       encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root },
     });
     return { code: res.status, stderr: res.stderr ?? "" };
@@ -329,6 +336,89 @@ describe("V-10 route digest is bound to the inline briefing actually sent", () =
   });
 });
 
+// V-10 on the high-risk route (C71-F3/R3b). The Opus Critic is admitted only when the Spec bound to the plan approval carries a `## Critical zones`
+// zone the reviewed range touches; the digest binding must hold on that route exactly as on the normal one: the sent text is admitted, one byte off
+// is refused typed. The fixture is a real repository with a signed Spec and a range that changes a path of the zone; a range that touches no zone
+// shows the zone, not the binding, decides the route (DISPATCH-CRITIC-HIGH-RISK-NO-ZONE).
+describe("V-10 the digest binding also holds on the high-risk Critic route (signed critical zone)", () => {
+  let root = null;
+  let sequence = 0;
+  let zoneBase = null;
+  let zoneTouched = null;
+  let zoneDocs = null;
+  const gitIn = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { cwd: root, encoding: "utf8" }).trim();
+  const zoneBriefing = (range) => V10_BRIEFING.replace(`- **Slice:** ${V10_SLICE}`,
+    `- Batch scope (MP-07): the reviewed range ${range}, one batch.\n- Spec (the contract): specs/f/spec.md\n- **Slice:** ${V10_SLICE}`);
+  const send = (prompt) => {
+    sequence += 1;
+    const res = spawnSync(process.execPath, [GUARD], {
+      input: JSON.stringify({ tool_use_id: `v10-zone-pin-${process.pid}-${sequence}`, tool_name: "Task",
+        tool_input: { subagent_type: "pipeline-core:critic-high-risk", model: "opus", effort: "max", prompt } }),
+      encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root },
+    });
+    return { code: res.status, stderr: res.stderr ?? "" };
+  };
+  const bind = (sliceId, briefing) => {
+    const record = guardExport("buildBriefingRoute", { sliceId, briefing }, root);
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    writeFileSync(join(root, "evidence", `dispatch-route-${sliceId}.json`), `${JSON.stringify(record)}\n`);
+    return record;
+  };
+
+  before(() => {
+    root = scratchDir("alf-c71-r3b-v10-zone");
+    gitIn("init", "-q");
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    recordConsentGiven({ rootDir: root });
+    writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\n");
+    const zoneSpec = "# Spec\n\n## Critical zones\n\n- `plugins/**` — the guard code of the plugin\n\n## Other\n\ntext\n";
+    mkdirSync(join(root, "specs", "f"), { recursive: true });
+    mkdirSync(join(root, "plugins", "x"), { recursive: true });
+    writeFileSync(join(root, "specs", "f", "spec.md"), zoneSpec);
+    writeFileSync(join(root, "README.md"), "one\n");
+    gitIn("add", "--", "."); gitIn("commit", "-q", "-m", "base");
+    zoneBase = gitIn("rev-parse", "--short=12", "HEAD");
+    writeFileSync(join(root, ".claude", "pipeline-state.json"), JSON.stringify({ schema: "pipeline.state.v0", planApproved: true,
+      planApproval: { schema: "pipeline.plan-approval.v9", designApprovalBinding: { sources: { spec: { path: "specs/f/spec.md", sha256: sha256Of(zoneSpec) } } } } }));
+    writeFileSync(join(root, "plugins", "x", "hook.mjs"), "export {};\n");
+    gitIn("add", "--", "plugins"); gitIn("commit", "-q", "-m", "touch the zone");
+    zoneTouched = gitIn("rev-parse", "--short=12", "HEAD");
+    writeFileSync(join(root, "README.md"), "two\n");
+    gitIn("add", "--", "README.md"); gitIn("commit", "-q", "-m", "docs only");
+    zoneDocs = gitIn("rev-parse", "--short=12", "HEAD");
+    assert.equal(observeGovernanceScope({ rootDir: root }).requiresEnforcement, true, "the fixture must be an enrolled governed root");
+  });
+  after(() => { if (root !== null) rmSync(root, { recursive: true, force: true }); });
+
+  test("V-10 a high-risk Critic with a touched signed zone is admitted and its route digest binds the sent text: one byte off is refused typed", () => {
+    checkV10({ bind, send, briefing: zoneBriefing(`${zoneBase}..${zoneTouched}`) });
+  });
+
+  test("V-10 the same high-risk route over a range that touches no zone is refused for the zone, whatever the digest says", () => {
+    const briefing = zoneBriefing(`${zoneTouched}..${zoneDocs}`);
+    bind(V10_SLICE, briefing);
+    const refused = send(briefing);
+    assert.equal(refused.code, 2, refused.stderr.slice(0, 300));
+    assert.ok(refused.stderr.includes("DISPATCH-CRITIC-HIGH-RISK-NO-ZONE"), refused.stderr.slice(0, 400));
+  });
+
+  test("V-10 the normal Critic on the Sonnet/high route needs no zone; an Opus Critic without one is refused typed (the rule that made the opus pins red)", () => {
+    const normal = spawnSync(process.execPath, [GUARD], {
+      input: JSON.stringify({ tool_use_id: `v10-zone-normal-${process.pid}`, tool_name: "Task",
+        tool_input: { subagent_type: V10_CRITIC_TYPE, model: V10_CRITIC_MODEL, effort: V10_CRITIC_EFFORT, prompt: zoneBriefing(`${zoneTouched}..${zoneDocs}`) } }),
+      encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root },
+    });
+    assert.equal(normal.status, 0, (normal.stderr ?? "").slice(0, 400));
+    const opus = spawnSync(process.execPath, [GUARD], {
+      input: JSON.stringify({ tool_use_id: `v10-zone-opus-${process.pid}`, tool_name: "Task",
+        tool_input: { subagent_type: V10_CRITIC_TYPE, model: "opus", prompt: zoneBriefing(`${zoneTouched}..${zoneDocs}`) } }),
+      encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root },
+    });
+    assert.equal(opus.status, 2);
+    assert.ok((opus.stderr ?? "").includes("DISPATCH-CRITIC-HIGH-RISK-NO-ZONE"), (opus.stderr ?? "").slice(0, 400));
+  });
+});
+
 // V-10 PRODUCER (ALF-C-P19-05D). ALF-C-P19-05C bound the digest guard-side only: no product flow wrote the
 // record, so nothing ever put one where the guard looks and the binding never fired. The producer module builds
 // the record with the guard's own exports and writes it at evidence/dispatch-route-<sliceId>.json. Like the guard,
@@ -352,7 +442,7 @@ describe("V-10 a recorded route makes the binding fire: the producer writes what
     sequence += 1;
     const res = spawnSync(process.execPath, [GUARD], {
       input: JSON.stringify({ tool_use_id: `v10-producer-pin-${process.pid}-${sequence}`, tool_name: "Task",
-        tool_input: { subagent_type: "pipeline-core:critic", model: "opus", prompt } }),
+        tool_input: { subagent_type: V10_CRITIC_TYPE, model: V10_CRITIC_MODEL, effort: V10_CRITIC_EFFORT, prompt } }),
       encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root },
     });
     return { code: res.status, stderr: res.stderr ?? "" };
@@ -509,7 +599,7 @@ const V10W_PACKET = {
   codex: (prompt, id) => ({ tool_use_id: id, tool_name: "spawn_agent", tool_input: { agent_type: V10W_ROLE, message: prompt } }),
   antigravity: (prompt, id) => ({ tool_use_id: id, tool_name: "invoke_subagent", tool_input: { Subagents: [{ TypeName: V10W_ROLE, Prompt: prompt }] } }),
   workflow: (prompt, id) => ({ tool_use_id: id, tool_name: "Workflow", tool_input: { script: `await agent({ agentType: '${V10W_ROLE}', prompt: \`${prompt}\` });` } }),
-  critic: (prompt, id) => ({ tool_use_id: id, tool_name: "Task", tool_input: { subagent_type: "pipeline-core:critic", model: "opus", prompt } }),
+  critic: (prompt, id) => ({ tool_use_id: id, tool_name: "Task", tool_input: { subagent_type: V10_CRITIC_TYPE, model: V10_CRITIC_MODEL, effort: V10_CRITIC_EFFORT, prompt } }),
 };
 
 const V10W_ORIGIN = "admission";
