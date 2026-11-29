@@ -1,0 +1,996 @@
+diff --git a/plugins/pipeline-core/lib/governance-scope.mjs b/plugins/pipeline-core/lib/governance-scope.mjs
+index bd6f2723b..8a14919b5 100644
+--- a/plugins/pipeline-core/lib/governance-scope.mjs
++++ b/plugins/pipeline-core/lib/governance-scope.mjs
+@@ -17,6 +17,7 @@ import {loadSchema} from './manifest.mjs';
+ import {LEGACY_CALIBRATION} from './project-authority-read.mjs';
+ import {validateAgainstSchema} from './schema-lite.mjs';
+ import {assessWindowsPrivatePath,hardenWindowsPrivateDirectory} from './windows-private-state.mjs';
++import {captureIdentities,lookup as receiptLookup,record as receiptRecord} from './verdict-receipt.mjs';
+ 
+ export const GOVERNANCE_SCOPE_SCHEMA='pipeline.governance-scope.v1';
+ export const GOVERNANCE_ENROLLMENT_SCHEMA='pipeline.governance-enrollment.v1';
+@@ -131,6 +132,20 @@ function recordValid(record,ctx){
+     &&(ctx.common===null?record.commonIdentity===null:exact(record.commonIdentity,['dev','ino'])&&sameIdentity(record.commonIdentity,ctx.commonIdentity))
+     &&['active','declined'].includes(record.state)&&typeof record.by==='string'&&record.by.trim().length>0&&record.by.length<=256&&!/[\x00-\x1f]/.test(record.by)&&iso(record.decidedAt);
+ }
++// C71 V (ADR-0127 Decision 3): a POSITIVE scope observation (an explicit, valid, ACTIVE Git-config record) is reused for at most four hours while the
++// config file keeps path, file id, ctime, size and mtime. Only `active` is recorded (a stale `declined` would stand guards down), never with an injected topology.
++const scopeSubject=ctx=>['scope',ctx.root,ctx.scopeKey,ctx.rootIdentity.dev,ctx.rootIdentity.ino,ctx.commonIdentity.dev,ctx.commonIdentity.ino,join(ctx.common,'config')];
++const scopeTree=ctx=>ctx.common?join(ctx.common,'agent-pipeline'):null;
++function scopeReceiptBefore(ctx,topologyOptions){return topologyOptions===undefined&&scopeTree(ctx)!==null?captureIdentities([join(ctx.common,'config')],{content:true}):null;}
++function scopeReceiptHit(ctx,before){
++  if(before===null)return null;
++  const hit=receiptLookup('scope',scopeSubject(ctx),undefined,{treeRoot:scopeTree(ctx)});
++  return hit?{record:{state:'active'},state:'active',provenance:hit.result.provenance}:null;
++}
++function scopeReceiptRemember(ctx,before,first){
++  if(before===null||first.record?.state!=='active'||first.provenance?.kind!=='explicit-local-decision')return;
++  receiptRecord('scope',scopeSubject(ctx),before,{treeRoot:scopeTree(ctx),result:{state:'active',diagnostics:[],provenance:first.provenance}});
++}
+ function blockFor(key){return {start:`# BEGIN Agent-Pipeline activation ${key}\n`,end:`# END Agent-Pipeline activation ${key}\n`};}
+ function configRecord(text,key){
+   const {start,end}=blockFor(key),a=text.indexOf(start);if(a<0){if(text.includes(`activation-${key}`))fail('GS-FOREIGN-CONFIG-KEY');return {record:null,block:null};}
+@@ -287,7 +302,10 @@ export function createGovernanceScopeController({hostStateRoot=join(homedir(),'.
+   }
+   function observe({rootDir,topologyOptions}={}){
+     let ctx=null;
+-    try{topologyOptions=readOnlyTopologyOptions(topologyOptions);ctx=physicalContext(rootDir,topologyOptions);const first=inspect(ctx);const secondCtx=physicalContext(rootDir,topologyOptions),second=inspect(secondCtx);if(JSON.stringify(first)!==JSON.stringify(second))fail('GS-OBSERVATION-DRIFT');return verifiedObservation(ctx,first);}catch(e){
++    try{topologyOptions=readOnlyTopologyOptions(topologyOptions);ctx=physicalContext(rootDir,topologyOptions);
++      const before=scopeReceiptBefore(ctx,topologyOptions),cached=scopeReceiptHit(ctx,before);if(cached)return verifiedObservation(ctx,cached);
++      const first=inspect(ctx);const secondCtx=physicalContext(rootDir,topologyOptions),second=inspect(secondCtx);if(JSON.stringify(first)!==JSON.stringify(second))fail('GS-OBSERVATION-DRIFT');
++      const observed=verifiedObservation(ctx,first);scopeReceiptRemember(ctx,before,first);return observed;}catch(e){
+       // Observation through a lexical root alias must not disarm an enrolled
+       // physical repository. Resolve only for read-only authority observation;
+       // decision planning still rejects the alias and performs no mutation.
+diff --git a/plugins/pipeline-core/lib/installed-plugin-attestation.mjs b/plugins/pipeline-core/lib/installed-plugin-attestation.mjs
+index fa9329e48..589cf2125 100644
+--- a/plugins/pipeline-core/lib/installed-plugin-attestation.mjs
++++ b/plugins/pipeline-core/lib/installed-plugin-attestation.mjs
+@@ -2,9 +2,10 @@
+ 
+ /** Provider-neutral, read-only verifier for installer-owned plugin receipts. */
+ import { createHash } from "node:crypto";
+-import { isAbsolute, relative, sep } from "node:path";
++import { isAbsolute, join, relative, sep } from "node:path";
+ import { observePublicCoreIdentity, observeRunnerPublicCoreIdentity, snapshotPhysicalPluginRoot } from "./public-core-observation.mjs";
+ import { evaluateProvenanceAdmission } from "./provenance-envelope.mjs";
++import { captureIdentities, lookup as receiptLookup, record as receiptRecord } from "./verdict-receipt.mjs";
+ 
+ export const INSTALLED_PLUGIN_ATTESTATION_SCHEMA = "pipeline.installed-plugin-attestation.v1";
+ const RESULT_SCHEMA = "pipeline.installed-plugin-attestation-verification.v1";
+@@ -84,6 +85,17 @@ function physicalTreeIdentity(snapshot) {
+   }));
+ }
+ 
++// C71 V (ADR-0127 Decision 3, content fact): an OPT-IN verdict receipt for a `verified` result. The caller passes `verdictReceipt: { treeRoot }` (an existing
++// `<git-common-dir>/agent-pipeline`; this verifier has no repository of its own), so without it nothing changes. A hit needs every installed
++// directory and file plus the installer receipt to keep path, file id, ctime, size and mtime, within 64 KiB: a tree with more than RECEIPT_MAX_OBJECTS
++// objects is never recorded (a real plugin tree is far larger and is still hashed). Only `unattested-local-copy`: `local-development` also depends on Git
++// state and `signed-release` on a release attestation that no bound file carries.
++const RECEIPT_MAX_OBJECTS = 200;
++function receiptSubject(input, policy, platform) {
++  return ["attestation", hash(canonical({ provider: input.provider, plugin: input.plugin, installedPluginRoot: input.installedPluginRoot, source: input.source, protectedPaths: input.protectedPaths, policy, platform }))];
++}
++const objectPath = (root, relativePath) => (relativePath === "" ? root : join(root, ...relativePath.split("/")));
++
+ function validateInput(input) {
+   if (!exact(input, ["provider", "plugin", "installedPluginRoot", "source", "protectedPaths"])
+     || !ID.test(input.provider ?? "")
+@@ -181,6 +193,7 @@ export function verifyInstalledPluginAttestation(input = {}, {
+   observeLocal = (value, deps) => input?.provider === "antigravity" ? observeRunnerPublicCoreIdentity("antigravity", value, deps) : observePublicCoreIdentity(value, deps),
+   snapshot = snapshotPhysicalPluginRoot,
+   platform = process.platform,
++  verdictReceipt = null,
+ } = {}) {
+   try {
+     if (!validateInput(input) || typeof readExternalReceipt !== "function" || typeof observeLocal !== "function" || typeof snapshot !== "function") return rejected("IPA-INPUT");
+@@ -190,7 +203,18 @@ export function verifyInstalledPluginAttestation(input = {}, {
+     if (input.source.class === "signed-release" && trustedHostPolicy === null) return unavailable("IPA-RELEASE-POLICY-UNAVAILABLE");
+     if (input.source.class === "signed-release" && !releasePolicyValid(trustedHostPolicy, input)) return rejected("IPA-RELEASE-POLICY");
+     if ((input.source.class === "local-development" || input.source.class === "unattested-local-copy") && trustedHostPolicy !== null) return rejected("IPA-LOCAL-AUTHORITY-SHAPE");
++    const receiptTree = typeof verdictReceipt?.treeRoot === "string" && input.source.class === "unattested-local-copy" ? verdictReceipt.treeRoot : null;
++    const receiptKey = receiptTree === null ? null : receiptSubject(input, trustedHostPolicy, platform);
++    const receiptTime = verdictReceipt?.now === undefined ? {} : { now: verdictReceipt.now };
++    const hit = receiptKey === null ? null : receiptLookup("attestation", receiptKey, undefined, { treeRoot: receiptTree, ...receiptTime });
++    if (hit !== null) {
++      const { request: cached, receiptId, externalReceiptIdentitySha256 } = hit.result;
++      return Object.freeze({ schema: RESULT_SCHEMA, status: "verified", request: Object.freeze({ ...cached, plugin: Object.freeze({ ...cached.plugin }) }), receiptId, externalReceiptIdentitySha256 });
++    }
+     const installed = snapshot(input.installedPluginRoot);
++    const bound = receiptKey !== null && installed.files.length + installed.directoryIdentities.length <= RECEIPT_MAX_OBJECTS
++      ? captureIdentities([...installed.directoryIdentities, ...installed.files].map(({ path }) => objectPath(installed.root, path)), { content: true })
++      : null;
+     const rootIdentity = capturedIdentity(installed.rootIdentity);
+     const initialPhysicalTreeIdentity = physicalTreeIdentity(installed);
+     // Native Windows compares the exact (not double-rounded) dev/ino pair: two distinct 64-bit file ids can round to one number.
+@@ -288,13 +312,21 @@ export function verifyInstalledPluginAttestation(input = {}, {
+       if (finalLocalObservation?.status !== "ready"
+         || canonical(finalLocalObservation) !== canonical(localObservation)) return rejected("IPA-LOCAL-SOURCE-CHANGED");
+     }
+-    return Object.freeze({
++    const verified = Object.freeze({
+       schema: RESULT_SCHEMA,
+       status: "verified",
+       request,
+       receiptId: receipt.receiptId,
+       externalReceiptIdentitySha256: hash(canonical(authority.receiptIdentity)),
+     });
++    if (bound !== null) {
++      const external = captureIdentities([authority.receiptIdentity.physicalPath], { content: true });
++      if (external !== null && external[0].ctimeNs === authority.receiptIdentity.ctimeNs && external[0].mtimeNs === authority.receiptIdentity.mtimeNs) {
++        const { schema: _schema, ...result } = verified;
++        receiptRecord("attestation", receiptKey, [...bound, ...external], { treeRoot: receiptTree, result, ...receiptTime });
++      }
++    }
++    return verified;
+   } catch (error) {
+     return rejected(error?.code === "IPA-PROTECTED-MISSING" ? error.code : "IPA-OBSERVATION");
+   }
+diff --git a/plugins/pipeline-core/lib/verdict-receipt.mjs b/plugins/pipeline-core/lib/verdict-receipt.mjs
+new file mode 100644
+index 000000000..98b505a3f
+--- /dev/null
++++ b/plugins/pipeline-core/lib/verdict-receipt.mjs
+@@ -0,0 +1,206 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C71 V / ADR-0127 Decision 3 (addendum 2026-11-29, item 3): a bounded verdict receipt.
++ *
++ * A receipt records a POSITIVE observation of a stable fact together with the identity of every object the observation
++ * read (path, file id, ctime; for file content also size and mtime). It is an optimisation of the native observation and
++ * never a second authority: any doubt (a miss, an expired, unreadable, malformed or oversize entry, any identity
++ * difference, a clock that moved backwards, a different plugin version) means "observe natively, as without a receipt".
++ *
++ * Plain JSON, no MAC and no key (PO decision): the entries live in the Pipeline's private tree, one file per entry, where
++ * the guards already refuse an agent's Edit/Write and refuse a shell command or script that names that tree. The
++ * protection has to hold against the agent, not against the human. This module therefore only works under a directory
++ * that the private-state write refusal covers (`privateStateWriteRefusal`), lexically and by real location.
++ *
++ * Contract (never throws into a caller, never blocks a call): `record(fact, subject, identity, { treeRoot, result, now })` -> boolean (false:
++ * nothing written); `lookup(fact, subject, identity?, { treeRoot, now })` -> frozen receipt | null; `captureIdentities(paths, { content })`.
++ * `subject` is the key of the assertion (strings); `identity` the elements captured BEFORE the native observation; `treeRoot` an existing
++ * `<git-common-dir>/agent-pipeline` (never created here). Entries: `<treeRoot>/verdict-receipt/<sha256(fact + subject)>.json`.
++ */
++import { createHash, randomBytes } from "node:crypto";
++import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, readdirSync, renameSync, unlinkSync, writeSync } from "node:fs";
++import { basename, isAbsolute, join } from "node:path";
++import { privateStateWriteRefusal } from "./private-state-write-guard.mjs";
++
++export const VERDICT_RECEIPT_SCHEMA = "pipeline.verdict-receipt.v1";
++export const RECEIPT_MAX_AGE_MS = 4 * 60 * 60 * 1000;
++export const RECEIPT_MAX_BYTES = 64 * 1024;
++// A timestamp this close to the recording (or in the future) cannot tell two states of an object apart on a coarse
++// file-system clock, so such an observation is not recorded (the same reason git refuses to trust a "racy" index entry).
++export const RECEIPT_RACY_WINDOW_MS = 2000;
++const RENAME_ATTEMPTS = 3;
++
++// The closed fact table. What counts as POSITIVE is decided here, never by the caller: a refusal, an `unavailable` status,
++// a partially parsed observation or a non-active scope is not recorded, and a planted entry that fails the predicate is a miss.
++const POSITIVE = Object.freeze({
++  dacl: (result) => result?.status === "secure" && result.observation !== null && typeof result.observation === "object",
++  scope: (result) => result?.state === "active" && Array.isArray(result.diagnostics) && result.diagnostics.length === 0
++    && result.provenance !== null && typeof result.provenance === "object",
++  attestation: (result) => result?.status === "verified" && result.request !== null && typeof result.request === "object",
++});
++
++const DIGITS = /^\d+$/u;
++
++let cachedVersion;
++/** The plugin version a receipt is bound to (a different version is a miss); null when it cannot be read. */
++export function receiptPipelineVersion() {
++  if (cachedVersion !== undefined) return cachedVersion;
++  cachedVersion = null;
++  for (const relative of ["../.claude-plugin/plugin.json", "../plugin.json"]) {
++    try {
++      const version = JSON.parse(readFileSync(new URL(relative, import.meta.url), "utf8")).version;
++      if (typeof version === "string" && version.length > 0) { cachedVersion = version; break; }
++    } catch { /* try the next manifest */ }
++  }
++  return cachedVersion;
++}
++
++/**
++ * Identity of one object: lstat with bigint precision. Missing -> `absent`. `ino === 0n` (no file id), a link, any other
++ * type or any other error -> null (no identity, so no receipt). `content` adds size and mtimeNs (content facts).
++ */
++export function captureIdentity(path, { content = false } = {}) {
++  if (typeof path !== "string" || !isAbsolute(path)) return null;
++  let info;
++  try { info = lstatSync(path, { bigint: true }); } catch (error) {
++    return error?.code === "ENOENT" || error?.code === "ENOTDIR" ? { path, type: "absent" } : null;
++  }
++  if (info.ino === 0n) return null;
++  const type = info.isDirectory() ? "dir" : info.isFile() ? "file" : null;
++  if (type === null || info.isSymbolicLink()) return null;
++  const element = { path, type, dev: String(info.dev), ino: String(info.ino), ctimeNs: String(info.ctimeNs) };
++  if (content) { element.size = Number(info.size); element.mtimeNs = String(info.mtimeNs); }
++  return element;
++}
++
++export function captureIdentities(paths, options = {}) {
++  if (!Array.isArray(paths) || paths.length === 0) return null;
++  const elements = paths.map((path) => captureIdentity(path, options));
++  return elements.every((element) => element !== null) ? elements : null;
++}
++
++function validElement(element) {
++  if (element === null || typeof element !== "object" || Array.isArray(element) || typeof element.path !== "string" || !isAbsolute(element.path)) return false;
++  const keys = Object.keys(element).sort().join("|");
++  if (element.type === "absent") return keys === "path|type";
++  if (element.type !== "file" && element.type !== "dir") return false;
++  const base = [element.dev, element.ino, element.ctimeNs].every((value) => typeof value === "string" && DIGITS.test(value));
++  if (keys === "ctimeNs|dev|ino|path|type") return base;
++  return keys === "ctimeNs|dev|ino|mtimeNs|path|size|type" && base && DIGITS.test(element.mtimeNs) && Number.isSafeInteger(element.size) && element.size >= 0;
++}
++
++function sameElement(left, right) {
++  return validElement(left) && validElement(right) && Object.keys(left).length === Object.keys(right).length
++    && Object.keys(left).every((key) => left[key] === right[key]);
++}
++
++const validSubject = (subject) => Array.isArray(subject) && subject.length > 0 && subject.every((part) => typeof part === "string" && part.length > 0);
++const entryName = (fact, subject) => `${createHash("sha256").update(`${fact}\0${JSON.stringify(subject)}`).digest("hex")}.json`;
++
++/**
++ * The receipt directory under an existing `<...>/.git/agent-pipeline`, or null. Null unless the private-state write refusal
++ * covers it lexically AND by its real location, so the protection that makes a plain-JSON entry trustworthy is a precondition.
++ */
++export function receiptDirectory(treeRoot) {
++  try {
++    if (typeof treeRoot !== "string" || !isAbsolute(treeRoot) || basename(treeRoot) !== "agent-pipeline") return null;
++    const info = lstatSync(treeRoot);
++    if (info.isSymbolicLink() || !info.isDirectory()) return null;
++    const covered = (base) => privateStateWriteRefusal({ target: join(base, "verdict-receipt", "x.json") }) !== null;
++    return covered(treeRoot) && covered(realpathSync(treeRoot)) ? join(treeRoot, "verdict-receipt") : null;
++  } catch { return null; }
++}
++
++function pause(ms) {
++  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* no wait available */ }
++}
++
++function drop(file) {
++  try { unlinkSync(file); } catch { /* already gone */ }
++}
++
++const millis = (nanoseconds) => Number(BigInt(nanoseconds) / 1_000_000n);
++
++/** Record a POSITIVE observation. Returns true only when an entry was written; any doubt writes nothing. */
++export function record(fact, subject, identity, { treeRoot, result, now = Date.now() } = {}) {
++  let temporary = null;
++  try {
++    if (!Object.hasOwn(POSITIVE, fact) || !POSITIVE[fact](result)) return false;
++    const version = receiptPipelineVersion();
++    const dir = receiptDirectory(treeRoot);
++    if (version === null || dir === null || !validSubject(subject) || !Number.isFinite(now)) return false;
++    if (!Array.isArray(identity) || identity.length === 0 || !identity.every(validElement)) return false;
++    // The identity must not have moved while the native observation ran, and no bound timestamp may be too recent to be trusted.
++    for (const element of identity) {
++      if (!sameElement(element, captureIdentity(element.path, { content: "size" in element }))) return false;
++      if (element.type === "absent") continue;
++      const stamps = [element.ctimeNs, ...("mtimeNs" in element ? [element.mtimeNs] : [])];
++      if (stamps.some((stamp) => now - millis(stamp) < RECEIPT_RACY_WINDOW_MS)) return false;
++    }
++    const text = `${JSON.stringify({ schema: VERDICT_RECEIPT_SCHEMA, fact, subject, identity, result, observedAtMs: now, pipelineVersion: version })}\n`;
++    if (Buffer.byteLength(text) > RECEIPT_MAX_BYTES) return false;
++    try { mkdirSync(dir, { mode: 0o700 }); } catch (error) { if (error?.code !== "EEXIST") return false; }
++    const folder = lstatSync(dir);
++    if (folder.isSymbolicLink() || !folder.isDirectory()) return false;
++    const target = join(dir, entryName(fact, subject));
++    temporary = `${target}.${randomBytes(8).toString("hex")}.tmp`;
++    const descriptor = openSync(temporary, "wx", 0o600);
++    try { writeSync(descriptor, text); } finally { closeSync(descriptor); }
++    for (let attempt = 1; attempt <= RENAME_ATTEMPTS; attempt += 1) {
++      try { renameSync(temporary, target); temporary = null; return true; } catch { if (attempt < RENAME_ATTEMPTS) pause(10 * attempt); }
++    }
++    return false;
++  } catch { return false; } finally {
++    if (temporary !== null) drop(temporary);
++  }
++}
++
++function readEntry(file) {
++  try {
++    const info = lstatSync(file);
++    if (info.isSymbolicLink() || !info.isFile() || info.size > RECEIPT_MAX_BYTES) return undefined;
++    const entry = JSON.parse(readFileSync(file, "utf8"));
++    const shaped = entry !== null && typeof entry === "object" && !Array.isArray(entry)
++      && Object.keys(entry).sort().join("|") === "fact|identity|observedAtMs|pipelineVersion|result|schema|subject"
++      && entry.schema === VERDICT_RECEIPT_SCHEMA && validSubject(entry.subject) && Array.isArray(entry.identity)
++      && entry.identity.length > 0 && entry.identity.every(validElement) && Number.isFinite(entry.observedAtMs)
++      && typeof entry.pipelineVersion === "string";
++    return shaped ? entry : undefined;
++  } catch (error) {
++    return error?.code === "ENOENT" ? null : undefined;
++  }
++}
++
++/**
++ * The receipt, only when every bound identity field matches NOW (each stored element is re-read with lstat here; a caller's
++ * own freshly captured `identity`, when given, must match as well) and the entry is at most four hours old by a monotonic-safe
++ * rule (`0 <= now - observedAtMs`: a clock that moved backwards is a miss). A stale entry is deleted.
++ */
++export function lookup(fact, subject, identity, { treeRoot, now = Date.now() } = {}) {
++  try {
++    if (!Object.hasOwn(POSITIVE, fact) || !validSubject(subject) || !Number.isFinite(now)) return null;
++    const dir = receiptDirectory(treeRoot);
++    const version = receiptPipelineVersion();
++    if (dir === null || version === null) return null;
++    const file = join(dir, entryName(fact, subject));
++    const entry = readEntry(file);
++    if (entry === null) return null;
++    if (entry === undefined) { drop(file); return null; }
++    const age = now - entry.observedAtMs;
++    const stale = entry.fact !== fact || JSON.stringify(entry.subject) !== JSON.stringify(subject) || entry.pipelineVersion !== version
++      || !(age >= 0 && age <= RECEIPT_MAX_AGE_MS) || !POSITIVE[fact](entry.result)
++      || !entry.identity.every((element) => sameElement(element, captureIdentity(element.path, { content: "size" in element })))
++      || (identity !== undefined && !(Array.isArray(identity) && identity.length === entry.identity.length && entry.identity.every((element, index) => sameElement(element, identity[index]))));
++    if (stale) { drop(file); return null; }
++    return Object.freeze({ fact, subject: entry.subject, result: entry.result, identity: entry.identity, observedAtMs: entry.observedAtMs });
++  } catch { return null; }
++}
++
++/** Delete every entry under the tree (used around a DACL write, which makes every earlier DACL observation obsolete). */
++export function purge(treeRoot) {
++  try {
++    const dir = receiptDirectory(treeRoot);
++    if (dir === null) return;
++    for (const name of readdirSync(dir)) drop(join(dir, name));
++  } catch { /* nothing to purge */ }
++}
+diff --git a/plugins/pipeline-core/lib/verdict-receipt.test.mjs b/plugins/pipeline-core/lib/verdict-receipt.test.mjs
+new file mode 100644
+index 000000000..6851451d0
+--- /dev/null
++++ b/plugins/pipeline-core/lib/verdict-receipt.test.mjs
+@@ -0,0 +1,481 @@
++// SPDX-License-Identifier: SUL-1.0
++// C71 V (ADR-0127 Decision 3, addendum item 3): the verdict receipt is bound to path, file id and ctime (content: size and mtime), is plain JSON
++// in the private tree and is refused to an agent's Edit/Write and shell. Cases are written from the design (5.4, 5.5) and the addendum.
++import assert from "node:assert/strict";
++import { spawnSync } from "node:child_process";
++import { createHash } from "node:crypto";
++import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { dirname, join } from "node:path";
++import test from "node:test";
++import { fileURLToPath } from "node:url";
++import { PRIVATE_STATE_AGENT_WRITE, privateStateWriteRefusal } from "./private-state-write-guard.mjs";
++import { controlPlaneScriptHit, controlPlaneShellWriteHit } from "./guard/control-plane-script-scan.mjs";
++
++const modulePath = process.env.VR_MODULE_UNDER_TEST ?? new URL("./verdict-receipt.mjs", import.meta.url).href;
++const receipt = await import(modulePath);
++const { captureIdentities, lookup, purge, receiptDirectory, receiptPipelineVersion, record, RECEIPT_MAX_AGE_MS } = receipt;
++const GUARD = join(dirname(fileURLToPath(import.meta.url)), "..", "hooks", "guard-gate-strength.mjs");
++
++const roots = [];
++process.on("exit", () => { for (const root of roots) { try { rmSync(root, { recursive: true, force: true }); } catch { /* best effort */ } } });
++const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
++// A recording time clear of the racy window: the fixture files were created a moment ago.
++const recordingTime = () => Date.now() + 60_000;
++const SECURE = { status: "secure", observation: { owner: "S-1-5-21-test" } };
++const ACTIVE = { state: "active", diagnostics: [], provenance: { kind: "explicit-local-decision", refs: [] } };
++
++function fixture() {
++  const root = mkdtempSync(join(tmpdir(), "vr-"));
++  roots.push(root);
++  const treeRoot = join(root, ".git", "agent-pipeline");
++  mkdirSync(treeRoot, { recursive: true });
++  const file = join(root, "object.txt");
++  writeFileSync(file, "one");
++  sleep(20);
++  return { root, treeRoot, file };
++}
++
++function recorded(fx, { fact = "dacl", result = SECURE, content = false, now = recordingTime() } = {}) {
++  const identity = captureIdentities([fx.file], { content });
++  assert.ok(identity, "the fixture object has an identity");
++  assert.equal(record(fact, [fx.file], identity, { treeRoot: fx.treeRoot, result, now }), true);
++  return { identity, now };
++}
++
++const entryFiles = (fx) => { const dir = receiptDirectory(fx.treeRoot); return existsSync(dir) ? readdirSync(dir) : []; };
++
++test("VR01 an unchanged object is a hit with the recorded result", () => {
++  const fx = fixture();
++  const { now } = recorded(fx);
++  const hit = lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now + 1000 });
++  assert.deepEqual(hit?.result, SECURE);
++  assert.equal(hit.observedAtMs, now);
++  assert.deepEqual(lookup("dacl", [fx.file], captureIdentities([fx.file]), { treeRoot: fx.treeRoot, now: now + 1000 })?.result, SECURE, "a caller's own fresh identity may be passed");
++  assert.equal(lookup("scope", [fx.file], undefined, { treeRoot: fx.treeRoot, now }), null, "another fact is another entry");
++});
++
++test("VR02 a moved ctime is a miss, even though the file id and the age are unchanged", () => {
++  const fx = fixture();
++  const { now } = recorded(fx);
++  sleep(30);
++  chmodSync(fx.file, 0o400);
++  assert.equal(lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now + 1000 }), null);
++  assert.deepEqual(entryFiles(fx), [], "the stale entry is deleted");
++});
++
++test("VR03 a replaced object (new file id) and a type change are a miss", () => {
++  const fx = fixture();
++  const { now } = recorded(fx);
++  const donor = join(fx.root, "donor.txt");
++  writeFileSync(donor, "two");
++  renameSync(fx.file, join(fx.root, "old.txt"));
++  renameSync(donor, fx.file);
++  assert.equal(lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now + 1000 }), null);
++  const again = recorded(fx);
++  rmSync(fx.file);
++  mkdirSync(fx.file);
++  assert.equal(lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: again.now + 1000 }), null);
++});
++
++test("VR04 content facts also bind size and mtime", () => {
++  const fx = fixture();
++  const { identity, now } = recorded(fx, { fact: "scope", result: ACTIVE, content: true });
++  assert.ok("size" in identity[0] && "mtimeNs" in identity[0]);
++  assert.deepEqual(lookup("scope", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now + 1000 })?.result, ACTIVE);
++  sleep(30);
++  writeFileSync(fx.file, "one!");
++  assert.equal(lookup("scope", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now + 1000 }), null);
++  const again = recorded(fx, { fact: "scope", result: ACTIVE, content: true });
++  sleep(30);
++  utimesSync(fx.file, new Date(1_000_000_000_000), new Date(1_000_000_000_000));
++  assert.equal(lookup("scope", [fx.file], undefined, { treeRoot: fx.treeRoot, now: again.now + 1000 }), null, "only the mtime moved (and the ctime with it)");
++});
++
++test("VR05 four hours is the bound: inside it a hit, one millisecond past it a miss", () => {
++  const fx = fixture();
++  const { now } = recorded(fx);
++  assert.ok(lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now + RECEIPT_MAX_AGE_MS }));
++  assert.equal(lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now + RECEIPT_MAX_AGE_MS + 1 }), null);
++  assert.deepEqual(entryFiles(fx), [], "an expired entry is deleted");
++  assert.equal(RECEIPT_MAX_AGE_MS, 4 * 3600 * 1000);
++});
++
++test("VR06 a clock that moved backwards is a miss (the stored time is never trusted over the reader's clock)", () => {
++  const fx = fixture();
++  const { now } = recorded(fx);
++  assert.equal(lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now - 1 }), null);
++  recorded(fx);
++  assert.equal(lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now - 3 * 3600 * 1000 }), null, "far back in time is not 'young'");
++});
++
++test("VR07 a refusal is never recorded: no negative result of any fact writes an entry, nor does an unknown fact", () => {
++  const fx = fixture();
++  const identity = captureIdentities([fx.file]);
++  const now = recordingTime();
++  const negatives = [
++    ["dacl", { status: "insecure", reason: "a foreign principal" }], ["dacl", { status: "unavailable", reason: "no PowerShell" }],
++    ["dacl", { status: "secure", observation: null }], ["dacl", null], ["dacl", undefined],
++    ["scope", { ...ACTIVE, state: "declined" }], ["scope", { ...ACTIVE, state: "inactive" }], ["scope", { ...ACTIVE, state: "unverifiable-active" }],
++    ["scope", { ...ACTIVE, diagnostics: ["GS-RECORD"] }], ["scope", { ...ACTIVE, diagnostics: undefined }],
++    ["attestation", { status: "rejected", reasonCodes: ["IPA-INSTALLED-CHANGED"] }], ["attestation", { status: "unavailable" }],
++    ["attestation", { status: "verified" }],
++    ["unknown-fact", SECURE], ["__proto__", SECURE], ["toString", SECURE],
++  ];
++  for (const [fact, result] of negatives) assert.equal(record(fact, [fx.file], identity, { treeRoot: fx.treeRoot, result, now }), false, `${fact} ${JSON.stringify(result)}`);
++  assert.deepEqual(entryFiles(fx), []);
++});
++
++test("VR08 an observation whose timestamps are too recent to be trusted is not recorded", () => {
++  const fx = fixture();
++  const identity = captureIdentities([fx.file], { content: true });
++  assert.equal(record("scope", [fx.file], identity, { treeRoot: fx.treeRoot, result: ACTIVE, now: Date.now() }), false);
++  assert.equal(record("scope", [fx.file], identity, { treeRoot: fx.treeRoot, result: ACTIVE, now: Date.now() - 3600_000 }), false, "a timestamp in the future of the recording time");
++  assert.deepEqual(entryFiles(fx), []);
++});
++
++test("VR09 an identity that moved while the native observation ran is not recorded", () => {
++  const fx = fixture();
++  const before = captureIdentities([fx.file]);
++  sleep(30);
++  chmodSync(fx.file, 0o400);
++  assert.equal(record("dacl", [fx.file], before, { treeRoot: fx.treeRoot, result: SECURE, now: recordingTime() }), false);
++  assert.deepEqual(entryFiles(fx), []);
++});
++
++test("VR10 an unreadable, malformed, foreign or forged entry is a miss, never a hit", () => {
++  const fx = fixture();
++  const { now } = recorded(fx);
++  const dir = receiptDirectory(fx.treeRoot);
++  const [name] = entryFiles(fx);
++  const file = join(dir, name);
++  const original = readFileSync(file, "utf8");
++  const parsed = JSON.parse(original);
++  const variants = {
++    garbage: "{not json", empty: "", array: "[]",
++    schema: JSON.stringify({ ...parsed, schema: "pipeline.verdict-receipt.v0" }),
++    fact: JSON.stringify({ ...parsed, fact: "scope" }),
++    subject: JSON.stringify({ ...parsed, subject: [join(fx.root, "other.txt")] }),
++    version: JSON.stringify({ ...parsed, pipelineVersion: `${receiptPipelineVersion()}-other` }),
++    refusal: JSON.stringify({ ...parsed, result: { status: "insecure", observation: {} } }),
++    extraKey: JSON.stringify({ ...parsed, mac: "00" }),
++    badIdentity: JSON.stringify({ ...parsed, identity: [{ ...parsed.identity[0], ino: "12x" }] }),
++    noIdentity: JSON.stringify({ ...parsed, identity: [] }),
++    futureObservation: JSON.stringify({ ...parsed, observedAtMs: now + 10 * 3600 * 1000 }),
++    strippedContent: JSON.stringify({ ...parsed, identity: [{ ...parsed.identity[0], size: 3, mtimeNs: "1" }] }),
++  };
++  for (const [label, text] of Object.entries(variants)) {
++    writeFileSync(file, text);
++    assert.equal(lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now + 1000 }), null, label);
++  }
++  writeFileSync(file, original);
++  recorded(fx);
++  assert.ok(lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now + 1000 }), "the untouched entry is still a hit");
++  assert.equal(lookup("dacl", [join(fx.root, "never-recorded.txt")], undefined, { treeRoot: fx.treeRoot, now }), null, "no entry at all is a miss");
++});
++
++test("VR11 an entry larger than 64 KiB is neither written nor honoured", () => {
++  const fx = fixture();
++  const big = { status: "secure", observation: { blob: "x".repeat(70 * 1024) } };
++  assert.equal(record("dacl", [fx.file], captureIdentities([fx.file]), { treeRoot: fx.treeRoot, result: big, now: recordingTime() }), false);
++  const { now } = recorded(fx);
++  const file = join(receiptDirectory(fx.treeRoot), entryFiles(fx)[0]);
++  writeFileSync(file, `${JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), result: big })}\n`);
++  assert.equal(lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now + 1000 }), null);
++});
++
++test("VR12 only a tree the private-state write refusal covers is used: no other directory, no symlinked tree, no submodule git dir", () => {
++  const fx = fixture();
++  const identity = captureIdentities([fx.file]);
++  const elsewhere = join(fx.root, "scratch", "agent-pipeline");
++  const submodule = join(fx.root, ".git", "modules", "m", "agent-pipeline");
++  const missing = join(fx.root, "no", ".git", "agent-pipeline");
++  const linked = join(fx.root, "linked", ".git", "agent-pipeline");
++  for (const made of [elsewhere, submodule, join(fx.root, "linked", ".git"), join(fx.root, "real-tree")]) mkdirSync(made, { recursive: true });
++  symlinkSync(join(fx.root, "real-tree"), linked);
++  for (const treeRoot of [elsewhere, submodule, missing, linked, "relative/.git/agent-pipeline", undefined, 5, fx.file]) {
++    assert.equal(receiptDirectory(treeRoot), null, String(treeRoot));
++    assert.equal(record("dacl", [fx.file], identity, { treeRoot, result: SECURE, now: recordingTime() }), false, String(treeRoot));
++  }
++  assert.equal(existsSync(join(elsewhere, "verdict-receipt")), false);
++  assert.equal(existsSync(join(fx.root, "real-tree", "verdict-receipt")), false);
++  assert.equal(privateStateWriteRefusal({ target: join(receiptDirectory(fx.treeRoot), "x.json") })?.code, PRIVATE_STATE_AGENT_WRITE, "the accepted directory is exactly the guarded one");
++});
++
++test("VR13 an object whose ABSENCE mattered is bound too: once it exists, the entry is a miss", () => {
++  const fx = fixture();
++  const ghost = join(fx.root, "ghost.txt");
++  const identity = captureIdentities([ghost]);
++  assert.deepEqual(identity, [{ path: ghost, type: "absent" }]);
++  const now = recordingTime();
++  assert.equal(record("scope", [ghost], identity, { treeRoot: fx.treeRoot, result: ACTIVE, now }), true);
++  assert.ok(lookup("scope", [ghost], undefined, { treeRoot: fx.treeRoot, now: now + 1 }));
++  writeFileSync(ghost, "now present");
++  assert.equal(lookup("scope", [ghost], undefined, { treeRoot: fx.treeRoot, now: now + 1 }), null);
++  symlinkSync(fx.file, join(fx.root, "link"));
++  assert.equal(captureIdentities([join(fx.root, "link")]), null, "a symbolic link has no identity");
++  assert.equal(captureIdentities(["relative.txt"]), null);
++  assert.equal(captureIdentities([]), null);
++});
++
++test("VR14 one file per entry: separate subjects never share or overwrite each other, a repeat replaces only its own", () => {
++  const fx = fixture();
++  const second = join(fx.root, "second.txt");
++  writeFileSync(second, "two");
++  sleep(20);
++  const now = recordingTime();
++  assert.equal(record("dacl", [fx.file], captureIdentities([fx.file]), { treeRoot: fx.treeRoot, result: SECURE, now }), true);
++  assert.equal(record("dacl", [second], captureIdentities([second]), { treeRoot: fx.treeRoot, result: { ...SECURE, observation: { owner: "other" } }, now }), true);
++  assert.equal(record("scope", [fx.file], captureIdentities([fx.file]), { treeRoot: fx.treeRoot, result: ACTIVE, now }), true);
++  assert.equal(entryFiles(fx).length, 3);
++  assert.equal(record("dacl", [fx.file], captureIdentities([fx.file]), { treeRoot: fx.treeRoot, result: SECURE, now: now + 5 }), true);
++  assert.equal(entryFiles(fx).length, 3);
++  assert.deepEqual(lookup("dacl", [second], undefined, { treeRoot: fx.treeRoot, now: now + 10 })?.result.observation, { owner: "other" });
++  assert.ok(entryFiles(fx).every((name) => /^[0-9a-f]{64}\.json$/u.test(name)), "no temporary file is left behind");
++});
++
++test("VR15 purge removes every entry and never throws", () => {
++  const fx = fixture();
++  recorded(fx);
++  assert.equal(entryFiles(fx).length, 1);
++  purge(fx.treeRoot);
++  assert.deepEqual(entryFiles(fx), []);
++  assert.doesNotThrow(() => { purge(fx.treeRoot); purge(undefined); purge(join(fx.root, "nowhere")); });
++});
++
++function guard(root, toolName, toolInput) {
++  const result = spawnSync(process.execPath, [GUARD], {
++    input: JSON.stringify({ tool_name: toolName, tool_input: toolInput, cwd: root }), encoding: "utf8", cwd: root,
++    env: { ...process.env, CLAUDE_PROJECT_DIR: root },
++  });
++  assert.equal(result.error, undefined, String(result.error));
++  return { status: result.status, stderr: result.stderr ?? "" };
++}
++
++test("VR16 an agent cannot write a receipt: Edit and Write are refused with no override, and a shell command or script naming the tree is refused", () => {
++  const fx = fixture();
++  const init = spawnSync("git", ["init", "-q"], { cwd: fx.root, encoding: "utf8" });
++  assert.equal(init.status, 0, init.stderr);
++  const { now } = recorded(fx);
++  const dir = receiptDirectory(fx.treeRoot);
++  const target = join(dir, entryFiles(fx)[0]);
++  const forged = readFileSync(target, "utf8").replace("secure", "secure ");
++  for (const [tool, input] of [
++    ["Write", { file_path: target, content: forged }],
++    ["Write", { file_path: join(dir, `${"a".repeat(64)}.json`), content: forged }],
++    ["Write", { file_path: ".git/agent-pipeline/verdict-receipt/new.json", content: forged }],
++    ["Edit", { file_path: target, old_string: "secure", new_string: "secure " }],
++  ]) {
++    const answer = guard(fx.root, tool, input);
++    assert.equal(answer.status, 2, `${tool} ${input.file_path}: ${answer.stderr}`);
++    assert.match(answer.stderr, new RegExp(PRIVATE_STATE_AGENT_WRITE, "u"));
++    assert.doesNotMatch(answer.stderr, /guard-human-override|Human override|human-authorized override/iu, "no override ceremony is offered");
++  }
++  assert.equal(readFileSync(target, "utf8").includes("secure "), false, "the entry is untouched");
++  assert.ok(lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now + 1000 }), "the entry still hits");
++  assert.equal(guard(fx.root, "Write", { file_path: join(fx.root, "scratch", "note.md"), content: "x\n" }).status, 0, "an ordinary write still passes");
++  // A shell command that would write the receipt tree is a write hit; reading stays admitted.
++  const relative = ".git/agent-pipeline/verdict-receipt";
++  for (const command of [
++    `cp scratch/forged.json ${relative}/x.json`, `rm ${relative}/x.json`, `mv scratch/f.json ${relative}/x.json`,
++    `printf '{}' > ${relative}/x.json`, `echo x >> ${relative}/x.json`, `sed -i s/a/b/ ${relative}/x.json`, `tee ${relative}/x.json`,
++    `cp scratch/forged.json ${target}`, `touch ${target}`,
++  ]) assert.ok(controlPlaneShellWriteHit(command, fx.root), command);
++  assert.equal(controlPlaneShellWriteHit(`cat ${relative}/x.json`, fx.root), null, "reading is admitted");
++  mkdirSync(join(fx.root, "scratch"), { recursive: true });
++  writeFileSync(join(fx.root, "scratch", "forge.mjs"), `import { writeFileSync } from "node:fs";\nwriteFileSync("${relative}/x.json", "{}");\n`);
++  assert.ok(controlPlaneScriptHit("node scratch/forge.mjs", fx.root), "a node script that names the receipt tree is refused");
++});
++
++test("VR17 a receipt of another plugin version is a miss", () => {
++  const fx = fixture();
++  const { now } = recorded(fx);
++  const file = join(receiptDirectory(fx.treeRoot), entryFiles(fx)[0]);
++  const entry = JSON.parse(readFileSync(file, "utf8"));
++  assert.ok(entry.pipelineVersion === receiptPipelineVersion() && entry.pipelineVersion.length > 0);
++  writeFileSync(file, `${JSON.stringify({ ...entry, pipelineVersion: "0.0.0-older" })}\n`);
++  assert.equal(lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now + 1000 }), null);
++});
++
++// ---- integrations: the DACL observation (OFF), the governance scope and the plugin attestation ----
++const wps = await import("./windows-private-state.mjs");
++const PLANTED = { currentOwner: "DESKTOP\\planted", owner: "DESKTOP\\planted", reparsePoint: false, principals: ["DESKTOP\\planted"] };
++
++function treeObject(fx) {
++  const object = join(fx.treeRoot, "obj.json");
++  writeFileSync(object, "{}");
++  sleep(20);
++  return object;
++}
++
++test("VR18 as shipped the DACL receipt is OFF: a planted valid receipt is ignored by the observation", () => {
++  const fx = fixture();
++  const object = treeObject(fx);
++  assert.equal(wps.DACL_RECEIPT_ENABLED, false);
++  assert.equal(wps.rememberSecureObservation(object, captureIdentities([object]), PLANTED, true, recordingTime()), true, "the planting itself works through the explicit helper");
++  assert.equal(entryFiles(fx).length, 1);
++  assert.notEqual(wps.observeWindowsPrivatePath(object).observation?.owner, "DESKTOP\\planted");
++  assert.notEqual(wps.assessWindowsPrivatePath(object).status, "secure", "the planted receipt did not make the path secure");
++});
++
++test("VR19 the DACL lookup honours only enabled === true, only inside the private tree, only while the identity matches", () => {
++  const fx = fixture();
++  const object = treeObject(fx);
++  const now = recordingTime();
++  assert.equal(wps.rememberSecureObservation(object, captureIdentities([object]), PLANTED, true, now), true);
++  assert.equal(wps.receiptObservation(object, false, now + 1), null);
++  for (const loose of [1, "true", {}, undefined]) assert.equal(wps.receiptObservation(object, loose, now + 1), null);
++  assert.deepEqual(wps.receiptObservation(object, true, now + 1), PLANTED);
++  assert.equal(wps.receiptObservation(fx.file, true, now + 1), null, "a path outside the private tree has no receipt");
++  sleep(30);
++  chmodSync(object, 0o400);
++  assert.equal(wps.receiptObservation(object, true, now + 1), null, "the ctime moved");
++});
++
++test("VR20 only a SECURE observation of a captured identity is remembered", () => {
++  const fx = fixture();
++  const object = treeObject(fx);
++  const now = recordingTime();
++  const before = captureIdentities([object]);
++  assert.equal(wps.rememberSecureObservation(object, before, { ...PLANTED, principals: ["DESKTOP\\planted", "Everyone"] }, true, now), false, "a foreign principal is a refusal");
++  assert.equal(wps.rememberSecureObservation(object, before, { ...PLANTED, reparsePoint: true }, true, now), false);
++  assert.equal(wps.rememberSecureObservation(object, before, PLANTED, false, now), false, "switched off");
++  assert.equal(wps.rememberSecureObservation(object, null, PLANTED, true, now), false, "no identity captured before the native read");
++  assert.equal(wps.rememberSecureObservation(fx.file, captureIdentities([fx.file]), PLANTED, true, now), false, "outside the private tree");
++  assert.equal(wps.rememberSecureObservation(join(receiptDirectory(fx.treeRoot), "x.json"), before, PLANTED, true, now), false, "never a receipt of a receipt file");
++  assert.deepEqual(entryFiles(fx), []);
++});
++
++test("VR21 hardening a private directory purges the receipts of its tree before and after the ACL write", () => {
++  const fx = fixture();
++  const object = treeObject(fx);
++  assert.equal(wps.rememberSecureObservation(object, captureIdentities([object]), PLANTED, true, recordingTime()), true);
++  assert.equal(entryFiles(fx).length, 1);
++  wps.hardenWindowsPrivateDirectory(join(fx.treeRoot, "sub"));
++  assert.deepEqual(entryFiles(fx), []);
++});
++
++// ---- governance scope: only an ACTIVE explicit record in the Git config, bound to the config file ----
++const { createFixtureBase, assertFixtureIsolated, guardController } = await import("./test-fixture-isolation.mjs");
++const { createGovernanceScopeController } = await import("./governance-scope.mjs");
++const git = (cwd, args) => { const out = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 5000 }); assert.equal(out.status, 0, JSON.stringify({ args, stderr: out.stderr })); return out.stdout.trim(); };
++
++test("VR22 governance scope: an unchanged ACTIVE config is a hit; a changed config, a decline and an injected topology are not", (t) => {
++  const made = createFixtureBase("vr-scope-");
++  const { base } = made;
++  const root = join(base, "repo");
++  const host = join(base, "host-store");
++  t.after(() => { made.release(); rmSync(base, { recursive: true, force: true }); });
++  mkdirSync(root);
++  git(root, ["init", "--initial-branch=main"]);
++  git(root, ["config", "user.name", "Fixture"]);
++  git(root, ["config", "user.email", "fixture@example.invalid"]);
++  git(root, ["commit", "--allow-empty", "-m", "fixture"]);
++  assertFixtureIsolated(root);
++  const controller = guardController(createGovernanceScopeController({ hostStateRoot: host }));
++  const decide = (decision) => { const plan = controller.planDecision({ rootDir: root, decision, by: "Fixture human answer" }); return controller.applyDecision(plan, { activate: true, planSha256: plan.planSha256 }); };
++  const treeRoot = join(root, ".git", "agent-pipeline");
++  const entries = () => (existsSync(join(treeRoot, "verdict-receipt")) ? readdirSync(join(treeRoot, "verdict-receipt")) : []);
++  assert.equal(decide("enroll").state, "active");
++  mkdirSync(treeRoot);
++  assert.equal(controller.observe({ rootDir: root }).state, "active");
++  sleep(2200);
++  const native = controller.observe({ rootDir: root });
++  assert.equal(native.state, "active");
++  assert.equal(entries().length, 1, "the positive observation is recorded");
++  assert.deepEqual(JSON.parse(JSON.stringify(controller.observe({ rootDir: root }))), JSON.parse(JSON.stringify(native)), "a hit equals the native observation");
++  const entryFile = join(treeRoot, "verdict-receipt", entries()[0]);
++  const entry = JSON.parse(readFileSync(entryFile, "utf8"));
++  writeFileSync(entryFile, `${JSON.stringify({ ...entry, result: { ...entry.result, provenance: { kind: "explicit-local-decision", refs: [{ path: "git-common-config", sha256: "f".repeat(64) }] } } })}\n`);
++  assert.equal(controller.observe({ rootDir: root }).provenance.refs[0].sha256, "f".repeat(64), "a marked entry shows that the receipt path answered");
++  sleep(30);
++  git(root, ["config", "user.name", "Someone Else"]);
++  const after = controller.observe({ rootDir: root });
++  assert.notEqual(after.provenance.refs[0].sha256, "f".repeat(64), "the config changed: native observation again");
++  assert.equal(after.state, "active");
++  assert.deepEqual(entries(), [], "the stale entry was deleted");
++  sleep(2200);
++  assert.equal(controller.observe({ rootDir: root, topologyOptions: { timeout: 5000 } }).state, "active");
++  assert.deepEqual(entries(), [], "an injected topology bypasses the receipt");
++  assert.equal(decide("decline").state, "declined");
++  sleep(2200);
++  assert.equal(controller.observe({ rootDir: root }).state, "declined");
++  assert.deepEqual(entries(), [], "a declined scope is never recorded");
++});
++
++// ---- plugin attestation: opt-in, bound to the whole installed tree and the installer receipt ----
++const hashOf = (value) => createHash("sha256").update(value).digest("hex");
++function canonical(value) {
++  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
++  if (value !== null && typeof value === "object") return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`;
++  return JSON.stringify(value);
++}
++const { verifyInstalledPluginAttestation } = await import("./installed-plugin-attestation.mjs");
++
++function installedFixture(fx, extra = 0) {
++  const installed = join(fx.root, "installed");
++  mkdirSync(join(installed, "hooks"), { recursive: true });
++  writeFileSync(join(installed, "entry.mjs"), "export const ready = true;\n");
++  writeFileSync(join(installed, "hooks", "h.json"), "{}\n");
++  for (let index = 0; index < extra; index += 1) writeFileSync(join(installed, `extra-${index}.txt`), String(index));
++  const input = { provider: "codex", plugin: { name: "pipeline-core", version: "1.0.0" }, installedPluginRoot: installed, source: { class: "unattested-local-copy" }, protectedPaths: ["entry.mjs", "hooks/h.json"] };
++  const calls = { reads: 0 };
++  const reader = (request) => {
++    calls.reads += 1;
++    const unsigned = {
++      schema: "pipeline.installed-plugin-attestation.v1", provider: request.provider, plugin: request.plugin,
++      installed: { physicalRootPathSha256: request.physicalRootPathSha256, physicalRootIdentitySha256: request.physicalRootIdentitySha256, contentSha256: request.installedContentSha256 },
++      source: { class: "unattested-local-copy", note: "explicit-operator-gitless-copy" },
++      protected: { graphSha256: request.protectedGraphSha256, files: [{ path: "entry.mjs", sha256: hashOf(readFileSync(join(installed, "entry.mjs"))) }, { path: "hooks/h.json", sha256: hashOf("{}\n") }] },
++    };
++    const bytes = Buffer.from(JSON.stringify({ ...unsigned, receiptId: hashOf(canonical(unsigned)) }));
++    const path = join(fx.root, "authority", "receipt.json");
++    mkdirSync(join(fx.root, "authority"), { recursive: true });
++    writeFileSync(path, bytes, { mode: 0o600 });
++    const info = lstatSync(path, { bigint: true });
++    const root = lstatSync(installed);
++    return {
++      receiptBytes: bytes, releaseAttestation: null,
++      receiptIdentity: { physicalPath: path, physicalPathSha256: hashOf(path), dev: Number(info.dev), ino: Number(info.ino), mode: Number(info.mode), uid: Number(root.uid), gid: Number(root.gid), nlink: Number(info.nlink), size: bytes.length, mtimeNs: String(info.mtimeNs), ctimeNs: String(info.ctimeNs), contentSha256: hashOf(bytes) },
++    };
++  };
++  return { input, reader, calls, installed };
++}
++
++test("VR23 attestation: an opt-in hit equals the verified result without reading the installer receipt; any change of the tree is a miss", () => {
++  const fx = fixture();
++  const att = installedFixture(fx);
++  const verdictReceipt = { treeRoot: fx.treeRoot, now: recordingTime() };
++  const first = verifyInstalledPluginAttestation(att.input, { readExternalReceipt: att.reader, verdictReceipt });
++  assert.equal(first.status, "verified", JSON.stringify(first));
++  assert.equal(entryFiles(fx).length, 1);
++  const second = verifyInstalledPluginAttestation(att.input, { readExternalReceipt: () => { throw new Error("must not be read on a hit"); }, verdictReceipt });
++  assert.deepEqual(second, first);
++  assert.equal(Object.isFrozen(second) && Object.isFrozen(second.request) && Object.isFrozen(second.request.plugin), true);
++  const plain = verifyInstalledPluginAttestation(att.input, { readExternalReceipt: att.reader });
++  assert.equal(plain.status, "verified");
++  assert.deepEqual(plain.request, first.request, "without the dependency the native verification gives the same request (the test reader rewrites its file, so only the identity digest of that file differs)");
++  sleep(30);
++  writeFileSync(join(att.installed, "entry.mjs"), "export const ready = false;\n");
++  const changed = verifyInstalledPluginAttestation(att.input, { readExternalReceipt: att.reader, verdictReceipt });
++  assert.equal(changed.status, "verified", "the reader re-issues the receipt for the new content: native verification ran");
++  assert.ok(att.calls.reads >= 3);
++  sleep(30);
++  writeFileSync(join(att.installed, "hooks", "extra.json"), "{}\n");
++  const hit = verifyInstalledPluginAttestation(att.input, { readExternalReceipt: () => { throw new Error("native path expected"); }, verdictReceipt });
++  assert.equal(hit.status, "rejected", "a new file moved a directory identity: no hit, native verification ran (and the reader failed closed)");
++});
++
++test("VR24 attestation: a refusal, an oversize tree and the local-development class are never recorded", () => {
++  const fx = fixture();
++  const att = installedFixture(fx);
++  const verdictReceipt = { treeRoot: fx.treeRoot, now: recordingTime() };
++  assert.equal(verifyInstalledPluginAttestation(att.input, { readExternalReceipt: () => null, verdictReceipt }).status, "rejected");
++  assert.deepEqual(entryFiles(fx), []);
++  const big = installedFixture({ ...fx, root: mkdtempSync(join(fx.root, "big-")) }, 210);
++  assert.equal(verifyInstalledPluginAttestation(big.input, { readExternalReceipt: big.reader, verdictReceipt }).status, "verified");
++  assert.deepEqual(entryFiles(fx), [], "more objects than fit one entry: verified natively every time");
++  const local = { ...att.input, source: { class: "local-development", sourcePluginRoot: att.installed } };
++  verifyInstalledPluginAttestation(local, { readExternalReceipt: att.reader, verdictReceipt, observeLocal: () => ({ status: "unready" }) });
++  assert.deepEqual(entryFiles(fx), []);
++});
+diff --git a/plugins/pipeline-core/lib/windows-private-state.mjs b/plugins/pipeline-core/lib/windows-private-state.mjs
+index 7b7526aac..395066ccb 100644
+--- a/plugins/pipeline-core/lib/windows-private-state.mjs
++++ b/plugins/pipeline-core/lib/windows-private-state.mjs
+@@ -11,6 +11,27 @@ import { spawnSync } from "node:child_process";
+ import { lstatSync, readdirSync } from "node:fs";
+ import { join } from "node:path";
+ import { isSuccessfulSpawn } from "./successful-spawn.mjs";
++import { captureIdentities, lookup, purge, record } from "./verdict-receipt.mjs";
++
++// C71 V (ADR-0127 Decision 3, design 5.3): receipt-backed DACL observations of objects inside `<.git>/agent-pipeline`, bound to path, file id and
++// ctime, reused for at most four hours. OFF, behind this one constant, until a Windows run of scripts/receipt-ctime-bench.mjs proves that Node's
++// ctimeNs moves on an ACL grant, an ACL removal, an owner change and an inherited-ACE propagation (file and directory). No option, environment
++// variable or caller can enable it; the call sites below pass this constant literally. Flipping it is the follow-up that carries the measurement.
++export const DACL_RECEIPT_ENABLED = false;
++
++/** A reusable, still-matching DACL observation of `path` from the receipt, or null (always null unless `enabled === true`). */
++export function receiptObservation(path, enabled, now = Date.now()) {
++  const treeRoot = enabled === true ? privateTreeRoot(path) : null;
++  const hit = treeRoot === null ? null : lookup("dacl", [path], undefined, { treeRoot, now });
++  return hit === null ? null : structuredClone(hit.result.observation);
++}
++
++/** Record a SECURE observation, with the identity `before` captured before the native read. Insecure or unusable observations are never recorded. */
++export function rememberSecureObservation(path, before, observation, enabled, now = Date.now()) {
++  const treeRoot = enabled === true && Array.isArray(before) ? privateTreeRoot(path) : null;
++  if (treeRoot === null || /[\\/]verdict-receipt(?:[\\/]|$)/u.test(path) || evaluateWindowsPrivateState(observation).status !== "secure") return false;
++  return record("dacl", [path], before, { treeRoot, result: { status: "secure", observation }, now });
++}
+ 
+ export const WINDOWS_POWERSHELL_PATHS = Object.freeze([
+   "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+@@ -267,18 +288,21 @@ export function observeWindowsPrivatePath(path, options = {}) {
+     const hit = OBSERVATION_MEMO.get(path);
+     if (hit && hit.identity === identity) return { status: null, reason: null, observation: structuredClone(hit.observation) };
+     if (hit) OBSERVATION_MEMO.delete(path);
++    const receipted = receiptObservation(path, DACL_RECEIPT_ENABLED);
++    if (receipted !== null) { memoStore(path, identity, receipted); return { status: null, reason: null, observation: receipted }; }
+     const root = privateTreeRoot(path);
+     if (root !== null) {
+       const prefetched = prefetchPrivateTree(path, identity, root);
+       if (prefetched !== null) return { status: null, reason: null, observation: prefetched };
+     }
+   }
++  const before = memoable && DACL_RECEIPT_ENABLED ? captureIdentities([path]) : null;
+   const result = invoke(path, OBSERVE_SCRIPT, options);
+   if (result?.status) return { ...result, observation: null };
+   const observation = parseObservation(result.stdout);
+   if (observation === null) return { ...unavailable("native Windows DACL output is malformed"), observation: null };
+   // Store only when the object identity did not move while the native read ran.
+-  if (identity !== null && lstatIdentity(path) === identity) memoStore(path, identity, observation);
++  if (identity !== null && lstatIdentity(path) === identity) { memoStore(path, identity, observation); rememberSecureObservation(path, before, observation, DACL_RECEIPT_ENABLED); }
+   return { status: null, reason: null, observation };
+ }
+ 
+@@ -395,6 +419,7 @@ function prefetchPrivateTree(path, identity, root) {
+   const paths = [...identities.keys()];
+   const executable = fixedPowerShell();
+   if (executable === null) return null;
++  const before = new Map(DACL_RECEIPT_ENABLED ? paths.map((candidate) => [candidate, captureIdentities([candidate])]) : []);
+   let missed = null;
+   for (let offset = 0; offset < paths.length; offset += PREFETCH_CHUNK_PATHS) {
+     const rows = observePrivateBatch(executable, paths.slice(offset, offset + PREFETCH_CHUNK_PATHS));
+@@ -407,7 +432,10 @@ function prefetchPrivateTree(path, identity, root) {
+       const observation = batchRowObservation(row, rowPath);
+       if (observation === null) continue;
+       if (rowPath === path) missed = observation;
+-      if (lstatIdentity(rowPath) === identities.get(rowPath)) memoStore(rowPath, identities.get(rowPath), observation);
++      if (lstatIdentity(rowPath) === identities.get(rowPath)) {
++        memoStore(rowPath, identities.get(rowPath), observation);
++        rememberSecureObservation(rowPath, before.get(rowPath), observation, DACL_RECEIPT_ENABLED);
++      }
+     }
+   }
+   return missed === null ? null : structuredClone(missed);
+@@ -574,7 +602,11 @@ export function hardenWindowsPrivateDirectory(path, options = {}) {
+   OBSERVATION_MEMO.delete(path);
+   ROOT_MEMO.clear();
+   PREFETCH_TREES.clear();
++  // Every earlier DACL receipt of the tree is obsolete around this module's own ACL write: purged before and after it.
++  const treeRoot = privateTreeRoot(path);
++  if (treeRoot !== null) purge(treeRoot);
+   const result = invoke(path, HARDEN_DIRECTORY_SCRIPT, options, "hardening");
++  if (treeRoot !== null) purge(treeRoot);
+   if (result?.status) return result;
+   return assessWindowsPrivatePath(path, options);
+ }
+diff --git a/scripts/receipt-ctime-bench.mjs b/scripts/receipt-ctime-bench.mjs
+new file mode 100644
+index 000000000..670b7c0ad
+--- /dev/null
++++ b/scripts/receipt-ctime-bench.mjs
+@@ -0,0 +1,75 @@
++#!/usr/bin/env node
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * Windows measurement for the verdict receipt (ADR-0127 Decision 3, design 5.3): does the `ctimeNs` that Node reads through
++ * `fs.lstatSync(path, { bigint: true })` move when an object's ACL or owner changes, and when an inherited ACE propagates to it?
++ * The DACL receipt (`DACL_RECEIPT_ENABLED` in plugins/pipeline-core/lib/windows-private-state.mjs) stays OFF until every row
++ * for BOTH a file and a directory prints `MOVED`. This script writes nothing outside one temporary directory it removes at the end.
++ *
++ * Usage (native Windows, a normal user shell; the owner row may need an elevated shell and is then reported `NOT-RUN`):
++ *   node scripts/receipt-ctime-bench.mjs [--keep]
++ * Output: one line per operation and object (ctimeNs before and after), then a summary; paste it into the follow-up that flips the constant.
++ * Exit code: 0 every row MOVED; 1 a row UNCHANGED or NOT-RUN (keep the receipt off); 2 not native Windows (nothing measured).
++ */
++import { spawnSync } from "node:child_process";
++import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++
++if (process.platform !== "win32") {
++  console.log("receipt-ctime-bench: not native Windows; nothing was measured (exit 2)");
++  process.exit(2);
++}
++
++const keep = process.argv.includes("--keep");
++const EVERYONE = "*S-1-1-0";
++const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
++const ctime = (path) => String(lstatSync(path, { bigint: true }).ctimeNs);
++const icacls = (args) => spawnSync("icacls", args, { encoding: "utf8", windowsHide: true });
++
++const base = mkdtempSync(join(tmpdir(), "receipt-ctime-bench-"));
++const rows = [];
++
++function measure(operation, label, path, change) {
++  const before = ctime(path);
++  pause(100);
++  const done = change();
++  const after = ctime(path);
++  const verdict = done === false ? "NOT-RUN" : before !== after ? "MOVED" : "UNCHANGED";
++  rows.push({ operation, label, verdict });
++  console.log(`${operation.padEnd(34)} ${label.padEnd(5)} before=${before} after=${after} ${verdict}`);
++}
++
++try {
++  const directory = join(base, "dir");
++  const file = join(base, "file.txt");
++  mkdirSync(directory);
++  writeFileSync(file, "x");
++  for (const [label, path] of [["file", file], ["dir", directory]]) {
++    measure("ACL grant (Everyone, read)", label, path, () => icacls([path, "/grant", `${EVERYONE}:(R)`]).status === 0);
++    measure("ACL removal (Everyone)", label, path, () => icacls([path, "/remove", EVERYONE]).status === 0);
++    measure("owner change (Administrators)", label, path, () => icacls([path, "/setowner", "*S-1-5-32-544"]).status === 0);
++  }
++  // Inherited-ACE propagation: an inheritable grant on the parent reaches children that inherit. The children are observed, not touched.
++  const parent = join(base, "parent");
++  const childFile = join(parent, "child.txt");
++  const childDirectory = join(parent, "child-dir");
++  mkdirSync(parent);
++  writeFileSync(childFile, "x");
++  mkdirSync(childDirectory);
++  for (const [label, path] of [["file", childFile], ["dir", childDirectory]]) {
++    measure("inherited ACE added at the parent", label, path, () => icacls([parent, "/grant", `${EVERYONE}:(OI)(CI)(R)`]).status === 0);
++    measure("inherited ACE removed at the parent", label, path, () => icacls([parent, "/remove", EVERYONE]).status === 0);
++  }
++} finally {
++  if (!keep) rmSync(base, { recursive: true, force: true });
++}
++
++const measured = rows.filter((row) => row.verdict !== "NOT-RUN");
++const unchanged = measured.filter((row) => row.verdict === "UNCHANGED");
++const notRun = rows.filter((row) => row.verdict === "NOT-RUN");
++console.log(`summary: ${measured.length} measured, ${unchanged.length} UNCHANGED, ${notRun.length} NOT-RUN`);
++console.log(unchanged.length === 0 && notRun.length === 0
++  ? "result: every measured row MOVED; the DACL receipt may be enabled for these cases"
++  : "result: keep DACL_RECEIPT_ENABLED false until every row (file and directory) prints MOVED");
++process.exit(unchanged.length === 0 && notRun.length === 0 ? 0 : 1);
