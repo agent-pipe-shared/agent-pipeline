@@ -45,6 +45,19 @@ Round 1 reviewed the whole implementation range `6337333..13405c6`, split into s
 | Windows enforcement layer | Measure first, on this PC under Windows (PO offer 2026-11-29); then decide the single-process hook dispatcher. |
 | Windows DACL checks (PO direction 2026-11-29) | Suspected main cost: `lib/windows-private-state.mjs` starts one `powershell.exe` per native DACL observation, and its memo is process-local, so every hook process pays again. Direction: a **verdict receipt** (a lock-file-like record) that confirms the checked owner/DACL facts once and is honoured for **at most 4 hours**, bound to each object's identity (path, file id, ctime) so that any ACL change invalidates it at once; the receipt lives in the guarded private tree. To check first with the hook bench: the DACL probes per hook, the PowerShell start cost, and whether an NTFS ACL change moves ctime. A security-decision change: ADR addendum and register entry before code. |
 
+## Hook bench, first Windows run (2026-11-29, fresh clone on NTFS, not enrolled)
+
+Every PreToolUse hook fed a sample call, 5 runs each, Windows node against the same hooks under Linux node in this repository:
+
+| Tool | Windows sum of hook medians | Linux sum | Slowest Windows hook |
+|---|---|---|---|
+| Read | 2.1 s | 1.0 s | lifecycle-ready 0.9 s |
+| Grep (refused, exit 2) | 5.7 s | 1.1 s | lifecycle-ready **4.5 s** on the refusal path |
+| Edit / Write | 5.9 s | 2.4-2.6 s | lifecycle-ready 1.6 s; the other eight 0.4-0.7 s each |
+| Bash | 3.1 s | 1.5 s | lifecycle-ready 0.9 s |
+
+Node itself starts in 26 ms and `git status` takes 72 ms, so each hook spends about 0.5 s loading its module graph from NTFS before doing anything. A refusal costs about 4 s more on Windows. The clone was not enrolled, so the hooks left before the enforcement path; this run does not yet show the DACL probes of an enrolled project (the 16-20 s per Edit of the greenfield run). Next: the same bench against an enrolled Windows test project with the installed plugin.
+
 ## 4. Other measured points
 
 | Point | Measurement |
