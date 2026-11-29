@@ -1,0 +1,398 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index 169cee052..ceeb78a62 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -73,7 +73,7 @@ below assumes it holds and is written to catch a change that would break it.
+ - The never-liftable kernel: `hooks/guard-gate-strength.mjs`, the GMW
+   verifier module, `hooks/hooks.json`, `lib/tool-write-target.mjs`,
+   `hooks/guard-command-grammar.mjs`, `hooks/guard-lifecycle-ready.mjs`,
+-  `lib/guard-devplan-policy.mjs`, `lib/guard-devplan-rebase-authority.mjs`, the PreToolUse dispatcher that decides which guards run for a tool call and with which verdict (ADR-0127 Decision 2; not yet wired in `hooks/hooks.json`): `hooks/pretool-dispatch.mjs`, `hooks/pretool-guard-table.mjs`, `lib/guard-run.mjs`, and the three evaluators its table imports, `hooks/guard-advisor-prohibition.mjs`, `hooks/guard-handover-size.mjs`, `hooks/guard-slicing.mjs`, the four write-family guards the dispatcher loads lazily through one computed import (S2a), `hooks/guard-testpath.mjs`, `hooks/guard-devplan.mjs`, `hooks/guard-onboarding-consent-lock.mjs` and `hooks/guard-el01-tripwire.mjs`, the two modules that `lib/plan-handoff-readiness.mjs` and `scripts/commit-pipeline-owned.mjs` import, `lib/spec-user-guide-duty.mjs` and `lib/argument-findings.mjs`, the bounded verdict receipt those private-state, governance-scope and attestation observers import (ADR-0127 Decision 3), `lib/verdict-receipt.mjs`, `project/critical-human-proof.json` (the
++  `lib/guard-devplan-policy.mjs`, `lib/guard-devplan-rebase-authority.mjs`, the PreToolUse dispatcher that decides which guards run for a tool call and with which verdict (ADR-0127 Decision 2; not yet wired in `hooks/hooks.json`): `hooks/pretool-dispatch.mjs`, `hooks/pretool-guard-table.mjs`, `lib/guard-run.mjs`, and the three evaluators its table imports, `hooks/guard-advisor-prohibition.mjs`, `hooks/guard-handover-size.mjs`, `hooks/guard-slicing.mjs`, the four write-family guards the dispatcher loads lazily through one computed import (S2a), `hooks/guard-testpath.mjs`, `hooks/guard-devplan.mjs`, `hooks/guard-onboarding-consent-lock.mjs` and `hooks/guard-el01-tripwire.mjs`, the two modules that `lib/plan-handoff-readiness.mjs` and `scripts/commit-pipeline-owned.mjs` import, `lib/spec-user-guide-duty.mjs` and `lib/argument-findings.mjs`, the bounded verdict receipt those private-state, governance-scope and attestation observers import (ADR-0127 Decision 3), `lib/verdict-receipt.mjs`, and its write path that only the dispatcher hook imports (C71 AB; no read-only script reaches it), `lib/verdict-receipt-record.mjs`, `project/critical-human-proof.json` (the
+   trust anchor), and
+   `lib/critical-human-proof-policy.mjs`/`lib/po-approval-proof.mjs` (the two
+   modules that verify a window and every push/deploy/publication/
+diff --git a/plugins/pipeline-core/hooks/pretool-dispatch.mjs b/plugins/pipeline-core/hooks/pretool-dispatch.mjs
+index e8cb3b909..c69220b41 100644
+--- a/plugins/pipeline-core/hooks/pretool-dispatch.mjs
++++ b/plugins/pipeline-core/hooks/pretool-dispatch.mjs
+@@ -23,6 +23,8 @@
+  *   6. A synchronous guard cannot be interrupted, so the deadline (the family's summed timeouts when every member declares one)
+  *      is checked BEFORE each guard; past it the remaining non-observers are skipped with a visible exit 1 naming them. Guards
+  *      that spawn children keep their own `spawnSync` timeouts.
++ *   7. This process switches the verdict-receipt recording on at start (lib/verdict-receipt-record.mjs); the guards it runs in-process
++ *      then record what they observe natively, which no separate guard process or read-only script does (ADR-0127 Decision 3).
+  * Exit semantics are the host's: 0 allow, 2 block (stderr to the agent), 1 allow with a warning (stderr to the user).
+  *
+  * The in-process evaluators of the first five guards are reached by static import in the table; the write-family guards of S2a
+@@ -38,6 +40,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { installHookAuthorityTrace } from "../lib/authority-trace-hook.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { createCallCache, mergeStdout, runGuardBody, spawnGuardScript } from "../lib/guard-run.mjs";
++import { enableVerdictReceiptRecording } from "../lib/verdict-receipt-record.mjs";
+ import * as PRETOOL_TABLE from "./pretool-guard-table.mjs";
+ 
+ const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
+@@ -126,6 +129,8 @@ function argValue(argv, flag) {
+ }
+ 
+ async function runFromProcess() {
++  // ADR-0127 Decision 3 (C71 AB): this hook process, and only a hook process, records verdict receipts; every observer reads them.
++  enableVerdictReceiptRecording();
+   if (process.env.PIPELINE_AUTHORITY_TRACE === "1") await installHookAuthorityTrace({ hook: "pretool-dispatch.mjs" });
+   let raw = "";
+   try { raw = readFileSync(0, "utf8"); } catch { /* an unreadable stdin is an unparsable payload: each guard decides */ }
+diff --git a/plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs b/plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs
+index 30f57379d..b3f373d59 100644
+--- a/plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs
++++ b/plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs
+@@ -134,6 +134,10 @@ function snapshot(root) {
+       const path = join(dir, name);
+       const rel = relative(root, path).split("\\").join("/");
+       if (rel === ".git/objects" || rel === ".git/index" || rel === ".git/hooks" || rel === ".git/logs" || rel === ".git/info" || rel === ".git/refs") continue;
++      // ADR-0127 Decision 3 (C71 AB): the verdict receipt is a cache of a native observation, never guard state. Only a hook process that
++      // switched recording on writes it (the dispatcher does; the separate-process oracle does not), so its presence is not a guard side
++      // effect. This is the ONLY masked path; PTD-47 pins that a cold and a warm receipt give the same verdict.
++      if (rel === ".git/agent-pipeline/verdict-receipt") continue;
+       if (statSync(path).isDirectory()) { walk(path); continue; }
+       if (rel.endsWith(".key")) { out[rel] = "<random key material>"; continue; } // generated per run (the override audit key)
+       out[unvolatile(rel)] = unvolatile(readFileSync(path, "utf8"))
+@@ -725,3 +729,34 @@ test("PTD-45 the dispatcher and the table load these four guard modules lazily:
+   const { rows } = runScenario({ kind: "table" });
+   for (const [id, spec] of Object.entries(S2A)) assert.equal(rows[id].module, spec.file, `${id}: the row names its module`);
+ });
++
++test("PTD-47 the verdict receipt is a cache: a cold and a warm receipt give the same verdict, stderr and stdout (ADR-0127 Decision 3)", () => {
++  const root = newRepo("receipt");
++  try {
++    enroll(root);
++    const tree = join(root, ".git", "agent-pipeline");
++    mkdirSync(tree, { recursive: true, mode: 0o700 }); // owner-only, as the Pipeline creates it: a wider mode would be repaired (and warned about) on the first run only
++    // The config file the scope receipt binds must be older than the racy window, or nothing is recorded.
++    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2300);
++    const raw = JSON.stringify({ session_id: "pretool-parity", cwd: root, hook_event_name: "PreToolUse", tool_name: "Write", tool_input: FILE_INPUT("/x"), tool_use_id: "toolu_parity" });
++    const receiptDir = join(tree, "verdict-receipt");
++    const cold = runProcess([DISPATCHER, "--runner", "claude"], raw, root);
++    assert.equal(cold.error, null, cold.stderr.slice(0, 300));
++    assert.equal(cold.status, 2, "the lifecycle guard refuses (non-vacuity: a real verdict is compared)");
++    assert.ok(existsSync(receiptDir) && readdirSync(receiptDir).length >= 1, "the dispatcher process recorded the scope observation (non-vacuity: the warm run has a receipt to hit)");
++    const entryBytes = () => Object.fromEntries(readdirSync(receiptDir).sort().map((name) => [name, readFileSync(join(receiptDir, name), "utf8")]));
++    const recorded = entryBytes();
++    const warm = runProcess([DISPATCHER, "--runner", "claude"], raw, root);
++    // A hit returns early and records nothing; a miss would drop the entry and record a new one with a later observation time. Equal bytes show the warm run answered from the receipt.
++    assert.deepEqual(entryBytes(), recorded, "the warm run answered from the receipt (non-vacuity: it is not a second cold run)");
++    assert.equal(warm.status, cold.status);
++    assert.equal(unvolatile(warm.stderr), unvolatile(cold.stderr));
++    assert.equal(warm.stdout, cold.stdout);
++    rmSync(receiptDir, { recursive: true, force: true });
++    const again = runProcess([DISPATCHER, "--runner", "claude"], raw, root);
++    assert.equal(again.status, cold.status, "cold again, after the receipts were removed");
++    assert.equal(unvolatile(again.stderr), unvolatile(cold.stderr));
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs
+index 2aee3b98c..9648aa9c1 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs
+@@ -511,4 +511,6 @@ export const KERNEL_PATHS_A = Object.freeze([
+   "plugins/pipeline-core/lib/argument-findings.mjs",
+   // ADR-0127 Decision 3 (C71-V): the bounded verdict receipt that windows-private-state, governance-scope and installed-plugin-attestation import.
+   "plugins/pipeline-core/lib/verdict-receipt.mjs",
++  // C71 AB: the receipt's write path, imported only by the dispatcher hook (a read-only script never reaches it).
++  "plugins/pipeline-core/lib/verdict-receipt-record.mjs",
+ ]);
+diff --git a/plugins/pipeline-core/lib/verdict-receipt-record.mjs b/plugins/pipeline-core/lib/verdict-receipt-record.mjs
+new file mode 100644
+index 000000000..073ddd892
+--- /dev/null
++++ b/plugins/pipeline-core/lib/verdict-receipt-record.mjs
+@@ -0,0 +1,79 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C71 AB / ADR-0127 Decision 3: the WRITE path of the bounded verdict receipt (the lookup half is `verdict-receipt.mjs`).
++ *
++ * Only a hook process imports this module and calls `enableVerdictReceiptRecording()` (hooks/pretool-dispatch.mjs does it at start). It
++ * is never imported by an admitted read-only script nor by a lib module such a script reaches, because it names file-system mutation
++ * APIs; that closure is proven by the gate-strength check GST33 and by VR25 to VR27. Importing it changes nothing: recording starts only when
++ * the entry calls `enableVerdictReceiptRecording()`.
++ *
++ * Rules are those of the first version, unchanged: one file per entry under `<treeRoot>/verdict-receipt/` (only a tree the private-state
++ * write refusal covers), a POSITIVE result only, the identity must not have moved while the native observation ran, no bound timestamp
++ * younger than the racy window, at most 64 KiB, a temporary file renamed into place. Never throws into a caller.
++ */
++import { randomBytes } from "node:crypto";
++import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, unlinkSync, writeSync } from "node:fs";
++import { join } from "node:path";
++import {
++  captureIdentity, entryName, isPositiveResult, millis, receiptDirectory, receiptPipelineVersion, sameElement, setVerdictReceiptRecorder,
++  validElement, validSubject, RECEIPT_MAX_BYTES, RECEIPT_RACY_WINDOW_MS, VERDICT_RECEIPT_SCHEMA,
++} from "./verdict-receipt.mjs";
++
++const RENAME_ATTEMPTS = 3;
++
++function pause(ms) {
++  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* no wait available */ }
++}
++
++/** Remove one entry file (a stale or malformed entry, or a leftover temporary file). */
++export function dropEntry(file) {
++  try { unlinkSync(file); } catch { /* already gone */ }
++}
++
++/** Record a POSITIVE observation. Returns true only when an entry was written; any doubt writes nothing. */
++export function recordEntry(fact, subject, identity, { treeRoot, result, now = Date.now() } = {}) {
++  let temporary = null;
++  try {
++    if (!isPositiveResult(fact, result)) return false;
++    const version = receiptPipelineVersion();
++    const dir = receiptDirectory(treeRoot);
++    if (version === null || dir === null || !validSubject(subject) || !Number.isFinite(now)) return false;
++    if (!Array.isArray(identity) || identity.length === 0 || !identity.every(validElement)) return false;
++    // The identity must not have moved while the native observation ran, and no bound timestamp may be too recent to be trusted.
++    for (const element of identity) {
++      if (!sameElement(element, captureIdentity(element.path, { content: "size" in element }))) return false;
++      if (element.type === "absent") continue;
++      const stamps = [element.ctimeNs, ...("mtimeNs" in element ? [element.mtimeNs] : [])];
++      if (stamps.some((stamp) => now - millis(stamp) < RECEIPT_RACY_WINDOW_MS)) return false;
++    }
++    const text = `${JSON.stringify({ schema: VERDICT_RECEIPT_SCHEMA, fact, subject, identity, result, observedAtMs: now, pipelineVersion: version })}\n`;
++    if (Buffer.byteLength(text) > RECEIPT_MAX_BYTES) return false;
++    try { mkdirSync(dir, { mode: 0o700 }); } catch (error) { if (error?.code !== "EEXIST") return false; }
++    const folder = lstatSync(dir);
++    if (folder.isSymbolicLink() || !folder.isDirectory()) return false;
++    const target = join(dir, entryName(fact, subject));
++    temporary = `${target}.${randomBytes(8).toString("hex")}.tmp`;
++    const descriptor = openSync(temporary, "wx", 0o600);
++    try { writeSync(descriptor, text); } finally { closeSync(descriptor); }
++    for (let attempt = 1; attempt <= RENAME_ATTEMPTS; attempt += 1) {
++      try { renameSync(temporary, target); temporary = null; return true; } catch { if (attempt < RENAME_ATTEMPTS) pause(10 * attempt); }
++    }
++    return false;
++  } catch { return false; } finally {
++    if (temporary !== null) dropEntry(temporary);
++  }
++}
++
++/** Delete every entry under the tree (used around a DACL write, which makes every earlier DACL observation obsolete). */
++export function purgeEntries(treeRoot) {
++  try {
++    const dir = receiptDirectory(treeRoot);
++    if (dir === null) return;
++    for (const name of readdirSync(dir)) dropEntry(join(dir, name));
++  } catch { /* nothing to purge */ }
++}
++
++/** Switch recording on for THIS process. Called by a hook entry at start, never by a script or a library module. */
++export function enableVerdictReceiptRecording() {
++  setVerdictReceiptRecorder({ record: recordEntry, drop: dropEntry, purge: purgeEntries });
++}
+diff --git a/plugins/pipeline-core/lib/verdict-receipt.mjs b/plugins/pipeline-core/lib/verdict-receipt.mjs
+index 98b505a3f..47b4620af 100644
+--- a/plugins/pipeline-core/lib/verdict-receipt.mjs
++++ b/plugins/pipeline-core/lib/verdict-receipt.mjs
+@@ -12,13 +12,18 @@
+  * protection has to hold against the agent, not against the human. This module therefore only works under a directory
+  * that the private-state write refusal covers (`privateStateWriteRefusal`), lexically and by real location.
+  *
+- * Contract (never throws into a caller, never blocks a call): `record(fact, subject, identity, { treeRoot, result, now })` -> boolean (false:
+- * nothing written); `lookup(fact, subject, identity?, { treeRoot, now })` -> frozen receipt | null; `captureIdentities(paths, { content })`.
++ * Contract (never throws into a caller, never blocks a call): `lookup(fact, subject, identity?, { treeRoot, now })` -> frozen receipt | null;
++ * `captureIdentities(paths, { content })`; `record(fact, subject, identity, { treeRoot, result, now })` -> boolean (false: nothing recorded).
+  * `subject` is the key of the assertion (strings); `identity` the elements captured BEFORE the native observation; `treeRoot` an existing
+  * `<git-common-dir>/agent-pipeline` (never created here). Entries: `<treeRoot>/verdict-receipt/<sha256(fact + subject)>.json`.
++ *
++ * C71 AB: THIS module only reads. Every admitted read-only script reaches it (through the governance scope, the plugin attestation and the
++ * private-state observer), so it carries no file-system mutation of any kind. Recording, the removal of a stale entry and `purge` go through
++ * a recorder that is a no-op until a hook process installs one (`setVerdictReceiptRecorder`; the write path is the sibling
++ * module named "record" in this directory, which only a hook entry imports). A process without a recorder observes natively, exactly as without a receipt.
+  */
+-import { createHash, randomBytes } from "node:crypto";
+-import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, readdirSync, renameSync, unlinkSync, writeSync } from "node:fs";
++import { createHash } from "node:crypto";
++import { lstatSync, readFileSync, realpathSync } from "node:fs";
+ import { basename, isAbsolute, join } from "node:path";
+ import { privateStateWriteRefusal } from "./private-state-write-guard.mjs";
+ 
+@@ -28,7 +33,13 @@ export const RECEIPT_MAX_BYTES = 64 * 1024;
+ // A timestamp this close to the recording (or in the future) cannot tell two states of an object apart on a coarse
+ // file-system clock, so such an observation is not recorded (the same reason git refuses to trust a "racy" index entry).
+ export const RECEIPT_RACY_WINDOW_MS = 2000;
+-const RENAME_ATTEMPTS = 3;
++
++// The recording hook: `{ record, drop, purge }` installed by the write module from a hook process, otherwise null (no-op).
++let recorder = null;
++/** Install (or, with null, remove) the recorder. Only a hook entry calls this, through `enableVerdictReceiptRecording()`. */
++export function setVerdictReceiptRecorder(next) {
++  recorder = next !== null && typeof next === "object" && typeof next.record === "function" && typeof next.drop === "function" && typeof next.purge === "function" ? next : null;
++}
+ 
+ // The closed fact table. What counts as POSITIVE is decided here, never by the caller: a refusal, an `unavailable` status,
+ // a partially parsed observation or a non-active scope is not recorded, and a planted entry that fails the predicate is a miss.
+@@ -39,6 +50,9 @@ const POSITIVE = Object.freeze({
+   attestation: (result) => result?.status === "verified" && result.request !== null && typeof result.request === "object",
+ });
+ 
++/** Whether `result` is a POSITIVE observation of `fact` (the recorder and the lookup share this one table). */
++export const isPositiveResult = (fact, result) => Object.hasOwn(POSITIVE, fact) && POSITIVE[fact](result);
++
+ const DIGITS = /^\d+$/u;
+ 
+ let cachedVersion;
+@@ -79,7 +93,7 @@ export function captureIdentities(paths, options = {}) {
+   return elements.every((element) => element !== null) ? elements : null;
+ }
+ 
+-function validElement(element) {
++export function validElement(element) {
+   if (element === null || typeof element !== "object" || Array.isArray(element) || typeof element.path !== "string" || !isAbsolute(element.path)) return false;
+   const keys = Object.keys(element).sort().join("|");
+   if (element.type === "absent") return keys === "path|type";
+@@ -89,13 +103,13 @@ function validElement(element) {
+   return keys === "ctimeNs|dev|ino|mtimeNs|path|size|type" && base && DIGITS.test(element.mtimeNs) && Number.isSafeInteger(element.size) && element.size >= 0;
+ }
+ 
+-function sameElement(left, right) {
++export function sameElement(left, right) {
+   return validElement(left) && validElement(right) && Object.keys(left).length === Object.keys(right).length
+     && Object.keys(left).every((key) => left[key] === right[key]);
+ }
+ 
+-const validSubject = (subject) => Array.isArray(subject) && subject.length > 0 && subject.every((part) => typeof part === "string" && part.length > 0);
+-const entryName = (fact, subject) => `${createHash("sha256").update(`${fact}\0${JSON.stringify(subject)}`).digest("hex")}.json`;
++export const validSubject = (subject) => Array.isArray(subject) && subject.length > 0 && subject.every((part) => typeof part === "string" && part.length > 0);
++export const entryName = (fact, subject) => `${createHash("sha256").update(`${fact}\0${JSON.stringify(subject)}`).digest("hex")}.json`;
+ 
+ /**
+  * The receipt directory under an existing `<...>/.git/agent-pipeline`, or null. Null unless the private-state write refusal
+@@ -111,48 +125,16 @@ export function receiptDirectory(treeRoot) {
+   } catch { return null; }
+ }
+ 
+-function pause(ms) {
+-  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* no wait available */ }
+-}
++export const millis = (nanoseconds) => Number(BigInt(nanoseconds) / 1_000_000n);
+ 
+-function drop(file) {
+-  try { unlinkSync(file); } catch { /* already gone */ }
++/** Record a POSITIVE observation through the installed recorder. Returns true only when an entry was written; without a recorder (any process but a hook) nothing is recorded. */
++export function record(fact, subject, identity, options = {}) {
++  try { return recorder === null ? false : recorder.record(fact, subject, identity, options) === true; } catch { return false; }
+ }
+ 
+-const millis = (nanoseconds) => Number(BigInt(nanoseconds) / 1_000_000n);
+-
+-/** Record a POSITIVE observation. Returns true only when an entry was written; any doubt writes nothing. */
+-export function record(fact, subject, identity, { treeRoot, result, now = Date.now() } = {}) {
+-  let temporary = null;
+-  try {
+-    if (!Object.hasOwn(POSITIVE, fact) || !POSITIVE[fact](result)) return false;
+-    const version = receiptPipelineVersion();
+-    const dir = receiptDirectory(treeRoot);
+-    if (version === null || dir === null || !validSubject(subject) || !Number.isFinite(now)) return false;
+-    if (!Array.isArray(identity) || identity.length === 0 || !identity.every(validElement)) return false;
+-    // The identity must not have moved while the native observation ran, and no bound timestamp may be too recent to be trusted.
+-    for (const element of identity) {
+-      if (!sameElement(element, captureIdentity(element.path, { content: "size" in element }))) return false;
+-      if (element.type === "absent") continue;
+-      const stamps = [element.ctimeNs, ...("mtimeNs" in element ? [element.mtimeNs] : [])];
+-      if (stamps.some((stamp) => now - millis(stamp) < RECEIPT_RACY_WINDOW_MS)) return false;
+-    }
+-    const text = `${JSON.stringify({ schema: VERDICT_RECEIPT_SCHEMA, fact, subject, identity, result, observedAtMs: now, pipelineVersion: version })}\n`;
+-    if (Buffer.byteLength(text) > RECEIPT_MAX_BYTES) return false;
+-    try { mkdirSync(dir, { mode: 0o700 }); } catch (error) { if (error?.code !== "EEXIST") return false; }
+-    const folder = lstatSync(dir);
+-    if (folder.isSymbolicLink() || !folder.isDirectory()) return false;
+-    const target = join(dir, entryName(fact, subject));
+-    temporary = `${target}.${randomBytes(8).toString("hex")}.tmp`;
+-    const descriptor = openSync(temporary, "wx", 0o600);
+-    try { writeSync(descriptor, text); } finally { closeSync(descriptor); }
+-    for (let attempt = 1; attempt <= RENAME_ATTEMPTS; attempt += 1) {
+-      try { renameSync(temporary, target); temporary = null; return true; } catch { if (attempt < RENAME_ATTEMPTS) pause(10 * attempt); }
+-    }
+-    return false;
+-  } catch { return false; } finally {
+-    if (temporary !== null) drop(temporary);
+-  }
++// A stale entry is removed through the recorder only; without one it stays, and every later lookup re-checks it and misses again.
++function drop(file) {
++  try { recorder?.drop(file); } catch { /* the entry stays; it is a miss either way */ }
+ }
+ 
+ function readEntry(file) {
+@@ -196,11 +178,7 @@ export function lookup(fact, subject, identity, { treeRoot, now = Date.now() } =
+   } catch { return null; }
+ }
+ 
+-/** Delete every entry under the tree (used around a DACL write, which makes every earlier DACL observation obsolete). */
++/** Delete every entry under the tree through the installed recorder (used around a DACL write); without one nothing is deleted and lookups re-check every entry anyway. */
+ export function purge(treeRoot) {
+-  try {
+-    const dir = receiptDirectory(treeRoot);
+-    if (dir === null) return;
+-    for (const name of readdirSync(dir)) drop(join(dir, name));
+-  } catch { /* nothing to purge */ }
++  try { recorder?.purge(treeRoot); } catch { /* nothing to purge */ }
+ }
+diff --git a/plugins/pipeline-core/lib/verdict-receipt.test.mjs b/plugins/pipeline-core/lib/verdict-receipt.test.mjs
+index 6851451d0..84634898c 100644
+--- a/plugins/pipeline-core/lib/verdict-receipt.test.mjs
++++ b/plugins/pipeline-core/lib/verdict-receipt.test.mjs
+@@ -14,7 +14,10 @@ import { controlPlaneScriptHit, controlPlaneShellWriteHit } from "./guard/contro
+ 
+ const modulePath = process.env.VR_MODULE_UNDER_TEST ?? new URL("./verdict-receipt.mjs", import.meta.url).href;
+ const receipt = await import(modulePath);
+-const { captureIdentities, lookup, purge, receiptDirectory, receiptPipelineVersion, record, RECEIPT_MAX_AGE_MS } = receipt;
++const { captureIdentities, lookup, purge, receiptDirectory, receiptPipelineVersion, record, setVerdictReceiptRecorder, RECEIPT_MAX_AGE_MS } = receipt;
++// C71 AB: lookup lives in the read-only module; the write path is a hook-only module that is switched on explicitly (as the dispatcher does).
++const { enableVerdictReceiptRecording } = await import("./verdict-receipt-record.mjs");
++enableVerdictReceiptRecording();
+ const GUARD = join(dirname(fileURLToPath(import.meta.url)), "..", "hooks", "guard-gate-strength.mjs");
+ 
+ const roots = [];
+@@ -479,3 +482,44 @@ test("VR24 attestation: a refusal, an oversize tree and the local-development cl
+   verifyInstalledPluginAttestation(local, { readExternalReceipt: att.reader, verdictReceipt, observeLocal: () => ({ status: "unready" }) });
+   assert.deepEqual(entryFiles(fx), []);
+ });
++
++// ---- C71 AB: the lookup module is read-only; only a hook entry switches recording on ----
++const sourceOf = (name) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), name), "utf8");
++// The same API list the gate-strength closure check (GST33) forbids in every module a read-only shell script reaches, plus writeSync.
++const WRITE_APIS = ["writeFileSync", "appendFileSync", "mkdirSync", "rmSync", "renameSync", "unlinkSync", "openSync", "createWriteStream", "cpSync", "copyFileSync", "symlinkSync", "truncateSync", "chmodSync", "utimesSync", "writeSync"];
++
++test("VR25 verdict-receipt.mjs contains no filesystem-write API and does not import the write path", () => {
++  const source = sourceOf("verdict-receipt.mjs");
++  for (const api of WRITE_APIS) assert.doesNotMatch(source, new RegExp(`\\b${api}\\b`, "u"), `verdict-receipt.mjs names write API ${api}`);
++  assert.doesNotMatch(source, /fs\/promises/u);
++  assert.doesNotMatch(source, /verdict-receipt-record/u, "the lookup module never imports the write path");
++});
++
++test("VR26 without a recorder (every process but a hook) nothing is written, removed or purged, and lookup still answers", () => {
++  const fx = fixture();
++  const { now } = recorded(fx);
++  const [name] = entryFiles(fx);
++  setVerdictReceiptRecorder(null);
++  try {
++    assert.equal(record("dacl", [fx.file], captureIdentities([fx.file]), { treeRoot: fx.treeRoot, result: SECURE, now }), false, "no recorder: nothing is recorded");
++    assert.ok(lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now + 1000 }), "a valid entry is still a hit");
++    purge(fx.treeRoot);
++    assert.deepEqual(entryFiles(fx), [name], "purge without a recorder removes nothing");
++    assert.equal(lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now + RECEIPT_MAX_AGE_MS + 1 }), null, "an expired entry is a miss");
++    assert.deepEqual(entryFiles(fx), [name], "and without a recorder it is not removed");
++    setVerdictReceiptRecorder({ record: () => true });
++    assert.equal(record("dacl", [fx.file], captureIdentities([fx.file]), { treeRoot: fx.treeRoot, result: SECURE, now }), false, "an incomplete recorder is no recorder");
++  } finally { enableVerdictReceiptRecording(); }
++  assert.equal(record("dacl", [fx.file], captureIdentities([fx.file]), { treeRoot: fx.treeRoot, result: SECURE, now: now + 5 }), true, "switched on again, it records");
++  assert.equal(lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now + RECEIPT_MAX_AGE_MS + 6 }), null);
++  assert.deepEqual(entryFiles(fx), [], "with a recorder the expired entry is removed");
++});
++
++test("VR27 only the dispatcher hook imports the write path: the three observers and the lookup module do not, the hook switches it on at start", () => {
++  for (const name of ["verdict-receipt.mjs", "governance-scope.mjs", "installed-plugin-attestation.mjs", "windows-private-state.mjs"]) {
++    assert.doesNotMatch(sourceOf(name), /verdict-receipt-record/u, `${name} must not reach the write path`);
++  }
++  const dispatcher = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "hooks", "pretool-dispatch.mjs"), "utf8");
++  assert.match(dispatcher, /from "\.\.\/lib\/verdict-receipt-record\.mjs"/u);
++  assert.match(dispatcher, /async function runFromProcess\(\) \{\n[^\n]*\n\s*enableVerdictReceiptRecording\(\);/u, "recording is switched on first, at the start of the process");
++});
