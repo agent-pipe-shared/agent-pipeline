@@ -1,0 +1,58 @@
+{
+  "id": "C71-F3-OPUS-CRITIC-DISPATCH-CARRIES-THE-ZONE-AND-THE-ROUTE-CONFIG-AGREES",
+  "wave": "c71",
+  "slug": "f3-opus-critic-dispatch-carries-the-zone-and-the-route-config-agrees",
+  "title": "C71 F3 (last rest of C71-F/F2, ADR-0024 addendum 2026-11-29): the dispatch guard passes the zone observation, the high-risk Critic gets the Critic confinement, and the route config, agent pins and vendored canon agree",
+  "goal": "Close the follow-ups C71-F and C71-F2 (both in your base) named outside their scope. Read both notes first: specs/sprint-alfred-epic/evidence/held-patches/c71-f-critic-normal-on-the-review-tier-high-risk-only-by-signed-zone.notes.md and c71-f2-critic-high-risk-role-registered-and-routes-agree.notes.md. Authority: docs/adr/0024-critic-staffing-data-based.md, addendum 2026-11-29.\n\nDeliver:\n1. hooks/guard-dispatch.mjs passes the `criticZone` observation (lib/critic-zone.mjs over the signed spec of the active plan approval) to lib/dispatch-model-enforcement.mjs. Today every Opus Critic dispatch is refused fail-closed. With a touched declared zone it is admitted; without one it is still refused.\n2. scripts/prepare-dispatch.mjs passes the preflight's new `--critic-model` / `--critic-effort` flags through.\n3. lib/guard-dispatch-budget-part-1.mjs `isCriticAgentType` (about lines 132-134) is exactly `=== critic`, so `critic-high-risk` gets none of the Critic write confinement, notes directory, checkpoint text or grants. Make both Critic roles Critic agent types there and at its callers (about lines 37, 53, 137, 162) and in hooks/guard-dispatch-budget.mjs (about lines 352, 374). Keep the synthetic controlled-unit owner literal at guard-dispatch-budget-core.mjs lines 224/233 unchanged (F2 notes, section 4).\n4. agents/critic.md: add `effort: high` so the agent file, routing-authority.json and the route cell agree (check-routing-projections RP14 'effort drift'). Re-pin lib/pins/opus-critic-only-batched-for-architecture-and-security.test.mjs rule 4 and the RP10 count pin to the new route, with a written justification per changed assertion.\n5. pipeline.user.yaml (repository root): the Claude `critic_normal` row still says opus/medium and its `core_registry_sha256` is stale (frozen_mapping refusal, RP14). Use the sanctioned route that re-derives this file from the registry (find it from check-routing-projections and the runner-profile migration scripts; never hand-edit the digest) and name the exact command in the notes.\n6. Run harness/scripts/generate-vendored-canon.mjs so the vendored copies of the canon docs C71-F changed follow (roles/critic.md, templates/prompts/critic-review.md and whichever else it rewrites). List every file it rewrote in the notes.\n\nRED first: a guard-dispatch case where an Opus Critic dispatch with a touched signed zone is refused today.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-f3",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: dispatch guard, budget confinement and routing authority",
+  "write": [
+    "plugins/pipeline-core/hooks/guard-dispatch.mjs",
+    "plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs",
+    "plugins/pipeline-core/scripts/prepare-dispatch.mjs",
+    "plugins/pipeline-core/scripts/prepare-dispatch.test.mjs",
+    "plugins/pipeline-core/lib/guard-dispatch-budget-part-1.mjs",
+    "plugins/pipeline-core/hooks/guard-dispatch-budget.mjs",
+    "plugins/pipeline-core/hooks/guard-dispatch-budget.test.mjs",
+    "plugins/pipeline-core/agents/critic.md",
+    "plugins/pipeline-core/lib/pins/opus-critic-only-batched-for-architecture-and-security.test.mjs",
+    "plugins/pipeline-core/scripts/check-routing-projections.test.mjs",
+    "pipeline.user.yaml",
+    "plugins/pipeline-core/roles/critic.md",
+    "plugins/pipeline-core/templates/prompts/critic-review.md"
+  ],
+  "context": [
+    "docs/adr/0024-critic-staffing-data-based.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c71-f-critic-normal-on-the-review-tier-high-risk-only-by-signed-zone.notes.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c71-f2-critic-high-risk-role-registered-and-routes-agree.notes.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries candidate 70, the first C71 slices and ADRs, and C71-A, B2, C, F, F2, G, H, H2, I, J, L, M and N.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes: C71-O (host commit finalizer and return), C71-K (guard grammar), C71-G2 (scratch scan, kernel path lists, verify-suites).",
+    "If the vendored-canon generator rewrites a file outside `write`, keep that output in your clone, list the file in the notes as a follow-up, and continue.",
+    "Every production file stays at or below 1000 lines (hooks/guard-dispatch.mjs has about 944).",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f3 plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f3 plugins/pipeline-core/scripts/prepare-dispatch.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f3 plugins/pipeline-core/hooks/guard-dispatch-budget.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f3 plugins/pipeline-core/lib/pins/opus-critic-only-batched-for-architecture-and-security.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f3 plugins/pipeline-core/scripts/check-routing-projections.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f3 plugins/pipeline-core/lib/dispatch-model-enforcement.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f3 plugins/pipeline-core/hooks/guard-dispatch.test.mjs"
+  ],
+  "forbidden": [
+    "Never admit an Opus Critic dispatch without a touched zone of the signed spec, never hand-edit a registry digest, and never change the Codex or Antigravity Critic cells."
+  ],
+  "stops": [
+    "An item needs a file outside `write`: deliver the rest, name the item with file and line as a follow-up in the notes, and hand back outcome succeeded (a delivered task with an out-of-scope item is never a checkpoint)."
+  ],
+  "budgetRationale": "one guard observation, one flag pass-through, one role predicate, config and pin alignment, a generator run",
+  "estimatedToolCalls": 190
+}

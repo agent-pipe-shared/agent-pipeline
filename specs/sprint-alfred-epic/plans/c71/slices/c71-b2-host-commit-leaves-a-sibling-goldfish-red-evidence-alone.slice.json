@@ -1,0 +1,43 @@
+{
+  "id": "C71-B2-HOST-COMMIT-LEAVES-A-SIBLING-GOLDFISH-RED-EVIDENCE-ALONE",
+  "wave": "c71",
+  "slug": "b2-host-commit-leaves-a-sibling-goldfish-red-evidence-alone",
+  "title": "C71 B2 (W6, measured cause): the host commit of one Goldfish is not refused because a parallel sibling Goldfish has already written its own RED evidence file",
+  "goal": "Successor of C71-B (cancelled as wrong-premise: the briefed RED path is always admitted; its pins AHC30/AHC31 landed). The cause is measured in the Claude Code Windows greenfield transcript. The SubagentStop host commit of Goldfish `slice-core` was refused with `AGY-HOST-COMMIT-PATH-MISMATCH`, detail `extraPaths: [\"specs/<feature>/evidence/slice-ui-red-evidence.txt\"]`. That file is the RED evidence of the sibling Goldfish `slice-ui`, which ran at the same time in the same checkout. The same happened for `slice-ui-r2` with `slice-shopping-red-evidence.txt`. 13 of 26 returns were refused this way, and each needed a recover and a separate stage-0 commit.\n\nFix: when the host commit of dispatch X finds a changed or untracked path outside X's own allowed paths, and that path is the derived RED evidence path or a declared write path of ANOTHER dispatch that is live (registered, not settled), the path is left untouched and not counted as extra. It belongs to that dispatch's own host commit later. The host commit of X proceeds with X's paths only. A path that belongs to no live dispatch still refuses as today. The result names the sibling-owned paths it left alone, with the owner's dispatch id, so the refusal and the record stay readable.\n\nFind the live-dispatch source the finalizer already reads (the session authority registry or the dispatch records) and reuse it; do not add a new state file. RED first: two live dispatches in one fixture checkout; the sibling's RED file is present when the first one stops.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-b2",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: host commit admission is a write-scope guard; leaving a path alone must never let an unowned write through",
+  "write": [
+    "plugins/pipeline-core/lib/agy-host-commit-admission.mjs",
+    "plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c71-b-host-commit-admits-the-briefed-red-evidence-path.notes.md (read only: the disproved premise and the code map of the predecessor)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries the applied and stamped candidate 70 and the earlier C71 slices.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "The predecessor found: redEvidencePath always lies inside declaredRedEvidencePaths; the finalizer sanitizes refusal details through DETAIL_PATH_KEYS (native-goldfish-host-finalizer.mjs:356); the record's changedFiles comes from the claim (finalizer:578).",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-b2 plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-b2 plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs"
+  ],
+  "forbidden": [
+    "Never leave a path alone that no live dispatch owns, and never stage or commit a sibling's path."
+  ],
+  "stops": [
+    "The live-dispatch set is not readable from the finalizer without a file outside `write`: deliver the fixture as a todo case, name the file and line, and stop."
+  ],
+  "budgetRationale": "one measured cause in the host commit admission, with a two-dispatch fixture",
+  "estimatedToolCalls": 130
+}

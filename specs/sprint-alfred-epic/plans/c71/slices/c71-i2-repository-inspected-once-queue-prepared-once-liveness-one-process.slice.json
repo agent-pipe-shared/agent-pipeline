@@ -1,0 +1,53 @@
+{
+  "id": "C71-I2-REPOSITORY-INSPECTED-ONCE-QUEUE-PREPARED-ONCE-LIVENESS-ONE-PROCESS",
+  "wave": "c71",
+  "slug": "i2-repository-inspected-once-queue-prepared-once-liveness-one-process",
+  "title": "C71 I2 (ADR-0127 Decision 1, part 2): one hook process inspects the repository once, the dispatch guard prepares the item queue once, and both liveness checks run in one Node process",
+  "goal": "Windows greenfield: the dispatch guard and the SubagentStop host commit take tens of seconds per call on Windows (ADR-0127, medians 38 s and 28 s), where a spawn costs several times more than on Linux. C71-I (in your base) measured the phases and cut what its scope reached. Read its notes first: specs/sprint-alfred-epic/evidence/held-patches/c71-i-dispatch-guard-and-host-commit-phases-measured-and-cut.notes.md, section 'Outside the scope', items 1, 2 and 5. Use its suite lib/hook-phase-cost.test.mjs (HOOK_PHASE_COST_REPORT) to measure before and after.\n\nDeliver:\n1. Repository inspection (item 1): `inspectSignedDescriptorCustodyRepository` in lib/worktree-lifecycle-support.mjs re-runs `rev-parse --git-common-dir`, `rev-parse --show-object-format` and `worktree list --porcelain -z` on every call: 42 times per guard run, 39 per stop. Answer it from a per-process memo keyed by the physical root. Decide and write down what invalidates the memo: at least any worktree add/remove/prune and any registry heal this process performs, and any call that passes an explicit fresh-inspection flag. A heal path that needs a changed repository must still see one. Fail closed: when unsure, inspect again.\n2. Queue prepared once (item 2): hooks/guard-dispatch.mjs runs `prepareGovernedItemQueue` (64 git) and `prepareNativeGoldfishHostState` in lib/native-goldfish-host-state.mjs prepares it again (54 git). Give `prepareNativeGoldfishHostState` an optional prepared queue bound to the same root and candidate (verify the binding, else prepare again) and pass the guard's result. hooks/guard-dispatch.mjs has about 978 lines: move code into hooks/guard-dispatch-host-support.mjs where you need room, keeping it at or below 1000.\n3. Liveness in one process (item 5): scripts/dispatch-record-liveness.mjs answers both modes (`--second-writer`, `--scope-overlap`) in one run, with the exit codes and stderr the two runs give today, applied in the same order; the guard starts one Node process instead of two. Both stay read-only and fail open as before.\n4. Extend lib/hook-phase-cost.test.mjs with count assertions for the three cuts (inspections per guard run and per stop, queue preparations per guard run, liveness processes per guard run), and register it in harness/verify-suites.json (C71-I could not).\n\nRED first: the inspection count assertion (at most a handful per guard run, measured 42) fails today. Report before/after counts and Linux wall times in a table in the notes.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-i2",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: guard and host-commit hot path, memo invalidation in kernel code",
+  "write": [
+    "plugins/pipeline-core/lib/worktree-lifecycle-support.mjs",
+    "plugins/pipeline-core/hooks/guard-dispatch.mjs",
+    "plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-state.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs",
+    "plugins/pipeline-core/scripts/dispatch-record-liveness.mjs",
+    "plugins/pipeline-core/lib/hook-phase-cost.test.mjs",
+    "harness/verify-suites.json"
+  ],
+  "newFiles": [
+    "plugins/pipeline-core/lib/hook-phase-cost.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c71-i-dispatch-guard-and-host-commit-phases-measured-and-cut.notes.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries candidate 70, the first C71 slices and ADRs, and C71-A, B2, C, F, F2, F3, G, G2, H, H2, I, J, K, L, M, N, O and O2.",
+    "The authority is docs/adr/0127-hook-cost-on-windows-one-process-per-tool-call-and-a-bounded-verdict-receipt.md, which exists in your clone only (read it there).",
+    "lib/hook-phase-cost.test.mjs exists in your clone (from C71-I) but not yet in the real checkout, so it is listed as a new file. Run it in the clone with scratch/agent-out/test-in.mjs as a DoD check like the targeted lines.",
+    "Another dispatch, C71-F4, may run at the same time in its own clone: it edits lib/briefing-file-reference.mjs, the routing authority and check-routing-projections, hooks/guard-dispatch.test.mjs and the pipeline.yaml files. Those files are not yours; your guard-dispatch.mjs changes must keep hooks/guard-dispatch.test.mjs green without editing it.",
+    "The finalizer and state suites may fail every fixture case with NGHS-ADMISSION-UNAVAILABLE in your clone (a stale core_registry_sha256 in pipeline.user.yaml; C71-F4 re-derives it). If so, that check is red at your base too: quote the base run's case ids, and the rule of the return paragraph applies.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-i2 plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-i2 plugins/pipeline-core/hooks/guard-dispatch.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-i2 plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-i2 plugins/pipeline-core/lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs"
+  ],
+  "forbidden": [
+    "Never serve a repository inspection from the memo after this process changed the worktree set or healed the registry, never let a liveness check write, and never change a verdict, exit code or refusal text of the guard or the stop."
+  ],
+  "stops": [
+    "An item needs a file outside `write`: deliver the rest, name the item with file and line as a follow-up, and hand back outcome succeeded with that follow-up (a delivered task with an out-of-scope item is never a checkpoint)."
+  ],
+  "budgetRationale": "one memo with invalidation, one optional parameter, one merged script, count assertions and a registration row",
+  "estimatedToolCalls": 170
+}

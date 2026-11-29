@@ -1,0 +1,48 @@
+{
+  "id": "C71-H2-CLOSE-STOPS-ON-PENDING-TRIAGE-AND-CARRY-ADMITS-RECEIPTS",
+  "wave": "c71",
+  "slug": "h2-close-stops-on-pending-triage-and-carry-admits-receipts",
+  "title": "C71 H2 (W3/W4 rest of C71-H): the close stops before acceptance on PASS-PENDING-TRIAGE, the card lists the receipts, and the Critic carry admits a receipt written before the acceptance",
+  "goal": "Finish what C71-H (landed in your base; read its notes: specs/sprint-alfred-epic/evidence/held-patches/c71-h-every-medium-finding-is-triaged-before-the-acceptance-freeze.notes.md) could not reach in its scope. Authority: docs/adr/0093-a-semgrep-finding-blocks-only-when-the-feature-introduced-it.md, addendum 2026-11-29.\n\nDeliver:\n1. scripts/security-adapters/semgrep.test.mjs, the case 'C68 D6 a WARNING DOM-injection-sink ...' (around lines 402-403), is RED on your base because it pins the old narrow rule. Re-pin it to the widened rule: the DOM sink and the other medium rule both need a receipt, a high Semgrep finding needs one, a gitleaks finding still does not. Do not weaken what else it pins.\n2. scripts/finish-feature.mjs: before the product-acceptance stop, call `securityTriageVerdict` (lib/security-completeness-gate.mjs). On `PASS-PENDING-TRIAGE`, stop with its open count and its triage command, before the acceptance ceremony is offered. At the acceptance stop (around line 700), pass `triageReceipts: triageReceiptRows(root)` into the `signatureHandoverPurpose` call, so the card lists each receipt.\n3. lib/critic-evidence-carry.mjs: admit `project/security-triage-receipts.json` as a carry-neutral path when the only change between the reviewed commit and the candidate is receipt rows added for findings of the reviewed evidence (the W4 shape). Any other change to that file, or a receipt that names no finding of the evidence, still refuses with CEC-CONTENT-CHANGED. The todo case TH-9 in lib/security-completeness-gate.test.mjs flips to a normal green case.\n\nRED first: the finish-feature case where a medium finding without receipt today reaches the acceptance stop.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-h2",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: security gate and Critic carry semantics",
+  "write": [
+    "plugins/pipeline-core/scripts/security-adapters/semgrep.test.mjs",
+    "plugins/pipeline-core/scripts/finish-feature.mjs",
+    "plugins/pipeline-core/scripts/finish-feature.test.mjs",
+    "plugins/pipeline-core/lib/critic-evidence-carry.mjs",
+    "plugins/pipeline-core/lib/critic-evidence-carry.test.mjs",
+    "plugins/pipeline-core/lib/security-completeness-gate.test.mjs"
+  ],
+  "context": [
+    "docs/adr/0093-a-semgrep-finding-blocks-only-when-the-feature-introduced-it.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c71-h-every-medium-finding-is-triaged-before-the-acceptance-freeze.notes.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries candidate 70, the first C71 slices and ADRs, and C71-H.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "scripts/finish-feature.mjs has about 943 lines; every production file stays at or below 1000 lines. Put new logic into an existing helper module only if it is in `write`; otherwise keep the call site small.",
+    "lib/critic-evidence-carry.mjs may be a guard-maintenance kernel member: keep it free of writer imports and run lib/guard-maintenance-window-kernel-closure.test.mjs.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-h2 plugins/pipeline-core/scripts/security-adapters/semgrep.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-h2 plugins/pipeline-core/lib/critic-evidence-carry.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-h2 plugins/pipeline-core/lib/security-completeness-gate.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-h2 plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-h2 plugins/pipeline-core/scripts/finish-feature.test.mjs"
+  ],
+  "forbidden": [
+    "Never let a receipt unblock a blocking finding, never triage a gitleaks finding, and never admit a receipt change after the accepted candidate."
+  ],
+  "stops": [
+    "The acceptance stop of the close lives in a file outside `write`: deliver the RED case as a todo case, name the file and line, and stop for that item."
+  ],
+  "budgetRationale": "one re-pin, one close call site, one carry admission",
+  "estimatedToolCalls": 120
+}

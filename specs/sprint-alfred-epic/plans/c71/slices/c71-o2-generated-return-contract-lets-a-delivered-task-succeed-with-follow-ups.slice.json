@@ -1,0 +1,50 @@
+{
+  "id": "C71-O2-GENERATED-RETURN-CONTRACT-LETS-A-DELIVERED-TASK-SUCCEED-WITH-FOLLOW-UPS",
+  "wave": "c71",
+  "slug": "o2-generated-return-contract-lets-a-delivered-task-succeed-with-follow-ups",
+  "title": "C71 O2 (landing toil, rest of C71-O): the generated return contract lets a delivered task succeed with follow-ups, a check red at the base as well is a follow-up and not a checkpoint, and the stop outcome carries the follow-ups",
+  "goal": "PO 2026-11-29: for about twenty candidates, dispatches have not landed their own commit and the Elephant recovers each one by hand. C71-O (in your base; read specs/sprint-alfred-epic/evidence/held-patches/c71-o-host-commit-lands-a-complete-return-without-elephant-recovery.notes.md) added the optional `followUps` list on `succeeded` to the return validator, the finalizer, wait-host-commit and templates/prompts/goldfish-task.md. The text every Goldfish actually reads still contradicts it. lib/dispatch-briefing-build.mjs (about line 769) generates: \"`outcome` is `succeeded` only when every targeted check below is green ... whenever a targeted check is not green ... `outcome` set to `checkpoint`\". Measured in C71: C71-G handed back a checkpoint because one existing pin outside its scope pinned the old behaviour. C71-K handed back a checkpoint because two briefed suites were red at the base commit already: the clone lacks the untracked consent marker, so the failure was not caused by its patch. Both had delivered, and both needed a manual recover.\n\nDeliver:\n1. The generated return contract (lib/dispatch-briefing-build.mjs) states the same rule as the template, in one paragraph: `succeeded` when the briefed change is delivered and every targeted check is green, OR when every targeted check that is not green is either (a) red on the briefed base commit too, with the base run's failing case ids quoted in the report, or (b) red only because a file outside the write scope pins the old behaviour, naming that file and line. Each such check is one `followUps` entry. `checkpoint` stays for: the budget checkpoint, a stop condition before the change is delivered, and a targeted check the change itself turned red. It names the `followUps` field (at most 10 strings of at most 500 bytes, no private absolute path) and shows it in the example JSON as optional.\n2. lib/native-goldfish-stop-outcome.mjs records the committed return's `followUps` on the stop outcome, so `wait-host-commit` answers them from the outcome as well as from the committed record. Keep the schema additive; a missing list reads as none.\n3. hooks/native-goldfish-host.mjs: the one-line SubagentStop text names the follow-up count when there is one.\n4. Re-pin lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs where it pins the old paragraph, with a written justification per changed assertion; add the new cases to scripts/dispatch-briefing.test.mjs.\n\nRED first: a generated briefing whose return paragraph still says a targeted check that is not green means checkpoint, with no `followUps` named.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-o2",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: the agent-facing return contract and host-commit path",
+  "write": [
+    "plugins/pipeline-core/lib/dispatch-briefing-build.mjs",
+    "plugins/pipeline-core/scripts/dispatch-briefing.test.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs",
+    "plugins/pipeline-core/hooks/native-goldfish-host.mjs",
+    "plugins/pipeline-core/scripts/wait-host-commit.mjs",
+    "plugins/pipeline-core/scripts/wait-host-commit.test.mjs",
+    "plugins/pipeline-core/lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c71-o-host-commit-lands-a-complete-return-without-elephant-recovery.notes.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c71-k-observed-read-shapes-admitted-or-refused-with-a-working-form.notes.md (read only, the base-red case)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c71-g-admitted-scratch-script-is-scanned-for-product-writes.notes.md (read only, the out-of-scope pin case)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries candidate 70, the first C71 slices and ADRs, and C71-A, B2, C, F, F2, G, H, H2, I, J, K, L, M, N and O.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes: C71-G2 (scratch scan, kernel path lists, verify-suites) and C71-F3 (dispatch guard Critic zone, budget guard, user yaml, Critic canon).",
+    "pipeline.user.yaml at the clone root carries a stale core_registry_sha256 after C71-F2, so the finalizer and state suites fail every fixture case with NGHS-ADMISSION-UNAVAILABLE; C71-F3 fixes that file. If a suite you run fails only for this cause, it is red at your base too: quote the case ids and treat it under the rule of item 1.",
+    "lib/native-goldfish-stop-outcome.mjs has no suite of its own; put its cases into scripts/wait-host-commit.test.mjs.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-o2 plugins/pipeline-core/scripts/dispatch-briefing.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-o2 plugins/pipeline-core/scripts/wait-host-commit.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-o2 plugins/pipeline-core/lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-o2 plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs"
+  ],
+  "forbidden": [
+    "Never let a check the change itself turned red count as a follow-up, never accept a base-red claim without the base run's case ids in the report, and never widen the return schema beyond the optional followUps list."
+  ],
+  "stops": [
+    "An item needs a file outside `write`: deliver the rest, name the item with file and line as a follow-up, and hand back outcome succeeded with that follow-up (a delivered task with an out-of-scope item is never a checkpoint)."
+  ],
+  "budgetRationale": "one generated paragraph, one additive outcome field, one hook line, one pin restatement",
+  "estimatedToolCalls": 110
+}

@@ -1,0 +1,50 @@
+{
+  "id": "C71-I-DISPATCH-GUARD-AND-HOST-COMMIT-PHASES-MEASURED-AND-CUT",
+  "wave": "c71",
+  "slug": "i-dispatch-guard-and-host-commit-phases-measured-and-cut",
+  "title": "C71 I (ADR-0127 Decision 1): measure the phases of the Agent dispatch guard and the SubagentStop host commit, and cut the slowest without changing a rule",
+  "goal": "Build ADR-0127 Decision 1 (docs/adr/0127-hook-cost-on-windows-one-process-per-tool-call-and-a-bounded-verdict-receipt.md; read it first). Measured on Windows: `hooks/guard-dispatch.mjs` before an Agent call took a median of 38 s (max 124 s, 45 calls). `hooks/native-goldfish-host.mjs` at SubagentStop took 28 s (max 171 s, 42 calls), and 11.6 s after an Agent call. On this Linux host, one guard-dispatch run printed its phases: prepare-start 6.3 s, candidate-git 9.3 s, lock-wait 14.9 s, baseline-capture 18.3 s.\n\nStep 1, measure: run both hooks against a fixture checkout of realistic size (copy the shape the existing guard-dispatch and native host tests build) with `PIPELINE_AUTHORITY_TRACE=1` and `PIPELINE_AUTHORITY_TRACE_FILE`. Report per phase: wall ms, the git calls and process spawns it makes (count), and repeated reads of the same file. Put the table in the notes.\n\nStep 2, cut: remove repeated work in the three slowest phases of each hook. Examples: the same git call made twice, a full status where a path-limited one answers the question, a spawn where a direct file read suffices, a lock held across work that does not need it. Every verdict, code and message stays byte-identical. The existing suites are the proof; add a pin per cut that counts the git calls or spawns of that phase, so the cut cannot regress silently.\n\nRED first: the counting pins, failing on today's counts.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-i",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: dispatch guard and host commit are enforcement code; cuts must keep every verdict identical",
+  "write": [
+    "plugins/pipeline-core/hooks/guard-dispatch.mjs",
+    "plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs",
+    "plugins/pipeline-core/hooks/native-goldfish-host.mjs",
+    "plugins/pipeline-core/lib/agy-host-commit-execution.mjs",
+    "plugins/pipeline-core/lib/hook-phase-cost.test.mjs"
+  ],
+  "newFiles": [
+    "plugins/pipeline-core/lib/hook-phase-cost.test.mjs"
+  ],
+  "context": [
+    "docs/adr/0127-hook-cost-on-windows-one-process-per-tool-call-and-a-bounded-verdict-receipt.md (read only)",
+    "specs/sprint-alfred-epic/plans/c71/claude-windows-time-measurement-2026-11-29.md (read only)",
+    "plugins/pipeline-core/lib/authority-trace-hook.mjs (read only: the phase trace)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries candidate 70 and the first C71 slices and ADRs.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes. C71-B2 owns lib/native-goldfish-host-finalizer.mjs and lib/agy-host-commit-admission.mjs: they are NOT yours; a cut needed there is reported as a follow-up with its measurement.",
+    "The existing suites of these hooks are large; run each once at the end, not after every edit, and never two at the same time.",
+    "Every production file stays at or below 1000 lines.",
+    "A new test file needs its suite registration; report it in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes.",
+    "The new suite lib/hook-phase-cost.test.mjs is a DoD check as well: run it in the clone with scratch/agent-out/test-in.mjs like the targeted lines (it cannot be listed there before it exists)."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-i plugins/pipeline-core/hooks/guard-dispatch.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-i plugins/pipeline-core/lib/native-goldfish-host-commit-execution.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-i plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs"
+  ],
+  "forbidden": [
+    "Never change a verdict, a refusal code, a message, or the order of checks; never drop a check to save time."
+  ],
+  "stops": [
+    "The slowest phase lives in a file outside `write`: report its measurement and the cut it needs, and stop for that phase."
+  ],
+  "budgetRationale": "measurement of two hooks plus up to six bounded cuts with counting pins",
+  "estimatedToolCalls": 200
+}

@@ -1,0 +1,58 @@
+{
+  "id": "C71-G2-SCRATCH-SCAN-REGISTERED-NESTED-PATH-SCANNED-AND-PIN-RESTATED",
+  "wave": "c71",
+  "slug": "g2-scratch-scan-registered-nested-path-scanned-and-pin-restated",
+  "title": "C71 G2 (rest of C71-G and C71-F, ADR-0119 addendum 2026-11-29): the scratch-script write scan also covers a nested scratch script, the DEVPLANSHELL-1 pin follows the addendum, and the new guard modules are registered as kernel paths",
+  "goal": "Finish what C71-G and C71-F (both landed in your base) could not reach in their scope. Read specs/sprint-alfred-epic/evidence/held-patches/c71-g-admitted-scratch-script-is-scanned-for-product-writes.notes.md and the notes of c71-h2-close-stops-on-pending-triage-and-carry-admits-receipts (kernel-closure finding). Authority: docs/adr/0119-a-product-edit-with-no-active-feature-is-refused.md, addendum 2026-11-29. Its measured incident is `node scratch/analysis/t10-write.mjs`, a NESTED scratch script.\n\nDeliver:\n1. Nested path. The addendum's own measured command, `node scratch/analysis/t10-write.mjs`, still exits 0 with no active feature (the opaque-script route, ADR-0119 Decision 4). Apply the same product-write scan (lib/guard/scratch-script-write-scan.mjs) to every `node scratch/<path>.mjs` that any lane admits, nested paths included, with the same refusal codes and the same fail-closed reading. Do not widen admission: a shape refused today stays refused, and only the scan reaches further.\n2. DEVPLANSHELL-1 in hooks/guard-lifecycle-ready.test.mjs (about lines 8773-8821) pins that `node scratch/probe.mjs`, which writes `game.js`, is admitted in draft. The addendum now refuses exactly that shape. Restate the case: the probe writes only under scratch/ and stays admitted, and a second row with the `game.js` write is refused with the addendum's code. Restate the comment at lines 8794-8796 to name the addendum. Justify the change in the notes against AC-264 and the addendum; never weaken another assertion.\n3. Kernel and split registration: add lib/guard/scratch-script-write-scan.mjs and lib/critic-zone.mjs to lib/guard-maintenance-window-kernel-paths-b.mjs and to the module list of docs/guard-maintenance-window-threat-model.md that GMWKC03 reads. Add the split-map entry for scratch-script-write-scan at layer 9 in harness/guard-split-map.json, and update the module count in lib/guard/guard-split-contract.test.mjs (about line 143, 28 to 29). Register lib/guard/scratch-script-write-scan.test.mjs and lib/critic-zone.test.mjs in harness/verify-suites.json.\n\nRED first: the nested-path case `node scratch/analysis/t10-write.mjs` appending to `app/core/family.js` with no active feature, which exits 0 today.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-g2",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: guard code and kernel registration",
+  "write": [
+    "plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs",
+    "plugins/pipeline-core/lib/guard/scratch-script-write-scan.mjs",
+    "plugins/pipeline-core/lib/guard/scratch-script-write-scan.test.mjs",
+    "plugins/pipeline-core/hooks/guard-devplan.test.mjs",
+    "plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs",
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs",
+    "docs/guard-maintenance-window-threat-model.md",
+    "harness/guard-split-map.json",
+    "plugins/pipeline-core/lib/guard/guard-split-contract.test.mjs",
+    "harness/verify-suites.json"
+  ],
+  "newFiles": [
+    "plugins/pipeline-core/lib/guard/scratch-script-write-scan.mjs",
+    "plugins/pipeline-core/lib/guard/scratch-script-write-scan.test.mjs"
+  ],
+  "context": [
+    "docs/adr/0119-a-product-edit-with-no-active-feature-is-refused.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c71-g-admitted-scratch-script-is-scanned-for-product-writes.notes.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c71-h2-close-stops-on-pending-triage-and-carry-admits-receipts.notes.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries candidate 70, the first C71 slices and ADRs, and C71-A, B2, C, F, F2, G, H, H2, I, J, L, M and N.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes. C71-K edits lib/guard/evaluate.mjs, shell-grammar.mjs, command-catalogue-core.mjs and read-command-diagnosis.mjs; they are not yours. If the nested-path lane lives in one of them, deliver the rest and name the file and line as a follow-up.",
+    "lib/guard/scratch-script-write-scan.mjs and its test exist in your clone (from C71-G) but not yet in the real checkout, so they are listed as new files; run lib/guard/scratch-script-write-scan.test.mjs in the clone with scratch/agent-out/test-in.mjs as a DoD check like the targeted lines.",
+    "Several of the files in `write` are protected or kernel files in the real checkout. You edit them inside your clone only, which is the sanctioned route for a held patch.",
+    "Every production file stays at or below 1000 lines.",
+    "hooks/guard-lifecycle-ready.test.mjs is heavy (over 10 minutes): run it once at the end, never in parallel with another heavy suite.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-g2 plugins/pipeline-core/hooks/guard-devplan.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-g2 plugins/pipeline-core/lib/guard/guard-split-contract.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-g2 plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-g2 plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs"
+  ],
+  "forbidden": [
+    "Never admit a shape that is refused today, never admit a script the scan cannot read, and never weaken an assertion other than the one the addendum replaces."
+  ],
+  "stops": [
+    "An item needs a file outside `write`: deliver the rest, name the item with file and line as a follow-up in the notes, and hand back outcome succeeded (a delivered task with an out-of-scope item is never a checkpoint)."
+  ],
+  "budgetRationale": "one scan reach, one pin restatement, five registration rows",
+  "estimatedToolCalls": 150
+}

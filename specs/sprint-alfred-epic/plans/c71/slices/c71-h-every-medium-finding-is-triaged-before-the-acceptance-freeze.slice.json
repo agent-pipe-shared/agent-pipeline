@@ -1,0 +1,47 @@
+{
+  "id": "C71-H-EVERY-MEDIUM-FINDING-IS-TRIAGED-BEFORE-THE-ACCEPTANCE-FREEZE",
+  "wave": "c71",
+  "slug": "h-every-medium-finding-is-triaged-before-the-acceptance-freeze",
+  "title": "C71 H (W3/W4, ADR-0093 addendum 2026-11-29): every finding from medium upward needs a triage receipt before the acceptance freeze; until then the verdict is PASS-PENDING-TRIAGE",
+  "goal": "Build the ADR-0093 addendum of 2026-11-29 (docs/adr/0093-a-semgrep-finding-blocks-only-when-the-feature-introduced-it.md, last section; read it first, it is the authority). Today lib/security-triage-receipt.mjs `triageRequiredFindings` requires a receipt only for medium Semgrep findings of TRIAGE_REQUIRED_RULES (the DOM-injection-sink class). lib/security-completeness-gate.mjs:339-347 grades PASS. scripts/finish-feature.mjs:901-902 names the rest only after the close.\n\nDeliver:\n1. `triageRequiredFindings` covers every finding at severity medium or above that the feature introduced: Semgrep after the baseline pass, plus Trivy and osv-scanner where the evidence carries them. Never gitleaks, which still blocks. A finding the baseline judges existing needs no receipt.\n2. While one such finding has no receipt, the gate's verdict is `PASS-PENDING-TRIAGE` with the open count and the triage command. The close stops before the product-acceptance stop with that count and the command.\n3. The acceptance card lists each receipt: finding id, rule, path, decision, reason. Find the card renderer from the acceptance stop of the one-shot close.\n4. A receipt file written before the freeze is part of the accepted candidate. Pin that the Critic carry and the push readers accept a candidate whose receipts were written before the acceptance (the W4 shape).\n\nRED first: an evidence fixture with five medium Semgrep findings, of which only one is a DOM sink.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-h",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: security gate semantics",
+  "write": [
+    "plugins/pipeline-core/lib/security-triage-receipt.mjs",
+    "plugins/pipeline-core/scripts/security-scan.test.mjs",
+    "plugins/pipeline-core/lib/security-completeness-gate.mjs",
+    "plugins/pipeline-core/lib/security-completeness-gate.test.mjs",
+    "plugins/pipeline-core/lib/critical-action-approval-card.mjs",
+    "plugins/pipeline-core/lib/critical-action-approval-card.test.mjs"
+  ],
+  "context": [
+    "docs/adr/0093-a-semgrep-finding-blocks-only-when-the-feature-introduced-it.md (read only)",
+    "specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md (read only, rows W3 and W4)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries candidate 70 and the first C71 slices and ADRs.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes. scripts/finish-feature.mjs and finish-feature-support.mjs belong to C71-A and are not yours: the close's stop before acceptance must come from the gate verdict you change, or be reported as a follow-up.",
+    "Every production file stays at or below 1000 lines.",
+    "lib/security-triage-receipt.mjs has no suite of its own; its cases live in lib/security-completeness-gate.test.mjs and scripts/security-scan.test.mjs. It is a guard-maintenance kernel member (lib/guard-maintenance-window-kernel-paths-b.mjs): keep it free of writer imports.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-h plugins/pipeline-core/scripts/security-scan.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-h plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-h plugins/pipeline-core/lib/security-completeness-gate.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-h plugins/pipeline-core/lib/critical-action-approval-card.test.mjs"
+  ],
+  "forbidden": [
+    "Never let a receipt unblock a blocking finding, and never triage a gitleaks finding."
+  ],
+  "stops": [
+    "The card renderer or the gate lives in a file outside `write`: deliver the RED case as a todo case, name the file and line, and stop for that item."
+  ],
+  "budgetRationale": "widen one receipt predicate, one verdict state, one card section",
+  "estimatedToolCalls": 150
+}

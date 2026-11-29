@@ -1,0 +1,52 @@
+{
+  "id": "C71-K-OBSERVED-READ-SHAPES-ADMITTED-OR-REFUSED-WITH-A-WORKING-FORM",
+  "wave": "c71",
+  "slug": "k-observed-read-shapes-admitted-or-refused-with-a-working-form",
+  "title": "C71 K (W-T11, C70 toil T11): every observed read refusal either admits the contained read-only shape or carries a working form in retryActions",
+  "goal": "Toil rows W-T11 (specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md) and T11 (specs/sprint-alfred-epic/plans/c70/toil-scan-2026-11-28.md) say the same thing: a refusal of a read-only command gives no working spelling, so the agent retries blind. These shapes were observed in the Elephant session of 2026-11-29 on Linux, each refused, each with `retryActions: []`:\n1. `find scratch -maxdepth 3 -name \"*.jsonl\"` -> GUARD-READ-COMMAND-UNSUPPORTED, although lib/guard/shell-grammar.mjs:484 admits -maxdepth (T11 saw the same with `find scratch -maxdepth 1 -name \"*.md\"`).\n2. `rg --files scratch | rg \"jsonl\"` -> GUARD-OPERATOR-UNAPPROVED on `|`, although the grammar text admits `rg ... | rg ...`, and `rg --files plugins/pipeline-core | rg \"spec\\.md\"` passes. The refusal of `-g spec.md` even suggests this exact pipe form.\n3. `rg -l needle scratch --glob *.jsonl` -> GUARD-READ-COMMAND-UNSUPPORTED.\n4. `rg -n \"a|b\" file | head -20` (T11: the quoted alternation read as an operator).\n5. The three `GUARD-POWERSHELL-GRAMMAR` refusals of the Windows run (W-T11); the raw commands are not available, so pin that every PowerShell shape the dialect refuses renders a non-empty `retryActions` with one admitted form.\n\nDeliver, per shape: measure the exact cause (which predicate refuses, file and line). Then either admit it, when it is a contained read-only read and the refusal is a parser defect (as 1 to 4 look), or keep the refusal and fill `retryActions` with one exact admitted read-only command for the same intent. Each observed shape becomes a fixture. A refusal of a read-only command may no longer render `retryActions: []` when an admitted form for the same read exists. Never widen to a write, a secret path or a path outside the project root.\n\nRED first: the four Linux shapes as fixtures.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-k",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: guard grammar code",
+  "write": [
+    "plugins/pipeline-core/lib/guard/shell-grammar.mjs",
+    "plugins/pipeline-core/lib/guard/evaluate.mjs",
+    "plugins/pipeline-core/lib/guard/command-catalogue-core.mjs",
+    "plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs",
+    "plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs",
+    "plugins/pipeline-core/lib/guard/find-or-operator-read.test.mjs",
+    "plugins/pipeline-core/lib/grammar-denials-core.mjs",
+    "plugins/pipeline-core/lib/guard/powershell-dialect.mjs",
+    "plugins/pipeline-core/lib/guard/g23-read-help.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md (read only, row W-T11)",
+    "specs/sprint-alfred-epic/plans/c70/toil-scan-2026-11-28.md (read only, row T11)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries candidate 70, the first C71 slices and ADRs, and C71-A, C, F, H and J.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes; C71-G owns lib/guard/devplan-shell-lane.mjs, lib/guard/control-plane-script-scan.mjs and hooks/guard-devplan.test.mjs, which are not yours.",
+    "scratch/ is git-ignored in this repository; a cause that depends on ignore status is a valid finding, report it.",
+    "Every production file stays at or below 1000 lines.",
+    "hooks/guard-lifecycle-ready.test.mjs is heavy (over 10 minutes): run it once at the end, never in parallel with another heavy suite.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-k plugins/pipeline-core/lib/guard/find-or-operator-read.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-k plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-k plugins/pipeline-core/lib/guard/g23-read-help.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-k plugins/pipeline-core/lib/powershell-bash-guard-parity.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-k plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs"
+  ],
+  "forbidden": [
+    "Never admit a write, a secret-named path, a path outside the project root, or an unbounded pipeline; never remove an existing refusal pin without naming the criterion that replaces it."
+  ],
+  "stops": [
+    "A shape is refused by a file outside `write`: report the file, line and the needed change, and stop for that shape."
+  ],
+  "budgetRationale": "four measured parser causes, one retryActions rule, fixtures",
+  "estimatedToolCalls": 170
+}

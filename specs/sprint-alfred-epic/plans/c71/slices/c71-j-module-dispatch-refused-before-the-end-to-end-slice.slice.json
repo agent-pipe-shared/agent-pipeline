@@ -1,0 +1,43 @@
+{
+  "id": "C71-J-MODULE-DISPATCH-REFUSED-BEFORE-THE-END-TO-END-SLICE",
+  "wave": "c71",
+  "slug": "j-module-dispatch-refused-before-the-end-to-end-slice",
+  "title": "C71 J (W9, ADR-0126): under feature or epic a module dispatch is refused until one end-to-end slice is integrated with a green journey check",
+  "goal": "Build ADR-0126 Decisions 1 to 3 and 5 (docs/adr/0126-the-first-implementation-wave-of-a-feature-is-one-end-to-end-slice.md; read it first, it is the authority). Today scripts/dispatch-briefing.mjs `verticalSliceFirstWarning` (around lines 94-127) warns with `DBG-VERTICAL-SLICE-FIRST` when the following all hold: it is a module dispatch, the design has two or more modules, the Spec names a user journey, and no integrated dispatch outside the module cut exists yet. In the measured run the agent ignored it ('core and ui are foundations').\n\nDeliver:\n1. When the active feature's profile is `feature` or `epic`, the same condition refuses the briefing build with `DBG-VERTICAL-SLICE-FIRST` (exit and shape of the other DBG refusals) instead of warning. Under `mini`, or with no readable profile, it stays the warning of today.\n2. Release: the refusal lifts once an integrated dispatch outside the module cut exists AND its package's criterion is a journey criterion of the Spec AND its targeted checks were recorded green at its host commit. Find where the integrated list and the host-commit record are read (the same `integrated` input the warning already gets). If the green-check evidence is not readable there, release on the integrated journey dispatch alone, and report the gap in the notes.\n3. The refusal text names the next step: brief the thin path first as its own package without `module`, with paths through the modules it needs and the journey's criterion, and integrate it. It names no override; a foundation module is not an exception.\n4. The governed queue's wave command (`scripts/slice-queue.mjs wave`) does not offer a module package of such a feature before the release. If that needs a file outside `write`, report it.\n\nRED first: a feature-profile fixture with two modules and a journey criterion, where a module dispatch today only warns.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-j",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: a lifecycle gate in the dispatch path",
+  "write": [
+    "plugins/pipeline-core/scripts/dispatch-briefing.mjs",
+    "plugins/pipeline-core/scripts/dispatch-briefing.test.mjs",
+    "plugins/pipeline-core/scripts/slice-queue.mjs",
+    "plugins/pipeline-core/scripts/slice-queue.test.mjs"
+  ],
+  "context": [
+    "docs/adr/0126-the-first-implementation-wave-of-a-feature-is-one-end-to-end-slice.md (read only)",
+    "specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md (read only, row W9 and toil W-T1)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries candidate 70 and the first C71 slices and ADRs.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "This repository's own epic must not lock itself: check that the source repository's own dispatches (packages with explicit `paths`, no `module`) are unaffected.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-j plugins/pipeline-core/scripts/dispatch-briefing.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-j plugins/pipeline-core/scripts/slice-queue.test.mjs"
+  ],
+  "forbidden": [
+    "Never add an override flag or a foundation exception; never refuse a package with explicit paths and no module."
+  ],
+  "stops": [
+    "The profile of the active feature is not readable from the briefing build without a file outside `write`: deliver the RED case as a todo case, name the file and line, and stop."
+  ],
+  "budgetRationale": "turn one existing warning into a profile-gated refusal with a release predicate",
+  "estimatedToolCalls": 140
+}

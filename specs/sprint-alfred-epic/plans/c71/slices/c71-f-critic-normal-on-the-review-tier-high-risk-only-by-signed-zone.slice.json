@@ -1,0 +1,60 @@
+{
+  "id": "C71-F-CRITIC-NORMAL-ON-THE-REVIEW-TIER-HIGH-RISK-ONLY-BY-SIGNED-ZONE",
+  "wave": "c71",
+  "slug": "f-critic-normal-on-the-review-tier-high-risk-only-by-signed-zone",
+  "title": "C71 F (ADR-0024 addendum 2026-11-29): the normal Critic runs Sonnet at effort high on Claude; the high-risk Critic is its own role and runs only for a zone the signed spec declares",
+  "goal": "Build the ADR-0024 addendum of 2026-11-29 (docs/adr/0024-critic-staffing-data-based.md, last section; read it first, it is the authority). Today scripts/critic-dispatch-preflight.mjs maps trigger T1 or T2 to the duty critic_high_risk (around line 661-686, opusCriticPromptLines). config/runner-profiles-v3.json sets both Claude Critic cells to Opus (critic_normal opus/medium, critic_high_risk opus/max). agents/critic.md pins `effort: max`.\n\nDeliver:\n1. Claude `critic_normal` cell = Sonnet at effort high. The Codex and Antigravity cells stay unchanged.\n2. A new agent definition agents/critic-high-risk.md (Opus, effort max, the same tools and body contract as agents/critic.md). agents/critic.md drops its effort pin. lib/dispatch-model-enforcement.mjs maps `pipeline-core:critic` to critic_normal only and `pipeline-core:critic-high-risk` to critic_high_risk.\n3. The preflight selects critic_high_risk ONLY when the feature's spec declares a critical zone AND the reviewed diff touches it; T1/T2 alone selects critic_normal. The declared zone: a section `## Critical zones` in the spec, one bullet per zone, each with a repository-relative path glob and a one-line reason. The spec is the one bound to the active plan approval (the signed spec), so the agent cannot add a zone without a new signature (ADR-0095). Read it from the bound spec bytes, not from the working tree.\n4. Refusals: an Opus Critic dispatch with no declared zone touched is refused (a typed code that names the spec section). A normal Critic dispatch at an effort above its route cell is refused as well. The MP-07 batch-scope and rationale lines stay required for high risk, and the rationale names the zone.\n5. Docs that state the old route: update the lines in roles/critic.md, harness/review-protocol.md, templates/prompts/critic-review.md, policies/model-policy.md and the critic-review skill that name Opus or effort max for the normal Critic, to the addendum's wording. The spec template (templates/spec*.md) gains the optional `## Critical zones` section with a one-line explanation.\n\nRED first: a T1 fixture that today selects critic_high_risk.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-f",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: model routing enforcement and the Critic contract, with design latitude in the zone reader",
+  "write": [
+    "plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs",
+    "plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs",
+    "plugins/pipeline-core/config/runner-profiles-v3.json",
+    "plugins/pipeline-core/agents/critic.md",
+    "plugins/pipeline-core/agents/critic-high-risk.md",
+    "plugins/pipeline-core/lib/dispatch-model-enforcement.mjs",
+    "plugins/pipeline-core/lib/dispatch-model-enforcement.test.mjs",
+    "plugins/pipeline-core/lib/critic-zone.mjs",
+    "plugins/pipeline-core/lib/critic-zone.test.mjs",
+    "roles/critic.md",
+    "harness/review-protocol.md",
+    "templates/prompts/critic-review.md",
+    "policies/model-policy.md",
+    "plugins/pipeline-core/skills/critic-review/SKILL.md"
+  ],
+  "newFiles": [
+    "plugins/pipeline-core/agents/critic-high-risk.md",
+    "plugins/pipeline-core/lib/critic-zone.mjs",
+    "plugins/pipeline-core/lib/critic-zone.test.mjs"
+  ],
+  "context": [
+    "docs/adr/0024-critic-staffing-data-based.md (read only)",
+    "specs/sprint-alfred-epic/plans/c71/claude-windows-time-measurement-2026-11-29.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries candidate 70 and the first C71 slices and ADRs.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "scripts/critic-dispatch-preflight.mjs has 965 lines; put the zone reader into the new lib/critic-zone.mjs so the script stays at or below 1000 lines.",
+    "Canon docs have vendored copies inside plugins/pipeline-core (templates, roles, harness) generated from the repository root; find the generator or sync step and run it, do not hand-edit a vendored copy.",
+    "A new lib module needs its architecture-map entry and inventory registration, and a new test file its suite registration; report each in the notes if outside `write`.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes.",
+    "The new suite lib/critic-zone.test.mjs is a DoD check as well: run it in the clone with scratch/agent-out/test-in.mjs like the targeted lines (it cannot be listed there before it exists)."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f plugins/pipeline-core/lib/dispatch-model-enforcement.test.mjs"
+  ],
+  "forbidden": [
+    "Never let the agent select the high-risk Critic without a zone in the signed spec, and never change the Codex or Antigravity Critic cells."
+  ],
+  "stops": [
+    "The bound spec bytes are not readable from the preflight without a file outside `write`: deliver the zone reader on the working-tree spec, mark it as a todo case, name the needed reader, and stop for that item."
+  ],
+  "budgetRationale": "route config, one new agent role, one new reader module, enforcement and doc lines",
+  "estimatedToolCalls": 200
+}

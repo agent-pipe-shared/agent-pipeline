@@ -1,0 +1,54 @@
+{
+  "id": "C71-F4-HIGH-RISK-CRITIC-USES-THE-POINTER-ROUTE-AND-THE-ROUTE-FILES-RE-DERIVE",
+  "wave": "c71",
+  "slug": "f4-high-risk-critic-uses-the-pointer-route-and-the-route-files-re-derive",
+  "title": "C71 F4 (last rest of C71-F3, ADR-0024 addendum 2026-11-29): the high-risk Critic uses the pointer route, the sanctioned route re-derives the routing files, and the dispatch-guard fixtures follow the new normal Critic route",
+  "goal": "Close the follow-ups C71-F3 (in your base) named outside its scope. Read specs/sprint-alfred-epic/evidence/held-patches/c71-f3-opus-critic-dispatch-carries-the-zone-and-the-route-config-agrees.notes.md first, section 6 items (a) to (f), each with file and line. Authority: docs/adr/0024-critic-staffing-data-based.md, addendum 2026-11-29 (normal Critic Sonnet/high; the high-risk Critic Opus/max only for a touched zone of the signed spec).\n\nDeliver:\n1. lib/briefing-file-reference.mjs (about lines 17/74) admits the Critic pointer prompt for `pipeline-core:critic-high-risk` exactly as for `pipeline-core:critic`. No other agent type is admitted.\n2. lib/runner-profile-migration-v3-support.mjs (about line 55) lists the outgoing registry digest `637c10fc28f29675412f12d834faa2b7bde64185429ca72e358e1d6a44476f34` as an admitted predecessor, so the sanctioned migration route accepts this repository's routing file. Then run `node plugins/pipeline-core/scripts/runner-profile-migration-v3.mjs apply --root . --activate` in the clone (plan first) and keep the files it regenerates, .claude/pipeline.yaml and project/pipeline.yaml. Never hand-edit a digest.\n3. config/routing-authority.json (about line 102) and scripts/check-routing-projections.mjs (about line 173): make RP01 and RP14 of check-routing-projections.test.mjs green by aligning the authority with the route, never by weakening the check. Justify each changed value against the addendum in the notes.\n4. hooks/guard-dispatch.test.mjs: the 16 legacy fixtures that dispatch `pipeline-core:critic` with model opus and no zone (lines 136, 142, 151, 156, 168, 189, 383, 413, 605, 611, 616, 626, 725, 1188, 1192, 1411) now dispatch the normal Critic on its new route (sonnet). Where a fixture is about the Opus route itself, build a repository with a touched signed zone instead. Every assertion keeps what it proved.\n5. The pins that read agents/critic.md bytes or the Critic agent list (lib/pins/source-agent-definition-change-locks-that-agent-until-install.test.mjs and any agent-definition preimage pin you find) follow the new `effort: high` line and know agents/critic-high-risk.md.\n\nRED first: a Critic pointer prompt for `pipeline-core:critic-high-risk` refused by briefing-file-reference today.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-f4",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: routing authority, dispatch admission and guard fixtures",
+  "write": [
+    "plugins/pipeline-core/lib/briefing-file-reference.mjs",
+    "plugins/pipeline-core/lib/runner-profile-migration-v3-support.mjs",
+    "plugins/pipeline-core/config/routing-authority.json",
+    "plugins/pipeline-core/scripts/check-routing-projections.mjs",
+    "plugins/pipeline-core/scripts/check-routing-projections.test.mjs",
+    "plugins/pipeline-core/hooks/guard-dispatch.test.mjs",
+    "plugins/pipeline-core/lib/pins/source-agent-definition-change-locks-that-agent-until-install.test.mjs",
+    ".claude/pipeline.yaml",
+    "project/pipeline.yaml",
+    "pipeline.user.yaml"
+  ],
+  "context": [
+    "docs/adr/0024-critic-staffing-data-based.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c71-f3-opus-critic-dispatch-carries-the-zone-and-the-route-config-agrees.notes.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c71-f2-critic-high-risk-role-registered-and-routes-agree.notes.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries candidate 70, the first C71 slices and ADRs, and C71-A, B2, C, F, F2, F3, G, H, H2, I, J, K, L, M, N and O.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes: C71-G2 (scratch scan, kernel path lists, verify-suites, guard-lifecycle-ready test) and C71-O2 (briefing return contract, stop outcome, host hook line, wait-host-commit).",
+    "In the real checkout a shell command that names pipeline.yaml is refused by the gate-strength guard; inside your clone the migration script writes those files itself, which is the sanctioned route. Edit them only through that script.",
+    "If the tests that cover briefing-file-reference.mjs live in a file outside `write`, add the new case to the nearest suite in `write` and name the real suite as a follow-up.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f4 plugins/pipeline-core/scripts/check-routing-projections.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f4 plugins/pipeline-core/hooks/guard-dispatch.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f4 plugins/pipeline-core/lib/pins/source-agent-definition-change-locks-that-agent-until-install.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f4 plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f4 plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs"
+  ],
+  "forbidden": [
+    "Never admit an Opus Critic without a touched zone of the signed spec, never hand-edit a registry digest, never change the Codex or Antigravity Critic cells, and never weaken an RP check."
+  ],
+  "stops": [
+    "An item needs a file outside `write`: deliver the rest, name the item with file and line as a follow-up, and hand back outcome succeeded (a delivered task with an out-of-scope item is never a checkpoint)."
+  ],
+  "budgetRationale": "one admission line, one predecessor digest and a migration run, two routing values, sixteen fixture rows, one pin",
+  "estimatedToolCalls": 150
+}

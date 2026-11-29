@@ -1,0 +1,56 @@
+{
+  "id": "C71-F2-CRITIC-HIGH-RISK-ROLE-REGISTERED-AND-ROUTES-AGREE",
+  "wave": "c71",
+  "slug": "f2-critic-high-risk-role-registered-and-routes-agree",
+  "title": "C71 F2 (rest of C71-F, ADR-0024 addendum 2026-11-29): the route source, the finalizer and the dispatch policy agree with the zone-based Critic route, and critic-high-risk is a registered role",
+  "goal": "Finish what C71-F (landed in your base) could not reach in its scope. Read its notes first: specs/sprint-alfred-epic/evidence/held-patches/c71-f-critic-normal-on-the-review-tier-high-risk-only-by-signed-zone.notes.md (open items 1, 2, 4, 5, 6, 7). Authority: docs/adr/0024-critic-staffing-data-based.md, addendum 2026-11-29.\n\nDeliver:\n1. lib/model-role-route-source.mjs: DUTY_ROLES.critic_normal for Claude becomes `worker`, so the Sonnet/high cell no longer collides with the Opus frontier cells (MODEL-ROLE-ROUTE-SOURCE-CONFLICT). lib/dispatch-model-enforcement.test.mjs must be fully green on your base, which it is not today (DME12, DME13, DME-C71F-e red).\n2. lib/runner-profiles-v3.test.mjs and every other registry-value pin that names Claude critic_normal as opus/medium are re-pinned to sonnet/high.\n3. lib/critic-route-v3.mjs (DUTY_ID critic_high_risk) and scripts/session-critic-finalizer.mjs (around line 113) still map T1/T2 to critic_high_risk. Make them read the same zone decision as the preflight (lib/critic-zone.mjs), so admission and preflight agree.\n4. Register `pipeline-core:critic-high-risk` wherever `pipeline-core:critic` is registered as an agent type: lib/dispatch-policy.mjs (agent types, budgeted roles, base cap), config/routing-authority.json, lib/dispatch-budget-binding.mjs, lib/guard-dispatch-budget-core.mjs. List each further registration site you find (manifest, protected baseline, inventory, agent pins) in the notes with file and line.\n5. templates/spec.md gains the optional section `## Critical zones`. One bullet per zone: a repository-relative path glob and a one-line reason. Add one sentence saying only a zone in the signed spec selects the high-risk Critic.\n\nNot yours: hooks/guard-dispatch.mjs and hooks/guard-dispatch-host-support.mjs, which must pass the criticZone observation (C71-I owns them now; a later slice does it). Until then an Opus Critic dispatch is refused fail-closed, which is the intended safe state.\n\nRED first: the enforcement suite's three red cases on your base.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-f2",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: model routing authority and role registration",
+  "write": [
+    "plugins/pipeline-core/lib/model-role-route-source.mjs",
+    "plugins/pipeline-core/lib/runner-profiles-v3.test.mjs",
+    "plugins/pipeline-core/lib/critic-route-v3.mjs",
+    "plugins/pipeline-core/lib/critic-route-v3.test.mjs",
+    "plugins/pipeline-core/scripts/session-critic-finalizer.mjs",
+    "plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs",
+    "plugins/pipeline-core/lib/dispatch-policy.mjs",
+    "plugins/pipeline-core/lib/dispatch-policy.test.mjs",
+    "plugins/pipeline-core/config/routing-authority.json",
+    "plugins/pipeline-core/lib/dispatch-budget-binding.mjs",
+    "plugins/pipeline-core/lib/guard-dispatch-budget-core.mjs",
+    "templates/spec.md"
+  ],
+  "context": [
+    "docs/adr/0024-critic-staffing-data-based.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c71-f-critic-normal-on-the-review-tier-high-risk-only-by-signed-zone.notes.md (read only)",
+    "plugins/pipeline-core/lib/critic-zone.mjs (read only unless a reader is missing; then name it)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries candidate 70, the first C71 slices and ADRs, and C71-A, C, F, H and J.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes. C71-I owns the guard-dispatch hooks and C71-B2 the host commit admission and finalizer.",
+    "Every production file stays at or below 1000 lines.",
+    "templates/spec.md has no vendored copy inside plugins/pipeline-core today; if a generator or doc-contract pin reads it, report that pin.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f2 plugins/pipeline-core/lib/dispatch-model-enforcement.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f2 plugins/pipeline-core/lib/runner-profiles-v3.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f2 plugins/pipeline-core/lib/critic-route-v3.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f2 plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f2 plugins/pipeline-core/lib/dispatch-policy.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-f2 plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs"
+  ],
+  "forbidden": [
+    "Never let T1 or T2 alone select the high-risk Critic again, and never change the Codex or Antigravity Critic cells."
+  ],
+  "stops": [
+    "A registration site needs a protected or kernel file outside `write`: name it with file and line in the notes and stop for that item."
+  ],
+  "budgetRationale": "one route-source row, pins, two route readers, role registration in four sites, one template section",
+  "estimatedToolCalls": 180
+}

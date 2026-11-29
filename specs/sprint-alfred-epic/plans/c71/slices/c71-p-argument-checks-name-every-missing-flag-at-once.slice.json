@@ -1,0 +1,61 @@
+{
+  "id": "C71-P-ARGUMENT-CHECKS-NAME-EVERY-MISSING-FLAG-AT-ONCE",
+  "wave": "c71",
+  "slug": "p-argument-checks-name-every-missing-flag-at-once",
+  "title": "C71 P (W-T10, C70 toil T11): an argument refusal of a Pipeline script names every missing or invalid flag at once with the full usage line",
+  "goal": "Toil row W-T10 (specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md) and C70 T11 (specs/sprint-alfred-epic/plans/c70/toil-scan-2026-11-28.md): in the Windows run about 37 refusals were argument errors (CLOSE-ARGS, CPO-ARGS, CDP-ARGUMENT, PREP-ARGUMENT, MSP-USAGE). They name one missing flag at a time or only say `arguments invalid`, so an agent retries once per flag. Measured in this repo: `routine-repair.mjs run heal` refused twice in a row, first for `--reason`, then for `--root`.\n\nDeliver, for the argument checks of scripts/close-coordinator.mjs (+ close-coordinator-support.mjs), scripts/commit-pipeline-owned.mjs, scripts/critic-dispatch-preflight.mjs, scripts/prepare-dispatch.mjs, scripts/module-slice-proposal.mjs and scripts/routine-repair.mjs:\n1. One argument refusal lists every missing required flag and every invalid value it can determine without running anything, each with the expected form, e.g. `--lifecycle <32-hex id> is missing; --actor <label> is missing`. A generic `<sub> arguments invalid` names what was wrong.\n2. The refusal carries the exact usage line of the subcommand that was called (only that subcommand, not the whole script).\n3. Codes, exit codes and the refusal order stay as they are; a correct call behaves byte-identically. Mutually exclusive flags (e.g. `--dry-run` with `--apply`) keep their own refusal.\n4. Use one small shared helper (new lib/argument-findings.mjs with its own suite) for collecting the findings, so each script keeps only its own flag table.\n\nRED first: `routine-repair.mjs run heal` with neither `--reason` nor `--root` names only one of the two today.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-p",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: uniform argument-check rewrite to a briefed pattern",
+  "write": [
+    "plugins/pipeline-core/lib/argument-findings.mjs",
+    "plugins/pipeline-core/lib/argument-findings.test.mjs",
+    "plugins/pipeline-core/scripts/close-coordinator.mjs",
+    "plugins/pipeline-core/scripts/close-coordinator-support.mjs",
+    "plugins/pipeline-core/scripts/close-coordinator.test.mjs",
+    "plugins/pipeline-core/scripts/commit-pipeline-owned.mjs",
+    "plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs",
+    "plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs",
+    "plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs",
+    "plugins/pipeline-core/scripts/prepare-dispatch.mjs",
+    "plugins/pipeline-core/scripts/prepare-dispatch.test.mjs",
+    "plugins/pipeline-core/scripts/module-slice-proposal.mjs",
+    "plugins/pipeline-core/lib/module-slice-proposal.test.mjs",
+    "plugins/pipeline-core/scripts/routine-repair.mjs",
+    "plugins/pipeline-core/lib/routine-repair.test.mjs"
+  ],
+  "newFiles": [
+    "plugins/pipeline-core/lib/argument-findings.mjs",
+    "plugins/pipeline-core/lib/argument-findings.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md (read only, row W-T10)",
+    "specs/sprint-alfred-epic/plans/c70/toil-scan-2026-11-28.md (read only, row T11)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries candidate 70, the first C71 slices and ADRs, and C71-A to O2 including F3 and F4.",
+    "Another dispatch, C71-I2, may run at the same time in its own clone: it edits worktree-lifecycle-support.mjs, hooks/guard-dispatch.mjs, guard-dispatch-host-support.mjs, native-goldfish-host-state.mjs, dispatch-record-liveness.mjs and harness/verify-suites.json. Those files are not yours.",
+    "lib/argument-findings.test.mjs is a new suite: run it in the clone with scratch/agent-out/test-in.mjs as a DoD check like the targeted lines; its registration in harness/verify-suites.json is a follow-up (that file is C71-I2's), name it in followUps.",
+    "critic-dispatch-preflight.mjs has 965 lines and close-coordinator.mjs 889: the helper must make them shorter or equal, never above 1000.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-p plugins/pipeline-core/lib/routine-repair.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-p plugins/pipeline-core/lib/module-slice-proposal.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-p plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-p plugins/pipeline-core/scripts/prepare-dispatch.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-p plugins/pipeline-core/scripts/close-coordinator.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-p plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs"
+  ],
+  "forbidden": [
+    "Never change a code, an exit code or the behaviour of a correct call, and never run any side effect before the argument check is complete."
+  ],
+  "stops": [
+    "An item needs a file outside `write`: deliver the rest, name the item with file and line as a follow-up, and hand back outcome succeeded with that follow-up (a delivered task with an out-of-scope item is never a checkpoint)."
+  ],
+  "budgetRationale": "one small helper and six flag tables rewritten to it",
+  "estimatedToolCalls": 120
+}

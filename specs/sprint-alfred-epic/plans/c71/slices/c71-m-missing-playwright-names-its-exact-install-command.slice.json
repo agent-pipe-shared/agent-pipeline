@@ -1,0 +1,40 @@
+{
+  "id": "C71-M-MISSING-PLAYWRIGHT-NAMES-ITS-EXACT-INSTALL-COMMAND",
+  "wave": "c71",
+  "slug": "m-missing-playwright-names-its-exact-install-command",
+  "title": "C71 M (W-T7): when the pinned Playwright runner is missing, the browser readback and the Verify record name the exact install command of the pinned version",
+  "goal": "Toil row W-T7 (specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md): after the Windows run, the E2E suite could not be reproduced. The project pins a Playwright version that is not installed on the machine, so 12 tests were skipped. Today lib/browser-capability-readback.mjs:116 returns `package-missing` / `BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE`, and scripts/browser-evidence-preflight.mjs:171 reports it, without the command that would install the pinned version.\n\nDeliver: when the package is missing, read the pinned version from the project's own package manifest (the dependency or devDependency entry; the lock file when present wins for the exact version). The readback and the preflight result then carry one field `installCommand`: the exact command for the project's package manager (detected from the lock file: npm, pnpm or yarn), including the browser download step Playwright needs. The refusal message prints it. With no pin, print the unpinned install command and say that the project pins no version. The command is shown, never run.\n\nRED first: a fixture project with `@playwright/test` pinned in package.json and a lock file, no installed package, where the readback today carries no install command.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-m",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: a clearly briefed readback field",
+  "write": [
+    "plugins/pipeline-core/lib/browser-capability-readback.mjs",
+    "plugins/pipeline-core/lib/browser-capability-readback.test.mjs",
+    "plugins/pipeline-core/scripts/browser-evidence-preflight.mjs",
+    "plugins/pipeline-core/scripts/browser-evidence-preflight.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md (read only, row W-T7)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries candidate 70, the first C71 slices and ADRs, and C71-A, C, F, H and J.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes. The close's listing of open checks is in scripts/finish-feature.mjs, which C71-H2 owns: report the line where the close should list the install command, do not edit it.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-m plugins/pipeline-core/lib/browser-capability-readback.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-m plugins/pipeline-core/scripts/browser-evidence-preflight.test.mjs"
+  ],
+  "forbidden": [
+    "Never run an install, never download a browser, and never guess a version the manifest does not pin."
+  ],
+  "stops": [
+    "The readback has no access to the project root without a file outside `write`: deliver the RED case as a todo case and the rest of the task, name the file and line as a follow-up in the notes, and hand back outcome succeeded (a delivered task with an out-of-scope item is never a checkpoint)."
+  ],
+  "budgetRationale": "one manifest read and one printed field in two modules",
+  "estimatedToolCalls": 80
+}

@@ -1,0 +1,38 @@
+{
+  "id": "C71-L-AUDIT-BUNDLE-CARRIES-A-READABLE-INDEX",
+  "wave": "c71",
+  "slug": "l-audit-bundle-carries-a-readable-index",
+  "title": "C71 L (W-T9): the close writes a readable index into the audit bundle README: what was checked, by whom, with which result, which key signed",
+  "goal": "Toil row W-T9 (specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md): in the Windows run the agent wrote the human audit index by hand (about 15 minutes), because the 52 evidence JSON files of the bundle are hard to read. lib/audit-bundle.mjs builds README.md at build time (its digest is bound in the manifest, line 40), and C71-A (in your base) added sections for the security record and unhooked commits.\n\nDeliver one new README section, `Index`, generated from what the plan already carries. It is a table with one row per evidence item and proof: what it is (the check or gate in plain words, derived from the item kind or schema, never free text from the evidence), who produced it (role or runner), the result (verdict or status field), the time, and for a proof the signing key's fingerprint. Rows are sorted by phase order (design, implementation, Verify, Critic, acceptance, push), then by time. A missing field shows `not recorded`, never a guess. The section is bound by the same README digest. Bundles already written are never rewritten (create-only).\n\nRED first: a plan fixture with a Verify record, a Critic result and an acceptance proof, whose README today has no index row for them.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-l",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: a clearly briefed generated section without design latitude",
+  "write": [
+    "plugins/pipeline-core/lib/audit-bundle.mjs",
+    "plugins/pipeline-core/lib/audit-bundle.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md (read only, row W-T9)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c71-a-close-carries-the-security-record-and-cleans-its-leftovers.notes.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries candidate 70, the first C71 slices and ADRs, and C71-A, C, F, H and J.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "lib/audit-bundle.mjs has about 660 lines; if the index renderer pushes it above 1000, stop and report instead of adding a file outside `write`.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-l plugins/pipeline-core/lib/audit-bundle.test.mjs"
+  ],
+  "forbidden": [
+    "Never copy free text from an evidence file into the index, and never rewrite a bundle already written."
+  ],
+  "stops": [
+    "The plan lacks the producer or the key fingerprint for a kind of item: render `not recorded` for it, name the missing field in the notes, and continue; a delivered task with an out-of-scope item is outcome succeeded, never a checkpoint."
+  ],
+  "budgetRationale": "one generated README section in one module",
+  "estimatedToolCalls": 80
+}

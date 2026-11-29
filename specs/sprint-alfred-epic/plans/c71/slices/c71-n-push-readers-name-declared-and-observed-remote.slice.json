@@ -1,0 +1,42 @@
+{
+  "id": "C71-N-PUSH-READERS-NAME-DECLARED-AND-OBSERVED-REMOTE",
+  "wave": "c71",
+  "slug": "n-push-readers-name-declared-and-observed-remote",
+  "title": "C71 N (W-T12): the push readers name the declared repository mode and the observed remote when they differ",
+  "goal": "Toil row W-T12 (specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md): after the Windows run removed its remote, the calibration still declared `remoteTracked`, and nothing said so, which confused the reader. scripts/repository-freshness.mjs reads the declared `repositoryMode` (lines 71-90). scripts/push-prepare.mjs:123-130 already offers the promote route in the other direction.\n\nDeliver: both readers observe the remote that git actually has (the push remote of the current branch, or `none`). When the declared mode and the observation disagree, the result carries `declaredRepositoryMode`, `observedRemote` and a typed code. Two cases: `remote-tracked` declared with no remote, and `local-only` declared with a configured remote. The message names both values and the one sanctioned command that corrects the calibration (repository-mode-promote.mjs, in the direction the observation supports). When they agree, the output is byte-identical to today. Never rewrite the calibration and never add or remove a remote.\n\nRED first: a fixture repository declared remote-tracked with no remote, whose freshness readback today names nothing.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-n",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: a clearly briefed readback with one typed mismatch",
+  "write": [
+    "plugins/pipeline-core/scripts/repository-freshness.mjs",
+    "plugins/pipeline-core/scripts/repository-freshness.test.mjs",
+    "plugins/pipeline-core/scripts/push-prepare.mjs",
+    "plugins/pipeline-core/scripts/push-prepare.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md (read only, row W-T12)",
+    "plugins/pipeline-core/scripts/repository-mode-promote.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries candidate 70, the first C71 slices and ADRs, and C71-A, C, F, H and J.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "scripts/push-prepare.mjs has about 890 lines; every production file stays at or below 1000 lines.",
+    "Check whether repository-mode-promote.mjs supports the direction to local-only; if not, name that in the message as unavailable and report it, do not add it.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-n plugins/pipeline-core/scripts/repository-freshness.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-n plugins/pipeline-core/scripts/push-prepare.test.mjs"
+  ],
+  "forbidden": [
+    "Never write the calibration, never change a remote, and never change a refusal that exists today."
+  ],
+  "stops": [
+    "The observed remote is not readable without a file outside `write`: deliver the RED case as a todo case and the rest of the task, name the file and line as a follow-up in the notes, and hand back outcome succeeded (a delivered task with an out-of-scope item is never a checkpoint)."
+  ],
+  "budgetRationale": "one observation and one typed mismatch in two readers",
+  "estimatedToolCalls": 90
+}

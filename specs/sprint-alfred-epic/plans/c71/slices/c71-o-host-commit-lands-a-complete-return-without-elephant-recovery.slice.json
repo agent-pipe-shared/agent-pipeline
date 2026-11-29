@@ -1,0 +1,51 @@
+{
+  "id": "C71-O-HOST-COMMIT-LANDS-A-COMPLETE-RETURN-WITHOUT-ELEPHANT-RECOVERY",
+  "wave": "c71",
+  "slug": "o-host-commit-lands-a-complete-return-without-elephant-recovery",
+  "title": "C71 O (PO 2026-11-29, recurring for about 20 candidates): a complete Goldfish return lands by its own host commit; a sibling's HEAD move and an out-of-scope follow-up no longer need an Elephant recovery",
+  "goal": "PO, 2026-11-29: for about 20 candidates the dispatches have often not landed their own commit, and the Elephant has to recover each one. Measured in candidate 71, 11 returns: 5 landed by their own host commit. 3 complete results handed back `checkpoint` only because one item lay outside their write scope (C71-F, C71-H, C71-H2), and a checkpoint never commits. 1 stop failed with `SDC-ROOT` / `repository-binding-changed` at stage `authority-terminal-prepare` (C71-B2), because a sibling's commit moved the real HEAD during the stop. 1 was `GHCR-SETTLED-NOT-LANDED` (C71-B). Each needed `goldfish-host-commit-recover.mjs plan/apply` by hand.\n\nDeliver:\n1. HEAD move during the stop. lib/native-goldfish-host-state-part-1.mjs:819-835 retries `SDC-ROOT repository-binding-changed` only when the caller opts in (`retryBindingChange`, today only the stop's pending read, C19L-W250). lib/native-goldfish-host-finalizer.mjs:707 (terminal prepare, through `waitForLockHolder` at line 65) does not opt in. Opt in there, and at every later stop stage that re-inspects the repository before its boundary opens, but only while the HEAD advance since the dispatch's candidate touches none of the dispatch's allowed paths (the recover plan already computes this as `headAdvance.touchesScope`; reuse that predicate, do not copy it). An advance that touches the scope still refuses as today.\n2. A complete return with an out-of-scope follow-up. lib/native-goldfish-host-return.mjs admits an optional `followUps` field on outcome `succeeded`: an array of at most 10 strings, each at most 500 bytes, beside the optional `testFirst`. The finalizer commits such a return like any success. The follow-ups travel in the committed dispatch record and in the wait-host-commit result (scripts/wait-host-commit.mjs), so the Coordinator sees them without a recovery.\n3. templates/prompts/goldfish-task.md: say once, at the stop-condition and checkpoint rules, that a delivered and green briefed task with an item outside its scope is outcome `succeeded` with `followUps`. `checkpoint` is only for an unfinished task (budget, or a stop before the briefed work is delivered). Regenerate the vendored copy under plugins/pipeline-core/templates/prompts with the vendored-canon generator; never hand-edit it.\n\nRED first: (a) a finalizer case where a sibling commit outside the scope moves HEAD between attempt inspection and terminal prepare, refused today with SDC-ROOT; (b) a return-validator case where `succeeded` with `followUps` is refused today as unexpected key.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-o",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: host commit authority code shared by three runners",
+  "write": [
+    "plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-return.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs",
+    "plugins/pipeline-core/scripts/wait-host-commit.mjs",
+    "plugins/pipeline-core/scripts/wait-host-commit.test.mjs",
+    "templates/prompts/goldfish-task.md",
+    "plugins/pipeline-core/templates/prompts/goldfish-task.md"
+  ],
+  "context": [
+    "plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs (read only: the headAdvance.touchesScope predicate)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c71-b2-host-commit-leaves-a-sibling-goldfish-red-evidence-alone.notes.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries candidate 70, the first C71 slices and ADRs, and C71-A, B2, C, F, H, H2 and J.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes. C71-I owns hooks/guard-dispatch*.mjs, hooks/native-goldfish-host.mjs and lib/agy-host-commit-execution.mjs; they are not yours. If item 2 needs the hook's one-line text, report it as a follow-up.",
+    "The return validator is shared by the Claude, Codex and Antigravity adapters; keep one predicate for all three.",
+    "Every production file stays at or below 1000 lines (lib/native-goldfish-host-finalizer.mjs has about 848).",
+    "lib/native-goldfish-host-finalizer.test.mjs is large; run each heavy suite once at the end, never two at the same time.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes (for this dispatch: in `followUps` once item 2 exists in your clone is not required; the notes are enough).",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-o plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-o plugins/pipeline-core/scripts/wait-host-commit.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-o plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-o plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs"
+  ],
+  "forbidden": [
+    "Never retry a binding change whose HEAD advance touches the dispatch's scope, never commit a checkpoint, and never let followUps carry a path outside the allowed paths into the commit."
+  ],
+  "stops": [
+    "An item needs a file outside `write`: deliver the rest, hand back outcome succeeded, and name the item with file and line in the notes (this is exactly the behaviour item 3 describes)."
+  ],
+  "budgetRationale": "one retry opt-in reusing an existing predicate, one optional return field, one template sentence",
+  "estimatedToolCalls": 160
+}

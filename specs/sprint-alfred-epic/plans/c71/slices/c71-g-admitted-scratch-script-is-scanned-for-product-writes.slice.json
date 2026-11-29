@@ -1,0 +1,51 @@
+{
+  "id": "C71-G-ADMITTED-SCRATCH-SCRIPT-IS-SCANNED-FOR-PRODUCT-WRITES",
+  "wave": "c71",
+  "slug": "g-admitted-scratch-script-is-scanned-for-product-writes",
+  "title": "C71 G (W1, ADR-0119 addendum 2026-11-29): an admitted `node scratch/<name>.mjs` is read before it runs and refused when it writes outside scratch/",
+  "goal": "Build the ADR-0119 addendum of 2026-11-29 (docs/adr/0119-a-product-edit-with-no-active-feature-is-refused.md, last section; read it first, it is the authority). Today lib/guard/devplan-shell-lane.mjs:119-125 admits exactly `node scratch/<name>.mjs` (AC-207) and never reads the script. lib/guard/control-plane-script-scan.mjs scans the script text only for control-plane spellings.\n\nDeliver a static product-write scan of the admitted script, with the same shape and the same read bounds as the control-plane scan, so both share one script read. The script is refused when its text holds a write API listed in the addendum together with a path literal outside `scratch/`, or a write API with a path the scan cannot resolve to `scratch/`. It is refused as well when the script is unreadable or oversized (fail-closed). The refusal code: `GUARD-DEVPLAN-NO-ACTIVE-FEATURE` with no active feature, naming the feature or mini route. Inside an active feature, a new code `GUARD-DEVPLAN-SCRATCH-SCRIPT-PRODUCT-WRITE` that names the Goldfish dispatch route. A read-only script and a scratch-only writer stay admitted. Apply the same rule on all three runners' shell lanes (the lane is shared; check the PowerShell dialect path).\n\nRED first: the measured shape, a scratch script that appends to `app/core/family.js`.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-g",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: guard code",
+  "write": [
+    "plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs",
+    "plugins/pipeline-core/lib/guard/control-plane-script-scan.mjs",
+    "plugins/pipeline-core/lib/guard/control-plane-script-scan.test.mjs",
+    "plugins/pipeline-core/lib/guard/scratch-script-write-scan.mjs",
+    "plugins/pipeline-core/lib/guard/scratch-script-write-scan.test.mjs",
+    "plugins/pipeline-core/hooks/guard-devplan.test.mjs"
+  ],
+  "newFiles": [
+    "plugins/pipeline-core/lib/guard/scratch-script-write-scan.mjs",
+    "plugins/pipeline-core/lib/guard/scratch-script-write-scan.test.mjs"
+  ],
+  "context": [
+    "docs/adr/0119-a-product-edit-with-no-active-feature-is-refused.md (read only)",
+    "specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md (read only, row W1)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries candidate 70 and the first C71 slices and ADRs.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes; C71-C edits lib/guard/command-catalogue.mjs, sanctioned-args-scripts.mjs and read-command-diagnosis.mjs, which are not yours.",
+    "Every production file stays at or below 1000 lines.",
+    "A new lib module needs its architecture-map entry and inventory registration, and a new test file its suite registration; report each in the notes if outside `write`.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes.",
+    "The new suite lib/guard/scratch-script-write-scan.test.mjs is a DoD check as well: run it in the clone with scratch/agent-out/test-in.mjs like the targeted lines (it cannot be listed there before it exists).",
+    "C71-C (landed in your base) changed devplan-shell-lane.mjs for the opaque-interpreter cause; build on it, keep its pins green, and run hooks/guard-lifecycle-ready.test.mjs once at the end (it is heavy, over 10 minutes)."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-g plugins/pipeline-core/hooks/guard-devplan.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-g plugins/pipeline-core/lib/guard/control-plane-script-scan.test.mjs"
+  ],
+  "forbidden": [
+    "Never admit a script the scan cannot read, and never widen the admitted shape beyond `node scratch/<name>.mjs`."
+  ],
+  "stops": [
+    "The scan needs the lifecycle state in a file outside `write`: deliver the RED case as a todo case, name the file and line, and stop."
+  ],
+  "budgetRationale": "one static scan module shared with the existing script read, one refusal route",
+  "estimatedToolCalls": 140
+}
