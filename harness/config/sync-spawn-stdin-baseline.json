@@ -172,7 +172,6 @@
     "plugins/pipeline-core/scripts/dispatch-authorship-verify.mjs": 1,
     "plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs": 2,
     "plugins/pipeline-core/scripts/enforcement-conformance-cli.mjs": 1,
-    "plugins/pipeline-core/scripts/finish-feature-support.mjs": 2,
     "plugins/pipeline-core/scripts/finish-feature.mjs": 2,
     "plugins/pipeline-core/scripts/goldfish-antigravity-host.mjs": 3,
     "plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs": 1,

@@ -4,7 +4,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+// C70: the synchronous git reads and writes here go through the helper, which never gives the child a stdin pipe.
+import { spawnSyncClosed as spawnSync } from "../lib/sync-process.mjs";
 import { fileURLToPath } from "node:url";
 import { renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
 import { awaitSignatureFields } from "../lib/signed-proof-wait.mjs";
