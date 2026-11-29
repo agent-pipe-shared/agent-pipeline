@@ -38,6 +38,10 @@ publicContracts:
   - plugins/pipeline-core/lib/checkpoint-push-audit.mjs
   - plugins/pipeline-core/lib/architecture-entry-readiness.mjs
   - plugins/pipeline-core/lib/antigravity-execution-host.mjs
+  - plugins/pipeline-core/lib/critic-round.mjs
+  - plugins/pipeline-core/lib/critic-briefing-build.mjs
+  - plugins/pipeline-core/lib/critic-route-assurance.mjs
+  - plugins/pipeline-core/lib/session-critic-finalizer-read.mjs
   - plugins/pipeline-core/lib/role-dispatch-preflight.mjs
   - plugins/pipeline-core/lib/architecture-effective-decisions.mjs
   - plugins/pipeline-core/lib/architecture-decision-continuity.mjs
