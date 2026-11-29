@@ -98,6 +98,17 @@ without a round count, bound to that original batch; renaming or splitting
 does not reset the course. A singleton batch requires a substantial independent
 delivery or urgent isolated risk.
 
+Landing a wave of finished members is one route: write a manifest under `scratch/`
+(`pipeline.land-wave-manifest.v1`, members in landing order), run
+`land-wave.mjs plan --root <root> --wave scratch/<manifest>.json`, read the
+per-member receipt, then `land-wave.mjs apply` with the same flags plus
+`--expect-sha256 <waveSha256>` from that plan. It lands the members serially in
+one process; a refused member is reported with its code and skipped, and a
+repeat run reports `already-landed`. It does not push, does not kill an
+Antigravity child, and only prints the routine-repair heal and the
+`commit-pipeline-owned.mjs` commit. The per-member route (`goldfish-host-commit-recover.mjs`,
+`agy-native-integrate.mjs`) stays valid for one member.
+
 ## `isolation: "worktree"` self-heal (mandatory in every such briefing)
 
 See `CLAUDE.md`'s Environment note for the full root-cause writeup (the
