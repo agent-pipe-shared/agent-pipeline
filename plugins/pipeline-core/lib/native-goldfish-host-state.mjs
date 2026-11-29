@@ -39,6 +39,85 @@ export function heldDependencyRepair() {
   return `a never-started dependency is released with: node ${SLICE_QUEUE_SCRIPT} cancel <slice id> --reason "<why>" ${cancelClassArg()}. ${cancelClassTeaching()}. A started one needs its "Dispatch: <slice id> (goldfish)" commit; when its Goldfish no longer runs and the work landed another way, add --started and use --class integrated-elsewhere`;
 }
 
+// The held-dependency refusal, spelled once for the queue preparation, the launch admission and the read-only check; `queueNotWritten` is the sentence the preparation adds when it refuses before it publishes a row.
+function heldDependencyRefusal(held, slices, { queueNotWritten = false } = {}) {
+  return { ...fail("NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD"), reason: `${heldDependencyReason(held, slices)}${queueNotWritten ? "; the queue was not written" : ""}`, repair: heldDependencyRepair() };
+}
+
+/**
+ * C71-Q (W-T3): the item checks of a launch, in ONE place. The host's admission (prepareNativeGoldfishHostStateOnce) and the read-only pre-dispatch check
+ * (inspectGovernedItemAdmission) both run this, so the two can never disagree. Answers `{ item }` or `{ refusal }`. `observeReadiness` reads the dependency
+ * readiness; with `unobserved: "skip"` (the read-only, advisory caller) a readiness that cannot be observed is not judged, the host judges it at launch.
+ */
+function governedItemAdmissionRefusal({ named, slices, binding, observeReadiness, unobserved = "refuse", queueNotWritten = false }) {
+  const item = slices.find(row => row.id === named.sliceId);
+  if (!item || item.state !== "ready") return { refusal: { ...fail("NGHS-ITEM-NOT-READY"), reason: itemNotReadyReason(named, item) } };
+  if ((item.delivery.criterionLocator || isMaintenanceDelivery(item.delivery)) && !binding.itemDelivery) return { refusal: fail("NGHS-ITEM-ORIGINAL-BRIEFING-REQUIRED") };
+  if (item.dependsOn.length > 0) {
+    const readiness = observeReadiness();
+    if (readiness.status === "observed") {
+      const held = item.dependsOn.filter(id => !readiness.integrated.includes(id));
+      if (held.length > 0) return { refusal: heldDependencyRefusal(held, slices, { queueNotWritten }) };
+    } else if (unobserved === "refuse") return { refusal: integrationReadinessRefusal(readiness) };
+  }
+  if (item.delivery.baseCommit !== binding.candidateCommit) return { refusal: fail("NGHS-ITEM-BASE-MISMATCH") };
+  // Native adapters currently carry literal file paths. A glob/prefix queue
+  // requires a separately admitted concrete path amendment; do not guess it.
+  if (!binding.allowedPaths.every(path => item.writeScope.includes(path))) return { refusal: fail("NGHS-ITEM-SCOPE-UNBOUND") };
+  return { item };
+}
+
+/** True when the queue preparation rewrites `existing` for this binding (a legacy row, a legacy-shaped row of the same criterion, or a never-started ready row of the same binding and scope) instead of comparing it. */
+function itemRowRebinds(existing, itemDelivery, writeScope) {
+  if (existing?.delivery?.status === "unbound-legacy") return true;
+  const maintenance = isMaintenanceDelivery(itemDelivery), locator = maintenance ? null : itemDelivery.criterionLocator;
+  const sameScope = nativeManagedDigest(existing.writeScope) === nativeManagedDigest(writeScope);
+  const legacy = !maintenance && !existing.delivery?.criterionLocator && !isMaintenanceDelivery(existing.delivery)
+    && existing.delivery.itemId === itemDelivery.itemId && nativeManagedDigest(existing.delivery.criteria) === nativeManagedDigest([locator.criterionId]) && sameScope;
+  // A never-dispatched `ready` slice with the identical item, criterion (or maintenance check) and write scope rebinds to the current candidate.
+  const ready = existing.state === "ready" && existing.delivery?.itemId === itemDelivery.itemId
+    && itemDeliveryBindingKey(existing.delivery) === itemDeliveryBindingKey(itemDelivery) && sameScope;
+  return legacy || ready;
+}
+
+/** The queue row the preparation publishes for a binding: `existing` rewritten, or a new row, and the dependency order that follows from it. Works on `raw` in place. */
+function placeItemRow(raw, existing, { itemDelivery, writeScope, candidate, delivery, source }) {
+  const maintenance = isMaintenanceDelivery(itemDelivery), locator = maintenance ? null : itemDelivery.criterionLocator;
+  if (existing) { existing.delivery = delivery; existing.state = "ready"; delete existing.holdReason; existing.writeScope = [...writeScope]; if (itemDelivery.continuationOf !== undefined) existing.continuationOf = itemDelivery.continuationOf; }
+  else raw.slices.push({ id: itemDelivery.sliceId, title: maintenance ? `maintenance of ${describeMaintenanceCheck(itemDelivery.checks[0])}`.slice(0, 120) : locator.criterionId, state: "ready", ...(itemDelivery.continuationOf !== undefined ? { continuationOf: itemDelivery.continuationOf } : {}), dependsOn: [], writeScope: [...writeScope], ...(source ? { readScope: [source.path] } : {}), tier: "implementor", commitMode: "host-commit", loadClass: "light", delivery });
+  orderAndCoverAdmittedSlice(raw, itemDelivery.sliceId, candidate.commit);
+}
+
+/**
+ * C71-Q (W-T3, AC-264 closest accepted criterion): the item checks the host runs at launch, run READ-ONLY before the dispatch (the briefing steps call this). It writes no queue, no pending state and
+ * takes no registry lock (the dependency readiness is read through the lock-free read scope), and answers `{ status: "clear" }`, `{ status: "refused", code, reason?, repair? }` with the code, reason and repair
+ * the host's own check gives, or `{ status: "not-judged", code }` when the repository is not governed, the course is not readable or the readiness cannot be observed (advisory: the host still judges at launch).
+ * The row the host's preparation would publish (a new row, or a rewritten rebindable one) is projected on a copy of the queue; any other existing row is judged as it is.
+ */
+export function inspectGovernedItemAdmission({ root, itemDelivery, candidate, writeScope } = {}) {
+  const notJudged = code => ({ status: "not-judged", code });
+  try {
+    if (typeof root !== "string" || !validateItemDeliveryBriefing(itemDelivery).ok || typeof candidate?.commit !== "string" || !Array.isArray(writeScope)) return notJudged("NGHS-ITEM-CHECK-INPUT");
+    const physical = realpathSync(resolve(root)), governed = resolveGovernedItemQueue({ root: physical });
+    if (governed.status !== "required") return notJudged(governed.code);
+    const raw = structuredClone(governed.queue), existing = raw.slices.find(row => row.id === itemDelivery.sliceId);
+    let slices = governed.normalized.slices, projected = false;
+    if (!existing || itemRowRebinds(existing, itemDelivery, writeScope)) {
+      const maintenance = isMaintenanceDelivery(itemDelivery);
+      placeItemRow(raw, existing, { itemDelivery, writeScope, candidate, source: null,
+        delivery: maintenance ? { itemId: itemDelivery.itemId, baseCommit: candidate.commit, maintenance: { ...itemDelivery.maintenance }, checks: itemDelivery.checks }
+          : { itemId: itemDelivery.itemId, criteria: [itemDelivery.criterionLocator.criterionId], baseCommit: candidate.commit, criterionLocator: itemDelivery.criterionLocator, checks: itemDelivery.checks } });
+      // The projection is judged as it stands: the approval digest and the red proof of a published row are not read by any item check, and the preparation validates its own row at launch.
+      slices = raw.slices.map(row => ({ ...row, dependsOn: row.dependsOn ?? [] })); projected = true;
+    }
+    const checked = governedItemAdmissionRefusal({ named: { sliceId: itemDelivery.sliceId }, slices, binding: { itemDelivery, candidateCommit: candidate.commit, allowedPaths: writeScope },
+      observeReadiness: () => observeGovernedItemIntegrationReadiness({ root: physical, lockFree: true }), unobserved: "skip", queueNotWritten: projected });
+    if (!checked.refusal) return { status: "clear" };
+    const { ok: _ok, ...refusal } = checked.refusal;
+    return { status: "refused", ...refusal };
+  } catch (error) { return notJudged(typeof error?.code === "string" ? error.code : "NGHS-ITEM-CHECK-UNAVAILABLE"); }
+}
+
 // PO 2026-10-30 (D203): when the registry cannot be read (a producer refuses its reconcile), the refusal names the whole
 // repair route itself: inspect, then the routine heal, and when heal did not clear it and no Goldfish runs, move-aside.
 /**
@@ -139,19 +218,12 @@ function prepareNativeGoldfishHostStateOnce({ root, runner, input, subagentStopC
   if (deliveryQueue.status === "refused") return { ...fail(deliveryQueue.code), ...(deliveryQueue.reason ? { reason: deliveryQueue.reason } : {}), ...(deliveryQueue.repair ? { repair: deliveryQueue.repair } : {}) };
   let delivery;
   if (deliveryQueue.status === "required") {
-    const named = parseDispatchSlice(fields.prompt);
-    const item = deliveryQueue.normalized.slices.find(row => row.id === named.sliceId);
-    if (!item || item.state !== "ready") return { ...fail("NGHS-ITEM-NOT-READY"), reason: itemNotReadyReason(named, item) };
-    if((item.delivery.criterionLocator||isMaintenanceDelivery(item.delivery))&&!binding.itemDelivery)return fail("NGHS-ITEM-ORIGINAL-BRIEFING-REQUIRED");
-    if(item.dependsOn.length>0){checkpoint("integration-readiness");const readiness=observeGovernedItemIntegrationReadiness({root:root??input.cwd??process.cwd(),admissionDeadline,publishRetry:dependencies.publishRetry});
-      if(readiness.status!=='observed')return integrationReadinessRefusal(readiness);
-      const held=item.dependsOn.filter(id=>!readiness.integrated.includes(id));
-      if(held.length>0)return {...fail('NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD'),reason:heldDependencyReason(held,deliveryQueue.normalized.slices),repair:heldDependencyRepair()};}
-    if (item.delivery.baseCommit !== binding.candidateCommit) return fail("NGHS-ITEM-BASE-MISMATCH");
-    // Native adapters currently carry literal file paths. A glob/prefix queue
-    // requires a separately admitted concrete path amendment; do not guess it.
-    if (!binding.allowedPaths.every(path => item.writeScope.includes(path))) return fail("NGHS-ITEM-SCOPE-UNBOUND");
-    delivery = { itemId: item.delivery.itemId, sliceId: item.id,
+    // C71-Q: these item checks are run by governedItemAdmissionRefusal, the one implementation the read-only pre-dispatch check (inspectGovernedItemAdmission) calls too.
+    const admitted = governedItemAdmissionRefusal({ named: parseDispatchSlice(fields.prompt), slices: deliveryQueue.normalized.slices, binding,
+      observeReadiness: () => { checkpoint("integration-readiness"); return observeGovernedItemIntegrationReadiness({ root: root ?? input.cwd ?? process.cwd(), admissionDeadline, publishRetry: dependencies.publishRetry }); } });
+    if (admitted.refusal) return admitted.refusal;
+    const item = admitted.item;
+    delivery ={ itemId: item.delivery.itemId, sliceId: item.id,
       queuePath: deliveryQueue.path, queueSha256: deliveryQueue.sha256, writeScope:[...item.writeScope] };
   }
   if (binding.runner !== runner) return fail("NGHS-RUNNER-MISMATCH");
@@ -459,13 +531,7 @@ export function prepareGovernedItemQueue({root,itemDelivery,candidate,writeScope
         :{itemId:itemDelivery.itemId,criteria:[locator.criterionId],baseCommit:candidate.commit,
           criterionLocator:locator,checks:itemDelivery.checks,approvalSha256:approval.approvalSha256};
       const sameBinding=row=>itemDeliveryBindingKey(row?.delivery)===bindingKey;
-      const canRebindLegacy=!maintenance&&existing&&existing.delivery?.status!=='unbound-legacy'&&!existing.delivery?.criterionLocator&&!isMaintenanceDelivery(existing.delivery)
-        &&existing.delivery.itemId===itemDelivery.itemId&&nativeManagedDigest(existing.delivery.criteria)===nativeManagedDigest([locator.criterionId])
-        &&nativeManagedDigest(existing.writeScope)===nativeManagedDigest(writeScope);
-      // A never-dispatched `ready` slice with the identical item, criterion (or maintenance check) and write scope rebinds to the current candidate.
-      const canRebindReady=existing&&existing.state==='ready'&&existing.delivery?.status!=='unbound-legacy'&&existing.delivery?.itemId===itemDelivery.itemId
-        &&sameBinding(existing)&&nativeManagedDigest(existing.writeScope)===nativeManagedDigest(writeScope);
-      if(existing?.delivery?.status!=='unbound-legacy'&&existing&&!canRebindLegacy&&!canRebindReady){
+      if(existing&&!itemRowRebinds(existing,itemDelivery,writeScope)){
         if(nativeManagedDigest(existing.delivery)!==nativeManagedDigest(delivery)||nativeManagedDigest(existing.writeScope)!==nativeManagedDigest(writeScope)){
           // PF-47: nothing was written; name the queue row the binding must match instead of a generic authority fault.
           const differs=[existing.state!=='ready'?`state ${existing.state}`:null,nativeManagedDigest(existing.writeScope)!==nativeManagedDigest(writeScope)?'write scope':null,
@@ -477,9 +543,7 @@ export function prepareGovernedItemQueue({root,itemDelivery,candidate,writeScope
         }
         return resolveGovernedItemQueue({root:physical});
       }
-      if(existing){existing.delivery=delivery;existing.state='ready';delete existing.holdReason;existing.writeScope=[...writeScope];if(itemDelivery.continuationOf!==undefined)existing.continuationOf=itemDelivery.continuationOf;}
-      else raw.slices.push({id:itemDelivery.sliceId,title:maintenance?`maintenance of ${describeMaintenanceCheck(itemDelivery.checks[0])}`.slice(0,120):locator.criterionId,state:'ready',...(itemDelivery.continuationOf!==undefined?{continuationOf:itemDelivery.continuationOf}:{}),dependsOn:[],writeScope:[...writeScope],...(source?{readScope:[source.path]}:{}),tier:'implementor',commitMode:'host-commit',loadClass:'light',delivery});
-      orderAndCoverAdmittedSlice(raw,itemDelivery.sliceId,candidate.commit);
+      placeItemRow(raw,existing,{itemDelivery,writeScope,candidate,delivery,source});
       if(!validateSliceQueue(raw).ok)throw nativeManagedFault('item-course-prepared-queue-invalid');
       // A held dependency refuses before the queue is written, so a refused dispatch leaves the tree as it was.
       // Readiness is read only when there is a dependency (as the admission does); when it is not observable,
@@ -487,8 +551,7 @@ export function prepareGovernedItemQueue({root,itemDelivery,candidate,writeScope
       const dependsOn=raw.slices.find(row=>row.id===itemDelivery.sliceId).dependsOn??[];
       const readiness=dependsOn.length?observeGovernedItemIntegrationReadiness({root:physical}):null;
       const held=readiness?.status==='observed'?dependsOn.filter(id=>!readiness.integrated.includes(id)):[];
-      if(held.length>0)return {status:'refused',code:'NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD',reason:`${heldDependencyReason(held,raw.slices)}; the queue was not written`,
-        repair:heldDependencyRepair()};
+      if(held.length>0){const refusal=heldDependencyRefusal(held,raw.slices,{queueNotWritten:true});return {status:'refused',code:refusal.code,reason:refusal.reason,repair:refusal.repair};}
       // Approval, requester, candidate and preimage are checked again immediately
       // before publishing a fresh inode. Existing linked bytes remain unchanged.
       const after=observeCurrentPlanApprovalForCalibration({rootDir:physical});
@@ -735,7 +798,7 @@ const itemReadinessHandles=new WeakMap();
 
 /** Opaque readiness observation consumed by the pure queue projection. A
  * serialized integratedIds/PASS object cannot promote v2 dependencies. */
-export function observeGovernedItemIntegrationReadiness({root,admissionDeadline=null,publishRetry}={}) {
+export function observeGovernedItemIntegrationReadiness({root,admissionDeadline=null,publishRetry,lockFree=false}={}) {
   try {
     const governed=resolveGovernedItemQueue({root});if(governed.status!=='required')return governed;
     const repository=inspectSignedDescriptorCustodyRepository(root);
@@ -743,7 +806,9 @@ export function observeGovernedItemIntegrationReadiness({root,admissionDeadline=
     // integration record, so commit evidence alone decides; every other registry fault still refuses.
     let native,nativeRegistry='read';
     // C19I-W236: the admission's readiness read waits for a sibling launch's registry lock within the admission deadline (only a lock met before the read ran is retried).
-    try{native=retryPublishWhileLockHeld(entered=>withSessionAuthorityBoundary({repository},boundary=>{entered.value=true;return readNativeIntegratedSlices({governed,repository,boundary,checkSource:'worktree'}).integrated;}),admissionDeadline,publishRetry);}
+    // C71-Q: the read-only pre-dispatch check (`lockFree`) reads the registry through the lock-free read scope and takes no lock.
+    try{native=lockFree?withSessionAuthorityReadScope({repository},boundary=>readNativeIntegratedSlices({governed,repository,boundary,checkSource:'worktree'}).integrated).result
+      :retryPublishWhileLockHeld(entered=>withSessionAuthorityBoundary({repository},boundary=>{entered.value=true;return readNativeIntegratedSlices({governed,repository,boundary,checkSource:'worktree'}).integrated;}),admissionDeadline,publishRetry);}
     catch(error){if(!sessionAuthorityRegistryAbsent(error))throw error;native=[];nativeRegistry='absent';}
     const integrated=[...new Set([...native,...readOrchestratorCommitIntegratedSlices({root:repository.primaryRoot,candidateCommit:repository.candidate.commit,slices:governed.normalized.slices})])];
     const handle=Object.freeze({});itemReadinessHandles.set(handle,{queueSha256:nativeManagedDigest(governed.queue),integrated,observedAt:Date.now()});

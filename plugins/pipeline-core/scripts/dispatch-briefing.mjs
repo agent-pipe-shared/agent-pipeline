@@ -20,6 +20,22 @@ if (cliHelp) {
   }
 }
 
+const { inspectGovernedItemAdmission } = cliHelp ? {} : await import("../lib/native-goldfish-host-state.mjs");
+
+/**
+ * C71-Q (W-T3): the item checks the host runs at launch (NGHS-ITEM-NOT-READY, -ORIGINAL-BRIEFING-REQUIRED, -INTEGRATION-DEPENDENCY-HELD, -BASE-MISMATCH, -SCOPE-UNBOUND), run here read-only against the
+ * resolved queue, before a prompt pointer is printed. One implementation: the host's own function. A refusal carries the host's code, reason and repair; anything the check could not judge, and a binding
+ * without an item delivery, is no refusal. Advisory: the host runs its own checks at launch and stays the authority.
+ */
+function itemQueueRefusal(root, generated, deps) {
+  const binding = generated?.binding;
+  if (binding?.itemDelivery === undefined) return null;
+  try {
+    const answer = (deps.inspectItemAdmission ?? inspectGovernedItemAdmission)?.({ root, itemDelivery: binding.itemDelivery, candidate: { commit: binding.candidateCommit, tree: binding.candidateTree }, writeScope: binding.allowedPaths });
+    return answer?.status === "refused" && typeof answer.code === "string" ? answer : null;
+  } catch { return null; }
+}
+
 const BUILD_FLAGS = Object.freeze({ "--root": "root", "--package": "package", "--out": "out" });
 
 /** `build --package <repo-relative json> [--out scratch/<file>.md] [--root <dir>]`; the same strict flag rules as `binding`. */
@@ -294,6 +310,9 @@ export function buildDispatchBriefing(options, deps = {}) {
   const bind = (agentType) => generateDispatchBinding(packageBindingOptions(root, pkg, agentType), deps);
   // Test-first budget (D193, PO 2026-10-29): an estimate above the tier cap is refused unless the package plans a grant; the tier is never raised silently.
   const generated = bind(pkg.agentType);
+  // C71-Q: the host's item checks, before the briefing file is written and before any prompt pointer exists.
+  const itemRefusal = itemQueueRefusal(root, generated, deps);
+  if (itemRefusal !== null) throw Object.assign(new BriefingRefusal(itemRefusal.code, `${itemRefusal.reason ?? itemRefusal.code}${itemRefusal.repair === undefined ? "" : `; repair: ${itemRefusal.repair}`}`), { reason: itemRefusal.reason ?? itemRefusal.code, ...(itemRefusal.repair === undefined ? {} : { repair: itemRefusal.repair }) });
   const budget = skeletonToolBudget(generated.skeleton);
   const decision = budgetDecision(pkg, budget);
   // D196 (R4): warnings only. An estimate above the base cap with no planned grant, and one far above a single grant step.
@@ -418,6 +437,9 @@ export function probeDispatchReadiness(options, deps = {}) {
       if (decision !== null && calibration !== null && findings.length === 0) {
         try { renderGoldfishBriefing(pkg, generated, calibration, decision); } catch (error) { failWith("render", error); }
       } else if (findings.length > 0 || decision === null || calibration === null) skipped.push("render");
+      // C71-Q: an earlier finding about the queue row says the same thing; the host's own code is added only when nothing else is wrong.
+      const itemRefusal = findings.length === 0 ? itemQueueRefusal(root, generated, deps) : null;
+      if (itemRefusal !== null) find("item-queue", itemRefusal.code, itemRefusal.reason ?? itemRefusal.code, itemRefusal.repair ?? "repair: dispatch again once the queue row is ready");
     }
   }
 
@@ -464,7 +486,8 @@ export function runDispatchBriefing(argv, deps = {}) {
     return generateDispatchBinding(parseBindingArgv(argv), deps);
   } catch (error) {
     const code = error instanceof BriefingRefusal || error instanceof BriefingPackageRefusal ? error.code : "DBG-INTERNAL";
-    return { schema: DISPATCH_REFUSAL_SCHEMA, ok: false, code, message: String(error?.message ?? error) };
+    return { schema: DISPATCH_REFUSAL_SCHEMA, ok: false, code, message: String(error?.message ?? error),
+      ...(typeof error?.reason === "string" ? { reason: error.reason } : {}), ...(typeof error?.repair === "string" ? { repair: error.repair } : {}) };
   }
 }
 

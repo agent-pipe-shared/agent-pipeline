@@ -4292,3 +4292,51 @@ test("C71 O2: every runner's generated briefing carries the same follow-up rule 
     assert.match(paragraph, /`followUps`/u, runner);
   }
 });
+
+// C71 Q (W-T3, AC-264 closest accepted criterion): the host's item checks run before the prompt pointer exists; the host's own function does the judging.
+const hostItemRefusal = { status: "refused", code: "NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD", reason: "held on ALF-T0 (no \"Dispatch: ALF-T0 (goldfish)\" commit after its base touches its write scope); the queue was not written", repair: "a never-started dependency is released with: slice-queue.mjs cancel <slice id>" };
+
+test("C71 Q: build refuses with the host's code, reason and repair when the item checks refuse, writes no briefing file and prints no prompt pointer", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { fx, argv } = packageFixture();
+  const seen = [];
+  const refused = runDispatchBriefing([...argv, "--out", "scratch/q.briefing.md"], depsOf(fx, { inspectItemAdmission: (args) => { seen.push(args); return hostItemRefusal; } }));
+  assert.equal(refused.ok, false, JSON.stringify(refused));
+  assert.equal(refused.code, "NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD");
+  assert.equal(refused.reason, hostItemRefusal.reason);
+  assert.equal(refused.repair, hostItemRefusal.repair);
+  assert.equal(Object.hasOwn(refused, "dispatchCall"), false, "no dispatch call and so no prompt pointer");
+  assert.throws(() => lstatSync(join(fx.root, "scratch/q.briefing.md")), { code: "ENOENT" }, "the refused build wrote no briefing file");
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].root, realpathSync(fx.root));
+  assert.equal(seen[0].itemDelivery.sliceId, "ALF-T1", "the check judges the item delivery of the generated binding");
+  assert.deepEqual(seen[0].candidate, { commit: COMMIT, tree: TREE });
+  assert.deepEqual(seen[0].writeScope, [CHECK, PATH_A].sort());
+});
+
+test("C71 Q: build is unchanged when the check is clear, cannot judge, throws, or the repository is not governed (the real check on a fixture without a governed queue)", async () => {
+  const { runDispatchBriefing } = await lib();
+  const baseline = (() => { const { fx, argv } = packageFixture(); return runDispatchBriefing(argv, depsOf(fx)); })();
+  assert.equal(baseline.ok, true, "the real host check is no refusal on a repository without a governed course");
+  for (const answer of [{ status: "clear" }, { status: "not-judged", code: "SQ-NO-GOVERNANCE" }, () => { throw new Error("boom"); }, undefined]) {
+    const { fx, argv } = packageFixture();
+    const built = runDispatchBriefing(argv, depsOf(fx, { inspectItemAdmission: typeof answer === "function" ? answer : () => answer }));
+    assert.equal(built.ok, true, JSON.stringify(built));
+    assert.equal(built.sha256, baseline.sha256, "the briefing bytes do not depend on the advisory check");
+  }
+});
+
+test("C71 Q: probe reports the host's refusal as one item-queue finding with its code, reason and repair, and only when nothing else is wrong", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { fx } = packageFixture();
+  const result = runDispatchBriefing(probeArgvOf(fx), probeDepsOf(fx, { inspectItemAdmission: () => hostItemRefusal }));
+  assert.equal(result.ready, false, JSON.stringify(result));
+  assert.equal(result.findings.length, 1, JSON.stringify(result.findings));
+  assert.deepEqual([result.findings[0].check, result.findings[0].code, result.findings[0].message, result.findings[0].repair], ["item-queue", hostItemRefusal.code, hostItemRefusal.reason, hostItemRefusal.repair]);
+  assert.equal(Object.hasOwn(result, "dispatchCall"), false);
+  const other = packageFixture();
+  const doubled = runDispatchBriefing(probeArgvOf(other.fx), probeDepsOf(other.fx, { queueRow: () => ({ ...QUEUE_ROW, state: "cancelled" }), inspectItemAdmission: () => hostItemRefusal }));
+  assert.deepEqual(doubled.findings.map((finding) => finding.code), ["DBG-QUEUE-ROW-NOT-READY"], "a finding about the same queue row is not repeated under the host's code");
+  const clear = packageFixture();
+  assert.equal(runDispatchBriefing(probeArgvOf(clear.fx), probeDepsOf(clear.fx, { inspectItemAdmission: () => ({ status: "clear" }) })).ready, true);
+});

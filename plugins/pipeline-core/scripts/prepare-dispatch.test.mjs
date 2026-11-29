@@ -91,6 +91,30 @@ test("a failing probe stops with all failures and runs no build", () => {
   assert.deepEqual(steps.keys(), ["dispatch-briefing.mjs probe"]);
 });
 
+// C71 Q (W-T3, AC-264 closest accepted criterion): the host's item checks run inside the probe and the build, so a refusal reaches the agent as that step's own code, reason and repair,
+// before any prompt pointer exists (the stopped answer has no `next`, no `dispatchCall`, no promptPointer) and with the stopped status the command exits 2 on.
+const HOST_ITEM_REFUSAL = { code: "NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD", reason: "held on W0 (no commit); the queue was not written", repair: "cancel the never-started dependency with slice-queue.mjs cancel" };
+
+test("C71 Q: a probe that carries the host's item refusal stops with its code, reason and repair and runs no build", () => {
+  const finding = { check: "item-queue", code: HOST_ITEM_REFUSAL.code, message: HOST_ITEM_REFUSAL.reason, repair: HOST_ITEM_REFUSAL.repair };
+  const steps = stub({ "dispatch-briefing.mjs probe": no({ ready: false, findings: [finding], warnings: [] }) });
+  const result = prepareGoldfishDispatch(input, { ...withRunner("claude"), runCommand: steps.runCommand });
+  assert.equal(result.status, "stopped");
+  assert.deepEqual(result.stop, { step: "probe", ...HOST_ITEM_REFUSAL });
+  assert.equal(Object.hasOwn(result, "next"), false);
+  assert.doesNotMatch(JSON.stringify(result), /promptPointer|pipeline-briefing-file/u);
+  assert.deepEqual(steps.keys(), ["dispatch-briefing.mjs probe"]);
+});
+
+test("C71 Q: a build that refuses with the host's item refusal stops with its code, reason and repair and prints no prompt pointer", () => {
+  const steps = stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": no({ ok: false, message: `${HOST_ITEM_REFUSAL.reason}; repair: ${HOST_ITEM_REFUSAL.repair}`, ...HOST_ITEM_REFUSAL }) });
+  const result = prepareGoldfishDispatch(input, { ...withRunner("claude"), runCommand: steps.runCommand });
+  assert.equal(result.status, "stopped");
+  assert.deepEqual(result.stop, { step: "build", ...HOST_ITEM_REFUSAL });
+  assert.equal(Object.hasOwn(result, "next"), false);
+  assert.doesNotMatch(JSON.stringify(result), /promptPointer|pipeline-briefing-file/u);
+});
+
 const HEAL_WARNING = { code: "DBG-SETTLED-PENDING-HEAL", message: "1 settled remain; run before dispatching: node /x/routine-repair.mjs run heal --root /r --reason retire settled pending states before dispatch" };
 
 test("a pending heal without --no-goldfish-running runs nothing and names the command", () => {

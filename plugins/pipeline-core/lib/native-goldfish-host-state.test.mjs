@@ -31,6 +31,7 @@ import { enterClaudeHookSessionOwner, leaveClaudeHookSessionOwner, readClaudeHoo
 import { initializeSessionAuthorityRegistry, inspectSessionAuthorityRegistryRead, refreshSourceOwnedDispatchAuthorityMember, withSessionAuthorityBoundary, inspectSourceOwnedSessionAuthorityProducerRecord } from "./session-authority-registry.mjs";
 import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
 import { createControlledMethodRuntimeFixture } from "./session-requester-bridge.mjs";
+import * as hostState from "./native-goldfish-host-state.mjs";
 
 // QG-04 extension (AC-108): the governed queue's working copy lives under the Git common directory and the tracked path is only the handover copy,
 // so the cases that read the queue a dispatch wrote (or tamper with it) read and write the working copy through the module. No case is removed or weakened.
@@ -2362,7 +2363,112 @@ const cases = [
     assert.equal(calls.length, 1);
   } },
 
+  // C71-Q (W-T3, AC-264 closest accepted criterion): the item checks the host runs at launch can be run read-only before the dispatch, from the one implementation the host path calls.
+  { id: "NGHSQ01", name: "C71-Q: a held dependency of a not yet queued slice is named read-only with the host's own code, reason and repair, and nothing is written (no queue, no pending state, no registry file)", run: () => fixture(({ root }) => {
+    assert.equal(typeof hostState.inspectGovernedItemAdmission, "function", "the read-only item check is exported next to the host path");
+    const q = governedItemQHarness(root);
+    assert.equal(q.prepare("ITEM-AC-1").status, "required");
+    const snapshot = () => [readFileSync(queueFile(root), "utf8"), q.tree()];
+    const before = snapshot();
+    const read = q.inspect("ITEM-AC-2");
+    assert.equal(read.status, "refused", JSON.stringify(read));
+    assert.equal(read.code, "NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD");
+    assert.deepEqual(snapshot(), before, "the read-only check wrote nothing");
+    const host = q.prepare("ITEM-AC-2");
+    assert.deepEqual([host.code, host.reason, host.repair], [read.code, read.reason, read.repair], "the host's preparation refuses with the same code, reason and repair");
+    assert.deepEqual(snapshot(), before, "the host's refusal also wrote nothing");
+  }) },
+
+  { id: "NGHSQ02", name: "C71-Q: a queue row that is not ready is refused read-only with NGHS-ITEM-NOT-READY and the reason the host gives at launch", run: () => fixture(({ root }) => {
+    assert.equal(typeof hostState.inspectGovernedItemAdmission, "function");
+    const q = governedItemQHarness(root);
+    assert.equal(q.prepare("ITEM-AC-1").status, "required");
+    q.rewriteRow("ITEM-AC-1", (row) => ({ ...row, state: "deferred", holdReason: "held for the fixture" }));
+    const read = q.inspect("ITEM-AC-1");
+    assert.equal(read.status, "refused", JSON.stringify(read));
+    assert.equal(read.code, "NGHS-ITEM-NOT-READY");
+    const host = q.hostPrepare("ITEM-AC-1");
+    assert.deepEqual([host.ok, host.code, host.reason], [false, read.code, read.reason], "the host refuses the same launch with the same code and reason");
+  }) },
+
+  { id: "NGHSQ03", name: "C71-Q: a row the host's preparation rebinds (never started, same binding, older base) and a slice not yet queued are clear read-only; the host then admits them (no false refusal)", run: () => fixture(({ root }) => {
+    assert.equal(typeof hostState.inspectGovernedItemAdmission, "function");
+    const q = governedItemQHarness(root);
+    assert.equal(q.prepare("ITEM-AC-1").status, "required");
+    q.rewriteRow("ITEM-AC-1", (row) => ({ ...row, delivery: { ...row.delivery, baseCommit: "d".repeat(40) } }));
+    const stale = q.inspect("ITEM-AC-1");
+    assert.equal(stale.status, "clear", JSON.stringify(stale));
+    assert.equal(q.hostPrepare("ITEM-AC-1").ok, true, "the host rebinds the row to the current candidate and admits the launch");
+  }) },
+
+  { id: "NGHSQ04", name: "C71-Q: a write scope outside the queue row is NGHS-ITEM-SCOPE-UNBOUND; a repository without a governed course, an invalid delivery and an unreadable root are not judged and never throw", run: () => fixture(({ root }) => {
+    assert.equal(typeof hostState.inspectGovernedItemAdmission, "function");
+    const q = governedItemQHarness(root);
+    assert.equal(q.prepare("ITEM-AC-1").status, "required");
+    const scope = q.inspect("ITEM-AC-1", ["src/change.mjs", "src/other.mjs"]);
+    assert.equal(scope.status, "refused", JSON.stringify(scope));
+    assert.equal(scope.code, "NGHS-ITEM-SCOPE-UNBOUND");
+    for (const [label, args] of [["no root", { itemDelivery: q.delivery("ITEM-AC-1"), candidate: q.original.candidate, writeScope: ["src/change.mjs"] }],
+      ["an invalid delivery", { root, itemDelivery: { sliceId: "ITEM-AC-1" }, candidate: q.original.candidate, writeScope: ["src/change.mjs"] }],
+      ["an unreadable root", { root: join(root, "missing"), itemDelivery: q.delivery("ITEM-AC-1"), candidate: q.original.candidate, writeScope: ["src/change.mjs"] }]]) {
+      const answer = hostState.inspectGovernedItemAdmission(args);
+      assert.equal(answer.status, "not-judged", `${label}: ${JSON.stringify(answer)}`);
+    }
+  }) },
+
+  { id: "NGHSQ05", name: "C71-Q: with a populated session-authority registry (a first slice admitted and reserved) the read-only check still names the held dependency, takes no registry lock and writes nothing", run: () => fixture(({ root }) => {
+    assert.equal(typeof hostState.inspectGovernedItemAdmission, "function");
+    const q = governedItemQHarness(root);
+    assert.equal(q.hostPrepare("ITEM-AC-1").ok, true, "the first slice is admitted: its pending state and registry member exist");
+    const before = q.tree();
+    const read = q.inspect("ITEM-AC-2");
+    assert.equal(read.status, "refused", JSON.stringify(read));
+    assert.equal(read.code, "NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD");
+    assert.deepEqual(q.tree(), before, "the read-only check left no file, lock or record behind");
+    const host = q.hostPrepare("ITEM-AC-2");
+    assert.deepEqual([host.ok, host.code, host.reason], [false, read.code, read.reason], "the launch of the same slice is refused with the same code and reason");
+  }) },
+
+  { id: "NGHSQ06", name: "C71-Q: one implementation: the five item refusals are spelled once in the library and both the host preparation and the read-only check call the shared function", run: () => {
+    const sources = ["", "-part-1", "-part-2", "-part-3"].map((part) => readFileSync(new URL(`./native-goldfish-host-state${part}.mjs`, import.meta.url), "utf8"));
+    for (const code of ["NGHS-ITEM-NOT-READY", "NGHS-ITEM-ORIGINAL-BRIEFING-REQUIRED", "NGHS-ITEM-BASE-MISMATCH", "NGHS-ITEM-SCOPE-UNBOUND"]) {
+      assert.equal(sources.join("\n").split(`"${code}"`).length - 1, 1, `${code} is spelled in exactly one place`);
+    }
+    const calls = sources[0].split("governedItemAdmissionRefusal(").length - 1;
+    assert.ok(calls >= 3, `the shared function is defined once and called by the host path and the read-only check (${calls} occurrences)`);
+  } },
+
 ];
+
+/** C71-Q fixture: an approved item course in a real repository; `prepare` is the host's queue preparation, `inspect` the read-only check, `hostPrepare` the whole launch admission. */
+function governedItemQHarness(root) {
+  const controller = createGovernanceScopeController({ hostStateRoot: join(root, "fixture-host") });
+  const plan = controller.planDecision({ rootDir: root, decision: "enroll", by: "fixture explicit course" });
+  assert.equal(controller.applyDecision(plan, { activate: true, planSha256: plan.planSha256 }).state, "active");
+  const original = prepareApprovedItemCourseFixture({ root });
+  const repository = inspectSignedDescriptorCustodyRepository(root);
+  const runtime = createControlledMethodRuntimeFixture({ repository, fixtureRoot: join(repository.commonDir, "agent-pipeline/controlled-method-fixtures/original-course"), sessionId: "original-course-owner" });
+  const delivery = (sliceId) => ({ schema: "pipeline.item-delivery-briefing.v1", sliceId, itemId: "AC-1", criterionLocator: original.criterionLocator, checks: [{ id: "criterion-one", path: "src/change.test.mjs", dependencies: ["src/change.mjs", "src/change.test.mjs"] }] });
+  const listing = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? listing(join(dir, entry.name)).map((name) => `${entry.name}/${name}`) : [`${entry.name}:${statSync(join(dir, entry.name)).size}`]).sort();
+  let launches = 0;
+  return { original, delivery,
+    tree: () => listing(join(repository.commonDir, "agent-pipeline")),
+    prepare: (sliceId, writeScope = ["src/change.mjs"]) => runtime.run(() => prepareGovernedItemQueue({ root, itemDelivery: delivery(sliceId), candidate: original.candidate, writeScope })),
+    inspect: (sliceId, writeScope = ["src/change.mjs"]) => runtime.run(() => hostState.inspectGovernedItemAdmission({ root, itemDelivery: delivery(sliceId), candidate: original.candidate, writeScope })),
+    rewriteRow: (sliceId, change) => {
+      const location = sliceQueueLocation({ root, planDir: "specs/unit" }), source = readSliceQueueSource(location, { maxBytes: SLICE_QUEUE_MAX_BYTES });
+      const queue = JSON.parse(source.bytes.toString("utf8"));
+      queue.slices = queue.slices.map((row) => row.id === sliceId ? change(row) : row);
+      writeWorkingQueue(location, Buffer.from(`${JSON.stringify(queue, null, 2)}\n`), source);
+    },
+    hostPrepare: (sliceId) => {
+      launches += 1;
+      const binding = { ...makeBinding({ dispatchId: `DELIVER-${sliceId}`, commit: original.candidate.commit, tree: original.candidate.tree }), schema: "pipeline.native-goldfish-host-briefing.v3", model: "sonnet", effort: "medium", itemDelivery: delivery(sliceId) };
+      const input = toolInput("claude", { root, session: `native-session-q${launches}`, toolUseId: `native-tool-q${launches}`, binding });
+      input.tool_input.prompt = input.tool_input.prompt.replace("host-commit:v1", "host-commit:v3") + `\nSlice: ${sliceId}\nWrite scope: src/change.mjs\n`;
+      return runtime.run(() => prepareNativeGoldfishHostState({ root, runner: "claude", input }));
+    } };
+}
 
 /** G20-65 fixture: real commits of documents; the check is `{id, path, document, dependencies}` over them. */
 function documentCheckHarness(root){
