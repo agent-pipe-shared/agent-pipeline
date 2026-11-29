@@ -1,0 +1,1035 @@
+diff --git a/docs/adr/0111-a-residual-accepted-critic-round-resolves-carried-findings-after-a-reviewed-code-correction.md b/docs/adr/0111-a-residual-accepted-critic-round-resolves-carried-findings-after-a-reviewed-code-correction.md
+index 750025134..fbcbea0c5 100644
+--- a/docs/adr/0111-a-residual-accepted-critic-round-resolves-carried-findings-after-a-reviewed-code-correction.md
++++ b/docs/adr/0111-a-residual-accepted-critic-round-resolves-carried-findings-after-a-reviewed-code-correction.md
+@@ -24,3 +24,13 @@ Conversely, `finish-feature.mjs` read `state.residualAcceptance.lastAccepted` in
+ - Multi-round courses whose earlier code defects were fixed and reviewed can close once the final round's residual minor findings are accepted by the PO, without rewriting immutable lineage or mislabelling corrected code as `uncorrectable-past-authorship`.
+ - A spec-only or administration-only round whose minor finding is accepted by the PO still leaves an uncorrected earlier code major or blocker open (`still-open`).
+ - No schema change to `pipeline.critic-review-lineage.v2`; per-finding disposition fields remain a future optional hardening.
++
++## Addendum (C72 W2-E, PO tile B8): an accepted residual carries along its finding lineage
++
++Field report: the same accepted residual was demanded a third time for one feature, because the acceptance was bound to one Critic packet and one candidate, so every successor round and every successor feature asked the PO again for findings nobody had changed.
++
++1. **Binding.** An acceptance stays a signed record over its own packet's receipt, candidate and exact finding list; those bytes and the signed subject are untouched. A later round is covered by it when (a) every open finding of that round is a finding the record names, by the same digest of the raw finding and at the same severity (a finding the record does not name is new), (b) every code region those findings cite is unchanged, and (c) the original record still verifies with its original candidate, receipt, findings and reason class.
++2. **Region.** The region of a finding is the git blob of the path it cites, read in the tree the PO accepted and in the successor's tree; equal blobs mean an unchanged region. A changed blob, a path that is absent from either tree, a finding without a path, a path with a dot segment and an unreadable repository all fail closed: the PO is asked again. The digest is file-granular on purpose: it can only ask more often than a line-granular one, never less.
++3. **Class and expiry.** A major is carried only when the record carries the reason class that accepts a major; a blocker is never carried. The original acceptance's own expiry and proof verification are re-checked on every read, so an expired original carries nothing.
++4. **Where.** The carry is a read-time fallback of the one packet-keyed loader (`loadResidualAcceptanceDepsForPacket`): the admission of a successor Critic round, Verify's lifecycle read and the lapsed-finding check all reach it without a second store. A round with a record of its own is read as before.
++5. **Limit.** The lineage identity is the digest of the raw finding the acceptance already names. A successor round whose Critic re-words the same finding gets a new digest and asks again; matching by text similarity or by region alone is deliberately not done.
+diff --git a/plugins/pipeline-core/hooks/antigravity-stop-hook.mjs b/plugins/pipeline-core/hooks/antigravity-stop-hook.mjs
+index 4107e245c..4e953e4e9 100644
+--- a/plugins/pipeline-core/hooks/antigravity-stop-hook.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-stop-hook.mjs
+@@ -13,6 +13,7 @@ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.m
+ 
+ 
+ const STOP_SUGGEST = fileURLToPath(new URL("./stop-suggest.mjs", import.meta.url));
++const PROOF_WAIT_STOP_CHECK = fileURLToPath(new URL("./proof-wait-stop-check.mjs", import.meta.url));
+ 
+ let rawInput = "";
+ try {
+@@ -65,6 +66,22 @@ try {
+   // Fail-open
+ }
+ 
++// C72 W2-E (B10): the same stop check the Claude and Codex Stop events run (hooks/proof-wait-stop-check.mjs): a signing command shown to the PO and no wait started after it. Whether this Stop event can hold a turn is not
++// established, so the instruction reaches the agent as stderr text, once per pending proof, and stdout stays `{}`.
++try {
++  const check = spawnSync(process.execPath, [PROOF_WAIT_STOP_CHECK, "--runner", "antigravity"], {
++    cwd: projectRoot,
++    env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot },
++    encoding: "utf8",
++    input: rawInput,
++    timeout: 8_000,
++  });
++  const decided = JSON.parse(String(check.stdout ?? "").trim() || "{}");
++  if (decided?.decision === "block" && typeof decided.reason === "string") process.stderr.write(`[pipeline-proof-wait]\n${decided.reason}\n`);
++} catch {
++  // Fail-open
++}
++
+ // In Antigravity, Stop hook outputs {} to allow regular termination
+ process.stdout.write(JSON.stringify({}) + "\n");
+ process.exit(0);
+diff --git a/plugins/pipeline-core/hooks/codex-hooks.json b/plugins/pipeline-core/hooks/codex-hooks.json
+index 688b61eb0..06f3e8bbc 100644
+--- a/plugins/pipeline-core/hooks/codex-hooks.json
++++ b/plugins/pipeline-core/hooks/codex-hooks.json
+@@ -25,6 +25,13 @@
+             "commandWindows": "node \"${PLUGIN_ROOT}/hooks/publication-readback-stop.mjs\"",
+             "timeout": 30,
+             "statusMessage": "Recording what the remote holds after a push"
++          },
++          {
++            "type": "command",
++            "command": "node \"${PLUGIN_ROOT}/hooks/proof-wait-stop-check.mjs\" --runner codex",
++            "commandWindows": "node \"${PLUGIN_ROOT}/hooks/proof-wait-stop-check.mjs\" --runner codex",
++            "timeout": 10,
++            "statusMessage": "Checking that a signature wait is running"
+           }
+         ]
+       }
+diff --git a/plugins/pipeline-core/hooks/proof-wait-stop-check.mjs b/plugins/pipeline-core/hooks/proof-wait-stop-check.mjs
+index 2dafd6dbd..fa4d22726 100644
+--- a/plugins/pipeline-core/hooks/proof-wait-stop-check.mjs
++++ b/plugins/pipeline-core/hooks/proof-wait-stop-check.mjs
+@@ -12,20 +12,88 @@
+  *   - `stop_hook_active` (the host's own sign that a stop hook already continued this stop) never blocks again.
+  * Output: `{"decision":"block","reason":...}` or nothing, exit 0 always.
+  *
+- * Claude only. Codex runs its Stop event through hooks/codex-hooks.json and Antigravity through hooks/antigravity-stop-hook.mjs; neither registers this check (named as a follow-up).
++ * C72 W2-E (B10 rest): one core for the three runners. `--runner claude` (the default) reads the Claude transcript as it is; `--runner codex` reads the rollout's `response_item` records (an assistant `message`, a `function_call`
++ * and its `function_call_output`), registered on the Stop event in hooks/codex-hooks.json; `--runner antigravity` reads the brain transcript (`PLANNER_RESPONSE` text, `GENERIC` results, and any other step through the
++ * strings it carries), called by hooks/antigravity-stop-hook.mjs, whose Stop event is not established to hold a turn: it relays the reason to stderr and keeps stdout `{}`. The non-Claude records are translated into the
++ * Claude record shape in memory (a private temporary file for the one shared reader, removed at once), so "shown to the PO" and "a wait started" mean exactly what they mean for Claude. The Codex and Antigravity shapes are read
++ * from the runners' documented record types and are not measured on a live ceremony here. Their once-per-proof marker lives in `.agent-pipeline/` (the Claude one stays in `.claude/`).
+  */
+-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
+ import { dirname, join } from "node:path";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { pendingSigningWithoutWait } from "../lib/guard/po-commands.mjs";
++import { nativeHookSessionId } from "../lib/native-hook-failure-memory.mjs";
+ import { commandText, proofWaitCommand } from "../lib/signed-proof-wait.mjs";
+ 
+ const MAX_INPUT_BYTES = 1024 * 1024;
++const MAX_TRANSCRIPT_BYTES = 4 * 1024 * 1024;
+ const BLOCKED_LIMIT = 50;
+ const SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/u;
++const RUNNERS = new Set(["claude", "codex", "antigravity"]);
+ 
+-export const markerPath = (root, sessionId) => join(root, ".claude", `.proof-wait-stop-${sessionId}.json`);
++export const markerPath = (root, sessionId, runner = "claude") => (runner === "claude"
++  ? join(root, ".claude", `.proof-wait-stop-${sessionId}.json`)
++  : join(root, ".agent-pipeline", `.proof-wait-stop-${runner}-${sessionId}.json`));
++
++const assistantRecord = (blocks) => ({ type: "assistant", message: { role: "assistant", content: blocks } });
++const toolResultRecord = (id, content) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: typeof content === "string" ? content : JSON.stringify(content ?? "") }] } });
++const toolUseRecord = (id, command) => assistantRecord([{ type: "tool_use", id, name: "Bash", input: { command } }]);
++
++/** The command text of a Codex `function_call` (its `arguments` is JSON: a `command` argv or string, or `cmd`); unparsable arguments are kept as they are. */
++function codexCommand(args) {
++  try {
++    const parsed = JSON.parse(args);
++    const value = parsed?.command ?? parsed?.cmd;
++    if (Array.isArray(value)) return String(value.at(-1) ?? "");
++    if (typeof value === "string") return value;
++  } catch { /* the raw text is searched instead */ }
++  return typeof args === "string" ? args : "";
++}
++
++/** Every string a record carries, depth-bounded. */
++function stringsOf(value, depth = 0) {
++  if (typeof value === "string") return [value];
++  if (depth > 6 || value === null || typeof value !== "object") return [];
++  return Object.values(value).flatMap((item) => stringsOf(item, depth + 1));
++}
++
++/** One runner record as zero or more Claude-shaped records. */
++function claudeShaped(runner, record, index) {
++  if (record === null || typeof record !== "object") return [];
++  if (runner === "codex") {
++    const payload = record.payload;
++    if (record.type !== "response_item" || payload === null || typeof payload !== "object") return [];
++    if (payload.type === "message" && payload.role === "assistant") {
++      return [assistantRecord((Array.isArray(payload.content) ? payload.content : []).filter((part) => typeof part?.text === "string").map((part) => ({ type: "text", text: part.text })))];
++    }
++    if (payload.type === "function_call") return [toolUseRecord(String(payload.call_id ?? `cx-${index}`), codexCommand(payload.arguments))];
++    if (payload.type === "function_call_output") return [toolResultRecord(String(payload.call_id ?? ""), typeof payload.output === "string" ? payload.output : payload.output?.content ?? payload.output)];
++    return [];
++  }
++  if (record.type === "PLANNER_RESPONSE") return typeof record.content === "string" ? [assistantRecord([{ type: "text", text: record.content }])] : [];
++  if (record.type === "GENERIC") return [toolResultRecord("", [record.error, record.content].filter((value) => typeof value === "string").join("\n"))];
++  if (record.type === "USER_INPUT") return [];
++  const waitText = stringsOf(record).find((value) => value.includes("proof-wait.mjs"));
++  return waitText === undefined ? [] : [toolUseRecord(`agy-${index}`, waitText)];
++}
++
++/** The pending proofs of a Codex or Antigravity transcript: translated in memory, read by the one shared reader, never trapping (a fault is no pending proof). */
++function pendingForRunner(runner, transcriptPath, root) {
++  let scratch = null;
++  try {
++    if (typeof transcriptPath !== "string" || transcriptPath === "" || transcriptPath.includes("\0") || !existsSync(transcriptPath)) return [];
++    const raw = readFileSync(transcriptPath, "utf8");
++    const text = raw.length > MAX_TRANSCRIPT_BYTES ? raw.slice(raw.length - MAX_TRANSCRIPT_BYTES) : raw;
++    const records = [];
++    text.split(/\r?\n/u).forEach((line, index) => { try { records.push(...claudeShaped(runner, JSON.parse(line), index)); } catch { /* a line that is no record is not read */ } });
++    scratch = mkdtempSync(join(tmpdir(), "proof-wait-stop-"));
++    const shaped = join(scratch, "transcript.jsonl");
++    writeFileSync(shaped, records.map((record) => `${JSON.stringify(record)}\n`).join(""));
++    return pendingSigningWithoutWait(shaped, root);
++  } catch { return []; } finally { if (scratch !== null) rmSync(scratch, { recursive: true, force: true }); }
++}
+ 
+ function readMarker(path) {
+   try {
+@@ -51,9 +119,10 @@ export function blockReason(entry, root) {
+ }
+ 
+ /** Pure decision: the block output for the first pending proof not yet blocked, or null. */
+-export function decideStop({ input, root, blocked = [] }) {
++export function decideStop({ input, root, blocked = [], runner = "claude" }) {
+   if (input?.stop_hook_active === true) return null;
+-  const pending = pendingSigningWithoutWait(input?.transcript_path, root);
++  const transcriptPath = input?.transcript_path ?? (typeof input?.artifactDirectoryPath === "string" ? join(input.artifactDirectoryPath, ".system_generated", "logs", "transcript.jsonl") : undefined);
++  const pending = runner === "claude" ? pendingSigningWithoutWait(transcriptPath, root) : pendingForRunner(runner, transcriptPath, root);
+   const entry = pending.find((candidate) => !blocked.includes(candidate.proofName));
+   return entry === undefined ? null : { entry, reason: blockReason(entry, root) };
+ }
+@@ -73,12 +142,15 @@ if (isDirectInvocation(import.meta.url)) {
+   try {
+     const input = await readInput();
+     const root = [input?.cwd, process.env.CLAUDE_PROJECT_DIR].find((value) => typeof value === "string" && value.trim() !== "") ?? process.cwd();
+-    const sessionId = typeof input?.session_id === "string" && SESSION_ID.test(input.session_id) ? input.session_id : null;
++    const runnerArgument = process.argv[process.argv.indexOf("--runner") + 1];
++    const runner = process.argv.includes("--runner") && RUNNERS.has(runnerArgument) ? runnerArgument : "claude";
++    const sessionValue = runner === "claude" ? input?.session_id : nativeHookSessionId(input, {});
++    const sessionId = typeof sessionValue === "string" && SESSION_ID.test(sessionValue) ? sessionValue : null;
+     // Like the other Stop hooks: a repository outside Pipeline governance is left untouched (no marker, no block).
+     if (sessionId !== null && observeGovernanceScope({ rootDir: root }).requiresEnforcement) {
+-      const marker = markerPath(root, sessionId);
++      const marker = markerPath(root, sessionId, runner);
+       const blocked = readMarker(marker);
+-      const decided = decideStop({ input, root, blocked });
++      const decided = decideStop({ input, root, blocked, runner });
+       if (decided !== null && writeMarker(marker, [...blocked, decided.entry.proofName])) {
+         process.stdout.write(`${JSON.stringify({ decision: "block", reason: decided.reason })}\n`);
+         process.exit(0);
+diff --git a/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs b/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
+index 55429fdee..3f0a7f07c 100644
+--- a/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
++++ b/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
+@@ -125,3 +125,91 @@ test("C72 W1-E1 (3): a key-directory intent command is pending until a wait name
+   assert.deepEqual(stop(root, [text(command), toolUse(waitFor(root, `/keys/proof-${intent}.json`))], { sessionId: "k2" }), {});
+   assert.equal(JSON.parse(readFileSync(join(root, ".claude", ".proof-wait-stop-k1.json"), "utf8")).blocked.length, 1);
+ });
++
++// C72 W2-E (B10 rest; PO tile B10, AC-264 is the closest existing accepted criterion, Spec unchanged): the Codex and Antigravity surfaces of the stop check share the core of the Claude hook; the
++// printers that built their own signing sentence print the pair. The record shapes are the Codex rollout's `response_item` payloads (message / function_call / function_call_output) and the Antigravity
++// brain transcript's `PLANNER_RESPONSE` steps; a tool step of the Antigravity transcript is read through every string it carries (its record type is not measured on a live ceremony).
++const codexText = (value) => ({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: value }] } });
++const codexCall = (command, id = "c1") => ({ type: "response_item", payload: { type: "function_call", name: "shell", call_id: id, arguments: JSON.stringify({ command: ["bash", "-lc", command] }) } });
++const codexOut = (output, id = "c1") => ({ type: "response_item", payload: { type: "function_call_output", call_id: id, output } });
++const agyText = (value) => ({ type: "PLANNER_RESPONSE", step_index: 1, content: value });
++const agyStep = (command) => ({ type: "RUN_COMMAND", step_index: 2, command, content: "started" });
++const HOOK_ANTIGRAVITY = fileURLToPath(new URL("./antigravity-stop-hook.mjs", import.meta.url));
++
++function stopCodex(root, records, { sessionId = "cx-1", active = false } = {}) {
++  const transcriptPath = join(root, "rollout.jsonl");
++  writeFileSync(transcriptPath, records.map((record) => `${JSON.stringify(record)}\n`).join(""));
++  const input = { session_id: sessionId, cwd: root, hook_event_name: "Stop", stop_hook_active: active, transcript_path: transcriptPath };
++  const run = spawnSync(process.execPath, [HOOK, "--runner", "codex"], { input: JSON.stringify(input), encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
++  assert.equal(run.status, 0, run.stderr);
++  return run.stdout.trim() === "" ? {} : JSON.parse(run.stdout.trim());
++}
++
++function stopAntigravity(root, records, { sessionId = "ag-1" } = {}) {
++  const artifacts = join(root, "brain", sessionId);
++  mkdirSync(join(artifacts, ".system_generated", "logs"), { recursive: true });
++  writeFileSync(join(artifacts, ".system_generated", "logs", "transcript.jsonl"), records.map((record) => `${JSON.stringify(record)}\n`).join(""));
++  const input = { conversationId: sessionId, cwd: root, workspacePaths: [root], artifactDirectoryPath: artifacts, hook_event_name: "Stop" };
++  const run = spawnSync(process.execPath, [HOOK_ANTIGRAVITY], { input: JSON.stringify(input), encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
++  assert.equal(run.status, 0, run.stderr);
++  return { stdout: run.stdout.trim(), stderr: run.stderr };
++}
++
++test("C72 W2-E (B10): Codex surface: a signing command in assistant text with no wait after it blocks the stop once; a wait after it, a refused wait and a present proof are judged as for Claude", () => {
++  const root = freshRoot();
++  const blocked = stopCodex(root, [codexText(signingText(root))]);
++  assert.equal(blocked.decision, "block", "the Codex Stop hook holds the turn like the Claude one");
++  assert.ok(blocked.reason.includes(`--proof ${PROOF}`) && blocked.reason.includes("proof-wait.mjs"), "the exact wait command is named");
++  assert.deepEqual(stopCodex(root, [codexText(signingText(root))]), {}, "blocked once only for the same pending proof");
++  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCall(waitFor(root))], { sessionId: "cx-2" }), {}, "a wait started after the command passes");
++  assert.equal(stopCodex(root, [codexCall(waitFor(root)), codexText(signingText(root))], { sessionId: "cx-3" }).decision, "block", "a wait before the command does not count");
++  const refused = codexOut("BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: cannot wait");
++  assert.equal(stopCodex(root, [codexText(signingText(root)), codexCall(waitFor(root)), refused], { sessionId: "cx-4" }).decision, "block", "the D1 shape: a refused wait, then the end of the turn");
++  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCall(waitFor(root)), refused, codexCall(waitFor(root), "c2"), codexOut("running", "c2")], { sessionId: "cx-5" }), {}, "the identical wait issued again is a running wait");
++  assert.deepEqual(stopCodex(root, [codexText(signingText(root))], { sessionId: "cx-6", active: true }), {}, "stop_hook_active never blocks again");
++  assert.deepEqual(stopCodex(root, [codexOut(signingText(root))], { sessionId: "cx-7" }), {}, "a tool output never counts as shown");
++});
++
++test("C72 W2-E (B10): Codex surface is registered on the Stop event beside the existing entry", () => {
++  const stop = JSON.parse(readFileSync(fileURLToPath(new URL("./codex-hooks.json", import.meta.url)), "utf8")).hooks.Stop;
++  const commands = stop.flatMap((entry) => entry.hooks.map((hook) => hook.command));
++  assert.ok(commands.some((command) => command.includes("hooks/publication-readback-stop.mjs")), "the existing Stop entry stays");
++  assert.ok(commands.some((command) => command.includes("hooks/proof-wait-stop-check.mjs") && command.includes("--runner codex")), "the proof-wait stop check runs on Codex");
++});
++
++test("C72 W2-E (B10): Antigravity surface: the Stop hook cannot hold a turn, so a pending signature without a wait is said on stderr once and stdout stays {}", () => {
++  const root = freshRoot();
++  const noted = stopAntigravity(root, [agyText(signingText(root))]);
++  assert.equal(noted.stdout, "{}", "no decision on stdout: Antigravity reads {} as allow");
++  assert.match(noted.stderr, /start the wait now/u);
++  assert.ok(noted.stderr.includes(`--proof ${PROOF}`) && noted.stderr.includes("proof-wait.mjs"), "the exact wait command is named");
++  assert.doesNotMatch(stopAntigravity(root, [agyText(signingText(root))]).stderr, /start the wait now/u, "said once only for the same pending proof");
++  const waited = stopAntigravity(root, [agyText(signingText(root)), agyStep(waitFor(root))], { sessionId: "ag-2" });
++  assert.equal(waited.stdout, "{}");
++  assert.doesNotMatch(waited.stderr, /start the wait now/u, "a wait started after the command passes");
++});
++
++test("C72 W2-E (B10): the critical-proof refusals that send the agent to a fresh signing command name the signing-and-wait pair and the wait that follows", async () => {
++  const { criticalProofRefusalHint } = await import("../scripts/pipeline-state-c34-11.mjs");
++  for (const code of ["CRITICAL-ACTION-PROOF-EXPIRED", "CRITICAL-ACTION-REQUEST-MISMATCH"]) {
++    const hint = criticalProofRefusalHint(code);
++    assert.match(hint, /signAndWaitPair/u, `${code}: the pair the step prints is named`);
++    assert.match(hint, /never end the turn without a running wait/u, `${code}: the turn does not end without the wait`);
++  }
++  assert.equal(criticalProofRefusalHint("CRITICAL-PROOF-EXTERNAL-PATH", "", { request: "scratch/a", authority: "scratch/b", proof: "scratch/c" }).includes("signAndWaitPair"), false, "a refusal that sends nobody to a new signature says nothing about a wait");
++});
++
++test("C72 W2-E (B10): the design-approval and mini-plan printer print the signing command and its wait as one pair, the wait on one line that passes the proof reference check", async () => {
++  const mod = await import("../scripts/pipeline-state-c34-13.mjs");
++  assert.equal(typeof mod.signAndWaitBlock, "function", "the printer's pair builder is exported");
++  const root = freshRoot();
++  const block = mod.signAndWaitBlock({ root, proofPath: PROOF, signCommandText: signingText(root) });
++  const lines = block.split("\n");
++  assert.ok(block.includes(signingText(root)), "the signing command is in the block, verbatim");
++  const waitLines = lines.filter((line) => line.includes("proof-wait.mjs"));
++  assert.equal(waitLines.length, 1, "exactly one wait line");
++  assert.ok(waitLines[0].includes(`--proof ${PROOF}`) && waitLines[0].includes("--root"), "the wait names the proof and the root");
++  assert.ok(block.indexOf("sign-intent") < block.indexOf("proof-wait.mjs"), "the command comes first, the wait second");
++  assert.match(block, /same turn/u);
++  assert.match(block, /never end the turn without a running wait|identical wait again/u, "the re-issue rule travels with the pair");
++});
+diff --git a/plugins/pipeline-core/lib/critic-verify-readiness-read.mjs b/plugins/pipeline-core/lib/critic-verify-readiness-read.mjs
+index deceea593..772c13bfd 100644
+--- a/plugins/pipeline-core/lib/critic-verify-readiness-read.mjs
++++ b/plugins/pipeline-core/lib/critic-verify-readiness-read.mjs
+@@ -3,10 +3,11 @@
+  * Read half of lib/critic-verify-readiness.mjs (D216 option A, D219): the residual-acceptance record reader and dependency loader,
+  * with no filesystem-write API. The old module imports and re-exports these symbols.
+  */
+-import { readFileSync } from "node:fs";
++import { spawnSync } from "node:child_process";
++import { readdirSync, readFileSync } from "node:fs";
+ import { join, resolve } from "node:path";
+-import { authorizeRecordedResidualAcceptanceByMode } from "./critical-action-authorization-read.mjs";
+-import { canonicalJson, readConsumedCandidateReceipt, sha256 } from "./critic-packet-preflight-read.mjs";
++import { authorizeRecordedResidualAcceptanceByMode, residualReasonClassRefusal } from "./critical-action-authorization-read.mjs";
++import { canonicalJson, readConsumedCandidateReceipt, readConsumedCandidateResult, sha256 } from "./critic-packet-preflight-read.mjs";
+ 
+ export const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+ const SHA = /^[a-f0-9]{64}$/u;
+@@ -58,15 +59,77 @@ export function loadResidualAcceptanceDeps({ gitCommonDir, projectDir = null, cr
+   } catch { return null; }
+ }
+ 
+-/** The same loader keyed by consumed Critic packet id (the digest is that of the packet's consumed receipt). */
++/**
++ * The same loader keyed by consumed Critic packet id (the digest is that of the packet's consumed receipt). C72 W2-E (D-B8): when this round has no acceptance of its own, an earlier round's acceptance that
++ * still verifies and names every open finding of this round, with every cited code region unchanged, is carried along the finding lineage (`loadCarriedResidualAcceptanceDeps`); otherwise null, and the PO is asked.
++ */
+ export function loadResidualAcceptanceDepsForPacket({ gitCommonDir, projectDir = null, criticPacketId,
+-  readConsumedCandidateReceiptFn = readConsumedCandidateReceipt, authorizeFn, now } = {}) {
++  readConsumedCandidateReceiptFn = readConsumedCandidateReceipt, authorizeFn, now, readOpenFindingsFn, blobFn } = {}) {
+   try {
+     if (typeof gitCommonDir !== "string" || !PACKET.test(criticPacketId ?? "")) return null;
+     const { receipt } = readConsumedCandidateReceiptFn({
+       controlRoot: join(resolve(gitCommonDir), "agent-pipeline", "critic-packets"), packetId: criticPacketId });
+     return loadResidualAcceptanceDeps({ gitCommonDir, projectDir, criticReceiptSha256: sha256(canonicalJson(receipt)),
+-      ...(authorizeFn === undefined ? {} : { authorizeFn }), ...(now === undefined ? {} : { now }) });
++      ...(authorizeFn === undefined ? {} : { authorizeFn }), ...(now === undefined ? {} : { now }) })
++      ?? loadCarriedResidualAcceptanceDeps({ gitCommonDir, projectDir, criticPacketId, receipt, authorizeFn, now, readOpenFindingsFn, blobFn });
++  } catch { return null; }
++}
++
++const RECORD_FILE = /^[a-f0-9]{64}\.json$/u;
++const MAX_RECORDS_READ = 512;
++const byFindingId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
++
++/**
++ * C72 W2-E (D-B8): the git blob of `path` in `tree`, the digest of the code region a finding points at; null when it cannot be read (fail closed: no region, no carry).
++ * A path is judged as a plain relative path inside the tree: no dot segment, no option-looking start.
++ */
++export function regionBlobAt(projectDir, tree, path) {
++  if (typeof projectDir !== "string" || projectDir === "" || !OID.test(tree ?? "") || typeof path !== "string" || path === "" || path.includes("\0")
++    || path.startsWith("-") || path.startsWith("/") || path.split("/").some((part) => part === "" || part === "." || part === "..")) return null;
++  const run = spawnSync("git", ["-C", projectDir, "rev-parse", "--verify", "--quiet", `${tree}:${path}`], { encoding: "utf8", shell: false, timeout: 10_000 });
++  const blob = run.status === 0 ? String(run.stdout).trim() : "";
++  return OID.test(blob) ? blob : null;
++}
++
++/**
++ * C72 W2-E (D-B8): an accepted residual is bound to the finding lineage, not to one packet. The lineage identity of a finding is the digest of the raw finding the acceptance already names (the id in its signed finding
++ * list); its region is the blob of the path the finding cites, in the tree the PO accepted and in this round's tree. This round is covered by an EARLIER acceptance when
++ *   - every open finding of this round is an accepted finding of that record, at the same severity (an extra finding is new: asked again);
++ *   - every cited region is unchanged between the accepted tree and this round's tree (a changed region is asked again; an unreadable one too);
++ *   - a major is covered only when the record carries the reason class that accepts a major (never a blocker);
++ *   - and the ORIGINAL record still verifies, with its ORIGINAL candidate, receipt, findings and class: the signed bytes are untouched, so an expired original carries nothing.
++ * The returned deps present the carried acceptance in this round's terms (its candidate, receipt digest and findings) for the admission's own comparison, and verify the original on demand.
++ */
++export function loadCarriedResidualAcceptanceDeps({ gitCommonDir, projectDir = null, criticPacketId, receipt, authorizeFn, now,
++  readOpenFindingsFn, blobFn = regionBlobAt } = {}) {
++  try {
++    if (typeof projectDir !== "string" || projectDir === "" || typeof gitCommonDir !== "string" || !PACKET.test(criticPacketId ?? "")) return null;
++    const controlRoot = join(resolve(gitCommonDir), "agent-pipeline", "critic-packets");
++    const open = (readOpenFindingsFn ?? (({ controlRoot: root, packetId }) => readConsumedCandidateResult({ controlRoot: root, packetId }).result.verdict.findings))({ controlRoot, packetId: criticPacketId });
++    if (!Array.isArray(open) || open.length === 0 || !OID.test(receipt?.candidate?.commit ?? "") || !OID.test(receipt?.candidate?.tree ?? "")
++      || !open.every((finding) => finding !== null && typeof finding === "object" && (finding.severity === "minor" || finding.severity === "major") && typeof finding.path === "string")) return null;
++    const expected = open.map((finding) => ({ id: sha256(canonicalJson(finding)), severity: finding.severity })).sort(byFindingId);
++    const directory = join(resolve(gitCommonDir), "agent-pipeline", "critic-residual-acceptance");
++    for (const name of readdirSync(directory).filter((entry) => RECORD_FILE.test(entry)).slice(0, MAX_RECORDS_READ)) {
++      let record;
++      try { record = JSON.parse(readFileSync(join(directory, name), "utf8"))?.record; } catch { continue; }
++      if (record === null || typeof record !== "object" || record.criticReceiptSha256 !== name.slice(0, -5) || !OID.test(record.forCommit ?? "") || !OID.test(record.forTree ?? "") || !Array.isArray(record.findings)) continue;
++      const accepted = new Map(record.findings.map((row) => [row?.id, row?.severity]));
++      if (!expected.every((row) => accepted.get(row.id) === row.severity)) continue;
++      if (residualReasonClassRefusal(open, record.reasonClass) !== null) continue;
++      if (!open.every((finding) => { const was = blobFn(projectDir, record.forTree, finding.path); return was !== null && was === blobFn(projectDir, receipt.candidate.tree, finding.path); })) continue;
++      const original = loadResidualAcceptanceDeps({ gitCommonDir, projectDir, criticReceiptSha256: record.criticReceiptSha256,
++        ...(authorizeFn === undefined ? {} : { authorizeFn }), ...(now === undefined ? {} : { now }) });
++      if (original === null) continue;
++      return {
++        residualAcceptance: { candidate: { commit: receipt.candidate.commit, tree: receipt.candidate.tree }, criticReceiptSha256: sha256(canonicalJson(receipt)), findings: expected,
++          ...(record.reasonClass === undefined ? {} : { reasonClass: record.reasonClass }), carriedFrom: record.criticReceiptSha256 },
++        // The signature is checked for what it signed, never for this round's candidate or receipt.
++        verifyResidualAcceptanceFn: () => original.verifyResidualAcceptanceFn({ candidate: original.residualAcceptance.candidate, criticReceiptSha256: original.residualAcceptance.criticReceiptSha256,
++          findings: original.residualAcceptance.findings, ...(original.residualAcceptance.reasonClass === undefined ? {} : { reasonClass: original.residualAcceptance.reasonClass }) }),
++      };
++    }
++    return null;
+   } catch { return null; }
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/critic-verify-readiness.mjs b/plugins/pipeline-core/lib/critic-verify-readiness.mjs
+index 73ca962eb..09d39be66 100644
+--- a/plugins/pipeline-core/lib/critic-verify-readiness.mjs
++++ b/plugins/pipeline-core/lib/critic-verify-readiness.mjs
+@@ -66,6 +66,12 @@ function lifecycleReceiptDigest(directory, id) {
+   catch { return null; }
+ }
+ 
++/** C72 W2-E (D-B8): the consumed Critic packet a lifecycle receipt is bound to (32 hex), or null; it keys the lineage carry when the round has no acceptance record of its own. */
++function lifecycleReceiptPacketId(directory, id) {
++  try { const packetId = JSON.parse(readFileSync(join(directory, `${id}.json`), "utf8"))?.critic?.packetId; return /^[a-f0-9]{32}$/u.test(packetId ?? "") ? packetId : null; }
++  catch { return null; }
++}
++
+ export function inspectCriticBoundVerify({ repoRoot = null, gitCommonDir, head, tree, worktreeState,
+   evidencePath = "evidence/verify-latest.json", evidence, requireClean = true,
+   readLifecycle = readCriticVerifyLifecycle, residualAuthorizeFn } = {}) {
+@@ -103,8 +109,11 @@ export function inspectCriticBoundVerify({ repoRoot = null, gitCommonDir, head,
+     try {
+       // N22: the acceptance is read from the private record of THIS lifecycle receipt's Critic receipt.
+       const digest = lifecycleReceiptDigest(directory, id);
+-      const residualDeps = digest === null ? null : loadResidualAcceptanceDeps({ gitCommonDir, projectDir: repoRoot,
+-        criticReceiptSha256: digest, ...(residualAuthorizeFn === undefined ? {} : { authorizeFn: residualAuthorizeFn }) });
++      const residualDeps = digest === null ? null : (loadResidualAcceptanceDeps({ gitCommonDir, projectDir: repoRoot,
++        criticReceiptSha256: digest, ...(residualAuthorizeFn === undefined ? {} : { authorizeFn: residualAuthorizeFn }) })
++        // C72 W2-E (D-B8): a round without a record of its own may be covered by an earlier acceptance along the finding lineage.
++        ?? (lifecycleReceiptPacketId(directory, id) === null ? null : loadResidualAcceptanceDepsForPacket({ gitCommonDir, projectDir: repoRoot, criticPacketId: lifecycleReceiptPacketId(directory, id),
++          ...(residualAuthorizeFn === undefined ? {} : { authorizeFn: residualAuthorizeFn }) })));
+       const lifecycle = residualDeps === null ? readLifecycle({ repoRoot, gitCommonDir, id, candidate, evidencePath, evidence })
+         : readLifecycle({ repoRoot, gitCommonDir, id, candidate, evidencePath, evidence }, residualDeps);
+       // AC-108: a Critic review carried across later commits names the original reviewed commit and the passed-over commits (readback).
+diff --git a/plugins/pipeline-core/lib/human-guard-override-c34-3-core.mjs b/plugins/pipeline-core/lib/human-guard-override-c34-3-core.mjs
+index f4102a2e8..69cfc49b4 100644
+--- a/plugins/pipeline-core/lib/human-guard-override-c34-3-core.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override-c34-3-core.mjs
+@@ -291,6 +291,17 @@ function executableName(token) {
+   return String(token).split(/[\\/]/u).pop().toLowerCase();
+ }
+ 
++// C72 W2-E (C30): one plain `git [-C <path>] <read-only subcommand> ...` command, nothing composed, no `-c` (an alias could hide a push). A composed command keeps the push route, because it may carry one.
++const READ_ONLY_GIT_SUBCOMMANDS = new Set(["rev-parse", "cat-file", "log", "show", "diff", "diff-tree", "grep", "ls-tree", "ls-files", "status", "describe", "rev-list", "merge-base", "show-ref", "for-each-ref", "blame", "name-rev", "shortlog"]);
++function isPlainReadOnlyGit(command) {
++  if (/&&|\|\||[;|\n\r`<>]|\$\(/u.test(stripQuotedSegments(command))) return false;
++  const tokens = tokenizeArgv(command);
++  if (tokens.length < 2 || !["git", "git.exe"].includes(executableName(tokens[0]))) return false;
++  let index = 1;
++  while (tokens[index] === "-C") index += 2;
++  return READ_ONLY_GIT_SUBCOMMANDS.has(String(tokens[index] ?? "").toLowerCase());
++}
++
+ /**
+  * pushRecoveryTarget(command) -- which recovery a DENIED push should be pointed at.
+  * Returns `{ kind: "main" }`, `{ kind: "branch", remote, destination }`, or
+@@ -472,8 +483,9 @@ export function recoveryRoute(code, toolName, toolInput, paths = [], context = {
+       },
+     };
+   }
++  // C72 W2-E (C30): commandIsGitPush answers "could this be a push" and is fail-closed on shapes it cannot read (braces of `^{tree}`, quotes); a plain read-only git command is no push, and the push recovery route is never printed for it.
+   const deniedPushCommand = commandIsGitPush(command);
+-  if (code === "HGO-PUBLICATION-REQUIRED" || deniedPushCommand) {
++  if ((code === "HGO-PUBLICATION-REQUIRED" || deniedPushCommand) && !isPlainReadOnlyGit(command)) {
+     // Classify ONLY when the denied command is itself a push. A publication-authority
+     // denial whose command is not a push at all (a release alias) never named a
+     // destination, so there is nothing to read and the fixed publication route -- which
+diff --git a/plugins/pipeline-core/lib/human-guard-override-c34-4-core.mjs b/plugins/pipeline-core/lib/human-guard-override-c34-4-core.mjs
+index dfdf2e782..bb9af93af 100644
+--- a/plugins/pipeline-core/lib/human-guard-override-c34-4-core.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override-c34-4-core.mjs
+@@ -84,14 +84,15 @@ export function readPersistedPlan(paths, requestSha256, authorSourceRoot) {
+  * check -- both stay armed. Mirrors assertRequestNotExpired()'s shape and error
+  * code; only which frozen timestamp is being compared differs.
+  */
+-export function assertPlanNotExpired(planned, nowMs) {
+-  if (new Date(planned.expiresAt).getTime() <= nowMs) {
+-    fail(
+-      "HGO-EXPIRED",
+-      "override plan window has closed; refreeze the plan (or start over with a fresh "
+-        + "denial) and obtain a new signature before retrying authorize-by-signature",
+-    );
+-  }
++export function assertPlanNotExpired(planned, nowMs, refreezeHint = "") {
++  if (new Date(planned.expiresAt).getTime() > nowMs) return;
++  // C72 W2-E (B8): a lapsed window is not discarded. The request is kept and is refrozen, in a new window, for the same action; the new plan changes every digest the earlier signature was made over, so that signature
++  // stays unusable and the PO signs the new request. This check itself never mutates (a retry with the same plan inside its own window still arms); the CLI performs the refreeze (scripts/guard-human-override.mjs).
++  fail(
++    "HGO-EXPIRED",
++    "override plan window has closed; the request is kept, not discarded: refreeze it in a new window for the same action; the earlier signature stays unusable and the PO signs the new request before "
++      + `retrying authorize-by-signature${refreezeHint}`,
++  );
+ }
+ 
+ /**
+diff --git a/plugins/pipeline-core/lib/human-guard-override-c34-6-core.mjs b/plugins/pipeline-core/lib/human-guard-override-c34-6-core.mjs
+index 82add3b9e..86f281616 100644
+--- a/plugins/pipeline-core/lib/human-guard-override-c34-6-core.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override-c34-6-core.mjs
+@@ -565,7 +565,8 @@ export function indexHumanGuardOverrideSelection({rootDir,pluginRoot,requestSha2
+   const persisted = readPersistedPlan(paths,requestSha256,authorSourceRoot);
+   if (persisted === null || persisted.planSha256 !== planSha256) fail("HGO-PLAN", "disclosure requires the exact persisted plan");
+   const request = validatedRequest(paths,requestSha256); const refreeze = {scriptPath,root:repo.root,requestSha256};
+-  assertRequestNotExpired(request,repo,nowMs,refreeze);
++  // C72 W2-E (B8): a refrozen plan carries its own, later window (refreeze deliberately outlives the request's frozen expiry), so the request's own expiry is judged through the plan's window; the root check stays.
++  assertRequestNotExpired(Date.parse(persisted.expiresAt) > Date.parse(request.expiresAt) ? { ...request, expiresAt: persisted.expiresAt } : request,repo,nowMs,refreeze);
+   try { assertPlanNotExpired(persisted,nowMs); } catch (error) { if (error?.code === "HGO-EXPIRED") fail("HGO-EXPIRED", `${error.message}${refreezeInstruction(refreeze)}`); throw error; }
+   const planned = buildPlanResult(persisted,scriptPath);
+   const prepared = prepareHumanGuardOverrideAuthorization({rootDir,pluginRoot,requestSha256,planSha256,reason:HGO_SIGNATURE_REASON,nowMs,spawn,scriptPath,authorSourceRoot});
+diff --git a/plugins/pipeline-core/lib/human-guard-override-c34-7-core.mjs b/plugins/pipeline-core/lib/human-guard-override-c34-7-core.mjs
+index 7284e1377..acfabf4f5 100644
+--- a/plugins/pipeline-core/lib/human-guard-override-c34-7-core.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override-c34-7-core.mjs
+@@ -14,7 +14,7 @@ import * as sessionAuthorityRegistry from "./session-authority-registry.mjs";
+ import { HumanGuardOverrideError, fail } from "./human-guard-override-patch-core.mjs";
+ import { AUDIT_REPAIR_SCHEMA, AUDIT_SCHEMA, AUDIT_STATE_SCHEMA, CAPABILITY_SCHEMA, HGO_SIGNATURE_REASON, MAX_REASON_BYTES, NATIVE_CAPABILITY_SCHEMA, NATIVE_PLAN_SCHEMA, SHA256, canonical, controlPathTopology, exactKeys, key, object, safePrivateFile, sha, storage, topology, writeAtomic, writeExclusive } from "./human-guard-override-c34-1-core.mjs";
+ import { armTimeFreshnessCheck, authorSourceRoot, signatureIntentCandidate } from "./human-guard-override-c34-2-core.mjs";
+-import { capabilityPath, planPath } from "./human-guard-override-c34-3-core.mjs";
++import { capabilityPath, planPath, refreezeInstruction } from "./human-guard-override-c34-3-core.mjs";
+ import { acquireAuditLock, appendAudit, assertPlanNotExpired, auditHead, auditState, completedAuditRepair, hgoAuthorityPortByCommon, publicAuditState, readPersistedPlan, releaseOwnedAuditLock, requireValidAuditState, validatedPlan, verifiedAuditEntries } from "./human-guard-override-c34-4-core.mjs";
+ import { capabilityMac, hasAuthorizedAuditEntry, hgoAuthorityFailure, hgoAuthorityInventory, hgoAuthorityPaths, hgoAuthorityPhysical, hgoAuthorityScopePresent, hgoLegacyControlOperation, hgoPortCallbacks, validatedCapability, validatedRequest } from "./human-guard-override-c34-5-core.mjs";
+ import { HGO_RETIRED_SCHEMAS, buildHumanGuardOverrideSignatureIntent, buildPlanResult, hgoAuthorityBriefed, hgoAuthorityExecuting, hgoAuthorityObserved, hgoAuthorityOperation, hgoAuthorityOperations, hgoAuthorityPorts, hgoAuthorityReadHold, hgoPublishAuthorizedAuthority, planHumanGuardOverride, prepareHumanGuardOverrideAuthorization, validatedDisclosureIndex } from "./human-guard-override-c34-6-core.mjs";
+@@ -98,7 +98,7 @@ export function authorizeHumanGuardOverride({
+     scriptPath,
+     authorSourceRoot,
+   });
+-  assertPlanNotExpired(planned, nowMs);
++  assertPlanNotExpired(planned, nowMs, refreezeInstruction({ scriptPath, root: planned.root ?? rootDir, requestSha256 }));
+   const externalReadOnlyPoChat = planned.externalReadOnly === true;
+   // AGY-HGOFIX-2: this in-session `activate` path had ZERO attended-terminal check --
+   // an agent could run plan -> prepare-authorization -> authorize --activate entirely by
+@@ -301,7 +301,7 @@ export function authorizeHumanGuardOverrideBySignature({
+     scriptPath,
+     authorSourceRoot,
+   });
+-  assertPlanNotExpired(planned, nowMs);
++  assertPlanNotExpired(planned, nowMs, refreezeInstruction({ scriptPath, root: planned.root ?? rootDir, requestSha256 }));
+   const intent = buildHumanGuardOverrideSignatureIntent({ prepared, planned });
+   // NVA-HGOFIX-1: this used to read the legacy SINGULAR `policy.trustAnchor` field only,
+   // which is permanently `null` once `critical-human-proof.json` carries the v3
+diff --git a/plugins/pipeline-core/lib/human-guard-override.test.mjs b/plugins/pipeline-core/lib/human-guard-override.test.mjs
+index 282a110c8..e0a8ae670 100644
+--- a/plugins/pipeline-core/lib/human-guard-override.test.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override.test.mjs
+@@ -20,7 +20,8 @@ import {
+   unlinkSync,
+   writeFileSync,
+ } from "node:fs";
+-import { tmpdir } from "node:os";
++import { homedir, tmpdir } from "node:os";
++import { assertSafeAncestorChain } from "./verify-suite-private-tmpdir.mjs";
+ import { delimiter, dirname, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { spawnSync } from "node:child_process";
+@@ -351,8 +352,18 @@ function withFakeCodexRegistry(marketplaces, fn) {
+ // fixture variant mirrors fixture() exactly except for that one line, following the
+ // same OT15/OT17 "committed value wins" pattern guard-testpath-override.test.mjs's
+ // fixture already establishes for the guard layer.
+-function fixtureSignature({ trustAnchor = true } = {}) {
+-  const root = mkdtempSync(join(tmpdir(), "human-guard-override-sig-"));
++// C72 W2-E (D4/Q9): the session authority refuses a repository whose ancestor chain has a group/other-writable directory (a 1777 /tmp), which is the default temp directory of a developer shell and of the
++// clone route; Verify gives every suite a private 0700 TMPDIR (lib/verify-suite-private-tmpdir.mjs, D73), where the case is green. A case that builds a session-authority registry takes its fixture parent from here:
++// the ambient temp directory when its whole chain is accepted, else the owner-only `~/.pv` Verify itself uses. Nothing is skipped and the authority's check is untouched.
++function authorityAcceptedTempParent() {
++  try { assertSafeAncestorChain(realpathSync(tmpdir())); return tmpdir(); } catch { /* an unsafe ancestor: use the owner-only parent below */ }
++  const parent = join(realpathSync(homedir()), ".pv");
++  mkdirSync(parent, { recursive: true, mode: 0o700 });
++  return parent;
++}
++
++function fixtureSignature({ trustAnchor = true, tempParent = tmpdir() } = {}) {
++  const root = mkdtempSync(join(tempParent, "human-guard-override-sig-"));
+   git(root, "init", "-q", "-b", "main");
+   git(root, "config", "user.name", "Fixture");
+   git(root, "config", "user.email", "fixture@example.invalid");
+@@ -1084,6 +1095,38 @@ test("C72-W1E2 B8: HGO-EXPIRED on an expired request prints the exact refreeze c
+   }
+ });
+ 
++// C72 W2-E (B8 rest; PO tile B8, AC-264 is the closest existing accepted criterion, Spec unchanged): a lapsed window is not discarded. The attempt that meets it keeps the request, names the exact refreeze for the same action and what stays
++// unusable; it arms nothing (and a retry inside the same plan's own window still arms, NVA-G-EXPIREDARM below). The CLI performs the refreeze (scripts/guard-human-override.test.mjs). The whole chain (refreeze, prepare-for-signature,
++// the PO's new signature, arming) works, and the expired signature never arms the refrozen plan.
++test("C72 W2-E B8: an arm attempt on a lapsed window keeps the request and names the refreeze; after it the refrozen plan refuses the old proof and the new signature arms", () => {
++  const root = fixtureSignature();
++  try {
++    const { scriptPath, recorded, plan, proof } = prepareSignedArming(root, { toolName: "Write", toolInput: { file_path: "refrozen.md", content: "refrozen\n" }, denials: denial, nowMs: 1000, ttlMs: 2000 });
++    const arm = (planSha256, withProof, nowMs) => authorizeHumanGuardOverrideBySignature({ rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: recorded.requestSha256, planSha256, proof: withProof, nowMs, scriptPath });
++    const common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir");
++    const capabilityCount = () => { const dir = join(common, "agent-pipeline", "human-guard-overrides", "capabilities"); return existsSync(dir) ? readdirSync(dir).length : 0; };
++    assert.throws(() => arm(plan.planSha256, proof, 9000), (error) => error instanceof HumanGuardOverrideError && error.code === "HGO-EXPIRED"
++      && error.message.includes(`${scriptPath} refreeze-plan --repo ${root} --request-sha256 ${recorded.requestSha256}`)
++      && /request is kept, not discarded/u.test(error.message) && /same action/u.test(error.message) && /signs the new request/u.test(error.message) && /earlier signature stays unusable/u.test(error.message));
++    assert.equal(capabilityCount(), 0, "the attempt that discovers the lapse arms nothing");
++    assert.equal(refreezeHumanGuardOverridePlan({ rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: recorded.requestSha256, nowMs: 9500, scriptPath }).status, "refrozen", "the printed route works");
++    const refrozen = planHumanGuardOverride({ rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: recorded.requestSha256, nowMs: 9500, scriptPath });
++    assert.notEqual(refrozen.planSha256, plan.planSha256, "a new plan, so every old selection, intent and signature is unusable");
++    assert.equal(refrozen.toolInputSha256, plan.toolInputSha256, "the same action");
++    assert.ok(Date.parse(refrozen.expiresAt) > 9500, "with a window of its own");
++    assert.throws(() => arm(refrozen.planSha256, proof, 10000), HumanGuardOverrideError, "the signature of the expired window never arms the new one");
++    assert.equal(capabilityCount(), 0);
++    const signing = prepareHumanGuardOverrideForSignature({ rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: recorded.requestSha256, scriptPath, humanApprovalScriptPath: join(PLUGIN_ROOT, "scripts", "po-human-approval.mjs"), nowMs: 10000 });
++    assert.equal(signing.planSha256, refrozen.planSha256, "prepare-for-signature works on the refrozen window");
++    const proofNew = { ...proof, intentSha256: signing.intentSha256, signatureBase64: sign(null, Buffer.from(signing.intentSha256, "utf8"), sigPair.privateKey).toString("base64") };
++    const armed = arm(refrozen.planSha256, proofNew, 10500);
++    assert.equal(armed.status, "armed");
++    assert.equal(capabilityCount(), 1);
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
+ // Regression for backlog/items/2026-08-28-an-expired-override-is-armed-instead-of-refused.md:
+ // the plan's own `expiresAt` freezes at plan first-creation, but the arm call can land much
+ // later (an external signature ceremony takes real wall-clock time) -- previously
+@@ -2678,6 +2721,23 @@ test("a non-push git apply --check command whose patch path says push never sele
+   }
+ });
+ 
++// C72 W2-E (C30 push part; AC-264 is the closest existing accepted criterion, Spec unchanged): the push recovery route belongs to a push. A denied read-only git command (the Critic protocol asks for tree ids) never gets it,
++// whatever the shell-shape classifier made of its braces and quotes; a real push keeps exactly the route it had.
++test("C72 W2-E C30: a denied read-only git command never gets a push recovery route, and a push keeps its own", () => {
++  const root = fixture();
++  try {
++    for (const command of ["git rev-parse HEAD^{tree}", "git -C /somewhere rev-parse abc123^{tree}", "git rev-parse abc123^{tree} def456^{tree}", "git grep -n 'a|b' -- plugins", "git cat-file -p HEAD", "git log --oneline -3", "git show HEAD:README.md"]) {
++      const observed = pushDenial(root, command, PUSH_GUARD_DENIAL);
++      assert.doesNotMatch(String(observed.code), /^HGO-NARROWER-(?:PUSH|BRANCH|PUBLICATION)/u, `${command}: ${observed.code}`);
++      assert.equal(JSON.stringify(observed).includes("refs/heads/<branch>"), false, command);
++    }
++    assert.equal(pushDenial(root, "git push origin HEAD", PUSH_GUARD_DENIAL).code, "HGO-NARROWER-PUSH-DESTINATION-REQUIRED");
++    assert.equal(pushDenial(root, "git rev-parse HEAD && git push origin HEAD", PUSH_GUARD_DENIAL).code, "HGO-NARROWER-PUSH-DESTINATION-REQUIRED", "a read-only command composed with a push is still judged as a push");
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
+ test("pipeline author repair binds one exact source root and action without State readiness", { skip: DIRECTORY_SYMLINK_SKIP }, () => {
+   const root = fixtureSignature();
+   try {
+@@ -7573,7 +7633,7 @@ test("PF-55: a legacy armed-capability member still names its capability after a
+ });
+ 
+ test("Q9 (D55): a plugin update after a commit rebinds the registry and keeps the legacy armed-capability member", () => {
+-  const root = fixtureSignature();
++  const root = fixtureSignature({ tempParent: authorityAcceptedTempParent() });
+   try {
+     // The registry is initialized only for an approved course, as on a real repository.
+     const controller = createGovernanceScopeController({ hostStateRoot: join(root, "fixture-host") });
+diff --git a/plugins/pipeline-core/lib/pins/an-accepted-residual-carries-along-its-finding-lineage.test.mjs b/plugins/pipeline-core/lib/pins/an-accepted-residual-carries-along-its-finding-lineage.test.mjs
+new file mode 100644
+index 000000000..a7e1fe9b2
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pins/an-accepted-residual-carries-along-its-finding-lineage.test.mjs
+@@ -0,0 +1,128 @@
++// SPDX-License-Identifier: SUL-1.0
++// C72 W2-E (D-B8; PO tile B8; AC-264 is the closest existing accepted criterion, Spec unchanged): a PO residual acceptance is bound to the finding (the digest of the raw finding it already names) and to the
++// code region the finding points at (the git blob of its path), not to one Critic packet. A successor round whose open findings are all accepted findings of an earlier, still verifying acceptance, with
++// every cited region unchanged, does not ask the PO again; a changed region, an extra finding, a major without its reason class, an expired original or an unreadable region asks again. The signed bytes
++// of the acceptance are untouched: the ORIGINAL record is verified with its ORIGINAL arguments, the carry only adds the lineage and region conditions on top of it (ADR-0111 addendum).
++import assert from "node:assert/strict";
++import { spawnSync } from "node:child_process";
++import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { dirname, join } from "node:path";
++import { after, test } from "node:test";
++import { canonicalJson, sha256 } from "../critic-packet-preflight-read.mjs";
++import { RESIDUAL_ACCEPTANCE_PRIVATE_SCHEMA, loadResidualAcceptanceDepsForPacket, residualAcceptanceRecordPath } from "../critic-verify-readiness-read.mjs";
++
++const roots = [];
++after(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
++const hex = (char, length = 64) => char.repeat(length);
++const PACKET = hex("1", 32);
++const PAST_AUTHORSHIP = "uncorrectable-past-authorship";
++
++// A repository with two commits: b.txt is the same in both trees, a.txt changed.
++function fixture() {
++  const root = realpathSync(mkdtempSync(join(tmpdir(), "c72-lineage-")));
++  roots.push(root);
++  const git = (...args) => {
++    const run = spawnSync("git", ["-c", "commit.gpgsign=false", ...args], { cwd: root, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" } });
++    assert.equal(run.status, 0, run.stderr);
++    return run.stdout.trim();
++  };
++  git("init", "--quiet");
++  writeFileSync(join(root, "a.txt"), "one\n");
++  writeFileSync(join(root, "b.txt"), "stable\n");
++  git("add", "-A");
++  git("commit", "--quiet", "-m", "one");
++  const first = { commit: git("rev-parse", "HEAD"), tree: git("rev-parse", "HEAD^{tree}") };
++  writeFileSync(join(root, "a.txt"), "two\n");
++  git("add", "-A");
++  git("commit", "--quiet", "-m", "two");
++  const second = { commit: git("rev-parse", "HEAD"), tree: git("rev-parse", "HEAD^{tree}") };
++  return { root, first, second };
++}
++
++const finding = (path, severity = "minor", text = "the finding text") => ({ severity, path, summary: text });
++const idOf = (raw) => sha256(canonicalJson(raw));
++const byId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
++
++/** The earlier round's private acceptance record (round one, candidate `first`), as writeResidualAcceptanceRecord leaves it. */
++function writeAccepted(common, accepted, findings, { reasonClass } = {}) {
++  const record = { criticReceiptSha256: hex("a"), forCommit: accepted.commit, forTree: accepted.tree,
++    findings: findings.map((raw) => ({ id: idOf(raw), severity: raw.severity })).sort(byId), ...(reasonClass === undefined ? {} : { reasonClass }) };
++  const target = residualAcceptanceRecordPath(common, record.criticReceiptSha256);
++  mkdirSync(dirname(target), { recursive: true });
++  writeFileSync(target, `${canonicalJson({ schema: RESIDUAL_ACCEPTANCE_PRIVATE_SCHEMA, record, consumption: null })}\n`);
++  return record;
++}
++
++function load(f, { openFindings, authorizeFn, projectDir = f.root }) {
++  const receipt = { packetId: PACKET, candidate: { base: hex("b", 40), commit: f.second.commit, tree: f.second.tree }, reviewPass: false };
++  return { receipt, deps: loadResidualAcceptanceDepsForPacket({
++    gitCommonDir: join(f.root, ".git"), projectDir, criticPacketId: PACKET,
++    readConsumedCandidateReceiptFn: () => ({ receipt }), readOpenFindingsFn: () => openFindings, authorizeFn,
++  }) };
++}
++const authorizing = (calls = []) => (input) => { calls.push(input); return { authorized: true, mode: "signature" }; };
++
++test("C72 W2-E D-B8: the same accepted finding in a successor round, its region unchanged, is carried without a new signature", () => {
++  const f = fixture();
++  const stable = finding("b.txt");
++  const record = writeAccepted(join(f.root, ".git"), f.first, [stable]);
++  const calls = [];
++  const { receipt, deps } = load(f, { openFindings: [stable], authorizeFn: authorizing(calls) });
++  assert.notEqual(deps, null, "the successor round finds the acceptance of the earlier round through the finding lineage");
++  // What the admission compares (review-admission-read-support-1 residualAcceptanceOutcome): the successor's own candidate, receipt and findings.
++  assert.deepEqual(deps.residualAcceptance.candidate, { commit: f.second.commit, tree: f.second.tree });
++  assert.equal(deps.residualAcceptance.criticReceiptSha256, sha256(canonicalJson(receipt)));
++  assert.deepEqual(deps.residualAcceptance.findings, [{ id: idOf(stable), severity: "minor" }]);
++  // The signature is verified for what it signed: the ORIGINAL candidate, receipt and findings, never the successor's.
++  const verdict = deps.verifyResidualAcceptanceFn({ candidate: deps.residualAcceptance.candidate, criticReceiptSha256: deps.residualAcceptance.criticReceiptSha256, findings: deps.residualAcceptance.findings });
++  assert.equal(verdict.authorized, true);
++  assert.equal(calls.length, 1);
++  assert.equal(calls[0].criticReceiptSha256, record.criticReceiptSha256);
++  assert.deepEqual(calls[0].candidate, { commit: record.forCommit, tree: record.forTree });
++  assert.deepEqual(calls[0].findings, record.findings);
++});
++
++test("C72 W2-E D-B8: a changed code region, an extra finding, an unreadable region or no repository asks again", () => {
++  const f = fixture();
++  const stable = finding("b.txt");
++  writeAccepted(join(f.root, ".git"), f.first, [stable, finding("a.txt", "minor", "in the changed file")]);
++  assert.equal(load(f, { openFindings: [finding("a.txt", "minor", "in the changed file")], authorizeFn: authorizing() }).deps, null, "the cited file changed between the accepted tree and the successor: the acceptance does not cover it");
++  assert.equal(load(f, { openFindings: [stable, finding("b.txt", "minor", "a new finding in an unchanged file")], authorizeFn: authorizing() }).deps, null, "a finding the PO never accepted is new");
++  assert.equal(load(f, { openFindings: [finding("missing.txt")], authorizeFn: authorizing() }).deps, null, "a path that does not exist in the trees has no region digest");
++  assert.equal(load(f, { openFindings: [{ severity: "minor", summary: "no path" }], authorizeFn: authorizing() }).deps, null, "a finding without a path has no region");
++  assert.equal(load(f, { openFindings: [stable], authorizeFn: authorizing(), projectDir: null }).deps, null, "without a repository the region cannot be read");
++  assert.equal(load(f, { openFindings: [finding("../outside.txt")], authorizeFn: authorizing() }).deps, null, "a path that leaves the tree is never read");
++});
++
++test("C72 W2-E D-B8: an expired or unverifiable original acceptance carries nothing; a major needs its recorded reason class", () => {
++  const f = fixture();
++  const stable = finding("b.txt");
++  writeAccepted(join(f.root, ".git"), f.first, [stable]);
++  const { deps } = load(f, { openFindings: [stable], authorizeFn: () => ({ authorized: false, code: "CRITICAL-PROOF-EXPIRED" }) });
++  assert.ok(deps === null || deps.verifyResidualAcceptanceFn({ candidate: deps.residualAcceptance.candidate, criticReceiptSha256: deps.residualAcceptance.criticReceiptSha256, findings: deps.residualAcceptance.findings }).authorized !== true,
++    "the original signature expired: the successor is not admitted by it");
++  const major = finding("b.txt", "major", "a major in an unchanged file");
++  const g = fixture();
++  writeAccepted(join(g.root, ".git"), g.first, [major]);
++  assert.equal(load(g, { openFindings: [major], authorizeFn: authorizing() }).deps, null, "a major accepted without a reason class is never carried");
++  const h = fixture();
++  writeAccepted(join(h.root, ".git"), h.first, [major], { reasonClass: PAST_AUTHORSHIP });
++  const carried = load(h, { openFindings: [major], authorizeFn: authorizing() }).deps;
++  assert.notEqual(carried, null, "a major accepted with the uncorrectable-past-authorship class is carried while its region is unchanged");
++  assert.equal(carried.residualAcceptance.reasonClass, PAST_AUTHORSHIP);
++});
++
++test("C72 W2-E D-B8: a successor that has its own record is read as before, and a round with no acceptance at all gets nothing", () => {
++  const f = fixture();
++  const stable = finding("b.txt");
++  const { receipt, deps: none } = load(f, { openFindings: [stable], authorizeFn: authorizing() });
++  assert.equal(none, null, "no acceptance anywhere: the PO is asked");
++  const direct = { criticReceiptSha256: sha256(canonicalJson(receipt)), forCommit: f.second.commit, forTree: f.second.tree, findings: [{ id: idOf(stable), severity: "minor" }] };
++  const target = residualAcceptanceRecordPath(join(f.root, ".git"), direct.criticReceiptSha256);
++  mkdirSync(dirname(target), { recursive: true });
++  writeFileSync(target, `${canonicalJson({ schema: RESIDUAL_ACCEPTANCE_PRIVATE_SCHEMA, record: direct, consumption: null })}\n`);
++  const { deps } = load(f, { openFindings: [stable], authorizeFn: authorizing() });
++  assert.equal(deps.residualAcceptance.carriedFrom, undefined, "a direct record is not a carry");
++  assert.equal(deps.residualAcceptance.criticReceiptSha256, direct.criticReceiptSha256);
++});
+diff --git a/plugins/pipeline-core/scripts/guard-human-override.mjs b/plugins/pipeline-core/scripts/guard-human-override.mjs
+index 7dd64cf84..ecd35f7ed 100644
+--- a/plugins/pipeline-core/scripts/guard-human-override.mjs
++++ b/plugins/pipeline-core/scripts/guard-human-override.mjs
+@@ -182,6 +182,16 @@ export async function observeProofDirectory(rest) {
+   }
+ }
+ 
++/** C72 W2-E (B8): refreeze the request a command named after its window lapsed; the refrozen result, or null when it cannot be refrozen (the original refusal then stands). Never throws. */
++function refreezeAfterExpiry(rest) {
++  try {
++    const parsed = flags(rest);
++    if (!parsed || typeof parsed.repo !== "string" || !SHA256.test(parsed["request-sha256"] ?? "")) return null;
++    const result = refreezeHumanGuardOverridePlan({ rootDir: parsed.repo, pluginRoot: PLUGIN_ROOT, requestSha256: parsed["request-sha256"], authorSourceRoot: parsed["author-source-root"] ?? null });
++    return result?.status === "refrozen" ? result : null;
++  } catch { return null; }
++}
++
+ /** The process-entry observation of the environment readiness report for one repository; never throws. */
+ async function observeEnvironmentReadiness(rest) {
+   try {
+@@ -519,7 +529,9 @@ export function main(argv = process.argv.slice(2), io = {}, options = {}) {
+       // within the copy-safe bound no matter how long the key directory path is.
+       const purposeLines = signatureHandoverPurpose({ kind: "guard-override", language: (() => { try { for (const r of [".agent-pipeline/pipeline-state.json", ".claude/pipeline-state.json"]) { const p = resolve(parsed.repo, r); if (existsSync(p)) { const v = JSON.parse(readFileSync(p, "utf8"))?.continuity?.runtime?.humanFacingLanguage; if (v === "de" || v === "en") return v; } } } catch {} return "en"; })() }).lines.join("\n");
+       write(hasReadiness ? `${JSON.stringify(output)}\n` : `${JSON.stringify(output, null, 2)}\n`);
+-      writeError(`${signIntent}\n\n${purposeLines}\n\nThis is the only command you run.\nThe agent imports the signed proof itself:\nit runs authorizeBySignatureCommand of the JSON output.\n`);
++      // C72 W2-E (B8): the window is said on the channel the PO reads, before the command; if it runs out the agent reopens it (refreeze-plan) and a fresh signature is needed.
++      const windowMinutes = Math.max(0, Math.ceil((Date.parse(prepared.expiresAt) - Date.now()) / 60_000));
++      writeError(`Sign within ${windowMinutes} minutes (the window ends ${prepared.expiresAt}).\nIf it runs out, the agent opens a new window; you sign again.\n\n${signIntent}\n\n${purposeLines}\n\nThis is the only command you run.\nThe agent imports the signed proof itself:\nit runs authorizeBySignatureCommand of the JSON output.\n`);
+       return 0;
+     }
+     if (command === "refreeze-plan") {
+@@ -615,6 +627,17 @@ export function main(argv = process.argv.slice(2), io = {}, options = {}) {
+     throw new Error(usage());
+   } catch (error) {
+     const code = error instanceof HumanGuardOverrideError ? error.code : "HGO-USAGE";
++    // C72 W2-E (B8): a lapsed window is not discarded. The agent's own command refreezes the request (a new window for the same action; a fresh signature is still required, the earlier one stays unusable) and says so;
++    // prepare-for-signature then continues once on the new window, authorize-by-signature stops (the proof it was given signed the old window).
++    if (code === "HGO-EXPIRED" && options.refrozenOnce !== true && ["prepare-for-signature", "authorize-by-signature"].includes(command)) {
++      const refrozen = refreezeAfterExpiry(rest);
++      if (refrozen !== null) {
++        writeError(`HGO-EXPIRED: the signing window had closed. The request was kept and refrozen with the same action: new window until ${refrozen.expiresAt}, new planSha256 ${refrozen.planSha256}. The earlier signature stays unusable; the PO signs the new request.\n`);
++        if (command === "prepare-for-signature") return main(argv, io, { ...options, refrozenOnce: true });
++        writeError("Next: run prepare-for-signature again and hand the PO its new signing command.\n");
++        return 2;
++      }
++    }
+     // T90-F2 (Ruling 125): an ambiguous audit lock carries a typed recovery; print the same
+     // fixed line the shared route renderer prints, after the unchanged first line.
+     const recoveryLine = error instanceof HumanGuardOverrideError ? humanGuardAuditLockRecoveryLine(error) : null;
+diff --git a/plugins/pipeline-core/scripts/guard-human-override.test.mjs b/plugins/pipeline-core/scripts/guard-human-override.test.mjs
+index ea7bcf113..381ad1ee3 100644
+--- a/plugins/pipeline-core/scripts/guard-human-override.test.mjs
++++ b/plugins/pipeline-core/scripts/guard-human-override.test.mjs
+@@ -834,6 +834,72 @@ test("SIG-A1 prepare-for-signature names the full proof path in the agent channe
+   }
+ });
+ 
++// C72 W2-E (B8 rest; AC-264 is the closest existing accepted criterion, Spec unchanged): the PO is told BEFORE signing, on the channel the PO reads, that the window is 30 minutes and what happens when it runs out.
++test("C72 W2-E B8: the operator block says the 30-minute window and its end before the signing command, and that a lapsed window is reopened by the agent", () => {
++  const root = fixture();
++  try {
++    const recorded = recordHumanGuardDenial({
++      rootDir: root, pluginRoot: PLUGIN_ROOT, toolName: "Write",
++      toolInput: { file_path: "notes.md", content: "window notice" },
++      denials: [{ guard: "guard-testpath.mjs", reason: "TP-3: fixture" }],
++    });
++    const captured = io();
++    assert.equal(main(["prepare-for-signature", "--repo", root, "--request-sha256", recorded.requestSha256], captured, { proofDirectory: SYNTHETIC_PROOF_DIRECTORY }), 0, captured.stderr);
++    const value = JSON.parse(captured.stdout);
++    const window = captured.stderr.indexOf("30 minutes");
++    assert.ok(window >= 0, captured.stderr);
++    assert.ok(window < captured.stderr.indexOf("Step: sign-intent"), "the window is said before the signing command");
++    assert.ok(captured.stderr.includes(value.expiresAt), "the end of the window is named");
++    assert.match(captured.stderr, /opens a new window[^.]*sign again/u, "what happens when it runs out");
++    assert.ok(!captured.stderr.includes(SYNTHETIC_PROOF_DIRECTORY), "the operator block still never names the key directory");
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
++test("C72 W2-E B8: a lapsed window is refrozen by the agent's own command and said so: prepare-for-signature continues on the new window, authorize-by-signature stops and arms nothing", () => {
++  const root = fixture();
++  const proofRoot = externalDir();
++  try {
++    const past = Date.now() - 3_600_000;
++    const recorded = recordHumanGuardDenial({
++      rootDir: root, pluginRoot: PLUGIN_ROOT, toolName: "Write", toolInput: { file_path: "notes.md", content: "lapsed window" },
++      denials: [{ guard: "guard-testpath.mjs", reason: "TP-3: fixture" }], nowMs: past, ttlMs: 2000,
++    });
++    assert.equal(recorded.status, "planned");
++    const plan = planHumanGuardOverride({ rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: recorded.requestSha256, nowMs: past + 500, scriptPath: SCRIPT });
++    // authorize-by-signature meets the lapsed window: refrozen, said, exit 2, nothing armed.
++    const proofPath = join(proofRoot, "proof.json");
++    writeFileSync(proofPath, JSON.stringify({ schema: PO_APPROVAL_PROOF_SCHEMA }));
++    const stopped = io();
++    assert.equal(main(["authorize-by-signature", "--repo", root, "--request-sha256", recorded.requestSha256, "--plan-sha256", plan.planSha256, "--proof", proofPath], stopped), 2);
++    assert.match(stopped.stderr, /HGO-EXPIRED: the signing window had closed\. The request was kept and refrozen with the same action: new window until \S+, new planSha256 [a-f0-9]{64}\. The earlier signature stays unusable; the PO signs the new request\./u);
++    assert.match(stopped.stderr, /Next: run prepare-for-signature again/u);
++    assert.equal(stopped.stdout, "", "nothing was armed or printed as a result");
++    // The refrozen request prepares on its new window (the first command's own refreeze is the one the second one uses).
++    const again = io();
++    assert.equal(main(["prepare-for-signature", "--repo", root, "--request-sha256", recorded.requestSha256], again, { proofDirectory: SYNTHETIC_PROOF_DIRECTORY }), 0, again.stderr);
++    const value = JSON.parse(again.stdout);
++    assert.equal(value.status, "prepared");
++    assert.notEqual(value.planSha256, plan.planSha256, "a new plan: the earlier signature cannot be used on it");
++    assert.ok(Date.parse(value.expiresAt) > Date.now(), "a window of its own");
++    // A second lapsed request met by prepare-for-signature itself: the command refreezes it, says so, and goes on to the signing command of the new window.
++    const second = recordHumanGuardDenial({
++      rootDir: root, pluginRoot: PLUGIN_ROOT, toolName: "Write", toolInput: { file_path: "notes.md", content: "lapsed window, prepare" },
++      denials: [{ guard: "guard-testpath.mjs", reason: "TP-3: fixture" }], nowMs: past, ttlMs: 2000,
++    });
++    const secondPlan = planHumanGuardOverride({ rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: second.requestSha256, nowMs: past + 500, scriptPath: SCRIPT });
++    const prepared = io();
++    assert.equal(main(["prepare-for-signature", "--repo", root, "--request-sha256", second.requestSha256], prepared, { proofDirectory: SYNTHETIC_PROOF_DIRECTORY }), 0, prepared.stderr);
++    assert.match(prepared.stderr, /HGO-EXPIRED: the signing window had closed\. The request was kept and refrozen with the same action/u);
++    assert.match(prepared.stderr, /Sign within \d+ minutes/u, "and then the signing command of the new window, with its window said first");
++    assert.notEqual(JSON.parse(prepared.stdout).planSha256, secondPlan.planSha256);
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++    rmSync(proofRoot, { recursive: true, force: true });
++  }
++});
++
+ test("SIG-A2 the operator hand-off is one command with no placeholder anywhere, and the import is a separate agent action", () => {
+   const root = fixture();
+   try {
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs
+index 33a957abc..d0f32ef1d 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs
+@@ -870,10 +870,12 @@ function criticalProofRefusalBase(code, renewal, mirror) {
+   // C72 W1-E2 (C18): the Spec addendum record command run before the PO's signature is on disk, or with only some of the proof flags.
+   if (code === "SPEC-ADDENDUM-PROOF-MISSING") return " The PO's signature is not on disk yet: the three proof files are written when the signing command finishes. Wait for the signing step to report the proof written (or for the agent's own wait to return), then run this exact command again, unchanged; nothing was recorded.";
+   if (code === "SPEC-ADDENDUM-PROOF-INCOMPLETE") return " The proof flags are one set: pass --proof-request, --proof-authority and --proof all three together (the paths the signing step printed), or none of them to get a fresh signing command; nothing was recorded.";
+-  if (code === "CRITICAL-ACTION-REQUEST-MISMATCH") return ` The signed request is not the one this action expects: sign the printed signatureCommand unchanged, because any edited value, --expires-at included, makes a different request.${renewal}`;
++  // C72 W2-E (B10): every refusal that sends the agent to a new signing command also names the pair that step prints and the wait that must follow it.
++  const WAIT_PAIR = " The step prints the signing command and its exact wait together (awaitSignature.signAndWaitPair): put the command in your reply text, then start that wait in the same turn; never end the turn without a running wait.";
++  if (code === "CRITICAL-ACTION-REQUEST-MISMATCH") return ` The signed request is not the one this action expects: sign the printed signatureCommand unchanged, because any edited value, --expires-at included, makes a different request.${renewal}${WAIT_PAIR}`;
+   // Candidate 29 (AGY run 3, R12): a push signed in the evening and approved the next morning failed here without naming the way on.
+   if (code === "CRITICAL-ACTION-PROOF-EXPIRED") {
+-    return ` The proof's signature window (its --expires-at) has passed, so it cannot be used.${renewal === "" ? " Run the step that printed the signing command again (for a push: push-init.mjs with the same --remote and --destination) to get a fresh signatureCommand, and have the PO sign that one." : renewal}`;
++    return ` The proof's signature window (its --expires-at) has passed, so it cannot be used.${renewal === "" ? " Run the step that printed the signing command again (for a push: push-init.mjs with the same --remote and --destination) to get a fresh signatureCommand, and have the PO sign that one." + WAIT_PAIR : renewal}`;
+   }
+   return "";
+ }
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
+index ed71b2717..08804d15b 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
+@@ -10,7 +10,7 @@ import { DESIGN_REVIEW_OBSERVATION_RUNNERS, isHostObservedDesignReview, parseDes
+ import { createDesignApprovalBinding, createDesignApprovalRequest } from "../lib/design-approval-binding.mjs";
+ import { inspectApprovedDesignDecisionBindings } from "../lib/design-decision-bindings.mjs";
+ import { entryGateRepair, renderImplementationEntryGate, runImplementationEntryGate } from "../lib/implementation-entry-gate.mjs";
+-import { commandText as proofCommandText, proofWaitCommand } from "../lib/signed-proof-wait.mjs";
++import { awaitSignatureFields } from "../lib/signed-proof-wait.mjs";
+ import { fileURLToPath } from "node:url";
+ import { withGovernanceRetirementScopeLock } from "../lib/governance-scope.mjs";
+ import { inspectPlanDeliveryHandoff, planHandoffRefusal } from "../lib/plan-handoff-readiness.mjs";
+@@ -783,8 +783,13 @@ export function criticFallbackAckForPresentation(deps) {
+ // C68 D8 R14: the one line this verb prints for the agent after the PO's signing command. The PO sees only the agent's own message text, never this output, so "the command above" was
+ // read as already handed over and the wait started at once (GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN on a correct flow). Order: the command into the message text, then the background wait,
+ // started by the agent itself without being asked; the PO reports nothing back.
+-function agentProofWaitLine(waitCommand) {
+-  return `Agent: the PO sees only your own chat message text, never this output. First copy the signing command printed here, including its command lines, into your message text; only then start this wait yourself, in the background (run_in_background), without waiting to be asked (the PO reports nothing back); end the turn with the same sentence as final text: ${proofCommandText(waitCommand)}`;
++// C72 W2-E (B10): the signing command and its exact wait are printed as ONE pair (awaitSignatureFields' signAndWaitPair, the block every other signing step prints), so the command and the wait cannot be separated
++// and a wait refused for an unshown command is issued again at once instead of ending the turn. The wait stays on one line of its own at the end of the block.
++export function signAndWaitBlock({ root, proofPath, signCommandText }) {
++  return [
++    "Agent: the PO sees only your own chat message text, never this output. Copy the signing command below, including its command lines, into your message text first; only then start the wait yourself, in the background (run_in_background), without waiting to be asked (the PO reports nothing back); end the turn with the same sentence as final text. If the wait is refused because the command is not in your message text yet, put it there and issue the identical wait again at once, in the same turn: never end the turn without a running wait.",
++    awaitSignatureFields({ root, proofPath, signCommand: signCommandText }).signAndWaitPair,
++  ].join("\n");
+ }
+ 
+ export function handleStateVerb_8(sCtx) {
+@@ -907,12 +912,13 @@ export function handleStateVerb_8(sCtx) {
+         console.log(`Exact PO request: ${approvalRequestPath}.`);
+         const mode = (deps.readHumanApprovalMode ?? readHumanApprovalMode)(dir, { spawn: deps.spawn });
+         // G20-16: the PO's step is rendered for the PO's own terminal, bounded, never as one long line.
+-        if (mode?.mode === "signature") { console.log(`Purpose: ${signatureHandoverPurpose({ kind: "design-approval", language: base?.continuity?.runtime?.humanFacingLanguage }).text}`); console.log((deps.renderPoTerminalCommand ?? renderPoTerminalCommand)({ label: "PO signs the design approval",
+-          executable: process.execPath,
+-          argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", resolve(dir, approvalRequestPath)] }).text); }
++        // G20-30: the agent waits for the signature itself; the PO is not asked to report back (C72 W2-E: the command and the wait are printed as one pair).
++        if (mode?.mode === "signature") { console.log(`Purpose: ${signatureHandoverPurpose({ kind: "design-approval", language: base?.continuity?.runtime?.humanFacingLanguage }).text}`);
++          const signText = (deps.renderPoTerminalCommand ?? renderPoTerminalCommand)({ label: "PO signs the design approval",
++            executable: process.execPath,
++            argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", resolve(dir, approvalRequestPath)] }).text;
++          console.log(signAndWaitBlock({ root: resolve(dir), proofPath: approvalRequestPath.replace("request-", "proof-"), signCommandText: signText })); }
+         else console.log(`Next: approve-plan --by <name> --design-approval-request ${approvalRequestPath}`);
+-        // G20-30: the agent waits for the signature itself; the PO is not asked to report back.
+-        if (mode?.mode === "signature") console.log(agentProofWaitLine(proofWaitCommand(resolve(dir), approvalRequestPath.replace("request-", "proof-"))));
+         console.log("The request is pending only; it does not approve the package or unlock implementation.");
+       } else {
+         const mode = (deps.readHumanApprovalMode ?? readHumanApprovalMode)(dir, { spawn: deps.spawn });
+@@ -925,12 +931,12 @@ export function handleStateVerb_8(sCtx) {
+           }
+           console.log(`Exact PO request: ${miniPersisted.path}.`);
+           console.log(`Purpose: ${signatureHandoverPurpose({ kind: "design-approval", language: base?.continuity?.runtime?.humanFacingLanguage }).text}`);
+-          console.log((deps.renderPoTerminalCommand ?? renderPoTerminalCommand)({
++          const miniSignText = (deps.renderPoTerminalCommand ?? renderPoTerminalCommand)({
+             label: "PO signs the mini plan",
+             executable: process.execPath,
+             argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", resolve(dir, miniPersisted.path)],
+-          }).text);
+-          console.log(agentProofWaitLine(proofWaitCommand(resolve(dir), miniPersisted.proofPath)));
++          }).text;
++          console.log(signAndWaitBlock({ root: resolve(dir), proofPath: miniPersisted.proofPath, signCommandText: miniSignText }));
+           console.log("The request is pending only; it does not approve the plan or unlock implementation.");
+         } else {
+           console.log('Next: run `approve-plan --by <name>` once the PO has confirmed \'approved\'.');
+diff --git a/plugins/pipeline-core/scripts/push-init.mjs b/plugins/pipeline-core/scripts/push-init.mjs
+index 97d6b08fc..ad2119f9a 100644
+--- a/plugins/pipeline-core/scripts/push-init.mjs
++++ b/plugins/pipeline-core/scripts/push-init.mjs
+@@ -719,11 +719,13 @@ function drivePushInitCore({
+   // po-human-approval.mjs.
+   return {
+     schema: SCHEMA, root, by, remote, destination, base, outcome: "signature-required", steps, ...noticeFields,
++    // C72 W2-E (B10): waiting for the PO's signature is this step's expected state, never a failure; the process exit stays 0.
++    status: "awaiting-signature",
+     subjectSha256: prepare.report.subjectSha256,
+     // CGF-07/22: a Codex and a Claude run each spent turn after turn re-checking a signature only the human can produce.
+     // Claude greenfield report: the design step sees its own signature arrive, the push made the PO paste the output back. The same bounded wait, when the proof lands where it can be watched.
+     ...(prepare.report.awaitSignature ? { awaitSignature: prepare.report.awaitSignature } : {}),
+-    humanGate: `Hand the signature command to the human once.${prepare.report.awaitSignature ? ` Order matters: first write awaitSignature.poNow, with its command lines, into your message text; only then start awaitSignature.waitAction, in the background (a wait started before the command is in your visible text is refused with GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN). awaitSignature.signAndWaitPair is the one pair to copy: the signing command, then its exact wait. A wait that was refused is issued again at once, in the same turn, unchanged; the turn never ends without a running wait. You start the wait yourself in that same turn, right after the command text; the human never has to ask for it. Then run awaitSignature.waitAction as awaitSignature.afterSigning says: it returns by itself when the proof arrives or its window ends, and the human reports nothing back (nothing to paste back). ${PROOF_WAIT_GIVE_UP}` : " Then end the turn."} Nothing changes until the human answers: do not re-run this driver, poll the proof by hand or repeat the request. An automatic continuation gets one line saying the push waits for the signature. Commit nothing meanwhile, a new commit voids the prepared approval.`,
++    humanGate: `Hand the signature command to the human once.${prepare.report.awaitSignature ? ` Order matters: first write awaitSignature.poNow, with its command lines, into your message text; only then start awaitSignature.waitAction, in the background (a wait started before the command is in your visible text is refused with GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN). awaitSignature.signAndWaitPair is the one pair to copy: the signing command, then its exact wait. A wait that was refused is issued again at once, in the same turn, unchanged; the turn never ends without a running wait. You start the wait yourself in that same turn, right after the command text; the human never has to ask for it. Then run awaitSignature.waitAction as awaitSignature.afterSigning says: it returns by itself when the proof arrives or its window ends, and the human reports nothing back (nothing to paste back). A wait that ends with PROOF-WAIT-TIMEOUT is this same state (status awaiting-signature), not a failure of the push step: it only means the file is not there yet. ${PROOF_WAIT_GIVE_UP}` : " Then end the turn."} Nothing changes until the human answers: do not re-run this driver, poll the proof by hand or repeat the request. An automatic continuation gets one line saying the push waits for the signature. Commit nothing meanwhile, a new commit voids the prepared approval.`,
+     signatureCommand: {
+       executedByDriver: false,
+       ...(prepare.report.signaturePurpose ? { purpose: prepare.report.signaturePurpose } : {}),
+diff --git a/plugins/pipeline-core/scripts/push-init.test.mjs b/plugins/pipeline-core/scripts/push-init.test.mjs
+index 5c7849d43..3346503f9 100644
+--- a/plugins/pipeline-core/scripts/push-init.test.mjs
++++ b/plugins/pipeline-core/scripts/push-init.test.mjs
+@@ -922,6 +922,28 @@ test("C68-D1 R14 drivePushInit: the signature stop names the order (command text
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++// C72 W2-E (B10 rest; PO tile B10, AC-264 is the closest existing accepted criterion, Spec unchanged): waiting for the PO is the expected state of this step, so the result says `awaiting-signature` and the exit stays 0,
++// and a wait that ran out (PROOF-WAIT-TIMEOUT) is named as that same state, never as a failure of the push step.
++test("C72 W2-E B10: the signature stop ends with status awaiting-signature, exit 0, and says a timed-out wait is the same state", async () => {
++  const { pushPrepareReport: real } = await import("./push-prepare.mjs");
++  const { awaitSignatureFields } = await import("../lib/signed-proof-wait.mjs");
++  const root = freshFixtureRoot();
++  try {
++    const watched = drivePushInit({
++      rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main",
++      satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen(),
++      pushPrepareReport: (...args) => { const prepared = real(...args); prepared.report.awaitSignature = awaitSignatureFields({ root, proofPath: "scratch/critical-push-proof-0123456789ab.json", signCommand: "node sign-this" }); return prepared; },
++    });
++    assert.equal(watched.outcome, "signature-required");
++    assert.equal(watched.status, "awaiting-signature");
++    assert.match(watched.humanGate, /PROOF-WAIT-TIMEOUT[^.]*awaiting-signature[^.]*not a failure/u);
++    const out = [];
++    const status = main(["--root", root, "--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], { write: (text) => out.push(text), writeError: () => {}, drive: () => watched });
++    assert.equal(status, 0, "an expected waiting state is no failing exit");
++    assert.equal(JSON.parse(out.join("")).status, "awaiting-signature");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ test("drivePushInit: precondition failure remains precondition-unmet and has no chat or signature terminal output", () => {
+   const root = freshFixtureRoot();
+   try {
