@@ -11,6 +11,27 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { isSuccessfulSpawn } from "./successful-spawn.mjs";
+import { captureIdentities, lookup, purge, record } from "./verdict-receipt.mjs";
+
+// C71 V (ADR-0127 Decision 3, design 5.3): receipt-backed DACL observations of objects inside `<.git>/agent-pipeline`, bound to path, file id and
+// ctime, reused for at most four hours. OFF, behind this one constant, until a Windows run of scripts/receipt-ctime-bench.mjs proves that Node's
+// ctimeNs moves on an ACL grant, an ACL removal, an owner change and an inherited-ACE propagation (file and directory). No option, environment
+// variable or caller can enable it; the call sites below pass this constant literally. Flipping it is the follow-up that carries the measurement.
+export const DACL_RECEIPT_ENABLED = false;
+
+/** A reusable, still-matching DACL observation of `path` from the receipt, or null (always null unless `enabled === true`). */
+export function receiptObservation(path, enabled, now = Date.now()) {
+  const treeRoot = enabled === true ? privateTreeRoot(path) : null;
+  const hit = treeRoot === null ? null : lookup("dacl", [path], undefined, { treeRoot, now });
+  return hit === null ? null : structuredClone(hit.result.observation);
+}
+
+/** Record a SECURE observation, with the identity `before` captured before the native read. Insecure or unusable observations are never recorded. */
+export function rememberSecureObservation(path, before, observation, enabled, now = Date.now()) {
+  const treeRoot = enabled === true && Array.isArray(before) ? privateTreeRoot(path) : null;
+  if (treeRoot === null || /[\\/]verdict-receipt(?:[\\/]|$)/u.test(path) || evaluateWindowsPrivateState(observation).status !== "secure") return false;
+  return record("dacl", [path], before, { treeRoot, result: { status: "secure", observation }, now });
+}
 
 export const WINDOWS_POWERSHELL_PATHS = Object.freeze([
   "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
@@ -267,18 +288,21 @@ export function observeWindowsPrivatePath(path, options = {}) {
     const hit = OBSERVATION_MEMO.get(path);
     if (hit && hit.identity === identity) return { status: null, reason: null, observation: structuredClone(hit.observation) };
     if (hit) OBSERVATION_MEMO.delete(path);
+    const receipted = receiptObservation(path, DACL_RECEIPT_ENABLED);
+    if (receipted !== null) { memoStore(path, identity, receipted); return { status: null, reason: null, observation: receipted }; }
     const root = privateTreeRoot(path);
     if (root !== null) {
       const prefetched = prefetchPrivateTree(path, identity, root);
       if (prefetched !== null) return { status: null, reason: null, observation: prefetched };
     }
   }
+  const before = memoable && DACL_RECEIPT_ENABLED ? captureIdentities([path]) : null;
   const result = invoke(path, OBSERVE_SCRIPT, options);
   if (result?.status) return { ...result, observation: null };
   const observation = parseObservation(result.stdout);
   if (observation === null) return { ...unavailable("native Windows DACL output is malformed"), observation: null };
   // Store only when the object identity did not move while the native read ran.
-  if (identity !== null && lstatIdentity(path) === identity) memoStore(path, identity, observation);
+  if (identity !== null && lstatIdentity(path) === identity) { memoStore(path, identity, observation); rememberSecureObservation(path, before, observation, DACL_RECEIPT_ENABLED); }
   return { status: null, reason: null, observation };
 }
 
@@ -395,6 +419,7 @@ function prefetchPrivateTree(path, identity, root) {
   const paths = [...identities.keys()];
   const executable = fixedPowerShell();
   if (executable === null) return null;
+  const before = new Map(DACL_RECEIPT_ENABLED ? paths.map((candidate) => [candidate, captureIdentities([candidate])]) : []);
   let missed = null;
   for (let offset = 0; offset < paths.length; offset += PREFETCH_CHUNK_PATHS) {
     const rows = observePrivateBatch(executable, paths.slice(offset, offset + PREFETCH_CHUNK_PATHS));
@@ -407,7 +432,10 @@ function prefetchPrivateTree(path, identity, root) {
       const observation = batchRowObservation(row, rowPath);
       if (observation === null) continue;
       if (rowPath === path) missed = observation;
-      if (lstatIdentity(rowPath) === identities.get(rowPath)) memoStore(rowPath, identities.get(rowPath), observation);
+      if (lstatIdentity(rowPath) === identities.get(rowPath)) {
+        memoStore(rowPath, identities.get(rowPath), observation);
+        rememberSecureObservation(rowPath, before.get(rowPath), observation, DACL_RECEIPT_ENABLED);
+      }
     }
   }
   return missed === null ? null : structuredClone(missed);
@@ -574,7 +602,11 @@ export function hardenWindowsPrivateDirectory(path, options = {}) {
   OBSERVATION_MEMO.delete(path);
   ROOT_MEMO.clear();
   PREFETCH_TREES.clear();
+  // Every earlier DACL receipt of the tree is obsolete around this module's own ACL write: purged before and after it.
+  const treeRoot = privateTreeRoot(path);
+  if (treeRoot !== null) purge(treeRoot);
   const result = invoke(path, HARDEN_DIRECTORY_SCRIPT, options, "hardening");
+  if (treeRoot !== null) purge(treeRoot);
   if (result?.status) return result;
   return assessWindowsPrivatePath(path, options);
 }

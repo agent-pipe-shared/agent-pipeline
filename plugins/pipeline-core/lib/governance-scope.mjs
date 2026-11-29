@@ -17,6 +17,7 @@ import {loadSchema} from './manifest.mjs';
 import {LEGACY_CALIBRATION} from './project-authority-read.mjs';
 import {validateAgainstSchema} from './schema-lite.mjs';
 import {assessWindowsPrivatePath,hardenWindowsPrivateDirectory} from './windows-private-state.mjs';
+import {captureIdentities,lookup as receiptLookup,record as receiptRecord} from './verdict-receipt.mjs';
 
 export const GOVERNANCE_SCOPE_SCHEMA='pipeline.governance-scope.v1';
 export const GOVERNANCE_ENROLLMENT_SCHEMA='pipeline.governance-enrollment.v1';
@@ -130,6 +131,20 @@ function recordValid(record,ctx){
     &&exact(record.rootIdentity,['dev','ino'])&&sameIdentity(record.rootIdentity,ctx.rootIdentity)
     &&(ctx.common===null?record.commonIdentity===null:exact(record.commonIdentity,['dev','ino'])&&sameIdentity(record.commonIdentity,ctx.commonIdentity))
     &&['active','declined'].includes(record.state)&&typeof record.by==='string'&&record.by.trim().length>0&&record.by.length<=256&&!/[\x00-\x1f]/.test(record.by)&&iso(record.decidedAt);
+}
+// C71 V (ADR-0127 Decision 3): a POSITIVE scope observation (an explicit, valid, ACTIVE Git-config record) is reused for at most four hours while the
+// config file keeps path, file id, ctime, size and mtime. Only `active` is recorded (a stale `declined` would stand guards down), never with an injected topology.
+const scopeSubject=ctx=>['scope',ctx.root,ctx.scopeKey,ctx.rootIdentity.dev,ctx.rootIdentity.ino,ctx.commonIdentity.dev,ctx.commonIdentity.ino,join(ctx.common,'config')];
+const scopeTree=ctx=>ctx.common?join(ctx.common,'agent-pipeline'):null;
+function scopeReceiptBefore(ctx,topologyOptions){return topologyOptions===undefined&&scopeTree(ctx)!==null?captureIdentities([join(ctx.common,'config')],{content:true}):null;}
+function scopeReceiptHit(ctx,before){
+  if(before===null)return null;
+  const hit=receiptLookup('scope',scopeSubject(ctx),undefined,{treeRoot:scopeTree(ctx)});
+  return hit?{record:{state:'active'},state:'active',provenance:hit.result.provenance}:null;
+}
+function scopeReceiptRemember(ctx,before,first){
+  if(before===null||first.record?.state!=='active'||first.provenance?.kind!=='explicit-local-decision')return;
+  receiptRecord('scope',scopeSubject(ctx),before,{treeRoot:scopeTree(ctx),result:{state:'active',diagnostics:[],provenance:first.provenance}});
 }
 function blockFor(key){return {start:`# BEGIN Agent-Pipeline activation ${key}\n`,end:`# END Agent-Pipeline activation ${key}\n`};}
 function configRecord(text,key){
@@ -287,7 +302,10 @@ export function createGovernanceScopeController({hostStateRoot=join(homedir(),'.
   }
   function observe({rootDir,topologyOptions}={}){
     let ctx=null;
-    try{topologyOptions=readOnlyTopologyOptions(topologyOptions);ctx=physicalContext(rootDir,topologyOptions);const first=inspect(ctx);const secondCtx=physicalContext(rootDir,topologyOptions),second=inspect(secondCtx);if(JSON.stringify(first)!==JSON.stringify(second))fail('GS-OBSERVATION-DRIFT');return verifiedObservation(ctx,first);}catch(e){
+    try{topologyOptions=readOnlyTopologyOptions(topologyOptions);ctx=physicalContext(rootDir,topologyOptions);
+      const before=scopeReceiptBefore(ctx,topologyOptions),cached=scopeReceiptHit(ctx,before);if(cached)return verifiedObservation(ctx,cached);
+      const first=inspect(ctx);const secondCtx=physicalContext(rootDir,topologyOptions),second=inspect(secondCtx);if(JSON.stringify(first)!==JSON.stringify(second))fail('GS-OBSERVATION-DRIFT');
+      const observed=verifiedObservation(ctx,first);scopeReceiptRemember(ctx,before,first);return observed;}catch(e){
       // Observation through a lexical root alias must not disarm an enrolled
       // physical repository. Resolve only for read-only authority observation;
       // decision planning still rejects the alias and performs no mutation.

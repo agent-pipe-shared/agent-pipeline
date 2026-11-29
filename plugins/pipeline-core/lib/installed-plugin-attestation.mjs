@@ -2,9 +2,10 @@
 
 /** Provider-neutral, read-only verifier for installer-owned plugin receipts. */
 import { createHash } from "node:crypto";
-import { isAbsolute, relative, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { observePublicCoreIdentity, observeRunnerPublicCoreIdentity, snapshotPhysicalPluginRoot } from "./public-core-observation.mjs";
 import { evaluateProvenanceAdmission } from "./provenance-envelope.mjs";
+import { captureIdentities, lookup as receiptLookup, record as receiptRecord } from "./verdict-receipt.mjs";
 
 export const INSTALLED_PLUGIN_ATTESTATION_SCHEMA = "pipeline.installed-plugin-attestation.v1";
 const RESULT_SCHEMA = "pipeline.installed-plugin-attestation-verification.v1";
@@ -83,6 +84,17 @@ function physicalTreeIdentity(snapshot) {
     files: snapshot.files.map(({ path, identity }) => ({ path, identity: capturedIdentity(identity) })),
   }));
 }
+
+// C71 V (ADR-0127 Decision 3, content fact): an OPT-IN verdict receipt for a `verified` result. The caller passes `verdictReceipt: { treeRoot }` (an existing
+// `<git-common-dir>/agent-pipeline`; this verifier has no repository of its own), so without it nothing changes. A hit needs every installed
+// directory and file plus the installer receipt to keep path, file id, ctime, size and mtime, within 64 KiB: a tree with more than RECEIPT_MAX_OBJECTS
+// objects is never recorded (a real plugin tree is far larger and is still hashed). Only `unattested-local-copy`: `local-development` also depends on Git
+// state and `signed-release` on a release attestation that no bound file carries.
+const RECEIPT_MAX_OBJECTS = 200;
+function receiptSubject(input, policy, platform) {
+  return ["attestation", hash(canonical({ provider: input.provider, plugin: input.plugin, installedPluginRoot: input.installedPluginRoot, source: input.source, protectedPaths: input.protectedPaths, policy, platform }))];
+}
+const objectPath = (root, relativePath) => (relativePath === "" ? root : join(root, ...relativePath.split("/")));
 
 function validateInput(input) {
   if (!exact(input, ["provider", "plugin", "installedPluginRoot", "source", "protectedPaths"])
@@ -181,6 +193,7 @@ export function verifyInstalledPluginAttestation(input = {}, {
   observeLocal = (value, deps) => input?.provider === "antigravity" ? observeRunnerPublicCoreIdentity("antigravity", value, deps) : observePublicCoreIdentity(value, deps),
   snapshot = snapshotPhysicalPluginRoot,
   platform = process.platform,
+  verdictReceipt = null,
 } = {}) {
   try {
     if (!validateInput(input) || typeof readExternalReceipt !== "function" || typeof observeLocal !== "function" || typeof snapshot !== "function") return rejected("IPA-INPUT");
@@ -190,7 +203,18 @@ export function verifyInstalledPluginAttestation(input = {}, {
     if (input.source.class === "signed-release" && trustedHostPolicy === null) return unavailable("IPA-RELEASE-POLICY-UNAVAILABLE");
     if (input.source.class === "signed-release" && !releasePolicyValid(trustedHostPolicy, input)) return rejected("IPA-RELEASE-POLICY");
     if ((input.source.class === "local-development" || input.source.class === "unattested-local-copy") && trustedHostPolicy !== null) return rejected("IPA-LOCAL-AUTHORITY-SHAPE");
+    const receiptTree = typeof verdictReceipt?.treeRoot === "string" && input.source.class === "unattested-local-copy" ? verdictReceipt.treeRoot : null;
+    const receiptKey = receiptTree === null ? null : receiptSubject(input, trustedHostPolicy, platform);
+    const receiptTime = verdictReceipt?.now === undefined ? {} : { now: verdictReceipt.now };
+    const hit = receiptKey === null ? null : receiptLookup("attestation", receiptKey, undefined, { treeRoot: receiptTree, ...receiptTime });
+    if (hit !== null) {
+      const { request: cached, receiptId, externalReceiptIdentitySha256 } = hit.result;
+      return Object.freeze({ schema: RESULT_SCHEMA, status: "verified", request: Object.freeze({ ...cached, plugin: Object.freeze({ ...cached.plugin }) }), receiptId, externalReceiptIdentitySha256 });
+    }
     const installed = snapshot(input.installedPluginRoot);
+    const bound = receiptKey !== null && installed.files.length + installed.directoryIdentities.length <= RECEIPT_MAX_OBJECTS
+      ? captureIdentities([...installed.directoryIdentities, ...installed.files].map(({ path }) => objectPath(installed.root, path)), { content: true })
+      : null;
     const rootIdentity = capturedIdentity(installed.rootIdentity);
     const initialPhysicalTreeIdentity = physicalTreeIdentity(installed);
     // Native Windows compares the exact (not double-rounded) dev/ino pair: two distinct 64-bit file ids can round to one number.
@@ -288,13 +312,21 @@ export function verifyInstalledPluginAttestation(input = {}, {
       if (finalLocalObservation?.status !== "ready"
         || canonical(finalLocalObservation) !== canonical(localObservation)) return rejected("IPA-LOCAL-SOURCE-CHANGED");
     }
-    return Object.freeze({
+    const verified = Object.freeze({
       schema: RESULT_SCHEMA,
       status: "verified",
       request,
       receiptId: receipt.receiptId,
       externalReceiptIdentitySha256: hash(canonical(authority.receiptIdentity)),
     });
+    if (bound !== null) {
+      const external = captureIdentities([authority.receiptIdentity.physicalPath], { content: true });
+      if (external !== null && external[0].ctimeNs === authority.receiptIdentity.ctimeNs && external[0].mtimeNs === authority.receiptIdentity.mtimeNs) {
+        const { schema: _schema, ...result } = verified;
+        receiptRecord("attestation", receiptKey, [...bound, ...external], { treeRoot: receiptTree, result, ...receiptTime });
+      }
+    }
+    return verified;
   } catch (error) {
     return rejected(error?.code === "IPA-PROTECTED-MISSING" ? error.code : "IPA-OBSERVATION");
   }
