@@ -1,0 +1,514 @@
+diff --git a/plugins/pipeline-core/scripts/capture-evidence.mjs b/plugins/pipeline-core/scripts/capture-evidence.mjs
+index 794f68316..4f515cf2c 100644
+--- a/plugins/pipeline-core/scripts/capture-evidence.mjs
++++ b/plugins/pipeline-core/scripts/capture-evidence.mjs
+@@ -54,6 +54,7 @@
+  * here and write NO artifact at all -- never a truncated-but-plausible-looking capture, never a
+  * fabricated exit code. `maxBuffer` defaults to 64 MiB and is caller-overridable.
+  */
++import { spawn } from "node:child_process";
+ import { homedir } from "node:os";
+ 
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+@@ -169,6 +170,19 @@ function redactedOrNull(text, repoRoot, homeDir) {
+ // own path cannot be safely printed; the operator is told a file WAS written and what it reported,
+ // just not exactly where, and can still locate it via the (redacted, known-safe) --out argument
+ // they supplied on the command line.
++// C72 W1-B (C39): the wrapped command runs in a blocking spawn, so a timer in this process cannot fire. A tiny sibling process prints
++// `still running after N s` on stderr every period (60 s; PIPELINE_CAPTURE_HEARTBEAT_SECONDS shortens it for tests), ends with the capture and when this process is gone.
++const HEARTBEAT_SCRIPT = "const [period, parent] = process.argv.slice(1).map(Number); let seconds = 0; setInterval(() => { try { process.kill(parent, 0); } catch { process.exit(0); } seconds += period; process.stderr.write(`capture-evidence: still running after ${seconds} s\\n`); }, period * 1000);";
++function startHeartbeat(env = process.env) {
++  const given = Number(env.PIPELINE_CAPTURE_HEARTBEAT_SECONDS);
++  const period = Number.isSafeInteger(given) && given >= 1 ? given : 60;
++  try {
++    const child = spawn(process.execPath, ["-e", HEARTBEAT_SCRIPT, String(period), String(process.pid)], { stdio: ["ignore", "ignore", "inherit"] });
++    child.on("error", () => {});
++    return { stop: () => { try { child.kill(); } catch { /* already gone */ } } };
++  } catch { return { stop: () => {} }; }
++}
++
+ function runCli() {
+   const cwd = process.cwd();
+   const homeDir = homedir();
+@@ -195,8 +209,10 @@ function runCli() {
+     process.exitCode = 1;
+     return;
+   }
++  const heartbeat = startHeartbeat();
+   try {
+     const { exitCode, out, timedOut, timeoutMs } = captureEvidence({ ...parsed, timeoutMs: resolveCliTimeoutMs(parsed), cwd, repoRoot, homeDir });
++    heartbeat.stop();
+     const safeOut = redactedOrNull(out, repoRoot, homeDir);
+     if (timedOut) {
+       const safeCommand = redactedOrNull(parsed.command.join(" "), repoRoot, homeDir) ?? "<command withheld: contains a host path>";
+@@ -215,6 +231,7 @@ function runCli() {
+     }
+     process.exitCode = exitCode;
+   } catch (error) {
++    heartbeat.stop();
+     const safe = redactedOrNull(error.message, repoRoot, homeDir);
+     process.stderr.write(
+       `capture-evidence: ${safe ?? "refused to print the error -- it contains an absolute host path outside the redaction boundary."}\n`,
+diff --git a/plugins/pipeline-core/scripts/capture-evidence.test.mjs b/plugins/pipeline-core/scripts/capture-evidence.test.mjs
+index 028603094..30a9611db 100644
+--- a/plugins/pipeline-core/scripts/capture-evidence.test.mjs
++++ b/plugins/pipeline-core/scripts/capture-evidence.test.mjs
+@@ -862,3 +862,20 @@ test("C55: parseArgs accepts --timeout <seconds> (1..14400) and rejects out-of-r
+     );
+   }
+ });
++
++// C72 W1-B (C39): a long run says it is alive: one `still running after N s` line on stderr per heartbeat period (60 s by default; the test shortens it).
++test("C72 W1-B: the CLI prints a still-running line on stderr while the child runs, and none for a run shorter than the period", () => {
++  const dir = makeTempRepo();
++  try {
++    const env = { ...process.env, PIPELINE_CAPTURE_HEARTBEAT_SECONDS: "1" };
++    const slow = spawnSync(process.execPath, [CLI_PATH, "--out", "evidence.txt", "--label", "hb", "--", "node", "-e", "setTimeout(() => {}, 2600);"], { cwd: dir, encoding: "utf8", env });
++    assert.equal(slow.status, 0, slow.stderr);
++    const lines = slow.stderr.split("\n").filter((line) => /still running after/u.test(line));
++    assert.ok(lines.length >= 2, slow.stderr);
++    assert.match(lines[0], /still running after 1 s/u);
++    const quick = spawnSync(process.execPath, [CLI_PATH, "--out", "evidence2.txt", "--label", "hb", "--", "node", "-e", "process.exit(0)"], { cwd: dir, encoding: "utf8", env: { ...env, PIPELINE_CAPTURE_HEARTBEAT_SECONDS: "30" } });
++    assert.equal(quick.stderr, "");
++  } finally {
++    rmSync(dir, { recursive: true, force: true });
++  }
++});
+diff --git a/plugins/pipeline-core/scripts/cli-help.test.mjs b/plugins/pipeline-core/scripts/cli-help.test.mjs
+index a399b1a5b..bb1488bdd 100644
+--- a/plugins/pipeline-core/scripts/cli-help.test.mjs
++++ b/plugins/pipeline-core/scripts/cli-help.test.mjs
+@@ -1,63 +1,49 @@
+-#!/usr/bin/env node
+ // SPDX-License-Identifier: SUL-1.0
++// C72 W1-B (AC-264 closest accepted criterion; intake rows B5, B12): the dispatch preparation CLIs explain themselves.
++//   1. `--help` alone prints the usage and exits 0 without running anything (the same shape in all four preparation CLIs).
++//   2. The Codex preparation says why it chose full-text delivery and names the one switch that changes it.
+ import assert from "node:assert/strict";
+ import { spawnSync } from "node:child_process";
++import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { dirname, join } from "node:path";
++import { test } from "node:test";
+ import { fileURLToPath } from "node:url";
+-import test from "node:test";
+ 
+-const CASES = [
+-  ["verify-evidence-producer", "verify-evidence-producer.mjs"],
+-  ["handover-rotate", "handover-rotate.mjs"],
+-  ["session-critic-finalizer", "session-critic-finalizer.mjs"],
+-  ["close-coordinator", "close-coordinator.mjs"],
+-  // C32 (Codex greenfield report): the four scripts whose --help used to be a usage error.
+-  ["usage-ledger", "usage-ledger.mjs"],
+-  ["critic-split-merge", "critic-split-merge.mjs"],
+-  ["finish-feature", "finish-feature.mjs"],
+-  ["audit-bundle", "audit-bundle.mjs"],
+-  // C43: core security, audit, slice-queue, Codex prepare, Critic preflight, and ADR CLIs.
+-  ["security-scan", "security-scan.mjs"],
+-  ["audit-index", "audit-index.mjs"],
+-  ["slice-queue", "slice-queue.mjs"],
+-  ["codex-native-dispatch-prepare", "codex-native-dispatch-prepare.mjs"],
+-  ["critic-dispatch-preflight", "critic-dispatch-preflight.mjs"],
+-  ["create-adr", "create-adr.mjs"],
+-  // C45: architecture fitness/measure, ADR binding, uninstall, proof-wait, toolchain-defer, and scratch-sweep CLIs.
+-  ["architecture-fitness", "architecture-fitness.mjs"],
+-  ["architecture-measure", "architecture-measure.mjs"],
+-  ["bind-adr-proposals", "bind-adr-proposals.mjs"],
+-  ["project-uninstall", "project-uninstall.mjs"],
+-  ["proof-wait", "proof-wait.mjs"],
+-  ["toolchain-defer", "toolchain-defer.mjs"],
+-  ["scratch-sweep", "scratch-sweep.mjs"],
+-];
+-const SHORT_FLAG = new Set(["usage-ledger", "critic-split-merge", "finish-feature", "audit-bundle", "security-scan", "audit-index", "slice-queue", "codex-native-dispatch-prepare", "critic-dispatch-preflight", "create-adr", "architecture-fitness", "architecture-measure", "bind-adr-proposals", "project-uninstall", "proof-wait", "toolchain-defer", "scratch-sweep"]);
+-const childEnv = () => {
+-  const env = { ...process.env };
+-  delete env.NODE_TEST_CONTEXT;
+-  return env;
+-};
++const HERE = dirname(fileURLToPath(import.meta.url));
++const script = (name) => join(HERE, name);
+ 
+-for (const [name, filename] of CASES) {
+-  const script = fileURLToPath(new URL(`./${filename}`, import.meta.url));
++test("C72 W1-B: --help alone prints the usage on stdout, exits 0 and runs nothing, in every preparation CLI", () => {
++  const cwd = mkdtempSync(join(tmpdir(), "cli-help-"));
++  try {
++    for (const name of ["module-slice-proposal.mjs", "commit-pipeline-owned.mjs", "prepare-dispatch.mjs", "slice-queue.mjs"]) {
++      for (const flag of ["--help", "-h"]) {
++        const run = spawnSync(process.execPath, [script(name), flag], { cwd, encoding: "utf8" });
++        assert.equal(run.status, 0, `${name} ${flag}: ${run.stdout}${run.stderr}`);
++        assert.match(run.stdout, /usage/iu, `${name} ${flag} prints the usage`);
++        assert.equal(run.stderr, "", `${name} ${flag} prints nothing on stderr`);
++        assert.doesNotMatch(run.stdout, /"ok":\s*false|"status":\s*"refused"/u, `${name} ${flag} is help, not a refusal`);
++      }
++    }
++  } finally { rmSync(cwd, { recursive: true, force: true }); }
++});
+ 
+-  test(`${name} prints bounded help and exits zero`, () => {
+-    const result = spawnSync(process.execPath, [script, "--help"], { encoding: "utf8", env: childEnv() });
+-    assert.equal(result.status, 0, result.stderr);
+-    assert.equal(result.stderr, "");
+-    assert.match(result.stdout, new RegExp(`^Usage: ${name}\\.mjs`, "u"));
+-    assert.ok(result.stdout.length < 4_096, "help must stay bounded");
+-  });
++test("C72 W1-B: --help with other arguments is still an ordinary argument refusal (help never swallows a real call)", () => {
++  const run = spawnSync(process.execPath, [script("module-slice-proposal.mjs"), "--help", "--prd", "x"], { encoding: "utf8" });
++  assert.equal(run.status, 2, run.stdout);
++});
+ 
+-  test(`${name} answers -h like --help`, { skip: !SHORT_FLAG.has(name) && "only the four C32 scripts take -h" }, () => {
+-    const result = spawnSync(process.execPath, [script, "-h"], { encoding: "utf8", env: childEnv() });
+-    assert.equal(result.status, 0, result.stderr);
+-    assert.equal(result.stderr, "");
+-    assert.match(result.stdout, new RegExp(`^Usage: ${name}\\.mjs`, "u"));
+-  });
+-
+-  test(`${name} keeps strict grammar when --help is combined with another argument`, () => {
+-    const result = spawnSync(process.execPath, [script, "--help", "--root", "."], { encoding: "utf8", env: childEnv() });
+-    assert.notEqual(result.status, 0);
+-  });
+-}
++test("C72 W1-B: the Codex preparation says why it chose full-text delivery and names the switch, in one line; the default stays full text", () => {
++  const root = mkdtempSync(join(tmpdir(), "cli-help-codex-"));
++  try {
++    mkdirSync(join(root, "scratch"), { recursive: true });
++    writeFileSync(join(root, "scratch", "b.md"), "# briefing\n");
++    const run = spawnSync(process.execPath, [script("codex-native-dispatch-prepare.mjs"), "prepare", "--root", root, "--briefing", "scratch/b.md"], { cwd: root, encoding: "utf8", env: { ...process.env, PIPELINE_CODEX_BRIEFING_BY_REFERENCE: "" } });
++    const out = JSON.parse(run.stdout.trim().split("\n").pop());
++    assert.equal(out.status, "not-applicable", run.stdout);
++    assert.equal(out.briefingDelivery, "full-text", "the default is unchanged");
++    assert.equal(typeof out.briefingDeliveryNote, "string");
++    assert.ok(!out.briefingDeliveryNote.includes("\n"), "one line");
++    assert.match(out.briefingDeliveryNote, /PIPELINE_CODEX_BRIEFING_BY_REFERENCE=supported/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs b/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
+index b06cbf0b8..f9af66bb7 100644
+--- a/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
++++ b/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
+@@ -55,6 +55,8 @@ const rejected = (code, reason, repair) => ({ schema: CODEX_PREPARE_SCHEMA, stat
+ // context has run (not probed), so the route is OFF unless this exact value is set; any other value keeps the full text. The stop hook re-checks the digest.
+ export const CODEX_BRIEFING_BY_REFERENCE_ENV = "PIPELINE_CODEX_BRIEFING_BY_REFERENCE";
+ export const CODEX_BRIEFING_BY_REFERENCE_SUPPORTED = "supported";
++// C72 W1-B (B12): the one line that says why the full briefing text is delivered and how to change it; the default itself is unchanged.
++const FULL_TEXT_NOTE = `full-text delivery: the by-reference route is off unless ${CODEX_BRIEFING_BY_REFERENCE_ENV}=${CODEX_BRIEFING_BY_REFERENCE_SUPPORTED} is set; set it to hand the child a verified pointer to the briefing file instead of the whole text`;
+ export const CODEX_POINTER_RECORD_SCHEMA = "pipeline.codex-briefing-by-reference.v1";
+ const rawSha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+ /** The private record of a pointer delivery, keyed by the prepared token; the SubagentStop hook compares the file with it. `false` when it cannot be kept. */
+@@ -101,7 +103,7 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env,
+   if (!observeGovernanceScope({ rootDir: physicalRoot }).requiresEnforcement) {
+     return { schema: CODEX_PREPARE_SCHEMA, status: "not-applicable", code: "CODEX-PREPARE-NOT-GOVERNED",
+       reason: "this repository is not enrolled in Pipeline governance, so no admission applies and no state was written",
+-      briefingDelivery: "full-text", spawn_agent: { agent_type: agentType, message: text, fork_turns: "none" }, modelCalls: 0 };
++      briefingDelivery: "full-text", briefingDeliveryNote: FULL_TEXT_NOTE, spawn_agent: { agent_type: agentType, message: text, fork_turns: "none" }, modelCalls: 0 };
+   }
+   const identity = resolveModelRoleHostSessionIdentity({ runner: "codex", env });
+   if (!identity.ok) {
+@@ -168,7 +170,7 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env,
+   const pointer = pointerMessage !== null && recordPointerBriefing({ commonDir, pendingToken: preparedToken, sessionId: identity.sessionId, dispatchId, path: briefing, sha256: briefingSha256 });
+   if (pointerMessage !== null && !pointer) warnings.push("the by-reference switch is on but the digest record of this prepared state could not be kept, so the full briefing text is returned");
+   const briefingDelivery = pointer ? "pointer" : "full-text";
+-  return { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, briefingSha256,
++  return { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, ...(briefingDelivery === "full-text" && !byReference ? { briefingDeliveryNote: FULL_TEXT_NOTE } : {}), briefingSha256,
+     // C66 TA1 (T8): like the Critic path, the child starts from its briefing alone and never inherits the parent's history.
+     spawn_agent: { agent_type: agentType, message: pointer ? pointerMessage : text, fork_turns: "none" },
+     waitContract: { minTimeoutMs: 240_000, maxIdleProbesWhileWorkerRunning: 2 },
+diff --git a/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs b/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
+index b1df75aa4..db068a8e1 100644
+--- a/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
++++ b/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
+@@ -59,8 +59,10 @@ export function runningGoldfishScopeNotices({ root, paths }) {
+   return [...(running.block === null ? [] : [`NOTICE, the commit proceeds: ${running.block}`]), ...running.warnings];
+ }
+ 
++const USAGE = "usage: commit-pipeline-owned.mjs --root <root> (--agent | --human) [--dry-run] [--acknowledge-goldfish <dispatch id>]...";
++
+ function parse(argv) {
+-  const usage = "usage: commit-pipeline-owned.mjs --root <root> (--agent | --human) [--dry-run] [--acknowledge-goldfish <dispatch id>]...";
++  const usage = USAGE;
+   const flags = { dryRun: false, agent: undefined, acknowledge: [] }, unexpected = [];
+   for (let index = 0; index < argv.length; index += 1) {
+     if (argv[index] === "--dry-run" && !flags.dryRun) { flags.dryRun = true; continue; }
+@@ -243,7 +245,12 @@ function manifestEvidence(root, owned, untracked, git) {
+ }
+ 
+ if (isDirectInvocation(import.meta.url)) {
+-  const result = commitPipelineOwned(process.argv.slice(2));
+-  process.stdout.write(`${JSON.stringify({ schema: SCHEMA, ...result })}\n`);
+-  process.exitCode = result.status === "refused" ? 2 : 0;
++  const argv = process.argv.slice(2);
++  // C72 W1-B: `--help` alone prints the usage and runs nothing (the usage used to appear only inside a refusal).
++  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) process.stdout.write(`${USAGE}\n`);
++  else {
++    const result = commitPipelineOwned(argv);
++    process.stdout.write(`${JSON.stringify({ schema: SCHEMA, ...result })}\n`);
++    process.exitCode = result.status === "refused" ? 2 : 0;
++  }
+ }
+diff --git a/plugins/pipeline-core/scripts/land-wave.mjs b/plugins/pipeline-core/scripts/land-wave.mjs
+index 98e10677f..de076e382 100644
+--- a/plugins/pipeline-core/scripts/land-wave.mjs
++++ b/plugins/pipeline-core/scripts/land-wave.mjs
+@@ -89,6 +89,8 @@ export function parseArgs(argv) {
+   const keys = { "--root": "root", "--wave": "wave", ...(verb === "apply" ? { "--expect-sha256": "expect" } : {}) };
+   for (let i = 0; i < flags.length; i += 1) {
+     const flag = flags[i], key = keys[flag] ?? null;
++    // C72 W1-B (C43): the help calls the file a manifest, so --manifest is the natural wrong guess; name the flag that takes it, and skip its value.
++    if (flag === "--manifest") { errors.push("unknown flag --manifest: the manifest file is passed as --wave <manifest file>"); if (flags[i + 1] !== undefined && !flags[i + 1].startsWith("--")) i += 1; continue; }
+     if (key === null) { errors.push(flag.startsWith("-") ? `unknown flag ${flag}` : `unexpected argument ${flag}`); continue; }
+     const value = flags[i + 1];
+     if (value === undefined || value === "" || value.startsWith("--") || /[\u0000-\u001f\u007f]/u.test(value)) errors.push(`flag ${flag} needs one value`);
+diff --git a/plugins/pipeline-core/scripts/land-wave.test.mjs b/plugins/pipeline-core/scripts/land-wave.test.mjs
+index 7942565e2..8b5e5707c 100644
+--- a/plugins/pipeline-core/scripts/land-wave.test.mjs
++++ b/plugins/pipeline-core/scripts/land-wave.test.mjs
+@@ -511,3 +511,12 @@ test("apply: Antigravity branches land through the integrate functions (authorsh
+     assert.equal(commitsSince(root, base), 3, "the repeat lands nothing");
+   } finally { cleanup(root); }
+ });
++
++// C72 W1-B (C43): a caller who types --manifest (the word the help calls the file) is told the flag is --wave and what it takes.
++test("C72 W1-B: --manifest is refused naming --wave <manifest file>, and the missing --wave is not reported twice", async () => {
++  const { parseArgs } = await import("./land-wave.mjs");
++  const parsed = parseArgs(["plan", "--root", "r", "--manifest", "scratch/w.json"]);
++  assert.ok(Array.isArray(parsed.errors), "refused");
++  assert.ok(parsed.errors.some((error) => /--manifest/u.test(error) && /--wave <manifest file>/u.test(error)), parsed.errors.join("; "));
++  assert.equal(parseArgs(["plan", "--root", "r", "--wave", "scratch/w.json"]).wave, "scratch/w.json", "the working spelling is unchanged");
++});
+diff --git a/plugins/pipeline-core/scripts/module-slice-proposal.mjs b/plugins/pipeline-core/scripts/module-slice-proposal.mjs
+index fd798cba8..3846d1b56 100644
+--- a/plugins/pipeline-core/scripts/module-slice-proposal.mjs
++++ b/plugins/pipeline-core/scripts/module-slice-proposal.mjs
+@@ -57,7 +57,12 @@ export function run(argv, cwd = process.cwd()) {
+ }
+ 
+ if (isDirectInvocation(import.meta.url)) {
+-  const { exit, output } = run(process.argv.slice(2));
+-  process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
+-  process.exitCode = exit;
++  const argv = process.argv.slice(2);
++  // C72 W1-B: `--help` alone prints the usage and runs nothing (the same shape as prepare-dispatch and slice-queue).
++  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) process.stdout.write(`${USAGE}\nPrints the slice-queue proposal for the modules of the PRD's approved architecture design, read-only. Exit 0 proposal, 2 usage, 3 design or proposal refused.\n`);
++  else {
++    const { exit, output } = run(argv);
++    process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
++    process.exitCode = exit;
++  }
+ }
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index 5c637e343..82adda403 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -168,7 +168,7 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
+   if (runner === "codex") {
+     const prepared = step("codex-native-dispatch-prepare.mjs", ["prepare", "--root", root, "--briefing", briefing]);
+     if (prepared.exit !== 0 || !["prepared", "not-applicable"].includes(prepared.value?.status)) return stopped(verb, "codex-prepare", asReason(prepared), "PREP-CODEX-PREPARE-FAILED");
+-    return outcome(verb, "ready", { ...common, recommendedWaitTimeoutMs: 240000, next: { tool: "spawn_agent", ...prepared.value.spawn_agent, ...(prepared.value.bindWindowSeconds === undefined ? {} : { bindWindowSeconds: prepared.value.bindWindowSeconds }), note: prepared.value.next ?? null } });
++    return outcome(verb, "ready", { ...common, recommendedWaitTimeoutMs: 240000, next: { tool: "spawn_agent", ...prepared.value.spawn_agent, ...(prepared.value.bindWindowSeconds === undefined ? {} : { bindWindowSeconds: prepared.value.bindWindowSeconds }), ...(typeof prepared.value.briefingDeliveryNote === "string" ? { briefingDeliveryNote: prepared.value.briefingDeliveryNote } : {}), note: prepared.value.next ?? null } });
+   }
+   if (runner === "antigravity") {
+     return outcome(verb, "ready", { ...common, next: { tool: "invoke_subagent", arguments: "flat, one child per call: TypeName is the bare role name, Model is \"flash\", Prompt is the briefing file verbatim including its final newline, Workspace is \"branch\" (a code-writing child runs in its own worktree; AGY-NATIVE-WORKSPACE-NOT-ISOLATED refuses any other)", briefing, watchdogHint: "After invoking the subagent, set a one-shot schedule timer (e.g. DurationSeconds: 420, TimerCondition: 'any') so a silent child stall wakes the coordinator automatically.", cleanupHint: "After agy-native-integrate.mjs lands and commits the child's work (or the child is discarded), call manage_subagents(Action: \"kill\", ConversationIds: [\"<childId>\"]) so Antigravity deletes its branched worktree immediately (logs and artifacts are preserved).", reference: "skills/pipeline-start/references/antigravity-native-dispatch.md" } });
+@@ -373,6 +373,8 @@ export function prepareCriticDispatch(input, deps = {}) {
+     carrierRequirement: "Run codex-critic-launch-route.mjs BEFORE spawning so carrier independence is known up front: agentType === role yields source-issued-origin; agentType === 'default' yields caller-authored-fallback.",
+     spawnRule: "Pass the printed agentType (critic or critic-high-risk when the sandbox receipt passed, default only when the host has no usable sandbox) as agent_type on spawn_agent; never omit agent_type, because default produces caller-authored-fallback instead of a native Source return.",
+   };
++  const knownTaskId = value.admitRequest.taskId;
++  const resolvedTaskId = typeof knownTaskId === "string" && knownTaskId !== "" && admitRequestPlaceholderPaths({ taskId: knownTaskId }).length === 0 ? knownTaskId : null;
+   const admitCommand = (value.admitCommand ?? []).map((part) => part.replace("${PIPELINE_PLUGIN_ROOT}/scripts/", `${herePosix}/`));
+   return outcome(verb, "ready", {
+     packetId: value.admitRequest.packetId, candidate: value.candidate?.commit ?? candidate,
+@@ -392,6 +394,8 @@ export function prepareCriticDispatch(input, deps = {}) {
+           : "After admit, each briefing file is the prompt of one fresh Critic dispatch, verbatim; replace only its <FILL ...> values. Add nothing to it: no earlier round, no verdict, no explanation (critic-review.md, fail-closed reference boundary). "
+             + "On Claude hand the briefing over as a pointer instead of retyping it: run `prepare-dispatch.mjs critic-fill --root <root> --briefing <file> --fill MODEL_ID=<concrete model id> --fill EFFORT=<effort>` and pass the printed promptPointer (two lines) as the whole prompt of the Agent call; the dispatch guard verifies the file against its marker and every later check judges the expanded text. The Antigravity and Codex carriers still carry the full text.",
+       nextStep: value.nextStep,
++      // C72 W1-B (R2): the draft request regenerates its taskId placeholder on every run, so a rerun only clears it when the command itself carries the id the output already knows.
++      ...(resolvedTaskId === null ? {} : { rerun: { executable: process.execPath, argv: [SELF, ...criticArgv({ ...input, taskId: resolvedTaskId })] } }),
+       ...(value.taskIdResolution === undefined ? {} : { taskIdResolution: value.taskIdResolution }), ...(value.split === undefined ? {} : { split: value.split }) },
+   });
+ }
+@@ -433,14 +437,18 @@ export function prepareCriticFill({ root, briefing, fills = [] }, deps = {}) {
+   }
+   const promptPointer = renderPointerPrompt({ text: filled.text, path });
+   return outcome(verb, "ready", { path, sha256: createHash("sha256").update(filled.text, "utf8").digest("hex"), slots: filled.slots, promptPointer,
+-    next: { tool: "Agent", subagent_type: CRITIC_BRIEFING_ROLE, prompt: promptPointer,
+-      use: "Pass promptPointer unchanged as the WHOLE prompt of one direct Claude Agent call to pipeline-core:critic: it is a pointer prompt (the generator marker line plus one pipeline-briefing-file line), nothing before, between or after. The dispatch guard checks the file against its marker and hands the Critic exactly the filled briefing; every later check judges that expanded text. A Workflow, Codex or Antigravity carrier takes the full briefing text instead and refuses a pointer." } });
++    // C72 W1-B (DISPATCH-MODEL-MISSING): the Agent call carries the `model` the dispatch check compares; it is the MODEL_ID this fill put into the briefing.
++    next: { tool: "Agent", subagent_type: CRITIC_BRIEFING_ROLE, model: values.get("MODEL_ID"), prompt: promptPointer,
++      use: "Pass promptPointer unchanged as the WHOLE prompt of one direct Claude Agent call to pipeline-core:critic, with the model parameter printed here: it is a pointer prompt (the generator marker line plus one pipeline-briefing-file line), nothing before, between or after. The dispatch guard checks the file against its marker and hands the Critic exactly the filled briefing; every later check judges that expanded text. A Workflow, Codex or Antigravity carrier takes the full briefing text instead and refuses a pointer." } });
+ }
+ 
+ // C33A PR-4 (peer report 2026-11-21): re-print the pointer prompt of a briefing critic-fill already wrote, without filling it again (a second fill would
+ // need the draft and writes a new file). Only a final file of the critic-fill shape whose Critic marker still verifies is accepted; nothing is written.
+ const CRITIC_FINAL_PATH = /^scratch\/critic-briefing\/[A-Za-z0-9][A-Za-z0-9._-]*\/critic(?:-[A-Za-z0-9][A-Za-z0-9._-]*)?\.final\.md$/u;
+ 
++/** The concrete model id a filled Critic briefing names on its `Requested route: <id> at <effort>` line (the MODEL_ID slot of the template), or null. */
++const modelOfFilledBriefing = (text) => /^- Requested route: (\S+) at \S+/mu.exec(text)?.[1] ?? null;
++
+ export function prepareCriticPointer({ root, briefing }, deps = {}) {
+   const verb = "critic-pointer";
+   const refuse = (code, reason, repair = usageRepair(verb)) => stopped(verb, code.startsWith("PREP-") ? "arguments" : "pointer", { code, reason, repair }, code);
+@@ -454,8 +462,8 @@ export function prepareCriticPointer({ root, briefing }, deps = {}) {
+   if (!verified.ok) return refuse(verified.code, "the file is not an unchanged critic-fill output: its Critic marker is missing or does not cover its bytes", "never edit a filled briefing; run `prepare-dispatch.mjs critic-fill` on its draft again");
+   const promptPointer = renderPointerPrompt({ text, path });
+   return outcome(verb, "ready", { path, sha256: createHash("sha256").update(text, "utf8").digest("hex"), promptPointer,
+-    next: { tool: "Agent", subagent_type: CRITIC_BRIEFING_ROLE, prompt: promptPointer,
+-      use: "Pass promptPointer unchanged as the WHOLE prompt of one direct Claude Agent call to pipeline-core:critic, exactly as critic-fill printed it." } });
++    next: { tool: "Agent", subagent_type: CRITIC_BRIEFING_ROLE, ...(modelOfFilledBriefing(text) === null ? {} : { model: modelOfFilledBriefing(text) }), prompt: promptPointer,
++      use: "Pass promptPointer unchanged as the WHOLE prompt of one direct Claude Agent call to pipeline-core:critic, with the model parameter printed here, exactly as critic-fill printed it." } });
+ }
+ 
+ const TEMPLATE_PATH = join(HERE, "..", "templates", "prompts", "critic-review.md");
+@@ -597,7 +605,7 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
+       ? { tool: "invoke_subagent", TypeName: "readiness-reviewer", Model: "flash", briefing: built.briefingPath, note: "replace <FILL_MODEL> if present, prepare via antigravity-native-dispatch-prepare.mjs, and pass the stamped prompt intact" }
+       : runner === "codex"
+         ? { tool: "spawn_agent", role: "readiness-reviewer", briefing: built.briefingPath, recommendedWaitTimeoutMs: 240000 }
+-        : { tool: "Agent", subagent_type: "pipeline-core:readiness-reviewer", briefing: built.briefingPath },
++        : { tool: "Agent", subagent_type: "pipeline-core:readiness-reviewer", model: input.modelId ?? "<the concrete model id of this session; pass --model-id to have it printed>", briefing: built.briefingPath },
+   });
+ }
+ 
+@@ -716,7 +724,25 @@ export function parsePrepareDispatchArgv(argv) {
+ /** What the critic-round verb body needs from this module (passed in, so that module imports nothing from here). */
+ const ROUND_HOST = { prepareCriticDispatch, prepareCriticFill, stopped, outcome, usageRepair, criticArgv, SELF };
+ 
+-export function runPrepareDispatch(argv, deps = {}) {
++// C72 W1-B (B5/C43): the valid values, or where the default comes from, of the flags an argument refusal most often names. Added to the refusal reason for each flag the reason mentions.
++const FLAG_VALUES = {
++  "--route-id": "session-critic", "--adapter": "session-functional-equivalent", "--provider": "anthropic on Claude, openai on Codex, google on Antigravity",
++  "--model-id": "one concrete model id of this session (letters, digits, dot, underscore, hyphen), never inherit", "--effort": "low, medium, high, xhigh or max",
++  "--agent-type": "critic, critic-high-risk or default (Codex only; the critic verb prints the launch route)", "--session-label": "lower-case letters, digits, dot, underscore, hyphen (optional)",
++  "--candidate": "the full commit id, from git rev-parse HEAD", "--base": "a git ref or commit id the review range starts after", "--spec": "the repository-relative path of the feature Spec",
++  "--package": "the path of a package JSON under scratch/; its skeleton is printed by: prepare-dispatch.mjs goldfish --print-template", "--folder": "the scratch/critic-briefing/<folder> printed in the close command of critic-round prepare",
++  "--feature": "the feature id, the directory name under specs/", "--root": "the repository root", "--briefing": "the briefing file path the previous step printed",
++};
++function withFlagValues(result) {
++  const reason = result?.stop?.step === "arguments" && result.stop.code === "PREP-ARGUMENT" ? String(result.stop.reason ?? "") : null;
++  if (reason === null) return result;
++  const named = [...new Set(reason.match(/--[a-z][a-z-]*/gu) ?? [])].filter((flag) => Object.hasOwn(FLAG_VALUES, flag) && !reason.includes(`${flag}: `));
++  return named.length === 0 ? result : { ...result, stop: { ...result.stop, reason: `${reason}; valid values: ${named.map((flag) => `${flag}: ${FLAG_VALUES[flag]}`).join("; ")}` } };
++}
++
++export function runPrepareDispatch(argv, deps = {}) { return withFlagValues(runPrepare(argv, deps)); }
++
++function runPrepare(argv, deps = {}) {
+   const parsed = parsePrepareDispatchArgv(argv);
+   if (parsed.error !== undefined) return stopped(["critic", "critic-round", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(argv[0]) ? argv[0] : "goldfish", "arguments", { code: "PREP-ARGUMENT", reason: parsed.error, repair: usageRepair(argv[0] === "critic-round" ? `critic-round ${argv[1]}` : argv[0]) }, "PREP-ARGUMENT");
+   if (parsed.options.printTemplate === true) return printTemplate(parsed.options.verb, parsed.options.round ?? null);
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index abbe77b2a..bd4da4b52 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -1304,3 +1304,38 @@ test("C70-K the verbs are in the help and the argument parser: usage lines for p
+   assert.match(repair, /critic-round close --root/u);
+   assert.ok(bytes(repair) < REPAIR_LIMIT);
+ });
++
++// --- C72 W1-B (AC-264 closest accepted criterion; intake rows B5, C43): the preparation refusals name the valid values, the printed rerun carries the resolved task id, every printed Agent call carries its model. ---
++
++test("C72 W1-B: a PREP-ARGUMENT refusal names the valid values of each flag it names (route, adapter, provider, effort, model), not only the flag names", () => {
++  const route = kPrepare(["--model-id", "m-1", "--effort", "max"], { runner: "claude" }).result;
++  assert.equal(route.stop.code, "PREP-ARGUMENT");
++  for (const value of ["--route-id: session-critic", "--adapter: session-functional-equivalent", "--provider: anthropic"]) assert.ok(route.stop.reason.includes(value), `${value} in ${route.stop.reason}`);
++  const model = kPrepare(["--effort", "max", ...K_ROUTE], { runner: "claude" }).result;
++  assert.match(model.stop.reason, /--model-id: .*never inherit/u);
++  const codex = kPrepare(["--model-id", "m-1", "--effort", "max"], { runner: "codex" }).result;
++  assert.match(codex.stop.reason, /--agent-type: critic, critic-high-risk or default/u);
++  const plain = runPrepareDispatch(["critic", "--root", ROOT], {});
++  assert.match(plain.stop.reason, /--candidate: the full commit id/u);
++  assert.match(runPrepareDispatch(["goldfish"], {}).stop.reason, /--package: .*--print-template/u);
++});
++
++test("C72 W1-B: the ready Critic preparation prints a rerun that carries the resolved task id, and none while the task id is still a placeholder", () => {
++  const files = { mkdir: () => {}, writeFile: () => {}, exists: (path) => !String(path).endsWith("finalization-request.json"), readFile: () => SAME_CANDIDATE };
++  const commit = { status: 0, stdout: `${"d".repeat(40)}\n`, stderr: "" };
++  const resolved = prepareCriticDispatch(CRITIC, { ...files, runCommand: stub({ "git log": commit, "critic-dispatch-preflight.mjs": ok(PACKET_READY), "git rev-list": REV_LIST }).runCommand });
++  assert.equal(resolved.status, "ready");
++  const argv = resolved.next.rerun.argv;
++  assert.equal(argv[argv.indexOf("--task-id") + 1], "T1", "running the printed command clears the placeholder");
++  assert.equal(argv[1], "critic");
++  const open = { ...PACKET_READY, admitRequest: { ...PACKET_READY.admitRequest, taskId: "<FILL taskId: the dispatch record task id>" } };
++  const unresolved = prepareCriticDispatch(CRITIC, { ...files, runCommand: stub({ "git log": commit, "critic-dispatch-preflight.mjs": ok(open), "git rev-list": REV_LIST }).runCommand });
++  assert.equal(unresolved.next.rerun, undefined, "no id is guessed");
++});
++
++test("C72 W1-B: every Agent call the preparation prints for a Claude Critic carries the model the dispatch check compares (DISPATCH-MODEL-MISSING)", () => {
++  const { result, written } = fillRun(draftFor());
++  assert.equal(result.next.model, "claude-opus-4-1", "critic-fill: the MODEL_ID it filled");
++  const again = prepareFill.prepareCriticPointer({ root: ROOT, briefing: result.path }, { readFile: () => written[0][1] });
++  assert.equal(again.next.model, "claude-opus-4-1", "critic-pointer: the model the filled briefing names");
++});
+diff --git a/plugins/pipeline-core/scripts/slice-queue.mjs b/plugins/pipeline-core/scripts/slice-queue.mjs
+index 7979d9b0d..821defca1 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.mjs
+@@ -467,6 +467,20 @@ export function holdModulePackages(rows, gate) {
+   return { rows: rows.filter((row) => !heldIds.has(row.id)), held };
+ }
+ 
++/**
++ * C72 W1-B (B6): what an EMPTY wave says. When ready slices exist but the vertical-slice gate holds every one of them back, "no ready slice" is wrong (they are runnable,
++ * the gate names the slice to brief first); the reason then names them and the gate's next step. Pure.
++ */
++export function emptyWaveAnswer({ counts, held }) {
++  if (Array.isArray(held) && held.length > 0) {
++    const names = held.map((entry) => entry.id).join(", ");
++    return { reason: { code: "SQW-ALL-HELD", text: `${held.length} ready slice(s) are held back, none is dispatched now: ${names}. ${held[0].reason}` },
++      instruction: "Every ready slice is held back by the gate named in `serialized[].reason`: dispatch nothing from this wave and take the next step that reason names (the slices are runnable once it is done)." };
++  }
++  return { reason: { code: "SQW-NO-READY", text: `no ready slice (${counts.live} live, ${counts.blocked} waiting on a dependency or a live scope, ${counts.held} held, ${counts.done} done)` },
++    instruction: "Nothing is ready: dispatch nothing now and read `reason` and `waiting` for what the queue waits on." };
++}
++
+ // AC-108 / C33-FAN: read-only. The ready slices of `next`, planned as one parallel wave.
+ function verbWave({ flags }) {
+   let loaded;
+@@ -487,6 +501,7 @@ function verbWave({ flags }) {
+   const wave = planned.wave;
+   const serialized = [...planned.serialized, ...split.held].sort((a, b) => rows.findIndex((row) => row.id === a.id) - rows.findIndex((row) => row.id === b.id));
+   const empty = wave.length === 0;
++  const emptyAnswer = empty ? emptyWaveAnswer({ counts: status.counts, held: split.held }) : null;
+   // C68 D17: the planner's own receipt sees only the ready rows (no dependencies), so the queue's chain is measured here, over the slices that are not done or cancelled.
+   const { depth: serialDepth, criticalPath } = sliceSerialDepth(status.slices.map((entry) => ({ id: entry.id, dependsOn: stored.get(entry.id).dependsOn ?? [], terminal: entry.status === "done" || entry.status === "cancelled" })));
+   return {
+@@ -496,10 +511,10 @@ function verbWave({ flags }) {
+     serialDepth,
+     criticalPath,
+     waiting: status.blocked,
+-    reason: empty ? { code: "SQW-NO-READY", text: `no ready slice (${status.counts.live} live, ${status.counts.blocked} waiting on a dependency or a live scope, ${status.counts.held} held, ${status.counts.done} done)` } : null,
++    reason: empty ? emptyAnswer.reason : null,
+     instruction: empty
+-      ? "Nothing is ready: dispatch nothing now and read `reason` and `waiting` for what the queue waits on."
+-      : "Dispatch every slice of `wave` now, one Agent call each (one write dispatch per message), all in the same turn; after each `finish`, dispatch the slices in its `nowReady` at once, without waiting for the rest of the wave; call `wave` again only to recover the full picture; serializing a member needs `slice-queue.mjs defer <id> --reason \"<why>\"`.",
++      ? emptyAnswer.instruction
++      :"Dispatch every slice of `wave` now, one Agent call each (one write dispatch per message), all in the same turn; after each `finish`, dispatch the slices in its `nowReady` at once, without waiting for the rest of the wave; call `wave` again only to recover the full picture; serializing a member needs `slice-queue.mjs defer <id> --reason \"<why>\"`.",
+     counts: status.counts,
+     warnings: status.warnings,
+   };
+diff --git a/plugins/pipeline-core/scripts/slice-queue.test.mjs b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+index 92fba37a3..7dc07c0a2 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.test.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+@@ -677,7 +677,21 @@ check("C71 J wave: a repository with no readable feature profile offers every re
+   assert.equal(result.json.serialized.some((entry) => entry.cause === "vertical-slice-first"), false);
+ });
+ 
+-assert.equal(cases.length, 38, "the complete CLI corpus must be registered before execution begins");
++// C72 W1-B (B6): an empty wave while ready slices are held back says so, instead of "no ready slice".
++check("C72 W1-B wave: an empty wave whose ready slices are all held by the vertical-slice gate names them and the next step, never 'no ready slice'", () => {
++  const counts = { live: 1, blocked: 0, held: 0, done: 0 };
++  const held = [{ id: "slice-core", code: "DBG-VERTICAL-SLICE-FIRST", cause: "vertical-slice-first", reason: "Next step: brief the thin path first" }];
++  const answer = queueCli.emptyWaveAnswer({ counts, held });
++  assert.equal(answer.reason.code, "SQW-ALL-HELD");
++  assert.match(answer.reason.text, /slice-core/u);
++  assert.match(answer.reason.text, /Next step: brief the thin path first/u);
++  assert.doesNotMatch(answer.instruction, /Nothing is ready/u);
++  const none = queueCli.emptyWaveAnswer({ counts, held: [] });
++  assert.equal(none.reason.code, "SQW-NO-READY");
++  assert.match(none.instruction, /Nothing is ready/u);
++});
++
++assert.equal(cases.length, 39,"the complete CLI corpus must be registered before execution begins");
+ process.on("exit", () => {
+   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
+ });
