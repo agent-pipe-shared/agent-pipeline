@@ -1,0 +1,67 @@
+{
+  "id": "C70-Z-MERGED-ACCEPTANCE-AND-PUSH-CEREMONY",
+  "wave": "c70",
+  "slug": "z-merged-acceptance-and-push-ceremony",
+  "title": "C70 Z (T1 S3): at the acceptance stop the close offers one signature that is a product acceptance first and carries the delivery push, and the PO is shown what to test",
+  "goal": "T1, per the ADR-0056 addendum of 2026-11-28 (candidate 70) at the end of docs/adr/0056-push-approval-mode.md, which is the authority; and the PO condition in specs/sprint-alfred-epic/plans/c70/toil-scan-2026-11-28.md (the paragraph 'PO decision on T1'): the merged signature is a product acceptance first, never a push formality; its presentation names what to test (how to start the product, the open checks such as a missing device, the acceptance criteria) and its purpose line states that signing means 'I tested this result and accept it, and it may be pushed'. Design: specs/sprint-alfred-epic/plans/c70/designs/design-t1-one-closing-signature.md sections 2, 3 and 6 S3. Slices N, U and X built the predicate and the push readers; read their notes under specs/sprint-alfred-epic/evidence/held-patches/ (c70-n-..., c70-u-..., c70-x-...) for the exact recorded fields X reads.\n\nBuild the ceremony side:\n(1) At the acceptance stop (scripts/finish-feature.mjs, about :493 and :667-680), when the addendum's preconditions hold (signature mode; remote and destination settled; repository mode remote-tracked; threat model committed in A), offer the merged signature instead of the two signatures. Otherwise keep today's route unchanged.\n(2) The signed request holds every displayed item, per design section 3:\n- the README start section path and its digest at A, plus the agent's started note, labelled as the agent's statement\n- the spec AC rows\n- the open checks, including the uncovered dispatch checks; move their computation before the stop\n- the Critic disposition and the Verify statement\n- remote, destination, the expiry from the addendum, and the follow-up rule in one line\nThe display is produced from the request alone.\n(3) Purpose kind `feature-acceptance-push` in lib/critical-action-approval-card.mjs. It replaces 'approves no push' for this kind only. en: 'Signing means: I tested this result and accept it, and it may be pushed.' de: 'Mit der Signatur erkläre ich: Ich habe dieses Ergebnis getestet und nehme es ab, und es darf gepusht werden.'\n(4) The close verifies the proof as the acceptance. `approve-push` consumes the same proof and records `forCommit: A`, `deliveryTip: H` and subject v2, exactly as X's readers expect. The approve-push route is plugins/pipeline-core/scripts/pipeline-state-c34-1.mjs and/or pipeline-state-c34-15.mjs; confirm which.\n(5) lib/guard/po-commands.mjs: GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN (about :255-272) today forces the signing command into visible chat on Claude only. For the merged kind it also requires the test list to be shown, and it applies on Codex and Antigravity too; find their guard entry points.\n\nRED first: a feature close in merged-eligible state offers two signatures today, and the purpose line says 'approves no push'.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c70-z",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: human-approval ceremony and trust-boundary record, three runner guards, ADR-bound",
+  "write": [
+    "plugins/pipeline-core/lib/close-acceptance-record.mjs",
+    "plugins/pipeline-core/lib/critical-action-approval-card.mjs",
+    "plugins/pipeline-core/scripts/finish-feature.mjs",
+    "plugins/pipeline-core/scripts/finish-feature-support.mjs",
+    "plugins/pipeline-core/scripts/finish-feature.test.mjs",
+    "plugins/pipeline-core/scripts/po-human-approval.mjs",
+    "plugins/pipeline-core/scripts/po-human-approval-part-1.mjs",
+    "plugins/pipeline-core/scripts/po-human-approval-part-2.mjs",
+    "plugins/pipeline-core/scripts/po-human-approval.test.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-c34-1.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-c34-15.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state.test.mjs",
+    "plugins/pipeline-core/lib/guard/po-commands.mjs",
+    "plugins/pipeline-core/hooks/codex-pretool-guard.mjs",
+    "plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs",
+    "plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs",
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs",
+    "docs/guard-maintenance-window-threat-model.md"
+  ],
+  "context": [
+    "docs/adr/0056-push-approval-mode.md (read only: the 2026-11-28 addendum)",
+    "specs/sprint-alfred-epic/plans/c70/toil-scan-2026-11-28.md (read only: the T1 PO decision paragraph)",
+    "specs/sprint-alfred-epic/plans/c70/designs/design-t1-one-closing-signature.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C70 integration clone, which carries N, U, W and X.",
+    "Slice U made the predicate require a `signedIntent = { sha256, candidate: { commit, tree } }` input; without it every acceptance record is refused with ACCEPTANCE-RECORD-INTENT-MISSING. The ceremony therefore records the signed intent's digest and candidate so the push readers can pass it (see U's notes, section on deviations).",
+    "Slice W added `signatureRecordedLine` (po-human-approval-part-1.mjs), the plain 'nothing to paste' line after a successful terminal signing; the merged ceremony reuses it.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "finish-feature.mjs is at about 910 lines and po-human-approval.mjs at 980 after slice W: every production file stays at or below 1000 lines, so move new logic into finish-feature-support.mjs, a part file or a new lib module (a new lib module needs an architecture map owner and inventory row; name it in the notes).",
+    "Several files in `write` are kernel paths; a new module they import goes into plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs and docs/guard-maintenance-window-threat-model.md 'Protected assets' (add both to your changes and say so in the notes if needed; those two files may be edited for that purpose only).",
+    "A signature cannot prove that the PO tested (ADR-0106 line 46); the ceremony makes the test list unavoidable to see, it does not claim more.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-z plugins/pipeline-core/scripts/finish-feature.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-z plugins/pipeline-core/scripts/po-human-approval.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-z plugins/pipeline-core/scripts/close-path-e2e.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-z plugins/pipeline-core/scripts/critical-action-signature-round-trip.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c70-z plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs"
+  ],
+  "forbidden": [
+    "Never offer the merged signature in chat mode or when a precondition is missing.",
+    "Never word the merged ceremony as a push step first; acceptance comes first in every text.",
+    "Never let an existing acceptance or push signature bind something new."
+  ],
+  "stops": [
+    "A precondition of the addendum cannot be read at the acceptance stop: keep the two-signature route for that case and report it.",
+    "A runner's guard has no place to require the test list: deliver the others and report that runner."
+  ],
+  "budgetRationale": "merged offer at the acceptance stop, request contents, purpose kind, approve-push record shape, three runner guard checks",
+  "estimatedToolCalls": 190
+}
