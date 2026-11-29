@@ -1,0 +1,841 @@
+diff --git a/plugins/pipeline-core/hooks/guard-devplan.test.mjs b/plugins/pipeline-core/hooks/guard-devplan.test.mjs
+index e424b3392..6050dd864 100644
+--- a/plugins/pipeline-core/hooks/guard-devplan.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-devplan.test.mjs
+@@ -1323,6 +1323,140 @@ console.log("PASS  private Advisor transaction and exact final-approval matrix i
+   }
+ }
+ 
++// ---- C71-G (ADR-0119 addendum 2026-11-29, AC-264): the admitted `node scratch/<name>.mjs` is read before it runs and refused when it writes outside scratch/ ----
++// Measured shape (Windows greenfield 070_12, W1): a scratch script that appends to a product file while no feature was active was admitted.
++{
++  const NO_FEATURE_CODE = "GUARD-DEVPLAN-NO-ACTIVE-FEATURE";
++  const SCRIPT_CODE = "GUARD-DEVPLAN-SCRATCH-SCRIPT-PRODUCT-WRITE";
++  const SCRIPTS = {
++    "append-family": `import { appendFileSync } from "node:fs";\nappendFileSync("app/core/family.js", "\\nexport const extra = 1;\\n");\n`,
++    "write-sync-abs-ish": `import fs from "node:fs";\nfs.writeFileSync("./src/new-module.ts", "x");\n`,
++    "promises-write": `import { promises as fsp } from "node:fs";\nawait fsp.writeFile("app/core/family.js", "x");\n`,
++    "rename-product": `import { renameSync } from "node:fs";\nrenameSync("scratch/draft.js", "app/core/family.js");\n`,
++    "remove-product": `import { rmSync } from "node:fs";\nrmSync("app/core", { recursive: true });\n`,
++    "stream-product": `import { createWriteStream } from "node:fs";\ncreateWriteStream("app/out.log").end("x");\n`,
++    "open-write-flag": `import { openSync } from "node:fs";\nopenSync("app/core/family.js", "a");\n`,
++    "computed-path": `import { writeFileSync } from "node:fs";\nwriteFileSync(process.argv[2] ?? ("app/" + Date.now()), "x");\n`,
++    "template-path": "import { writeFileSync } from \"node:fs\";\nconst name = \"family\";\nwriteFileSync(`app/${name}.js`, \"x\");\n",
++    "aliased-import": `import { writeFileSync as put } from "node:fs";\nput("app/core/family.js", "x");\n`,
++    "bound-product": `import { writeFileSync } from "node:fs";\nconst target = "app/core/family.js";\nwriteFileSync(target, "x");\n`,
++    "child-process": `import { execSync } from "node:child_process";\nexecSync("echo x >> app/core/family.js");\n`,
++    "scratch-only": `import { writeFileSync, mkdirSync, appendFileSync } from "node:fs";\nmkdirSync("scratch/out", { recursive: true });\nwriteFileSync("scratch/out/a.json", "{}");\nappendFileSync("scratch/out/a.log", "x");\n`,
++    "bound-scratch": `import { writeFileSync } from "node:fs";\nconst out = "scratch/report.json";\nwriteFileSync(out, "{}");\n`,
++    "joined-scratch": `import { writeFileSync } from "node:fs";\nimport { join } from "node:path";\nwriteFileSync(join(process.cwd(), "scratch", "r.json"), "{}");\n`,
++    "read-only": `import { readFileSync, readdirSync } from "node:fs";\nconsole.log(readFileSync("app/core/family.js", "utf8").length, readdirSync("app").length);\n`,
++    "reads-src-writes-scratch": `import { readFileSync, writeFileSync, copyFileSync } from "node:fs";\nwriteFileSync("scratch/copy.json", readFileSync("app/core/family.js", "utf8"));\ncopyFileSync("app/core/family.js", "scratch/family.copy.js");\n`,
++    "docs-writer": `import { writeFileSync } from "node:fs";\nwriteFileSync("docs/note.md", "x");\n`,
++    "oversized": `// ${"x".repeat(256 * 1024 + 1)}\nconsole.log(1);\n`,
++  };
++  const prepare = (dir) => {
++    mkdirSync(join(dir, "scratch"), { recursive: true });
++    for (const [name, text] of Object.entries(SCRIPTS)) writeFileSync(join(dir, "scratch", `${name}.mjs`), text);
++    symlinkSync(join(dir, "scratch", "read-only.mjs"), join(dir, "scratch", "linked.mjs"));
++    return dir;
++  };
++  const ready = (dir) => ({ projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) });
++  const guard = (dir, command, toolName = "Bash") => evaluateLifecycleReadyGuard({ tool_name: toolName, tool_input: { command } }, ready(dir));
++  const verify = (id, ok, detail) => {
++    if (checkFilter !== "" && !id.includes(checkFilter)) return;
++    if (ok) { pass++; console.log(`PASS  ${id}`); } else { failures.push(`${id}: ${detail} (expected the briefed outcome)`); console.log(`FAIL  ${id}`); }
++  };
++  const refusedBy = (result, code, ...needles) => result.exitCode === BLOCK && String(result.stderr).includes(code) && needles.every((needle) => String(result.stderr).includes(needle));
++  const admitted = (result) => result.exitCode === ALLOW && !String(result.stderr).includes("GUARD-DEVPLAN");
++  const summary = (result) => `exit ${result.exitCode}: ${String(result.stderr).slice(0, 240)}`;
++
++  const noFeature = prepare(freshDir("c71-g-no-feature"));
++  writeManifest(noFeature, MANIFEST_BLOCKING);
++  writeState(noFeature, NO_FEATURE_STATE);
++  const measured = guard(noFeature, "node scratch/append-family.mjs");
++  verify("C71-G measured shape: a scratch script appending to app/core/family.js is refused with no active feature", refusedBy(measured, NO_FEATURE_CODE, "set-feature", "submit-plan --by <name> --profile mini", "scratch/append-family.mjs"), summary(measured));
++  for (const name of ["write-sync-abs-ish", "promises-write", "rename-product", "remove-product", "stream-product", "open-write-flag", "aliased-import", "bound-product"]) {
++    const result = guard(noFeature, `node scratch/${name}.mjs`);
++    verify(`C71-G no feature: write API with a product path literal is refused (${name})`, refusedBy(result, NO_FEATURE_CODE), summary(result));
++  }
++  for (const name of ["computed-path", "template-path", "child-process"]) {
++    const result = guard(noFeature, `node scratch/${name}.mjs`);
++    verify(`C71-G no feature: write API with a path the scan cannot resolve is refused (${name})`, refusedBy(result, NO_FEATURE_CODE), summary(result));
++  }
++  for (const name of ["oversized", "linked"]) {
++    const result = guard(noFeature, `node scratch/${name}.mjs`);
++    verify(`C71-G no feature: an unreadable script is refused, fail-closed (${name})`, refusedBy(result, NO_FEATURE_CODE, "fail-closed"), summary(result));
++  }
++  for (const name of ["scratch-only", "bound-scratch", "joined-scratch", "read-only", "reads-src-writes-scratch", "docs-writer"]) {
++    const result = guard(noFeature, `node scratch/${name}.mjs`);
++    verify(`C71-G no feature: a read-only script and a scratch-only writer stay admitted (${name})`, admitted(result), summary(result));
++  }
++  {
++    // A script that does not exist runs nothing (node itself fails), so there is nothing to refuse; the shape stays what AC-207 admitted.
++    const result = guard(noFeature, "node scratch/not-written-yet.mjs");
++    verify("C71-G no feature: a missing script stays admitted (nothing can run)", admitted(result), summary(result));
++  }
++  {
++    const absolute = guard(noFeature, `node ${join(noFeature, "scratch", "append-family.mjs")}`);
++    verify("C71-G no feature: the absolute spelling of the same script is scanned too", refusedBy(absolute, NO_FEATURE_CODE), summary(absolute));
++    // PowerShell: the dev-plan shell lane runs for it too (the lane is shared by the three runners), and the PowerShell grammar still refuses a node script it does not know.
++    const shellHit = devPlanShellRefusalHit("node scratch/append-family.mjs", noFeature, {}, "PowerShell");
++    verify("C71-G no feature: the shared lane applies the same rule to a PowerShell command", shellHit?.verdict === "block" && String(shellHit.reason).includes(NO_FEATURE_CODE), JSON.stringify(shellHit)?.slice(0, 200));
++    const shellAbs = devPlanShellRefusalHit(`& "${process.execPath}" "${join(noFeature, "scratch", "append-family.mjs")}"`, noFeature, {}, "PowerShell");
++    verify("C71-G no feature: the PowerShell lane reads the absolute spelling as well", shellAbs?.verdict === "block" && String(shellAbs.reason).includes(NO_FEATURE_CODE), JSON.stringify(shellAbs)?.slice(0, 200));
++    const shellOk = devPlanShellRefusalHit("node scratch/scratch-only.mjs", noFeature, {}, "PowerShell");
++    verify("C71-G no feature: the PowerShell lane keeps a scratch-only writer admitted", shellOk === null, JSON.stringify(shellOk)?.slice(0, 200));
++    const shellFull = guard(noFeature, "node scratch/append-family.mjs", "PowerShell");
++    verify("C71-G no feature: through the whole guard a PowerShell run of the scratch script is refused", shellFull.exitCode === BLOCK, summary(shellFull));
++  }
++
++  const draftFeature = prepare(freshDir("c71-g-draft-feature"));
++  writeManifest(draftFeature, MANIFEST_BLOCKING);
++  writeState(draftFeature, UNAPPROVED_STATE);
++  {
++    const result = guard(draftFeature, "node scratch/append-family.mjs");
++    verify("C71-G active feature (draft): the refusal has its own code and names the Goldfish dispatch route", refusedBy(result, SCRIPT_CODE, "ap1-pipeline-tuning", "scratch/append-family.mjs", "prepare-dispatch.mjs goldfish") && !String(result.stderr).includes(NO_FEATURE_CODE), summary(result));
++    const computed = guard(draftFeature, "node scratch/computed-path.mjs");
++    verify("C71-G active feature (draft): an unresolved path is refused with the same code", refusedBy(computed, SCRIPT_CODE), summary(computed));
++    const ok = guard(draftFeature, "node scratch/scratch-only.mjs");
++    verify("C71-G active feature (draft): a scratch-only writer stays admitted", admitted(ok), summary(ok));
++    const shell = devPlanShellRefusalHit("node scratch/append-family.mjs", draftFeature, {}, "PowerShell");
++    verify("C71-G active feature (draft): the PowerShell lane names the same code", shell?.verdict === "block" && String(shell.reason).includes(SCRIPT_CODE), JSON.stringify(shell)?.slice(0, 200));
++    const withArg = guard(draftFeature, "node scratch/read-only.mjs extra");
++    verify("C71-G active feature (draft): the admitted shape is not widened (an argument keeps the opaque-script refusal)", withArg.exitCode === BLOCK && String(withArg.stderr).includes("opaque-script-execution") && !String(withArg.stderr).includes(SCRIPT_CODE), summary(withArg));
++    const docs = guard(draftFeature, "node scratch/docs-writer.mjs");
++    verify("C71-G active feature (draft): a write to a path the gate exempts stays admitted", admitted(docs), summary(docs));
++  }
++
++  {
++    // The implementing phase admits the Edit tool for product paths; the scratch-script route does not follow it (the orchestrator dispatches a Goldfish).
++    const implementing = prepare(freshDir("c71-g-implementing", { enroll: false }));
++    enrollFixture(implementing);
++    writeManifest(implementing, MANIFEST_BLOCKING);
++    writeAuthorityDocs(implementing);
++    writeState(implementing, v2AuthorityState({ repositoryFingerprint: "7".repeat(64) }));
++    writeAdvisorTransaction(implementing);
++    const edit = runGuard("Edit", "src/foo.ts", implementing);
++    verify("C71-G fixture check: the Edit tool is admitted in this implementing state", edit.code === ALLOW, `Edit exit ${edit.code}`);
++    const result = guard(implementing, "node scratch/append-family.mjs");
++    verify("C71-G active feature (implementing): the scratch-script write is refused with the dispatch route", refusedBy(result, SCRIPT_CODE, "prepare-dispatch.mjs goldfish"), summary(result));
++    const ok = guard(implementing, "node scratch/scratch-only.mjs");
++    verify("C71-G active feature (implementing): a scratch-only writer stays admitted", admitted(ok), summary(ok));
++  }
++
++  {
++    const warnDir = prepare(freshDir("c71-g-warn"));
++    writeManifest(warnDir, MANIFEST_WARN);
++    writeState(warnDir, NO_FEATURE_STATE);
++    const hit = devPlanShellRefusalHit("node scratch/append-family.mjs", warnDir);
++    verify("C71-G warn mode keeps the admission with the warning, as the Edit lane does", hit?.advisory === true && String(hit.notice).includes(NO_FEATURE_CODE), JSON.stringify(hit)?.slice(0, 200));
++    const offDir = prepare(freshDir("c71-g-off"));
++    writeManifest(offDir, MANIFEST_OFF);
++    writeState(offDir, NO_FEATURE_STATE);
++    verify("C71-G gate off admits as before", devPlanShellRefusalHit("node scratch/append-family.mjs", offDir) === null, "gate off must not scan");
++    const bareDir = prepare(freshDir("c71-g-no-state"));
++    writeManifest(bareDir, MANIFEST_BLOCKING);
++    verify("C71-G no Pipeline State (before kickoff) admits as before", devPlanShellRefusalHit("node scratch/append-family.mjs", bareDir) === null, "no State must not scan");
++    const noManifest = prepare(freshDir("c71-g-no-manifest"));
++    verify("C71-G no manifest admits as before", devPlanShellRefusalHit("node scratch/append-family.mjs", noManifest) === null, "no manifest must not scan");
++  }
++}
++
+ // ---- Cleanup --------------------------------------------------------------------------
+ for (const dir of ALL_DIRS) {
+   try {
+diff --git a/plugins/pipeline-core/lib/guard/control-plane-script-scan.mjs b/plugins/pipeline-core/lib/guard/control-plane-script-scan.mjs
+index b429f8d05..c19bd35b5 100644
+--- a/plugins/pipeline-core/lib/guard/control-plane-script-scan.mjs
++++ b/plugins/pipeline-core/lib/guard/control-plane-script-scan.mjs
+@@ -47,22 +47,36 @@ function scriptCandidates(command) {
+   return candidates;
+ }
+ 
+-function readableScript(arg, root) {
++/**
++ * The ONE bounded read of a repository-local script, shared by the control-plane scan and the product-write scan of an admitted scratch script
++ * (scratch-script-write-scan.mjs), so both apply the same bounds: a regular file inside the root, no symlink, at most MAX_SCANNED_SCRIPT_BYTES.
++ * Returns { status: "ok", rel, text } | { status: "exempt" } | { status: "missing" } | { status: "unreadable", reason }.
++ * The control-plane scan skips everything but "ok"; the product-write scan refuses "unreadable" (fail-closed) and admits "missing" (nothing can run).
++ */
++export function readScriptForScan(arg, root) {
+   try {
+     const file = resolve(root, arg);
+     const rel = relative(root, file);
+-    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return null;
++    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return { status: "unreadable", reason: "outside the project root" };
+     const posixRel = rel.split(sep).join("/");
+-    if (posixRel.startsWith(EXEMPT_PREFIX) || EXEMPT_PATHS.has(posixRel)) return null;
+-    const stat = lstatSync(file);
+-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_SCANNED_SCRIPT_BYTES) return null;
+-    if (realpathSync(file) !== join(realpathSync(root), rel)) return null;
+-    return { rel: posixRel, text: readFileSync(file, "utf8") };
++    if (posixRel.startsWith(EXEMPT_PREFIX) || EXEMPT_PATHS.has(posixRel)) return { status: "exempt" };
++    let stat;
++    try { stat = lstatSync(file); } catch (error) { if (error?.code === "ENOENT") return { status: "missing" }; throw error; }
++    if (stat.isSymbolicLink()) return { status: "unreadable", reason: "a symbolic link" };
++    if (!stat.isFile()) return { status: "unreadable", reason: "not a regular file" };
++    if (stat.size > MAX_SCANNED_SCRIPT_BYTES) return { status: "unreadable", reason: `larger than ${MAX_SCANNED_SCRIPT_BYTES} bytes` };
++    if (realpathSync(file) !== join(realpathSync(root), rel)) return { status: "unreadable", reason: "its real path leaves the project" };
++    return { status: "ok", rel: posixRel, text: readFileSync(file, "utf8") };
+   } catch {
+-    return null;
++    return { status: "unreadable", reason: "it could not be read" };
+   }
+ }
+ 
++function readableScript(arg, root) {
++  const script = readScriptForScan(arg, root);
++  return script.status === "ok" ? script : null;
++}
++
+ /** Returns { script, spelling } for the first script that names the control plane, else null. */
+ export function controlPlaneScriptHit(command, root) {
+   if (typeof command !== "string") return null;
+diff --git a/plugins/pipeline-core/lib/guard/control-plane-script-scan.test.mjs b/plugins/pipeline-core/lib/guard/control-plane-script-scan.test.mjs
+index 77665177b..40e462637 100644
+--- a/plugins/pipeline-core/lib/guard/control-plane-script-scan.test.mjs
++++ b/plugins/pipeline-core/lib/guard/control-plane-script-scan.test.mjs
+@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import test from "node:test";
+ import { evaluateLifecycleReadyGuard } from "./evaluate.mjs";
++import { MAX_SCANNED_SCRIPT_BYTES, controlPlaneScriptHit, readScriptForScan } from "./control-plane-script-scan.mjs";
+ 
+ const CODE = "GUARD-CONTROLPLANE-SCRIPT";
+ const root = realpathSync(mkdtempSync(join(tmpdir(), "cp-script-")));
+@@ -237,3 +238,33 @@ test("C66 T13: the cross-repository denial names the Write tool for a file insid
+   assert.match(result.stderr, /use the Write tool with the project-relative path/u, result.stderr);
+ });
+ 
++// C71 G (ADR-0119 addendum 2026-11-29): the bounded script read is one function, shared with the product-write scan of an admitted scratch script.
++test("C71 G: readScriptForScan reports why a script is not scanned, with the bounds the control-plane scan always had", () => {
++  put("scratch/c71g-ok.mjs", "console.log(1);\n");
++  assert.deepEqual(readScriptForScan("scratch/c71g-ok.mjs", root), { status: "ok", rel: "scratch/c71g-ok.mjs", text: "console.log(1);\n" });
++  assert.deepEqual(readScriptForScan(join(root, "scratch", "c71g-ok.mjs"), root).status, "ok");
++  assert.deepEqual(readScriptForScan("scratch/c71g-missing.mjs", root), { status: "missing" });
++  assert.deepEqual(readScriptForScan("plugins/pipeline-core/scripts/x.mjs", root), { status: "exempt" });
++  put("scratch/c71g-big.mjs", `${"x".repeat(MAX_SCANNED_SCRIPT_BYTES + 1)}\n`);
++  assert.equal(readScriptForScan("scratch/c71g-big.mjs", root).status, "unreadable");
++  symlinkSync(join(root, "scratch", "c71g-ok.mjs"), join(root, "scratch", "c71g-link.mjs"));
++  assert.equal(readScriptForScan("scratch/c71g-link.mjs", root).status, "unreadable");
++  mkdirSync(join(root, "scratch", "c71g-dir.mjs"), { recursive: true });
++  assert.equal(readScriptForScan("scratch/c71g-dir.mjs", root).status, "unreadable");
++  assert.equal(readScriptForScan("../outside.mjs", root).status, "unreadable");
++});
++
++test("C71 G: a script the control-plane scan skips (missing, oversized, linked) is still skipped by it; only the product-write scan refuses an unreadable one", () => {
++  put("scratch/c71g-big2.mjs", `${"x".repeat(MAX_SCANNED_SCRIPT_BYTES + 1)}\n// .git/agent-pipeline\n`);
++  assert.equal(controlPlaneScriptHit("node scratch/c71g-big2.mjs", root), null);
++  assert.equal(controlPlaneScriptHit("node scratch/c71g-missing.mjs", root), null);
++  put("scratch/c71g-cp.mjs", "const p = '.git/agent-pipeline/x';\n");
++  assert.equal(controlPlaneScriptHit("node scratch/c71g-cp.mjs", root)?.script, "scratch/c71g-cp.mjs");
++});
++
++test("C71 G: with no dev-plan gate armed the whole guard admits a scratch script that writes a product path, as before", () => {
++  put("scratch/c71g-product.mjs", `appendFileSync("app/core/family.js", "x");\n`);
++  const result = run("node scratch/c71g-product.mjs");
++  assert.ok(!result.stderr.includes("GUARD-DEVPLAN"), result.stderr);
++});
++
+diff --git a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+index 56122812a..e8ef4a410 100644
+--- a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
++++ b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+@@ -14,6 +14,7 @@ import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
+ import { PIPELINE_STATE_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT } from "./constants.mjs";
+ import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
+ import { verdict } from "./verdict.mjs";
++import { SCRATCH_SCRIPT_PRODUCT_WRITE_CODE, SCRATCH_SCRIPT_WRITE_LANE, scratchScriptWriteOutcome } from "./scratch-script-write-scan.mjs";
+ import { resolveSanctionedScriptInvocation } from "./sanctioned-args-scripts.mjs";
+ import { inlineInterpreterFlag, opaqueInterpreterHint } from "./read-command-diagnosis.mjs";
+ import { isSourceOwnedOwningVerificationControllerCommand, isSourceOwnedContinuityVerificationCommand, isExactObservedRunnerPermissionsPlannerAction, isExactObservedRunnerPermissionsRepairAction, isSanctionedLifecycleCommand, observedOnboardingCommandMatch, resolveBoundArtifactPublicationInvocation, sameNodeInterpreter, scriptHelpRefusalHint } from "./command-catalogue.mjs";
+@@ -123,6 +124,14 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
+     // `node` and/or an absolute path inside <root>/scratch/ is the same draft-phase shape, not an opaque implementation write.
+     const draftScratchScript = words !== null && words.length === 2 && sameNodeInterpreter(words[0], "node", root, dependencies)
+       && scratchScriptRelative(words[1], root) !== null;
++    // C71 G (ADR-0119 addendum 2026-11-29): the admitted scratch script is read before it runs; one that writes outside scratch/ meets the product-write decision.
++    const scratchScript = draftScratchScript ? scratchScriptRelative(words[1], root)
++      : (toolName === "PowerShell" ? powerShellScratchScript(command, root) : null);
++    if (scratchScript !== null) {
++      const scratchWrite = scratchScriptWriteOutcome(scratchScript, root);
++      if (scratchWrite.block !== null) return { ...scratchWrite.block, planPath: null, lifecycleStatus: null };
++      targets.push(...scratchWrite.targets);
++    }
+     const opaqueScript = words === null || draftScratchScript ? null : opaqueScriptExecutionCandidate(words, root);
+     if (opaqueScript !== null
+       && !ownedVerification
+@@ -151,7 +160,7 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
+       });
+     }
+     let advisory = null;
+-    for (const { candidate, lane, forceLifecycleGate = false } of targets) {
++    for (const { candidate, lane, forceLifecycleGate = false, note = null } of targets) {
+       if ((lane === "opaque-interpreter-code" && ["-e", "-D", ".", ".."].includes(candidate))
+         || (lane === "powershell-write-cmdlet" && ["-Path", "-D"].includes(candidate))) {
+         continue;
+@@ -193,7 +202,7 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
+           : result.reason;
+         const inlineRoute = inlineFlag !== null && typeof named === "string" ? `\nInline interpreter program: ${opaqueInterpreterHint(command, inlineFlag, root)}.` : "";
+         const reason = typeof named === "string"
+-          ? `${named}${inlineRoute}${absoluteNode ? "\nUse the bare `node` (not an absolute path to it): `node scratch/<name>.mjs` is the admitted draft-phase scratch-script shape." : ""}${isDispatchBriefingDraftCall ? "\nDo NOT request a PO override for `dispatch-briefing.mjs` in draft: for a design review (`readiness-reviewer`), run `node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>` (admitted in draft without an override; auto-fills `Ruleset-SHA`) or use the 7-character suffix of the preflight `version` as `Ruleset-SHA:`." : ""}`
++          ? `${named}${note === null ? "" : `\n${note}`}${inlineRoute}${absoluteNode ? "\nUse the bare `node` (not an absolute path to it): `node scratch/<name>.mjs` is the admitted draft-phase scratch-script shape." : ""}${isDispatchBriefingDraftCall ? "\nDo NOT request a PO override for `dispatch-briefing.mjs` in draft: for a design review (`readiness-reviewer`), run `node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>` (admitted in draft without an override; auto-fills `Ruleset-SHA`) or use the 7-character suffix of the preflight `version` as `Ruleset-SHA:`." : ""}`
+           : named;
+         const helpHint = lane === "opaque-script-execution" && toolName === "Bash" ? scriptHelpRefusalHint(command, root, lifecycleOptions) : null;
+         return { ...result, ...(reason === undefined ? {} : { reason }), candidate, lane, ...(helpHint === null ? {} : { helpHint }) };
+@@ -215,6 +224,15 @@ function isNodeInterpreterWord(word) {
+ }
+ // isNodeInterpreterWord only shapes the advice text; admission uses sameNodeInterpreter (an executable outside the project root).
+ 
++// The PowerShell spelling of the same draft scratch-script shape: one `node` command (optionally behind the call operator `&`), exactly one operand, no operator or redirect.
++function powerShellScratchScript(command, root) {
++  const parsed = parseGuardCommand(command.replace(/^\s*&\s+/u, ""), root, { platform: "win32" });
++  if (parsed.parseStatus !== "accepted" || parsed.segments.length !== 1 || parsed.operators.length !== 0 || parsed.redirects.length !== 0) return null;
++  const { executable, argv } = parsed.segments[0];
++  if (!["node", "node.exe"].includes(basename(String(executable).replace(/\\/gu, "/")).toLowerCase()) || argv.length !== 1) return null;
++  return scratchScriptRelative(argv[0], root);
++}
++
+ function scratchScriptRelative(word, root) {
+   if (typeof word !== "string" || word === "") return null;
+   const slashed = word.replace(/\\/gu, "/");
+@@ -369,6 +387,10 @@ export function devPlanShellBlocked(hit, overrideGuidance) {
+   if (typeof hit.helpHint === "string") {
+     return verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${DEVPLAN_SHELL_DENIAL_CODE}: ${hit.helpHint}\n${overrideGuidance ?? ""}`);
+   }
++  // C71 G: inside an active feature a scratch script that writes outside scratch/ carries its own code and the Goldfish dispatch route.
++  if (hit.lane === SCRATCH_SCRIPT_WRITE_LANE && typeof hit.reason === "string" && hit.reason.startsWith(SCRATCH_SCRIPT_PRODUCT_WRITE_CODE)) {
++    return verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${hit.reason}\n${overrideGuidance ?? ""}`);
++  }
+   // ADR-0119 (F23): with no active feature the reason already names the route (a feature or a mini); the implementation-phase explanation below does not fit.
+   if (typeof hit.reason === "string" && hit.reason.includes(NO_ACTIVE_FEATURE_ADVISORY_CODE)) {
+     return verdict(
+diff --git a/plugins/pipeline-core/lib/guard/scratch-script-write-scan.mjs b/plugins/pipeline-core/lib/guard/scratch-script-write-scan.mjs
+new file mode 100644
+index 000000000..aadcbfaf1
+--- /dev/null
++++ b/plugins/pipeline-core/lib/guard/scratch-script-write-scan.mjs
+@@ -0,0 +1,302 @@
++// SPDX-License-Identifier: SUL-1.0
++// C71 G (ADR-0119 addendum 2026-11-29, AC-264): the draft-phase scratch script `node scratch/<name>.mjs` (AC-207) is read before it runs.
++// The shell guard cannot see what a script does; it can read the script text. A script that holds a write API (file system write, remove,
++// rename, copy, mkdir, stream, `open` with a write flag, a `child_process` call) aimed at a path outside `scratch/` -- or at a path this scan
++// cannot resolve to `scratch/` -- is treated as a write to that path by the same dev-plan decision the Edit tool meets. The scan is static and
++// bounded: a path built at run time through another module, a computed property name or an interpreter other than node is NOT covered; the
++// real boundary for those is host sandboxing (the same stated limit as control-plane-script-scan.mjs, whose bounded read this file reuses).
++import { isAbsolute, posix, relative, resolve, sep } from "node:path";
++import { gateConfig, loadManifest } from "../manifest.mjs";
++import { noActiveFeatureProductEditAdvisory } from "../guard-devplan-policy.mjs";
++import { readState } from "../pipeline-state-core.mjs";
++import { readScriptForScan } from "./control-plane-script-scan.mjs";
++
++export const SCRATCH_SCRIPT_PRODUCT_WRITE_CODE = "GUARD-DEVPLAN-SCRATCH-SCRIPT-PRODUCT-WRITE";
++export const SCRATCH_SCRIPT_WRITE_LANE = "scratch-script-product-write";
++// A product path (not under any exempt prefix) standing for "a path the scan cannot resolve" in the shared dev-plan decision.
++export const UNRESOLVED_WRITE_PLACEHOLDER = "src/.pipeline-opaque-script-write";
++
++// API name (without the Sync suffix) -> the argument positions that name a path the call WRITES. `copyFile`/`cp`/`symlink`/`link` write only their destination.
++const WRITE_APIS = {
++  writeFile: [0], appendFile: [0], truncate: [0], mkdir: [0], mkdtemp: [0], rm: [0], rmdir: [0], unlink: [0],
++  rename: [0, 1], copyFile: [1], cp: [1], symlink: [1], link: [1], createWriteStream: [0], utimes: [0], chmod: [0], chown: [0], open: [0],
++};
++const NAMES = Object.keys(WRITE_APIS).join("|");
++const CALL = new RegExp(`(?<![\\w$])(${NAMES})(?:Sync)?\\s*\\(`, "gu");
++const BRACKET_CALL = new RegExp(`\\[\\s*['"\`](${NAMES})(?:Sync)?['"\`]\\s*\\]\\s*\\(`, "gu");
++const IDENT = "[A-Za-z_$][\\w$]*";
++const CHILD_PROCESS = /(?<![\w$])(?:node:)?child_process(?![\w$])|(?<![\w$])(?:execSync|execFileSync|spawnSync)\s*\(/u;
++const MAX_CANDIDATES = 12;
++const MAX_ARG_SPAN = 4000;
++
++// ---- a tiny lexical helper: skip quoted spans, split a call's arguments ----------------------------------------------------------------------
++function skipQuoted(text, index) {
++  const quote = text[index];
++  for (let at = index + 1; at < text.length; at += 1) {
++    if (text[at] === "\\") at += 1;
++    else if (text[at] === quote) return at;
++    else if (text[at] === "\n") return -1;
++  }
++  return -1;
++}
++function skipTemplate(text, index) {
++  for (let at = index + 1; at < text.length; at += 1) {
++    if (text[at] === "\\") at += 1;
++    else if (text[at] === "`") return at;
++    else if (text[at] === "$" && text[at + 1] === "{") {
++      let depth = 1;
++      at += 2;
++      for (; at < text.length && depth > 0; at += 1) {
++        const ch = text[at];
++        if (ch === '"' || ch === "'") { at = skipQuoted(text, at); if (at < 0) return -1; }
++        else if (ch === "`") { at = skipTemplate(text, at); if (at < 0) return -1; }
++        else if (ch === "{") depth += 1;
++        else if (ch === "}") depth -= 1;
++      }
++      if (depth > 0) return -1;
++      at -= 1;
++    }
++  }
++  return -1;
++}
++/** Splits the arguments of the call whose "(" sits at `open`: { args, end } (the first three arguments, `end` the index of the closing ")" or the cut), or null. */
++function splitCallArgs(text, open, limit = 3) {
++  const args = [];
++  let depth = 0;
++  let start = open + 1;
++  for (let at = start; at < text.length && at - open < MAX_ARG_SPAN; at += 1) {
++    const ch = text[at];
++    if (ch === '"' || ch === "'") { at = skipQuoted(text, at); if (at < 0) return null; }
++    else if (ch === "`") { at = skipTemplate(text, at); if (at < 0) return null; }
++    else if (ch === "(" || ch === "[" || ch === "{") depth += 1;
++    else if (ch === ")" || ch === "]" || ch === "}") {
++      if (depth === 0) {
++        if (ch !== ")") return null;
++        const last = text.slice(start, at).trim();
++        if (last !== "" || args.length > 0) args.push(last);
++        return { args, end: at };
++      }
++      depth -= 1;
++    } else if (ch === "," && depth === 0) {
++      args.push(text.slice(start, at).trim());
++      start = at + 1;
++      if (args.length >= limit) return { args, end: at };
++    }
++  }
++  return null;
++}
++/** Splits an expression at its top-level `+` operators (outside quotes and brackets). */
++function splitTopLevelPlus(expression) {
++  const parts = [];
++  let depth = 0;
++  let start = 0;
++  for (let at = 0; at < expression.length; at += 1) {
++    const ch = expression[at];
++    if (ch === '"' || ch === "'") { at = skipQuoted(expression, at); if (at < 0) return [expression]; }
++    else if (ch === "`") { at = skipTemplate(expression, at); if (at < 0) return [expression]; }
++    else if ("([{".includes(ch)) depth += 1;
++    else if (")]}".includes(ch)) depth -= 1;
++    else if (ch === "+" && depth === 0 && expression[at + 1] !== "+" && expression[at - 1] !== "+") { parts.push(expression.slice(start, at).trim()); start = at + 1; }
++  }
++  parts.push(expression.slice(start).trim());
++  return parts;
++}
++
++// ---- name bindings: `const NAME = <expression>` declared exactly once and never reassigned ---------------------------------------------------
++function readExpressionAt(text, start) {
++  let depth = 0;
++  for (let at = start; at < text.length && at - start < 600; at += 1) {
++    const ch = text[at];
++    if (ch === '"' || ch === "'") { at = skipQuoted(text, at); if (at < 0) return null; }
++    else if (ch === "`") { at = skipTemplate(text, at); if (at < 0) return null; }
++    else if ("([{".includes(ch)) depth += 1;
++    else if (")]}".includes(ch)) { if (depth === 0) return text.slice(start, at).trim(); depth -= 1; }
++    else if ((ch === ";" || ch === "\n") && depth === 0) return text.slice(start, at).trim();
++  }
++  return text.slice(start, start + 600).trim();
++}
++function collectBindings(text) {
++  const bindings = new Map();
++  const declared = new Map();
++  for (const match of text.matchAll(new RegExp(`(?<![\\w$.])(?:const|let|var)\\s+(${IDENT})\\s*=(?![=>])\\s*`, "gu"))) {
++    declared.set(match[1], (declared.get(match[1]) ?? 0) + 1);
++    const expression = readExpressionAt(text, match.index + match[0].length);
++    if (expression !== null && expression !== "") bindings.set(match[1], expression);
++  }
++  for (const name of [...bindings.keys()]) {
++    const assignments = [...text.matchAll(new RegExp(`(?<![\\w$.])${name.replace(/\$/gu, "\\$")}\\s*(?:\\+|-|\\*|/|\\|\\||&&|\\?\\?)?=(?![=>])`, "gu"))].length;
++    if (declared.get(name) !== 1 || assignments !== 1) bindings.delete(name);
++  }
++  return bindings;
++}
++/** Local names that stand for a write API: `import { writeFileSync as put }`, `{ rm: remove }`, `const put = fs.writeFileSync`. */
++function collectAliases(text) {
++  const aliases = new Map();
++  for (const pattern of [
++    new RegExp(`(?<![\\w$])(${NAMES})(?:Sync)?\\s+as\\s+(${IDENT})`, "gu"),
++    new RegExp(`(?<![\\w$])(${NAMES})(?:Sync)?\\s*:\\s*(${IDENT})\\s*[,}]`, "gu"),
++  ]) for (const match of text.matchAll(pattern)) aliases.set(match[2], match[1]);
++  for (const match of text.matchAll(new RegExp(`(?:const|let|var)\\s+(${IDENT})\\s*=\\s*(?:[\\w$]+\\s*\\.\\s*)*(${NAMES})(?:Sync)?\\s*(?:;|\\r?\\n|$)`, "gu"))) aliases.set(match[1], match[2]);
++  return aliases;
++}
++
++// ---- resolving an argument expression to a path -----------------------------------------------------------------------------------------------
++function unescapeLiteral(raw) {
++  return raw.replace(/\\(["'`\\/])/gu, "$1");
++}
++/** @returns {string|null} the path the expression stands for (relative to the project root, or absolute), or null when it cannot be resolved statically. */
++function resolveExpression(expression, context, depth = 0) {
++  if (depth > 6 || typeof expression !== "string") return null;
++  let text = expression.trim();
++  if (text === "") return null;
++  for (let unwrap = 0; unwrap < 3 && text.startsWith("(") && text.endsWith(")"); unwrap += 1) {
++    const inner = splitCallArgs(`(${text.slice(1)}`, 0);
++    if (inner === null || inner.end !== text.length - 1 || inner.args.length !== 1) break;
++    text = inner.args[0];
++  }
++  const parts = splitTopLevelPlus(text);
++  if (parts.length > 1) {
++    const values = parts.map((part) => resolveExpression(part, context, depth + 1));
++    return values.every((value) => value !== null) ? values.join("") : null;
++  }
++  const quoted = /^(["'])((?:\\.|(?!\1)[^\\\n])*)\1$/u.exec(text);
++  if (quoted) return unescapeLiteral(quoted[2]);
++  const template = /^`((?:\\.|[^`\\$]|\$(?!\{))*)`$/u.exec(text);
++  if (template) return unescapeLiteral(template[1]);
++  if (text === "process.cwd()") return ".";
++  if (text === "__dirname" || text === "import.meta.dirname") return context.scriptDir;
++  if (new RegExp(`^${IDENT}$`, "u").test(text)) {
++    const bound = context.bindings.get(text);
++    return bound === undefined ? null : resolveExpression(bound, context, depth + 1);
++  }
++  const call = /^(?:(?:path|posix|win32)\s*\.\s*)*(join|resolve|normalize)\s*\(/u.exec(text);
++  if (call) {
++    const open = call[0].length - 1;
++    const split = splitCallArgs(text, open, 16);
++    if (split === null || split.end !== text.length - 1) return null;
++    const values = split.args.map((arg) => resolveExpression(arg, context, depth + 1));
++    if (values.length === 0 || values.some((value) => value === null)) return null;
++    const slashed = values.map((value) => value.replace(/\\/gu, "/"));
++    // A later absolute segment restarts a `resolve`; a `join` keeps it as a plain segment. Both are folded to the last absolute one (fail-safe: it can only name a different path).
++    const lastAbsolute = call[1] === "resolve" ? slashed.map((value) => value.startsWith("/") || /^[A-Za-z]:\//u.test(value)).lastIndexOf(true) : -1;
++    return posix.join(...(lastAbsolute > 0 ? slashed.slice(lastAbsolute) : slashed));
++  }
++  return null;
++}
++
++/** @returns {{kind:"scratch"|"elsewhere"}|{kind:"product",rel:string}} where it lands: inside scratch/, outside the project root, or a product path. */
++function classifyPath(value, root) {
++  let slashed = value.replace(/\\/gu, "/");
++  if (isAbsolute(value) || slashed.startsWith("/")) {
++    const rel = relative(resolve(root), resolve(value));
++    if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return { kind: "elsewhere" };
++    slashed = rel.split(sep).join("/");
++  }
++  const normal = posix.normalize(slashed === "" ? "." : slashed);
++  return normal === "scratch" || normal.startsWith("scratch/") ? { kind: "scratch" } : { kind: "product", rel: normal };
++}
++
++function opensForWriting(flagExpression, context) {
++  if (flagExpression === undefined) return false;
++  if (/=>|(?<![\w$])function(?![\w$])/u.test(flagExpression)) return false;
++  if (/(?<![\w$])O_(?:WRONLY|RDWR|APPEND|CREAT|TRUNC|EXCL)(?![\w$])/u.test(flagExpression)) return true;
++  if (/^\d+$/u.test(flagExpression.trim())) return Number(flagExpression.trim()) !== 0;
++  const literal = resolveExpression(flagExpression, { ...context }, 0);
++  // A flag the scan cannot read is treated as a write: fail-closed.
++  return literal === null ? true : /[wa+]/u.test(literal);
++}
++
++const snippet = (text) => String(text).replace(/\s+/gu, " ").slice(0, 60);
++
++/**
++ * Scans a script text. @returns {{candidates:string[], notes:string[]}} the product paths (relative to the root) and the unresolved-path placeholder the script
++ * would write, with one short note per finding. Empty when the text holds no write API aimed outside scratch/.
++ */
++export function scanScratchScriptText(text, root, scriptRel = "scratch/x.mjs") {
++  const candidates = [];
++  const notes = [];
++  const add = (candidate, note) => {
++    if (!candidates.includes(candidate) && candidates.length < MAX_CANDIDATES) candidates.push(candidate);
++    if (notes.length < 4 && !notes.includes(note)) notes.push(note);
++  };
++  const context = { bindings: collectBindings(text), scriptDir: posix.dirname(scriptRel) };
++  const aliases = collectAliases(text);
++  const sites = [];
++  for (const match of text.matchAll(CALL)) sites.push({ api: match[1], open: match.index + match[0].length - 1 });
++  for (const match of text.matchAll(BRACKET_CALL)) sites.push({ api: match[1], open: match.index + match[0].length - 1 });
++  if (aliases.size > 0) {
++    const names = [...aliases.keys()].map((name) => name.replace(/\$/gu, "\\$")).join("|");
++    for (const match of text.matchAll(new RegExp(`(?<![\\w$.])(${names})\\s*\\(`, "gu"))) sites.push({ api: aliases.get(match[1]), open: match.index + match[0].length - 1 });
++  }
++  for (const { api, open } of sites) {
++    const split = splitCallArgs(text, open);
++    const args = split?.args ?? null;
++    if (api === "open" && args !== null && !opensForWriting(args[1], context)) continue;
++    for (const position of WRITE_APIS[api]) {
++      const expression = args?.[position];
++      const value = expression === undefined ? null : resolveExpression(expression, context);
++      if (value === null) { add(UNRESOLVED_WRITE_PLACEHOLDER, `${api}(${snippet(expression ?? text.slice(open, open + 40))}) names a path the scan cannot resolve to scratch/`); continue; }
++      const landed = classifyPath(value, root);
++      if (landed.kind === "product") add(landed.rel, `${api} writes "${landed.rel}", outside scratch/`);
++    }
++  }
++  if (CHILD_PROCESS.test(text)) add(UNRESOLVED_WRITE_PLACEHOLDER, "it runs a child_process command, whose effect the scan cannot see");
++  return { candidates, notes };
++}
++
++/** Reads the script through the bounded shared reader and scans it. @returns {null|{script:string,candidates:string[],notes:string[]}} null when nothing is to refuse. */
++export function scratchScriptProductWrite(scriptRel, root) {
++  const script = readScriptForScan(scriptRel, root);
++  // `exempt` cannot occur for scratch/; a missing script runs nothing (node itself fails on it).
++  if (script.status === "exempt" || script.status === "missing") return null;
++  if (script.status === "unreadable") {
++    return { script: scriptRel, candidates: [UNRESOLVED_WRITE_PLACEHOLDER], notes: [`the guard could not read it (${script.reason}) and so refuses it (fail-closed)`] };
++  }
++  const found = scanScratchScriptText(script.text, root, scriptRel);
++  return found.candidates.length === 0 ? null : { script: scriptRel, ...found };
++}
++
++function devPlanGateOf(root) {
++  const loaded = loadManifest(root);
++  if (loaded.status === "absent" || loaded.manifest === undefined) return null;
++  const gate = gateConfig(loaded.manifest, "dev-plan");
++  if (!gate || gate.mode === "off") return null;
++  const state = readState(root);
++  const id = state.status === "ok" ? state.state?.activeFeature?.id : undefined;
++  return { gate, feature: typeof id === "string" && id !== "" ? id : null };
++}
++
++/**
++ * The shell lane's use of the scan. With the dev-plan gate off or no manifest the lane admits as before. With no active feature (or in warn mode) the
++ * candidates go through the SAME decision the Edit tool meets (`devPlanGateVerdict`, run by the lane's own loop), so the refusal is
++ * GUARD-DEVPLAN-NO-ACTIVE-FEATURE and a path the gate exempts (docs/, specs/, ...) stays admitted. Inside an active feature in blocking mode a candidate that is
++ * not such an exempt path is refused here with its own code, naming the Goldfish dispatch route.
++ * @returns {{block:null|object, targets:object[]}}
++ */
++export function scratchScriptWriteOutcome(scriptRel, root) {
++  const none = { block: null, targets: [] };
++  const found = scratchScriptProductWrite(scriptRel, root);
++  if (found === null) return none;
++  const gateState = devPlanGateOf(root);
++  if (gateState === null) return none;
++  const note = `The admitted scratch script "${found.script}" ${found.notes.join("; ")}.`;
++  if (gateState.feature !== null && gateState.gate.mode !== "warn") {
++    const product = found.candidates.filter((candidate) => noActiveFeatureProductEditAdvisory(candidate, candidate.toLowerCase(), gateState.gate) !== null);
++    if (product.length === 0) return none;
++    return {
++      block: {
++        verdict: "block",
++        reason: [
++          `${SCRATCH_SCRIPT_PRODUCT_WRITE_CODE}: ${note}`,
++          `Feature "${gateState.feature}" is active, and \`node scratch/<name>.mjs\` is admitted for scratch/ output only (ADR-0119 addendum 2026-11-29). Product code is written by a dispatched Goldfish, not by a script the orchestrator runs.`,
++          "Route: build the briefing with `node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <repo> --package <package.json>` and dispatch it, or make the script write only literal paths under scratch/.",
++        ].join("\n"),
++        feature: gateState.feature,
++        candidate: product[0],
++        lane: SCRATCH_SCRIPT_WRITE_LANE,
++      },
++      targets: [],
++    };
++  }
++  return { block: null, targets: found.candidates.map((candidate) => ({ candidate, lane: SCRATCH_SCRIPT_WRITE_LANE, note })) };
++}
+diff --git a/plugins/pipeline-core/lib/guard/scratch-script-write-scan.test.mjs b/plugins/pipeline-core/lib/guard/scratch-script-write-scan.test.mjs
+new file mode 100644
+index 000000000..9df714786
+--- /dev/null
++++ b/plugins/pipeline-core/lib/guard/scratch-script-write-scan.test.mjs
+@@ -0,0 +1,215 @@
++// SPDX-License-Identifier: SUL-1.0
++// C71 G (ADR-0119 addendum 2026-11-29, AC-264): the static product-write scan of the admitted `node scratch/<name>.mjs`.
++// Plain node:test file; fixtures are real files in a private temp project root, nothing is executed.
++import assert from "node:assert/strict";
++import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import test from "node:test";
++import {
++  SCRATCH_SCRIPT_PRODUCT_WRITE_CODE,
++  SCRATCH_SCRIPT_WRITE_LANE,
++  UNRESOLVED_WRITE_PLACEHOLDER,
++  scanScratchScriptText,
++  scratchScriptProductWrite,
++  scratchScriptWriteOutcome,
++} from "./scratch-script-write-scan.mjs";
++
++const root = realpathSync(mkdtempSync(join(tmpdir(), "scratch-write-scan-")));
++test.after(() => rmSync(root, { recursive: true, force: true }));
++const scan = (text) => scanScratchScriptText(text, root, "scratch/x.mjs").candidates;
++const put = (rel, text) => { const file = join(root, rel); mkdirSync(join(file, ".."), { recursive: true }); writeFileSync(file, text); return file; };
++
++test("every write API with a product path literal names that path", () => {
++  for (const [text, expected] of [
++    [`appendFileSync("app/core/family.js", "x");`, "app/core/family.js"],
++    [`fs.writeFileSync("./src/a.ts", "x");`, "src/a.ts"],
++    [`await fsp.writeFile('src/a.ts', "x");`, "src/a.ts"],
++    [`fs.promises.appendFile(\`src/a.ts\`, "x");`, "src/a.ts"],
++    [`rmSync("src", { recursive: true });`, "src"],
++    [`rmdirSync("src");`, "src"],
++    [`unlinkSync("src/a.ts");`, "src/a.ts"],
++    [`mkdirSync("app/new", { recursive: true });`, "app/new"],
++    [`truncateSync("src/a.ts");`, "src/a.ts"],
++    [`createWriteStream("app/out.log");`, "app/out.log"],
++    [`symlinkSync("scratch/a", "app/link");`, "app/link"],
++    [`chmodSync("src/run.sh", 0o755);`, "src/run.sh"],
++  ]) assert.deepEqual(scan(text), [expected], text);
++});
++
++test("rename writes both paths, copy writes only its destination", () => {
++  assert.deepEqual(scan(`renameSync("scratch/draft.js", "app/a.js");`), ["app/a.js"]);
++  assert.deepEqual(scan(`renameSync("app/a.js", "scratch/old.js");`), ["app/a.js"]);
++  assert.deepEqual(scan(`copyFileSync("app/a.js", "scratch/a.copy.js");`), []);
++  assert.deepEqual(scan(`cpSync("scratch/a", "app/a", { recursive: true });`), ["app/a"]);
++});
++
++test("a read-only script and a scratch-only writer name no candidate", () => {
++  assert.deepEqual(scan(`console.log(readFileSync("app/a.js", "utf8"), readdirSync("app"), statSync("src"));`), []);
++  assert.deepEqual(scan(`writeFileSync("scratch/out.json", readFileSync("app/a.js", "utf8"));`), []);
++  assert.deepEqual(scan(`mkdirSync("scratch/a/b", { recursive: true }); rmSync("scratch/a", { recursive: true });`), []);
++  assert.deepEqual(scan(`writeFileSync("scratch/../scratch/a.json", "x"); writeFileSync("./scratch/b.json", "x");`), []);
++});
++
++test("traversal out of scratch/ is a product path", () => {
++  assert.deepEqual(scan(`writeFileSync("scratch/../src/a.js", "x");`), ["src/a.js"]);
++  assert.deepEqual(scan(`writeFileSync("scratch/../../outside.js", "x");`), ["../outside.js"]);
++  assert.deepEqual(scan(`writeFileSync("scratch\\\\..\\\\src\\\\a.js", "x");`), ["src/a.js"]);
++});
++
++test("absolute paths are read against the project root", () => {
++  assert.deepEqual(scan(`writeFileSync(${JSON.stringify(join(root, "src", "a.js"))}, "x");`), ["src/a.js"]);
++  assert.deepEqual(scan(`writeFileSync(${JSON.stringify(join(root, "scratch", "a.json"))}, "x");`), []);
++  assert.deepEqual(scan(`writeFileSync("/tmp/elsewhere/a.json", "x");`), []);
++});
++
++test("a path the scan cannot resolve is refused through the placeholder, which lies under no exempt prefix", () => {
++  assert.ok(!/^(?:docs|specs|backlog|scratch|\.claude)\//u.test(UNRESOLVED_WRITE_PLACEHOLDER));
++  for (const text of [
++    `writeFileSync(process.argv[2], "x");`,
++    `writeFileSync(name, "x");`,
++    `writeFileSync("scratch/" + name, "x");`,
++    "writeFileSync(`scratch/${name}.json`, \"x\");",
++    `writeFileSync(join(root, "scratch", "a.json"), "x");`,
++    `writeFileSync(getTarget(), "x");`,
++    `writeFileSync();`,
++    `writeFileSync("scratch/a.json"`,
++  ]) assert.deepEqual(scan(text), [UNRESOLVED_WRITE_PLACEHOLDER], text);
++});
++
++test("a name bound once to a literal is followed; a reassigned or twice-declared name is not", () => {
++  assert.deepEqual(scan(`const out = "scratch/r.json";\nwriteFileSync(out, "x");`), []);
++  assert.deepEqual(scan(`const target = "app/a.js";\nwriteFileSync(target, "x");`), ["app/a.js"]);
++  assert.deepEqual(scan(`const base = "scratch";\nconst out = base + "/r.json";\nwriteFileSync(out, "x");`), []);
++  assert.deepEqual(scan(`let out = "scratch/r.json";\nout = process.argv[2];\nwriteFileSync(out, "x");`), [UNRESOLVED_WRITE_PLACEHOLDER]);
++  assert.deepEqual(scan(`const out = "scratch/r.json";\nfunction f() { const out = "app/a.js"; }\nwriteFileSync(out, "x");`), [UNRESOLVED_WRITE_PLACEHOLDER]);
++});
++
++test("path.join and path.resolve of literals, the working directory and the script's own directory are resolved", () => {
++  assert.deepEqual(scan(`writeFileSync(join(process.cwd(), "scratch", "r.json"), "x");`), []);
++  assert.deepEqual(scan(`writeFileSync(path.join(__dirname, "r.json"), "x");`), []);
++  assert.deepEqual(scan(`writeFileSync(path.resolve(import.meta.dirname, "a", "r.json"), "x");`), []);
++  assert.deepEqual(scan(`writeFileSync(join(__dirname, "..", "src", "a.js"), "x");`), ["src/a.js"]);
++  assert.deepEqual(scan(`writeFileSync(resolve("app", "a.js"), "x");`), ["app/a.js"]);
++  assert.deepEqual(scan(`const root = process.cwd();\nwriteFileSync(join(root, "app", "a.js"), "x");`), ["app/a.js"]);
++});
++
++test("open counts as a write only with a write flag; an unreadable flag counts as a write", () => {
++  assert.deepEqual(scan(`openSync("app/a.js");`), []);
++  assert.deepEqual(scan(`openSync("app/a.js", "r");`), []);
++  assert.deepEqual(scan(`fs.open("app/a.js", (error, fd) => {});`), []);
++  for (const flag of ['"w"', '"a"', '"r+"', '"wx"', "constants.O_WRONLY | constants.O_CREAT", "1"]) assert.deepEqual(scan(`openSync("app/a.js", ${flag});`), ["app/a.js"], flag);
++  assert.deepEqual(scan(`openSync("app/a.js", mode);`), ["app/a.js"]);
++  assert.deepEqual(scan(`const flags = "a";\nopenSync("app/a.js", flags);`), ["app/a.js"]);
++});
++
++test("an alias, a renamed destructure and a bracket call still count", () => {
++  assert.deepEqual(scan(`import { writeFileSync as put } from "node:fs";\nput("app/a.js", "x");`), ["app/a.js"]);
++  assert.deepEqual(scan(`const { rmSync: remove } = require("node:fs");\nremove("app/a.js");`), ["app/a.js"]);
++  assert.deepEqual(scan(`const put = fs.writeFileSync;\nput("app/a.js", "x");`), ["app/a.js"]);
++  assert.deepEqual(scan(`fs["writeFileSync"]("app/a.js", "x");`), ["app/a.js"]);
++});
++
++test("a child_process call is a write API with a path the scan cannot resolve", () => {
++  assert.deepEqual(scan(`import { execSync } from "node:child_process";\nexecSync("git status");`), [UNRESOLVED_WRITE_PLACEHOLDER]);
++  assert.deepEqual(scan(`const cp = require("child_process");`), [UNRESOLVED_WRITE_PLACEHOLDER]);
++  assert.deepEqual(scan(`execFileSync("git", ["log"]);`), [UNRESOLVED_WRITE_PLACEHOLDER]);
++  assert.deepEqual(scan(`console.log("child processes are not used");`), []);
++});
++
++test("a write API named in a comment is still read as one (stated over-refusal, fail-closed)", () => {
++  assert.deepEqual(scan(`// do not writeFileSync("app/a.js")\nconsole.log(1);`), ["app/a.js"]);
++});
++
++test("names that merely contain an API name are not write calls", () => {
++  assert.deepEqual(scan(`readFileSync("a"); const form = "x"; formatSync("a"); myrm("a"); process.stdout.write("a"); console.log(rename);`), []);
++});
++
++test("the notes name the finding and are bounded", () => {
++  const found = scanScratchScriptText(`writeFileSync("app/a.js", "x");\nappendFileSync(process.argv[2], "x");`, root, "scratch/x.mjs");
++  assert.deepEqual(found.candidates, ["app/a.js", UNRESOLVED_WRITE_PLACEHOLDER]);
++  assert.match(found.notes[0], /writeFile writes "app\/a\.js", outside scratch\//u);
++  assert.match(found.notes[1], /cannot resolve to scratch\//u);
++  const many = scanScratchScriptText(Array.from({ length: 40 }, (_, i) => `writeFileSync("app/f${i}.js", "x");`).join("\n"), root, "scratch/x.mjs");
++  assert.ok(many.candidates.length <= 12 && many.notes.length <= 4);
++});
++
++test("the bounded reader: a missing script runs nothing; an oversized, linked, non-regular or outside script is refused fail-closed", () => {
++  assert.equal(scratchScriptProductWrite("scratch/not-there.mjs", root), null);
++  put("scratch/ok.mjs", `writeFileSync("scratch/a.json", "x");\n`);
++  assert.equal(scratchScriptProductWrite("scratch/ok.mjs", root), null);
++  put("scratch/big.mjs", `// ${"x".repeat(256 * 1024 + 1)}\n`);
++  symlinkSync(join(root, "scratch", "ok.mjs"), join(root, "scratch", "link.mjs"));
++  mkdirSync(join(root, "scratch", "dir.mjs"), { recursive: true });
++  for (const name of ["big", "link", "dir"]) {
++    const found = scratchScriptProductWrite(`scratch/${name}.mjs`, root);
++    assert.deepEqual(found?.candidates, [UNRESOLVED_WRITE_PLACEHOLDER], name);
++    assert.match(found.notes[0], /fail-closed/u, name);
++  }
++  assert.match(scratchScriptProductWrite("scratch/big.mjs", root).notes[0], /larger than 262144 bytes/u);
++  assert.match(scratchScriptProductWrite("scratch/link.mjs", root).notes[0], /symbolic link/u);
++  assert.deepEqual(scratchScriptProductWrite("../outside.mjs", root)?.candidates, [UNRESOLVED_WRITE_PLACEHOLDER]);
++});
++
++// ---- the lane's use: the dev-plan gate decides which refusal (or none) applies ------------------------------------------------------------
++const MANIFEST = (mode) => `schema: pipeline.manifest.v0\ngates:\n  dev-plan:\n    mode: ${mode}\n    type: human\n`;
++function project(name, { mode = "blocking", state = { schema: "pipeline.state.v0" }, manifest = true } = {}) {
++  const dir = join(root, name);
++  mkdirSync(join(dir, ".claude"), { recursive: true });
++  mkdirSync(join(dir, "scratch"), { recursive: true });
++  if (manifest) writeFileSync(join(dir, ".claude", "pipeline.yaml"), MANIFEST(mode));
++  if (state !== null) writeFileSync(join(dir, ".claude", "pipeline-state.json"), JSON.stringify(state));
++  writeFileSync(join(dir, "scratch", "product.mjs"), `appendFileSync("app/core/family.js", "x");\n`);
++  writeFileSync(join(dir, "scratch", "docs.mjs"), `writeFileSync("docs/note.md", "x");\n`);
++  writeFileSync(join(dir, "scratch", "clean.mjs"), `writeFileSync("scratch/a.json", "x");\n`);
++  return dir;
++}
++const FEATURE_STATE = { schema: "pipeline.state.v0", activeFeature: { id: "feature-g", planPath: "specs/feature-g/prd.md", phase: "design" } };
++
++test("lane use: no manifest or a gate that is off admit as before; no Pipeline State is left to the shared decision, which admits it", () => {
++  for (const dir of [project("no-manifest", { manifest: false }), project("gate-off", { mode: "off" })]) {
++    assert.deepEqual(scratchScriptWriteOutcome("scratch/product.mjs", dir), { block: null, targets: [] }, dir);
++  }
++  const noState = scratchScriptWriteOutcome("scratch/product.mjs", project("no-state", { state: null }));
++  assert.equal(noState.block, null);
++  assert.equal(noState.targets.length, 1);
++});
++
++test("lane use: with no active feature the candidates go to the shared product-path decision, with the finding as a note", () => {
++  const dir = project("no-feature");
++  const outcome = scratchScriptWriteOutcome("scratch/product.mjs", dir);
++  assert.equal(outcome.block, null);
++  assert.deepEqual(outcome.targets.map(({ candidate, lane }) => [candidate, lane]), [["app/core/family.js", SCRATCH_SCRIPT_WRITE_LANE]]);
++  assert.match(outcome.targets[0].note, /^The admitted scratch script "scratch\/product\.mjs" appendFile writes "app\/core\/family\.js", outside scratch\/\.$/u);
++  assert.deepEqual(scratchScriptWriteOutcome("scratch/clean.mjs", dir), { block: null, targets: [] });
++});
++
++test("lane use: inside an active feature a product path is refused with its own code and the Goldfish route; an exempt path is not", () => {
++  const dir = project("feature", { state: FEATURE_STATE });
++  const { block, targets } = scratchScriptWriteOutcome("scratch/product.mjs", dir);
++  assert.deepEqual(targets, []);
++  assert.equal(block.verdict, "block");
++  assert.equal(block.lane, SCRATCH_SCRIPT_WRITE_LANE);
++  assert.equal(block.feature, "feature-g");
++  assert.equal(block.candidate, "app/core/family.js");
++  assert.ok(block.reason.startsWith(`${SCRATCH_SCRIPT_PRODUCT_WRITE_CODE}: `));
++  assert.match(block.reason, /prepare-dispatch\.mjs goldfish/u);
++  assert.match(block.reason, /Feature "feature-g" is active/u);
++  assert.deepEqual(scratchScriptWriteOutcome("scratch/docs.mjs", dir), { block: null, targets: [] });
++  assert.deepEqual(scratchScriptWriteOutcome("scratch/clean.mjs", dir), { block: null, targets: [] });
++});
++
++test("lane use: in warn mode an active feature leaves the decision to the shared verdict (a warning, not a refusal)", () => {
++  const dir = project("feature-warn", { mode: "warn", state: FEATURE_STATE });
++  const outcome = scratchScriptWriteOutcome("scratch/product.mjs", dir);
++  assert.equal(outcome.block, null);
++  assert.equal(outcome.targets.length, 1);
++});
++
++test("lane use: an unreadable script under an armed gate is refused through the placeholder", () => {
++  const dir = project("unreadable");
++  writeFileSync(join(dir, "scratch", "big.mjs"), `// ${"x".repeat(256 * 1024 + 1)}\n`);
++  const outcome = scratchScriptWriteOutcome("scratch/big.mjs", dir);
++  assert.deepEqual(outcome.targets.map((target) => target.candidate), [UNRESOLVED_WRITE_PLACEHOLDER]);
++  assert.match(outcome.targets[0].note, /fail-closed/u);
++});
