@@ -140,19 +140,22 @@ const CHILD_ERROR_TYPE_MARKER = "PIPELINE-ERROR-TYPE:";
 // (SeSecurityPrivilege) even for an unmodified ACL object or one holding only those two sections, so a second
 // hardening of the same directory was refused (WIN-HARDEN-F, Ruling 148). Directory.SetAccessControl stayed
 // repeatable for an ordinary token in the mechanism probe. The batch observer below reads the same two sections.
+// C71b: the private DACL is BUILT, never edited. Editing the read DACL (SetAccessRuleProtection, ResetAccessRule on the
+// object GetAccessControl returned) throws InvalidOperationException ("not in canonical form") whenever the directory
+// inherited a non-canonical DACL, which a real Windows greenfield hit under an ordinary drive folder (inherited and
+// explicit entries out of order). A fresh DirectorySecurity holds exactly one explicit ACE (the current user, full
+// control, inherited by children) with inheritance cut, and persists only the sections it changed: the DACL, plus the
+// owner when it is not already the current user. Only the Owner section is read, so a non-canonical DACL is never parsed.
 const HARDEN_DIRECTORY_SCRIPT = [
   "$ErrorActionPreference='Stop'",
   "$p=$env:PIPELINE_PRIVATE_STATE_PATH",
   "try{" + [
-    "$me=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name",
-    "$sections=[System.Security.AccessControl.AccessControlSections]'Access,Owner'",
-    "$a=[System.IO.Directory]::GetAccessControl($p,$sections)",
+    "$me=[System.Security.Principal.WindowsIdentity]::GetCurrent().User",
+    "$ownerSid=[System.IO.Directory]::GetAccessControl($p,[System.Security.AccessControl.AccessControlSections]::Owner).GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
+    "$a=[System.Security.AccessControl.DirectorySecurity]::new()",
     "$a.SetAccessRuleProtection($true,$false)",
-    "$ownerSid=$a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
-    "$currentSid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
-    "if($ownerSid -ne $currentSid){$a.SetOwner([System.Security.Principal.NTAccount]::new($me))}",
-    "$rule=[System.Security.AccessControl.FileSystemAccessRule]::new($me,[System.Security.AccessControl.FileSystemRights]::FullControl,[System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit',[System.Security.AccessControl.PropagationFlags]::None,[System.Security.AccessControl.AccessControlType]::Allow)",
-    "$a.ResetAccessRule($rule)",
+    "if($ownerSid -ne $me.Value){$a.SetOwner($me)}",
+    "$a.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($me,[System.Security.AccessControl.FileSystemRights]::FullControl,[System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit',[System.Security.AccessControl.PropagationFlags]::None,[System.Security.AccessControl.AccessControlType]::Allow))",
     "[System.IO.Directory]::SetAccessControl($p,$a)",
   ].join(";") + "}catch{$e=$_.Exception;while($e.InnerException){$e=$e.InnerException};[Console]::Error.WriteLine('" + CHILD_ERROR_TYPE_MARKER + "'+$e.GetType().Name);exit 1}",
 ].join(";");

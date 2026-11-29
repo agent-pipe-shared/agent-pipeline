@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, devNull } from "node:os";
 import { join } from "node:path";
 import {
@@ -13,6 +13,7 @@ import {
   hardenWindowsPrivateDirectory,
   observeWindowsPrivatePath,
   sanitizeChildEnvironment,
+  WINDOWS_POWERSHELL_PATHS,
 } from "./windows-private-state.mjs";
 import { hasExpectedSpawnStatus, isSuccessfulSpawn } from "./successful-spawn.mjs";
 import { PrivateBoundaryError, assureWindowsPrivateDirectories } from "./private-boundary.mjs";
@@ -318,7 +319,46 @@ check("D165-S7A the root is assessed once per process and re-assessed after its 
   assert.ok(table);
 });
 
-if (completionCases.length !== 24) throw new Error("case completion count drift: expected 24, got " + completionCases.length);
+check("C71b the directory hardener builds a fresh DACL and reads only the Owner section, so a non-canonical inherited DACL is never edited", () => {
+  const source = readFileSync(new URL("./windows-private-state.mjs", import.meta.url), "utf8");
+  const start = source.indexOf("const HARDEN_DIRECTORY_SCRIPT = [");
+  const script = source.slice(start, source.indexOf("].join(\";\");", start));
+  assert.ok(start >= 0 && script.length > 0, "the hardener script is found");
+  assert.match(script, /DirectorySecurity\]::new\(\)/u, "a fresh DirectorySecurity is built");
+  assert.match(script, /AccessControlSections\]::Owner\)/u, "only the Owner section is read");
+  for (const edit of ["ResetAccessRule", "'Access,Owner'", "RemoveAccessRule", "SetAccessRule("]) assert.ok(!script.includes(edit), `the hardener never edits a read ACL (${edit})`);
+});
+check("invoke() hardening replaces a non-canonical DACL with the private one (C71b Windows greenfield regression)", () => {
+  if (process.platform !== "win32") return;
+  const probeRoot = mkdtempSync(join(tmpdir(), "wps-noncanonical-"));
+  try {
+    const target = join(probeRoot, "private");
+    mkdirSync(target);
+    const powershell = WINDOWS_POWERSHELL_PATHS.find((candidate) => existsSync(candidate));
+    assert.ok(powershell, "fixed Windows PowerShell is present");
+    // An explicit ALLOW before an explicit DENY is out of canonical order; a protected DACL keeps that order on disk.
+    const setup = [
+      "$ErrorActionPreference='Stop'",
+      "$p=$env:WPS_TARGET",
+      "$me=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+      "$d=[System.Security.AccessControl.DirectorySecurity]::new()",
+      "$d.SetSecurityDescriptorSddlForm('O:'+$me+'D:P(A;OICI;FA;;;'+$me+')(D;;WD;;;S-1-1-0)','Access,Owner')",
+      "[System.IO.Directory]::SetAccessControl($p,$d)",
+      "$a=[System.IO.Directory]::GetAccessControl($p,[System.Security.AccessControl.AccessControlSections]'Access,Owner')",
+      "try{$a.SetAccessRuleProtection($true,$false);'CANONICAL'}catch{'NONCANONICAL'}",
+    ].join(";");
+    const prepared = spawnSync(powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", setup], { encoding: "utf8", windowsHide: true, timeout: 20_000, env: { ...process.env, WPS_TARGET: target } });
+    assert.equal(prepared.status, 0, prepared.stderr);
+    assert.equal(prepared.stdout.trim(), "NONCANONICAL", "precondition: the fixture DACL refuses an in-place edit, as the greenfield folder did");
+    const hardened = hardenWindowsPrivateDirectory(target);
+    assert.equal(hardened.status, "secure", JSON.stringify(hardened));
+    assert.equal(hardenWindowsPrivateDirectory(target).status, "secure", "a second hardening of the same directory stays secure");
+  } finally {
+    rmSync(probeRoot, { recursive: true, force: true });
+  }
+});
+
+if (completionCases.length !== 26) throw new Error("case completion count drift: expected 26, got " + completionCases.length);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
