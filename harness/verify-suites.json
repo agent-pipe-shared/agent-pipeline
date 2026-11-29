@@ -4642,6 +4642,18 @@
       "nonOverlapNote": "Unique cases: lib/sync-process.mjs; the preflight and toolchain suites keep their call-site contracts"
     },
     {
+      "name": "sync-spawn-stdin-check",
+      "file": "harness/scripts/check-sync-spawn-stdin.mjs",
+      "invariantPinned": "No production file gains a synchronous spawn with a stdin pipe, or a Node child on a stdout pipe without the helper's file output, beyond the recorded baseline, so the Codex sandbox EPERM and empty-readback classes cannot grow (C70-R, AC-264)",
+      "nonOverlapNote": "Repository ratchet over production sources, distinct from the sync-process helper's unit cases"
+    },
+    {
+      "name": "sync-spawn-stdin-tests",
+      "file": "harness/scripts/check-sync-spawn-stdin.test.mjs",
+      "invariantPinned": "The spawn-stdin ratchet counts both classes per file, conservatively counts unreadable stdio shapes, excludes tests, fixtures and the helper, and fails on growth over the baseline (C70-R)",
+      "nonOverlapNote": "Unique cases: harness/scripts/check-sync-spawn-stdin.mjs"
+    },
+    {
       "name": "accepted-candidate-follow-up-tests",
       "file": "plugins/pipeline-core/lib/accepted-candidate-follow-up.test.mjs",
       "invariantPinned": "The accepted-candidate follow-up predicate admits commits after an accepted candidate only under the closed rule of the ADR-0056 candidate-70 addendum (ancestor, linear, 1 to 3 commits, delivery tip, remote not ahead, add or modify of 100644 files at most 1 MiB without a private-key block, every path in the close-own set of the feature at A); each refusal is the admitted shape with one condition changed and has its own code; acceptance records stay refused until a read-only reader exists (C70-N, AC-264)",

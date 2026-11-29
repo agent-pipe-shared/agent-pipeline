@@ -1205,6 +1205,8 @@
         "verify-phase:harness/scripts/verify.mjs:suite-registration-check",
         "verify-phase:harness/scripts/verify.mjs:symlink-capability-tests",
         "verify-phase:harness/scripts/verify.mjs:sync-process-tests",
+        "verify-phase:harness/scripts/verify.mjs:sync-spawn-stdin-check",
+        "verify-phase:harness/scripts/verify.mjs:sync-spawn-stdin-tests",
         "verify-phase:harness/scripts/verify.mjs:test-case-completion-tests",
         "verify-phase:harness/scripts/verify.mjs:test-private-tmp-tests",
         "verify-phase:harness/scripts/verify.mjs:test-tmpdir-budget-tests",
