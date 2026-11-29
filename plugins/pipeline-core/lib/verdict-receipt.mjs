@@ -12,13 +12,18 @@
  * protection has to hold against the agent, not against the human. This module therefore only works under a directory
  * that the private-state write refusal covers (`privateStateWriteRefusal`), lexically and by real location.
  *
- * Contract (never throws into a caller, never blocks a call): `record(fact, subject, identity, { treeRoot, result, now })` -> boolean (false:
- * nothing written); `lookup(fact, subject, identity?, { treeRoot, now })` -> frozen receipt | null; `captureIdentities(paths, { content })`.
+ * Contract (never throws into a caller, never blocks a call): `lookup(fact, subject, identity?, { treeRoot, now })` -> frozen receipt | null;
+ * `captureIdentities(paths, { content })`; `record(fact, subject, identity, { treeRoot, result, now })` -> boolean (false: nothing recorded).
  * `subject` is the key of the assertion (strings); `identity` the elements captured BEFORE the native observation; `treeRoot` an existing
  * `<git-common-dir>/agent-pipeline` (never created here). Entries: `<treeRoot>/verdict-receipt/<sha256(fact + subject)>.json`.
+ *
+ * C71 AB: THIS module only reads. Every admitted read-only script reaches it (through the governance scope, the plugin attestation and the
+ * private-state observer), so it carries no file-system mutation of any kind. Recording, the removal of a stale entry and `purge` go through
+ * a recorder that is a no-op until a hook process installs one (`setVerdictReceiptRecorder`; the write path is the sibling
+ * module named "record" in this directory, which only a hook entry imports). A process without a recorder observes natively, exactly as without a receipt.
  */
-import { createHash, randomBytes } from "node:crypto";
-import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, readdirSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { privateStateWriteRefusal } from "./private-state-write-guard.mjs";
 
@@ -28,7 +33,13 @@ export const RECEIPT_MAX_BYTES = 64 * 1024;
 // A timestamp this close to the recording (or in the future) cannot tell two states of an object apart on a coarse
 // file-system clock, so such an observation is not recorded (the same reason git refuses to trust a "racy" index entry).
 export const RECEIPT_RACY_WINDOW_MS = 2000;
-const RENAME_ATTEMPTS = 3;
+
+// The recording hook: `{ record, drop, purge }` installed by the write module from a hook process, otherwise null (no-op).
+let recorder = null;
+/** Install (or, with null, remove) the recorder. Only a hook entry calls this, through `enableVerdictReceiptRecording()`. */
+export function setVerdictReceiptRecorder(next) {
+  recorder = next !== null && typeof next === "object" && typeof next.record === "function" && typeof next.drop === "function" && typeof next.purge === "function" ? next : null;
+}
 
 // The closed fact table. What counts as POSITIVE is decided here, never by the caller: a refusal, an `unavailable` status,
 // a partially parsed observation or a non-active scope is not recorded, and a planted entry that fails the predicate is a miss.
@@ -38,6 +49,9 @@ const POSITIVE = Object.freeze({
     && result.provenance !== null && typeof result.provenance === "object",
   attestation: (result) => result?.status === "verified" && result.request !== null && typeof result.request === "object",
 });
+
+/** Whether `result` is a POSITIVE observation of `fact` (the recorder and the lookup share this one table). */
+export const isPositiveResult = (fact, result) => Object.hasOwn(POSITIVE, fact) && POSITIVE[fact](result);
 
 const DIGITS = /^\d+$/u;
 
@@ -79,7 +93,7 @@ export function captureIdentities(paths, options = {}) {
   return elements.every((element) => element !== null) ? elements : null;
 }
 
-function validElement(element) {
+export function validElement(element) {
   if (element === null || typeof element !== "object" || Array.isArray(element) || typeof element.path !== "string" || !isAbsolute(element.path)) return false;
   const keys = Object.keys(element).sort().join("|");
   if (element.type === "absent") return keys === "path|type";
@@ -89,13 +103,13 @@ function validElement(element) {
   return keys === "ctimeNs|dev|ino|mtimeNs|path|size|type" && base && DIGITS.test(element.mtimeNs) && Number.isSafeInteger(element.size) && element.size >= 0;
 }
 
-function sameElement(left, right) {
+export function sameElement(left, right) {
   return validElement(left) && validElement(right) && Object.keys(left).length === Object.keys(right).length
     && Object.keys(left).every((key) => left[key] === right[key]);
 }
 
-const validSubject = (subject) => Array.isArray(subject) && subject.length > 0 && subject.every((part) => typeof part === "string" && part.length > 0);
-const entryName = (fact, subject) => `${createHash("sha256").update(`${fact}\0${JSON.stringify(subject)}`).digest("hex")}.json`;
+export const validSubject = (subject) => Array.isArray(subject) && subject.length > 0 && subject.every((part) => typeof part === "string" && part.length > 0);
+export const entryName = (fact, subject) => `${createHash("sha256").update(`${fact}\0${JSON.stringify(subject)}`).digest("hex")}.json`;
 
 /**
  * The receipt directory under an existing `<...>/.git/agent-pipeline`, or null. Null unless the private-state write refusal
@@ -111,48 +125,16 @@ export function receiptDirectory(treeRoot) {
   } catch { return null; }
 }
 
-function pause(ms) {
-  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* no wait available */ }
+export const millis = (nanoseconds) => Number(BigInt(nanoseconds) / 1_000_000n);
+
+/** Record a POSITIVE observation through the installed recorder. Returns true only when an entry was written; without a recorder (any process but a hook) nothing is recorded. */
+export function record(fact, subject, identity, options = {}) {
+  try { return recorder === null ? false : recorder.record(fact, subject, identity, options) === true; } catch { return false; }
 }
 
+// A stale entry is removed through the recorder only; without one it stays, and every later lookup re-checks it and misses again.
 function drop(file) {
-  try { unlinkSync(file); } catch { /* already gone */ }
-}
-
-const millis = (nanoseconds) => Number(BigInt(nanoseconds) / 1_000_000n);
-
-/** Record a POSITIVE observation. Returns true only when an entry was written; any doubt writes nothing. */
-export function record(fact, subject, identity, { treeRoot, result, now = Date.now() } = {}) {
-  let temporary = null;
-  try {
-    if (!Object.hasOwn(POSITIVE, fact) || !POSITIVE[fact](result)) return false;
-    const version = receiptPipelineVersion();
-    const dir = receiptDirectory(treeRoot);
-    if (version === null || dir === null || !validSubject(subject) || !Number.isFinite(now)) return false;
-    if (!Array.isArray(identity) || identity.length === 0 || !identity.every(validElement)) return false;
-    // The identity must not have moved while the native observation ran, and no bound timestamp may be too recent to be trusted.
-    for (const element of identity) {
-      if (!sameElement(element, captureIdentity(element.path, { content: "size" in element }))) return false;
-      if (element.type === "absent") continue;
-      const stamps = [element.ctimeNs, ...("mtimeNs" in element ? [element.mtimeNs] : [])];
-      if (stamps.some((stamp) => now - millis(stamp) < RECEIPT_RACY_WINDOW_MS)) return false;
-    }
-    const text = `${JSON.stringify({ schema: VERDICT_RECEIPT_SCHEMA, fact, subject, identity, result, observedAtMs: now, pipelineVersion: version })}\n`;
-    if (Buffer.byteLength(text) > RECEIPT_MAX_BYTES) return false;
-    try { mkdirSync(dir, { mode: 0o700 }); } catch (error) { if (error?.code !== "EEXIST") return false; }
-    const folder = lstatSync(dir);
-    if (folder.isSymbolicLink() || !folder.isDirectory()) return false;
-    const target = join(dir, entryName(fact, subject));
-    temporary = `${target}.${randomBytes(8).toString("hex")}.tmp`;
-    const descriptor = openSync(temporary, "wx", 0o600);
-    try { writeSync(descriptor, text); } finally { closeSync(descriptor); }
-    for (let attempt = 1; attempt <= RENAME_ATTEMPTS; attempt += 1) {
-      try { renameSync(temporary, target); temporary = null; return true; } catch { if (attempt < RENAME_ATTEMPTS) pause(10 * attempt); }
-    }
-    return false;
-  } catch { return false; } finally {
-    if (temporary !== null) drop(temporary);
-  }
+  try { recorder?.drop(file); } catch { /* the entry stays; it is a miss either way */ }
 }
 
 function readEntry(file) {
@@ -196,11 +178,7 @@ export function lookup(fact, subject, identity, { treeRoot, now = Date.now() } =
   } catch { return null; }
 }
 
-/** Delete every entry under the tree (used around a DACL write, which makes every earlier DACL observation obsolete). */
+/** Delete every entry under the tree through the installed recorder (used around a DACL write); without one nothing is deleted and lookups re-check every entry anyway. */
 export function purge(treeRoot) {
-  try {
-    const dir = receiptDirectory(treeRoot);
-    if (dir === null) return;
-    for (const name of readdirSync(dir)) drop(join(dir, name));
-  } catch { /* nothing to purge */ }
+  try { recorder?.purge(treeRoot); } catch { /* nothing to purge */ }
 }

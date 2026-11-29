@@ -14,7 +14,10 @@ import { controlPlaneScriptHit, controlPlaneShellWriteHit } from "./guard/contro
 
 const modulePath = process.env.VR_MODULE_UNDER_TEST ?? new URL("./verdict-receipt.mjs", import.meta.url).href;
 const receipt = await import(modulePath);
-const { captureIdentities, lookup, purge, receiptDirectory, receiptPipelineVersion, record, RECEIPT_MAX_AGE_MS } = receipt;
+const { captureIdentities, lookup, purge, receiptDirectory, receiptPipelineVersion, record, setVerdictReceiptRecorder, RECEIPT_MAX_AGE_MS } = receipt;
+// C71 AB: lookup lives in the read-only module; the write path is a hook-only module that is switched on explicitly (as the dispatcher does).
+const { enableVerdictReceiptRecording } = await import("./verdict-receipt-record.mjs");
+enableVerdictReceiptRecording();
 const GUARD = join(dirname(fileURLToPath(import.meta.url)), "..", "hooks", "guard-gate-strength.mjs");
 
 const roots = [];
@@ -478,4 +481,45 @@ test("VR24 attestation: a refusal, an oversize tree and the local-development cl
   const local = { ...att.input, source: { class: "local-development", sourcePluginRoot: att.installed } };
   verifyInstalledPluginAttestation(local, { readExternalReceipt: att.reader, verdictReceipt, observeLocal: () => ({ status: "unready" }) });
   assert.deepEqual(entryFiles(fx), []);
+});
+
+// ---- C71 AB: the lookup module is read-only; only a hook entry switches recording on ----
+const sourceOf = (name) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), name), "utf8");
+// The same API list the gate-strength closure check (GST33) forbids in every module a read-only shell script reaches, plus writeSync.
+const WRITE_APIS = ["writeFileSync", "appendFileSync", "mkdirSync", "rmSync", "renameSync", "unlinkSync", "openSync", "createWriteStream", "cpSync", "copyFileSync", "symlinkSync", "truncateSync", "chmodSync", "utimesSync", "writeSync"];
+
+test("VR25 verdict-receipt.mjs contains no filesystem-write API and does not import the write path", () => {
+  const source = sourceOf("verdict-receipt.mjs");
+  for (const api of WRITE_APIS) assert.doesNotMatch(source, new RegExp(`\\b${api}\\b`, "u"), `verdict-receipt.mjs names write API ${api}`);
+  assert.doesNotMatch(source, /fs\/promises/u);
+  assert.doesNotMatch(source, /verdict-receipt-record/u, "the lookup module never imports the write path");
+});
+
+test("VR26 without a recorder (every process but a hook) nothing is written, removed or purged, and lookup still answers", () => {
+  const fx = fixture();
+  const { now } = recorded(fx);
+  const [name] = entryFiles(fx);
+  setVerdictReceiptRecorder(null);
+  try {
+    assert.equal(record("dacl", [fx.file], captureIdentities([fx.file]), { treeRoot: fx.treeRoot, result: SECURE, now }), false, "no recorder: nothing is recorded");
+    assert.ok(lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now + 1000 }), "a valid entry is still a hit");
+    purge(fx.treeRoot);
+    assert.deepEqual(entryFiles(fx), [name], "purge without a recorder removes nothing");
+    assert.equal(lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now + RECEIPT_MAX_AGE_MS + 1 }), null, "an expired entry is a miss");
+    assert.deepEqual(entryFiles(fx), [name], "and without a recorder it is not removed");
+    setVerdictReceiptRecorder({ record: () => true });
+    assert.equal(record("dacl", [fx.file], captureIdentities([fx.file]), { treeRoot: fx.treeRoot, result: SECURE, now }), false, "an incomplete recorder is no recorder");
+  } finally { enableVerdictReceiptRecording(); }
+  assert.equal(record("dacl", [fx.file], captureIdentities([fx.file]), { treeRoot: fx.treeRoot, result: SECURE, now: now + 5 }), true, "switched on again, it records");
+  assert.equal(lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now + RECEIPT_MAX_AGE_MS + 6 }), null);
+  assert.deepEqual(entryFiles(fx), [], "with a recorder the expired entry is removed");
+});
+
+test("VR27 only the dispatcher hook imports the write path: the three observers and the lookup module do not, the hook switches it on at start", () => {
+  for (const name of ["verdict-receipt.mjs", "governance-scope.mjs", "installed-plugin-attestation.mjs", "windows-private-state.mjs"]) {
+    assert.doesNotMatch(sourceOf(name), /verdict-receipt-record/u, `${name} must not reach the write path`);
+  }
+  const dispatcher = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "hooks", "pretool-dispatch.mjs"), "utf8");
+  assert.match(dispatcher, /from "\.\.\/lib\/verdict-receipt-record\.mjs"/u);
+  assert.match(dispatcher, /async function runFromProcess\(\) \{\n[^\n]*\n\s*enableVerdictReceiptRecording\(\);/u, "recording is switched on first, at the start of the process");
 });

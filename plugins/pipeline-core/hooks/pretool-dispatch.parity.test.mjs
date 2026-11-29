@@ -134,6 +134,10 @@ function snapshot(root) {
       const path = join(dir, name);
       const rel = relative(root, path).split("\\").join("/");
       if (rel === ".git/objects" || rel === ".git/index" || rel === ".git/hooks" || rel === ".git/logs" || rel === ".git/info" || rel === ".git/refs") continue;
+      // ADR-0127 Decision 3 (C71 AB): the verdict receipt is a cache of a native observation, never guard state. Only a hook process that
+      // switched recording on writes it (the dispatcher does; the separate-process oracle does not), so its presence is not a guard side
+      // effect. This is the ONLY masked path; PTD-47 pins that a cold and a warm receipt give the same verdict.
+      if (rel === ".git/agent-pipeline/verdict-receipt") continue;
       if (statSync(path).isDirectory()) { walk(path); continue; }
       if (rel.endsWith(".key")) { out[rel] = "<random key material>"; continue; } // generated per run (the override audit key)
       out[unvolatile(rel)] = unvolatile(readFileSync(path, "utf8"))
@@ -724,4 +728,35 @@ test("PTD-45 the dispatcher and the table load these four guard modules lazily: 
   }
   const { rows } = runScenario({ kind: "table" });
   for (const [id, spec] of Object.entries(S2A)) assert.equal(rows[id].module, spec.file, `${id}: the row names its module`);
+});
+
+test("PTD-47 the verdict receipt is a cache: a cold and a warm receipt give the same verdict, stderr and stdout (ADR-0127 Decision 3)", () => {
+  const root = newRepo("receipt");
+  try {
+    enroll(root);
+    const tree = join(root, ".git", "agent-pipeline");
+    mkdirSync(tree, { recursive: true, mode: 0o700 }); // owner-only, as the Pipeline creates it: a wider mode would be repaired (and warned about) on the first run only
+    // The config file the scope receipt binds must be older than the racy window, or nothing is recorded.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2300);
+    const raw = JSON.stringify({ session_id: "pretool-parity", cwd: root, hook_event_name: "PreToolUse", tool_name: "Write", tool_input: FILE_INPUT("/x"), tool_use_id: "toolu_parity" });
+    const receiptDir = join(tree, "verdict-receipt");
+    const cold = runProcess([DISPATCHER, "--runner", "claude"], raw, root);
+    assert.equal(cold.error, null, cold.stderr.slice(0, 300));
+    assert.equal(cold.status, 2, "the lifecycle guard refuses (non-vacuity: a real verdict is compared)");
+    assert.ok(existsSync(receiptDir) && readdirSync(receiptDir).length >= 1, "the dispatcher process recorded the scope observation (non-vacuity: the warm run has a receipt to hit)");
+    const entryBytes = () => Object.fromEntries(readdirSync(receiptDir).sort().map((name) => [name, readFileSync(join(receiptDir, name), "utf8")]));
+    const recorded = entryBytes();
+    const warm = runProcess([DISPATCHER, "--runner", "claude"], raw, root);
+    // A hit returns early and records nothing; a miss would drop the entry and record a new one with a later observation time. Equal bytes show the warm run answered from the receipt.
+    assert.deepEqual(entryBytes(), recorded, "the warm run answered from the receipt (non-vacuity: it is not a second cold run)");
+    assert.equal(warm.status, cold.status);
+    assert.equal(unvolatile(warm.stderr), unvolatile(cold.stderr));
+    assert.equal(warm.stdout, cold.stdout);
+    rmSync(receiptDir, { recursive: true, force: true });
+    const again = runProcess([DISPATCHER, "--runner", "claude"], raw, root);
+    assert.equal(again.status, cold.status, "cold again, after the receipts were removed");
+    assert.equal(unvolatile(again.stderr), unvolatile(cold.stderr));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

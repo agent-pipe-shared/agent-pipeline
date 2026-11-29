@@ -511,4 +511,6 @@ export const KERNEL_PATHS_A = Object.freeze([
   "plugins/pipeline-core/lib/argument-findings.mjs",
   // ADR-0127 Decision 3 (C71-V): the bounded verdict receipt that windows-private-state, governance-scope and installed-plugin-attestation import.
   "plugins/pipeline-core/lib/verdict-receipt.mjs",
+  // C71 AB: the receipt's write path, imported only by the dispatcher hook (a read-only script never reaches it).
+  "plugins/pipeline-core/lib/verdict-receipt-record.mjs",
 ]);

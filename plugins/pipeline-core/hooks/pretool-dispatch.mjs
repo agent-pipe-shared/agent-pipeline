@@ -23,6 +23,8 @@
  *   6. A synchronous guard cannot be interrupted, so the deadline (the family's summed timeouts when every member declares one)
  *      is checked BEFORE each guard; past it the remaining non-observers are skipped with a visible exit 1 naming them. Guards
  *      that spawn children keep their own `spawnSync` timeouts.
+ *   7. This process switches the verdict-receipt recording on at start (lib/verdict-receipt-record.mjs); the guards it runs in-process
+ *      then record what they observe natively, which no separate guard process or read-only script does (ADR-0127 Decision 3).
  * Exit semantics are the host's: 0 allow, 2 block (stderr to the agent), 1 allow with a warning (stderr to the user).
  *
  * The in-process evaluators of the first five guards are reached by static import in the table; the write-family guards of S2a
@@ -38,6 +40,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { installHookAuthorityTrace } from "../lib/authority-trace-hook.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { createCallCache, mergeStdout, runGuardBody, spawnGuardScript } from "../lib/guard-run.mjs";
+import { enableVerdictReceiptRecording } from "../lib/verdict-receipt-record.mjs";
 import * as PRETOOL_TABLE from "./pretool-guard-table.mjs";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -126,6 +129,8 @@ function argValue(argv, flag) {
 }
 
 async function runFromProcess() {
+  // ADR-0127 Decision 3 (C71 AB): this hook process, and only a hook process, records verdict receipts; every observer reads them.
+  enableVerdictReceiptRecording();
   if (process.env.PIPELINE_AUTHORITY_TRACE === "1") await installHookAuthorityTrace({ hook: "pretool-dispatch.mjs" });
   let raw = "";
   try { raw = readFileSync(0, "utf8"); } catch { /* an unreadable stdin is an unparsable payload: each guard decides */ }
