@@ -43,6 +43,14 @@ export function startLivenessCheck(script, args, { input, timeoutMs = 30000 } = 
   return { done, kill: () => { try { child?.kill(); } catch { /* already gone */ } } };
 }
 
+/**
+ * C71-I2: what the hook writes when the ONE liveness process (both checks) ended without printing and neither with exit 0 nor with 2 (it could not
+ * start, was killed, timed out or crashed): the two advisories that each of the two processes printed in that case (same texts, same order). Both checks
+ * fail open, as when they ran as two processes.
+ */
+export const LIVENESS_UNJUDGED_TEXT = "WARNING (guard-dispatch): GUARD-DISPATCH-SECOND-WRITER-UNJUDGED: the second-writer check could not run; this dispatch is admitted without it (ALF-K39, D110).\n"
+  + "WARNING (guard-dispatch): GUARD-DISPATCH-SCOPE-UNJUDGED: the write-scope overlap check could not run; this call is admitted without it.\n";
+
 // W7 A: the template markers a shipped Goldfish or Critic briefing carries (templates/prompts/goldfish-task.md, critic-review.md).
 const GOLDFISH_SHAPE_MARKERS = ["### 1. Goal", "### 2. Context files", "### 3. DoD checks", "### 4. Forbidden", "### 5. Stop conditions", "### 6. Dispatch metadata"];
 

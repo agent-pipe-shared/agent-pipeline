@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { sliceQueueLocation, readSliceQueueSource, writeWorkingQueue, takeHandoverQueue } from "./slice-queue-location.mjs";
 import { createHash } from "node:crypto";
 import { canonical } from "./po-approval-proof.mjs";
@@ -2275,6 +2275,38 @@ const cases = [
     const baseline = () => createNativeGoldfishAuthorityProducerPort({ repository: inspectSignedDescriptorCustodyRepository(root) }).readBaseline();
     assert.throws(() => runtime.run(baseline), (error) => /native-authority-missing-pending/u.test(`${error.code} ${error.reason} ${error.message}`), "no retained aside names it, so the fault stays");
   }) },
+
+  // C71-I2 (ADR-0127 Decision 1, AC-264 closest accepted criterion): the guard hands its prepared queue to the native preparation, which uses it only while it is
+  // bound to the same root, candidate, item delivery briefing and write scope. A preparation that used the queue leaves the queue file untouched (a second
+  // preparation publishes a fresh inode); one that did not prepares itself and the admission is the same.
+  { id: "NGHSI2A", name: "C71-I2: a prepared queue bound to the same root, candidate, item delivery and write scope is used (the queue is not written again); any unbound part, or a result that is not a required queue, prepares again with the same admission", run: () => {
+    const outcome = (label, mutate) => fixture(({ root }) => {
+      const { original, runtime } = d177Setup(root, false);
+      const itemDelivery = { schema: "pipeline.item-delivery-briefing.v1", sliceId: "LEFT", itemId: "LEFT", criterionLocator: original.criterionLocator, checks: [{ id: "original-criterion", path: "src/change.test.mjs", dependencies: ["src/change.mjs", "src/change.test.mjs"] }] };
+      const result = runtime.run(() => prepareGovernedItemQueue({ root, itemDelivery, candidate: original.candidate, writeScope: ["src/change.mjs"] }));
+      assert.equal(result.status, "required", JSON.stringify(result));
+      const bound = { root, itemDelivery, candidate: original.candidate, writeScope: ["src/change.mjs"], result };
+      const before = statSync(queueFile(root)).ino;
+      const left = d177Item(runtime, root, original, "LEFT", "change", original.criterionLocator, { preparedQueue: mutate(bound) });
+      assert.equal(left.prepared.ok, true, `${label}: ${JSON.stringify(left.prepared)}`);
+      const directory = join(root, ".git/agent-pipeline/run/native-goldfish-host-commit"), pending = JSON.parse(readFileSync(join(directory, readdirSync(directory).find((file) => file.startsWith("pending-"))), "utf8"));
+      return { reused: statSync(queueFile(root)).ino === before, sliceId: pending.delivery.sliceId, queueSha256Bound: /^[0-9a-f]{64}$/u.test(pending.delivery.queueSha256) };
+    });
+    const used = outcome("bound", (bound) => bound);
+    assert.equal(used.reused, true, "a bound prepared queue is used: the queue file keeps its inode");
+    for (const [label, mutate] of [
+      ["another candidate", (bound) => ({ ...bound, candidate: { ...bound.candidate, commit: "0".repeat(40) } })],
+      ["another item delivery", (bound) => ({ ...bound, itemDelivery: { ...bound.itemDelivery, sliceId: "OTHER" } })],
+      ["another write scope", (bound) => ({ ...bound, writeScope: ["src/other.mjs"] })],
+      ["another root", (bound) => ({ ...bound, root: join(bound.root, "src") })],
+      ["not a required queue", (bound) => ({ ...bound, result: { status: "refused", code: "SQ-ITEM-BINDING-DRIFT" } })],
+      ["nothing readable", () => "not a prepared queue"],
+    ]) {
+      const again = outcome(label, mutate);
+      assert.equal(again.reused, false, `${label}: the preparation prepares the queue again`);
+      assert.deepEqual([again.sliceId, again.queueSha256Bound], [used.sliceId, used.queueSha256Bound], `${label}: the admission records the same delivery`);
+    }
+  } },
 
   // C30K-K14 stage 0 (AC-112, closest accepted criterion): the dispatch reference states the Coordinator rule for a recovery commit against a running sibling,
   // the corrected premise of the clone-slice route and the overlap-rule note; the operating tools document carries the premise correction in one sentence.

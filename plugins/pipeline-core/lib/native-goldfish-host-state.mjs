@@ -90,7 +90,24 @@ export function prepareNativeGoldfishHostState(args = {}, dependencies = {}) {
   return result;
 }
 
-function prepareNativeGoldfishHostStateOnce({ root, runner, input, subagentStopCompletionRegistered, admissionDeadline = null } = {}, dependencies = {}, written = []) {
+// C71-I2 (ADR-0127 Decision 1): the dispatch guard prepares the governed item queue (prepareGovernedItemQueue) before it calls this preparation, which
+// prepared it a second time (54 git calls, a second write of the same row). The guard hands its result over as `preparedQueue` ({ root, itemDelivery,
+// candidate, writeScope, result }); it is used only while every part of the binding is the one this preparation parsed from the prompt (the same
+// physical root, candidate commit and tree, item delivery briefing and write scope) and the result is a `required` queue. Anything else, or anything
+// unreadable, prepares again. The prepared row's restore belongs to the caller that wrote it (the guard's exit hook), so the reused result carries no `written`.
+function reusablePreparedQueue(prepared, root, binding) {
+  try {
+    if (!prepared || prepared.result?.status !== "required" || !binding.itemDelivery) return null;
+    if (realpathSync(resolve(prepared.root)) !== realpathSync(resolve(root))) return null;
+    if (nativeManagedDigest(prepared.candidate) !== nativeManagedDigest({ commit: binding.candidateCommit, tree: binding.candidateTree })) return null;
+    if (nativeManagedDigest(prepared.itemDelivery) !== nativeManagedDigest(binding.itemDelivery)) return null;
+    if (nativeManagedDigest(prepared.writeScope) !== nativeManagedDigest(binding.allowedPaths)) return null;
+    const { written: _ownedByTheCaller, ...reusable } = prepared.result;
+    return reusable;
+  } catch { return null; }
+}
+
+function prepareNativeGoldfishHostStateOnce({ root, runner, input, subagentStopCompletionRegistered, admissionDeadline = null, preparedQueue = null } = {}, dependencies = {}, written = []) {
   if (!safeRunner(runner)) return fail("NGHS-RUNNER");
   const fields = toolFields(runner, input);
   if (!fields || !safeCorrelation(fields.correlation) || !ID.test(fields.sessionId ?? "")) return { ok: true, code: "NGHS-NOT-APPLICABLE" };
@@ -115,7 +132,7 @@ function prepareNativeGoldfishHostStateOnce({ root, runner, input, subagentStopC
   const binding = parsed.binding;
   checkpoint("queue-resolve");
   const deliveryQueue = binding.itemDelivery
-    ? prepareGovernedItemQueue({root:root??input.cwd??process.cwd(),itemDelivery:binding.itemDelivery,
+    ? reusablePreparedQueue(preparedQueue,root??input.cwd??process.cwd(),binding)??prepareGovernedItemQueue({root:root??input.cwd??process.cwd(),itemDelivery:binding.itemDelivery,
       candidate:{commit:binding.candidateCommit,tree:binding.candidateTree},writeScope:binding.allowedPaths,admissionDeadline,publishRetry:dependencies.publishRetry})
     : resolveGovernedItemQueue({ root: root ?? input.cwd ?? process.cwd() });
   if (deliveryQueue.written) written.push(deliveryQueue.written);

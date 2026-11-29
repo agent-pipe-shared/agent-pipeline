@@ -32,7 +32,7 @@ import { describeWindowsAuthorityRefusal, prepareWithWindowsContentionRetry } fr
 import { lastWindowsAuthorityFailedPath } from "../lib/windows-owned-authority-backend.mjs";
 import { admissionProgress } from "../lib/admission-progress.mjs";
 import { BRIEFING_ROUTE_MAX_BYTES, BRIEFING_ROUTE_ORIGIN_ADMISSION, briefingRoutePath, evaluateBriefingRoute } from "../lib/guard-dispatch-core.mjs";
-import { BRIEFING_GENERATOR_SCRIPT, HOOK_ENTRY_MS, REFUSED_RETRY_POINTER, briefingRouteRefusal, briefingRouteWriteFault, extractAntigravityDispatches, extractWorkflowDispatches, findUnresolvedWorkflowGoldfishPrompts, parseAdmissionBriefing, planAdmittedBriefingRoutes, precheckAdmittedBriefingRouteTargets, promptTemplateShapeWarning, queueRowKeptWarning, refusedDispatchRetrySeen, requiresGovernedItemAdmission, sessionAuthorityRepair, sha256Hex, shownRoutePath, startLivenessCheck, workflowPromptUnresolvedNotice, writeCapableCarrierAdmission } from "./guard-dispatch-host-support.mjs";
+import { BRIEFING_GENERATOR_SCRIPT, HOOK_ENTRY_MS, REFUSED_RETRY_POINTER, briefingRouteRefusal, briefingRouteWriteFault, extractAntigravityDispatches, extractWorkflowDispatches, findUnresolvedWorkflowGoldfishPrompts, parseAdmissionBriefing, planAdmittedBriefingRoutes, precheckAdmittedBriefingRouteTargets, promptTemplateShapeWarning, queueRowKeptWarning, refusedDispatchRetrySeen, requiresGovernedItemAdmission, sessionAuthorityRepair, sha256Hex, shownRoutePath, startLivenessCheck, LIVENESS_UNJUDGED_TEXT,workflowPromptUnresolvedNotice, writeCapableCarrierAdmission } from "./guard-dispatch-host-support.mjs";
 
 export { extractAntigravityDispatches, extractWorkflowDispatches, findUnresolvedWorkflowGoldfishPrompts, planAdmittedBriefingRoutes, precheckAdmittedBriefingRouteTargets, promptTemplateShapeWarning, queueRowKeptWarning, refusedDispatchRetrySeen, requiresGovernedItemAdmission, workflowPromptUnresolvedNotice, writeCapableCarrierAdmission } from "./guard-dispatch-host-support.mjs";
 export {
@@ -667,21 +667,16 @@ if (isDirectInvocation(import.meta.url)) {
   }
   const productive = evaluated.filter(({ policy }) => requiresGovernedItemAdmission(policy));
   const isolatedCall = toolInput.isolation === "worktree" || toolInput.workspace === "branch" || (Array.isArray(toolInput.Subagents) && toolInput.Subagents.length > 0 && toolInput.Subagents.every((e) => e?.Workspace === "branch")) || /isolation\s*:\s*['"`]worktree/u.test(String(toolInput.script ?? ""));
-  // C71-I: both liveness checks are read-only and independent, so they start together (one process start and module load each, side by side
-  // instead of in a row); their verdicts are applied in the same order as before: the second-writer output and refusal first, then the scope-overlap's.
+  // C71-I2: both liveness checks (second writer, K93 write-scope overlap of one call and of the open dispatch records, enforce by default) are read-only
+  // and run in ONE Node process (one start and module load instead of two); it applies the second-writer verdict first and the scope-overlap verdict
+  // after it unless that refused, exactly the order of the two runs it replaces. A refusal of either is exit 2.
   const livenessCall = blocked.length === 0 && productive.length > 0 && !isolatedCall;
-  const secondRun = livenessCall ? startLivenessCheck(LIVENESS_SCRIPT, ["--root", routeRoot, "--second-writer", productive.map(({ dispatch }) => parseDispatchSlice(dispatch.prompt).sliceId).filter(Boolean).join(",") || "-"]) : null;
-  // K93: write scopes of one call and of the open dispatch records must be disjoint, queue or not (enforce by default).
-  const scopesRun = livenessCall ? startLivenessCheck(LIVENESS_SCRIPT, ["--root", routeRoot, "--scope-overlap", "stdin"], { input: JSON.stringify(productive.map(({ dispatch }) => dispatchWriteScope(dispatch.prompt))) }) : null;
-  if (secondRun) {
-    const second = await secondRun.done;
-    process.stderr.write(second.stderr || (second.status === 0 ? "" : "WARNING (guard-dispatch): GUARD-DISPATCH-SECOND-WRITER-UNJUDGED: the second-writer check could not run; this dispatch is admitted without it (ALF-K39, D110).\n"));
-    if (second.status === 2) { scopesRun.kill(); process.exit(2); }
-  }
-  if (scopesRun) {
-    const scopes = await scopesRun.done;
-    process.stderr.write(scopes.stderr || (scopes.status === 0 ? "" : "WARNING (guard-dispatch): GUARD-DISPATCH-SCOPE-UNJUDGED: the write-scope overlap check could not run; this call is admitted without it.\n"));
-    if (scopes.status === 2) process.exit(2);
+  const livenessRun = livenessCall ? startLivenessCheck(LIVENESS_SCRIPT, ["--root", routeRoot, "--second-writer", productive.map(({ dispatch }) => parseDispatchSlice(dispatch.prompt).sliceId).filter(Boolean).join(",") || "-", "--scope-overlap", "stdin"],
+    { input: JSON.stringify(productive.map(({ dispatch }) => dispatchWriteScope(dispatch.prompt))), timeoutMs: 60000 }) : null;
+  if (livenessRun) {
+    const liveness = await livenessRun.done;
+    process.stderr.write(liveness.stderr || (liveness.status === 0 ? "" : LIVENESS_UNJUDGED_TEXT));
+    if (liveness.status === 2) process.exit(2);
   }
   // D78/K146: enforce generated Goldfish briefings before queue and native pending effects.
   for (const { dispatch } of productive) {
@@ -712,6 +707,8 @@ if (isDirectInvocation(import.meta.url)) {
   let itemGovernanceRequired = false;
   // Once a native pending state names the queue row, a later refusal keeps the row with it.
   let nativePendingPrepared = false;
+  // C71-I2: the queue this hook prepared, handed to the native preparation (bound there to the same root, candidate, binding and write scope) so the queue is prepared once.
+  let preparedItemQueue = null;
   if (productive.length > 0) {
     const courseRoot=input.cwd??process.env.CLAUDE_PROJECT_DIR??process.cwd();
     // C71-I: the read-only resolve is the answer only when no preparation follows; a briefing that carries an item delivery is prepared
@@ -723,6 +720,7 @@ if (isDirectInvocation(import.meta.url)) {
         candidate:{commit:parsed.binding.candidateCommit,tree:parsed.binding.candidateTree},writeScope:parsed.binding.allowedPaths,
         // E4: the queue preparation waits for a sibling launch's registry lock within this hook's admission deadline.
         admissionDeadline:{startMs:HOOK_ENTRY_MS,budgetMs:ADMISSION_BUDGET_MS}});
+      if(parsed.ok&&parsed.binding.itemDelivery)preparedItemQueue={root:courseRoot,itemDelivery:parsed.binding.itemDelivery,candidate:{commit:parsed.binding.candidateCommit,tree:parsed.binding.candidateTree},writeScope:parsed.binding.allowedPaths,result:governed};
       // PF-55: a dispatch refused by any later check leaves the queue as it was, never a phantom row.
       if(governed.written){
         const written=governed.written,sliceId=parsed.binding.itemDelivery.sliceId;
@@ -886,7 +884,7 @@ if (isDirectInvocation(import.meta.url)) {
           prepare: () => {
             admissionProgress("prepare-attempt");
             const attempt = prepareNativeGoldfishHostState({
-              root: rootDir, runner: nativeRunner, input,
+              root: rootDir, runner: nativeRunner, input, preparedQueue: preparedItemQueue,
               admissionDeadline: { startMs: HOOK_ENTRY_MS, budgetMs: ADMISSION_BUDGET_MS },
               subagentStopCompletionRegistered: nativeRunner === "claude" && claudeSubagentStopCompletionRegistered(),
             });

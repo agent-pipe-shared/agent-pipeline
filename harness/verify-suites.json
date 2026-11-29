@@ -3991,6 +3991,12 @@
       "nonOverlapNote": "Unique cases: the write-scope overlap check, its enforce/shadow mode and the running-dispatch reader"
     },
     {
+      "name": "hook-phase-cost-tests",
+      "file": "plugins/pipeline-core/lib/hook-phase-cost.test.mjs",
+      "invariantPinned": "The Agent dispatch guard and the SubagentStop host commit do their checks with counted work (ADR-0127 Decision 1): the staged blobs and the commit object of a host commit are read once, the guard starts one liveness process for both liveness checks, inspects the repository a handful of times (a per-process memo that a worktree change, a moved HEAD, a fresh request or an unreadable file drops) and prepares the governed item queue once, and a stop reads the git common dir and the repository once",
+      "nonOverlapNote": "Unique cases HPC1 to HPC11: spawn and inspection counts of the guard and the stop, the liveness process start and the one-process liveness answer"
+    },
+    {
       "name": "onboarding-init-machine-plane-reason-tests",
       "file": "plugins/pipeline-core/scripts/onboarding-init-machine-plane-reason.test.mjs",
       "invariantPinned": "The machine-plane refusal of onboarding-init names the unusable home directory and the repair (K98 row 1/2)",

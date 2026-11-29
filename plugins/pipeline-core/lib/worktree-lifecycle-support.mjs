@@ -94,6 +94,8 @@ function gitEnvironment(env = process.env) {
 
 export function runGit(cwd, args, options = {}) {
   const spawn = options.spawn ?? spawnSync;
+  // C71-I2: anything run here that is not a known read may change the repository; the inspection memo is dropped before it runs.
+  if (!(READ_ONLY_GIT_COMMANDS.has(args[0]) || (args[0] === "worktree" && args[1] === "list"))) repositoryInspectionMemo.clear();
   const result = spawn("git", [...FIXED_GIT_CONFIG, ...args], {
     cwd,
     env: gitEnvironment(options.env),
@@ -219,8 +221,82 @@ export function parseWorktreePorcelain(raw) {
   return records;
 }
 
+// C71-I2 (ADR-0127 Decision 1): a hook process inspected the repository dozens of times (three git spawns each). The inspection is answered from a
+// per-process memo keyed by the physical start path and the ceiling directories, and the memo is DROPPED, never served, when: (1) the caller asks
+// for `options.fresh === true` or injects its own `spawn`/`env`; (2) this process runs through `runGit` a git command that is not on the read-only
+// list (worktree add/remove/prune/move/repair, checkout, commit, config write: anything not shown to be a read); (3) a file git reads for the answer
+// differs from what the memo saw (the HEADs and refs they name, the packed refs, the linked-worktree entries and their directory, the config, the
+// identity of every listed path, the `.git`/`HEAD` entries from the start up to the primary root); a change by ANOTHER process or a registry heal
+// that changed the worktree set is seen this way; (4) anything is unreadable or unexpected (fail closed: inspect again). The caller gets a copy.
+const repositoryInspectionMemo = new Map(), REPOSITORY_INSPECTION_LIMIT = 64;
+const READ_ONLY_GIT_COMMANDS = new Set(["rev-parse", "status", "cat-file", "show", "ls-files", "ls-tree", "diff", "log", "for-each-ref", "merge-base", "show-ref", "rev-list", "describe"]);
+export function forgetRepositoryInspections() { repositoryInspectionMemo.clear(); }
+function inspectionEntryIdentity(path) {
+  try {
+    const info = lstatSync(path, { bigint: true });
+    return `${info.dev}:${info.ino}:${info.mtimeNs}:${info.size}:${info.isDirectory() ? "d" : info.isFile() ? "f" : info.isSymbolicLink() ? "l" : "o"}`;
+  } catch { return "-"; }
+}
+const inspectionFileText = (path) => { try { return readFileSync(path, "utf8"); } catch { return null; } };
+
+// The text a repository inspection depends on, or null when it cannot be witnessed (nothing is memoized then).
+function repositoryInspectionWitness(start, repo) {
+  if (!isInside(repo.primaryRoot, start)) return null;
+  const rows = [];
+  for (let directory = start; ; directory = dirname(directory)) {
+    rows.push(`${inspectionEntryIdentity(directory)}|${inspectionEntryIdentity(join(directory, ".git"))}|${inspectionEntryIdentity(join(directory, "HEAD"))}`);
+    if (directory === repo.primaryRoot || dirname(directory) === directory) break;
+  }
+  const headFiles = [join(repo.commonDir, "HEAD")], linkedDirectory = join(repo.commonDir, "worktrees");
+  rows.push(...["config", "packed-refs", "worktrees"].map((name) => `${name}:${inspectionEntryIdentity(join(repo.commonDir, name))}`));
+  let linked = [];
+  try { linked = readdirSync(linkedDirectory).sort(); } catch (error) { if (error?.code !== "ENOENT") return null; }
+  for (const name of linked) {
+    headFiles.push(join(linkedDirectory, name, "HEAD"));
+    for (const file of ["gitdir", "commondir", "locked"]) rows.push(`${name}/${file}:${inspectionFileText(join(linkedDirectory, name, file)) ?? "-"}`);
+  }
+  for (const file of headFiles) {
+    const text = inspectionFileText(file), named = /^ref: (refs\/[^\r\n]+)\s*$/u.exec(text ?? "");
+    if (text === null) return null;
+    rows.push(`${file}:${text}`);
+    if (named) rows.push(`${named[1]}:${inspectionFileText(join(repo.commonDir, named[1])) ?? "-"}`);
+  }
+  for (const entry of repo.worktrees) rows.push(`path:${entry.path}:${inspectionEntryIdentity(entry.path)}`);
+  return rows.join("\n");
+}
+
+const copyRepositoryInspection = (repo) => ({ ...repo, worktrees: repo.worktrees.map((entry) => ({ ...entry })) });
+
+function memoizedRepositoryInspection(key, start) {
+  const memo = repositoryInspectionMemo.get(key);
+  if (!memo) return null;
+  try {
+    assertExistingDirectoryPhysical(memo.repo.commonDir, "git common directory");
+    assertExistingDirectoryPhysical(memo.repo.primaryRoot, "primary checkout");
+    if (repositoryInspectionWitness(start, memo.repo) === memo.witness) return copyRepositoryInspection(memo.repo);
+  } catch { /* dropped below; the full inspection decides */ }
+  repositoryInspectionMemo.delete(key);
+  return null;
+}
+
 export function discoverRepository(startPath, options = {}) {
   const start = assertExistingDirectoryPhysical(startPath, "repository path");
+  const memoizable = options.spawn === undefined && options.env === undefined, key = `${start}\0${process.env.GIT_CEILING_DIRECTORIES ?? ""}`;
+  if (memoizable && options.fresh !== true) { const known = memoizedRepositoryInspection(key, start); if (known) return known; }
+  const repo = inspectRepository(start, options);
+  if (memoizable) {
+    let witness = null;
+    try { witness = repositoryInspectionWitness(start, repo); } catch { witness = null; }
+    if (witness === null) repositoryInspectionMemo.delete(key);
+    else {
+      if (repositoryInspectionMemo.size >= REPOSITORY_INSPECTION_LIMIT) repositoryInspectionMemo.delete(repositoryInspectionMemo.keys().next().value);
+      repositoryInspectionMemo.set(key, { repo: copyRepositoryInspection(repo), witness });
+    }
+  }
+  return repo;
+}
+
+function inspectRepository(start, options) {
   const commonRaw = gitText(start, ["rev-parse", "--path-format=absolute", "--git-common-dir"], options);
   const commonDir = realpathSync(commonRaw);
   if (basename(commonDir) !== ".git") fail("WT-GIT-COMMON-DIR", "primary checkout must have a physical .git common directory");
