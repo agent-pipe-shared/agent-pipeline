@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: SUL-1.0
 /**
- * C70 G8 / X3 (AC-264, fresh bounded attempt): `land-wave.mjs plan`, the read-only first stage of one landing command per finished wave.
+ * C70 G8 / X3 (AC-264, fresh bounded attempt): `land-wave.mjs plan` (the read-only first stage) and `apply` (C70-J) of one landing command per finished wave.
  * Fixtures are real temporary git repositories with the private host state in the shapes the finalizer and the stop hook write. Suite name for
  * registration (an Elephant step in a consolidated slice): land-wave.
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,6 +34,7 @@ function fixture(ids = []) {
   git(root, "config", "commit.gpgsign", "false");
   for (const id of ids) write(root, `allowed/${id}.txt`, "one\n");
   write(root, "other.txt", "one\n");
+  mkdirSync(join(root, "evidence"), { recursive: true }); // the dispatch-record writer needs the folder to exist (an untracked empty folder)
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "base");
   return { root, base: git(root, "rev-parse", "HEAD") };
@@ -42,7 +43,8 @@ const commonDir = (root) => join(root, ".git");
 
 function briefing(root, base, id, { paths = [`allowed/${id}.txt`], runner = "claude", extra = "" } = {}) {
   const block = { schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: id, candidateCommit: base, runner, role: "pipeline-core:goldfish-implementor", agentType: "goldfish-implementor",
-    model: "fixture-model", effort: "medium", rulesetSha: "r".repeat(64), allowedPaths: paths, criticDecision: { schema: "pipeline.critic-required-decision.v1" } };
+    model: runner === "antigravity" ? "flash" : "sonnet", effort: "medium", rulesetSha: "r".repeat(64), allowedPaths: paths, criticDecision: { schema: "pipeline.critic-required-decision.v1",
+      trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 1, riskClass: "medium", riskFlag: false, diff: { mechanical: false, architecture: true, guardrails: false, security: false } }, appliedRow: "T1" } };
   write(root, `scratch/briefing-${id}.md`, `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify(block)}\n-->\n\nDeliver ${id}.${extra}\n`);
   write(root, `scratch/handback-${id}.txt`, `Delivered ${id}.\n`);
 }
@@ -87,9 +89,13 @@ test("usage: --help prints the usage, unknown flags are all reported at once, a 
   const out = JSON.parse(bad.stdout);
   assert.equal(out.status, "usage");
   assert.ok(out.errors.some((e) => /--frobnicate/u.test(e)) && out.errors.some((e) => /--zap/u.test(e)), JSON.stringify(out.errors));
-  const apply = spawnSync(process.execPath, [script, "apply", "--root", ".", "--wave", "x"], { encoding: "utf8" });
-  assert.equal(apply.status, 2);
-  assert.match(JSON.parse(apply.stdout).errors.join(" "), /only plan/u);
+  // C70-J: `apply` is a verb now, so the unknown-verb case names another word; apply without its digest is a usage error of its own.
+  const unknown = spawnSync(process.execPath, [script, "land", "--root", ".", "--wave", "x"], { encoding: "utf8" });
+  assert.equal(unknown.status, 2);
+  assert.match(JSON.parse(unknown.stdout).errors.join(" "), /only plan and apply/u);
+  const noDigest = spawnSync(process.execPath, [script, "apply", "--root", ".", "--wave", "x"], { encoding: "utf8" });
+  assert.equal(noDigest.status, 2);
+  assert.match(JSON.parse(noDigest.stdout).errors.join(" "), /--expect-sha256 is required/u);
 });
 
 test("classification: one member of each class, the evidence label, one line per member, and a plan that writes nothing", () => {
@@ -259,5 +265,249 @@ test("input defects: a bad manifest, a missing briefing, a dispatch id that diff
     assert.deepEqual(plan(root).json.refusals.map((x) => x.code), ["LW-INPUT-UNREADABLE"]);
     write(root, "scratch/wave.json", JSON.stringify({ schema: "pipeline.land-wave-manifest.v1", members: [{ dispatchId: "A", briefing: "scratch/briefing-A.md" }, { dispatchId: "A", briefing: "scratch/briefing-A.md" }] }));
     assert.equal(plan(root).json.refusals[0].code, "LW-MANIFEST-INVALID");
+  } finally { cleanup(root); }
+});
+
+// ---- C70-J: `apply` (AC-264). Real repositories; every landing is made by the re-used recover / integrate functions. ----
+const applyWave = (root, digest = plan(root).json.waveSha256) => {
+  const r = spawnSync(process.execPath, [script, "apply", "--root", root, "--wave", "scratch/wave.json", "--expect-sha256", digest], { cwd: root, encoding: "utf8" });
+  let json = null;
+  try { json = JSON.parse(r.stdout); } catch { /* asserted by callers */ }
+  return { status: r.status, json, stdout: r.stdout, stderr: r.stderr };
+};
+const commitsSince = (root, base) => Number(git(root, "rev-list", "--count", `${base}..HEAD`));
+const subjects = (root, base) => git(root, "log", "--format=%B", `${base}..HEAD`);
+const records = (root) => { try { return readdirSync(join(root, "evidence")).filter((n) => /^dispatch-record-.*\.json$/u.test(n)); } catch { return []; } };
+const record = (root, id) => JSON.parse(readFileSync(join(root, "evidence", `dispatch-record-${id}.json`), "utf8"));
+/** Nothing a landing writes may claim host observation: every record on disk is orchestrator-attested and says hostObserved false. */
+const assertOnlyAttested = (root) => {
+  for (const name of records(root)) {
+    const text = readFileSync(join(root, "evidence", name), "utf8");
+    assert.equal(JSON.parse(text).attestation?.assurance, "orchestrator-attested", name);
+    assert.doesNotMatch(text, /"hostObserved":\s*true|host-observed/u, name);
+  }
+};
+/** One member of each landing kind: host-committed, a checkpoint with a record route, a stop-failed one without hand-back, an already-landed one. */
+function mixedWave() {
+  const f = fixture(["HC", "CP", "SF", "LD"]);
+  const { root, base } = f;
+  for (const id of ["HC", "CP", "SF", "LD"]) briefing(root, base, id);
+  const hc = landCommit(root, "HC");
+  outcome(root, "HC", "authored-commit-recorded", "NGHF-AUTHORED-RECORD-VERIFIED", hc);
+  landCommit(root, "LD");
+  outcome(root, "CP", "checkpoint-recorded", "NGHF-CHECKPOINT");
+  write(root, "allowed/CP.txt", "result of CP\n");
+  outcome(root, "SF", "recovery-required", "NGHF-FIXTURE-CODE");
+  write(root, "allowed/SF.txt", "result of SF\n");
+  manifest(root, ["HC", "CP", { dispatchId: "SF", briefing: "scratch/briefing-SF.md" }, "LD"]);
+  return { ...f, hc };
+}
+const line = (json, id) => json.members.find((m) => m.dispatchId === id);
+
+test("apply: a digest that differs from the recomputed plan is refused LW-WAVE-DRIFT and nothing is written; a missing or malformed digest is a usage error", () => {
+  const { root } = mixedWave();
+  try {
+    const before = snapshot(root);
+    const r = applyWave(root, "0".repeat(64));
+    assert.equal(r.status, 2, r.stdout);
+    assert.equal(r.json.schema, "pipeline.land-wave.v1");
+    assert.equal(r.json.status, "refused");
+    assert.deepEqual(r.json.refusals.map((x) => x.code), ["LW-WAVE-DRIFT"]);
+    assert.deepEqual(r.json.members, []);
+    assert.equal(snapshot(root), before, "a refused apply writes nothing: no file, ref or status change");
+    const bad = spawnSync(process.execPath, [script, "apply", "--root", root, "--wave", "scratch/wave.json", "--expect-sha256", "nothex"], { encoding: "utf8" });
+    assert.equal(bad.status, 2);
+    assert.equal(JSON.parse(bad.stdout).status, "usage");
+    const stale = plan(root).json.waveSha256;
+    landCommit(root, "elsewhere", "other.txt"); // HEAD moves between plan and apply
+    assert.deepEqual(applyWave(root, stale).json.refusals.map((x) => x.code), ["LW-WAVE-DRIFT"]);
+    // a staged index is a wave-wide refusal of the plan: apply lands nothing even with the matching digest
+    write(root, "other.txt", "staged\n");
+    git(root, "add", "--", "other.txt");
+    const head = git(root, "rev-parse", "HEAD"), staged = applyWave(root);
+    assert.equal(staged.status, 2);
+    assert.deepEqual(staged.json.refusals.map((x) => x.code), ["LW-STAGED"]);
+    assert.deepEqual(staged.json.members, []);
+    assert.equal(git(root, "rev-parse", "HEAD"), head);
+  } finally { cleanup(root); }
+});
+
+test("apply: a commit that landed but whose record failed is reported landed with the record code (never as refused and uncommitted), and the run is partial", () => {
+  const { root, base } = fixture(["KEEP", "PATCH"]);
+  try {
+    for (const id of ["KEEP", "PATCH"]) briefing(root, base, id, { runner: "antigravity" });
+    const current = git(root, "rev-parse", "--abbrev-ref", "HEAD");
+    git(root, "checkout", "-q", "-b", "subagent-patch", base);
+    write(root, "allowed/PATCH.txt", "result of PATCH\n");
+    git(root, "add", "--", "allowed/PATCH.txt");
+    git(root, "commit", "-q", "-m", "untrailed child commit");
+    git(root, "checkout", "-q", "-b", "subagent-keep", base);
+    landCommit(root, "KEEP");
+    git(root, "checkout", "-q", current);
+    rmSync(join(root, "evidence"), { recursive: true, force: true }); // the record writer refuses a repository without the folder
+    manifest(root, [{ dispatchId: "PATCH", briefing: "scratch/briefing-PATCH.md", handback: "scratch/handback-PATCH.txt", branch: "subagent-patch" },
+      { dispatchId: "KEEP", briefing: "scratch/briefing-KEEP.md", handback: "scratch/handback-KEEP.txt", branch: "subagent-keep" }]);
+    const r = applyWave(root);
+    assert.equal(commitsSince(root, base), 2, "both commits exist");
+    assert.equal(r.status, 2, "a failed record is open work");
+    assert.equal(r.json.status, "partial", r.stdout);
+    assert.deepEqual(r.json.members.map((m) => [m.dispatchId, m.result, m.code, m.evidence]), [["PATCH", "landed", "GHCR-RECORD-FAILED", "none"], ["KEEP", "landed", "LW-RECORD-FAILED", "none"]], r.stdout);
+    assert.ok(r.json.members.every((m) => /^[a-f0-9]{40}$/u.test(m.commit)), "each landed member names its commit");
+    assert.deepEqual(r.json.kill.map((k) => k.dispatchId), ["PATCH", "KEEP"]);
+    assert.equal(r.json.stop, null, "a failed record does not stop the loop");
+  } finally { cleanup(root); }
+});
+
+test("apply: a mixed wave (host-committed, recover with a record, recover without one, already-landed) lands serially, labels evidence, writes no host-observed record and runs neither heal nor the pipeline-owned commit", () => {
+  const { root, base } = mixedWave();
+  try {
+    const r = applyWave(root);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const j = r.json;
+    assert.equal(j.schema, "pipeline.land-wave.v1");
+    assert.equal(j.status, "landed");
+    assert.equal(j.stop, null);
+    assert.deepEqual(j.members.map((m) => [m.dispatchId, m.class, m.result, m.evidence]), [["HC", "host-committed", "already-landed", "host-observed"],
+      ["CP", "checkpoint", "landed", "attested"], ["SF", "stop-failed", "landed", "none"], ["LD", "already-landed", "already-landed", "none"]], r.stdout);
+    for (const id of ["CP", "SF"]) assert.match(line(j, id).commit, /^[a-f0-9]{40}$/u);
+    for (const m of j.members) assert.ok(!("paths" in m) && !("files" in m), "no per-file list in the receipt");
+    assert.equal(r.stdout.trim().split("\n").filter((l) => /^\s*\{"dispatchId":/u.test(l)).length, 4, "one line per member");
+    assert.equal(commitsSince(root, base), 4, "the host commit and the landed one plus exactly the two landings; no other commit (no pipeline-owned commit)");
+    assert.match(subjects(root, base), /Dispatch: CP \(goldfish\)/u);
+    assert.match(subjects(root, base), /Dispatch: SF \(goldfish\)/u);
+    assert.equal(git(root, "log", "-1", "--format=%H"), line(j, "SF").commit, "landing order is manifest order");
+    assert.deepEqual(records(root), ["dispatch-record-CP.json"], "only the member with a hand-back got a record, and none for the host-committed one");
+    assert.equal(record(root, "CP").attestation.assurance, "orchestrator-attested");
+    assertOnlyAttested(root);
+    assert.equal(git(root, "status", "--porcelain", "--", "allowed", "other.txt"), "", "the members' results are committed");
+    assert.ok(j.next.some((n) => /routine-repair\.mjs run heal --root /u.test(n)), JSON.stringify(j.next));
+    assert.ok(j.next.some((n) => /commit-pipeline-owned\.mjs --root \S+ --agent/u.test(n)), JSON.stringify(j.next));
+    assert.deepEqual(j.kill, []);
+    assert.ok(!existsSync(join(root, ".git", "agent-pipeline", "routine-repair-ledger.jsonl")), "heal was printed, never run");
+  } finally { cleanup(root); }
+});
+
+test("apply: a repeat run of the same manifest lands nothing and reports every member already-landed (a stale digest is drift)", () => {
+  const { root } = mixedWave();
+  try {
+    const first = applyWave(root);
+    assert.equal(first.status, 0, first.stdout);
+    const head = git(root, "rev-parse", "HEAD");
+    assert.deepEqual(applyWave(root, plan(root).json.waveSha256 === first.json.waveSha256 ? "1".repeat(64) : first.json.waveSha256).json.refusals.map((x) => x.code), ["LW-WAVE-DRIFT"], "HEAD moved, so the old digest is stale");
+    const before = snapshot(root);
+    const second = applyWave(root);
+    assert.equal(second.status, 0, second.stdout);
+    assert.equal(second.json.status, "landed");
+    assert.deepEqual(second.json.members.map((m) => [m.dispatchId, m.result]), [["HC", "already-landed"], ["CP", "already-landed"], ["SF", "already-landed"], ["LD", "already-landed"]]);
+    assert.ok(second.json.members.every((m) => m.commit === undefined || /^[a-f0-9]{40}$/u.test(m.commit)));
+    assert.equal(git(root, "rev-parse", "HEAD"), head);
+    assert.equal(snapshot(root), before, "the repeat writes nothing");
+  } finally { cleanup(root); }
+});
+
+test("apply: a refused member is reported with its code and skipped; the members around it still land", () => {
+  const { root, base } = fixture(["A", "B", "C", "D"]);
+  try {
+    for (const id of ["A", "B", "C", "D"]) briefing(root, base, id);
+    for (const id of ["A", "C"]) { outcome(root, id, "recovery-required", "NGHF-FIXTURE-CODE"); write(root, `allowed/${id}.txt`, `result of ${id}\n`); }
+    outcome(root, "B", "recovery-required", "NGHF-FIXTURE-CODE"); // stop-failed with nothing in the tree: the recover plan refuses GHCR-NO-CHANGES
+    landCommit(root, "D");
+    write(root, "allowed/D.txt", "foreign edit on a landed member's path\n"); // plan refuses LW-FOREIGN-DIRT for D
+    manifest(root, ["A", "B", "C", "D"]);
+    const r = applyWave(root);
+    assert.equal(r.status, 2, r.stdout);
+    assert.equal(r.json.status, "partial");
+    assert.deepEqual(r.json.members.map((m) => [m.dispatchId, m.result, m.code ?? null]), [["A", "landed", null], ["B", "refused", "GHCR-NO-CHANGES"], ["C", "landed", null], ["D", "refused", "LW-FOREIGN-DIRT"]], r.stdout);
+    assert.equal(commitsSince(root, base), 3, "D's own commit plus the landings of A and C");
+    assert.equal(readFileSync(join(root, "allowed/D.txt"), "utf8"), "foreign edit on a landed member's path\n", "a refused member's tree is untouched");
+  } finally { cleanup(root); }
+});
+
+test("apply: new foreign dirt after a landing stops the loop with LW-NEW-FOREIGN-DIRT; later members are reported skipped and nothing more lands", () => {
+  const { root, base } = fixture(["A", "B"]);
+  try {
+    for (const id of ["A", "B"]) { briefing(root, base, id); outcome(root, id, "recovery-required", "NGHF-FIXTURE-CODE"); write(root, `allowed/${id}.txt`, `result of ${id}\n`); }
+    writeFileSync(join(root, ".git", "hooks", "post-commit"), "#!/bin/sh\nif git log -1 --format=%s | grep -q 'land A '; then echo foreign > rogue.txt; fi\n", { mode: 0o755 });
+    manifest(root, ["A", "B"]);
+    const r = applyWave(root);
+    assert.equal(r.status, 2, r.stdout);
+    assert.equal(r.json.status, "stopped");
+    assert.equal(r.json.stop.code, "LW-NEW-FOREIGN-DIRT");
+    assert.match(r.json.stop.message, /rogue\.txt/u);
+    assert.deepEqual(r.json.members.map((m) => [m.dispatchId, m.result, m.code ?? null]), [["A", "landed", null], ["B", "skipped", "LW-STOPPED"]]);
+    assert.equal(commitsSince(root, base), 1, "only A landed");
+    assert.equal(readFileSync(join(root, "allowed/B.txt"), "utf8"), "result of B\n", "B's result is still in the tree, waiting");
+  } finally { cleanup(root); }
+});
+
+test("apply: a still-running or unknown member is skipped and reported; a running member never blocks the others", () => {
+  const { root, base } = fixture(["A", "RUN", "UNK"]);
+  try {
+    for (const id of ["A", "RUN", "UNK"]) briefing(root, base, id);
+    outcome(root, "A", "recovery-required", "NGHF-FIXTURE-CODE");
+    write(root, "allowed/A.txt", "result of A\n");
+    pending(root, base, "RUN");
+    manifest(root, ["A", "RUN", "UNK"]);
+    const r = applyWave(root);
+    assert.deepEqual(r.json.members.map((m) => [m.dispatchId, m.class, m.result]), [["A", "stop-failed", "landed"], ["RUN", "still-running", "skipped"], ["UNK", "unknown", "skipped"]], r.stdout);
+    assert.equal(r.json.status, "partial");
+    assert.equal(commitsSince(root, base), 1);
+  } finally { cleanup(root); }
+});
+
+test("apply: an Antigravity branch that left its scope is refused with the integrate code and skipped; the next member still lands and nothing is written for the refused one", () => {
+  const { root, base } = fixture(["BAD", "OK"]);
+  try {
+    for (const id of ["BAD", "OK"]) briefing(root, base, id, { runner: "antigravity" });
+    const current = git(root, "rev-parse", "--abbrev-ref", "HEAD");
+    git(root, "checkout", "-q", "-b", "subagent-bad", base);
+    write(root, "allowed/BAD.txt", "inside\n");
+    write(root, "other.txt", "outside the briefed scope\n");
+    git(root, "add", "--", "allowed/BAD.txt", "other.txt");
+    git(root, "commit", "-q", "-m", "feat: BAD", "-m", "AI-Assisted: true\nDispatch: BAD (goldfish)");
+    git(root, "checkout", "-q", "-b", "subagent-ok", base);
+    landCommit(root, "OK");
+    git(root, "checkout", "-q", current);
+    manifest(root, [{ dispatchId: "BAD", briefing: "scratch/briefing-BAD.md", branch: "subagent-bad" }, { dispatchId: "OK", briefing: "scratch/briefing-OK.md", branch: "subagent-ok" }]);
+    const r = applyWave(root);
+    assert.equal(r.status, 2, r.stdout);
+    assert.deepEqual(r.json.members.map((m) => [m.dispatchId, m.result, m.code ?? null]), [["BAD", "refused", "AGYI-PATH-OUTSIDE-ALLOWED"], ["OK", "landed", null]], r.stdout);
+    assert.equal(commitsSince(root, base), 1);
+    assert.equal(readFileSync(join(root, "other.txt"), "utf8"), "one\n", "the refused branch changed nothing in the tree");
+    assert.deepEqual(r.json.kill.map((k) => k.dispatchId), ["OK"], "only a landed child is listed for the kill");
+  } finally { cleanup(root); }
+});
+
+test("apply: Antigravity branches land through the integrate functions (authorship kept, or the patch route with the record), repeat as already-landed, and their kill ids are printed", () => {
+  const { root, base } = fixture(["CP", "KEEP", "PATCH"]);
+  try {
+    for (const id of ["CP", "KEEP", "PATCH"]) briefing(root, base, id, id === "CP" ? {} : { runner: "antigravity" });
+    outcome(root, "CP", "checkpoint-recorded", "NGHF-CHECKPOINT");
+    write(root, "allowed/CP.txt", "result of CP\n");
+    const current = git(root, "rev-parse", "--abbrev-ref", "HEAD");
+    git(root, "checkout", "-q", "-b", "subagent-keep", base);
+    landCommit(root, "KEEP");
+    git(root, "checkout", "-q", "-b", "subagent-patch", base);
+    write(root, "allowed/PATCH.txt", "result of PATCH\n");
+    git(root, "add", "--", "allowed/PATCH.txt");
+    git(root, "commit", "-q", "-m", "untrailed child commit");
+    git(root, "checkout", "-q", current);
+    manifest(root, ["CP", { dispatchId: "KEEP", briefing: "scratch/briefing-KEEP.md", handback: "scratch/handback-KEEP.txt", branch: "subagent-keep" },
+      { dispatchId: "PATCH", briefing: "scratch/briefing-PATCH.md", handback: "scratch/handback-PATCH.txt", branch: "subagent-patch" }]);
+    assert.deepEqual(plan(root).json.members.map((m) => m.class), ["checkpoint", "needs-integrate", "needs-integrate"]);
+    const r = applyWave(root);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(r.json.members.map((m) => [m.dispatchId, m.result, m.evidence]), [["CP", "landed", "attested"], ["KEEP", "landed", "attested"], ["PATCH", "landed", "attested"]], r.stdout);
+    assert.equal(commitsSince(root, base), 3);
+    assert.match(subjects(root, base), /Dispatch: KEEP \(goldfish\)/u);
+    assert.match(subjects(root, base), /Dispatch: PATCH \(goldfish\)/u);
+    assert.deepEqual(records(root).sort(), ["dispatch-record-CP.json", "dispatch-record-KEEP.json", "dispatch-record-PATCH.json"]);
+    assertOnlyAttested(root);
+    assert.deepEqual(r.json.kill.map((k) => [k.dispatchId, k.branch]), [["KEEP", "subagent-keep"], ["PATCH", "subagent-patch"]]);
+    assert.ok(r.json.next.some((n) => /manage_subagents/u.test(n) && /subagent-keep/u.test(n) && /subagent-patch/u.test(n)), JSON.stringify(r.json.next));
+    const again = applyWave(root);
+    assert.equal(again.status, 0, again.stdout);
+    assert.deepEqual(again.json.members.map((m) => m.result), ["already-landed", "already-landed", "already-landed"]);
+    assert.equal(commitsSince(root, base), 3, "the repeat lands nothing");
   } finally { cleanup(root); }
 });
