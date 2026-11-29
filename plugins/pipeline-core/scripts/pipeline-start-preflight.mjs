@@ -16,6 +16,8 @@ import { attachRunbookLink } from "../lib/runbook-link.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { observeNodeSandboxProbe } from "../lib/node-sandbox-probe.mjs";
+import { observeBrowserCapability } from "../lib/browser-capability-readback.mjs";
+import { preflightBrowserEvidence } from "./browser-evidence-preflight.mjs";
 import { writeHostSkillCatalog } from "../lib/host-skill-catalog.mjs";
 import { inspectSessionAuthorityLock } from "../lib/session-authority-registry.mjs";
 import { observeAgyStartHint } from "../lib/agy-start-hint.mjs";
@@ -558,6 +560,7 @@ export function main(options = {}) {
     ...(options?.hostSkillCatalog === undefined ? {} : { hostSkillCatalog: options.hostSkillCatalog }),
     ...(options?.observationGovernance === undefined ? {} : { observationGovernance: options.observationGovernance }),
     ...(options?.criticRoute === undefined ? {} : { criticRoute: options.criticRoute }),
+    ...(options?.browserCapability === undefined ? {} : { browserCapability: options.browserCapability }),
   };
   // C19-G5: the typed runbook link (start path, preflight step) is the last key, once per session, and always when the preflight is not ready.
   const linked = attachRunbookLink(envelope, { pathId: "start", step: "preflight", refused: pipelineStartPreflightExitCode(result) !== 0, rootDir: process.cwd() });
@@ -648,6 +651,24 @@ function observeCriticRouteForEntry(role) {
   } catch { return undefined; }
 }
 
+/**
+ * C70 T (X2, G9): the browser capability of this host, read once per host key and carried beside the typed result so the evidence route is
+ * chosen at design time, not at Verify (`lib/browser-capability-readback.mjs`; the probe is the existing `browser-evidence-preflight.mjs` one,
+ * run with stdin closed). Only a governed project's Elephant (or a role-less run) designs the evidence route; any other run, an ungoverned
+ * directory and any fault read `undefined`. Non-gating: the exit code never reads it. Never throws.
+ */
+export function observeBrowserCapabilityForEntry(role, options = {}) {
+  try {
+    const {
+      rootDir = process.cwd(), observeGovernanceScopeFn = observeGovernanceScope, runner,
+      probe = ({ rootDir: root }) => preflightBrowserEvidence({ rootDir: root, requiredEvidence: "browser-e2e", fallbackEvidence: null }, { spawnFn: spawnSync }),
+      ...rest
+    } = options ?? {};
+    if ((role !== undefined && role !== "elephant") || observeGovernanceScopeFn({ rootDir })?.state !== "active") return undefined;
+    return observeBrowserCapability({ rootDir: resolve(rootDir), runner: runner ?? resolveActiveRunner({ env: process.env, read: readFileSync }), probe, ...rest });
+  } catch { return undefined; }
+}
+
 /** E2: the registry lock as the capability probe sees it; any fault is `unknown`, which degrades the row and never reads as ready. */
 /**
  * The registry takes exactly the custody repository shape ({primaryRoot, commonDir, candidate}); the wider
@@ -680,6 +701,8 @@ async function runEntry(argv = process.argv.slice(2)) {
     observationGovernance: observeObservationGovernance(),
     // C68 D4 (X4): the Critic route tried once at the start (Elephant or role-less run in a governed project); absent otherwise.
     criticRoute: observeCriticRouteForEntry(role),
+    // C70 T (X2, G9): the browser capability, probed at most once per host key; absent outside a governed Elephant or role-less run.
+    browserCapability: observeBrowserCapabilityForEntry(role),
     // MP-04 is the Elephant's bootstrap duty (policies/model-policy.md): an absent or `elephant` role only.
     // EL-36: the `--by` name the PO recorded once for this machine; absent means the agent asks.
     ...(role === undefined || role === "elephant" ? { subagentModelEnv: observeSubagentModelEnv(), operatorLabel: observeOperatorLabel() } : {}),

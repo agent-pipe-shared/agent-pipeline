@@ -3050,3 +3050,55 @@ test("X4-P4: only a fallback or untested route prints a notice; the printed pref
   assert.match(source, /observeCriticRouteAtStart\(/u, "the process entry observes it");
   assert.doesNotMatch(source.slice(source.indexOf("export function pipelineStartPreflightExitCode"), source.indexOf("export const WORKTREE_SWEEP_SCHEMA")), /criticRoute/u, "the exit code never reads it");
 });
+
+// C70 T (X2, G9): the browser capability is read once per host at bootstrap, so the evidence route is chosen at design time.
+function browserCapabilityFixture(t, { state = "host-dependency-missing" } = {}) {
+  const base = mkdtempSync(join(tmpdir(), "bcap-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const rootDir = join(base, "project");
+  const common = join(base, "common");
+  mkdirSync(join(rootDir, "node_modules", "playwright"), { recursive: true });
+  mkdirSync(common, { recursive: true });
+  writeFileSync(join(rootDir, "node_modules", "playwright", "package.json"), JSON.stringify({ name: "playwright", version: "1.50.1" }));
+  const calls = [];
+  const probe = () => {
+    calls.push(1);
+    return state === "ready" ? { status: "ready", code: "BEP-BROWSER-E2E-READY" }
+      : { status: "unavailable", code: "BEP-BROWSER-HOST-DEPENDENCY-UNAVAILABLE" };
+  };
+  const active = () => ({ state: "active" });
+  const options = { rootDir, runner: "claude", probe, observeGovernanceScopeFn: active, dependencies: { gitCommonDirFn: () => common } };
+  return { calls, options, active };
+}
+
+test("C70-T-1: the bootstrap line carries browserCapability from an injected host-dependency-missing probe, and a second run with the same hostKey does not call the probe again", (t) => {
+  assert.equal(typeof preflightModule.observeBrowserCapabilityForEntry, "function", "the entry exports the readback seam");
+  const { calls, options } = browserCapabilityFixture(t);
+  const first = preflightModule.observeBrowserCapabilityForEntry(undefined, options);
+  assert.equal(first.state, "host-dependency-missing");
+  assert.equal(first.code, "BEP-BROWSER-HOST-DEPENDENCY-UNAVAILABLE");
+  assert.equal(first.cached, false);
+  assert.match(first.notice, /now, not at Verify/u);
+  const second = preflightModule.observeBrowserCapabilityForEntry("elephant", options);
+  assert.equal(calls.length, 1, "the same hostKey reads the cache");
+  assert.deepEqual([second.state, second.cached, second.hostKey], ["host-dependency-missing", true, first.hostKey]);
+  assert.ok(Buffer.byteLength(JSON.stringify(second)) < 700, "one short object on the bootstrap line");
+});
+
+test("C70-T-2: only a governed Elephant or role-less bootstrap reads the browser capability; a Goldfish, a Critic and an ungoverned directory read nothing and launch nothing", (t) => {
+  assert.equal(typeof preflightModule.observeBrowserCapabilityForEntry, "function");
+  const { calls, options } = browserCapabilityFixture(t, { state: "ready" });
+  for (const role of ["goldfish", "critic"]) assert.equal(preflightModule.observeBrowserCapabilityForEntry(role, options), undefined, role);
+  assert.equal(preflightModule.observeBrowserCapabilityForEntry(undefined, { ...options, observeGovernanceScopeFn: () => ({ state: "inactive" }) }), undefined);
+  assert.equal(preflightModule.observeBrowserCapabilityForEntry(undefined, { ...options, observeGovernanceScopeFn: () => { throw new Error("boom"); } }), undefined);
+  assert.equal(calls.length, 0);
+  const ready = preflightModule.observeBrowserCapabilityForEntry(undefined, options);
+  assert.deepEqual([ready.state, Object.hasOwn(ready, "notice")], ["ready", false]);
+});
+
+test("C70-T-3: main carries browserCapability beside the typed result, the entry observes it, and the exit code never reads it", () => {
+  const source = readFileSync(new URL("./pipeline-start-preflight.mjs", import.meta.url), "utf8");
+  assert.match(source, /options\?\.browserCapability === undefined \? \{\} : \{ browserCapability: options\.browserCapability \}/u);
+  assert.match(source, /observeBrowserCapabilityForEntry\(role\)/u, "the process entry observes it");
+  assert.doesNotMatch(source.slice(source.indexOf("export function pipelineStartPreflightExitCode"), source.indexOf("export const WORKTREE_SWEEP_SCHEMA")), /browserCapability/u, "the exit code never reads it");
+});

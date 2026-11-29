@@ -461,6 +461,8 @@ export const KERNEL_PATHS_B = Object.freeze([
   "plugins/pipeline-core/lib/pipeline-start-preflight-plugin-core.mjs",
   // Candidate 70 (C70 Q, X3): the synchronous spawn helper that closes stdin; the kernel-listed preflight, probe and tool-identity files import it.
   "plugins/pipeline-core/lib/sync-process.mjs",
+  // Candidate 70 (C70 T, X2, G9): the browser capability readback the kernel-listed preflight imports; its one write is the private-state writer lib/private-boundary.mjs already admits.
+  "plugins/pipeline-core/lib/browser-capability-readback.mjs",
   // Candidate 33 (kernel blind spot, plan T25): the kernel script scripts/codex-app-server-health.mjs spawns this script through a
   // process shape the closure suite's spawn scanner does not model; it imports only node: builtins and is listed so a window cannot lift it.
   "plugins/pipeline-core/scripts/codex-app-server-model-probe.mjs",

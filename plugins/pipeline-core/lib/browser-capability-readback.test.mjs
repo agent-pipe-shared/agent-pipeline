@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: SUL-1.0
+// C70 T (X2, G9; AC-264 closest accepted criterion): the browser capability is read once per host and shown at bootstrap.
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+const mod = await import("./browser-capability-readback.mjs").catch(() => ({}));
+
+const PROBE_CODES = Object.freeze({
+  "ready": "BEP-BROWSER-E2E-READY",
+  "package-missing": "BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE",
+  "browser-missing": "BEP-CHROMIUM-UNAVAILABLE",
+  "host-dependency-missing": "BEP-BROWSER-HOST-DEPENDENCY-UNAVAILABLE",
+  "browser-launch-failed": "BEP-CHROMIUM-LAUNCH-UNAVAILABLE",
+});
+
+function fixture(t, { playwright = "1.50.1" } = {}) {
+  const base = mkdtempSync(join(tmpdir(), "bcr-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const rootDir = join(base, "project");
+  const common = join(base, "common");
+  mkdirSync(rootDir, { recursive: true });
+  mkdirSync(common, { recursive: true });
+  if (playwright !== null) {
+    mkdirSync(join(rootDir, "node_modules", "playwright"), { recursive: true });
+    writeFileSync(join(rootDir, "node_modules", "playwright", "package.json"), JSON.stringify({ name: "playwright", version: playwright }));
+  }
+  const calls = [];
+  const probeFor = (state) => (args) => {
+    calls.push(args);
+    return { status: state === "ready" ? "ready" : "unavailable", code: PROBE_CODES[state] ?? "BEP-BROWSER-PROBE-FAILED" };
+  };
+  const options = (state, extra = {}) => ({
+    rootDir, runner: "claude", platform: "linux", release: "6.1.0-generic", nodeVersion: "v22.1.0",
+    probe: probeFor(state), now: () => "2026-11-29T10:00:00.000Z", dependencies: { gitCommonDirFn: () => common },
+    ...extra,
+  });
+  return { base, rootDir, common, calls, options };
+}
+
+const recordDir = (common) => join(common, "agent-pipeline", "browser-capability");
+
+test("T-1 the readback module exists and exports the observer", () => {
+  assert.equal(typeof mod.observeBrowserCapability, "function");
+});
+
+test("T-2 a host-dependency-missing probe is read once, shown with its cause and a design-time declaration sentence, and stored privately", (t) => {
+  assert.equal(typeof mod.observeBrowserCapability, "function");
+  const f = fixture(t);
+  const first = mod.observeBrowserCapability(f.options("host-dependency-missing"));
+  assert.equal(first.schema, mod.BROWSER_CAPABILITY_READBACK_SCHEMA);
+  assert.equal(first.state, "host-dependency-missing");
+  assert.equal(first.code, "BEP-BROWSER-HOST-DEPENDENCY-UNAVAILABLE");
+  assert.equal(first.cached, false);
+  assert.equal(first.observedAt, "2026-11-29T10:00:00.000Z");
+  assert.match(first.hostKey, /^[0-9a-f]{16}$/u);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].rootDir, f.rootDir, "the probe sees the project root");
+  assert.equal(typeof first.notice, "string");
+  assert.match(first.notice, /host libraries/u, "the notice names the cause");
+  assert.match(first.notice, /now, not at Verify/u, "the notice says to declare the route in the design, now");
+  assert.match(first.notice, /--required-evidence/u);
+  assert.match(first.notice, /--fallback-evidence/u);
+  assert.match(first.notice, /browser-smoke/u);
+  assert.match(first.notice, /verifyImpact/u, "the existing declaration route is named");
+  assert.equal(first.notice.split(/(?<=[.!?])\s/u).length, 1, "one plain sentence");
+  assert.deepEqual(readdirSync(recordDir(f.common)), [`${first.hostKey}.json`]);
+});
+
+test("T-3 a second run with the same hostKey reads the cache and never calls the probe again", (t) => {
+  assert.equal(typeof mod.observeBrowserCapability, "function");
+  const f = fixture(t);
+  const first = mod.observeBrowserCapability(f.options("host-dependency-missing"));
+  const second = mod.observeBrowserCapability(f.options("ready", { now: () => "2026-11-29T11:00:00.000Z" }));
+  assert.equal(f.calls.length, 1, "the probe was called exactly once");
+  assert.equal(second.cached, true);
+  assert.equal(second.state, "host-dependency-missing", "the cached observation, not a new one");
+  assert.equal(second.observedAt, first.observedAt, "observedAt is the time of the one real observation");
+  assert.equal(second.hostKey, first.hostKey);
+  assert.match(second.notice, /now, not at Verify/u);
+});
+
+test("T-4 a ready probe is stored and shown compact, with no notice", (t) => {
+  assert.equal(typeof mod.observeBrowserCapability, "function");
+  const f = fixture(t);
+  const first = mod.observeBrowserCapability(f.options("ready"));
+  assert.deepEqual(Object.keys(first).sort(), ["cached", "code", "hostKey", "observedAt", "schema", "state"]);
+  assert.equal(first.state, "ready");
+  const second = mod.observeBrowserCapability(f.options("browser-missing"));
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual([second.state, second.cached, Object.hasOwn(second, "notice")], ["ready", true, false]);
+});
+
+test("T-5 each non-ready probe code maps to its own state, and an unrecognised probe result is unknown", (t) => {
+  assert.equal(typeof mod.observeBrowserCapability, "function");
+  for (const state of ["browser-missing", "host-dependency-missing", "browser-launch-failed"]) {
+    const f = fixture(t);
+    const result = mod.observeBrowserCapability(f.options(state));
+    assert.equal(result.state, state);
+    assert.equal(result.code, PROBE_CODES[state]);
+    assert.equal(typeof result.notice, "string");
+  }
+  const f = fixture(t);
+  const odd = mod.observeBrowserCapability(f.options("probe-error"));
+  assert.equal(odd.state, "unknown");
+  assert.equal(odd.code, "BEP-BROWSER-PROBE-FAILED");
+  assert.equal(odd.cached, false);
+  // The probe ran, so "at most once per hostKey" holds for its fault too: a persistent fault must not launch (up to 20 s) at every bootstrap.
+  const again = mod.observeBrowserCapability(f.options("ready"));
+  assert.deepEqual([again.state, again.cached, f.calls.length], ["unknown", true, 1]);
+});
+
+test("T-6 a project with no Playwright package reports package-missing without a launch and without a write", (t) => {
+  assert.equal(typeof mod.observeBrowserCapability, "function");
+  const f = fixture(t, { playwright: null });
+  const result = mod.observeBrowserCapability(f.options("ready"));
+  assert.equal(result.state, "package-missing");
+  assert.equal(result.code, "BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE");
+  assert.equal(f.calls.length, 0, "no probe, so no launch");
+  assert.equal(existsSync(recordDir(f.common)), false, "nothing is written");
+  assert.match(result.notice, /now, not at Verify/u);
+});
+
+test("T-7 the hostKey follows the runner, platform, kernel class, node version and Playwright version", (t) => {
+  assert.equal(typeof mod.observeBrowserCapability, "function");
+  const f = fixture(t);
+  const keyOf = (extra) => mod.observeBrowserCapability(f.options("ready", extra)).hostKey;
+  const base = keyOf({});
+  assert.equal(keyOf({}), base, "stable for the same host");
+  const variants = [
+    { runner: "codex" }, { platform: "win32" }, { release: "5.15.153.1-microsoft-standard-WSL2" }, { nodeVersion: "v24.0.0" },
+  ];
+  const keys = new Set([base, ...variants.map(keyOf)]);
+  assert.equal(keys.size, variants.length + 1, "every input moves the key");
+  const g = fixture(t, { playwright: "1.51.0" });
+  assert.notEqual(mod.observeBrowserCapability(g.options("ready")).hostKey, base, "the resolved Playwright version moves the key");
+});
+
+test("T-8 a changed hostKey probes again; the old record stays", (t) => {
+  assert.equal(typeof mod.observeBrowserCapability, "function");
+  const f = fixture(t);
+  mod.observeBrowserCapability(f.options("browser-missing"));
+  const other = mod.observeBrowserCapability(f.options("ready", { nodeVersion: "v24.0.0" }));
+  assert.equal(f.calls.length, 2);
+  assert.equal(other.state, "ready");
+  assert.equal(readdirSync(recordDir(f.common)).length, 2);
+});
+
+test("T-9 a cache that cannot be written reports unknown and never throws; an unresolvable private store reports unknown without a launch", (t) => {
+  assert.equal(typeof mod.observeBrowserCapability, "function");
+  const f = fixture(t);
+  writeFileSync(join(f.common, "agent-pipeline"), "a file where the private directory must go");
+  const writeFail = mod.observeBrowserCapability(f.options("host-dependency-missing"));
+  assert.equal(writeFail.state, "unknown");
+  assert.equal(writeFail.code, "BCR-CACHE-WRITE-FAILED");
+  assert.equal(writeFail.cached, false);
+  assert.equal(typeof writeFail.notice, "string");
+  assert.equal(f.calls.length, 0, "a result that cannot be kept is never launched for: the store is checked before the probe");
+  mod.observeBrowserCapability(f.options("host-dependency-missing"));
+  assert.equal(f.calls.length, 0, "and the next bootstrap does not launch either");
+  const g = fixture(t);
+  const noStore = mod.observeBrowserCapability(g.options("ready", { dependencies: { gitCommonDirFn: () => null } }));
+  assert.equal(noStore.state, "unknown");
+  assert.equal(noStore.code, "BCR-NO-PRIVATE-STORE");
+  assert.equal(g.calls.length, 0, "without a store nothing is launched on every bootstrap");
+  const h = fixture(t);
+  const throwing = mod.observeBrowserCapability(h.options("ready", { dependencies: { gitCommonDirFn: () => { throw new Error("boom"); } } }));
+  assert.equal(throwing.state, "unknown");
+});
+
+test("T-10 a throwing probe is unknown, and a malformed or foreign cache record is replaced by a fresh observation", (t) => {
+  assert.equal(typeof mod.observeBrowserCapability, "function");
+  const f = fixture(t);
+  const thrown = mod.observeBrowserCapability(f.options("ready", { probe: () => { throw new Error("spawn EPERM"); } }));
+  assert.deepEqual([thrown.state, thrown.cached], ["unknown", false]);
+  const first = mod.observeBrowserCapability(f.options("ready"));
+  const path = join(recordDir(f.common), `${first.hostKey}.json`);
+  const record = JSON.parse(readFileSync(path, "utf8"));
+  assert.deepEqual(Object.keys(record).sort(), ["code", "hostKey", "observedAt", "schema", "state"]);
+  writeFileSync(path, "{ not json", { mode: 0o600 });
+  const healed = mod.observeBrowserCapability(f.options("browser-missing"));
+  assert.equal(healed.state, "browser-missing", "the malformed record is not trusted");
+  assert.equal(healed.cached, false);
+  assert.equal(mod.observeBrowserCapability(f.options("ready")).cached, true, "and the replacement is cached again");
+  writeFileSync(path, JSON.stringify({ ...record, hostKey: "0000000000000000" }), { mode: 0o600 });
+  assert.equal(mod.observeBrowserCapability(f.options("host-dependency-missing")).state, "host-dependency-missing", "a record naming another hostKey is not trusted");
+});
