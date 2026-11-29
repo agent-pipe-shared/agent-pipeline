@@ -11,12 +11,15 @@
  * sanctioned command that commits exactly them, `scripts/commit-pipeline-owned.mjs`.
  */
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { RESUME_HINT_PATH, anyResumeHintConsumptionReceipt } from "./resume-hint.mjs";
 import { LEGACY_GUARD_AUDIT, NEUTRAL_GUARD_AUDIT, resolveAuthorityArtifactPath } from "./project-authority.mjs";
 
 export const COMMIT_PIPELINE_OWNED_SCRIPT = fileURLToPath(new URL("../scripts/commit-pipeline-owned.mjs", import.meta.url));
+const RESUME_HINT_SCRIPT = fileURLToPath(new URL("../scripts/resume-hint.mjs", import.meta.url));
 const QUEUE = /^specs\/[A-Za-z0-9][A-Za-z0-9._-]*\/slice-queue\.json$/u;
 const AUDIT = new Set([NEUTRAL_GUARD_AUDIT, LEGACY_GUARD_AUDIT]);
 
@@ -66,6 +69,33 @@ export function classifyDirtyTree(status, root = null) {
   return { owned: paths.filter(owned), others: paths.filter((path) => !owned(path)) };
 }
 
+/**
+ * C55/C70: whether `project/resume-hint.json` is a regular non-link file, strictly untracked (`??` and nothing else
+ * from `git status --porcelain=v1 -- <path>`), whose current card digest a consumption receipt matches. Removes nothing.
+ * Tracked or unconsumed cards answer false.
+ */
+export function isConsumedUntrackedResumeHint(root, deps = {}) {
+  const target = resolve(root, RESUME_HINT_PATH);
+  if (!existsSync(target)) return false;
+  let stat;
+  try { stat = lstatSync(target); } catch { return false; }
+  if (!stat.isFile() || stat.isSymbolicLink()) return false;
+  const runGit = deps.runGit ?? ((args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 5000 }));
+  const status = runGit(["status", "--porcelain=v1", "--", RESUME_HINT_PATH]);
+  if (status?.status !== 0) return false;
+  const lines = String(status.stdout ?? "").split(/\r?\n/u).filter(Boolean);
+  if (lines.length !== 1 || lines[0] !== `?? ${RESUME_HINT_PATH}`) return false;
+  const receipt = (deps.anyConsumptionReceiptFn ?? anyResumeHintConsumptionReceipt)({ rootDir: root });
+  return receipt?.outcome === "found";
+}
+
+/** Removes the consumed, untracked resume hint (see `isConsumedUntrackedResumeHint`); true iff it was removed. */
+export function discardConsumedUntrackedResumeHint(root, deps = {}) {
+  if (!isConsumedUntrackedResumeHint(root, deps)) return false;
+  rmSync(resolve(root, RESUME_HINT_PATH), { force: true });
+  return true;
+}
+
 /** The remedy a clean-tree refusal names, or null when the dirt is not only the Pipeline's own. */
 export function pipelineOwnedRemedy(status, root) {
   const { owned, others } = classifyDirtyTree(status, root);
@@ -80,6 +110,9 @@ export function cleanTreeRemedy(status, root) {
   if (owned !== null) return owned;
   const { owned: own, others } = classifyDirtyTree(status, root);
   if (!others.length) return null;
+  if (others.length === 1 && !own.length && String(status).split("\n").some((line) => line.trim() === `?? ${RESUME_HINT_PATH}`)) {
+    return `the only uncommitted file is ${RESUME_HINT_PATH}, a resume hint that has not been consumed yet: read it with \`node ${RESUME_HINT_SCRIPT} inspect --root ${root}\`, then consume it with \`node ${RESUME_HINT_SCRIPT} consume --session-id <id> --root ${root}\` (a consumed, untracked hint is removed by the check itself) or discard it with \`node ${RESUME_HINT_SCRIPT} discard --root ${root}\``;
+  }
   return `these uncommitted files are not the Pipeline's own (${others.join(", ")}): list them with \`git status --short\`, then commit or stash them`
     + (own.length ? `; afterwards commit the Pipeline's own files (${own.join(", ")}) with: node ${COMMIT_PIPELINE_OWNED_SCRIPT} --root ${root} --agent` : "");
 }

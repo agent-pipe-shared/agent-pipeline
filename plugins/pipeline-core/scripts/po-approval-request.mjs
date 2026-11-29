@@ -13,7 +13,7 @@ import { resolve } from "node:path";
 
 import { createThreatModelApprovalRequest, readPublicRepositoryFile, verifyThreatModelApprovalRequest } from "../lib/threat-model-approval-request.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
-import { cleanTreeRemedy } from "../lib/pipeline-owned-files.mjs";
+import { cleanTreeRemedy, discardConsumedUntrackedResumeHint } from "../lib/pipeline-owned-files.mjs";
 
 const usage = "Usage: po-approval-request.mjs prepare --feature-id cyb-4 --plan <repo-path> --spec <repo-path> --model <repo-path> [--repo-root <path>] | verify --request <external-public-json> --authority <external-public-json> --proof <external-public-json> [--repo-root <path>]";
 
@@ -34,8 +34,10 @@ export function parseArgs(argv) {
   return values;
 }
 
-export function observeCleanCandidate(repoRoot) {
+export function observeCleanCandidate(repoRoot, deps = {}) {
   const root = resolve(repoRoot);
+  // C70 A: a consumed, untracked resume hint is the Pipeline's own leftover, not the person's work: discard it like the close does.
+  if (discardConsumedUntrackedResumeHint(root, deps)) process.stderr.write("discarded the consumed, untracked project/resume-hint.json before the clean-tree check\n");
   const dirty = execFileSync("git", ["-C", root, "status", "--porcelain=v1", "--untracked-files=all"], { encoding: "utf8" });
   // PF-36: when only the Pipeline's own files are dirty, the refusal names the command that commits exactly them.
   if (dirty !== "") {

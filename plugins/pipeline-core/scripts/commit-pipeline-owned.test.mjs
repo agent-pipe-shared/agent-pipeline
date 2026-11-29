@@ -4,11 +4,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { courseEvidenceGapText, criticCourseRepair, locateCourseEvidenceGap, resolveRegisteredCriticCourseHistory } from "../lib/critic-course-admission.mjs";
 import { commitPipelineOwned } from "./commit-pipeline-owned.mjs";
+import { observeCleanCandidate } from "./po-approval-request.mjs";
+import { cleanTreeRemedy } from "../lib/pipeline-owned-files.mjs";
 
 function refusedFor(statusOut) {
   const root = mkdtempSync(join(tmpdir(), "cpo-k98-"));
@@ -353,4 +355,56 @@ test("C33b S6: passing a file path to commit-pipeline-owned refuses CPO-ARGS and
   assert.match(res.reason, /git commit -F/u);
   assert.match(res.reason, /AI-Assisted: true/u);
   assert.match(res.reason, /Dispatch: stage-0 \(elephant\)/u);
+});
+
+// C70 A (greenfield G2): a consumed, untracked resume hint no longer stops a signature ceremony's clean-tree check.
+function hintRepo() {
+  const root = mkdtempSync(join(tmpdir(), "cpo-hint-"));
+  const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
+  git("init", "-q"); git("config", "user.email", "t@example.test"); git("config", "user.name", "t");
+  writeFileSync(join(root, "README.md"), "x\n"); git("add", "README.md"); git("commit", "-q", "-m", "init");
+  mkdirSync(join(root, "project"), { recursive: true });
+  const hint = join(root, "project", "resume-hint.json");
+  writeFileSync(hint, "{\"schema\":\"pipeline.resume-hint.v1\"}\n");
+  return { root, git, hint };
+}
+const consumed = { anyConsumptionReceiptFn: () => ({ outcome: "found" }) };
+const unconsumed = { anyConsumptionReceiptFn: () => ({ outcome: "not-found" }) };
+
+test("C70-A: the signature request's clean-tree check discards a consumed untracked resume hint and proceeds", () => {
+  const f = hintRepo();
+  try {
+    const candidate = observeCleanCandidate(f.root, consumed);
+    assert.match(candidate.commit, /^[0-9a-f]{40}$/u);
+    assert.equal(existsSync(f.hint), false);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C70-A: an unconsumed untracked resume hint still refuses and the remedy names the consume and inspect verbs", () => {
+  const f = hintRepo();
+  try {
+    assert.throws(() => observeCleanCandidate(f.root, unconsumed), /resume hint that has not been consumed yet.*resume-hint\.mjs inspect.*resume-hint\.mjs consume/su);
+    assert.equal(existsSync(f.hint), true);
+    assert.match(cleanTreeRemedy("?? project/resume-hint.json\n", f.root), /has not been consumed yet/u);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C70-A: a tracked resume hint is never discarded, even with a receipt, and refuses as a foreign change", () => {
+  const f = hintRepo();
+  try {
+    f.git("add", "project/resume-hint.json"); f.git("commit", "-q", "-m", "track hint");
+    writeFileSync(f.hint, "{\"schema\":\"pipeline.resume-hint.v1\",\"x\":1}\n");
+    assert.throws(() => observeCleanCandidate(f.root, consumed), /not the Pipeline's own \(project\/resume-hint\.json\)/u);
+    assert.equal(existsSync(f.hint), true);
+    assert.doesNotMatch(cleanTreeRemedy(" M project/resume-hint.json\n", f.root), /not been consumed/u);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C70-A: the discard never widens: another dirty file next to a consumed hint still refuses", () => {
+  const f = hintRepo();
+  try {
+    writeFileSync(join(f.root, "other.txt"), "y\n");
+    assert.throws(() => observeCleanCandidate(f.root, consumed), /other\.txt/u);
+    assert.doesNotMatch(cleanTreeRemedy("?? other.txt\n?? project/resume-hint.json\n", f.root), /not been consumed/u);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
 });

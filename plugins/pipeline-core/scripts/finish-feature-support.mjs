@@ -2,7 +2,7 @@
 // Guard module "finish-feature-support" (layer 0), split out of finish-feature.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -12,7 +12,7 @@ import { LEGACY_STATE, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../li
 import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.mjs";
 import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
 import { readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
-import { RESUME_HINT_PATH, anyResumeHintConsumptionReceipt } from "../lib/resume-hint.mjs";
+import { discardConsumedUntrackedResumeHint as discardConsumedResumeHintFromLib } from "../lib/pipeline-owned-files.mjs";
 
 const HERE = new URL(".", import.meta.url);
 
@@ -236,20 +236,7 @@ export function detectUncoveredDispatchChecks(root, deps = {}) {
  * Tracked or unconsumed cards are never touched. Returns true iff the file was removed.
  */
 export function discardConsumedUntrackedResumeHint(root, deps = {}) {
-  const target = resolve(root, RESUME_HINT_PATH);
-  if (!existsSync(target)) return false;
-  let stat;
-  try { stat = lstatSync(target); } catch { return false; }
-  if (!stat.isFile() || stat.isSymbolicLink()) return false;
-  const runGit = deps.runGit ?? ((args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 5000 }));
-  const status = runGit(["status", "--porcelain=v1", "--", RESUME_HINT_PATH]);
-  if (status?.status !== 0) return false;
-  const lines = String(status.stdout ?? "").split(/\r?\n/u).filter(Boolean);
-  if (lines.length !== 1 || lines[0] !== `?? ${RESUME_HINT_PATH}`) return false;
-  const receipt = (deps.anyConsumptionReceiptFn ?? anyResumeHintConsumptionReceipt)({ rootDir: root });
-  if (receipt?.outcome !== "found") return false;
-  rmSync(target, { force: true });
-  return true;
+  return discardConsumedResumeHintFromLib(root, deps); // C70: one definition in lib/pipeline-owned-files.mjs serves every clean-tree check
 }
 
 /**
