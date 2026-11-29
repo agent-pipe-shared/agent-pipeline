@@ -189,6 +189,30 @@ function relativeMarkdown(value) {
   return /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.md$/u.test(value ?? "") && !value.split("/").includes("..");
 }
 
+// C71 W8: design-course.md documents `design-review-receipt.mjs create ... --stage [--answer <path>]...` (the one call after a reviewer returns, C66-DR). The core
+// validator (sanctionedDesignReviewReceiptArgs) knows neither flag, so this form was refused in draft. `--stage` is the one value-less flag, once; `--answer` takes one
+// path and needs `--stage`. Each answer file is judged exactly like a companion input (the same physical-path policy: a regular file inside the root, no symlink, no dot
+// segment, no duplicate), by handing it to the core validator as a `--companion`; everything else about the command is still judged there.
+function sanctionedDesignReviewReceiptArgsWithStage(args, root) {
+  if (args[0] !== "create" || !args.includes("--stage")) return sanctionedDesignReviewReceiptArgs(args, root);
+  const rest = [], answers = [];
+  let stages = 0;
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index];
+    if (index > 0 && token === "--stage") { stages += 1; continue; }
+    if (index > 0 && token.startsWith("--") && index + 1 < args.length) {
+      // Every other flag of `create` takes exactly one value, so a value that reads like a flag is never taken for `--stage`.
+      if (token === "--answer") answers.push(args[index + 1]); else rest.push(token, args[index + 1]);
+      index += 1;
+      continue;
+    }
+    if (token === "--answer") return false;
+    rest.push(token);
+  }
+  if (stages > 1 || (answers.length > 0 && stages !== 1)) return false;
+  return sanctionedDesignReviewReceiptArgs([...rest, ...answers.flatMap((path) => ["--companion", path])], root);
+}
+
 // C68 D18: `design-size-budget.mjs` is read-only and advisory. Budget form, counts in this order: --profile <feature|epic> --modules <n> --criteria <n>
 // [--adrs <n>]. Measure form: --prd <md> --spec <md> [--profile <feature|epic>] [--adr <md>]... (repo-relative paths, no --root).
 function sanctionedDesignSizeBudgetArgs(args) {
@@ -277,7 +301,7 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
   // C68 D18: the design size budget, read-only; the budget form takes the counts in a fixed order, the measure form repo-relative .md paths only (no --root).
   if (script === DESIGN_SIZE_BUDGET_SCRIPT) return sanctionedDesignSizeBudgetArgs(args);
   if (script === CHECK_PRIVATE_IDENTIFIERS_SCRIPT || script === CHECK_PO_GATE_AUTHORITY_SCRIPT) return args.length === 2 && exactRoot(args, root, 0);
-  if (script === DESIGN_REVIEW_RECEIPT_SCRIPT) return sanctionedDesignReviewReceiptArgs(args, root);
+  if (script === DESIGN_REVIEW_RECEIPT_SCRIPT) return sanctionedDesignReviewReceiptArgsWithStage(args, root);
   if (script === PREPARE_DISPATCH_SCRIPT) return sanctionedPrepareDispatchDesignReviewArgs(args, root);
   if (script === REGISTER_FEATURE_PACKAGE_SCRIPT) return sanctionedRegisterFeaturePackageArgs(args, root);
   if (script === ARCHITECTURE_BASELINE_SCRIPT) return sanctionedArchitectureBaselineArgs(args, root);

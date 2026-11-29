@@ -15,6 +15,7 @@ import { PIPELINE_STATE_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT } from "./consta
 import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
 import { verdict } from "./verdict.mjs";
 import { resolveSanctionedScriptInvocation } from "./sanctioned-args-scripts.mjs";
+import { inlineInterpreterFlag, opaqueInterpreterHint } from "./read-command-diagnosis.mjs";
 import { isSourceOwnedOwningVerificationControllerCommand, isSourceOwnedContinuityVerificationCommand, isExactObservedRunnerPermissionsPlannerAction, isExactObservedRunnerPermissionsRepairAction, isSanctionedLifecycleCommand, observedOnboardingCommandMatch, resolveBoundArtifactPublicationInvocation, sameNodeInterpreter, scriptHelpRefusalHint } from "./command-catalogue.mjs";
 
 /**
@@ -182,11 +183,17 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
         const isDispatchBriefingDraftCall = lane === "opaque-script-execution" && words !== null && words.length >= 2
           && isNodeInterpreterWord(words[0]) && /(?:^|[/\\])dispatch-briefing\.mjs$/iu.test(String(words[1] ?? ""));
         // Codex greenfield 2026-11-08: the placeholder read like a real file and sent the agent looking for it.
+        // C71 W14: an inline interpreter program (`node -e`, `-p`, `--eval`, `--print`, `python -c`) is opaque to this gate; say so with the routes that work (the extractor's
+        // own candidate for it, such as `-p`, read like a file name), and name no PO override: reading needs none. Only a candidate that is the flag itself or the placeholder is
+        // rewritten: a candidate that is a real path the program names (`src/foo.ts`) stays the File line.
+        const flagLikeCandidate = candidate === ".pipeline-opaque-execution" || String(candidate).startsWith("-");
+        const inlineFlag = toolName === "Bash" && flagLikeCandidate && (lane === "opaque-script-execution" || lane === "opaque-interpreter-code") ? inlineInterpreterFlag(command, root) : null;
         const named = typeof result.reason === "string"
-          ? result.reason.replace("File: .pipeline-opaque-execution", "File: none (the command runs inline code or a script outside this project, which this gate cannot inspect)")
+          ? result.reason.replace(inlineFlag === null ? "File: .pipeline-opaque-execution" : `File: ${candidate}`, "File: none (the command runs inline code or a script outside this project, which this gate cannot inspect)")
           : result.reason;
+        const inlineRoute = inlineFlag !== null && typeof named === "string" ? `\nInline interpreter program: ${opaqueInterpreterHint(command, inlineFlag, root)}.` : "";
         const reason = typeof named === "string"
-          ? `${named}${absoluteNode ? "\nUse the bare `node` (not an absolute path to it): `node scratch/<name>.mjs` is the admitted draft-phase scratch-script shape." : ""}${isDispatchBriefingDraftCall ? "\nDo NOT request a PO override for `dispatch-briefing.mjs` in draft: for a design review (`readiness-reviewer`), run `node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>` (admitted in draft without an override; auto-fills `Ruleset-SHA`) or use the 7-character suffix of the preflight `version` as `Ruleset-SHA:`." : ""}`
+          ? `${named}${inlineRoute}${absoluteNode ? "\nUse the bare `node` (not an absolute path to it): `node scratch/<name>.mjs` is the admitted draft-phase scratch-script shape." : ""}${isDispatchBriefingDraftCall ? "\nDo NOT request a PO override for `dispatch-briefing.mjs` in draft: for a design review (`readiness-reviewer`), run `node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>` (admitted in draft without an override; auto-fills `Ruleset-SHA`) or use the 7-character suffix of the preflight `version` as `Ruleset-SHA:`." : ""}`
           : named;
         const helpHint = lane === "opaque-script-execution" && toolName === "Bash" ? scriptHelpRefusalHint(command, root, lifecycleOptions) : null;
         return { ...result, ...(reason === undefined ? {} : { reason }), candidate, lane, ...(helpHint === null ? {} : { helpHint }) };

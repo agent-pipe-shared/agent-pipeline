@@ -469,6 +469,50 @@ test("RCD7: the helper never grants: the diagnosed command itself stays refused"
   assert.equal(isReadOnlyDiagnosticCommand(command, root), false);
 });
 
+// C71 W14 (Claude Code Windows greenfield report): `node -e` that read the state file was refused as GUARD-READ-COMMAND-UNSUPPORTED with no hint why.
+// The cause is that an inline interpreter program is opaque to the guard; the working routes are the native Read tool and the state reader script.
+const INLINE_PROGRAMS = [
+  ['node -e "console.log(1)"', "-e"], ['node -p "1+1"', "-p"], ["node --eval 1", "--eval"], ["node --eval=1", "--eval"],
+  ["node --print 1", "--print"], ["node --print=1", "--print"], ["node -pe 1", "-pe"], ["node.exe -e 1", "-e"],
+];
+
+test("RCD25 (C71 W14): the refusal of an inline node program names the opaque-interpreter cause and both working routes, and stays a refusal", async () => {
+  for (const [command, flag] of INLINE_PROGRAMS) {
+    assert.equal(isReadOnlyDiagnosticCommand(command, root), false, `${command}: never admitted`);
+    assert.equal(firstUnadmittedFlag(command, root), flag, command);
+    const result = await refusal(command);
+    const stderr = String(result.stderr);
+    assert.equal(result.exitCode, 2, command);
+    assert.match(stderr, /GUARD-READ-COMMAND-UNSUPPORTED/u, command);
+    assert.match(stderr, new RegExp(`Rejected element: the flag "${flag}" \\(this starts an inline interpreter program, which is opaque to the guard`, "u"), command);
+    assert.match(stderr, /native Read tool/u, command);
+    assert.match(stderr, /re-spelling it does not help/u, command);
+    assert.match(stderr, /pipeline-state\.mjs inspect/u, command);
+    assert.ok(!stderr.includes("--eval=") && !stderr.includes("--print="), `${command}: the program text is never echoed`);
+  }
+});
+
+test("RCD26 (C71 W14): the inline-program cause covers python -c and powershell -Command, and nothing else", () => {
+  for (const [command, flag] of [
+    ['python -c "print(1)"', "-c"], ['python3 -c "print(1)"', "-c"], ['python.exe -c "print(1)"', "-c"],
+    ['powershell -NoProfile -Command "Get-Content x"', "-Command"], ['pwsh -c "Get-Content x"', "-c"], ['powershell.exe -command "1"', "-command"],
+  ]) {
+    assert.equal(firstUnadmittedFlag(command, root), flag, command);
+    assert.match(String(diagnosis.opaqueInterpreterHint(command, flag, root)), /inline interpreter program/u, command);
+  }
+  for (const command of ["python scratch/x.py", "node scratch/x.mjs", "powershell -File x.ps1", "powershell -File x.ps1 -c y", "python x.py -c y", 'node -e 1 | head -n 1', "node -e 1 > out.txt"]) {
+    assert.equal(firstUnadmittedFlag(command, root), null, command);
+  }
+  assert.equal(diagnosis.opaqueInterpreterHint("rg --hidden needle README.md", "--hidden", root), null);
+  assert.equal(diagnosis.opaqueInterpreterHint("node -e 1", "-x", root), null, "the hint belongs to the flag the helper named");
+});
+
+test("RCD27 (C71 W14): the route the refusal names is a route the guard admits", async () => {
+  const { isSanctionedLifecycleCommand } = await import("../../hooks/guard-lifecycle-ready.mjs");
+  const script = join(root, "plugins", "pipeline-core", "scripts", "pipeline-state.mjs");
+  assert.equal(isSanctionedLifecycleCommand(`node ${script} inspect`, root), true);
+});
+
 test("C41-READ-DIAGNOSTICS: git worktree list and read-only icacls <in-root-path> are admitted while mutating forms stay refused", (t) => {
   const plain = repoFixture(t, PLAIN_FILES);
   for (const okCmd of ["git worktree list", "git worktree list --porcelain", "git worktree list -v", "icacls README.md", "icacls src"]) {

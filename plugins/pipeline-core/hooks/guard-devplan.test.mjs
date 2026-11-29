@@ -1236,6 +1236,93 @@ console.log("PASS  private Advisor transaction and exact final-approval matrix i
   }
 }
 
+// ---- C71 W8 / W14 (Claude Code Windows greenfield report) -------------------------------
+// W8: `module-slice-proposal.mjs` and `design-review-receipt.mjs` run in the design (draft) phase with exactly the argument shapes the skills and
+// references document; a shape they do not document stays refused. W14 (draft half): an inline interpreter program is refused with its cause AND the working route.
+{
+  const dir = freshDir("c71-w8");
+  writeManifest(dir, MANIFEST_BLOCKING);
+  writeState(dir, UNAPPROVED_STATE);
+  mkdirSync(join(dir, "specs", "feature"), { recursive: true });
+  for (const name of ["prd.md", "spec.md", "report.md", "answer-1.md", "answer-2.md", "companion.md", "previous-receipt.json"]) writeFileSync(join(dir, "specs", "feature", name), `# ${name}\n`);
+  mkdirSync(join(dir, "evidence"), { recursive: true });
+  writeFileSync(join(dir, "evidence", "design-review-original-1.md"), "# original\n");
+  const scriptsDir = fileURLToPath(new URL("../scripts/", import.meta.url));
+  const quoteWord = (value) => JSON.stringify(value);
+  const run = (script, args) => [process.execPath, join(scriptsDir, script), ...args].map(quoteWord).join(" ");
+  const prd = "specs/feature/prd.md";
+  const create = ["create", "--repo", dir, "--feature", "feature", "--report", "specs/feature/report.md", "--prd", prd, "--spec", "specs/feature/spec.md", "--out", "specs/feature/review-receipt.json"];
+  const answer = (n) => ["--answer", `specs/feature/answer-${n}.md`];
+  const cases = [
+    // module-slice-proposal.mjs: happy-path.md (`--prd <plan path>`) and the C68 D17 raised cap.
+    ["W8 module-slice-proposal --prd", "module-slice-proposal.mjs", ["--prd", prd], true],
+    ["W8 module-slice-proposal --prd --max-serial-depth", "module-slice-proposal.mjs", ["--prd", prd, "--max-serial-depth", "4"], true],
+    ["W8 module-slice-proposal --root stays undocumented and refused", "module-slice-proposal.mjs", ["--prd", prd, "--root", "."], false],
+    ["W8 module-slice-proposal absolute PRD path refused", "module-slice-proposal.mjs", ["--prd", join(dir, prd)], false],
+    ["W8 module-slice-proposal non-markdown PRD refused", "module-slice-proposal.mjs", ["--prd", "specs/feature/prd.txt"], false],
+    ["W8 module-slice-proposal cap above 16 refused", "module-slice-proposal.mjs", ["--prd", prd, "--max-serial-depth", "17"], false],
+    // design-review-receipt.mjs: design-course.md (`export-report`, `create`, and the one-call `create --stage [--answer <path>]...`).
+    ["W8 design-review-receipt export-report", "design-review-receipt.mjs", ["export-report", "--repo", dir, "--out", "evidence/design-review-original-1.md"], true],
+    ["W8 design-review-receipt create", "design-review-receipt.mjs", create, true],
+    ["W8 design-review-receipt create with the documented optional flags", "design-review-receipt.mjs", [...create, "--companion", "specs/feature/companion.md", "--previous", "specs/feature/previous-receipt.json", "--open-finding", "AC-155", "--original-report", "evidence/design-review-original-1.md"], true],
+    ["W8 design-review-receipt create --stage with the documented optional flags", "design-review-receipt.mjs", [...create, "--companion", "specs/feature/companion.md", "--open-finding", "AC-155", "--stage", ...answer(1)], true],
+    ["W8 design-review-receipt create --stage", "design-review-receipt.mjs", [...create, "--stage"], true],
+    ["W8 design-review-receipt create --stage --answer", "design-review-receipt.mjs", [...create, "--stage", ...answer(1)], true],
+    ["W8 design-review-receipt create --stage with two answers", "design-review-receipt.mjs", [...create, "--stage", ...answer(1), ...answer(2)], true],
+    ["W8 design-review-receipt --stage may come first", "design-review-receipt.mjs", ["create", "--stage", ...create.slice(1)], true],
+    ["W8 design-review-receipt --answer without --stage refused", "design-review-receipt.mjs", [...create, ...answer(1)], false],
+    ["W8 design-review-receipt --stage twice refused", "design-review-receipt.mjs", [...create, "--stage", "--stage"], false],
+    ["W8 design-review-receipt the same answer twice refused", "design-review-receipt.mjs", [...create, "--stage", ...answer(1), ...answer(1)], false],
+    ["W8 design-review-receipt a missing answer file refused", "design-review-receipt.mjs", [...create, "--stage", "--answer", "specs/feature/missing.md"], false],
+    ["W8 design-review-receipt an answer outside the root refused", "design-review-receipt.mjs", [...create, "--stage", "--answer", "../outside.md"], false],
+    ["W8 design-review-receipt an absolute answer path refused", "design-review-receipt.mjs", [...create, "--stage", "--answer", join(dir, "specs", "feature", "answer-1.md")], false],
+    ["W8 design-review-receipt --stage with a stray operand refused", "design-review-receipt.mjs", [...create, "--stage", "extra"], false],
+    ["W8 design-review-receipt --answer without a value refused", "design-review-receipt.mjs", [...create, "--stage", "--answer"], false],
+    ["W8 design-review-receipt export-report takes no --stage", "design-review-receipt.mjs", ["export-report", "--repo", dir, "--out", "evidence/design-review-original-1.md", "--stage"], false],
+  ];
+  for (const [id, script, args, admitted] of cases) {
+    if (checkFilter !== "" && !id.includes(checkFilter)) continue;
+    const command = run(script, args);
+    const sanctioned = isSanctionedLifecycleCommand(command, dir);
+    const hit = devPlanShellRefusalHit(command, dir);
+    const blockedInDraft = hit?.verdict === "block";
+    if (sanctioned === admitted && blockedInDraft === !admitted) { pass++; console.log(`PASS  ${id}`); }
+    else { failures.push(`${id}: sanctioned=${sanctioned} blockedInDraft=${blockedInDraft} (expected admitted=${admitted})`); console.log(`FAIL  ${id}`); }
+  }
+  // W14 (draft half): the refusal of an inline interpreter program names the cause and the route, and stays a refusal.
+  for (const command of ['node -e "console.log(1)"', 'node -p "1"', "node --eval 1", "node --print 1", "node --eval=1", 'python -c "print(1)"']) {
+    const id = `W14 draft lane names the opaque interpreter and the route (${command})`;
+    if (checkFilter !== "" && !id.includes(checkFilter)) continue;
+    const hit = devPlanShellRefusalHit(command, dir);
+    const reason = String(hit?.reason ?? "");
+    if (hit?.verdict === "block" && /inline interpreter program/u.test(reason) && reason.includes("native Read tool") && reason.includes("pipeline-state.mjs inspect")) { pass++; console.log(`PASS  ${id}`); }
+    else { failures.push(`${id}: ${JSON.stringify(hit)?.slice(0, 300)}`); console.log(`FAIL  ${id}`); }
+  }
+  {
+    // A candidate that is a real path the inline program names keeps its File line (DEVPLANSHELL-1 pins the same in the lifecycle-ready suite).
+    const id = "W14 draft lane keeps the File line of a real path an inline program writes";
+    const hit = devPlanShellRefusalHit(`node -e "require('fs').writeFileSync('src/foo.ts','x')"`, dir);
+    if (hit?.verdict === "block" && String(hit.reason).includes("File: src/foo.ts") && !String(hit.reason).includes("native Read tool")) { pass++; console.log(`PASS  ${id}`); }
+    else { failures.push(`${id}: ${JSON.stringify(hit)?.slice(0, 300)}`); console.log(`FAIL  ${id}`); }
+  }
+  {
+    // The printed refusal (not only the hit) carries the code, the cause and both routes.
+    const id = "W14 the printed draft refusal names GUARD-DEVPLAN-SHELL, the opaque-interpreter cause and the routes";
+    const printed = evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command: 'node -p "1"' } }, {
+      projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }),
+    });
+    const text = String(printed.stderr);
+    if (printed.exitCode === BLOCK && text.includes("GUARD-DEVPLAN-SHELL") && text.includes("opaque to the guard") && text.includes("native Read tool") && text.includes("pipeline-state.mjs inspect")) { pass++; console.log(`PASS  ${id}`); }
+    else { failures.push(`${id}: exit ${printed.exitCode}: ${text.slice(0, 300)}`); console.log(`FAIL  ${id}`); }
+  }
+  {
+    const id = "W14 draft lane keeps the unchanged text for a script outside the project";
+    const hit = devPlanShellRefusalHit(`node ${join(dir, "..", "outside-script.mjs")}`, dir);
+    if (hit?.verdict === "block" && !String(hit.reason).includes("native Read tool")) { pass++; console.log(`PASS  ${id}`); }
+    else { failures.push(`${id}: ${JSON.stringify(hit)?.slice(0, 300)}`); console.log(`FAIL  ${id}`); }
+  }
+}
+
 // ---- Cleanup --------------------------------------------------------------------------
 for (const dir of ALL_DIRS) {
   try {

@@ -6,7 +6,8 @@
  * read command ("a flag, a repeated option or a spelling it does not admit") did not say WHICH token it objected to,
  * so an agent re-spelled blindly and spent tool uses. This helper asks the grammar itself, never a second copy of it:
  * a flag is the culprit when removing that one token makes the grammar admit the command. It reports nothing when no single removal is enough (two bad flags, a bad operand, a pipeline) --
- * a diagnosis that may be wrong is worse than none.
+ * a diagnosis that may be wrong is worse than none. One named exception (C71 W14): the flag that starts an inline interpreter program (`node -e`, `python -c`) is named although
+ * removing it admits nothing, because that flag IS the cause (the program is opaque to the guard); see inlineInterpreterFlag.
  *
  * Pure and read-only: it parses and re-asks `isReadOnlyDiagnosticCommand`, it grants nothing.
  */
@@ -95,6 +96,53 @@ export function flagSpellingHint(flag) {
   return null;
 }
 
+const NODE_INLINE_FLAG = /^(--eval|--print|-pe|-ep|-e|-p)(?:=|$|[^-])/u;
+const POWERSHELL_INLINE_FLAG = /^-(?:command|c|encodedcommand|ec|e)$/iu;
+
+/**
+ * C71 W14 (Claude Code Windows greenfield report): `node -e "<program that reads the state file>"` was refused as GUARD-READ-COMMAND-UNSUPPORTED with no hint why. An inline
+ * interpreter program (`node -e`/`-p`/`--eval`/`--print`, `python -c`, `powershell -Command`) is opaque to the guard: it cannot read what the program does, so re-spelling it
+ * does not help. Names the flag that starts the program (as written, without its value, so the program text is never echoed) for a single segment with no pipeline and no
+ * redirect, else null. It only reads the command: it grants nothing, and the refusal it explains stays a refusal.
+ * @returns {string|null}
+ */
+export function inlineInterpreterFlag(command, root) {
+  if (typeof command !== "string" || command.trim() === "") return null;
+  let parsed;
+  try { parsed = parseGuardCommand(command, root, { platform: "linux" }); } catch { return null; }
+  if (parsed?.parseStatus !== "accepted" || parsed.segments.length !== 1
+    || parsed.operators.length !== 0 || parsed.redirects.length !== 0) return null;
+  const { executable, argv } = parsed.segments[0];
+  const name = basename(String(executable).replaceAll("\\", "/")).toLowerCase().replace(/\.exe$/u, "");
+  if (name === "node") return NODE_INLINE_FLAG.exec(argv[0] ?? "")?.[1] ?? null;
+  if (name === "python" || name === "python3") {
+    for (const word of argv) {
+      if (word === "-c") return word;
+      if (!word.startsWith("-")) return null;
+    }
+    return null;
+  }
+  if (name === "powershell" || name === "pwsh") {
+    for (const word of argv) {
+      if (/^-(?:file|f)$/iu.test(word)) return null;
+      if (POWERSHELL_INLINE_FLAG.test(word)) return word;
+    }
+  }
+  return null;
+}
+
+export const OPAQUE_INTERPRETER_HINT = "this starts an inline interpreter program, which is opaque to the guard (it cannot read what the program does), "
+  + "so re-spelling it does not help; read a file with the native Read tool, and read the project state with "
+  + "`node <plugin-root>/scripts/pipeline-state.mjs inspect`";
+
+/**
+ * C71 W14: the cause and the working routes of an inline interpreter program refusal, only for the flag `inlineInterpreterFlag` named for this command. Prose only; it grants nothing.
+ * @returns {string|null}
+ */
+export function opaqueInterpreterHint(command, flag, root) {
+  return typeof flag === "string" && inlineInterpreterFlag(command, root) === flag ? OPAQUE_INTERPRETER_HINT : null;
+}
+
 /**
  * F9 (candidate 19): a short-flag cluster is refused where the same flags given one by one are admitted. C22B (2026-11-09): a cluster of boolean flags
  * (`rg -ln`) is now admitted by the grammar itself, so this hint fires only for a cluster that holds a flag taking a value (`rg -nA 5`, split `-n -A 5`).
@@ -102,6 +150,10 @@ export function flagSpellingHint(flag) {
  * @returns {string|null}
  */
 export function clusterSpellingHint(command, flag, root) {
+  // C71 W14: the refusal composer (evaluate.mjs) prints the first non-null of this hint, the `ls` hint and the repeated-option hint after the flag it names; an inline
+  // interpreter program has no spelling that is admitted, so it is answered here first, with its cause and route, before the split-spelling probe below.
+  const inline = opaqueInterpreterHint(command, flag, root);
+  if (inline !== null) return inline;
   if (typeof command !== "string" || typeof flag !== "string" || !/^-[A-Za-z]{2,}$/u.test(flag)) return null;
   let parsed;
   try { parsed = parseGuardCommand(command, root, { platform: "linux" }); } catch { return null; }
@@ -203,7 +255,7 @@ export function repeatedFlagHint(command, flag, root) {
   return `this option is given more than once and is admitted once here; keep one ${flag}${alternation}`;
 }
 
-/** @returns {string|null} the flag token (as written) whose removal makes the command admitted, else null. */
+/** @returns {string|null} the flag token (as written) whose removal makes the command admitted, or the flag that starts an inline interpreter program, else null. */
 export function firstUnadmittedFlag(command, root) {
   if (typeof command !== "string" || command.trim() === "") return null;
   let parsed;
@@ -211,6 +263,9 @@ export function firstUnadmittedFlag(command, root) {
   if (parsed?.parseStatus !== "accepted" || parsed.segments.length !== 1
     || parsed.operators.length !== 0 || parsed.redirects.length !== 0) return null;
   if (isReadOnlyDiagnosticCommand(command, root)) return null;
+  // C71 W14: an inline interpreter program has no single faulty flag to remove; the flag that starts it IS the whole fault, so it is named for its cause (never admitted).
+  const inline = inlineInterpreterFlag(command, root);
+  if (inline !== null) return inline;
   const { executable, argv } = parsed.segments[0];
   const endOfOptions = argv.indexOf("--");
   const limit = endOfOptions === -1 ? argv.length : endOfOptions;
