@@ -1,0 +1,141 @@
+diff --git a/plugins/pipeline-core/hooks/native-goldfish-host.mjs b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+index 81fcd8e7e7c0e662f75c8408cd41af4671a99a36..0155e714f9c9561dff5edd6b7bc3916415415205 100644
+--- a/plugins/pipeline-core/hooks/native-goldfish-host.mjs
++++ b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+@@ -130,6 +130,21 @@ export function codexUnpreparedStartNotice({ root, input } = {}) {
+   } catch { return null; }
+ }
+ 
++/**
++ * C71c (Codex WSL greenfield): the SubagentStart notice when a prepared dispatch WAITED but did not bind, naming per waiting dispatch the fields that differed
++ * (from bindNativeCodexStart's nearMisses), or null when there is none. Never throws.
++ */
++export function codexStartMismatchNotice(nearMisses) {
++  try {
++    if (!Array.isArray(nearMisses) || nearMisses.length === 0) return null;
++    const rows = nearMisses.slice(0, 3).map((miss) => `dispatch ${miss.dispatchId}: ${(miss.mismatches ?? []).slice(0, 4).join("; ")}`);
++    return "Pipeline notice (NGHS-CODEX-START-UNBOUND): a Goldfish dispatch was prepared, but this worker's start did not match it, so its work will not be host-committed. "
++      + `What differed: ${rows.join(" | ")}. `
++      + "The Elephant prepares the dispatch again and calls spawn_agent with exactly the arguments the prepare command prints, in the same session, right after it. "
++      + "If you are such a Goldfish, finish the briefed work, leave your changes uncommitted and return the JSON contract.";
++  } catch { return null; }
++}
++
+ /** AC-164: one short human sentence derived from a bounded failure detail, or "" when there is none. */
+ function describeFailureDetail(detail) {
+   const parts = failureDetailParts(detail);
+@@ -380,7 +395,10 @@ if (isDirectInvocation(import.meta.url)) {
+   catch { result = { status: "recovery-required", code: "NGHF-HOOK-EXCEPTION", commit: result?.commit ?? null }; }
+   // G20-63: a Codex SubagentStart that bound nothing says so to the starting child (additionalContext), not only on the hook's stderr.
+   if (runner === "codex" && input.hook_event_name === "SubagentStart" && result?.code === "NGHS-CODEX-START-UNBOUND") {
+-    const notice = codexUnpreparedStartNotice({ root: process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd(), input });
++    // C71c: a prepared dispatch that did not bind is named with the field that differed, on stderr and to the child, instead of "no prepared dispatch".
++    const mismatch = codexStartMismatchNotice(result?.nearMisses);
++    if (mismatch) process.stderr.write(`${mismatch}\n`);
++    const notice = mismatch ?? codexUnpreparedStartNotice({ root: process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd(), input });
+     if (notice) process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: notice } })}\n`);
+   }
+   // Slice C: a PostToolUse call is the one channel the Elephant reads, so a failed background stop is shown there.
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+index 933d05214325ec39b2dade2e6a19363342ba6eea..eecbf870dbf4655a4b019c494ba3591f31912f1e 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+@@ -624,7 +624,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+   if (runner === "codex" && input.hook_event_name === "SubagentStart") {
+     const bound = bindNativeCodexStart({ commonDir, input });
+     return bound.ok ? { status: "agent-bound", code: bound.code, commit: null, record: null }
+-      : fail(bound.code, "not-finalized");
++      : { ...fail(bound.code, "not-finalized"), ...(Array.isArray(bound.nearMisses) ? { nearMisses: bound.nearMisses } : {}) }; // C71c: which field kept a prepared dispatch from binding
+   }
+ 
+   let pending;
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
+index d90dc84b64e164c4320c8123d7b2acbb5878b9fc..1e735caa93db1723546e3c1fb5380f9d48ddbd4e 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
+@@ -364,22 +364,33 @@ export function bindNativeCodexStart({ commonDir, input, nowEpochMs = Date.now()
+   const expectedModel = typeof input.model === "string" ? input.model : "";
+   const claimedPendingFiles = claimedCodexPendingFiles(commonDir, dir, input.session_id);
+   const candidates = [];
++  // C71c (Codex WSL greenfield): a prepared dispatch that did not bind said nothing about WHICH field differed, so the field run could not tell a missing
++  // hook from a mismatch. Each unclaimed waiting dispatch now names the fields that kept it from binding (never a session id; agent type and model only
++  // when they are short identifiers); the binding rule itself is unchanged.
++  const nearMisses = [];
++  const shown = (value) => (typeof value === "string" && ID.test(value) && value.length <= 64 ? value : typeof value === "string" ? "<unprintable>" : "<absent>");
+   for (const filename of readdirSync(dir)) {
+     if (!filename.startsWith("pending-codex-") || !filename.endsWith(".json")) continue;
+     if (claimedPendingFiles.has(filename)) continue;
+     try {
+       const { value } = readPrivate(commonDir, filename);
+-      if (nativeStateSchema(value.schema) && value.runner === "codex"
+-        && value.sessionId === input.session_id
+-        && (value.binding.adapterVersion === 2 ? value.binding.nativeAgentType === observedAgentType : value.binding.agentType === expectedRole)
+-        && value.binding.model === expectedModel && value.agentId === null
+-        && Number.isSafeInteger(value.createdAtMs) && nowEpochMs >= value.createdAtMs
+-        && nowEpochMs - value.createdAtMs <= codexBindWindowMs(value.toolUseId)) {
+-        candidates.push({ filename, value });
+-      }
++      if (!nativeStateSchema(value.schema) || value.runner !== "codex" || value.agentId !== null) continue;
++      const expectedType = value.binding?.adapterVersion === 2 ? value.binding.nativeAgentType : value.binding?.agentType;
++      const observedType = value.binding?.adapterVersion === 2 ? observedAgentType : expectedRole;
++      const ageMs = Number.isSafeInteger(value.createdAtMs) ? nowEpochMs - value.createdAtMs : null;
++      const windowMs = codexBindWindowMs(value.toolUseId);
++      const mismatches = [
++        ...(value.sessionId === input.session_id ? [] : ["session: the worker started under another parent session than the one that prepared the dispatch"]),
++        ...(expectedType === observedType ? [] : [`agent type: prepared ${shown(expectedType)}, the start reported ${shown(observedType)}`]),
++        ...(value.binding?.model === expectedModel ? [] : [`model: prepared ${shown(value.binding?.model)}, the start reported ${shown(expectedModel)}`]),
++        ...(ageMs !== null && ageMs >= 0 && ageMs <= windowMs ? [] : [`time window: the start came ${ageMs === null ? "at an unknown time" : `${Math.round(ageMs / 1000)} s`} after the prepare, the window is ${Math.round(windowMs / 1000)} s`]),
++      ];
++      if (mismatches.length === 0) candidates.push({ filename, value });
++      else if (nearMisses.length < 3) nearMisses.push({ dispatchId: shown(value.binding?.dispatchId), mismatches });
+     } catch { /* corrupt private evidence is never a match */ }
+   }
+-  if (candidates.length !== 1) return fail(candidates.length === 0 ? "NGHS-CODEX-START-UNBOUND" : "NGHS-CODEX-START-AMBIGUOUS");
++  if (candidates.length === 0) return { ...fail("NGHS-CODEX-START-UNBOUND"), ...(nearMisses.length > 0 ? { nearMisses } : {}) };
++  if (candidates.length !== 1) return fail("NGHS-CODEX-START-AMBIGUOUS");
+   const pending = candidates[0];
+   const association = { schema: "pipeline.native-goldfish-host-agent-binding.v1", runner: "codex",
+     sessionId: input.session_id, agentId: input.agent_id,
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-regression.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-regression.test.mjs
+index 4495d22df651b0206b553d9de9f0ac820a1d2d43..75f2c92ef54f839abb7bb05de98baca260b9517d 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-regression.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-regression.test.mjs
+@@ -8,6 +8,7 @@ import { registerTestCaseCompletion } from "./test-case-completion.mjs";
+ import { bindNativeCodexStart, itemDeliveryUnobservedLine, prepareNativeGoldfishHostState,
+   readNativeCodexPending, readNativeGoldfishPending } from "./native-goldfish-host-state.mjs";
+ import { NATIVE_GOLDFISH_HOST_DIRECTIVE } from "./native-goldfish-host-return.mjs";
++import { codexStartMismatchNotice } from "../hooks/native-goldfish-host.mjs";
+ 
+ function fixture(run) {
+   const root = mkdtempSync(join(tmpdir(), "native-goldfish-host-state-"));
+@@ -64,12 +65,24 @@ const cases = [
+     const wrong = bindNativeCodexStart({ commonDir, input: { hook_event_name: "SubagentStart",
+       session_id: "session-worker", agent_id: "child-wrong", agent_type: "goldfish-implementor", model: binding.model } });
+     assert.equal(wrong.code, "NGHS-CODEX-START-UNBOUND");
+-    assert.equal(bindNativeCodexStart({ commonDir, input: { hook_event_name: "SubagentStart",
+-      session_id: "other-session", agent_id: "child-wrong-session", agent_type: "worker", model: binding.model } }).code,
+-      "NGHS-CODEX-START-UNBOUND");
+-    assert.equal(bindNativeCodexStart({ commonDir, input: { hook_event_name: "SubagentStart",
+-      session_id: "session-worker", agent_id: "child-wrong-model", agent_type: "worker", model: "other-model" } }).code,
+-      "NGHS-CODEX-START-UNBOUND");
++    // C71c: an unbound start names, per waiting dispatch, the field that kept it from binding (never the session id itself).
++    assert.deepEqual(wrong.nearMisses, [{ dispatchId: "TASK-CODEX-WORKER-1", mismatches: ["agent type: prepared worker, the start reported goldfish-implementor"] }]);
++    const otherSession = bindNativeCodexStart({ commonDir, input: { hook_event_name: "SubagentStart",
++      session_id: "other-session", agent_id: "child-wrong-session", agent_type: "worker", model: binding.model } });
++    assert.equal(otherSession.code, "NGHS-CODEX-START-UNBOUND");
++    assert.match(otherSession.nearMisses[0].mismatches[0], /^session: /u);
++    assert.doesNotMatch(JSON.stringify(otherSession.nearMisses), /session-worker|other-session/u, "no session id is shown");
++    const otherModel = bindNativeCodexStart({ commonDir, input: { hook_event_name: "SubagentStart",
++      session_id: "session-worker", agent_id: "child-wrong-model", agent_type: "worker", model: "other-model" } });
++    assert.equal(otherModel.code, "NGHS-CODEX-START-UNBOUND");
++    assert.deepEqual(otherModel.nearMisses[0].mismatches, ["model: prepared gpt-6-luna, the start reported other-model"]);
++    const late = bindNativeCodexStart({ commonDir, nowEpochMs: Date.now() + 24 * 60 * 60 * 1000, input: { hook_event_name: "SubagentStart",
++      session_id: "session-worker", agent_id: "child-late", agent_type: "worker", model: binding.model } });
++    assert.match(late.nearMisses[0].mismatches[0], /^time window: the start came \d+ s after the prepare, the window is \d+ s$/u);
++    const notice = codexStartMismatchNotice(otherModel.nearMisses);
++    assert.match(notice, /a Goldfish dispatch was prepared, but this worker's start did not match it/u);
++    assert.match(notice, /dispatch TASK-CODEX-WORKER-1: model: prepared gpt-6-luna, the start reported other-model/u);
++    assert.equal(codexStartMismatchNotice(undefined), null, "no waiting dispatch keeps the G20-63 unprepared notice");
+     assert.equal(bindNativeCodexStart({ commonDir, input: { hook_event_name: "SubagentStop",
+       session_id: "session-worker", agent_id: "child-malformed", agent_type: "worker", model: binding.model } }).code,
+       "NGHS-CODEX-START-INPUT");

@@ -1,0 +1,52 @@
+diff --git a/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs b/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs
+index 1b1af0a2f86ceef56b8ca285b9a3e11b83a63cb4..a040d7cc879780d8d4d2968107e856a8861b6fb6 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs
+@@ -499,8 +499,10 @@ export function formatHumanApprovalCliResult(result, { humanFacing = process.std
+ // C70-W (X11, AC-264): one plain line after the JSON on the PO's terminal. Only the two outputs whose proof the agent's own wait
+ // (lib/signed-proof-wait.mjs, scripts/proof-wait.mjs) observes carry it; PO-HUMAN-PROOF-READY (the key-directory sign route) has no agent wait and says nothing.
+ const SIGNATURE_RECORDED_LINE = Object.freeze({
+-  en: "Your signature is recorded. The agent sees it on its own; nothing needs to be pasted into the chat.",
+-  de: "Ihre Signatur ist erfasst. Der Agent sieht sie selbst; es muss nichts in den Chat eingefügt werden.",
++  // C72 (PO decision 2026-11-29): the agent's wait observes the proof often but not always, so the line no longer promises that it
++  // will; it names the one fallback that always works. Runner- and platform-neutral: no runner, shell or path is named.
++  en: "Your signature is saved. If the agent does not continue within a few seconds, type \"signed\" in the chat.",
++  de: "Ihre Signatur ist gespeichert. Wenn der Agent nicht innerhalb weniger Sekunden weitermacht, schreiben Sie „signiert“ in den Chat.",
+ });
+ export function signatureRecordedLine(result, { humanFacing = process.stdout.isTTY === true, language = "en" } = {}) {
+   if (!humanFacing || result?.ok !== true || !["PO-HUMAN-SIGN-INTENT-READY", "PO-HUMAN-CRITICAL-AUTHORIZATION-READY"].includes(result.code)) return "";
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.test.mjs b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+index ca54a2fc322ae5479c1e0ae8ab1a4355aaba2329..5feb11f14bccc20811a7f7ebe006eb9a36560d3d 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval.test.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+@@ -8016,21 +8016,23 @@ test("C68-D1 R14: after an expired proof the scratch mirrors of that request are
+ // C70-W (X11, AC-264): the PO terminal says, in one plain line, that nothing needs to be pasted back where the agent's proof wait sees the record.
+ import * as approvalCli from "./po-human-approval.mjs";
+ const nothingToPasteResult = (code, extra = {}) => ({ ok: true, code, intentSha256: "a".repeat(64), paths: { proof: "/repo/scratch/p.json" }, ...extra });
+-test("C70-W1: the sign-intent success output ends with one English line: recorded, the agent sees it, nothing to paste", () => {
++test("C70-W1: the sign-intent success output ends with one English line: saved, and the fallback when the agent does not continue (C72: no promise that the agent sees it)", () => {
+   assert.equal(typeof approvalCli.signatureRecordedLine, "function", "the line builder is exported");
+   const line = approvalCli.signatureRecordedLine(nothingToPasteResult("PO-HUMAN-SIGN-INTENT-READY"), { humanFacing: true, language: "en" });
+-  assert.match(line, /signature is recorded/iu);
+-  assert.match(line, /agent sees it on its own/iu);
+-  assert.match(line, /nothing needs to be pasted into the chat/iu);
++  assert.match(line, /signature is saved/iu);
++  assert.match(line, /if the agent does not continue within a few seconds, type "signed" in the chat/iu);
++  assert.doesNotMatch(line, /sees it on its own|nothing needs to be pasted/iu, "the line never promises that the agent observes the proof");
++  assert.doesNotMatch(line, /claude|codex|antigravity|powershell|wsl|terminal/iu, "runner- and platform-neutral");
+   assert.equal(line.endsWith("\n"), true);
+   assert.equal(line.trimEnd().includes("\n"), false, "exactly one line");
+ });
+ test("C70-W2: the critical authorization (authorize-critical, push approval) success output carries the line, in German when the ceremony language is de", () => {
+   const result = nothingToPasteResult("PO-HUMAN-CRITICAL-AUTHORIZATION-READY", { action: { kind: "push" }, externalPaths: { proof: "/keys/proof-x.json" } });
+-  assert.match(approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "en" }), /nothing needs to be pasted into the chat/iu);
++  assert.match(approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "en" }), /type "signed" in the chat/iu);
+   const de = approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "de" });
+-  assert.match(de, /Signatur/u);
+-  assert.match(de, /nichts in den Chat/u);
++  assert.match(de, /Signatur ist gespeichert/u);
++  assert.match(de, /schreiben Sie „signiert“ in den Chat/u);
++  assert.doesNotMatch(de, /sieht sie selbst/u, "the German line makes no promise either");
+   assert.equal(approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "fr" }), approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "en" }), "an unknown language falls back to English");
+ });
+ test("C70-W3: no line where no agent wait sees the record, nor for a refusal or a non-terminal output", () => {

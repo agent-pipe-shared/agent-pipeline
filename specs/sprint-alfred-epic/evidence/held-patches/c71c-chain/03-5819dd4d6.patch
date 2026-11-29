@@ -1,0 +1,167 @@
+diff --git a/plugins/pipeline-core/lib/critic-evidence-carry.mjs b/plugins/pipeline-core/lib/critic-evidence-carry.mjs
+index f66c4c2d740d67b4ed1a17d0996240283c6b69bc..4ab4621d045846f543a62007f31bc108e21ba4b1 100644
+--- a/plugins/pipeline-core/lib/critic-evidence-carry.mjs
++++ b/plugins/pipeline-core/lib/critic-evidence-carry.mjs
+@@ -268,11 +268,48 @@ function isTriageReceiptAppend(entry, ctx) {
+     && typeof row.reason === "string" && row.reason.trim() !== "" && row.reason.length <= MAX_RECEIPT_REASON);
+ }
+ 
++/**
++ * C71c (Antigravity existing-repository report): the close names the exact line a project's own .gitignore lacks (`/evidence/`, finish-feature C68 D6), and the commit that
++ * adds it lands after the Critic course closed, so it ended the carry and no delta round could be registered any more. Admitted when the root `.gitignore` is added or
++ * modified as a regular, non-executable UTF-8 file that, after the change, holds the `/evidence/` line, and whose ignore rules are otherwise unchanged: with comment and
++ * blank lines and every rule anchored under the root `evidence/` directory (`/evidence/...`, which `/evidence/` supersedes) set aside, the rule lines before and after are
++ * the same sequence. Any other rule added, removed or reordered (a source path, a negation, an unanchored `evidence/`, which would also hide specs/<id>/evidence/) is content.
++ * The line is inlined, not imported (kernel closure, GMWKC01); critic-evidence-carry.test.mjs pins it equal to lib/project-onboarding-v3-c34-1.mjs.
++ */
++export const PROJECT_GITIGNORE_PATH = ".gitignore";
++export const PROJECT_EVIDENCE_IGNORE_LINE = "/evidence/";
++const ROOT_EVIDENCE_RULE = /^\/evidence\/.*$/u;
++
++function ignoreRuleLines(bytes) {
++  const text = bytes.toString("utf8");
++  if (!Buffer.from(text, "utf8").equals(bytes)) return null;
++  return text.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("#"));
++}
++
++export function isProjectEvidenceIgnoreChange(beforeBytes, afterBytes) {
++  try {
++    if (!Buffer.isBuffer(beforeBytes) || !Buffer.isBuffer(afterBytes)) return false;
++    const before = ignoreRuleLines(beforeBytes); const after = ignoreRuleLines(afterBytes);
++    if (before === null || after === null || !after.includes(PROJECT_EVIDENCE_IGNORE_LINE)) return false;
++    const rest = (lines) => lines.filter((line) => !ROOT_EVIDENCE_RULE.test(line));
++    const kept = rest(before); const next = rest(after);
++    return kept.length === next.length && kept.every((line, index) => line === next[index]);
++  } catch { return false; }
++}
++
++function isProjectEvidenceIgnoreEntry(entry, ctx) {
++  if (ctx === null || entry.path !== PROJECT_GITIGNORE_PATH || !["A", "M"].includes(entry.status) || entry.newMode !== "100644" || !REGULAR.has(entry.oldMode)) return false;
++  const before = entry.status === "A" ? Buffer.alloc(0) : blobBytes(ctx.root, ctx.from, entry.path);
++  const after = blobBytes(ctx.root, ctx.to, entry.path);
++  return before !== null && after !== null && isProjectEvidenceIgnoreChange(before, after);
++}
++
+ function offending(entries, featureIds, ctx = null) {
+   return entries.filter((entry) => !["A", "M", "D"].includes(entry.status) || !REGULAR.has(entry.oldMode) || !REGULAR.has(entry.newMode)
+     || (administrationDocumentationClassOf(entry.path, { featureIds }) === null && !isRepositoryModePromotion(entry, ctx)
+       && !isApprovedVerifyReplacementChange(entry, ctx) && !isTriageReceiptAppend(entry, ctx)
+-      && !isPushThreatModelChange(entry, ctx) && !isEvidenceIgnoreAppend(entry, ctx, featureIds) && !isPreparedConsumerVerifyAdapter(entry, ctx))).map((entry) => entry.path);
++      && !isPushThreatModelChange(entry, ctx) && !isEvidenceIgnoreAppend(entry, ctx, featureIds) && !isPreparedConsumerVerifyAdapter(entry, ctx)
++      && !isProjectEvidenceIgnoreEntry(entry, ctx))).map((entry) => entry.path);
+ }
+ 
+ const SPEC_DIR_OF_PATH = /^specs\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\//u;
+diff --git a/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs b/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
+index 76c2d2ae04c4274c3b87b27cc8605ccca005be26..e850fd6cce948a7b2217435cebf2ef74189c4962 100644
+--- a/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
++++ b/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
+@@ -10,7 +10,8 @@ import test from "node:test";
+ 
+ import { ADMINISTRATION_DOCUMENTATION_CLASSES, administrationDocumentationClassOf, isAdministrationDocumentationPath } from "./administration-documentation-paths.mjs";
+ import { createHash } from "node:crypto";
+-import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds, isEvidenceIgnorePath, isGitleaksIgnoreAppend, PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST, PREPARED_CONSUMER_VERIFY_ADAPTER_LOCATION } from "./critic-evidence-carry.mjs";
++import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds, isEvidenceIgnorePath, isGitleaksIgnoreAppend, isProjectEvidenceIgnoreChange, PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST, PREPARED_CONSUMER_VERIFY_ADAPTER_LOCATION, PROJECT_EVIDENCE_IGNORE_LINE, PROJECT_GITIGNORE_PATH } from "./critic-evidence-carry.mjs";
++import { projectEvidenceIgnoreFinding } from "./project-onboarding-v3-c34-1.mjs";
+ import { postReviewCarryAddendumFinding } from "./critic-dispatch-carry-read.mjs";
+ import { CONSUMER_VERIFY_ADAPTER, CONSUMER_VERIFY_ADAPTER_PATH } from "./consumer-verify.mjs";
+ import { DISPATCH_RECORD_SCHEMA } from "./dispatch-record.mjs";
+@@ -511,6 +512,42 @@ test("C48 (V4): a PO-approved verify-replacement commit carries Critic evidence,
+   assert.equal(decide(r, reviewed, tampered).carried, false, "non-verify field edit stays refused");
+ });
+ 
++test("C71c: the .gitignore commit that adds the close's own /evidence/ line carries, also replacing a sub-pattern and a comment; any other ignore change stays content", (t) => {
++  assert.equal(PROJECT_EVIDENCE_IGNORE_LINE, projectEvidenceIgnoreFinding("").line, "the carry admits exactly the line the close asks for");
++  assert.equal(PROJECT_GITIGNORE_PATH, ".gitignore");
++  const bytes = (text) => Buffer.from(text, "utf8");
++  // The field case: the comment reworded, /evidence/dispatch-route-*.json replaced by /evidence/ (CRLF too).
++  const fieldBefore = "node_modules/\n# Agent-Pipeline scratch and dispatch-route files\n/scratch/\n/evidence/dispatch-route-*.json\n";
++  const fieldAfter = "node_modules/\n# Agent-Pipeline scratch and generated evidence files\n/scratch/\n/evidence/\n";
++  assert.equal(isProjectEvidenceIgnoreChange(bytes(fieldBefore), bytes(fieldAfter)), true, "the field commit");
++  assert.equal(isProjectEvidenceIgnoreChange(bytes(fieldBefore.replaceAll("\n", "\r\n")), bytes(fieldAfter.replaceAll("\n", "\r\n"))), true, "CRLF");
++  assert.equal(isProjectEvidenceIgnoreChange(Buffer.alloc(0), bytes("/evidence/\n")), true, "a first .gitignore with only the line");
++  for (const [name, before, after] of [
++    ["the line is missing after", fieldBefore, fieldBefore.replace("/scratch/\n", "/scratch/\n# x\n")],
++    ["a source path is added", fieldBefore, `${fieldAfter}src/\n`],
++    ["a negation is added", fieldBefore, `${fieldAfter}!*.env\n`],
++    ["an unanchored evidence/ also hides specs/<id>/evidence/", fieldBefore, `${fieldAfter}evidence/\n`],
++    ["another rule is removed", fieldBefore, fieldAfter.replace("node_modules/\n", "")],
++    ["rules are reordered", fieldBefore, "/scratch/\nnode_modules/\n/evidence/\n"],
++  ]) assert.equal(isProjectEvidenceIgnoreChange(bytes(before), bytes(after)), false, name);
++  assert.equal(isProjectEvidenceIgnoreChange(bytes(fieldBefore), Buffer.concat([bytes(fieldAfter), Buffer.from([0xff, 0x0a])])), false, "bytes that are not UTF-8");
++  assert.equal(isProjectEvidenceIgnoreChange(fieldBefore, bytes(fieldAfter)), false, "a string is not bytes");
++
++  const r = repo(t);
++  r.write("src/game.cpp", "int main() { return 0; }\n");
++  r.write(".gitignore", fieldBefore);
++  const reviewed = r.commit("reviewed feature source");
++  r.write(".gitignore", fieldAfter);
++  const ignoreCommit = r.commit("chore: ignore the generated evidence directory");
++  assert.equal(administrationDocumentationOnlyCommit(r.root, ignoreCommit), true, "the ignore commit is administration only");
++  const decision = decide(r, reviewed, ignoreCommit);
++  assert.equal(decision.carried, true, JSON.stringify(decision.offendingPaths));
++  r.write(".gitignore", `${fieldAfter}src/generated/\n`);
++  const widened = r.commit("ignore more");
++  assert.equal(administrationDocumentationOnlyCommit(r.root, widened), false);
++  assert.deepEqual(decide(r, ignoreCommit, widened).offendingPaths, [".gitignore"], "any other ignore change is content");
++});
++
+ // C67C-S3 (AC-108; PRD and Spec unchanged): the close-attempt commit of a consumer project (verify-evidence-producer.mjs needs a clean worktree) holds the
+ // committed dispatch records, the pipeline state and the adapter `--prepare` wrote. The first two are record-only paths and carry; the adapter is content
+ // unless its bytes are exactly the producer's own output (CONSUMER_VERIFY_ADAPTER).
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index d01ded978abe076e727e9621c759e7cb2e04f345..cabea740128b19c010081d716106d7dfddc17b0a 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -865,7 +865,9 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+     if (failedWithTransientWindowsOpen(verify)) { stages.push("verify-candidate-frozen-rerun"); verify = runner(process.execPath, frozenArgv); } // C68 D6 (A20): one bounded rerun, recorded
+     if (verify?.status !== 0) return stopResult("verify-candidate-frozen", "ONESHOT-VERIFY-RED", failedText(verify), `fix what the Verify output names and commit the fix (the freeze renews), then rerun the identical command: ${rerun(id)}`, { resumeLifecycleId: id, next: rerun(id) });
+     stages.push("security-scan");
+-    const scan = runner(process.execPath, [SECURITY_SCAN, "--root", root]);
++    // C71c (Antigravity existing-repository report): the subject is the frozen HEAD, so the scan reads its committed bytes. In the shared tree the
++    // evidence/verify-candidate.json written one step earlier stopped the close as an untracked path wherever the project's .gitignore had no /evidence/.
++    const scan = runner(process.execPath, [SECURITY_SCAN, "--root", root, "--scan-mode", "snapshot"]);
+     if (scan?.status !== 0) return stopResult("security-scan", "ONESHOT-SECURITY-BLOCKING", failedText(scan), `the frozen candidate has a blocking finding: fix it and commit, or put it on the scanner's own ignore route with a reason (see the close-feature skill), then rerun the identical command: ${rerun(id)}; the scan is node ${SECURITY_SCAN} --root ${root}`, { resumeLifecycleId: id, next: rerun(id) });
+     const final = step("final-verify-green", () => {
+       const head = rawGit(["rev-parse", "HEAD"]); const tree = rawGit(["rev-parse", "HEAD^{tree}"]);
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 6064409dd775f2b605022fdb0e5e036661dbf183..5fc767aef57cc1f42de127634c1cfcdfdb6005fd 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -288,7 +288,7 @@ function oneShotFixture({ continuity = false, resultBound = true, verifyRed = fa
+   // C33-ACC-S1 (ADR-0106 stage 1): every acceptance case runs on the chat path, so the fixture COMMITS `gates.human_approval: chat` (what the committed-bytes reader needs to return chat); `acceptanceMode: null` commits no pipeline.user.yaml at all
+   // (the reader's fail-closed default, signature), for the cases that write their own pipeline.user.yaml and for the cases of the signature route.
+   // C30D-G1: `bootstrap` names what the Result bootstrap stand-ins answer (a refused plan by default, so the cases written before the close ran the bootstrap itself keep their stop); `ownerRoute` gives the repository a session-authority catalogue.
+-  const independenceChecks = []; const gateChangeChecks = []; const ownerRouteCalls = []; let retired = false; let bootstrapped = false;
++  const independenceChecks = []; const gateChangeChecks = []; const ownerRouteCalls = []; const scanArgvs = []; let retired = false; let bootstrapped = false;
+   const root = realpathSync(mkdtempSync(join(tmpdir(), "one-shot-close-")));
+   const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
+   git("init", "-q"); git("config", "user.name", "Fixture"); git("config", "user.email", "fixture@example.invalid");
+@@ -342,7 +342,7 @@ function oneShotFixture({ continuity = false, resultBound = true, verifyRed = fa
+       if (argv.includes("--critic-packet-id")) { mkdirSync(join(root, ".git/agent-pipeline/critic-verify-lifecycle"), { recursive: true }); writeFileSync(join(root, `.git/agent-pipeline/critic-verify-lifecycle/${lifecycleId}.json`), JSON.stringify({ critic: { packetId: flag(argv, "--critic-packet-id") } })); }
+       return json({ status: "passed" });
+     }
+-    if (script === "security-scan.mjs") { mkdirSync(join(root, "evidence"), { recursive: true }); writeFileSync(join(root, "evidence/security-latest.v2.verdict.json"), "{\"verdict\":{\"blocking\":false}}\n"); return { status: securityBlocking ? 1 : 0, stdout: "scan", stderr: "" }; }
++    if (script === "security-scan.mjs") { scanArgvs.push(argv.slice(1)); mkdirSync(join(root, "evidence"), { recursive: true }); writeFileSync(join(root, "evidence/security-latest.v2.verdict.json"), "{\"verdict\":{\"blocking\":false}}\n"); return { status: securityBlocking ? 1 : 0, stdout: "scan", stderr: "" }; }
+     if (script === "register-feature-package.mjs") return json({ status: "registered" });
+     // C30D-G1: stand-ins for the Result bootstrap the close now runs itself, and for the commit that owns its outputs (it moves HEAD, as the real one does).
+     if (script === "commit-pipeline-owned.mjs") {
+@@ -392,7 +392,7 @@ function oneShotFixture({ continuity = false, resultBound = true, verifyRed = fa
+     }
+     throw new Error(`unexpected ${script} ${sub}`);
+   };
+-  return { root, git, calls, ownerRouteCalls, independenceChecks, gateChangeChecks, runner, resultSha, packetId, lifecycleId, setPhase: (value) => { phase = value; }, addendaCommitted: () => { addendaPending = false; }, input: { rootDir: root, by: "PO", architectureImpact: "no-architecture-impact", criticPacketId: packetId, ...(acceptance ? { humanAcceptance: "yes, I accept" } : {}) } }; // C28 (QG-04, restated in place): the acceptance is recorded only for the one fixed yes form, so the default answer is exactly that form.
++  return { root, git, calls, scanArgvs, ownerRouteCalls, independenceChecks, gateChangeChecks, runner, resultSha, packetId, lifecycleId, setPhase: (value) => { phase = value; }, addendaCommitted: () => { addendaPending = false; }, input: { rootDir: root, by: "PO", architectureImpact: "no-architecture-impact", criticPacketId: packetId, ...(acceptance ? { humanAcceptance: "yes, I accept" } : {}) } }; // C28 (QG-04, restated in place): the acceptance is recorded only for the one fixed yes form, so the default answer is exactly that form.
+ }
+ const forbidden = (calls) => calls.filter((call) => /approve-push|authorize|sign|push|release/u.test(call));
+ 
+@@ -1243,6 +1243,9 @@ test("P3: after the commit the next call continues to closed-local; an uncommitt
+     const done = oneShotClose({ ...f.input, resumeLifecycleId: "lc-1" }, { runCommand: f.runner });
+     assert.equal(done.status, "closed-local", JSON.stringify(done).slice(0, 400));
+     assert.deepEqual(f.calls.slice(f.calls.indexOf("close-coordinator inspect", 1)), ["close-coordinator inspect", "close-coordinator plan-transition", "close-coordinator apply-transition", "verify-evidence-producer.mjs", "security-scan.mjs", "close-coordinator plan-transition", "close-coordinator apply-transition", "close-coordinator drive", "close-coordinator plan-transition", "close-coordinator apply-transition"]);
++    // C71c (Antigravity existing-repository report): the frozen-candidate scan reads HEAD's committed bytes, so the evidence/verify-candidate.json the step
++    // before it just wrote cannot stop the close as an untracked path in a project whose .gitignore has no /evidence/ yet.
++    assert.deepEqual(f.scanArgvs.at(-1).slice(-2), ["--scan-mode", "snapshot"]);
+     assert.deepEqual(forbidden(f.calls), []);
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });

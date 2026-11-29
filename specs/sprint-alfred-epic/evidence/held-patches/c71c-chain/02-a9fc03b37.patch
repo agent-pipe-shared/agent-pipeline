@@ -1,0 +1,219 @@
+diff --git a/plugins/pipeline-core/lib/architecture-design.mjs b/plugins/pipeline-core/lib/architecture-design.mjs
+index 0de2e7ab9308780027321878c0f7fb71f41b222d..e38b0a6ba284f50313f4363af75fa7d6bc159b54 100644
+--- a/plugins/pipeline-core/lib/architecture-design.mjs
++++ b/plugins/pipeline-core/lib/architecture-design.mjs
+@@ -186,7 +186,9 @@ export function parseArchitectureDesign(prd) {
+     && ["schema", "repositoryKind", "disposition", "modules", "implementationSurface", "fitnessModel"]
+       .every(key => Object.hasOwn(input, key))
+     && Object.keys(input).every(key => ["schema", "repositoryKind", "disposition", "modules", "implementationSurface", "fitnessModel", "baseline"].includes(key))
+-    && input.schema === ARCHITECTURE_DESIGN_SCHEMA && input.repositoryKind === "greenfield", "ARCHITECTURE-DESIGN-PACKAGE-INVALID");
++    && input.schema === ARCHITECTURE_DESIGN_SCHEMA, "ARCHITECTURE-DESIGN-PACKAGE-INVALID");
++  // C72 (Antigravity existing-repository report): the one accepted value is named, so the refusal says which field to correct (it was a bare code after the signature).
++  requireField(input.repositoryKind === "greenfield", "ARCHITECTURE-DESIGN-PACKAGE-INVALID", "repositoryKind", "\"greenfield\" (the design package schema accepts no other value, also for a later epic in an adopted repository)", input.repositoryKind);
+   requireValue(exact(input.disposition, ["decision", "scope", "rationale"])
+     && input.disposition.decision === "approved-scoped" && input.disposition.rationale?.trim()
+     && Array.isArray(input.disposition.scope) && input.disposition.scope.length > 0,
+@@ -239,7 +241,8 @@ export function parseArchitectureDesign(prd) {
+       "a path owned by exactly one declared module (a module's ownedPaths must cover it)", path);
+   });
+   const model = input.fitnessModel;
+-  requireValue(model?.schema === "pipeline.fitness-model.v1" && model.profileId?.trim() && model.revision === 1
++  requireField(model?.revision === 1, "ARCHITECTURE-DESIGN-FITNESS-MISMATCH", "fitnessModel.revision", "1 (the fitness model schema accepts no other revision)", model?.revision === undefined ? undefined : String(model.revision));
++  requireValue(model?.schema === "pipeline.fitness-model.v1" && model.profileId?.trim()
+     && Array.isArray(model.allowedBoundaryCrossings) && model.antiFragmentationPolicy
+     && (model.modules === undefined || Array.isArray(model.modules)), "ARCHITECTURE-DESIGN-FITNESS-MISMATCH");
+   const budgets = model.sizeBudgets;
+diff --git a/plugins/pipeline-core/lib/module-dispatch-scope.mjs b/plugins/pipeline-core/lib/module-dispatch-scope.mjs
+index 322adf1fc3bbdae7711979ab0e9b65a2833561aa..9d137672454cc51615eae6d2be5fa588acd093ba 100644
+--- a/plugins/pipeline-core/lib/module-dispatch-scope.mjs
++++ b/plugins/pipeline-core/lib/module-dispatch-scope.mjs
+@@ -55,7 +55,7 @@ export function readPrdModules(root, prd) {
+   } catch { return refuse("DBG-MODULE-PLAN-UNREADABLE", `${prd} could not be read; repair: name the PRD that holds the approved architecture design`); }
+   try { return { ok: true, modules: parseArchitectureDesign(text).modules }; }
+   catch (error) {
+-    return { ok: false, schema: MODULE_DISPATCH_SCOPE_SCHEMA, code: architectureDesignFailureCode(error), message: "the architecture design of the PRD is not valid; the module cut needs the approved design package", ...(typeof error?.field === "string" ? { field: error.field } : {}) };
++    return { ok: false, schema: MODULE_DISPATCH_SCOPE_SCHEMA, code: architectureDesignFailureCode(error), message: "the architecture design of the PRD is not valid; the module cut needs the approved design package", ...(typeof error?.field === "string" ? { field: error.field } : {}), ...(typeof error?.expected === "string" ? { expected: error.expected } : {}), ...(error?.rejectedValue !== undefined ? { rejectedValue: error.rejectedValue } : {}) };
+   }
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
+index 781985d4f2f4274ff6eebf2b30835d096b9d2a59..efe5f2ca81af3b2f2ef85f4cc55e11e85fa44e07 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
+@@ -722,25 +722,7 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
+   const extensions = new Set(sourceExtensions);
+   const { sources, violations: observed, usage, edges, reaches, rows, excluded, excludedSources, sharedGlobals } = observe(root, bundle.modules, policy, listed, readFile, extensions, keepUnowned);
+ 
+-  const accepted = new Map(policy.exceptions.map((entry) => [exceptionKey(entry.rule, entry.path, entry.target ?? null), entry]));
+-  const used = new Set();
+-  const violations = [];
+-  let excepted = 0;
+-  for (const violation of observed) {
+-    const key = exceptionKey(violation.rule, violation.file, violation.rule === "forbidden-dependency" ? violation.target : null);
+-    const entry = accepted.get(key);
+-    if (entry && (violation.rule !== "over-line-bound" || violation.lines <= entry.maxLines)) {
+-      used.add(key);
+-      excepted += 1;
+-      continue;
+-    }
+-    if (entry) {
+-      used.add(key);
+-      violations.push({ ...violation, detail: `${violation.detail}, and past its accepted ${entry.maxLines} lines in ${BOUNDARY_POLICY_PATH}; split it rather than raise the ratchet` });
+-      continue;
+-    }
+-    violations.push({ ...violation, detail: `${violation.detail}; fix it, or accept it in ${BOUNDARY_POLICY_PATH} exceptions with a reason` });
+-  }
++  const { violations, excepted, used } = applyAcceptedExceptions(observed, policy);
+   // C68-D10 step B (AC-239): the per-module ratchet over the contract-bypass report below. A project that recorded no baseline is not checked; growth, or a baseline edited by hand, is a finding on the baseline file
+   // and no policy exception covers it (a ratchet lowers by the record route, it is never excepted).
+   const bypassBaseline = readContractBypassBaseline(root);
+@@ -775,13 +757,36 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
+   };
+ }
+ 
++// C72 (Antigravity existing-repository report): the accepted exceptions of the boundary policy, applied by the check AND by the present-plan preview, so
++// both give one verdict over one tree. An accepted over-line-bound entry passes only within its maxLines; past it, and every violation with no entry, stays a finding.
++function applyAcceptedExceptions(observed, policy) {
++  const accepted = new Map(policy.exceptions.map((entry) => [exceptionKey(entry.rule, entry.path, entry.target ?? null), entry]));
++  const used = new Set();
++  const violations = [];
++  let excepted = 0;
++  for (const violation of observed) {
++    const key = exceptionKey(violation.rule, violation.file, violation.rule === "forbidden-dependency" ? violation.target : null);
++    const entry = accepted.get(key);
++    if (entry && (violation.rule !== "over-line-bound" || violation.lines <= entry.maxLines)) { used.add(key); excepted += 1; continue; }
++    if (entry) {
++      used.add(key);
++      violations.push({ ...violation, detail: `${violation.detail}, and past its accepted ${entry.maxLines} lines in ${BOUNDARY_POLICY_PATH}; split it rather than raise the ratchet` });
++      continue;
++    }
++    violations.push({ ...violation, detail: `${violation.detail}; fix it, or accept it in ${BOUNDARY_POLICY_PATH} exceptions with a reason` });
++  }
++  return { violations, excepted, used };
++}
++
+ export const BOUNDARY_PREVIEW_SCHEMA = "pipeline.architecture-boundary-preview.v1";
+ 
+ /**
+  * C28 (Windows greenfield run, backlog: 2026-11-11-no-read-only-preview-of-the-architecture-check-before-the-design-signature): the tracked tree checked against the PROPOSED
+  * architecture design of a PRD, before the PO signs it. The real check reads the map, which exists only after the signature, so a session had to rebuild the guard's rule by hand to
+  * know whether a design change would be enough, and every wrong guess cost a signature round. This uses the very same observation (`observe`: ownership, forbidden dependency, line bound)
+- * with the modules of the PRD's design block, writes nothing and needs no signature. It is a preview, never an approval; an accepted-exceptions policy is not applied (the raw findings show).
++ * with the modules of the PRD's design block, writes nothing and needs no signature. It is a preview, never an approval. C72: the accepted exceptions of the policy apply exactly as in
++ * the check (an accepted, unchanged ratchet entry blocked present-plan forever in an adopted repository: no draft may shrink a rolled-out migration); `counts.observed` keeps the raw number.
++ * A design block that is present but invalid is reported with its field (`design-invalid`), so present-plan refuses it before the signature instead of materialize after it.
+  * `deps.readPrdModules(root, prd)`, `deps.readPolicy`, `deps.listFiles` and `deps.readFile` are injectable for tests.
+  */
+ export function previewArchitectureBoundaries({ rootDir = process.cwd(), prd, sourceExtensions = DEFAULT_SOURCE_EXTENSIONS } = {}, deps = {}) {
+@@ -789,7 +794,9 @@ export function previewArchitectureBoundaries({ rootDir = process.cwd(), prd, so
+   const base = { schema: BOUNDARY_PREVIEW_SCHEMA, rules: BOUNDARY_RULES, coverage: BOUNDARY_COVERAGE, scope: "preview against the PROPOSED architecture design of the PRD: not an approval, nothing is written, no signature is needed", prd: typeof prd === "string" ? prd : null };
+   const design = (deps.readPrdModules ?? readPrdModules)(root, prd);
+   if (design?.ok !== true || !Array.isArray(design.modules)) {
+-    return { ...base, status: "design-unavailable", code: design?.code ?? "PREVIEW-DESIGN-UNAVAILABLE", message: design?.message ?? "the PRD holds no readable architecture design block", violations: [] };
++    const invalid = typeof design?.code === "string" && design.code.startsWith("ARCHITECTURE-DESIGN-") && design.code !== "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED";
++    const named = invalid ? { ...(design.field ? { field: design.field } : {}), ...(design.expected ? { expected: design.expected } : {}), ...(design.rejectedValue !== undefined ? { rejectedValue: design.rejectedValue } : {}) } : {};
++    return { ...base, status: invalid ? "design-invalid" : "design-unavailable", code: design?.code ?? "PREVIEW-DESIGN-UNAVAILABLE", message: design?.message ?? "the PRD holds no readable architecture design block", ...named, violations: [] };
+   }
+   const policyRead = (deps.readPolicy ?? readBoundaryPolicy)(root);
+   if (!policyRead.ok) return { ...base, status: "policy-invalid", errors: policyRead.errors, violations: [] };
+@@ -797,8 +804,10 @@ export function previewArchitectureBoundaries({ rootDir = process.cwd(), prd, so
+   const listed = (deps.listFiles ?? trackedFiles)(root);
+   if (listed === null) return { ...base, status: "unavailable", reason: "git ls-files failed; the preview needs a Git work tree", violations: [] };
+   const readFile = deps.readFile ?? ((abs) => readFileSync(abs, "utf8"));
+-  const { sources, violations } = observe(root, design.modules, policy, listed, readFile, new Set(sourceExtensions));
+-  return { ...base, status: violations.length ? "findings" : "pass", counts: { sourceFiles: sources.length, modules: design.modules.length, violations: violations.length }, violations };
++  const keepUnowned = new Set(policy.exceptions.filter((entry) => entry.rule === "unowned-path").map((entry) => entry.path));
++  const { sources, violations: observed } = observe(root, design.modules, policy, listed, readFile, new Set(sourceExtensions), keepUnowned);
++  const { violations, excepted } = applyAcceptedExceptions(observed, policy);
++  return { ...base, status: violations.length ? "findings" : "pass", counts: { sourceFiles: sources.length, modules: design.modules.length, violations: violations.length, excepted, observed: observed.length }, violations };
+ }
+ 
+ // G20-36 (AC-108): what the Verify path measures on top of the check -- the real cross-module imports and the size of every
+@@ -876,7 +885,7 @@ function sharedGlobalLines(result, indent) {
+ 
+ export function exitCodeForBoundaryCheck(result) {
+   if (result.status === "pass" || result.status === "not-applicable" || result.status === "unverified") return 0;
+-  if (result.status === "unavailable" || result.status === "design-unavailable") return 2;
++  if (result.status === "unavailable" || result.status === "design-unavailable" || result.status === "design-invalid") return 2;
+   return 1;
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+index 656b22b3582a98e6e50fe01385b9967f026b4124..dfe5dfff9500af8c2dd17ccba4a509c8443b32fc 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+@@ -318,6 +318,57 @@ test("ABC16 the preview reads the proposed modules from a real PRD design block
+   assert.match(cli.stdout, /\[forbidden-dependency\] module api imports src\/core\/index\.mjs of module core/u);
+ });
+ 
++test("ABC16B the preview applies the accepted exceptions of the policy like the check: within its ratchet a pass, past it and any new violation a finding (C72 adopted-repository deadlock)", () => {
++  const root = fixture({ map: false, files: {
++    "src/app/main.mjs": 'import { x } from "../lib/x.mjs";\n',
++    "src/app/migration.mjs": "export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 5;\n",
++    "src/lib/x.mjs": "export const x = 1;\n",
++  } });
++  const modules = (allowed) => ({ ok: true, modules: [{ id: "app", ownedPaths: ["src/app/**"], allowedDependencies: allowed }, { id: "lib", ownedPaths: ["src/lib/**"], allowedDependencies: [] }] });
++  const policy = (maxLines) => () => ({ ok: true, policy: { lineBound: 3, excludedPaths: [], source: BOUNDARY_POLICY_PATH, exceptions: [{ rule: "over-line-bound", path: "src/app/migration.mjs", maxLines, reason: "a rolled-out migration is never split" }] } });
++  const accepted = previewArchitectureBoundaries({ rootDir: root, prd: "specs/f/prd.md" }, { readPrdModules: () => modules(["lib"]), readPolicy: policy(5) });
++  assert.equal(accepted.status, "pass", JSON.stringify(accepted.violations));
++  assert.equal(accepted.counts.excepted, 1);
++  assert.equal(accepted.counts.observed, 1, "the raw finding is still counted");
++  const pastRatchet = previewArchitectureBoundaries({ rootDir: root, prd: "specs/f/prd.md" }, { readPrdModules: () => modules(["lib"]), readPolicy: policy(4) });
++  assert.equal(pastRatchet.status, "findings");
++  assert.deepEqual(rules(pastRatchet), [["over-line-bound", "src/app/migration.mjs", null]]);
++  assert.match(pastRatchet.violations[0].detail, /past its accepted 4 lines/u);
++  const newDependency = previewArchitectureBoundaries({ rootDir: root, prd: "specs/f/prd.md" }, { readPrdModules: () => modules([]), readPolicy: policy(5) });
++  assert.equal(newDependency.status, "findings");
++  assert.deepEqual(rules(newDependency), [["forbidden-dependency", "src/app/main.mjs", "src/lib/x.mjs"]], "a violation with no accepted entry still refuses");
++});
++
++test("ABC16C a design block that is present but invalid is design-invalid with its field before any signature, never a silent design-unavailable (C72)", () => {
++  const root = fixture({ map: false, files: { "src/app/main.mjs": "export {};\n" } });
++  const invalid = previewArchitectureBoundaries({ rootDir: root, prd: "specs/f/prd.md" }, { readPrdModules: () => ({ ok: false, code: "ARCHITECTURE-DESIGN-PACKAGE-INVALID", message: "not valid", field: "repositoryKind", expected: "\"greenfield\"", rejectedValue: "existing" }) });
++  assert.equal(invalid.status, "design-invalid");
++  assert.equal(invalid.field, "repositoryKind");
++  assert.equal(invalid.rejectedValue, "existing");
++  assert.equal(exitCodeForBoundaryCheck(invalid), 2);
++  const absent = previewArchitectureBoundaries({ rootDir: root, prd: "specs/f/prd.md" }, { readPrdModules: () => ({ ok: false, code: "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED", message: "no block" }) });
++  assert.equal(absent.status, "design-unavailable", "a PRD with no design block stays undecided, as before");
++});
++
++test("ABC16D a real PRD design block with repositoryKind existing or fitnessModel.revision 2 names that field in the preview (C72)", () => {
++  const module = (id) => ({ id, responsibility: `the ${id} module`, nonResponsibilities: [], ownedPaths: [`src/${id}/**`], publicContracts: [`src/${id}/index.mjs`], allowedDependencies: [], authorityEffects: [], verificationEntryPoints: [`tests/${id}.test.mjs`], adrReferences: [] });
++  const prd = (repositoryKind, revision) => `# PRD\n\n\`\`\`pipeline-architecture-design\n${JSON.stringify({
++    schema: "pipeline.architecture-design.v1", repositoryKind,
++    disposition: { decision: "approved-scoped", scope: ["specs/", "src/"], rationale: "fixture" },
++    modules: [module("core")], implementationSurface: ["src/core/index.mjs"],
++    fitnessModel: { schema: "pipeline.fitness-model.v1", profileId: "fixture", revision, allowedBoundaryCrossings: [], antiFragmentationPolicy: { minimumModuleFiles: 1 } },
++  }, null, 2)}\n\`\`\`\n`;
++  const root = fixture({ map: false, files: { "src/core/index.mjs": "export {};\n", "specs/existing.md": prd("existing", 1), "specs/revision.md": prd("greenfield", 2) } });
++  const kind = previewArchitectureBoundaries({ rootDir: root, prd: "specs/existing.md" });
++  assert.equal(kind.status, "design-invalid", JSON.stringify(kind));
++  assert.equal(kind.field, "repositoryKind");
++  assert.equal(kind.rejectedValue, "existing");
++  const revision = previewArchitectureBoundaries({ rootDir: root, prd: "specs/revision.md" });
++  assert.equal(revision.status, "design-invalid", JSON.stringify(revision));
++  assert.equal(revision.field, "fitnessModel.revision");
++  assert.equal(revision.rejectedValue, "2");
++});
++
+ test("ABC15 the preview names a PRD it cannot read as a typed refusal, never a pass, and --preview-prd excludes --write-policy", () => {
+   const root = fixture({ map: false, files: { "src/app/main.mjs": "export {};\n" } });
+   const missing = previewArchitectureBoundaries({ rootDir: root, prd: "specs/none/prd.md" });
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
+index 09f599a57876af17b8fc0425c25009a6dc768d6b..ed71b27172dadd8415abe6b90dd867facbab12c2 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
+@@ -826,6 +826,12 @@ export function handleStateVerb_8(sCtx) {
+           console.error(`Error: present-plan refused (ARCHITECTURE-BOUNDARY-PREVIEW-REFUSED): the tracked tree violates the proposed architecture design of ${submitted.planPath} (${preview.status}${preview.counts ? `, ${preview.counts.violations} violations` : ""}). ${[...shown, ...(preview.errors ?? [])].join("; ")}. Correct the design block of the PRD (or the code) and run again; the full list: node ${fileURLToPath(new URL("./architecture-boundary-check.mjs", import.meta.url))} --root . --preview-prd ${submitted.planPath}`);
+           return 2;
+         }
++        // C72 (Antigravity existing-repository report): a design block that is present but invalid failed only at materialize-architecture, AFTER the PO signed (a reopen-design and a
++        // second signature). It is refused here, before the request exists, with the field the parser names.
++        if (preview?.status === "design-invalid") {
++          console.error(`Error: present-plan refused (ARCHITECTURE-DESIGN-INVALID-BEFORE-SIGNATURE): the architecture design block of ${submitted.planPath} is not valid (${preview.code}${preview.field ? `, field ${preview.field}` : ""}${preview.rejectedValue !== undefined ? `, value ${preview.rejectedValue}` : ""}${preview.expected ? `; expected ${preview.expected}` : ""}). Correct the block in the PRD, run submit-plan again, then present-plan.`);
++          return 2;
++        }
+         // The entry gate: every condition the signature will later meet, all at once, before a request exists (PO 2026-11-08: no reopen-design in the happy path).
+         const presentHandoffVerdict = (deps.inspectPlanDeliveryHandoff ?? inspectPlanDeliveryHandoff)({ rootDir: dir, specPath: submitted.specPath, expectedSpecSha256: submitted.specSha256 });
+         const presentHandoff = planHandoffRefusal("present-plan", presentHandoffVerdict);

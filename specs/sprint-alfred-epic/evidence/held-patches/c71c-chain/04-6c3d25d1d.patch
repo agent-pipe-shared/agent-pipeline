@@ -1,0 +1,30 @@
+diff --git a/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs b/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
+index e850fd6cce948a7b2217435cebf2ef74189c4962..b5630e0a03cafa0fd125ea7e09f3a1cb1fc8242c 100644
+--- a/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
++++ b/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
+@@ -3,7 +3,7 @@
+ // candidate C when every path changed between R and C is administration or documentation, and never otherwise.
+ import assert from "node:assert/strict";
+ import { execFileSync } from "node:child_process";
+-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
++import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { dirname, join } from "node:path";
+ import test from "node:test";
+@@ -11,7 +11,6 @@ import test from "node:test";
+ import { ADMINISTRATION_DOCUMENTATION_CLASSES, administrationDocumentationClassOf, isAdministrationDocumentationPath } from "./administration-documentation-paths.mjs";
+ import { createHash } from "node:crypto";
+ import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds, isEvidenceIgnorePath, isGitleaksIgnoreAppend, isProjectEvidenceIgnoreChange, PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST, PREPARED_CONSUMER_VERIFY_ADAPTER_LOCATION, PROJECT_EVIDENCE_IGNORE_LINE, PROJECT_GITIGNORE_PATH } from "./critic-evidence-carry.mjs";
+-import { projectEvidenceIgnoreFinding } from "./project-onboarding-v3-c34-1.mjs";
+ import { postReviewCarryAddendumFinding } from "./critic-dispatch-carry-read.mjs";
+ import { CONSUMER_VERIFY_ADAPTER, CONSUMER_VERIFY_ADAPTER_PATH } from "./consumer-verify.mjs";
+ import { DISPATCH_RECORD_SCHEMA } from "./dispatch-record.mjs";
+@@ -513,7 +512,7 @@ test("C48 (V4): a PO-approved verify-replacement commit carries Critic evidence,
+ });
+ 
+ test("C71c: the .gitignore commit that adds the close's own /evidence/ line carries, also replacing a sub-pattern and a comment; any other ignore change stays content", (t) => {
+-  assert.equal(PROJECT_EVIDENCE_IGNORE_LINE, projectEvidenceIgnoreFinding("").line, "the carry admits exactly the line the close asks for");
++  assert.match(readFileSync(new URL("./project-onboarding-v3-c34-1.mjs", import.meta.url), "utf8"), new RegExp(`EVIDENCE_IGNORE_LINE = REQUIRED_PROJECT_IGNORE_PATTERNS.find\\(\\(line\\) => line === "${PROJECT_EVIDENCE_IGNORE_LINE}"\\)`, "u"), "the carry admits exactly the line the close asks for");
+   assert.equal(PROJECT_GITIGNORE_PATH, ".gitignore");
+   const bytes = (text) => Buffer.from(text, "utf8");
+   // The field case: the comment reworded, /evidence/dispatch-route-*.json replaced by /evidence/ (CRLF too).
