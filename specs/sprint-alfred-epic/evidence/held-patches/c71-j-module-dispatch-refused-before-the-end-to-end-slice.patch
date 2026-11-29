@@ -1,0 +1,300 @@
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+index 429e24506..38cd05bbf 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+@@ -1,11 +1,11 @@
+ #!/usr/bin/env node
+ // SPDX-License-Identifier: SUL-1.0
+ 
+-import { existsSync, lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
++import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+ import { dirname, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { renderPointerPrompt } from "../lib/briefing-file-reference.mjs";
+-import { ANTIGRAVITY_NATIVE_MODELS, BRIEFING_BUILD_SCHEMA, BriefingPackageRefusal, BriefingRefusal, COMMAND_CHECK_PREFIX, DISPATCH_REFUSAL_SCHEMA, DOCUMENT_CHECK_PREFIX, USAGE, assertPackagePathsExist, budgetDecision, cliArguments, cliHelp, defaultIntegratedSliceIds, defaultRegistryLock, deliversModuleSlice, directInvocation, inspectSpecJourneys, listDirectoryFiles, moduleDispatchScope, observeCurrentPlanApprovalForCalibration, collectBriefingPackageProblems, estimateFloor, packageAdvisories, parseBindingArgv, readPrdModules, readRepoFile, refuse, renderGoldfishBriefing, resolveBriefingCalibration, resolveBriefingLineBound, scopesOverlap, skeletonToolBudget, staleApprovalRepair, validRepoPath, validateBriefingPackage } from "./dispatch-briefing-support-1.mjs";
++import { ANTIGRAVITY_NATIVE_MODELS, BRIEFING_BUILD_SCHEMA, BriefingPackageRefusal, BriefingRefusal, COMMAND_CHECK_PREFIX, DISPATCH_REFUSAL_SCHEMA, DOCUMENT_CHECK_PREFIX, USAGE, assertPackagePathsExist, budgetDecision, cliArguments, cliHelp, defaultIntegratedSliceIds, defaultQueueRows, defaultRegistryLock, resolveProjectAuthorityPaths, deliversModuleSlice, directInvocation, inspectSpecJourneys, listDirectoryFiles, moduleDispatchScope, observeCurrentPlanApprovalForCalibration, collectBriefingPackageProblems, estimateFloor, packageAdvisories, parseBindingArgv, readPrdModules, readRepoFile, refuse, renderGoldfishBriefing, resolveBriefingCalibration, resolveBriefingLineBound, scopesOverlap, skeletonToolBudget, staleApprovalRepair, validRepoPath, validateBriefingPackage } from "./dispatch-briefing-support-1.mjs";
+ import { generateDispatchBinding } from "./dispatch-briefing-support-2.mjs";
+ 
+ export { BriefingRefusal, DISPATCH_BINDING_SCHEMA, DISPATCH_REFUSAL_SCHEMA, budgetEnforcementFor, defaultStartedOwners, parseBindingArgv } from "./dispatch-briefing-support-1.mjs";
+@@ -92,7 +92,9 @@ function resolveModulePackage(root, pkg, deps) {
+   const withDocumentation = (value) => (checked.documentationOnly === true ? { ...value, documentationModule: pkg.module } : value);
+   const specBytes = (() => { try { return readRepoFile(root, pkg.spec); } catch { return null; } })();
+   const vertical = verticalSliceFirstWarning({ moduleId: pkg.module, moduleCount: read.modules.length, planSliceIds: checked.planSliceIds, integrated,
+-    specText: specBytes === null ? null : specBytes.toString("utf8") });
++    specText: specBytes === null ? null : specBytes.toString("utf8"), ...verticalGateInputs(root, deps) });
++  // C71 J (ADR-0126): under feature or epic the same condition is a refusal; under mini or with no readable profile it stays the warning.
++  if (vertical?.refused === true) throw new BriefingPackageRefusal(vertical.code, vertical.message);
+   const verticalWarnings = vertical === null ? [] : [vertical];
+   if (pkg.paths !== undefined) return { pkg: withDocumentation(pkg), warnings: verticalWarnings };
+   const derived = declared.length === 0 ? checked : moduleDispatchScope(input);
+@@ -106,21 +108,93 @@ function resolveModulePackage(root, pkg, deps) {
+   };
+ }
+ 
++/** C71 J: the plan profile of the active feature (`planSubmission.profile`, else `selectedProfile`) from the project state; null when it is not readable. */
++function readProjectState(root) {
++  try {
++    const paths = resolveProjectAuthorityPaths({ rootDir: root });
++    if (paths.status !== "ready" || typeof paths.state !== "string") return null;
++    return JSON.parse(readFileSync(resolve(root, paths.state), "utf8"));
++  } catch { return null; }
++}
++
++export function defaultPlanProfile(root) {
++  try {
++    const state = readProjectState(root);
++    const profile = state?.planSubmission?.profile ?? state?.selectedProfile;
++    return profile === "mini" || profile === "feature" || profile === "epic" ? profile : null;
++  } catch { return null; }
++}
++
++/** C71 J: the two inputs of the vertical-slice predicate that are not in the module plan: the profile and the criteria of an integrated slice (its queue row). */
++function verticalGateInputs(root, deps) {
++  let profile = null;
++  let rows = [];
++  try { profile = (deps.planProfile ?? defaultPlanProfile)(root) ?? null; } catch { profile = null; }
++  try { const read = (deps.queueRows ?? defaultQueueRows)(root); if (Array.isArray(read)) rows = read; } catch { rows = []; }
++  const criteriaOf = (id) => {
++    const delivery = rows.find((row) => row?.id === id)?.delivery;
++    return [...(Array.isArray(delivery?.criteria) ? delivery.criteria : []), delivery?.criterionLocator?.criterionId].filter((value) => typeof value === "string");
++  };
++  return { profile, criteriaOf };
++}
++
++/**
++ * C71 J (ADR-0126 Decision 4): the wave command reads the same predicate. Null when no module package of the active feature is held back;
++ * otherwise `{ held(id), code, message }`, where `held` says whether a queue slice id belongs to the module cut of the plan.
++ */
++export function verticalSliceWaveGate(root, deps = {}) {
++  try {
++    const profile = (deps.planProfile ?? defaultPlanProfile)(root);
++    if (profile !== "feature" && profile !== "epic") return null;
++    const state = (deps.projectState ?? readProjectState)(root);
++    const plan = state?.activeFeature?.planPath;
++    const specPath = state?.planSubmission?.specPath;
++    if (typeof plan !== "string" || typeof specPath !== "string") return null;
++    const read = readPrdModules(root, plan);
++    const specBytes = readRepoFile(root, specPath);
++    if (!read.ok || read.modules.length < 2 || !specBytes) return null;
++    const ids = (deps.integratedSliceIds ?? defaultIntegratedSliceIds)(root);
++    const integrated = Array.isArray(ids) || ids instanceof Set ? [...ids] : [];
++    // the plan's slice ids come with any runnable module (one with no waiting dependency always exists in an acyclic cut)
++    const first = read.modules.map((module) => moduleDispatchScope({ modules: read.modules, moduleId: module.id, integratedSliceIds: integrated })).find((checked) => checked.ok);
++    if (first === undefined) return null;
++    const refusal = verticalSliceFirstWarning({ moduleId: first.moduleId, moduleCount: read.modules.length, planSliceIds: first.planSliceIds, integrated,
++      specText: specBytes.toString("utf8"), ...verticalGateInputs(root, deps) });
++    if (refusal?.refused !== true) return null;
++    return { code: refusal.code, message: refusal.message, held: (id) => first.planSliceIds.some((slice) => deliversModuleSlice(id, slice, first.planSliceIds)) };
++  } catch { return null; }
++}
++
+ /**
+  * C28-PLAN-GATES (AC-108; Codex and WSL greenfield 2026-11): the Spec's plan is sliced vertical first (kickoff-design.md), yet the dispatches went
+  * module by module and nothing noticed. PO decision 2026-11-10: a WARNING only, never a refusal. The measurable signal the Pipeline already holds,
+  * and nothing more: this is a module dispatch, the design has two or more modules, the Spec names at least one user journey (a criterion with
+  * `Journeys:` and `Asserts:`), and no integrated dispatch outside the module cut exists yet. It is a proxy: the Spec has no field that names the
+  * planned thin path, so a design that deliberately builds a foundation module first is told it may ignore the warning. Pure; null when it does not apply.
++ *
++ * C71 J (ADR-0126 Decisions 1-3, 5, supersedes the warning-only decision): with `profile` feature or epic the same condition is a REFUSAL
++ * (`refused: true`), with no override and no foundation exception, and it lifts only once an integrated dispatch outside the module cut
++ * exists whose criterion (`criteriaOf(id)`, the criterion ids of its queue row) is a journey criterion of the Spec. Under mini or with no
++ * readable profile it is the warning of today. The green targeted-check record at the host commit is not part of the `integrated` input
++ * (ids only); integration is the release evidence read here (see the held-patch notes).
+  */
+-export function verticalSliceFirstWarning({ moduleId, moduleCount, planSliceIds, integrated, specText } = {}) {
++export function verticalSliceFirstWarning({ moduleId, moduleCount, planSliceIds, integrated, specText, profile, criteriaOf } = {}) {
+   if (!(moduleCount >= 2) || typeof specText !== "string") return null;
+   const slices = Array.isArray(planSliceIds) ? planSliceIds : [];
+   const done = Array.isArray(integrated) ? integrated : [];
+-  if (done.some((id) => !slices.some((slice) => deliversModuleSlice(id, slice, slices)))) return null;
++  const outside = done.filter((id) => !slices.some((slice) => deliversModuleSlice(id, slice, slices)));
+   const journeys = inspectSpecJourneys(specText).covered;
++  const refused = profile === "feature" || profile === "epic";
++  if (!refused && outside.length > 0) return null;
+   if (journeys.length === 0) return null;
++  if (refused && outside.some((id) => { try { return (criteriaOf?.(id) ?? []).some((criterion) => journeys.includes(criterion)); } catch { return false; } })) return null;
+   const named = journeys.slice(0, 5);
++  if (refused) {
++    return { code: "DBG-VERTICAL-SLICE-FIRST", moduleId, journeyCriteria: named, refused: true,
++      message: `module ${moduleId} is a module dispatch under profile ${profile}, the design has ${moduleCount} modules, and no integrated dispatch outside the module cut exists yet whose criterion is a journey criterion of the Spec (${named.join(", ")}${journeys.length > named.length ? ", ..." : ""}; ${outside.length} such dispatch(es) integrated without one). `
++        + `The first implementation wave of a ${profile} is one end-to-end slice (ADR-0126): a module dispatch is refused until it is integrated. `
++        + `Next step: brief the thin path first as its own package without "module", with paths through the modules it needs and the criterion of that journey, and integrate it; a foundation module is not an exception, and the next module dispatch is admitted once that package is integrated.` };
++  }
+   return { code: "DBG-VERTICAL-SLICE-FIRST", moduleId, journeyCriteria: named,
+     message: `module ${moduleId} is a module dispatch, the design has ${moduleCount} modules, and no integrated dispatch outside the module cut exists yet (${done.length} module slice(s) integrated so far), although the Spec names a user journey (${named.join(", ")}${journeys.length > named.length ? ", ..." : ""}). `
+       + `The plan is sliced vertical first: one thin end-to-end path for the most important journey, then widened, never all of one layer before the next. This is a warning, nothing is refused. `
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index eacaa6fd2..c3328fbcf 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -3204,6 +3204,92 @@ test("C28 vertical slice: silent once a dispatch outside the module cut is integ
+   assert.equal(verticalSliceFirstWarning({ ...input, moduleCount: 2, specText: null }), null, "an unreadable Spec yields no warning");
+ });
+ 
++// --- C71 J (ADR-0126 Decisions 1-3, 5): under feature or epic the same condition REFUSES; only a journey slice integrated outside the module cut releases it ---
++const gated = (profile, rows = []) => ({ planProfile: () => profile, queueRows: () => rows });
++const journeyRow = (id, criteria = ["AC-4"]) => ({ id, state: "ready", delivery: { itemId: "item-1", criteria, criterionLocator: { criterionId: criteria[0] } } });
++
++test("C71 J vertical slice: under feature and epic a module dispatch with no journey slice integrated is refused with the typed code and the next step, on build and as a probe finding", async () => {
++  const { runDispatchBriefing } = await lib();
++  for (const profile of ["feature", "epic"]) {
++    const { fx, argv } = withJourneySpec(modulePackage());
++    const refused = runDispatchBriefing(argv, depsOf(fx, { integratedSliceIds: () => [], ...gated(profile) }));
++    assert.equal(refused.ok, false, `${profile}: ${JSON.stringify(refused).slice(0, 200)}`);
++    assert.equal(refused.code, "DBG-VERTICAL-SLICE-FIRST");
++    assert.match(refused.message, /module core/u);
++    assert.match(refused.message, /2 modules/u);
++    assert.match(refused.message, /AC-4/u, "names the journey criterion");
++    assert.match(refused.message, /Next step: /u);
++    assert.match(refused.message, /as its own package without "module"/u);
++    assert.match(refused.message, /paths through the modules it needs/u);
++    assert.match(refused.message, /integrate it/u);
++    assert.doesNotMatch(refused.message, /ignore this warning|override|--force|nothing is refused/iu, "no override and no foundation exception is named");
++    const probed = runDispatchBriefing(probeArgvOf(fx), probeDepsOf(fx, gated(profile)));
++    assert.equal(probed.findings.find((entry) => entry.check === "module-scope")?.code, "DBG-VERTICAL-SLICE-FIRST", JSON.stringify(probed.findings));
++  }
++});
++
++test("C71 J vertical slice: mini, an unreadable profile and a Spec without a journey keep the warning of today and refuse nothing", async () => {
++  const { runDispatchBriefing } = await lib();
++  for (const profile of ["mini", null]) {
++    const { fx, argv } = withJourneySpec(modulePackage());
++    const built = runDispatchBriefing(argv, depsOf(fx, { integratedSliceIds: () => [], ...gated(profile) }));
++    assert.equal(built.ok, true, `${profile}: ${JSON.stringify(built).slice(0, 200)}`);
++    assert.ok(verticalWarning(built), "still a warning");
++  }
++  const noJourney = modulePackage();
++  assert.equal(runDispatchBriefing(noJourney.argv, depsOf(noJourney.fx, { integratedSliceIds: () => [], ...gated("feature") })).ok, true, "no journey criterion, nothing to cut a path through");
++});
++
++test("C71 J vertical slice: a journey slice integrated outside the module cut releases the refusal; a non-journey slice, a slice with no queue row and a further module attempt do not", async () => {
++  const { runDispatchBriefing } = await lib();
++  const attempt = (integrated, rows) => { const { fx, argv } = withJourneySpec(modulePackage({ module: "api" })); return runDispatchBriefing(argv, depsOf(fx, { integratedSliceIds: () => integrated, ...gated("feature", rows) })); };
++  const released = attempt(["slice-core", "thin-end-to-end"], [journeyRow("thin-end-to-end")]);
++  assert.equal(released.ok, true, JSON.stringify(released).slice(0, 300));
++  assert.equal(verticalWarning(released), undefined, "released: no warning either");
++  assert.equal(attempt(["slice-core", "thin-end-to-end"], [journeyRow("thin-end-to-end", ["AC-1"])]).code, "DBG-VERTICAL-SLICE-FIRST", "its criterion is no journey criterion of the Spec");
++  assert.equal(attempt(["slice-core", "thin-end-to-end"], []).code, "DBG-VERTICAL-SLICE-FIRST", "no queue row, so no criterion is readable");
++  assert.equal(attempt(["slice-core", "slice-core-r2"], [journeyRow("slice-core-r2")]).code, "DBG-VERTICAL-SLICE-FIRST", "a further attempt on a module slice is the module cut");
++});
++
++test("C71 J vertical slice: a package with explicit paths and no module is never refused, under feature or epic", async () => {
++  const { runDispatchBriefing } = await lib();
++  for (const profile of ["feature", "epic"]) {
++    const plain = packageFixture();
++    withJourneySpec(plain);
++    assert.equal(runDispatchBriefing(plain.argv, depsOf(plain.fx, { integratedSliceIds: () => [], ...gated(profile) })).ok, true, profile);
++  }
++});
++
++test("C71 J vertical slice: the pure predicate refuses only for feature or epic and reads the journey criterion of an integrated slice", async () => {
++  const { verticalSliceFirstWarning } = await lib();
++  const specText = `## Acceptance criteria\n\n| # | Criterion | Evidence |\n| --- | --- | --- |\n| AC-4 | The user reloads the page and sees the saved game. Journeys: entry from the menu; reload in the middle of a save. Asserts: the stored save slot holds the game state. | x |\n`;
++  const input = { moduleId: "core", moduleCount: 2, planSliceIds: ["slice-core", "slice-api"], integrated: [], specText };
++  assert.equal(verticalSliceFirstWarning({ ...input, profile: "feature" })?.refused, true);
++  assert.equal(verticalSliceFirstWarning({ ...input, profile: "epic" })?.refused, true);
++  assert.notEqual(verticalSliceFirstWarning({ ...input, profile: "mini" })?.refused, true);
++  assert.notEqual(verticalSliceFirstWarning(input)?.refused, true);
++  const withThin = { ...input, profile: "feature", integrated: ["thin"] };
++  assert.equal(verticalSliceFirstWarning({ ...withThin, criteriaOf: () => ["AC-4"] }), null);
++  assert.equal(verticalSliceFirstWarning({ ...withThin, criteriaOf: () => ["AC-9"] })?.refused, true);
++  assert.equal(verticalSliceFirstWarning(withThin)?.refused, true, "no criterion reader, no release");
++});
++
++test("C71 J vertical slice: the wave gate holds the module cut of a feature or epic until the journey slice is integrated and reads the same predicate", async () => {
++  const { verticalSliceWaveGate } = await lib();
++  const { fx } = withJourneySpec(modulePackage());
++  const state = { activeFeature: { planPath: "specs/prd.md" }, planSubmission: { specPath: fx.specRel } };
++  const deps = (over = {}) => ({ projectState: () => state, integratedSliceIds: () => [], ...gated("feature"), ...over });
++  const gate = verticalSliceWaveGate(fx.root, deps());
++  assert.equal(gate?.code, "DBG-VERTICAL-SLICE-FIRST");
++  assert.match(gate.message, /Next step: /u);
++  assert.deepEqual(["slice-core", "slice-api", "slice-core-r2", "thin-end-to-end"].map((id) => gate.held(id)), [true, true, true, false]);
++  assert.equal(verticalSliceWaveGate(fx.root, deps(gated("epic")))?.code, "DBG-VERTICAL-SLICE-FIRST");
++  assert.equal(verticalSliceWaveGate(fx.root, deps(gated("mini"))), null, "mini has no gate");
++  assert.equal(verticalSliceWaveGate(fx.root, deps(gated(null))), null, "no readable profile, no gate");
++  assert.equal(verticalSliceWaveGate(fx.root, deps({ projectState: () => null })), null, "no readable state, no gate");
++  assert.equal(verticalSliceWaveGate(fx.root, deps({ integratedSliceIds: () => ["thin-end-to-end"], ...gated("feature", [journeyRow("thin-end-to-end")]) })), null, "released by the integrated journey slice");
++});
++
+ test("module package: the two reference keys come together, and a package without them keeps the old shape and the old paths rule", async () => {
+   const { runDispatchBriefing } = await lib();
+   const half = packageFixture({ module: "core" });
+diff --git a/plugins/pipeline-core/scripts/slice-queue.mjs b/plugins/pipeline-core/scripts/slice-queue.mjs
+index 1e959c4f2..7979d9b0d 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.mjs
+@@ -58,6 +58,7 @@ import { retireDispatchMember } from "../lib/routine-repair.mjs";
+ import { appendEvent, FANOUT_FINISH_HOWS, FanoutLedgerError, liveSlices, readEvents } from "../lib/fanout-ledger.mjs";
+ import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, DEFAULT_MAX_SERIAL_DEPTH, loadSliceQueue, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, readyAndLive, scopesOverlap, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_TIERS, sliceSerialDepth, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
+ import { PARALLEL_DISPATCH_BLOCKED_CODES, PARALLEL_DISPATCH_INPUT_SCHEMA, planParallelDispatch } from "../lib/parallel-dispatch-planner.mjs";
++import { verticalSliceWaveGate } from "./dispatch-briefing.mjs";
+ 
+ export const CLI_SCHEMA = "pipeline.slice-queue-cli.v1";
+ export const EXIT = Object.freeze({ OK: 0, USAGE: 2, INVALID: 3, NOT_FOUND: 4, IO: 5 });
+@@ -454,6 +455,18 @@ export function planWave(rows, { limit = null } = {}) {
+   return { wave, serialized };
+ }
+ 
++/**
++ * C71 J (ADR-0126 Decision 4): splits the ready rows by the vertical-slice gate (`verticalSliceWaveGate`, the predicate of the dispatch refusal).
++ * No gate: every row stays. A gate: the rows of the plan's module cut are held, each as a `serialized` entry with the typed code and the next step.
++ * Pure: `{ rows, held }`.
++ */
++export function holdModulePackages(rows, gate) {
++  if (gate === null || gate === undefined) return { rows, held: [] };
++  const held = rows.filter((row) => gate.held(row.id)).map((row) => ({ id: row.id, title: row.title, code: gate.code, blockers: [], cause: "vertical-slice-first", reason: gate.message }));
++  const heldIds = new Set(held.map((entry) => entry.id));
++  return { rows: rows.filter((row) => !heldIds.has(row.id)), held };
++}
++
+ // AC-108 / C33-FAN: read-only. The ready slices of `next`, planned as one parallel wave.
+ function verbWave({ flags }) {
+   let loaded;
+@@ -468,7 +481,11 @@ function verbWave({ flags }) {
+   const summaries = new Map(status.slices.map((entry) => [entry.id, entry]));
+   const stored = new Map(loaded.raw.slices.map((entry) => [entry.id, entry]));
+   const rows = status.ready.map((id) => ({ ...summaries.get(id), writeScope: stored.get(id).writeScope, protected: summaries.get(id).protected === true, briefingRef: summaries.get(id).briefingRef ?? null }));
+-  const { wave, serialized } = planWave(rows, { limit });
++  // C71 J (ADR-0126 Decision 4): a module package of a feature or epic is not offered before its journey slice is integrated (the dispatch refuses it too).
++  const split = holdModulePackages(rows, verticalSliceWaveGate(queueRoot()));
++  const planned = planWave(split.rows, { limit });
++  const wave = planned.wave;
++  const serialized = [...planned.serialized, ...split.held].sort((a, b) => rows.findIndex((row) => row.id === a.id) - rows.findIndex((row) => row.id === b.id));
+   const empty = wave.length === 0;
+   // C68 D17: the planner's own receipt sees only the ready rows (no dependencies), so the queue's chain is measured here, over the slices that are not done or cancelled.
+   const { depth: serialDepth, criticalPath } = sliceSerialDepth(status.slices.map((entry) => ({ id: entry.id, dependsOn: stored.get(entry.id).dependsOn ?? [], terminal: entry.status === "done" || entry.status === "cancelled" })));
+diff --git a/plugins/pipeline-core/scripts/slice-queue.test.mjs b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+index 47d9e8099..92fba37a3 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.test.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+@@ -656,7 +656,28 @@ check("an absent queue and an unknown slice id each carry the working next comma
+   assert.match(unknown.json.repair, /slice-queue\.mjs next/u, "the repair names the command that lists the slices");
+ });
+ 
+-assert.equal(cases.length, 36, "the complete CLI corpus must be registered before execution begins");
++check("C71 J holdModulePackages: without a gate every row stays; with the vertical-slice gate the module cut is held with the typed code and the next step, the rest is planned", () => {
++  const row = (id, writeScope) => ({ id, title: `slice ${id}`, writeScope, tier: "implementor", commitMode: "host-commit", loadClass: "light", protected: false, briefingRef: null });
++  const rows = [row("slice-core", ["src/core/**"]), row("thin-path", ["src/path/**"]), row("slice-api", ["src/api/**"])];
++  assert.deepEqual(queueCli.holdModulePackages(rows, null), { rows, held: [] });
++  const gate = { code: "DBG-VERTICAL-SLICE-FIRST", message: "Next step: brief the thin path first", held: (id) => id.startsWith("slice-") };
++  const split = queueCli.holdModulePackages(rows, gate);
++  assert.deepEqual(split.rows.map((entry) => entry.id), ["thin-path"], "a package with explicit paths and no module stays offered");
++  assert.deepEqual(split.held.map((entry) => [entry.id, entry.code, entry.cause]), [["slice-core", "DBG-VERTICAL-SLICE-FIRST", "vertical-slice-first"], ["slice-api", "DBG-VERTICAL-SLICE-FIRST", "vertical-slice-first"]]);
++  assert.match(split.held[0].reason, /Next step: /u);
++  assert.deepEqual(queueCli.planWave(split.rows).wave.map((member) => member.id), ["thin-path"]);
++});
++
++check("C71 J wave: a repository with no readable feature profile offers every ready slice as before", () => {
++  const dir = sandbox();
++  writeQueue(dir, [slice("slice-core", ["src/core/a.mjs"]), slice("thin-path", ["src/path/a.mjs"])]);
++  const result = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
++  assert.equal(result.status, 0, result.stderr);
++  assert.deepEqual(result.json.wave.map((member) => member.id), ["slice-core", "thin-path"]);
++  assert.equal(result.json.serialized.some((entry) => entry.cause === "vertical-slice-first"), false);
++});
++
++assert.equal(cases.length, 38, "the complete CLI corpus must be registered before execution begins");
+ process.on("exit", () => {
+   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
+ });
