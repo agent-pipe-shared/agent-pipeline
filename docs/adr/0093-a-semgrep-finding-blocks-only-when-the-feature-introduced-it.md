@@ -44,3 +44,19 @@ Known limits:
 ## Affected contracts
 
 ADR-0091 (the close's SBOM) and the close-commit split share the feature-range definition. The Semgrep rule pack of candidate 28e, which makes the severe classes blocking, is a separate decision (ADR-0094).
+
+## Addendum 2026-11-29 (candidate 71): every finding from medium upward is triaged before the acceptance freeze
+
+**Authority.** PO tile W3/W4, 2026-11-29, on the Claude Code Windows greenfield report (`specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md`, rows W3 and W4 and section "PO decisions"). Register entry: `docs/state.md`, 2026-11-29.
+
+**Why.** In that run the security verdict said PASS while 4 of 5 Semgrep medium findings had no triage. A triage receipt was required only for the DOM-injection-sink rules (`lib/security-triage-receipt.mjs`, `TRIAGE_REQUIRED_RULES`), and the close named the rest only after the acceptance. The triage commit that followed changed `project/security-triage-receipts.json` after the acceptance freeze. That broke the Critic carry and blocked the push.
+
+**Decision.**
+
+1. **Every finding at severity medium or above that the feature introduced needs a triage receipt**, from every scanner whose evidence the verdict reads (Semgrep after the baseline pass of Decisions 2 to 4, Trivy, osv-scanner), not only the DOM-sink rules. A finding the baseline judges existing (Decision 4) is listed, as today, and needs none. A blocking finding (Decision 5) still blocks; a receipt never unblocks it.
+2. **Until every such finding has a receipt, the security verdict is not PASS.** It reads `PASS-PENDING-TRIAGE` and names the number of open findings and the triage command. The close stops before the product-acceptance stop with that count and the command, never after it.
+3. **The receipts belong to the accepted candidate.** The triage happens before the acceptance freeze, so `project/security-triage-receipts.json` is part of the candidate the acceptance signature binds. The acceptance card lists each receipt (finding id, rule, path, decision, reason). The Critic carry and the push therefore stay intact. A receipt changed after the freeze is a change of the accepted candidate, as any other file is.
+4. **The receipt shape stays as it is** (finding id, decision, reason). Only the set of findings that need one widens.
+
+**What does not change.** Decisions 1 to 7, the blocking severities (ADR-0094) and gitleaks: a secret still blocks and is never triaged away.
+

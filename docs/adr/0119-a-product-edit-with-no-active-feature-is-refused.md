@@ -63,3 +63,28 @@ EL-01 holds after a close as well. A small fix after a close costs one mini and 
 The tests that pinned the warning (the no-active-feature cases of the devplan hook, apply-patch
 and policy suites) are restated to the refusal; the silent-path pins stay. Opaque scripts remain
 a documented tool-level gap, not a guarded path.
+
+## Addendum 2026-11-29 (candidate 71): the admitted scratch script is read before it runs
+
+**Authority.** PO tile W1, 2026-11-29, on the Claude Code Windows greenfield report
+(`specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md`,
+row W1 and section "PO decisions"). Register entry: `docs/state.md`, 2026-11-29.
+
+**Why.** In that run a scratch script file (`node scratch/analysis/t10-write.mjs`) appended to a
+product file while no feature was active; the same write through `node -e` was refused. The
+shell lane admits exactly `node scratch/<name>.mjs` (AC-207, the draft-phase scratch-script
+shape) and never reads the script, so Decision 4's "opaque scripts" gap was open for the one
+shape the guard itself admits.
+
+**Decision.** This narrows AC-207 and Decision 4 for that one shape. Before an admitted
+`node scratch/<name>.mjs` runs, the shell lane reads the script text, as the control-plane scan
+already does. It refuses the run when the text holds a file-system or process write API
+(`writeFile*`, `appendFile*`, `rm*`, `unlink*`, `rename*`, `copyFile*`, `cp*`, `mkdir*`,
+`truncate*`, `createWriteStream`, `open*` with a write flag, a `child_process` call) together with a
+path literal outside `scratch/`. It refuses as well when a write API meets a path the scan cannot resolve
+to `scratch/` (a computed path). The refusal reuses `GUARD-DEVPLAN-NO-ACTIVE-FEATURE` when no
+feature is active and names the feature or `mini` route of Decision 5; inside an active feature
+it names the Goldfish dispatch route. A read-only script, or one that writes only under
+`scratch/`, stays admitted. An unreadable or oversized script is refused (fail-closed). Other
+opaque scripts (`node <path>` outside `scratch/`, package managers) keep Decision 4 unchanged.
+

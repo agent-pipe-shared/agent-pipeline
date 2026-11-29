@@ -1,0 +1,59 @@
+# Hook cost on Windows: shorter heavy phases, one hook process per tool call, and a bounded verdict receipt
+
+> Agent-Pipeline · Sprint Alfred · as of 2026-11-29
+
+> **Accepted as ADR-0127 on 2026-11-29.** Numbered in the act of acceptance per
+> [ADR-0069](0069-adr-numbers-are-allocated-at-acceptance.md) Decision 2. Decided by the PO in a
+> tile on 2026-11-29 after the hook measurement of the Claude Code Windows greenfield run
+> (`specs/sprint-alfred-epic/plans/c71/claude-windows-time-measurement-2026-11-29.md`).
+
+**Status:** accepted (2026-11-29)
+
+**Relates to:** `docs/adr/draft-windows-host-acl-boundary.md` (which ACL facts are authority),
+ADR-0013 (the guard union), ADR-0058 (guard maintenance window and kernel closure).
+
+## Context
+
+On Windows the family-app run lost hours in the enforcement layer:
+
+| Hook | Measured in the run | Median | Max |
+|---|---|---|---|
+| `guard-dispatch.mjs` before an Agent call | 45 calls | 38 s | 124 s |
+| `native-goldfish-host.mjs` at SubagentStop (host commit) | 42 | 28 s | 171 s |
+| `native-goldfish-host.mjs` after an Agent call | 27 | 11.6 s | 26 s |
+| An Edit or Write in a Goldfish | about 220 | 10 to 28 s | |
+
+A hook bench on an enrolled Windows test project shows the following. Node starts in 24 ms. Each of the
+nine Edit/Write hooks spends 0.4 to 1.2 s loading its module graph (5.5 s summed). One native DACL
+observation per Edit costs about 0.35 s (a PowerShell start is 156 ms, `Get-Acl` 230 ms). An NTFS
+ACL grant and an ACL removal both move the file's ctime, while the file id and mtime stay.
+
+## Decision
+
+1. **Heavy phases first.** `guard-dispatch.mjs` and the SubagentStop host commit already report
+   their phases through the opt-in authority trace (`PIPELINE_AUTHORITY_TRACE=1`). They are
+   measured on Windows, and the slowest phases are cut. The same checks remain; the work is
+   avoided (a repeated read, a repeated git call, a spawn that can be a direct read).
+2. **One hook process per tool call.** For each PreToolUse matcher, `hooks/hooks.json` starts one
+   dispatcher process that runs the guards of today in their order. Each guard keeps its own
+   verdict, code and message; the first refusal ends the chain, as the host's union does today.
+   Within one call the guards share a read cache (file stats, git reads). The dispatcher never
+   changes a rule, and each guard stays callable on its own for its tests and for the runners
+   that keep separate hooks.
+3. **A bounded verdict receipt.** A positive observation of a stable fact may be recorded once and
+   reused across hook processes for at most 4 hours. The facts covered are a native DACL/owner
+   observation, the governance scope and the plugin attestation. The receipt binds each object
+   to its path, file id and ctime (and, for a file's content, its size and mtime). Any change to
+   one of them invalidates the entry at once, so an ACL change is seen without waiting for the
+   expiry. The receipt lives in the Pipeline's private tree (`.git/agent-pipeline/`), which no
+   agent tool may write. A guard that judges a path for a security decision (`fresh: true` today)
+   may use the receipt only when the identity matches. A miss, an expired entry or an unreadable
+   receipt falls back to the native observation (fail-closed to today's behaviour). A refusal is
+   never recorded.
+
+## Consequences
+
+The rules stay exactly as they are; only how often the same fact is observed and how many
+processes start changes. Claude Code, Codex and Antigravity keep the same guard code. The
+dispatcher, the receipt and each cut phase need their own tests, and the receipt is a new
+protected private file in the kernel closure (ADR-0058).
