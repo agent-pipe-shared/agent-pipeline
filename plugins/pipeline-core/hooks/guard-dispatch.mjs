@@ -1,18 +1,16 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
 
-import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { lstatSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { persistPendingAdvisorProhibitionBindings, prepareAdvisorProhibitionBindings } from "../lib/advisor-prohibition-binding.mjs";
 import { persistPendingDispatchBudgetBindings } from "../lib/dispatch-budget-binding.mjs";
-import { designReviewRoundFinding, dispatchBudgetBinding, dispatchFindings, fanoutDispatchFindings, parseDispatchSlice } from "../lib/dispatch-policy.mjs";
+import { designReviewRoundFinding, dispatchBudgetBinding, dispatchFindings, parseDispatchSlice } from "../lib/dispatch-policy.mjs";
 import { listUnreceiptedDesignReviewRounds } from "../lib/design-review-observation.mjs";
 import { recordDispatchBriefingRoute } from "../lib/dispatch-briefing-route-record.mjs";
 import { isDirectInvocation, isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
-import { appendEvent, liveSlices } from "../lib/fanout-ledger.mjs";
-import { loadSliceQueue, normalizeScope, readyAndLive, scopesOverlap } from "../lib/slice-queue.mjs";
+import { exit, err, out, runGuardBody } from "../lib/guard-run.mjs";
 import { prepareNativeGoldfishHostState, recordNativeGoldfishPrepareFailure, resolveGovernedItemQueue, prepareGovernedItemQueue, rollbackGovernedItemQueue } from "../lib/native-goldfish-host-state.mjs";
 import { parseNativeGoldfishBriefing } from "../lib/native-goldfish-host-return.mjs";
 import { generatedBriefingAdmission } from "../lib/dispatch-briefing-build.mjs";
@@ -32,9 +30,9 @@ import { describeWindowsAuthorityRefusal, prepareWithWindowsContentionRetry } fr
 import { lastWindowsAuthorityFailedPath } from "../lib/windows-owned-authority-backend.mjs";
 import { admissionProgress } from "../lib/admission-progress.mjs";
 import { BRIEFING_ROUTE_MAX_BYTES, BRIEFING_ROUTE_ORIGIN_ADMISSION, briefingRoutePath, evaluateBriefingRoute } from "../lib/guard-dispatch-core.mjs";
-import { BRIEFING_GENERATOR_SCRIPT, HOOK_ENTRY_MS, REFUSED_RETRY_POINTER, briefingRouteRefusal, briefingRouteWriteFault, extractAntigravityDispatches, extractWorkflowDispatches, findUnresolvedWorkflowGoldfishPrompts, parseAdmissionBriefing, planAdmittedBriefingRoutes, precheckAdmittedBriefingRouteTargets, promptTemplateShapeWarning, queueRowKeptWarning, refusedDispatchRetrySeen, requiresGovernedItemAdmission, sessionAuthorityRepair, sha256Hex, shownRoutePath, startLivenessCheck, LIVENESS_UNJUDGED_TEXT,workflowPromptUnresolvedNotice, writeCapableCarrierAdmission } from "./guard-dispatch-host-support.mjs";
+import { BRIEFING_GENERATOR_SCRIPT, HOOK_ENTRY_MS, REFUSED_RETRY_POINTER, briefingRouteRefusal, briefingRouteWriteFault, extractAntigravityDispatches, extractWorkflowDispatches, findUnresolvedWorkflowGoldfishPrompts, observeFanoutDispatches, parseAdmissionBriefing, planAdmittedBriefingRoutes, precheckAdmittedBriefingRouteTargets, promptTemplateShapeWarning, queueRowKeptWarning, recordFanoutEvents, refusedDispatchRetrySeen, requiresGovernedItemAdmission, sessionAuthorityRepair, sha256Hex, shownRoutePath, startLivenessCheck, LIVENESS_UNJUDGED_TEXT,workflowPromptUnresolvedNotice, writeCapableCarrierAdmission } from "./guard-dispatch-host-support.mjs";
 
-export { extractAntigravityDispatches, extractWorkflowDispatches, findUnresolvedWorkflowGoldfishPrompts, planAdmittedBriefingRoutes, precheckAdmittedBriefingRouteTargets, promptTemplateShapeWarning, queueRowKeptWarning, refusedDispatchRetrySeen, requiresGovernedItemAdmission, workflowPromptUnresolvedNotice, writeCapableCarrierAdmission } from "./guard-dispatch-host-support.mjs";
+export { extractAntigravityDispatches, extractWorkflowDispatches, findUnresolvedWorkflowGoldfishPrompts, observeFanoutDispatches, planAdmittedBriefingRoutes, precheckAdmittedBriefingRouteTargets, promptTemplateShapeWarning, queueRowKeptWarning, recordFanoutEvents, refusedDispatchRetrySeen, requiresGovernedItemAdmission, scopeWithin, workflowPromptUnresolvedNotice, writeCapableCarrierAdmission } from "./guard-dispatch-host-support.mjs";
 export {
   BRIEFING_ROUTE_ORIGIN_ADMISSION, BRIEFING_ROUTE_SCHEMA, briefingRoutePath, briefingSha256, buildBriefingRoute, canonicalBriefing, evaluateBriefingRoute,
 } from "../lib/guard-dispatch-core.mjs";
@@ -125,255 +123,11 @@ export function recordAdmittedBriefingRoutes({ dispatches, root, record = record
   return { ok: true, recorded: writes.map((entry) => entry.sliceId), undo };
 }
 
-// FANOUT slice S7: the dispatch-time slice-scope check (design:
-// specs/sprint-alfred-epic/design/fanout-enforcement-design.md 3.4), SHADOW by default.
-//
-// Strictly additive. It runs only after every existing check admitted the packet, it is inactive
-// unless `PIPELINE_FANOUT_CONFIG` carries a `queuePath` and a mode other than `off`, and it blocks
-// ONLY in mode `enforce`, on ANY of its findings (FANOUT-NO-SLICE, -SLICE-NOT-READY, -DEP-BLOCKED,
-// -SCOPE-NOT-CONTAINED, -SCOPE-UNDECLARED, -SCOPE-OVERLAP). Every fault inside it (config, queue,
-// ledger, git) fails open to an inactive plan: a broken fan-out check must not stop a dispatch.
-// A fault in the derived slice status alone (`readyAndLive`) leaves `sliceStatus` undefined, so the
-// state/dependency checks fall back to the declared queue state and the live set.
-//
-// Config, cwd and common-dir resolution mirror stop-fanout.mjs (which does not export its
-// resolvers), so the Stop adapter and this hook read the same queue and the same session ledger.
-//
-// RECORDING CHANNEL. A dispatch-time finding is appended as a `stop-eval` event whose `reason` is
-// the FANOUT-* code, never as a `block` event: the governor's anti-loop counters read `launch` and
-// `block` events only (lib/fanout-governor.mjs), and a dispatch refusal must not feed the Stop
-// hook's own block budget. `ready` is 0 (nothing is evaluated for readiness here) and `target` is
-// the configured target when it is a valid count, else 0 (not evaluated at dispatch time).
-//
-// LAUNCH. A `launch` event is appended for every dispatch that names a queue slice, but only at
-// process exit with code 0 (see the call site), so a dispatch that any later existing check
-// refused never occupies a slot.
-const FANOUT_MODES = ["off", "shadow", "advisory", "enforce"];
-
-const FANOUT_SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
-
-const FANOUT_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:+@-]{0,127}$/u;
-
-const FANOUT_MODEL = /\b(?:claude|gpt|o[0-9]|gemini|sonnet|opus|haiku|fable|codex)[-a-z0-9.]*/i;
-
-const FANOUT_MAX_RECORD_BYTES = 1024 * 1024;
-
-const FANOUT_GLOB = /[*?[\]{}]/u;
-
-const isPlainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-
-const fanoutToken = (value) => (typeof value === "string" && FANOUT_TOKEN.test(value) && !/^[A-Za-z]:/u.test(value) && !value.includes("..") ? value : "unknown");
-
-const inactiveFanoutPlan = () => ({ active: false, mode: "off", findings: [], block: false, findingEvents: [], launchEvents: [] });
-
 // The private state root, for the failure description only. In a Git worktree `.git` is a pointer file: the private state lives under
 // the Git common directory (C68 S1). Unresolvable: the working-tree join, as before.
 function privateStateRoot(rootDir) {
   const dotGit = join(resolve(rootDir), ".git");
   return join(lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(rootDir) ?? dotGit) : dotGit, "agent-pipeline");
-}
-
-function fanoutModelOf(prompt) {
-  const text = typeof prompt === "string" ? prompt : "";
-  const line = /^.*\bModel\/effort\b.*$/imu.exec(text)?.[0] ?? "";
-  return fanoutToken(FANOUT_MODEL.exec(line)?.[0] ?? FANOUT_MODEL.exec(text)?.[0]);
-}
-
-/**
- * Dispatch records of the queue's slices, in the shape `readyAndLive` consumes. Mirrors
- * `readRecords` in stop-fanout.mjs (which does not export it). `sliceIds` must already be safe ids.
- * Unreadable, oversized or mismatching records are skipped.
- */
-function readFanoutRecords(evidenceDir, sliceIds) {
-  const records = [];
-  for (const id of sliceIds) {
-    try {
-      const path = join(evidenceDir, `dispatch-record-${id}.json`);
-      const info = statSync(path);
-      if (!info.isFile() || info.size > FANOUT_MAX_RECORD_BYTES) continue;
-      const parsed = JSON.parse(readFileSync(path, "utf8"));
-      if (!isPlainObject(parsed) || parsed.taskId !== id || typeof parsed.outcome !== "string") continue;
-      records.push({ taskId: parsed.taskId, outcome: parsed.outcome, outcomeClassification: parsed.outcomeClassification, mtimeMs: Math.round(info.mtimeMs) });
-    } catch { /* no usable record for this slice */ }
-  }
-  return records;
-}
-
-// Shape of ONE canonical scope alternative (the output of `normalizeScope`): its path segments, and
-// whether it names a directory subtree (trailing `/`, trailing `/**`, the root `./`, or a name with no
-// glob character and no extension: the same rule slice-queue.mjs compiles with) or a single file/pattern.
-function fanoutScopeShape(canonical) {
-  if (canonical === "./") return { segs: [], dir: true, literalFile: false };
-  const segs = canonical.split("/").filter((segment) => segment !== "");
-  let dir = canonical.endsWith("/");
-  if (segs[segs.length - 1] === "**") {
-    segs.pop();
-    dir = true;
-  }
-  const last = segs[segs.length - 1] ?? "";
-  if (!dir && !FANOUT_GLOB.test(last) && last.indexOf(".", 1) === -1) dir = true;
-  return { segs, dir, literalFile: !dir && !FANOUT_GLOB.test(canonical) };
-}
-
-// Structural cover: does queued shape `q` contain every path of declared shape `d`? A queued file or
-// pattern covers only an identical one; a queued directory covers any shape whose leading segments it
-// matches one-for-one (a queued `*` segment covers any single, non-`**` segment). Anything else is "no".
-function fanoutShapeCovers(q, d) {
-  if (!q.dir) return !d.dir && q.segs.length === d.segs.length && q.segs.every((seg, index) => seg === d.segs[index]);
-  if (q.segs.length > d.segs.length) return false;
-  if (!d.dir && q.segs.length === d.segs.length) return false; // a file is never the directory itself
-  return q.segs.every((seg, index) => seg === d.segs[index] || (seg === "*" && d.segs[index] !== "**"));
-}
-
-/**
- * Is every declared scope path inside the queue entry's `writeScope`? Both sides go through
- * `normalizeScope`; a scope it cannot normalise (escape, drive letter, empty, ...) is NOT contained,
- * and so is an empty list on either side. A queued directory contains what lies under it (exact
- * match, `./` prefix, directory prefix, `/**` suffix); a declared literal file is also judged against
- * glob entries by `scopesOverlap` (a single file overlaps a pattern exactly when the pattern matches
- * it). A declared directory or glob that no queued entry structurally covers is NOT contained: this
- * errs towards refusing what it cannot judge. Never throws.
- */
-export function scopeWithin(declared, queued) {
-  try {
-    const declaredList = Array.isArray(declared) ? declared : [];
-    const queuedList = Array.isArray(queued) ? queued : [];
-    if (declaredList.length === 0 || queuedList.length === 0) return false;
-    const queuedCanonical = [];
-    for (const raw of queuedList) {
-      const normalized = normalizeScope(raw);
-      if (!normalized.ok) return false;
-      queuedCanonical.push(...normalized.alternatives);
-    }
-    const queuedShapes = queuedCanonical.map(fanoutScopeShape);
-    for (const raw of declaredList) {
-      const normalized = normalizeScope(raw);
-      if (!normalized.ok) return false;
-      for (const alternative of normalized.alternatives) {
-        const shape = fanoutScopeShape(alternative);
-        const inside = queuedShapes.some((queuedShape) => fanoutShapeCovers(queuedShape, shape))
-          || (shape.literalFile && scopesOverlap([alternative], queuedCanonical));
-        if (!inside) return false;
-      }
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Plans the fan-out recording and the (enforce-only) block for ONE hook call. Never throws.
- * `entries` is `[{ dispatch: { subagentType, prompt, transport }, role }]` (role from
- * `dispatchFindings`). A call carrying several dispatches is evaluated pairwise: entry N sees the
- * ledger's live slices plus the slices named by entries 0..N-1 of the same call.
- * @returns {{active: boolean, mode: string, findings: object[], block: boolean,
- *   findingEvents: object[], launchEvents: object[], commonDir?: string, runner?: string, sessionId?: string}}
- */
-export function observeFanoutDispatches({ input, entries, env = process.env, now } = {}) {
-  try {
-    const raw = env?.PIPELINE_FANOUT_CONFIG;
-    if (typeof raw !== "string" || raw === "") return inactiveFanoutPlan();
-    const config = JSON.parse(raw);
-    if (!isPlainObject(config) || typeof config.queuePath !== "string" || config.queuePath === "") return inactiveFanoutPlan();
-    const mode = FANOUT_MODES.includes(config.mode) ? config.mode : "shadow";
-    if (mode === "off") return inactiveFanoutPlan();
-    const sessionId = input?.session_id;
-    if (typeof sessionId !== "string" || sessionId === "" || !Array.isArray(entries) || entries.length === 0) return inactiveFanoutPlan();
-
-    const cwd = typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : (env.CLAUDE_PROJECT_DIR || process.cwd());
-    let commonDir;
-    if (config.commonDir !== undefined) {
-      if (typeof config.commonDir !== "string" || !isAbsolute(config.commonDir)) throw new Error("commonDir");
-      commonDir = config.commonDir;
-    } else {
-      commonDir = resolveGitCommonDir(cwd);
-      if (typeof commonDir !== "string" || !isAbsolute(commonDir)) throw new Error("commonDir");
-    }
-    const transport = entries[0]?.dispatch?.transport;
-    const runner = transport === "codex" ? "codex" : transport === "antigravity" ? "antigravity" : "claude";
-
-    const queueOptions = isPlainObject(config.queueOptions) ? config.queueOptions : {};
-    const loaded = loadSliceQueue(resolve(cwd, config.queuePath), queueOptions);
-    if (loaded.status !== "valid" || !Array.isArray(loaded.queue?.slices)) return inactiveFanoutPlan();
-    const sliceIds = loaded.queue.slices.map((slice) => slice?.id).filter((id) => typeof id === "string" && FANOUT_SAFE_ID.test(id));
-    const evidenceDir = join(cwd, "evidence");
-    const ledgerEntries = liveSlices({ commonDir, runner, sessionId, evidenceDir, sliceIds, now });
-    const ledgerLive = ledgerEntries.map((entry) => entry.sliceId);
-    // Derived status per slice (done / cancelled / held / live / blocked-with-reasons / ready). Any fault
-    // here leaves `sliceStatus` undefined: the checks that need it are skipped, the rest still run.
-    let sliceStatus;
-    try {
-      const derived = readyAndLive({ queue: loaded.raw, records: readFanoutRecords(evidenceDir, sliceIds), live: ledgerEntries, now: now ?? Date.now() }, queueOptions);
-      if (derived?.valid === true && Array.isArray(derived.slices)) {
-        sliceStatus = Object.fromEntries(derived.slices.map((slice) => [slice.id, { status: slice.status, reasons: slice.reasons }]));
-      }
-    } catch {
-      sliceStatus = undefined;
-    }
-    const target = Number.isSafeInteger(config.target) && config.target >= 0 && config.target <= 1_000_000 ? config.target : 0;
-
-    const findings = [];
-    const findingEvents = [];
-    const launchEvents = [];
-    const inCall = [];
-    entries.forEach((entry, index) => {
-      const dispatch = entry?.dispatch;
-      if (!isPlainObject(dispatch)) return;
-      const liveSliceIds = [...new Set([...ledgerLive, ...inCall])];
-      const result = fanoutDispatchFindings({
-        role: entry.role, prompt: dispatch.prompt, queue: loaded.queue, liveSliceIds, overlaps: scopesOverlap, contains: scopeWithin, sliceStatus, mode,
-      });
-      for (const finding of result.findings) {
-        findings.push({ ...finding, index });
-        findingEvents.push({
-          type: "stop-eval",
-          live: liveSliceIds.length,
-          target,
-          ready: 0,
-          decision: mode === "enforce" ? "block" : "allow",
-          reason: finding.code,
-          mode,
-        });
-      }
-      if (result.sliceId === null) return;
-      inCall.push(result.sliceId);
-      const slice = loaded.queue.slices.find((candidate) => candidate?.id === result.sliceId);
-      launchEvents.push({
-        type: "launch",
-        sliceId: result.sliceId,
-        agentType: fanoutToken(dispatch.subagentType),
-        model: fanoutModelOf(dispatch.prompt),
-        writeScopeHash: createHash("sha256").update(JSON.stringify([...result.writeScope].sort())).digest("hex"),
-        commitMode: slice?.commitMode,
-      });
-    });
-    return {
-      active: true,
-      mode,
-      findings,
-      block: mode === "enforce" && findings.length > 0,
-      findingEvents,
-      launchEvents,
-      commonDir,
-      runner,
-      sessionId,
-    };
-  } catch {
-    return inactiveFanoutPlan();
-  }
-}
-
-/** Appends each event on its own; one that cannot be written never stops a dispatch. Returns the count written. */
-export function recordFanoutEvents(plan, events, now) {
-  let recorded = 0;
-  for (const event of Array.isArray(events) ? events : []) {
-    try {
-      appendEvent(plan.commonDir, plan.runner, plan.sessionId, event, { now });
-      recorded += 1;
-    } catch { /* a ledger that cannot be written never blocks a dispatch */ }
-  }
-  return recorded;
 }
 
 // K93/K104: the id and write scope one dispatch prompt declares (a generated briefing's allowed paths, else the `Slice:` and
@@ -450,30 +204,25 @@ function criticZoneObservation({ toolInput, root, subagentType }) {
   } catch { return { touched: false }; }
 }
 
-// Gate the entire hook body on being the process entrypoint (matching
-// guard-dispatch-budget.mjs's shape). Importing this module for `extractWorkflowDispatches`
-// must never itself read stdin, parse it, or call `process.exit` -- see `../lib/entrypoint.mjs`'s
-// header for the 2026-08-06 incident (a naive entrypoint check left six hooks dead through a
-// symlinked marketplace root) this gate must not reproduce.
-if (isDirectInvocation(import.meta.url)) {
-  let input;
-  try {
-    input = JSON.parse(readFileSync(0, "utf8"));
-  } catch {
-    process.exit(0); // unreadable input -> no opinion; a broken hook must not stop work
-  }
+// C71 Z S5 (ADR-0127 Decision 2): the rule body of the hook, run by `evaluatePreToolUse` below and by nothing else. It never calls `process.exit` and
+// never writes to the process streams: `exit(n)`, `err(text)` and `out(text)` (lib/guard-run.mjs) end the body and collect what it printed, and `onExit(hook)`
+// registers what used to be a `process.once("exit")` listener (run with the final exit code once the verdict is known). `env` and `cwd` replace the process
+// reads of the former script body. Nothing else changed: every rule, message, code, updatedInput and side effect is the former one, in the former order.
+async function dispatchBody(callInput, { env, cwd, onExit }) {
+  // The body expands a briefing pointer by assigning `tool_input.prompt` and later reads it back from `input`: it works on a copy, so the caller's object never changes.
+  const input = typeof callInput?.tool_input === "object" && callInput.tool_input !== null ? { ...callInput, tool_input: { ...callInput.tool_input } } : callInput;
 
   const toolInput = input?.tool_input;
-  if (!toolInput || typeof toolInput !== "object") process.exit(0);
+  if (!toolInput || typeof toolInput !== "object") exit(0);
   // T6-A: a Claude Task/Agent call binds this hook process to its own hook-observed session owner.
   if (["Task", "Agent"].includes(input?.tool_name) && Array.isArray(toolInput.Subagents)) {
     // G20-49: an adapted Antigravity invoke_subagent binds the host conversation as its hook-observed owner.
-    enterAntigravityHookSessionOwner({ root: input.cwd ?? process.env.CLAUDE_PROJECT_DIR ?? process.cwd(), input });
+    enterAntigravityHookSessionOwner({ root: input.cwd ?? env.CLAUDE_PROJECT_DIR ?? cwd, input });
   } else if (["Task", "Agent"].includes(input?.tool_name)) {
-    enterClaudeHookSessionOwner({ root: input.cwd ?? process.env.CLAUDE_PROJECT_DIR ?? process.cwd(), input });
+    enterClaudeHookSessionOwner({ root: input.cwd ?? env.CLAUDE_PROJECT_DIR ?? cwd, input });
   } else if (input?.tool_name === "spawn_agent") {
     // GDW01: a Codex governed item dispatch binds its hook-observed owner the same way (runner-neutral).
-    enterCodexHookSessionOwner({ root: input.cwd ?? process.cwd(), input });
+    enterCodexHookSessionOwner({ root: input.cwd ?? cwd, input });
   }
 
   // The subagent tool is `Task` in Claude Code and `Agent` in some runners; both are accepted
@@ -487,7 +236,7 @@ if (isDirectInvocation(import.meta.url)) {
   // Antigravity Subagents[].Model separately below, before any child is launched.
   if (["Task", "Agent"].includes(input?.tool_name)) {
     // The route is the PROJECT's own routing (draft ADR "a project's pipeline.user.yaml owns its routing"), read from the project root.
-    const modelRoot = resolve(process.env.CLAUDE_PROJECT_DIR || (typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : process.cwd()));
+    const modelRoot = resolve(env.CLAUDE_PROJECT_DIR || (typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : cwd));
     const modelCheck = Array.isArray(toolInput.Subagents)
       ? toolInput.Subagents.map((entry) => evaluateDispatchModel({ runner: "antigravity", subagentType: entry?.TypeName, model: entry?.Model, root: modelRoot }))
       : [evaluateDispatchModel({ runner: "claude", subagentType: typeof subagentType === "string" ? subagentType : "", model: toolInput.model, effort: toolInput.effort, root: modelRoot,
@@ -498,10 +247,10 @@ if (isDirectInvocation(import.meta.url)) {
         dispatchKey: () => modelExceptionDispatchId(toolInput, modelRoot, subagentType) ?? `call-${sha256Hex(JSON.stringify([subagentType, toolInput.model ?? null, toolInput.effort ?? null, toolInput.prompt ?? toolInput.message ?? ""]))}` })];
     for (const check of modelCheck) {
       const modelWarnings = dispatchModelWarningText(check);
-      if (modelWarnings !== "") process.stderr.write(modelWarnings);
+      if (modelWarnings !== "") err(modelWarnings);
       if (!check.ok) {
-        process.stderr.write(dispatchModelRefusalText(check));
-        process.exit(2);
+        err(dispatchModelRefusalText(check));
+        exit(2);
       }
     }
     // C30G-M16: a dispatch admitted under a PO model exception consumes it now, and puts it back if any later guard refuses the dispatch
@@ -510,10 +259,10 @@ if (isDirectInvocation(import.meta.url)) {
       if (!check.exceptionUse) continue;
       const consumed = consumeModelException({ root: modelRoot, use: check.exceptionUse });
       if (!consumed.ok) {
-        process.stderr.write(`BLOCKED (guard-dispatch): DISPATCH-MODEL-EXCEPTION-NOT-CONSUMED: the PO model exception ${check.exceptionUse.id} could not be consumed for this dispatch (${consumed.code}), so the dispatch is refused and nothing was consumed. Repair: run \`node "${fileURLToPath(new URL("../scripts/dispatch-model-exception.mjs", import.meta.url))}" list --root "${modelRoot}"\` to see the exception and its state, then re-issue the dispatch.\n`);
-        process.exit(2);
+        err(`BLOCKED (guard-dispatch): DISPATCH-MODEL-EXCEPTION-NOT-CONSUMED: the PO model exception ${check.exceptionUse.id} could not be consumed for this dispatch (${consumed.code}), so the dispatch is refused and nothing was consumed. Repair: run \`node "${fileURLToPath(new URL("../scripts/dispatch-model-exception.mjs", import.meta.url))}" list --root "${modelRoot}"\` to see the exception and its state, then re-issue the dispatch.\n`);
+        exit(2);
       }
-      process.once("exit", (code) => { if (code !== 0) consumed.undo(); });
+      onExit((code) => { if (code !== 0) consumed.undo(); });
     }
   }
 
@@ -526,7 +275,7 @@ if (isDirectInvocation(import.meta.url)) {
     dispatches = malformed
       ? [{ subagentType: "", prompt: "", transport: "antigravity" }]
       : extractAntigravityDispatches(toolInput.Subagents).map((dispatch) => ({ ...dispatch, transport: "antigravity" }));
-    if (dispatches.length === 0) process.exit(0);
+    if (dispatches.length === 0) exit(0);
   } else if (typeof subagentType === "string" && subagentType !== "" && typeof prompt === "string") {
     dispatches = [{ subagentType, prompt, transport: codexDispatch ? "codex" : "direct" }];
   } else if (["Task", "Agent"].includes(input?.tool_name)) {
@@ -537,10 +286,10 @@ if (isDirectInvocation(import.meta.url)) {
     dispatches = extractWorkflowDispatches(toolInput.script).map((dispatch) => ({ ...dispatch, transport: "workflow" }));
     // ALF-K35: an unresolvable Goldfish prompt stays admitted (fail-open) but is announced, never silent.
     const unresolvedWorkflow = findUnresolvedWorkflowGoldfishPrompts(toolInput.script);
-    if (unresolvedWorkflow.length > 0) process.stderr.write(workflowPromptUnresolvedNotice(unresolvedWorkflow));
-    if (dispatches.length === 0) process.exit(0);
+    if (unresolvedWorkflow.length > 0) err(workflowPromptUnresolvedNotice(unresolvedWorkflow));
+    if (dispatches.length === 0) exit(0);
   } else {
-    process.exit(0);
+    exit(0);
   }
 
   // D183: a Claude Agent/Task prompt may be the generator marker line plus one pipeline-briefing-file pointer.
@@ -549,20 +298,20 @@ if (isDirectInvocation(import.meta.url)) {
   // the exact text an inline paste carries, so the contamination, policy, shape and binding checks below judge it unchanged.
   let expandedInput = null;
   {
-    const pointerRoot = resolve(process.env.CLAUDE_PROJECT_DIR || (typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : process.cwd()));
+    const pointerRoot = resolve(env.CLAUDE_PROJECT_DIR || (typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : cwd));
     const directTool = ["Task", "Agent"].includes(input?.tool_name);
     const workflowCarries = typeof toolInput.script === "string" && /pipeline-briefing-file: \S+ sha256=/u.test(toolInput.script);
     for (const dispatch of dispatches) {
       if (!carriesBriefingFilePointer(dispatch.prompt) && !workflowCarries) continue;
       if (dispatch.transport !== "direct" || !directTool || workflowCarries) {
-        process.stderr.write("BLOCKED (guard-dispatch): DBG-REF-CARRIER: a pipeline-briefing-file pointer is admitted only in the prompt of a direct Claude Task/Agent call; Workflow, Codex and Antigravity dispatches must carry the full generated briefing text.\n");
-        process.exit(2);
+        err("BLOCKED (guard-dispatch): DBG-REF-CARRIER: a pipeline-briefing-file pointer is admitted only in the prompt of a direct Claude Task/Agent call; Workflow, Codex and Antigravity dispatches must carry the full generated briefing text.\n");
+        exit(2);
       }
       const loaded = loadReferencedBriefing({ root: pointerRoot, prompt: dispatch.prompt, subagentType: dispatch.subagentType });
       if (loaded === null) continue;
       if (!loaded.ok) {
-        process.stderr.write(`BLOCKED (guard-dispatch): ${loaded.code}: ${loaded.message}\n`);
-        process.exit(2);
+        err(`BLOCKED (guard-dispatch): ${loaded.code}: ${loaded.message}\n`);
+        exit(2);
       }
       dispatch.prompt = loaded.text;
       toolInput.prompt = loaded.text;
@@ -580,8 +329,8 @@ if (isDirectInvocation(import.meta.url)) {
     if (!parsed.ok || toolInput.agent_type !== parsed.binding?.nativeAgentType || Object.hasOwn(toolInput, "agentType")
       || typeof toolInput.message !== "string" || Object.hasOwn(toolInput, "prompt")) {
       const code = !parsed.ok ? parsed.code : "NGHR-NATIVE-AGENT-TYPE";
-      process.stderr.write(`BLOCKED (guard-dispatch): ${code}: the version 2 native Goldfish binding requires one Codex worker packet and a valid functional Pipeline role.\n`);
-      process.exit(2);
+      err(`BLOCKED (guard-dispatch): ${code}: the version 2 native Goldfish binding requires one Codex worker packet and a valid functional Pipeline role.\n`);
+      exit(2);
     }
     policyDispatches = [{ ...markedV2[0], subagentType: parsed.binding.role }];
   }
@@ -595,7 +344,7 @@ if (isDirectInvocation(import.meta.url)) {
   // Claude's observation store only; another runner has no records, so nothing is invented. A store that cannot be read admits.
   for (const entry of evaluated) {
     if (!/readiness-reviewer/u.test(String(entry.dispatch.subagentType ?? ""))) continue;
-    const reviewRoot = resolve(process.env.CLAUDE_PROJECT_DIR || (typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : process.cwd()));
+    const reviewRoot = resolve(env.CLAUDE_PROJECT_DIR || (typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : cwd));
     const reviewCommonDir = commonDirOnce(reviewRoot);
     if (typeof reviewCommonDir === "string" && reviewCommonDir !== "") {
       const finding = designReviewRoundFinding({ subagentType: entry.dispatch.subagentType, unreceiptedRounds: listUnreceiptedDesignReviewRounds({ commonDir: reviewCommonDir }) });
@@ -613,24 +362,24 @@ if (isDirectInvocation(import.meta.url)) {
   // W7 A: a pipeline-core Goldfish or Critic dispatch whose prompt is not template-shaped is announced, never refused for it.
   for (const { dispatch } of evaluated) {
     const shape = promptTemplateShapeWarning(dispatch);
-    if (shape) process.stderr.write(shape);
+    if (shape) err(shape);
   }
   for (const { dispatch } of evaluated) {
     const carrier = writeCapableCarrierAdmission(dispatch);
     if (carrier) {
       // W7 B: name the single admitted route for Explore/Plan, and stop an unchanged retry in the same session with a pointer.
-      const retryRoot = resolve(process.env.CLAUDE_PROJECT_DIR || (typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : process.cwd()));
+      const retryRoot = resolve(env.CLAUDE_PROJECT_DIR || (typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : cwd));
       if (refusedDispatchRetrySeen({ sessionId: input?.session_id, dispatch, rootDir: retryRoot })) {
-        process.stderr.write(`BLOCKED (guard-dispatch): GUARD-DISPATCH-REFUSED-RETRY: this exact dispatch was already refused in this session (${carrier.code}); retrying it unchanged cannot succeed. See ${REFUSED_RETRY_POINTER}\n`);
-        process.exit(2);
+        err(`BLOCKED (guard-dispatch): GUARD-DISPATCH-REFUSED-RETRY: this exact dispatch was already refused in this session (${carrier.code}); retrying it unchanged cannot succeed. See ${REFUSED_RETRY_POINTER}\n`);
+        exit(2);
       }
       const route = ["Explore", "Plan"].includes(dispatch.subagentType) ? ` admitted route: Explore through a direct Agent call (read-only research); anything that writes goes through a pipeline-core:goldfish-* role.` : "";
-      process.stderr.write(`BLOCKED (guard-dispatch): ${carrier.code}: ${carrier.message}${route}\n`);
-      process.exit(2);
+      err(`BLOCKED (guard-dispatch): ${carrier.code}: ${carrier.message}${route}\n`);
+      exit(2);
     }
   }
   const blocked = evaluated.map(({ policy }) => policy).filter((result) => result.findings.length > 0);
-  const routeRoot = resolve(process.env.CLAUDE_PROJECT_DIR || (typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : process.cwd()));
+  const routeRoot = resolve(env.CLAUDE_PROJECT_DIR || (typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : cwd));
   if (blocked.length === 0) {
     // V-10: bind the route digest to the briefing actually received. It runs before any admission
     // effect (item reservation, budget/prohibition binding, fan-out launch), so a refused briefing
@@ -643,8 +392,8 @@ if (isDirectInvocation(import.meta.url)) {
       const supersedes = route.status === "mismatch" && route.origin === BRIEFING_ROUTE_ORIGIN_ADMISSION
         && requiresGovernedItemAdmission(policy);
       if ((route.status === "mismatch" && !supersedes) || route.status === "invalid") {
-        process.stderr.write(briefingRouteRefusal(route));
-        process.exit(2);
+        err(briefingRouteRefusal(route));
+        exit(2);
       }
     }
     // Two different briefings of one slice in one call: refused here, before any effect.
@@ -652,8 +401,8 @@ if (isDirectInvocation(import.meta.url)) {
       dispatches: evaluated.filter(({ policy }) => requiresGovernedItemAdmission(policy)).map(({ dispatch }) => ({ prompt: dispatch.prompt })),
     });
     if (!conflict.ok) {
-      process.stderr.write(briefingRouteRefusal(conflict.route));
-      process.exit(2);
+      err(briefingRouteRefusal(conflict.route));
+      exit(2);
     }
     // The record is written last, so a structurally unwritable evidence target is refused HERE, before any effect.
     const writable = precheckAdmittedBriefingRouteTargets({
@@ -661,8 +410,8 @@ if (isDirectInvocation(import.meta.url)) {
       root: routeRoot,
     });
     if (!writable.ok) {
-      process.stderr.write(briefingRouteWriteFault(writable.fault, { admitted: false }));
-      process.exit(2);
+      err(briefingRouteWriteFault(writable.fault, { admitted: false }));
+      exit(2);
     }
   }
   const productive = evaluated.filter(({ policy }) => requiresGovernedItemAdmission(policy));
@@ -675,15 +424,15 @@ if (isDirectInvocation(import.meta.url)) {
     { input: JSON.stringify(productive.map(({ dispatch }) => dispatchWriteScope(dispatch.prompt))), timeoutMs: 60000 }) : null;
   if (livenessRun) {
     const liveness = await livenessRun.done;
-    process.stderr.write(liveness.stderr || (liveness.status === 0 ? "" : LIVENESS_UNJUDGED_TEXT));
-    if (liveness.status === 2) process.exit(2);
+    err(liveness.stderr || (liveness.status === 0 ? "" : LIVENESS_UNJUDGED_TEXT));
+    if (liveness.status === 2) exit(2);
   }
   // D78/K146: enforce generated Goldfish briefings before queue and native pending effects.
   for (const { dispatch } of productive) {
     const finding = generatedBriefingAdmission(dispatch.prompt, `node ${BRIEFING_GENERATOR_SCRIPT}`, { requireGenerated: true, root: routeRoot });
     if (finding) {
-      process.stderr.write(`BLOCKED (guard-dispatch): ${finding.code}: ${finding.message}\n`);
-      process.exit(2);
+      err(`BLOCKED (guard-dispatch): ${finding.code}: ${finding.message}\n`);
+      exit(2);
     }
     const parsedCorrection = parseAdmissionBriefing(dispatch.prompt);
     if (parsedCorrection.ok) {
@@ -699,8 +448,8 @@ if (isDirectInvocation(import.meta.url)) {
         allowedPaths: parsedCorrection.binding.allowedPaths ?? [],
       });
       if (!corrVerdict.ok) {
-        process.stderr.write(`BLOCKED (guard-dispatch): ${corrVerdict.code}: ${corrVerdict.message}\n`);
-        process.exit(2);
+        err(`BLOCKED (guard-dispatch): ${corrVerdict.code}: ${corrVerdict.message}\n`);
+        exit(2);
       }
     }
   }
@@ -710,7 +459,7 @@ if (isDirectInvocation(import.meta.url)) {
   // C71-I2: the queue this hook prepared, handed to the native preparation (bound there to the same root, candidate, binding and write scope) so the queue is prepared once.
   let preparedItemQueue = null;
   if (productive.length > 0) {
-    const courseRoot=input.cwd??process.env.CLAUDE_PROJECT_DIR??process.cwd();
+    const courseRoot=input.cwd??env.CLAUDE_PROJECT_DIR??cwd;
     // C71-I: the read-only resolve is the answer only when no preparation follows; a briefing that carries an item delivery is prepared
     // (which resolves the same queue itself), so reading it first was a whole queue read whose result was always replaced.
     const parsed=productive.length===1?parseAdmissionBriefing(productive[0].dispatch.prompt):null;
@@ -724,12 +473,12 @@ if (isDirectInvocation(import.meta.url)) {
       // PF-55: a dispatch refused by any later check leaves the queue as it was, never a phantom row.
       if(governed.written){
         const written=governed.written,sliceId=parsed.binding.itemDelivery.sliceId;
-        process.once("exit",(code)=>{
+        onExit((code)=>{
           if(code===0)return;
           // Nothing refuses once the native pending state is written (Critic F4); a non-zero exit after it is a crash,
           // and then row and state stay together, released by one cancel.
           const rolled=nativePendingPrepared?{status:"refused",code:"native-pending-prepared"}:rollbackGovernedItemQueue(written);
-          if(rolled.status==="refused")process.stderr.write(queueRowKeptWarning({sliceId,code:rolled.code}));
+          if(rolled.status==="refused")err(queueRowKeptWarning({sliceId,code:rolled.code}));
         });
       }
     }
@@ -747,8 +496,8 @@ if (isDirectInvocation(import.meta.url)) {
         : [governed.reason ? `Reason: ${clean(governed.reason)}.` : "", repair ? `Repair: ${clean(repair)}` : ""].filter(Boolean).join(" ")
           // Critic F1: a refused queue never evaluated the transport, so it is never blamed for it.
           || `Reason: the governed item queue refused the preparation (${governed.code}); no further cause was reported.`;
-      process.stderr.write(`BLOCKED (guard-dispatch): ${unsupported ? "SQ-NATIVE-ITEM-ADMISSION-REQUIRED" : governed.code}: ${detail}\n`);
-      process.exit(2);
+      err(`BLOCKED (guard-dispatch): ${unsupported ? "SQ-NATIVE-ITEM-ADMISSION-REQUIRED" : governed.code}: ${detail}\n`);
+      exit(2);
     }
   }
   if (blocked.length === 0) {
@@ -760,11 +509,11 @@ if (isDirectInvocation(import.meta.url)) {
       if (["Task", "Agent"].includes(input?.tool_name) && dispatches.length === 1) {
         const fgVerdict = evaluateForegroundSplitShard({ commonDir: waveCommonDir, prompts: criticPrompts, runInBackground: toolInput?.run_in_background });
         if (!fgVerdict.ok) {
-          process.stderr.write(`BLOCKED (guard-dispatch, plugin pipeline-core): ${fgVerdict.reason}\n`);
-          process.exit(2);
+          err(`BLOCKED (guard-dispatch, plugin pipeline-core): ${fgVerdict.reason}\n`);
+          exit(2);
         }
       }
-      process.once("exit", (code) => {
+      onExit((code) => {
         if (code === 0) recordSplitWaveLaunches({ commonDir: waveCommonDir, prompts: criticPrompts });
       });
     }
@@ -773,12 +522,12 @@ if (isDirectInvocation(import.meta.url)) {
     const fanout = observeFanoutDispatches({
       input,
       entries: evaluated.map(({ dispatch, policy }) => ({ dispatch, role: policy.role })),
-      env: process.env,
+      env: env,
     });
     if (fanout.active) {
       recordFanoutEvents(fanout, fanout.findingEvents);
       if (fanout.block) {
-        process.stderr.write([
+        err([
           "BLOCKED (guard-dispatch, plugin pipeline-core): this dispatch failed the fan-out slice check before launch (mode enforce).",
           "",
           ...fanout.findings.map((f, i) => `  ${i + 1}. ${f.code}\n     ${f.why}`),
@@ -786,9 +535,9 @@ if (isDirectInvocation(import.meta.url)) {
           "Wait for the live slice(s) to finish, order the slices with dependsOn, or correct the `Slice:` and `Write scope:` lines of the dispatch metadata, then dispatch again.",
           "",
         ].join("\n"));
-        process.exit(2);
+        exit(2);
       }
-      process.once("exit", (code) => {
+      onExit((code) => {
         if (code === 0) recordFanoutEvents(fanout, fanout.launchEvents);
       });
     }
@@ -799,22 +548,22 @@ if (isDirectInvocation(import.meta.url)) {
       ? prepareAdvisorProhibitionBindings(dispatches)
       : { status: "not-applicable" };
     if (advisorBinding.status === "rejected") {
-      process.stderr.write(`BLOCKED (guard-dispatch, plugin pipeline-core): ${advisorBinding.code}: ${advisorBinding.message ?? "the Advisor prohibition cannot be assigned to one exact child before launch."}\n`);
-      process.exit(2);
+      err(`BLOCKED (guard-dispatch, plugin pipeline-core): ${advisorBinding.code}: ${advisorBinding.message ?? "the Advisor prohibition cannot be assigned to one exact child before launch."}\n`);
+      exit(2);
     }
     if (advisorBinding.status === "prepared") {
       if (typeof toolUseId !== "string" || toolUseId.trim() === "") {
-        process.stderr.write("BLOCKED (guard-dispatch, plugin pipeline-core): APB-PARENT-TOOL-USE-ID-MISSING: a prohibition-bearing dispatch requires the host tool-use id before launch.\n");
-        process.exit(2);
+        err("BLOCKED (guard-dispatch, plugin pipeline-core): APB-PARENT-TOOL-USE-ID-MISSING: a prohibition-bearing dispatch requires the host tool-use id before launch.\n");
+        exit(2);
       }
-      const rootDir = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
+      const rootDir = env.CLAUDE_PROJECT_DIR ?? cwd;
       const commonDir = commonDirOnce(rootDir);
       const persisted = commonDir === null
         ? { status: "rejected", code: "APB-PENDING-WRITE" }
         : persistPendingAdvisorProhibitionBindings({ commonDir, toolUseId, bindings: advisorBinding.bindings });
       if (persisted.status !== "prepared") {
-        process.stderr.write(`BLOCKED (guard-dispatch, plugin pipeline-core): ${persisted.code}: the Advisor prohibition could not be bound to this dispatch before launch.\n`);
-        process.exit(2);
+        err(`BLOCKED (guard-dispatch, plugin pipeline-core): ${persisted.code}: the Advisor prohibition could not be bound to this dispatch before launch.\n`);
+        exit(2);
       }
     }
     // The v1 marker (moved above the budget binding; value unchanged). codexV2Marker and itemV3Marker are defined above.
@@ -833,17 +582,17 @@ if (isDirectInvocation(import.meta.url)) {
       }));
     if (bindingCapableTool && budgetBindings.length > 0) {
       if (typeof toolUseId !== "string" || toolUseId.trim() === "") {
-        process.stderr.write("BLOCKED (guard-dispatch, plugin pipeline-core): DBB-PARENT-TOOL-USE-ID-MISSING: a budget-bearing dispatch requires the host tool-use id before launch.\n");
-        process.exit(2);
+        err("BLOCKED (guard-dispatch, plugin pipeline-core): DBB-PARENT-TOOL-USE-ID-MISSING: a budget-bearing dispatch requires the host tool-use id before launch.\n");
+        exit(2);
       }
-      const rootDir = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
+      const rootDir = env.CLAUDE_PROJECT_DIR ?? cwd;
       const commonDir = commonDirOnce(rootDir);
       const persisted = commonDir === null
         ? { status: "rejected", code: "DBB-PENDING-BINDING-WRITE" }
         : persistPendingDispatchBudgetBindings({ commonDir, toolUseId, bindings: budgetBindings });
       if (persisted.status !== "prepared") {
-        process.stderr.write(`BLOCKED (guard-dispatch, plugin pipeline-core): ${persisted.code}: the validated tool budget could not be bound to this dispatch before launch.\n`);
-        process.exit(2);
+        err(`BLOCKED (guard-dispatch, plugin pipeline-core): ${persisted.code}: the validated tool budget could not be bound to this dispatch before launch.\n`);
+        exit(2);
       }
     }
     // V-10: record the route digest of every Goldfish briefing this call admits (origin "admission"; the latest
@@ -859,21 +608,21 @@ if (isDirectInvocation(import.meta.url)) {
       // A record-write fault the precheck could not see (a transient write/readback error) arrives after the budget
       // and Advisor bindings persisted, and no route rolls those back: refusing now would leave them behind, so the
       // dispatch is admitted with a typed warning.
-      process.stderr.write(briefingRouteWriteFault(admitted.fault, { admitted: true }));
+      err(briefingRouteWriteFault(admitted.fault, { admitted: true }));
     } else if (!admitted.ok) {
-      process.stderr.write(briefingRouteRefusal(admitted.route));
-      process.exit(2);
+      err(briefingRouteRefusal(admitted.route));
+      exit(2);
     } else {
-      process.once("exit", (code) => { if (code !== 0) admitted.undo(); });
+      onExit((code) => { if (code !== 0) admitted.undo(); });
     }
     const markedNative = dispatches.filter(carriesHostCommitBinding);
     if (markedNative.length > 0) {
       const nativeRunner = ["Task", "Agent"].includes(input?.tool_name) ? "claude"
         : input?.tool_name === "spawn_agent" ? "codex" : null;
       if (!nativeRunner || dispatches.length !== 1) {
-        process.stderr.write("WARNING (guard-dispatch): marked native host-commit route is not a single direct Claude Task or Codex spawn_agent; child changes will not be host-committed.\n");
+        err("WARNING (guard-dispatch): marked native host-commit route is not a single direct Claude Task or Codex spawn_agent; child changes will not be host-committed.\n");
       } else {
-        const rootDir = process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd();
+        const rootDir = env.CLAUDE_PROJECT_DIR ?? input.cwd ?? cwd;
         // E4: a second concurrent launch on Windows meets a registry file the first launch holds; that is contention, not a
         // permission fault, so the preparation is retried and then refused with the sequential rule (never icacls advice).
         // Q10: the path the failed native open reported is read right after each preparation, before the readiness probe the
@@ -925,20 +674,20 @@ if (isDirectInvocation(import.meta.url)) {
                 pluginRoot: resolve(fileURLToPath(new URL("..", import.meta.url))), privateRoot: privateStateRoot(rootDir), failedPath: envelopeFailedPath ?? undefined })
                 .replace(/[\u0000-\u001f\u007f]+/gu, " ").slice(0, 900);
             } catch { windowsAuthorityText = ""; }
-            process.stderr.write(`BLOCKED (guard-dispatch): ${prepared.code}: version 2 native host binding failed before launch.${reasonText}${windowsAuthorityText}${repairText}\n`);
-            process.exit(2);
+            err(`BLOCKED (guard-dispatch): ${prepared.code}: version 2 native host binding failed before launch.${reasonText}${windowsAuthorityText}${repairText}\n`);
+            exit(2);
           }
           // The dispatch continues with no pending state: leave the typed code where this launch's PostToolUse can name it
           // (PF-26B; best effort, diagnostic only -- a failed write never changes the outcome).
           recordNativeGoldfishPrepareFailure({ root: rootDir, runner: nativeRunner, input, code: prepared.code });
-          process.stderr.write(`WARNING (guard-dispatch): native host-commit preparation failed (${prepared.code}); dispatch continues, the child must leave changes uncommitted, and no authorship record will be claimed.\n`);
+          err(`WARNING (guard-dispatch): native host-commit preparation failed (${prepared.code}); dispatch continues, the child must leave changes uncommitted, and no authorship record will be claimed.\n`);
         }
       }
     }
     if (expandedInput !== null) {
-      writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: expandedInput } }));
+      out(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: expandedInput } }));
     }
-    process.exit(0);
+    exit(0);
   }
 
   const { role, findings } = blocked[0];
@@ -963,7 +712,7 @@ if (isDirectInvocation(import.meta.url)) {
     findings: findings.map(({ code }) => code),
     modelCalls: 0,
   };
-  process.stderr.write([
+  err([
     `BLOCKED (guard-dispatch, plugin pipeline-core): this ${role} dispatch failed before launch against ${template}.`,
     JSON.stringify(receipt),
     "",
@@ -972,5 +721,67 @@ if (isDirectInvocation(import.meta.url)) {
     ...guidance,
     "",
   ].join("\n"));
-  process.exit(2);
+  exit(2);
+}
+
+/**
+ * The dispatch guard as an in-process evaluator: `input` is the parsed stdin object (null when unparseable, which is exit 0 like an unreadable stdin),
+ * `ctx` = `{ raw, env, cwd }` (env and cwd default to the process's). Returns `{ exitCode, stdout, stderr }`: the exit code the direct entry would exit with,
+ * the PreToolUse answer it would print (an `updatedInput` of an expanded briefing pointer) and everything it would write to stderr. It never calls
+ * `process.exit`; the exit listeners the body registered run here, with that exit code, before the verdict is returned (a thrown fault runs them with 1
+ * and is rethrown, as a crashed process would). The stand-down for an unenrolled project is the caller's (the direct entry below; the dispatcher's flag).
+ */
+export async function evaluatePreToolUse(input, ctx = {}) {
+  // What one process remembered for its single call is the state of this call.
+  commonDirMemo.clear();
+  modelExceptionIdCache = undefined;
+  const exitHooks = [];
+  const frame = { env: ctx.env ?? process.env, cwd: ctx.cwd ?? process.cwd(), onExit: (hook) => { exitHooks.push(hook); } };
+  const runExitHooks = (code) => runGuardBody(() => { for (const hook of exitHooks) hook(code); }, input, ctx);
+  let verdict;
+  try {
+    verdict = await runGuardBody((callInput, bodyCtx) => withProcessStreamsCollected(() => dispatchBody(callInput, bodyCtx)), input, frame);
+  } catch (error) {
+    await runExitHooks(1);
+    throw error;
+  }
+  const after = await runExitHooks(verdict.exitCode);
+  return { exitCode: verdict.exitCode, stdout: verdict.stdout, stderr: verdict.stderr + after.stderr };
+}
+
+// The admission libraries write their own lines to the process streams (the phase marks of the host-state preparation: "guard-dispatch: phase ... at 0.7s").
+// While the body runs, such a write is collected in order with the body's own, so the evaluator prints nothing and the direct entry prints exactly what it printed.
+async function withProcessStreamsCollected(run) {
+  const saved = [["stderr", err], ["stdout", out]].map(([name, collect]) => {
+    const stream = process[name];
+    const own = Object.hasOwn(stream, "write");
+    const previous = stream.write;
+    stream.write = (chunk, ...rest) => { collect(chunk); rest.find((arg) => typeof arg === "function")?.(); return true; };
+    return () => { if (own) stream.write = previous; else delete stream.write; };
+  });
+  try {
+    return await run();
+  } finally {
+    for (const restore of saved) restore();
+  }
+}
+
+// Gate the stdin read, the output and the exit on being the process entrypoint (matching
+// guard-dispatch-budget.mjs's shape). Importing this module for `extractWorkflowDispatches` or `evaluatePreToolUse`
+// must never itself read stdin, parse it, or call `process.exit` -- see `../lib/entrypoint.mjs`'s
+// header for the 2026-08-06 incident (a naive entrypoint check left six hooks dead through a
+// symlinked marketplace root) this gate must not reproduce.
+if (isDirectInvocation(import.meta.url)) {
+  let raw;
+  let parsed;
+  try {
+    raw = readFileSync(0, "utf8");
+    parsed = JSON.parse(raw);
+  } catch {
+    process.exit(0); // unreadable input -> no opinion; a broken hook must not stop work
+  }
+  const verdict = await evaluatePreToolUse(parsed, { raw, env: process.env, cwd: process.cwd() });
+  if (verdict.stderr !== "") process.stderr.write(verdict.stderr);
+  if (verdict.stdout !== "") writeSync(1, verdict.stdout);
+  process.exit(verdict.exitCode);
 }
