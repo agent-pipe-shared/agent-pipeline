@@ -473,8 +473,16 @@ function exceptionDetail(error) {
   return { errorName: error?.name, errorCode: error?.code, reason: causeReason(error) ?? undefined, errorMessage: boundedErrorMessage(error) };
 }
 
+// C71 O: the out-of-scope follow-ups of a complete return, one line each as a dispatch-record log note (a note is one trimmed line without a control character): runs of white space and
+// control characters become one space, an entry left blank is dropped. The validator bounds the count and the size and refuses a private absolute path; it admits a multi-line or blank
+// entry as given, because refusing it would refuse a complete return that has not committed yet.
+function followUpNotes(final) {
+  return Array.isArray(final?.followUps) ? final.followUps.map((text) => String(text).replace(/[\s\0]+/gu, " ").trim()).filter((text) => text !== "") : [];
+}
+
 // Only the host launch call and its correlated successful return are observed.
 // This is diagnostic history; it cannot attest worker phases or tool counts.
+// C71 O: a return that carried follow-ups appends one `host-follow-up` entry each (the committed record keeps them; the record schema stays closed).
 function observedNativeHostProgress({ state, observation }) {
   if (!state || !["claude", "codex"].includes(state.runner)
     || typeof state.toolUseId !== "string" || state.toolUseId.length === 0
@@ -489,6 +497,7 @@ function observedNativeHostProgress({ state, observation }) {
       note: "Host launch call observed; count covers that host call only. Worker phases and worker tool count are unavailable." },
     { phase: "host-return-observed", toolUseCount: 1,
       note: "Correlated successful host return observed for the same launch call. Worker phases and worker tool count are unavailable." },
+    ...followUpNotes(observation.final).map((note) => ({ phase: "host-follow-up", toolUseCount: 1, note })),
   ];
 }
 
@@ -670,7 +679,13 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
   } else return fail("NGHF-NOT-APPLICABLE", "not-applicable");
 
   const state = pending.state;
-  diagnostic.dispatch = { commonDir, dispatchId: state.binding.dispatchId };
+  // C71 O (PO 2026-11-29): a sibling's host commit that moves HEAD between this stop's repository inspection and the registry's check refuses SDC-ROOT / repository-binding-changed before
+  // any boundary opened (C71-B2). Every attempt below inspects the repository afresh, so such a refusal is repeated, but only while the HEAD advance since the candidate touches none of this
+  // dispatch's allowed paths or briefed check files (the same scope reading as the recover plan's `headAdvance.touchesScope`); an advance that touches the scope still refuses as before.
+  // Only the two stages that inspect before their boundary opens and run before this stop's own commit opt in: after the commit every advance since the candidate touches the scope.
+  const advanceLeavesScopeAlone = () => !nativeGoldfishHostStateInternals.headAdvanceTouchesScope({ root: physical, from: state.binding.candidateCommit,
+    paths: [...state.binding.allowedPaths, ...(state.binding.itemDelivery?.checks ?? []).flatMap((check) => [check.path, ...(Array.isArray(check.dependencies) ? check.dependencies : [])])] });
+  diagnostic.dispatch ={ commonDir, dispatchId: state.binding.dispatchId };
   if (state.root !== physical || state.commonDir !== commonDir || state.binding.runner !== runner) return fail("NGHF-STATE-ROOT-MISMATCH");
   if (!observation?.ok) return withDetail(fail(observation?.code ?? "NGHF-RETURN-INVALID", "not-finalized"), observation?.detail);
   // D31: a checkpoint is an interim hand-back of a budget stop. Nothing is consumed, committed, released or cancelled, so
@@ -704,7 +719,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
   // C18-1C: a registry lock held by a live sibling stop is waited for (bounded, injectable clock) before the typed refusal.
   const lockClock = typeof dependencies.lockWait?.now === "function" ? dependencies.lockWait.now : Date.now, lockStartedMs = lockClock();
   let lockWaitMarked = false;
-  try { waitForHolder(() => (dependencies.prepareTerminal ?? prepareNativeGoldfishAuthorityTerminal)({repository:inspectSignedDescriptorCustodyRepository(physical),pendingSha256:pending.sha256,lockWait:dependencies.lockWait??null}), { budgetMs: nativeStopWaitBudgetMs(), ...(dependencies.lockWait ?? {}), onWait: () => { if (!lockWaitMarked) { lockWaitMarked = true; admissionProgress("lock-wait"); } } }); }
+  try { waitForHolder(() => (dependencies.prepareTerminal ?? prepareNativeGoldfishAuthorityTerminal)({repository:inspectSignedDescriptorCustodyRepository(physical),pendingSha256:pending.sha256,lockWait:dependencies.lockWait??null}), { budgetMs: nativeStopWaitBudgetMs(), ...(dependencies.lockWait ?? {}), retryBindingChange: advanceLeavesScopeAlone, onWait: () => { if (!lockWaitMarked) { lockWaitMarked = true; admissionProgress("lock-wait"); } } }); }
   catch(error) { const failed = failAt("authority-terminal-prepare", error, "NGHF-AUTHORITY-RECOVERY", lockClock() - lockStartedMs); if (failed.lock) admissionProgress("lock-held"); return failed; }
   admissionProgress("commit");
 
@@ -739,7 +754,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
     // w237 (O10): the stop's reads no longer wait for the registry lock, so the first lock it can meet is this write's. It waits for it here (bounded, the
     // same budget and seam as the terminal prepare), and only a refusal raised before the callback ran is repeated: once the callback ran, Git may have changed.
     committed=concurrent?waitForHolder(entered=>withSourceOwnedNativeConcurrentCommit({root:physical,pendingSha256:pending.sha256,settle:{budgetMs:nativeStopWaitBudgetMs(),...(dependencies.lockWait??{})}},nativeAuthority=>{entered.value=true;commitEntered=true;return commit(nativeAuthority);}),
-      { budgetMs: nativeStopWaitBudgetMs(), ...(dependencies.lockWait ?? {}), onWait: () => { if (!commitWaitMarked) { commitWaitMarked = true; admissionProgress("lock-wait"); } } }):commit(null);
+      { budgetMs: nativeStopWaitBudgetMs(), ...(dependencies.lockWait ?? {}), retryBindingChange: advanceLeavesScopeAlone, onWait: () => { if (!commitWaitMarked) { commitWaitMarked = true; admissionProgress("lock-wait"); } } }):commit(null);
   } catch (error) {
     if (!commitEntered) { const failed = failAt("authority-commit-lock", error, "NGHF-AUTHORITY-RECOVERY", lockClock() - commitStartedMs); if (failed.lock) { admissionProgress("lock-held"); return failed; } }
     return { ...withDetail(fail("NGHF-COMMIT-EXCEPTION"), exceptionDetail(error)), commit: "unknown" };
@@ -782,7 +797,8 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
       checks = publishNativeDispatchChecks({ physical, dispatchId: state.binding.dispatchId, commit: committed.commit, published, delivery: deliveryResult });
     }
     // C71 B2 (W6): the files of running siblings this host commit left alone (their own host commit takes them), each with its owner.
-    return { attempt, terminalAssociation, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), gitleaks, ...(!concurrent && admission?.siblingOwnedPaths ? { siblingOwnedPaths: admission.siblingOwnedPaths } : {}),...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
+    const followUps = followUpNotes(observation.final);
+    return { attempt, terminalAssociation, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), gitleaks, ...(followUps.length > 0 ? { followUps } : {}), ...(!concurrent && admission?.siblingOwnedPaths ? { siblingOwnedPaths: admission.siblingOwnedPaths } : {}),...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
       commit: committed.commit, record: { target: published.target, sha256: published.sha256,
         authorship: "host-observed-local" } };
   } catch(error) { return { ...fail(`NGHF-${postCommitStage.toUpperCase()}-EXCEPTION`), causeCode:error?.code??null, causeMessage:error?.message??null, stage:postCommitStage, causeReason:causeReason(error), commit: committed.commit }; }

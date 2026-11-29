@@ -1445,6 +1445,57 @@ const cases = [
     assert.match(git("status", "--short", "-uall", "--", "evidence"), new RegExp(`^\\?\\? ${redPath}$`, "mu"), "the sibling's file stays untracked for its own host commit");
     assert.deepEqual(facts.publishedRecord.report.changedFiles, ["src/change.mjs"], "the record covers only the claimed path");
   }, "claude", 1, "goldfish-implementor", { sibling: "NGHF-SIBLING-2", gitignore: "/evidence/*\n!/evidence/NGHF-SIBLING-2-red-evidence.txt\n.claude/\n" }) },
+  // C71 O (AC-264 binding; PO 2026-11-29, recurring for about 20 candidates): a complete return lands by its own host commit. Measured in candidate 71: a sibling's host commit that moved HEAD between this
+  // stop's repository inspection and its registry boundary refused the stop SDC-ROOT / repository-binding-changed (C71-B2), and three complete results handed back `checkpoint` only for an out-of-scope item.
+  { id: "NGHF70", name: "C71 O: a sibling commit outside the scope that moves HEAD between the stop's repository inspection and the terminal prepare is looked at again on the moved HEAD, and the host commit lands", run: () => {
+    let calls = 0, siblingHead = null;
+    itemFixture(({ finalized, git }) => {
+      assert.equal(finalized.status, "authored-commit-recorded", JSON.stringify(finalized));
+      assert.ok(calls >= 2, `the terminal prepare was repeated on a fresh inspection: ${calls}`);
+      assert.equal(git("rev-parse", `${finalized.commit}^`), siblingHead, "the host commit sits on the sibling's commit");
+      assert.match(git("log", "-1", "--format=%B", finalized.commit), /Dispatch: CODEX-AC-1 \(goldfish\)/u);
+    }, { dependencies: ({ root, git }) => ({ prepareTerminal: (request) => {
+      calls += 1;
+      // The registry refuses the repository this attempt inspected: the sibling's commit moved HEAD after the inspection (the refusal C71-B2 met), before any boundary opened.
+      if (calls === 1) { writeFileSync(join(root, "src/sibling.mjs"), "export const sibling=1;\n"); git("add", "--", "src/sibling.mjs"); git("commit", "-qm", "sibling host commit", "--", "src/sibling.mjs"); siblingHead = git("rev-parse", "HEAD");
+        throw Object.assign(new Error("repository binding changed"), { code: "SDC-ROOT", reason: "repository-binding-changed" }); }
+      return prepareNativeGoldfishAuthorityTerminal(request);
+    } }) });
+  } },
+  { id: "NGHF71", name: "C71 O: a HEAD advance that touches the dispatch's allowed path or a briefed check file is not looked at again: the stop is refused SDC-ROOT as before, nothing is committed", run: () => {
+    for (const touched of ["src/change.mjs", "src/change.test.mjs"]) {
+      let calls = 0, headBefore = null;
+      itemFixture(({ finalized, git }) => {
+        assert.equal(finalized.code, "SDC-ROOT", `${touched}: ${JSON.stringify(finalized)}`);
+        assert.equal(finalized.stage, "authority-terminal-prepare");
+        assert.equal(calls, 1, `${touched}: the terminal prepare ran once, no repeat for an advance that touches the scope`);
+        assert.equal(finalized.commit ?? null, null, "no host commit was made");
+        assert.equal(git("rev-parse", "HEAD"), headBefore, "HEAD is the advance and nothing was added to it");
+      }, { dependencies: ({ root, git }) => ({ prepareTerminal: () => {
+        calls += 1;
+        // The advance is made with a content other than the Goldfish's own change, and the Goldfish's working-tree content is put back afterwards.
+        const own = readFileSync(join(root, "src/change.mjs"), "utf8");
+        writeFileSync(join(root, touched), "// advanced by another commit\n"); git("add", "--", touched); git("commit", "-qm", "advance inside the scope", "--", touched); headBefore = git("rev-parse", "HEAD");
+        writeFileSync(join(root, "src/change.mjs"), own);
+        throw Object.assign(new Error("repository binding changed"), { code: "SDC-ROOT", reason: "repository-binding-changed" });
+      } }) });
+    }
+  } },
+  { id: "NGHF72", name: "C71 O: a succeeded return with an out-of-scope follow-up commits like any success; the follow-ups travel in the result and in the committed record, one log entry each, never in a second key", run: () => fixture(({ root, binding, dependencies, facts, git }) => {
+    const followUps = ["Brief the hook's one-line text separately (plugins/pipeline-core/hooks/native-goldfish-host.mjs).", "two\nlines  and a   run of spaces", "   ", "third"];
+    const input = { hook_event_name: "PostToolUse", tool_name: "Agent", session_id: "session-claude", tool_use_id: "tool-claude", tool_input: { subagent_type: binding.role, prompt: "marked" },
+      tool_response: { status: "completed", resolvedModel: binding.model, modelsUsed: [binding.model], content: [{ type: "text", text: finalText(binding, { followUps }) }] } };
+    const result = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input }, dependencies);
+    assert.equal(result.status, "authored-commit-recorded", JSON.stringify(result));
+    assert.equal(facts.commits, 1);
+    assert.equal(result.commit, git("rev-parse", "HEAD"));
+    assert.deepEqual(git("show", "--name-only", "--format=", result.commit).split("\n").filter(Boolean), ["src/change.mjs"], "a follow-up never adds a path to the commit");
+    assert.deepEqual(result.followUps, ["Brief the hook's one-line text separately (plugins/pipeline-core/hooks/native-goldfish-host.mjs).", "two lines and a run of spaces", "third"], "normalized to one line each; a blank entry is dropped");
+    assert.deepEqual(facts.publishedRecord.log.slice(2), result.followUps.map((note) => ({ phase: "host-follow-up", toolUseCount: 1, note })));
+    assert.deepEqual(Object.keys(facts.publishedRecord).filter((key) => /follow/iu.test(key)), [], "no new record key: the follow-ups ride in the log");
+    // a return without the key leaves the record exactly as before
+    assert.equal(facts.publishedRecord.log.slice(0, 2).map((entry) => entry.phase).join(), "host-dispatch-prepared,host-return-observed");
+  }) },
 ];
 
 const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined

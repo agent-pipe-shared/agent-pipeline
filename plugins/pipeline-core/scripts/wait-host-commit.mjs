@@ -11,14 +11,15 @@
  * stop serves as --after, such as the time the hand-back arrived.
  *
  * Status: `committed`, `checkpoint` (a budget checkpoint, nothing committed), `stop-failed` (the stop ended without a commit; it carries `code`, and `extraPaths` / `missingPaths` when the stop's
- * failure diagnostic of this attempt names them), `still-waiting`, `stalled`, `refused`.
+ * failure diagnostic of this attempt names them), `still-waiting`, `stalled`, `refused`. A `committed` answer carries `followUps` (C71 O) when the return named items outside the write scope: they are read from the
+ * committed dispatch record's `host-follow-up` log entries; brief them separately, nothing needs a recovery.
  * `stalled` (C66 WP-4, the one runner-neutral wait): the window ended and the ledger of a session knows this dispatch as launched and not finished, and neither its agent's heartbeat (the budget counter),
  * its launch, nor --after is newer than the fan-out ledger's stale threshold (DEFAULT_STALE_AFTER_MINUTES). No writer binds an agent counter to a launch today, so the basis is in practice the launch:
  * the answer names its `basis` and says so. It is a NOTICE with `repair` for the runner (inspect the child, message it, stop it and
  * dispatch again only if it is hung), never a kill: a child in a legitimate long foreground run is silent too. A dispatch the ledger does not know cannot be called stalled and answers `still-waiting`.
  * Output: ONE JSON line. Exit 0 committed, checkpoint, still-waiting or stalled; 1 stop-failed or refused; 2 usage. It reads private records and changes nothing.
  */
-import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
@@ -62,9 +63,27 @@ function failureDifference(commonDir, dispatch, after) {
   return { ...(extraPaths === undefined ? {} : { extraPaths }), ...(missingPaths === undefined ? {} : { missingPaths }), said: said.join("; ") };
 }
 
+/**
+ * C71 O: the out-of-scope follow-ups of a complete return. The host commit writes each as one `host-follow-up` log entry of the committed dispatch record, so they are read from there
+ * (bound to this dispatch by `taskId`, at most 10 of at most 500 characters). Any record that is missing, unreadable, oversize or another dispatch's yields none: the answer is then as before.
+ */
+const FOLLOW_UPS_MAX = 10, FOLLOW_UP_MAX_CHARS = 500, RECORD_MAX_BYTES = 1 << 20;
+function recordedFollowUps(root, dispatch) {
+  try {
+    if (typeof root !== "string" || root === "" || !DISPATCH.test(dispatch ?? "")) return [];
+    const path = join(root, "evidence", `dispatch-record-${dispatch}.json`), info = lstatSync(path);
+    if (!info.isFile() || info.isSymbolicLink() || info.size > RECORD_MAX_BYTES) return [];
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    if (record?.taskId !== dispatch || !Array.isArray(record.log)) return [];
+    return record.log.filter((entry) => entry?.phase === "host-follow-up" && typeof entry.note === "string" && entry.note !== "").slice(0, FOLLOW_UPS_MAX).map((entry) => entry.note.slice(0, FOLLOW_UP_MAX_CHARS));
+  } catch { return []; }
+}
+
 function fromOutcome(outcome, waitedSeconds, root, difference = null) {
   const common = { schema: RESULT_SCHEMA, dispatch: outcome.dispatchId, code: outcome.code, waitedSeconds };
   if (outcome.status === "authored-commit-recorded") {
+    const followUps = recordedFollowUps(root, outcome.dispatchId);
+    const followUpNote = followUps.length === 0 ? "" : ` The task reported ${followUps.length} follow-up${followUps.length === 1 ? "" : "s"} outside its write scope (followUps): brief ${followUps.length === 1 ? "it" : "them"} separately; nothing needs a recovery.`;
     // C29 K-38 (Glossover): a refused Main integration names its code and reason, and what it means. The host commit is in; the commit
     // evidence (D40) counts the slice as integrated for its dependents when the commit's Dispatch trailer names the slice id. Nothing is re-run.
     const refused = outcome.integration === "refused";
@@ -76,7 +95,7 @@ function fromOutcome(outcome, waitedSeconds, root, difference = null) {
         ? `The commit's "Dispatch: ${outcome.dispatchId} (goldfish)" trailer names slice ${outcome.sliceId}, so the commit evidence releases its dependents. Read slice-queue next to continue.`
         : `The commit's trailer names ${outcome.dispatchId} but the slice is ${outcome.sliceId}, so the commit evidence does not release its dependents. Report this refusal; do not integrate by hand.`;
     const note = refused ? ` The stop's Main integration step was refused (${outcome.integrationCode ?? "no code recorded"}${outcome.integrationReason ? `: ${outcome.integrationReason}` : ""}). The delivery itself is committed; do not re-dispatch it. ${release}` : "";
-    return { exitCode: 0, result: { ...common, status: "committed", commit: outcome.commit, integration: outcome.integration, ...integrationDetail, message: `The host commit is in and the stop has finished.${note} ${CONTINUE}` } };
+    return { exitCode: 0, result: { ...common, status: "committed", commit: outcome.commit, integration: outcome.integration, ...integrationDetail, ...(followUps.length > 0 ? { followUps } : {}), message: `The host commit is in and the stop has finished.${note}${followUpNote} ${CONTINUE}` } };
   }
   // A continued child gets no new launch notice, and this record stays on disk: the next wait must start after it or it would answer "checkpoint" again before the real stop.
   if (outcome.status === "checkpoint-recorded") {

@@ -27,6 +27,37 @@ test("a finished stop answers at once with its commit and tells the agent to go 
   assert.match(result.message, /same turn/u);
 }));
 
+// C71 O (AC-264 binding): the follow-ups of a complete return travel in the committed dispatch record; the waiter reads them from there so the Coordinator sees them without a recovery.
+const withRecord = (log, body, { taskId = "fix-1", raw = null } = {}) => inside((commonDir) => {
+  const root = mkdtempSync(join(tmpdir(), "whc-root-"));
+  try { mkdirSync(join(root, "evidence")); writeFileSync(join(root, "evidence", "dispatch-record-fix-1.json"), raw ?? JSON.stringify({ schema: "pipeline.dispatch-record.v4", taskId, log })); return body(commonDir, root); }
+  finally { rmSync(root, { recursive: true, force: true }); }
+});
+const committedAt = (commonDir) => writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result: COMMITTED, message: "ok", now: at("2026-11-10T08:00:30.000Z") });
+test("C71 O: a committed stop names the follow-ups its dispatch record carries, in order, and says to brief them separately", () => withRecord([
+  { phase: "host-dispatch-prepared", toolUseCount: 1, note: "Host launch call observed." },
+  { phase: "host-follow-up", toolUseCount: 1, note: "first outside item" }, { phase: "host-follow-up", toolUseCount: 1, note: "second outside item" },
+], (commonDir, root) => {
+  committedAt(commonDir);
+  const { exitCode, result } = waitForHostCommit({ root, dispatch: "fix-1", after: AFTER }, { commonDir, ...clock() });
+  assert.equal(exitCode, 0);
+  assert.equal(result.status, "committed");
+  assert.deepEqual(result.followUps, ["first outside item", "second outside item"]);
+  assert.match(result.message, /2 follow-ups/u);
+  assert.match(result.message, /brief/u);
+}));
+test("C71 O: a committed stop without follow-ups, without a readable record, or with another dispatch's record answers exactly as before, with no followUps key", () => {
+  for (const [label, log, options] of [["no entry", [{ phase: "host-return-observed", toolUseCount: 1 }], {}], ["not json", [], { raw: "{" }], ["other task", [{ phase: "host-follow-up", toolUseCount: 1, note: "x" }], { taskId: "fix-2" }]]) {
+    withRecord(log, (commonDir, root) => {
+      committedAt(commonDir);
+      const { result } = waitForHostCommit({ root, dispatch: "fix-1", after: AFTER }, { commonDir, ...clock() });
+      assert.equal(result.status, "committed", label);
+      assert.equal(Object.hasOwn(result, "followUps"), false, label);
+      assert.doesNotMatch(result.message, /follow-up/u, label);
+    }, options);
+  }
+});
+
 // Candidate 33 (T28, case (i) of the background-Goldfish pin): a replayed SubagentStop finds the pending state consumed and the receipt present; it must not
 // replace the record of the stop that committed, or the waiter answers stop-failed for a delivery that is committed.
 test("T28: a replayed stop that finds no pending state or an existing receipt leaves the committed outcome in place", () => inside((commonDir) => {

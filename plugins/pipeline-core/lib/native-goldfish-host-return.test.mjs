@@ -305,6 +305,47 @@ const cases = [
     assert.equal(parseNativeGoldfishBriefing(`briefing\n<!-- pipeline-native-goldfish-host-commit:v1\n${JSON.stringify({ ...binding, generatedPaths: generated })}\n-->\n${NATIVE_GOLDFISH_HOST_DIRECTIVE}\nrest`).ok, false);
     assert.equal(parseNativeGoldfishBriefing(promptOf3({ ...codexWorkerBinding, schema: "pipeline.native-goldfish-host-briefing.v3", allowedPaths: v3.allowedPaths, itemDelivery, generatedPaths: generated })).ok, true, "a codex v3 marker carries it too");
   }],
+  // C71 O (AC-264 binding): a delivered task with an item outside its write scope is a success with follow-ups, never a checkpoint.
+  ["NGHR17 C71 O: a succeeded return admits one optional followUps list (at most 10 strings of at most 500 bytes); every other shape, and any other outcome, is refused naming the field", () => {
+    const run = (followUps, over = {}, options = { binding }) => validateNativeGoldfishFinal(JSON.stringify({ ...final, ...over, followUps }), options);
+    const good = ["Add the new key to the hook's one-line text (plugins/pipeline-core/hooks/native-goldfish-host.mjs).", "Second item"];
+    const admitted = run(good);
+    assert.equal(admitted.ok, true, admitted.code);
+    assert.deepEqual(admitted.final.followUps, good);
+    // The result digest stays the digest of the return without the list (the observation receipt re-derives it from the record, which holds the report only).
+    assert.equal(admitted.final.resultSha256, validateNativeGoldfishFinal(finalText, { binding }).final.resultSha256);
+    assert.equal(Object.hasOwn(validateNativeGoldfishFinal(finalText, { binding }).final, "followUps"), false, "a return without the key is unchanged");
+    // beside the optional testFirst block, in either order of presence
+    const red = { command: "node --test src/change.test.mjs", exitCode: 1, evidencePath: "evidence/red-run.txt" };
+    const both = validateNativeGoldfishFinal(JSON.stringify({ ...final, testFirst: { red: [red], greenCommand: "node --test src/change.test.mjs" }, followUps: good }), { binding });
+    assert.equal(both.ok, true, both.code);
+    assert.deepEqual(both.final.followUps, good);
+    // the bounds: 10 entries and 500 bytes pass, 11 entries and 501 bytes do not (bytes, not characters)
+    assert.equal(run(Array.from({ length: 10 }, (_, i) => `item ${i}`)).ok, true);
+    assert.equal(run(["x".repeat(500)]).ok, true);
+    assert.equal(run(["ä".repeat(250)]).ok, true, "250 two-byte characters are 500 bytes");
+    // an empty list, a multi-line entry and a blank entry are admitted as given: refusing them would refuse a complete return; the finalizer normalizes them for the record
+    assert.deepEqual(run([]).final.followUps, []);
+    assert.deepEqual(run(["two\nlines", "  ", ""]).final.followUps, ["two\nlines", "  ", ""]);
+    const refused = [
+      [Array.from({ length: 11 }, (_, i) => `item ${i}`), "follow-ups-too-many"],
+      [["x".repeat(501)], "follow-up-oversize"],
+      [["ä".repeat(251)], "follow-up-oversize"],
+      [["fine", 5], "follow-up-type"], [[null], "follow-up-type"], [[{ text: "x" }], "follow-up-type"],
+      ["one string", "follow-ups-type"], [{ 0: "x" }, "follow-ups-type"], [null, "follow-ups-type"],
+    ];
+    for (const [followUps, condition] of refused) {
+      const result = run(followUps);
+      assert.equal(result.code, "NGHR-FINAL-SHAPE", `${condition}: ${JSON.stringify(result)}`);
+      assert.equal(result.detail?.condition, condition, JSON.stringify(result));
+    }
+    // a private absolute path never travels into the durable record: refused like an unsafe report
+    assert.equal(run(["see /home/someone/work/notes.md"]).code, "NGHR-FINAL-REPORT-UNSAFE");
+    // a checkpoint is an unfinished task: it never carries follow-ups
+    assert.equal(run(["x"], { outcome: "checkpoint" }, { binding, allowCheckpoint: true }).detail?.condition, "follow-ups-not-on-success");
+    // a second unknown key is still refused as before
+    assert.equal(validateNativeGoldfishFinal(JSON.stringify({ ...final, followUps: good, extra: true }), { binding }).detail?.condition, "fields");
+  }],
 ];
 
 const temp = mkdtempSync(join(tmpdir(), "native-goldfish-host-return-"));

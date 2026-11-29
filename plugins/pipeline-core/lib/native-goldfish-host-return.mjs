@@ -9,7 +9,7 @@
 
 import { createHash } from "node:crypto";
 import { canonicalizeJson, parseStrictJson } from "./governance-event.mjs";
-import { validateDurableDispatchReportText } from "./dispatch-record.mjs";
+import { denyPrivateAbsolutePaths, validateDurableDispatchReportText } from "./dispatch-record.mjs";
 import { CRITIC_REQUIRED_SCHEMA, CRITIC_SKIP_SCHEMA, validateCriticDecision } from "./critic-skip-decision.mjs";
 
 export const NATIVE_GOLDFISH_RETURN_SCHEMA = "pipeline.native-goldfish-host-return.v1";
@@ -45,6 +45,10 @@ const BRIEFING_FIELDS = ["schema", "dispatchId", "candidateCommit", "candidateTr
 const CODEX_BRIEFING_FIELDS = ["schema", "dispatchId", "candidateCommit", "candidateTree", "runner", "role",
   "nativeAgentType", "model", "effort", "rulesetSha", "allowedPaths", "criticDecision"];
 const FINAL_FIELDS = ["schema", "dispatchId", "candidateCommit", "outcome", "report", "changedPaths"];
+// The keys a return may carry beside FINAL_FIELDS, each only when present (testFirst: AC-239; followUps: C71 O).
+const OPTIONAL_FINAL_FIELDS = ["testFirst", "followUps"];
+const withoutOptionalFields = (value) => (value !== null && typeof value === "object" && !Array.isArray(value)
+  ? Object.fromEntries(Object.entries(value).filter(([key]) => !OPTIONAL_FINAL_FIELDS.includes(key))) : value);
 
 const exact = (value, keys) => value !== null && typeof value === "object" && !Array.isArray(value)
   && JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...keys].sort());
@@ -125,7 +129,7 @@ function fieldsCondition(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return { condition: "fields" };
   const keys = Object.keys(value);
   const missingKeys = FINAL_FIELDS.filter((key) => !keys.includes(key)).slice(0, 5);
-  const unexpectedKeys = keys.filter((key) => !FINAL_FIELDS.includes(key) && key !== "testFirst").slice(0, 5);
+  const unexpectedKeys = keys.filter((key) => !FINAL_FIELDS.includes(key) && !OPTIONAL_FINAL_FIELDS.includes(key)).slice(0, 5);
   return { condition: "fields", ...(missingKeys.length > 0 ? { missingKeys } : {}), ...(unexpectedKeys.length > 0 ? { unexpectedKeys } : {}) };
 }
 
@@ -136,7 +140,8 @@ function fieldsCondition(value) {
 function finalShapeCondition(value, binding, allowCheckpoint) {
   const named = (condition, paths) => (paths === undefined ? { condition } : { condition, paths: paths.slice(0, 5) });
   const hasTestFirst = value !== null && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "testFirst");
-  if (!exact(hasTestFirst ? (({ testFirst: _t, ...rest }) => rest)(value) : value, FINAL_FIELDS)) return fieldsCondition(value);
+  const hasFollowUps = value !== null && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "followUps");
+  if (!exact(withoutOptionalFields(value), FINAL_FIELDS)) return fieldsCondition(value);
   if (value.schema !== NATIVE_GOLDFISH_RETURN_SCHEMA) return named("schema");
   if (value.dispatchId !== binding.dispatchId) return named("dispatch-id");
   if (value.candidateCommit !== binding.candidateCommit) return named("candidate-commit");
@@ -154,7 +159,24 @@ function finalShapeCondition(value, binding, allowCheckpoint) {
   if ([...value.changedPaths].sort().join("\0") !== value.changedPaths.join("\0")) return named("paths-unsorted");
   const outside = value.changedPaths.filter((path) => !binding.allowedPaths.includes(path));
   if (outside.length > 0) return named("path-outside-allowed", outside);
+  if (hasFollowUps) { const condition = followUpsCondition(value); if (condition !== null) return condition; }
   if (hasTestFirst) return testFirstCondition(value.testFirst);
+  return null;
+}
+
+const FOLLOW_UPS_MAX = 10;
+const FOLLOW_UP_MAX_BYTES = 500;
+/** C71 O (PO 2026-11-29): a delivered, green task with an item outside its write scope is a `succeeded` return with `followUps`, not a checkpoint. The optional list is closed: at most
+ * FOLLOW_UPS_MAX strings of at most FOLLOW_UP_MAX_BYTES bytes each, and only on a success (a checkpoint is an unfinished task). Blank and multi-line entries are admitted as given; the
+ * finalizer normalizes them for the dispatch record. Its first failing sub-condition as a closed slug, or null. */
+function followUpsCondition(value) {
+  if (value.outcome !== "succeeded") return { condition: "follow-ups-not-on-success" };
+  if (!Array.isArray(value.followUps)) return { condition: "follow-ups-type" };
+  if (value.followUps.length > FOLLOW_UPS_MAX) return { condition: "follow-ups-too-many" };
+  for (const entry of value.followUps) {
+    if (typeof entry !== "string") return { condition: "follow-up-type" };
+    if (Buffer.byteLength(entry, "utf8") > FOLLOW_UP_MAX_BYTES) return { condition: "follow-up-oversize" };
+  }
   return null;
 }
 
@@ -220,16 +242,19 @@ export function validateNativeGoldfishFinal(text, { binding, allowCheckpoint = f
   try { value = parseStrictJson(inner); } catch (error) { return { ...fail("NGHR-FINAL-JSON"), detail: jsonFailureDetail(inner, error) }; }
   const shapeCondition = finalShapeCondition(value, binding, allowCheckpoint);
   if (shapeCondition !== null) return { ...fail("NGHR-FINAL-SHAPE"), detail: shapeCondition };
-  try { validateDurableDispatchReportText(value.report); } catch { return fail("NGHR-FINAL-REPORT-UNSAFE"); }
+  // A follow-up reaches the durable dispatch record, so it is held to the report's rule on a private absolute path (a blank entry is skipped: it is dropped there).
+  try { validateDurableDispatchReportText(value.report); for (const entry of value.followUps ?? []) if (entry.trim() !== "") denyPrivateAbsolutePaths(entry, "followUps"); } catch { return fail("NGHR-FINAL-REPORT-UNSAFE"); }
   let resultSha256;
   // C18-19: the result digest binds the return WITHOUT its optional testFirst block, because the observation receipt re-derives
   // this digest from the record alone (native-goldfish-host-observation.mjs) and the record carries no testFirst block.
-  try { resultSha256 = createHashSha256(canonicalizeJson(Object.hasOwn(value, "testFirst") ? (({ testFirst: _t, ...rest }) => rest)(value) : value)); } catch { return fail("NGHR-FINAL-CANONICALIZATION"); }
+  // C71 O: the same holds for the optional followUps list: the record keeps it only as log notes, outside that re-derivation.
+  try { resultSha256 = createHashSha256(canonicalizeJson(withoutOptionalFields(value))); } catch { return fail("NGHR-FINAL-CANONICALIZATION"); }
   return { ok: true, code: "NGHR-FINAL-VALIDATED", final: {
     schema: value.schema, dispatchId: value.dispatchId, candidateCommit: value.candidateCommit,
     outcome: value.outcome, report: value.report,
     resultSha256, reportSha256: createHashSha256(value.report), changedPaths: [...value.changedPaths].sort(),
     ...(Object.hasOwn(value, "testFirst") ? { testFirst: structuredClone(value.testFirst) } : {}),
+    ...(Object.hasOwn(value, "followUps") ? { followUps: [...value.followUps] } : {}),
   } };
 }
 

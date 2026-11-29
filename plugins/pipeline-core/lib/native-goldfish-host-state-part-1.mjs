@@ -15,6 +15,7 @@ import { observeGovernanceScope } from "./governance-scope.mjs";
 import { resolveProjectAuthorityPaths } from "./project-authority.mjs";
 import { parseStrictJson } from "./governance-event.mjs";
 import { agyHostGitEnvironment } from "./agy-host-commit-admission.mjs";
+import { scopesTouch } from "./running-goldfish-scope.mjs";
 import { resolveGitCommonDir } from "./po-key-directory.mjs";
 import { resolveV3DutyRoute } from "./critic-route-v3.mjs";
 import { createModelFamilyRuntimeHost } from "./model-family-runtime-host.mjs";
@@ -202,6 +203,18 @@ export function git(root, args) {
     env: agyHostGitEnvironment(),
   });
   return run.error || run.status !== 0 ? null : run.stdout.trim();
+}
+
+/** C71 O: whether the advance of HEAD since `from` (a dispatch's candidate commit) touches one of `paths` (its scope). The same reading as `headAdvance.touchesScope` of
+ * scripts/goldfish-host-commit-recover.mjs (the changed names of `from..HEAD` against the scope entries by `scopesTouch`; a lib never imports a script). Any answer git cannot
+ * give, a `from` that is not an ancestor of HEAD and a malformed `from` read as "touches": the safe direction, the caller refuses as before. */
+export function headAdvanceTouchesScope({ root, from, paths }) {
+  const head = git(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
+  if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(from ?? "") || !head) return true;
+  if (head === from) return false;
+  if (git(root, ["merge-base", "--is-ancestor", from, head]) === null) return true;
+  const names = git(root, ["diff", "--name-only", "-z", from, head]);
+  return names === null || names.split("\0").filter(Boolean).some((file) => paths.some((entry) => scopesTouch(entry, file)));
 }
 
 export function toolFields(runner, input) {
@@ -434,7 +447,7 @@ export function sessionAuthorityLockFacts(error, { waitedMs = null, root = null 
     owner: ["live", "dead", "unknown"].includes(observed?.owner) ? observed.owner : null, ageSeconds: whole(observed?.ageSeconds) };
 }
 
-export const nativeGoldfishHostStateInternals = Object.freeze({ key, privateDirectory, readPrivate, writeExclusive, toolFields, git });
+export const nativeGoldfishHostStateInternals = Object.freeze({ key, privateDirectory, readPrivate, writeExclusive, toolFields, git, headAdvanceTouchesScope });
 
 // AUTH-I06: tokens are local to this owning module; wire records cannot mint them.
 export const nativeAuthorityPorts = new WeakMap(), nativeAuthorityOperations = new WeakMap(), nativeItemTerminals=new WeakMap();
@@ -826,8 +839,11 @@ export function retryWhileSessionAuthorityLockHeld(attempt,{budgetMs=10000,sleep
       // C19L-W250: a sibling's host commit that moves HEAD between this attempt's repository inspection and its boundary entry makes the registry
       // refuse SDC-ROOT repository-binding-changed before the boundary opened. Opted in by the stop's pending read only: every attempt inspects the
       // repository afresh, so the retry binds the moved HEAD; a refusal after the boundary opened (`entered`) is still reported, not repeated.
+      // C71 O: `retryBindingChange` is `true` (always) or a function of the error that decides per refusal (the host stop retries only while the HEAD advance touches none of the
+      // dispatch's scope, see headAdvanceTouchesScope); a function that throws or answers anything but `true` does not retry.
+      const retriesBinding=()=>{if(retryBindingChange===true)return true;if(typeof retryBindingChange!=='function')return false;try{return retryBindingChange(error)===true;}catch{return false;}};
       const transient=error?.code==='SDC-LOCK-HELD'||(error?.code==='SDC-AUTHORITY-UNAVAILABLE'&&error?.reason==='state-push-owner-unavailable')
-        ||(retryBindingChange===true&&error?.code==='SDC-ROOT'&&error?.reason==='repository-binding-changed');
+        ||(error?.code==='SDC-ROOT'&&error?.reason==='repository-binding-changed'&&retriesBinding());
       // Live 2026-11-08 (native Windows, five starts in one reply): two launches were refused WIN-AUTH-CAS / WIN-AUTH-OPEN before their boundary opened, while a
       // sibling rewrote the registry. Seen from outside the lock that is a concurrent replace, so a few retries bind the new file; a lasting cause still surfaces.
       const windowsRace=error?.code==='SDC-AUTHORITY-UNAVAILABLE'&&(error?.reason==='WIN-AUTH-CAS'||error?.reason==='WIN-AUTH-OPEN')&&windowsRaces<WINDOWS_AUTHORITY_RACE_RETRIES;
