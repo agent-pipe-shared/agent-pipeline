@@ -1,0 +1,517 @@
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs b/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs
+index 76b2c1fe3..8b6779008 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // Guard module "guard-dispatch-host-support" (layer 0), split out of guard-dispatch.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
++import { spawn } from "node:child_process";
+ import { createHash } from "node:crypto";
+ import { existsSync, lstatSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+ import { hardenWindowsPrivateDirectory } from "../lib/windows-private-state.mjs";
+@@ -20,6 +21,28 @@ export const HOOK_ENTRY_MS = Math.round(performance.timeOrigin);
+ // G20-48: the runner-neutral admission parses an Antigravity binding too; the host-commit paths keep the claude/codex default.
+ export const parseAdmissionBriefing = (prompt) => parseNativeGoldfishBriefing(prompt, { runners: DISPATCH_ADMISSION_BRIEFING_RUNNERS });
+ 
++/**
++ * C71-I (ADR-0127 Decision 1): starts one run of scripts/dispatch-record-liveness.mjs without waiting for it, so the hook can start both of its
++ * read-only checks (second writer, write-scope overlap) at once and pay one process start and module load instead of two in a row. `done` settles with
++ * what the blocking spawn used to return, `{ status, stderr }` (`status` null when the child could not start, was killed or timed out); `kill()` ends a run
++ * whose result is no longer needed. `input` is the child's stdin text, or undefined for none.
++ */
++export function startLivenessCheck(script, args, { input, timeoutMs = 30000 } = {}) {
++  let child = null, settle;
++  const done = new Promise((resolveDone) => { settle = resolveDone; });
++  let stderr = "", finished = false;
++  const finish = (status) => { if (!finished) { finished = true; settle({ status, stderr }); } };
++  try {
++    child = spawn(process.execPath, [script, ...args], { stdio: [input === undefined ? "ignore" : "pipe", "ignore", "pipe"], timeout: timeoutMs });
++    child.stderr.setEncoding("utf8");
++    child.stderr.on("data", (chunk) => { stderr += chunk; });
++    child.once("error", () => finish(null));
++    child.once("close", (code) => finish(code));
++    if (input !== undefined) { child.stdin.on("error", () => {}); child.stdin.end(input); }
++  } catch { finish(null); }
++  return { done, kill: () => { try { child?.kill(); } catch { /* already gone */ } } };
++}
++
+ // W7 A: the template markers a shipped Goldfish or Critic briefing carries (templates/prompts/goldfish-task.md, critic-review.md).
+ const GOLDFISH_SHAPE_MARKERS = ["### 1. Goal", "### 2. Context files", "### 3. DoD checks", "### 4. Forbidden", "### 5. Stop conditions", "### 6. Dispatch metadata"];
+ 
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch.mjs b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+index 859b98063..b66eb0fd0 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+@@ -5,7 +5,6 @@ import { createHash } from "node:crypto";
+ import { lstatSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+ import { isAbsolute, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+-import { spawnSync } from "node:child_process";
+ import { persistPendingAdvisorProhibitionBindings, prepareAdvisorProhibitionBindings } from "../lib/advisor-prohibition-binding.mjs";
+ import { persistPendingDispatchBudgetBindings } from "../lib/dispatch-budget-binding.mjs";
+ import { designReviewRoundFinding, dispatchBudgetBinding, dispatchFindings, fanoutDispatchFindings, parseDispatchSlice } from "../lib/dispatch-policy.mjs";
+@@ -30,7 +29,7 @@ import { describeWindowsAuthorityRefusal, prepareWithWindowsContentionRetry } fr
+ import { lastWindowsAuthorityFailedPath } from "../lib/windows-owned-authority-backend.mjs";
+ import { admissionProgress } from "../lib/admission-progress.mjs";
+ import { BRIEFING_ROUTE_MAX_BYTES, BRIEFING_ROUTE_ORIGIN_ADMISSION, briefingRoutePath, evaluateBriefingRoute } from "../lib/guard-dispatch-core.mjs";
+-import { BRIEFING_GENERATOR_SCRIPT, HOOK_ENTRY_MS, REFUSED_RETRY_POINTER, briefingRouteRefusal, briefingRouteWriteFault, extractAntigravityDispatches, extractWorkflowDispatches, findUnresolvedWorkflowGoldfishPrompts, parseAdmissionBriefing, planAdmittedBriefingRoutes, precheckAdmittedBriefingRouteTargets, promptTemplateShapeWarning, queueRowKeptWarning, refusedDispatchRetrySeen, requiresGovernedItemAdmission, sessionAuthorityRepair, sha256Hex, shownRoutePath, workflowPromptUnresolvedNotice, writeCapableCarrierAdmission } from "./guard-dispatch-host-support.mjs";
++import { BRIEFING_GENERATOR_SCRIPT, HOOK_ENTRY_MS, REFUSED_RETRY_POINTER, briefingRouteRefusal, briefingRouteWriteFault, extractAntigravityDispatches, extractWorkflowDispatches, findUnresolvedWorkflowGoldfishPrompts, parseAdmissionBriefing, planAdmittedBriefingRoutes, precheckAdmittedBriefingRouteTargets, promptTemplateShapeWarning, queueRowKeptWarning, refusedDispatchRetrySeen, requiresGovernedItemAdmission, sessionAuthorityRepair, sha256Hex, shownRoutePath, startLivenessCheck, workflowPromptUnresolvedNotice, writeCapableCarrierAdmission } from "./guard-dispatch-host-support.mjs";
+ 
+ export { extractAntigravityDispatches, extractWorkflowDispatches, findUnresolvedWorkflowGoldfishPrompts, planAdmittedBriefingRoutes, precheckAdmittedBriefingRouteTargets, promptTemplateShapeWarning, queueRowKeptWarning, refusedDispatchRetrySeen, requiresGovernedItemAdmission, workflowPromptUnresolvedNotice, writeCapableCarrierAdmission } from "./guard-dispatch-host-support.mjs";
+ export {
+@@ -387,6 +386,18 @@ export function dispatchWriteScope(prompt) {
+   } catch { return { id: null, scope: null }; }
+ }
+ 
++// C71-I (ADR-0127 Decision 1): the git common dir is a fact of the checkout, so one `git rev-parse` answers every consumer of this hook process
++// (the correction-wave policy, the wave gate, the Advisor and budget bindings each spawned their own). Only a found directory is remembered:
++// a failed read is asked again, as before. The key is the resolved path, the same one `resolveGitCommonDir` itself resolves first.
++const commonDirMemo = new Map();
++function commonDirOnce(root) {
++  const key = resolve(root);
++  if (commonDirMemo.has(key)) return commonDirMemo.get(key);
++  const found = resolveGitCommonDir(root);
++  if (typeof found === "string" && found !== "") commonDirMemo.set(key, found);
++  return found;
++}
++
+ // C30G-M16: the dispatch id a PO model exception is keyed by. The model check runs before the briefing pointer is expanded, so a pointer prompt is
+ // read here through the same verified loader (read-only); a prompt that declares no id gives null and the exception is then keyed by the call itself.
+ let modelExceptionIdCache;
+@@ -551,7 +562,7 @@ if (isDirectInvocation(import.meta.url)) {
+   for (const entry of evaluated) {
+     if (!/readiness-reviewer/u.test(String(entry.dispatch.subagentType ?? ""))) continue;
+     const reviewRoot = resolve(process.env.CLAUDE_PROJECT_DIR || (typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : process.cwd()));
+-    const reviewCommonDir = resolveGitCommonDir(reviewRoot);
++    const reviewCommonDir = commonDirOnce(reviewRoot);
+     if (typeof reviewCommonDir === "string" && reviewCommonDir !== "") {
+       const finding = designReviewRoundFinding({ subagentType: entry.dispatch.subagentType, unreceiptedRounds: listUnreceiptedDesignReviewRounds({ commonDir: reviewCommonDir }) });
+       if (finding !== null) entry.policy.findings.push(finding);
+@@ -622,11 +633,19 @@ if (isDirectInvocation(import.meta.url)) {
+   }
+   const productive = evaluated.filter(({ policy }) => requiresGovernedItemAdmission(policy));
+   const isolatedCall = toolInput.isolation === "worktree" || toolInput.workspace === "branch" || (Array.isArray(toolInput.Subagents) && toolInput.Subagents.length > 0 && toolInput.Subagents.every((e) => e?.Workspace === "branch")) || /isolation\s*:\s*['"`]worktree/u.test(String(toolInput.script ?? ""));
+-  const second = blocked.length === 0 && productive.length > 0 && !isolatedCall ? spawnSync(process.execPath, [LIVENESS_SCRIPT, "--root", routeRoot, "--second-writer", productive.map(({ dispatch }) => parseDispatchSlice(dispatch.prompt).sliceId).filter(Boolean).join(",") || "-"], { encoding: "utf8", stdio: ["ignore", "ignore", "pipe"], timeout: 30000 }) : null;
+-  if (second) { process.stderr.write(second.stderr || (second.status === 0 ? "" : "WARNING (guard-dispatch): GUARD-DISPATCH-SECOND-WRITER-UNJUDGED: the second-writer check could not run; this dispatch is admitted without it (ALF-K39, D110).\n")); if (second.status === 2) process.exit(2); }
++  // C71-I: both liveness checks are read-only and independent, so they start together (one process start and module load each, side by side
++  // instead of in a row); their verdicts are applied in the same order as before: the second-writer output and refusal first, then the scope-overlap's.
++  const livenessCall = blocked.length === 0 && productive.length > 0 && !isolatedCall;
++  const secondRun = livenessCall ? startLivenessCheck(LIVENESS_SCRIPT, ["--root", routeRoot, "--second-writer", productive.map(({ dispatch }) => parseDispatchSlice(dispatch.prompt).sliceId).filter(Boolean).join(",") || "-"]) : null;
+   // K93: write scopes of one call and of the open dispatch records must be disjoint, queue or not (enforce by default).
+-  if (blocked.length === 0 && productive.length > 0 && !isolatedCall) {
+-    const scopes = spawnSync(process.execPath, [LIVENESS_SCRIPT, "--root", routeRoot, "--scope-overlap", "stdin"], { encoding: "utf8", input: JSON.stringify(productive.map(({ dispatch }) => dispatchWriteScope(dispatch.prompt))), stdio: ["pipe", "ignore", "pipe"], timeout: 30000 });
++  const scopesRun = livenessCall ? startLivenessCheck(LIVENESS_SCRIPT, ["--root", routeRoot, "--scope-overlap", "stdin"], { input: JSON.stringify(productive.map(({ dispatch }) => dispatchWriteScope(dispatch.prompt))) }) : null;
++  if (secondRun) {
++    const second = await secondRun.done;
++    process.stderr.write(second.stderr || (second.status === 0 ? "" : "WARNING (guard-dispatch): GUARD-DISPATCH-SECOND-WRITER-UNJUDGED: the second-writer check could not run; this dispatch is admitted without it (ALF-K39, D110).\n"));
++    if (second.status === 2) { scopesRun.kill(); process.exit(2); }
++  }
++  if (scopesRun) {
++    const scopes = await scopesRun.done;
+     process.stderr.write(scopes.stderr || (scopes.status === 0 ? "" : "WARNING (guard-dispatch): GUARD-DISPATCH-SCOPE-UNJUDGED: the write-scope overlap check could not run; this call is admitted without it.\n"));
+     if (scopes.status === 2) process.exit(2);
+   }
+@@ -643,7 +662,7 @@ if (isDirectInvocation(import.meta.url)) {
+       const isParallelCorrection = /Parallel module correction \(ADR-0114\)/u.test(dispatch.prompt);
+       const corrVerdict = evaluateCorrectionWavePolicy({
+         root: routeRoot,
+-        commonDir: resolveGitCommonDir(routeRoot),
++        commonDir: commonDirOnce(routeRoot),
+         dispatchId: parsedCorrection.binding.dispatchId,
+         agentType: dispatch.subagentType,
+         effortEscalation: hasMp05 ? "MP-05" : undefined,
+@@ -661,9 +680,11 @@ if (isDirectInvocation(import.meta.url)) {
+   let nativePendingPrepared = false;
+   if (productive.length > 0) {
+     const courseRoot=input.cwd??process.env.CLAUDE_PROJECT_DIR??process.cwd();
+-    let governed=resolveGovernedItemQueue({root:courseRoot});
++    // C71-I: the read-only resolve is the answer only when no preparation follows; a briefing that carries an item delivery is prepared
++    // (which resolves the same queue itself), so reading it first was a whole queue read whose result was always replaced.
++    const parsed=productive.length===1?parseAdmissionBriefing(productive[0].dispatch.prompt):null;
++    let governed=parsed?.ok&&parsed.binding.itemDelivery?undefined:resolveGovernedItemQueue({root:courseRoot});
+     if(productive.length===1) {
+-      const parsed=parseAdmissionBriefing(productive[0].dispatch.prompt);
+       if(parsed.ok&&parsed.binding.itemDelivery)governed=prepareGovernedItemQueue({root:courseRoot,itemDelivery:parsed.binding.itemDelivery,
+         candidate:{commit:parsed.binding.candidateCommit,tree:parsed.binding.candidateTree},writeScope:parsed.binding.allowedPaths,
+         // E4: the queue preparation waits for a sibling launch's registry lock within this hook's admission deadline.
+@@ -703,7 +724,7 @@ if (isDirectInvocation(import.meta.url)) {
+     // and record launched `scope:<entryId>` shards once all checks pass so wait/poll gates enforce full parallel wave launch.
+     const criticPrompts = evaluated.filter(({ policy }) => policy.role === "critic").map(({ dispatch }) => dispatch.prompt);
+     if (criticPrompts.length > 0) {
+-      const waveCommonDir = resolveGitCommonDir(routeRoot);
++      const waveCommonDir = commonDirOnce(routeRoot);
+       if (["Task", "Agent"].includes(input?.tool_name) && dispatches.length === 1) {
+         const fgVerdict = evaluateForegroundSplitShard({ commonDir: waveCommonDir, prompts: criticPrompts, runInBackground: toolInput?.run_in_background });
+         if (!fgVerdict.ok) {
+@@ -755,7 +776,7 @@ if (isDirectInvocation(import.meta.url)) {
+         process.exit(2);
+       }
+       const rootDir = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
+-      const commonDir = resolveGitCommonDir(rootDir);
++      const commonDir = commonDirOnce(rootDir);
+       const persisted = commonDir === null
+         ? { status: "rejected", code: "APB-PENDING-WRITE" }
+         : persistPendingAdvisorProhibitionBindings({ commonDir, toolUseId, bindings: advisorBinding.bindings });
+@@ -784,7 +805,7 @@ if (isDirectInvocation(import.meta.url)) {
+         process.exit(2);
+       }
+       const rootDir = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
+-      const commonDir = resolveGitCommonDir(rootDir);
++      const commonDir = commonDirOnce(rootDir);
+       const persisted = commonDir === null
+         ? { status: "rejected", code: "DBB-PENDING-BINDING-WRITE" }
+         : persistPendingDispatchBudgetBindings({ commonDir, toolUseId, bindings: budgetBindings });
+diff --git a/plugins/pipeline-core/hooks/native-goldfish-host.mjs b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+index e50953c50..51039a054 100644
+--- a/plugins/pipeline-core/hooks/native-goldfish-host.mjs
++++ b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+@@ -2,7 +2,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ /** Claude/Codex native hook bridge for the explicitly marked Goldfish host-commit route. */
+ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+-import { join } from "node:path";
++import { join, resolve } from "node:path";
+ import { describeGrantRecord, isValidGrantAgentId } from "../lib/dispatch-budget-core.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+@@ -289,6 +289,17 @@ export function criticSourceReturnMessage(outcome) {
+   }
+ }
+ 
++// C71-I (ADR-0127 Decision 1): the git common dir is a fact of the checkout, so one `git rev-parse` answers every consumer of this hook process
++// (it was one spawn per consumer, three to four per stop). Only a found directory is remembered: a failed read is asked again, as before.
++const commonDirMemo = new Map();
++function commonDirOnce(root) {
++  const key = resolve(root);
++  if (commonDirMemo.has(key)) return commonDirMemo.get(key);
++  const found = resolveGitCommonDir(root);
++  if (typeof found === "string" && found !== "") commonDirMemo.set(key, found);
++  return found;
++}
++
+ if (isDirectInvocation(import.meta.url)) {
+   const runnerIndex = process.argv.indexOf("--runner");
+   const runner = runnerIndex >= 0 ? process.argv[runnerIndex + 1] : null;
+@@ -322,7 +333,7 @@ if (isDirectInvocation(import.meta.url)) {
+   if (runner === "claude" && ["PostToolUse", "SubagentStop"].includes(input.hook_event_name)) {
+     let observed = { status: "not-applicable" };
+     try {
+-      observed = recordDesignReviewObservation({ commonDir: resolveGitCommonDir(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), runner, input,
++      observed = recordDesignReviewObservation({ commonDir: commonDirOnce(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), runner, input,
+         readHandbackFn: readSubagentHandbackMessage });
+     } catch { observed = { status: "not-applicable" }; }
+     if (observed.status !== "not-applicable") {
+@@ -339,14 +350,14 @@ if (isDirectInvocation(import.meta.url)) {
+     try {
+       const startRoot = process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd();
+       const startPrompts = [input.prompt, input.message, input.tool_input?.prompt, input.tool_input?.message].filter((v) => typeof v === "string" && v !== "");
+-      if (startPrompts.length > 0) recordSplitWaveLaunches({ commonDir: resolveGitCommonDir(startRoot), prompts: startPrompts });
++      if (startPrompts.length > 0) recordSplitWaveLaunches({ commonDir: commonDirOnce(startRoot), prompts: startPrompts });
+     } catch { /* diagnostic wave tracking never blocks SubagentStart */ }
+   }
+   // G20-39: the Critic subagent's stop issues the Critic Source return record (this hook, never the calling agent). Any other stop, and
+   // any fault here, continues below exactly as before; this branch never blocks the stop and prints nothing on stdout.
+   if (input.hook_event_name === "SubagentStop") {
+     try {
+-      const criticStop = issueCriticSourceReturn({ commonDir: resolveGitCommonDir(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), runner, input,
++      const criticStop = issueCriticSourceReturn({ commonDir: commonDirOnce(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), runner, input,
+         readHandbackFn: runner === "claude" ? readSubagentHandbackMessage : null });
+       if (criticStop.status !== "not-applicable") {
+         process.stderr.write(`${criticSourceReturnMessage(criticStop)}\n`);
+@@ -356,7 +367,7 @@ if (isDirectInvocation(import.meta.url)) {
+   }
+   let result;
+   const changedBriefing = runner === "codex" ? codexPointerBriefingCheck({ root: process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd(),
+-    commonDir: resolveGitCommonDir(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), input }) : null;
++    commonDir: commonDirOnce(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), input }) : null;
+   if (changedBriefing) result = { status: "recovery-required", code: changedBriefing.code, dispatchId: changedBriefing.dispatchId, stopDispatchId: changedBriefing.dispatchId, briefingPath: changedBriefing.path };
+   else try {
+     result = finalizeNativeGoldfishHostReturn({ runner,
+@@ -375,18 +386,18 @@ if (isDirectInvocation(import.meta.url)) {
+   // Slice C: a PostToolUse call is the one channel the Elephant reads, so a failed background stop is shown there.
+   let stopFailure = null;
+   if (runner === "claude" && input.hook_event_name === "PostToolUse" && ["Agent", "Task"].includes(input.tool_name)) {
+-    try { stopFailure = readNativeGoldfishStopFailure({ commonDir: resolveGitCommonDir(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), dispatchId: result?.dispatchId ?? null, strict: true }); }
++    try { stopFailure = readNativeGoldfishStopFailure({ commonDir: commonDirOnce(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), dispatchId: result?.dispatchId ?? null, strict: true }); }
+     catch { stopFailure = null; }
+   }
+   // C19L-W250: a stop that just left an unresolved stop-failure record names it here, only when the newest record is that dispatch's own.
+   if (input.hook_event_name === "SubagentStop" && typeof result?.unresolvedStop?.dispatchId === "string") {
+     try {
+-      const own = readNativeGoldfishStopFailure({ commonDir: resolveGitCommonDir(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), dispatchId: result.unresolvedStop.dispatchId });
++      const own = readNativeGoldfishStopFailure({ commonDir: commonDirOnce(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), dispatchId: result.unresolvedStop.dispatchId });
+       stopFailure = own?.dispatchId === result.unresolvedStop.dispatchId ? own : null;
+     } catch { stopFailure = null; }
+   }
+   let block = null;
+-  try { block = nativeGoldfishCheckpointBlock({ commonDir: resolveGitCommonDir(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), input, runner, result }); }
++  try { block = nativeGoldfishCheckpointBlock({ commonDir: commonDirOnce(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), input, runner, result }); }
+   catch { block = null; }
+   if (block) {
+     process.stdout.write(`${JSON.stringify(block)}\n`);
+@@ -397,7 +408,7 @@ if (isDirectInvocation(import.meta.url)) {
+   const message = nativeGoldfishHookMessage(result, { stopFailure, waitCommand, root: projectRoot });
+   // Last step of a Goldfish stop: the commit, the record and the integration are done, so whoever waits for this may start the next step.
+   if (input.hook_event_name === "SubagentStop" && typeof result?.stopDispatchId === "string") {
+-    try { writeNativeGoldfishStopOutcome({ commonDir: resolveGitCommonDir(projectRoot), dispatchId: result.stopDispatchId, result, message }); }
++    try { writeNativeGoldfishStopOutcome({ commonDir: commonDirOnce(projectRoot), dispatchId: result.stopDispatchId, result, message }); }
+     catch { /* a stop never depends on this record */ }
+   }
+   // C23: the effective effort of the stopped Claude Goldfish, observed or unobserved; stderr only, never a decision.
+diff --git a/plugins/pipeline-core/lib/agy-host-commit-execution.mjs b/plugins/pipeline-core/lib/agy-host-commit-execution.mjs
+index ce35ab315..9f3ec21e2 100644
+--- a/plugins/pipeline-core/lib/agy-host-commit-execution.mjs
++++ b/plugins/pipeline-core/lib/agy-host-commit-execution.mjs
+@@ -30,11 +30,13 @@ function git(root, args, spawn) {
+ }
+ function paths(output) { return output === null ? null : output.split("\0").filter(Boolean).sort(); }
+ function same(left, right) { return JSON.stringify(left) === JSON.stringify(right); }
+-function committedMessage(root, commit, spawn) {
++// One read of the commit object answers the readback's tree, first parent and message (C71-I: three spawns became this one).
++function committedObject(root, commit, spawn) {
+   const object = git(root, ["cat-file", "commit", commit], spawn);
+   if (object === null) return null;
+   const boundary = object.indexOf("\n\n");
+-  return boundary < 0 ? null : object.slice(boundary + 2);
++  const header = boundary < 0 ? object : object.slice(0, boundary);
++  return { tree: /^tree ([a-f0-9]+)$/mu.exec(header)?.[1], parent: /^parent ([a-f0-9]+)$/mu.exec(header)?.[1], message: boundary < 0 ? null : object.slice(boundary + 2) };
+ }
+ function stagedBlob(root, path, spawn) {
+   const output = git(root, ["--literal-pathspecs", "ls-files", "--stage", "-z", "--", path], spawn); // K-32: `[ ]` is a filename, not a glob
+@@ -46,6 +48,21 @@ function stagedBlob(root, path, spawn) {
+   return match && match[2] === path ? match[1] : undefined;
+ }
+ 
++// The same judgement as `stagedBlob(...) === oid` for every admitted blob, from ONE ls-files over all paths (C71-I). A path holds when exactly one
++// stage-0 entry lies at or under it and that entry is the path with the admitted oid (a deletion: no entry and oid null); anything else, or a failed read, is drift.
++function stagedBlobsMatch(root, blobs, spawn) {
++  if (blobs.length === 0) return true;
++  const output = git(root, ["--literal-pathspecs", "ls-files", "--stage", "-z", "--", ...blobs.map(({ path }) => path)], spawn);
++  if (output === null) return false;
++  const entries = output.split("\0").filter(Boolean).map((entry) => ({ entry, name: entry.slice(entry.indexOf("\t") + 1) }));
++  return blobs.every(({ path, oid }) => {
++    const under = entries.filter(({ name }) => name === path || name.startsWith(`${path}/`));
++    if (under.length === 0) return oid === null;
++    const match = under.length === 1 ? /^(?:100644|100755) ([a-f0-9]{40}|[a-f0-9]{64}) 0\t([^\0]+)$/u.exec(under[0].entry) : null;
++    return match !== null && match[2] === path && match[1] === oid;
++  });
++}
++
+ // Physical snapshots are only retry prerequisites; an unavailable snapshot
+ // cannot turn ordinary success into failure or authorize another commit.
+ function physicalIndexSnapshot(path) {
+@@ -124,7 +141,7 @@ function commitAdmittedReturn({ baseline, final, allowedPaths, evidencePaths, ta
+   if (staged === null || unstaged === null || !same(staged, admitted.paths) || unstaged.some(path=>!nativePlan?.foreignPaths.includes(path)&&!declaredGenerated(path,baseline.generatedPaths??[],allowedPaths))) { // C67 TC2W: a declared generated path is never drift (and never staged: it is not in admitted.paths)
+     return fail(code("HOST-COMMIT-STAGED-DRIFT"));
+   }
+-  if (admitted.admittedBlobs.some(({ path, oid }) => stagedBlob(root, path, spawn) !== oid)) {
++  if (!stagedBlobsMatch(root, admitted.admittedBlobs, spawn)) {
+     return fail(code("HOST-COMMIT-CONTENT-DRIFT"));
+   }
+   // A patch or diff file stores its context lines as " " + the line, so every blank context line is a trailing-whitespace "error" in
+@@ -170,10 +187,9 @@ function commitAdmittedReturn({ baseline, final, allowedPaths, evidencePaths, ta
+     return fail(code("HOST-COMMIT-GUARD-OR-GIT-FAILED"));
+   }
+   const commit = git(root, ["rev-parse", "--verify", "HEAD^{commit}"], spawn)?.trim();
+-  const parent = git(root, ["rev-parse", "--verify", "HEAD^"], spawn)?.trim();
+-  const committedTree = git(root, ["rev-parse", "--verify", "HEAD^{tree}"], spawn)?.trim();
+   const committedPaths = paths(git(root, ["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "HEAD"], spawn));
+-  const actualMessage = commit ? committedMessage(root, commit, spawn) : null;
++  const object = commit ? committedObject(root, commit, spawn) : null;
++  const parent = object?.parent, committedTree = object?.tree, actualMessage = object?.message ?? null;
+   const finalHead = git(root, ["rev-parse", "--verify", "HEAD^{commit}"], spawn)?.trim();
+   if (!commit || parent !== baseline.candidateCommit || committedTree !== stagedTree
+     || committedPaths === null || !same(committedPaths, admitted.paths) || actualMessage !== message
+diff --git a/plugins/pipeline-core/lib/hook-phase-cost.test.mjs b/plugins/pipeline-core/lib/hook-phase-cost.test.mjs
+new file mode 100644
+index 000000000..122bd5cab
+--- /dev/null
++++ b/plugins/pipeline-core/lib/hook-phase-cost.test.mjs
+@@ -0,0 +1,186 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C71-I (ADR-0127 Decision 1): the heavy phases of the Agent dispatch guard and of the SubagentStop host commit do the same checks
++ * with less repeated work. Every case counts process spawns of ONE phase, so a regression to the repeated work turns it red; the
++ * verdicts, codes and messages stay pinned by the existing suites of those hooks.
++ *
++ * The two hook-level cases run the real hook with a preload that logs every child-process spawn of the hook process tree
++ * (command, git arguments, the call sites inside plugins/pipeline-core, start and exit of asynchronous children).
++ * Phase attribution of the same run is `PIPELINE_AUTHORITY_TRACE=1` + `PIPELINE_AUTHORITY_TRACE_FILE` (lib/authority-trace-hook.mjs);
++ * `HOOK_PHASE_COST_REPORT=<file>` additionally writes the per-phase table of the guard run (wall ms, git spawns, node spawns).
++ */
++import assert from "node:assert/strict";
++import { execFileSync, spawnSync } from "node:child_process";
++import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { test } from "node:test";
++import { fileURLToPath, pathToFileURL } from "node:url";
++import { assessAgyHostCommit, captureAgyHostCommitBaseline } from "./agy-host-commit-admission.mjs";
++import { commitAdmittedNativeGoldfishReturn } from "./agy-host-commit-execution.mjs";
++import { recordConsentGiven } from "./onboarding-consent-marker.mjs";
++import { nativeContractFixtureParent, prepareApprovedItemCourseFixture } from "./test-item-approved-course-fixture.mjs";
++import { runDispatchBriefing } from "../scripts/dispatch-briefing.mjs";
++import { startLivenessCheck } from "../hooks/guard-dispatch-host-support.mjs";
++
++const GUARD = fileURLToPath(new URL("../hooks/guard-dispatch.mjs", import.meta.url));
++const HOST = fileURLToPath(new URL("../hooks/native-goldfish-host.mjs", import.meta.url));
++const sub = (args) => args.find((arg) => !arg.startsWith("-"));
++const scratch = (label) => realpathSync(mkdtempSync(join(tmpdir(), `hook-phase-cost-${label}-`)));
++
++// ---- the SubagentStop host commit: the git calls of commitAdmittedReturn --------------------------------------------------------
++test("HPC1 a host commit of three paths stages, checks and reads back with the fewest git calls (one stage read, one commit-object readback)", () => {
++  const root = scratch("commit");
++  try {
++    const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
++    git("init", "-q"); git("config", "user.name", "Fixture"); git("config", "user.email", "fixture@example.invalid"); git("config", "commit.gpgsign", "false");
++    const names = ["a.txt", "b.txt", "c.txt"];
++    for (const name of names) writeFileSync(join(root, name), "before\n");
++    git("add", "--", ...names); git("commit", "-q", "-m", "fixture baseline");
++    const parent = git("rev-parse", "HEAD");
++    const baseline = captureAgyHostCommitBaseline({ root, candidateCommit: parent, resultPath: "scratch/native-return.json" });
++    assert.equal(baseline.ok, true, baseline.code);
++    for (const name of names) writeFileSync(join(root, name), "after\n");
++    const input = { baseline: baseline.baseline, final: { outcome: "succeeded", changedPaths: names }, allowedPaths: names };
++    const priorAdmission = assessAgyHostCommit(input);
++    assert.equal(priorAdmission.ok, true, priorAdmission.code);
++    const calls = [];
++    const result = commitAdmittedNativeGoldfishReturn({ ...input, runner: "claude", taskId: "HPC-1", priorAdmission }, { spawnSync(command, args, options) { calls.push(args.slice(2)); return spawnSync(command, args, options); } });
++    assert.equal(result.ok, true, result.code);
++    assert.equal(result.parent, parent);
++    assert.deepEqual(result.paths, names);
++    assert.equal(result.tree, git("rev-parse", "HEAD^{tree}"));
++    assert.equal(calls.filter((args) => sub(args) === "ls-files").length, 1, "the staged blobs of all admitted paths are read with one ls-files, not one per path");
++    assert.equal(calls.filter((args) => sub(args) === "rev-parse" && args.some((arg) => arg === "HEAD^" || arg === "HEAD^{tree}")).length, 0, "parent and tree come from the one commit-object read");
++    assert.equal(calls.filter((args) => sub(args) === "cat-file").length, 1);
++    assert.ok(calls.length <= 13, `a three-path host commit makes at most 13 git calls (was 17), made ${calls.length}: ${calls.map((args) => sub(args)).join(" ")}`);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++// ---- the side-by-side liveness start returns what the blocking spawn returned ------------------------------------------------------
++test("HPC2 startLivenessCheck settles with the status and stderr of the child, feeds stdin, and reports a killed or timed-out child as status null", async () => {
++  const dir = scratch("liveness");
++  try {
++    const echo = join(dir, "echo.mjs"), idle = join(dir, "idle.mjs");
++    writeFileSync(echo, "import { readFileSync } from 'node:fs';const input=process.argv.includes('stdin')?readFileSync(0,'utf8'):'';process.stderr.write('seen '+process.argv.slice(2).join(',')+' '+input);process.exitCode=2;");
++    writeFileSync(idle, "setTimeout(() => {}, 60000);");
++    const refused = await startLivenessCheck(echo, ["--scope-overlap", "stdin"], { input: "[1]" }).done;
++    assert.deepEqual(refused, { status: 2, stderr: "seen --scope-overlap,stdin [1]" });
++    const plain = await startLivenessCheck(echo, ["--second-writer", "A"]).done;
++    assert.deepEqual(plain, { status: 2, stderr: "seen --second-writer,A " });
++    const slow = await startLivenessCheck(idle, [], { timeoutMs: 300 }).done;
++    assert.equal(slow.status, null, "a child that outlives its timeout has no status, as with the blocking spawn");
++    const unwanted = startLivenessCheck(idle, []);
++    unwanted.kill();
++    assert.equal((await unwanted.done).status, null, "a child whose result is no longer needed is ended");
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
++
++// ---- the hook-level cases: a preload logs the spawns of the hook process tree ------------------------------------------------------
++const PRELOAD = `import cp from "node:child_process";import fs from "node:fs";import { syncBuiltinESMExports } from "node:module";import { basename } from "node:path";
++const LOG = process.env.HOOK_PHASE_COST_LOG, append = fs.appendFileSync;
++const log = (row) => { try { append(LOG, JSON.stringify({ pid: process.pid, at: Date.now(), ...row }) + "\\n"); } catch {} };
++if (LOG) {
++  for (const name of ["spawnSync", "spawn", "execFileSync", "execFile", "execSync"]) {
++    const original = cp[name];
++    cp[name] = function wrapped(...args) {
++      Error.stackTraceLimit = 60;
++      const sites = String(new Error().stack).split("\\n").filter((line) => line.includes("plugins/pipeline-core")).map((line) => /([^/\\\\]+:\\d+):\\d+\\)?$/u.exec(line)?.[1] ?? "?");
++      const row = { k: "spawn", fn: name, cmd: basename(String(args[0])), args: (Array.isArray(args[1]) ? args[1] : []).map(String).filter((arg, index, all) => arg !== "-c" && all[index - 1] !== "-c"), sites };
++      if (name !== "spawn") { log(row); return original.apply(this, args); }
++      const child = original.apply(this, args);
++      log({ ...row, childPid: child.pid });
++      child.once("exit", () => log({ k: "exit", childPid: child.pid }));
++      return child;
++    };
++  }
++  syncBuiltinESMExports();
++}
++`;
++
++function runHook(script, hookArgs, payload, { cwd, projectDir, label }) {
++  const dir = scratch(label);
++  try {
++    const preload = join(dir, "preload.mjs"), spawnLog = join(dir, "spawns.jsonl"), trace = process.env.HOOK_PHASE_COST_REPORT ? join(dir, "trace.jsonl") : undefined;
++    writeFileSync(preload, PRELOAD); writeFileSync(spawnLog, "");
++    const env = { ...process.env, CLAUDE_PROJECT_DIR: projectDir, HOOK_PHASE_COST_LOG: spawnLog, NODE_OPTIONS: `--import ${pathToFileURL(preload).href}`,
++      ...(trace ? { PIPELINE_AUTHORITY_TRACE: "1", PIPELINE_AUTHORITY_TRACE_FILE: trace } : {}) };
++    const res = spawnSync(process.execPath, [script, ...hookArgs], { input: JSON.stringify(payload), encoding: "utf8", env, cwd, timeout: 120000 });
++    const rows = readFileSync(spawnLog, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
++    if (trace) appendFileSync(process.env.HOOK_PHASE_COST_REPORT, `${label}\n${readFileSync(trace, "utf8")}${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
++    return { status: res.status, stderr: res.stderr ?? "", rows };
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++}
++const spawns = (rows) => rows.filter((row) => row.k === "spawn");
++const gitCalls = (rows) => spawns(rows).filter((row) => row.cmd === "git");
++
++function itemFixture() {
++  const root = realpathSync(mkdtempSync(join(nativeContractFixtureParent(), "hook-phase-cost-")));
++  prepareApprovedItemCourseFixture({ root, calibrationExtra: { handover: "docs/state.md" } });
++  recordConsentGiven({ rootDir: root });
++  mkdirSync(join(root, "scratch"), { recursive: true });
++  writeFileSync(join(root, "scratch", "pkg.json"), JSON.stringify({
++    id: "HPC-ITEM", item: "unit-item", criterion: "AC-1", agentType: "goldfish-implementor", modelId: "claude-sonnet-5-5", modelWhy: "role default",
++    check: "src/change.test.mjs", paths: ["src/change.mjs"], spec: "specs/unit/spec.md", title: "Fixture title", ac: "AC-1", goal: "Fixture goal text.",
++    context: ["`src/change.mjs` -- the module."], targeted: ["`node --test src/change.test.mjs` (green)"], forbidden: ["Fixture forbidden rule."], stops: ["Fixture stop rule."],
++  }));
++  const built = runDispatchBriefing(["build", "--root", root, "--package", "scratch/pkg.json"], {
++    observePreflight: () => ({ rulesetSource: { selectedPlugin: { id: "pipeline-core", version: "9.9.9+test" }, loadedIdentity: { status: "available", algorithm: "content-sha256", value: "c".repeat(64) } } }),
++    resolveBaseline: () => ({ status: "ready", entries: [] }),
++    claudeRoute: (taskRoute) => ({ taskRoute, runner: "claude", role: "worker", state: "default", selector: { kind: "alias", value: "sonnet" }, effort: "medium" }),
++  });
++  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 300));
++  return { root, text: built.text };
++}
++
++// One real guard run (one generated, item-governed Claude dispatch) answers the three guard cases below.
++let guardRunMemo = null;
++function guardRun() {
++  if (guardRunMemo) return guardRunMemo;
++  const { root, text } = itemFixture();
++  try {
++    const payload = { cwd: root, session_id: "hpc-session", tool_name: "Agent", tool_use_id: "hpc-tool", tool_input: { subagent_type: "pipeline-core:goldfish-implementor", model: "sonnet", prompt: text } };
++    guardRunMemo = runHook(GUARD, [], payload, { cwd: root, projectDir: root, label: "guard" });
++  } finally { rmSync(root, { recursive: true, force: true }); }
++  assert.equal(guardRunMemo.status, 0, guardRunMemo.stderr.slice(0, 400));
++  return guardRunMemo;
++}
++
++test("HPC3 the dispatch guard starts its two liveness checks side by side, the second-writer check first", () => {
++  const run = guardRun();
++  const live = spawns(run.rows).filter((row) => /^node/u.test(row.cmd) && row.args.some((arg) => /dispatch-record-liveness\.mjs$/u.test(arg)));
++  assert.deepEqual(live.map((row) => [row.fn, row.args.includes("--second-writer"), row.args.includes("--scope-overlap")]), [["spawn", true, false], ["spawn", false, true]], "second-writer first, scope-overlap second, both asynchronous");
++  const secondStart = run.rows.findIndex((row) => row.k === "spawn" && row.childPid === live[1].childPid);
++  const firstExit = run.rows.findIndex((row) => row.k === "exit" && row.childPid === live[0].childPid);
++  assert.ok(secondStart >= 0 && firstExit > secondStart, "the scope-overlap child starts before the second-writer child has exited");
++});
++
++test("HPC4 the dispatch guard asks git for the common dir once in its body", () => {
++  const commonDir = gitCalls(guardRun().rows).filter((row) => row.args.includes("--git-common-dir") && row.sites[0]?.startsWith("guard-dispatch-budget-core.mjs") && row.sites[1]?.startsWith("guard-dispatch.mjs"));
++  assert.equal(commonDir.length, 1, `asked ${commonDir.length} times (${commonDir.map((row) => row.sites[1]).join(", ")})`);
++});
++
++test("HPC5 the dispatch guard does not resolve the governed queue read-only before the preparation that resolves it again", () => {
++  const lines = readFileSync(GUARD, "utf8").split("\n");
++  // The guard's own line that started each git call (the outermost guard-dispatch.mjs frame), read from the hook file that ran.
++  const started = gitCalls(guardRun().rows).map((row) => lines[Number(/^guard-dispatch\.mjs:(\d+)$/u.exec(row.sites.filter((site) => site.startsWith("guard-dispatch.mjs:")).at(-1) ?? "")?.[1]) - 1] ?? "");
++  assert.ok(started.some((line) => line.includes("prepareGovernedItemQueue(")), "the probe attributes the preparation's git calls to the guard's own line");
++  assert.deepEqual(started.filter((line) => line.includes("resolveGovernedItemQueue(")), [], "no git call starts at a read-only resolve of the queue");
++});
++
++test("HPC6 a SubagentStop reads the git common dir once in the hook body, not once per consumer", () => {
++  const root = scratch("stop");
++  try {
++    execFileSync("git", ["init", "-q"], { cwd: root });
++    mkdirSync(join(root, ".claude"), { recursive: true });
++    recordConsentGiven({ rootDir: root });
++    writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\n");
++    writeFileSync(join(root, ".claude", "pipeline-state.json"), JSON.stringify({ schema: "pipeline.state.v0" }));
++    const payload = { hook_event_name: "SubagentStop", session_id: "hpc-stop-session", cwd: root, agent_id: "hpc-agent", agent_type: "Explore", last_assistant_message: "done" };
++    const run = runHook(HOST, ["--runner", "claude"], payload, { cwd: root, projectDir: root, label: "stop" });
++    assert.equal(run.status, 0, run.stderr.slice(0, 400));
++    const body = gitCalls(run.rows).filter((row) => row.args.includes("--git-common-dir") && row.sites[0]?.startsWith("po-key-directory.mjs") && row.sites[1]?.startsWith("native-goldfish-host.mjs"));
++    assert.ok(body.length <= 1, `the hook body asks git for the common dir at most once, asked ${body.length} times (${body.map((row) => row.sites[1]).join(", ")})`);
++    assert.ok(gitCalls(run.rows).filter((row) => row.args.includes("--git-common-dir")).length >= 1, "the probe saw the hook's own git calls (the preload is live)");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
