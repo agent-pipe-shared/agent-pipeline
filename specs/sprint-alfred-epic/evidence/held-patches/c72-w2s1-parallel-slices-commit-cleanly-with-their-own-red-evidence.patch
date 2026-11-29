@@ -1,0 +1,380 @@
+diff --git a/docs/adr/0101-the-stage-0-fast-path-admits-small-changes-with-tests-at-any-rigor.md b/docs/adr/0101-the-stage-0-fast-path-admits-small-changes-with-tests-at-any-rigor.md
+index d413f242c..aa06fd7a7 100644
+--- a/docs/adr/0101-the-stage-0-fast-path-admits-small-changes-with-tests-at-any-rigor.md
++++ b/docs/adr/0101-the-stage-0-fast-path-admits-small-changes-with-tests-at-any-rigor.md
+@@ -34,3 +34,12 @@ EL-01 (`roles/elephant.md`) lets an interactive Elephant session make a fix itse
+ - A pin repair, a test update after a recovered dispatch, or a small fix with its test change no longer needs a Goldfish round when it stays inside the caps.
+ - The Critic text that says a stage-0 commit touching no production path is not a finding is part of the one approved Critic template re-pin (candidate 29e, T5 and T1), not of this change; `roles/critic.md`, `agents/critic.md` and both `critic-review.md` copies change only there.
+ - Not covered: a mechanical check that a changed test does not check the Elephant's own new logic; that stays self-declared and is a Critic question.
++
++## Addendum (candidate 72, W2-S1, intake row B4): Pipeline writer output is outside the bound
++
++The 3-file / 60-line bound exists to keep an Elephant from authoring product code. A commit made only of what a sanctioned Pipeline writer produced (the architecture materialization, the push threat model, the design output, a Critic addendum) carries no authored logic, yet it hit `GIT-03-STAGE0-EXCEEDS-BOUND` and agents guessed a different trailer. The commit-time check (`lib/stage0-commit-footprint.mjs`) therefore does not count such a commit:
++
++- **Closed, in code.** A path is writer output when it is under an already-exempt folder (`docs/`, `specs/`, `architecture/`, `audit-bundles/`, `evidence/`, the governance files listed in that module) or is one of the exact files in `STAGE0_WRITER_OUTPUT_FILES` (today `project/push-threat-model.md`). Nothing is read from a message, an environment variable or an agent-writable file.
++- **All or nothing.** The exemption applies only when EVERY staged path is exempt or writer output. One product path (code, script, test, hook) keeps the whole commit bounded, and the writer file is counted with it. Such a commit also skips the product-path check against a missing active feature (`GIT-03-STAGE0-PRODUCT-PATH-NO-FEATURE`), because it holds no product path; a commit with any product path keeps that check unchanged.
++- **Trailer.** The commit still carries `Dispatch: stage-0 (elephant)`; a writer that arms its commit prints the exact step with it (`lib/writer-commit-capability.mjs`; the push-threat-model writer does not print one yet, an open follow-up). No new `Dispatch:` form is added.
++- Not changed, and still counting every changed file and line of a stage-0 commit: the Edit-time tripwire (`guard-el01-tripwire.mjs`), the coarse path bound of `dispatch-authorship-verify.mjs` and `harness/scripts/check-dispatch-provenance.mjs` (`stage0CapsMet`, which sums every file). Until `stage0CapsMet` reads the same closed list, a writer-only stage-0 commit over the caps passes the commit hook and is still reported by that provenance check at Verify; that follow-up is outside the files this change owns.
+diff --git a/plugins/pipeline-core/hooks/native-goldfish-host.mjs b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+index 0155e714f..1e688dc5b 100644
+--- a/plugins/pipeline-core/hooks/native-goldfish-host.mjs
++++ b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+@@ -278,7 +278,7 @@ function nativeGoldfishHookBaseMessage(result, waitCommand = null, root = null)
+   if (result.code === "NGHF-COMMIT-EXCEPTION") {
+     return `Goldfish host commit was not completed (${result.code}). No commit or authorship record is claimed; inspect the worktree (Git may have changed).${healSentence(failureReason(result), result)} Recovery: ${recoverySentence(result.dispatchId ?? result.stopDispatchId, { root })}${describeFailureDetail(result.detail)}`;
+   }
+-  if (result.code === "AGY-HOST-COMMIT-PIPELINE-PATH-UNIGNORED") {
++  if (result.code === "AGY-HOST-COMMIT-PIPELINE-PATH-UNIGNORED" || result.code === "NATIVE-HOST-COMMIT-PIPELINE-PATH-UNIGNORED") { // C72 W2-S1: the runner-neutral name, with the old one kept
+     return `Goldfish host commit was not completed (${result.code}): the Pipeline's own working files (evidence/dispatch-route-*.json, scratch/) are not ignored by this project's .gitignore, so they count as changes the child never made. No commit or authorship record is claimed. Repair: add the lines /evidence/ and /scratch/ to the project's .gitignore and commit that change. Orchestrator route for this dispatch: verify the child's diff yourself, commit it with the "Dispatch: <dispatchId> (goldfish)" trailer, and write the dispatch record via scripts/dispatch-record-write.mjs.`;
+   }
+   // C28: a failure after the host commit (an invalid record, a Critic path disposition, a stage exception) and an authority refusal (SDC-AUTHORITY-UNAVAILABLE) both end here;
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+index eecbf870d..2ef949fc2 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+@@ -261,7 +261,7 @@ export function checkSubagentHandbackBeforeStop({ root, input } = {}) {
+       if (final.final.outcome !== "succeeded" || state.baseline?.schema !== AGY_HOST_COMMIT_BASELINE_SCHEMA) return allow;
+       const admission = assessAgyHostCommit({ baseline: state.baseline, final: final.final, allowedPaths: state.binding.allowedPaths, evidencePaths: declaredRedEvidencePaths(state.binding) });
+       if (admission.ok || admission.code !== "AGY-HOST-COMMIT-PATH-MISMATCH") return allow;
+-      refused = { code: admission.code.replace(/^AGY-/u, "NATIVE-"), detail: admission.detail };
++      refused = neutralHostCommitFailure(admission);
+     }
+     const directory = stopDiagnosticsDirectory(commonDir);
+     const file = join(directory, `handback-refusals-${stopHash("sha256").update(`${state.sessionId}\0${state.toolUseId}`).digest("hex").slice(0, 32)}.json`);
+@@ -343,7 +343,17 @@ function recordSubagentStopOutcome({ stop, dispatch, unresolved }, result) {
+ // AC-164: the closed, bounded `detail` of a stop-failure result and record. Strings are short slugs (<= 200), path lists hold at
+ // most 5 repository-relative paths, counts are small integers; anything else is dropped, so no host path and no raw exception
+ // text can travel. Exported for the hook reader, which sanitizes again on read.
+-const DETAIL_SLUG_KEYS = ["condition", "errorName", "errorCode", "reason"];
++const DETAIL_SLUG_KEYS = ["condition", "errorName", "errorCode", "reason", "legacyCode"];
++/**
++ * C72 W2-S1 (B1): the host-commit admission is shared with Antigravity and names its codes `AGY-*`; a Claude or Codex stop reports the runner-neutral `NATIVE-*` name
++ * (the one convention the commit execution already uses). The old code stays readable as `detail.legacyCode`, so a reader that pinned the prefix still finds it.
++ * A code without the prefix is returned unchanged, with no alias.
++ */
++export function neutralHostCommitFailure(result) {
++  const code = result?.code;
++  if (typeof code !== "string" || !code.startsWith("AGY-")) return result;
++  return { ...result, code: code.replace(/^AGY-/u, "NATIVE-"), detail: { ...(result.detail ?? {}), legacyCode: code } };
++}
+ // C23: `missingKeys` / `unexpectedKeys` name the keys of a wrong-field-set return; a key that is no slug is dropped like any other entry.
+ const DETAIL_LIST_KEYS = ["conditions", "missingKeys", "unexpectedKeys", "siblingOwners"];
+ // C18-1C: the error message of a commit exception travels bounded (<= 160 chars, printable) and without any token that holds a path separator.
+@@ -704,7 +714,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+   const concurrent=state.binding.itemDelivery&&state.baseline?.schema===NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA;
+   let admission = concurrent ? null : (dependencies.assess ?? assessAgyHostCommit)({ baseline: state.baseline,
+     final: observation.final, allowedPaths: state.binding.allowedPaths, evidencePaths: declaredRedEvidencePaths(state.binding) });
+-  if (!concurrent && !admission?.ok) return withDetail(fail(admission?.code ?? "NGHF-COMMIT-ADMISSION"), admission?.detail);
++  if (!concurrent && !admission?.ok) { const neutral = neutralHostCommitFailure(admission ?? {}); return withDetail(fail(neutral.code ?? "NGHF-COMMIT-ADMISSION"), neutral.detail); }
+ 
+   // Read before committing; new public evidence is published afterwards so it
+   // cannot alter the exact diff admitted for this host commit.
+@@ -759,7 +769,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+     if (!commitEntered) { const failed = failAt("authority-commit-lock", error, "NGHF-AUTHORITY-RECOVERY", lockClock() - commitStartedMs); if (failed.lock) { admissionProgress("lock-held"); return failed; } }
+     return { ...withDetail(fail("NGHF-COMMIT-EXCEPTION"), exceptionDetail(error)), commit: "unknown" };
+   }
+-  if (!committed?.ok) return { ...withDetail(fail(committed?.code ?? "NGHF-COMMIT-FAILED"), committed?.detail), ...(committed?.timeLimit ? { stage: "host-commit", causeReason: "host-commit-time-limit" } : {}), commit: committed?.commit ?? null };
++  if (!committed?.ok) return { ...withDetail(fail(neutralHostCommitFailure(committed ?? {}).code ?? "NGHF-COMMIT-FAILED"), neutralHostCommitFailure(committed ?? {}).detail), ...(committed?.timeLimit ? { stage: "host-commit", causeReason: "host-commit-time-limit" } : {}), commit: committed?.commit ?? null };
+ 
+   let postCommitStage = "attempt-admission";
+   let attempt;
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+index ea84225cc..19ad2ed82 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+@@ -791,13 +791,13 @@ const cases = [
+     writeFileSync(join(root, "src/extra.mjs"), "export const extra=1;\n");
+     const before = snapshot(commonDir);
+     const failed = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, finalText(binding)) }, dependencies);
+-    assert.equal(failed.code, "AGY-HOST-COMMIT-PATH-MISMATCH", JSON.stringify(failed));
++    assert.equal(failed.code, "NATIVE-HOST-COMMIT-PATH-MISMATCH", JSON.stringify(failed)); assert.equal(failed.detail.legacyCode, "AGY-HOST-COMMIT-PATH-MISMATCH"); // C72 W2-S1 (B1, restated): runner-neutral code, old code as detail.legacyCode
+     assert.equal(facts.commits, 0);
+     assert.equal(snapshot(commonDir), before, "only the diagnostics directory is written");
+     const [entry] = diagEntries(commonDir);
+     assert.ok(entry, "a record exists");
+     const recorded = JSON.parse(readFileSync(join(diagDir(commonDir), entry), "utf8"));
+-    assert.equal(recorded.code, "AGY-HOST-COMMIT-PATH-MISMATCH");
++    assert.equal(recorded.code, "NATIVE-HOST-COMMIT-PATH-MISMATCH"); assert.equal(recorded.detail.legacyCode, "AGY-HOST-COMMIT-PATH-MISMATCH");
+     assert.deepEqual(recorded.detail.extraPaths, ["src/extra.mjs"]);
+     assert.equal(JSON.stringify(recorded).includes(root), false);
+     const read = readNativeGoldfishStopFailure({ commonDir });
+@@ -1164,7 +1164,7 @@ const cases = [
+     writeFileSync(join(stopInput(binding, "x").transcript_path.slice(0, -".jsonl".length), "subagents", "agent-agent-bg.jsonl"), `${JSON.stringify({ type: "assistant",
+       message: { role: "assistant", content: [{ type: "tool_use", name: "SubagentHandback", input: { message } }] } })}\n`);
+     const result = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, undefined) }, dependencies);
+-    assert.equal(result.code, "AGY-HOST-COMMIT-PATH-MISMATCH");
++    assert.equal(result.code, "NATIVE-HOST-COMMIT-PATH-MISMATCH"); assert.equal(result.detail.legacyCode, "AGY-HOST-COMMIT-PATH-MISMATCH");
+     assert.deepEqual(result.detail.missingPaths, ["src/change.mjs"]);
+     assert.equal(diagEntries(commonDir).filter((name) => name.startsWith("stop-failure-")).length, 1);
+   }, "claude", 1, "goldfish-implementor", { background: true }) },
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-return.mjs b/plugins/pipeline-core/lib/native-goldfish-host-return.mjs
+index 27c5f933a..958b8b103 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-return.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-return.mjs
+@@ -161,7 +161,7 @@ function finalShapeCondition(value, binding, allowCheckpoint) {
+   if (value.changedPaths.length > 64) return named("changed-paths-too-many");
+   if (!value.changedPaths.every(normalizedPath)) return named("path-not-normalized");
+   if (new Set(value.changedPaths).size !== value.changedPaths.length) return named("paths-duplicate");
+-  if ([...value.changedPaths].sort().join("\0") !== value.changedPaths.join("\0")) return named("paths-unsorted");
++  // C72 W2-S1 (B1): the order of the list carries no meaning, so an unsorted list is sorted below (the digest binds the sorted form), never refused.
+   const outside = value.changedPaths.filter((path) => !binding.allowedPaths.includes(path));
+   if (outside.length > 0) return named("path-outside-allowed", outside);
+   if (hasFollowUps) { const condition = followUpsCondition(value); if (condition !== null) return condition; }
+@@ -253,7 +253,8 @@ export function validateNativeGoldfishFinal(text, { binding, allowCheckpoint = f
+   // C18-19: the result digest binds the return WITHOUT its optional testFirst block, because the observation receipt re-derives
+   // this digest from the record alone (native-goldfish-host-observation.mjs) and the record carries no testFirst block.
+   // C71 O: the same holds for the optional followUps list: the record keeps it only as log notes, outside that re-derivation.
+-  try { resultSha256 = createHashSha256(canonicalizeJson(withoutOptionalFields(value))); } catch { return fail("NGHR-FINAL-CANONICALIZATION"); }
++  // C72 W2-S1 (B1): the digest binds the SORTED path list, which is what the record stores and the receipt re-derives, so an unsorted return and its sorted twin agree.
++  try { resultSha256 = createHashSha256(canonicalizeJson({ ...withoutOptionalFields(value), changedPaths: [...value.changedPaths].sort() })); } catch { return fail("NGHR-FINAL-CANONICALIZATION"); }
+   return { ok: true, code: "NGHR-FINAL-VALIDATED", final: {
+     schema: value.schema, dispatchId: value.dispatchId, candidateCommit: value.candidateCommit,
+     outcome: value.outcome, report: value.report,
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs
+index a598da9aa..63975b00d 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs
+@@ -160,7 +160,10 @@ const cases = [
+       assert.equal(result.code, "NGHR-FINAL-SHAPE", condition);
+       assert.equal(result.detail?.condition, condition, JSON.stringify(result));
+     }
+-    assert.equal(run({ changedPaths: ["src/b.mjs", "src/a.mjs"] }, { binding: two }).detail?.condition, "paths-unsorted");
++    // C72 W2-S1 (B1, restated by the briefed rule "sort before comparing instead of refusing an unsorted list"): an unsorted list is admitted and sorted.
++    const resorted = run({ changedPaths: ["src/b.mjs", "src/a.mjs"] }, { binding: two });
++    assert.equal(resorted.ok, true, JSON.stringify(resorted));
++    assert.deepEqual(resorted.final.changedPaths, ["src/a.mjs", "src/b.mjs"]);
+     // Which paths: only repository-relative ones, at most 5, and a path that is not normalized is never echoed.
+     const outside = Array.from({ length: 7 }, (_, i) => `out/f${i}.txt`).sort();
+     const named = run({ changedPaths: outside });
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
+index 06dea0c1f..047603729 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
+@@ -12,7 +12,7 @@ import { createAgyFamilyDispatchAuthorityProducerPort, readAgyIntegratedItemDeli
+ import { readAgyAuthorityInventory } from "./agy-host-observed-store.mjs";
+ import { parseStrictJson } from "./governance-event.mjs";
+ import { NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA, agyHostGitEnvironment, declaredRedEvidencePaths } from "./agy-host-commit-admission.mjs";
+-import { observeCurrentPlanApprovalForCalibration } from "./pipeline-state-plan-approval-core.mjs";
++import { observeCurrentPlanApprovalForCalibration, stateRelativePath } from "./pipeline-state-plan-approval-core.mjs";
+ import { isMaintenanceDelivery, validateItemDeliveryBriefing } from "./native-goldfish-host-return.mjs";
+ import { sliceQueueLocation, readSliceQueueSource, readBoundedFile, writeWorkingQueue, takeHandoverQueue } from "./slice-queue-location.mjs";
+ import { ITEM_QUEUE_SCHEMA, SLICE_QUEUE_MAX_BYTES, validateSliceQueue, scopesOverlap, DEFAULT_CRITICAL_PATH_PATTERNS } from "./slice-queue.mjs";
+@@ -551,12 +551,16 @@ const STATE_SCRIPT=fileURLToPath(new URL('../scripts/pipeline-state.mjs',import.
+ 
+ const REGISTER_SCRIPT=fileURLToPath(new URL('../scripts/register-feature-package.mjs',import.meta.url));
+ 
+-export function staleApprovalRepair(code) {
++export function staleApprovalRepair(code, root = process.cwd()) {
+   if(code==='CVCT-AUTHORITY-STALE'||code==='CVCT-PROFILE-STALE')
+     return `the ${code==='CVCT-PROFILE-STALE'?'PO profile':'project manifest or PRD'} no longer matches what the plan approval binds. If this checkout is a clone or a transfer of the approving one and the approved bytes are unchanged, only its device-local values differ, or only the model routing in the PO profile source changed: run node ${STATE_SCRIPT} rebind-approval (it re-checks every bound digest, takes no argument and asks for no new approval), then retry. If the approved bytes themselves changed, submit the plan again (node ${STATE_SCRIPT} submit-plan --by <PO name> --profile <profile>) and have the PO approve it again, then retry`;
+   // A transferred or copied clone arrives with the State file at mode 0644; name that repair, not the generic inspect.
+-  if(code==='CVCT-FILE')
+-    return `the State file .claude/pipeline-state.json is not a private regular file of its owner (a transferred or copied clone often arrives with mode 0644): on POSIX run chmod 600 .claude/pipeline-state.json in the repository root, on Windows give it an owner-only ACL, then retry; the plan approval itself stays valid`;
++  if(code==='CVCT-FILE') {
++    // C72 W2-S1 (C59): the State file is wherever this project's authority puts it (project/ or the legacy .claude/), so the repair names that path, not a fixed one.
++    let state='.claude/pipeline-state.json';
++    try{state=stateRelativePath(root);}catch{/* the legacy name stays the fallback */}
++    return `the State file ${state} is not a private regular file of its owner (a transferred or copied clone often arrives with mode 0644): on POSIX run chmod 600 ${state} in the repository root, on Windows give it an owner-only ACL, then retry; the plan approval itself stays valid`;
++  }
+   if(code==='CAC-REGISTRATION-INVALID')
+     return `the accepted-contract envelope of the plan approval is not registered in the feature manifest as the reader requires (the reason names the failing field); run node ${REGISTER_SCRIPT} --root <repository root> (it registers the envelope and prints the paths to commit), commit those paths, then retry`;
+   return `the item course needs an eligible PO plan approval of the current PRD and spec; read node ${STATE_SCRIPT} inspect`;
+diff --git a/plugins/pipeline-core/lib/pins/parallel-host-commits-carry-their-own-red-evidence.test.mjs b/plugins/pipeline-core/lib/pins/parallel-host-commits-carry-their-own-red-evidence.test.mjs
+new file mode 100644
+index 000000000..a95e87368
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pins/parallel-host-commits-carry-their-own-red-evidence.test.mjs
+@@ -0,0 +1,82 @@
++// SPDX-License-Identifier: SUL-1.0
++// Pin for C72 W2-S1 (AC-264 as the closest accepted criterion; PRD and Spec unchanged), intake rows B1, C27, C34, B4, C25, C32.
++//
++// The host commit of parallel Goldfish slices failed in 4 of 7 (Claude) and 5 of 7 (Codex) parallel stops and never in sequential
++// stops. This pin holds the parts of the repair that live in the plugin files the slice owns: an unsorted path list is sorted, not
++// refused; the shared stop path names runner-neutral codes and keeps the old code as an alias in the detail; a commit made only of
++// declared Pipeline writer output is outside the stage-0 bound while any product path in it keeps the whole commit bounded; the
++// CVCT-FILE repair names the real State path.
++import assert from "node:assert/strict";
++import { createHash } from "node:crypto";
++import { mkdtempSync, rmSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { test } from "node:test";
++
++import * as finalizer from "../native-goldfish-host-finalizer.mjs";
++import { staleApprovalRepair } from "../native-goldfish-host-state.mjs";
++import { stateRelativePath } from "../pipeline-state-plan-approval-core.mjs";
++import { NATIVE_GOLDFISH_BRIEFING_SCHEMA, NATIVE_GOLDFISH_RETURN_SCHEMA, validateNativeGoldfishFinal } from "../native-goldfish-host-return.mjs";
++import { STAGE0_EXCEEDS_BOUND_FINDING_CODE, stage0CommitFindings } from "../stage0-commit-footprint.mjs";
++
++const sha = (text) => createHash("sha256").update(text).digest("hex");
++const binding = { schema: NATIVE_GOLDFISH_BRIEFING_SCHEMA, dispatchId: "PAR-1", candidateCommit: "a".repeat(40), candidateTree: "b".repeat(40),
++  runner: "claude", role: "pipeline-core:goldfish-implementor", agentType: "goldfish-implementor", model: "claude-sonnet-5", effort: "medium", rulesetSha: "c".repeat(64),
++  allowedPaths: ["src/a.mjs", "src/b.mjs", "src/c.mjs"],
++  criticDecision: { schema: "pipeline.critic-required-decision.v1", trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 1, riskClass: "medium", riskFlag: false,
++    diff: { mechanical: false, architecture: true, guardrails: false, security: false } }, appliedRow: "T1" } };
++const returned = (changedPaths) => JSON.stringify({ schema: NATIVE_GOLDFISH_RETURN_SCHEMA, dispatchId: binding.dispatchId, candidateCommit: binding.candidateCommit,
++  outcome: "succeeded", report: "done", changedPaths });
++
++test("PHC01 (B1 sort): an unsorted changedPaths list is sorted before it is compared, not refused, and binds the same digest as its sorted twin", () => {
++  const unsorted = validateNativeGoldfishFinal(returned(["src/c.mjs", "src/a.mjs", "src/b.mjs"]), { binding });
++  assert.equal(unsorted.ok, true, JSON.stringify(unsorted));
++  assert.deepEqual(unsorted.final.changedPaths, ["src/a.mjs", "src/b.mjs", "src/c.mjs"]);
++  const sorted = validateNativeGoldfishFinal(returned(["src/a.mjs", "src/b.mjs", "src/c.mjs"]), { binding });
++  assert.equal(sorted.ok, true);
++  assert.equal(unsorted.final.resultSha256, sorted.final.resultSha256, "the result digest binds the sorted form, so the record and the receipt re-derive it");
++  assert.equal(sha("x").length, 64);
++});
++
++test("PHC02 (B1 sort): a duplicate or an outside path in an unsorted list is still refused", () => {
++  assert.equal(validateNativeGoldfishFinal(returned(["src/b.mjs", "src/a.mjs", "src/b.mjs"]), { binding }).detail?.condition, "paths-duplicate");
++  assert.equal(validateNativeGoldfishFinal(returned(["src/z.mjs", "src/a.mjs"]), { binding }).detail?.condition, "path-outside-allowed");
++});
++
++test("PHC03 (B1 codes): the shared stop path names the runner-neutral code and keeps the old code as an alias in the detail", () => {
++  assert.equal(typeof finalizer.neutralHostCommitFailure, "function", "the finalizer exports the one place that renames an admission code");
++  const renamed = finalizer.neutralHostCommitFailure({ ok: false, code: "AGY-HOST-COMMIT-PATH-MISMATCH", detail: { extraCount: 1, extraPaths: ["src/x.mjs"] } });
++  assert.equal(renamed.code, "NATIVE-HOST-COMMIT-PATH-MISMATCH");
++  assert.equal(renamed.detail.legacyCode, "AGY-HOST-COMMIT-PATH-MISMATCH");
++  assert.deepEqual(renamed.detail.extraPaths, ["src/x.mjs"]);
++  const kept = finalizer.sanitizeStopFailureDetail(renamed.detail);
++  assert.equal(kept.legacyCode, "AGY-HOST-COMMIT-PATH-MISMATCH", "the closed detail keeps the alias, so an existing pin still reads it");
++  assert.equal(finalizer.neutralHostCommitFailure({ ok: false, code: "NGHF-COMMIT-FAILED" }).code, "NGHF-COMMIT-FAILED", "a code without the prefix is unchanged and has no alias");
++  assert.equal(finalizer.neutralHostCommitFailure({ ok: false, code: "NGHF-COMMIT-FAILED" }).detail, undefined);
++});
++
++const numstat = (...rows) => rows.map(([added, path]) => `${added}\t0\t${path}\0`).join("");
++test("PHC04 (B4): a commit made only of declared Pipeline writer output is outside the stage-0 bound", async () => {
++  const result = await stage0CommitFindings({ numstat: numstat([200, "project/push-threat-model.md"], [90, "architecture/fitness-model.json"]), projectDir: "" });
++  assert.deepEqual(result.findings, [], JSON.stringify(result.findings));
++});
++
++test("PHC05 (B4): one product path in the same commit keeps the whole commit bounded, the writer file counted with it", async () => {
++  const result = await stage0CommitFindings({ numstat: numstat([200, "project/push-threat-model.md"], [3, "plugins/pipeline-core/lib/x.mjs"]), projectDir: "" });
++  assert.equal(result.findings.length, 1);
++  assert.equal(result.findings[0].code, STAGE0_EXCEEDS_BOUND_FINDING_CODE);
++  const writerOnlyBeyondList = await stage0CommitFindings({ numstat: numstat([200, "project/other-writer-output.md"]), projectDir: "" });
++  assert.equal(writerOnlyBeyondList.findings[0]?.code, STAGE0_EXCEEDS_BOUND_FINDING_CODE, "the list is closed: a path the table does not name is not writer output");
++});
++
++test("PHC06 (C59): the CVCT-FILE repair names the real State path and the chmod command for it, not a hard-coded path", () => {
++  const root = mkdtempSync(join(tmpdir(), "phc-state-"));
++  try {
++    const state = stateRelativePath(root);
++    assert.notEqual(state, ".claude/pipeline-state.json", "the fixture must discriminate between the real path and the hard-coded one");
++    const text = staleApprovalRepair("CVCT-FILE", root);
++    assert.ok(text.includes(`chmod 600 ${state}`), text);
++    assert.ok(!text.includes(".claude/pipeline-state.json"), text);
++    assert.match(text, /owner-only ACL/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/lib/stage0-commit-footprint.mjs b/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
+index 9e37c7e91..4b4ed5085 100644
+--- a/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
++++ b/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
+@@ -82,6 +82,14 @@ export function isStage0CommitExemptPath(candidateRel, options = {}) {
+   return STAGE0_COMMIT_GOVERNANCE_ROOT_FILES.has(norm) || STAGE0_COMMIT_GOVERNANCE_PREFIXES.some((prefix) => norm.startsWith(prefix));
+ }
+ 
++// C72 W2-S1 (B4): the exact files a sanctioned Pipeline writer produces outside the already-exempt folders (`pipeline-state.mjs materialize-push-threat-model` writes
++// the push threat model). Never a prefix and never a pattern; the architecture, design and Critic-addendum writers write under architecture/, docs/, specs/ and evidence/,
++// which are exempt above.
++const STAGE0_WRITER_OUTPUT_FILES = new Set(["project/push-threat-model.md"]);
++export function isStage0WriterOutputPath(candidateRel) {
++  return STAGE0_WRITER_OUTPUT_FILES.has(normalize(posix.normalize(String(candidateRel ?? "").replace(/\\/g, "/"))));
++}
++
+ /**
+  * Parse `git diff --cached --numstat -z --no-renames` output (records `added TAB deleted TAB path NUL`). A binary file
+  * reads `-` for both counts and counts as a file with no lines, as in the tripwire. Returns null for a malformed listing.
+@@ -157,7 +165,10 @@ export async function stage0CommitFindings({ numstat, projectDir, devPlanGateVer
+   const entries = listed.some((entry) => entry.path === GITLEAKS_IGNORE_PATH) && stagedGitleaksIgnoreAppendAdmitted(projectDir)
+     ? listed.filter((entry) => entry.path !== GITLEAKS_IGNORE_PATH) : listed;
+   const findings = [];
+-  const footprint = stage0Footprint(entries);
++  // C72 W2-S1 (B4, ADR-0101 addendum): a commit made ONLY of declared Pipeline writer output (and already-exempt paths) is outside the bound. All or nothing: one
++  // product path keeps the whole commit bounded, the writer file counted with it. The list is closed code, never a message, an environment variable or a file.
++  const writerOutputOnly = entries.length > 0 && entries.every((entry) => isStage0CommitExemptPath(entry.path, { allowPlainScratch: true }) || isStage0WriterOutputPath(entry.path));
++  const footprint = writerOutputOnly ? { files: 0, lines: 0, touched: [] } : stage0Footprint(entries);
+   if (footprint.files > STAGE0_MAX_FILES || footprint.lines > STAGE0_MAX_LINES) {
+     findings.push({
+       code: STAGE0_EXCEEDS_BOUND_FINDING_CODE,
+diff --git a/plugins/pipeline-core/scripts/land-wave.mjs b/plugins/pipeline-core/scripts/land-wave.mjs
+index de076e382..0feea317a 100644
+--- a/plugins/pipeline-core/scripts/land-wave.mjs
++++ b/plugins/pipeline-core/scripts/land-wave.mjs
+@@ -24,7 +24,7 @@
+  * (authorship kept when the plan allows it, else the patch route with the record); still-running and unknown members are skipped. A member the plan or its landing
+  * refused is reported with the code and skipped; changes outside the member's paths and outside scratch/ and evidence/ that appear after a landing stop the loop
+  * (LW-NEW-FOREIGN-DIRT). Evidence: no host-observed record is ever written here; the records the re-used functions write stay orchestrator-attested and the receipt
+- * says per member host-observed | attested | none. The routine-repair heal and the pipeline-owned commit are printed as `next` lines, never run.
++ * says per member host-observed | attested | none. When the loop was not stopped and this run landed a member, apply runs the routine-repair heal itself (C72 W2-S1, C20: it retires the settled pending states; `heal` in the receipt, its command printed only when it did not run or did not finish); the pipeline-owned commit is printed as a `next` line, never run.
+  * Output: `pipeline.land-wave.v1`, one line per member and per next entry. Exit 0 when every member is landed or already landed, else 2.
+  */
+ import { createHash } from "node:crypto";
+@@ -36,6 +36,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { hostCommitWaitCommand, readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+ import { runningGoldfishDispatches, scopesTouch } from "../lib/running-goldfish-scope.mjs";
++import { runRoutineRepair } from "../lib/routine-repair.mjs";
+ import { attestedInputPath, readAttestedBriefingBlock, runAttestedRequest } from "./dispatch-record-write.mjs";
+ import { apply as recoverApply, findLandedCommit, normalizePath, plan as recoverPlan, readPendingBindings } from "./goldfish-host-commit-recover.mjs";
+ import { apply as integrateApply, plan as integratePlan } from "./agy-native-integrate.mjs";
+@@ -325,15 +326,25 @@ export function apply({ root: rootInput, wave, expect }) {
+   const done = members.every((m) => (m.result === "landed" || m.result === "already-landed") && m.code === undefined);
+   const headAfter = git(root, ["rev-parse", "HEAD"]).out.trim();
+   const next = [];
++  let heal = null;
+   if (stop !== null) next.push(`inspect the new changes (git status), clear them, then plan and apply again: ${stop.message}`);
+   else {
+-    // Printed, never run in this stage: the routine repair and the pipeline-owned commit stay the Elephant's own two commands.
+-    // `--no-goldfish-running` is an operator's own assertion that nothing runs, so it is never added here.
+-    next.push(command(ROUTINE_REPAIR, "run", "heal", "--root", root, "--reason", `land-wave ${planned.waveSha256.slice(0, 12)} landed`));
++    // C72 W2-S1 (C20): the routine repair runs here, in this process, so the pending states of the dispatches this wave settled are retired by the landing itself and the
++    // agent no longer runs `heal` after every land. `--no-goldfish-running` is an operator's own assertion that nothing runs, so it is never passed: the repair keeps
++    // its own check and defers on a live member. When it does not finish, the command is printed as before. The pipeline-owned commit stays the Elephant's own command.
++    const reason = `land-wave ${planned.waveSha256.slice(0, 12)} landed`;
++    // Only when this run landed something: a repeat run that landed nothing still writes nothing and prints the command as before.
++    if (members.some((m) => m.result === "landed")) {
++      try {
++        const { result, exit } = runRoutineRepair({ kind: "heal", root, reason, noGoldfishRunning: false });
++        heal = { status: String(result?.status ?? "unknown").slice(0, 40), ...(typeof result?.code === "string" ? { code: result.code.slice(0, 60) } : {}), exit };
++      } catch (error) { heal = { status: "failed", code: String(error?.code ?? "RR-EXCEPTION").slice(0, 60), exit: 2 }; }
++    }
++    if (heal === null || heal.exit !== 0) next.push(command(ROUTINE_REPAIR, "run", "heal", "--root", root, "--reason", reason));
+     next.push(command(COMMIT_OWNED, "--root", root, "--agent"));
+   }
+   if (kill.length > 0) next.push(`Antigravity: after the landing, call manage_subagents(Action: "kill", ConversationIds: [<the child id of each branch>]) for ${kill.map((k) => k.branch).join(", ")}`);
+-  return receipt(stop !== null ? "stopped" : done ? "landed" : "partial", { members, stop, headAfter, next, kill });
++  return receipt(stop !== null ? "stopped" : done ? "landed" : "partial", { members, stop, headAfter, next, kill, heal });
+ }
+ 
+ /** Valid JSON with one line per member (no per-file lists). */
+@@ -346,7 +357,7 @@ function render(r) {
+ function renderReceipt(r) {
+   const lead = JSON.stringify({ schema: r.schema, status: r.status, waveSha256: r.waveSha256, head: r.head, headAfter: r.headAfter }).slice(0, -1);
+   const lines = (items) => `[\n${items.map((item) => `  ${JSON.stringify(item)}`).join(",\n")}\n]`;
+-  return `${lead},"members":${lines(r.members)},"stop":${JSON.stringify(r.stop)},"refusals":${JSON.stringify(r.refusals)},"kill":${JSON.stringify(r.kill)},"next":${lines(r.next)}}\n`;
++  return `${lead},"members":${lines(r.members)},"stop":${JSON.stringify(r.stop)},"refusals":${JSON.stringify(r.refusals)},"kill":${JSON.stringify(r.kill)},"heal":${JSON.stringify(r.heal ?? null)},"next":${lines(r.next)}}\n`;
+ }
+ 
+ if (isDirectInvocation(import.meta.url)) {
+diff --git a/plugins/pipeline-core/scripts/land-wave.test.mjs b/plugins/pipeline-core/scripts/land-wave.test.mjs
+index 8b5e5707c..7c0207dc1 100644
+--- a/plugins/pipeline-core/scripts/land-wave.test.mjs
++++ b/plugins/pipeline-core/scripts/land-wave.test.mjs
+@@ -380,10 +380,13 @@ test("apply: a mixed wave (host-committed, recover with a record, recover withou
+     assert.equal(record(root, "CP").attestation.assurance, "orchestrator-attested");
+     assertOnlyAttested(root);
+     assert.equal(git(root, "status", "--porcelain", "--", "allowed", "other.txt"), "", "the members' results are committed");
+-    assert.ok(j.next.some((n) => /routine-repair\.mjs run heal --root /u.test(n)), JSON.stringify(j.next));
++    // C72 W2-S1 (C20, restated: the apply retires the settled pending states itself instead of printing the heal): the receipt carries the heal result, and the heal command
++    // is printed only when that run did not finish.
++    assert.ok(j.heal !== null && typeof j.heal === "object" && Number.isInteger(j.heal.exit), JSON.stringify(j.heal));
++    assert.equal(j.next.some((n) => /routine-repair\.mjs run heal --root /u.test(n)), j.heal.exit !== 0, JSON.stringify([j.heal, j.next]));
+     assert.ok(j.next.some((n) => /commit-pipeline-owned\.mjs --root \S+ --agent/u.test(n)), JSON.stringify(j.next));
+     assert.deepEqual(j.kill, []);
+-    assert.ok(!existsSync(join(root, ".git", "agent-pipeline", "routine-repair-ledger.jsonl")), "heal was printed, never run");
++    assert.ok(existsSync(join(root, ".git", "agent-pipeline", "routine-repair-ledger.jsonl")), "heal ran in this process: the ledger holds its line");
+   } finally { cleanup(root); }
+ });
+ 
