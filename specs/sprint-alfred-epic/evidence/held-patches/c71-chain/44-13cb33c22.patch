@@ -1,0 +1,559 @@
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+index 91610290e7e781fca55228d2de0c3be8f2179491..5a6e040dda6d77df15bd79e79fa03beb836b2fa9 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+@@ -28,14 +28,13 @@ import { isShippedPipelineAgentType } from "../lib/dispatch-policy.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
+ import { evaluateSlicingGuard } from "./guard-slicing.mjs";
++import { runAdapterGuard } from "../lib/adapter-guard-evaluate.mjs";
+ import { crossRepositoryDenialReason } from "../lib/current-session-artifact-export.mjs";
+ import { normalizeWin32DriveLetter } from "../lib/path-spelling.mjs";
+ import { HOOK_STARTED_AT, PLUGIN_ROOT, allow, antigravityGuardPayload, bootstrapBarrierDenialReason, commandDisclosureFields, deny, diagnostic, foreignAntigravityExportReason, handOffAntigravityHostContext, humanOverrideFailureFields, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeDispatchPreparationGuidance, nativeReadTargets, normalizeAntigravityToolInput, readStdinBounded, recordAntigravityCloseConversation, timedOutSpawnResult } from "./antigravity-pretool-guard-core.mjs";
+ 
+ export { allow, antigravityGuardPayload, bootstrapBarrierConsumeCommand, bootstrapBarrierDenialReason, deny, foreignAntigravityExportReason, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeReadTargets, normalizeAntigravityToolInput, recordAntigravityCloseConversation } from "./antigravity-pretool-guard-core.mjs";
+ 
+-const LIFECYCLE_GUARD = join(PLUGIN_ROOT, "hooks", "guard-lifecycle-ready.mjs");
+-
+ // 17 / C45 (systemic Windows timeout headroom): the Antigravity manifest (hooks.json at the plugin root) gives this hook 120 s
+ // so Windows invoke_subagent -> guard-dispatch.mjs (snapshotPhysicalPluginRoot + registry lock) never hits ETIMEDOUT and leaves a dead lock;
+ // HOOK_BUDGET_MS sits at 110 s, LIFECYCLE_GUARD_BUDGET.capMs = Math.floor(HOOK_BUDGET_MS / 2) = 55 s, guard-dispatch = 90 s, guard-push = 30 s.
+@@ -64,6 +63,21 @@ function boundedSpawn(executable, args, options, { capMs, reserveMs }) {
+   });
+ }
+ 
++/**
++ * One guard through the shared helper (ADR-0127 addendum, item 1): in this process when the guard exposes an evaluator, otherwise through
++ * boundedSpawn exactly as before. Same budget either way; the result has the shape boundedSpawn returns.
++ */
++async function runBoundedGuard(guardName, extraArgs, { root, env, input, runner = null }, budget) {
++  const available = remainingBudgetMs(budget.reserveMs);
++  if (available <= 0) return timedOutSpawnResult();
++  return runAdapterGuard({
++    guardFile: guardName, raw: input, projectRoot: root, env, runner, timeoutMs: Math.max(1, Math.min(budget.capMs, available)),
++    spawnGuard: () => boundedSpawn(process.execPath, [fileURLToPath(new URL(`./${guardName}`, import.meta.url)), ...extraArgs], {
++      cwd: root, env, encoding: "utf8", input,
++    }, budget),
++  });
++}
++
+ /**
+  * C66 WP-12 (S4 change C, Antigravity half). Read-only, bounded and advisory: when a call is refused AGY-NATIVE-ARTIFACT-MISSING, find the ONE
+  * prepared, unexpired artifact of this repository whose entries equal the call's except for the Prompt and say which digest it expected, which
+@@ -564,7 +578,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
+   const multiSubagentDispatch = (toolName === "Task" || toolName === "Agent")
+     && Array.isArray(normalized.subagents) && normalized.subagents.length > 1;
+ 
+-  function runNestedGuard(guardName, payload, memoryToolInput) {
++  async function runNestedGuard(guardName, payload, memoryToolInput) {
+     const memoryInput = {
+       rootDir: projectRoot, sessionId: hookSessionId, toolName,
+       toolInput: memoryToolInput ?? {}, guard: guardName,
+@@ -575,12 +589,10 @@ export async function runAntigravityPreToolGuard(rawInput) {
+       diagnostic("native-hook-failure-suppressed", { guard: guardName, code: remembered.code });
+       return;
+     }
+-    const guard = fileURLToPath(new URL(`./${guardName}`, import.meta.url));
+-    const result = boundedSpawn(process.execPath, [guard], {
+-      cwd: projectRoot,
++    const result = await runBoundedGuard(guardName, [], {
++      root: projectRoot,
+       env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot, PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE: "1",
+         PIPELINE_SUBAGENT_CALL: (childWorktree.status === "governed" || Boolean(nativeChild?.attributed)) ? "1" : "0" },
+-      encoding: "utf8",
+       input: payload,
+     }, NESTED_GUARD_BUDGETS[guardName] ?? NESTED_GUARD_BUDGETS.default);
+     const detail = String(result.stderr ?? "").trim();
+@@ -617,11 +629,11 @@ export async function runAntigravityPreToolGuard(rawInput) {
+           cwd: projectRoot,
+           tool_use_id: input?.tool_use_id ?? input?.toolUseId,
+         });
+-        runNestedGuard(guardName, entryPayload, entryToolInput);
++        await runNestedGuard(guardName, entryPayload, entryToolInput);
+       }
+       continue;
+     }
+-    runNestedGuard(guardName, canonicalPayload, toolInput);
++    await runNestedGuard(guardName, canonicalPayload, toolInput);
+   }
+   if ((toolName === "Task" || toolName === "Agent") && denials.length === 0 && childWorktree.status !== "governed" && !nativeChild?.attributed) {
+     const slicing = evaluateSlicingGuard({ tool_name: input?.toolCall?.name === "invoke_subagent" ? "invoke_subagent" : toolName,
+@@ -665,10 +677,10 @@ export async function runAntigravityPreToolGuard(rawInput) {
+       denials.push({ guard: lifecycleGuard, reason: remembered.reason });
+       diagnostic("native-hook-failure-suppressed", { guard: lifecycleGuard, code: remembered.code });
+     } else {
+-      const lifecycle = boundedSpawn(process.execPath, [LIFECYCLE_GUARD, "--runner", "antigravity"], {
+-        cwd: projectRoot,
++      const lifecycle = await runBoundedGuard("guard-lifecycle-ready.mjs", ["--runner", "antigravity"], {
++        root: projectRoot,
+         env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot },
+-        encoding: "utf8",
++        runner: "antigravity",
+         // C70 Z: the lifecycle guard reads the brain transcript (the same fixed path the slicing guard above uses) to require the test list of the merged acceptance before its proof wait.
+         input: typeof input?.artifactDirectoryPath === "string" ? JSON.stringify({ ...JSON.parse(canonicalPayload), transcript_path: join(input.artifactDirectoryPath, ".system_generated", "logs", "transcript.jsonl") }) : canonicalPayload,
+       }, LIFECYCLE_GUARD_BUDGET);
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+index ea4f8ad76bedc59e64508f49f128dc93b37598f9..3230395f8002eac3bcdc167167f040cbc19f0b27 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+@@ -2400,4 +2400,18 @@ check("C68-D1 A7: a recipient-mismatch status of the Critic return is denied wit
+   assert.match(source, /export const criticReturnRecipientDenial = .*CRITIC-RETURN-RECIPIENT-MISMATCH.*observedParent/u);
+ });
+ 
++// C71 AA (ADR-0127 addendum item 1; AC-264 is the closest existing accepted criterion): the adapter reaches every guard through the shared
++// helper, which runs an evaluator-exposing guard in this process (equality with the spawn route: lib/adapter-guard-evaluate.test.mjs) and
++// spawns the rest through this file's own boundedSpawn. The multi-subagent dispatch loop and the single call both await the async nested run.
++check("C71-AA: the nested guards and the lifecycle call go through the shared in-process helper, awaited, with the spawn route as the fallback", () => {
++  const source = readFileSync(adapter, "utf8");
++  assert.match(source, /import \{ runAdapterGuard \} from "\.\.\/lib\/adapter-guard-evaluate\.mjs";/u);
++  assert.match(source, /async function runNestedGuard\(/u);
++  assert.match(source, /await runNestedGuard\(guardName, entryPayload, entryToolInput\);/u);
++  assert.match(source, /await runNestedGuard\(guardName, canonicalPayload, toolInput\);/u);
++  assert.match(source, /await runBoundedGuard\("guard-lifecycle-ready\.mjs", \["--runner", "antigravity"\], \{[\s\S]{0,300}?runner: "antigravity"/u);
++  assert.match(source, /spawnGuard: \(\) => boundedSpawn\(process\.execPath, \[fileURLToPath\(new URL/u);
++  assert.doesNotMatch(source, /boundedSpawn\(process\.execPath, \[guard\]|boundedSpawn\(process\.execPath, \[LIFECYCLE_GUARD/u, "no per-guard child is started directly any more");
++});
++
+ console.log(`\nAll ${passed} antigravity-pretool-guard tests passed.`);
+diff --git a/plugins/pipeline-core/hooks/codex-pretool-guard.mjs b/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
+index 9dcbdfecad6ca6b94fe6a0d816152c7c91ecaa83..e21aeb225a75b4768c1e77da8716cd4140647ef7 100644
+--- a/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
+@@ -44,6 +44,7 @@ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.m
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+ import { evaluateCodexWaitTimeout, evaluateGoldfishWaveGate, evaluateParallelWaveGate } from "../lib/parallel-wave-gate.mjs";
++import { runAdapterGuard } from "../lib/adapter-guard-evaluate.mjs";
+ // Repository admission precedes hook input hardening and all governed effects.
+ 
+ 
+@@ -55,7 +56,6 @@ const { commandDisclosureFields } = humanGuardOverrideInternals;
+ const DEBUG_PREFIX = "[pipeline.codex-pretool.v1]";
+ const PLUGIN_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
+ const PIPELINE_START_SKILL = join(PLUGIN_ROOT, "skills", "pipeline-start", "SKILL.md");
+-const LIFECYCLE_GUARD = join(PLUGIN_ROOT, "hooks", "guard-lifecycle-ready.mjs");
+ const HOOK_STARTED_AT = Date.now();
+ // `apply_patch` delegates its path checks to two sequential legacy guards for
+ // every touched file.  The provider timeout therefore needs room for the
+@@ -145,6 +145,21 @@ function boundedSpawn(executable, args, options, { capMs, reserveMs }) {
+   });
+ }
+ 
++/**
++ * One guard through the shared helper (ADR-0127 addendum, item 1): in this process when the guard exposes an evaluator, otherwise through
++ * boundedSpawn exactly as before. Same budget either way; the result has the shape boundedSpawn returns.
++ */
++async function runBoundedGuard(guardName, extraArgs, { root, env, input, runner = null }, budget) {
++  const available = remainingBudgetMs(budget.reserveMs);
++  if (available <= 0) return timedOutSpawnResult();
++  return runAdapterGuard({
++    guardFile: guardName, raw: input, projectRoot: root, env, runner, timeoutMs: Math.max(1, Math.min(budget.capMs, available)),
++    spawnGuard: () => boundedSpawn(process.execPath, [fileURLToPath(new URL(`./${guardName}`, import.meta.url)), ...extraArgs], {
++      cwd: root, env, encoding: "utf8", input,
++    }, budget),
++  });
++}
++
+ function readStdinBounded(timeoutMs = STDIN_TIMEOUT_MS) {
+   return new Promise((resolveInput, rejectInput) => {
+     const chunks = [];
+@@ -553,9 +568,8 @@ for (const guardName of guardNames) {
+     diagnostic("native-hook-failure-suppressed", { guard: guardName, code: remembered.code });
+     continue;
+   }
+-  const guard = fileURLToPath(new URL(`./${guardName}`, import.meta.url));
+-  const result = boundedSpawn(process.execPath, [guard], {
+-    cwd: projectRoot,
++  const result = await runBoundedGuard(guardName, [], {
++    root: projectRoot,
+     // Existing provider-neutral guards still consume CLAUDE_PROJECT_DIR.
+     // Bind that compatibility variable to Codex's native, physical cwd rather
+     // than forwarding a possibly stale inherited value.
+@@ -567,7 +581,6 @@ for (const guardName of guardNames) {
+         && (hasActiveSessionAttestation(projectRoot, null, input.agent_id)
+           || hasActiveCodexNativeWorkerBinding(projectRoot, input?.session_id ?? null, input.agent_id))) ? "1" : "0",
+     },
+-    encoding: "utf8",
+     input: rawInput,
+   }, NESTED_GUARD_BUDGETS[guardName] ?? NESTED_GUARD_BUDGETS.default);
+   const detail = String(result.stderr ?? "").trim();
+@@ -608,11 +621,11 @@ if (lifecycleShouldRun) {
+   // rather than inferred. A stray CLAUDECODE=1 inherited from the
+   // propagated environment below must not silently reassign the runner the
+   // spawned guard admits under.
+-  const lifecycle = boundedSpawn(process.execPath, [LIFECYCLE_GUARD, "--runner", "codex"], {
+-    cwd: projectRoot,
++  const lifecycle = await runBoundedGuard("guard-lifecycle-ready.mjs", ["--runner", "codex"], {
++    root: projectRoot,
+     env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot },
+-    encoding: "utf8",
+     input: rawInput,
++    runner: "codex",
+   }, LIFECYCLE_GUARD_BUDGET);
+   const detail = String(lifecycle.stderr ?? "").trim();
+   if (lifecycle.status === 2) denials.push({
+diff --git a/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
+index e0d112d7a2388f405b93ff9eb5323ea7428543a8..c190bc6b4e887bcfaa6a4983005717ab3838703b 100644
+--- a/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
+@@ -48,7 +48,7 @@ process.once("exit", () => rmSync(testRuntimeBin, { recursive: true, force: true
+ const checkFilter = process.env.PIPELINE_CODEX_PRETOOL_TEST_FILTER ?? "";
+ const shardIndex = Number.parseInt(process.env.PIPELINE_CODEX_PRETOOL_TEST_SHARD ?? "", 10);
+ const shardCount = 3;
+-const totalChecks = 46; // C68 D5 added the X9 check
++const totalChecks = 47; // C68 D5 added the X9 check; C71 AA added the shared-helper wiring check
+ const shardResults = [];
+ const readyLifecycleEnvByRoot = new Map();
+ const readyLifecycleExternalParents = new Set();
+@@ -1915,6 +1915,18 @@ check("C41-ORCHESTRATOR-BUSY-POLL: limits Orchestrator passive working-tree poll
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++// C71 AA (ADR-0127 addendum item 1; AC-264 is the closest existing accepted criterion): the adapter reaches every guard through the shared
++// helper, which runs an evaluator-exposing guard in this process (equality with the spawn route: lib/adapter-guard-evaluate.test.mjs) and
++// spawns the rest through this file's own boundedSpawn. Both the per-guard loop and the lifecycle call pass the same budget and env as before.
++check("C71-AA: the per-guard loop and the lifecycle call go through the shared in-process helper, with the spawn route as the fallback", () => {
++  const source = readFileSync(adapter, "utf8");
++  assert.match(source, /import \{ runAdapterGuard \} from "\.\.\/lib\/adapter-guard-evaluate\.mjs";/u);
++  assert.match(source, /await runBoundedGuard\(guardName, \[\], \{/u);
++  assert.match(source, /await runBoundedGuard\("guard-lifecycle-ready\.mjs", \["--runner", "codex"\], \{[\s\S]{0,300}?runner: "codex"/u);
++  assert.match(source, /spawnGuard: \(\) => boundedSpawn\(process\.execPath, \[fileURLToPath\(new URL/u);
++  assert.doesNotMatch(source, /boundedSpawn\(process\.execPath, \[guard\]|boundedSpawn\(process\.execPath, \[LIFECYCLE_GUARD/u, "no per-guard child is started directly any more");
++});
++
+ if (Number.isInteger(shardIndex)) {
+   process.stdout.write(`${JSON.stringify({ results: shardResults })}\n`);
+   process.disconnect?.();
+diff --git a/plugins/pipeline-core/lib/adapter-guard-evaluate.mjs b/plugins/pipeline-core/lib/adapter-guard-evaluate.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4bada9da6a8fd05ec855ac32478f2b946a4e00ac
+--- /dev/null
++++ b/plugins/pipeline-core/lib/adapter-guard-evaluate.mjs
+@@ -0,0 +1,128 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * adapter-guard-evaluate.mjs -- one guard, one verdict, for the Codex and Antigravity PreToolUse adapters (ADR-0127 addendum, item 1).
++ *
++ * WHY. Both adapters already run as ONE process per tool call, but started one `node` child per guard (0.4-1.2 s of module-graph
++ * load each on Windows). A guard that is registered below is run here, in the adapter's own process; every other guard is started
++ * exactly as before through the adapter's own bounded spawn (`spawnGuard`). The adapters keep everything else: they still run every
++ * listed guard and aggregate the refusals (stop-at-first-refusal is the Claude dispatcher's rule, not theirs), the remembered failure
++ * memo, the override ceremony and every message. This module makes no rule decision.
++ *
++ * RESULT. The shape the adapters read from `spawnSync` today: `{ status, stdout, stderr, error, signal }` (plus `route`). A throw, or a
++ * run that outlasts its budget, is a FAILED CHILD (`status: null` with an `error`: the adapters fail closed on it) -- never an exit 1,
++ * which the adapters would read as a warning. A synchronous guard cannot be interrupted: its budget is checked once it returns; an
++ * asynchronous one is raced against the timer.
++ *
++ * WHICH GUARDS RUN IN-PROCESS. Only the guards in IN_PROCESS, each proven equal to its spawned twin under the adapters' env
++ * (adapter-guard-evaluate.test.mjs): the guard gets the adapter's env as `ctx.env` and the project root as `ctx.cwd` / `rootDir` /
++ * `projectDir`; process.env and process.cwd() are never mutated. A guard that merely exports `evaluatePreToolUse` is NOT switched on
++ * automatically: guard-git, guard-push and guard-dispatch still read process.env and process.cwd() inside their bodies (the C71-Y and
++ * C71-Z notes), where the spawned twin got PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE and the project root from the adapter, so switching
++ * them blind would change a verdict. Adding one is one entry in IN_PROCESS plus its equality cases. An entry whose file does not export
++ * the evaluator (checked on the source text: importing a legacy script runs its body) is spawned.
++ */
++import { readFileSync } from "node:fs";
++import { dirname, join } from "node:path";
++import { fileURLToPath, pathToFileURL } from "node:url";
++
++import { observeGovernanceScope } from "./governance-scope.mjs";
++
++const HOOKS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "hooks");
++const EXPORT_DECLARATION = /^export\s+(?:async\s+)?function\s+evaluatePreToolUse\s*\(/mu;
++const ALLOW = Object.freeze({ exitCode: 0, stdout: "", stderr: "" });
++
++/** The parse rule of a guard's own direct entry: `{ ok: false }` where that entry exits 0 on unreadable input. */
++function parseStrict(text) {
++  try { return { ok: true, value: JSON.parse(text) }; } catch { return { ok: false }; }
++}
++
++/** A guard whose direct entry stands down (exit 0) in a repository that does not require enforcement, then calls `evaluatePreToolUse`. */
++export function evaluatorGuard(mod, { raw, env, projectRoot, runner }) {
++  const parsed = parseStrict(raw);
++  if (!parsed.ok) return ALLOW;
++  if (!observeGovernanceScope({ rootDir: env.CLAUDE_PROJECT_DIR ?? projectRoot }).requiresEnforcement) return ALLOW;
++  return mod.evaluatePreToolUse(parsed.value, { raw, env, cwd: projectRoot, runner });
++}
++
++const exportsEvaluator = { call: evaluatorGuard, needsExport: true };
++
++/** guard file -> how its rule body is called (the parse rule and options of its direct entry; the root is passed, never read from the process). */
++export const IN_PROCESS = Object.freeze({
++  "guard-testpath.mjs": exportsEvaluator,
++  "guard-devplan.mjs": exportsEvaluator,
++  "guard-el01-tripwire.mjs": exportsEvaluator,
++  "guard-onboarding-consent-lock.mjs": exportsEvaluator,
++  "guard-handover-size.mjs": { // the evaluator observes the scope itself; its direct entry reads `raw || "{}"`
++    call: (mod, { raw, projectRoot }) => {
++      const parsed = parseStrict(raw || "{}");
++      return parsed.ok ? mod.evaluateHandoverSizeGuard(parsed.value, { rootDir: projectRoot }) : ALLOW;
++    },
++  },
++  "guard-slicing.mjs": { // the evaluator observes the scope itself
++    call: (mod, { raw, projectRoot }) => {
++      const parsed = parseStrict(raw);
++      return parsed.ok ? mod.evaluateSlicingGuard(parsed.value, { rootDir: projectRoot }) : ALLOW;
++    },
++  },
++  "guard-lifecycle-ready.mjs": { // its own `main`: scope, parse and runner admission are inside it
++    call: (mod, { raw, projectRoot, runner }) => {
++      let stderr = "";
++      const exitCode = mod.main(raw, { runner, projectDir: projectRoot, writeErrorFn: (text) => { stderr += text; } });
++      return { exitCode, stdout: "", stderr };
++    },
++  },
++});
++
++const BUDGET = Symbol("in-process guard budget");
++
++function failedChild(error) {
++  return { status: null, signal: null, error, stdout: "", stderr: "", route: "in-process" };
++}
++function timedOutChild(timeoutMs) {
++  const error = new Error(`in-process guard exceeded its budget of ${timeoutMs} ms`);
++  error.code = "ETIMEDOUT";
++  return { status: null, signal: "SIGTERM", error, stdout: "", stderr: "", route: "in-process" };
++}
++
++/**
++ * Run one guard for an adapter.
++ * @param {object} call
++ * @param {string} call.guardFile      the guard script's file name in the hooks directory
++ * @param {string} call.raw            the payload text the spawned guard would read on stdin
++ * @param {string} call.projectRoot    the project root the spawned guard would get as cwd
++ * @param {Record<string,string|undefined>} call.env  the env the spawned guard would get (becomes `ctx.env`; process.env is never touched)
++ * @param {string|null} [call.runner]  the `--runner` value of guard-lifecycle-ready
++ * @param {number} call.timeoutMs      the per-guard budget (already clamped by the adapter to what is left of its hook budget)
++ * @param {() => object} call.spawnGuard  the adapter's own bounded spawn of this guard, used when there is no in-process route
++ * @param {string} [call.hooksDir]     the hooks directory (default: this plugin's own)
++ * @param {Record<string, {call: Function, needsExport?: boolean}>} [call.guards]  the in-process table (tests only)
++ */
++export async function runAdapterGuard({ guardFile, raw, projectRoot, env, runner = null, timeoutMs, spawnGuard, hooksDir = HOOKS_DIR, guards = IN_PROCESS }) {
++  const entry = Object.hasOwn(guards, guardFile) ? guards[guardFile] : undefined;
++  const guardPath = join(hooksDir, guardFile);
++  let inProcess = entry !== undefined;
++  if (inProcess && entry.needsExport === true) {
++    try { inProcess = EXPORT_DECLARATION.test(readFileSync(guardPath, "utf8")); } catch { inProcess = false; }
++  }
++  if (!inProcess) return { ...spawnGuard(), route: "spawn" };
++
++  const started = Date.now();
++  let timer;
++  try {
++    const verdict = await Promise.race([
++      Promise.resolve().then(async () => entry.call(await import(pathToFileURL(guardPath).href), { raw, env, projectRoot, runner })),
++      new Promise((_resolve, reject) => { timer = setTimeout(() => reject(BUDGET), timeoutMs); }),
++    ]);
++    if (Date.now() - started > timeoutMs) return timedOutChild(timeoutMs);
++    const code = verdict?.exitCode ?? 0;
++    if (!Number.isInteger(code)) return failedChild(new TypeError(`guard ${guardFile} returned a non-integer exit code`));
++    return {
++      status: code, signal: null, error: undefined,
++      stdout: typeof verdict?.stdout === "string" ? verdict.stdout : "", stderr: typeof verdict?.stderr === "string" ? verdict.stderr : "", route: "in-process",
++    };
++  } catch (error) {
++    return error === BUDGET ? timedOutChild(timeoutMs) : failedChild(error);
++  } finally {
++    clearTimeout(timer);
++  }
++}
+diff --git a/plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs b/plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7a9b9756d19d7d0b86514cc161356f4f13ed2e8e
+--- /dev/null
++++ b/plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs
+@@ -0,0 +1,193 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * adapter-guard-evaluate.test.mjs -- C71 AA (ADR-0127 addendum, item 1; AC-264).
++ *
++ * The Codex and Antigravity adapters run each guard that exposes an evaluator inside their own process. This suite proves the
++ * in-process route returns the SAME {status, stdout, stderr} the spawn route returns today, for every guard that exposes an
++ * evaluator now, on a refusing and on an admitted input, under both adapters' env shapes; that a guard without an export is
++ * spawned and never imported; that a throw or a blown budget is a failed child (status null + error, never a warning); and that
++ * process.env is untouched by an in-process run.
++ *
++ * Discriminating setup: the test process runs with a cwd and (usually) a CLAUDE_PROJECT_DIR that are NOT the fixture project, so a
++ * guard that silently read the process's own cwd/env instead of the context the adapter passes would differ from its spawned twin.
++ */
++import assert from "node:assert/strict";
++import { spawnSync } from "node:child_process";
++import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { dirname, join } from "node:path";
++import { after, test } from "node:test";
++import { fileURLToPath } from "node:url";
++
++const HOOKS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "hooks");
++const loaded = await import("./adapter-guard-evaluate.mjs").catch((error) => ({ importError: error }));
++const runAdapterGuard = loaded.runAdapterGuard;
++const noSpawn = () => { throw new Error("the spawn route must not be used for a guard that exposes an evaluator"); };
++// A fixture guard in a fixture hooks directory is registered through the helper's own `guards` table (tests only).
++const fixtureGuards = (...files) => Object.fromEntries(files.map((file) => [file, { call: loaded.evaluatorGuard, needsExport: true }]));
++
++const cleanup = [];
++// A decoy CLAUDE_PROJECT_DIR in the test process: a guard that read the process env instead of the context env would see an
++// unenrolled directory and differ from its spawned twin (which gets the fixture project from the adapter's env).
++const decoyProject = mkdtempSync(join(tmpdir(), "adapter-guard-eval-decoy-"));
++cleanup.push(decoyProject);
++const realProjectDir = process.env.CLAUDE_PROJECT_DIR;
++process.env.CLAUDE_PROJECT_DIR = decoyProject;
++after(() => {
++  if (realProjectDir === undefined) delete process.env.CLAUDE_PROJECT_DIR; else process.env.CLAUDE_PROJECT_DIR = realProjectDir;
++  for (const dir of cleanup) rmSync(dir, { recursive: true, force: true });
++});
++
++function enrolledProject() {
++  const root = mkdtempSync(join(tmpdir(), "adapter-guard-eval-"));
++  cleanup.push(root);
++  mkdirSync(join(root, ".claude"), { recursive: true });
++  mkdirSync(join(root, ".agent-pipeline"), { recursive: true });
++  writeFileSync(join(root, ".agent-pipeline", "onboarding-consent.json"), JSON.stringify({
++    schema: "pipeline.onboarding-consent-marker.v1", status: "consent-given-onboarding-incomplete", consentGivenAt: "2026-10-02T00:00:00.000Z",
++  }));
++  writeFileSync(join(root, ".claude", "guard-config.json"), JSON.stringify({
++    protectedTestPaths: [{ id: "AA-LOCKED", pattern: "locked\\.test\\.mjs$", reason: "locked fixture" }],
++  }));
++  return root;
++}
++
++// The two adapters' env shapes, exactly as codex-pretool-guard.mjs and antigravity-pretool-guard.mjs build them today.
++const ADAPTERS = {
++  codex: (root) => ({ ...process.env, CLAUDE_PROJECT_DIR: root, PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE: "1", PIPELINE_SUBAGENT_CALL: "0" }),
++  antigravity: (root) => ({ ...process.env, CLAUDE_PROJECT_DIR: root, PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE: "1", PIPELINE_SUBAGENT_CALL: "1" }),
++};
++
++function spawnRoute(guardFile, raw, root, env, args = []) {
++  const run = spawnSync(process.execPath, [join(HOOKS_DIR, guardFile), ...args], { cwd: root, env, input: raw, encoding: "utf8" });
++  return { status: run.status, stdout: run.stdout, stderr: run.stderr };
++}
++
++const edit = (file) => JSON.stringify({ tool_name: "Edit", tool_input: { file_path: file, old_string: "a", new_string: "b" } });
++const write = (file, content) => JSON.stringify({ tool_name: "Write", tool_input: { file_path: file, content } });
++
++const ACTIVE_UNAPPROVED_STATE = { schema: "pipeline.state.v0", activeFeature: { id: "aa-feature", planPath: "docs/aa-plan.md", phase: "design" }, planApproved: false };
++/** A dev-plan gate in blocking mode plus the given state file text (devplan and the EL-01 tripwire both read them). */
++function writeDevPlanGate(root, stateText) {
++  writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  dev-plan:\n    mode: blocking\n    type: human\n");
++  writeFileSync(join(root, ".claude", "pipeline-state.json"), stateText);
++}
++
++/** guard file -> [label, raw payload factory (root) -> text, expected exit (the spawn route is the oracle; this pins that both kinds occur)] */
++const CASES = {
++  "guard-testpath.mjs": [
++    ["refusing", () => edit("locked.test.mjs"), 2],
++    ["admitted", () => edit("src/app.mjs"), 0],
++  ],
++  "guard-devplan.mjs": [
++    ["refusing", (root) => { writeDevPlanGate(root, JSON.stringify(ACTIVE_UNAPPROVED_STATE)); return edit("src/app.mjs"); }, 2],
++    ["admitted", () => edit("docs/notes.md"), 0],
++    ["unreadable", () => "not json", 0],
++  ],
++  "guard-el01-tripwire.mjs": [
++    ["refusing", (root) => { writeDevPlanGate(root, "{ not json"); return edit("src/app.mjs"); }, { codex: 2, antigravity: 0 }], // a bound subagent (PIPELINE_SUBAGENT_CALL=1) may write
++    ["admitted", () => edit("docs/notes.md"), 0],
++    ["unreadable", () => "not json", 0],
++  ],
++  "guard-onboarding-consent-lock.mjs": [
++    ["refusing", () => edit("src/app.mjs"), 2],
++    ["admitted", () => JSON.stringify({ tool_name: "Bash", tool_input: { command: "ls" } }), 0],
++    ["unreadable", () => "not json", 0],
++  ],
++  "guard-handover-size.mjs": [
++    ["refusing", () => write("docs/state.md", "x".repeat(2_000_000)), 2],
++    ["admitted", () => write("src/app.mjs", "small"), 0],
++  ],
++  "guard-slicing.mjs": [
++    ["admitted", () => JSON.stringify({ tool_name: "Edit", tool_input: { file_path: "a.mjs" } }), 0],
++    ["unreadable", () => "not json", 0],
++  ],
++  "guard-lifecycle-ready.mjs": [
++    ["admitted", () => JSON.stringify({ tool_name: "Bash", tool_input: { command: "git status --short" } }), 0],
++    ["refusing", () => JSON.stringify({ tool_name: "Bash", tool_input: { command: "git status ; git log" } }), 2],
++  ],
++};
++
++test("the shared helper exists and exports runAdapterGuard", () => {
++  assert.equal(loaded.importError, undefined, `lib/adapter-guard-evaluate.mjs must import: ${loaded.importError?.message}`);
++  assert.equal(typeof runAdapterGuard, "function");
++});
++
++for (const [adapterName, makeEnv] of Object.entries(ADAPTERS)) {
++  for (const [guardFile, cases] of Object.entries(CASES)) {
++    for (const [label, makeRaw, expectedExit] of cases) {
++      test(`${adapterName}: ${guardFile} (${label}) returns the same verdict in-process as through the spawn route`, async () => {
++        assert.equal(typeof runAdapterGuard, "function", "the helper must exist");
++        const root = enrolledProject();
++        const env = makeEnv(root);
++        const runner = guardFile === "guard-lifecycle-ready.mjs" ? adapterName : null;
++        const raw = makeRaw(root); // may write the fixture's gate and state files first
++        const spawned = spawnRoute(guardFile, raw, root, env, runner === null ? [] : ["--runner", runner]);
++        const inProcess = await runAdapterGuard({ guardFile, raw, projectRoot: root, env, runner, timeoutMs: 60_000, spawnGuard: noSpawn });
++        assert.equal(inProcess.route, "in-process", `${guardFile} must run in-process`);
++        assert.equal(inProcess.status, spawned.status, `${guardFile} ${label}: exit status\n${inProcess.stderr}\n--- spawn:\n${spawned.stderr}`);
++        assert.equal(inProcess.stderr, spawned.stderr, `${guardFile} ${label}: stderr`);
++        assert.equal(inProcess.stdout, spawned.stdout, `${guardFile} ${label}: stdout`);
++        assert.equal(spawned.status, typeof expectedExit === "number" ? expectedExit : expectedExit[adapterName],`${guardFile} ${label}: the oracle itself must show this kind of input (${spawned.stderr})`);
++      });
++    }
++  }
++}
++
++test("a guard module without an evaluator export is spawned, never imported", async () => {
++  assert.equal(typeof runAdapterGuard, "function", "the helper must exist");
++  const hooksDir = mkdtempSync(join(tmpdir(), "adapter-guard-eval-hooks-"));
++  cleanup.push(hooksDir);
++  // Importing this file would end the test process (exit 7): reaching the assertions proves it was not imported.
++  writeFileSync(join(hooksDir, "guard-fixture-noexport.mjs"), "process.exit(7);\n");
++  let spawned = 0;
++  const result = await runAdapterGuard({
++    guardFile: "guard-fixture-noexport.mjs", raw: "{}", projectRoot: hooksDir, env: {}, hooksDir, timeoutMs: 5_000, guards: fixtureGuards("guard-fixture-noexport.mjs"),
++    spawnGuard: () => { spawned += 1; return { status: 2, stdout: "", stderr: "from the spawn route\n" }; },
++  });
++  assert.equal(spawned, 1);
++  assert.equal(result.route, "spawn");
++  assert.equal(result.status, 2);
++  assert.equal(result.stderr, "from the spawn route\n");
++});
++
++test("a guard that throws is reported as a failed child (no status, an error), never as a warning", async () => {
++  assert.equal(typeof runAdapterGuard, "function", "the helper must exist");
++  const hooksDir = mkdtempSync(join(tmpdir(), "adapter-guard-eval-hooks-"));
++  cleanup.push(hooksDir);
++  writeFileSync(join(hooksDir, "guard-fixture-throw.mjs"), "export function evaluatePreToolUse() { throw new TypeError(\"boom\"); }\n");
++  const root = enrolledProject();
++  const result = await runAdapterGuard({ guardFile: "guard-fixture-throw.mjs", raw: "{}", projectRoot: root, env: { CLAUDE_PROJECT_DIR: root }, hooksDir, timeoutMs: 5_000, spawnGuard: noSpawn, guards: fixtureGuards("guard-fixture-throw.mjs") });
++  assert.equal(result.status, null);
++  assert.equal(result.error?.name, "TypeError");
++});
++
++test("a guard that exceeds its budget is reported as a timed-out child (ETIMEDOUT), synchronous or asynchronous", async () => {
++  assert.equal(typeof runAdapterGuard, "function", "the helper must exist");
++  const hooksDir = mkdtempSync(join(tmpdir(), "adapter-guard-eval-hooks-"));
++  cleanup.push(hooksDir);
++  writeFileSync(join(hooksDir, "guard-fixture-spin.mjs"), "export function evaluatePreToolUse() { const end = Date.now() + 150; while (Date.now() < end); return { exitCode: 0 }; }\n");
++  writeFileSync(join(hooksDir, "guard-fixture-hang.mjs"), "export function evaluatePreToolUse() { return new Promise(() => {}); }\n");
++  for (const guardFile of ["guard-fixture-spin.mjs", "guard-fixture-hang.mjs"]) {
++    const root = enrolledProject();
++    const result = await runAdapterGuard({ guardFile, raw: "{}", projectRoot: root, env: { CLAUDE_PROJECT_DIR: root }, hooksDir, timeoutMs: 40, spawnGuard: noSpawn, guards: fixtureGuards(guardFile) });
++    assert.equal(result.status, null, guardFile);
++    assert.equal(result.error?.code, "ETIMEDOUT", guardFile);
++  }
++});
++
++test("an in-process run never mutates process.env and the guard sees the context env, not the process env", async () => {
++  assert.equal(typeof runAdapterGuard, "function", "the helper must exist");
++  const before = JSON.stringify(Object.entries(process.env).sort());
++  const root = enrolledProject();
++  const marker = "ADAPTER_GUARD_EVALUATE_TEST_MARKER";
++  for (const [guardFile, raw, runner] of [
++    ["guard-testpath.mjs", edit("locked.test.mjs"), null],
++    ["guard-lifecycle-ready.mjs", JSON.stringify({ tool_name: "Bash", tool_input: { command: "git status --short" } }), "codex"],
++  ]) {
++    const env = { ...ADAPTERS.codex(root), [marker]: "1" };
++    await runAdapterGuard({ guardFile, raw, projectRoot: root, env, runner, timeoutMs: 60_000, spawnGuard: noSpawn });
++  }
++  assert.equal(JSON.stringify(Object.entries(process.env).sort()), before, "process.env must be unchanged");
++  assert.equal(process.env[marker], undefined);
++});

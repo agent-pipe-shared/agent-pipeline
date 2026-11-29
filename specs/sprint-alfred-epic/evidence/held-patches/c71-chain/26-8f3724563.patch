@@ -1,0 +1,352 @@
+diff --git a/docs/adr/0105-a-prd-may-name-its-user-documentation-the-review-asks-and-the-close-offers-one-reader-review.md b/docs/adr/0105-a-prd-may-name-its-user-documentation-the-review-asks-and-the-close-offers-one-reader-review.md
+index 14b591a6b5ed47b66670f07aec59f9f370ad5065..b3f14c0c40735da716984624dc91eba06144bbd3 100644
+--- a/docs/adr/0105-a-prd-may-name-its-user-documentation-the-review-asks-and-the-close-offers-one-reader-review.md
++++ b/docs/adr/0105-a-prd-may-name-its-user-documentation-the-review-asks-and-the-close-offers-one-reader-review.md
+@@ -25,3 +25,17 @@ The path of a design through review and signature was blocked three times in the
+ - A later row in the close readback that lists which named documents exist (as it does for the ADR paths) is possible without changing this decision; it is not built now.
+ - The reader review costs one round per feature that names documents. A feature that names none pays nothing.
+ - If the greenfield runs show the section ignored, the PO decides whether to strengthen it; that would be a new decision and a new ADR.
++
++## Addendum 2026-11-29: a named non-technical audience leads to a Spec criterion (C71 W-U4)
++
++**Why.** The Windows greenfield app was built for a family (non-technical users), yet the run shipped only a developer README; a native run on another runner wrote a better plain-language guide. Nothing tied a named non-technical audience to a criterion.
++
++**What changes.**
++
++1. `templates/prd.md`, section "User documentation (optional)", gains the closed marker `Audience: non-technical (<language>)`, for example `Audience: non-technical (German)`.
++2. `templates/spec.md` gains the closed criterion marker `[user-guide: <language>]` for the acceptance criterion that requires a plain-language user guide (what the app does, how to start it, the daily tasks step by step, what to do when something goes wrong), with a `Journeys:` clause like any user-facing criterion; the example stays in an HTML comment so an unfilled template declares nothing.
++3. A pure reader, `lib/spec-user-guide-duty.mjs`, takes the PRD and Spec bytes and returns `not-applicable` (no marker), `covered` (a `[user-guide: <same language>]` criterion exists) or `missing` (with a one-line repair naming the marker and the language). It writes, runs and fetches nothing, and never infers an audience without the closed marker.
++4. `lib/plan-handoff-readiness.mjs` reports a `missing` result as the named advisory `PLR-HANDOFF-USER-GUIDE-MISSING` on a ready result.
++5. `lib/close-quality-readback.mjs` lists a `missing` result as an open item of the `journey-coverage` row ("user guide for non-technical readers in <language>: no criterion"), never as present; `covered` adds nothing.
++
++**Kept.** Decision 2 and 4 stand: the readiness review never blocks on user documentation, and no refusal, schema key or registry entry is added; the close readback row list is unchanged (the open item travels in an existing row).
+diff --git a/plugins/pipeline-core/lib/close-quality-readback.mjs b/plugins/pipeline-core/lib/close-quality-readback.mjs
+index 8f0924ccfefe2351c1c76f798945d11bd383e39e..9e093176051a199e31022afaf151c850cb0ffe06 100644
+--- a/plugins/pipeline-core/lib/close-quality-readback.mjs
++++ b/plugins/pipeline-core/lib/close-quality-readback.mjs
+@@ -25,6 +25,7 @@ import { createHash } from "node:crypto";
+ import { SCANNER_EXCEPTIONS_PATH, closeSecurityScopeNote, elementsOfCompletedScan, formatSecurityCloseStatus, isCriticalStakes, parseScannerExceptions } from "./security-close-status.mjs";
+ import { LEGACY_CALIBRATION, NEUTRAL_CALIBRATION } from "./project-authority-read.mjs";
+ import { inspectSpecJourneys, JOURNEY_REPAIR } from "./spec-journey-coverage.mjs";
++import { inspectUserGuideDuty, userGuideOpenItem } from "./spec-user-guide-duty.mjs";
+ import { inspectSpecRiskTrace, RISK_TRACE_HEADER } from "./spec-risk-trace.mjs";
+ import { describeVerdictLabel, fitnessObservationVerdictLabel } from "./architecture-verdict-label.mjs";
+ 
+@@ -183,16 +184,24 @@ function criticRow(readers, featureId) {
+ }
+ 
+ // G20-27: per user-facing criterion of the Spec, covered / not covered by a named journey and an asserted effect (never a bare count).
+-function journeyRow(readers, specPath) {
++function journeyRow(readers, specPath, prdPath) {
+   const id = "journey-coverage";
+   const bytes = call(readers.readBytes, specPath);
+   if (!bytes.ok) return unknown(id, JOURNEY_REPAIR);
++  const specText = Buffer.from(bytes.value).toString("utf8");
+   let coverage;
+-  try { coverage = inspectSpecJourneys(Buffer.from(bytes.value).toString("utf8")); } catch { return unknown(id, JOURNEY_REPAIR); }
++  try { coverage = inspectSpecJourneys(specText); } catch { return unknown(id, JOURNEY_REPAIR); }
++  // C71 W-U4 (ADR-0105 addendum): a PRD that names a non-technical audience with the closed marker and a Spec without the matching
++  // `[user-guide: <language>]` criterion is an open item of this row, never green. An unreadable PRD adds nothing (the readback never claims what it cannot read).
++  let guide = { status: "not-applicable" };
++  const prd = call(readers.readBytes, prdPath);
++  if (prd.ok) { try { guide = inspectUserGuideDuty(Buffer.from(prd.value).toString("utf8"), specText); } catch { /* no marker read */ } }
++  const guideOpen = guide.status === "missing" ? userGuideOpenItem(guide.language) : null;
+   const userFacing = coverage.criteria.filter((entry) => entry.status !== "not-user-facing");
+-  if (userFacing.length === 0) return row(id, "not-applicable");
+-  const listing = userFacing.map((entry) => `${entry.id}: ${entry.status === "covered" ? "covered" : `not covered (no ${entry.missing.join(", no ")})`}`).join("; ");
+-  return coverage.notCovered.length === 0 ? row(id, "present", `${specPath} (${listing})`) : row(id, "missing", `${specPath} (${listing})`, JOURNEY_REPAIR);
++  if (userFacing.length === 0 && guideOpen === null) return row(id, "not-applicable");
++  const listing = [...userFacing.map((entry) => `${entry.id}: ${entry.status === "covered" ? "covered" : `not covered (no ${entry.missing.join(", no ")})`}`), ...(guideOpen === null ? [] : [guideOpen])].join("; ");
++  if (coverage.notCovered.length === 0 && guideOpen === null) return row(id, "present", `${specPath} (${listing})`);
++  return row(id, "missing", `${specPath} (${listing})`, [...(coverage.notCovered.length === 0 ? [] : [JOURNEY_REPAIR]), ...(guideOpen === null ? [] : [guide.repair])].join("; "));
+ }
+ 
+ // AC-112 (candidate 30k K16): per row of the Spec's closed risk table, how the accepted risk is traced (covered / residual-stated /
+@@ -233,14 +242,14 @@ function handoverRow(readers, handoverPath) {
+   return head.value - updated.value <= HANDOVER_FRESHNESS_BOUND_MS ? row(id, "present", handoverPath) : row(id, "missing", handoverPath);
+ }
+ 
+-export function closeQualityReadback({ featureId, handoverPath = "docs/state.md", specPath = `specs/${featureId}/spec.md`, readers = {} } = {}) {
++export function closeQualityReadback({ featureId, handoverPath = "docs/state.md", specPath = `specs/${featureId}/spec.md`, prdPath = `specs/${featureId}/prd.md`, readers = {} } = {}) {
+   return [
+     securityRow(readers),
+     adrRow(readers),
+     fitnessRow(readers, featureId),
+     criticRow(readers, featureId),
+     handoverRow(readers, handoverPath),
+-    journeyRow(readers, specPath),
++    journeyRow(readers, specPath, prdPath),
+     riskTraceRow(readers, specPath),
+     readmeRow(readers),
+   ];
+diff --git a/plugins/pipeline-core/lib/close-quality-readback.test.mjs b/plugins/pipeline-core/lib/close-quality-readback.test.mjs
+index 0a7aafb43c01c311c9084c2934b0517e046267e9..941b0606fec4b2e3f5824f795efcdbac93f4cf4f 100644
+--- a/plugins/pipeline-core/lib/close-quality-readback.test.mjs
++++ b/plugins/pipeline-core/lib/close-quality-readback.test.mjs
+@@ -59,6 +59,19 @@ test("AC-239: exactly the eight ids, in order, with the closed row shape", () =>
+   assert.equal(list.find((r) => r.id === "risk-trace").status, "unknown");
+ });
+ 
++// C71 W-U4 (ADR-0105 addendum): a PRD naming a non-technical audience without a `[user-guide: <language>]` Spec criterion is an open item of the
++// journey-coverage row (the closed row list is unchanged); a covering criterion or no marker adds nothing.
++test("C71 W-U4: a missing user-guide criterion is an open item of the journey-coverage row, never present", () => {
++  const spec = (tag) => `# Spec\n\n## Acceptance criteria\n\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | WHEN the user opens the app, THE SYSTEM SHALL show the list. Journeys: reload in the middle. Asserts: the stored list holds three rows. ${tag} | named suite |\n`;
++  const withFiles = (prd, specText) => rows(full({ readBytes: (rel) => { if (rel === `specs/${FEATURE}/prd.md`) return Buffer.from(prd); if (rel === `specs/${FEATURE}/spec.md`) return Buffer.from(specText); throw new Error("absent"); } }))["journey-coverage"];
++  const open = withFiles("Audience: non-technical (German)\n", spec(""));
++  assert.equal(open.status, "missing");
++  assert.ok(open.evidence.includes("user guide for non-technical readers in German: no criterion"), open.evidence);
++  assert.ok(open.remedy.includes("[user-guide: German]"), open.remedy);
++  assert.equal(withFiles("Audience: non-technical (German)\n", spec("[user-guide: German]")).status, "present");
++  assert.equal(withFiles("# PRD\n", spec("")).status, "present");
++});
++
+ // C32: the report-only readme-filled row reports the onboarding skeleton sentence, as a hint (the chain guide lists a missing row as advice, never a gate).
+ test("C32 readme-filled: present without the skeleton sentence, missing with the remedy while it is there, not-applicable without a README, unknown when unreadable", () => {
+   const readme = (text, exists = true) => rows(full({ exists: (rel) => (rel === "README.md" ? exists : true), readBytes: (rel) => Buffer.from(rel === "README.md" ? text : "x") }))["readme-filled"];
+diff --git a/plugins/pipeline-core/lib/plan-handoff-readiness.mjs b/plugins/pipeline-core/lib/plan-handoff-readiness.mjs
+index 9c7e629daed39a9249b7193634ed6902c213f07d..22c6a8fe57727b154811aba30ddd10c0e93511f1 100644
+--- a/plugins/pipeline-core/lib/plan-handoff-readiness.mjs
++++ b/plugins/pipeline-core/lib/plan-handoff-readiness.mjs
+@@ -33,6 +33,7 @@ import { inspectSpecCriterionRows, parseAcceptedCriticCriterion, scanAcceptedCri
+ import { validateItemDeliveryBriefing } from './native-goldfish-host-return.mjs';
+ import { readConsumerVerifyConfiguration } from './consumer-verify.mjs';
+ import { inspectSpecJourneys, JOURNEY_REPAIR } from './spec-journey-coverage.mjs';
++import { inspectUserGuideDuty, userGuideOpenItem } from './spec-user-guide-duty.mjs';
+ 
+ export const PLAN_HANDOFF_CODES = Object.freeze([
+   'PLR-NO-GOVERNANCE', 'PLR-HANDOFF-READY', 'PLR-HANDOFF-NO-CRITERION', 'PLR-HANDOFF-NO-JOURNEY', 'PLR-HANDOFF-SPEC-UNREADABLE',
+@@ -75,6 +76,27 @@ function readSpec(root, specPath, expectedSha256) {
+   } catch { return null; }
+ }
+ 
++/**
++ * C71 W-U4 (ADR-0105 addendum): the PRD next to the Spec names a non-technical audience with the closed marker, and the Spec has no
++ * `[user-guide: <language>]` criterion. An advisory only: the readiness review never blocks on user documentation, and any fault reading the
++ * PRD (absent, symlink, oversized, not UTF-8) yields no advisory.
++ */
++function userGuideAdvisories(root, specPath, specSource) {
++  try {
++    const parts = [...specPath.split('/').slice(0, -1), 'prd.md'];
++    let target = root;
++    for (const part of parts) {
++      target = join(target, part);
++      if (lstatSync(target).isSymbolicLink()) return [];
++    }
++    const seen = lstatSync(target);
++    if (!seen.isFile() || seen.size < 1 || seen.size > MAX_SPEC_BYTES) return [];
++    const prd = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(target));
++    const duty = inspectUserGuideDuty(prd, specSource);
++    return duty.status === 'missing' ? [{ code: 'PLR-HANDOFF-USER-GUIDE-MISSING', message: `${userGuideOpenItem(duty.language)} (advisory, never a block): ${duty.repair}` }] : [];
++  } catch { return []; }
++}
++
+ // The shipped spec template's own marker form: two opening braces, upper-case identifier, two closing braces.
+ const TEMPLATE_MARKER = /\{\{[A-Z0-9_]+\}\}/gu;
+ 
+@@ -232,6 +254,7 @@ export function inspectPlanDeliveryHandoff(input, deps = {}) {
+       }
+       for (const id of commandIds) checks.push({ command: id, state: 'registered' });
+     }
+-    return { ok: true, code: 'PLR-HANDOFF-READY', admittedCriteria: admitted.map((entry) => entry.id), checks };
++    const advisories = userGuideAdvisories(root, specPath, source);
++    return { ok: true, code: 'PLR-HANDOFF-READY', admittedCriteria: admitted.map((entry) => entry.id), checks, ...(advisories.length === 0 ? {} : { advisories }) };
+   } catch { return unavailable('unexpected fault'); }
+ }
+diff --git a/plugins/pipeline-core/lib/spec-user-guide-duty.mjs b/plugins/pipeline-core/lib/spec-user-guide-duty.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..988668328c12416341d45dffbb19edeb8ba2708f
+--- /dev/null
++++ b/plugins/pipeline-core/lib/spec-user-guide-duty.mjs
+@@ -0,0 +1,47 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * User-guide duty of a non-technical audience (C71 W-U4, ADR-0105 addendum 2026-11-29).
++ *
++ * WHY. A greenfield app was built for a family (non-technical users) and shipped only a developer README. ADR-0105 lets a PRD name its user
++ * documentation but nothing tied a named non-technical audience to a criterion. This reader makes that tie visible, as advice only.
++ *
++ * WHAT IT READS. Only the PRD bytes and the Spec bytes. Pure; nothing is written, run or fetched. Never infers an audience: the closed marker is the
++ * only signal.
++ *
++ * THE CLOSED MARKERS (the same words the templates teach):
++ *   PRD  `Audience: non-technical (<language>)` on a line of its own (an optional list bullet in front), outside HTML comments.
++ *   Spec `[user-guide: <language>]` inside the text of a normative acceptance criterion row (outside HTML comments).
++ *
++ * @returns {{status: 'not-applicable'} | {status: 'covered', language: string, criterionId: string} | {status: 'missing', language: string, repair: string}}
++ */
++import { scanAcceptedCriterionRows } from './critic-accepted-contract.mjs';
++
++const HTML_COMMENT = /<!--[\s\S]*?-->/gu;
++const AUDIENCE_MARKER = /^[ \t]*(?:[-*][ \t]+)?Audience:[ \t]*non-technical[ \t]*\(([^()<>{}\n]+)\)/imu;
++const GUIDE_MARKER = /\[user-guide:\s*([^\][<>{}]+?)\s*\]/iu;
++
++const normalize = (language) => language.replace(/\s+/gu, ' ').trim().toLowerCase();
++
++export const userGuideRepair = (language) => `add to the Spec an acceptance criterion tagged \`[user-guide: ${language}]\` that requires a plain-language user guide in ${language} (what the app does, how to start it, the daily tasks step by step, what to do when something goes wrong), with a \`Journeys:\` clause like any user-facing criterion, and commit it`;
++
++/** The audience language the PRD names with the closed marker, else null. */
++export function userGuideAudience(prdSource) {
++  const found = AUDIENCE_MARKER.exec(String(prdSource ?? '').replace(HTML_COMMENT, ''));
++  return found === null || normalize(found[1]) === '' ? null : found[1].replace(/\s+/gu, ' ').trim();
++}
++
++/** One-line open-item text of the close readback and of the readiness advisory. */
++export const userGuideOpenItem = (language) => `user guide for non-technical readers in ${language}: no criterion`;
++
++export function inspectUserGuideDuty(prdSource, specSource) {
++  const language = userGuideAudience(prdSource);
++  if (language === null) return { status: 'not-applicable' };
++  const spec = String(specSource ?? '').replace(HTML_COMMENT, (comment) => ' '.repeat(comment.length));
++  const wanted = normalize(language);
++  for (const row of scanAcceptedCriterionRows(spec)) {
++    if (row.normative !== true || row.valid === false || typeof row.text !== 'string') continue;
++    const tag = GUIDE_MARKER.exec(row.text);
++    if (tag !== null && normalize(tag[1]) === wanted) return { status: 'covered', language, criterionId: row.id };
++  }
++  return { status: 'missing', language, repair: userGuideRepair(language) };
++}
+diff --git a/plugins/pipeline-core/lib/spec-user-guide-duty.test.mjs b/plugins/pipeline-core/lib/spec-user-guide-duty.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5a0ab78b3ac6017ba52498e90430de022caf7165
+--- /dev/null
++++ b/plugins/pipeline-core/lib/spec-user-guide-duty.test.mjs
+@@ -0,0 +1,96 @@
++// SPDX-License-Identifier: SUL-1.0
++// C71 W-U4 (ADR-0105 addendum): a PRD that names a non-technical audience leads to a Spec criterion for a plain-language user guide.
++// Cases: UG-1..UG-4 the pure reader; UG-5..UG-6 the readiness advisory (never a block); UG-7..UG-8 the close readback open item.
++
++import test from "node:test";
++import assert from "node:assert/strict";
++import { createHash } from "node:crypto";
++import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { inspectUserGuideDuty } from "./spec-user-guide-duty.mjs";
++import { inspectPlanDeliveryHandoff } from "./plan-handoff-readiness.mjs";
++import { closeQualityReadback } from "./close-quality-readback.mjs";
++
++const PRD_DE = "# PRD\n\n## User documentation (optional)\nAudience: non-technical (German)\n";
++// The Evidence cell names no test path on purpose: a path would send the hand-off inspection to git, which a temporary directory is not.
++const spec = (...criteria) => `# Spec\n\n## Acceptance criteria\n\n| # | Criterion | Evidence |\n|---|---|---|\n${criteria.map((text, i) => `| AC-${i + 1} | ${text} | named suite |`).join("\n")}\n`;
++const WITH_GUIDE = spec("WHEN a family member opens the guide, THE SYSTEM SHALL ship a plain-language user guide [user-guide: German]. Journeys: first start; a second action after an error. Asserts: the guide file exists.");
++const WITHOUT_GUIDE = spec("WHEN a note is stored, THE SYSTEM SHALL keep it. [not user-facing: storage only]");
++
++test("UG-1 no marker: not-applicable, whatever the Spec holds; an unfilled or commented marker is no marker", () => {
++  assert.equal(inspectUserGuideDuty("# PRD\n\nFor the family.\n", WITHOUT_GUIDE).status, "not-applicable");
++  assert.equal(inspectUserGuideDuty("Audience: non-technical (<language>)\n", WITHOUT_GUIDE).status, "not-applicable");
++  assert.equal(inspectUserGuideDuty("<!-- Audience: non-technical (German) -->\n", WITHOUT_GUIDE).status, "not-applicable");
++  assert.equal(inspectUserGuideDuty("Audience: technical (German)\n", WITHOUT_GUIDE).status, "not-applicable");
++  assert.equal(inspectUserGuideDuty(undefined, undefined).status, "not-applicable");
++});
++
++test("UG-2 marker without the criterion: missing, with a one-line repair naming the marker and the language", () => {
++  const result = inspectUserGuideDuty(PRD_DE, WITHOUT_GUIDE);
++  assert.equal(result.status, "missing");
++  assert.equal(result.language, "German");
++  assert.ok(result.repair.includes("[user-guide: German]") && !result.repair.includes("\n"), result.repair);
++});
++
++test("UG-3 marker with the same-language criterion: covered; the language compares case-insensitively", () => {
++  assert.deepEqual(inspectUserGuideDuty(PRD_DE, WITH_GUIDE), { status: "covered", language: "German", criterionId: "AC-1" });
++  assert.equal(inspectUserGuideDuty("- Audience: non-technical (german)\n", WITH_GUIDE).status, "covered");
++});
++
++test("UG-4 a criterion in another language, an unfilled template marker or one inside an HTML comment covers nothing", () => {
++  assert.equal(inspectUserGuideDuty(PRD_DE, spec("WHEN x, THE SYSTEM SHALL y [user-guide: French].")).status, "missing");
++  assert.equal(inspectUserGuideDuty(PRD_DE, spec("WHEN x, THE SYSTEM SHALL y [user-guide: <language>].")).status, "missing");
++  assert.equal(inspectUserGuideDuty(PRD_DE, `${WITHOUT_GUIDE}\n<!-- | AC-9 | WHEN x, THE SYSTEM SHALL y [user-guide: German]. | named suite | -->\n`).status, "missing");
++});
++
++// --- readiness advisory -------------------------------------------------------------------------
++const sha = (text) => createHash("sha256").update(text).digest("hex");
++function handoff(prd, specText) {
++  const root = mkdtempSync(join(tmpdir(), "ug-"));
++  try {
++    mkdirSync(join(root, "specs", "f"), { recursive: true });
++    writeFileSync(join(root, "specs", "f", "spec.md"), specText);
++    if (prd !== null) writeFileSync(join(root, "specs", "f", "prd.md"), prd);
++    return inspectPlanDeliveryHandoff({ rootDir: root, specPath: "specs/f/spec.md", expectedSpecSha256: sha(specText) }, { observeScope: () => ({ requiresEnforcement: true }) });
++  } finally { rmSync(root, { recursive: true, force: true }); }
++}
++const READY_SPEC = (extra = "") => spec(`WHEN the user clicks start, THE SYSTEM SHALL show the list. Journeys: reload in the middle. Asserts: the stored list holds three rows. ${extra}`);
++
++test("UG-5 readiness: a missing guide criterion is a named advisory and the hand-off stays ready (never a block)", () => {
++  const result = handoff(PRD_DE, READY_SPEC());
++  assert.equal(result.ok, true, JSON.stringify(result));
++  assert.equal(result.code, "PLR-HANDOFF-READY");
++  assert.equal(result.advisories.length, 1);
++  assert.equal(result.advisories[0].code, "PLR-HANDOFF-USER-GUIDE-MISSING");
++  assert.ok(result.advisories[0].message.includes("[user-guide: German]"), result.advisories[0].message);
++});
++
++test("UG-6 readiness: no marker, no PRD, or a covering criterion adds no advisory", () => {
++  for (const [prd, text] of [["# PRD\n", READY_SPEC()], [null, READY_SPEC()], [PRD_DE, READY_SPEC("Guide [user-guide: German].")]]) {
++    const result = handoff(prd, text);
++    assert.equal(result.ok, true, JSON.stringify(result));
++    assert.equal(result.advisories, undefined);
++  }
++});
++
++// --- close readback -----------------------------------------------------------------------------
++const closeRow = (prd, specText) => closeQualityReadback({ featureId: "f", readers: {
++  exists: () => true, listDir: () => [], readBytes: (rel) => { if (rel === "specs/f/prd.md") { if (prd === null) throw new Error("absent"); return Buffer.from(prd); } if (rel === "specs/f/spec.md") return Buffer.from(specText); throw new Error("absent"); },
++} }).find((r) => r.id === "journey-coverage");
++
++test("UG-7 close: a missing guide criterion is listed as an open item with the remedy, never as present", () => {
++  const row = closeRow(PRD_DE, WITHOUT_GUIDE);
++  assert.equal(row.status, "missing");
++  assert.ok(row.evidence.includes("user guide for non-technical readers in German: no criterion"), row.evidence);
++  assert.ok(row.remedy.includes("[user-guide: German]"), row.remedy);
++  const withJourneyGap = closeRow(PRD_DE, spec("WHEN the user clicks start, THE SYSTEM SHALL show the list."));
++  assert.equal(withJourneyGap.status, "missing");
++  assert.ok(withJourneyGap.evidence.includes("no criterion") && withJourneyGap.evidence.includes("not covered"), withJourneyGap.evidence);
++});
++
++test("UG-8 close: covered, no marker or an unreadable PRD adds nothing new", () => {
++  assert.equal(closeRow(PRD_DE, WITH_GUIDE).evidence.includes("user guide"), false);
++  assert.equal(closeRow("# PRD\n", WITHOUT_GUIDE).status, "not-applicable");
++  assert.equal(closeRow(null, WITHOUT_GUIDE).status, "not-applicable");
++});
+diff --git a/templates/prd.md b/templates/prd.md
+index beed5764f8fa2c2fd3bb78997d103fac9b74cf10..982f67f8afc5305177482d5dc6c34fc88b7dc04f 100644
+--- a/templates/prd.md
++++ b/templates/prd.md
+@@ -86,7 +86,11 @@ in the running text.>
+ project that uses it): name that audience and the document(s) that will tell them what
+ changed and how to use it (a path or a README section), or say in one line that none
+ is needed. The readiness review asks about a missing section once and never blocks on
+-it; the close offers one reader review of the named documents (ADR-0105).>
++it; the close offers one reader review of the named documents (ADR-0105).
++
++When the readers are non-technical, add the closed marker `Audience: non-technical (<language>)` on a line of its own,
++for example `Audience: non-technical (German)`: the Spec then needs a `[user-guide: <language>]` criterion for a
++plain-language guide in that language, and the readiness review and the close name a missing one (advice, never a block).>
+ 
+ ## Risks & mitigation
+ <The 2–4 most important risks, each with a countermeasure.>
+diff --git a/templates/spec.md b/templates/spec.md
+index e35aa2bc82f0e3b0be803a73e1045749d60e9e30..b2e6255e2d1f5d2ca0431f9ba4f029445b0ec65a 100644
+--- a/templates/spec.md
++++ b/templates/spec.md
+@@ -196,6 +196,21 @@ with `PLR-HANDOFF-NO-JOURNEY` and this repair, the Critic reports the missing
+ journey as a finding, and the close readback lists each criterion as covered or
+ not covered.
+ 
++#### User guide for a non-technical audience (optional)
++
++When the PRD names the closed marker `Audience: non-technical (<language>)`, one
++acceptance criterion carries the closed marker `[user-guide: <language>]` (the
++same language) and requires a plain-language user guide in that language: what
++the app does, how to start it, the daily tasks step by step, and what to do when
++something goes wrong. It is a user-facing criterion, so it carries a `Journeys:`
++clause like any other. The readiness review names a missing one as advice and
++never blocks on it; the close lists it as an open item. An unfilled template
++declares nothing, so the example stays in a comment:
++
++<!-- Example (German audience):
++- AC-n: WHEN a family member opens the guide, THE SYSTEM SHALL provide a plain-language user guide in German [user-guide: German]. Journeys: first start; a task step by step; a second action after an error. Asserts: the guide file exists and names each daily task and what to do when something goes wrong.
++-->
++
+ #### Optional mechanical requirement map
+ 
+ Use this only for criteria whose minimum artifact presence is meaningful. Keep

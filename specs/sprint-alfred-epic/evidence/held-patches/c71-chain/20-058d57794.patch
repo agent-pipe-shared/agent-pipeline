@@ -1,0 +1,475 @@
+diff --git a/pipeline.user.yaml b/pipeline.user.yaml
+index ee5f1c77af1febd7c514d85acf1c334663a1f24a..918498c63d8e88cbe181e88de92f5569a72ed04c 100644
+--- a/pipeline.user.yaml
++++ b/pipeline.user.yaml
+@@ -5,7 +5,7 @@ autonomy:
+   branch_model: "feature-branch"
+   push_policy: "gated"
+   wip_limit: 3
+-core_registry_sha256: "637c10fc28f29675412f12d834faa2b7bde64185429ca72e358e1d6a44476f34"
++core_registry_sha256: "38ed08009ab5f2d64a7cbf50281ed6aaa68ef64f40c6587839bd22588a53ba8e"
+ critic_export:
+   mode: "allowlisted"
+   rules:
+@@ -129,11 +129,11 @@ routing:
+         state: "unavailable"
+         unavailable: "defer"
+       claude:
+-        effort: "medium"
++        effort: "high"
+         evidence: "dispatch-receipt"
+         selector:
+           kind: "alias"
+-          value: "opus"
++          value: "sonnet"
+         state: "default"
+         unavailable: "defer"
+       codex:
+diff --git a/plugins/pipeline-core/agents/critic.md b/plugins/pipeline-core/agents/critic.md
+index f566cb2afcb647922d4e01b8582d7f35d3cfa851..9686d8d8d4104626f9b86c4433145d7734180c74 100644
+--- a/plugins/pipeline-core/agents/critic.md
++++ b/plugins/pipeline-core/agents/critic.md
+@@ -2,6 +2,7 @@
+ name: critic
+ description: "Agent-Pipeline Critic - independent read-only reviewer in a fresh context. Dispatch with PATHS/REFS ONLY (spec, fixed candidate/diff, guardrails, evidence, ruleset SHA); it constructs its own input and never accepts prose justifications. Two-phase protocol (adversarial hunt, then evidence-gated report); findings go to the Elephant exactly once; no fixes, no dialog. Default session stage for T1-T4; runner-native isolation is an optional explicit escalation."
+ model: sonnet
++effort: high
+ maxTurns: 100
+ tools: [Read, Grep, Glob, Bash, Write, Edit]
+ # READ-ONLY toward the repository: Write/Edit are in `tools` for ONE file only, the Critic's own
+@@ -13,8 +14,9 @@ tools: [Read, Grep, Glob, Bash, Write, Edit]
+ #   scope Bash patterns, so the hard backstop is the git-guard union hook plus this contract;
+ #   Strong input isolation is runner-native. `claude -p --bare` is the Claude adapter;
+ #   it is not a global Claude-CLI-only requirement (ADR-0003/0035).
+-# ROUTE (C71 F, ADR-0024 addendum 2026-11-29): this is the NORMAL Critic. It pins no effort level: the route cell
+-#   `duty.critic_normal` sets it (Claude: Sonnet at effort high) and a dispatch above that effort is refused.
++# ROUTE (C71 F/F3, ADR-0024 addendum 2026-11-29): this is the NORMAL Critic. Its `effort: high` is the effort of the route cell
++#   `duty.critic_normal` (Claude: Sonnet at effort high), the same value config/routing-authority.json assigns it (check-routing-projections);
++#   a dispatch above that effort is refused.
+ #   The HIGH-RISK Critic is its own agent, `critic-high-risk` (Opus, effort max, the same tools and body); the
+ #   preflight selects it ONLY when the signed Spec declares a critical zone (`## Critical zones`) that the
+ #   reviewed diff touches, never on a trigger, a guardrail touch or a risk class alone. For T1 diffs use ONE
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-budget.test.mjs b/plugins/pipeline-core/hooks/guard-dispatch-budget.test.mjs
+index ccb7f747ff6232df0e6cb98d4815eb4e5bc90439..d103a85bf1532a30aff3f06a2274f9e962c98fe0 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-budget.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-budget.test.mjs
+@@ -2330,24 +2330,25 @@ const CKPT_BASE_CALLS = 50;
+ const CKPT_TOOL_USE_ID = "parent-tool-critic-1";
+ const CKPT_NOTES_PATH = "scratch/dispatch/critic-abc123/critic-notes.md";
+ 
+-function ckptCriticFiles() {
+-  const definition = readFileSync(fileURLToPath(new URL("../agents/critic.md", import.meta.url)), "utf8");
+-  const maxTurns = readAgentMaxTurns("critic", "/shipped-plugin", { existsSyncFn: () => true, readFileSyncFn: () => definition });
+-  assert.ok(Number.isSafeInteger(maxTurns), "the shipped agents/critic.md must carry a well-formed maxTurns line");
++// C71 F3: `type` is the Critic agent type of the scenario (the normal Critic by default, or "critic-high-risk"); its shipped definition is read, never a copy.
++function ckptCriticFiles(type = "critic") {
++  const definition = readFileSync(fileURLToPath(new URL(`../agents/${type}.md`, import.meta.url)), "utf8");
++  const maxTurns = readAgentMaxTurns(type, "/shipped-plugin", { existsSyncFn: () => true, readFileSyncFn: () => definition });
++  assert.ok(Number.isSafeInteger(maxTurns), `the shipped agents/${type}.md must carry a well-formed maxTurns line`);
+   const effectiveCap = effectiveDispatchBaseCap(CKPT_BASE_CALLS, maxTurns);
+   assert.ok(Number.isSafeInteger(effectiveCap), `the shipped maxTurns ${maxTurns} must leave a working cap for a base cap of ${CKPT_BASE_CALLS}`);
+   return {
+-    [agentDefPath("critic")]: definition,
+-    [PARENT_META_PATH]: JSON.stringify({ agentType: "pipeline-core:critic", description: "x", toolUseId: CKPT_TOOL_USE_ID, spawnDepth: 1 }),
++    [agentDefPath(type)]: definition,
++    [PARENT_META_PATH]: JSON.stringify({ agentType: `pipeline-core:${type}`, description: "x", toolUseId: CKPT_TOOL_USE_ID, spawnDepth: 1 }),
+     [pendingBindingPath(CKPT_TOOL_USE_ID)]: `${JSON.stringify({
+       schema: "pipeline.pending-dispatch-budget-binding.v1",
+       toolUseIdSha256: createHash("sha256").update(CKPT_TOOL_USE_ID).digest("hex"),
+-      bindings: [{ agentType: "critic", baseCalls: CKPT_BASE_CALLS, maxTurns, effectiveCap }],
++      bindings: [{ agentType: type, baseCalls: CKPT_BASE_CALLS, maxTurns, effectiveCap }],
+     })}\n`,
+   };
+ }
+ 
+-const ckptCriticCall = (tool_name, tool_input) => ({ op: "guard", input: measuredSubagentPayload({ agent_type: "pipeline-core:critic", tool_name, tool_input }) });
++const ckptCriticCall = (tool_name, tool_input, type = "critic") => ({ op: "guard", input: measuredSubagentPayload({ agent_type: `pipeline-core:${type}`, tool_name, tool_input }) });
+ const ckptReads = (count) => ({ ...ckptCriticCall("Read", { file_path: "/x" }), repeat: count });
+ const ckptWrite = (path) => ckptCriticCall("Write", { file_path: path, content: "interim notes" });
+ 
+@@ -2385,7 +2386,7 @@ const ckptWhy = (verdict) => `${verdict.stderr.trim().slice(0, 300)}`;
+  * and counter directory; the pending binding and agent definition stay in the virtual map, re-keyed onto that root. The
+  * root is removed after the run (restore-before-yield). Assertions of the cases that use it are unchanged.
+  */
+-function ckptRealRun(steps) {
++function ckptRealRun(steps, type = "critic") {
+   const root = activeGovernanceRoot("ckpt");
+   try {
+     const commonDir = join(root, ".git");
+@@ -2394,7 +2395,7 @@ function ckptRealRun(steps) {
+     const metaPath = join(root, "session", "parent", "subagents", "agent-abc123.meta.json");
+     mkdirSync(dirname(metaPath), { recursive: true });
+     const files = {};
+-    for (const [key, value] of Object.entries(ckptCriticFiles())) {
++    for (const [key, value] of Object.entries(ckptCriticFiles(type))) {
+       const mapped = key === PARENT_META_PATH ? metaPath
+         : key.startsWith(COMMON_DIR) ? commonDir + key.slice(COMMON_DIR.length)
+         : key.startsWith(FAKE_ROOT) ? root + key.slice(FAKE_ROOT.length)
+@@ -2575,6 +2576,48 @@ test("CRITIC-CKPT-T3 (g, control): a goldfish-deep Write to plugins/pipeline-cor
+   assert.equal(results[0].exitCode, 0, `a goldfish-deep source Write at call 1 must stay admitted -- got: ${results[0].stderr.trim().slice(0, 300)}`);
+ });
+ 
++// ---------------------------------------------------------------------------
++// C71 F3 (ADR-0024 addendum 2026-11-29): the high-risk Critic (`pipeline-core:critic-high-risk`) is a Critic agent type for this guard: the same write confinement, notes directory,
++// notes notice and closing-call text as the normal Critic. The scenarios read the shipped agents/critic-high-risk.md, exactly as the CRITIC-CKPT cases read agents/critic.md.
++// ---------------------------------------------------------------------------
++const HR = "critic-high-risk";
++const hrScenario = (steps) => ({ rootDir: FAKE_ROOT, realBudgetBinding: true, files: ckptCriticFiles(HR), steps });
++const hrReads = (count) => ({ ...ckptCriticCall("Read", { file_path: "/x" }, HR), repeat: count });
++const hrWrite = (path, tool = "Write") => ckptCriticCall(tool, tool === "Edit" ? { file_path: path, old_string: "a", new_string: "b" } : { file_path: path, content: "interim notes" }, HR);
++
++test("C71-F3 HR1: a high-risk Critic Write or Edit of any path but its notes file is refused with a typed DISPATCH-BUDGET-* code before the cap, as for the normal Critic", () => {
++  const pairs = [...CKPT3_REFUSED_PATHS, CKPT3_OTHER_DIR_NOTES_PATH].flatMap((path) => [["Write", path], ["Edit", path]]);
++  const { results } = ckptRun(hrScenario(pairs.map(([tool, path]) => hrWrite(path, tool))));
++  const problems = pairs.flatMap(([tool, path], index) => (ckpt3Problem(results[index]) === null ? [] : [`${tool} ${path}: ${ckpt3Problem(results[index])}`]));
++  assert.equal(problems.length, 0, `${problems.length} of ${pairs.length} were not confined -- ${problems.join(" | ")}`);
++  assert.ok(results.every((verdict) => /DISPATCH-BUDGET-CRITIC-WRITE-CONFINED/u.test(verdict.stderr)), "every refusal is the Critic confinement code");
++});
++
++test("C71-F3 HR1b: exactly the two Critic names are Critic agent types, with or without the plugin prefix; a lookalike or a non-string is not", async () => {
++  const { isCriticAgentType } = await import("../lib/guard-dispatch-budget-part-1.mjs");
++  for (const type of ["critic", "pipeline-core:critic", "critic-high-risk", "pipeline-core:critic-high-risk"]) assert.equal(isCriticAgentType(type), true, type);
++  for (const type of ["critic-x", "critic-high-risk-x", "pipeline-core:criticism", "goldfish-deep", "Critic", "", undefined, null, 7]) assert.equal(isCriticAgentType(type), false, String(type));
++});
++
++test("C71-F3 HR2: a high-risk Critic Write and Edit of scratch/dispatch/critic-<id>/critic-notes.md are admitted at call 1 and at call 20", () => {
++  for (const call of [1, 20]) {
++    for (const tool of ["Write", "Edit"]) {
++      const { results } = ckptRealRun([...(call > 1 ? [hrReads(call - 1)] : []), hrWrite(CKPT_NOTES_PATH, tool)], HR);
++      assert.equal(results[call - 1].exitCode, 0, `a ${tool} of the confined notes file must be admitted at call ${call} -- got: ${ckptWhy(results[call - 1])}`);
++    }
++  }
++});
++
++test("C71-F3 HR3: the high-risk Critic's first two counted calls name its notes file, the third does not; after the cap the closing acts include the notes write", () => {
++  const notice = ckptRun(hrScenario([hrReads(3)])).results;
++  for (const index of [0, 1]) assert.match(notice[index].stdout, /CRITIC-NOTES-PATH: your one writable file is scratch\/dispatch\/critic-abc123\/critic-notes\.md/u, `call ${index + 1}: ${notice[index].stdout}`);
++  assert.doesNotMatch(notice[2].stdout, /CRITIC-NOTES-PATH/u);
++  const exhausted = ckptRun(hrScenario([hrReads(51)])).results[50];
++  assert.equal(exhausted.exitCode, 2);
++  assert.match(exhausted.stderr, /DISPATCH-BUDGET-EXHAUSTED/u);
++  assert.match(exhausted.stderr, /\(4\) write your own scratch\/dispatch\/critic-<id>\/critic-notes\.md/u, "the closing text names the one writable notes file");
++});
++
+ // ---------------------------------------------------------------------------
+ // C68 D13 (A5, AC-146 closest criterion): a running browser-verifier writes only the `Report path:` of its briefing, read at call time from the first user row of the child's own
+ // transcript; anything but exactly one valid path leaves every write refused. The runner's in-memory file map stands in for the transcript (BV7 uses real files).
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs b/plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs
+index 1db54c10e289dd00022c913b19c6e2202f874166..bb27f9c65ee027533b9e61f5cacf3c07fd56a02b 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs
+@@ -10,7 +10,8 @@
+  */
+ import assert from "node:assert/strict";
+ import { execFileSync, spawnSync } from "node:child_process";
+-import { mkdirSync, mkdtempSync, openSync, rmSync } from "node:fs";
++import { createHash } from "node:crypto";
++import { mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+ import { devNull } from "node:os";
+ import { dirname, join } from "node:path";
+ import { fileURLToPath } from "node:url";
+@@ -18,6 +19,7 @@ import { fileURLToPath } from "node:url";
+ import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
+ import { recordConsentGiven } from "../lib/onboarding-consent-marker.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
++import { resolveAuthorityArtifactPath } from "../lib/project-authority-read.mjs";
+ 
+ const GUARD = fileURLToPath(new URL("./guard-dispatch.mjs", import.meta.url));
+ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", ".."); mkdirSync(join(repoRoot, "scratch"), { recursive: true }); // a fresh checkout has no scratch/
+@@ -234,7 +236,76 @@ register("C68-A5 the Antigravity `browser` subagent stays refused as no Pipeline
+   assert.ok(stderr.includes("browser-verifier"), `the refusal names the routed role: ${stderr.slice(0, 600)}`);
+ });
+ 
+-assert.equal(cases.length, 13,"the dispatch-model hook corpus must register thirteen cases");
++// C71 F3 (ADR-0024 addendum 2026-11-29): the hook supplies the `criticZone` observation. A repository whose approved plan binds a Spec with a `## Critical zones` section is
++// built here; the Critic dispatch names its reviewed range in the briefing's own Batch scope line, the hook reads the signed Spec bytes at the candidate commit and the diff of that range.
++const ZONE_SPEC = "# Spec\n\n## Critical zones\n\n- `plugins/**` — the guard code of the plugin\n\n## Other\n\ntext\n";
++function zoneRepo({ signedText = ZONE_SPEC, approve = true } = {}) {
++  const root = mkdtempSync(join(repoRoot, "scratch", "guard-dispatch-zone-"));
++  process.once("exit", () => rmSync(root, { recursive: true, force: true }));
++  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { cwd: root, encoding: "utf8" }).trim();
++  git("init", "-q");
++  mkdirSync(join(root, ".claude"), { recursive: true });
++  recordConsentGiven({ rootDir: root });
++  mkdirSync(join(root, "specs", "f"), { recursive: true });
++  mkdirSync(join(root, "plugins", "x"), { recursive: true });
++  writeFileSync(join(root, "specs", "f", "spec.md"), ZONE_SPEC);
++  writeFileSync(join(root, "README.md"), "one\n");
++  git("add", "--", "."); git("commit", "-q", "-m", "base");
++  const base = git("rev-parse", "HEAD");
++  if (approve) {
++    const statePath = join(root, resolveAuthorityArtifactPath("state", { rootDir: root }).relPath);
++    mkdirSync(dirname(statePath), { recursive: true });
++    writeFileSync(statePath, JSON.stringify({ planApproved: true, planApproval: { schema: "pipeline.plan-approval.v9", designApprovalBinding: { sources: { spec: { path: "specs/f/spec.md", sha256: createHash("sha256").update(signedText).digest("hex") } } } } }));
++  }
++  writeFileSync(join(root, "plugins", "x", "hook.mjs"), "export {};\n");
++  git("add", "--", "plugins"); git("commit", "-q", "-m", "touch the zone");
++  const zoned = git("rev-parse", "HEAD");
++  writeFileSync(join(root, "README.md"), "two\n");
++  git("add", "--", "README.md"); git("commit", "-q", "-m", "docs only");
++  return { root, base, zoned, docsOnly: git("rev-parse", "HEAD"), git };
++}
++const shortId = (id) => id.slice(0, 12);
++const criticPrompt = (range) => `Critic review.\n- Spec (the contract): specs/f/spec.md\n- Batch scope (MP-07): the reviewed range ${range}, one batch.\n`;
++function zoneDispatch(root, { type = "pipeline-core:critic-high-risk", model = "opus", effort = "max", prompt }) {
++  const res = spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ tool_name: "Agent", cwd: root, tool_input: { subagent_type: type, model, effort, prompt } }), encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
++  return { code: res.status, stderr: res.stderr ?? "" };
++}
++const NO_ZONE = "DISPATCH-CRITIC-HIGH-RISK-NO-ZONE";
++
++register("C71-F3 an Opus Critic dispatch whose reviewed range touches a zone of the signed Spec passes the model check, on both Critic types; an untouched range stays refused", () => {
++  const repo = zoneRepo();
++  const touching = criticPrompt(`${shortId(repo.base)}..${shortId(repo.zoned)}`);
++  for (const type of ["pipeline-core:critic-high-risk", "pipeline-core:critic"]) {
++    const result = zoneDispatch(repo.root, { type, prompt: touching });
++    assert.ok(!result.stderr.includes(NO_ZONE), `${type}: a touched signed zone must be observed -- ${result.stderr.trim().slice(0, 300)}`);
++    assert.ok(!result.stderr.includes("DISPATCH-CRITIC-EFFORT-ABOVE-ROUTE"), `${type}: ${result.stderr.trim().slice(0, 300)}`);
++  }
++  const full = zoneDispatch(repo.root, { prompt: `Critic review.\n- Re-critic (MP-07): ${repo.base}..${repo.zoned}\n- Spec (the contract): specs/f/spec.md\n` });
++  assert.ok(!full.stderr.includes(NO_ZONE), `a full-id re-critic range is read as well -- ${full.stderr.trim().slice(0, 300)}`);
++  const untouched = zoneDispatch(repo.root, { prompt: criticPrompt(`${shortId(repo.zoned)}..${shortId(repo.docsOnly)}`) });
++  assert.equal(untouched.code, BLOCK);
++  assert.ok(untouched.stderr.includes(NO_ZONE), untouched.stderr.trim().slice(0, 300));
++  const sonnet = zoneDispatch(repo.root, { type: "pipeline-core:critic", model: "sonnet", effort: "high", prompt: criticPrompt(`${shortId(repo.zoned)}..${shortId(repo.docsOnly)}`) });
++  assert.ok(!sonnet.stderr.includes(NO_ZONE) && !sonnet.stderr.includes("DISPATCH-MODEL"), `the normal Critic needs no zone -- ${sonnet.stderr.trim().slice(0, 300)}`);
++});
++
++register("C71-F3 every fault of the zone observation is no zone: no approval, drifted Spec bytes, no or unresolvable range, a symbolic range", () => {
++  const faults = [
++    ["no plan approval", zoneRepo({ approve: false }), (r) => criticPrompt(`${shortId(r.base)}..${shortId(r.zoned)}`)],
++    ["the Spec differs from the signed bytes", zoneRepo({ signedText: `${ZONE_SPEC}drift\n` }), (r) => criticPrompt(`${shortId(r.base)}..${shortId(r.zoned)}`)],
++    ["the prompt names no range", zoneRepo(), () => "Critic review.\n- Spec (the contract): specs/f/spec.md\n"],
++    ["an unresolvable range", zoneRepo(), () => criticPrompt("0123456789ab..ba9876543210")],
++  ];
++  for (const [label, repo, promptOf] of faults) {
++    const result = zoneDispatch(repo.root, { prompt: promptOf(repo) });
++    assert.equal(result.code, BLOCK, label);
++    assert.ok(result.stderr.includes(NO_ZONE), `${label}: ${result.stderr.trim().slice(0, 300)}`);
++  }
++  const outside = zoneRepo();
++  assert.ok(zoneDispatch(outside.root, { prompt: "Critic review.\n- Batch scope (MP-07): the reviewed range HEAD~1..HEAD, one batch.\n- Spec (the contract): specs/f/spec.md\n" }).stderr.includes(NO_ZONE), "a symbolic range is not a commit id");
++});
++
++assert.equal(cases.length, 15,"the dispatch-model hook corpus must register fifteen cases");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined ? openSync(devNull, "w") : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+ const completionCases = cases.map((entry, index) => ({ ...entry, id: `GDM${String(index + 1).padStart(2, "0")}` }));
+ registerTestCaseCompletion({ cases: completionCases, fd: completionFd, maxBytes: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_MAX_BYTES ?? "65536") });
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch.mjs b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+index b66eb0fd044a2c24b5bb8c6914cf4035244158ca..0900279aa03748f14827bb286887314f922ef40d 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+@@ -19,6 +19,9 @@ import { generatedBriefingAdmission } from "../lib/dispatch-briefing-build.mjs";
+ import { carriesBriefingFilePointer, loadReferencedBriefing } from "../lib/briefing-file-reference.mjs";
+ import { dispatchModelRefusalText, dispatchModelWarningText, evaluateDispatchModel } from "../lib/dispatch-model-enforcement.mjs";
+ import { consumeModelException } from "../lib/dispatch-model-exception.mjs";
++import { isOpusModel, readSignedSpecZones, zonesTouched } from "../lib/critic-zone.mjs";
++import { candidateBytes, gitOrNull } from "../lib/critic-dispatch-preflight-cli-support.mjs";
++import { resolveAuthorityArtifactPath } from "../lib/project-authority-read.mjs";
+ import { enterAntigravityHookSessionOwner, enterClaudeHookSessionOwner, enterCodexHookSessionOwner } from "../lib/claude-hook-session-owner.mjs";
+ import { resolveGitCommonDir } from "./guard-dispatch-budget.mjs";
+ import { evaluateForegroundSplitShard, recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
+@@ -418,6 +421,35 @@ function modelExceptionDispatchId(toolInput, root, subagentType) {
+   return id;
+ }
+ 
++// C71 F3 (ADR-0024 addendum 2026-11-29): the `criticZone` observation of an Opus Critic dispatch. `{ touched: true }` only when the plan approval of the project state binds a Spec whose
++// candidate-commit bytes carry the signed digest, that Spec declares a `## Critical zones` zone, and the reviewed range the briefing names (its `Re-critic (MP-07)` line, else the
++// `Batch scope (MP-07)` range) changes a path of that zone: the same reading as the preflight's `criticZoneSelection`. Every fault (no approval, drift, no or unresolvable range,
++// an unreadable repository) is `{ touched: false }`; a dispatch of any other model or type gets no observation (the decision needs none).
++const CRITIC_ZONE_TYPES = new Set(["pipeline-core:critic", "pipeline-core:critic-high-risk"]);
++const CRITIC_RANGE_LINES = [/Re-critic \(MP-07\):\s*([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})(?![0-9a-f])/u, /Batch scope \(MP-07\):[^\n]*?reviewed range\s+([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})(?![0-9a-f])/u];
++
++function criticZoneObservation({ toolInput, root, subagentType }) {
++  if (!CRITIC_ZONE_TYPES.has(subagentType) || !isOpusModel(toolInput.model)) return undefined;
++  try {
++    let prompt = typeof toolInput.prompt === "string" ? toolInput.prompt : typeof toolInput.message === "string" ? toolInput.message : "";
++    if (carriesBriefingFilePointer(prompt)) {
++      const loaded = loadReferencedBriefing({ root, prompt, subagentType });
++      if (!loaded?.ok) return { touched: false };
++      prompt = loaded.text;
++    }
++    const range = CRITIC_RANGE_LINES.map((line) => line.exec(prompt)).find((found) => found !== null);
++    if (range === undefined) return { touched: false };
++    const [base, head] = [range[1], range[2]].map((id) => gitOrNull(root, ["rev-parse", "--verify", "--quiet", `${id}^{commit}`]));
++    const names = base && head ? gitOrNull(root, ["diff", "--name-only", base, head]) : null;
++    if (names === null) return { touched: false };
++    const specPath = /^[-*\s]*Spec \(the contract\):\s*(\S+)/mu.exec(prompt)?.[1] ?? null;
++    let state = null;
++    try { state = JSON.parse(readFileSync(resolve(root, resolveAuthorityArtifactPath("state", { rootDir: root }).relPath), "utf8")); } catch { state = null; }
++    const signed = readSignedSpecZones({ state, readBlob: (path) => candidateBytes(root, head, path), fallbackSpecPath: specPath });
++    return { touched: zonesTouched(signed.zones, names.split("\n").filter((line) => line !== "")).length > 0 };
++  } catch { return { touched: false }; }
++}
++
+ // Gate the entire hook body on being the process entrypoint (matching
+ // guard-dispatch-budget.mjs's shape). Importing this module for `extractWorkflowDispatches`
+ // must never itself read stdin, parse it, or call `process.exit` -- see `../lib/entrypoint.mjs`'s
+@@ -459,6 +491,8 @@ if (isDirectInvocation(import.meta.url)) {
+     const modelCheck = Array.isArray(toolInput.Subagents)
+       ? toolInput.Subagents.map((entry) => evaluateDispatchModel({ runner: "antigravity", subagentType: entry?.TypeName, model: entry?.Model, root: modelRoot }))
+       : [evaluateDispatchModel({ runner: "claude", subagentType: typeof subagentType === "string" ? subagentType : "", model: toolInput.model, effort: toolInput.effort, root: modelRoot,
++        // C71 F3: the signed-zone observation of an Opus Critic dispatch (undefined for every other dispatch).
++        criticZone: criticZoneObservation({ toolInput, root: modelRoot, subagentType }),
+         // C30G-M16: the id the briefing declares (read from the pointed-at briefing when the prompt is a pointer) keys a PO model exception; without one the call itself does.
+         dispatchId: () => modelExceptionDispatchId(toolInput, modelRoot, subagentType),
+         dispatchKey: () => modelExceptionDispatchId(toolInput, modelRoot, subagentType) ?? `call-${sha256Hex(JSON.stringify([subagentType, toolInput.model ?? null, toolInput.effort ?? null, toolInput.prompt ?? toolInput.message ?? ""]))}` })];
+diff --git a/plugins/pipeline-core/lib/guard-dispatch-budget-part-1.mjs b/plugins/pipeline-core/lib/guard-dispatch-budget-part-1.mjs
+index 9a92032cd1ec52afbee96b34124ab9afebc07ea0..7556b91102b0a646250c74359f198c2cc4a894f0 100644
+--- a/plugins/pipeline-core/lib/guard-dispatch-budget-part-1.mjs
++++ b/plugins/pipeline-core/lib/guard-dispatch-budget-part-1.mjs
+@@ -129,8 +129,12 @@ export const GRANT_REFUSAL_CODE = "DISPATCH-BUDGET-GRANT-ORCHESTRATOR-ONLY";
+ 
+ export const CRITIC_WRITE_CONFINED_CODE = "DISPATCH-BUDGET-CRITIC-WRITE-CONFINED";
+ 
++// C71 F3 (ADR-0024 addendum 2026-11-29): both Critic roles are Critic agent types: the normal Critic and the high-risk Critic (Opus, selected only by a zone of the signed Spec) share the
++// write confinement, the notes directory, the notes notice, the checkpoint text and the grant lookup. Exact names only: a prefix or a lookalike (`critic-x`) is no Critic.
++const CRITIC_AGENT_TYPES = new Set(["critic", "critic-high-risk"]);
++
+ export function isCriticAgentType(agentType) {
+-  return normalizedAgentType(agentType) === "critic";
++  return CRITIC_AGENT_TYPES.has(normalizedAgentType(agentType));
+ }
+ 
+ function closingNotesClause(agentType) {
+diff --git a/plugins/pipeline-core/lib/pins/opus-critic-only-batched-for-architecture-and-security.test.mjs b/plugins/pipeline-core/lib/pins/opus-critic-only-batched-for-architecture-and-security.test.mjs
+index e9a7b4a5035457b46bd1a5ddabef6dafd5bce644..bc31e1403902faa49c981dddd1c4405ea05ad02a 100644
+--- a/plugins/pipeline-core/lib/pins/opus-critic-only-batched-for-architecture-and-security.test.mjs
++++ b/plugins/pipeline-core/lib/pins/opus-critic-only-batched-for-architecture-and-security.test.mjs
+@@ -30,10 +30,16 @@ function mp07() {
+   return text.slice(start, end);
+ }
+ 
+-test("rule 4: the plugin Critic route is the Review tier (sonnet, effort max)", () => {
++// C71 F3 (ADR-0024 addendum 2026-11-29, criterion AC-264): re-pinned from `effort: max` to `effort: high` in place. The normal Critic is Sonnet at the effort of its route cell
++// `duty.critic_normal` (high on Claude), the same value config/routing-authority.json assigns agents/critic.md; the Opus Critic at max is its own agent (agents/critic-high-risk.md),
++// chosen only by a zone of the signed Spec. The pin still asserts the model and an explicit effort; only the value follows the route.
++test("rule 4: the plugin Critic route is the Review tier (sonnet, effort high); the high-risk Critic is its own agent (opus, effort max)", () => {
+   const front = read("plugins/pipeline-core/agents/critic.md").split(/\r?\n---/)[0];
+   assert.match(front, /^model:\s*sonnet\s*$/m);
+-  assert.match(front, /^effort:\s*max\s*$/m);
++  assert.match(front, /^effort:\s*high\s*$/m);
++  const highRisk = read("plugins/pipeline-core/agents/critic-high-risk.md").split(/\r?\n---/)[0];
++  assert.match(highRisk, /^model:\s*opus\s*$/m);
++  assert.match(highRisk, /^effort:\s*max\s*$/m);
+ });
+ 
+ test("rule 1: MP-07 limits the Design-tier (Opus) Critic to critical architecture or security", () => {
+diff --git a/plugins/pipeline-core/roles/critic.md b/plugins/pipeline-core/roles/critic.md
+index 598cc5737ddf34894f1ae9bd07a6cd4c50f2db6e..8b809dea26456aa511290184558932c6079f94bf 100644
+--- a/plugins/pipeline-core/roles/critic.md
++++ b/plugins/pipeline-core/roles/critic.md
+@@ -218,7 +218,7 @@ Your judgement is your *entire* deliverable. A Goldfish that loses its report st
+ 
+ ## 8. Model staffing (CR-09)
+ 
+-- **The review-tier model (the Critic agent's own Sonnet route) is the standard; the higher-capability model ONLY for genuinely critical architecture or security changes — ONE batched Critic per larger batch, later reviews as delta-diff re-critics (PO rule 2026-10-09, Ruling 156)** — details and criticality definitions: `policies/model-policy.md` MP-07; trigger matrix: `harness/review-protocol.md` §2.1 (canonical wording quoted in §3 above). No de-escalation below the review tier (MP-03).
++- **The review-tier model (the Critic agent's own Sonnet route) is the standard; the higher-capability model ONLY for genuinely critical architecture or security changes — ONE batched Critic per larger batch, later reviews as delta-diff re-critics (PO rule 2026-10-09, Ruling 156)** — details and criticality definitions: `policies/model-policy.md` MP-07; trigger matrix: `harness/review-protocol.md` §2.1 (canonical wording quoted in §3 above). No de-escalation below the review tier (MP-03). **Route (ADR-0024 addendum 2026-11-29):** the normal Critic (`pipeline-core:critic`) runs Sonnet at effort `high` on Claude; the high-risk Critic (`pipeline-core:critic-high-risk`, Opus at effort `max`) runs only when the PO-signed Spec declares a critical zone in its `## Critical zones` section and the batch's diff touches it, never on a trigger, a guardrail touch or a risk class alone; its correction rounds are delta reviews on the normal route unless their own delta touches the zone again.
+ - **Cascade & tiering (review-protocol.md §2.1, rows T0/T3/T4):** mechanical/deterministic diffs (lockfiles, generated artifacts, pure formatting with zero semantic delta) auto-pass without a critic dispatch (T0; evidence = the generating command + `verify`). Class-mittel diffs dispatch the review-tier model; a finding ≥ major, a discovered A/G/S touch or a contested verdict gets a fresh review-tier re-review, and the higher-capability model is reserved for genuinely critical architecture or security (MP-07). A class-niedrig (non-A/G/S) critic run MAY be non-blocking (parallel to the next package's implementation; findings still dispositioned before wave close/push). One bundled critic per delivery wave is the default; per-package critics only when risk classes inside the wave differ. T1 remains mandatory: dispatch the Critic in the standing fresh session functional-equivalent lane by default — on the review tier, or, for genuinely critical architecture or security only, as ONE batched higher-capability Critic per larger batch with later reviews as re-critics on the delta diff (MP-07). Runner-native isolation is an optional explicit escalation when project policy configures it or the user requests it.
+ - The dispatch metadata must state "criticality → model" (MP-07) and its batch scope (the slice ids and single candidate range; a re-critic names its delta range only). Disputed or contradictory review-tier findings → the Elephant MAY dispatch a fresh-context second opinion (review tier; the higher-capability model only for genuinely critical architecture or security under MP-07; never a discussion in the same context).
+ - **Plugin realization:** ONE agent + `model` invocation parameter (`plugins/pipeline-core/agents/critic.md`; no `critic-critical` fork) — resolves the MP-07 staffing question with a single configurable agent. OPEN (Phase 4): versioned `--bare` wrapper script with fixed `--json-schema` (tooling-policy W7).
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index ab7a1eb3a1b76be647ce17d8fa170998e495bb3a..d6892713c197a8873af428a42def3bc7c56082de 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -39,7 +39,7 @@ const ADMIT_REQUEST_FILE = "scratch/session-critic-finalization-request.json";
+ export const PREPARE_DISPATCH_HELP = `Usage:
+   node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--package <package.json>]... [--out scratch/<briefing>.md] [--no-goldfish-running]
+   node <plugin-root>/scripts/prepare-dispatch.mjs critic --root <root> --spec <path> --base <ref> --candidate <full commit id> [--guardrail <path>]... [--evidence <path>]...
+-       [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--correction-input-bindings <file>] [--registration-commit <full commit id>] [--successor-of <feature-id>] [--model-id <concrete model id>] [--label <name> -- <check command> <args>]
++       [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--correction-input-bindings <file>] [--registration-commit <full commit id>] [--successor-of <feature-id>] [--model-id <model id>] [--critic-model <m> --critic-effort <e>] [--label <name> -- <check command> <args>]
+   node <plugin-root>/scripts/prepare-dispatch.mjs critic-round prepare --root <root> --spec <path> --base <ref> --candidate <full commit id> --model-id <id> --effort <effort>
+        [--route-id <id> --adapter <id> --provider <id> | --agent-type <type> on Codex] [--session-label <label>] [other critic flags, --label <name> -- <check command>]
+   node <plugin-root>/scripts/prepare-dispatch.mjs critic-round close --root <root> --folder <folder> [--message-file <path>] [--allow-caller-authored-fallback] [--stage]
+@@ -224,7 +224,7 @@ function commitStepFor({ root, commitPaths, step }) {
+ 
+ export function prepareCriticDispatch(input, deps = {}) {
+   const verb = "critic";
+-  const { root, spec, base, candidate, guardrails = [], evidence = [], taskId = null, priorCritic = null, deltaRequest = null, correctionInputBindings = null, registrationCommit = null, successorOf = null, label = null, modelId = null, command = [] } = input;
++  const { root, spec, base, candidate, guardrails = [], evidence = [], taskId = null, priorCritic = null, deltaRequest = null, correctionInputBindings = null, registrationCommit = null, successorOf = null, label = null, modelId = null, criticModel = null, criticEffort = null, command = [] } = input;
+   for (const [flag, value] of [["--spec", spec], ["--base", base], ["--candidate", candidate]]) {
+     if (typeof value !== "string" || value === "") return stopped(verb, "arguments", { code: "PREP-ARGUMENT", reason: `${flag} is required`, repair: usageRepair(verb) }, "PREP-ARGUMENT");
+   }
+@@ -259,7 +259,9 @@ export function prepareCriticDispatch(input, deps = {}) {
+     ...guardrails.flatMap((path) => ["--guardrail", path]), ...evidencePaths.flatMap((path) => ["--evidence", path]),
+     ...(registrationCommit === null ? [] : ["--registration-commit", registrationCommit]), ...(successorOf === null ? [] : ["--successor-of", successorOf]), ...(taskId === null ? [] : ["--task-id", taskId]),
+     ...(priorCritic === null ? [] : ["--prior-critic", priorCritic]), ...(deltaRequest === null ? [] : ["--delta-request", deltaRequest]),
+-    ...(correctionInputBindings === null ? [] : ["--correction-input-bindings", correctionInputBindings])]);
++    ...(correctionInputBindings === null ? [] : ["--correction-input-bindings", correctionInputBindings]),
++    // C71 F3: a requested Critic route is judged by the preflight against the signed zones (CDP-CRITIC-HIGH-RISK-NO-ZONE, CDP-CRITIC-EFFORT-ABOVE-ROUTE); nothing is passed unless the caller names it.
++    ...(criticModel === null ? [] : ["--critic-model", criticModel]), ...(criticEffort === null ? [] : ["--critic-effort", criticEffort])]);
+   if (preflight.value?.status !== "packet-ready") return stopped(verb, "preflight", asReason(preflight), "PREP-PREFLIGHT-FAILED");
+   let value = preflight.value;
+   // A current-artifact review scope prints no admit request; the preflight's own result then says what follows.
+@@ -532,11 +534,11 @@ function criticArgv(input) {
+   return ["critic", "--root", input.root, "--spec", input.spec, "--base", input.base, "--candidate", input.candidate,
+     ...(input.guardrails ?? []).flatMap((path) => ["--guardrail", path]), ...(input.evidence ?? []).flatMap((path) => ["--evidence", path]),
+     ...pair("--task-id", input.taskId), ...pair("--prior-critic", input.priorCritic), ...pair("--delta-request", input.deltaRequest),
+-    ...pair("--correction-input-bindings", input.correctionInputBindings), ...pair("--registration-commit", input.registrationCommit), ...pair("--successor-of", input.successorOf), ...pair("--model-id", input.modelId), ...pair("--label", input.label),
++    ...pair("--correction-input-bindings", input.correctionInputBindings), ...pair("--registration-commit", input.registrationCommit), ...pair("--successor-of", input.successorOf), ...pair("--model-id", input.modelId), ...pair("--critic-model", input.criticModel), ...pair("--critic-effort", input.criticEffort), ...pair("--label", input.label),
+     ...((input.command ?? []).length === 0 ? [] : ["--", ...input.command])];
+ }
+ 
+-const CRITIC_FLAGS = { "--root": "root", "--spec": "spec", "--base": "base", "--candidate": "candidate", "--task-id": "taskId", "--prior-critic": "priorCritic", "--delta-request": "deltaRequest", "--correction-input-bindings": "correctionInputBindings", "--registration-commit": "registrationCommit", "--successor-of": "successorOf", "--model-id": "modelId", "--label": "label" };
++const CRITIC_FLAGS = { "--root": "root", "--spec": "spec", "--base": "base", "--candidate": "candidate", "--task-id": "taskId", "--prior-critic": "priorCritic", "--delta-request": "deltaRequest", "--correction-input-bindings": "correctionInputBindings", "--registration-commit": "registrationCommit", "--successor-of": "successorOf", "--model-id": "modelId", "--critic-model": "criticModel", "--critic-effort": "criticEffort", "--label": "label" };
+ const SINGLE_FLAGS = { goldfish: { "--root": "root", "--package": "packagePath", "--out": "out" },
+   "critic-fill": { "--root": "root", "--briefing": "briefing" },
+   "critic-pointer": { "--root": "root", "--briefing": "briefing" },
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index 8faad2f9b4e075e756559ec47c1985b5caaa03d7..de146c124b1d142c89e51c7f0b578040e2864a6d 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -219,6 +219,28 @@ test("an explicit registration commit passes through, and a step with a code but
+   assert.match(result.stop.reason, /CDP-GIT/u);
+ });
+ 
++test("C71-F3 --critic-model and --critic-effort pass through to the preflight and into the rerun command of both critic verbs, and are absent without the flags", () => {
++  const steps = stub({ "critic-dispatch-preflight.mjs": ok(PACKET_READY), "git rev-list": REV_LIST });
++  prepareCriticDispatch({ ...CRITIC, label: null, command: [], evidence: ["e.json"], criticModel: "opus", criticEffort: "max" }, { ...noFiles, runCommand: steps.runCommand });
++  const argv = steps.calls.find((call) => call.key === "critic-dispatch-preflight.mjs").argv;
++  assert.equal(argv[argv.indexOf("--critic-model") + 1], "opus");
++  assert.equal(argv[argv.indexOf("--critic-effort") + 1], "max");
++  const plain = stub({ "critic-dispatch-preflight.mjs": ok(PACKET_READY), "git rev-list": REV_LIST });
++  prepareCriticDispatch({ ...CRITIC, label: null, command: [], evidence: ["e.json"] }, { ...noFiles, runCommand: plain.runCommand });
++  const plainArgv = plain.calls.find((call) => call.key === "critic-dispatch-preflight.mjs").argv;
++  assert.equal(plainArgv.includes("--critic-model") || plainArgv.includes("--critic-effort"), false, "nothing is passed unless the caller names it");
++  for (const verb of [["critic"], ["critic-round", "prepare", "--model-id", "m-1", "--effort", "max"]]) {
++    const parsed = parsePrepareDispatchArgv([...verb, "--root", ROOT, "--spec", "s", "--base", "b", "--candidate", CANDIDATE, "--critic-model", "opus", "--critic-effort", "max"]);
++    assert.equal(parsed.options.criticModel, "opus", verb[0]);
++    assert.equal(parsed.options.criticEffort, "max", verb[0]);
++  }
++  assert.match(parsePrepareDispatchArgv(["goldfish", "--root", ROOT, "--critic-model", "opus"]).error, /unknown flag/u);
++  assert.match(PREPARE_DISPATCH_HELP, /--critic-model <m> --critic-effort <e>/u);
++  const commit = stub({ "git log": { status: 0, stdout: "", stderr: "" }, "critic-diagnostic-evidence.mjs": ok({}), "register-feature-package.mjs": ok({ commitPaths: [] }), "commit-pipeline-owned.mjs": no({ status: "refused", code: "CPO-FOREIGN-CHANGES" }) });
++  const stopped = prepareCriticDispatch({ ...CRITIC, criticModel: "opus", criticEffort: "max" }, { ...noFiles, runCommand: commit.runCommand });
++  assert.ok(stopped.rerun === undefined || (stopped.rerun.argv.includes("--critic-model") && stopped.rerun.argv.includes("--critic-effort")), "the evidence-commit rerun keeps both flags");
++});
++
+ test("C30F-G4B --successor-of passes through to the preflight and into the rerun command, and is absent without the flag", () => {
+   const steps = stub({ "critic-dispatch-preflight.mjs": ok(PACKET_READY), "git rev-list": REV_LIST });
+   prepareCriticDispatch({ ...CRITIC, label: null, command: [], evidence: ["e.json"], successorOf: "feature-a" }, { ...noFiles, runCommand: steps.runCommand });
+diff --git a/plugins/pipeline-core/templates/prompts/critic-review.md b/plugins/pipeline-core/templates/prompts/critic-review.md
+index 2e5d0844da01cf392c47e0feb54183d60cfdbfd2..e59d65852db16dcdba0bc586eb6c95e7699e33bc 100644
+--- a/plugins/pipeline-core/templates/prompts/critic-review.md
++++ b/plugins/pipeline-core/templates/prompts/critic-review.md
+@@ -331,8 +331,8 @@ Dispatch metadata (`roles/goldfish.md` GF-01 field 6, critic variant):
+   validate preflight identity but never execute onboarding or default to
+   Elephant) — `CRITIC-BOOTSTRAP-ROLE-CLOSED`
+ - Ruleset SHA: {{RULESET_SHA}} (echo in your confirmation line)
+-- Criticality → model (MP-07): {{CRITICALITY_MODEL e.g. "genuinely critical architecture or security change, ONE batched Critic → higher-capability review model at max in the standing fresh session functional-equivalent lane" or "standard (including a guardrail diff that is not security-critical) → review-tier model at max" or "class-mittel → review-tier model at max (no per-diff escalation)" or "mechanical auto-pass (T0) → no critic dispatched"}}
+-- Batch scope (MP-07): {{BATCH_SCOPE: declare the meaningful acceptance criteria, slice ids, and evidence boundary before implementation items begin; freeze membership after Main integration and its tests. This one Critic covers the entire integrated candidate, never one Critic per slice or mini-item. The batch allows one full review, then correction-diff reviews until genuine PASS or an explicit PO decision (no round count). A Design-tier (Opus) Critic is used only for genuinely critical architecture or security; every other review uses the review-tier model (Sonnet). Each correction review is a new independent Critic context and names only the delta from the immediately previous reviewed candidate as its search surface.}}
++- Criticality → model (MP-07): {{CRITICALITY_MODEL e.g. "a critical zone the signed Spec declares (`## Critical zones`) and this batch touches, ONE batched Critic → higher-capability review model (`pipeline-core:critic-high-risk`) at max in the standing fresh session functional-equivalent lane" or "standard (including a T1 diff and a guardrail diff that is not security-critical) → review-tier model (Sonnet) at effort high" or "class-mittel → review-tier model at effort high (no per-diff escalation)" or "mechanical auto-pass (T0) → no critic dispatched"}}
++- Batch scope (MP-07): {{BATCH_SCOPE: declare the meaningful acceptance criteria, slice ids, and evidence boundary before implementation items begin; freeze membership after Main integration and its tests. This one Critic covers the entire integrated candidate, never one Critic per slice or mini-item. The batch allows one full review, then correction-diff reviews until genuine PASS or an explicit PO decision (no round count). A Design-tier (Opus) Critic is used only for genuinely critical architecture or security that the signed Spec declares as a critical zone this batch touches (ADR-0024 addendum 2026-11-29; the rationale names the zone); every other review uses the review-tier model (Sonnet at effort high). Each correction review is a new independent Critic context and names only the delta from the immediately previous reviewed candidate as its search surface.}}
+ - {{RECRITIC_LINE: ONLY for a DIFF round after a FULL Critic (at most 3 DIFF rounds per batch, PO decision 2026-10-16 #4), replace this whole line with `Re-critic (MP-07): <previous-reviewed-sha>..<new-candidate-sha>` (exactly one range); for a full review delete this line and the ordinal line below}}
+ - {{REVIEW_ORDINAL_LINE: ONLY together with the re-critic line above, replace this whole line with `Review ordinal: 2`, `3` or `4`; otherwise delete it}}
+ - Requested route: {{MODEL_ID}} at {{EFFORT}} — the CONCRETE model identifier resolved from the tier above (e.g. "claude-opus-5 at max"), not the tier name. The report-header requirement below asks the Critic to open with this exact value; a dispatch that states only the tier and never the identifier gives the Critic nothing to echo (2026-08-06 Critic round, F1).
+@@ -359,8 +359,8 @@ mutating command and do not delegate.
+ 
+ ## Route pre-check before substantive review (MUST; A/G/S dispatches)
+ 
+-Where the `Criticality → model (MP-07)` row above declares a genuinely critical ARCHITECTURE
+-or SECURITY batch — the case for which MP-07 makes the
++Where the `Criticality → model (MP-07)` row above declares a critical zone of the signed Spec
++(a genuinely critical ARCHITECTURE or SECURITY batch) — the case for which MP-07 makes the
+ higher-capability route at `max` MANDATORY rather than preferred — run this check
+ immediately after the bootstrap line and BEFORE Phase A: state the `Requested
+ route` value from the dispatch metadata, then your effective model identity,

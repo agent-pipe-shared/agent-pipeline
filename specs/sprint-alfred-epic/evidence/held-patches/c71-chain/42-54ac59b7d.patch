@@ -1,0 +1,14 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index 855f474578b852f722baee494a87e4cd9c53ef88..67a3a27a1a9e54be1e69cf4aa5c463c113ba9b78 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -556,6 +556,9 @@
+         "verify-phase:harness/scripts/verify.mjs:guard-dispatch-model-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-dispatch-native-worker-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-dispatch-tests",
++        "verify-phase:harness/scripts/verify.mjs:guard-evaluate-equality-s2b-tests",
++        "verify-phase:harness/scripts/verify.mjs:guard-evaluate-equality-s4-tests",
++        "verify-phase:harness/scripts/verify.mjs:guard-evaluate-equality-s5-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-el01-tripwire-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-find-or-operator-read-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-gate-strength-gmw-tests",

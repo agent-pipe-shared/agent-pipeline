@@ -1,0 +1,22 @@
+diff --git a/harness/config/verify-case-completion-augmentations.v1.json b/harness/config/verify-case-completion-augmentations.v1.json
+index b4d81ffc0c1ad316205bc06a6a3f6906998356e2..883b988637f8700cc00c8f16e75007cab47d3e13 100644
+--- a/harness/config/verify-case-completion-augmentations.v1.json
++++ b/harness/config/verify-case-completion-augmentations.v1.json
+@@ -410,6 +410,7 @@
+           "NGHS75",
+           "NGHS76",
+           "NGHS77",
++          "NGHSI2A",
+           "NGHSK14",
+           "NGHSM01",
+           "NGHSM02"
+@@ -696,7 +697,8 @@
+           "CDPF144",
+           "CDPF145",
+           "CDPF146",
+-          "CDPF147"
++          "CDPF147",
++          "CDPF148"
+         ],
+         "maxBytes": 65536
+       }

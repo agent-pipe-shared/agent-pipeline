@@ -1,0 +1,319 @@
+diff --git a/architecture/baseline.json b/architecture/baseline.json
+index 621a0befda6e08d4f2a6f8fc6b3fc2e9f971c760..a98e455df93eec32fbcf1580758113f58ca58488 100644
+--- a/architecture/baseline.json
++++ b/architecture/baseline.json
+@@ -7,14 +7,14 @@
+     "cycleCount": 0,
+     "boundaryCrossingsCount": 0,
+     "contractBypassByModule": {
+-      "harness": 73,
+-      "pipeline-core": 7,
+-      "pipeline-core-guard": 90,
+-      "pipeline-core-hooks": 268,
+-      "pipeline-core-scripts": 1447,
+-      "repo-tools": 18
++      "harness": 64,
++      "pipeline-core": 5,
++      "pipeline-core-guard": 84,
++      "pipeline-core-hooks": 225,
++      "pipeline-core-scripts": 1240,
++      "repo-tools": 16
+     },
+-    "contractBypassDigest": "45a2ea488cc0888a3fbee18b97b7a44a7271cd7789aa03a1abe71b8169b99e34"
++    "contractBypassDigest": "ad281eb985d814f139edf1db6e8ed29b9964d5af282a75b08af8191d57f528d4"
+   },
+   "lastEvaluatedAt": "2026-09-14T07:35:00Z"
+ }
+diff --git a/architecture/map/pipeline-core-hooks.md b/architecture/map/pipeline-core-hooks.md
+index 90479074f379b61e5e4675d4e5383e2eef8b5d0f..94727949e850ecea0b1195ceaa851f92a0d89a3d 100644
+--- a/architecture/map/pipeline-core-hooks.md
++++ b/architecture/map/pipeline-core-hooks.md
+@@ -28,6 +28,9 @@ verificationEntryPoints:
+   - plugins/pipeline-core/hooks/hook-governance-scope.test.mjs
+   - plugins/pipeline-core/hooks/lifecycle-denial-loop-guard.test.mjs
+   - plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs
++  - plugins/pipeline-core/hooks/guard-evaluate-equality-s2b.test.mjs
++  - plugins/pipeline-core/hooks/guard-evaluate-equality-s4.test.mjs
++  - plugins/pipeline-core/hooks/guard-evaluate-equality-s5.test.mjs
+ adrReferences:
+   - ADR-0107
+   - ADR-0113
+diff --git a/harness/guard-split-map.json b/harness/guard-split-map.json
+index 280f80eb27fe76855c29bb4b51b64265eea11236..7b32987619bd4de16869e99c237ccb650f3387e8 100644
+--- a/harness/guard-split-map.json
++++ b/harness/guard-split-map.json
+@@ -10,6 +10,7 @@
+   "decisions": [
+     "R-14 settled by graph: shell-grammar <-> read-only-commands form a real cycle (5 names one way, 7 the other), so the plan's fallback is applied: one shell-grammar.mjs (L1) holds the whole of C14; read-only-commands is not a module (25 modules plus facade; env-dump-lane added, Ruling 102; read-command-diagnosis relocated into lib/guard).",
+     "MAX_AND_CHAIN_SEGMENTS lives in grammar-denials (L0), its base cluster: the denial text there consumes it, so placing it in shell-grammar (plan section 1.2 resolution) would be an L0 -> L1 back-edge.",
++    "read-command-diagnosis is L10 (was L6): since C71-K it imports three pure helpers from read-scope (L9), and its only importers are devplan-shell-lane (L15) and evaluate (L18), so re-layering to the measured edge breaks no other import and needs no new module (a new lib/guard module would change the pinned module count and the never-liftable kernel list).",
+     "Layer labels follow the measured edges (plan section 2: 'dependency layers from the measured edges'): sanctioned-args-onboarding calls resolveSanctionedScriptInvocation (sanctioned-args-scripts), so it is L3; command-catalogue L4; devplan-shell-lane, denial-telemetry, powershell-dialect L5. No declaration was moved for this."
+   ],
+   "modules": {
+@@ -32,7 +33,7 @@
+       "layer": 6
+     },
+     "read-command-diagnosis": {
+-      "layer": 6
++      "layer": 10
+     },
+     "bootstrap-receipt": {
+       "layer": 6
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index f8374f9278595dd4d6111766292ac7303c51bc71..2d83b20de0fca60b3f5d11350dbe1cbcdb0f85a2 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -2490,6 +2490,24 @@
+       "invariantPinned": "hooks/guard-dispatch.mjs refuses a Claude Task/Agent dispatch with no model or with a model no configured duty route selects, and admits one that names a configured model",
+       "nonOverlapNote": "Hook-level D84 cases kept apart from the guard-dispatch corpus, which sits at its accepted line bound"
+     },
++    {
++      "name": "guard-evaluate-equality-s2b-tests",
++      "file": "plugins/pipeline-core/hooks/guard-evaluate-equality-s2b.test.mjs",
++      "invariantPinned": "guard-gate-strength and guard-worktree-isolation expose evaluatePreToolUse(input, ctx), which returns { exitCode, stdout, stderr } without process.exit or process stream writes and is byte-equal to the spawned guard: same exit code, same stderr, same files written (ADR-0127 Decision 2, slice S2b)",
++      "nonOverlapNote": "Evaluate-versus-spawn equality of these two guards only; each guard's rules are pinned by its own suite"
++    },
++    {
++      "name": "guard-evaluate-equality-s4-tests",
++      "file": "plugins/pipeline-core/hooks/guard-evaluate-equality-s4.test.mjs",
++      "invariantPinned": "guard-git and guard-push expose evaluatePreToolUse(input, ctx) and, for each case, the evaluator and a spawned guard give the same exit code, the same stderr and the same files written (ADR-0127 Decision 2, slice S4)",
++      "nonOverlapNote": "Evaluate-versus-spawn equality of these two guards only; each guard's rules are pinned by its own suite"
++    },
++    {
++      "name": "guard-evaluate-equality-s5-tests",
++      "file": "plugins/pipeline-core/hooks/guard-evaluate-equality-s5.test.mjs",
++      "invariantPinned": "guard-dispatch exposes evaluatePreToolUse(input, ctx), which returns the exit code, the stdout (updatedInput answer) and the stderr without process.exit or process stream writes, and equals a spawned guard-dispatch on verdict and files written (ADR-0127 Decision 2, slice S5)",
++      "nonOverlapNote": "Evaluate-versus-spawn equality of guard-dispatch only; its rules are pinned by the guard-dispatch suites"
++    },
+     {
+       "name": "dispatch-briefing-route-record-tests",
+       "file": "plugins/pipeline-core/lib/dispatch-briefing-route-record.test.mjs",
+diff --git a/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs b/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs
+index b4a6cbc6269e2b3012716f1ca0946e9598213be7..4aaa89e1d4b0bb0d9ff9ed10af84431f20e5b4a7 100644
+--- a/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs
++++ b/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs
+@@ -234,6 +234,13 @@ const V10_BRIEFING = [
+   "- **Tool budget (hard cap, first-class field):** ≤24 tool uses.",
+   `- **Slice:** ${V10_SLICE}`,
+ ].join("\n");
++// C71-F3/R3b: the Critic these V-10 cases dispatch is the NORMAL Critic on its configured route (Sonnet, effort high). An Opus Critic is the
++// high-risk route and is admitted only for a touched zone of the signed Spec (DISPATCH-CRITIC-HIGH-RISK-NO-ZONE), a rule judged before the
++// briefing route; the signed-zone case at the end of the first V-10 block dispatches that route. What V-10 pins (the digest of the text
++// sent) is independent of the route, so the route is the one the guard admits for a briefing with no zone.
++const V10_CRITIC_TYPE = "pipeline-core:critic";
++const V10_CRITIC_MODEL = "sonnet";
++const V10_CRITIC_EFFORT = "high";
+ const sha256Of = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+ 
+ // The hook module is exercised through a child process, never imported into this one: its entrypoint gate
+@@ -249,17 +256,17 @@ function guardExport(name, argument, runnerDir) {
+ }
+ 
+ /** The V-10 clause as one reusable check: bind a route to the sent briefing; same text admitted, one byte off refused typed. */
+-function checkV10({ bind, send }) {
+-  bind(V10_SLICE, V10_BRIEFING);
+-  const admitted = send(V10_BRIEFING);
++function checkV10({ bind, send, briefing = V10_BRIEFING }) {
++  bind(V10_SLICE, briefing);
++  const admitted = send(briefing);
+   assert.equal(admitted.code, 0, `the briefing the route names must be admitted: ${admitted.stderr.slice(0, 300)}`);
+-  const altered = V10_BRIEFING.replace("risk class high", "risk class hugh"); // exactly one byte differs
+-  assert.equal(altered.length, V10_BRIEFING.length);
+-  assert.notEqual(altered, V10_BRIEFING);
++  const altered = briefing.replace("risk class high", "risk class hugh"); // exactly one byte differs
++  assert.equal(altered.length, briefing.length);
++  assert.notEqual(altered, briefing);
+   const refused = send(altered);
+   assert.equal(refused.code, 2, `a one-byte-changed briefing must be refused: ${refused.stderr.slice(0, 300)}`);
+   assert.ok(refused.stderr.includes("DISPATCH-BRIEFING-DIGEST-MISMATCH"), refused.stderr.slice(0, 300));
+-  assert.ok(refused.stderr.includes(sha256Of(V10_BRIEFING)), "the refusal names the expected digest");
++  assert.ok(refused.stderr.includes(sha256Of(briefing)), "the refusal names the expected digest");
+   assert.ok(refused.stderr.includes(sha256Of(altered)), "the refusal names the observed digest");
+ }
+ 
+@@ -270,7 +277,7 @@ describe("V-10 route digest is bound to the inline briefing actually sent", () =
+     sequence += 1;
+     const res = spawnSync(process.execPath, [GUARD], {
+       input: JSON.stringify({ tool_use_id: `v10-pin-${process.pid}-${sequence}`, tool_name: "Task",
+-        tool_input: { subagent_type: "pipeline-core:critic", model: "opus", prompt } }),
++        tool_input: { subagent_type: V10_CRITIC_TYPE, model: V10_CRITIC_MODEL, effort: V10_CRITIC_EFFORT, prompt } }),
+       encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root },
+     });
+     return { code: res.status, stderr: res.stderr ?? "" };
+@@ -329,6 +336,89 @@ describe("V-10 route digest is bound to the inline briefing actually sent", () =
+   });
+ });
+ 
++// V-10 on the high-risk route (C71-F3/R3b). The Opus Critic is admitted only when the Spec bound to the plan approval carries a `## Critical zones`
++// zone the reviewed range touches; the digest binding must hold on that route exactly as on the normal one: the sent text is admitted, one byte off
++// is refused typed. The fixture is a real repository with a signed Spec and a range that changes a path of the zone; a range that touches no zone
++// shows the zone, not the binding, decides the route (DISPATCH-CRITIC-HIGH-RISK-NO-ZONE).
++describe("V-10 the digest binding also holds on the high-risk Critic route (signed critical zone)", () => {
++  let root = null;
++  let sequence = 0;
++  let zoneBase = null;
++  let zoneTouched = null;
++  let zoneDocs = null;
++  const gitIn = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { cwd: root, encoding: "utf8" }).trim();
++  const zoneBriefing = (range) => V10_BRIEFING.replace(`- **Slice:** ${V10_SLICE}`,
++    `- Batch scope (MP-07): the reviewed range ${range}, one batch.\n- Spec (the contract): specs/f/spec.md\n- **Slice:** ${V10_SLICE}`);
++  const send = (prompt) => {
++    sequence += 1;
++    const res = spawnSync(process.execPath, [GUARD], {
++      input: JSON.stringify({ tool_use_id: `v10-zone-pin-${process.pid}-${sequence}`, tool_name: "Task",
++        tool_input: { subagent_type: "pipeline-core:critic-high-risk", model: "opus", effort: "max", prompt } }),
++      encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root },
++    });
++    return { code: res.status, stderr: res.stderr ?? "" };
++  };
++  const bind = (sliceId, briefing) => {
++    const record = guardExport("buildBriefingRoute", { sliceId, briefing }, root);
++    mkdirSync(join(root, "evidence"), { recursive: true });
++    writeFileSync(join(root, "evidence", `dispatch-route-${sliceId}.json`), `${JSON.stringify(record)}\n`);
++    return record;
++  };
++
++  before(() => {
++    root = scratchDir("alf-c71-r3b-v10-zone");
++    gitIn("init", "-q");
++    mkdirSync(join(root, ".claude"), { recursive: true });
++    recordConsentGiven({ rootDir: root });
++    writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\n");
++    const zoneSpec = "# Spec\n\n## Critical zones\n\n- `plugins/**` — the guard code of the plugin\n\n## Other\n\ntext\n";
++    mkdirSync(join(root, "specs", "f"), { recursive: true });
++    mkdirSync(join(root, "plugins", "x"), { recursive: true });
++    writeFileSync(join(root, "specs", "f", "spec.md"), zoneSpec);
++    writeFileSync(join(root, "README.md"), "one\n");
++    gitIn("add", "--", "."); gitIn("commit", "-q", "-m", "base");
++    zoneBase = gitIn("rev-parse", "--short=12", "HEAD");
++    writeFileSync(join(root, ".claude", "pipeline-state.json"), JSON.stringify({ schema: "pipeline.state.v0", planApproved: true,
++      planApproval: { schema: "pipeline.plan-approval.v9", designApprovalBinding: { sources: { spec: { path: "specs/f/spec.md", sha256: sha256Of(zoneSpec) } } } } }));
++    writeFileSync(join(root, "plugins", "x", "hook.mjs"), "export {};\n");
++    gitIn("add", "--", "plugins"); gitIn("commit", "-q", "-m", "touch the zone");
++    zoneTouched = gitIn("rev-parse", "--short=12", "HEAD");
++    writeFileSync(join(root, "README.md"), "two\n");
++    gitIn("add", "--", "README.md"); gitIn("commit", "-q", "-m", "docs only");
++    zoneDocs = gitIn("rev-parse", "--short=12", "HEAD");
++    assert.equal(observeGovernanceScope({ rootDir: root }).requiresEnforcement, true, "the fixture must be an enrolled governed root");
++  });
++  after(() => { if (root !== null) rmSync(root, { recursive: true, force: true }); });
++
++  test("V-10 a high-risk Critic with a touched signed zone is admitted and its route digest binds the sent text: one byte off is refused typed", () => {
++    checkV10({ bind, send, briefing: zoneBriefing(`${zoneBase}..${zoneTouched}`) });
++  });
++
++  test("V-10 the same high-risk route over a range that touches no zone is refused for the zone, whatever the digest says", () => {
++    const briefing = zoneBriefing(`${zoneTouched}..${zoneDocs}`);
++    bind(V10_SLICE, briefing);
++    const refused = send(briefing);
++    assert.equal(refused.code, 2, refused.stderr.slice(0, 300));
++    assert.ok(refused.stderr.includes("DISPATCH-CRITIC-HIGH-RISK-NO-ZONE"), refused.stderr.slice(0, 400));
++  });
++
++  test("V-10 the normal Critic on the Sonnet/high route needs no zone; an Opus Critic without one is refused typed (the rule that made the opus pins red)", () => {
++    const normal = spawnSync(process.execPath, [GUARD], {
++      input: JSON.stringify({ tool_use_id: `v10-zone-normal-${process.pid}`, tool_name: "Task",
++        tool_input: { subagent_type: V10_CRITIC_TYPE, model: V10_CRITIC_MODEL, effort: V10_CRITIC_EFFORT, prompt: zoneBriefing(`${zoneTouched}..${zoneDocs}`) } }),
++      encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root },
++    });
++    assert.equal(normal.status, 0, (normal.stderr ?? "").slice(0, 400));
++    const opus = spawnSync(process.execPath, [GUARD], {
++      input: JSON.stringify({ tool_use_id: `v10-zone-opus-${process.pid}`, tool_name: "Task",
++        tool_input: { subagent_type: V10_CRITIC_TYPE, model: "opus", prompt: zoneBriefing(`${zoneTouched}..${zoneDocs}`) } }),
++      encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root },
++    });
++    assert.equal(opus.status, 2);
++    assert.ok((opus.stderr ?? "").includes("DISPATCH-CRITIC-HIGH-RISK-NO-ZONE"), (opus.stderr ?? "").slice(0, 400));
++  });
++});
++
+ // V-10 PRODUCER (ALF-C-P19-05D). ALF-C-P19-05C bound the digest guard-side only: no product flow wrote the
+ // record, so nothing ever put one where the guard looks and the binding never fired. The producer module builds
+ // the record with the guard's own exports and writes it at evidence/dispatch-route-<sliceId>.json. Like the guard,
+@@ -352,7 +442,7 @@ describe("V-10 a recorded route makes the binding fire: the producer writes what
+     sequence += 1;
+     const res = spawnSync(process.execPath, [GUARD], {
+       input: JSON.stringify({ tool_use_id: `v10-producer-pin-${process.pid}-${sequence}`, tool_name: "Task",
+-        tool_input: { subagent_type: "pipeline-core:critic", model: "opus", prompt } }),
++        tool_input: { subagent_type: V10_CRITIC_TYPE, model: V10_CRITIC_MODEL, effort: V10_CRITIC_EFFORT, prompt } }),
+       encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root },
+     });
+     return { code: res.status, stderr: res.stderr ?? "" };
+@@ -509,7 +599,7 @@ const V10W_PACKET = {
+   codex: (prompt, id) => ({ tool_use_id: id, tool_name: "spawn_agent", tool_input: { agent_type: V10W_ROLE, message: prompt } }),
+   antigravity: (prompt, id) => ({ tool_use_id: id, tool_name: "invoke_subagent", tool_input: { Subagents: [{ TypeName: V10W_ROLE, Prompt: prompt }] } }),
+   workflow: (prompt, id) => ({ tool_use_id: id, tool_name: "Workflow", tool_input: { script: `await agent({ agentType: '${V10W_ROLE}', prompt: \`${prompt}\` });` } }),
+-  critic: (prompt, id) => ({ tool_use_id: id, tool_name: "Task", tool_input: { subagent_type: "pipeline-core:critic", model: "opus", prompt } }),
++  critic: (prompt, id) => ({ tool_use_id: id, tool_name: "Task", tool_input: { subagent_type: V10_CRITIC_TYPE, model: V10_CRITIC_MODEL, effort: V10_CRITIC_EFFORT, prompt } }),
+ };
+ 
+ const V10W_ORIGIN = "admission";
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
+index d2cfac8458febea6d82041a451dedc216c47b514..09f599a57876af17b8fc0425c25009a6dc768d6b 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
+@@ -827,7 +827,10 @@ export function handleStateVerb_8(sCtx) {
+           return 2;
+         }
+         // The entry gate: every condition the signature will later meet, all at once, before a request exists (PO 2026-11-08: no reopen-design in the happy path).
+-        const presentHandoff = planHandoffRefusal("present-plan", inspectPlanDeliveryHandoff({ rootDir: dir, specPath: submitted.specPath, expectedSpecSha256: submitted.specSha256 }));
++        const presentHandoffVerdict = (deps.inspectPlanDeliveryHandoff ?? inspectPlanDeliveryHandoff)({ rootDir: dir, specPath: submitted.specPath, expectedSpecSha256: submitted.specSha256 });
++        const presentHandoff = planHandoffRefusal("present-plan", presentHandoffVerdict);
++        // C71 S advisories of a ready hand-off: one line each, never a refusal.
++        for (const advisory of Array.isArray(presentHandoffVerdict?.advisories) ? presentHandoffVerdict.advisories : []) console.error(`Advisory (${advisory?.code}): ${String(advisory?.message ?? "").replace(/\s+/gu, " ").trim()}`);
+         const entry = beforeSignatureEntryGate(dir, base, submitted, reviewPaths, deps, { handoffRefusal: presentHandoff, submissionSha256 });
+         if (entry.result.status !== "ready") { console.error(renderImplementationEntryGate({ verb: "present-plan", result: entry.result })); return 2; }
+         const { inputs, sealGate } = entry;
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs
+index 96d8f75cb6040f8dc8a878ef646d592270436a66..7a710d92ea14d2fcd31494df9780ff8c069d3994 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs
+@@ -184,7 +184,10 @@ export function handleStateVerb_5(sCtx) {
+           return 2;
+         }
+       }
+-      const submitHandoff = planHandoffRefusal("submit-plan", inspectPlanDeliveryHandoff({ rootDir: dir, specPath: authority.value.specPath, expectedSpecSha256: authority.value.specSha256 })); if (submitHandoff) { console.error(submitHandoff); return 2; } // AC-264/D30/D85: refused before any write
++      const submitHandoffVerdict = (deps.inspectPlanDeliveryHandoff ?? inspectPlanDeliveryHandoff)({ rootDir: dir, specPath: authority.value.specPath, expectedSpecSha256: authority.value.specSha256 });
++      const submitHandoff = planHandoffRefusal("submit-plan", submitHandoffVerdict); if (submitHandoff) { console.error(submitHandoff); return 2; } // AC-264/D30/D85: refused before any write
++      // C71 S advisories of a ready hand-off (e.g. a user-guide criterion the PRD's audience calls for): one line each, never a refusal.
++      for (const advisory of Array.isArray(submitHandoffVerdict?.advisories) ? submitHandoffVerdict.advisories : []) console.error(`Advisory (${advisory?.code}): ${String(advisory?.message ?? "").replace(/\s+/gu, " ").trim()}`);
+       // After the submission the PRD and Spec are immutable and the commit guard refuses them, so uncommitted bytes here could only leave through a cancel or reopen.
+       if (["epic", "feature"].includes(profileName)) {
+         const uncommittedSources = uncommittedSubmissionSources(dir, authority.value.planPath, authority.value.specPath);
+diff --git a/plugins/pipeline-core/scripts/pipeline-state.test.mjs b/plugins/pipeline-core/scripts/pipeline-state.test.mjs
+index 502639defc5f281475f341db036b82753ea8aecc..89ea0b2bc6e7837811b4f1e7b5e0be20d8255bd2 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state.test.mjs
+@@ -1480,6 +1480,32 @@ function assertPresentRetired(root, deps) {
+   assert.equal(miniPreviews, 0, "a mini plan carries no architecture design, so it is never previewed");
+ }
+ 
++// C71 R3b (AC-264; follow-up of C71-S): a ready plan hand-off may carry advisories (inspectPlanDeliveryHandoff -> `advisories`, never a refusal). submit-plan and
++// present-plan print each one as ONE line and carry on: the verb succeeds exactly as it does without the advisory, and a verdict without advisories prints none.
++{
++  const featureId = "c71-r3b-handoff-advisory";
++  const planPath = `specs/${featureId}/prd_${featureId}.md`;
++  const specPath = `specs/${featureId}/spec.md`;
++  const { root, deps } = planAuthorityFixture({ featureId, planPath, specPath });
++  const advisory = { code: "PLR-HANDOFF-USER-GUIDE-MISSING", message: "the PRD names a non-technical audience,\nbut the Spec has no user-guide criterion (advisory, never a block)" };
++  const ready = (advisories) => () => ({ ok: true, code: "PLR-HANDOFF-READY", admittedCriteria: ["AC-1"], checks: [], ...(advisories === undefined ? {} : { advisories }) });
++  const advisoryLines = (attempt) => attempt.lines.join("\n").split("\n").filter((line) => line.includes("PLR-HANDOFF-USER-GUIDE-MISSING"));
++  const plain = capturedStderr(() => run(["submit-plan", "--by", "coordinator", "--profile", "feature"], { ...deps, inspectPlanDeliveryHandoff: ready() }));
++  assert.equal(plain.result, 0, plain.lines.join("\n"));
++  assert.deepEqual(advisoryLines(plain), [], "a hand-off without advisories prints none");
++  assert.equal(capturedStderr(() => run(["reopen-design", "--by", "po-test"], deps)).result, 0);
++  const submitted = capturedStderr(() => run(["submit-plan", "--by", "coordinator", "--profile", "feature"], { ...deps, now: () => "2026-08-27T11:00:00.000Z", inspectPlanDeliveryHandoff: ready([advisory]) }));
++  assert.equal(submitted.result, 0, `an advisory never refuses submit-plan: ${submitted.lines.join("\n")}`);
++  const submitLines = advisoryLines(submitted);
++  assert.equal(submitLines.length, 1, `submit-plan prints the advisory as one line: ${submitted.lines.join("\n")}`);
++  assert.ok(submitLines[0].includes("non-technical audience") && submitLines[0].includes("user-guide criterion"), `the line carries the whole message: ${submitLines[0]}`);
++  const presented = capturedStderr(() => run(["present-plan", "--by", "coordinator"], { ...deps, previewArchitectureBoundaries: () => ({ status: "pass", violations: [] }), inspectPlanDeliveryHandoff: ready([advisory]) }));
++  const presentLines = advisoryLines(presented);
++  assert.equal(presentLines.length, 1, `present-plan prints the advisory as one line: ${presented.lines.join("\n")}`);
++  assert.ok(!presented.lines.join("\n").includes("present-plan refused (PLR-HANDOFF"), "an advisory never turns present-plan into a hand-off refusal");
++  void root;
++}
++
+ // Claude greenfield 2026-11-08: a second reopen of a NEW submission records its own time, not the first reopen's.
+ {
+   const featureId = "reopen-own-time";

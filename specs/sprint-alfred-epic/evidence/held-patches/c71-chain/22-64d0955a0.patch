@@ -1,0 +1,277 @@
+diff --git a/plugins/pipeline-core/hooks/native-goldfish-host.mjs b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+index 51039a0545637b87d306d7db34c07c629b54b2ab..81fcd8e7e7c0e662f75c8408cd41af4671a99a36 100644
+--- a/plugins/pipeline-core/hooks/native-goldfish-host.mjs
++++ b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+@@ -241,7 +241,7 @@ export function nativeGoldfishHookMessage(result, { stopFailure = null, waitComm
+ function nativeGoldfishHookBaseMessage(result, waitCommand = null, root = null) {
+   if (!result || result.status === "not-applicable" || result.status === "agent-bound") return null;
+   if (result.status === "authored-commit-recorded") {
+-    return `Goldfish host commit verified: ${result.commit}; v4 dispatch record: ${result.record?.target ?? "written"}.${result.delivery?` Item checks ${result.delivery.checkStatus?.verdict??"unqualified"}; Main integration ${result.integration?.status??"pending"} (${result.integration?.code??"held"}).`:""}`;
++    return `Goldfish host commit verified: ${result.commit}; v4 dispatch record: ${result.record?.target ?? "written"}.${result.delivery?` Item checks ${result.delivery.checkStatus?.verdict??"unqualified"}; Main integration ${result.integration?.status??"pending"} (${result.integration?.code??"held"}).`:""}${Array.isArray(result.followUps)&&result.followUps.length>0?` The return named ${result.followUps.length} follow-up${result.followUps.length===1?"":"s"} outside its scope (wait-host-commit.mjs lists them).`:""}`;
+   }
+   if (result.status === "awaiting-subagent-stop") {
+     // The SubagentStop completion route is registered and this launch is its pending state: nothing is committed yet.
+diff --git a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+index d0d27ca814dd0da3368a3de6b42a7cf5da77a07d..338d97c5d4c325258652c2a700f519966053f1ec 100644
+--- a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+@@ -763,10 +763,10 @@ ${commitDirective(pkg.runner)}
+ **Final return contract (your final message is exactly this JSON object and nothing else, one text block):**
+ 
+ \`\`\`json
+-{"schema":"pipeline.native-goldfish-host-return.v1","dispatchId":"${b.dispatchId}","candidateCommit":"${b.candidateCommit}","outcome":"succeeded","report":"<the report below as one string>","changedPaths":["<sorted repository-relative paths you changed, each in the write scope>"]}
++{"schema":"pipeline.native-goldfish-host-return.v1","dispatchId":"${b.dispatchId}","candidateCommit":"${b.candidateCommit}","outcome":"succeeded","report":"<the report below as one string>","changedPaths":["<sorted repository-relative paths you changed, each in the write scope>"],"followUps":["<optional, omit this key when there is none: one entry per non-green check that is red at the base too or pinned by a file outside the write scope>"]}
+ \`\`\`
+ 
+-\`outcome\` is \`succeeded\` only when every targeted check below is green. At the budget checkpoint, at a stop condition, or whenever a targeted check is not green, the final message is still this same JSON object with \`outcome\` set to \`checkpoint\`: the \`report\` string carries the condensed report plus a continuation card (done, remaining, next step), and \`changedPaths\` lists the files you have changed so far, so the host keeps the reservation live and the work can be resumed (a checkpoint commits nothing). Never invent another \`outcome\` word. When no file at all has been changed (a stop condition met before any edit), it is still this same JSON object with \`outcome\` \`checkpoint\` and \`changedPaths\` \`[]\`; a plain-text stop report is never read by the host. \`changedPaths\` is sorted, has no duplicates, and lists only paths from the write scope. The \`report\` string holds the condensed report of the final-report section of \`templates/prompts/goldfish-task.md\` (committed: ${reportCommittedClause(pkg.runner)}; verified green with commands and counts; remains undone; recovery needs). It contains no absolute local path, no home directory, no account or session identifier.${testFirstEvidenceParagraph(pkg)}${smallestChangeParagraph(pkg)}
++\`outcome\` is \`succeeded\` when the briefed change is delivered and every targeted check below is green, or when every targeted check that is not green is either (a) red on the briefed base commit too, with the failing case ids of the base run quoted in the report, or (b) red only because a file outside the write scope pins the old behaviour, naming that file and line; each such check is one \`followUps\` entry (optional, only on \`succeeded\`: at most 10 strings of at most 500 bytes each, no private absolute path), and the host commits that result like any success. \`checkpoint\` stays for the budget checkpoint, a stop condition before the change is delivered, and a targeted check the change itself turned red; the final message is then still this same JSON object with \`outcome\` set to \`checkpoint\` and without \`followUps\` (the host refuses that key there): the \`report\` string carries the condensed report plus a continuation card (done, remaining, next step), and \`changedPaths\` lists the files you have changed so far, so the host keeps the reservation live and the work can be resumed (a checkpoint commits nothing). Never invent another \`outcome\` word. When no file at all has been changed (a stop condition met before any edit), it is still this same JSON object with \`outcome\` \`checkpoint\` and \`changedPaths\` \`[]\`; a plain-text stop report is never read by the host. \`changedPaths\` is sorted, has no duplicates, and lists only paths from the write scope. The \`report\` string holds the condensed report of the final-report section of \`templates/prompts/goldfish-task.md\` (committed: ${reportCommittedClause(pkg.runner)}; verified green with commands and counts; remains undone; recovery needs). It contains no absolute local path, no home directory, no account or session identifier.${testFirstEvidenceParagraph(pkg)}${smallestChangeParagraph(pkg)}
+ 
+ ## Briefing ${b.dispatchId}: ${pkg.title}
+ 
+diff --git a/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs b/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs
+index a29001f6f6fefa5d7255cd139a66b34051faa6fa..26158ee917b49777ead79406c625fcb615730c95 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs
+@@ -24,6 +24,16 @@ function replayOfCommittedStop(path, result) {
+   } catch { return false; }
+ }
+ 
++/**
++ * C71 O2: the follow-ups of a committed return (at most 10 non-blank strings of at most 500 characters, white space collapsed as the committed record's log notes are), or []. The key is
++ * additive: it is written only when the list is not empty, and a record without it reads as none.
++ */
++export const FOLLOW_UPS_MAX = 10, FOLLOW_UP_MAX_CHARS = 500;
++export function cleanFollowUps(list) {
++  if (!Array.isArray(list)) return [];
++  return list.filter((entry) => typeof entry === "string").map((entry) => entry.replace(/[\s\0]+/gu, " ").trim()).filter((entry) => entry !== "").slice(0, FOLLOW_UPS_MAX).map((entry) => entry.slice(0, FOLLOW_UP_MAX_CHARS));
++}
++
+ /** Never throws: a record that cannot be written leaves the waiter on its timeout, and the stop itself is not affected. */
+ export function writeNativeGoldfishStopOutcome({ commonDir, dispatchId, result, message, now = () => new Date() } = {}) {
+   try {
+@@ -31,7 +41,9 @@ export function writeNativeGoldfishStopOutcome({ commonDir, dispatchId, result,
+     const path = pathOf(commonDir, dispatchId), temporary = `${path}.tmp`;
+     if (replayOfCommittedStop(path, result)) return true;
+     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
++    const followUps = result?.status === "authored-commit-recorded" ? cleanFollowUps(result.followUps) : [];
+     writeFileSync(temporary, `${JSON.stringify({ schema: SCHEMA, dispatchId, status: result?.status ?? null, code: result?.code ?? null, commit: typeof result?.commit === "string" ? result.commit : null,
++      ...(followUps.length > 0 ? { followUps } : {}),
+       integration: result?.integration?.status ?? null,
+       // C29 K-38 (Glossover): a refused integration named no code, so the waiter could not say why or whether a step was needed.
+       integrationCode: typeof result?.integration?.code === "string" ? result.integration.code.slice(0, 120) : null,
+diff --git a/plugins/pipeline-core/lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs b/plugins/pipeline-core/lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs
+index ff2e297669b5c57abb09502e2c3bacd56e857eb3..da7e93579fff46e895b274af483b2be17de664f9 100644
+--- a/plugins/pipeline-core/lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs
++++ b/plugins/pipeline-core/lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs
+@@ -618,7 +618,8 @@ test("(xiv) D31, C29 K-36: no stop is a plain-text report; a stop before any edi
+   assert.doesNotMatch(paragraph, /otherwise stop and return a plain-text stop report instead of the JSON/u);
+   assert.doesNotMatch(paragraph, /plain-text stop report is the one legal form/u, "Glossover K-36: the host never read that form; it failed NGHR-FINAL-JSON");
+   assert.match(paragraph, /no file at all has been changed[^.]*`checkpoint` and `changedPaths` `\[\]`/u);
+-  const noChange = exampleWith(text, { outcome: "checkpoint", report: "Stopped on a stop condition before any edit. CONTINUATION CARD -- done: recon; remaining: all; next step: coordinator decides.", changedPaths: [] });
++  // C71 O2 re-pin: the example now shows the optional `followUps` key, and a checkpoint is refused with it (follow-ups-not-on-success), so a checkpoint built from the example drops it, as the paragraph says.
++  const noChange = exampleWith(text, { outcome: "checkpoint", report: "Stopped on a stop condition before any edit. CONTINUATION CARD -- done: recon; remaining: all; next step: coordinator decides.", changedPaths: [], followUps: undefined });
+   const stopped = validateNativeGoldfishFinal(noChange, { binding, allowCheckpoint: true });
+   assert.equal(stopped.ok, true, JSON.stringify(stopped));
+   assert.deepEqual(stopped.final.changedPaths, []);
+@@ -637,9 +638,23 @@ test("(xv) D31: the briefing's JSON example still validates with outcome succeed
+ 
+ test("(xvi) D31: a hand-built checkpoint final with changedPaths validates on the SubagentStop route only", () => {
+   const { binding, text } = renderedReturnContract();
+-  const final = exampleWith(text, { outcome: "checkpoint", report: "done: a; remaining: b; next step: c", changedPaths: ["src/a.mjs"] });
++  // C71 O2 re-pin: same reason as (xiv): the checkpoint is built from the example without its optional `followUps` key.
++  const final = exampleWith(text, { outcome: "checkpoint", report: "done: a; remaining: b; next step: c", changedPaths: ["src/a.mjs"], followUps: undefined });
+   const checked = validateNativeGoldfishFinal(final, { binding, allowCheckpoint: true });
+   assert.equal(checked.ok, true, checked.code);
+   assert.equal(checked.final.outcome, "checkpoint");
+   assert.equal(validateNativeGoldfishFinal(final, { binding }).ok, false);
+ });
++
++test("(xvii) C71 O2: the paragraph lets a delivered task succeed with followUps on the SubagentStop route, and a checkpoint that keeps the key is refused as the paragraph says", () => {
++  const { binding, text, paragraph } = renderedReturnContract();
++  assert.match(paragraph, /every targeted check that is not green is either \(a\) red on the briefed base commit too[^.]*or \(b\) red only because a file outside the write scope pins the old behaviour/u);
++  assert.match(paragraph, /and without `followUps`/u);
++  const delivered = validateNativeGoldfishFinal(exampleWith(text, { report: "delivered; one check is red at the base too", changedPaths: ["src/a.mjs"], followUps: ["check X: red at the base, case ids a, b"] }), { binding, allowCheckpoint: true });
++  assert.equal(delivered.ok, true, JSON.stringify(delivered));
++  assert.equal(delivered.final.outcome, "succeeded");
++  assert.deepEqual(delivered.final.followUps, ["check X: red at the base, case ids a, b"]);
++  const kept = validateNativeGoldfishFinal(exampleWith(text, { outcome: "checkpoint", report: "done: a; remaining: b; next step: c", changedPaths: ["src/a.mjs"] }), { binding, allowCheckpoint: true });
++  assert.equal(kept.ok, false);
++  assert.equal(kept.detail?.condition, "follow-ups-not-on-success");
++});
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index c3328fbcfd373198ab89603f317704226d145827..6cccba4ed5c0531c70e5bda6e5e8cae11e6f8f35 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -4225,3 +4225,70 @@ test("C67 TC2: a generated path that overlaps the write scope or a protected pat
+   assert.throws(() => generateDispatchBinding({ ...options, generatedPaths: ["plugins/x/"] }, depsOf(fx)), { code: "DBG-GENERATED-PATH-OVERLAP" });
+   assert.equal(generateDispatchBinding({ ...options, generatedPaths: ["dist/"] }, depsOf(fx)).binding.generatedPaths[0], "dist/");
+ });
++
++// C71 O2 (AC-264 binding): the generated return contract says what the template and the validator already say (C71 O): a delivered task whose only non-green checks are red at the
++// base as well, or red only because a file outside the write scope pins the old behaviour, is `succeeded` with `followUps`. It was `checkpoint` here, which cost a manual recover each time.
++async function generatedReturnParagraph(over = {}) {
++  const { runDispatchBriefing } = await lib();
++  const { fx, argv } = packageFixture(over);
++  const result = runDispatchBriefing(argv, depsOf(fx));
++  assert.equal(result.ok, true, JSON.stringify(result));
++  const paragraph = result.text.split("\n").find((line) => line.startsWith("`outcome` is `succeeded`")) ?? "";
++  assert.notEqual(paragraph, "", "the return paragraph is one line that starts with the outcome rule");
++  return { text: result.text, paragraph };
++}
++
++test("C71 O2: the generated return paragraph lets a delivered task succeed with followUps and no longer says a check that is not green means checkpoint", async () => {
++  const { paragraph } = await generatedReturnParagraph();
++  assert.doesNotMatch(paragraph, /whenever a targeted check is not green/u);
++  assert.doesNotMatch(paragraph, /only when every targeted check below is green\./u, "the rule has the two further admitted cases");
++  assert.match(paragraph, /`followUps`/u);
++  assert.match(paragraph, /every targeted check that is not green is either/u);
++  assert.match(paragraph, /red on the briefed base commit too[^.]*failing case ids/u);
++  assert.match(paragraph, /file outside the write scope pins the old behaviou?r[^.]*naming that file and line/u);
++  assert.match(paragraph, /one `followUps` entry/u);
++});
++
++test("C71 O2: the generated return paragraph keeps checkpoint for the budget checkpoint, a stop before delivery and a check the change itself turned red, and bounds followUps", async () => {
++  const { paragraph } = await generatedReturnParagraph();
++  assert.match(paragraph, /`checkpoint` (?:stays|is kept) for[^.]*the budget checkpoint/u);
++  assert.match(paragraph, /a stop condition before the change is delivered/u);
++  assert.match(paragraph, /a targeted check the change itself turned red/u);
++  assert.match(paragraph, /at most 10 strings of at most 500 bytes/u);
++  assert.match(paragraph, /no private absolute path/u);
++  assert.match(paragraph, /`followUps` is only valid on `succeeded`|only on `succeeded`/u);
++  // the earlier pins on this paragraph still hold: the checkpoint card, the empty-change checkpoint and the closed outcome words
++  assert.match(paragraph, /done, remaining, next step/u);
++  assert.match(paragraph, /Never invent another `outcome` word/u);
++  assert.match(paragraph, /no file at all has been changed[^.]*`checkpoint` and `changedPaths` `\[\]`/u);
++});
++
++test("C71 O2: the example JSON shows followUps as optional, and the example still validates as a succeeded return with and without that entry", async () => {
++  const { text } = await generatedReturnParagraph();
++  const { validateNativeGoldfishFinal } = await import("../lib/native-goldfish-host-return.mjs");
++  const parsed = parseNativeGoldfishBriefing(text);
++  assert.equal(parsed.ok, true, parsed.code);
++  const example = JSON.parse(/```json\n(.*)\n```/u.exec(text)[1]);
++  assert.ok(Object.hasOwn(example, "followUps"), "the example names the key");
++  assert.ok(Array.isArray(example.followUps) && example.followUps.length === 1 && /optional/u.test(example.followUps[0]), "the placeholder says the key is optional");
++  const withEntry = validateNativeGoldfishFinal(JSON.stringify({ ...example, report: "report", changedPaths: [parsed.binding.allowedPaths[0]] }), { binding: parsed.binding });
++  assert.equal(withEntry.ok, true, JSON.stringify(withEntry));
++  assert.equal(withEntry.final.outcome, "succeeded");
++  const { followUps: _omitted, ...without } = example;
++  const withoutEntry = validateNativeGoldfishFinal(JSON.stringify({ ...without, report: "report", changedPaths: [parsed.binding.allowedPaths[0]] }), { binding: parsed.binding });
++  assert.equal(withoutEntry.ok, true, JSON.stringify(withoutEntry));
++  assert.equal(Object.hasOwn(withoutEntry.final, "followUps"), false);
++});
++
++test("C71 O2: every runner's generated briefing carries the same follow-up rule (one paragraph, no runner variant of the outcome rule)", async () => {
++  const { renderGoldfishBriefing } = await buildLib();
++  const binding = { dispatchId: "O2-RETURN", candidateCommit: "a".repeat(40), allowedPaths: ["src/a.mjs"] };
++  const generated = { binding, block: "BLOCK", skeleton: "### 2. Context files\n\n{{CONTEXT_FILES}}\n### 6. Dispatch metadata\n\n- Meta.\n" };
++  const calibration = { path: "project/pipeline.json", project: "p", handover: "docs/state.md", verify: null };
++  for (const runner of ["claude", "codex", "antigravity"]) {
++    const pkg = { title: "T", goal: "G", context: ["`x` — y."], ac: "AC-1", check: "src/a.mjs", targeted: ["`node --test src/a.mjs`"], runner };
++    const paragraph = renderGoldfishBriefing(pkg, generated, calibration).text.split("\n").find((line) => line.startsWith("`outcome` is `succeeded`")) ?? "";
++    assert.match(paragraph, /every targeted check that is not green is either/u, runner);
++    assert.match(paragraph, /`followUps`/u, runner);
++  }
++});
+diff --git a/plugins/pipeline-core/scripts/wait-host-commit.mjs b/plugins/pipeline-core/scripts/wait-host-commit.mjs
+index fa23898bcb83117ec69f1443a2e90fbb4fa915bc..fe6b387fd3fdfc9f00c532eeea9421ccb60b634e 100644
+--- a/plugins/pipeline-core/scripts/wait-host-commit.mjs
++++ b/plugins/pipeline-core/scripts/wait-host-commit.mjs
+@@ -12,7 +12,7 @@
+  *
+  * Status: `committed`, `checkpoint` (a budget checkpoint, nothing committed), `stop-failed` (the stop ended without a commit; it carries `code`, and `extraPaths` / `missingPaths` when the stop's
+  * failure diagnostic of this attempt names them), `still-waiting`, `stalled`, `refused`. A `committed` answer carries `followUps` (C71 O) when the return named items outside the write scope: they are read from the
+- * committed dispatch record's `host-follow-up` log entries; brief them separately, nothing needs a recovery.
++ * committed dispatch record's `host-follow-up` log entries; brief them separately, nothing needs a recovery. C71 O2: the stop outcome carries the same list, which is read first.
+  * `stalled` (C66 WP-4, the one runner-neutral wait): the window ended and the ledger of a session knows this dispatch as launched and not finished, and neither its agent's heartbeat (the budget counter),
+  * its launch, nor --after is newer than the fan-out ledger's stale threshold (DEFAULT_STALE_AFTER_MINUTES). No writer binds an agent counter to a launch today, so the basis is in practice the launch:
+  * the answer names its `basis` and says so. It is a NOTICE with `repair` for the runner (inspect the child, message it, stop it and
+@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { runningGoldfishDispatches } from "../lib/running-goldfish-scope.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+-import { readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
++import { cleanFollowUps, readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+ import { readNativeGoldfishStopFailure } from "../lib/native-goldfish-host-finalizer.mjs";
+ import { DEFAULT_STALE_AFTER_MINUTES, FANOUT_EVENT_SCHEMA } from "../lib/fanout-ledger.mjs";
+ 
+@@ -82,7 +82,9 @@ function recordedFollowUps(root, dispatch) {
+ function fromOutcome(outcome, waitedSeconds, root, difference = null) {
+   const common = { schema: RESULT_SCHEMA, dispatch: outcome.dispatchId, code: outcome.code, waitedSeconds };
+   if (outcome.status === "authored-commit-recorded") {
+-    const followUps = recordedFollowUps(root, outcome.dispatchId);
++    // C71 O2: the stop outcome carries the committed return's list itself; a record written before that (or one that carries none) falls back to the dispatch record.
++    const fromStop = cleanFollowUps(outcome.followUps);
++    const followUps = fromStop.length > 0 ? fromStop : recordedFollowUps(root, outcome.dispatchId);
+     const followUpNote = followUps.length === 0 ? "" : ` The task reported ${followUps.length} follow-up${followUps.length === 1 ? "" : "s"} outside its write scope (followUps): brief ${followUps.length === 1 ? "it" : "them"} separately; nothing needs a recovery.`;
+     // C29 K-38 (Glossover): a refused Main integration names its code and reason, and what it means. The host commit is in; the commit
+     // evidence (D40) counts the slice as integrated for its dependents when the commit's Dispatch trailer names the slice id. Nothing is re-run.
+diff --git a/plugins/pipeline-core/scripts/wait-host-commit.test.mjs b/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
+index 20e30341ca0d0ece15a5ff01e15db112844153bd..a5c079ce2ba2816f23d6287174cfb4b4208025b3 100644
+--- a/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
++++ b/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
+@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { test } from "node:test";
+ import { fileURLToPath } from "node:url";
+-import { hostCommitWaitCommand, writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
++import { hostCommitWaitCommand, readNativeGoldfishStopOutcome, writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+ import { appendEvent, DEFAULT_STALE_AFTER_MINUTES } from "../lib/fanout-ledger.mjs";
+ import { waitForHostCommit } from "./wait-host-commit.mjs";
+ 
+@@ -58,6 +58,55 @@ test("C71 O: a committed stop without follow-ups, without a readable record, or
+   }
+ });
+ 
++// C71 O2 (AC-264 binding): the stop outcome carries the follow-ups of the committed return itself, so the wait answers them without the dispatch record, and the hook line names their count.
++const withFollowUps = (followUps) => ({ ...COMMITTED, followUps });
++const writeWith = (commonDir, result) => writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result, message: "ok", now: at("2026-11-10T08:00:30.000Z") });
++const waitFix = (commonDir, root = "unused") => waitForHostCommit({ root, dispatch: "fix-1", after: AFTER }, { commonDir, ...clock() });
++test("C71 O2: the stop outcome records the committed return's followUps and the wait answers them from the outcome alone", () => inside((commonDir) => {
++  writeWith(commonDir, withFollowUps(["src/a.mjs:3 pins the old text", "check X is red at the base too: case ids a, b"]));
++  assert.deepEqual(readNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", after: AFTER }).followUps, ["src/a.mjs:3 pins the old text", "check X is red at the base too: case ids a, b"]);
++  const { exitCode, result } = waitFix(commonDir);
++  assert.equal(exitCode, 0);
++  assert.equal(result.status, "committed");
++  assert.deepEqual(result.followUps, ["src/a.mjs:3 pins the old text", "check X is red at the base too: case ids a, b"]);
++  assert.match(result.message, /2 follow-ups/u);
++  assert.match(result.message, /brief/u);
++}));
++test("C71 O2: the stored list is bounded and cleaned (10 entries, 500 characters, strings only, blank dropped), and a missing, empty or malformed list reads as none", () => inside((commonDir) => {
++  writeWith(commonDir, withFollowUps(["  kept  ", "", "   ", 7, null, ...Array.from({ length: 12 }, (_, index) => `item ${index}`), "x".repeat(600)]));
++  const stored = readNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", after: AFTER }).followUps;
++  assert.equal(stored.length, 10);
++  assert.equal(stored[0], "kept");
++  assert.ok(stored.every((entry) => typeof entry === "string" && entry !== "" && entry.length <= 500));
++  assert.equal(waitFix(commonDir).result.followUps.length, 10);
++  for (const [label, followUps] of [["absent", undefined], ["empty", []], ["not a list", "text"], ["only blanks", ["", "  "]]]) {
++    writeWith(commonDir, withFollowUps(followUps));
++    const outcome = readNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", after: AFTER });
++    assert.equal(Object.hasOwn(outcome, "followUps"), false, `${label}: the stored record keeps its earlier shape`);
++    const { result } = waitFix(commonDir);
++    assert.equal(Object.hasOwn(result, "followUps"), false, label);
++    assert.doesNotMatch(result.message, /follow-up/u, label);
++  }
++}));
++test("C71 O2: a record written before this change (no followUps key) still answers from the dispatch record, and the outcome's list wins when both carry one", () => withRecord([
++  { phase: "host-follow-up", toolUseCount: 1, note: "recorded item" },
++], (commonDir, root) => {
++  committedAt(commonDir);
++  assert.deepEqual(waitFix(commonDir, root).result.followUps, ["recorded item"]);
++  writeWith(commonDir, withFollowUps(["outcome item"]));
++  assert.deepEqual(waitFix(commonDir, root).result.followUps, ["outcome item"], "the outcome is read first and the two lists are not merged");
++}));
++test("C71 O2: the SubagentStop line names the follow-up count when the committed result carries any, and is byte-identical without", async () => {
++  const { nativeGoldfishHookMessage } = await import("../hooks/native-goldfish-host.mjs");
++  const base = { status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED", commit: "a".repeat(40), record: { target: "evidence/dispatch-record-fix-1.json" } };
++  const plain = nativeGoldfishHookMessage(base);
++  assert.doesNotMatch(plain, /follow-up/u);
++  assert.equal(nativeGoldfishHookMessage({ ...base, followUps: [] }), plain, "an empty list says nothing");
++  assert.match(nativeGoldfishHookMessage({ ...base, followUps: ["one"] }), /1 follow-up\b/u);
++  assert.match(nativeGoldfishHookMessage({ ...base, followUps: ["one", "two", "three"] }), /3 follow-ups/u);
++  assert.ok(nativeGoldfishHookMessage({ ...base, followUps: ["one"] }).startsWith(plain), "the sentence is appended, the earlier text is unchanged");
++});
++
+ // Candidate 33 (T28, case (i) of the background-Goldfish pin): a replayed SubagentStop finds the pending state consumed and the receipt present; it must not
+ // replace the record of the stop that committed, or the waiter answers stop-failed for a delivery that is committed.
+ test("T28: a replayed stop that finds no pending state or an existing receipt leaves the committed outcome in place", () => inside((commonDir) => {

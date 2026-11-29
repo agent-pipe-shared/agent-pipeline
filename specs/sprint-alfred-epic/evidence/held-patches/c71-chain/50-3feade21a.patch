@@ -1,0 +1,12 @@
+diff --git a/architecture/map/pipeline-core-hooks.md b/architecture/map/pipeline-core-hooks.md
+index 94727949e850ecea0b1195ceaa851f92a0d89a3d..373c9bd529335739c951349b4188eeca00f2c8ea 100644
+--- a/architecture/map/pipeline-core-hooks.md
++++ b/architecture/map/pipeline-core-hooks.md
+@@ -14,6 +14,7 @@ publicContracts:
+   - plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+   - plugins/pipeline-core/hooks/guard-lifecycle-ready.mjs
+   - plugins/pipeline-core/hooks/native-goldfish-host.mjs
++  - plugins/pipeline-core/hooks/pretool-guard-table.mjs
+ allowedDependencies:
+   - pipeline-core-lib
+   - pipeline-core-guard

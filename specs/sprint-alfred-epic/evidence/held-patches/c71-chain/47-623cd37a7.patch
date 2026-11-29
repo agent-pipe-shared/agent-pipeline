@@ -1,0 +1,93 @@
+diff --git a/architecture/map/pipeline-core-lib.md b/architecture/map/pipeline-core-lib.md
+index fe0ad9d78fb9e0135454c7121905d28a7593c6dd..41f318685f5c8276471c26b67378b5b8adf108c6 100644
+--- a/architecture/map/pipeline-core-lib.md
++++ b/architecture/map/pipeline-core-lib.md
+@@ -112,6 +112,7 @@ publicContracts:
+   - plugins/pipeline-core/lib/guard-devplan-policy.mjs
+   - plugins/pipeline-core/lib/critic-route-v3.mjs
+   - plugins/pipeline-core/lib/verdict-receipt-record.mjs
++  - plugins/pipeline-core/lib/adapter-guard-evaluate.mjs
+ allowedDependencies: []
+ authorityEffects:
+   - read-write-workspace
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index 8d2b0539a0520b19c2b1469da674eca1b529c73f..a156f231b5dd02894499c07c3ebea1749a5b89c5 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -220,6 +220,7 @@
+       "status": "shipped",
+       "surfaceIds": [
+         "verify-phase:harness/scripts/verify.mjs:accepted-candidate-follow-up-tests",
++        "verify-phase:harness/scripts/verify.mjs:adapter-guard-evaluate-tests",
+         "verify-phase:harness/scripts/verify.mjs:administrative-commit-policy-tests",
+         "verify-phase:harness/scripts/verify.mjs:advisor-capability-preflight-tests",
+         "verify-phase:harness/scripts/verify.mjs:advisor-consult-v3-tests",
+@@ -557,6 +558,7 @@
+         "verify-phase:harness/scripts/verify.mjs:guard-dispatch-native-worker-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-dispatch-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-el01-tripwire-tests",
++        "verify-phase:harness/scripts/verify.mjs:guard-evaluate-equality-launch-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-evaluate-equality-s2b-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-evaluate-equality-s4-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-evaluate-equality-s5-tests",
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index 8268bfc5354ac61520715aab7dd490f3fefd80a6..3de97e6931127807e97c0984d8bba820a37c01d9 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -2514,6 +2514,12 @@
+       "invariantPinned": "The nine extracted PreToolUse guards (testpath, devplan, consent-lock, el01-tripwire, gate-strength, worktree-isolation, git, push, dispatch) decide whether they were started as a hook with import.meta.main and never exit 0 without judging: a symlink under another name and an argv[1] that names no file give the verdict of the guard's own path, the stand-down is spelling-independent, and a launch nothing can tell is refused GUARD-LAUNCH-UNDETERMINED (ADR-0127 Decision 2, C71 R3a)",
+       "nonOverlapNote": "Launch-spelling equality only; each guard's rules are pinned by its own suite and the evaluator equality suites"
+     },
++    {
++      "name": "adapter-guard-evaluate-tests",
++      "file": "plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs",
++      "invariantPinned": "The Codex and Antigravity PreToolUse adapters run each allow-listed guard in-process with the same verdict, stdout and stderr as the spawned child under both adapters' environments; a guard outside the allow-list or without an evaluator is spawned unchanged, process.env is never mutated, and a throw or an overrun budget is a failed child the adapters deny (ADR-0127 Decision 2, C71-AA)",
++      "nonOverlapNote": "Adapter in-process route only; the adapters' aggregation, memo and override flow stay pinned by codex-pretool-guard and antigravity-pretool-guard tests"
++    },
+     {
+       "name": "dispatch-briefing-route-record-tests",
+       "file": "plugins/pipeline-core/lib/dispatch-briefing-route-record.test.mjs",
+diff --git a/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs b/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs
+index 9cea6a2cc0004acf10d51f243ed9d7c5113b62bb..3c9401a6fd1d33e45366b48266be2a4e16d3e878 100644
+--- a/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs
+@@ -421,7 +421,7 @@ try {
+     };
+     installGuardMaintenanceWindow({ rootDir: root, request, anchors: [{ keyReference: "gst-e2e", publicKeySha256 }], proof, livePluginRoot });
+ 
+-    const ordinary = ask(root, join(PLUGIN_ROOT, "hooks", "guard-git.mjs"));
++    const ordinary = ask(root, join(PLUGIN_ROOT, "hooks", "codex-slicing-hint.mjs"));
+     assert.equal(ordinary.blocked, false, "ordinary plugin file should be lifted under the active window");
+     assert.match(ordinary.stderr, /guard-maintenance-window.*GS-6 lifted/u);
+ 
+@@ -680,7 +680,7 @@ try {
+     const base = mkdtempSync(join(tmpdir(), "gate-strength-text-"));
+     roots.push(base);
+     writeFileSync(join(base, "README.md"), "# unrelated, ungoverned\n");
+-    const gs6 = ask(base, join(PLUGIN_ROOT, "hooks", "guard-git.mjs"));
++    const gs6 = ask(base, join(PLUGIN_ROOT, "hooks", "codex-slicing-hint.mjs"));
+     assert.equal(gs6.blocked, true);
+     assert.match(gs6.stderr, /no in-session override/u);
+ 
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window.test.mjs b/plugins/pipeline-core/lib/guard-maintenance-window.test.mjs
+index 85605d776783e1415ebfea4dfa0998e7c6ea994d..518222f010cda78f93b0b9fe264712af2da6d19d 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window.test.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window.test.mjs
+@@ -520,7 +520,7 @@ try {
+       true,
+     );
+     assert.equal(
+-      isNeverLiftableKernelPath(join(root, "plugins", "pipeline-core", "hooks", "guard-git.mjs"), { rootDir: root }),
++      isNeverLiftableKernelPath(join(root, "plugins", "pipeline-core", "hooks", "codex-slicing-hint.mjs"), { rootDir: root }),
+       false,
+       "an ordinary plugin file must not be claimed as kernel",
+     );
+@@ -537,7 +537,7 @@ try {
+       "must be caught via the livePluginRoot anchor",
+     );
+     assert.equal(
+-      isNeverLiftableKernelPath(join(globalPluginRoot, "hooks", "guard-git.mjs"), { rootDir: root, livePluginRoot: globalPluginRoot }),
++      isNeverLiftableKernelPath(join(globalPluginRoot, "hooks", "codex-slicing-hint.mjs"), { rootDir: root, livePluginRoot: globalPluginRoot }),
+       false,
+     );
+   });

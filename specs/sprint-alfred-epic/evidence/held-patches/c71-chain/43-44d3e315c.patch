@@ -1,0 +1,28 @@
+diff --git a/architecture/map/pipeline-core-lib.md b/architecture/map/pipeline-core-lib.md
+index 88de5ac19b9455bc4601e4260e5eea8344f3c31b..fe0ad9d78fb9e0135454c7121905d28a7593c6dd 100644
+--- a/architecture/map/pipeline-core-lib.md
++++ b/architecture/map/pipeline-core-lib.md
+@@ -111,6 +111,7 @@ publicContracts:
+   - plugins/pipeline-core/lib/pipeline-state-core.mjs
+   - plugins/pipeline-core/lib/guard-devplan-policy.mjs
+   - plugins/pipeline-core/lib/critic-route-v3.mjs
++  - plugins/pipeline-core/lib/verdict-receipt-record.mjs
+ allowedDependencies: []
+ authorityEffects:
+   - read-write-workspace
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index 67a3a27a1a9e54be1e69cf4aa5c463c113ba9b78..8d2b0539a0520b19c2b1469da674eca1b529c73f 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -556,10 +556,10 @@
+         "verify-phase:harness/scripts/verify.mjs:guard-dispatch-model-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-dispatch-native-worker-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-dispatch-tests",
++        "verify-phase:harness/scripts/verify.mjs:guard-el01-tripwire-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-evaluate-equality-s2b-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-evaluate-equality-s4-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-evaluate-equality-s5-tests",
+-        "verify-phase:harness/scripts/verify.mjs:guard-el01-tripwire-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-find-or-operator-read-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-gate-strength-gmw-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-gate-strength-ledger-tests",

@@ -1,0 +1,426 @@
+diff --git a/plugins/pipeline-core/config/routing-authority.json b/plugins/pipeline-core/config/routing-authority.json
+index 0d5aac54e06ab00413ec7d02ff04d64f64e21c64..d505304c6ad3befb28e6db7f9530e0e544970cc8 100644
+--- a/plugins/pipeline-core/config/routing-authority.json
++++ b/plugins/pipeline-core/config/routing-authority.json
+@@ -94,11 +94,12 @@
+     "plugins/pipeline-core/agents/goldfish-mechanic.md": { "capability": "mechanic", "effort": "medium" },
+     "plugins/pipeline-core/agents/goldfish-implementor.md": { "capability": "implement", "effort": "medium" },
+     "plugins/pipeline-core/agents/goldfish-deep.md": { "capability": "deep", "effort": "high" },
+-    "plugins/pipeline-core/agents/critic.md": { "capability": "review", "effort": "max" },
++    "plugins/pipeline-core/agents/critic.md": { "capability": "review", "effort": "high" },
+     "plugins/pipeline-core/agents/plan-verifier.md": { "capability": "review", "effort": "high" }
+   },
+   "dispatchBoundAgents": {
+-    "plugins/pipeline-core/agents/consult-advisor.md": { "model": null, "effort": "max" }
++    "plugins/pipeline-core/agents/consult-advisor.md": { "model": null, "effort": "max" },
++    "plugins/pipeline-core/agents/critic-high-risk.md": { "model": "opus", "effort": "max" }
+   },
+   "dispatchProfiles": {
+     "light": {
+diff --git a/plugins/pipeline-core/lib/critic-route-v3.mjs b/plugins/pipeline-core/lib/critic-route-v3.mjs
+index 59730819bdd3c8eaf0143641ec45734f9621142c..74f736c315077d5df92f8c7cf990c3650e6a4f25 100644
+--- a/plugins/pipeline-core/lib/critic-route-v3.mjs
++++ b/plugins/pipeline-core/lib/critic-route-v3.mjs
+@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
+ 
+ import { validatePipelineUserV3 } from "./runner-profiles-v3.mjs";
+ import { parseYaml } from "./yaml-lite.mjs";
++import { readSignedSpecZones, zonesTouched } from "./critic-zone.mjs";
+ 
+ const DUTY_ID = "critic_high_risk";
+ 
+@@ -51,6 +52,17 @@ export function resolveV3DutyRoute({
+   return Object.freeze({ dutyId, runner, model: cell.selector.value, effort: cell.effort, state: cell.state, sourceSha256: sha256(source), candidateCommit });
+ }
+ 
++/**
++ * C71 F2 (ADR-0024 addendum 2026-11-29): the Critic duty of a reviewed range. The high-risk duty is selected ONLY by a critical zone of the SIGNED Spec that the
++ * changed paths touch, the same decision the dispatch preflight makes (lib/critic-zone.mjs); a trigger never selects it. Pure: the caller reads the project state,
++ * the candidate's bytes (`readBlob`) and the changed paths; every fault is "no zone" (`critic_normal`).
++ */
++export function criticDutyForZones({ state, readBlob, fallbackSpecPath = null, changedPaths = [] }) {
++  const signed = readSignedSpecZones({ state, readBlob, fallbackSpecPath });
++  const touched = zonesTouched(signed.zones, Array.isArray(changedPaths) ? changedPaths : []);
++  return Object.freeze({ dutyId: touched.length > 0 ? "critic_high_risk" : "critic_normal", signed, touched });
++}
++
+ /** Resolve the selected high-risk Codex Critic from the generic V3 duty source. */
+ export function resolveCriticHighRiskRoute(options = {}) {
+   const route = resolveV3DutyRoute({ ...options, dutyId: DUTY_ID, runner: "codex" });
+diff --git a/plugins/pipeline-core/lib/critic-route-v3.test.mjs b/plugins/pipeline-core/lib/critic-route-v3.test.mjs
+index 90a06c674f7749edc054016e09bfd57b2787f6f0..8ae961b029cbfaf90ce7a54e1e92f1f06c5d47c2 100644
+--- a/plugins/pipeline-core/lib/critic-route-v3.test.mjs
++++ b/plugins/pipeline-core/lib/critic-route-v3.test.mjs
+@@ -8,12 +8,15 @@ function test(name, run) {
+   completionCases.push({ id: "RC07C" + String(completionCases.length + 1).padStart(3, "0"), name, run });
+ }
+ import assert from 'node:assert/strict';
+-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
++import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
++import { createHash } from 'node:crypto';
+ 
+ import { join } from 'node:path';
+ import { execFileSync } from 'node:child_process';
+ import { loadRunnerProfilesV3Registry, validatePipelineUserV3 } from './runner-profiles-v3.mjs';
+ import { resolveV3DutyRoute, resolveCriticHighRiskRoute } from './critic-route-v3.mjs';
++import * as routeModule from './critic-route-v3.mjs';
++import { parseCriticalZones } from './critic-zone.mjs';
+ import { parseYaml } from './yaml-lite.mjs';
+ import { devNull } from 'node:os';
+ function yaml(value,indent=''){
+@@ -66,9 +69,38 @@ test('uncommitted edits cannot replace exact selected committed route authority'
+   const f=fixture(t);writeFileSync(join(f.root,'pipeline.user.yaml'),'schema: broken\n');
+   const route=resolveV3DutyRoute({rootDir:f.root,dutyId:'readiness',runner:'claude',candidateCommit:f.candidateCommit});assert.equal(route.model,f.registry.duties.readiness.claude.selector.value);
+ });
++// C71 F2 (ADR-0024 addendum 2026-11-29; AC-264): the Critic duty follows the SAME zone decision as the dispatch preflight, never the trigger.
++const specText='# Spec\n\n## Critical zones\n\n- `plugins/pipeline-core/hooks/**` — the guard hooks decide every admission\n\n## Other\n';
++function signedState(text=specText,path='specs/x/spec.md'){return {planApproved:true,planApproval:{designApprovalBinding:{sources:{spec:{path,sha256:createHash('sha256').update(text).digest('hex')}}}}};}
++const blobOf=(text=specText)=>()=>Buffer.from(text);
++test('C71-F2 the duty is the high-risk Critic only for a signed zone that the reviewed paths touch',()=>{
++  assert.equal(typeof routeModule.criticDutyForZones,'function');
++  const hit=routeModule.criticDutyForZones({state:signedState(),readBlob:blobOf(),changedPaths:['plugins/pipeline-core/hooks/guard-x.mjs','docs/a.md']});
++  assert.equal(hit.dutyId,'critic_high_risk');assert.deepEqual(hit.touched.map(zone=>zone.glob),['plugins/pipeline-core/hooks/**']);
++  const miss=routeModule.criticDutyForZones({state:signedState(),readBlob:blobOf(),changedPaths:['docs/a.md']});
++  assert.equal(miss.dutyId,'critic_normal');assert.equal(miss.signed.status,'declared');
++});
++test('C71-F2 no approval, a drifted Spec, no declared zone or an unreadable diff resolve to the normal Critic duty',()=>{
++  assert.equal(typeof routeModule.criticDutyForZones,'function');
++  const paths=['plugins/pipeline-core/hooks/guard-x.mjs'];
++  assert.equal(routeModule.criticDutyForZones({state:null,readBlob:blobOf(),changedPaths:paths}).dutyId,'critic_normal');
++  assert.equal(routeModule.criticDutyForZones({state:{...signedState(),planApproved:false},readBlob:blobOf(),changedPaths:paths}).dutyId,'critic_normal');
++  const drift=routeModule.criticDutyForZones({state:signedState(),readBlob:blobOf(`${specText}\n- \`**\` — everything\n`),changedPaths:paths});
++  assert.equal(drift.dutyId,'critic_normal');assert.equal(drift.signed.status,'drift');
++  assert.equal(routeModule.criticDutyForZones({state:signedState('# Spec\n'),readBlob:blobOf('# Spec\n'),changedPaths:paths}).dutyId,'critic_normal');
++  assert.equal(routeModule.criticDutyForZones({state:signedState(),readBlob:()=>{throw new Error('unreadable');},changedPaths:paths}).dutyId,'critic_normal');
++  assert.equal(routeModule.criticDutyForZones({state:signedState(),readBlob:blobOf(),changedPaths:null}).dutyId,'critic_normal');
++});
++test('C71-F2 templates/spec.md documents the optional Critical zones section and declares no zone itself',()=>{
++  const template=readFileSync(new URL('../../../templates/spec.md',import.meta.url),'utf8');
++  assert.match(template,/^## Critical zones$/mu);assert.match(template,/Only a zone declared here[^\n]*selects the high-risk Critic/u);
++  const own=parseCriticalZones(template);assert.deepEqual(own,{zones:[],invalid:[]});
++  const example=/<!-- OPTIONAL[\s\S]*?\n(- `[^\n]+)\n-->/u.exec(template);assert.notEqual(example,null,'the section carries an example bullet');
++  const declared=parseCriticalZones(`## Critical zones\n\n${example[1]}\n`);assert.equal(declared.zones.length,1);assert.deepEqual(declared.invalid,[]);
++});
+ 
+ // Each original sibling callback is registered individually; no envelope case.
+-if (completionCases.length !== 6) throw new Error("Required completion declared case count drift");
++if (completionCases.length !== 9) throw new Error("Required completion declared case count drift");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/lib/dispatch-policy.mjs b/plugins/pipeline-core/lib/dispatch-policy.mjs
+index 2eb59e986d1bc413dfd05e68f8efc945332f4185..f466f38a47f9af55a2626d2a910716335eaed67c 100644
+--- a/plugins/pipeline-core/lib/dispatch-policy.mjs
++++ b/plugins/pipeline-core/lib/dispatch-policy.mjs
+@@ -38,6 +38,7 @@ const PIPELINE_AGENT_TYPES = new Set([
+   "browser-verifier",
+   "consult-advisor",
+   "critic",
++  "critic-high-risk",
+   "goldfish-deep",
+   "goldfish-implementor",
+   "goldfish-mechanic",
+@@ -48,12 +49,14 @@ const PIPELINE_AGENT_TYPES = new Set([
+ // restated here -- it is read from the agent definition (readAgentMaxTurns), the one source.
+ const BUDGETED_ROLES = Object.freeze([
+   "critic",
++  "critic-high-risk",
+   "goldfish-deep",
+   "goldfish-implementor",
+   "goldfish-mechanic",
+ ]);
+ const DEFAULT_DISPATCH_BASE_CALL_CAP = Object.freeze({
+   critic: 30,
++  "critic-high-risk": 30,
+   "goldfish-deep": 160,
+   "goldfish-implementor": 80,
+   "goldfish-mechanic": 40,
+diff --git a/plugins/pipeline-core/lib/dispatch-policy.test.mjs b/plugins/pipeline-core/lib/dispatch-policy.test.mjs
+index cd07d1d31726b9a6b52d03fb851f25bc87d01c63..f20bda54b5c77384b1e437bf759fcfdf612f7f1b 100644
+--- a/plugins/pipeline-core/lib/dispatch-policy.test.mjs
++++ b/plugins/pipeline-core/lib/dispatch-policy.test.mjs
+@@ -937,7 +937,35 @@ check("BV5 browser-verifier is a shipped role with a duty route on Claude and An
+   assert.equal(evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:browser-verifier", model: "sonnet", routeSource }).ok, true);
+ });
+ 
+-assert.equal(cases.length, 51,"the complete dispatch-policy corpus must be registered before execution begins");
++// C71 F2 (ADR-0024 addendum 2026-11-29, AC-264): the high-risk Critic is its own agent type, registered wherever the normal Critic is, with the same budget contract and review rules.
++check("C71F2-DP1 pipeline-core:critic-high-risk is a shipped, budgeted Critic role with the Critic's contamination rules", async () => {
++  const { isShippedPipelineAgentType } = await import("./dispatch-policy.mjs");
++  for (const type of ["critic-high-risk", "pipeline-core:critic-high-risk"]) assert.equal(isShippedPipelineAgentType(type), true, type);
++  for (const lookalike of ["critic-high", "critic-highrisk", "pipeline-core:critic-high-risk-2", "Critic-High-Risk"]) assert.equal(isShippedPipelineAgentType(lookalike), false, lookalike);
++  assert.notEqual(dispatchBudgetLineForRole("critic-high-risk"), null);
++  assert.equal(dispatchBudgetLineForRole("critic-high-risk"), dispatchBudgetLineForRole("critic"), "the same base cap as the normal Critic");
++  const binding = dispatchBudgetBinding({ subagentType: "pipeline-core:critic-high-risk", prompt: dispatchBudgetLineForRole("critic-high-risk"), pluginRoot: CRITIC_BUDGET_PLUGIN_ROOT });
++  assert.equal(binding.code, "DBB-PREPARED", JSON.stringify(binding));
++  assert.equal(binding.baseCalls, 30);
++  assert.equal(binding.maxTurns, readAgentMaxTurns("critic-high-risk", CRITIC_BUDGET_PLUGIN_ROOT), "maxTurns read from agents/critic-high-risk.md");
++  const found = dispatchFindings({ subagentType: "pipeline-core:critic-high-risk", prompt: "Claims to verify: the form saves.\n" });
++  assert.equal(found.role, "critic");
++  const codes = found.findings.map((finding) => finding.code);
++  assert.ok(codes.includes("DISPATCH-CONTAMINATION-CLAIMS-LIST"), codes.join(","));
++  assert.equal(codes.includes("DISPATCH-ROLE-UNKNOWN"), false);
++});
++
++check("C71F2-DP2 the routing authority registers the high-risk Critic agent as dispatch-bound Opus at max and the normal Critic assignment at the route cell's effort", () => {
++  const authority = JSON.parse(readFileSync(join(CRITIC_BUDGET_PLUGIN_ROOT, "config", "routing-authority.json"), "utf8"));
++  assert.deepEqual(authority.dispatchBoundAgents["plugins/pipeline-core/agents/critic-high-risk.md"], { model: "opus", effort: "max" });
++  assert.equal(authority.agentAssignments["plugins/pipeline-core/agents/critic-high-risk.md"], undefined, "an Opus pin is not a capability projection (the review capability projects to sonnet)");
++  assert.deepEqual(authority.agentAssignments["plugins/pipeline-core/agents/critic.md"], { capability: "review", effort: "high" }, "the normal Critic runs at the effort of its critic_normal cell");
++  const definition = readFileSync(join(CRITIC_BUDGET_PLUGIN_ROOT, "agents", "critic-high-risk.md"), "utf8").split(/\r?\n---/u)[0];
++  assert.match(definition, /^model: opus$/mu);
++  assert.match(definition, /^effort: max$/mu);
++});
++
++assert.equal(cases.length, 53,"the complete dispatch-policy corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/lib/model-role-route-source.mjs b/plugins/pipeline-core/lib/model-role-route-source.mjs
+index 0ef6acb22f1b22b5a52f5681540356f89f08f99e..1225160f461e5d3aabc003aa7055e9a0b87d02dd 100644
+--- a/plugins/pipeline-core/lib/model-role-route-source.mjs
++++ b/plugins/pipeline-core/lib/model-role-route-source.mjs
+@@ -25,7 +25,7 @@ const DUTY_ROLES = Object.freeze({
+   mechanic: ["efficient", "efficient", "efficient"],
+   deep: ["worker", "frontier", "worker"],
+   test_author: ["frontier", "frontier", "worker"],
+-  critic_normal: ["frontier", "frontier", "worker"],
++  critic_normal: ["worker", "frontier", "worker"],
+   critic_high_risk: ["frontier", "frontier", "frontier"],
+   readiness: ["worker", "worker", "worker"],
+   advisory: ["frontier", "frontier", "frontier"],
+diff --git a/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs b/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs
+index a462b56bae34444d13c6865cd0d3fdec93611a78..ee7a0c96e2c8296a8560be61a56e8b19acc34cea 100644
+--- a/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs
++++ b/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs
+@@ -104,7 +104,7 @@ const cases = [
+       "critic-high-risk.codex": "gpt-6-sol / max", "critic-high-risk.claude": "opus / max",
+       // G20-43 (PO 2026-11-07): the Antigravity Critic inherits the session model (no Model alias selects a model on the host).
+       "critic-high-risk.antigravity": "inherit / high",
+-      "critic-normal.codex": "gpt-6-sol / medium", "critic-normal.claude": "opus / medium",
++      "critic-normal.codex": "gpt-6-sol / medium", "critic-normal.claude": "sonnet / high",
+       "critic-normal.antigravity": "inherit / high",
+       // QG-04 restated (C23, PO tile 2026-11-09, D184): the shipped default effort of the Claude deep duty is high (was medium). A
+       // project keeps its own value; this pin is the seed a new project starts from.
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+index d396ee964521758d4970c9649a32fff512faa9bb..8b28b9544fc389b886a23952dadafc78e43646da 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+@@ -18,6 +18,9 @@ import { admittedSplitCoverageProblem, buildCriticSplit, criticSplitDigest, isDe
+ import { deriveCriticDeltaTargets, readPacketDeltaScope, writePacketDeltaScope, constrainDeltaVerdictToDiffHunks } from "../lib/critic-delta-targets.mjs";
+ import { GOVERNANCE_REVIEW_SOURCE_SCHEMA, buildGovernanceReviewAction, buildGovernanceReviewRetry, preflightGovernanceReviewActionOutput, writeGovernanceReviewAction } from "../lib/governance-review-action.mjs";
+ import { preflightCriticDispatch } from "./critic-dispatch-preflight.mjs";
++import { criticDutyForZones } from "../lib/critic-route-v3.mjs";
++import { candidateBytes, gitOrNull } from "../lib/critic-dispatch-preflight-cli-support.mjs";
++import { resolveAuthorityArtifactPath } from "../lib/project-authority-read.mjs";
+ import { addCriticReviewLineage } from "../lib/feature-package-registration.mjs";
+ import { createLocalDispatchEvidenceBinding, evaluateSignedQualityImportReviewAdmission } from "./check-critic-skip-coverage.mjs";
+ import { registerGenericCriticBatch, appendGenericCriticBatchCorrection, reserveGenericCriticBatchAdmission, readReservedGenericCriticBatchAdmission, SESSION_PACKET_BINDING_SCHEMA, canonicalJson, claimCandidatePacket, cleanupCandidatePacket, consumeCandidatePacket, inspectClaimedSessionAdmission, inspectClaimedCandidatePacket, inspectCandidatePacket, packetDigestMatches, prepareCandidatePacket, publishClaimedSessionAdmission, readConsumedCandidateReceipt, recordCandidateResult, sha256 } from "./critic-packet-preflight.mjs";
+@@ -105,12 +108,25 @@ function courseDigestsFor(preflight) {
+   };
+ }
+ 
+-function admittedRouteFor(packet, requestedRoute, trigger, preflightSha256) {
++/**
++ * C71 F2 (ADR-0024 addendum 2026-11-29): the Critic duty of this review is the SAME zone decision as the dispatch preflight (critic-dispatch-preflight.mjs
++ * `criticZoneSelection`): the high-risk duty only for a zone of the SIGNED Spec that the reviewed range touches, read from the candidate commit; a trigger never
++ * selects it. Any fault (unreadable state, Spec or diff) is "no zone": the normal duty.
++ */
++export function criticDutyForPreflight({ root, preflight }) {
++  let state = null;
++  try { state = JSON.parse(readFileSync(resolve(root, resolveAuthorityArtifactPath("state", { rootDir: root }).relPath), "utf8")); } catch { state = null; }
++  const { base, commit } = candidateFor(preflight);
++  const names = gitOrNull(root, ["diff", "--name-only", base, commit]);
++  return criticDutyForZones({ state, readBlob: (path) => candidateBytes(root, commit, path), fallbackSpecPath: preflight.dispatch?.reviewerInput?.specPath ?? null,
++    changedPaths: names === null ? [] : names.split("\n").filter((line) => line !== "") }).dutyId;
++}
++
++function admittedRouteFor(packet, requestedRoute, dutyId, preflightSha256) {
+   const binding = packet.request.sessionBinding;
+   const role = binding?.modelRole;
+   if (role === undefined) return routeFor(requestedRoute, preflightSha256);
+-  const taskRoute = trigger === "T1" || trigger === "T2"
+-    ? "duty.critic_high_risk" : "duty.critic_normal";
++  const taskRoute = `duty.${dutyId}`;
+   if (!exact(role, ["schema", "runner", "taskRoute", "modelId", "effort", "readbackSha256", "receiptSha256"])
+     || role.schema !== "pipeline.session-critic-model-role.v1"
+     || role.runner !== requestedRoute.runner || role.taskRoute !== taskRoute
+@@ -201,7 +217,10 @@ export function admitSessionCriticReview(options, deps = {}) {
+   // G20-72: the split of a range above the bound is rebuilt here from the repository, never taken from the request, and bound into the admission.
+   const split = buildCriticSplit({ root, result: preflight });
+   const signedImportAnchor = signedImportAnchorFor(preflight, options.signedQualityImportAnchor, options.taskId);
+-  const modelRole = selectedSessionCriticModelRole(root, options.trigger ?? "T1", options.route, deps);
++  // The model-role selector still derives its task route from a trigger (session-critic-finalizer-cli-support.mjs, T1/T2 = high-risk); the zone decision is handed to it as
++  // the equivalent trigger until that mapping itself follows the zone (named in the C71 F2 notes).
++  const dutyId = (deps.criticDutyFn ?? criticDutyForPreflight)({ root, preflight });
++  const modelRole = selectedSessionCriticModelRole(root, dutyId === "critic_high_risk" ? "T1" : "T3", options.route, deps);
+   const route = routeFor(modelRole === null ? options.route
+     : { ...options.route, modelTier: modelRole.modelId }, preflightSha256);
+   const genericBatch = genericBatchFor(options, preflight);
+@@ -444,7 +463,7 @@ export function finalizeSessionCriticReview(options, deps = {}) {
+     || packet.candidate.tree !== preflight.candidate.tree
+     || packet.ruleset.oid !== preflight.dispatch.reviewerInput.rulesetSha
+     || canonicalJson(packet.route) !== canonicalJson(admittedRouteFor(packet, options.route,
+-      options.trigger ?? "T1", preflightSha256))
++      (deps.criticDutyFn ?? criticDutyForPreflight)({ root, preflight }), preflightSha256))
+     || canonicalJson(actualReferences) !== canonicalJson(expectedReferences)) fail("SCF-PRELAUNCH-BINDING");
+   // The packet view may carry a normalized legacy binding; the receipt binds the digest of the packet as it lies on disk
+   // (the admission digest, already verified against the raw packet), which is what every consumed-packet reader recomputes.
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index 8953e4e9230db7e74466d145d95c31393fa51d8f..c36b4d8b3bd569a89d305d42707a27b6add45fda 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -25,6 +25,7 @@ import * as CCA from "../lib/critic-course-admission.mjs";
+ import { readBoundConsumedCriticReceipt, readConsumedCriticCourseResult } from "../lib/critic-verify-lifecycle.mjs";
+ import { preflightCriticDispatch, preflightCriticDispatchWithAdmitRequest } from "./critic-dispatch-preflight.mjs";
+ import { admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
++import * as finalizerModule from "./session-critic-finalizer.mjs";
+ 
+ import {
+   SESSION_CRITIC_ASSURANCE,
+@@ -736,8 +737,9 @@ test("invalid optional Critic selection retains V3, while valid selection binds
+       assert.equal(taskRoute, "duty.critic_high_risk");
+       return { ok: true, status: "ready", modelId: "wrong-model", effort: "xhigh" };
+     };
++    // C71 F2 (AC-264): the duty follows the signed zone, never the trigger; these cases keep their high-risk assertions through a zone decision.
+     admitSessionCriticReview(request, {
+-      modelRoleEnvironment: env, selectModelRoleForTaskFn: select,
++      modelRoleEnvironment: env, selectModelRoleForTaskFn: select, criticDutyFn: () => "critic_high_risk",
+     });
+     const common = git(fx.root, ["rev-parse", "--git-common-dir"]);
+     const controlRoot = join(fx.root, common, "agent-pipeline", "critic-packets");
+@@ -746,7 +748,7 @@ test("invalid optional Critic selection retains V3, while valid selection binds
+     assert.equal(Object.hasOwn(fallback.packet.request.sessionBinding, "modelRole"), false);
+     const approvedRequest = registered(approvedFx, { packetId: "9".repeat(32) });
+     const admitted = admitSessionCriticReview(approvedRequest, {
+-      modelRoleEnvironment: env,
++      modelRoleEnvironment: env, criticDutyFn: () => "critic_high_risk",
+       selectModelRoleForTaskFn: () => ({ ok: true, status: "ready",
+         runner: "codex", taskRoute: "duty.critic_high_risk",
+         modelId: "new-reviewed-model", effort: request.route.effortTier,
+@@ -775,8 +777,9 @@ test("an admitted exact session model survives finalization without reselecting
+       const request = registered(fx, { packetId: "a".repeat(32),
+         route: { ...options(fx).route, runner, provider } });
+       let selections = 0;
++      const zoneDecision = { criticDutyFn: () => "critic_high_risk" };
+       admitSessionCriticReview(request, {
+-        modelRoleEnvironment: env,
++        modelRoleEnvironment: env, ...zoneDecision,
+         selectModelRoleForTaskFn: ({ runner: selectedRunner, taskRoute }) => {
+           selections += 1;
+           assert.equal(selectedRunner, runner);
+@@ -787,10 +790,10 @@ test("an admitted exact session model survives finalization without reselecting
+         },
+       });
+       assert.throws(() => finalizeSessionCriticReview({ ...request,
+-        route: { ...request.route, effortTier: "medium" } }),
++        route: { ...request.route, effortTier: "medium" } }, zoneDecision),
+       (error) => error.code === "SCF-MODEL-ROLE");
+       const finalized = finalizeSessionCriticReview(request, {
+-        selectModelRoleForTaskFn: () => { throw new Error("must not reselect after launch"); },
++        ...zoneDecision, selectModelRoleForTaskFn: () => { throw new Error("must not reselect after launch"); },
+       });
+       assert.equal(finalized.status, "completed");
+       assert.equal(finalized.receipt.reviewPass, true);
+@@ -830,13 +833,15 @@ test("missing optional model selection retains the independently admitted V3 Cri
+   } finally { cleanup(fx); cleanup(throwingFx); }
+ });
+ 
+-test("high-risk T2 and normal T3 retain their V3 duties when optional selection is unavailable", () => {
+-  for (const [trigger, expected] of [["T2", "duty.critic_high_risk"],
+-    ["T3", "duty.critic_normal"]]) {
++test("the duty follows the signed zone, not the trigger, when optional selection is unavailable", () => {
++  // C71 F2 (AC-264): T2 without a signed zone is the normal duty; the zone decision alone selects the high-risk duty, whatever the trigger.
++  for (const [trigger, zoneDuty, expected] of [["T2", undefined, "duty.critic_normal"], ["T3", undefined, "duty.critic_normal"],
++    ["T2", "critic_high_risk", "duty.critic_high_risk"], ["T3", "critic_high_risk", "duty.critic_high_risk"]]) {
+     const fx = fixture();
+     try {
+       const request = registered(fx, { trigger });
+       admitSessionCriticReview(request, {
++        ...(zoneDuty === undefined ? {} : { criticDutyFn: () => zoneDuty }),
+         modelRoleEnvironment: { CODEX_SESSION_ID: "fixture-codex-session" },
+         selectModelRoleForTaskFn: ({ runner, taskRoute }) => {
+           assert.equal(runner, "codex");
+@@ -854,6 +859,64 @@ test("high-risk T2 and normal T3 retain their V3 duties when optional selection
+   }
+ });
+ 
++// C71 F2 (ADR-0024 addendum 2026-11-29, AC-264): admission and finalization read the SAME zone decision as the dispatch preflight; T1 and T2 alone never select the high-risk duty.
++function zoneAdmitDeps(request, seen, effort = request.route.effortTier) {
++  return { modelRoleEnvironment: { CODEX_SESSION_ID: "fixture-codex-session" },
++    selectModelRoleForTaskFn: ({ runner, taskRoute }) => { seen.push(taskRoute);
++      return { ok: true, status: "ready", runner, taskRoute, modelId: "zone-model", effort, readbackSha256: "a".repeat(64), receiptSha256: "b".repeat(64) }; } };
++}
++test("C71 F2 a T1 admission with no signed zone seals duty.critic_normal and finalization agrees", () => {
++  const fx = fixture();
++  try {
++    const request = registered(fx, { packetId: "5".repeat(32) });
++    const seen = [];
++    admitSessionCriticReview(request, zoneAdmitDeps(request, seen));
++    assert.deepEqual(seen, ["duty.critic_normal"]);
++    const common = git(fx.root, ["rev-parse", "--git-common-dir"]);
++    const readback = inspectClaimedSessionAdmission({ controlRoot: join(fx.root, common, "agent-pipeline", "critic-packets"), packetId: request.packetId });
++    assert.equal(readback.packet.request.sessionBinding.modelRole?.taskRoute, "duty.critic_normal");
++    const finalized = finalizeSessionCriticReview(request, { selectModelRoleForTaskFn: () => { throw new Error("must not reselect after launch"); } });
++    assert.equal(finalized.status, "completed");
++  } finally { cleanup(fx); }
++});
++test("C71 F2 a high-risk duty sealed at admission is refused at finalization once the zone decision no longer holds", () => {
++  const fx = fixture();
++  try {
++    const request = registered(fx, { packetId: "4".repeat(32) });
++    const seen = [];
++    admitSessionCriticReview(request, { ...zoneAdmitDeps(request, seen), criticDutyFn: () => "critic_high_risk" });
++    assert.deepEqual(seen, ["duty.critic_high_risk"]);
++    assert.throws(() => finalizeSessionCriticReview(request), (error) => error.code === "SCF-MODEL-ROLE");
++    assert.equal(finalizeSessionCriticReview(request, { criticDutyFn: () => "critic_high_risk" }).status, "completed");
++  } finally { cleanup(fx); }
++});
++test("C71 F2 criticDutyForPreflight reads the signed Spec at the candidate and the reviewed range", () => {
++  assert.equal(typeof finalizerModule.criticDutyForPreflight, "function");
++  const zoneSpec = "# Spec\n\n## Critical zones\n\n- `src/auth/**` — the PIN check\n";
++  const root = mkdtempSync(join(tmpdir(), "session-critic-zone-"));
++  try {
++    git(root, ["init", "-q", "-b", "main"]);
++    mkdirSync(join(root, ".claude")); mkdirSync(join(root, "specs")); mkdirSync(join(root, "src", "auth"), { recursive: true });
++    writeFileSync(join(root, "specs", "spec.md"), zoneSpec);
++    writeFileSync(join(root, "src", "auth", "a.txt"), "a\n");
++    writeFileSync(join(root, "README.md"), "r\n");
++    const base = commit(root, "base");
++    writeFileSync(join(root, "README.md"), "r2\n");
++    const docsOnly = commit(root, "docs only");
++    writeFileSync(join(root, "src", "auth", "a.txt"), "b\n");
++    const touching = commit(root, "touches the zone");
++    const statePath = join(root, ".claude", "pipeline-state.json");
++    const bind = (sha256) => writeFileSync(statePath, `${JSON.stringify({ planApproved: true, planApproval: { schema: "pipeline.plan-approval.v9", designApprovalBinding: { sources: { spec: { path: "specs/spec.md", sha256 } } } } })}\n`);
++    const dutyOf = (candidate) => finalizerModule.criticDutyForPreflight({ root, preflight: { base: { commit: base }, candidate: { commit: candidate }, dispatch: { reviewerInput: { specPath: "specs/spec.md" } } } });
++    assert.equal(dutyOf(touching), "critic_normal", "no approval: no zone");
++    bind(createHash("sha256").update(zoneSpec).digest("hex"));
++    assert.equal(dutyOf(touching), "critic_high_risk");
++    assert.equal(dutyOf(docsOnly), "critic_normal", "a zone the reviewed range does not touch");
++    bind("0".repeat(64));
++    assert.equal(dutyOf(touching), "critic_normal", "drifted bytes: nothing in the Spec is signed");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ test("normal fresh-session finalization consumes the prelaunch packet, reads back, and emits", () => {
+   const fx = fixture({ targetedExitCode: 1 });
+   try {
+diff --git a/templates/spec.md b/templates/spec.md
+index 04043c5cd78c5c043cc371ee2f119dafde375d1b..e35aa2bc82f0e3b0be803a73e1045749d60e9e30 100644
+--- a/templates/spec.md
++++ b/templates/spec.md
+@@ -65,6 +65,13 @@ HARD RULES (checkable)
+ | Readiness check | {{result + date — MANDATORY for level 2, any architecture/guardrail/core-contract change, OR risk class high; optional at Elephant judgment otherwise (recommended for multi-file waves) — `docs/operating-model.md`, *The lifecycle* (step 3)}} |
+ | Related | {{ISSUE_OR_BACKLOG_REF}} · {{ADR_REFS_IF_ANY}} |
+ 
++## Critical zones
++
++<!-- OPTIONAL: delete this section when the change has no critical zone. One bullet per critical security or architecture zone: a repository-relative path glob in backticks, a dash, and a one-line reason. Example bullet (remove the comment markers to declare it):
++- `plugins/pipeline-core/hooks/**` — the guard hooks decide every admission
++-->
++Only a zone declared here, in the Spec that the plan approval signs, selects the high-risk Critic (Opus); a trigger, a guardrail touch or a risk class alone never does.
++
+ ---
+ 
+ ## PART A — Full spec (level 2; also usable for large level-1 features)

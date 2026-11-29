@@ -1,0 +1,2215 @@
+diff --git a/docs/enforcement.md b/docs/enforcement.md
+index bb93689aa1c7b12bfb1d243a2ef488d4fcb91ca7..e85b220827e3f5dcd50a1bccb408ac559be38d95 100644
+--- a/docs/enforcement.md
++++ b/docs/enforcement.md
+@@ -35,21 +35,74 @@ no hand-maintained guard count or command list.
+ | Antigravity | Stop | (all) | node hooks/publication-readback-stop.mjs |
+ | Claude Code | PostToolUse | Bash&#124;PowerShell | node "${CLAUDE_PLUGIN_ROOT}/hooks/claude-task-output-scope-posttool.mjs" |
+ | Claude Code | PostToolUse | Task&#124;Agent | node "${CLAUDE_PLUGIN_ROOT}/hooks/native-goldfish-host.mjs" --runner claude |
+-| Claude Code | PreToolUse | Bash&#124;Edit&#124;Glob&#124;Grep&#124;NotebookEdit&#124;Read&#124;SendMessage&#124;Task&#124;TodoWrite&#124;WebFetch&#124;WebSearch&#124;Write | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
+-| Claude Code | PreToolUse | Bash&#124;Edit&#124;Glob&#124;Grep&#124;NotebookEdit&#124;Read&#124;Task&#124;Agent&#124;TodoWrite&#124;WebFetch&#124;WebSearch&#124;Write&#124;Workflow | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
+-| Claude Code | PreToolUse | Bash&#124;PowerShell | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-git.mjs" |
+-| Claude Code | PreToolUse | Bash&#124;PowerShell | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-push.mjs" |
+-| Claude Code | PreToolUse | Bash&#124;PowerShell&#124;Read&#124;Grep&#124;Glob | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
+-| Claude Code | PreToolUse | Edit&#124;Write&#124;NotebookEdit | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-devplan.mjs" |
+-| Claude Code | PreToolUse | Edit&#124;Write&#124;NotebookEdit | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-el01-tripwire.mjs" |
+-| Claude Code | PreToolUse | Edit&#124;Write&#124;NotebookEdit | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-gate-strength.mjs" |
+-| Claude Code | PreToolUse | Edit&#124;Write&#124;NotebookEdit | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-handover-size.mjs" |
+-| Claude Code | PreToolUse | Edit&#124;Write&#124;NotebookEdit | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
+-| Claude Code | PreToolUse | Edit&#124;Write&#124;NotebookEdit | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-onboarding-consent-lock.mjs" |
+-| Claude Code | PreToolUse | Edit&#124;Write&#124;NotebookEdit | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-testpath.mjs" |
++| Claude Code | PreToolUse | Agent | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch.mjs" |
++| Claude Code | PreToolUse | Agent | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-slicing.mjs" |
++| Claude Code | PreToolUse | Agent | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
++| Claude Code | PreToolUse | Bash | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
++| Claude Code | PreToolUse | Bash | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-git.mjs" |
++| Claude Code | PreToolUse | Bash | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
++| Claude Code | PreToolUse | Bash | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-push.mjs" |
++| Claude Code | PreToolUse | Bash | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
++| Claude Code | PreToolUse | Bash&#124;PowerShell | node "${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs" --runner claude |
++| Claude Code | PreToolUse | Edit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-devplan.mjs" |
++| Claude Code | PreToolUse | Edit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
++| Claude Code | PreToolUse | Edit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-el01-tripwire.mjs" |
++| Claude Code | PreToolUse | Edit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-gate-strength.mjs" |
++| Claude Code | PreToolUse | Edit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-handover-size.mjs" |
++| Claude Code | PreToolUse | Edit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
++| Claude Code | PreToolUse | Edit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-onboarding-consent-lock.mjs" |
++| Claude Code | PreToolUse | Edit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-testpath.mjs" |
++| Claude Code | PreToolUse | Edit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
++| Claude Code | PreToolUse | Edit&#124;Write&#124;NotebookEdit | node "${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs" --runner claude |
++| Claude Code | PreToolUse | Glob | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
++| Claude Code | PreToolUse | Glob | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
++| Claude Code | PreToolUse | Glob | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
++| Claude Code | PreToolUse | Grep | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
++| Claude Code | PreToolUse | Grep | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
++| Claude Code | PreToolUse | Grep | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
++| Claude Code | PreToolUse | NotebookEdit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-devplan.mjs" |
++| Claude Code | PreToolUse | NotebookEdit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
++| Claude Code | PreToolUse | NotebookEdit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-el01-tripwire.mjs" |
++| Claude Code | PreToolUse | NotebookEdit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-gate-strength.mjs" |
++| Claude Code | PreToolUse | NotebookEdit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-handover-size.mjs" |
++| Claude Code | PreToolUse | NotebookEdit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
++| Claude Code | PreToolUse | NotebookEdit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-onboarding-consent-lock.mjs" |
++| Claude Code | PreToolUse | NotebookEdit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-testpath.mjs" |
++| Claude Code | PreToolUse | NotebookEdit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
++| Claude Code | PreToolUse | PowerShell | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-git.mjs" |
++| Claude Code | PreToolUse | PowerShell | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
++| Claude Code | PreToolUse | PowerShell | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-push.mjs" |
++| Claude Code | PreToolUse | Read | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
++| Claude Code | PreToolUse | Read | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
++| Claude Code | PreToolUse | Read | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
++| Claude Code | PreToolUse | Read&#124;Grep&#124;Glob | node "${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs" --runner claude |
++| Claude Code | PreToolUse | SendMessage | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
+ | Claude Code | PreToolUse | SubagentHandback | node "${CLAUDE_PLUGIN_ROOT}/hooks/native-goldfish-host.mjs" --runner claude |
+-| Claude Code | PreToolUse | Task&#124;Agent&#124;Workflow | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch.mjs" |
+-| Claude Code | PreToolUse | Task&#124;Agent&#124;Workflow&#124;TodoWrite | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-slicing.mjs" |
++| Claude Code | PreToolUse | Task | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
++| Claude Code | PreToolUse | Task | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch.mjs" |
++| Claude Code | PreToolUse | Task | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-slicing.mjs" |
++| Claude Code | PreToolUse | Task | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
++| Claude Code | PreToolUse | Task&#124;Agent&#124;Workflow&#124;TodoWrite | node "${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs" --runner claude |
++| Claude Code | PreToolUse | TodoWrite | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
++| Claude Code | PreToolUse | TodoWrite | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-slicing.mjs" |
++| Claude Code | PreToolUse | TodoWrite | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
++| Claude Code | PreToolUse | WebFetch | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
++| Claude Code | PreToolUse | WebFetch | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
++| Claude Code | PreToolUse | WebFetch&#124;WebSearch&#124;SendMessage | node "${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs" --runner claude |
++| Claude Code | PreToolUse | WebSearch | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
++| Claude Code | PreToolUse | WebSearch | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
++| Claude Code | PreToolUse | Workflow | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch.mjs" |
++| Claude Code | PreToolUse | Workflow | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-slicing.mjs" |
++| Claude Code | PreToolUse | Workflow | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
++| Claude Code | PreToolUse | Write | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-devplan.mjs" |
++| Claude Code | PreToolUse | Write | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
++| Claude Code | PreToolUse | Write | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-el01-tripwire.mjs" |
++| Claude Code | PreToolUse | Write | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-gate-strength.mjs" |
++| Claude Code | PreToolUse | Write | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-handover-size.mjs" |
++| Claude Code | PreToolUse | Write | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
++| Claude Code | PreToolUse | Write | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-onboarding-consent-lock.mjs" |
++| Claude Code | PreToolUse | Write | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-testpath.mjs" |
++| Claude Code | PreToolUse | Write | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
+ | Claude Code | PreToolUse | advisor | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-advisor-prohibition.mjs" |
+ | Claude Code | SessionStart | compact | node "${CLAUDE_PLUGIN_ROOT}/hooks/post-compact-reground.mjs" |
+ | Claude Code | SessionStart | startup&#124;resume&#124;clear | node "${CLAUDE_PLUGIN_ROOT}/hooks/codex-session-start-hint.mjs" --runner claude |
+@@ -81,6 +134,7 @@ adapter source explains behavior.
+ Plugin file paths on this page are code text relative to `<plugin root>`, the root folder of the installed `pipeline-core` plugin; they are not links, because a project that installed the plugin does not hold the plugin's source repository.
+ 
+ - **Direct hooks and native bridges.** Claude Code registers direct hook commands in `<plugin root>/hooks/hooks.json`. Codex and Antigravity register their own native bridge/wrapper commands in `<plugin root>/hooks/codex-hooks.json` and `<plugin root>/hooks.json`; neither registration imports Claude Code coverage into another runner.
++- **One dispatcher per tool family (Claude Code).** The Claude Code manifest registers one `pretool-dispatch.mjs` process per tool family instead of one process per guard. The guards that dispatcher runs for each tool, in order, are listed in `<plugin root>/hooks/pretool-guard-table.mjs`; each such guard has one derived row per tool below, whose invocation starts with `dispatched by pretool-dispatch.mjs:`. These rows state the table's content, not a second registration.
+ - **Advisory slicing.** The slicing adapters are expressly advisory: Codex (`<plugin root>/hooks/codex-slicing-hint.mjs`), Antigravity (`<plugin root>/hooks/antigravity-slicing-hint.mjs`), and the Claude Code slicing hook (`<plugin root>/hooks/guard-slicing.mjs`). Their registrations therefore do not establish a blocking rail. The table does not classify any other registered command as blocking.
+ - **Missing or unavailable native coverage.** A missing row means only that the installed release manifest has no matching registration. It does not prove a provider lacks a hook API, that an adapter is absent elsewhere, or that a local installed plugin has the same bytes. Confirm installed delivery and candidate-specific behavior separately.
+ 
+@@ -90,6 +144,7 @@ The hashes bind this generated page to the exact manifest bytes it read.
+ 
+ | Runner | Manifest | SHA-256 |
+ | --- | --- | --- |
+-| Claude Code | `<plugin root>/hooks/hooks.json` | `e5895c9ce3fa52c1a9bc591b77f41856e296435ea18824bd91f9c7fe56c17b5e` |
++| Claude Code | `<plugin root>/hooks/hooks.json` | `27c38db341abddb8da0aa7b0f28674ffb85f7a894476799bd16f44c61007abe3` |
+ | Codex | `<plugin root>/hooks/codex-hooks.json` | `9ec0305e54edabc55612407426ff3cdd3e286fe353d469e402dcb7204f98b5b9` |
+ | Antigravity | `<plugin root>/hooks.json` | `38a8af5f8bacface9ad5e1e3086167098e77f95408f989ccd97d404fc9feb36f` |
++| Claude Code (dispatcher table) | `<plugin root>/hooks/pretool-guard-table.mjs` | `e8e7bbeb2ebcb65ba557d2e658b1c7ac74edf8340eec04c7203c7867bc021f87` |
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index 4ecee5ebf9be5f43b19f61a105c6e6a48024d74d..d6f6aff41c10fa31e3125d4a3552d8847db9c4c6 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -37,20 +37,12 @@
+         "guard:plugins/pipeline-core/hooks/guard-worktree-isolation.mjs:guard-worktree-isolation",
+         "hook:plugins/pipeline-core/hooks/hooks.json:PostToolUse:Bash|PowerShell:node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-task-output-scope-posttool.mjs\"",
+         "hook:plugins/pipeline-core/hooks/hooks.json:PostToolUse:Task|Agent:node \"${CLAUDE_PLUGIN_ROOT}/hooks/native-goldfish-host.mjs\" --runner claude",
+-        "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:Bash|Edit|Glob|Grep|NotebookEdit|Read|SendMessage|Task|TodoWrite|WebFetch|WebSearch|Write:node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs\"",
+-        "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:Bash|Edit|Glob|Grep|NotebookEdit|Read|Task|Agent|TodoWrite|WebFetch|WebSearch|Write|Workflow:node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs\"",
+-        "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:Bash|PowerShell:node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-git.mjs\"",
+-        "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:Bash|PowerShell:node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-push.mjs\"",
+-        "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:Bash|PowerShell|Read|Grep|Glob:node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs\" --runner claude",
+-        "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:Edit|Write|NotebookEdit:node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-devplan.mjs\"",
+-        "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:Edit|Write|NotebookEdit:node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-el01-tripwire.mjs\"",
+-        "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:Edit|Write|NotebookEdit:node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-gate-strength.mjs\"",
+-        "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:Edit|Write|NotebookEdit:node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs\" --runner claude",
+-        "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:Edit|Write|NotebookEdit:node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-onboarding-consent-lock.mjs\"",
+-        "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:Edit|Write|NotebookEdit:node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-testpath.mjs\"",
++        "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:Bash|PowerShell:node \"${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs\" --runner claude",
++        "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:Edit|Write|NotebookEdit:node \"${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs\" --runner claude",
++        "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:Read|Grep|Glob:node \"${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs\" --runner claude",
+         "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:SubagentHandback:node \"${CLAUDE_PLUGIN_ROOT}/hooks/native-goldfish-host.mjs\" --runner claude",
+-        "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:Task|Agent|Workflow:node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch.mjs\"",
+-        "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:Task|Agent|Workflow|TodoWrite:node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-slicing.mjs\"",
++        "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:Task|Agent|Workflow|TodoWrite:node \"${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs\" --runner claude",
++        "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:WebFetch|WebSearch|SendMessage:node \"${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs\" --runner claude",
+         "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:advisor:node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-advisor-prohibition.mjs\"",
+         "hook:plugins/pipeline-core/hooks/hooks.json:SessionStart:compact:node \"${CLAUDE_PLUGIN_ROOT}/hooks/post-compact-reground.mjs\"",
+         "hook:plugins/pipeline-core/hooks/hooks.json:SessionStart:startup|resume|clear:node \"${CLAUDE_PLUGIN_ROOT}/hooks/codex-session-start-hint.mjs\" --runner claude",
+@@ -2266,7 +2258,6 @@
+       "status": "shipped",
+       "surfaceIds": [
+         "guard:plugins/pipeline-core/hooks/guard-handover-size.mjs:guard-handover-size",
+-        "hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:Edit|Write|NotebookEdit:node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-handover-size.mjs\"",
+         "verify-phase:harness/scripts/verify.mjs:guard-handover-size-tests"
+       ],
+       "runners": [
+diff --git a/harness/scripts/generate-enforcement-doc.mjs b/harness/scripts/generate-enforcement-doc.mjs
+index 9505e69e008b7371efac5ae0e2cf9e678b54d7e5..a292b884ca8d1f56f0e9454b8034aa6a55dded19 100644
+--- a/harness/scripts/generate-enforcement-doc.mjs
++++ b/harness/scripts/generate-enforcement-doc.mjs
+@@ -13,6 +13,9 @@ import { dirname, join, relative, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+ import { isDirectInvocation } from "../../plugins/pipeline-core/lib/entrypoint.mjs";
++import { GUARDS as PRETOOL_GUARDS, TOOLS as PRETOOL_TOOLS } from "../../plugins/pipeline-core/hooks/pretool-guard-table.mjs";
++
++const PRETOOL_TABLE_FILE = fileURLToPath(new URL("../../plugins/pipeline-core/hooks/pretool-guard-table.mjs", import.meta.url));
+ 
+ export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+ export const ENFORCEMENT_PATH = join(REPO_ROOT, "docs", "enforcement.md");
+@@ -133,6 +136,34 @@ export function compareEnforcementRegistrations(left, right) {
+   );
+ }
+ 
++// C71 S3 (ADR-0127 Decision 2): the Claude manifest registers ONE dispatcher process per tool family; which guard runs for which tool is the
++// table's content (hooks/pretool-guard-table.mjs, read from the plugin source this script lives in, never from `rootDir`). Each dispatcher
++// registration therefore also yields one row per tool and guard, with the matcher set to that tool, so the page still names every guard
++// (the `guard-slicing.mjs` row is asserted by check-doc-contracts.test.mjs). A matcher token the table does not list is a malformed registration.
++export const PRETOOL_TABLE_PATH = "plugins/pipeline-core/hooks/pretool-guard-table.mjs";
++const DISPATCHER_COMMAND = /\/hooks\/pretool-dispatch\.mjs"/u;
++
++function dispatchedGuardRows(registrations, source) {
++  const rows = [];
++  for (const registration of registrations) {
++    if (registration.event !== "PreToolUse" || !DISPATCHER_COMMAND.test(registration.command)) continue;
++    for (const tool of registration.matcher.split("|")) {
++      const ids = Object.hasOwn(PRETOOL_TOOLS, tool) ? PRETOOL_TOOLS[tool] : fail(`${source}.hooks.PreToolUse`, `the dispatcher matcher names ${tool}, which ${PRETOOL_TABLE_PATH} does not list`);
++      for (const id of ids) {
++        const guard = PRETOOL_GUARDS[id];
++        rows.push({
++          runner: "Claude Code",
++          event: "PreToolUse",
++          matcher: tool,
++          command: `dispatched by pretool-dispatch.mjs: node "\${CLAUDE_PLUGIN_ROOT}/hooks/${guard.file}"${(guard.args ?? []).map((arg) => ` ${arg}`).join("")}`,
++          commandWindows: null,
++        });
++      }
++    }
++  }
++  return rows;
++}
++
+ /** Parse the actual schemas for all three runner manifests. */
+ export function collectEnforcementRegistrations({ rootDir = REPO_ROOT } = {}) {
+   const resolvedRoot = resolve(rootDir);
+@@ -144,8 +175,10 @@ export function collectEnforcementRegistrations({ rootDir = REPO_ROOT } = {}) {
+     { runner: "Codex", path: MANIFEST_PATHS.Codex, parsed: codex },
+     { runner: "Antigravity", path: MANIFEST_PATHS.Antigravity, parsed: antigravity },
+   ];
++  const claudeRows = nestedHooks("Claude Code", claude.value, MANIFEST_PATHS["Claude Code"]);
+   const rows = [
+-    ...nestedHooks("Claude Code", claude.value, MANIFEST_PATHS["Claude Code"]),
++    ...claudeRows,
++    ...dispatchedGuardRows(claudeRows, MANIFEST_PATHS["Claude Code"]),
+     ...nestedHooks("Codex", codex.value, MANIFEST_PATHS.Codex),
+     ...antigravityHooks(antigravity.value, MANIFEST_PATHS.Antigravity),
+   ].sort(compareEnforcementRegistrations);
+@@ -156,6 +189,7 @@ export function collectEnforcementRegistrations({ rootDir = REPO_ROOT } = {}) {
+       path,
+       sha256: createHash("sha256").update(parsed.raw).digest("hex"),
+     })),
++    tableSource: { path: PRETOOL_TABLE_PATH, sha256: createHash("sha256").update(readFileSync(PRETOOL_TABLE_FILE)).digest("hex") },
+   };
+ }
+ 
+@@ -187,7 +221,7 @@ function commandCell(row) {
+ 
+ /** Render the complete, deterministic Markdown document from manifest bytes. */
+ export function renderEnforcementDocument({ rootDir = REPO_ROOT } = {}) {
+-  const { rows, sources } = collectEnforcementRegistrations({ rootDir });
++  const { rows, sources, tableSource } = collectEnforcementRegistrations({ rootDir });
+   const lines = [];
+   const put = (line = "") => lines.push(line);
+ 
+@@ -233,6 +267,7 @@ export function renderEnforcementDocument({ rootDir = REPO_ROOT } = {}) {
+   put("Plugin file paths on this page are code text relative to `<plugin root>`, the root folder of the installed `pipeline-core` plugin; they are not links, because a project that installed the plugin does not hold the plugin's source repository.");
+   put();
+   put(`- **Direct hooks and native bridges.** Claude Code registers direct hook commands in ${installedPluginPath(MANIFEST_PATHS["Claude Code"])}. Codex and Antigravity register their own native bridge/wrapper commands in ${installedPluginPath(MANIFEST_PATHS.Codex)} and ${installedPluginPath(MANIFEST_PATHS.Antigravity)}; neither registration imports Claude Code coverage into another runner.`);
++  put(`- **One dispatcher per tool family (Claude Code).** The Claude Code manifest registers one \`pretool-dispatch.mjs\` process per tool family instead of one process per guard. The guards that dispatcher runs for each tool, in order, are listed in ${installedPluginPath(PRETOOL_TABLE_PATH)}; each such guard has one derived row per tool below, whose invocation starts with \`dispatched by pretool-dispatch.mjs:\`. These rows state the table's content, not a second registration.`);
+   put(`- **Advisory slicing.** The slicing adapters are expressly advisory: Codex (${installedPluginPath("plugins/pipeline-core/hooks/codex-slicing-hint.mjs")}), Antigravity (${installedPluginPath("plugins/pipeline-core/hooks/antigravity-slicing-hint.mjs")}), and the Claude Code slicing hook (${installedPluginPath("plugins/pipeline-core/hooks/guard-slicing.mjs")}). Their registrations therefore do not establish a blocking rail. The table does not classify any other registered command as blocking.`);
+   put("- **Missing or unavailable native coverage.** A missing row means only that the installed release manifest has no matching registration. It does not prove a provider lacks a hook API, that an adapter is absent elsewhere, or that a local installed plugin has the same bytes. Confirm installed delivery and candidate-specific behavior separately.");
+   put();
+@@ -243,6 +278,7 @@ export function renderEnforcementDocument({ rootDir = REPO_ROOT } = {}) {
+   put("| Runner | Manifest | SHA-256 |");
+   put("| --- | --- | --- |");
+   for (const source of sources) put(`| ${escapeMarkdownCell(source.runner)} | ${installedPluginPath(source.path)} | \`${source.sha256}\` |`);
++  put(`| Claude Code (dispatcher table) | ${installedPluginPath(tableSource.path)} | \`${tableSource.sha256}\` |`);
+   return `${lines.join("\n")}\n`;
+ }
+ 
+diff --git a/harness/scripts/wire-dispatch-budget-hook.mjs b/harness/scripts/wire-dispatch-budget-hook.mjs
+index 88670ea33f463f7470255ccdd6ca1647756eef9a..0de811d55c7ba2e7ed6aa657be3b4c1e31cc9bf1 100644
+--- a/harness/scripts/wire-dispatch-budget-hook.mjs
++++ b/harness/scripts/wire-dispatch-budget-hook.mjs
+@@ -1,599 +1,180 @@
+ #!/usr/bin/env node
+ // SPDX-License-Identifier: SUL-1.0
+ /**
+- * Operator tool: wire `guard-dispatch-budget.mjs` into the plugin hook manifest.
++ * Operator tool: wire `guard-dispatch-budget.mjs` into the PreToolUse dispatcher table.
+  *
+- * WHY THIS IS A SEPARATE SCRIPT, AND NOT A STEP IN THE SIBLING TOOL.
+- * `harness/scripts/apply-pending-protected-edits.mjs` applies edits to *protected
+- * test paths* (TP-3/TP-6/TP-8). `plugins/pipeline-core/hooks/hooks.json` is a
+- * different and stronger tier: it is on `NEVER_LIFTABLE_KERNEL_PATHS`
+- * (`plugins/pipeline-core/lib/guard-maintenance-window.mjs`), the list a signed
+- * maintenance window does NOT lift -- `GMW40` exists specifically to prove that a
+- * TP-scoped window whose pattern happens to match a kernel path still refuses.
+- * hooks.json is the file that decides which guards run at all, so an edit to it
+- * stays visible as its own named act rather than becoming one more step in a
+- * general-purpose applier. The route the file names in its own `$comment` is
+- * "edited only under explicit PO approval"; running this script IS that approval.
++ * C71 S3 (ADR-0127 Decision 2). hooks.json used to carry one PreToolUse entry per guard and this tool inserted that entry as an anchored text
++ * block. hooks.json now registers one dispatcher process per tool FAMILY, and which guards run for which tool is a row of
++ * `plugins/pipeline-core/hooks/pretool-guard-table.mjs` (TOOLS: tool name -> guard ids in run order). Wiring the guard therefore means adding the
++ * guard id `dispatch-budget` to the TOOLS list of every tool the budget counts -- idempotently, so a second run changes nothing. The guard's own
++ * why-text (the match-all matcher that matched nothing, the enumerated tool list, SendMessage) lives beside its GUARDS row in that file.
+  *
+- * (For the record, the header of `guard-dispatch-budget.mjs` used to describe its
+- * own wiring as "a separate, signed maintenance-window ceremony". That was wrong:
+- * no ceremony can cover a never-liftable kernel path. It has been corrected.)
+- *
+- * WHAT IT WIRES.
+- * A PreToolUse registration for `guard-dispatch-budget.mjs`, which counts a
+- * dispatched subagent's tool calls externally instead of trusting its self-report
+- * and, once the working cap is reached, permits only closing acts -- so a dispatch
+- * stops BEFORE the harness cliff, at the one point where a handover is still
+- * possible. Motivation, from the guard's own header: three dispatches ran 62, 53
+- * and 50 tool calls against a stated ~40-45 allowance, and one reported
+- * "34 logged" while the runtime recorded 62.
+- *
+- * THE MATCHER IS MATCH-ALL ("*"), ON PURPOSE. The budget is a count of ALL tool
+- * calls, so a matcher naming individual tools would undercount silently -- the
+- * same failure class this file already paid for with NotebookEdit. The
+- * orchestrating session is identified and exempted INSIDE the guard, never by the
+- * matcher, so this hook never limits the Elephant.
+- *
+- * WHAT IT CHECKS BEFORE IT WRITES ANYTHING (every one of these is fail-closed):
+- *   1. Both target files are unmodified in git, so no hand-edit is clobbered.
+- *   2. hooks.json parses and has the expected structure.
+- *   3. The guard script exists.
+- *   4. The guard's own suite passes (exit 0), run here, now -- not assumed.
+- *   5. The suite is registered in Verify as `guard-dispatch-budget-tests`.
+- *   6. The match-all matcher literal is ACCEPTED BY THE INSTALLED RUNTIME. This
+- *      is the check that motivated the whole script: a matcher the runtime does
+- *      not recognise makes the hook a silent no-op that looks exactly like
+- *      success. The runtime binary is discovered dynamically via PATH (never a
+- *      recorded absolute path) and searched for its match-all predicate. If it
+- *      cannot be found, the step REFUSES unless `--accept-unverified-matcher` is
+- *      passed explicitly.
+- *   7. The wiring is not already present (idempotent; re-running is safe).
+- *   8. `docs/product-capability-inventory.json` round-trips byte-identically
+- *      through JSON.parse/stringify, so editing it programmatically cannot
+- *      reformat unrelated parts of the document.
+- *
+- * WHAT IT VERIFIES AFTER WRITING, REVERTING BOTH FILES ON ANY FAILURE:
+- *   - hooks.json still parses; PreToolUse grew by exactly one entry.
+- *   - every pre-existing registration is byte-for-byte unchanged (deep compare).
+- *   - the new entry occurs exactly once, with the intended matcher and command.
+- *   - `check-product-capability-inventory.mjs` exits 0 -- a new hook is a new
+- *     product surface, and leaving it unregistered would turn Verify red on the
+- *     PO's next run.
+- *
+- * It does NOT commit. Reviewing with `git diff` and committing stays yours.
++ * WHAT IT CHECKS BEFORE IT WRITES (every check is fail-closed):
++ *   1. The table exists and parses; it is unmodified in git (no hand edit is clobbered).
++ *   2. The guard script exists; its own suite passes right now and is registered in Verify as `guard-dispatch-budget-tests`.
++ *   3. Every tool to wire is named by some dispatcher family matcher of hooks.json: a table row for a tool no matcher routes is the NotebookEdit
++ *      failure again (a guard that is correct and never reached).
++ *   4. A guard list shared with a tool that is NOT to be wired is never patched (it would wire that tool silently).
++ * AFTER WRITING it re-imports the table and checks every tool's list: the guard is present exactly once where it was asked for and no other
++ * list changed; on any failure the original bytes are restored. It does NOT commit, and it touches neither hooks.json nor the capability
++ * inventory: the hook surfaces of the dispatcher families are unchanged by a table row.
+  *
+  * USAGE
+  *   node harness/scripts/wire-dispatch-budget-hook.mjs --check   # dry run, writes nothing
+  *   node harness/scripts/wire-dispatch-budget-hook.mjs           # apply
+- *   node harness/scripts/wire-dispatch-budget-hook.mjs --accept-unverified-matcher
+  *
+- * Exit 0 = wired and verified, or already wired. Any other exit code means
+- * nothing was left changed.
++ * Exit 0 = wired and verified, or already wired. Any other exit code means nothing was left changed.
+  */
+ import { spawnSync } from "node:child_process";
+-import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
+-import { delimiter, dirname, join, relative, resolve } from "node:path";
+-import { fileURLToPath } from "node:url";
++import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
++import { dirname, join, relative } from "node:path";
++import { fileURLToPath, pathToFileURL } from "node:url";
+ 
+ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+-
+-const HOOKS_PATH = join(REPO_ROOT, "plugins", "pipeline-core", "hooks", "hooks.json");
+-const GUARD_PATH = join(REPO_ROOT, "plugins", "pipeline-core", "hooks", "guard-dispatch-budget.mjs");
+-const GUARD_SUITE_PATH = join(REPO_ROOT, "plugins", "pipeline-core", "hooks", "guard-dispatch-budget.test.mjs");
+-const VERIFY_PATH = join(REPO_ROOT, "harness", "scripts", "verify.mjs");
+-const INVENTORY_PATH = join(REPO_ROOT, "docs", "product-capability-inventory.json");
+-const INVENTORY_CHECKER = join(REPO_ROOT, "harness", "scripts", "check-product-capability-inventory.mjs");
+-
+-/**
+- * MEASURED 2026-08-27, and the reason this is not `"*"`.
+- *
+- * The hook was first wired with a match-all `"*"` matcher, chosen because the
+- * budget counts ALL tool calls and a matcher naming individual tools
+- * undercounts silently. The installed runtime binary was searched first and
+- * does contain a match-all predicate accepting an absent matcher, `"*"` and
+- * `".*"` -- so the literal was believed proven rather than assumed.
+- *
+- * It was not. A live dispatch afterwards made 34 tool calls and the guard's
+- * counter did not move once: the wiring was a silent no-op, exactly the
+- * failure the `"*"` choice was reasoned about and exactly the failure that
+- * looks identical to success. The binary search proved the predicate EXISTS
+- * somewhere in the runtime; it did not prove that predicate governs plugin
+- * PreToolUse matchers, and it does not.
+- *
+- * Hooks do reach subagents -- the same dispatch was refused mid-run by
+- * `guard-lifecycle-ready` (matcher `Bash|PowerShell`), which is the control
+- * that separates "hooks do not fire in subagents" from "this matcher is not
+- * honoured". Only the matcher form was wrong.
+- *
+- * So this enumerates, using the identical alternation construction every other
+- * working matcher in `hooks.json` already uses -- zero novelty. The list is
+- * deliberately wider than any single agent's toolset, because undercounting is
+- * the failure mode this guard exists to prevent. `".*"` may well work and is a
+- * one-character change, but it is untested, and untested is what produced this
+- * comment.
+- */
+-// C28 (AC-108): SendMessage added -- a Critic resume is the orchestrator's SendMessage, and the guard admits only its generated text.
+-const MATCHER = "Bash|Edit|Glob|Grep|NotebookEdit|Read|SendMessage|Task|TodoWrite|WebFetch|WebSearch|Write";
+-
+-/** The match-all literal this hook was first wired with; silently matched nothing. */
+-const SUPERSEDED_MATCHER = "*";
+-const GUARD_COMMAND = 'node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs"';
++export const TABLE_RELATIVE_PATH = "plugins/pipeline-core/hooks/pretool-guard-table.mjs";
++export const HOOKS_RELATIVE_PATH = "plugins/pipeline-core/hooks/hooks.json";
++export const GUARD_ID = "dispatch-budget";
++// C28 (AC-108): SendMessage is in the list -- a Critic resume is the orchestrator's SendMessage, and the guard admits only its generated text.
++export const TOOLS_TO_WIRE = ["Bash", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "SendMessage", "Task", "TodoWrite", "WebFetch", "WebSearch", "Write"];
++// The re-pointed surface id: the table row, not hooks.json (the inventory discovers hook surfaces from the manifests only, see the notes).
++export const SURFACE_ID = `table:${TABLE_RELATIVE_PATH}:TOOLS:${GUARD_ID}`;
++const GUARD_RELATIVE_PATH = "plugins/pipeline-core/hooks/guard-dispatch-budget.mjs";
++const GUARD_SUITE_RELATIVE_PATH = "plugins/pipeline-core/hooks/guard-dispatch-budget.test.mjs";
+ const VERIFY_SUITE_NAME = "guard-dispatch-budget-tests";
+-const SURFACE_ID = `hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:${MATCHER}:${GUARD_COMMAND}`;
+-// The surface id embeds the matcher, so repairing the matcher retires one
+-// surface and introduces another -- the inventory has to follow, or
+-// check-product-capability-inventory (and therefore Verify) goes red.
+-const SUPERSEDED_SURFACE_ID = `hook:plugins/pipeline-core/hooks/hooks.json:PreToolUse:${SUPERSEDED_MATCHER}:${GUARD_COMMAND}`;
+-const CAPABILITY_ID = "claude-hook-safety";
+ 
+-/* ------------------------------------------------------------------ helpers */
+-
+-function rel(absolute) {
+-  return relative(REPO_ROOT, absolute).split("\\").join("/");
++const TOOLS_BLOCK = /export const TOOLS = Object\.freeze\(\{\n([\s\S]*?)\n\}\);/u;
++
++/** The `[ ... ]` literal that backs TOOLS[tool]: inline, or the const it names. Returns { start, end } offsets of the bracketed literal. */
++function listLiteral(source, tool) {
++  const block = TOOLS_BLOCK.exec(source);
++  if (block === null) throw new Error("the TOOLS block of the table was not found");
++  const blockStart = block.index + block[0].indexOf(block[1]);
++  const entry = new RegExp(`(?<![A-Za-z0-9_])${tool}:\\s*(\\[[^\\]]*\\]|[A-Z][A-Z0-9_]*)`, "u").exec(block[1]);
++  if (entry === null) throw new Error(`no TOOLS entry for ${tool} in the table`);
++  if (entry[1].startsWith("[")) {
++    const start = blockStart + entry.index + entry[0].indexOf("[");
++    return { start, end: start + entry[1].length };
++  }
++  const declaration = new RegExp(`const ${entry[1]} = (\\[[^\\]]*\\]);`, "u").exec(source);
++  if (declaration === null) throw new Error(`the list ${entry[1]} behind TOOLS.${tool} was not found`);
++  const start = declaration.index + declaration[0].indexOf("[");
++  return { start, end: start + declaration[1].length };
+ }
+ 
+ /**
+- * Does this PreToolUse registration invoke the dispatch-budget guard?
+- *
+- * Structural, never a text search. The command contains literal double quotes
+- * (`node "${CLAUDE_PLUGIN_ROOT}/..."`), so it appears in the file bytes AND in
+- * any `JSON.stringify` output with those quotes backslash-escaped -- a raw
+- * substring test silently answers "no" on a manifest that plainly does contain
+- * it. That mistake cost this script one reverted run: the post-write check
+- * reported `found 0` for a registration that had in fact been inserted
+- * correctly, and would have let a second run insert a duplicate.
++ * Add `guardId` to the TOOLS list of each of `tools` (`position`: "front" or "back"), idempotently. Returns { text, changed }: the new source and
++ * the tools whose list gained the id. A list that also serves a tool outside `tools` is never patched.
+  */
+-function invokesGuard(registration) {
+-  return Array.isArray(registration?.hooks)
+-    && registration.hooks.some((hook) => hook?.command === GUARD_COMMAND);
+-}
+-
+-/** Byte-for-byte UTF-8 ordering -- the same comparison the inventory checker uses. */
+-function utf8Compare(left, right) {
+-  const a = Buffer.from(left, "utf8");
+-  const b = Buffer.from(right, "utf8");
+-  return a.compare(b);
+-}
+-
+-/** Insert `item` at its byte-sorted position, leaving every other entry where it was. */
+-function insertSorted(array, item, keyOf) {
+-  const key = keyOf(item);
+-  const at = array.findIndex((existing) => utf8Compare(keyOf(existing), key) > 0);
+-  if (at === -1) array.push(item);
+-  else array.splice(at, 0, item);
+-  return array;
+-}
+-
+-/** Insert `addition` immediately after `anchor`, refusing unless the anchor occurs exactly once. */
+-function anchoredInsert(source, anchor, addition, label) {
+-  const first = source.indexOf(anchor);
+-  if (first === -1) throw new Error(`anchor not found (${label}): the file does not contain the expected text. Nothing was written.`);
+-  if (source.indexOf(anchor, first + anchor.length) !== -1) {
+-    throw new Error(`anchor is ambiguous (${label}): the expected text occurs more than once. Nothing was written.`);
++export function addGuardToTools(source, guardId, tools, { position = "back" } = {}) {
++  const literals = new Map();
++  for (const tool of tools) {
++    const literal = listLiteral(source, tool);
++    literals.set(literal.start, { ...literal, tools: [...(literals.get(literal.start)?.tools ?? []), tool] });
++  }
++  const changed = [];
++  let text = source;
++  for (const literal of [...literals.values()].sort((left, right) => right.start - left.start)) {
++    const body = source.slice(literal.start + 1, literal.end - 1);
++    const members = [...body.matchAll(/"([^"]+)"/gu)].map((match) => match[1]);
++    if (members.includes(guardId)) continue;
++    const blockTools = [...TOOLS_BLOCK.exec(source)[1].matchAll(/(?<![A-Za-z0-9_])([A-Za-z]+):\s*(?:\[|[A-Z][A-Z0-9_]*)/gu)].map((match) => match[1]);
++    const shared = blockTools.filter((tool) => listLiteral(source, tool).start === literal.start && !tools.includes(tool));
++    if (shared.length > 0) throw new Error(`the list behind ${literal.tools.join(", ")} also serves ${shared.join(", ")}, which is not to be wired; refusing to patch a shared list. Nothing was written.`);
++    const inserted = position === "front" ? `["${guardId}"${members.length > 0 ? ", " : ""}${body.trimStart()}]` : `[${body.trimEnd()}${members.length > 0 ? ", " : ""}"${guardId}"]`;
++    text = text.slice(0, literal.start) + inserted + text.slice(literal.end);
++    changed.push(...literal.tools);
+   }
+-  const cut = first + anchor.length;
+-  return source.slice(0, cut) + addition + source.slice(cut);
++  return { text, changed: tools.filter((tool) => changed.includes(tool)) };
+ }
+ 
+-/** Replace `anchor` with `replacement`, refusing unless the anchor occurs exactly once. */
+-function anchoredReplace(source, anchor, replacement, label) {
+-  const first = source.indexOf(anchor);
+-  if (first === -1) throw new Error(`anchor not found (${label}): the file does not contain the expected text. Nothing was written.`);
+-  if (source.indexOf(anchor, first + anchor.length) !== -1) {
+-    throw new Error(`anchor is ambiguous (${label}): the expected text occurs more than once. Nothing was written.`);
+-  }
+-  return source.slice(0, first) + replacement + source.slice(first + anchor.length);
++function rel(absolute) {
++  return relative(REPO_ROOT, absolute).split("\\").join("/");
+ }
+ 
+-/** Run one command. Never throws; returns { code, output }. */
+-function run(command, args, options = {}) {
+-  const result = spawnSync(command, args, { cwd: REPO_ROOT, encoding: "utf8", ...options });
+-  if (result.error) return { code: null, output: String(result.error.message) };
+-  return { code: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}` };
++function run(command, args) {
++  const result = spawnSync(command, args, { cwd: REPO_ROOT, encoding: "utf8" });
++  return result.error ? { code: null, output: String(result.error.message) } : { code: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+ }
+ 
+-/** `git status --porcelain` for one path; "" means unmodified and untracked-free. */
+ function gitStatus(absolute) {
+   const result = run("git", ["status", "--porcelain=v1", "--untracked-files=all", "--", rel(absolute)]);
+-  if (result.code !== 0) return null;
+-  return result.output.trim();
++  return result.code === 0 ? result.output.trim() : null;
+ }
+ 
+-/** Resolve an executable on PATH without a shell. */
+-function whichOnPath(name) {
+-  const entries = String(process.env.PATH ?? "").split(delimiter).filter(Boolean);
+-  for (const entry of entries) {
+-    const candidate = resolve(entry, name);
+-    if (existsSync(candidate)) {
+-      try {
+-        if (statSync(candidate).isFile()) return candidate;
+-      } catch { /* unreadable entry -- keep looking */ }
+-    }
+-  }
+-  return null;
+-}
+-
+-/**
+- * Search a large binary for any of `needles`, chunked so a 250 MB runtime bundle
+- * does not have to be held in memory at once. Overlap covers needles that
+- * straddle a chunk boundary.
+- */
+-function binaryContainsAny(path, needles) {
+-  const CHUNK = 8 * 1024 * 1024;
+-  const overlap = Math.max(...needles.map((needle) => needle.length)) - 1;
+-  const handle = openSync(path, "r");
+-  try {
+-    const buffer = Buffer.alloc(CHUNK + overlap);
+-    let carried = 0;
+-    let position = 0;
+-    for (;;) {
+-      const read = readSync(handle, buffer, carried, CHUNK, position);
+-      if (read === 0) return null;
+-      position += read;
+-      const total = carried + read;
+-      // The needles are pure ASCII, so latin1 gives a 1 byte : 1 char window
+-      // that substring search can be trusted on.
+-      const window = buffer.subarray(0, total).toString("latin1");
+-      for (const needle of needles) {
+-        if (window.includes(needle)) return needle;
+-      }
+-      carried = Math.min(overlap, total);
+-      buffer.copy(buffer, 0, total - carried, total);
+-    }
+-  } finally {
+-    closeSync(handle);
+-  }
++/** The dispatcher family matchers of a hooks.json text. */
++export function familyTokens(hooksText) {
++  const entries = JSON.parse(hooksText)?.hooks?.PreToolUse;
++  if (!Array.isArray(entries)) throw new Error("hooks.PreToolUse is not an array");
++  return new Set(entries.filter((entry) => entry.hooks?.some((hook) => String(hook.command).includes("/hooks/pretool-dispatch.mjs"))).flatMap((entry) => String(entry.matcher).split("|")));
+ }
+ 
+-/* --------------------------------------------------------------- the payload */
+-
+-const HOOKS_ANCHOR = [
+-  '            "command": "node \\"${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch.mjs\\"",\n',
+-  '            "timeout": 330\n',
+-  "          }\n",
+-  "        ]\n",
+-  "      },\n",
+-].join("");
+-
+-const HOOKS_ADDITION = [
+-  "      {\n",
+-  '        "$comment": "Dispatch budget (NVA-BUDGETGUARD-1, 2026-08-27). Counts a dispatched subagent\'s tool calls externally instead of trusting its self-report, and once the working cap is reached permits only closing acts -- so the dispatch stops BEFORE the harness cliff, at the one point where a handover is still possible. Measured motivation: three dispatches ran 62, 53 and 50 tool calls against a stated ~40-45 allowance, and one reported \\"34 logged\\" while the runtime recorded 62. The matcher is MATCH-ALL ON PURPOSE -- the budget is a count of ALL tool calls, so a matcher naming individual tools would undercount silently, the same failure class this file already paid for with NotebookEdit; the installed runtime treats an absent matcher, \\"*\\" and \\".*\\" as match-all, and that was verified against the running binary rather than assumed, because a matcher the runtime does not recognise is a SILENT no-op that looks exactly like success. The orchestrating session is identified and exempted INSIDE the guard (subagent detection on transcript_path), never by the matcher, so this hook never limits the Elephant. Wired by harness/scripts/wire-dispatch-budget-hook.mjs; see hooks/guard-dispatch-budget.mjs.",\n',
+-  `        "matcher": ${JSON.stringify(MATCHER)},\n`,
+-  '        "hooks": [\n',
+-  "          {\n",
+-  '            "type": "command",\n',
+-  `            "command": ${JSON.stringify(GUARD_COMMAND)},\n`,
+-  '            "timeout": 10\n',
+-  "          }\n",
+-  "        ]\n",
+-  "      },\n",
+-].join("");
+-
+-/**
+- * Repair applied when the hook is already wired but carries the superseded
+- * match-all matcher. Each anchor must occur exactly once or nothing is written.
+- * The comments are CORRECTED IN PLACE rather than rewritten: what was tried and
+- * why it failed is more useful to the next reader than a clean comment that
+- * hides the fact that a plausible-looking matcher matched nothing.
+- */
+-const MATCHER_REPAIRS = [
+-  {
+-    label: "the registration's matcher",
+-    anchor: `        "matcher": ${JSON.stringify(SUPERSEDED_MATCHER)},\n`,
+-    replacement: `        "matcher": ${JSON.stringify(MATCHER)},\n`,
+-  },
+-  {
+-    label: "the registration's $comment",
+-    anchor: "Wired by harness/scripts/wire-dispatch-budget-hook.mjs; see hooks/guard-dispatch-budget.mjs.",
+-    replacement:
+-      "CORRECTION (2026-08-27, same day): this registration first carried a match-all matcher, and it matched NOTHING -- "
+-      + "a live dispatch made 34 tool calls without moving the counter once. The runtime binary does contain a match-all "
+-      + "predicate accepting an absent matcher and the two wildcard literals, which is why the choice was believed proven; "
+-      + "that predicate simply does not govern plugin PreToolUse matchers. Hooks DO reach subagents -- the same dispatch was "
+-      + "refused mid-run by guard-lifecycle-ready on its Bash|PowerShell matcher, which is the control separating "
+-      + "\\\"hooks do not fire in subagents\\\" from \\\"this matcher is not honoured\\\". The matcher now enumerates, using the "
+-      + "identical alternation construction every other working matcher here already uses, deliberately wider than any single "
+-      + "agent's toolset because undercounting is the failure this guard exists to prevent. "
+-      + "Wired by harness/scripts/wire-dispatch-budget-hook.mjs; see hooks/guard-dispatch-budget.mjs.",
+-  },
+-  {
+-    label: "the header's (9) clause",
+-    anchor:
+-      "The installed runtime treats an absent matcher, \\\"*\\\" and \\\".*\\\" as match-all; this was verified against the running"
+-      + " binary rather than assumed, because an unrecognised matcher is a SILENT no-op that looks exactly like success.",
+-    replacement:
+-      "CORRECTED 2026-08-27: the matcher was first match-all and matched nothing (34 tool calls, counter unmoved). The runtime's"
+-      + " match-all predicate exists but does not govern plugin PreToolUse matchers, so the matcher now ENUMERATES the tools,"
+-      + " deliberately wider than any single agent's toolset. Hooks themselves do reach subagents; only the matcher form was wrong.",
+-  },
+-];
+-
+-const HEADER_COUNT_ANCHOR = "). EIGHT hooks: (1)";
+-const HEADER_COUNT_REPLACEMENT = "). NINE hooks: (1)";
+-
+-const HEADER_CLAUSE_ANCHOR = " (AP2 P3a). Multi-command-per-matcher semantics:";
+-const HEADER_CLAUSE_REPLACEMENT = [
+-  " (AP2 P3a).",
+-  " (9) PreToolUse dispatch-budget guard guard-dispatch-budget.mjs (NVA-BUDGETGUARD-1, 2026-08-27)",
+-  " -- counts a dispatched subagent's tool calls externally instead of trusting its self-report,",
+-  " and once the working cap is reached permits only closing acts, so a dispatch stops BEFORE the",
+-  " harness cliff at the one point where a handover is still possible; motivation: three dispatches",
+-  ' ran 62/53/50 tool calls against a stated ~40-45 allowance and one reported \\"34 logged\\" while the',
+-  " runtime recorded 62. The matcher is MATCH-ALL ON PURPOSE: the budget counts ALL tool calls, so a",
+-  " matcher naming individual tools would undercount silently -- the same failure class this file",
+-  ' already paid for with NotebookEdit. The installed runtime treats an absent matcher, \\"*\\" and',
+-  ' \\".*\\" as match-all; this was verified against the running binary rather than assumed, because an',
+-  " unrecognised matcher is a SILENT no-op that looks exactly like success. The orchestrating session",
+-  " is identified and exempted INSIDE the guard, never by the matcher, so this hook never limits the",
+-  " Elephant.",
+-  " Multi-command-per-matcher semantics:",
+-].join("");
+-
+-/* ------------------------------------------------------------------- checks */
+-
+ const failures = [];
+ let checked = 0;
+-
+ function check(label, fn) {
+   checked += 1;
+   let outcome;
+-  try {
+-    outcome = fn();
+-  } catch (error) {
+-    outcome = { ok: false, detail: String(error?.message ?? error) };
+-  }
+-  const mark = outcome.ok ? "PASS" : "FAIL";
+-  console.log(`  [${mark}] ${label}${outcome.detail ? ` -- ${outcome.detail}` : ""}`);
++  try { outcome = fn(); } catch (error) { outcome = { ok: false, detail: String(error?.message ?? error) }; }
++  console.log(`  [${outcome.ok ? "PASS" : "FAIL"}] ${label}${outcome.detail ? ` -- ${outcome.detail}` : ""}`);
+   if (!outcome.ok) failures.push(label);
+   return outcome;
+ }
+ 
+-function main() {
++async function listsOf(path) {
++  const table = await import(`${pathToFileURL(path).href}?wire=${Date.now()}`);
++  return JSON.parse(JSON.stringify(table.TOOLS));
++}
++
++async function main() {
+   const argv = process.argv.slice(2);
+   const dryRun = argv.includes("--check");
+-  const acceptUnverifiedMatcher = argv.includes("--accept-unverified-matcher");
+-  const unknown = argv.filter((item) => !["--check", "--accept-unverified-matcher"].includes(item));
+-  if (unknown.length > 0) {
+-    console.error(`Unknown argument(s): ${unknown.join(" ")}`);
+-    console.error("Usage: node harness/scripts/wire-dispatch-budget-hook.mjs [--check] [--accept-unverified-matcher]");
++  if (argv.some((item) => item !== "--check")) {
++    console.error("Usage: node harness/scripts/wire-dispatch-budget-hook.mjs [--check]");
+     return 2;
+   }
+-
++  const tablePath = join(REPO_ROOT, TABLE_RELATIVE_PATH);
++  const hooksPath = join(REPO_ROOT, HOOKS_RELATIVE_PATH);
+   console.log("wire-dispatch-budget-hook -- preconditions");
+-
+-  const hooksExists = check("hook manifest exists", () =>
+-    existsSync(HOOKS_PATH) ? { ok: true, detail: rel(HOOKS_PATH) } : { ok: false, detail: `missing: ${rel(HOOKS_PATH)}` });
+-  if (!hooksExists.ok) return report(dryRun);
+-
+-  const originalHooks = readFileSync(HOOKS_PATH, "utf8");
+-  const originalInventory = existsSync(INVENTORY_PATH) ? readFileSync(INVENTORY_PATH, "utf8") : null;
+-
+-  let parsedHooks = null;
+-  check("hook manifest parses and has a PreToolUse array", () => {
+-    parsedHooks = JSON.parse(originalHooks);
+-    if (!Array.isArray(parsedHooks?.hooks?.PreToolUse)) return { ok: false, detail: "hooks.PreToolUse is not an array" };
+-    return { ok: true, detail: `${parsedHooks.hooks.PreToolUse.length} PreToolUse registrations` };
+-  });
+-
+-  const existing = (parsedHooks?.hooks?.PreToolUse ?? []).find(invokesGuard) ?? null;
+-  let mode = "insert";
+-  check("wiring state (idempotency)", () => {
+-    if (existing === null) return { ok: true, detail: "not yet wired -- will insert" };
+-    if (existing.matcher === MATCHER) { mode = "already-wired"; return { ok: true, detail: "already wired with the intended matcher -- nothing to do" }; }
+-    if (existing.matcher === SUPERSEDED_MATCHER) { mode = "repair-matcher"; return { ok: true, detail: `wired with the superseded match-all matcher ${JSON.stringify(SUPERSEDED_MATCHER)} -- will repair` }; }
+-    return { ok: false, detail: `wired with an unrecognised matcher ${JSON.stringify(existing.matcher)}; this tool will not overwrite a matcher it did not write. Resolve by hand.` };
+-  });
+-  const alreadyWired = mode !== "insert";
+-
+-  check("both target files are unmodified in git", () => {
+-    const dirty = [HOOKS_PATH, INVENTORY_PATH].filter((path) => {
+-      const status = gitStatus(path);
+-      return status === null || status !== "";
+-    });
+-    if (dirty.length > 0) {
+-      return { ok: false, detail: `refusing to touch modified file(s): ${dirty.map(rel).join(", ")} -- commit or revert them first` };
+-    }
+-    return { ok: true, detail: "clean" };
+-  });
+-
+-  check("guard script exists", () =>
+-    existsSync(GUARD_PATH) ? { ok: true, detail: rel(GUARD_PATH) } : { ok: false, detail: `missing: ${rel(GUARD_PATH)}` });
+-
+-  check("guard suite passes right now", () => {
+-    if (!existsSync(GUARD_SUITE_PATH)) return { ok: false, detail: `missing: ${rel(GUARD_SUITE_PATH)}` };
+-    const result = run(process.execPath, [GUARD_SUITE_PATH]);
+-    if (result.code !== 0) return { ok: false, detail: `exit ${result.code}\n${result.output.trim()}` };
+-    return { ok: true, detail: `exit 0 (${rel(GUARD_SUITE_PATH)})` };
+-  });
+-
+-  check("guard suite is registered in Verify", () => {
+-    const verify = readFileSync(VERIFY_PATH, "utf8");
+-    return verify.includes(VERIFY_SUITE_NAME)
+-      ? { ok: true, detail: `${VERIFY_SUITE_NAME} present in ${rel(VERIFY_PATH)}` }
+-      : { ok: false, detail: `${VERIFY_SUITE_NAME} absent from ${rel(VERIFY_PATH)} -- wiring a guard whose suite Verify never runs` };
+-  });
+-
+-  // WHY THIS CHECK CHANGED. It used to search the installed runtime binary for
+-  // a match-all predicate, and it passed -- on a matcher that then matched
+-  // nothing across 34 live tool calls. Finding a predicate in a 250 MB bundle
+-  // proved the string exists somewhere, not that it governs plugin PreToolUse
+-  // matchers. That is a check that produced false confidence, which is worse
+-  // than no check. The property that actually distinguishes a matcher that
+-  // fires from one that does not, on the evidence available here, is
+-  // PRECEDENT: every matcher in this manifest that is known to fire is a plain
+-  // alternation of tool names, and the one that did not fire was the only one
+-  // that was not.
+-  check("matcher uses the alternation form other working matchers in this manifest use", () => {
+-    if (!/^[A-Za-z][A-Za-z0-9_]*(\|[A-Za-z][A-Za-z0-9_]*)*$/.test(MATCHER)) {
+-      return { ok: false, detail: `${JSON.stringify(MATCHER)} is not a plain alternation of tool names; this tool will not wire a matcher form with no working precedent in this file` };
+-    }
+-    const others = (parsedHooks?.hooks?.PreToolUse ?? [])
+-      .filter((entry) => !invokesGuard(entry))
+-      .map((entry) => entry.matcher)
+-      .filter((matcher) => typeof matcher === "string" && /^[A-Za-z][A-Za-z0-9_]*(\|[A-Za-z][A-Za-z0-9_]*)*$/.test(matcher));
+-    if (others.length === 0) {
+-      return acceptUnverifiedMatcher
+-        ? { ok: true, detail: "no same-form precedent in this manifest -- accepted under --accept-unverified-matcher" }
+-        : { ok: false, detail: "no other registration in this manifest uses the alternation form, so there is no working precedent to rely on" };
+-    }
+-    return { ok: true, detail: `${others.length} other registration(s) use the same form, e.g. ${JSON.stringify(others[0])}` };
+-  });
+-
+-  check("inventory document round-trips without reformatting", () => {
+-    if (originalInventory === null) return { ok: false, detail: `missing: ${rel(INVENTORY_PATH)}` };
+-    const roundTrip = `${JSON.stringify(JSON.parse(originalInventory), null, 2)}\n`;
+-    return roundTrip === originalInventory
+-      ? { ok: true, detail: "JSON.stringify(…, 2) reproduces the file byte-for-byte" }
+-      : { ok: false, detail: "the document does not round-trip; a programmatic edit would reformat unrelated parts" };
++  check("the table and hooks.json exist", () => ({ ok: existsSync(tablePath) && existsSync(hooksPath), detail: `${TABLE_RELATIVE_PATH}, ${HOOKS_RELATIVE_PATH}` }));
++  if (failures.length > 0) return report(dryRun);
++  const original = readFileSync(tablePath, "utf8");
++  let planned = null;
++  check("the table parses and the wiring plan is computed", () => { planned = addGuardToTools(original, GUARD_ID, TOOLS_TO_WIRE, { position: "front" }); return { ok: true, detail: planned.changed.length === 0 ? "already wired for every tool" : `will add to ${planned.changed.join(", ")}` }; });
++  check("the table is unmodified in git", () => { const status = gitStatus(tablePath); return status === "" ? { ok: true, detail: "clean" } : { ok: false, detail: `refusing to touch a modified table: ${status}` }; });
++  check("every tool to wire is named by a dispatcher family matcher of hooks.json", () => {
++    const tokens = familyTokens(readFileSync(hooksPath, "utf8"));
++    const unrouted = TOOLS_TO_WIRE.filter((tool) => !tokens.has(tool));
++    return unrouted.length === 0 ? { ok: true, detail: `${TOOLS_TO_WIRE.length} tools` } : { ok: false, detail: `no family matcher names ${unrouted.join(", ")}: a row for a tool nothing routes protects nothing` };
+   });
+-
++  check("guard script exists", () => ({ ok: existsSync(join(REPO_ROOT, GUARD_RELATIVE_PATH)), detail: GUARD_RELATIVE_PATH }));
++  check("guard suite passes right now", () => { const result = run(process.execPath, [join(REPO_ROOT, GUARD_SUITE_RELATIVE_PATH)]); return result.code === 0 ? { ok: true, detail: "exit 0" } : { ok: false, detail: `exit ${result.code}\n${result.output.trim()}` }; });
++  check("guard suite is registered in Verify", () => ({ ok: readFileSync(join(REPO_ROOT, "harness", "scripts", "verify.mjs"), "utf8").includes(VERIFY_SUITE_NAME), detail: VERIFY_SUITE_NAME }));
+   if (failures.length > 0) return report(dryRun);
+-
+-  if (mode === "already-wired") {
+-    console.log("\nAlready wired with the intended matcher. Nothing was written.");
+-    return 0;
+-  }
+-
+-  if (dryRun) {
+-    console.log(`\nDry run: ${checked} checks, all green. Nothing was written.`);
+-    console.log(mode === "repair-matcher" ? "Re-run without --check to repair the matcher." : "Re-run without --check to apply.");
+-    return 0;
+-  }
+-
+-  /* ------------------------------------------------------------------ apply */
++  if (planned.changed.length === 0) { console.log("\nAlready wired for every tool. Nothing was written."); return 0; }
++  if (dryRun) { console.log(`\nDry run: ${checked} checks, all green. Nothing was written. Re-run without --check to apply.`); return 0; }
+ 
+   console.log("\nwire-dispatch-budget-hook -- applying");
+-
+-  let nextHooks;
+-  try {
+-    if (mode === "repair-matcher") {
+-      nextHooks = originalHooks;
+-      for (const repair of MATCHER_REPAIRS) {
+-        nextHooks = anchoredReplace(nextHooks, repair.anchor, repair.replacement, repair.label);
+-      }
+-    } else {
+-      nextHooks = anchoredInsert(originalHooks, HOOKS_ANCHOR, HOOKS_ADDITION, "PreToolUse registration");
+-      nextHooks = anchoredReplace(nextHooks, HEADER_COUNT_ANCHOR, HEADER_COUNT_REPLACEMENT, "header hook count");
+-      nextHooks = anchoredReplace(nextHooks, HEADER_CLAUSE_ANCHOR, HEADER_CLAUSE_REPLACEMENT, "header clause (9)");
+-    }
+-  } catch (error) {
+-    console.error(`  [FAIL] ${String(error?.message ?? error)}`);
+-    return 1;
+-  }
+-
+-  let nextInventory;
+-  try {
+-    const inventory = JSON.parse(originalInventory);
+-    if (!Array.isArray(inventory.surfaces)) throw new Error("inventory.surfaces is not an array");
+-    const capability = (inventory.capabilities ?? []).find((item) => item?.id === CAPABILITY_ID);
+-    if (!capability || !Array.isArray(capability.surfaceIds)) throw new Error(`capability ${CAPABILITY_ID} not found, or it has no surfaceIds array`);
+-    // Insert at the byte-sorted position rather than re-sorting the arrays.
+-    // A full re-sort also normalises entries that were already stored out of
+-    // order, which sweeps unrelated changes into this commit: the first live
+-    // run moved `protected-test-paths-tests`, which had nothing to do with
+-    // wiring a hook. Equivalent for an already-sorted array, strictly less
+-    // invasive for one that is not.
+-    if (mode === "repair-matcher") {
+-      const beforeCount = inventory.surfaces.length + capability.surfaceIds.length;
+-      inventory.surfaces = inventory.surfaces.filter((surface) => surface.surfaceId !== SUPERSEDED_SURFACE_ID);
+-      capability.surfaceIds = capability.surfaceIds.filter((id) => id !== SUPERSEDED_SURFACE_ID);
+-      const removed = beforeCount - (inventory.surfaces.length + capability.surfaceIds.length);
+-      if (removed !== 2) throw new Error(`expected to retire the superseded surface from both the surfaces array and ${CAPABILITY_ID}, removed ${removed} entr(ies)`);
+-    }
+-    insertSorted(inventory.surfaces, {
+-      surfaceId: SURFACE_ID,
+-      kind: "hook",
+-      path: "plugins/pipeline-core/hooks/hooks.json",
+-      member: `PreToolUse:${MATCHER}:${GUARD_COMMAND}`,
+-    }, (surface) => surface.surfaceId);
+-    insertSorted(capability.surfaceIds, SURFACE_ID, (id) => id);
+-    nextInventory = `${JSON.stringify(inventory, null, 2)}\n`;
+-  } catch (error) {
+-    console.error(`  [FAIL] inventory update: ${String(error?.message ?? error)}`);
+-    return 1;
+-  }
+-
+-  writeFileSync(HOOKS_PATH, nextHooks);
+-  writeFileSync(INVENTORY_PATH, nextInventory);
+-  console.log(`  wrote ${rel(HOOKS_PATH)} and ${rel(INVENTORY_PATH)}`);
+-
+-  /* --------------------------------------------------------- verify or revert */
+-
+-  console.log("\nwire-dispatch-budget-hook -- post-write verification");
+-
++  const before = await listsOf(tablePath);
++  writeFileSync(tablePath, planned.text);
+   const problems = [];
+-
+-  let written = null;
+   try {
+-    written = JSON.parse(readFileSync(HOOKS_PATH, "utf8"));
+-  } catch (error) {
+-    problems.push(`hook manifest no longer parses as JSON: ${String(error?.message ?? error)}`);
+-  }
+-
+-  if (written) {
+-    const before = parsedHooks.hooks.PreToolUse;
+-    const after = written.hooks?.PreToolUse;
+-    if (!Array.isArray(after)) {
+-      problems.push("hooks.PreToolUse is no longer an array");
+-    } else {
+-      const expectedLength = mode === "repair-matcher" ? before.length : before.length + 1;
+-      if (after.length !== expectedLength) {
+-        problems.push(`PreToolUse should have ${expectedLength} entries (${mode}), but has ${after.length}`);
+-      }
+-      const added = after.filter(invokesGuard);
+-      if (added.length !== 1) {
+-        problems.push(`the new registration should occur exactly once, found ${added.length}`);
+-      } else {
+-        if (added[0].matcher !== MATCHER) problems.push(`the new registration's matcher is ${JSON.stringify(added[0].matcher)}, expected ${JSON.stringify(MATCHER)}`);
+-        const commands = (added[0].hooks ?? []).map((hook) => hook?.command);
+-        if (commands.length !== 1 || commands[0] !== GUARD_COMMAND) {
+-          problems.push(`the new registration's command is ${JSON.stringify(commands)}, expected exactly [${JSON.stringify(GUARD_COMMAND)}]`);
+-        }
+-      }
+-      // Compare the NON-guard registrations on both sides: in repair mode the
+-      // guard's own entry legitimately changed, everything else must not have.
+-      const survivors = after.filter((entry) => !invokesGuard(entry));
+-      const beforeSurvivors = before.filter((entry) => !invokesGuard(entry));
+-      if (JSON.stringify(survivors) !== JSON.stringify(beforeSurvivors)) {
+-        problems.push("a PreToolUse registration other than the guard's own was altered -- this script may not touch them");
+-      }
+-    }
+-    const otherEvents = Object.keys(written.hooks ?? {}).filter((event) => event !== "PreToolUse");
+-    for (const event of otherEvents) {
+-      if (JSON.stringify(written.hooks[event]) !== JSON.stringify(parsedHooks.hooks[event])) {
+-        problems.push(`hooks.${event} was altered -- this script may only touch PreToolUse`);
+-      }
+-    }
+-  }
+-
+-  if (problems.length === 0) {
+-    const inventoryCheck = run(process.execPath, [INVENTORY_CHECKER]);
+-    if (inventoryCheck.code !== 0) {
+-      problems.push(`check-product-capability-inventory exited ${inventoryCheck.code}:\n${inventoryCheck.output.trim()}`);
+-    } else {
+-      console.log("  [PASS] check-product-capability-inventory exits 0");
++    const after = await listsOf(tablePath);
++    for (const tool of Object.keys(before)) {
++      const wantedHere = TOOLS_TO_WIRE.includes(tool);
++      const expected = wantedHere && !before[tool].includes(GUARD_ID) ? [GUARD_ID, ...before[tool]] : before[tool];
++      if (JSON.stringify(after[tool]) !== JSON.stringify(expected)) problems.push(`TOOLS.${tool} is ${JSON.stringify(after[tool])}, expected ${JSON.stringify(expected)}`);
+     }
++    for (const tool of TOOLS_TO_WIRE) if (after[tool]?.filter((id) => id === GUARD_ID).length !== 1) problems.push(`${tool} does not carry ${GUARD_ID} exactly once`);
++  } catch (error) {
++    problems.push(`the patched table no longer imports: ${String(error?.message ?? error)}`);
+   }
+-
+   if (problems.length > 0) {
+-    writeFileSync(HOOKS_PATH, originalHooks);
+-    writeFileSync(INVENTORY_PATH, originalInventory);
+-    console.error("\n  [FAIL] post-write verification failed; BOTH files were restored to their original bytes:");
++    writeFileSync(tablePath, original);
++    console.error("\n  [FAIL] post-write verification failed; the table was restored to its original bytes:");
+     for (const problem of problems) console.error(`    - ${problem}`);
+     return 1;
+   }
+-
+-  console.log(mode === "repair-matcher"
+-    ? "  [PASS] hook manifest parses, the guard's own registration changed, and no other registration did"
+-    : "  [PASS] hook manifest parses, grew by exactly one registration, and nothing else changed");
+-  console.log(mode === "repair-matcher" ? "\nMatcher repaired and verified." : "\nWired and verified.");
+-  console.log("");
+-  console.log("Next, in this order:");
+-  console.log(`  1. review:  git diff -- ${rel(HOOKS_PATH)} ${rel(INVENTORY_PATH)}`);
+-  console.log("  2. commit (the session can do this for you)");
+-  console.log("  3. sync the local marketplace copy, then reload plugins");
+-  console.log("  4. the guard takes effect only for dispatches started AFTER the reload --");
+-  console.log("     a session that is already running has loaded the old manifest.");
++  console.log("  [PASS] the table imports, the guard is present exactly once for every tool, and no other list changed");
++  console.log("\nWired and verified. Next: review `git diff`, commit, sync the local marketplace copy and reload plugins (a running session has loaded the old table).");
+   return 0;
+ }
+ 
+@@ -604,14 +185,7 @@ function report(dryRun) {
+   return 1;
+ }
+ 
+-// Exported for `wire-dispatch-budget-hook.test.mjs` only. The suite exists
+-// because the post-write predicate was wrong once in a way no precondition
+-// could catch -- it reported `found 0` for a registration that had in fact
+-// been inserted correctly, reverted a good write, and would have let a second
+-// run insert a duplicate. These are the exact pieces that got it wrong.
+-export { GUARD_COMMAND, HOOKS_ADDITION, HOOKS_ANCHOR, MATCHER, SUPERSEDED_MATCHER, anchoredInsert, invokesGuard };
+-
+-// Only run when invoked as a program; importing this module must not execute it.
++// Only run when invoked as a program; importing this module (wire-slicing-hook.mjs, the suite) must not execute it.
+ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+-  process.exit(main());
++  process.exit(await main());
+ }
+diff --git a/harness/scripts/wire-dispatch-budget-hook.test.mjs b/harness/scripts/wire-dispatch-budget-hook.test.mjs
+index 6c70b93ea60f37292c6840f80775caffdb813d4d..6cd0530ea00c75c99453928fb253d1e2d5de9496 100644
+--- a/harness/scripts/wire-dispatch-budget-hook.test.mjs
++++ b/harness/scripts/wire-dispatch-budget-hook.test.mjs
+@@ -1,233 +1,132 @@
+ #!/usr/bin/env node
+ // SPDX-License-Identifier: SUL-1.0
+ /**
+- * Suite for the dispatch-budget hook wiring tool.
++ * Suite for the two guard-wiring tools (wire-dispatch-budget-hook.mjs, wire-slicing-hook.mjs) after C71 S3 (ADR-0127 Decision 2).
+  *
+- * WHY IT EXISTS. The tool's nine preconditions were all green and its anchored
+- * insertion was correct, and it still reverted a good write: the post-write
+- * predicate searched `JSON.stringify(registration.hooks)` for the raw command
+- * string. That command contains literal double quotes
+- * (`node "${CLAUDE_PLUGIN_ROOT}/..."`), which `JSON.stringify` escapes, so the
+- * search answered "no" on a manifest that plainly did contain the registration.
+- * Two consequences, one visible and one not: the run reported `found 0` and
+- * rolled back (visible), and the identically-broken idempotency precondition
+- * would have let a SECOND run insert a duplicate registration (not visible --
+- * it fails open, in the direction that does damage).
+- *
+- * No precondition could have caught either. Only exercising the predicate
+- * against the shape it actually receives can, which is what this does. It
+- * writes nothing: the insertion is performed on an in-memory copy of the real
+- * manifest, never on the file.
++ * WHY IT EXISTS. hooks.json no longer holds one entry per guard, so the tools no longer insert an anchored text block into it: they add the
++ * guard id to the TOOLS lists of the dispatcher table (hooks/pretool-guard-table.mjs). The failure classes the suite pins: a second run that
++ * duplicates the id (the old text-search predicate answered "no" on a manifest that plainly contained the entry); a patch of a list shared
++ * with a tool that was not meant to be wired; a row for a tool no family matcher routes (the NotebookEdit failure again); a post-write failure
++ * that leaves the table half-written. The patch is performed on in-memory copies of the real table; the live files are only read.
+  */
+ import { test } from "node:test";
+ import assert from "node:assert/strict";
+ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+ import { dirname, join } from "node:path";
+ import { tmpdir } from "node:os";
+-import { fileURLToPath } from "node:url";
++import { fileURLToPath, pathToFileURL } from "node:url";
+ 
+ import {
+-  GUARD_COMMAND,
+-  HOOKS_ADDITION,
+-  HOOKS_ANCHOR,
+-  MATCHER,
+-  SUPERSEDED_MATCHER,
+-  anchoredInsert,
+-  invokesGuard,
++  GUARD_ID,
++  HOOKS_RELATIVE_PATH,
++  SURFACE_ID,
++  TABLE_RELATIVE_PATH,
++  TOOLS_TO_WIRE,
++  addGuardToTools,
++  familyTokens,
+ } from "./wire-dispatch-budget-hook.mjs";
+ import {
+-  GUARD_COMMAND as SLICING_GUARD_COMMAND,
+-  HOOKS_RELATIVE_PATH as SLICING_HOOKS_PATH,
+-  INVENTORY_RELATIVE_PATH as SLICING_INVENTORY_PATH,
+-  MATCHER as SLICING_MATCHER,
++  GUARD_ID as SLICING_GUARD_ID,
+   SURFACE_ID as SLICING_SURFACE_ID,
++  TOOLS_TO_WIRE as SLICING_TOOLS,
+   applyWiring as applySlicingWiring,
+   preflight as slicingPreflight,
+-  slicingRegistrations,
+-  transformDocuments as transformSlicingDocuments,
++  transformTable as transformSlicingTable,
+ } from "./wire-slicing-hook.mjs";
+ 
+ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+-const HOOKS_PATH = join(REPO_ROOT, "plugins", "pipeline-core", "hooks", "hooks.json");
+-
+-/**
+- * The manifest as it looks WITHOUT the dispatch-budget registration.
+- *
+- * The suite has to hold whether or not the live manifest is already wired --
+- * it was written before the wiring landed and would otherwise start inserting
+- * a second copy the moment it did, turning green tests red for the one reason
+- * that is not a defect. So the baseline is derived: if the live file contains
+- * the exact block the tool inserts, strip it back out; otherwise it is already
+- * the baseline.
+- */
+-function baselineText() {
+-  const live = readFileSync(HOOKS_PATH, "utf8");
+-  const marker = live.indexOf('"$comment": "Dispatch budget');
+-  if (marker === -1) return live; // not wired at all -- already the baseline
+-  // Cut the whole registration object, whatever matcher it currently carries.
+-  // Matching on HOOKS_ADDITION verbatim was not enough: while the matcher is
+-  // being repaired, the live block and the block the tool would insert
+-  // deliberately differ, and a verbatim test would then silently fall through
+-  // and insert a SECOND registration.
+-  const open = live.lastIndexOf("      {\n", marker);
+-  const close = live.indexOf("\n      },\n", marker);
+-  if (open === -1 || close === -1) throw new Error("could not delimit the dispatch-budget registration in the live manifest");
+-  return live.slice(0, open) + live.slice(close + "\n      },\n".length);
+-}
++const TABLE_PATH = join(REPO_ROOT, TABLE_RELATIVE_PATH);
++const HOOKS_PATH = join(REPO_ROOT, HOOKS_RELATIVE_PATH);
++const table = readFileSync(TABLE_PATH, "utf8");
+ 
+-/** The baseline manifest, plus the tool's own insertion applied in memory. */
+-function wiredInMemory() {
+-  const original = baselineText();
+-  return {
+-    before: JSON.parse(original),
+-    after: JSON.parse(anchoredInsert(original, HOOKS_ANCHOR, HOOKS_ADDITION, "test")),
+-  };
+-}
++// The table as it looks WITHOUT the guard: every TOOLS list that names it loses the id (the inverse of the patch, so the patch must restore the bytes).
++const withoutBudget = table.replace('SendMessage: ["dispatch-budget"]', "SendMessage: []").replaceAll('["dispatch-budget", ', "[");
++const withoutSlicing = table.replaceAll(', "slicing"]', "]");
+ 
+-test("WDB01: the guard command carries literal double quotes, which is the whole trap", () => {
+-  assert.ok(GUARD_COMMAND.includes('"'), "the command must contain a literal double quote for this suite to be meaningful");
+-  assert.ok(
+-    !JSON.stringify([{ command: GUARD_COMMAND }]).includes(GUARD_COMMAND),
+-    "a raw substring search of JSON.stringify output must NOT find the command -- if this ever passes, the original defect is no longer reachable and this suite needs rewriting",
+-  );
++test("WDB01: the live table already wires the dispatch-budget guard for every tool the budget counts, and the patch is a no-op there", () => {
++  const { text, changed } = addGuardToTools(table, GUARD_ID, TOOLS_TO_WIRE, { position: "front" });
++  assert.deepEqual(changed, []);
++  assert.equal(text, table);
+ });
+ 
+-test("WDB02: invokesGuard recognises the registration the tool actually inserts", () => {
+-  const { after } = wiredInMemory();
+-  const matched = after.hooks.PreToolUse.filter(invokesGuard);
+-  assert.equal(matched.length, 1, "exactly one registration must be recognised -- `found 0` is the reverted-run defect");
++test("WDB02: on a table without the guard the patch adds it to exactly the briefed tools and restores the live bytes", () => {
++  assert.notEqual(withoutBudget, table, "the fixture must differ from the live table");
++  const { text, changed } = addGuardToTools(withoutBudget, GUARD_ID, TOOLS_TO_WIRE, { position: "front" });
++  // Task keeps the guard (it runs second there, after guard-dispatch, which the fixture leaves alone): every other tool gains it.
++  assert.deepEqual([...changed].sort(), TOOLS_TO_WIRE.filter((tool) => tool !== "Task").sort());
++  assert.equal(text, table);
+ });
+ 
+-test("WDB03: invokesGuard does not recognise any pre-existing registration", () => {
+-  const { before } = wiredInMemory();
+-  assert.equal(before.hooks.PreToolUse.filter(invokesGuard).length, 0);
++test("WDB03: a second run cannot duplicate the id (idempotency is decided on the parsed list)", () => {
++  const once = addGuardToTools(withoutBudget, GUARD_ID, TOOLS_TO_WIRE, { position: "front" }).text;
++  const twice = addGuardToTools(once, GUARD_ID, TOOLS_TO_WIRE, { position: "front" });
++  assert.deepEqual(twice.changed, []);
++  assert.equal(twice.text, once);
++  assert.equal(once.split(`"${GUARD_ID}"`).length, table.split(`"${GUARD_ID}"`).length, "the id occurs exactly as often as in the live table");
+ });
+ 
+-test("WDB04: the inserted registration carries the intended matcher and exactly one command", () => {
+-  const { after } = wiredInMemory();
+-  const [added] = after.hooks.PreToolUse.filter(invokesGuard);
+-  assert.equal(added.matcher, MATCHER);
+-  assert.deepEqual(added.hooks.map((hook) => hook.command), [GUARD_COMMAND]);
++test("WDB04: a list shared with a tool that is not to be wired is never patched", () => {
++  assert.throws(() => addGuardToTools(withoutBudget, GUARD_ID, ["Edit"], { position: "front" }), /also serves .*Write.*which is not to be wired/u);
+ });
+ 
+-test("WDB05: the insertion adds exactly one registration and alters none", () => {
+-  const { before, after } = wiredInMemory();
+-  assert.equal(after.hooks.PreToolUse.length, before.hooks.PreToolUse.length + 1);
+-  const survivors = after.hooks.PreToolUse.filter((entry) => !invokesGuard(entry));
+-  assert.deepEqual(survivors, before.hooks.PreToolUse, "every pre-existing registration must survive byte-identically");
++test("WDB05: a tool the table does not know fails closed, and so does a table without a TOOLS block", () => {
++  assert.throws(() => addGuardToTools(table, GUARD_ID, ["NoSuchTool"]), /no TOOLS entry for NoSuchTool/u);
++  assert.throws(() => addGuardToTools("export const GUARDS = {};\n", GUARD_ID, ["Edit"]), /TOOLS block/u);
+ });
+ 
+-test("WDB06: no hook event other than PreToolUse is touched", () => {
+-  const { before, after } = wiredInMemory();
+-  for (const event of Object.keys(before.hooks)) {
+-    if (event === "PreToolUse") continue;
+-    assert.deepEqual(after.hooks[event], before.hooks[event], `hooks.${event} must be untouched`);
+-  }
+-});
+-
+-test("WDB07: idempotency is decided structurally, so a second run cannot duplicate the entry", () => {
+-  const { after } = wiredInMemory();
+-  assert.ok(
+-    after.hooks.PreToolUse.some(invokesGuard),
+-    "an already-wired manifest must report as wired; the text-search form answered no here and would have inserted a duplicate",
+-  );
+-});
+-
+-test("WDB09: the live manifest carries the registration exactly once, never twice", () => {
+-  const live = JSON.parse(readFileSync(HOOKS_PATH, "utf8"));
+-  const matched = live.hooks.PreToolUse.filter(invokesGuard);
+-  assert.equal(matched.length, 1, "the guard must be wired exactly once -- 0 means the wiring was lost, 2 means a duplicate landed");
+-});
+-
+-test("WDB10: the live registration carries either the intended matcher or the one known-superseded value", () => {
+-  const live = JSON.parse(readFileSync(HOOKS_PATH, "utf8"));
+-  const [wired] = live.hooks.PreToolUse.filter(invokesGuard);
+-  assert.ok(
+-    wired.matcher === MATCHER || wired.matcher === SUPERSEDED_MATCHER,
+-    `the live matcher is ${JSON.stringify(wired.matcher)}, which this tool neither writes nor recognises as its own superseded value -- resolve by hand rather than relaxing this assertion`,
+-  );
++test("WDB06: every tool to wire is named by a dispatcher family matcher of hooks.json, and a manifest that omits one is detected", () => {
++  const live = readFileSync(HOOKS_PATH, "utf8");
++  const tokens = familyTokens(live);
++  for (const tool of [...TOOLS_TO_WIRE, ...SLICING_TOOLS]) assert.ok(tokens.has(tool), `${tool} is routed by a family matcher`);
++  const parsed = JSON.parse(live);
++  const dispatcher = parsed.hooks.PreToolUse.find((entry) => entry.matcher === "WebFetch|WebSearch|SendMessage");
++  dispatcher.matcher = "WebFetch|WebSearch";
++  assert.equal(familyTokens(JSON.stringify(parsed)).has("SendMessage"), false, "RED proof: dropping SendMessage from its family matcher is visible");
+ });
+ 
+-test("WDB11: the superseded matcher is not the intended one, so the repair path is reachable", () => {
+-  assert.notEqual(MATCHER, SUPERSEDED_MATCHER);
+-  assert.ok(
+-    /^[A-Za-z][A-Za-z0-9_]*(\|[A-Za-z][A-Za-z0-9_]*)*$/.test(MATCHER),
+-    "the intended matcher must be a plain alternation of tool names -- the form every matcher in this manifest that is known to fire uses, and the form the one that silently matched nothing did not",
+-  );
++test("WDB07: the live table lists the budget guard exactly once for each tool to wire (read through the module, not through text)", async () => {
++  const live = await import(`${pathToFileURL(TABLE_PATH).href}?suite=wdb07`);
++  for (const tool of TOOLS_TO_WIRE) assert.equal(live.TOOLS[tool].filter((id) => id === GUARD_ID).length, 1, tool);
+ });
+ 
+-test("WDB08: the anchor occurs exactly once in the real manifest", () => {
+-  const original = readFileSync(HOOKS_PATH, "utf8");
+-  const first = original.indexOf(HOOKS_ANCHOR);
+-  assert.notEqual(first, -1, "anchor not found in the live manifest");
+-  assert.equal(original.indexOf(HOOKS_ANCHOR, first + HOOKS_ANCHOR.length), -1, "anchor is ambiguous in the live manifest");
++test("WDB08: the re-pointed surface ids name the table row, not hooks.json", () => {
++  assert.equal(SURFACE_ID, `table:${TABLE_RELATIVE_PATH}:TOOLS:dispatch-budget`);
++  assert.equal(SLICING_SURFACE_ID, `table:${TABLE_RELATIVE_PATH}:TOOLS:slicing`);
+ });
+ 
+ // --- Attended slicing-hook wiring -----------------------------------------
+ 
+-const INVENTORY_PATH = join(REPO_ROOT, "docs", "product-capability-inventory.json");
+-
+-function unwiredSlicingSource() {
+-  const hooks = JSON.parse(readFileSync(HOOKS_PATH, "utf8"));
+-  const inventory = JSON.parse(readFileSync(INVENTORY_PATH, "utf8"));
+-  hooks.hooks.PreToolUse = hooks.hooks.PreToolUse.filter((entry) => !slicingRegistrations({ hooks: { PreToolUse: [entry] } }).length);
+-  const capability = inventory.capabilities.find((item) => item.id === "claude-hook-safety");
+-  capability.surfaceIds = capability.surfaceIds.filter((id) => id !== SLICING_SURFACE_ID);
+-  return { hooks: `${JSON.stringify(hooks, null, 2)}\n`, inventory: `${JSON.stringify(inventory, null, 2)}\n` };
+-}
+-
+ function freshSlicingFixture({ wired = false } = {}) {
+   const root = mkdtempSync(join(tmpdir(), "wire-slicing-hook-"));
+-  const source = unwiredSlicingSource();
+-  const transformed = wired ? transformSlicingDocuments(source.hooks, source.inventory) : null;
+-  const hooks = transformed?.hooksText ?? source.hooks;
+-  const inventory = transformed?.inventoryText ?? source.inventory;
+-  const hooksPath = join(root, SLICING_HOOKS_PATH);
+-  const inventoryPath = join(root, SLICING_INVENTORY_PATH);
+-  mkdirSync(dirname(hooksPath), { recursive: true });
+-  mkdirSync(dirname(inventoryPath), { recursive: true });
+-  writeFileSync(hooksPath, hooks, "utf8");
+-  writeFileSync(inventoryPath, inventory, "utf8");
+-  return { root, hooks, inventory, hooksPath, inventoryPath };
++  const tablePath = join(root, TABLE_RELATIVE_PATH);
++  mkdirSync(dirname(tablePath), { recursive: true });
++  const source = wired ? table : withoutSlicing;
++  writeFileSync(tablePath, source, "utf8");
++  return { root, tablePath, source };
+ }
+ 
+-test("WSH01: preview transformation adds exactly the Claude slicing matcher, command, and timeout while preserving every other registration", () => {
+-  const source = unwiredSlicingSource();
+-  const before = JSON.parse(source.hooks);
+-  const transformed = transformSlicingDocuments(source.hooks, source.inventory);
+-  const after = JSON.parse(transformed.hooksText);
+-  const registrations = slicingRegistrations(after);
+-  assert.equal(registrations.length, 1);
+-  assert.equal(registrations[0].matcher, SLICING_MATCHER);
+-  assert.deepEqual(registrations[0].hooks, [{ type: "command", command: SLICING_GUARD_COMMAND, timeout: 10 }]);
+-  assert.deepEqual(
+-    after.hooks.PreToolUse.filter((entry) => !slicingRegistrations({ hooks: { PreToolUse: [entry] } }).length),
+-    before.hooks.PreToolUse.filter((entry) => !slicingRegistrations({ hooks: { PreToolUse: [entry] } }).length),
+-    "the transformation must not change any existing registration",
+-  );
+-  const capability = JSON.parse(transformed.inventoryText).capabilities.find((item) => item.id === "claude-hook-safety");
+-  assert.equal(capability.surfaceIds.filter((id) => id === SLICING_SURFACE_ID).length, 1);
++test("WSH01: preview transformation adds the slicing guard last to exactly Task, Agent, Workflow and TodoWrite and reproduces the live table", () => {
++  assert.notEqual(withoutSlicing, table);
++  const transformed = transformSlicingTable(withoutSlicing);
++  assert.deepEqual([...transformed.changed].sort(), [...SLICING_TOOLS].sort());
++  assert.equal(transformed.tableText, table);
++  assert.equal(transformSlicingTable(table).alreadyWired, true);
++  assert.equal(SLICING_GUARD_ID, "slicing");
+ });
+ 
+-test("WSH02: malformed duplicate registrations and an inventory disagreement fail closed", () => {
+-  const source = unwiredSlicingSource();
+-  const hooks = JSON.parse(source.hooks);
+-  hooks.hooks.PreToolUse.push({ matcher: SLICING_MATCHER, hooks: [{ type: "command", command: SLICING_GUARD_COMMAND, timeout: 10 }] });
+-  hooks.hooks.PreToolUse.push({ matcher: SLICING_MATCHER, hooks: [{ type: "command", command: SLICING_GUARD_COMMAND, timeout: 10 }] });
+-  assert.throws(() => transformSlicingDocuments(`${JSON.stringify(hooks, null, 2)}\n`, source.inventory), /duplicate slicing registrations/);
+-  hooks.hooks.PreToolUse.pop();
+-  assert.throws(() => transformSlicingDocuments(`${JSON.stringify(hooks, null, 2)}\n`, source.inventory), /disagree/);
++test("WSH02: a malformed table fails closed instead of being guessed at", () => {
++  assert.throws(() => transformSlicingTable("export const GUARDS = {};\n"), /TOOLS block/u);
++  assert.throws(() => transformSlicingTable(withoutSlicing.replace("Workflow: SLICED_DISPATCH", "Workflow: UNKNOWN_LIST")), /UNKNOWN_LIST behind TOOLS\.Workflow was not found/u);
+ });
+ 
+-test("WSH03: an injected post-write failure restores both original files byte-for-byte", () => {
++test("WSH03: an injected post-write failure restores the original table byte-for-byte", () => {
+   const fixture = freshSlicingFixture();
+   try {
+     assert.throws(
+       () => applySlicingWiring(fixture.root, { postCheckFn: () => ({ ok: false, detail: "fault injection" }) }),
+-      /original hooks\.json and product-capability inventory bytes were restored/,
++      /the original table bytes were restored/u,
+     );
+-    assert.equal(readFileSync(fixture.hooksPath, "utf8"), fixture.hooks);
+-    assert.equal(readFileSync(fixture.inventoryPath, "utf8"), fixture.inventory);
++    assert.equal(readFileSync(fixture.tablePath, "utf8"), fixture.source);
+   } finally {
+     rmSync(fixture.root, { recursive: true, force: true });
+   }
+@@ -237,27 +136,28 @@ test("WSH04: contained apply is idempotent after a successful post-check", () =>
+   const fixture = freshSlicingFixture();
+   try {
+     assert.deepEqual(applySlicingWiring(fixture.root, { postCheckFn: () => ({ ok: true, detail: "fixture" }) }), { alreadyWired: false, restored: false });
++    assert.equal(readFileSync(fixture.tablePath, "utf8"), table);
+     assert.deepEqual(applySlicingWiring(fixture.root, { postCheckFn: () => ({ ok: true, detail: "fixture" }) }), { alreadyWired: true, restored: false });
+   } finally {
+     rmSync(fixture.root, { recursive: true, force: true });
+   }
+ });
+ 
+-test("WSH05: an already-wired contained source pair is accepted and remains idempotent", () => {
++test("WSH05: an already-wired contained table is accepted and remains idempotent", () => {
+   const fixture = freshSlicingFixture({ wired: true });
+   try {
+-    assert.equal(transformSlicingDocuments(fixture.hooks, fixture.inventory).alreadyWired, true);
+     assert.deepEqual(applySlicingWiring(fixture.root, { postCheckFn: () => ({ ok: true, detail: "fixture" }) }), { alreadyWired: true, restored: false });
++    assert.equal(readFileSync(fixture.tablePath, "utf8"), table);
+   } finally {
+     rmSync(fixture.root, { recursive: true, force: true });
+   }
+ });
+ 
+-test("WSH06: a dirty target preimage refuses before an attended apply", () => {
++test("WSH06: a dirty table preimage refuses before an attended apply", () => {
+   const result = slicingPreflight(REPO_ROOT, {
+     runSuite: false,
+-    gitStatusFn: (_root, path) => path === SLICING_HOOKS_PATH ? " M plugins/pipeline-core/hooks/hooks.json" : "",
++    gitStatusFn: (_root, path) => path === TABLE_RELATIVE_PATH ? " M plugins/pipeline-core/hooks/pretool-guard-table.mjs" : "",
+   });
+   assert.equal(result.ok, false);
+-  assert.ok(result.failures.includes("both target files are unmodified in git"));
++  assert.ok(result.failures.includes("the table is unmodified in git"));
+ });
+diff --git a/harness/scripts/wire-slicing-hook.mjs b/harness/scripts/wire-slicing-hook.mjs
+index eedf6b4eebb87b28c155382b8b9eda8de42676cf..52a3e4db471722423bcaed9eeda1c0202504c305 100644
+--- a/harness/scripts/wire-slicing-hook.mjs
++++ b/harness/scripts/wire-slicing-hook.mjs
+@@ -3,128 +3,45 @@
+ /**
+  * Attended operator tool for the Claude slicing-hook registration.
+  *
+- * This deliberately does not share an implementation with
+- * apply-pending-protected-edits.mjs. hooks.json selects the guards that run,
+- * is kernel-protected, and is only changed by the human who explicitly runs
+- * this command after reviewing its preview. The companion worktree-isolation
+- * and handover-size hooks are already registered; this tool has no companion
+- * action for them.
++ * C71 S3 (ADR-0127 Decision 2): hooks.json registers one dispatcher process per tool family and the slicing advisory is the `slicing` row of
++ * `plugins/pipeline-core/hooks/pretool-guard-table.mjs` (TOOLS: tool -> guard ids in run order). Wiring it therefore adds the guard id `slicing`
++ * to the TOOLS list of Task, Agent, Workflow and TodoWrite, idempotently (the same table-row patch as wire-dispatch-budget-hook.mjs, whose
++ * `addGuardToTools` this uses). The tool deliberately does not share the apply-pending-protected-edits applier: the table decides which guards
++ * run, and is only changed by the human who runs this command after reviewing its preview. The companion worktree-isolation and
++ * handover-size guards are already in their rows; this tool has no companion action for them. It touches neither hooks.json nor the inventory.
+  *
+- * Run `node harness/scripts/wire-slicing-hook.mjs --preview` before the
+- * attended apply. `--check` is the terse read-only preflight; `--preview`
+- * additionally constructs and validates both changed documents in memory and
+- * prints the exact registration. With no flag, the tool applies and validates
+- * the two files, restoring their original bytes if a post-write check fails.
++ * Run `node harness/scripts/wire-slicing-hook.mjs --preview` before the attended apply. `--check` is the terse read-only preflight;
++ * `--preview` additionally constructs and validates the changed table in memory. With no flag, the tool applies the one file and validates it,
++ * restoring the original bytes if a post-write check fails.
+  */
+ import { execFileSync } from "node:child_process";
+ import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+-import { dirname, join, relative } from "node:path";
++import { dirname, join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
++import { TABLE_RELATIVE_PATH, addGuardToTools } from "./wire-dispatch-budget-hook.mjs";
++
+ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+-export const MATCHER = "Task|Agent|Workflow|TodoWrite";
+-export const GUARD_COMMAND = 'node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-slicing.mjs"';
+-export const TIMEOUT_SECONDS = 10;
+-export const HOOKS_RELATIVE_PATH = "plugins/pipeline-core/hooks/hooks.json";
+-export const INVENTORY_RELATIVE_PATH = "docs/product-capability-inventory.json";
++export { TABLE_RELATIVE_PATH };
++export const GUARD_ID = "slicing";
++export const TOOLS_TO_WIRE = ["Task", "Agent", "Workflow", "TodoWrite"];
++export const MATCHER = TOOLS_TO_WIRE.join("|");
++// The re-pointed surface id: the table row, not hooks.json (the inventory discovers hook surfaces from the manifests only, see the notes).
++export const SURFACE_ID = `table:${TABLE_RELATIVE_PATH}:TOOLS:${GUARD_ID}`;
+ const GUARD_RELATIVE_PATH = "plugins/pipeline-core/hooks/guard-slicing.mjs";
+ const GUARD_SUITE_RELATIVE_PATH = "plugins/pipeline-core/hooks/guard-slicing.test.mjs";
+-const INVENTORY_CHECKER_RELATIVE_PATH = "harness/scripts/check-product-capability-inventory.mjs";
+ const VERIFY_RELATIVE_PATH = "harness/scripts/verify.mjs";
+ const VERIFY_SUITE_NAME = "guard-slicing-tests";
+-const CAPABILITY_ID = "claude-hook-safety";
+-
+-export const SURFACE_ID = `hook:${HOOKS_RELATIVE_PATH}:PreToolUse:${MATCHER}:${GUARD_COMMAND}`;
+ 
+ function pathAt(root, path) {
+   return join(root, ...path.split("/"));
+ }
+ 
+-function registration() {
+-  return {
+-    $comment: "Dispatch slicing nudge (NVA-B-SLICING-WIRE-1). Claude-only attended wiring for the non-blocking orchestrator slicing advisory. Wired by harness/scripts/wire-slicing-hook.mjs.",
+-    matcher: MATCHER,
+-    hooks: [{ type: "command", command: GUARD_COMMAND, timeout: TIMEOUT_SECONDS }],
+-  };
+-}
+-
+-export function slicingRegistrations(manifest) {
+-  const entries = manifest?.hooks?.PreToolUse;
+-  if (!Array.isArray(entries)) throw new Error("hooks.PreToolUse must be an array");
+-  return entries.filter((entry) => Array.isArray(entry?.hooks)
+-    && entry.hooks.some((hook) => hook?.command === GUARD_COMMAND));
+-}
+-
+-function assertRegistration(entry) {
+-  if (entry.matcher !== MATCHER) throw new Error(`existing slicing registration has matcher ${JSON.stringify(entry.matcher)}, expected ${JSON.stringify(MATCHER)}`);
+-  if (!Array.isArray(entry.hooks) || entry.hooks.length !== 1) throw new Error("existing slicing registration must have exactly one hook command");
+-  const [hook] = entry.hooks;
+-  if (hook?.type !== "command" || hook.command !== GUARD_COMMAND || hook.timeout !== TIMEOUT_SECONDS) {
+-    throw new Error("existing slicing registration does not have the required command and timeout 10");
+-  }
+-}
+-
+-function utf8Compare(left, right) {
+-  return Buffer.compare(Buffer.from(left, "utf8"), Buffer.from(right, "utf8"));
+-}
+-
+-function insertSorted(items, addition, keyOf) {
+-  const index = items.findIndex((item) => utf8Compare(keyOf(item), keyOf(addition)) > 0);
+-  if (index === -1) items.push(addition);
+-  else items.splice(index, 0, addition);
+-}
+-
+-export function transformDocuments(hooksText, inventoryText) {
+-  const hooks = JSON.parse(hooksText);
+-  const inventory = JSON.parse(inventoryText);
+-  const beforePreToolUse = JSON.stringify(hooks?.hooks?.PreToolUse);
+-  const existing = slicingRegistrations(hooks);
+-  if (existing.length > 1) throw new Error(`duplicate slicing registrations found (${existing.length}); resolve the manifest by hand`);
+-  const alreadyWired = existing.length === 1;
+-  if (alreadyWired) assertRegistration(existing[0]);
+-
+-  const capability = (inventory?.capabilities ?? []).find((item) => item?.id === CAPABILITY_ID);
+-  if (!capability || !Array.isArray(capability.surfaceIds)) throw new Error(`inventory capability ${CAPABILITY_ID} has no surfaceIds array`);
+-  const existingSurfaceCount = capability.surfaceIds.filter((id) => id === SURFACE_ID).length;
+-  if (existingSurfaceCount > 1) throw new Error(`duplicate slicing inventory surface found (${existingSurfaceCount}); resolve the inventory by hand`);
+-  if (alreadyWired !== (existingSurfaceCount === 1)) {
+-    throw new Error("hook manifest and inventory disagree about slicing wiring; resolve both preimages by hand");
+-  }
+-  if (!alreadyWired) insertSorted(capability.surfaceIds, SURFACE_ID, (id) => id);
+-
+-  let transformedHooks = hooksText;
+-  if (!alreadyWired) {
+-    // Preserve the protected manifest's original bytes everywhere except the
+-    // one new registration. JSON.stringify would normalize its escaped unicode
+-    // characters and make a small attended change look like a whole-file edit.
+-    const preToolUseKey = '"PreToolUse": [';
+-    const preToolUseAt = hooksText.indexOf(preToolUseKey);
+-    const closingPrefix = '\n    ],\n    "';
+-    const at = preToolUseAt < 0 ? -1 : hooksText.indexOf(closingPrefix, preToolUseAt + preToolUseKey.length);
+-    if (preToolUseAt < 0 || hooksText.indexOf(preToolUseKey, preToolUseAt + preToolUseKey.length) !== -1 || at < 0) {
+-      throw new Error("cannot find one unambiguous end of hooks.PreToolUse");
+-    }
+-    const addition = JSON.stringify(registration(), null, 2).split("\n").map((line) => `      ${line}`).join("\n");
+-    transformedHooks = `${hooksText.slice(0, at)},\n${addition}${hooksText.slice(at)}`;
+-  }
+-  const transformedHooksObject = JSON.parse(transformedHooks);
+-  const afterPreToolUse = JSON.stringify(transformedHooksObject.hooks.PreToolUse);
+-  const transformedInventory = `${JSON.stringify(inventory, null, 2)}\n`;
+-  validateTransformed(transformedHooksObject, inventory, beforePreToolUse, alreadyWired);
+-  return { alreadyWired, hooksText: transformedHooks, inventoryText: transformedInventory, beforePreToolUse, afterPreToolUse };
+-}
+-
+-function validateTransformed(hooks, inventory, beforePreToolUse, alreadyWired) {
+-  const registrations = slicingRegistrations(hooks);
+-  if (registrations.length !== 1) throw new Error(`transformed hook manifest has ${registrations.length} slicing registrations, expected exactly one`);
+-  assertRegistration(registrations[0]);
+-  const capability = (inventory.capabilities ?? []).find((item) => item?.id === CAPABILITY_ID);
+-  if (capability.surfaceIds.filter((id) => id === SURFACE_ID).length !== 1) throw new Error("transformed inventory must contain exactly one slicing surface");
+-  const nonSlicing = hooks.hooks.PreToolUse.filter((entry) => !slicingRegistrations({ hooks: { PreToolUse: [entry] } }).length);
+-  const before = JSON.parse(beforePreToolUse);
+-  const beforeNonSlicing = before.filter((entry) => !slicingRegistrations({ hooks: { PreToolUse: [entry] } }).length);
+-  if (JSON.stringify(nonSlicing) !== JSON.stringify(beforeNonSlicing)) throw new Error("a pre-existing PreToolUse registration changed");
+-  if (alreadyWired && JSON.stringify(hooks.hooks.PreToolUse) !== beforePreToolUse) throw new Error("an already-wired manifest would be reformatted or changed");
++export function transformTable(source) {
++  const { text, changed } = addGuardToTools(source, GUARD_ID, TOOLS_TO_WIRE, { position: "back" });
++  const again = addGuardToTools(text, GUARD_ID, TOOLS_TO_WIRE, { position: "back" });
++  if (again.changed.length !== 0 || again.text !== text) throw new Error("the table patch is not idempotent");
++  return { alreadyWired: changed.length === 0, tableText: text, changed };
+ }
+ 
+ function gitStatus(root, relativePath) {
+@@ -135,15 +52,6 @@ function gitStatus(root, relativePath) {
+   }
+ }
+ 
+-function runNode(root, relativePath, args = []) {
+-  try {
+-    execFileSync(process.execPath, [pathAt(root, relativePath), ...args], { cwd: root, encoding: "utf8", stdio: "pipe" });
+-    return { ok: true, detail: "exit 0" };
+-  } catch (error) {
+-    return { ok: false, detail: `exit ${error.status ?? "unavailable"}: ${String(error.stderr ?? error.message).trim()}` };
+-  }
+-}
+-
+ function runNodeTest(root, relativePath) {
+   try {
+     execFileSync(process.execPath, ["--test", pathAt(root, relativePath)], { cwd: root, encoding: "utf8", stdio: "pipe" });
+@@ -168,27 +76,23 @@ function check(label, fn, failures) {
+ 
+ export function preflight(root = REPO_ROOT, { runSuite = true, requireClean = true, gitStatusFn = gitStatus } = {}) {
+   const failures = [];
+-  const hooksPath = pathAt(root, HOOKS_RELATIVE_PATH);
+-  const inventoryPath = pathAt(root, INVENTORY_RELATIVE_PATH);
++  const tablePath = pathAt(root, TABLE_RELATIVE_PATH);
+   console.log("wire-slicing-hook -- preconditions");
+-  check("hook manifest and inventory exist", () => ({ ok: existsSync(hooksPath) && existsSync(inventoryPath), detail: "two target files" }), failures);
+-  let originalHooks = "";
+-  let originalInventory = "";
+-  check("target documents parse and agree", () => {
+-    originalHooks = readFileSync(hooksPath, "utf8");
+-    originalInventory = readFileSync(inventoryPath, "utf8");
+-    if (`${JSON.stringify(JSON.parse(originalInventory), null, 2)}\n` !== originalInventory) throw new Error("inventory does not round-trip byte-for-byte; refusing to reformat it");
+-    transformDocuments(originalHooks, originalInventory);
+-    return { ok: true, detail: "JSON parsed; registration and inventory state agree" };
++  check("the dispatcher table exists", () => ({ ok: existsSync(tablePath), detail: TABLE_RELATIVE_PATH }), failures);
++  let originalTable = "";
++  check("the table parses and the wiring plan is computed", () => {
++    originalTable = readFileSync(tablePath, "utf8");
++    const plan = transformTable(originalTable);
++    return { ok: true, detail: plan.alreadyWired ? "already wired for Task, Agent, Workflow and TodoWrite" : `will add to ${plan.changed.join(", ")}` };
+   }, failures);
+-  if (requireClean) check("both target files are unmodified in git", () => {
+-    const dirty = [HOOKS_RELATIVE_PATH, INVENTORY_RELATIVE_PATH].filter((path) => gitStatusFn(root, path) !== "");
+-    return { ok: dirty.length === 0, detail: dirty.length === 0 ? "clean" : `refusing to overwrite: ${dirty.join(", ")}` };
++  if (requireClean) check("the table is unmodified in git", () => {
++    const status = gitStatusFn(root, TABLE_RELATIVE_PATH);
++    return { ok: status === "", detail: status === "" ? "clean" : `refusing to overwrite: ${TABLE_RELATIVE_PATH}` };
+   }, failures);
+   check("slicing guard and its suite exist", () => ({ ok: existsSync(pathAt(root, GUARD_RELATIVE_PATH)) && existsSync(pathAt(root, GUARD_SUITE_RELATIVE_PATH)), detail: GUARD_RELATIVE_PATH }), failures);
+   check("slicing suite is registered in Verify", () => ({ ok: readFileSync(pathAt(root, VERIFY_RELATIVE_PATH), "utf8").includes(VERIFY_SUITE_NAME), detail: VERIFY_SUITE_NAME }), failures);
+   if (runSuite) check("existing slicing suite passes", () => runNodeTest(root, GUARD_SUITE_RELATIVE_PATH), failures);
+-  return { ok: failures.length === 0, failures, originalHooks, originalInventory };
++  return { ok: failures.length === 0, failures, originalTable };
+ }
+ 
+ function writeAtomically(path, content) {
+@@ -204,25 +108,20 @@ function writeAtomically(path, content) {
+ export function applyWiring(root = REPO_ROOT, dependencies = {}) {
+   const read = dependencies.readFileSyncFn ?? readFileSync;
+   const write = dependencies.writeAtomicallyFn ?? writeAtomically;
+-  const postCheck = dependencies.postCheckFn ?? (() => runNode(root, INVENTORY_CHECKER_RELATIVE_PATH));
+-  const hooksPath = pathAt(root, HOOKS_RELATIVE_PATH);
+-  const inventoryPath = pathAt(root, INVENTORY_RELATIVE_PATH);
+-  const originalHooks = read(hooksPath, "utf8");
+-  const originalInventory = read(inventoryPath, "utf8");
+-  const transformed = transformDocuments(originalHooks, originalInventory);
++  const postCheck = dependencies.postCheckFn ?? (() => runNodeTest(root, GUARD_SUITE_RELATIVE_PATH));
++  const tablePath = pathAt(root, TABLE_RELATIVE_PATH);
++  const originalTable = read(tablePath, "utf8");
++  const transformed = transformTable(originalTable);
+   if (transformed.alreadyWired) return { alreadyWired: true, restored: false };
+   try {
+-    write(hooksPath, transformed.hooksText);
+-    write(inventoryPath, transformed.inventoryText);
++    write(tablePath, transformed.tableText);
+     const post = postCheck();
+-    if (!post.ok) throw new Error(`post-write inventory validation failed: ${post.detail}`);
+-    const written = transformDocuments(read(hooksPath, "utf8"), read(inventoryPath, "utf8"));
+-    if (!written.alreadyWired) throw new Error("post-write documents do not report the slicing wiring");
++    if (!post.ok) throw new Error(`post-write validation failed: ${post.detail}`);
++    if (!transformTable(read(tablePath, "utf8")).alreadyWired) throw new Error("post-write table does not report the slicing wiring");
+     return { alreadyWired: false, restored: false };
+   } catch (error) {
+-    write(hooksPath, originalHooks);
+-    write(inventoryPath, originalInventory);
+-    throw new Error(`${String(error.message ?? error)}; original hooks.json and product-capability inventory bytes were restored`);
++    write(tablePath, originalTable);
++    throw new Error(`${String(error.message ?? error)}; the original table bytes were restored`);
+   }
+ }
+ 
+@@ -239,12 +138,11 @@ function main() {
+     console.error(`\n${preflightResult.failures.length} precondition(s) failed. Nothing was written.`);
+     return 1;
+   }
+-  const transformed = transformDocuments(preflightResult.originalHooks, preflightResult.originalInventory);
++  const transformed = transformTable(preflightResult.originalTable);
+   if (preview) {
+     console.log("\nPreview validated in memory. Nothing was written.");
+-    console.log(`  matcher: ${MATCHER}`);
+-    console.log(`  command: ${GUARD_COMMAND}`);
+-    console.log(`  timeout: ${TIMEOUT_SECONDS}`);
++    console.log(`  table: ${TABLE_RELATIVE_PATH}`);
++    console.log(`  guard id ${GUARD_ID} added (last) to: ${TOOLS_TO_WIRE.join(", ")}`);
+     console.log(transformed.alreadyWired ? "  state: already wired" : "  state: ready for attended apply");
+     return 0;
+   }
+@@ -254,7 +152,7 @@ function main() {
+   }
+   try {
+     const applied = applyWiring();
+-    console.log(applied.alreadyWired ? "\nAlready wired. Nothing was written." : "\nWired and inventory-validated.");
++    console.log(applied.alreadyWired ? "\nAlready wired. Nothing was written." : "\nWired and validated.");
+     return 0;
+   } catch (error) {
+     console.error(`\n${String(error.message ?? error)}`);
+diff --git a/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs b/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs
+index 3c9401a6fd1d33e45366b48266be2a4e16d3e878..2481a89bc91ef87019d8223b5b34992a0681a47d 100644
+--- a/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs
+@@ -32,6 +32,7 @@ function enrollFixtureGovernance(root) {
+ 
+ import { GATE_STRENGTH_PATHS, LIVE_PLUGIN_RULE, gateStrengthRuleFor, insideLivePlugin, livePluginRoots } from "./guard-gate-strength.mjs";
+ import { GATE_STRENGTH_SHELL_READ_ONLY_SCRIPTS } from "./guard-lifecycle-ready.mjs";
++import { GUARDS, TOOLS, guardIdsReaching, guardsForTool } from "./pretool-guard-table.mjs";
+ import { installGuardMaintenanceWindow, prepareGuardMaintenanceWindowRequest } from "../lib/guard-maintenance-window.mjs";
+ import {
+   applyOnboardingIntakeCapture,
+@@ -155,14 +156,20 @@ try {
+     // against an exact matcher string, so adding a newly discovered write tool is a
+     // one-line wiring change and not a test rewrite -- NotebookEdit was added on
+     // 2026-08-06 after it was found to be covered by no matcher at all.
++    // S3 (ADR-0127 Decision 2): hooks.json registers one dispatcher per tool family, so what a tool reaches is the family matcher PLUS the
++    // table (`guardIdsReaching`): exactly one registration of the guard per write tool, the same count the per-guard wiring was held to.
+     const hooks = JSON.parse(readFileSync(join(HOOKS, "hooks.json"), "utf8"));
+-    const wired = (hooks.hooks?.PreToolUse ?? []).filter((entry) =>
+-      (entry.hooks ?? []).some((hook) => String(hook.command).includes("guard-gate-strength.mjs")));
+-    assert.equal(wired.length, 1, `expected exactly one wiring, found ${wired.length}`);
+-    const tools = String(wired[0].matcher).split("|");
++    const entries = hooks.hooks?.PreToolUse ?? [];
+     for (const tool of ["Edit", "Write", "NotebookEdit"]) {
+-      assert.ok(tools.includes(tool), `matcher "${wired[0].matcher}" does not name ${tool}`);
++      const count = guardIdsReaching(entries, tool).filter((id) => id === "gate-strength").length;
++      assert.equal(count, 1, `${tool} reaches the gate-strength guard ${count} times, expected exactly one`);
++      assert.equal(guardsForTool(tool).filter((id) => id === "gate-strength").length, 1, `the table lists the guard once for ${tool}`);
+     }
++    // RED proof: a manifest whose family matcher omits NotebookEdit, and a table that lists the guard twice, fail the same count.
++    const dispatcher = (matcher) => [{ matcher, hooks: [{ command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs" --runner claude' }] }];
++    assert.equal(guardIdsReaching(dispatcher("Edit|Write"), "NotebookEdit").filter((id) => id === "gate-strength").length, 0);
++    assert.equal(guardIdsReaching(dispatcher("Edit|Write|NotebookEdit"), "Edit", { GUARDS, TOOLS: { Edit: ["gate-strength", "gate-strength"] } })
++      .filter((id) => id === "gate-strength").length, 2);
+   });
+ 
+   check("GST08 this repository's own gate is not currently weakened", () => {
+diff --git a/plugins/pipeline-core/hooks/hook-governance-scope.test.mjs b/plugins/pipeline-core/hooks/hook-governance-scope.test.mjs
+index a5b03b808fe0e3ee2297430ff2f7d7606416f964..04d17081d6043f5f84958ff24e66f5ae82d193e8 100644
+--- a/plugins/pipeline-core/hooks/hook-governance-scope.test.mjs
++++ b/plugins/pipeline-core/hooks/hook-governance-scope.test.mjs
+@@ -16,7 +16,7 @@ import {createHash} from 'node:crypto';
+ import {pathToFileURL,fileURLToPath} from 'node:url';
+ import { devNull } from 'node:os';
+ const hookRoot=fileURLToPath(new URL('.',import.meta.url)),repoRoot=resolve(hookRoot,'../../..');
+-const runtime=["antigravity-pretool-guard.mjs","antigravity-slicing-hint.mjs","antigravity-start-hint.mjs","antigravity-stop-hook.mjs","claude-intake-prompt-capture.mjs","claude-task-output-scope-posttool.mjs","codex-pretool-guard.mjs","codex-session-start-hint.mjs","codex-slicing-hint.mjs","guard-advisor-prohibition.mjs","guard-apply-patch.mjs","guard-devplan.mjs","guard-dispatch-budget.mjs","guard-dispatch.mjs","guard-el01-tripwire.mjs","guard-gate-strength.mjs","guard-git.mjs","guard-handover-size.mjs","guard-lifecycle-ready.mjs","guard-onboarding-consent-lock.mjs","guard-push.mjs","guard-slicing.mjs","guard-testpath.mjs","guard-worktree-isolation.mjs","native-goldfish-host.mjs","native-slicing.mjs","post-compact-reground.mjs","publication-readback-stop.mjs","setup-check.mjs","staleness-check.mjs","stop-suggest.mjs","subagent-start-receipt.mjs"];
++const runtime=["antigravity-pretool-guard.mjs","antigravity-slicing-hint.mjs","antigravity-start-hint.mjs","antigravity-stop-hook.mjs","claude-intake-prompt-capture.mjs","claude-task-output-scope-posttool.mjs","codex-pretool-guard.mjs","codex-session-start-hint.mjs","codex-slicing-hint.mjs","guard-advisor-prohibition.mjs","guard-apply-patch.mjs","guard-devplan.mjs","guard-dispatch-budget.mjs","guard-dispatch.mjs","guard-el01-tripwire.mjs","guard-gate-strength.mjs","guard-git.mjs","guard-handover-size.mjs","guard-lifecycle-ready.mjs","guard-onboarding-consent-lock.mjs","guard-push.mjs","guard-slicing.mjs","guard-testpath.mjs","guard-worktree-isolation.mjs","native-goldfish-host.mjs","native-slicing.mjs","post-compact-reground.mjs","pretool-dispatch.mjs","pretool-guard-table.mjs","publication-readback-stop.mjs","setup-check.mjs","staleness-check.mjs","stop-suggest.mjs","subagent-start-receipt.mjs"];
+ const sha=b=>createHash('sha256').update(b).digest('hex');
+ function tree(root,prefix=''){return readdirSync(join(root,prefix),{withFileTypes:true}).flatMap(e=>e.isDirectory()?tree(root,join(prefix,e.name)):[[join(prefix,e.name),sha(readFileSync(join(root,prefix,e.name)))] ]);}
+ function fixture(t,active=false){const scratch=join(repoRoot,'scratch');mkdirSync(scratch,{recursive:true});const dir=mkdtempSync(join(scratch,'governance-hook-scope-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const env={...process.env};for(const key of ['GIT_DIR','GIT_WORK_TREE','GIT_COMMON_DIR'])delete env[key];execFileSync('git',['init','--quiet','--template='],{cwd:dir,env,stdio:['ignore','pipe','pipe']});if(active){mkdirSync(join(dir,'.agent-pipeline'));writeFileSync(join(dir,'.agent-pipeline/onboarding-consent.json'),JSON.stringify({schema:'pipeline.onboarding-consent-marker.v1',status:'consent-given-onboarding-incomplete',consentGivenAt:new Date().toISOString()}));}return dir;}
+@@ -72,10 +72,14 @@ test('active repository still enforces public commit metadata policy that an ina
+  const enforced=call(active,'guard-git.mjs',{tool_input:{command}});assert.equal(enforced.status,2,enforced.stderr);assert.match(enforced.stderr,/GIT-03|session/i);
+  assert.equal(call(inactive,'guard-git.mjs',{tool_input:{command}}).status,0);
+ });
+-test('all current runner hook commands are automatically enumerated into the source scope inventory',()=>{
++test('all current runner hook commands are automatically enumerated into the source scope inventory',async()=>{
+  const wiring=['plugins/pipeline-core/hooks/hooks.json','plugins/pipeline-core/hooks/codex-hooks.json','plugins/pipeline-core/hooks.json'],wired=new Set();
+  function walk(v){if(Array.isArray(v))v.forEach(walk);else if(v&&typeof v==='object')for(const[k,x]of Object.entries(v)){if(['command','commandWindows'].includes(k)&&typeof x==='string')for(const m of x.matchAll(/hooks\/([A-Za-z0-9.-]+\.mjs)/g))wired.add(m[1]);else walk(x);}}
+  for(const path of wiring)walk(JSON.parse(readFileSync(join(repoRoot,path),'utf8')));assert.ok(wired.size>10);for(const name of wired)assert.ok(runtime.includes(name),'unadmitted runner wiring: '+name);
++ // C71 S3: Claude wires one dispatcher per tool family, so the guards it runs are named by the table, not by a command; they are enumerated too (a guard that leaves the walk leaves the check).
++ const table=await import(pathToFileURL(join(hookRoot,'pretool-guard-table.mjs')).href),viaTable=new Set(Object.values(table.GUARDS).flatMap(row=>[row.file,row.module].filter(Boolean)));
++ assert.ok(wired.has('pretool-dispatch.mjs')&&viaTable.size>=14,'the dispatcher is wired and the table names the guards');for(const name of viaTable)assert.ok(runtime.includes(name),'unadmitted table guard: '+name);
++ for(const name of['pretool-dispatch.mjs','pretool-guard-table.mjs'])assert.ok(runtime.includes(name),'dispatcher file missing from the runtime inventory: '+name);
+ });
+ 
+ test('Antigravity slicing observes the active consumer workspace from inactive host cwd before native private state effects',t=>{
+diff --git a/plugins/pipeline-core/hooks/hooks-manifest-shape.test.mjs b/plugins/pipeline-core/hooks/hooks-manifest-shape.test.mjs
+index e20cf15dae36122b3b22d6395d747cdc2ee478cd..b5f6f9c0ad0f79492d962bc2f6a9dd24587195d0 100644
+--- a/plugins/pipeline-core/hooks/hooks-manifest-shape.test.mjs
++++ b/plugins/pipeline-core/hooks/hooks-manifest-shape.test.mjs
+@@ -40,6 +40,8 @@ import { existsSync, readFileSync } from "node:fs";
+ import { dirname, join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
++import { GUARDS, SINGLE_ENTRY_TOOLS, TOOLS, familyTimeoutSec, guardIdsReaching } from "./pretool-guard-table.mjs";
++
+ const hookDir = dirname(fileURLToPath(import.meta.url));
+ const pluginRoot = join(hookDir, "..");
+ let passed = 0;
+@@ -138,15 +140,67 @@ check("Claude manifest: every command references a hook script that exists on di
+ });
+ 
+ check("Claude worktree-isolation hook explicitly matches every supported dispatch tool name", () => {
+-  const manifest = loadJson(CLAUDE_PATH);
+-  const entry = manifest.hooks.PreToolUse.find(({ hooks }) => hooks.some(({ command }) => command.includes("guard-worktree-isolation.mjs")));
+-  assert.ok(entry, "guard-worktree-isolation.mjs must be registered under PreToolUse");
+-  const tokens = new Set(entry.matcher.split("|"));
+-  assert.deepEqual(
+-    [...["Task", "Agent", "Workflow"].filter((tool) => tokens.has(tool))],
+-    ["Task", "Agent", "Workflow"],
+-    "the worktree baseline must observe Task, Agent, and Workflow dispatch calls",
+-  );
++  // S3 (ADR-0127 Decision 2): hooks.json registers one dispatcher per tool family, so the guard a tool reaches is the matcher PLUS the table.
++  const { PreToolUse } = loadJson(CLAUDE_PATH).hooks;
++  for (const tool of ["Task", "Agent", "Workflow"]) {
++    assert.ok(guardIdsReaching(PreToolUse, tool).includes("worktree-isolation"),
++      `the worktree baseline must observe ${tool} dispatch calls (matcher names it and the table lists the guard for it)`);
++    assert.ok(TOOLS[tool].includes("worktree-isolation"), `the table row of ${tool} lists the worktree guard`);
++  }
++  const dispatchTokens = new Set(PreToolUse.find(({ matcher }) => matcher === "Task|Agent|Workflow|TodoWrite")?.matcher.split("|") ?? []);
++  for (const tool of ["Task", "Agent", "Workflow"]) assert.ok(dispatchTokens.has(tool), `the dispatch family matcher names ${tool}`);
++});
++
++// The class pin of S3: the dispatcher family entries and the table are one description of the same routing. A tool in the table but in
++// no family matcher is the NotebookEdit failure again (a guard that is correct and never reached); a tool in a matcher that the table does
++// not know reaches the dispatcher's unknown-tool warning and no guard.
++const FAMILIES = {
++  write: ["Edit", "Write", "NotebookEdit"], shell: ["Bash", "PowerShell"], read: ["Read", "Grep", "Glob"],
++  dispatch: ["Task", "Agent", "Workflow", "TodoWrite"], light: ["WebFetch", "WebSearch", "SendMessage"],
++};
++const isDispatcherEntry = (entry) => entry.hooks.some(({ command }) => command.includes("/hooks/pretool-dispatch.mjs"));
++
++check("Claude PreToolUse: each dispatcher family entry names exactly its family's tools, every table tool is in exactly one family matcher, every guard module exists", () => {
++  const { PreToolUse } = loadJson(CLAUDE_PATH).hooks;
++  const dispatchers = PreToolUse.filter(isDispatcherEntry);
++  assert.deepEqual(dispatchers.map(({ matcher }) => matcher.split("|").sort()).sort(), Object.values(FAMILIES).map((tools) => [...tools].sort()).sort(),
++    "the dispatcher entries are exactly the five families");
++  const tableTools = Object.keys(TOOLS).filter((tool) => !SINGLE_ENTRY_TOOLS.includes(tool));
++  assert.deepEqual([...tableTools].sort(), Object.values(FAMILIES).flat().sort(), "the families partition the table's dispatcher tools");
++  for (const tool of tableTools) {
++    assert.equal(dispatchers.filter(({ matcher }) => matcher.split("|").includes(tool)).length, 1, `${tool} is in exactly one family matcher`);
++  }
++  for (const entry of dispatchers) {
++    assert.equal(entry.hooks.length, 1, `${entry.matcher}: one dispatcher command`);
++    assert.equal(entry.hooks[0].command, 'node "${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs" --runner claude', `${entry.matcher}: the command names the dispatcher and --runner claude`);
++    // Timeout: the sum of the slowest tool's member timeouts; members that declare none count at the largest declared member of that tool.
++    const slowest = Math.max(...entry.matcher.split("|").map((tool) => {
++      const declared = TOOLS[tool].map((id) => GUARDS[id].timeoutSec).filter((sec) => sec !== null);
++      return declared.reduce((sum, sec) => sum + sec, 0) + (TOOLS[tool].length - declared.length) * Math.max(...declared);
++    }));
++    assert.equal(entry.hooks[0].timeout, slowest, `${entry.matcher}: timeout is the slowest tool's member sum`);
++    if (entry.matcher.split("|").every((tool) => familyTimeoutSec(tool) !== null)) {
++      assert.ok(entry.hooks[0].timeout >= Math.max(...entry.matcher.split("|").map(familyTimeoutSec)), `${entry.matcher}: never below the dispatcher's own deadline`);
++    }
++  }
++  for (const [id, row] of Object.entries(GUARDS)) {
++    assert.ok(existsSync(join(hookDir, row.file)), `${id}: ${row.file} exists on disk`);
++    if (row.module !== undefined) assert.ok(existsSync(join(hookDir, row.module)), `${id}: module ${row.module} exists on disk`);
++  }
++  assert.ok(existsSync(join(hookDir, "pretool-dispatch.mjs")), "the dispatcher exists on disk");
++});
++
++check("class pin RED proof: a family matcher that omits a tool of the table, or names one the table lacks, breaks the same partition check", () => {
++  const partition = (matchers) => {
++    const tableTools = Object.keys(TOOLS).filter((tool) => !SINGLE_ENTRY_TOOLS.includes(tool));
++    for (const tool of tableTools) assert.equal(matchers.filter((matcher) => matcher.split("|").includes(tool)).length, 1, tool);
++    for (const tool of matchers.flatMap((matcher) => matcher.split("|"))) assert.ok(tableTools.includes(tool), `${tool} is not in the table`);
++  };
++  const all = Object.values(FAMILIES).map((tools) => tools.join("|"));
++  partition(all);
++  assert.throws(() => partition(all.map((matcher) => matcher.replace("|NotebookEdit", ""))), /NotebookEdit/u);
++  assert.throws(() => partition([...all, "Edit"]), /Edit/u);
++  assert.throws(() => partition([...all, "MadeUpTool"]), /MadeUpTool/u);
+ });
+ 
+ check("Claude Advisor prohibition is wired once to the measured raw Advisor tool name", () => {
+diff --git a/plugins/pipeline-core/hooks/hooks.json b/plugins/pipeline-core/hooks/hooks.json
+index 7e34ffdf7885df8692999ef25d80e40799282471..e586d11e0559a6389f030b4f34c2161e070f5550 100644
+--- a/plugins/pipeline-core/hooks/hooks.json
++++ b/plugins/pipeline-core/hooks/hooks.json
+@@ -1,152 +1,81 @@
+ {
+-  "$comment": "pipeline-core hook wiring (Register E11/E23, docs/adr/0013-git-guard-union.md, spec 2026-07-05-elephant-kontext-diaet R-M10, spec 2026-07-06-painkiller AC-G4-1; gate hooks added in the AP1 W-WIRE wave, plan 2026-07-07-ap1-pipeline-tuning + ADR-0027/0029 \u2014 this file is TP-4-protected, edited only under explicit PO approval). Existing nine hook purposes plus UserPromptSubmit intake capture: (1) PreToolUse deny-guard on Bash AND PowerShell tool calls, mirroring all three legacy project settings.json (<PROJECT_A>/<PROJECT_B>/<PROJECT_C>). (2) PreToolUse push-gate guard-push.mjs, SECOND command in the same Bash|PowerShell matcher, deliberately AFTER guard-git (destructive-op denial first, gate policy second): blocks `git push` when verify/security evidence is missing, stale (commit != HEAD) or red, or human approval is absent \u2014 evidence-freshness checks only, never computes (10s budget); fail-open without manifest/state. (3) PreToolUse test-path guard on Edit AND Write tool calls (guard-testpath.mjs) \u2014 deterministic enforcement of QG-04/GF-04; config-driven, no config -> no-op. (4) PreToolUse dev-plan gate guard-devplan.mjs, SECOND command in the same Edit|Write matcher after guard-testpath: blocks implementation edits while the active feature's plan is not approved in .claude/pipeline-state.json (exempt prefixes docs/ specs/ .claude/ backlog/ + planPath + manifest exemptPaths); fail-open without manifest/state. (5) SessionStart staleness-check \u2014 delegates to the channel-aware Pipeline update-availability helper and surfaces selected channel/ref metadata separately from repositoryFreshness=not-observed; it is fail-open and advisory, never supplies repository freshness or write admission, never updates automatically, and treats only an exact match from the loaded plugin's shipped security policy as F2 metadata; matcher covers startup/resume/clear deliberately (clear must re-bootstrap; compact stays deliberately excluded HERE \u2014 no re-BOOTSTRAP after compaction; post-compact re-GROUNDING is hook 7's job). (6) Stop stop-suggest \u2014 reads manifest+state and suggests the next phase/gate as a systemMessage, deduped against a session-keyed marker so an unchanged suggestion does not re-fire every turn (live chatter finding, plan 2026-07-07-retro-speed). It emits no decision of any kind and can never block: the staged context-budget tiering it used to carry (warn/overdue/emergency block, nag-cap, statusline usage read) was removed 2026-09-04 by PO decision \u2014 its thresholds were calibrated for a 200k window, sessions now run a 1M window with a one-hour prompt cache, and a forced compaction destroys the cached prefix and loses in-flight working state. (7) SessionStart post-compact-reground, matcher compact ONLY \u2014 emits a German re-ground systemMessage after every /compact (chat language German per ADR-0011/E17, active role/profile, feature+phase from pipeline-state.json read-only); fail-open, NEVER blocks (plan 2026-07-07-retro-speed). (8) SessionStart setup-check, SECOND command in the SAME startup|resume|clear matcher as hook 5 (staleness-check) -- detects whether the Shareable Edition's personalization step (`node setup.mjs`) has run at all (pipeline.user.yaml missing, or present but still carrying its committed default identity markers owner_name=\"Your Name\"/repo_owner=\"your-org\") and reminds the collegue with a systemMessage if not; answers a DIFFERENT question than staleness-check (Pipeline update availability vs. own-repo personalization), reads pipeline.user.yaml only, fail-open, NEVER blocks (AP2 P3a). (9) PreToolUse dispatch-budget guard guard-dispatch-budget.mjs (NVA-BUDGETGUARD-1, 2026-08-27) -- counts a dispatched subagent's tool calls externally instead of trusting its self-report, and once the working cap is reached permits only closing acts, so a dispatch stops BEFORE the harness cliff at the one point where a handover is still possible; motivation: three dispatches ran 62/53/50 tool calls against a stated ~40-45 allowance and one reported \"34 logged\" while the runtime recorded 62. The matcher is MATCH-ALL ON PURPOSE: the budget counts ALL tool calls, so a matcher naming individual tools would undercount silently -- the same failure class this file already paid for with NotebookEdit. CORRECTED 2026-08-27: the matcher was first match-all and matched nothing (34 tool calls, counter unmoved). The runtime's match-all predicate exists but does not govern plugin PreToolUse matchers, so the matcher now ENUMERATES the tools, deliberately wider than any single agent's toolset. Hooks themselves do reach subagents; only the matcher form was wrong. The orchestrating session is identified and exempted INSIDE the guard, never by the matcher, so this hook never limits the Elephant. Multi-command-per-matcher semantics: Claude Code runs every command in a matcher's hooks array and any exit 2 blocks \u2014 pipe-tested per hook; in-session live proof follows the documented cache-refresh path (new hooks enforce only after plugin update + session reload, see the cache-enforcement-latency note in docs/state.md). All invoked via node (required on PATH, v24+ on both machines \u2014 docs/state.md toolchain table); ${CLAUDE_PLUGIN_ROOT} is substituted by Claude Code with this plugin's cache directory, so the wiring is path-independent across machines (Windows-safe; the path is quoted against spaces). Exit semantics of all PreToolUse guards: 0 allow, 2 block (stderr to the agent), 1 allow + config warning (stderr to the user). Timeouts in seconds; all hooks are synchronous and typically finish in well under their budget. Fail-open by design \u2014 see the why-headers in each hook script. WRITE-TOOL COVERAGE: every write matcher is Edit|Write|NotebookEdit. NotebookEdit was added 2026-08-06 after it was found to be a write-capable tool covered by no matcher at all, so a .ipynb edit reached the disk without passing the bootstrap admission gate; the guards additionally had to learn NotebookEdit's `notebook_path` input, because the PreToolUse write contract they all read is `tool_input.file_path` and a matcher alone would have failed open on an absent path.",
++  "$comment": "pipeline-core hook wiring (Register E11/E23, docs/adr/0013-git-guard-union.md, spec 2026-07-05-elephant-kontext-diaet R-M10, spec 2026-07-06-painkiller AC-G4-1; gate hooks added in the AP1 W-WIRE wave, plan 2026-07-07-ap1-pipeline-tuning + ADR-0027/0029 \u2014 this file is TP-4-protected, edited only under explicit PO approval). Existing nine hook purposes plus UserPromptSubmit intake capture: (1) PreToolUse deny-guard on Bash AND PowerShell tool calls, mirroring all three legacy project settings.json (<PROJECT_A>/<PROJECT_B>/<PROJECT_C>). (2) PreToolUse push-gate guard-push.mjs, SECOND command in the same Bash|PowerShell matcher, deliberately AFTER guard-git (destructive-op denial first, gate policy second): blocks `git push` when verify/security evidence is missing, stale (commit != HEAD) or red, or human approval is absent \u2014 evidence-freshness checks only, never computes (10s budget); fail-open without manifest/state. (3) PreToolUse test-path guard on Edit AND Write tool calls (guard-testpath.mjs) \u2014 deterministic enforcement of QG-04/GF-04; config-driven, no config -> no-op. (4) PreToolUse dev-plan gate guard-devplan.mjs, SECOND command in the same Edit|Write matcher after guard-testpath: blocks implementation edits while the active feature's plan is not approved in .claude/pipeline-state.json (exempt prefixes docs/ specs/ .claude/ backlog/ + planPath + manifest exemptPaths); fail-open without manifest/state. (5) SessionStart staleness-check \u2014 delegates to the channel-aware Pipeline update-availability helper and surfaces selected channel/ref metadata separately from repositoryFreshness=not-observed; it is fail-open and advisory, never supplies repository freshness or write admission, never updates automatically, and treats only an exact match from the loaded plugin's shipped security policy as F2 metadata; matcher covers startup/resume/clear deliberately (clear must re-bootstrap; compact stays deliberately excluded HERE \u2014 no re-BOOTSTRAP after compaction; post-compact re-GROUNDING is hook 7's job). (6) Stop stop-suggest \u2014 reads manifest+state and suggests the next phase/gate as a systemMessage, deduped against a session-keyed marker so an unchanged suggestion does not re-fire every turn (live chatter finding, plan 2026-07-07-retro-speed). It emits no decision of any kind and can never block: the staged context-budget tiering it used to carry (warn/overdue/emergency block, nag-cap, statusline usage read) was removed 2026-09-04 by PO decision \u2014 its thresholds were calibrated for a 200k window, sessions now run a 1M window with a one-hour prompt cache, and a forced compaction destroys the cached prefix and loses in-flight working state. (7) SessionStart post-compact-reground, matcher compact ONLY \u2014 emits a German re-ground systemMessage after every /compact (chat language German per ADR-0011/E17, active role/profile, feature+phase from pipeline-state.json read-only); fail-open, NEVER blocks (plan 2026-07-07-retro-speed). (8) SessionStart setup-check, SECOND command in the SAME startup|resume|clear matcher as hook 5 (staleness-check) -- detects whether the Shareable Edition's personalization step (`node setup.mjs`) has run at all (pipeline.user.yaml missing, or present but still carrying its committed default identity markers owner_name=\"Your Name\"/repo_owner=\"your-org\") and reminds the collegue with a systemMessage if not; answers a DIFFERENT question than staleness-check (Pipeline update availability vs. own-repo personalization), reads pipeline.user.yaml only, fail-open, NEVER blocks (AP2 P3a). (9) PreToolUse dispatch-budget guard guard-dispatch-budget.mjs (NVA-BUDGETGUARD-1, 2026-08-27) -- counts a dispatched subagent's tool calls externally instead of trusting its self-report, and once the working cap is reached permits only closing acts, so a dispatch stops BEFORE the harness cliff at the one point where a handover is still possible; motivation: three dispatches ran 62/53/50 tool calls against a stated ~40-45 allowance and one reported \"34 logged\" while the runtime recorded 62. The matcher is MATCH-ALL ON PURPOSE: the budget counts ALL tool calls, so a matcher naming individual tools would undercount silently -- the same failure class this file already paid for with NotebookEdit. CORRECTED 2026-08-27: the matcher was first match-all and matched nothing (34 tool calls, counter unmoved). The runtime's match-all predicate exists but does not govern plugin PreToolUse matchers, so the matcher now ENUMERATES the tools, deliberately wider than any single agent's toolset. Hooks themselves do reach subagents; only the matcher form was wrong. The orchestrating session is identified and exempted INSIDE the guard, never by the matcher, so this hook never limits the Elephant. Multi-command-per-matcher semantics: Claude Code runs every command in a matcher's hooks array and any exit 2 blocks \u2014 pipe-tested per hook; in-session live proof follows the documented cache-refresh path (new hooks enforce only after plugin update + session reload, see the cache-enforcement-latency note in docs/state.md). All invoked via node (required on PATH, v24+ on both machines \u2014 docs/state.md toolchain table); ${CLAUDE_PLUGIN_ROOT} is substituted by Claude Code with this plugin's cache directory, so the wiring is path-independent across machines (Windows-safe; the path is quoted against spaces). Exit semantics of all PreToolUse guards: 0 allow, 2 block (stderr to the agent), 1 allow + config warning (stderr to the user). Timeouts in seconds; all hooks are synchronous and typically finish in well under their budget. Fail-open by design \u2014 see the why-headers in each hook script. WRITE-TOOL COVERAGE: every write matcher is Edit|Write|NotebookEdit. NotebookEdit was added 2026-08-06 after it was found to be a write-capable tool covered by no matcher at all, so a .ipynb edit reached the disk without passing the bootstrap admission gate; the guards additionally had to learn NotebookEdit's `notebook_path` input, because the PreToolUse write contract they all read is `tool_input.file_path` and a matcher alone would have failed open on an absent path. PRETOOL DISPATCHER (ADR-0127 Decision 2, C71 S3): the per-guard PreToolUse entries above (budget, worktree isolation, lifecycle, gate-strength, git, push, test-path, dev-plan, consent lock, EL-01, handover size, dispatch, slicing) are replaced by one dispatcher entry per tool family (hooks/pretool-dispatch.mjs --runner claude); the guard list per tool, its order, the stand-down flags and the former per-entry why-text are in hooks/pretool-guard-table.mjs. The advisor and SubagentHandback entries stay single-guard entries.",
+   "hooks": {
+     "PreToolUse": [
+       {
+-        "$comment": "Dispatch preflight (2026-08-06). The FIRST matcher in this family that covers the subagent tool at all -- until now the role contracts in roles/ and templates/prompts/ were prose an Elephant could simply not open, and on 2026-08-06 one did not: a hand-written Critic briefing carried a claims list, a hunt list and a rerun-commands list, all three forbidden verbatim by critic-review.md. Both tool names are matched deliberately (`Task` in Claude Code, `Agent` elsewhere): a matcher naming the wrong tool is a SILENT no-op, the exact failure class this file already paid for with NotebookEdit. Structural check only -- it catches the accident, not a reworded steer; see hooks/guard-dispatch.mjs.",
+-        "matcher": "Task|Agent|Workflow",
+-        "hooks": [
+-          {
+-            "type": "command",
+-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch.mjs\"",
+-            "timeout": 330
+-          }
+-        ]
+-      },
+-      {
+-        "$comment": "Dispatch-bound Advisor prohibition (NVA-B-ADVISOR-PROHIBITION, 2026-09-12). The matcher is the measured Claude PreToolUse name for the raw Advisor surface. The guard blocks only a child whose exact dispatch was bound to the canonical MP-26 prohibition; unbound calls remain subject to the ordinary Advisor demand and consent gates.",
+-        "matcher": "advisor",
+-        "hooks": [
+-          {
+-            "type": "command",
+-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-advisor-prohibition.mjs\"",
+-            "timeout": 10
+-          }
+-        ]
+-      },
+-      {
+-        "$comment": "Goldfish return check while the worker still exists (candidate 23). A marked Goldfish's own SubagentHandback is validated against its binding before the child is gone, because SubagentStop has no channel back to the worker or the Coordinator; live, a return cut off after its report lost the host commit silently. Allows every unmarked child and every fault, and stops refusing after three attempts. Whether Claude fires PreToolUse for this host tool is proven only by a live run.",
+-        "matcher": "SubagentHandback",
+-        "hooks": [
+-          {
+-            "type": "command",
+-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/native-goldfish-host.mjs\" --runner claude",
+-            "timeout": 120
+-          }
+-        ]
+-      },
+-      {
+-        "$comment": "Dispatch budget (NVA-BUDGETGUARD-1, 2026-08-27). Counts a dispatched subagent's tool calls externally instead of trusting its self-report, and once the working cap is reached permits only closing acts -- so the dispatch stops BEFORE the harness cliff, at the one point where a handover is still possible. Measured motivation: three dispatches ran 62, 53 and 50 tool calls against a stated ~40-45 allowance, and one reported \"34 logged\" while the runtime recorded 62. The matcher is MATCH-ALL ON PURPOSE -- the budget is a count of ALL tool calls, so a matcher naming individual tools would undercount silently, the same failure class this file already paid for with NotebookEdit; the installed runtime treats an absent matcher, \"*\" and \".*\" as match-all, and that was verified against the running binary rather than assumed, because a matcher the runtime does not recognise is a SILENT no-op that looks exactly like success. The orchestrating session is identified and exempted INSIDE the guard (subagent detection on transcript_path), never by the matcher, so this hook never limits the Elephant. CORRECTION (2026-08-27, same day): this registration first carried a match-all matcher, and it matched NOTHING -- a live dispatch made 34 tool calls without moving the counter once. The runtime binary does contain a match-all predicate accepting an absent matcher and the two wildcard literals, which is why the choice was believed proven; that predicate simply does not govern plugin PreToolUse matchers. Hooks DO reach subagents -- the same dispatch was refused mid-run by guard-lifecycle-ready on its Bash|PowerShell matcher, which is the control separating \"hooks do not fire in subagents\" from \"this matcher is not honoured\". The matcher now enumerates, using the identical alternation construction every other working matcher here already uses, deliberately wider than any single agent's toolset because undercounting is the failure this guard exists to prevent. Wired by harness/scripts/wire-dispatch-budget-hook.mjs; see hooks/guard-dispatch-budget.mjs. C28 (AC-108): SendMessage joins the list, because a resume of a stopped Critic is a SendMessage of the orchestrator, and the guard admits only the generated resume text of the Critic's recorded grant (DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED); the payload fields tool_input.to and tool_input.message are those of the Claude SendMessage tool.",
+-        "matcher": "Bash|Edit|Glob|Grep|NotebookEdit|Read|SendMessage|Task|TodoWrite|WebFetch|WebSearch|Write",
+-        "hooks": [
+-          {
+-            "type": "command",
+-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs\"",
+-            "timeout": 10
+-          }
+-        ]
+-      },
+-      {
+-        "$comment": "Worktree-isolation count check (NVA-W7-WORKTREECOUNT, 2026-08-29). Compares a pre/post `git worktree list` count around an isolation:\"worktree\"-flagged Agent/Workflow dispatch and surfaces a mismatch as a stderr warning (exit 1, never blocks -- it cannot un-launch a dispatch that already ran). Matcher is match-all for the same reason guard-dispatch-budget.mjs's is: the check needs to observe the FIRST tool call after a dispatch launches, whatever tool that happens to be, not just another dispatch call. See lib/worktree-count-check.mjs for the tested comparison logic and backlog/items/2026-08-25-workflow-tool-isolation-worktree-never-created-a-worktree-this-session.md for the incident this closes the detection gap for.",
+-        "matcher": "Bash|Edit|Glob|Grep|NotebookEdit|Read|Task|Agent|TodoWrite|WebFetch|WebSearch|Write|Workflow",
+-        "hooks": [
+-          {
+-            "type": "command",
+-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs\"",
+-            "timeout": 10
+-          }
+-        ]
+-      },
+-      {
+-        "matcher": "Bash|PowerShell|Read|Grep|Glob",
+-        "hooks": [
+-          {
+-            "type": "command",
+-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs\" --runner claude"
+-          }
+-        ]
+-      },
+-      {
++        "$comment": "PreToolUse family (ADR-0127 Decision 2, C71 S3): ONE dispatcher process per tool family instead of one process per guard. Which guards run for a tool, in which order, with which stand-down rule, and the why-text of every guard that used to have its own entry here, live in hooks/pretool-guard-table.mjs (the single source of truth; hooks-manifest-shape.test.mjs pins this matcher against its tool list). The timeout is the sum of the slowest tool's member timeouts; a member without a declared timeout counts at the largest declared member timeout of that tool, because the host default is unmeasured.",
+         "matcher": "Edit|Write|NotebookEdit",
+         "hooks": [
+           {
+             "type": "command",
+-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs\" --runner claude"
++            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs\" --runner claude",
++            "timeout": 150
+           }
+         ]
+       },
+       {
+-        "matcher": "Edit|Write|NotebookEdit",
++        "$comment": "PreToolUse family (ADR-0127 Decision 2, C71 S3): ONE dispatcher process per tool family instead of one process per guard. Which guards run for a tool, in which order, with which stand-down rule, and the why-text of every guard that used to have its own entry here, live in hooks/pretool-guard-table.mjs (the single source of truth; hooks-manifest-shape.test.mjs pins this matcher against its tool list). The timeout is the sum of the slowest tool's member timeouts; a member without a declared timeout counts at the largest declared member timeout of that tool, because the host default is unmeasured.",
++        "matcher": "Bash|PowerShell",
+         "hooks": [
+           {
+             "type": "command",
+-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-gate-strength.mjs\""
++            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs\" --runner claude",
++            "timeout": 90
+           }
+         ]
+       },
+       {
+-        "matcher": "Bash|PowerShell",
++        "$comment": "PreToolUse family (ADR-0127 Decision 2, C71 S3): ONE dispatcher process per tool family instead of one process per guard. Which guards run for a tool, in which order, with which stand-down rule, and the why-text of every guard that used to have its own entry here, live in hooks/pretool-guard-table.mjs (the single source of truth; hooks-manifest-shape.test.mjs pins this matcher against its tool list). The timeout is the sum of the slowest tool's member timeouts; a member without a declared timeout counts at the largest declared member timeout of that tool, because the host default is unmeasured.",
++        "matcher": "Read|Grep|Glob",
+         "hooks": [
+           {
+             "type": "command",
+-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-git.mjs\"",
+-            "timeout": 10
+-          },
+-          {
+-            "type": "command",
+-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-push.mjs\"",
++            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs\" --runner claude",
+             "timeout": 30
+           }
+         ]
+       },
+       {
+-        "matcher": "Edit|Write|NotebookEdit",
++        "$comment": "PreToolUse family (ADR-0127 Decision 2, C71 S3): ONE dispatcher process per tool family instead of one process per guard. Which guards run for a tool, in which order, with which stand-down rule, and the why-text of every guard that used to have its own entry here, live in hooks/pretool-guard-table.mjs (the single source of truth; hooks-manifest-shape.test.mjs pins this matcher against its tool list). The timeout is the sum of the slowest tool's member timeouts; a member without a declared timeout counts at the largest declared member timeout of that tool, because the host default is unmeasured.",
++        "matcher": "Task|Agent|Workflow|TodoWrite",
+         "hooks": [
+           {
+             "type": "command",
+-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-testpath.mjs\"",
+-            "timeout": 20
+-          },
+-          {
+-            "type": "command",
+-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-devplan.mjs\"",
+-            "timeout": 20
++            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs\" --runner claude",
++            "timeout": 360
+           }
+         ]
+       },
+       {
+-        "matcher": "Edit|Write|NotebookEdit",
++        "$comment": "PreToolUse family (ADR-0127 Decision 2, C71 S3): ONE dispatcher process per tool family instead of one process per guard. Which guards run for a tool, in which order, with which stand-down rule, and the why-text of every guard that used to have its own entry here, live in hooks/pretool-guard-table.mjs (the single source of truth; hooks-manifest-shape.test.mjs pins this matcher against its tool list). The timeout is the sum of the slowest tool's member timeouts; a member without a declared timeout counts at the largest declared member timeout of that tool, because the host default is unmeasured.",
++        "matcher": "WebFetch|WebSearch|SendMessage",
+         "hooks": [
+           {
+             "type": "command",
+-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-onboarding-consent-lock.mjs\"",
+-            "timeout": 20
+-          },
+-          {
+-            "type": "command",
+-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-el01-tripwire.mjs\"",
++            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs\" --runner claude",
+             "timeout": 20
+           }
+         ]
+       },
+       {
+-        "matcher": "Edit|Write|NotebookEdit",
++        "$comment": "Dispatch-bound Advisor prohibition (NVA-B-ADVISOR-PROHIBITION, 2026-09-12). The matcher is the measured Claude PreToolUse name for the raw Advisor surface. The guard blocks only a child whose exact dispatch was bound to the canonical MP-26 prohibition; unbound calls remain subject to the ordinary Advisor demand and consent gates.",
++        "matcher": "advisor",
+         "hooks": [
+           {
+             "type": "command",
+-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-handover-size.mjs\"",
++            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-advisor-prohibition.mjs\"",
+             "timeout": 10
+           }
+         ]
+       },
+       {
+-        "$comment": "Dispatch slicing nudge (NVA-B-SLICING-WIRE-1). Claude-only attended wiring for the non-blocking orchestrator slicing advisory. Wired by harness/scripts/wire-slicing-hook.mjs.",
+-        "matcher": "Task|Agent|Workflow|TodoWrite",
++        "$comment": "Goldfish return check while the worker still exists (candidate 23). A marked Goldfish's own SubagentHandback is validated against its binding before the child is gone, because SubagentStop has no channel back to the worker or the Coordinator; live, a return cut off after its report lost the host commit silently. Allows every unmarked child and every fault, and stops refusing after three attempts. Whether Claude fires PreToolUse for this host tool is proven only by a live run.",
++        "matcher": "SubagentHandback",
+         "hooks": [
+           {
+             "type": "command",
+-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-slicing.mjs\"",
+-            "timeout": 10
++            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/native-goldfish-host.mjs\" --runner claude",
++            "timeout": 120
+           }
+         ]
+       }
+diff --git a/plugins/pipeline-core/hooks/lifecycle-gate-satisfiability.test.mjs b/plugins/pipeline-core/hooks/lifecycle-gate-satisfiability.test.mjs
+index b32eb9ba13bca645f032c3987850bcc3f496de65..29101ec16d5f4b1a93e5ae946fa3cb4474d4b4e4 100644
+--- a/plugins/pipeline-core/hooks/lifecycle-gate-satisfiability.test.mjs
++++ b/plugins/pipeline-core/hooks/lifecycle-gate-satisfiability.test.mjs
+@@ -28,6 +28,7 @@ import { tmpdir } from "node:os";
+ import { dirname, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
++import { guardIdsReaching, guardsForTool } from "./pretool-guard-table.mjs";
+ function enrollFixtureGovernance(root) {
+   const initialized = spawnSync("git", ["init", "-q"], { cwd: root, encoding: "utf8" });
+   if (initialized.status !== 0) throw new Error("fixture git init failed: " + initialized.stderr);
+@@ -91,21 +92,28 @@ try {
+   check("LGS01 the guard is wired into hooks.json for BOTH PreToolUse matcher groups", () => {
+     // Absent here, the gate is not mandatory for Claude Code at all, whatever the
+     // guard itself does. This is the "mandatory" half and it is a wiring assertion.
++    // S3 (ADR-0127 Decision 2): one dispatcher entry per tool family, so "wired" means the entry's matcher names the tool AND the table lists
++    // the lifecycle guard for it (`guardIdsReaching`); the per-guard wiring answers the same way, so this holds on both manifests.
+     const hooks = JSON.parse(readFileSync(join(HOOKS, "hooks.json"), "utf8"));
+     const pre = hooks.hooks?.PreToolUse ?? [];
+-    const wired = pre.filter((entry) => (entry.hooks ?? []).some((hook) => String(hook.command).includes("guard-lifecycle-ready.mjs")));
+-    assert.ok(wired.length >= 2, `guard-lifecycle-ready appears in ${wired.length} PreToolUse entries`);
++    const reaches = (entry, tool) => guardIdsReaching([entry], tool).includes("lifecycle-ready");
++    const wired = pre.filter((entry) => String(entry.matcher).split("|").some((tool) => reaches(entry, tool)));
++    assert.ok(wired.length >= 2, `guard-lifecycle-ready is reached by ${wired.length} PreToolUse entries`);
+     // Asserted per tool name rather than against exact matcher strings: a newly
+     // discovered write tool must be a one-line wiring change, not a test rewrite.
+     // NotebookEdit was added on 2026-08-06 after it was found to reach no matcher at all,
+     // which meant a .ipynb write never had to prove a ready bootstrap.
+-    const tools = new Set(wired.flatMap((entry) => String(entry.matcher).split("|")));
+     for (const tool of ["Bash", "PowerShell", "Edit", "Write", "NotebookEdit"]) {
+-      assert.ok(tools.has(tool), `no PreToolUse matcher names ${tool}`);
++      assert.ok(guardIdsReaching(pre, tool).includes("lifecycle-ready"), `no PreToolUse entry routes ${tool} to the lifecycle guard`);
++      assert.ok(guardsForTool(tool).includes("lifecycle-ready"), `the table lists the lifecycle guard for ${tool}`);
+     }
+     for (const entry of wired) {
+       assert.match(entry.hooks[0].command, /--runner\s+claude/u, "the Claude wiring must name its runner explicitly (ADR-0051)");
+     }
++    // Every dispatcher family entry carries the runner too: the lifecycle guard inside it reads `ctx.runner` from this argument.
++    for (const entry of pre.filter((item) => item.hooks.some((hook) => String(hook.command).includes("/hooks/pretool-dispatch.mjs")))) {
++      assert.match(entry.hooks[0].command, /--runner\s+claude/u, `family ${entry.matcher} must name its runner explicitly`);
++    }
+   });
+ 
+   for (const runner of RUNNERS) {
+diff --git a/plugins/pipeline-core/hooks/notebook-write-coverage.test.mjs b/plugins/pipeline-core/hooks/notebook-write-coverage.test.mjs
+index c8c0e1dcfa559886c0400f6b3c209857c967e79f..2c61d51ea12ff3789749f178cf0e66c0feb20f52 100644
+--- a/plugins/pipeline-core/hooks/notebook-write-coverage.test.mjs
++++ b/plugins/pipeline-core/hooks/notebook-write-coverage.test.mjs
+@@ -32,6 +32,9 @@ function enrollFixtureGovernance(root) {
+ }
+ 
+ import { writeTargetPath } from "../lib/tool-write-target.mjs";
++import { guardIdsReaching } from "./pretool-guard-table.mjs";
++
++const WRITE_GUARDS = ["dispatch-budget", "worktree-isolation", "lifecycle-ready", "gate-strength", "testpath", "devplan", "consent-lock", "el01-tripwire", "handover-size"];
+ 
+ const HOOKS = dirname(fileURLToPath(import.meta.url));
+ const PLUGIN_ROOT = join(HOOKS, "..");
+@@ -112,7 +115,16 @@ try {
+     const writeMatchers = entries
+       .map((entry) => matcherTokens(entry.matcher))
+       .filter((tokens) => tokens.includes("Edit") || tokens.includes("Write") || tokens.includes("NotebookEdit"));
+-    assert.ok(writeMatchers.length >= 3, `expected the write matchers, found ${writeMatchers.length}`);
++    // S3 (ADR-0127 Decision 2): the nine write guards used to sit in several matchers (the old floor was "at least 3 write matchers");
++    // they now sit behind one dispatcher entry, so the floor is restated per cell: every one of the nine guards is reached for every
++    // write tool (27 cells, matcher AND table, `guardIdsReaching`) -- stronger than a count of matchers, and true of both wirings.
++    assert.ok(writeMatchers.length >= 1, `expected the write matchers, found ${writeMatchers.length}`);
++    for (const tool of ["Edit", "Write", "NotebookEdit"]) {
++      const reached = guardIdsReaching(entries, tool);
++      for (const guard of WRITE_GUARDS) assert.ok(reached.includes(guard), `${tool} does not reach the ${guard} guard`);
++    }
++    const missing = guardIdsReaching([{ matcher: "Edit|Write", hooks: [{ command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs" --runner claude' }] }], "NotebookEdit");
++    assert.deepEqual(missing, [], "RED proof: a write family matcher without NotebookEdit reaches no guard for it");
+     assert.deepEqual(writeMatchersMissingNotebookEdit(entries), [], "a declared file-write matcher omits NotebookEdit");
+     assert.deepEqual(writeMatchersMissingNotebookEdit([{ matcher: "Edit|Write" }]), [["Edit", "Write"]],
+       "an actual Edit/Write registration without NotebookEdit must fail coverage");
+diff --git a/plugins/pipeline-core/hooks/pretool-guard-table.mjs b/plugins/pipeline-core/hooks/pretool-guard-table.mjs
+index 87906eafbdaddbad68b5b8336f5ddd6ba3b5033d..d812f98f74f5ef5263dd97a46a9f592173f9df14 100644
+--- a/plugins/pipeline-core/hooks/pretool-guard-table.mjs
++++ b/plugins/pipeline-core/hooks/pretool-guard-table.mjs
+@@ -1,9 +1,10 @@
+ // SPDX-License-Identifier: SUL-1.0
+ /**
+  * pretool-guard-table.mjs -- the single source of truth, per TOOL, of the Claude PreToolUse guards (ADR-0127 Decision 2, design
+- * section 1.3). Derived from hooks.json entry by entry as it stands today (order, timeouts, arguments); the parity suite
+- * (pretool-dispatch.parity.test.mjs, PTD-20) re-derives it from hooks.json and fails on any drift, so this file is never a second
+- * hand-kept copy. hooks.json itself is NOT changed by this slice: the dispatcher is proven here and wired in a later slice.
++ * section 1.3). Derived from the per-guard hooks.json entries (order, timeouts, arguments). Since C71 S3 hooks.json registers ONE dispatcher
++ * process per tool family (five families, `pretool-dispatch.mjs --runner claude`) and this file is the only place that says which guards
++ * run for which tool; hooks-manifest-shape.test.mjs pins each family matcher against the TOOLS keys, and `guardIdsReaching` below answers
++ * "which guards does this manifest reach for this tool" for every pin and for the enforcement-page generator.
+  *
+  * GUARDS: id -> row
+  *   file        the guard script in this directory (also its direct-invocation entry point: Codex and Antigravity keep using it).
+@@ -62,8 +63,12 @@ const lifecycleReady = (_input, ctx) => {
+   return { exitCode, stderr };
+ };
+ 
++// C71 S3 (ADR-0127 Decision 2): hooks.json registers one dispatcher process per tool family, so the `$comment` of each removed per-guard entry moves
++// here, next to the row it explains, verbatim.
+ export const GUARDS = Object.freeze({
++  // Dispatch budget (NVA-BUDGETGUARD-1, 2026-08-27). Counts a dispatched subagent's tool calls externally instead of trusting its self-report, and once the working cap is reached permits only closing acts -- so the dispatch stops BEFORE the harness cliff, at the one point where a handover is still possible. Measured motivation: three dispatches ran 62, 53 and 50 tool calls against a stated ~40-45 allowance, and one reported "34 logged" while the runtime recorded 62. The matcher is MATCH-ALL ON PURPOSE -- the budget is a count of ALL tool calls, so a matcher naming individual tools would undercount silently, the same failure class this file already paid for with NotebookEdit; the installed runtime treats an absent matcher, "*" and ".*" as match-all, and that was verified against the running binary rather than assumed, because a matcher the runtime does not recognise is a SILENT no-op that looks exactly like success. The orchestrating session is identified and exempted INSIDE the guard (subagent detection on transcript_path), never by the matcher, so this hook never limits the Elephant. CORRECTION (2026-08-27, same day): this registration first carried a match-all matcher, and it matched NOTHING -- a live dispatch made 34 tool calls without moving the counter once. The runtime binary does contain a match-all predicate accepting an absent matcher and the two wildcard literals, which is why the choice was believed proven; that predicate simply does not govern plugin PreToolUse matchers. Hooks DO reach subagents -- the same dispatch was refused mid-run by guard-lifecycle-ready on its Bash|PowerShell matcher, which is the control separating "hooks do not fire in subagents" from "this matcher is not honoured". The matcher now enumerates, using the identical alternation construction every other working matcher here already uses, deliberately wider than any single agent's toolset because undercounting is the failure this guard exists to prevent. Wired by harness/scripts/wire-dispatch-budget-hook.mjs; see hooks/guard-dispatch-budget.mjs. C28 (AC-108): SendMessage joins the list, because a resume of a stopped Critic is a SendMessage of the orchestrator, and the guard admits only the generated resume text of the Critic's recorded grant (DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED); the payload fields tool_input.to and tool_input.message are those of the Claude SendMessage tool. S3: the "matcher" is now the list of tools whose TOOLS row names "dispatch-budget" below.
+   "dispatch-budget": { file: "guard-dispatch-budget.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: true, evaluate: budget },
++  // Worktree-isolation count check (NVA-W7-WORKTREECOUNT, 2026-08-29). Compares a pre/post `git worktree list` count around an isolation:"worktree"-flagged Agent/Workflow dispatch and surfaces a mismatch as a stderr warning (exit 1, never blocks -- it cannot un-launch a dispatch that already ran). Matcher is match-all for the same reason guard-dispatch-budget.mjs's is: the check needs to observe the FIRST tool call after a dispatch launches, whatever tool that happens to be, not just another dispatch call. See lib/worktree-count-check.mjs for the tested comparison logic and backlog/items/2026-08-25-workflow-tool-isolation-worktree-never-created-a-worktree-this-session.md for the incident this closes the detection gap for.
+   "worktree-isolation": { file: "guard-worktree-isolation.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: true, module: "guard-worktree-isolation.mjs" },
+   "lifecycle-ready": { file: "guard-lifecycle-ready.mjs", args: ["--runner", "claude"], timeoutSec: null, standDown: "own", mustRun: false, evaluate: lifecycleReady },
+   "gate-strength": { file: "guard-gate-strength.mjs", timeoutSec: null, standDown: "own", mustRun: false, module: "guard-gate-strength.mjs" },
+@@ -74,7 +79,9 @@ export const GUARDS = Object.freeze({
+   "consent-lock": { file: "guard-onboarding-consent-lock.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-onboarding-consent-lock.mjs" },
+   "el01-tripwire": { file: "guard-el01-tripwire.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-el01-tripwire.mjs" },
+   "handover-size": { file: "guard-handover-size.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: handoverSize },
++  // Dispatch preflight (2026-08-06). The FIRST matcher in this family that covers the subagent tool at all -- until now the role contracts in roles/ and templates/prompts/ were prose an Elephant could simply not open, and on 2026-08-06 one did not: a hand-written Critic briefing carried a claims list, a hunt list and a rerun-commands list, all three forbidden verbatim by critic-review.md. Both tool names are matched deliberately (`Task` in Claude Code, `Agent` elsewhere): a matcher naming the wrong tool is a SILENT no-op, the exact failure class this file already paid for with NotebookEdit. Structural check only -- it catches the accident, not a reworded steer; see hooks/guard-dispatch.mjs.
+   dispatch: { file: "guard-dispatch.mjs", timeoutSec: 330, standDown: "exit0-unenrolled", mustRun: false, module: "guard-dispatch.mjs" },
++  // Dispatch slicing nudge (NVA-B-SLICING-WIRE-1). Claude-only attended wiring for the non-blocking orchestrator slicing advisory. Wired by harness/scripts/wire-slicing-hook.mjs.
+   slicing: { file: "guard-slicing.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: slicing },
+   "advisor-prohibition": { file: "guard-advisor-prohibition.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: advisorProhibition },
+   "native-goldfish-host": { file: "native-goldfish-host.mjs", args: ["--runner", "claude"], timeoutSec: 120, standDown: "exit0-unenrolled", mustRun: false },
+@@ -118,3 +125,26 @@ export function familyTimeoutSec(tool) {
+   if (ids === null || ids.some((id) => GUARDS[id].timeoutSec === null)) return null;
+   return ids.reduce((sum, id) => sum + GUARDS[id].timeoutSec, 0);
+ }
++
++/**
++ * The guard ids a Claude PreToolUse array reaches for `tool` (S3 wiring: hooks.json registers one dispatcher process per family, so which
++ * guard a tool reaches is read from the matcher PLUS this table, never from the command alone). An entry whose matcher names the tool
++ * reaches the table's guards for the tool through a `pretool-dispatch.mjs` command, and the guard named by the command through any other
++ * command; the same answer holds for the per-guard wiring before S3, so a pin written on it passes on both manifests. `table` is a
++ * parameter only so a pin can feed it a deliberately broken table.
++ */
++export function guardIdsReaching(entries, tool, table = { GUARDS, TOOLS }) {
++  const reached = [];
++  for (const entry of Array.isArray(entries) ? entries : []) {
++    if (typeof entry?.matcher !== "string" || !entry.matcher.split("|").includes(tool)) continue;
++    for (const hook of Array.isArray(entry.hooks) ? entry.hooks : []) {
++      const command = String(hook?.command ?? "");
++      if (command.includes("/hooks/pretool-dispatch.mjs")) {
++        if (Object.hasOwn(table.TOOLS, tool)) reached.push(...table.TOOLS[tool]);
++      } else {
++        reached.push(...Object.entries(table.GUARDS).filter(([, row]) => command.includes(`/hooks/${row.file}`)).map(([id]) => id));
++      }
++    }
++  }
++  return reached;
++}
+diff --git a/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs b/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs
+index 4aaa89e1d4b0bb0d9ff9ed10af84431f20e5b4a7..ebd7e0cf880d0db920227efcd70fa97e55b3f407 100644
+--- a/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs
++++ b/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs
+@@ -76,6 +76,7 @@ import { dirname, join, relative } from "node:path";
+ import { describe, test, before, after, beforeEach, afterEach } from "node:test";
+ import { fileURLToPath, pathToFileURL } from "node:url";
+ 
++import { GUARDS, TOOLS, guardIdsReaching } from "../../hooks/pretool-guard-table.mjs";
+ import { observeGovernanceScope } from "../governance-scope.mjs";
+ import { recordConsentGiven } from "../onboarding-consent-marker.mjs";
+ import { buildGeneratedGoldfishBriefing, prepareGeneratedDispatchRoot } from "../test-generated-goldfish-briefing-fixture.mjs";
+@@ -995,24 +996,24 @@ describe("V-10 runner registration: the shipped Codex and Antigravity routes rea
+ 
+   // A Workflow call is a PreToolUse event of the Workflow tool: its script text reaches guard-dispatch. Whether the host fires the hook
+   // again for each agent() the running script launches is host behaviour this repository cannot observe and is NOT claimed here.
+-  const claudeDispatchMatchers = (manifest) => (manifest.hooks?.PreToolUse ?? [])
+-    .filter((entry) => (entry.hooks ?? []).some((hook) => /hooks\/guard-dispatch\.mjs/u.test(hook.command ?? "")))
+-    .map((entry) => String(entry.matcher ?? "").split("|"));
++  // S3 (ADR-0127 Decision 2): hooks.json registers one dispatcher per tool family; a tool reaches guard-dispatch when its entry's matcher
++  // names it AND the table lists the guard for it (`guardIdsReaching`; a per-guard entry answers the same way).
++  const covers = (manifest, table) => ["Task", "Agent", "Workflow"].every((tool) => guardIdsReaching(manifest.hooks?.PreToolUse ?? [], tool, table).includes("dispatch"));
+ 
+   test("V-10 runner registration: hooks.json runs guard-dispatch.mjs on the Workflow tool as well as Task and Agent", () => {
+     const hooks = JSON.parse(readFileSync(join(PLUGIN_ROOT, "hooks", "hooks.json"), "utf8"));
+-    const matchers = claudeDispatchMatchers(hooks);
+-    assert.ok(matchers.length > 0, "hooks.json has no PreToolUse entry for guard-dispatch.mjs");
+-    assert.ok(matchers.some((tools) => ["Task", "Agent", "Workflow"].every((tool) => tools.includes(tool))),
+-      `guard-dispatch.mjs must be matched on Task, Agent and Workflow: ${JSON.stringify(matchers)}`);
++    assert.ok(covers(hooks), `guard-dispatch must be reached for Task, Agent and Workflow: ${JSON.stringify(hooks.hooks.PreToolUse.map((entry) => entry.matcher))}`);
+   });
+ 
+-  test("V-10 runner registration RED proof: a hooks.json whose dispatch matcher omits Workflow fails the same check", () => {
+-    const covers = (manifest) => claudeDispatchMatchers(manifest).some((tools) => ["Task", "Agent", "Workflow"].every((tool) => tools.includes(tool)));
+-    const entry = (matcher, script) => ({ hooks: { PreToolUse: [{ matcher, hooks: [{ command: `node "\${CLAUDE_PLUGIN_ROOT}/hooks/${script}"` }] }] } });
+-    assert.equal(covers(entry("Task|Agent|Workflow", "guard-dispatch.mjs")), true);
+-    assert.equal(covers(entry("Task|Agent", "guard-dispatch.mjs")), false);
+-    assert.equal(covers(entry("Task|Agent|Workflow", "guard-dispatch-budget.mjs")), false);
++  test("V-10 runner registration RED proof: a hooks.json whose dispatch matcher omits Workflow, runs the wrong script, or a table without it for Workflow fails the same check", () => {
++    const entry = (matcher, command) => ({ hooks: { PreToolUse: [{ matcher, hooks: [{ command }] }] } });
++    const dispatcher = 'node "${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs" --runner claude';
++    const direct = (script) => `node "\${CLAUDE_PLUGIN_ROOT}/hooks/${script}"`;
++    assert.equal(covers(entry("Task|Agent|Workflow|TodoWrite", dispatcher)), true);
++    assert.equal(covers(entry("Task|Agent|Workflow", direct("guard-dispatch.mjs"))), true);
++    assert.equal(covers(entry("Task|Agent|TodoWrite", dispatcher)), false);
++    assert.equal(covers(entry("Task|Agent|Workflow", direct("guard-dispatch-budget.mjs"))), false);
++    assert.equal(covers(entry("Task|Agent|Workflow|TodoWrite", dispatcher), { GUARDS, TOOLS: { ...TOOLS, Workflow: TOOLS.Workflow.filter((id) => id !== "dispatch") } }), false);
+   });
+ 
+   test("V-10 runner registration RED proof: a manifest without the spawn_agent entry, or one that runs another script there, fails the same check", () => {
+diff --git a/plugins/pipeline-core/lib/pins/gh-delivery-classifier-is-not-wired.test.mjs b/plugins/pipeline-core/lib/pins/gh-delivery-classifier-is-not-wired.test.mjs
+index fea2778ef60957cad992bd68ff03039298f3829e..8190078ef4f0101888a383116072683d332a3841 100644
+--- a/plugins/pipeline-core/lib/pins/gh-delivery-classifier-is-not-wired.test.mjs
++++ b/plugins/pipeline-core/lib/pins/gh-delivery-classifier-is-not-wired.test.mjs
+@@ -19,6 +19,7 @@ import { join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+ import { classifyGhCommand } from "../gh-cmd.mjs";
++import { guardIdsReaching, guardsForTool } from "../../hooks/pretool-guard-table.mjs";
+ 
+ const HOOKS = fileURLToPath(new URL("../../hooks/", import.meta.url));
+ const GUARD = join(HOOKS, "guard-push.mjs");
+@@ -121,7 +122,7 @@ test("wiring: Codex and Antigravity adapters route refused gh commands to guard-
+ 
+ test("wiring: the Claude hook registration invokes guard-push for Bash", () => {
+   const hooks = JSON.parse(readFileSync(join(HOOKS, "hooks.json"), "utf8"));
+-  const bashEntries = (hooks.hooks?.PreToolUse ?? []).filter((entry) => /Bash/.test(entry.matcher ?? ""));
+-  const commands = bashEntries.flatMap((entry) => (entry.hooks ?? []).map((hook) => hook.command ?? ""));
+-  assert.ok(commands.some((command) => command.includes("guard-push.mjs")), "guard-push registered on Bash PreToolUse");
++  // S3 (ADR-0127 Decision 2): the Bash entry is a dispatcher family; guard-push is reached when the matcher names Bash AND the table lists it.
++  assert.ok(guardIdsReaching(hooks.hooks?.PreToolUse ?? [], "Bash").includes("push"), "guard-push registered on Bash PreToolUse");
++  assert.ok(guardsForTool("Bash").includes("push") && guardsForTool("PowerShell").includes("push"), "the table lists guard-push for Bash and PowerShell");
+ });
+diff --git a/plugins/pipeline-core/lib/pins/pipeline-hooks-act-in-repositories-that-never-opted-in.test.mjs b/plugins/pipeline-core/lib/pins/pipeline-hooks-act-in-repositories-that-never-opted-in.test.mjs
+index 6cc1abbcf876a286828dc2d6682f42d4fe5e402d..6598c74880222692701a2a41f1f9baece9040fb8 100644
+--- a/plugins/pipeline-core/lib/pins/pipeline-hooks-act-in-repositories-that-never-opted-in.test.mjs
++++ b/plugins/pipeline-core/lib/pins/pipeline-hooks-act-in-repositories-that-never-opted-in.test.mjs
+@@ -23,6 +23,7 @@ export const HOST_LIMITATION = { code: "HOST-LIMIT-NO-DIR-MODE-OR-SYMLINK", owne
+ 
+ // Hook runtime set is derived from the real wiring files, so a newly wired hook is covered automatically.
+ const WIRING = ["hooks/hooks.json", "hooks/codex-hooks.json", "hooks.json"];
++const TABLE = await import(pathToFileURL(join(hookRoot, "pretool-guard-table.mjs")).href);
+ function wiredHooks() {
+   const wired = new Set();
+   const walk = (v) => {
+@@ -35,6 +36,9 @@ function wiredHooks() {
+       }
+   };
+   for (const p of WIRING) walk(JSON.parse(readFileSync(join(pluginRoot, p), "utf8")));
++  // C71 S3 (ADR-0127 Decision 2): Claude wires one dispatcher per tool family, so the guards it runs are named by the table, not by a command;
++  // the table's guard files are enumerated too, or the guards would silently leave this check.
++  for (const row of Object.values(TABLE.GUARDS)) wired.add(row.file);
+   return [...wired].sort();
+ }
+ 
+@@ -265,7 +269,7 @@ test("AC-226 docs: SETUP.md and runner-support.md state that a global install is
+ 
+ test("AC-226 item 7: wiring enumeration covers every hook command of all three runners (new hooks are noticed)", () => {
+   const hooks = wiredHooks();
+-  for (const must of ["guard-git.mjs", "guard-lifecycle-ready.mjs", "codex-pretool-guard.mjs", "antigravity-pretool-guard.mjs", "staleness-check.mjs"])
++  for (const must of ["guard-git.mjs", "guard-lifecycle-ready.mjs", "codex-pretool-guard.mjs", "antigravity-pretool-guard.mjs", "staleness-check.mjs", "pretool-dispatch.mjs", "guard-testpath.mjs", "guard-dispatch-budget.mjs"])
+     assert.ok(hooks.includes(must), must + " missing from wiring enumeration");
+   for (const name of hooks) assert.ok(existsSync(join(hookRoot, name)), "wired hook file missing: " + name);
+ });
+diff --git a/plugins/pipeline-core/lib/pins/powershell-bypasses-onboarding-read-boundary.test.mjs b/plugins/pipeline-core/lib/pins/powershell-bypasses-onboarding-read-boundary.test.mjs
+index 886296eb8be23a3e7c8d8d77cf4d5b1ad4264aba..a6062c9672dca895431dc0082a066bc1d1e2e493 100644
+--- a/plugins/pipeline-core/lib/pins/powershell-bypasses-onboarding-read-boundary.test.mjs
++++ b/plugins/pipeline-core/lib/pins/powershell-bypasses-onboarding-read-boundary.test.mjs
+@@ -24,6 +24,7 @@ import test from "node:test";
+ import { fileURLToPath } from "node:url";
+ 
+ import { evaluateLifecycleReadyGuard } from "../../hooks/guard-lifecycle-ready.mjs";
++import { guardIdsReaching, guardsForTool } from "../../hooks/pretool-guard-table.mjs";
+ import {
+   PROJECT_ONBOARDING_CONTROLLING_NON_READY_STATUSES,
+   ProjectOnboardingReadyError,
+@@ -185,10 +186,10 @@ test("A3: Read, Grep and Glob admit in-root targets and refuse synthetic outside
+ 
+ test("A4: hook registration covers the same tools the guard enforces", () => {
+   const manifest = JSON.parse(readFileSync(HOOKS_JSON, "utf8"));
+-  const entries = manifest.hooks.PreToolUse.filter((entry) =>
+-    entry.hooks?.some((hook) => hook.command?.includes("guard-lifecycle-ready.mjs")));
+-  assert.ok(entries.length > 0, "guard-lifecycle-ready is registered for PreToolUse");
+-  const registered = (tool) => entries.some((entry) => new RegExp(`(^|\\|)${tool}(\\||$)`, "u").test(entry.matcher ?? ""));
++  // S3 (ADR-0127 Decision 2): one dispatcher entry per tool family; a tool is routed to the guard when its entry's matcher names it AND
++  // the table lists the lifecycle guard for it (`guardIdsReaching`; the per-guard wiring answers the same way).
++  const registered = (tool) => guardIdsReaching(manifest.hooks.PreToolUse, tool).includes("lifecycle-ready") && guardsForTool(tool).includes("lifecycle-ready");
++  assert.ok(manifest.hooks.PreToolUse.some((entry) => entry.hooks?.some((hook) => /guard-lifecycle-ready\.mjs|pretool-dispatch\.mjs/u.test(hook.command ?? ""))), "guard-lifecycle-ready is registered for PreToolUse");
+   for (const tool of ["Bash", "PowerShell", "Read", "Grep", "Glob"]) {
+     assert.ok(registered(tool), `${tool} is routed to the guard`);
+   }

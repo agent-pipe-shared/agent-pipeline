@@ -1,0 +1,481 @@
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+index f59890da3b81e75c2ad71593976afb35db776995..933d05214325ec39b2dade2e6a19363342ba6eea 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+@@ -473,8 +473,16 @@ function exceptionDetail(error) {
+   return { errorName: error?.name, errorCode: error?.code, reason: causeReason(error) ?? undefined, errorMessage: boundedErrorMessage(error) };
+ }
+ 
++// C71 O: the out-of-scope follow-ups of a complete return, one line each as a dispatch-record log note (a note is one trimmed line without a control character): runs of white space and
++// control characters become one space, an entry left blank is dropped. The validator bounds the count and the size and refuses a private absolute path; it admits a multi-line or blank
++// entry as given, because refusing it would refuse a complete return that has not committed yet.
++function followUpNotes(final) {
++  return Array.isArray(final?.followUps) ? final.followUps.map((text) => String(text).replace(/[\s\0]+/gu, " ").trim()).filter((text) => text !== "") : [];
++}
++
+ // Only the host launch call and its correlated successful return are observed.
+ // This is diagnostic history; it cannot attest worker phases or tool counts.
++// C71 O: a return that carried follow-ups appends one `host-follow-up` entry each (the committed record keeps them; the record schema stays closed).
+ function observedNativeHostProgress({ state, observation }) {
+   if (!state || !["claude", "codex"].includes(state.runner)
+     || typeof state.toolUseId !== "string" || state.toolUseId.length === 0
+@@ -489,6 +497,7 @@ function observedNativeHostProgress({ state, observation }) {
+       note: "Host launch call observed; count covers that host call only. Worker phases and worker tool count are unavailable." },
+     { phase: "host-return-observed", toolUseCount: 1,
+       note: "Correlated successful host return observed for the same launch call. Worker phases and worker tool count are unavailable." },
++    ...followUpNotes(observation.final).map((note) => ({ phase: "host-follow-up", toolUseCount: 1, note })),
+   ];
+ }
+ 
+@@ -670,7 +679,13 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+   } else return fail("NGHF-NOT-APPLICABLE", "not-applicable");
+ 
+   const state = pending.state;
+-  diagnostic.dispatch = { commonDir, dispatchId: state.binding.dispatchId };
++  // C71 O (PO 2026-11-29): a sibling's host commit that moves HEAD between this stop's repository inspection and the registry's check refuses SDC-ROOT / repository-binding-changed before
++  // any boundary opened (C71-B2). Every attempt below inspects the repository afresh, so such a refusal is repeated, but only while the HEAD advance since the candidate touches none of this
++  // dispatch's allowed paths or briefed check files (the same scope reading as the recover plan's `headAdvance.touchesScope`); an advance that touches the scope still refuses as before.
++  // Only the two stages that inspect before their boundary opens and run before this stop's own commit opt in: after the commit every advance since the candidate touches the scope.
++  const advanceLeavesScopeAlone = () => !nativeGoldfishHostStateInternals.headAdvanceTouchesScope({ root: physical, from: state.binding.candidateCommit,
++    paths: [...state.binding.allowedPaths, ...(state.binding.itemDelivery?.checks ?? []).flatMap((check) => [check.path, ...(Array.isArray(check.dependencies) ? check.dependencies : [])])] });
++  diagnostic.dispatch ={ commonDir, dispatchId: state.binding.dispatchId };
+   if (state.root !== physical || state.commonDir !== commonDir || state.binding.runner !== runner) return fail("NGHF-STATE-ROOT-MISMATCH");
+   if (!observation?.ok) return withDetail(fail(observation?.code ?? "NGHF-RETURN-INVALID", "not-finalized"), observation?.detail);
+   // D31: a checkpoint is an interim hand-back of a budget stop. Nothing is consumed, committed, released or cancelled, so
+@@ -704,7 +719,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+   // C18-1C: a registry lock held by a live sibling stop is waited for (bounded, injectable clock) before the typed refusal.
+   const lockClock = typeof dependencies.lockWait?.now === "function" ? dependencies.lockWait.now : Date.now, lockStartedMs = lockClock();
+   let lockWaitMarked = false;
+-  try { waitForHolder(() => (dependencies.prepareTerminal ?? prepareNativeGoldfishAuthorityTerminal)({repository:inspectSignedDescriptorCustodyRepository(physical),pendingSha256:pending.sha256,lockWait:dependencies.lockWait??null}), { budgetMs: nativeStopWaitBudgetMs(), ...(dependencies.lockWait ?? {}), onWait: () => { if (!lockWaitMarked) { lockWaitMarked = true; admissionProgress("lock-wait"); } } }); }
++  try { waitForHolder(() => (dependencies.prepareTerminal ?? prepareNativeGoldfishAuthorityTerminal)({repository:inspectSignedDescriptorCustodyRepository(physical),pendingSha256:pending.sha256,lockWait:dependencies.lockWait??null}), { budgetMs: nativeStopWaitBudgetMs(), ...(dependencies.lockWait ?? {}), retryBindingChange: advanceLeavesScopeAlone, onWait: () => { if (!lockWaitMarked) { lockWaitMarked = true; admissionProgress("lock-wait"); } } }); }
+   catch(error) { const failed = failAt("authority-terminal-prepare", error, "NGHF-AUTHORITY-RECOVERY", lockClock() - lockStartedMs); if (failed.lock) admissionProgress("lock-held"); return failed; }
+   admissionProgress("commit");
+ 
+@@ -739,7 +754,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+     // w237 (O10): the stop's reads no longer wait for the registry lock, so the first lock it can meet is this write's. It waits for it here (bounded, the
+     // same budget and seam as the terminal prepare), and only a refusal raised before the callback ran is repeated: once the callback ran, Git may have changed.
+     committed=concurrent?waitForHolder(entered=>withSourceOwnedNativeConcurrentCommit({root:physical,pendingSha256:pending.sha256,settle:{budgetMs:nativeStopWaitBudgetMs(),...(dependencies.lockWait??{})}},nativeAuthority=>{entered.value=true;commitEntered=true;return commit(nativeAuthority);}),
+-      { budgetMs: nativeStopWaitBudgetMs(), ...(dependencies.lockWait ?? {}), onWait: () => { if (!commitWaitMarked) { commitWaitMarked = true; admissionProgress("lock-wait"); } } }):commit(null);
++      { budgetMs: nativeStopWaitBudgetMs(), ...(dependencies.lockWait ?? {}), retryBindingChange: advanceLeavesScopeAlone, onWait: () => { if (!commitWaitMarked) { commitWaitMarked = true; admissionProgress("lock-wait"); } } }):commit(null);
+   } catch (error) {
+     if (!commitEntered) { const failed = failAt("authority-commit-lock", error, "NGHF-AUTHORITY-RECOVERY", lockClock() - commitStartedMs); if (failed.lock) { admissionProgress("lock-held"); return failed; } }
+     return { ...withDetail(fail("NGHF-COMMIT-EXCEPTION"), exceptionDetail(error)), commit: "unknown" };
+@@ -782,7 +797,8 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+       checks = publishNativeDispatchChecks({ physical, dispatchId: state.binding.dispatchId, commit: committed.commit, published, delivery: deliveryResult });
+     }
+     // C71 B2 (W6): the files of running siblings this host commit left alone (their own host commit takes them), each with its owner.
+-    return { attempt, terminalAssociation, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), gitleaks, ...(!concurrent && admission?.siblingOwnedPaths ? { siblingOwnedPaths: admission.siblingOwnedPaths } : {}),...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
++    const followUps = followUpNotes(observation.final);
++    return { attempt, terminalAssociation, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), gitleaks, ...(followUps.length > 0 ? { followUps } : {}), ...(!concurrent && admission?.siblingOwnedPaths ? { siblingOwnedPaths: admission.siblingOwnedPaths } : {}),...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
+       commit: committed.commit, record: { target: published.target, sha256: published.sha256,
+         authorship: "host-observed-local" } };
+   } catch(error) { return { ...fail(`NGHF-${postCommitStage.toUpperCase()}-EXCEPTION`), causeCode:error?.code??null, causeMessage:error?.message??null, stage:postCommitStage, causeReason:causeReason(error), commit: committed.commit }; }
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+index 15a459161fe7751eb816193d2d9aac2191abdf9c..ea84225cc324f20f555f387283d9d7eba9a37b52 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+@@ -1445,6 +1445,57 @@ const cases = [
+     assert.match(git("status", "--short", "-uall", "--", "evidence"), new RegExp(`^\\?\\? ${redPath}$`, "mu"), "the sibling's file stays untracked for its own host commit");
+     assert.deepEqual(facts.publishedRecord.report.changedFiles, ["src/change.mjs"], "the record covers only the claimed path");
+   }, "claude", 1, "goldfish-implementor", { sibling: "NGHF-SIBLING-2", gitignore: "/evidence/*\n!/evidence/NGHF-SIBLING-2-red-evidence.txt\n.claude/\n" }) },
++  // C71 O (AC-264 binding; PO 2026-11-29, recurring for about 20 candidates): a complete return lands by its own host commit. Measured in candidate 71: a sibling's host commit that moved HEAD between this
++  // stop's repository inspection and its registry boundary refused the stop SDC-ROOT / repository-binding-changed (C71-B2), and three complete results handed back `checkpoint` only for an out-of-scope item.
++  { id: "NGHF70", name: "C71 O: a sibling commit outside the scope that moves HEAD between the stop's repository inspection and the terminal prepare is looked at again on the moved HEAD, and the host commit lands", run: () => {
++    let calls = 0, siblingHead = null;
++    itemFixture(({ finalized, git }) => {
++      assert.equal(finalized.status, "authored-commit-recorded", JSON.stringify(finalized));
++      assert.ok(calls >= 2, `the terminal prepare was repeated on a fresh inspection: ${calls}`);
++      assert.equal(git("rev-parse", `${finalized.commit}^`), siblingHead, "the host commit sits on the sibling's commit");
++      assert.match(git("log", "-1", "--format=%B", finalized.commit), /Dispatch: CODEX-AC-1 \(goldfish\)/u);
++    }, { dependencies: ({ root, git }) => ({ prepareTerminal: (request) => {
++      calls += 1;
++      // The registry refuses the repository this attempt inspected: the sibling's commit moved HEAD after the inspection (the refusal C71-B2 met), before any boundary opened.
++      if (calls === 1) { writeFileSync(join(root, "src/sibling.mjs"), "export const sibling=1;\n"); git("add", "--", "src/sibling.mjs"); git("commit", "-qm", "sibling host commit", "--", "src/sibling.mjs"); siblingHead = git("rev-parse", "HEAD");
++        throw Object.assign(new Error("repository binding changed"), { code: "SDC-ROOT", reason: "repository-binding-changed" }); }
++      return prepareNativeGoldfishAuthorityTerminal(request);
++    } }) });
++  } },
++  { id: "NGHF71", name: "C71 O: a HEAD advance that touches the dispatch's allowed path or a briefed check file is not looked at again: the stop is refused SDC-ROOT as before, nothing is committed", run: () => {
++    for (const touched of ["src/change.mjs", "src/change.test.mjs"]) {
++      let calls = 0, headBefore = null;
++      itemFixture(({ finalized, git }) => {
++        assert.equal(finalized.code, "SDC-ROOT", `${touched}: ${JSON.stringify(finalized)}`);
++        assert.equal(finalized.stage, "authority-terminal-prepare");
++        assert.equal(calls, 1, `${touched}: the terminal prepare ran once, no repeat for an advance that touches the scope`);
++        assert.equal(finalized.commit ?? null, null, "no host commit was made");
++        assert.equal(git("rev-parse", "HEAD"), headBefore, "HEAD is the advance and nothing was added to it");
++      }, { dependencies: ({ root, git }) => ({ prepareTerminal: () => {
++        calls += 1;
++        // The advance is made with a content other than the Goldfish's own change, and the Goldfish's working-tree content is put back afterwards.
++        const own = readFileSync(join(root, "src/change.mjs"), "utf8");
++        writeFileSync(join(root, touched), "// advanced by another commit\n"); git("add", "--", touched); git("commit", "-qm", "advance inside the scope", "--", touched); headBefore = git("rev-parse", "HEAD");
++        writeFileSync(join(root, "src/change.mjs"), own);
++        throw Object.assign(new Error("repository binding changed"), { code: "SDC-ROOT", reason: "repository-binding-changed" });
++      } }) });
++    }
++  } },
++  { id: "NGHF72", name: "C71 O: a succeeded return with an out-of-scope follow-up commits like any success; the follow-ups travel in the result and in the committed record, one log entry each, never in a second key", run: () => fixture(({ root, binding, dependencies, facts, git }) => {
++    const followUps = ["Brief the hook's one-line text separately (plugins/pipeline-core/hooks/native-goldfish-host.mjs).", "two\nlines  and a   run of spaces", "   ", "third"];
++    const input = { hook_event_name: "PostToolUse", tool_name: "Agent", session_id: "session-claude", tool_use_id: "tool-claude", tool_input: { subagent_type: binding.role, prompt: "marked" },
++      tool_response: { status: "completed", resolvedModel: binding.model, modelsUsed: [binding.model], content: [{ type: "text", text: finalText(binding, { followUps }) }] } };
++    const result = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input }, dependencies);
++    assert.equal(result.status, "authored-commit-recorded", JSON.stringify(result));
++    assert.equal(facts.commits, 1);
++    assert.equal(result.commit, git("rev-parse", "HEAD"));
++    assert.deepEqual(git("show", "--name-only", "--format=", result.commit).split("\n").filter(Boolean), ["src/change.mjs"], "a follow-up never adds a path to the commit");
++    assert.deepEqual(result.followUps, ["Brief the hook's one-line text separately (plugins/pipeline-core/hooks/native-goldfish-host.mjs).", "two lines and a run of spaces", "third"], "normalized to one line each; a blank entry is dropped");
++    assert.deepEqual(facts.publishedRecord.log.slice(2), result.followUps.map((note) => ({ phase: "host-follow-up", toolUseCount: 1, note })));
++    assert.deepEqual(Object.keys(facts.publishedRecord).filter((key) => /follow/iu.test(key)), [], "no new record key: the follow-ups ride in the log");
++    // a return without the key leaves the record exactly as before
++    assert.equal(facts.publishedRecord.log.slice(0, 2).map((entry) => entry.phase).join(), "host-dispatch-prepared,host-return-observed");
++  }) },
+ ];
+ 
+ const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-return.mjs b/plugins/pipeline-core/lib/native-goldfish-host-return.mjs
+index 2eed2230f5b179bc84e852d64b0406c3b2d68f02..ea96a19e576d7aa18127b3a90c54eb592df45675 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-return.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-return.mjs
+@@ -9,7 +9,7 @@
+ 
+ import { createHash } from "node:crypto";
+ import { canonicalizeJson, parseStrictJson } from "./governance-event.mjs";
+-import { validateDurableDispatchReportText } from "./dispatch-record.mjs";
++import { denyPrivateAbsolutePaths, validateDurableDispatchReportText } from "./dispatch-record.mjs";
+ import { CRITIC_REQUIRED_SCHEMA, CRITIC_SKIP_SCHEMA, validateCriticDecision } from "./critic-skip-decision.mjs";
+ 
+ export const NATIVE_GOLDFISH_RETURN_SCHEMA = "pipeline.native-goldfish-host-return.v1";
+@@ -45,6 +45,10 @@ const BRIEFING_FIELDS = ["schema", "dispatchId", "candidateCommit", "candidateTr
+ const CODEX_BRIEFING_FIELDS = ["schema", "dispatchId", "candidateCommit", "candidateTree", "runner", "role",
+   "nativeAgentType", "model", "effort", "rulesetSha", "allowedPaths", "criticDecision"];
+ const FINAL_FIELDS = ["schema", "dispatchId", "candidateCommit", "outcome", "report", "changedPaths"];
++// The keys a return may carry beside FINAL_FIELDS, each only when present (testFirst: AC-239; followUps: C71 O).
++const OPTIONAL_FINAL_FIELDS = ["testFirst", "followUps"];
++const withoutOptionalFields = (value) => (value !== null && typeof value === "object" && !Array.isArray(value)
++  ? Object.fromEntries(Object.entries(value).filter(([key]) => !OPTIONAL_FINAL_FIELDS.includes(key))) : value);
+ 
+ const exact = (value, keys) => value !== null && typeof value === "object" && !Array.isArray(value)
+   && JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...keys].sort());
+@@ -125,7 +129,7 @@ function fieldsCondition(value) {
+   if (value === null || typeof value !== "object" || Array.isArray(value)) return { condition: "fields" };
+   const keys = Object.keys(value);
+   const missingKeys = FINAL_FIELDS.filter((key) => !keys.includes(key)).slice(0, 5);
+-  const unexpectedKeys = keys.filter((key) => !FINAL_FIELDS.includes(key) && key !== "testFirst").slice(0, 5);
++  const unexpectedKeys = keys.filter((key) => !FINAL_FIELDS.includes(key) && !OPTIONAL_FINAL_FIELDS.includes(key)).slice(0, 5);
+   return { condition: "fields", ...(missingKeys.length > 0 ? { missingKeys } : {}), ...(unexpectedKeys.length > 0 ? { unexpectedKeys } : {}) };
+ }
+ 
+@@ -136,7 +140,8 @@ function fieldsCondition(value) {
+ function finalShapeCondition(value, binding, allowCheckpoint) {
+   const named = (condition, paths) => (paths === undefined ? { condition } : { condition, paths: paths.slice(0, 5) });
+   const hasTestFirst = value !== null && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "testFirst");
+-  if (!exact(hasTestFirst ? (({ testFirst: _t, ...rest }) => rest)(value) : value, FINAL_FIELDS)) return fieldsCondition(value);
++  const hasFollowUps = value !== null && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "followUps");
++  if (!exact(withoutOptionalFields(value), FINAL_FIELDS)) return fieldsCondition(value);
+   if (value.schema !== NATIVE_GOLDFISH_RETURN_SCHEMA) return named("schema");
+   if (value.dispatchId !== binding.dispatchId) return named("dispatch-id");
+   if (value.candidateCommit !== binding.candidateCommit) return named("candidate-commit");
+@@ -154,10 +159,27 @@ function finalShapeCondition(value, binding, allowCheckpoint) {
+   if ([...value.changedPaths].sort().join("\0") !== value.changedPaths.join("\0")) return named("paths-unsorted");
+   const outside = value.changedPaths.filter((path) => !binding.allowedPaths.includes(path));
+   if (outside.length > 0) return named("path-outside-allowed", outside);
++  if (hasFollowUps) { const condition = followUpsCondition(value); if (condition !== null) return condition; }
+   if (hasTestFirst) return testFirstCondition(value.testFirst);
+   return null;
+ }
+ 
++const FOLLOW_UPS_MAX = 10;
++const FOLLOW_UP_MAX_BYTES = 500;
++/** C71 O (PO 2026-11-29): a delivered, green task with an item outside its write scope is a `succeeded` return with `followUps`, not a checkpoint. The optional list is closed: at most
++ * FOLLOW_UPS_MAX strings of at most FOLLOW_UP_MAX_BYTES bytes each, and only on a success (a checkpoint is an unfinished task). Blank and multi-line entries are admitted as given; the
++ * finalizer normalizes them for the dispatch record. Its first failing sub-condition as a closed slug, or null. */
++function followUpsCondition(value) {
++  if (value.outcome !== "succeeded") return { condition: "follow-ups-not-on-success" };
++  if (!Array.isArray(value.followUps)) return { condition: "follow-ups-type" };
++  if (value.followUps.length > FOLLOW_UPS_MAX) return { condition: "follow-ups-too-many" };
++  for (const entry of value.followUps) {
++    if (typeof entry !== "string") return { condition: "follow-up-type" };
++    if (Buffer.byteLength(entry, "utf8") > FOLLOW_UP_MAX_BYTES) return { condition: "follow-up-oversize" };
++  }
++  return null;
++}
++
+ const TEST_FIRST_COMMAND_MAX = 500;
+ const boundedCommand = (value) => typeof value === "string" && value.trim() !== "" && value.length <= TEST_FIRST_COMMAND_MAX && !/[\0\r\n]/u.test(value);
+ /** C18-19 (AC-239): the optional `testFirst` block of a return. Self-attested evidence; its first failing sub-condition as a closed slug, or null. */
+@@ -220,16 +242,19 @@ export function validateNativeGoldfishFinal(text, { binding, allowCheckpoint = f
+   try { value = parseStrictJson(inner); } catch (error) { return { ...fail("NGHR-FINAL-JSON"), detail: jsonFailureDetail(inner, error) }; }
+   const shapeCondition = finalShapeCondition(value, binding, allowCheckpoint);
+   if (shapeCondition !== null) return { ...fail("NGHR-FINAL-SHAPE"), detail: shapeCondition };
+-  try { validateDurableDispatchReportText(value.report); } catch { return fail("NGHR-FINAL-REPORT-UNSAFE"); }
++  // A follow-up reaches the durable dispatch record, so it is held to the report's rule on a private absolute path (a blank entry is skipped: it is dropped there).
++  try { validateDurableDispatchReportText(value.report); for (const entry of value.followUps ?? []) if (entry.trim() !== "") denyPrivateAbsolutePaths(entry, "followUps"); } catch { return fail("NGHR-FINAL-REPORT-UNSAFE"); }
+   let resultSha256;
+   // C18-19: the result digest binds the return WITHOUT its optional testFirst block, because the observation receipt re-derives
+   // this digest from the record alone (native-goldfish-host-observation.mjs) and the record carries no testFirst block.
+-  try { resultSha256 = createHashSha256(canonicalizeJson(Object.hasOwn(value, "testFirst") ? (({ testFirst: _t, ...rest }) => rest)(value) : value)); } catch { return fail("NGHR-FINAL-CANONICALIZATION"); }
++  // C71 O: the same holds for the optional followUps list: the record keeps it only as log notes, outside that re-derivation.
++  try { resultSha256 = createHashSha256(canonicalizeJson(withoutOptionalFields(value))); } catch { return fail("NGHR-FINAL-CANONICALIZATION"); }
+   return { ok: true, code: "NGHR-FINAL-VALIDATED", final: {
+     schema: value.schema, dispatchId: value.dispatchId, candidateCommit: value.candidateCommit,
+     outcome: value.outcome, report: value.report,
+     resultSha256, reportSha256: createHashSha256(value.report), changedPaths: [...value.changedPaths].sort(),
+     ...(Object.hasOwn(value, "testFirst") ? { testFirst: structuredClone(value.testFirst) } : {}),
++    ...(Object.hasOwn(value, "followUps") ? { followUps: [...value.followUps] } : {}),
+   } };
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs
+index 65b76d340b798a4d05a240d1ab32c9963dbf0d9a..b3bf8322ce62b30a6f5ad630e5ec00523c54f5f9 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs
+@@ -305,6 +305,47 @@ const cases = [
+     assert.equal(parseNativeGoldfishBriefing(`briefing\n<!-- pipeline-native-goldfish-host-commit:v1\n${JSON.stringify({ ...binding, generatedPaths: generated })}\n-->\n${NATIVE_GOLDFISH_HOST_DIRECTIVE}\nrest`).ok, false);
+     assert.equal(parseNativeGoldfishBriefing(promptOf3({ ...codexWorkerBinding, schema: "pipeline.native-goldfish-host-briefing.v3", allowedPaths: v3.allowedPaths, itemDelivery, generatedPaths: generated })).ok, true, "a codex v3 marker carries it too");
+   }],
++  // C71 O (AC-264 binding): a delivered task with an item outside its write scope is a success with follow-ups, never a checkpoint.
++  ["NGHR17 C71 O: a succeeded return admits one optional followUps list (at most 10 strings of at most 500 bytes); every other shape, and any other outcome, is refused naming the field", () => {
++    const run = (followUps, over = {}, options = { binding }) => validateNativeGoldfishFinal(JSON.stringify({ ...final, ...over, followUps }), options);
++    const good = ["Add the new key to the hook's one-line text (plugins/pipeline-core/hooks/native-goldfish-host.mjs).", "Second item"];
++    const admitted = run(good);
++    assert.equal(admitted.ok, true, admitted.code);
++    assert.deepEqual(admitted.final.followUps, good);
++    // The result digest stays the digest of the return without the list (the observation receipt re-derives it from the record, which holds the report only).
++    assert.equal(admitted.final.resultSha256, validateNativeGoldfishFinal(finalText, { binding }).final.resultSha256);
++    assert.equal(Object.hasOwn(validateNativeGoldfishFinal(finalText, { binding }).final, "followUps"), false, "a return without the key is unchanged");
++    // beside the optional testFirst block, in either order of presence
++    const red = { command: "node --test src/change.test.mjs", exitCode: 1, evidencePath: "evidence/red-run.txt" };
++    const both = validateNativeGoldfishFinal(JSON.stringify({ ...final, testFirst: { red: [red], greenCommand: "node --test src/change.test.mjs" }, followUps: good }), { binding });
++    assert.equal(both.ok, true, both.code);
++    assert.deepEqual(both.final.followUps, good);
++    // the bounds: 10 entries and 500 bytes pass, 11 entries and 501 bytes do not (bytes, not characters)
++    assert.equal(run(Array.from({ length: 10 }, (_, i) => `item ${i}`)).ok, true);
++    assert.equal(run(["x".repeat(500)]).ok, true);
++    assert.equal(run(["ä".repeat(250)]).ok, true, "250 two-byte characters are 500 bytes");
++    // an empty list, a multi-line entry and a blank entry are admitted as given: refusing them would refuse a complete return; the finalizer normalizes them for the record
++    assert.deepEqual(run([]).final.followUps, []);
++    assert.deepEqual(run(["two\nlines", "  ", ""]).final.followUps, ["two\nlines", "  ", ""]);
++    const refused = [
++      [Array.from({ length: 11 }, (_, i) => `item ${i}`), "follow-ups-too-many"],
++      [["x".repeat(501)], "follow-up-oversize"],
++      [["ä".repeat(251)], "follow-up-oversize"],
++      [["fine", 5], "follow-up-type"], [[null], "follow-up-type"], [[{ text: "x" }], "follow-up-type"],
++      ["one string", "follow-ups-type"], [{ 0: "x" }, "follow-ups-type"], [null, "follow-ups-type"],
++    ];
++    for (const [followUps, condition] of refused) {
++      const result = run(followUps);
++      assert.equal(result.code, "NGHR-FINAL-SHAPE", `${condition}: ${JSON.stringify(result)}`);
++      assert.equal(result.detail?.condition, condition, JSON.stringify(result));
++    }
++    // a private absolute path never travels into the durable record: refused like an unsafe report
++    assert.equal(run(["see /home/someone/work/notes.md"]).code, "NGHR-FINAL-REPORT-UNSAFE");
++    // a checkpoint is an unfinished task: it never carries follow-ups
++    assert.equal(run(["x"], { outcome: "checkpoint" }, { binding, allowCheckpoint: true }).detail?.condition, "follow-ups-not-on-success");
++    // a second unknown key is still refused as before
++    assert.equal(validateNativeGoldfishFinal(JSON.stringify({ ...final, followUps: good, extra: true }), { binding }).detail?.condition, "fields");
++  }],
+ ];
+ 
+ const temp = mkdtempSync(join(tmpdir(), "native-goldfish-host-return-"));
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
+index b23a84c788de27708ee57936963aea2d60259e69..d90dc84b64e164c4320c8123d7b2acbb5878b9fc 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
+@@ -15,6 +15,7 @@ import { observeGovernanceScope } from "./governance-scope.mjs";
+ import { resolveProjectAuthorityPaths } from "./project-authority.mjs";
+ import { parseStrictJson } from "./governance-event.mjs";
+ import { agyHostGitEnvironment } from "./agy-host-commit-admission.mjs";
++import { scopesTouch } from "./running-goldfish-scope.mjs";
+ import { resolveGitCommonDir } from "./po-key-directory.mjs";
+ import { resolveV3DutyRoute } from "./critic-route-v3.mjs";
+ import { createModelFamilyRuntimeHost } from "./model-family-runtime-host.mjs";
+@@ -204,6 +205,18 @@ export function git(root, args) {
+   return run.error || run.status !== 0 ? null : run.stdout.trim();
+ }
+ 
++/** C71 O: whether the advance of HEAD since `from` (a dispatch's candidate commit) touches one of `paths` (its scope). The same reading as `headAdvance.touchesScope` of
++ * scripts/goldfish-host-commit-recover.mjs (the changed names of `from..HEAD` against the scope entries by `scopesTouch`; a lib never imports a script). Any answer git cannot
++ * give, a `from` that is not an ancestor of HEAD and a malformed `from` read as "touches": the safe direction, the caller refuses as before. */
++export function headAdvanceTouchesScope({ root, from, paths }) {
++  const head = git(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
++  if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(from ?? "") || !head) return true;
++  if (head === from) return false;
++  if (git(root, ["merge-base", "--is-ancestor", from, head]) === null) return true;
++  const names = git(root, ["diff", "--name-only", "-z", from, head]);
++  return names === null || names.split("\0").filter(Boolean).some((file) => paths.some((entry) => scopesTouch(entry, file)));
++}
++
+ export function toolFields(runner, input) {
+   const tool = input?.tool_input ?? {};
+   if (runner === "claude") {
+@@ -434,7 +447,7 @@ export function sessionAuthorityLockFacts(error, { waitedMs = null, root = null
+     owner: ["live", "dead", "unknown"].includes(observed?.owner) ? observed.owner : null, ageSeconds: whole(observed?.ageSeconds) };
+ }
+ 
+-export const nativeGoldfishHostStateInternals = Object.freeze({ key, privateDirectory, readPrivate, writeExclusive, toolFields, git });
++export const nativeGoldfishHostStateInternals = Object.freeze({ key, privateDirectory, readPrivate, writeExclusive, toolFields, git, headAdvanceTouchesScope });
+ 
+ // AUTH-I06: tokens are local to this owning module; wire records cannot mint them.
+ export const nativeAuthorityPorts = new WeakMap(), nativeAuthorityOperations = new WeakMap(), nativeItemTerminals=new WeakMap();
+@@ -826,8 +839,11 @@ export function retryWhileSessionAuthorityLockHeld(attempt,{budgetMs=10000,sleep
+       // C19L-W250: a sibling's host commit that moves HEAD between this attempt's repository inspection and its boundary entry makes the registry
+       // refuse SDC-ROOT repository-binding-changed before the boundary opened. Opted in by the stop's pending read only: every attempt inspects the
+       // repository afresh, so the retry binds the moved HEAD; a refusal after the boundary opened (`entered`) is still reported, not repeated.
++      // C71 O: `retryBindingChange` is `true` (always) or a function of the error that decides per refusal (the host stop retries only while the HEAD advance touches none of the
++      // dispatch's scope, see headAdvanceTouchesScope); a function that throws or answers anything but `true` does not retry.
++      const retriesBinding=()=>{if(retryBindingChange===true)return true;if(typeof retryBindingChange!=='function')return false;try{return retryBindingChange(error)===true;}catch{return false;}};
+       const transient=error?.code==='SDC-LOCK-HELD'||(error?.code==='SDC-AUTHORITY-UNAVAILABLE'&&error?.reason==='state-push-owner-unavailable')
+-        ||(retryBindingChange===true&&error?.code==='SDC-ROOT'&&error?.reason==='repository-binding-changed');
++        ||(error?.code==='SDC-ROOT'&&error?.reason==='repository-binding-changed'&&retriesBinding());
+       // Live 2026-11-08 (native Windows, five starts in one reply): two launches were refused WIN-AUTH-CAS / WIN-AUTH-OPEN before their boundary opened, while a
+       // sibling rewrote the registry. Seen from outside the lock that is a concurrent replace, so a few retries bind the new file; a lasting cause still surfaces.
+       const windowsRace=error?.code==='SDC-AUTHORITY-UNAVAILABLE'&&(error?.reason==='WIN-AUTH-CAS'||error?.reason==='WIN-AUTH-OPEN')&&windowsRaces<WINDOWS_AUTHORITY_RACE_RETRIES;
+diff --git a/plugins/pipeline-core/scripts/wait-host-commit.mjs b/plugins/pipeline-core/scripts/wait-host-commit.mjs
+index 0847ffe6217709b6f4db6f305ac9ffba19deeba5..fa23898bcb83117ec69f1443a2e90fbb4fa915bc 100644
+--- a/plugins/pipeline-core/scripts/wait-host-commit.mjs
++++ b/plugins/pipeline-core/scripts/wait-host-commit.mjs
+@@ -11,14 +11,15 @@
+  * stop serves as --after, such as the time the hand-back arrived.
+  *
+  * Status: `committed`, `checkpoint` (a budget checkpoint, nothing committed), `stop-failed` (the stop ended without a commit; it carries `code`, and `extraPaths` / `missingPaths` when the stop's
+- * failure diagnostic of this attempt names them), `still-waiting`, `stalled`, `refused`.
++ * failure diagnostic of this attempt names them), `still-waiting`, `stalled`, `refused`. A `committed` answer carries `followUps` (C71 O) when the return named items outside the write scope: they are read from the
++ * committed dispatch record's `host-follow-up` log entries; brief them separately, nothing needs a recovery.
+  * `stalled` (C66 WP-4, the one runner-neutral wait): the window ended and the ledger of a session knows this dispatch as launched and not finished, and neither its agent's heartbeat (the budget counter),
+  * its launch, nor --after is newer than the fan-out ledger's stale threshold (DEFAULT_STALE_AFTER_MINUTES). No writer binds an agent counter to a launch today, so the basis is in practice the launch:
+  * the answer names its `basis` and says so. It is a NOTICE with `repair` for the runner (inspect the child, message it, stop it and
+  * dispatch again only if it is hung), never a kill: a child in a legitimate long foreground run is silent too. A dispatch the ledger does not know cannot be called stalled and answers `still-waiting`.
+  * Output: ONE JSON line. Exit 0 committed, checkpoint, still-waiting or stalled; 1 stop-failed or refused; 2 usage. It reads private records and changes nothing.
+  */
+-import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
++import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+ import { join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+@@ -62,9 +63,27 @@ function failureDifference(commonDir, dispatch, after) {
+   return { ...(extraPaths === undefined ? {} : { extraPaths }), ...(missingPaths === undefined ? {} : { missingPaths }), said: said.join("; ") };
+ }
+ 
++/**
++ * C71 O: the out-of-scope follow-ups of a complete return. The host commit writes each as one `host-follow-up` log entry of the committed dispatch record, so they are read from there
++ * (bound to this dispatch by `taskId`, at most 10 of at most 500 characters). Any record that is missing, unreadable, oversize or another dispatch's yields none: the answer is then as before.
++ */
++const FOLLOW_UPS_MAX = 10, FOLLOW_UP_MAX_CHARS = 500, RECORD_MAX_BYTES = 1 << 20;
++function recordedFollowUps(root, dispatch) {
++  try {
++    if (typeof root !== "string" || root === "" || !DISPATCH.test(dispatch ?? "")) return [];
++    const path = join(root, "evidence", `dispatch-record-${dispatch}.json`), info = lstatSync(path);
++    if (!info.isFile() || info.isSymbolicLink() || info.size > RECORD_MAX_BYTES) return [];
++    const record = JSON.parse(readFileSync(path, "utf8"));
++    if (record?.taskId !== dispatch || !Array.isArray(record.log)) return [];
++    return record.log.filter((entry) => entry?.phase === "host-follow-up" && typeof entry.note === "string" && entry.note !== "").slice(0, FOLLOW_UPS_MAX).map((entry) => entry.note.slice(0, FOLLOW_UP_MAX_CHARS));
++  } catch { return []; }
++}
++
+ function fromOutcome(outcome, waitedSeconds, root, difference = null) {
+   const common = { schema: RESULT_SCHEMA, dispatch: outcome.dispatchId, code: outcome.code, waitedSeconds };
+   if (outcome.status === "authored-commit-recorded") {
++    const followUps = recordedFollowUps(root, outcome.dispatchId);
++    const followUpNote = followUps.length === 0 ? "" : ` The task reported ${followUps.length} follow-up${followUps.length === 1 ? "" : "s"} outside its write scope (followUps): brief ${followUps.length === 1 ? "it" : "them"} separately; nothing needs a recovery.`;
+     // C29 K-38 (Glossover): a refused Main integration names its code and reason, and what it means. The host commit is in; the commit
+     // evidence (D40) counts the slice as integrated for its dependents when the commit's Dispatch trailer names the slice id. Nothing is re-run.
+     const refused = outcome.integration === "refused";
+@@ -76,7 +95,7 @@ function fromOutcome(outcome, waitedSeconds, root, difference = null) {
+         ? `The commit's "Dispatch: ${outcome.dispatchId} (goldfish)" trailer names slice ${outcome.sliceId}, so the commit evidence releases its dependents. Read slice-queue next to continue.`
+         : `The commit's trailer names ${outcome.dispatchId} but the slice is ${outcome.sliceId}, so the commit evidence does not release its dependents. Report this refusal; do not integrate by hand.`;
+     const note = refused ? ` The stop's Main integration step was refused (${outcome.integrationCode ?? "no code recorded"}${outcome.integrationReason ? `: ${outcome.integrationReason}` : ""}). The delivery itself is committed; do not re-dispatch it. ${release}` : "";
+-    return { exitCode: 0, result: { ...common, status: "committed", commit: outcome.commit, integration: outcome.integration, ...integrationDetail, message: `The host commit is in and the stop has finished.${note} ${CONTINUE}` } };
++    return { exitCode: 0, result: { ...common, status: "committed", commit: outcome.commit, integration: outcome.integration, ...integrationDetail, ...(followUps.length > 0 ? { followUps } : {}), message: `The host commit is in and the stop has finished.${note}${followUpNote} ${CONTINUE}` } };
+   }
+   // A continued child gets no new launch notice, and this record stays on disk: the next wait must start after it or it would answer "checkpoint" again before the real stop.
+   if (outcome.status === "checkpoint-recorded") {
+diff --git a/plugins/pipeline-core/scripts/wait-host-commit.test.mjs b/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
+index 1caf6b3c947132072a74ba843682c604d2204c59..20e30341ca0d0ece15a5ff01e15db112844153bd 100644
+--- a/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
++++ b/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
+@@ -27,6 +27,37 @@ test("a finished stop answers at once with its commit and tells the agent to go
+   assert.match(result.message, /same turn/u);
+ }));
+ 
++// C71 O (AC-264 binding): the follow-ups of a complete return travel in the committed dispatch record; the waiter reads them from there so the Coordinator sees them without a recovery.
++const withRecord = (log, body, { taskId = "fix-1", raw = null } = {}) => inside((commonDir) => {
++  const root = mkdtempSync(join(tmpdir(), "whc-root-"));
++  try { mkdirSync(join(root, "evidence")); writeFileSync(join(root, "evidence", "dispatch-record-fix-1.json"), raw ?? JSON.stringify({ schema: "pipeline.dispatch-record.v4", taskId, log })); return body(commonDir, root); }
++  finally { rmSync(root, { recursive: true, force: true }); }
++});
++const committedAt = (commonDir) => writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result: COMMITTED, message: "ok", now: at("2026-11-10T08:00:30.000Z") });
++test("C71 O: a committed stop names the follow-ups its dispatch record carries, in order, and says to brief them separately", () => withRecord([
++  { phase: "host-dispatch-prepared", toolUseCount: 1, note: "Host launch call observed." },
++  { phase: "host-follow-up", toolUseCount: 1, note: "first outside item" }, { phase: "host-follow-up", toolUseCount: 1, note: "second outside item" },
++], (commonDir, root) => {
++  committedAt(commonDir);
++  const { exitCode, result } = waitForHostCommit({ root, dispatch: "fix-1", after: AFTER }, { commonDir, ...clock() });
++  assert.equal(exitCode, 0);
++  assert.equal(result.status, "committed");
++  assert.deepEqual(result.followUps, ["first outside item", "second outside item"]);
++  assert.match(result.message, /2 follow-ups/u);
++  assert.match(result.message, /brief/u);
++}));
++test("C71 O: a committed stop without follow-ups, without a readable record, or with another dispatch's record answers exactly as before, with no followUps key", () => {
++  for (const [label, log, options] of [["no entry", [{ phase: "host-return-observed", toolUseCount: 1 }], {}], ["not json", [], { raw: "{" }], ["other task", [{ phase: "host-follow-up", toolUseCount: 1, note: "x" }], { taskId: "fix-2" }]]) {
++    withRecord(log, (commonDir, root) => {
++      committedAt(commonDir);
++      const { result } = waitForHostCommit({ root, dispatch: "fix-1", after: AFTER }, { commonDir, ...clock() });
++      assert.equal(result.status, "committed", label);
++      assert.equal(Object.hasOwn(result, "followUps"), false, label);
++      assert.doesNotMatch(result.message, /follow-up/u, label);
++    }, options);
++  }
++});
++
+ // Candidate 33 (T28, case (i) of the background-Goldfish pin): a replayed SubagentStop finds the pending state consumed and the receipt present; it must not
+ // replace the record of the stop that committed, or the waiter answers stop-failed for a delivery that is committed.
+ test("T28: a replayed stop that finds no pending state or an existing receipt leaves the committed outcome in place", () => inside((commonDir) => {
+diff --git a/plugins/pipeline-core/templates/prompts/goldfish-task.md b/plugins/pipeline-core/templates/prompts/goldfish-task.md
+index 80de86e1f0af115a8fcce7e52429bbc527d2e6eb..22d57c0a83d069da986179e5b010a99267d39b49 100644
+--- a/plugins/pipeline-core/templates/prompts/goldfish-task.md
++++ b/plugins/pipeline-core/templates/prompts/goldfish-task.md
+@@ -482,6 +482,10 @@ Stop and report (do not keep iterating) when ANY of these occurs:
+ - More than 2 failed attempts at the same problem — report the failure state.
+ - The spec contradicts itself or the code you find.
+ - The task would exceed the scope in field 4 to succeed.
++  A task that is **delivered and green** with only an item outside field 4 left over is not a stop: hand back outcome `succeeded` with the optional `followUps` list
++  (at most 10 strings of at most 500 bytes each, no private absolute path), one entry per out-of-scope item naming its file and line. The host commits the result like any
++  success and the Coordinator reads the follow-ups in the committed record and in the wait result; no recovery is needed. `checkpoint` is only for an unfinished task
++  (budget, or a stop before the briefed work is delivered): it commits nothing.
+ - Missing access/tool/permission.
+ - The task requires a secret/credential value → STOP, report back (SEC-03) —
+   never ask around, never read secret stores on your own initiative.
+@@ -513,7 +517,7 @@ Stop and report (do not keep iterating) when ANY of these occurs:
+ - Model justification (ONLY if deviating from the Goldfish default, MP-05):
+   {{MODEL_JUSTIFICATION e.g. ">15 files across two subsystems → the design-tier model per MP-05 criterion 1" or "n/a — role default"}}
+ - Budget direction: `pipeline.maxturns-budget-direction-decided` — the authenticated Claude hook enforces the base cap; another runner needs its own authenticated live-call adapter before the same enforcement may be claimed.
+-- **80 % checkpoint (all runners, all dispatches):** at about 80 % of the effective tool cap (the base cap as the hook enforces it: `min(stated base cap, maxTurns - 15)`, see the Tool budget bullet), if the task is not done, stop editing, commit what is already green, write an interim report (done / remaining / next step) into the dispatch record (Critic: into its own `critic-notes.md`) and end the turn with that report; the dispatcher decides: the standard procedure is to grant and resume the same agent with SendMessage; a successor dispatch only for an agent that is lost or has run itself into a corner. Claude enforces this with a hook notice from `guard-dispatch-budget.mjs`; Codex and Antigravity have no authenticated budget adapter yet, so there it is this briefing duty.
++- **80 % checkpoint (all runners, all dispatches):** at about 80 % of the effective tool cap (the base cap as the hook enforces it: `min(stated base cap, maxTurns - 15)`, see the Tool budget bullet), if the task is not done (a delivered, green task with an out-of-scope item is `succeeded` with `followUps`, never a checkpoint: field 5), stop editing, commit what is already green, write an interim report (done / remaining / next step) into the dispatch record (Critic: into its own `critic-notes.md`) and end the turn with that report; the dispatcher decides: the standard procedure is to grant and resume the same agent with SendMessage; a successor dispatch only for an agent that is lost or has run itself into a corner. Claude enforces this with a hook notice from `guard-dispatch-budget.mjs`; Codex and Antigravity have no authenticated budget adapter yet, so there it is this briefing duty.
+ - Worktree: {{WORKTREE e.g. "yes — per calibration `worktree: on-write`" or "no — read-only task"}}
+ - **Fan-out slice declaration (only when a slice queue exists for the feature):** declare the slice as two literal lines of this field, each on a line of its own — `Slice: <queue slice id>` and `Write scope: <comma-separated repo-relative paths or globs, or none for read-only>` (exactly these spellings: capital first letter, a colon directly after the label; `parseDispatchSlice` in `plugins/pipeline-core/lib/dispatch-policy.mjs` reads them and `guard-dispatch` judges the declared scope against the queue entry). When no slice queue exists, omit both lines — never write placeholders or empty values.
+ - Profile: {{standard | light}} — `light` ONLY for stage-0 mechanical or bounded implementation tasks (operating-model §3.3; `roles/goldfish.md` §6): condensed 3-field report (see below), mechanic `low` or implementor `medium`, skip the pre-edit baseline verify. Never `light` for deep, class-high, architecture, guardrail, or security work.
+diff --git a/templates/prompts/goldfish-task.md b/templates/prompts/goldfish-task.md
+index 80de86e1f0af115a8fcce7e52429bbc527d2e6eb..22d57c0a83d069da986179e5b010a99267d39b49 100644
+--- a/templates/prompts/goldfish-task.md
++++ b/templates/prompts/goldfish-task.md
+@@ -482,6 +482,10 @@ Stop and report (do not keep iterating) when ANY of these occurs:
+ - More than 2 failed attempts at the same problem — report the failure state.
+ - The spec contradicts itself or the code you find.
+ - The task would exceed the scope in field 4 to succeed.
++  A task that is **delivered and green** with only an item outside field 4 left over is not a stop: hand back outcome `succeeded` with the optional `followUps` list
++  (at most 10 strings of at most 500 bytes each, no private absolute path), one entry per out-of-scope item naming its file and line. The host commits the result like any
++  success and the Coordinator reads the follow-ups in the committed record and in the wait result; no recovery is needed. `checkpoint` is only for an unfinished task
++  (budget, or a stop before the briefed work is delivered): it commits nothing.
+ - Missing access/tool/permission.
+ - The task requires a secret/credential value → STOP, report back (SEC-03) —
+   never ask around, never read secret stores on your own initiative.
+@@ -513,7 +517,7 @@ Stop and report (do not keep iterating) when ANY of these occurs:
+ - Model justification (ONLY if deviating from the Goldfish default, MP-05):
+   {{MODEL_JUSTIFICATION e.g. ">15 files across two subsystems → the design-tier model per MP-05 criterion 1" or "n/a — role default"}}
+ - Budget direction: `pipeline.maxturns-budget-direction-decided` — the authenticated Claude hook enforces the base cap; another runner needs its own authenticated live-call adapter before the same enforcement may be claimed.
+-- **80 % checkpoint (all runners, all dispatches):** at about 80 % of the effective tool cap (the base cap as the hook enforces it: `min(stated base cap, maxTurns - 15)`, see the Tool budget bullet), if the task is not done, stop editing, commit what is already green, write an interim report (done / remaining / next step) into the dispatch record (Critic: into its own `critic-notes.md`) and end the turn with that report; the dispatcher decides: the standard procedure is to grant and resume the same agent with SendMessage; a successor dispatch only for an agent that is lost or has run itself into a corner. Claude enforces this with a hook notice from `guard-dispatch-budget.mjs`; Codex and Antigravity have no authenticated budget adapter yet, so there it is this briefing duty.
++- **80 % checkpoint (all runners, all dispatches):** at about 80 % of the effective tool cap (the base cap as the hook enforces it: `min(stated base cap, maxTurns - 15)`, see the Tool budget bullet), if the task is not done (a delivered, green task with an out-of-scope item is `succeeded` with `followUps`, never a checkpoint: field 5), stop editing, commit what is already green, write an interim report (done / remaining / next step) into the dispatch record (Critic: into its own `critic-notes.md`) and end the turn with that report; the dispatcher decides: the standard procedure is to grant and resume the same agent with SendMessage; a successor dispatch only for an agent that is lost or has run itself into a corner. Claude enforces this with a hook notice from `guard-dispatch-budget.mjs`; Codex and Antigravity have no authenticated budget adapter yet, so there it is this briefing duty.
+ - Worktree: {{WORKTREE e.g. "yes — per calibration `worktree: on-write`" or "no — read-only task"}}
+ - **Fan-out slice declaration (only when a slice queue exists for the feature):** declare the slice as two literal lines of this field, each on a line of its own — `Slice: <queue slice id>` and `Write scope: <comma-separated repo-relative paths or globs, or none for read-only>` (exactly these spellings: capital first letter, a colon directly after the label; `parseDispatchSlice` in `plugins/pipeline-core/lib/dispatch-policy.mjs` reads them and `guard-dispatch` judges the declared scope against the queue entry). When no slice queue exists, omit both lines — never write placeholders or empty values.
+ - Profile: {{standard | light}} — `light` ONLY for stage-0 mechanical or bounded implementation tasks (operating-model §3.3; `roles/goldfish.md` §6): condensed 3-field report (see below), mechanic `low` or implementor `medium`, skip the pre-edit baseline verify. Never `light` for deep, class-high, architecture, guardrail, or security work.

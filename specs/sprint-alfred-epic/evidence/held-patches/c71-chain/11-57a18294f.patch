@@ -1,0 +1,274 @@
+diff --git a/plugins/pipeline-core/lib/agy-host-commit-admission.mjs b/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
+index 034853687346379c195f46c1ac60894dfbab655c..ad4993c0fb97801179a0455403d0f839bc5544c1 100644
+--- a/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
++++ b/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
+@@ -2,8 +2,9 @@
+ import { inspectSourceOwnedNativeConcurrentAuthority } from "./native-goldfish-host-state.mjs";
+ import { spawnSync } from "node:child_process";
+ import { createHash } from "node:crypto";
+-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+-import { resolve } from "node:path";
++import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
++import { join, resolve } from "node:path";
++import { resolveGitCommonDir } from "./po-key-directory.mjs";
+ import { CONSENT_LOCK_GIT_PATH, CONSENT_LOCK_SCHEMA } from "./onboarding-consent-marker.mjs";
+ import { runningGoldfishDispatches, scopesTouch } from "./running-goldfish-scope.mjs";
+ 
+@@ -83,7 +84,24 @@ function consentLockIsTransient(root) {
+  */
+ function siblingReservations(root, allowedPaths) {
+   if (allowedPaths.length === 0) return [];
+-  return runningGoldfishDispatches({ root }).filter((entry) => !allowedPaths.every((path) => entry.scope.includes(path))).flatMap((entry) => entry.scope);
++  return runningGoldfishDispatches({ root }).filter((entry) => !allowedPaths.every((path) => entry.scope.includes(path)))
++    .map((entry) => ({ dispatchId: entry.dispatchId, scope: entry.scope, red: siblingRedEvidence(root, entry.dispatchId) }));
++}
++/**
++ * C71 B2 (W6): the literal RED evidence path(s) of a live sibling, derived like our own (`declaredRedEvidencePaths`) from the sibling's registered binding, read from the same
++ * private pending states the running-dispatch reader reads. The file is the sibling's capture, written outside its write scope; it belongs to the sibling's own host commit.
++ * A binding that cannot be read or matched derives nothing, so the path stays a foreign path.
++ */
++function siblingRedEvidence(root, dispatchId) {
++  try {
++    const directory = join(resolveGitCommonDir(root), "agent-pipeline", "run", "native-goldfish-host-commit");
++    for (const name of readdirSync(directory).sort()) {
++      if (!/^pending-.+\.json$/u.test(name)) continue;
++      const binding = JSON.parse(readFileSync(join(directory, name), "utf8"))?.binding;
++      if (binding?.dispatchId === dispatchId) return declaredRedEvidencePaths(binding);
++    }
++  } catch { /* unreadable: nothing is derived */ }
++  return [];
+ }
+ function paths(output) { return output === null ? null : output.split("\0").filter(Boolean).sort(); }
+ function same(left, right) { return JSON.stringify([...left].sort()) === JSON.stringify([...right].sort()); }
+@@ -209,8 +227,10 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] }
+   const generated = baseline.generatedPaths ?? [];
+   const isGenerated = (path) => declaredGenerated(path, generated, allowedPaths);
+   // C68 D5 (R2/X5): a path in the reserved scope of another running dispatch is that dispatch's, never this host commit's: it stays unstaged and uncommitted.
+-  const siblingScopes = baseline.siblingReservations === true ? siblingReservations(baseline.root, allowedPaths) : [];
+-  const ownedBySibling = (path) => !allowedPaths.includes(path) && siblingScopes.some((entry) => scopesTouch(entry, path));
++  // C71 B2 (W6): the same holds for the derived RED evidence file of a running sibling; the owner is named so the result and a refusal stay readable.
++  const siblings = baseline.siblingReservations === true ? siblingReservations(baseline.root, allowedPaths) : [];
++  const siblingOwner = (path) => (allowedPaths.includes(path) ? undefined : siblings.find((entry) => entry.red.includes(path) || entry.scope.some((scope) => scopesTouch(scope, path)))?.dispatchId);
++  const ownedBySibling = (path) => siblingOwner(path) !== undefined;
+   const head = git(baseline.root, ["rev-parse", "--verify", "HEAD^{commit}"]);
+   const topLevel = git(baseline.root, ["rev-parse", "--show-toplevel"]);
+   const conflicts = git(baseline.root, ["ls-files", "-u", "-z"]);
+@@ -245,6 +265,10 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] }
+   if (preserved === null || !same(preserved.map((entry) => `${entry.path}:${entry.sha256}`), kept.map((entry) => `${entry.path}:${entry.sha256}`))) return fail("AGY-HOST-COMMIT-BASELINE-CHANGED");
+   const newUntracked = untracked.filter((path) => (reclaimed.includes(path) || !baseline.untracked.some((entry) => entry.path === path)) && path !== baseline.resultPath && !unclaimedEvidence(path));
+   const actual = [...new Set([...tracked, ...newUntracked])].filter(path=>!concurrent?.foreignPaths.includes(path)&&!ownedBySibling(path)).sort();
++  // C71 B2: what this host commit left alone because a running sibling owns it (never staged, never committed), each with its owner.
++  const left = [...new Set([...tracked, ...untracked])].filter(ownedBySibling).sort().map((path) => ({ path, dispatchId: siblingOwner(path) }));
++  const leftShown = left.filter((entry) => normalizedPath(entry.path)).slice(0, 5);
++  const leftDetail = leftShown.length === 0 ? {} : { siblingOwnedPaths: leftShown.map((entry) => entry.path), siblingOwners: leftShown.map((entry) => entry.dispatchId) };
+   if (!same(actual, final.changedPaths)) {
+     // pipeline.owned-gitignore-without-evidence-breaks-every-item-governed-host-commit: when the claim is exactly the actual change
+     // minus unignored Pipeline working files, say so; any other mismatch keeps its code.
+@@ -255,10 +279,10 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] }
+     const extra = actual.filter((path) => !final.changedPaths.includes(path));
+     const missing = final.changedPaths.filter((path) => !actual.includes(path)).sort();
+     return { ...fail("AGY-HOST-COMMIT-PATH-MISMATCH"), detail: { extraPaths: boundedPaths(extra), missingPaths: boundedPaths(missing),
+-      extraCount: extra.length, missingCount: missing.length } };
++      extraCount: extra.length, missingCount: missing.length, ...leftDetail } };
+   }
+   if (actual.length === 0 || !actual.every((path) => allowedPaths.includes(path))) {
+-    return { ...fail("AGY-HOST-COMMIT-CONSENT-PATH"), detail: { outsideAllowed: boundedPaths(actual.filter((path) => !allowedPaths.includes(path))) } };
++    return { ...fail("AGY-HOST-COMMIT-CONSENT-PATH"), detail: { outsideAllowed: boundedPaths(actual.filter((path) => !allowedPaths.includes(path))), ...leftDetail } };
+   }
+   const admittedBlobs = [];
+   for (const path of actual) {
+@@ -275,7 +299,7 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] }
+       admittedBlobs.push({ path, oid: null });
+     }
+   }
+-  return { ok: true, code: "AGY-HOST-COMMIT-ADMITTED", root: baseline.root, candidateCommit: admittedAgainst, paths: actual, admittedBlobs, ...(tolerated ? { headMoved: true, baselineCommit: baseline.candidateCommit } : {}) };
++  return { ok: true, code: "AGY-HOST-COMMIT-ADMITTED", root: baseline.root, candidateCommit: admittedAgainst, paths: actual, admittedBlobs, ...(left.length > 0 ? { siblingOwnedPaths: left.slice(0, 20) } : {}), ...(tolerated ? { headMoved: true, baselineCommit: baseline.candidateCommit } : {}) };
+ }
+ /** True only when `from` is an ancestor of `head` and no path changed between them equals one of `watched`. Any git failure is false. */
+ function siblingMovedHeadIsDisjoint(root, from, head, watched) {
+diff --git a/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs b/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs
+index 86c899ee8b474ec0db83a3e83c6f20f5d100d1fb..6e164f2a9c23e6b22eb35fafa18437ccda326453 100644
+--- a/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs
++++ b/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs
+@@ -8,6 +8,7 @@ import { join } from "node:path";
+ import * as admission from "./agy-host-commit-admission.mjs";
+ import { captureAgyHostCommitBaseline, assessAgyHostCommit, observeAgyHostHead } from "./agy-host-commit-admission.mjs";
+ import { nativeGoldfishHookMessage } from "../hooks/native-goldfish-host.mjs";
++import { sanitizeStopFailureDetail } from "./native-goldfish-host-finalizer.mjs";
+ import { redEvidencePath } from "./dispatch-briefing-build.mjs";
+ import { registerTestCaseCompletion } from "./test-case-completion.mjs";
+ 
+@@ -575,7 +576,95 @@ test("AHC31 C71 B W6: a RED-looking path the package does not name still refuses
+   assert.deepEqual(admission.declaredRedEvidencePaths({ dispatchId: "GF-1", itemDelivery: { criterionLocator: { sourcePath: "specs/../x/spec.md" } } }), ["evidence/GF-1-red-evidence.txt"]);
+ }));
+ 
+-assert.equal(cases.length, 31,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
++// C71 B2 (W6, measured): the host commit of Goldfish A was refused with AGY-HOST-COMMIT-PATH-MISMATCH because the sibling B, running at the same time in the same
++// checkout, had written its own RED evidence file (an untracked file outside B's write scope: it is B's declared capture, never part of B's claim). The derived RED
++// evidence path of a live registered sibling is B's, never this host commit's: it stays untracked and uncommitted, and the result names it with its owner.
++const B2_SIBLING = { itemDelivery: { criterionLocator: { sourcePath: "specs/feat/spec.md" } } };
++const b2Red = ["evidence/B2-B-red-evidence.txt", "specs/feat/evidence/B2-B-red-evidence.txt"];
++function b2Write(context, paths) {
++  for (const path of paths) { mkdirSync(join(context.root, ...path.split("/").slice(0, -1)), { recursive: true }); writeFileSync(join(context.root, path), "RED output of B\n"); }
++}
++test("AHC32 C71 B2 W6: the RED evidence file of a live sibling dispatch, present at the stop, is no extra path of this host commit and is named with its owner", () => fixture((context) => {
++  registerRunning(context, "B2-A", ["src/one.mjs"]);
++  registerRunning(context, "B2-B", ["src/b-one.mjs"], B2_SIBLING);
++  const baseline = capture(context);
++  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
++  writeFileSync(join(context.root, "src", "b-one.mjs"), "b work\n");
++  b2Write(context, b2Red);
++  const own = admission.declaredRedEvidencePaths({ dispatchId: "B2-A" });
++  const admitted = assessAgyHostCommit({ baseline, ...aClaim, evidencePaths: own });
++  assert.equal(admitted.code, "AGY-HOST-COMMIT-ADMITTED", JSON.stringify(admitted));
++  assert.deepEqual(admitted.paths, ["src/one.mjs"], "B's RED evidence and work are never part of A's commit");
++  assert.deepEqual(admitted.siblingOwnedPaths, [{ path: "evidence/B2-B-red-evidence.txt", dispatchId: "B2-B" }, { path: "specs/feat/evidence/B2-B-red-evidence.txt", dispatchId: "B2-B" },
++    { path: "src/b-one.mjs", dispatchId: "B2-B" }], "the result names every sibling-owned path it left alone, with the owner");
++  writeFileSync(join(context.root, "specs", "feat", "evidence", "B2-B-red-evidence.txt"), "B rewrote its RED run\n");
++  assert.equal(assessAgyHostCommit({ baseline, ...aClaim, evidencePaths: own }).code, "AGY-HOST-COMMIT-ADMITTED", "a rewrite of the sibling's file changes nothing for A");
++}));
++
++test("AHC33 C71 B2 W6: a sibling RED file that was already in A's baseline is preserved for B, not a changed baseline of A; with no sibling nothing is named", () => fixture((context) => {
++  registerRunning(context, "B2-A", ["src/one.mjs"]);
++  registerRunning(context, "B2-B", ["src/b-one.mjs"], B2_SIBLING);
++  b2Write(context, b2Red);
++  const baseline = capture(context);
++  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
++  b2Write(context, ["specs/feat/evidence/B2-B-red-evidence.txt"]);
++  writeFileSync(join(context.root, "specs", "feat", "evidence", "B2-B-red-evidence.txt"), "B rewrote the file that was present at A's launch\n");
++  const admitted = assessAgyHostCommit({ baseline, ...aClaim });
++  assert.equal(admitted.code, "AGY-HOST-COMMIT-ADMITTED", JSON.stringify(admitted));
++  assert.deepEqual(admitted.paths, ["src/one.mjs"]);
++  assert.deepEqual(admitted.siblingOwnedPaths?.map((entry) => entry.path), b2Red);
++  const alone = fixture((other) => {
++    registerRunning(other, "B2-A", ["src/one.mjs"]);
++    const clean = capture(other);
++    writeFileSync(join(other.root, "src", "one.mjs"), "export const one = 2;\n");
++    return assessAgyHostCommit({ baseline: clean, ...aClaim });
++  });
++  assert.equal(alone.code, "AGY-HOST-COMMIT-ADMITTED");
++  assert.equal("siblingOwnedPaths" in alone, false, "nothing was left alone, nothing is named");
++}));
++
++test("AHC34 C71 B2 W6: the sibling's RED path is the only addition: a path no LIVE dispatch owns, another capture file, another folder, a stopped sibling, or a strict baseline still refuses", () => fixture((context) => {
++  registerRunning(context, "B2-A", ["src/one.mjs"]);
++  registerRunning(context, "B2-B", ["src/b-one.mjs"], B2_SIBLING);
++  registerRunning(context, "B2-S", ["src/s-one.mjs"], B2_SIBLING);
++  mkdirSync(join(context.root, "evidence"), { recursive: true });
++  writeFileSync(join(context.root, "evidence", "dispatch-record-B2-S.json"), "{}\n");
++  const baseline = capture(context);
++  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
++  const input = { baseline, ...aClaim };
++  for (const stray of ["evidence/B2-B-green-evidence.txt", "evidence/B2-B-check-1.txt", "specs/feat/notes/B2-B-red-evidence.txt", "specs/feat/sub/evidence/B2-B-red-evidence.txt", "specs/other/evidence/B2-B-red-evidence.txt",
++    "evidence/b2-b-red-evidence.txt", "evidence/B2-X-red-evidence.txt", "specs/feat/evidence/B2-X-red-evidence.txt", "evidence/B2-S-red-evidence.txt", "evidence/B2-B-red-evidence.txt.bak"]) {
++    b2Write(context, [stray]);
++    const refused = assessAgyHostCommit(input);
++    assert.equal(refused.code, "AGY-HOST-COMMIT-PATH-MISMATCH", stray);
++    assert.deepEqual(refused.detail.extraPaths, [stray]);
++    rmSync(join(context.root, stray));
++  }
++  // A refusal for a real stray stays readable: only the stray is an extra path, and the sibling-owned files left alone are named with their owner.
++  b2Write(context, ["src/stray.mjs", "evidence/B2-B-red-evidence.txt", "specs/feat/evidence/B2-B-red-evidence.txt"]);
++  const named = assessAgyHostCommit(input);
++  assert.equal(named.code, "AGY-HOST-COMMIT-PATH-MISMATCH");
++  assert.deepEqual(named.detail.extraPaths, ["src/stray.mjs"], "the sibling's files are not extra paths");
++  assert.deepEqual(named.detail.siblingOwnedPaths, ["evidence/B2-B-red-evidence.txt", "specs/feat/evidence/B2-B-red-evidence.txt"]);
++  assert.deepEqual(named.detail.siblingOwners, ["B2-B", "B2-B"], "index-aligned with siblingOwnedPaths");
++  const stored = sanitizeStopFailureDetail(named.detail);
++  assert.deepEqual([stored.siblingOwnedPaths, stored.siblingOwners, stored.extraPaths], [named.detail.siblingOwnedPaths, named.detail.siblingOwners, ["src/stray.mjs"]], "the stop-failure record keeps the sibling-owned files and their owners");
++  rmSync(join(context.root, "src", "stray.mjs"));
++  rmSync(join(context.root, "specs", "feat", "evidence", "B2-B-red-evidence.txt"));
++  // A's own RED file and an allowed path stay ordinary: a path A is allowed to write is never left alone, even when it looks like B's RED file.
++  b2Write(context, ["evidence/B2-B-red-evidence.txt"]);
++  const claimed = assessAgyHostCommit({ baseline, final: { changedPaths: ["evidence/B2-B-red-evidence.txt", "src/one.mjs"] }, allowedPaths: ["evidence/B2-B-red-evidence.txt", "src/one.mjs"] });
++  assert.equal(claimed.code, "AGY-HOST-COMMIT-ADMITTED", JSON.stringify(claimed));
++  assert.deepEqual(claimed.paths, ["evidence/B2-B-red-evidence.txt", "src/one.mjs"], "an allowed path stays A's own claim");
++  const forgedClaim = assessAgyHostCommit({ baseline, final: { changedPaths: ["evidence/B2-B-red-evidence.txt", "src/one.mjs"] }, allowedPaths: ["src/one.mjs"] });
++  assert.equal(forgedClaim.code, "AGY-HOST-COMMIT-PATH-MISMATCH", "claiming the sibling's file without being allowed to write it is refused, never staged");
++  const { siblingReservations: _flag, ...strict } = baseline;
++  const strictRefused = assessAgyHostCommit({ baseline: strict, ...aClaim });
++  assert.equal(strictRefused.code, "AGY-HOST-COMMIT-PATH-MISMATCH", "without the opt-in the sibling's RED file is an extra path, as before");
++  assert.deepEqual(strictRefused.detail.extraPaths, ["evidence/B2-B-red-evidence.txt"]);
++}));
++
++assert.equal(cases.length, 34,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+index aba32796ce0778a3a5fc84a46702b858333d36d1..f59890da3b81e75c2ad71593976afb35db776995 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+@@ -345,7 +345,7 @@ function recordSubagentStopOutcome({ stop, dispatch, unresolved }, result) {
+ // text can travel. Exported for the hook reader, which sanitizes again on read.
+ const DETAIL_SLUG_KEYS = ["condition", "errorName", "errorCode", "reason"];
+ // C23: `missingKeys` / `unexpectedKeys` name the keys of a wrong-field-set return; a key that is no slug is dropped like any other entry.
+-const DETAIL_LIST_KEYS = ["conditions", "missingKeys", "unexpectedKeys"];
++const DETAIL_LIST_KEYS = ["conditions", "missingKeys", "unexpectedKeys", "siblingOwners"];
+ // C18-1C: the error message of a commit exception travels bounded (<= 160 chars, printable) and without any token that holds a path separator.
+ const detailMessage = (value) => typeof value === "string" && value.length > 0 && value.length <= 160 && !/[\\/\u0000-\u001f]/u.test(value);
+ export function boundedErrorMessage(error) {
+@@ -353,7 +353,7 @@ export function boundedErrorMessage(error) {
+   const scrubbed = error.message.replace(/[\u0000-\u001f]+/gu, " ").replace(/\S*[\\/]\S*/gu, "<path>").trim().slice(0, 160);
+   return detailMessage(scrubbed) ? scrubbed : undefined;
+ }
+-const DETAIL_PATH_KEYS = ["paths", "stagedPaths", "extraPaths", "missingPaths", "outsideAllowed"];
++const DETAIL_PATH_KEYS = ["paths", "stagedPaths", "extraPaths", "missingPaths", "outsideAllowed", "siblingOwnedPaths"];
+ const DETAIL_COUNT_KEYS = ["extraCount", "missingCount"];
+ const detailSlug = (value) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/u.test(value);
+ const detailPath = (value) => typeof value === "string" && value.length > 0 && value.length <= 200 && !/[\\\0\r\n]/u.test(value)
+@@ -781,7 +781,8 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+       postCommitStage = "checks-publication";
+       checks = publishNativeDispatchChecks({ physical, dispatchId: state.binding.dispatchId, commit: committed.commit, published, delivery: deliveryResult });
+     }
+-    return { attempt, terminalAssociation, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), gitleaks,...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
++    // C71 B2 (W6): the files of running siblings this host commit left alone (their own host commit takes them), each with its owner.
++    return { attempt, terminalAssociation, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), gitleaks, ...(!concurrent && admission?.siblingOwnedPaths ? { siblingOwnedPaths: admission.siblingOwnedPaths } : {}),...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
+       commit: committed.commit, record: { target: published.target, sha256: published.sha256,
+         authorship: "host-observed-local" } };
+   } catch(error) { return { ...fail(`NGHF-${postCommitStage.toUpperCase()}-EXCEPTION`), causeCode:error?.code??null, causeMessage:error?.message??null, stage:postCommitStage, causeReason:causeReason(error), commit: committed.commit }; }
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+index 906e68964d2b82b9ad1684c5fcfdc6e33f96cb85..15a459161fe7751eb816193d2d9aac2191abdf9c 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+@@ -151,7 +151,7 @@ function fixture(run, runner = "claude", adapterVersion = 1, agentName = "goldfi
+     git("init","-q");git("config","user.name","Fixture");git("config","user.email","fixture@example.invalid");git("config","commit.gpgsign","false");
+     mkdirSync(join(root,"src"));mkdirSync(join(root,"evidence"));
+     writeFileSync(join(root,"src/change.mjs"),"export const value='before';\n");
+-    writeFileSync(join(root,".gitignore"),"evidence/\n.claude/\n");git("add",".");git("commit","-qm","fixture baseline");
++    writeFileSync(join(root,".gitignore"),options.gitignore??"evidence/\n.claude/\n");git("add",".");git("commit","-qm","fixture baseline");
+     writeFileSync(join(root,"pipeline.user.yaml"),readFileSync(join(nativeContractFixtureRepositoryRoot(),"pipeline.user.yaml")));
+     git("add","pipeline.user.yaml");git("commit","-qm","committed V3 configured route");
+     const runtime=sourceRuntime(root);
+@@ -163,6 +163,9 @@ function fixture(run, runner = "claude", adapterVersion = 1, agentName = "goldfi
+       const input=runner==="claude"?{cwd:root,session_id:"session-claude",hook_event_name:"PreToolUse",tool_name:"Agent",tool_use_id:"tool-claude",tool_input:{subagent_type:binding.role,prompt,run_in_background:background}}
+         :{cwd:root,session_id:"session-codex",hook_event_name:"PreToolUse",tool_name:"spawn_agent",tool_use_id:"tool-codex",tool_input:{agent_type:binding.nativeAgentType??binding.agentType,message:prompt}};
+       const prepared=prepareNativeGoldfishHostState({root,runner,input,...(background?{subagentStopCompletionRegistered:true}:{})});assert.equal(prepared.ok,true,JSON.stringify(prepared));
++      // C71 B2: a second, live registered dispatch of the same session (prepared like the first, before this fixture's own change is written), as a parallel sibling Goldfish.
++      if(options.sibling){const sibling={...binding,dispatchId:options.sibling,allowedPaths:["src/sibling.mjs"]};
++        const siblingPrepared=prepareNativeGoldfishHostState({root,runner,input:{...input,tool_use_id:"tool-claude-sibling",tool_input:{...input.tool_input,prompt:`Goldfish task\n<!-- pipeline-native-goldfish-host-commit:v${adapterVersion}\n${JSON.stringify(sibling)}\n-->\n${NATIVE_GOLDFISH_HOST_DIRECTIVE}`}}});assert.equal(siblingPrepared.ok,true,JSON.stringify(siblingPrepared));}
+       if(runner==="codex") {const started=finalizeNativeGoldfishHostReturn({runner,root,input:{...input,hook_event_name:"SubagentStart",agent_id:"agent-1",agent_type:binding.nativeAgentType??binding.agentType,model:binding.model}});assert.equal(started.status,"agent-bound",started.code);}
+       writeFileSync(join(root,"src/change.mjs"),"export const value='after';\n");
+       const dependencies={commit:request=>{facts.commits++;const actual=commitAdmittedNativeGoldfishReturn(request);facts.lastCommit=actual.commit;return actual;},writeRecord:request=>{facts.publishedRecord=request.record;return writeHostObservedNativeGoldfishDispatchRecord(request);}};
+@@ -1427,6 +1430,21 @@ const cases = [
+     assert.match(facts.publishedRecord.log[1].note, /testFirstBriefed: no\b/u);
+     assert.doesNotMatch(facts.publishedRecord.log[1].note, /No RED evidence attested for a briefed test-first dispatch/u);
+   }) },
++  // C71 B2 (W6, measured on the Claude Code Windows greenfield run): 13 of 26 returns were refused because a sibling Goldfish running in the same checkout had written its own RED
++  // evidence file. The sibling's file belongs to the sibling's own later host commit: this stop commits only its own path, leaves the file untracked, and names it with its owner.
++  // The fixture ignores evidence/ (the Pipeline's own records); only the sibling's RED file is left visible, as it is in a project that does not ignore its capture files.
++  { id: "NGHF69", name: "C71 B2 W6: the host commit of one Goldfish leaves the RED evidence file of a live sibling dispatch alone, commits only its own path, and names the file with its owner", run: () => fixture(({ root, binding, dependencies, facts, git }) => {
++    const sibling = "NGHF-SIBLING-2", redPath = `evidence/${sibling}-red-evidence.txt`;
++    writeFileSync(join(root, redPath), "RED output of the sibling\n");
++    const input = { hook_event_name: "PostToolUse", tool_name: "Agent", session_id: "session-claude", tool_use_id: "tool-claude", tool_input: { subagent_type: binding.role, prompt: "marked" },
++      tool_response: { status: "completed", resolvedModel: binding.model, modelsUsed: [binding.model], content: [{ type: "text", text: finalText(binding) }] } };
++    const result = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input }, dependencies);
++    assert.equal(result.status, "authored-commit-recorded", JSON.stringify(result));
++    assert.deepEqual(result.siblingOwnedPaths, [{ path: redPath, dispatchId: sibling }], "the result names the sibling-owned file it left alone, with the owner");
++    assert.deepEqual(git("show", "--name-only", "--format=", facts.lastCommit).split("\n").filter(Boolean).sort(), ["src/change.mjs"], "only this dispatch's own path is committed");
++    assert.match(git("status", "--short", "-uall", "--", "evidence"), new RegExp(`^\\?\\? ${redPath}$`, "mu"), "the sibling's file stays untracked for its own host commit");
++    assert.deepEqual(facts.publishedRecord.report.changedFiles, ["src/change.mjs"], "the record covers only the claimed path");
++  }, "claude", 1, "goldfish-implementor", { sibling: "NGHF-SIBLING-2", gitignore: "/evidence/*\n!/evidence/NGHF-SIBLING-2-red-evidence.txt\n.claude/\n" }) },
+ ];
+ 
+ const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined

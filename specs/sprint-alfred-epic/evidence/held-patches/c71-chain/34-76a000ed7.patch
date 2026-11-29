@@ -1,0 +1,2234 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index 75c87283cc48d7ea33ee2326d1f2c5d0e12857cd..890bf1dc5a71efbb000777cd9d9201bdc9e7c543 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -73,7 +73,7 @@ below assumes it holds and is written to catch a change that would break it.
+ - The never-liftable kernel: `hooks/guard-gate-strength.mjs`, the GMW
+   verifier module, `hooks/hooks.json`, `lib/tool-write-target.mjs`,
+   `hooks/guard-command-grammar.mjs`, `hooks/guard-lifecycle-ready.mjs`,
+-  `lib/guard-devplan-policy.mjs`, `lib/guard-devplan-rebase-authority.mjs`, the PreToolUse dispatcher that decides which guards run for a tool call and with which verdict (ADR-0127 Decision 2; not yet wired in `hooks/hooks.json`): `hooks/pretool-dispatch.mjs`, `hooks/pretool-guard-table.mjs`, `lib/guard-run.mjs`, and the three evaluators its table imports, `hooks/guard-advisor-prohibition.mjs`, `hooks/guard-handover-size.mjs`, `hooks/guard-slicing.mjs`, the two modules that `lib/plan-handoff-readiness.mjs` and `scripts/commit-pipeline-owned.mjs` import, `lib/spec-user-guide-duty.mjs` and `lib/argument-findings.mjs`, `project/critical-human-proof.json` (the
++  `lib/guard-devplan-policy.mjs`, `lib/guard-devplan-rebase-authority.mjs`, the PreToolUse dispatcher that decides which guards run for a tool call and with which verdict (ADR-0127 Decision 2; not yet wired in `hooks/hooks.json`): `hooks/pretool-dispatch.mjs`, `hooks/pretool-guard-table.mjs`, `lib/guard-run.mjs`, and the three evaluators its table imports, `hooks/guard-advisor-prohibition.mjs`, `hooks/guard-handover-size.mjs`, `hooks/guard-slicing.mjs`, the four write-family guards the dispatcher loads lazily through one computed import (S2a), `hooks/guard-testpath.mjs`, `hooks/guard-devplan.mjs`, `hooks/guard-onboarding-consent-lock.mjs` and `hooks/guard-el01-tripwire.mjs`, the two modules that `lib/plan-handoff-readiness.mjs` and `scripts/commit-pipeline-owned.mjs` import, `lib/spec-user-guide-duty.mjs` and `lib/argument-findings.mjs`, `project/critical-human-proof.json` (the
+   trust anchor), and
+   `lib/critical-human-proof-policy.mjs`/`lib/po-approval-proof.mjs` (the two
+   modules that verify a window and every push/deploy/publication/
+diff --git a/plugins/pipeline-core/hooks/guard-devplan.mjs b/plugins/pipeline-core/hooks/guard-devplan.mjs
+index 00526a55aa432bd52d5e5569700af65091c3d2a1..b557d5c98afd6aa0c90ec9ea288ec2e8ab95c4f7 100644
+--- a/plugins/pipeline-core/hooks/guard-devplan.mjs
++++ b/plugins/pipeline-core/hooks/guard-devplan.mjs
+@@ -347,260 +347,291 @@ function isSanctionedCloseArtifact(normalizedCandidatePath) {
+     || CLOSE_ARTIFACT_PREFIXES.some((prefix) => normalizedCandidatePath.startsWith(prefix));
+ }
+ 
++function normalize(p) {
++  return String(p ?? "").replace(/\\/g, "/").toLowerCase();
++}
++
+ /**
+- * NVA-B-REBWIRE-1 / Requirement 5: every refusal this hook emits while an authorized rebase is
+- * in progress names the route forward — the current conflict surface, the exact continuation in
+- * prose, and a NON-EMPTY `pipeline.guard-retry-actions.v1` envelope of read-only diagnostics.
+- * Attached here, at the one place every exit-2 path funnels through, rather than at each verdict
+- * site: a denial this hook grows later inherits the disclosure instead of silently reintroducing
+- * the stranding this item was filed for. Deliberately NOT a relief — attaching text cannot turn
+- * a refusal into an admission, so the stricter neutral-State portability refusal below keeps
+- * refusing and merely explains itself.
++ * The rule body (ADR-0127 Decision 2: exit-shim extraction, no rule edit). Never exits the process and never reads fd 0: the
++ * PreToolUse dispatcher calls it in-process, the direct entry below calls it with the parsed stdin. `input` is the parsed payload
++ * (null when unparseable, which no tool target can be read from: fail-open). `ctx` = `{ env, cwd }`, defaulting to the process's own.
++ * What the body printed on stdout and stderr is returned instead of written, in the order it was produced.
++ * @returns {{ exitCode: 0|1|2, stdout: string, stderr: string }}
+  */
+-function emit(code, lines) {
+-  let disclosure = "";
+-  try {
+-    if (code === 2) {
+-      const active = resolveActiveRebaseAuthority(projectDir);
+-      if (active !== null) disclosure = rebaseAuthorityDisclosure(active);
++export function evaluatePreToolUse(input, ctx = {}) {
++  const env = ctx.env ?? process.env;
++  const cwd = ctx.cwd ?? process.cwd();
++  let stdout = "";
++  let stderr = "";
++  const outOut = (text) => { stdout += text; };
++  const errOut = (text) => { stderr += text; };
++  const done = (exitCode) => ({ exitCode, stdout, stderr });
++
++  /**
++   * NVA-B-REBWIRE-1 / Requirement 5: every refusal this hook emits while an authorized rebase is
++   * in progress names the route forward — the current conflict surface, the exact continuation in
++   * prose, and a NON-EMPTY `pipeline.guard-retry-actions.v1` envelope of read-only diagnostics.
++   * Attached here, at the one place every exit-2 path funnels through, rather than at each verdict
++   * site: a denial this hook grows later inherits the disclosure instead of silently reintroducing
++   * the stranding this item was filed for. Deliberately NOT a relief — attaching text cannot turn
++   * a refusal into an admission, so the stricter neutral-State portability refusal below keeps
++   * refusing and merely explains itself.
++   */
++  function emit(code, lines) {
++    let disclosure = "";
++    try {
++      if (code === 2) {
++        const active = resolveActiveRebaseAuthority(projectDir);
++        if (active !== null) disclosure = rebaseAuthorityDisclosure(active);
++      }
++    } catch {
++      disclosure = ""; // an advisory block must never change the verdict it annotates
+     }
++    errOut(lines.filter(Boolean).join("\n") + "\n" + disclosure);
++    return done(code);
++  }
++
++
++  // ---- read tool input (fail-open) --------------------------------------------------
++  let filePath = "";
++  try {
++    filePath = writeTargetPath(input?.tool_input, String(input?.tool_name ?? ""));
+   } catch {
+-    disclosure = ""; // an advisory block must never change the verdict it annotates
++    return done(0); // fail-open: guard is a safety net, not a prison
+   }
+-  process.stderr.write(lines.filter(Boolean).join("\n") + "\n" + disclosure);
+-  process.exit(code);
+-}
++  if (!filePath) return done(0);
+ 
+-function normalize(p) {
+-  return String(p ?? "").replace(/\\/g, "/").toLowerCase();
+-}
++  const projectDir = env.CLAUDE_PROJECT_DIR || cwd;
+ 
+-// ---- read tool input (fail-open) --------------------------------------------------
+-let filePath = "";
+-try {
+-  const input = JSON.parse(readFileSync(0, "utf8"));
+-  filePath = writeTargetPath(input?.tool_input, String(input?.tool_name ?? ""));
+-} catch {
+-  process.exit(0); // fail-open: guard is a safety net, not a prison
+-}
+-if (!filePath) process.exit(0);
+-
+-const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+-
+-// ---- resolve absolute file_path against the project root (C1 fix) ----------------
+-// See header "ABSOLUTE PATHS AND THE PROJECT ROOT" for the full rationale.
+-let relPath = filePath;
+-if (isAbsolute(filePath)) {
+-  const rel = relative(projectDir, filePath);
+-  const relSlashes = rel.replace(/\\/g, "/");
+-  const outsideRoot = rel === ".." || relSlashes.startsWith("../") || isAbsolute(rel);
+-  if (outsideRoot) process.exit(0); // not this project's file -- allow unconditionally
+-  relPath = rel;
+-}
+-// Collapse ".."/"." traversal segments BEFORE the prefix match (see header "TRAVERSAL
+-// HARDENING"). No-op for a path already free of traversal segments. Slashify backslashes
+-// FIRST, then collapse with POSIX semantics explicitly -- platform-native `path.normalize`
+-// only treats "\" as a separator on win32; on POSIX hosts (e.g. Linux CI) a literal "\"
+-// in the input is just an ordinary filename character to it, so a backslash-form traversal
+-// like "docs\\..\\src\\foo.ts" would pass through UNCOLLAPSED and then wrongly match the
+-// "docs/" exempt prefix once the later case-insensitive slash normalization runs. Using
+-// `posix.normalize()` on an already-slashified string collapses "docs/../src/foo.ts" the
+-// same way on every host OS.
+-relPath = posix.normalize(relPath.replace(/\\/g, "/"));
+-const normalizedPath = normalize(relPath);
+-
+-// ---- scratch/: UNCONDITIONAL allow, before any gate evaluation ---------------------
+-// Mirrors lib/guard-devplan-policy.mjs's devPlanGateVerdict() (the source of truth the
+-// shell lane -- GUARD-DEVPLAN-SHELL -- calls directly): scratch/ is the Pipeline's own
+-// shipped scratch location and must never be gated, not even by the neutral-State
+-// private-cleanup-identity refusal or ledger-authority resolution below (VFX-GUARDS
+-// reconciliation -- this hook's PHX-restored ledger-authority/close-artifact logic ran
+-// its checks before scratch/ was ever considered, diverging from the lib the shell lane
+-// still uses).
+-if (normalizedPath.startsWith("scratch/")) process.exit(0);
+-if (isDispatchRecordCoordinationPath(normalizedPath)) process.exit(0);
+-// C21F: the shared refusal of a hand edit of a feature package past `implementing` (lib/guard-devplan-policy.mjs).
+-const packageEditDenial = completedFeaturePackageEditDenial(relPath, projectDir);
+-if (packageEditDenial !== null) { process.stderr.write(`${packageEditDenial}\n`); process.exit(2); }
+-// CGF-09: said whatever the lifecycle, the drift check applies during and after a feature. Never a verdict: the gate below decides as before.
+-// stdout carries it to the model and takes no permission decision; stderr is the channel of the other admission notices.
+-const architectureNotice = approvedArchitectureEditNotice(normalizedPath, projectDir);
+-if (architectureNotice !== null) {
+-  process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: architectureNotice } })}\n`);
+-  process.stderr.write(`${architectureNotice}\n`);
+-}
++  // ---- resolve absolute file_path against the project root (C1 fix) ----------------
++  // See header "ABSOLUTE PATHS AND THE PROJECT ROOT" for the full rationale.
++  let relPath = filePath;
++  if (isAbsolute(filePath)) {
++    const rel = relative(projectDir, filePath);
++    const relSlashes = rel.replace(/\\/g, "/");
++    const outsideRoot = rel === ".." || relSlashes.startsWith("../") || isAbsolute(rel);
++    if (outsideRoot) return done(0); // not this project's file -- allow unconditionally
++    relPath = rel;
++  }
++  // Collapse ".."/"." traversal segments BEFORE the prefix match (see header "TRAVERSAL
++  // HARDENING"). No-op for a path already free of traversal segments. Slashify backslashes
++  // FIRST, then collapse with POSIX semantics explicitly -- platform-native `path.normalize`
++  // only treats "\" as a separator on win32; on POSIX hosts (e.g. Linux CI) a literal "\"
++  // in the input is just an ordinary filename character to it, so a backslash-form traversal
++  // like "docs\\..\\src\\foo.ts" would pass through UNCOLLAPSED and then wrongly match the
++  // "docs/" exempt prefix once the later case-insensitive slash normalization runs. Using
++  // `posix.normalize()` on an already-slashified string collapses "docs/../src/foo.ts" the
++  // same way on every host OS.
++  relPath = posix.normalize(relPath.replace(/\\/g, "/"));
++  const normalizedPath = normalize(relPath);
+ 
+-// ---- manifest: gate config (fail-open on absent, WARN on genuine YAML failure) -----
+-const manifestResult = loadManifest(projectDir);
+-if (manifestResult.status === "absent") process.exit(0);
+-if (manifestResult.status === "invalid" && manifestResult.manifest === undefined) {
+-  // Genuine YAML syntax failure -- the manifest could not even be parsed into a
+-  // structure, so there is nothing to read a gate config off. See file header WARN.
+-  const reason = manifestResult.errors?.[0]?.reason ?? "YAML error";
+-  emit(1, [
+-    `[guard-devplan] WARN: .claude/pipeline.yaml is not readable (${reason}).`,
+-    `Dev-Plan gate is being skipped (fail-open) -- please repair the manifest file.`,
+-  ]);
+-}
+-// status "ok", OR "invalid" with a structurally parsed manifest (schema/semantic
+-// errors elsewhere -- e.g. an as-yet-unschematized exemptPaths field, see DEVIATION
+-// NOTE above): still usable for this hook's own gate slice.
+-const manifest = manifestResult.manifest;
+-const gate = gateConfig(manifest, "dev-plan");
+-if (!gate || gate.mode === "off") process.exit(0);
+-
+-// ---- state: activeFeature / planApproved (fail-open on absent, WARN on malformed) --
+-const projectAuthority = resolveProjectAuthorityPaths({ rootDir: projectDir });
+-const statePath = join(
+-  projectDir,
+-  projectAuthority.status === "ready"
+-    ? projectAuthority.state
+-    : (existsSync(join(projectDir, NEUTRAL_STATE)) ? NEUTRAL_STATE : LEGACY_STATE),
+-);
+-let stateRaw;
+-try {
+-  stateRaw = readFileSync(statePath, "utf8");
+-} catch {
+-  process.exit(0); // no state file at all -- fail-open
+-}
+-let state;
+-try {
+-  state = JSON.parse(stateRaw);
+-} catch (e) {
+-  emit(1, [
+-    `[guard-devplan] WARN: ${statePath} contains invalid JSON (${e.message}).`,
+-    `Dev-Plan gate is being skipped (fail-open) -- please repair the state file (rewrite only via ` +
+-      `harness/scripts/pipeline-state.mjs, never by hand).`,
+-  ]);
+-}
++  // ---- scratch/: UNCONDITIONAL allow, before any gate evaluation ---------------------
++  // Mirrors lib/guard-devplan-policy.mjs's devPlanGateVerdict() (the source of truth the
++  // shell lane -- GUARD-DEVPLAN-SHELL -- calls directly): scratch/ is the Pipeline's own
++  // shipped scratch location and must never be gated, not even by the neutral-State
++  // private-cleanup-identity refusal or ledger-authority resolution below (VFX-GUARDS
++  // reconciliation -- this hook's PHX-restored ledger-authority/close-artifact logic ran
++  // its checks before scratch/ was ever considered, diverging from the lib the shell lane
++  // still uses).
++  if (normalizedPath.startsWith("scratch/")) return done(0);
++  if (isDispatchRecordCoordinationPath(normalizedPath)) return done(0);
++  // C21F: the shared refusal of a hand edit of a feature package past `implementing` (lib/guard-devplan-policy.mjs).
++  const packageEditDenial = completedFeaturePackageEditDenial(relPath, projectDir);
++  if (packageEditDenial !== null) { errOut(`${packageEditDenial}\n`); return done(2); }
++  // CGF-09: said whatever the lifecycle, the drift check applies during and after a feature. Never a verdict: the gate below decides as before.
++  // stdout carries it to the model and takes no permission decision; stderr is the channel of the other admission notices.
++  const architectureNotice = approvedArchitectureEditNotice(normalizedPath, projectDir);
++  if (architectureNotice !== null) {
++    outOut(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: architectureNotice } })}\n`);
++    errOut(`${architectureNotice}\n`);
++  }
+ 
+-const closedDenial = closedFeatureArtifactDenial(relPath, state);
+-if (closedDenial !== null) emit(2, [closedDenial]);
+-
+-const activeFeature = state && typeof state === "object" ? state.activeFeature : undefined;
+-if (!activeFeature || typeof activeFeature !== "object" || typeof activeFeature.id !== "string" || activeFeature.id === "") {
+-  const noFeatureWarn = noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate, { state, projectDir });
+-  // ADR-0119 (F23): refused while gates.dev-plan is blocking, like the closed-feature denial above; warn mode keeps the admission with the warning.
+-  if (noFeatureWarn !== null && noFeatureWarn.blocking) emit(2, [noFeatureWarn.text]);
+-  if (noFeatureWarn !== null) {
+-    process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: noFeatureWarn.text } })}\n`);
+-    emit(0, [noFeatureWarn.text]);
++  // ---- manifest: gate config (fail-open on absent, WARN on genuine YAML failure) -----
++  const manifestResult = loadManifest(projectDir);
++  if (manifestResult.status === "absent") return done(0);
++  if (manifestResult.status === "invalid" && manifestResult.manifest === undefined) {
++    // Genuine YAML syntax failure -- the manifest could not even be parsed into a
++    // structure, so there is nothing to read a gate config off. See file header WARN.
++    const reason = manifestResult.errors?.[0]?.reason ?? "YAML error";
++    return emit(1, [
++      `[guard-devplan] WARN: .claude/pipeline.yaml is not readable (${reason}).`,
++      `Dev-Plan gate is being skipped (fail-open) -- please repair the manifest file.`,
++    ]);
+   }
+-  process.exit(0); // no active feature -- routine between-feature paths stay silent
+-}
++  // status "ok", OR "invalid" with a structurally parsed manifest (schema/semantic
++  // errors elsewhere -- e.g. an as-yet-unschematized exemptPaths field, see DEVIATION
++  // NOTE above): still usable for this hook's own gate slice.
++  const manifest = manifestResult.manifest;
++  const gate = gateConfig(manifest, "dev-plan");
++  if (!gate || gate.mode === "off") return done(0);
+ 
+-if (statePath === join(projectDir, NEUTRAL_STATE)) {
+-  const portability = validatePortablePipelineState(state);
+-  if (!portability.ok) {
+-    emit(gate.mode === "warn" ? 1 : 2, [
+-      `[guard-devplan] ${gate.mode === "warn" ? "WARN" : "BLOCKED"}: neutral State contains private cleanup identity (${portability.code}).`,
+-      "Repair through the sanctioned cleanup recovery transaction; direct State edits are not authority.",
++  // ---- state: activeFeature / planApproved (fail-open on absent, WARN on malformed) --
++  const projectAuthority = resolveProjectAuthorityPaths({ rootDir: projectDir });
++  const statePath = join(
++    projectDir,
++    projectAuthority.status === "ready"
++      ? projectAuthority.state
++      : (existsSync(join(projectDir, NEUTRAL_STATE)) ? NEUTRAL_STATE : LEGACY_STATE),
++  );
++  let stateRaw;
++  try {
++    stateRaw = readFileSync(statePath, "utf8");
++  } catch {
++    return done(0); // no state file at all -- fail-open
++  }
++  let state;
++  try {
++    state = JSON.parse(stateRaw);
++  } catch (e) {
++    return emit(1, [
++      `[guard-devplan] WARN: ${statePath} contains invalid JSON (${e.message}).`,
++      `Dev-Plan gate is being skipped (fail-open) -- please repair the state file (rewrite only via ` +
++        `harness/scripts/pipeline-state.mjs, never by hand).`,
+     ]);
+   }
+-}
+ 
+-function fileSha256(path) {
+-  try { return createHash("sha256").update(readFileSync(resolve(projectDir, path))).digest("hex"); }
+-  catch { return null; }
+-}
++  const closedDenial = closedFeatureArtifactDenial(relPath, state);
++  if (closedDenial !== null) return emit(2, [closedDenial]);
+ 
+-const submitted = state.planSubmission;
+-const approvalAuthority = state.planApproval?.poGateAuthority;
+-const planPath = typeof submitted?.planPath === "string"
+-  ? submitted.planPath
+-  : approvalAuthority?.planPath;
+-const specPath = typeof submitted?.specPath === "string"
+-  ? submitted.specPath
+-  : approvalAuthority?.specPath;
+-const lifecycle = derivePlanLifecycle(state, {
+-  ...(typeof planPath === "string" ? { planSha256: fileSha256(planPath) } : {}),
+-  ...(typeof specPath === "string" ? { specSha256: fileSha256(specPath) } : {}),
+-});
+-// PHX-LEDGERAUTH: AND-ed onto the existing permit, never a second permit path. A v3
+-// approval is ledger-first by construction, so the stored human-decision reference must
+-// still resolve from the canonical ledger at THIS read before the lifecycle verdict is
+-// honoured. H-AC-12 (narrowed scope, see hasGeneralizedLedgerBackedPlanApproval's own
+-// docstring above): every other schema now ALSO runs through the shared dual-evaluation
+-// primitive -- trusting the old structural verdict when no ledger reference is present
+-// (unchanged standing), but failing closed on disagreement the moment one is.
+-let ledgerAuthorityUnresolved = false;
+-if (lifecycle.status === "implementing" && lifecycle.ok && lifecycle.nextAction === null) {
+-  const resolved = state.planApproval?.schema === LEDGER_FIRST_APPROVAL_SCHEMA
+-    ? hasLedgerBackedPlanApproval(state, projectDir)
+-    : hasGeneralizedLedgerBackedPlanApproval(state, projectDir);
+-  if (resolved) {
+-    const admission = designAdvisoryAdmission(state, projectDir, planPath, specPath);
+-    // D117 / BI: an approval whose verification input is unavailable degrades to ONE advisory (exit 0 + stderr notice,
+-    // the same channel as the rebase-admission notice below) instead of a block. Every other refusal is unchanged.
+-    const unverified = admission.ok ? null : unverifiedApprovalAdvisory(admission, state);
+-    if (unverified !== null) emit(0, [unverified.text]);
+-    if (!admission.ok) emit(gate.mode === "warn" ? 1 : 2, [designAdvisoryRemediation(admission.code)]);
+-    process.exit(0);
++  const activeFeature = state && typeof state === "object" ? state.activeFeature : undefined;
++  if (!activeFeature || typeof activeFeature !== "object" || typeof activeFeature.id !== "string" || activeFeature.id === "") {
++    const noFeatureWarn = noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate, { state, projectDir });
++    // ADR-0119 (F23): refused while gates.dev-plan is blocking, like the closed-feature denial above; warn mode keeps the admission with the warning.
++    if (noFeatureWarn !== null && noFeatureWarn.blocking) return emit(2, [noFeatureWarn.text]);
++    if (noFeatureWarn !== null) {
++      outOut(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: noFeatureWarn.text } })}\n`);
++      return emit(0, [noFeatureWarn.text]);
++    }
++    return done(0); // no active feature -- routine between-feature paths stay silent
+   }
+-  ledgerAuthorityUnresolved = true;
+-}
+ 
+-// ---- exempt paths -------------------------------------------------------------------
+-const exemptPrefixes = [...DEFAULT_EXEMPT_PREFIXES];
+-if (lifecycle.status === "draft"
+-  && typeof activeFeature.planPath === "string"
+-  && activeFeature.planPath !== "") {
+-  exemptPrefixes.push(activeFeature.planPath);
+-}
+-if (Array.isArray(gate.exemptPaths)) {
+-  for (const p of gate.exemptPaths) if (typeof p === "string" && p !== "") exemptPrefixes.push(p);
+-}
++  if (statePath === join(projectDir, NEUTRAL_STATE)) {
++    const portability = validatePortablePipelineState(state);
++    if (!portability.ok) {
++      return emit(gate.mode === "warn" ? 1 : 2, [
++        `[guard-devplan] ${gate.mode === "warn" ? "WARN" : "BLOCKED"}: neutral State contains private cleanup identity (${portability.code}).`,
++        "Repair through the sanctioned cleanup recovery transaction; direct State edits are not authority.",
++      ]);
++    }
++  }
++
++  function fileSha256(path) {
++    try { return createHash("sha256").update(readFileSync(resolve(projectDir, path))).digest("hex"); }
++    catch { return null; }
++  }
+ 
+-const authoritativePaths = [planPath, specPath]
+-  .filter((path) => typeof path === "string")
+-  .map(normalize);
+-const touchesAuthority = authoritativePaths.some((path) => normalizedPath === path);
+-const isDraftAuthority = lifecycle.status === "draft" && touchesAuthority;
+-const isExempt = isDraftAuthority
+-  || (!touchesAuthority
+-    && (exemptPrefixes.some((prefix) => normalizedPath.startsWith(normalize(prefix)))
+-      || isSanctionedCloseArtifact(normalizedPath)
+-      // D165 D5: same onboarding scaffold the shell lane and staged-commit check exempt (AC-207).
+-      || isOnboardingScaffoldPath(normalizedPath)));
+-if (isExempt) process.exit(0);
+-
+-// ---- rebase authority: the ONE relief, and it is narrower than the gate it relieves -----
+-// NVA-B-REBWIRE-1. Consulted here and nowhere earlier, deliberately: this is the last line
+-// before a refusal, so the authority can only ever turn a BLOCK into an ALLOW and can never
+-// turn an allow into anything. It admits exactly the paths the resolver reports as currently
+-// conflicted in a genuine rebase whose `orig-head` is validly approved and in implementation
+-// (`rebaseAuthorityPermitsPath`, deny-by-default, no options bag) -- so an implementation file
+-// untouched by a conflict stays blocked while a rebase is active somewhere, which is the
+-// narrowness Requirement 2 demands and negative case 1 pins. The refusal path needs no code
+-// here: emit() already attaches the surface, the exact continuation and the retry actions to
+-// every exit-2 this hook produces.
+-const activeRebase = resolveActiveRebaseAuthority(projectDir);
+-if (activeRebase !== null && rebaseAuthorityPermitsPath(activeRebase, filePath)) {
+-  emit(0, [rebaseAuthorityAdmissionNotice(activeRebase, "write")]);
++  const submitted = state.planSubmission;
++  const approvalAuthority = state.planApproval?.poGateAuthority;
++  const planPath = typeof submitted?.planPath === "string"
++    ? submitted.planPath
++    : approvalAuthority?.planPath;
++  const specPath = typeof submitted?.specPath === "string"
++    ? submitted.specPath
++    : approvalAuthority?.specPath;
++  const lifecycle = derivePlanLifecycle(state, {
++    ...(typeof planPath === "string" ? { planSha256: fileSha256(planPath) } : {}),
++    ...(typeof specPath === "string" ? { specSha256: fileSha256(specPath) } : {}),
++  });
++  // PHX-LEDGERAUTH: AND-ed onto the existing permit, never a second permit path. A v3
++  // approval is ledger-first by construction, so the stored human-decision reference must
++  // still resolve from the canonical ledger at THIS read before the lifecycle verdict is
++  // honoured. H-AC-12 (narrowed scope, see hasGeneralizedLedgerBackedPlanApproval's own
++  // docstring above): every other schema now ALSO runs through the shared dual-evaluation
++  // primitive -- trusting the old structural verdict when no ledger reference is present
++  // (unchanged standing), but failing closed on disagreement the moment one is.
++  let ledgerAuthorityUnresolved = false;
++  if (lifecycle.status === "implementing" && lifecycle.ok && lifecycle.nextAction === null) {
++    const resolved = state.planApproval?.schema === LEDGER_FIRST_APPROVAL_SCHEMA
++      ? hasLedgerBackedPlanApproval(state, projectDir)
++      : hasGeneralizedLedgerBackedPlanApproval(state, projectDir);
++    if (resolved) {
++      const admission = designAdvisoryAdmission(state, projectDir, planPath, specPath);
++      // D117 / BI: an approval whose verification input is unavailable degrades to ONE advisory (exit 0 + stderr notice,
++      // the same channel as the rebase-admission notice below) instead of a block. Every other refusal is unchanged.
++      const unverified = admission.ok ? null : unverifiedApprovalAdvisory(admission, state);
++      if (unverified !== null) return emit(0, [unverified.text]);
++      if (!admission.ok) return emit(gate.mode === "warn" ? 1 : 2, [designAdvisoryRemediation(admission.code)]);
++      return done(0);
++    }
++    ledgerAuthorityUnresolved = true;
++  }
++
++  // ---- exempt paths -------------------------------------------------------------------
++  const exemptPrefixes = [...DEFAULT_EXEMPT_PREFIXES];
++  if (lifecycle.status === "draft"
++    && typeof activeFeature.planPath === "string"
++    && activeFeature.planPath !== "") {
++    exemptPrefixes.push(activeFeature.planPath);
++  }
++  if (Array.isArray(gate.exemptPaths)) {
++    for (const p of gate.exemptPaths) if (typeof p === "string" && p !== "") exemptPrefixes.push(p);
++  }
++
++  const authoritativePaths = [planPath, specPath]
++    .filter((path) => typeof path === "string")
++    .map(normalize);
++  const touchesAuthority = authoritativePaths.some((path) => normalizedPath === path);
++  const isDraftAuthority = lifecycle.status === "draft" && touchesAuthority;
++  const isExempt = isDraftAuthority
++    || (!touchesAuthority
++      && (exemptPrefixes.some((prefix) => normalizedPath.startsWith(normalize(prefix)))
++        || isSanctionedCloseArtifact(normalizedPath)
++        // D165 D5: same onboarding scaffold the shell lane and staged-commit check exempt (AC-207).
++        || isOnboardingScaffoldPath(normalizedPath)));
++  if (isExempt) return done(0);
++
++  // ---- rebase authority: the ONE relief, and it is narrower than the gate it relieves -----
++  // NVA-B-REBWIRE-1. Consulted here and nowhere earlier, deliberately: this is the last line
++  // before a refusal, so the authority can only ever turn a BLOCK into an ALLOW and can never
++  // turn an allow into anything. It admits exactly the paths the resolver reports as currently
++  // conflicted in a genuine rebase whose `orig-head` is validly approved and in implementation
++  // (`rebaseAuthorityPermitsPath`, deny-by-default, no options bag) -- so an implementation file
++  // untouched by a conflict stays blocked while a rebase is active somewhere, which is the
++  // narrowness Requirement 2 demands and negative case 1 pins. The refusal path needs no code
++  // here: emit() already attaches the surface, the exact continuation and the retry actions to
++  // every exit-2 this hook produces.
++  const activeRebase = resolveActiveRebaseAuthority(projectDir);
++  if (activeRebase !== null && rebaseAuthorityPermitsPath(activeRebase, filePath)) {
++    return emit(0, [rebaseAuthorityAdmissionNotice(activeRebase, "write")]);
++  }
++
++  // ---- verdict --------------------------------------------------------------------------
++  const lifecycleReason = ledgerAuthorityUnresolved
++    ? "The recorded plan approval has an associated human-decision reference (H-AC-12 "
++      + "migration boundary -- either the v3 approval's own ledger-first binding, or a "
++      + "top-level planApprovalDecisionReference dual-evaluated alongside a legacy/v2/v4 "
++      + "approval) that must still resolve from the canonical human ledger at THIS read, and "
++      + "it did not. A mutable planApproved projection is never authority by itself. "
++      + "Re-record it: node harness/scripts/pipeline-state.mjs approve-plan --by <name> "
++      + "--human-decision-file <repo-relative-reference>."
++    : lifecycleDesignApprovalDenial(state, lifecycle) ?? (lifecycle.nextAction === "reopen-design"
++    ? `Current Plan/Spec authority is stale or closed. ${REOPEN_DESIGN_PO_STEP}`
++    : lifecycle.status === "awaiting-approval"
++      ? `The submitted Plan/Spec is immutable until approval. To change it before the PO has signed, run \`cancel-submitted-plan --by <name> --submission-sha256 ${lifecycle.submissionSha256 ?? "<digest>"}\` (agent work, no PO step), commit, and submit again. Only an already signed design goes through \`${REOPEN_DESIGN_PO_COMMAND}\`, which the PO runs.`
++      : lifecycle.status === "approved"
++        ? "The approved design must enter implementation through `set-phase --phase implementation`, or be reopened before design edits."
++        : "The feature is still in draft design and has no implementation authority.");
++  const message = [
++    `BLOCKED (guard-devplan, plugin pipeline-core): Feature "${activeFeature.id}" lifecycle is "${lifecycle.status ?? "invalid"}".`,
++    `Plan: ${typeof activeFeature.planPath === "string" ? activeFeature.planPath : "(no planPath recorded in state)"}`,
++    `File: ${filePath}`,
++    `Why: ${lifecycleReason}`,
++  ];
++
++  if (gate.mode === "warn") return emit(1, message);
++  return emit(2, message); // mode "blocking" (or any unrecognized non-"off" value -- errs safe)
+ }
+ 
+-// ---- verdict --------------------------------------------------------------------------
+-const lifecycleReason = ledgerAuthorityUnresolved
+-  ? "The recorded plan approval has an associated human-decision reference (H-AC-12 "
+-    + "migration boundary -- either the v3 approval's own ledger-first binding, or a "
+-    + "top-level planApprovalDecisionReference dual-evaluated alongside a legacy/v2/v4 "
+-    + "approval) that must still resolve from the canonical human ledger at THIS read, and "
+-    + "it did not. A mutable planApproved projection is never authority by itself. "
+-    + "Re-record it: node harness/scripts/pipeline-state.mjs approve-plan --by <name> "
+-    + "--human-decision-file <repo-relative-reference>."
+-  : lifecycleDesignApprovalDenial(state, lifecycle) ?? (lifecycle.nextAction === "reopen-design"
+-  ? `Current Plan/Spec authority is stale or closed. ${REOPEN_DESIGN_PO_STEP}`
+-  : lifecycle.status === "awaiting-approval"
+-    ? `The submitted Plan/Spec is immutable until approval. To change it before the PO has signed, run \`cancel-submitted-plan --by <name> --submission-sha256 ${lifecycle.submissionSha256 ?? "<digest>"}\` (agent work, no PO step), commit, and submit again. Only an already signed design goes through \`${REOPEN_DESIGN_PO_COMMAND}\`, which the PO runs.`
+-    : lifecycle.status === "approved"
+-      ? "The approved design must enter implementation through `set-phase --phase implementation`, or be reopened before design edits."
+-      : "The feature is still in draft design and has no implementation authority.");
+-const message = [
+-  `BLOCKED (guard-devplan, plugin pipeline-core): Feature "${activeFeature.id}" lifecycle is "${lifecycle.status ?? "invalid"}".`,
+-  `Plan: ${typeof activeFeature.planPath === "string" ? activeFeature.planPath : "(no planPath recorded in state)"}`,
+-  `File: ${filePath}`,
+-  `Why: ${lifecycleReason}`,
+-];
+-
+-if (gate.mode === "warn") emit(1, message);
+-emit(2, message); // mode "blocking" (or any unrecognized non-"off" value -- errs safe)
++// ---- direct entry: the host starts this file as its own process (Codex and Antigravity too) -----------------------------
++if (isGovernanceHookEntry(import.meta.url)) {
++  let input;
++  try {
++    input = JSON.parse(readFileSync(0, "utf8"));
++  } catch {
++    process.exit(0); // fail-open: guard is a safety net, not a prison
++  }
++  const verdict = evaluatePreToolUse(input);
++  if (verdict.stdout !== "") process.stdout.write(verdict.stdout);
++  if (verdict.stderr !== "") process.stderr.write(verdict.stderr);
++  process.exit(verdict.exitCode);
++}
+diff --git a/plugins/pipeline-core/hooks/guard-el01-tripwire.mjs b/plugins/pipeline-core/hooks/guard-el01-tripwire.mjs
+index 22b4eb2433e741eeca03c5d8a984c39f72ed3112..0e5a4557ff7c9e10fae6302b202719eae73aed80 100644
+--- a/plugins/pipeline-core/hooks/guard-el01-tripwire.mjs
++++ b/plugins/pipeline-core/hooks/guard-el01-tripwire.mjs
+@@ -182,11 +182,6 @@ const SKIP_DIR = /^(?:\.|node_modules$|coverage$|dist$|build$)/;
+ const SHA256 = /^[a-f0-9]{64}$/i;
+ const MAX_WALK_ENTRIES = 200000; // defensive cap; see header NOT COVERED
+ 
+-function emit(code, lines) {
+-  process.stderr.write(lines.filter(Boolean).join("\n") + "\n");
+-  process.exit(code);
+-}
+-
+ function normalize(p) {
+   return String(p ?? "").replace(/\\/g, "/").toLowerCase();
+ }
+@@ -295,343 +290,379 @@ function findOpenDispatchRecord(rootDir) {
+   return null;
+ }
+ 
+-// ---- read tool input (fail-open) --------------------------------------------------
+-let filePath = "";
+-let parsedInput = null;
+-try {
+-  parsedInput = JSON.parse(readFileSync(0, "utf8"));
+-  filePath = writeTargetPath(parsedInput?.tool_input, String(parsedInput?.tool_name ?? ""));
+-} catch {
+-  process.exit(0); // fail-open: guard is a safety net, not a prison
+-}
+-if (!filePath) process.exit(0);
+-// Authenticated subagent / dispatched worker carriers (set by the runner adapters or Claude host payload / subagent transcript layout).
+-// On Codex, codex-pretool-guard.mjs sets PIPELINE_SUBAGENT_CALL="1" for bound workers and "0" for orchestrator/unbound workers;
+-// on Claude Code, hooks.json invokes this hook directly (PIPELINE_SUBAGENT_CALL unset) and the Claude host attaches `agent_id`
+-// and `agent_type` only on dispatched subagent PreToolUse payloads (never on the parent orchestrator), even when `transcript_path`
+-// does not contain `/subagents/`.
+-const explicitSubagentEnv = process.env.PIPELINE_SUBAGENT_CALL;
+-const isClaudeHostSubagent = explicitSubagentEnv !== "0"
+-  && (
+-    (typeof parsedInput?.agent_id === "string" && parsedInput.agent_id.trim() !== "")
+-    || (typeof parsedInput?.agent_type === "string" && /^(?:pipeline-core:)?goldfish-(?:implementor|mechanic|deep)$/u.test(parsedInput.agent_type.trim()))
+-  );
+-if (
+-  explicitSubagentEnv === "1"
+-  || isClaudeHostSubagent
+-  || (typeof parsedInput?.native_child_cwd === "string" && parsedInput.native_child_cwd !== "")
+-  || /[\\/]subagents[\\/]/u.test(String(parsedInput?.transcript_path ?? ""))
+-) {
+-  process.exit(0);
+-}
++/**
++ * The rule body (ADR-0127 Decision 2: exit-shim extraction, no rule edit). Never exits the process and never reads fd 0: the
++ * PreToolUse dispatcher calls it in-process, the direct entry below calls it with the parsed stdin. `input` is the parsed payload
++ * (null when unparseable, which no tool target can be read from: fail-open). `ctx` = `{ env, cwd }`, defaulting to the process's own.
++ * What the body printed on stdout and stderr is returned instead of written, in the order it was produced.
++ * @returns {{ exitCode: 0|1|2, stdout: string, stderr: string }}
++ */
++export function evaluatePreToolUse(input, ctx = {}) {
++  const env = ctx.env ?? process.env;
++  const cwd = ctx.cwd ?? process.cwd();
++  let stdout = "";
++  let stderr = "";
++  const errOut = (text) => { stderr += text; };
++  const done = (exitCode) => ({ exitCode, stdout, stderr });
+ 
+-const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+-
+-// ---- resolve absolute file_path against the project root, traversal-hardened -------
+-// Same technique as guard-devplan.mjs (see that file's header for the full rationale):
+-// slashify -> posix.normalize() BEFORE the prefix match, so a `..`/`.` traversal segment
+-// cannot walk a candidate back under an exempt prefix as a raw string while resolving
+-// outside it once collapsed, identically on every host OS.
+-let relPath = filePath;
+-if (isAbsolute(filePath)) {
+-  const rel = relative(projectDir, filePath);
+-  const relSlashes = rel.replace(/\\/g, "/");
+-  const outsideRoot = rel === ".." || relSlashes.startsWith("../") || isAbsolute(rel);
+-  if (outsideRoot) process.exit(0); // not this project's file -- allow unconditionally
+-  relPath = rel;
+-}
+-relPath = posix.normalize(relPath.replace(/\\/g, "/"));
+-const normalizedPath = normalize(relPath);
+-const baseName = relPath.split("/").pop() ?? "";
+-
+-// Detect nested git checkouts inside scratch/ (e.g. scratch/agent-out/<slice>/clone/...) so Stage-0 / EL-01 cannot be bypassed via scratch clones.
+-let nestedGitRoot = null;
+-if (normalizedPath.startsWith("scratch/")) {
+-  const scratchRoot = resolve(projectDir, "scratch");
+-  let cursor = dirname(resolve(projectDir, relPath));
+-  while (cursor.startsWith(scratchRoot) && cursor.length > scratchRoot.length) {
+-    if (existsSync(join(cursor, ".git"))) {
+-      nestedGitRoot = cursor;
+-      break;
+-    }
+-    const parent = dirname(cursor);
+-    if (parent === cursor) break;
+-    cursor = parent;
++  function emit(code, lines) {
++    errOut(lines.filter(Boolean).join("\n") + "\n");
++    return done(code);
+   }
+-}
+-const evalDir = nestedGitRoot ?? projectDir;
+-const evalRelPath = nestedGitRoot
+-  ? posix.normalize(relative(nestedGitRoot, resolve(projectDir, relPath)).replace(/\\/g, "/"))
+-  : relPath;
+-const normalizedEvalPath = normalize(evalRelPath);
+-const evalBaseName = evalRelPath.split("/").pop() ?? "";
+-
+-function estimateIncomingDeltaLines(toolName, toolInput) {
+-  if (process.env.PIPELINE_APPLY_PATCH_LINES !== undefined) {
+-    const n = Number.parseInt(process.env.PIPELINE_APPLY_PATCH_LINES, 10);
+-    return Number.isFinite(n) && n >= 0 ? n : 0;
++
++
++  // ---- read tool input (fail-open) --------------------------------------------------
++  let filePath = "";
++  let parsedInput = null;
++  try {
++    parsedInput = input;
++    filePath = writeTargetPath(parsedInput?.tool_input, String(parsedInput?.tool_name ?? ""));
++  } catch {
++    return done(0); // fail-open: guard is a safety net, not a prison
+   }
+-  const name = String(toolName ?? "");
+-  const inp = toolInput && typeof toolInput === "object" ? toolInput : {};
+-  if (name === "Write") {
+-    const text = String(inp.content ?? inp.CodeContent ?? "");
+-    return text === "" ? 0 : text.split(/\r?\n/).length;
++  if (!filePath) return done(0);
++  // Authenticated subagent / dispatched worker carriers (set by the runner adapters or Claude host payload / subagent transcript layout).
++  // On Codex, codex-pretool-guard.mjs sets PIPELINE_SUBAGENT_CALL="1" for bound workers and "0" for orchestrator/unbound workers;
++  // on Claude Code, hooks.json invokes this hook directly (PIPELINE_SUBAGENT_CALL unset) and the Claude host attaches `agent_id`
++  // and `agent_type` only on dispatched subagent PreToolUse payloads (never on the parent orchestrator), even when `transcript_path`
++  // does not contain `/subagents/`.
++  const explicitSubagentEnv = env.PIPELINE_SUBAGENT_CALL;
++  const isClaudeHostSubagent = explicitSubagentEnv !== "0"
++    && (
++      (typeof parsedInput?.agent_id === "string" && parsedInput.agent_id.trim() !== "")
++      || (typeof parsedInput?.agent_type === "string" && /^(?:pipeline-core:)?goldfish-(?:implementor|mechanic|deep)$/u.test(parsedInput.agent_type.trim()))
++    );
++  if (
++    explicitSubagentEnv === "1"
++    || isClaudeHostSubagent
++    || (typeof parsedInput?.native_child_cwd === "string" && parsedInput.native_child_cwd !== "")
++    || /[\\/]subagents[\\/]/u.test(String(parsedInput?.transcript_path ?? ""))
++  ) {
++    return done(0);
+   }
+-  const oldLines = String(inp.old_string ?? inp.TargetContent ?? "").split(/\r?\n/).filter((l) => l !== "");
+-  const newLines = String(inp.new_string ?? inp.ReplacementContent ?? "").split(/\r?\n/).filter((l) => l !== "");
+-  const counts = new Map();
+-  for (const line of oldLines) counts.set(line, (counts.get(line) ?? 0) + 1);
+-  let shared = 0;
+-  for (const line of newLines) {
+-    const c = counts.get(line) ?? 0;
+-    if (c > 0) { shared++; counts.set(line, c - 1); }
++
++  const projectDir = env.CLAUDE_PROJECT_DIR || cwd;
++
++  // ---- resolve absolute file_path against the project root, traversal-hardened -------
++  // Same technique as guard-devplan.mjs (see that file's header for the full rationale):
++  // slashify -> posix.normalize() BEFORE the prefix match, so a `..`/`.` traversal segment
++  // cannot walk a candidate back under an exempt prefix as a raw string while resolving
++  // outside it once collapsed, identically on every host OS.
++  let relPath = filePath;
++  if (isAbsolute(filePath)) {
++    const rel = relative(projectDir, filePath);
++    const relSlashes = rel.replace(/\\/g, "/");
++    const outsideRoot = rel === ".." || relSlashes.startsWith("../") || isAbsolute(rel);
++    if (outsideRoot) return done(0); // not this project's file -- allow unconditionally
++    relPath = rel;
+   }
+-  return (oldLines.length - shared) + (newLines.length - shared);
+-}
++  relPath = posix.normalize(relPath.replace(/\\/g, "/"));
++  const normalizedPath = normalize(relPath);
++  const baseName = relPath.split("/").pop() ?? "";
+ 
+-function measureStage0Footprint(rootDir, targetRelPath, toolName, toolInput) {
+-  const touched = new Set();
+-  const normalizedTarget = posix.normalize(targetRelPath.replace(/\\/g, "/"));
+-  if (!isStage0ExemptPath(normalizedTarget, { allowPlainScratch: true })) touched.add(normalizedTarget);
+-  if (process.env.PIPELINE_APPLY_PATCH_PATHS) {
+-    try {
+-      for (const raw of JSON.parse(process.env.PIPELINE_APPLY_PATCH_PATHS)) {
+-        const rawStr = String(raw ?? "");
+-        let relCandidate = rawStr;
+-        if (isAbsolute(rawStr)) {
+-          const rel = relative(rootDir, rawStr);
+-          const relSlashes = rel.replace(/\\/g, "/");
+-          if (rel === "" || rel === ".." || relSlashes.startsWith("../") || isAbsolute(rel)) continue;
+-          relCandidate = rel;
+-        }
+-        const clean = posix.normalize(relCandidate.replace(/\\/g, "/"));
+-        if (!isStage0ExemptPath(clean, { allowPlainScratch: true })) touched.add(clean);
++  // Detect nested git checkouts inside scratch/ (e.g. scratch/agent-out/<slice>/clone/...) so Stage-0 / EL-01 cannot be bypassed via scratch clones.
++  let nestedGitRoot = null;
++  if (normalizedPath.startsWith("scratch/")) {
++    const scratchRoot = resolve(projectDir, "scratch");
++    let cursor = dirname(resolve(projectDir, relPath));
++    while (cursor.startsWith(scratchRoot) && cursor.length > scratchRoot.length) {
++      if (existsSync(join(cursor, ".git"))) {
++        nestedGitRoot = cursor;
++        break;
+       }
+-    } catch { /* ignore malformed env */ }
++      const parent = dirname(cursor);
++      if (parent === cursor) break;
++      cursor = parent;
++    }
+   }
+-  let gitDiffLines = 0;
+-  const targetAlreadyDirty = new Set();
+-  if (existsSync(join(rootDir, ".git"))) {
+-    const st = spawnSync("git", ["-C", rootDir, "status", "--porcelain", "-uall"], { encoding: "utf8", timeout: 3_000 });
+-    if (st.status === 0 && st.stdout) {
+-      for (const rawLine of st.stdout.split(/\r?\n/)) {
+-        if (rawLine.length < 4) continue;
+-        const code = rawLine.slice(0, 2);
+-        let entryPath = rawLine.slice(3).trim();
+-        const arrow = entryPath.indexOf(" -> ");
+-        if (arrow >= 0) entryPath = entryPath.slice(arrow + 4).trim();
+-        entryPath = entryPath.replace(/^"|"$/g, "");
+-        const clean = posix.normalize(entryPath.replace(/\\/g, "/"));
+-        if (isStage0ExemptPath(clean, { allowPlainScratch: true })) continue;
+-        touched.add(clean);
+-        targetAlreadyDirty.add(clean);
+-        if (code === "??") {
+-          try {
+-            const abs = join(rootDir, clean);
+-            const sz = statSync(abs).size;
+-            if (sz > 64 * 1024) gitDiffLines += STAGE0_MAX_LINES + 1;
+-            else gitDiffLines += readFileSync(abs, "utf8").split(/\r?\n/).length;
+-          } catch { /* ignore */ }
+-        }
+-      }
++  const evalDir = nestedGitRoot ?? projectDir;
++  const evalRelPath = nestedGitRoot
++    ? posix.normalize(relative(nestedGitRoot, resolve(projectDir, relPath)).replace(/\\/g, "/"))
++    : relPath;
++  const normalizedEvalPath = normalize(evalRelPath);
++  const evalBaseName = evalRelPath.split("/").pop() ?? "";
++
++  function estimateIncomingDeltaLines(toolName, toolInput) {
++    if (env.PIPELINE_APPLY_PATCH_LINES !== undefined) {
++      const n = Number.parseInt(env.PIPELINE_APPLY_PATCH_LINES, 10);
++      return Number.isFinite(n) && n >= 0 ? n : 0;
++    }
++    const name = String(toolName ?? "");
++    const inp = toolInput && typeof toolInput === "object" ? toolInput : {};
++    if (name === "Write") {
++      const text = String(inp.content ?? inp.CodeContent ?? "");
++      return text === "" ? 0 : text.split(/\r?\n/).length;
+     }
+-    let numstat = spawnSync("git", ["-C", rootDir, "diff", "HEAD", "--numstat"], { encoding: "utf8", timeout: 3_000 });
+-    if (numstat.status !== 0) {
+-      numstat = spawnSync("git", ["-C", rootDir, "diff", "--numstat"], { encoding: "utf8", timeout: 3_000 });
++    const oldLines = String(inp.old_string ?? inp.TargetContent ?? "").split(/\r?\n/).filter((l) => l !== "");
++    const newLines = String(inp.new_string ?? inp.ReplacementContent ?? "").split(/\r?\n/).filter((l) => l !== "");
++    const counts = new Map();
++    for (const line of oldLines) counts.set(line, (counts.get(line) ?? 0) + 1);
++    let shared = 0;
++    for (const line of newLines) {
++      const c = counts.get(line) ?? 0;
++      if (c > 0) { shared++; counts.set(line, c - 1); }
++    }
++    return (oldLines.length - shared) + (newLines.length - shared);
++  }
++
++  function measureStage0Footprint(rootDir, targetRelPath, toolName, toolInput) {
++    const touched = new Set();
++    const normalizedTarget = posix.normalize(targetRelPath.replace(/\\/g, "/"));
++    if (!isStage0ExemptPath(normalizedTarget, { allowPlainScratch: true })) touched.add(normalizedTarget);
++    if (env.PIPELINE_APPLY_PATCH_PATHS) {
++      try {
++        for (const raw of JSON.parse(env.PIPELINE_APPLY_PATCH_PATHS)) {
++          const rawStr = String(raw ?? "");
++          let relCandidate = rawStr;
++          if (isAbsolute(rawStr)) {
++            const rel = relative(rootDir, rawStr);
++            const relSlashes = rel.replace(/\\/g, "/");
++            if (rel === "" || rel === ".." || relSlashes.startsWith("../") || isAbsolute(rel)) continue;
++            relCandidate = rel;
++          }
++          const clean = posix.normalize(relCandidate.replace(/\\/g, "/"));
++          if (!isStage0ExemptPath(clean, { allowPlainScratch: true })) touched.add(clean);
++        }
++      } catch { /* ignore malformed env */ }
+     }
+-    if (numstat.status === 0 && numstat.stdout) {
+-      for (const rawLine of numstat.stdout.split(/\r?\n/)) {
+-        const parts = rawLine.split("\t");
+-        if (parts.length < 3) continue;
+-        const clean = posix.normalize(parts.slice(2).join("\t").trim().replace(/\\/g, "/"));
+-        if (isStage0ExemptPath(clean, { allowPlainScratch: true })) continue;
+-        const add = Number.parseInt(parts[0], 10);
+-        const del = Number.parseInt(parts[1], 10);
+-        if (Number.isFinite(add)) gitDiffLines += add;
+-        if (Number.isFinite(del)) gitDiffLines += del;
++    let gitDiffLines = 0;
++    const targetAlreadyDirty = new Set();
++    if (existsSync(join(rootDir, ".git"))) {
++      const st = spawnSync("git", ["-C", rootDir, "status", "--porcelain", "-uall"], { encoding: "utf8", timeout: 3_000 });
++      if (st.status === 0 && st.stdout) {
++        for (const rawLine of st.stdout.split(/\r?\n/)) {
++          if (rawLine.length < 4) continue;
++          const code = rawLine.slice(0, 2);
++          let entryPath = rawLine.slice(3).trim();
++          const arrow = entryPath.indexOf(" -> ");
++          if (arrow >= 0) entryPath = entryPath.slice(arrow + 4).trim();
++          entryPath = entryPath.replace(/^"|"$/g, "");
++          const clean = posix.normalize(entryPath.replace(/\\/g, "/"));
++          if (isStage0ExemptPath(clean, { allowPlainScratch: true })) continue;
++          touched.add(clean);
++          targetAlreadyDirty.add(clean);
++          if (code === "??") {
++            try {
++              const abs = join(rootDir, clean);
++              const sz = statSync(abs).size;
++              if (sz > 64 * 1024) gitDiffLines += STAGE0_MAX_LINES + 1;
++              else gitDiffLines += readFileSync(abs, "utf8").split(/\r?\n/).length;
++            } catch { /* ignore */ }
++          }
++        }
++      }
++      let numstat = spawnSync("git", ["-C", rootDir, "diff", "HEAD", "--numstat"], { encoding: "utf8", timeout: 3_000 });
++      if (numstat.status !== 0) {
++        numstat = spawnSync("git", ["-C", rootDir, "diff", "--numstat"], { encoding: "utf8", timeout: 3_000 });
++      }
++      if (numstat.status === 0 && numstat.stdout) {
++        for (const rawLine of numstat.stdout.split(/\r?\n/)) {
++          const parts = rawLine.split("\t");
++          if (parts.length < 3) continue;
++          const clean = posix.normalize(parts.slice(2).join("\t").trim().replace(/\\/g, "/"));
++          if (isStage0ExemptPath(clean, { allowPlainScratch: true })) continue;
++          const add = Number.parseInt(parts[0], 10);
++          const del = Number.parseInt(parts[1], 10);
++          if (Number.isFinite(add)) gitDiffLines += add;
++          if (Number.isFinite(del)) gitDiffLines += del;
++        }
+       }
+     }
++    const incoming = estimateIncomingDeltaLines(toolName, toolInput);
++    return { files: touched.size, lines: gitDiffLines + incoming, touched: [...touched].sort() };
+   }
+-  const incoming = estimateIncomingDeltaLines(toolName, toolInput);
+-  return { files: touched.size, lines: gitDiffLines + incoming, touched: [...touched].sort() };
+-}
+ 
+-// ---- exemptions: EL-01's own permitted set, plus the bootstrap exemption -----------
+-if (DISPATCH_RECORD_BASENAME.test(evalBaseName)) process.exit(0);
+-if (EXEMPT_PREFIXES.some((prefix) => normalizedEvalPath.startsWith(normalize(prefix)))) process.exit(0);
+-
+-// ---- state: nothing to enforce is allowed; evidence that cannot be read is not --------
+-// PO decision D86 (2026-10-22): the tripwire must not fail open on conditions it cannot
+-// evaluate. The line it draws: ABSENT evidence (no state file, no active feature, a low or
+-// medium risk class) means there is nothing to enforce and exits 0, unchanged; evidence that
+-// IS there but cannot be read or interpreted (a corrupt state file, a malformed activeFeature,
+-// an unresolvable or unreadable spec, a risk row outside the vocabulary) is treated as the
+-// risk flag being set, so the write is refused unless an open dispatch record admits it --
+-// the same outcome as a feature that is plainly risk class high.
+-const projectAuthority = resolveProjectAuthorityPaths({ rootDir: projectDir });
+-const stateRel = projectAuthority.status === "ready"
+-  ? projectAuthority.state
+-  : (existsSync(join(projectDir, NEUTRAL_STATE)) ? NEUTRAL_STATE : LEGACY_STATE);
+-const statePath = join(projectDir, stateRel);
+-
+-/** Set when the guard cannot evaluate its evidence: { cause, repair, selfRepairable? }. */
+-let unevaluable = null;
+-let state;
+-let feature;
+-let specPath = null;
+-let riskClass = null;
+-let boundSpecUnreadable = false;
+-
+-let stateRaw;
+-try {
+-  stateRaw = readFileSync(statePath, "utf8");
+-} catch (e) {
+-  // No state file at all means no active feature: nothing to enforce yet. Any other failure
+-  // (EISDIR, EACCES, ...) means the file is there and unreadable -- not the same thing.
+-  if (e?.code === "ENOENT" || e?.code === "ENOTDIR") process.exit(0);
+-  unevaluable = {
+-    cause: `the state file ${stateRel} exists but cannot be read (${e?.code ?? "read error"})`,
+-    repair: `make ${stateRel} a readable file holding valid pipeline state JSON (restore the last committed copy with "git show HEAD:${stateRel}" as the reference), then retry.`,
+-    selfRepairable: true,
+-  };
+-}
+-if (!unevaluable) {
++  // ---- exemptions: EL-01's own permitted set, plus the bootstrap exemption -----------
++  if (DISPATCH_RECORD_BASENAME.test(evalBaseName)) return done(0);
++  if (EXEMPT_PREFIXES.some((prefix) => normalizedEvalPath.startsWith(normalize(prefix)))) return done(0);
++
++  // ---- state: nothing to enforce is allowed; evidence that cannot be read is not --------
++  // PO decision D86 (2026-10-22): the tripwire must not fail open on conditions it cannot
++  // evaluate. The line it draws: ABSENT evidence (no state file, no active feature, a low or
++  // medium risk class) means there is nothing to enforce and exits 0, unchanged; evidence that
++  // IS there but cannot be read or interpreted (a corrupt state file, a malformed activeFeature,
++  // an unresolvable or unreadable spec, a risk row outside the vocabulary) is treated as the
++  // risk flag being set, so the write is refused unless an open dispatch record admits it --
++  // the same outcome as a feature that is plainly risk class high.
++  const projectAuthority = resolveProjectAuthorityPaths({ rootDir: projectDir });
++  const stateRel = projectAuthority.status === "ready"
++    ? projectAuthority.state
++    : (existsSync(join(projectDir, NEUTRAL_STATE)) ? NEUTRAL_STATE : LEGACY_STATE);
++  const statePath = join(projectDir, stateRel);
++
++  /** Set when the guard cannot evaluate its evidence: { cause, repair, selfRepairable? }. */
++  let unevaluable = null;
++  let state;
++  let feature;
++  let specPath = null;
++  let riskClass = null;
++  let boundSpecUnreadable = false;
++
++  let stateRaw;
+   try {
+-    state = JSON.parse(stateRaw);
++    stateRaw = readFileSync(statePath, "utf8");
+   } catch (e) {
++    // No state file at all means no active feature: nothing to enforce yet. Any other failure
++    // (EISDIR, EACCES, ...) means the file is there and unreadable -- not the same thing.
++    if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return done(0);
+     unevaluable = {
+-      cause: `the state file ${stateRel} contains invalid JSON (${String(e.message).slice(0, 120)})`,
+-      repair: `fix the JSON syntax in ${stateRel}, or restore the last committed copy ("git show HEAD:${stateRel}" prints it); a write to that one file is admitted while the tripwire cannot evaluate it, then retry.`,
++      cause: `the state file ${stateRel} exists but cannot be read (${e?.code ?? "read error"})`,
++      repair: `make ${stateRel} a readable file holding valid pipeline state JSON (restore the last committed copy with "git show HEAD:${stateRel}" as the reference), then retry.`,
+       selfRepairable: true,
+     };
+   }
+-}
+-if (!unevaluable && (state === null || typeof state !== "object" || Array.isArray(state))) {
+-  unevaluable = {
+-    cause: `the state file ${stateRel} is not a JSON object`,
+-    repair: `replace ${stateRel} with the pipeline state object ("git show HEAD:${stateRel}" prints the last committed copy); a write to that one file is admitted while the tripwire cannot evaluate it, then retry.`,
+-    selfRepairable: true,
+-  };
+-}
+-
+-if (!unevaluable) {
+-  feature = state.activeFeature;
+-  if (feature === undefined || feature === null) {
+-    process.exit(0); // no active feature -- nothing to enforce
++  if (!unevaluable) {
++    try {
++      state = JSON.parse(stateRaw);
++    } catch (e) {
++      unevaluable = {
++        cause: `the state file ${stateRel} contains invalid JSON (${String(e.message).slice(0, 120)})`,
++        repair: `fix the JSON syntax in ${stateRel}, or restore the last committed copy ("git show HEAD:${stateRel}" prints it); a write to that one file is admitted while the tripwire cannot evaluate it, then retry.`,
++        selfRepairable: true,
++      };
++    }
+   }
+-  if (typeof feature !== "object" || Array.isArray(feature) || typeof feature.id !== "string" || feature.id === "") {
++  if (!unevaluable && (state === null || typeof state !== "object" || Array.isArray(state))) {
+     unevaluable = {
+-      cause: `activeFeature in ${stateRel} is present but malformed (it must be an object with a non-empty string id)`,
+-      repair: `restore a well-formed activeFeature in ${stateRel} through the pipeline-state writer, or close the feature (close-feature) if it is finished; a write to that one file is admitted while the tripwire cannot evaluate it, then retry.`,
++      cause: `the state file ${stateRel} is not a JSON object`,
++      repair: `replace ${stateRel} with the pipeline state object ("git show HEAD:${stateRel}" prints the last committed copy); a write to that one file is admitted while the tripwire cannot evaluate it, then retry.`,
+       selfRepairable: true,
+     };
+   }
+-}
+ 
+-// ---- risk class: the one EL-01 stage-0 criterion resolvable per-call (see header) --
+-if (!unevaluable) {
+-  specPath = resolveSpecPath(state);
+-  if (!specPath) {
+-    unevaluable = {
+-      cause: `the spec path of feature "${feature.id}" cannot be resolved (no continuity.authority.spec.path and no planPath with a directory)`,
+-      repair: `give the feature a planPath whose directory holds a spec.md with a "| Risk class | low, medium or high |" row (for example specs/${feature.id}/prd.md beside specs/${feature.id}/spec.md), then retry. Writes under specs/ are admitted.`,
+-    };
+-  }
+-}
+-if (!unevaluable) {
+-  let specText;
+-  try {
+-    specText = readFileSync(resolve(projectDir, specPath), "utf8");
+-  } catch (e) {
+-    boundSpecUnreadable = true;
+-    const siblingPath = e?.code === "ENOENT" ? planSiblingSpecPath(feature) : null;
+-    if (siblingPath && siblingPath !== specPath) {
+-      try {
+-        specText = readFileSync(resolve(projectDir, siblingPath), "utf8");
+-        specPath = siblingPath; // bound spec missing: the planPath-sibling spec decides the risk class
+-      } catch { /* fall through to unevaluable */ }
++  if (!unevaluable) {
++    feature = state.activeFeature;
++    if (feature === undefined || feature === null) {
++      return done(0); // no active feature -- nothing to enforce
+     }
+-    if (specText === undefined) {
++    if (typeof feature !== "object" || Array.isArray(feature) || typeof feature.id !== "string" || feature.id === "") {
+       unevaluable = {
+-        cause: `the spec ${specPath} of feature "${feature.id}" cannot be read (${e?.code ?? "read error"})`,
+-        repair: `create or restore ${specPath} with a "| Risk class | low, medium or high |" row in its ID card, or rebind the feature's continuity.authority.spec.path (or planPath) to where the spec now lives (a half-moved feature directory), then retry. Writes under specs/ and scratch/ are admitted meanwhile.`,
++        cause: `activeFeature in ${stateRel} is present but malformed (it must be an object with a non-empty string id)`,
++        repair: `restore a well-formed activeFeature in ${stateRel} through the pipeline-state writer, or close the feature (close-feature) if it is finished; a write to that one file is admitted while the tripwire cannot evaluate it, then retry.`,
++        selfRepairable: true,
+       };
+     }
+   }
++
++  // ---- risk class: the one EL-01 stage-0 criterion resolvable per-call (see header) --
+   if (!unevaluable) {
+-    const row = readRiskRow(specText);
+-    if (row.kind === "unrecognized") {
++    specPath = resolveSpecPath(state);
++    if (!specPath) {
+       unevaluable = {
+-        cause: `the Risk class row of ${specPath} says "${row.value.replace(/[^\x20-\x7e]/g, "?")}", which is not low, medium or high`,
+-        repair: `set the Risk class row of ${specPath} to low, medium or high (templates/spec.md; when in doubt: higher), then retry. Writes under specs/ are admitted.`,
++        cause: `the spec path of feature "${feature.id}" cannot be resolved (no continuity.authority.spec.path and no planPath with a directory)`,
++        repair: `give the feature a planPath whose directory holds a spec.md with a "| Risk class | low, medium or high |" row (for example specs/${feature.id}/prd.md beside specs/${feature.id}/spec.md), then retry. Writes under specs/ are admitted.`,
+       };
+-    } else {
+-      riskClass = row.kind;
+     }
+   }
+-}
++  if (!unevaluable) {
++    let specText;
++    try {
++      specText = readFileSync(resolve(projectDir, specPath), "utf8");
++    } catch (e) {
++      boundSpecUnreadable = true;
++      const siblingPath = e?.code === "ENOENT" ? planSiblingSpecPath(feature) : null;
++      if (siblingPath && siblingPath !== specPath) {
++        try {
++          specText = readFileSync(resolve(projectDir, siblingPath), "utf8");
++          specPath = siblingPath; // bound spec missing: the planPath-sibling spec decides the risk class
++        } catch { /* fall through to unevaluable */ }
++      }
++      if (specText === undefined) {
++        unevaluable = {
++          cause: `the spec ${specPath} of feature "${feature.id}" cannot be read (${e?.code ?? "read error"})`,
++          repair: `create or restore ${specPath} with a "| Risk class | low, medium or high |" row in its ID card, or rebind the feature's continuity.authority.spec.path (or planPath) to where the spec now lives (a half-moved feature directory), then retry. Writes under specs/ and scratch/ are admitted meanwhile.`,
++        };
++      }
++    }
++    if (!unevaluable) {
++      const row = readRiskRow(specText);
++      if (row.kind === "unrecognized") {
++        unevaluable = {
++          cause: `the Risk class row of ${specPath} says "${row.value.replace(/[^\x20-\x7e]/g, "?")}", which is not low, medium or high`,
++          repair: `set the Risk class row of ${specPath} to low, medium or high (templates/spec.md; when in doubt: higher), then retry. Writes under specs/ are admitted.`,
++        };
++      } else {
++        riskClass = row.kind;
++      }
++    }
++  }
+ 
+-if (!unevaluable && riskClass !== "high") {
+-  // Plain non-clone scratch/ orchestration files (briefings, request packets, scratch notes) are exempt when risk !== high.
+-  if (nestedGitRoot === null && normalizedPath.startsWith("scratch/")) process.exit(0);
+-  const footprint = measureStage0Footprint(evalDir, evalRelPath, parsedInput?.tool_name, parsedInput?.tool_input);
+-  if (footprint.files <= STAGE0_MAX_FILES && footprint.lines <= STAGE0_MAX_LINES) {
+-    process.exit(0); // Within ADR-0101 Stage-0 fast-path bounds (<= 3 non-exempt files and <= 60 changed lines)
++  if (!unevaluable && riskClass !== "high") {
++    // Plain non-clone scratch/ orchestration files (briefings, request packets, scratch notes) are exempt when risk !== high.
++    if (nestedGitRoot === null && normalizedPath.startsWith("scratch/")) return done(0);
++    const footprint = measureStage0Footprint(evalDir, evalRelPath, parsedInput?.tool_name, parsedInput?.tool_input);
++    if (footprint.files <= STAGE0_MAX_FILES && footprint.lines <= STAGE0_MAX_LINES) {
++      return done(0); // Within ADR-0101 Stage-0 fast-path bounds (<= 3 non-exempt files and <= 60 changed lines)
++    }
++    const openForStage0 = findOpenDispatchRecord(evalDir) || (evalDir !== projectDir ? findOpenDispatchRecord(projectDir) : null);
++    if (openForStage0) return done(0);
++    return emit(2, [
++      `BLOCKED (guard-el01-tripwire, plugin pipeline-core): GUARD-EL01-STAGE0-EXCEEDED: orchestrator-session write exceeds the EL-01 Stage-0 fast-path bounds (ADR-0101: at most ${STAGE0_MAX_FILES} non-exempt files and ${STAGE0_MAX_LINES} changed lines).`,
++      `Feature: "${feature.id}" (risk class: ${riskClass ?? "absent"}, spec: ${specPath})`,
++      `File: ${filePath}${nestedGitRoot ? ` (nested checkout: ${evalDir})` : ""}`,
++      `Measured Stage-0 footprint: ${footprint.files} non-exempt file(s) (${footprint.touched.slice(0, 5).join(", ")}), ${footprint.lines} changed line(s) (limits: <=${STAGE0_MAX_FILES} files, <=${STAGE0_MAX_LINES} lines).`,
++      `Sanctioned route: dispatch a Goldfish worker (templates/prompts/goldfish-task.md, EL-05 / EL-16) instead of editing multi-file or >60-line changes directly in Elephant.`,
++    ]);
+   }
+-  const openForStage0 = findOpenDispatchRecord(evalDir) || (evalDir !== projectDir ? findOpenDispatchRecord(projectDir) : null);
+-  if (openForStage0) process.exit(0);
+-  emit(2, [
+-    `BLOCKED (guard-el01-tripwire, plugin pipeline-core): GUARD-EL01-STAGE0-EXCEEDED: orchestrator-session write exceeds the EL-01 Stage-0 fast-path bounds (ADR-0101: at most ${STAGE0_MAX_FILES} non-exempt files and ${STAGE0_MAX_LINES} changed lines).`,
+-    `Feature: "${feature.id}" (risk class: ${riskClass ?? "absent"}, spec: ${specPath})`,
+-    `File: ${filePath}${nestedGitRoot ? ` (nested checkout: ${evalDir})` : ""}`,
+-    `Measured Stage-0 footprint: ${footprint.files} non-exempt file(s) (${footprint.touched.slice(0, 5).join(", ")}), ${footprint.lines} changed line(s) (limits: <=${STAGE0_MAX_FILES} files, <=${STAGE0_MAX_LINES} lines).`,
+-    `Sanctioned route: dispatch a Goldfish worker (templates/prompts/goldfish-task.md, EL-05 / EL-16) instead of editing multi-file or >60-line changes directly in Elephant.`,
+-  ]);
+-}
+ 
+-// The one write that must stay possible while the state file is unreadable is the repair of
+-// that file itself: refusing it would make the refusal unrepairable by the agent.
+-if (unevaluable?.selfRepairable && normalizedPath === normalize(posix.normalize(stateRel.replace(/\\/g, "/")))) {
+-  process.exit(0);
+-}
++  // The one write that must stay possible while the state file is unreadable is the repair of
++  // that file itself: refusing it would make the refusal unrepairable by the agent.
++  if (unevaluable?.selfRepairable && normalizedPath === normalize(posix.normalize(stateRel.replace(/\\/g, "/")))) {
++    return done(0);
++  }
++
++  // A scratch/ write is admitted ONLY while the bound spec is unreadable (half-moved feature
++  // directory): the rebind is staged there. A readable risk-high spec keeps the tripwire.
++  // normalizedPath is posix-normalized above, so scratch/../src/x cannot pass this prefix test.
++  if (boundSpecUnreadable && normalizedPath.startsWith("scratch/")) return done(0);
+ 
+-// A scratch/ write is admitted ONLY while the bound spec is unreadable (half-moved feature
+-// directory): the rebind is staged there. A readable risk-high spec keeps the tripwire.
+-// normalizedPath is posix-normalized above, so scratch/../src/x cannot pass this prefix test.
+-if (boundSpecUnreadable && normalizedPath.startsWith("scratch/")) process.exit(0);
+-
+-// ---- dispatch-record match: the PO-adopted, independently-checkable signal ---------
+-const openRecord = findOpenDispatchRecord(evalDir) || (evalDir !== projectDir ? findOpenDispatchRecord(projectDir) : null);
+-if (openRecord) process.exit(0);
+-
+-// ---- verdict ------------------------------------------------------------------------
+-const NO_RECORD_LINES = [
+-  `No active, matching, currently-open dispatch record (dispatch-record*.json, outcome ` +
+-    `"in-progress") was found anywhere under the project root -- this write cannot be tied to ` +
+-    `a dispatched Goldfish.`,
+-  `Sanctioned route: dispatch a Goldfish from templates/prompts/goldfish-task.md (EL-05); its ` +
+-    `opening act (GF-09-D) creates exactly the dispatch-record*.json this guard looks for.`,
+-];
+-if (unevaluable) {
+-  emit(2, [
++  // ---- dispatch-record match: the PO-adopted, independently-checkable signal ---------
++  const openRecord = findOpenDispatchRecord(evalDir) || (evalDir !== projectDir ? findOpenDispatchRecord(projectDir) : null);
++  if (openRecord) return done(0);
++
++  // ---- verdict ------------------------------------------------------------------------
++  const NO_RECORD_LINES = [
++    `No active, matching, currently-open dispatch record (dispatch-record*.json, outcome ` +
++      `"in-progress") was found anywhere under the project root -- this write cannot be tied to ` +
++      `a dispatched Goldfish.`,
++    `Sanctioned route: dispatch a Goldfish from templates/prompts/goldfish-task.md (EL-05); its ` +
++      `opening act (GF-09-D) creates exactly the dispatch-record*.json this guard looks for.`,
++  ];
++  if (unevaluable) {
++    return emit(2, [
++      `BLOCKED (guard-el01-tripwire, plugin pipeline-core): orchestrator-session write to a ` +
++        `source path while the EL-01 risk flag cannot be evaluated.`,
++      `Cause: ${unevaluable.cause}.`,
++      `File: ${filePath}`,
++      `Why: the tripwire fails closed (PO decision D86) when it cannot read the evidence it ` +
++        `enforces on; an unevaluable risk flag is treated as set, so the no-risk-flag ` +
++        `stage-0 exception (EL-01, roles/elephant.md) is unavailable until the evidence is readable.`,
++      `Repair: ${unevaluable.repair}`,
++      ...NO_RECORD_LINES,
++    ]);
++  }
++  return emit(2, [
+     `BLOCKED (guard-el01-tripwire, plugin pipeline-core): orchestrator-session write to a ` +
+-      `source path while the EL-01 risk flag cannot be evaluated.`,
+-    `Cause: ${unevaluable.cause}.`,
++      `source path while a risk-flagged feature is active.`,
++    `Feature: "${feature.id}" (risk class: ${riskClass}, spec: ${specPath})`,
+     `File: ${filePath}`,
+-    `Why: the tripwire fails closed (PO decision D86) when it cannot read the evidence it ` +
+-      `enforces on; an unevaluable risk flag is treated as set, so the no-risk-flag ` +
+-      `stage-0 exception (EL-01, roles/elephant.md) is unavailable until the evidence is readable.`,
+-    `Repair: ${unevaluable.repair}`,
++    `Why: EL-01 (roles/elephant.md) forbids the Elephant from writing production code outside ` +
++      `the narrow no-risk-flag stage-0 fast path; this feature's risk flag is set, so ` +
++      `that exception is categorically unavailable.`,
+     ...NO_RECORD_LINES,
+   ]);
+ }
+-emit(2, [
+-  `BLOCKED (guard-el01-tripwire, plugin pipeline-core): orchestrator-session write to a ` +
+-    `source path while a risk-flagged feature is active.`,
+-  `Feature: "${feature.id}" (risk class: ${riskClass}, spec: ${specPath})`,
+-  `File: ${filePath}`,
+-  `Why: EL-01 (roles/elephant.md) forbids the Elephant from writing production code outside ` +
+-    `the narrow no-risk-flag stage-0 fast path; this feature's risk flag is set, so ` +
+-    `that exception is categorically unavailable.`,
+-  ...NO_RECORD_LINES,
+-]);
++
++// ---- direct entry: the host starts this file as its own process (Codex and Antigravity too) -----------------------------
++if (isGovernanceHookEntry(import.meta.url)) {
++  let input;
++  try {
++    input = JSON.parse(readFileSync(0, "utf8"));
++  } catch {
++    process.exit(0); // fail-open: guard is a safety net, not a prison
++  }
++  const verdict = evaluatePreToolUse(input);
++  if (verdict.stdout !== "") process.stdout.write(verdict.stdout);
++  if (verdict.stderr !== "") process.stderr.write(verdict.stderr);
++  process.exit(verdict.exitCode);
++}
+diff --git a/plugins/pipeline-core/hooks/guard-onboarding-consent-lock.mjs b/plugins/pipeline-core/hooks/guard-onboarding-consent-lock.mjs
+index 032db9d7ecda25700af4aa85119242beaa799f30..a282769e267f7171f3a86dc44833ed5b6abecd5b 100644
+--- a/plugins/pipeline-core/hooks/guard-onboarding-consent-lock.mjs
++++ b/plugins/pipeline-core/hooks/guard-onboarding-consent-lock.mjs
+@@ -74,33 +74,43 @@ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.m
+ if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
+ 
+ 
+-// ---- read tool input (fail-open) --------------------------------------------------
+-let filePath = "";
+-let toolName = "";
+-try {
+-  const input = JSON.parse(readFileSync(0, "utf8"));
+-  toolName = String(input?.tool_name ?? "");
+-  filePath = writeTargetPath(input?.tool_input, toolName);
+-} catch {
+-  process.exit(0); // fail-open: a guard that cannot read its input has no opinion
+-}
+-if (!filePath) process.exit(0);
++/**
++ * The rule body (ADR-0127 Decision 2: exit-shim extraction, no rule edit). Never exits the process and never reads fd 0: the
++ * PreToolUse dispatcher calls it in-process, the direct entry below calls it with the parsed stdin. `input` is the parsed payload
++ * (null when unparseable, which no tool target can be read from: fail-open). `ctx` = `{ env, cwd }`, defaulting to the process's own.
++ * @returns {{ exitCode: 0|2, stdout: string, stderr: string }}
++ */
++export function evaluatePreToolUse(input, ctx = {}) {
++  const env = ctx.env ?? process.env;
++  const cwd = ctx.cwd ?? process.cwd();
++  let stderr = "";
++  const done = (exitCode) => ({ exitCode, stdout: "", stderr });
+ 
+-// ---- root resolution (same convention as guard-testpath.mjs) ----------------------
+-const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
++  // ---- read tool input (fail-open) --------------------------------------------------
++  let filePath = "";
++  let toolName = "";
++  try {
++    toolName = String(input?.tool_name ?? "");
++    filePath = writeTargetPath(input?.tool_input, toolName);
++  } catch {
++    return done(0); // fail-open: a guard that cannot read its input has no opinion
++  }
++  if (!filePath) return done(0);
+ 
+-// ---- verdict ------------------------------------------------------------------------
+-let marker;
+-try {
+-  marker = readConsentMarker({ rootDir: projectDir });
+-} catch {
+-  process.exit(0); // an unobservable marker location is not this hook's business
+-}
++  // ---- root resolution (same convention as guard-testpath.mjs) ----------------------
++  const projectDir = env.CLAUDE_PROJECT_DIR || cwd;
+ 
+-if (marker.status !== "consent-given-onboarding-incomplete") process.exit(0);
++  // ---- verdict ------------------------------------------------------------------------
++  let marker;
++  try {
++    marker = readConsentMarker({ rootDir: projectDir });
++  } catch {
++    return done(0); // an unobservable marker location is not this hook's business
++  }
+ 
+-process.stderr.write(
+-  [
++  if (marker.status !== "consent-given-onboarding-incomplete") return done(0);
++
++  stderr += [
+     "BLOCKED (guard-onboarding-consent-lock, plugin pipeline-core): CONSENT-GIVEN-ONBOARDING-INCOMPLETE",
+     "Agent Pipeline consent was given for this repository but onboarding has not yet",
+     "completed. Write/Edit is refused until project-onboarding-v3.mjs reaches a genuine",
+@@ -109,6 +119,20 @@ process.stderr.write(
+     '  node "<pluginRoot>/scripts/onboarding-consent.mjs" override-clear --root "<repoRoot>" --reason "<reason>"',
+     `Marker file: ${projectDir}/.agent-pipeline/onboarding-consent.json`,
+     "",
+-  ].join("\n"),
+-);
+-process.exit(2);
++  ].join("\n");
++  return done(2);
++}
++
++// ---- direct entry: the host starts this file as its own process (Codex and Antigravity too) -----------------------------
++if (isGovernanceHookEntry(import.meta.url)) {
++  let input;
++  try {
++    input = JSON.parse(readFileSync(0, "utf8"));
++  } catch {
++    process.exit(0); // fail-open: a guard that cannot read its input has no opinion
++  }
++  const verdict = evaluatePreToolUse(input);
++  if (verdict.stdout !== "") process.stdout.write(verdict.stdout);
++  if (verdict.stderr !== "") process.stderr.write(verdict.stderr);
++  process.exit(verdict.exitCode);
++}
+diff --git a/plugins/pipeline-core/hooks/guard-testpath.mjs b/plugins/pipeline-core/hooks/guard-testpath.mjs
+index c8aaab9673224cc89cc8c2c7a7b0ab8dd7f58e0e..49b4be178833274f8d4b11e8b8db863851267852 100644
+--- a/plugins/pipeline-core/hooks/guard-testpath.mjs
++++ b/plugins/pipeline-core/hooks/guard-testpath.mjs
+@@ -143,262 +143,291 @@ if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir:
+ 
+ const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+ 
+-// ---- read tool input (fail-open) --------------------------------------------------
+-let filePath = "";
+-let toolName = "";
+-let toolInput = {};
+-try {
+-  const input = JSON.parse(readFileSync(0, "utf8"));
+-  filePath = writeTargetPath(input?.tool_input, String(input?.tool_name ?? ""));
+-  toolName = String(input?.tool_name ?? "");
+-  toolInput = input?.tool_input ?? {};
+-} catch {
+-  process.exit(0); // fail-open: guard is a safety net, not a prison
+-}
+-if (!filePath) process.exit(0);
+-
+-// ---- per-project config (config instead of fork) ----------------------------------
+-// The parsing itself now lives in lib/protected-test-paths.mjs so this write lane and the
+-// Bash/PowerShell shell lane in guard-lifecycle-ready.mjs cannot drift apart about which
+-// paths are protected — the same "one definition of what these paths are" arrangement
+-// guard-gate-strength.mjs already has with GATE_STRENGTH_PATHS. Semantics are unchanged.
+-const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+-const { rules: PROTECTED_PATHS, warnings, configPath } = loadProtectedTestPathRules({ rootDir: projectDir });
+-
+-// ---- verdict -------------------------------------------------------------------------
+-function emit(code, lines) {
+-  process.stderr.write(lines.filter(Boolean).join("\n") + "\n");
+-  process.exit(code);
+-}
+-
+ /**
+- * The audited escape hatch (PO decision, 2026-08-06).
+- *
+- * This guard previously had NO override of any kind. That was deliberate, but it left the
+- * repository with an authorization it could not exercise: a "briefed test-change task" is
+- * a real, sanctioned reason to touch these files, and the only route was the PO editing
+- * the guard config outside the session — which GS-4 refuses to the agent, so every such
+- * change cost a human round trip with no record of why.
+- *
+- * It reuses the existing v2 `human-guard-override` protocol rather than inventing a
+- * second mechanism: attended, bound to this exact tool call, single-use, carrying the
+- * human's stated reason, and appended to the audit chain. Be precise about what that is
+- * worth — it is attribution and an audit trail, NOT proof. The same distinction ADR-0056
+- * draws between a signature and a chat approval applies here.
+- *
+- * Fail-closed everywhere: an override that cannot be read, validated or consumed leaves
+- * the refusal exactly as it was.
++ * The rule body (ADR-0127 Decision 2: exit-shim extraction, no rule edit). Never exits the process and never reads fd 0: the
++ * PreToolUse dispatcher calls it in-process, the direct entry below calls it with the parsed stdin. `input` is the parsed payload
++ * (null when unparseable, which no tool target can be read from: fail-open). `ctx` = `{ env, cwd }`, defaulting to the process's own.
++ * What the body printed on stdout and stderr is returned instead of written, in the order it was produced.
++ * @returns {{ exitCode: 0|1|2, stdout: string, stderr: string }}
+  */
+-const matched = protectedTestPathRuleFor(PROTECTED_PATHS, filePath, {
+-  rootDir: projectDir,
+-  // Include the executing hook even when its helper is loaded from another
+-  // public source root. An active plugin under scratch remains protected.
+-  liveRoots: [...scratchLivePluginRoots(), PLUGIN_ROOT],
+-});
+-if (matched) {
+-  const denials = [{ guard: "guard-testpath.mjs", reason: `${matched.id}: ${matched.reason}` }];
+-
+-  // GMW (ADR-0058): a valid, unexpired, correctly-scoped window is a real proof
+-  // regardless of push-approval mode -- unlike the chat-mode HGO branch below, this
+-  // check does not depend on `gates.push_approval`. It is a pure addition alongside
+-  // the existing overrideAdmitted/HGO logic, checked first and falling through
+-  // unchanged when the rule is not covered.
+-  let gmwKernelPath = true;
+-  try { gmwKernelPath = isNeverLiftableKernelPath(filePath, { rootDir: projectDir, livePluginRoot: PLUGIN_ROOT }); } catch { gmwKernelPath = true; }
+-  if (!gmwKernelPath) {
+-    try {
+-      const { covered, window } = windowCoversRule({ rootDir: projectDir, ruleId: matched.id });
+-      if (covered) {
+-        process.stderr.write(
+-          `[pipeline-guard-maintenance-window] ${matched.id} lifted: expires ${new Date(window.expiresAtMs).toISOString()}, reason: ${window.reason}\n`,
+-        );
+-        process.exit(0);
+-      }
+-    } catch { /* an unusable window is not a lift; the refusal below still stands */ }
+-  }
+-
+-  // Briefed test-change authorization check (WP-B2-1):
+-  const briefingDigest = process.env.PIPELINE_BRIEFING_DIGEST
+-    || process.env.BRIEFING_DIGEST
+-    || toolInput?.briefingDigest
+-    || toolInput?.briefing_digest
+-    || null;
++export function evaluatePreToolUse(input, ctx = {}) {
++  const env = ctx.env ?? process.env;
++  const cwd = ctx.cwd ?? process.cwd();
++  let stdout = "";
++  let stderr = "";
++  const errOut = (text) => { stderr += text; };
++  const done = (exitCode) => ({ exitCode, stdout, stderr });
+ 
++  // ---- read tool input (fail-open) --------------------------------------------------
++  let filePath = "";
++  let toolName = "";
++  let toolInput = {};
+   try {
+-    const briefed = checkBriefedTestChangeAdmitted({
+-      rootDir: projectDir,
+-      targetPath: filePath,
+-      briefingDigest,
+-    });
+-    if (briefed.admitted) {
+-      process.stderr.write(
+-        `[pipeline-briefed-test-authorization] admitted exact target ${filePath} (briefing=${briefed.authorization?.briefingDigest ?? "active"}).\n`,
+-      );
+-      process.exit(0);
+-    }
++    filePath = writeTargetPath(input?.tool_input, String(input?.tool_name ?? ""));
++    toolName = String(input?.tool_name ?? "");
++    toolInput = input?.tool_input ?? {};
+   } catch {
+-    /* fail open to normal refusal evaluation */
++    return done(0); // fail-open: guard is a safety net, not a prison
+   }
++  if (!filePath) return done(0);
+ 
+-  // Which clearances count is one setting, and it is not this guard's to decide
+-  // (ADR-0056). Reading it still matters -- the message below and the CLI continuation
+-  // it prints must name the CURRENTLY CONFIGURED mode's actual next step -- but it no
+-  // longer gates WHETHER an attempt to consume happens at all (ADR-0059 Decision 3):
+-  // consuming only ever succeeds against a genuinely armed, matching capability, and in
+-  // `signature` mode that capability can now only have been armed by a verified external
+-  // Ed25519 signature (`authorizeHumanGuardOverrideBySignature()`) -- the in-session
+-  // `activate: true` path stays refused for that mode by `authorizeHumanGuardOverride()`
+-  // itself (defense in depth, ADR-0059 Decision 1). So attempting to consume unconditionally
+-  // is harmless: it can never admit an edit an agent armed by itself.
+-  //
+-  // The setting lives in pipeline.user.yaml. An earlier version of this comment claimed
+-  // GS-1 refuses that file "through both the write lane and the shell lane", and that the
+-  // agent therefore could not reach `chat` by writing it. The second half was false, and
+-  // the T2 Critic found it: the shell lane matches the literal filename in the command
+-  // text, so a name assembled at runtime walks past it — and no string matching closes
+-  // that, since an interpreter fed inline code is opaque to a guard reading a command line.
+-  //
+-  // What makes this a gate is therefore NOT the shell lane. It is that readPushApprovalMode
+-  // ignores a working-tree copy that differs from the blob committed at that file's own
+-  // path, and returns the strongest mode instead. So an in-session WRITE cannot weaken this
+-  // gate -- but a write followed by a COMMIT can, and saying "can only strengthen, never
+-  // weaken" without that qualifier is the same overselling that produced C1 in this exact
+-  // spot. What the commit costs an agent is invisibility, not capability. Full reasoning on
+-  // committedUnchanged in critical-human-proof-policy.
+-  let approval = { mode: "signature", scope: "default", source: "default" };
+-  try { approval = readHumanApprovalMode(projectDir, { legacyKind: "push" }) ?? approval; } catch { /* fail closed */ }
+-  const approvalMode = approval.mode;
+-  const globalChat = approvalMode === "chat" && approval.scope === "global" && approval.source === USER_SOURCE_PATH;
++  // ---- per-project config (config instead of fork) ----------------------------------
++  // The parsing itself now lives in lib/protected-test-paths.mjs so this write lane and the
++  // Bash/PowerShell shell lane in guard-lifecycle-ready.mjs cannot drift apart about which
++  // paths are protected — the same "one definition of what these paths are" arrangement
++  // guard-gate-strength.mjs already has with GATE_STRENGTH_PATHS. Semantics are unchanged.
++  const projectDir = env.CLAUDE_PROJECT_DIR || cwd;
++  const { rules: PROTECTED_PATHS, warnings, configPath } = loadProtectedTestPathRules({ rootDir: projectDir });
+ 
+-  let consumed = { status: "absent" };
+-  try {
+-    consumed = consumeHumanGuardOverride({ rootDir: projectDir, pluginRoot: PLUGIN_ROOT, toolName, toolInput, denials });
+-  } catch (error) {
+-    // An unusable capability is not an authorization -- the refusal below still stands --
+-    // but the prior silent swallow here made a real internal exception indistinguishable
+-    // from "never attempted", which cost two live PO ceremonies their diagnosis. Surface it.
+-    process.stderr.write(`[pipeline-human-override] guard-testpath consumeHumanGuardOverride threw: ${error?.message ?? error}\n`);
+-    consumed = { status: "absent" };
+-  }
+-  if (consumed.status === "consumed") {
+-    process.stderr.write(
+-      `[pipeline-human-override] guard-testpath ${matched.id}: exact one-time capability consumed; plan=${consumed.planSha256}.\n`,
+-    );
+-    process.exit(0);
++  // ---- verdict -------------------------------------------------------------------------
++  function emit(code, lines) {
++    errOut(lines.filter(Boolean).join("\n") + "\n");
++    return done(code);
+   }
+ 
+-  // Offering the route is a convenience, never a gate: if the request cannot be recorded
+-  // the refusal still stands, it just carries no copyable next step. Attempted unconditionally
+-  // now (Decision 3) -- both `chat` and `signature` mode have a real, working next step
+-  // (Decision 4), so there is no mode left to withhold it from.
+-  //
+-  // "No copyable next step" is not the same as saying nothing, and this guard used to
+-  // conflate them. The case that made it visible is this repository's own: a TP-7 write to
+-  // a `plugins/pipeline-core/**` path is classified as Pipeline-author repair, which needs
+-  // an explicit author source root and therefore never reaches `planned` -- so the refusal
+-  // printed no route AND no hint that one had been attempted, exactly like a rule that has
+-  // no override at all. Both no-route outcomes now render a bounded typed reason instead
+-  // (humanGuardRouteUnavailableReason(); see its header for the disclosure bound).
+-  let overrideGuidance = "";
+-  // C68 D2 (A11): a denial that declares no override is not followed by an override footer.
+-  if ((consumed.status === "absent" || consumed.status === "replan") && !denialsDeclareNoOverride(denials)) {
++  /**
++   * The audited escape hatch (PO decision, 2026-08-06).
++   *
++   * This guard previously had NO override of any kind. That was deliberate, but it left the
++   * repository with an authorization it could not exercise: a "briefed test-change task" is
++   * a real, sanctioned reason to touch these files, and the only route was the PO editing
++   * the guard config outside the session — which GS-4 refuses to the agent, so every such
++   * change cost a human round trip with no record of why.
++   *
++   * It reuses the existing v2 `human-guard-override` protocol rather than inventing a
++   * second mechanism: attended, bound to this exact tool call, single-use, carrying the
++   * human's stated reason, and appended to the audit chain. Be precise about what that is
++   * worth — it is attribution and an audit trail, NOT proof. The same distinction ADR-0056
++   * draws between a signature and a chat approval applies here.
++   *
++   * Fail-closed everywhere: an override that cannot be read, validated or consumed leaves
++   * the refusal exactly as it was.
++   */
++  const matched = protectedTestPathRuleFor(PROTECTED_PATHS, filePath, {
++    rootDir: projectDir,
++    // Include the executing hook even when its helper is loaded from another
++    // public source root. An active plugin under scratch remains protected.
++    liveRoots: [...scratchLivePluginRoots(), PLUGIN_ROOT],
++  });
++  if (matched) {
++    const denials = [{ guard: "guard-testpath.mjs", reason: `${matched.id}: ${matched.reason}` }];
++
++    // GMW (ADR-0058): a valid, unexpired, correctly-scoped window is a real proof
++    // regardless of push-approval mode -- unlike the chat-mode HGO branch below, this
++    // check does not depend on `gates.push_approval`. It is a pure addition alongside
++    // the existing overrideAdmitted/HGO logic, checked first and falling through
++    // unchanged when the rule is not covered.
++    let gmwKernelPath = true;
++    try { gmwKernelPath = isNeverLiftableKernelPath(filePath, { rootDir: projectDir, livePluginRoot: PLUGIN_ROOT }); } catch { gmwKernelPath = true; }
++    if (!gmwKernelPath) {
++      try {
++        const { covered, window } = windowCoversRule({ rootDir: projectDir, ruleId: matched.id });
++        if (covered) {
++          errOut(
++            `[pipeline-guard-maintenance-window] ${matched.id} lifted: expires ${new Date(window.expiresAtMs).toISOString()}, reason: ${window.reason}\n`,
++          );
++          return done(0);
++        }
++      } catch { /* an unusable window is not a lift; the refusal below still stands */ }
++    }
++
++    // Briefed test-change authorization check (WP-B2-1):
++    const briefingDigest = env.PIPELINE_BRIEFING_DIGEST
++      || env.BRIEFING_DIGEST
++      || toolInput?.briefingDigest
++      || toolInput?.briefing_digest
++      || null;
++
+     try {
+-      const planned = recordHumanGuardDenial({ rootDir: projectDir, pluginRoot: PLUGIN_ROOT, toolName, toolInput, denials });
+-      if (planned.status === "planned") {
+-        const script = join(PLUGIN_ROOT, "scripts", "guard-human-override.mjs");
+-        // NVA-W12-COPYSAFE: every ceremony command line built through the shared
+-        // renderer instead of a hand-assembled `${JSON.stringify(...)}` template.
+-        // A human fill-in slot like "<plan-sha256>" passes through placeholder()
+-        // verbatim -- never shellWord()-quoted like a literal value, which is
+-        // what the backlog item's mode targets. script/projectDir are ALSO
+-        // passed through placeholder() here, but pre-rendered with
+-        // JSON.stringify() -- the exact quoting this denial already used before
+-        // this change (pinned by this file's sibling guard-lifecycle-ready.mjs
+-        // test suite's own exact-text assertions) -- rather than shellWord()'s
+-        // conditional quoting, which would drop the surrounding quotes for an
+-        // already-safe path and change this denial's exact text for no reason
+-        // the backlog item asked for. request-sha256 is the one real value that
+-        // goes through ordinary shellWord() quoting.
+-        const ceremonyCommand = (label, subcommand, ...extraArgv) =>
+-          renderHumanCopySafeCommand({
+-            label,
+-            executable: process.execPath,
+-            argv: [
+-              placeholder(JSON.stringify(script)), subcommand, "--repo", placeholder(JSON.stringify(projectDir)),
+-              "--request-sha256", planned.requestSha256, ...extraArgv,
+-            ],
+-          });
+-        const planCommand = ceremonyCommand("plan", "plan");
+-        const prepareAuthorizationChat = ceremonyCommand(
+-          "prepare-authorization", "prepare-authorization", "--plan-sha256", placeholder("<plan-sha256-from-plan>"), "--reason", placeholder('"<human-reason>"'),
+-        );
+-        const authorizeChat = ceremonyCommand(
+-          "authorize", "authorize", "--plan-sha256", placeholder("<plan-sha256>"), "--selection-sha256", placeholder("<selection-sha256>"),
+-          "--reason", placeholder('"<human-reason>"'), "--reason-sha256", placeholder("<reason-sha256>"), "--activate",
++      const briefed = checkBriefedTestChangeAdmitted({
++        rootDir: projectDir,
++        targetPath: filePath,
++        briefingDigest,
++      });
++      if (briefed.admitted) {
++        errOut(
++          `[pipeline-briefed-test-authorization] admitted exact target ${filePath} (briefing=${briefed.authorization?.briefingDigest ?? "active"}).\n`,
+         );
+-        // Slice A2 (PO decision 2026-10-27): signature mode prints the one agent command.
+-        const prepareForSignature = ceremonyCommand("prepare-for-signature", "prepare-for-signature");
+-        // ADR-0059 Decision 4: name the exact next command for the CURRENTLY CONFIGURED
+-        // mode, not just the mode-common `plan` step -- mirrors the continuation
+-        // codex-pretool-guard.mjs's own adapter prints, adapted to this guard's shorter
+-        // "for this exact edit" message shape.
+-        const continuation = approvalMode === "chat"
+-          ? [
+-            globalChat
+-              ? "Then (the committed global human approval is chat-attributed-unattested; no terminal ceremony, key, or proof is required):"
+-              : "Then (the human confirms in-session; this is attribution, not proof):",
+-            prepareAuthorizationChat.text,
+-            authorizeChat.text,
+-          ].join("\n")
+-          : [
+-            `Then, in this session, the agent runs prepare-for-signature (it needs no external key, ADR-0059 Decision 1); ` +
+-              `the person then receives exactly one sign-intent command, and the agent imports the proof ` +
+-              `with authorize-by-signature by the full path that command writes:`,
+-            prepareForSignature.text,
+-          ].join("\n");
+-        overrideGuidance = [
+-          "",
+-          "Human override available for this exact edit (one use; audited; the human confirms):",
+-          `Request binding (not a command): --request-sha256 ${planned.requestSha256}`,
+-          planCommand.text,
+-          continuation,
+-        ].join("\n");
+-      } else {
+-        overrideGuidance = ["", humanGuardRouteUnavailableReason("edit", { planned })].join("\n");
++        return done(0);
+       }
++    } catch {
++      /* fail open to normal refusal evaluation */
++    }
++
++    // Which clearances count is one setting, and it is not this guard's to decide
++    // (ADR-0056). Reading it still matters -- the message below and the CLI continuation
++    // it prints must name the CURRENTLY CONFIGURED mode's actual next step -- but it no
++    // longer gates WHETHER an attempt to consume happens at all (ADR-0059 Decision 3):
++    // consuming only ever succeeds against a genuinely armed, matching capability, and in
++    // `signature` mode that capability can now only have been armed by a verified external
++    // Ed25519 signature (`authorizeHumanGuardOverrideBySignature()`) -- the in-session
++    // `activate: true` path stays refused for that mode by `authorizeHumanGuardOverride()`
++    // itself (defense in depth, ADR-0059 Decision 1). So attempting to consume unconditionally
++    // is harmless: it can never admit an edit an agent armed by itself.
++    //
++    // The setting lives in pipeline.user.yaml. An earlier version of this comment claimed
++    // GS-1 refuses that file "through both the write lane and the shell lane", and that the
++    // agent therefore could not reach `chat` by writing it. The second half was false, and
++    // the T2 Critic found it: the shell lane matches the literal filename in the command
++    // text, so a name assembled at runtime walks past it — and no string matching closes
++    // that, since an interpreter fed inline code is opaque to a guard reading a command line.
++    //
++    // What makes this a gate is therefore NOT the shell lane. It is that readPushApprovalMode
++    // ignores a working-tree copy that differs from the blob committed at that file's own
++    // path, and returns the strongest mode instead. So an in-session WRITE cannot weaken this
++    // gate -- but a write followed by a COMMIT can, and saying "can only strengthen, never
++    // weaken" without that qualifier is the same overselling that produced C1 in this exact
++    // spot. What the commit costs an agent is invisibility, not capability. Full reasoning on
++    // committedUnchanged in critical-human-proof-policy.
++    let approval = { mode: "signature", scope: "default", source: "default" };
++    try { approval = readHumanApprovalMode(projectDir, { legacyKind: "push" }) ?? approval; } catch { /* fail closed */ }
++    const approvalMode = approval.mode;
++    const globalChat = approvalMode === "chat" && approval.scope === "global" && approval.source === USER_SOURCE_PATH;
++
++    let consumed = { status: "absent" };
++    try {
++      consumed = consumeHumanGuardOverride({ rootDir: projectDir, pluginRoot: PLUGIN_ROOT, toolName, toolInput, denials });
+     } catch (error) {
+-      overrideGuidance = ["", humanGuardRouteUnavailableReason("edit", { error })].join("\n");
++      // An unusable capability is not an authorization -- the refusal below still stands --
++      // but the prior silent swallow here made a real internal exception indistinguishable
++      // from "never attempted", which cost two live PO ceremonies their diagnosis. Surface it.
++      errOut(`[pipeline-human-override] guard-testpath consumeHumanGuardOverride threw: ${error?.message ?? error}\n`);
++      consumed = { status: "absent" };
++    }
++    if (consumed.status === "consumed") {
++      errOut(
++        `[pipeline-human-override] guard-testpath ${matched.id}: exact one-time capability consumed; plan=${consumed.planSha256}.\n`,
++      );
++      return done(0);
++    }
++
++    // Offering the route is a convenience, never a gate: if the request cannot be recorded
++    // the refusal still stands, it just carries no copyable next step. Attempted unconditionally
++    // now (Decision 3) -- both `chat` and `signature` mode have a real, working next step
++    // (Decision 4), so there is no mode left to withhold it from.
++    //
++    // "No copyable next step" is not the same as saying nothing, and this guard used to
++    // conflate them. The case that made it visible is this repository's own: a TP-7 write to
++    // a `plugins/pipeline-core/**` path is classified as Pipeline-author repair, which needs
++    // an explicit author source root and therefore never reaches `planned` -- so the refusal
++    // printed no route AND no hint that one had been attempted, exactly like a rule that has
++    // no override at all. Both no-route outcomes now render a bounded typed reason instead
++    // (humanGuardRouteUnavailableReason(); see its header for the disclosure bound).
++    let overrideGuidance = "";
++    // C68 D2 (A11): a denial that declares no override is not followed by an override footer.
++    if ((consumed.status === "absent" || consumed.status === "replan") && !denialsDeclareNoOverride(denials)) {
++      try {
++        const planned = recordHumanGuardDenial({ rootDir: projectDir, pluginRoot: PLUGIN_ROOT, toolName, toolInput, denials });
++        if (planned.status === "planned") {
++          const script = join(PLUGIN_ROOT, "scripts", "guard-human-override.mjs");
++          // NVA-W12-COPYSAFE: every ceremony command line built through the shared
++          // renderer instead of a hand-assembled `${JSON.stringify(...)}` template.
++          // A human fill-in slot like "<plan-sha256>" passes through placeholder()
++          // verbatim -- never shellWord()-quoted like a literal value, which is
++          // what the backlog item's mode targets. script/projectDir are ALSO
++          // passed through placeholder() here, but pre-rendered with
++          // JSON.stringify() -- the exact quoting this denial already used before
++          // this change (pinned by this file's sibling guard-lifecycle-ready.mjs
++          // test suite's own exact-text assertions) -- rather than shellWord()'s
++          // conditional quoting, which would drop the surrounding quotes for an
++          // already-safe path and change this denial's exact text for no reason
++          // the backlog item asked for. request-sha256 is the one real value that
++          // goes through ordinary shellWord() quoting.
++          const ceremonyCommand = (label, subcommand, ...extraArgv) =>
++            renderHumanCopySafeCommand({
++              label,
++              executable: process.execPath,
++              argv: [
++                placeholder(JSON.stringify(script)), subcommand, "--repo", placeholder(JSON.stringify(projectDir)),
++                "--request-sha256", planned.requestSha256, ...extraArgv,
++              ],
++            });
++          const planCommand = ceremonyCommand("plan", "plan");
++          const prepareAuthorizationChat = ceremonyCommand(
++            "prepare-authorization", "prepare-authorization", "--plan-sha256", placeholder("<plan-sha256-from-plan>"), "--reason", placeholder('"<human-reason>"'),
++          );
++          const authorizeChat = ceremonyCommand(
++            "authorize", "authorize", "--plan-sha256", placeholder("<plan-sha256>"), "--selection-sha256", placeholder("<selection-sha256>"),
++            "--reason", placeholder('"<human-reason>"'), "--reason-sha256", placeholder("<reason-sha256>"), "--activate",
++          );
++          // Slice A2 (PO decision 2026-10-27): signature mode prints the one agent command.
++          const prepareForSignature = ceremonyCommand("prepare-for-signature", "prepare-for-signature");
++          // ADR-0059 Decision 4: name the exact next command for the CURRENTLY CONFIGURED
++          // mode, not just the mode-common `plan` step -- mirrors the continuation
++          // codex-pretool-guard.mjs's own adapter prints, adapted to this guard's shorter
++          // "for this exact edit" message shape.
++          const continuation = approvalMode === "chat"
++            ? [
++              globalChat
++                ? "Then (the committed global human approval is chat-attributed-unattested; no terminal ceremony, key, or proof is required):"
++                : "Then (the human confirms in-session; this is attribution, not proof):",
++              prepareAuthorizationChat.text,
++              authorizeChat.text,
++            ].join("\n")
++            : [
++              `Then, in this session, the agent runs prepare-for-signature (it needs no external key, ADR-0059 Decision 1); ` +
++                `the person then receives exactly one sign-intent command, and the agent imports the proof ` +
++                `with authorize-by-signature by the full path that command writes:`,
++              prepareForSignature.text,
++            ].join("\n");
++          overrideGuidance = [
++            "",
++            "Human override available for this exact edit (one use; audited; the human confirms):",
++            `Request binding (not a command): --request-sha256 ${planned.requestSha256}`,
++            planCommand.text,
++            continuation,
++          ].join("\n");
++        } else {
++          overrideGuidance = ["", humanGuardRouteUnavailableReason("edit", { planned })].join("\n");
++        }
++      } catch (error) {
++        overrideGuidance = ["", humanGuardRouteUnavailableReason("edit", { error })].join("\n");
++      }
+     }
++
++    const isBriefedEligible = isBriefedTestChangeEligible(filePath, { rootDir: projectDir, livePluginRoot: PLUGIN_ROOT });
++    const briefedRouteGuidance = isBriefedEligible
++      ? "Briefed test-change route: route-available-via-briefed-authorization (target is an eligible test file; a PO may grant authorization binding { targetPath, briefingDigest, expiry } before dispatch)."
++      : "Briefed test-change route: no-route-for-this-target (target is not an eligible test file for briefed test-change authorization).";
++
++    return emit(2, [
++      `BLOCKED (guard-testpath, plugin pipeline-core): ${matched.reason}`,
++      `Rule ID: ${matched.id}`,
++      `File: ${filePath}`,
++      `Why: an implementing Goldfish MUST NOT modify, weaken, skip or delete the tests/checks ` +
++        `that gate its own implementation (QG-04 / roles/goldfish.md GF-04). A genuine test ` +
++        `change is its own, explicitly briefed task.`,
++      briefedRouteGuidance,
++      approvalMode === "chat"
++        ? (globalChat
++          ? "Clearance: committed gates.human_approval is \"chat\", so this exact edit is chat-attributed-unattested without a terminal ceremony, key, or proof — see below."
++          : `Clearance: gates.push_approval is "chat", so an in-session audited override is ` +
++            `admitted for this exact edit — see below. It is attribution, not proof.`)
++        : `Clearance: gates.push_approval is "${approvalMode}", so the in-session activation ` +
++          `step is refused — a ready session could otherwise clear its own gate. A signed ` +
++          `override is admitted instead: presence of a valid, correctly-bound external ` +
++          `Ed25519 signature IS the authorization — see below for the exact next command.`,
++      overrideGuidance,
++    ]);
+   }
+ 
+-  const isBriefedEligible = isBriefedTestChangeEligible(filePath, { rootDir: projectDir, livePluginRoot: PLUGIN_ROOT });
+-  const briefedRouteGuidance = isBriefedEligible
+-    ? "Briefed test-change route: route-available-via-briefed-authorization (target is an eligible test file; a PO may grant authorization binding { targetPath, briefingDigest, expiry } before dispatch)."
+-    : "Briefed test-change route: no-route-for-this-target (target is not an eligible test file for briefed test-change authorization).";
++  if (warnings.length > 0) {
++    return emit(1, [`[guard-testpath] WARN in ${configPath}: ${warnings.join("; ")}`, `Fail-open: nothing blocked; fix the guard-config.`]);
++  }
+ 
+-  emit(2, [
+-    `BLOCKED (guard-testpath, plugin pipeline-core): ${matched.reason}`,
+-    `Rule ID: ${matched.id}`,
+-    `File: ${filePath}`,
+-    `Why: an implementing Goldfish MUST NOT modify, weaken, skip or delete the tests/checks ` +
+-      `that gate its own implementation (QG-04 / roles/goldfish.md GF-04). A genuine test ` +
+-      `change is its own, explicitly briefed task.`,
+-    briefedRouteGuidance,
+-    approvalMode === "chat"
+-      ? (globalChat
+-        ? "Clearance: committed gates.human_approval is \"chat\", so this exact edit is chat-attributed-unattested without a terminal ceremony, key, or proof — see below."
+-        : `Clearance: gates.push_approval is "chat", so an in-session audited override is ` +
+-          `admitted for this exact edit — see below. It is attribution, not proof.`)
+-      : `Clearance: gates.push_approval is "${approvalMode}", so the in-session activation ` +
+-        `step is refused — a ready session could otherwise clear its own gate. A signed ` +
+-        `override is admitted instead: presence of a valid, correctly-bound external ` +
+-        `Ed25519 signature IS the authorization — see below for the exact next command.`,
+-    overrideGuidance,
+-  ]);
++  return done(0);
+ }
+ 
+-if (warnings.length > 0) {
+-  emit(1, [`[guard-testpath] WARN in ${configPath}: ${warnings.join("; ")}`, `Fail-open: nothing blocked; fix the guard-config.`]);
++// ---- direct entry: the host starts this file as its own process (Codex and Antigravity too) -----------------------------
++if (isGovernanceHookEntry(import.meta.url)) {
++  let input;
++  try {
++    input = JSON.parse(readFileSync(0, "utf8"));
++  } catch {
++    process.exit(0); // fail-open: guard is a safety net, not a prison
++  }
++  const verdict = evaluatePreToolUse(input);
++  if (verdict.stdout !== "") process.stdout.write(verdict.stdout);
++  if (verdict.stderr !== "") process.stderr.write(verdict.stderr);
++  process.exit(verdict.exitCode);
+ }
+-
+-process.exit(0);
+diff --git a/plugins/pipeline-core/hooks/pretool-dispatch.mjs b/plugins/pipeline-core/hooks/pretool-dispatch.mjs
+index 46df72034e175c0945900848fba2b8e0da7ed33c..e8cb3b909738521fba51f2b3ec62f73c772c2db7 100644
+--- a/plugins/pipeline-core/hooks/pretool-dispatch.mjs
++++ b/plugins/pipeline-core/hooks/pretool-dispatch.mjs
+@@ -25,13 +25,14 @@
+  *      that spawn children keep their own `spawnSync` timeouts.
+  * Exit semantics are the host's: 0 allow, 2 block (stderr to the agent), 1 allow with a warning (stderr to the user).
+  *
+- * The in-process evaluators are reached by static import in the table (a dynamic `import()` in a kernel file needs a declared edge
+- * in the closure test; lazy loading of the other families is a follow-up named in the slice notes). Guards without an evaluator
+- * are spawned exactly as the host spawns them.
++ * The in-process evaluators of the first five guards are reached by static import in the table; the write-family guards of S2a
++ * (a row with `module`) are imported lazily, only when their row runs, through the one computed `import()` below (its edge is
++ * declared in the closure test; lazy loading of the five static ones is a follow-up named in the slice notes). Guards without
++ * an evaluator are spawned exactly as the host spawns them.
+  */
+ import { appendFileSync, readFileSync } from "node:fs";
+ import { dirname, join } from "node:path";
+-import { fileURLToPath } from "node:url";
++import { fileURLToPath, pathToFileURL } from "node:url";
+ 
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { installHookAuthorityTrace } from "../lib/authority-trace-hook.mjs";
+@@ -43,6 +44,17 @@ const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
+ 
+ const firstLine = (error) => String(error?.stack ?? error?.message ?? error).split("\n").map((line) => line.trim()).find((line) => line !== "") ?? "unknown error";
+ 
++/**
++ * The in-process evaluator of a row that names a `module` (S2a): the guard's own file, imported only when its row runs. The one
++ * computed `import()` of this file; the kernel closure test declares its alternatives (the table's guard modules). A module that
++ * cannot be imported or does not export the evaluator throws, and the caller degrades that guard alone.
++ */
++async function loadGuardEvaluator(hooksDir, moduleFile) {
++  const loaded = await import(pathToFileURL(join(hooksDir, moduleFile)).href);
++  if (typeof loaded.evaluatePreToolUse !== "function") throw new TypeError(`${moduleFile} does not export evaluatePreToolUse`);
++  return loaded.evaluatePreToolUse;
++}
++
+ /** Opt-in: a warning that does not reach the agent (the call was refused) is appended to the authority trace file when that trace is on. */
+ function traceSuppressed(env, tool, suppressed) {
+   const file = env.PIPELINE_AUTHORITY_TRACE_FILE;
+@@ -82,7 +94,9 @@ export async function runPreToolUseChain({ raw, runner = null, table, env, cwd,
+     try {
+       verdict = typeof row.evaluate === "function"
+         ? await runGuardBody(row.evaluate, input, ctx)
+-        : spawnGuardScript(join(hooksDir, row.file), { id, raw, cwd, env, timeoutSec: row.timeoutSec, args: row.args ?? [] });
++        : typeof row.module === "string"
++          ? await runGuardBody(await loadGuardEvaluator(hooksDir, row.module), input, ctx)
++          : spawnGuardScript(join(hooksDir, row.file), { id, raw, cwd, env, timeoutSec: row.timeoutSec, args: row.args ?? [] });
+     } catch (error) {
+       verdict = { exitCode: 1, stdout: "", stderr: `pretool-dispatch: guard ${id} failed (${firstLine(error)}); treated as exit 1 (allow with a warning), the other guards ran.\n` };
+     }
+diff --git a/plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs b/plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs
+index f5e7d2be5a58e240100ed1e8ee2f475146a409c7..30f57379d42b76295f89118b90660871f8e39fdc 100644
+--- a/plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs
++++ b/plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs
+@@ -28,6 +28,7 @@ import { test } from "node:test";
+ import { fileURLToPath } from "node:url";
+ 
+ import { applyGovernanceScopeDecision, planGovernanceScopeDecision } from "../lib/governance-scope.mjs";
++import { recordConsentGiven } from "../lib/onboarding-consent-marker.mjs";
+ 
+ const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
+ const REPO_ROOT = join(HOOKS_DIR, "..", "..", "..");
+@@ -103,8 +104,9 @@ function runProcess(args, raw, root, projectDir = root) {
+   return { status: run.status, stdout: run.stdout ?? "", stderr: run.stderr ?? "", error: run.error?.code ?? null };
+ }
+ 
+-function runOracle(tool, raw, root, projectDir = root) {
+-  const runs = wiredGuardCommands(tool).map((command) => ({
++/** `onlyFiles` (S2a cells): the oracle starts just those guard scripts of the tool's hooks.json entries, in hooks.json order. */
++function runOracle(tool, raw, root, projectDir = root, onlyFiles = null) {
++  const runs = wiredGuardCommands(tool).filter((command) => onlyFiles === null || onlyFiles.includes(command.file)).map((command) => ({
+     ...command, ...runProcess([join(HOOKS_DIR, command.file), ...command.args], raw, root, projectDir),
+   }));
+   const refusers = runs.filter((run) => run.status === 2);
+@@ -118,7 +120,11 @@ function runOracle(tool, raw, root, projectDir = root) {
+ 
+ // A refusal that offers a human override embeds a request digest that differs on every run (it is bound to a fresh nonce), split over
+ // `CMD=${CMD}'<hex>'` lines. Both sides are compared with that digest masked; everything else stays byte for byte.
+-const unvolatile = (text) => text.replace(/CMD=\$\{CMD\}'[0-9a-f]+'\n/gu, "CMD=${CMD}'<digest>'\n").replace(/\b[0-9a-f]{64}\b/gu, "<sha256>");
++// The PowerShell and cmd.exe renderings of the same digest are wrapped over two lines the same way (S2a: the test-path guard's refusal carries all three).
++const unvolatile = (text) => text.replace(/CMD=\$\{CMD\}'[0-9a-f]+'\n/gu, "CMD=${CMD}'<digest>'\n")
++  .replace(/\$CMD \+= '''[0-9a-f]+'\n\$CMD \+= '[0-9a-f]+'''\n/gu, "$$CMD += '''<digest>'''\n")
++  .replace(/set "CMD=%CMD%[0-9a-f]{20,}"\r\nset "CMD=%CMD%[0-9a-f]+"\r\n/gu, "set \"CMD=%CMD%<digest>\"\r\n")
++  .replace(/\b[0-9a-f]{64}\b/gu, "<sha256>");
+ 
+ // State the guards wrote: every file under the fixture except the git object store, with timestamps masked.
+ function snapshot(root) {
+@@ -131,6 +137,7 @@ function snapshot(root) {
+       if (statSync(path).isDirectory()) { walk(path); continue; }
+       if (rel.endsWith(".key")) { out[rel] = "<random key material>"; continue; } // generated per run (the override audit key)
+       out[unvolatile(rel)] = unvolatile(readFileSync(path, "utf8"))
++        .replace(/"identity":\{[^}]*\}/gu, "\"identity\":\"<directory identity>\"") // an override request records the project directory's device, inode and mode; the fixture is rebuilt between the two runs
+         .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/gu, "<time>")
+         .replace(/"(?:pid|atMs|at_ms|updatedAtMs|startedAtMs|observedAtMs)":\s*\d+/gu, "\"<n>\":0");
+     }
+@@ -153,11 +160,11 @@ function runCell(cell) {
+     const raw = cell.raw ?? JSON.stringify(payload);
+     cpSync(root, pristine, { recursive: true });
+     const before = snapshot(root);
+-    const reference = runOracle(cell.tool, raw, root, projectDir);
++    const reference = runOracle(cell.tool, raw, root, projectDir, cell.subset ? cell.subset.map((id) => S2A[id].file) : null);
+     const referenceState = snapshot(root);
+     rmSync(root, { recursive: true, force: true });
+     cpSync(pristine, root, { recursive: true });
+-    const got = runProcess([DISPATCHER, "--runner", "claude"], raw, root, projectDir);
++    const got = cell.subset ? runSubsetChain(cell.subset, raw, root, projectDir) : runProcess([DISPATCHER, "--runner", "claude"], raw, root, projectDir);
+     const gotState = snapshot(root);
+     if (DEBUG) console.error(JSON.stringify({ cell: cell.name, reference: reference.runs.map((run) => ({ file: run.file, status: run.status, stderr: run.stderr.slice(0, 160), stdout: run.stdout.slice(0, 80) })), got: { status: got.status, stderr: got.stderr.slice(0, 200), error: got.error } }, null, 1));
+     return { reference, got, before, referenceState, gotState };
+@@ -354,8 +361,23 @@ const scenario = JSON.parse(Buffer.from(process.argv[2], "base64").toString("utf
+ const core = await import(pathToFileURL(scenario.dispatcher).href);
+ if (scenario.kind === "table") {
+   const table = await import(pathToFileURL(scenario.table).href);
+-  const rows = Object.fromEntries(Object.entries(table.GUARDS).map(([id, row]) => [id, { file: row.file, args: row.args ?? [], timeoutSec: row.timeoutSec, standDown: row.standDown, mustRun: row.mustRun === true, inProcess: typeof row.evaluate === "function" }]));
++  const rows = Object.fromEntries(Object.entries(table.GUARDS).map(([id, row]) => [id, { file: row.file, args: row.args ?? [], timeoutSec: row.timeoutSec, standDown: row.standDown, mustRun: row.mustRun === true, inProcess: typeof row.evaluate === "function" || typeof row.module === "string", module: row.module ?? null }]));
+   process.stdout.write(JSON.stringify({ rows, tools: table.TOOLS, forRead: table.guardsForTool("Read"), forNull: table.guardsForTool(null), forUnknown: table.guardsForTool("NoSuchTool"), familySec: { Task: table.familyTimeoutSec("Task"), Edit: table.familyTimeoutSec("Edit") } }));
++} else if (scenario.kind === "evaluate") {
++  // S2a: the guard's own exported evaluator, called in this process exactly as the dispatcher calls it (no process.exit, no stdin).
++  const mod = await import(pathToFileURL(scenario.guard).href);
++  if (typeof mod.evaluatePreToolUse !== "function") {
++    process.stdout.write(JSON.stringify({ exported: false }));
++  } else {
++    const verdict = await mod.evaluatePreToolUse(JSON.parse(scenario.raw), { raw: scenario.raw, env: process.env, cwd: process.cwd(), runner: "claude" });
++    process.stdout.write(JSON.stringify({ exported: true, verdict }));
++  }
++} else if (scenario.kind === "subset") {
++  // S2a: the dispatcher core over the REAL table rows of the named guards only (the lifecycle guard needs a fully onboarded repository).
++  const table = await import(pathToFileURL(scenario.table).href);
++  const guards = Object.fromEntries(scenario.ids.map((id) => [id, table.GUARDS[id]]));
++  const subset = { GUARDS: guards, TOOLS: { T: scenario.ids }, guardsForTool: () => scenario.ids };
++  process.stdout.write(JSON.stringify(await core.runPreToolUseChain({ raw: scenario.raw, runner: "claude", table: subset, env: process.env, cwd: process.cwd() })));
+ } else if (scenario.kind === "cache") {
+   const run = await import(pathToFileURL(scenario.guardRun).href);
+   const cache = run.createCallCache();
+@@ -426,10 +448,10 @@ test("PTD-21 the observers are marked mustRun in the table (the dispatch-budget
+   assert.deepEqual(Object.keys(rows).filter((id) => rows[id].mustRun).sort(), ["dispatch-budget", "worktree-isolation"]);
+ });
+ 
+-test("PTD-22 the five guards that already expose an evaluator run in-process; every other guard of a family is spawned", () => {
++test("PTD-22 the nine guards that expose an evaluator run in-process (S1: five; S2a: testpath, devplan, consent-lock, el01-tripwire); every other guard of a family is spawned", () => {
+   const { rows } = runScenario({ kind: "table" });
+   const inProcess = Object.keys(rows).filter((id) => rows[id].inProcess).sort();
+-  assert.deepEqual(inProcess, ["advisor-prohibition", "dispatch-budget", "handover-size", "lifecycle-ready", "slicing"]);
++  assert.deepEqual(inProcess, ["advisor-prohibition", "consent-lock", "devplan", "dispatch-budget", "el01-tripwire", "handover-size", "lifecycle-ready", "slicing", "testpath"]);
+ });
+ 
+ test("PTD-23 guardsForTool: null (no readable tool name) is every family guard once, an unknown tool is null; familyTimeoutSec sums declared timeouts only", () => {
+@@ -558,3 +580,148 @@ test("PTD-37 spawned guards: exit codes 0/1/2 and stdout are carried as the host
+     assert.match(timedOut.stderr, /timed out/u);
+   } finally { rmSync(dir, { recursive: true, force: true }); }
+ });
++
++// ---------------------------------------------------------------- S2a: the write-family guards expose an in-process evaluator (ADR-0127 D2, design 2 and 6)
++//
++// Per guard: the evaluator the dispatcher now uses is compared with the guard's own process on a refusing and an admitted input (same exit code, same
++// stderr, same stdout, same files written). Then the Edit, Write and NotebookEdit cells of the matrix run the dispatcher core in-process over the REAL
++// table rows and the real hooks.json order of these four guards (the lifecycle guard in front of them needs a fully onboarded repository, so it is left out
++// of the subset on both sides). The evaluator is only ever called inside a child process, never imported here.
++
++const writeAt = (root, rel, text) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), text); };
++const DEVPLAN_BLOCKING = "schema: pipeline.manifest.v0\ngates:\n  dev-plan:\n    mode: blocking\n    type: human\n";
++const EL01_STATE = JSON.stringify({ schema: "pipeline.state.v0", activeFeature: { id: "s2a-feature", planPath: "specs/s2a/prd.md", phase: "implementation" } });
++const EL01_SPEC = "# Spec\n\n| Field | Value |\n| --- | --- |\n| Risk class | high |\n";
++const el01Setup = (root) => { writeAt(root, "project/pipeline-state.json", EL01_STATE); writeAt(root, "specs/s2a/spec.md", EL01_SPEC); };
++
++const S2A = {
++  testpath: {
++    file: "guard-testpath.mjs", refuse: "tests/protected.test.mjs", admit: "src/a.mjs",
++    setup: (root) => writeAt(root, ".claude/guard-config.json", JSON.stringify({ protectedTestPaths: [{ id: "TP-S2A", pattern: "tests/protected\\.test\\.mjs$", reason: "S2a parity fixture" }] })),
++  },
++  devplan: {
++    file: "guard-devplan.mjs", refuse: "src/a.mjs", admit: "docs/a.md",
++    setup: (root) => {
++      writeAt(root, ".claude/pipeline.yaml", DEVPLAN_BLOCKING);
++      writeAt(root, ".claude/pipeline-state.json", JSON.stringify({ schema: "pipeline.state.v0", activeFeature: { id: "s2a-feature", planPath: "specs/s2a/plan.md", phase: "design" }, planApproved: false }));
++      writeAt(root, "specs/s2a/spec.md", EL01_SPEC.replace("| high |", "| low |")); // the tripwire reads the same state: a low risk class admits, so only the dev-plan gate refuses
++    },
++  },
++  "consent-lock": {
++    file: "guard-onboarding-consent-lock.mjs", refuse: "src/a.mjs", admit: "src/a.mjs",
++    setup: (root) => recordConsentGiven({ rootDir: root }), admitSetup: () => {},
++  },
++  "el01-tripwire": {
++    file: "guard-el01-tripwire.mjs", refuse: "src/a.mjs", admit: "src/a.mjs", setup: el01Setup,
++    admitSetup: (root) => { el01Setup(root); writeAt(root, "dispatch-record.json", JSON.stringify({ taskId: "S2A", dispatcher: "parity", rulesetSha: "a".repeat(64), outcome: "in-progress", log: [] })); },
++  },
++};
++
++const s2aEnv = (root) => {
++  const env = childEnv(root);
++  for (const name of ["PIPELINE_SUBAGENT_CALL", "PIPELINE_APPLY_PATCH_LINES", "PIPELINE_APPLY_PATCH_PATHS", "PIPELINE_BRIEFING_DIGEST", "BRIEFING_DIGEST"]) delete env[name];
++  return env;
++};
++
++function s2aPayload(root, tool, rel) {
++  const toolInput = tool === "NotebookEdit" ? { notebook_path: join(root, rel), new_source: "x" } : { file_path: join(root, rel), content: "x\n", old_string: "a", new_string: "b" };
++  return JSON.stringify({ session_id: "s2a", cwd: root, hook_event_name: "PreToolUse", tool_name: tool, tool_input: toolInput, tool_use_id: "toolu_s2a" });
++}
++
++function runSubsetChain(ids, raw, root, projectDir = root) {
++  const scenario = Buffer.from(JSON.stringify({ kind: "subset", ids, raw, dispatcher: DISPATCHER, table: TABLE_MODULE })).toString("base64");
++  const run = spawnSync(process.execPath, [RUNNER_FILE, scenario], { cwd: root, env: childEnv(projectDir), encoding: "utf8", timeout: 120000 });
++  if (run.status !== 0) return { status: null, stdout: "", stderr: run.stderr ?? "", error: "RUNNER" };
++  const result = JSON.parse(run.stdout);
++  return { status: result.exitCode, stdout: result.stdout, stderr: result.stderr, error: null };
++}
++
++function evaluateVersusSpawn(id, tool, expectExit) {
++  const spec = S2A[id];
++  const root = newRepo(`s2a-${id}`.slice(0, 22));
++  const pristine = `${root}-pristine`;
++  const target = expectExit === 2 ? spec.refuse : spec.admit;
++  try {
++    enroll(root);
++    (expectExit === 2 ? spec.setup : spec.admitSetup ?? spec.setup)(root);
++    const raw = s2aPayload(root, tool, target);
++    cpSync(root, pristine, { recursive: true });
++    const before = snapshot(root);
++    const spawned = spawnSync(process.execPath, [join(HOOKS_DIR, spec.file)], { cwd: root, env: s2aEnv(root), input: raw, encoding: "utf8", timeout: 120000 });
++    const spawnedState = snapshot(root);
++    rmSync(root, { recursive: true, force: true });
++    cpSync(pristine, root, { recursive: true });
++    const scenario = Buffer.from(JSON.stringify({ kind: "evaluate", dispatcher: DISPATCHER, guard: join(HOOKS_DIR, spec.file), raw })).toString("base64");
++    const evaluated = spawnSync(process.execPath, [RUNNER_FILE, scenario], { cwd: root, env: s2aEnv(root), encoding: "utf8", timeout: 120000 });
++    assert.equal(evaluated.status, 0, `${id}: the evaluate runner failed: ${evaluated.stderr.slice(0, 400)}`);
++    assert.notEqual(evaluated.stdout, "", `${id}: importing ${spec.file} ended the process before the evaluator could be asked (the module runs its rule body at load and exports no evaluatePreToolUse)`);
++    const result = JSON.parse(evaluated.stdout);
++    assert.equal(result.exported, true, `${id}: ${spec.file} must export evaluatePreToolUse(input, ctx)`);
++    const evaluatedState = snapshot(root);
++    assert.equal(spawned.status, expectExit, `${id}: the guard's own process must give exit ${expectExit} (stderr: ${(spawned.stderr ?? "").slice(0, 300)})`);
++    assert.equal(result.verdict.exitCode, spawned.status, `${id}: exit code`);
++    assert.equal(unvolatile(result.verdict.stderr), unvolatile(spawned.stderr), `${id}: stderr`);
++    assert.equal(result.verdict.stdout, spawned.stdout, `${id}: stdout`);
++    assert.deepEqual(evaluatedState, spawnedState, `${id}: files written`);
++    return { before, spawnedState };
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++    rmSync(pristine, { recursive: true, force: true });
++  }
++}
++
++for (const id of Object.keys(S2A)) {
++  test(`PTD-40 ${id}: evaluatePreToolUse equals the guard's own process on a refusing input (exit 2, same stderr, same files written)`, () => {
++    const { before, spawnedState } = evaluateVersusSpawn(id, "Edit", 2);
++    if (id === "testpath") assert.notDeepEqual(spawnedState, before, "the refusal path of the test-path guard seeds an override request: the files-written comparison is not vacuous");
++  });
++  test(`PTD-41 ${id}: evaluatePreToolUse equals the guard's own process on an admitted input (exit 0, silent, nothing written)`, () => {
++    evaluateVersusSpawn(id, "Write", 0);
++  });
++}
++
++for (const tool of WRITE_TOOLS) {
++  for (const id of Object.keys(S2A)) {
++    test(`PTD-42 ${tool} through the dispatcher core, in-process: ${id} refuses; the agent sees that refusal; the files written equal the separate-process union`, () => {
++      const spec = S2A[id];
++      const { reference } = assertParity({
++        name: `s2a ${id} ${tool}`, tool, subset: Object.keys(S2A), setup: spec.setup, expectExit: 2, expectRefusers: [spec.file],
++        toolInput: tool === "NotebookEdit" ? { notebook_path: spec.refuse, new_source: "x" } : { file_path: spec.refuse, content: "x\n", old_string: "a", new_string: "b" },
++      });
++      assert.equal(reference.refusers.length, 1);
++    });
++  }
++  test(`PTD-43 ${tool} through the dispatcher core, in-process: nothing configured, every guard of the subset admits silently`, () => {
++    assertParity({ name: `s2a admit ${tool}`, tool, subset: Object.keys(S2A), expectExit: 0, toolInput: tool === "NotebookEdit" ? { notebook_path: "src/a.ipynb", new_source: "x" } : { file_path: "src/a.mjs", content: "x\n", old_string: "a", new_string: "b" } });
++  });
++}
++
++test("PTD-44 two of the four refuse at once (test path and consent lock): the agent sees the FIRST refuser only; the later guard's refusal text does not reach it", () => {
++  const { reference, got } = assertParity({
++    name: "s2a two refusers", tool: "Write", subset: Object.keys(S2A), expectExit: 2,
++    setup: (root) => { S2A.testpath.setup(root); S2A["consent-lock"].setup(root); },
++    toolInput: { file_path: S2A.testpath.refuse, content: "x\n" },
++  });
++  assert.deepEqual(reference.refusers.map((run) => run.file), ["guard-testpath.mjs", "guard-onboarding-consent-lock.mjs"]);
++  assert.ok(!got.stderr.includes("CONSENT-GIVEN-ONBOARDING-INCOMPLETE"), "the consent-lock text must not reach the agent when the test-path guard already refused");
++});
++
++test("PTD-46 an unparsable payload (the evaluators receive null) fails open in all four, as their own processes do, even with every refusal fixture seeded", () => {
++  for (const raw of ["{not json", ""]) {
++    assertParity({
++      name: `s2a unparsable ${raw === "" ? "empty" : "garbled"}`, tool: "Write", subset: Object.keys(S2A), raw, expectExit: 0,
++      setup: (root) => { for (const spec of Object.values(S2A)) spec.setup(root); },
++    });
++  }
++});
++
++test("PTD-45 the dispatcher and the table load these four guard modules lazily: neither names them in a static import (only the dispatcher's computed import() reaches them)", () => {
++  for (const file of [DISPATCHER, TABLE_MODULE]) {
++    const source = readFileSync(file, "utf8");
++    for (const guardFile of Object.values(S2A).map((spec) => spec.file)) {
++      assert.ok(!new RegExp(`from\\s+["']\\./${guardFile.replace(".", "\\.")}["']`, "u").test(source), `${relative(REPO_ROOT, file)} must not import ${guardFile} statically`);
++    }
++  }
++  const { rows } = runScenario({ kind: "table" });
++  for (const [id, spec] of Object.entries(S2A)) assert.equal(rows[id].module, spec.file, `${id}: the row names its module`);
++});
+diff --git a/plugins/pipeline-core/hooks/pretool-guard-table.mjs b/plugins/pipeline-core/hooks/pretool-guard-table.mjs
+index bf1045a2e76182aef3e3c41fe8ed4d493d6d4aa8..1757f610bae5271173a4203fbcf422c61d2fa4b2 100644
+--- a/plugins/pipeline-core/hooks/pretool-guard-table.mjs
++++ b/plugins/pipeline-core/hooks/pretool-guard-table.mjs
+@@ -16,12 +16,16 @@
+  *               guard counts every tool call; the worktree-isolation guard compares worktree counts around a dispatch).
+  *   evaluate    in-process evaluator `(input, ctx) => verdict` (contract: lib/guard-run.mjs); absent = the guard is started as its
+  *               own process exactly as the host starts it today, until a later slice extracts it.
++ *   module      (S2a) the guard's own file exports `evaluatePreToolUse(input, ctx)` with the same contract; the dispatcher imports that
++ *               module only when this row runs (a computed `import()` in hooks/pretool-dispatch.mjs, declared in the kernel closure
++ *               test), so a call pays for the guards of its own tool only. The direct entry of the file is unchanged.
+  *
+  * TOOLS: tool name -> guard ids in today's order. A matcher is only a routing set; the table is per tool because the matchers
+  * overlap and differ (PowerShell has no budget or worktree guard, Agent has no budget guard, SendMessage only the budget guard):
+  * those gaps are kept bit for bit.
+  *
+- * The five guards that already export an evaluator run in-process through the wrappers below. Each wrapper reproduces the
++ * The four write-family guards of S2a (testpath, devplan, consent-lock, el01-tripwire) are named by `module` and loaded lazily by the
++ * dispatcher; they take the parsed input and `ctx` directly, no wrapper. The five guards that already export an evaluator run in-process through the wrappers below. Each wrapper reproduces the
+  * parse rule and the options of that guard's own direct entry, line for line, so the verdict cannot differ:
+  *   budget, handover-size  `JSON.parse(raw || "{}")`; unparsable input exits 0.   slicing, advisor-prohibition  strict parse; unparsable exits 0.
+  *   lifecycle-ready        its own `main(raw, { runner })`; unparsable input is a refusal.
+@@ -64,10 +68,10 @@ export const GUARDS = Object.freeze({
+   "gate-strength": { file: "guard-gate-strength.mjs", timeoutSec: null, standDown: "own", mustRun: false },
+   git: { file: "guard-git.mjs", timeoutSec: 10, standDown: "own", mustRun: false },
+   push: { file: "guard-push.mjs", timeoutSec: 30, standDown: "exit0-unenrolled", mustRun: false },
+-  testpath: { file: "guard-testpath.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false },
+-  devplan: { file: "guard-devplan.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false },
+-  "consent-lock": { file: "guard-onboarding-consent-lock.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false },
+-  "el01-tripwire": { file: "guard-el01-tripwire.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false },
++  testpath: { file: "guard-testpath.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-testpath.mjs" },
++  devplan: { file: "guard-devplan.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-devplan.mjs" },
++  "consent-lock": { file: "guard-onboarding-consent-lock.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-onboarding-consent-lock.mjs" },
++  "el01-tripwire": { file: "guard-el01-tripwire.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-el01-tripwire.mjs" },
+   "handover-size": { file: "guard-handover-size.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: handoverSize },
+   dispatch: { file: "guard-dispatch.mjs", timeoutSec: 330, standDown: "exit0-unenrolled", mustRun: false },
+   slicing: { file: "guard-slicing.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: slicing },
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
+index 2cb78357d644473cc3f6dfa486ad0c213a230739..b8c51df7bb440273459be843f14c8aa8ffec2d88 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
+@@ -201,6 +201,12 @@ const DYNAMIC_IMPORT_EDGES = {
+     computed: "new URL(relative, base).href",
+     alternatives: ["./worktree-lifecycle.mjs", "./windows-private-state.mjs", "./windows-owned-authority-backend.mjs"],
+   }],
++  // C71 W-S2a (ADR-0127 Decision 2): the PreToolUse dispatcher imports the in-process evaluator of a guard row that names a `module` only
++  // when that row runs, through ONE computed site; it resolves to one of the four write-family guard files the table names.
++  "plugins/pipeline-core/hooks/pretool-dispatch.mjs": [{
++    computed: "pathToFileURL(join(hooksDir, moduleFile)).href",
++    alternatives: ["./guard-testpath.mjs", "./guard-devplan.mjs", "./guard-onboarding-consent-lock.mjs", "./guard-el01-tripwire.mjs"],
++  }],
+   // The generated Git hook admission contains four dynamic calls. Builtins count
+   // toward call-site parity but only the snapshot observer is a first-party edge.
+   "plugins/pipeline-core/lib/git-hook-snapshot-admission.mjs": [
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs
+index 4cde39a110d868816b3d4815691f1e0eb4c7953b..0a08bf6a16cf846f0ac96b9c7d4d726580c1ff2b 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs
+@@ -501,6 +501,11 @@ export const KERNEL_PATHS_A = Object.freeze([
+   "plugins/pipeline-core/hooks/guard-advisor-prohibition.mjs",
+   "plugins/pipeline-core/hooks/guard-handover-size.mjs",
+   "plugins/pipeline-core/hooks/guard-slicing.mjs",
++  // C71 W-S2a: the dispatcher imports these four write-family guards lazily (a computed `import()` declared in the closure test); a window may not change them.
++  "plugins/pipeline-core/hooks/guard-testpath.mjs",
++  "plugins/pipeline-core/hooks/guard-devplan.mjs",
++  "plugins/pipeline-core/hooks/guard-onboarding-consent-lock.mjs",
++  "plugins/pipeline-core/hooks/guard-el01-tripwire.mjs",
+   // Pre-existing closure gaps at the base of this slice (red before it, identical in the integration clone): kernel files import both (GMWKC01).
+   "plugins/pipeline-core/lib/spec-user-guide-duty.mjs",
+   "plugins/pipeline-core/lib/argument-findings.mjs",

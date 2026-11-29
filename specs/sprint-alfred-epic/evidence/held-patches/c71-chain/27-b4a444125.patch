@@ -1,0 +1,539 @@
+diff --git a/architecture/map/pipeline-core-lib.md b/architecture/map/pipeline-core-lib.md
+index 13b0f9cd6a0dba8cbee4e73d9c7c79c4e88ae992..caad971305cd698c86d5b0649a87a618a60cbb3c 100644
+--- a/architecture/map/pipeline-core-lib.md
++++ b/architecture/map/pipeline-core-lib.md
+@@ -102,6 +102,8 @@ publicContracts:
+   - plugins/pipeline-core/lib/architecture-contract-bypass-ratchet.mjs
+   - plugins/pipeline-core/lib/human-guard-override-denial-footer.mjs
+   - plugins/pipeline-core/lib/design-size-budget.mjs
++  - plugins/pipeline-core/lib/critic-zone.mjs
++  - plugins/pipeline-core/lib/argument-findings.mjs
+ allowedDependencies: []
+ authorityEffects:
+   - read-write-workspace
+diff --git a/docs/operating-tools.md b/docs/operating-tools.md
+index 1e5a3f1cb3d05f632e5f5e7d7a8d0dcd2accc92d..94540967997ab3777ce6ff542a94cb47b5737f15 100644
+--- a/docs/operating-tools.md
++++ b/docs/operating-tools.md
+@@ -31,6 +31,8 @@ Reusable helper scripts for the Elephant and the operator live in the tracked to
+ | Build, test, package and rehearse a held-patch candidate through scratch clones (the clone-slice route of candidate 18); re-run only the red suites of a Full Verify record | `scripts/clone-slice/*.mjs` (copy to `scratch/agent-out/` to use; see "Clone-slice route" below) | clones and patch files only |
+ | Watch a live greenfield run read-only (candidate 32): list the runner transcripts touched recently, print a compact digest of one transcript (human turns, commands with a short result, coded refusals), count escalations and refusals, list the Codex calls that ran with `require_escalated`. Claude Code under Windows is read through `/mnt/c/Users/<user>/.claude/projects/`, Antigravity under `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`, Codex under `~/.codex/sessions/`; a restarted Codex session writes a new rollout file | `node scripts/greenfield-watch/gf-find.mjs [minutes]`, `gf-digest.mjs <transcript> [fromLine] [maxLines]` (env `GF_ONLY`, `GF_LONG`, `GF_CMD`, `GF_WIDE`), `gf-count.mjs <transcript>...`, `gf-esc.mjs <codex rollout>`; with `usage-ledger.mjs --timeline <transcript>` (without `--json`) for timing and refusals per code | none; reads transcripts only, never writes to a project (run them from the repository root; a shell read outside the root is refused, a `node` script reads the transcript itself) |
+ | Compare runners on one greenfield course without the PO's waiting time: net active minutes per lifecycle phase of the main session (PO wait and signature wait split off), main and subagent refusals with their codes, the refusal-loop time, subagent minutes and calls, Codex approval-review time; phase ends are set by hand in a spec file kept in `scratch/` (it names private transcript paths) | `node scripts/runner-phase-timing.mjs measure <claude\|codex\|agy> <spec.json>`, `markers` / `top <runner> <main-transcript>` for phase boundary hints and the largest gaps | none; reads transcripts only and prints a table |
++| See where one Claude Code run's time went per subagent and role: wall, model and tool minutes, output and cache-read tokens (de-duplicated by message id), the tool mix (Bash split into browser, test, git, Pipeline script), refusals, the model and effort each subagent really ran with, and the tool time per tool kind (a native Read's median is close to the pure hook cost per call on that host) | `node scripts/transcript-cost-profile.mjs <main-session.jsonl> [<subagents-dir>]` (copied transcripts stay in `scratch/`, they name private paths) | none; reads transcripts only and prints tables |
++| See which PreToolUse hook costs the time of a tool call on a host (above all Windows): every hook of the plugin's `hooks/hooks.json` is fed the JSON a host sends for a sample Read, Grep, Edit, Write and Bash call and timed per run, with the start cost of node, git, PowerShell and icacls and the native DACL probes each hook made (read from the opt-in authority trace) | `node scripts/hook-bench.mjs <plugin-root> <project-dir> [runs]` (run it with the node of the host under test) | writes only under `<project-dir>/scratch/hook-bench/` (trace lines and, on Windows, one probe file whose ACL it changes and restores); the sample calls only name files |
+ | Remove the test and Verify leftovers the suites and Full Verify runs leave in the home folder (signing-method, b1i, existing-public-anchor, k79-scan, local-supervisor and design-route test homes, old Full Verify clones, the shared fixture and tmp folders). Candidate 30 (C30-5) runs it automatically: `scripts/full-verify.mjs` sweeps at the end of every run (a green run also removes its own private home, a red run keeps it for the red-suite reruns, every run removes the homes and clones of finished runs older than 3 days so a kept red home never orphans, and a new unlisted fixture-shaped folder fails the wrapper), `scripts/run-quiet.mjs` removes a green suite's private TMPDIR and sweeps old label folders, and the suites remove what they create; `PIPELINE_KEEP_TEST_HOMES=1` keeps everything for a diagnosis | `scripts/clean-test-leftovers.mjs [--apply] [--min-age-hours <n>] [--verify-homes <days>] [--agy-worktrees <hours>] [--ptp-homes <hours>]` (`node --test scripts/full-verify.test.mjs`; shared removal in `plugins/pipeline-core/lib/test-home-cleanup.mjs`) | without `--apply` the plan only; `--apply` removes exactly the planned name-matched entries older than the minimum age (default 12 h); live state is not in its allowlist; `--verify-homes <days>` adds the children of `.fv` and `fvc` older than that many days; `--agy-worktrees <hours>` adds stale Antigravity worktree conversation folders; `--ptp-homes <hours>` adds the `run-parallel.mjs` worker folders `.ptp/<8 hex>` a killed run left behind (C66: `run-parallel.mjs` sweeps them at start and `full-verify.mjs` at the end, older than 24 h) |
+ | Remove the old build, rehearsal and work clones under this repository's `scratch/` (`scratch/clones`, `scratch/agent-out`, `scratch/agent-out/w24reh`; a measured 220 GB), the repository-side partner of the home-folder cleaner; run it on every machine, never while a Verify or test run is active | `scripts/clean-repo-scratch.mjs [plan\|apply] [--keep-days <n>]` (`node --test scripts/full-verify.test.mjs`) | `plan` (default) prints the plan and what stays and removes nothing; `apply` removes exactly the planned directories older than `--keep-days` (default 1), keeps the fixture and helper folders by name, skips links and files, and refuses while a Full Verify, parallel run or Verify run is active |
+ | Measure the architecture picture of a checkout (candidate 32, for the module and size bounds analysis of candidate 33): findings of the boundary check per rule with the largest over-bound files and the module picture; lines per top folder, the share held by files over 1000 lines, fan-in of the biggest files and folder-level import cycles | `node scripts/arch-measure-summary.mjs <root>`, `node scripts/arch-measure-size.mjs <root>` | none; both only read the checkout |
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index 0e410bfb28ada4197e77ea224f2f763e75b6a183..642f178ce3677ac17930bf7a3f39cf75b356ca40 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -257,6 +257,7 @@
+         "verify-phase:harness/scripts/verify.mjs:antigravity-topology-refresh-host-tests",
+         "verify-phase:harness/scripts/verify.mjs:architecture-close-disposition-tests",
+         "verify-phase:harness/scripts/verify.mjs:architecture-public-greenfield-route-tests",
++        "verify-phase:harness/scripts/verify.mjs:argument-findings-tests",
+         "verify-phase:harness/scripts/verify.mjs:artifact-lifecycle-check",
+         "verify-phase:harness/scripts/verify.mjs:artifact-lifecycle-tests",
+         "verify-phase:harness/scripts/verify.mjs:artifact-topology-check",
+@@ -416,6 +417,7 @@
+         "verify-phase:harness/scripts/verify.mjs:critic-t1-po-override-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-verify-lifecycle-route-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-verify-lifecycle-tests",
++        "verify-phase:harness/scripts/verify.mjs:critic-zone-tests",
+         "verify-phase:harness/scripts/verify.mjs:critical-action-authorization-chat-tests",
+         "verify-phase:harness/scripts/verify.mjs:current-session-artifact-cross-runner-tests",
+         "verify-phase:harness/scripts/verify.mjs:current-session-artifact-export-tests",
+@@ -595,6 +597,7 @@
+         "verify-phase:harness/scripts/verify.mjs:harness-lib-plan-spec-state-v2-tests",
+         "verify-phase:harness/scripts/verify.mjs:held-git-author-tests",
+         "verify-phase:harness/scripts/verify.mjs:hook-governance-scope-tests",
++        "verify-phase:harness/scripts/verify.mjs:hook-phase-cost-tests",
+         "verify-phase:harness/scripts/verify.mjs:hook-refresh-detection-tests",
+         "verify-phase:harness/scripts/verify.mjs:hooks-manifest-shape-tests",
+         "verify-phase:harness/scripts/verify.mjs:host-advisor-status-tests",
+@@ -1125,6 +1128,7 @@
+         "verify-phase:harness/scripts/verify.mjs:sandboxed-readonly-host-bridge-tests",
+         "verify-phase:harness/scripts/verify.mjs:schema-lite-alternatives-tests",
+         "verify-phase:harness/scripts/verify.mjs:schema-lite-tests",
++        "verify-phase:harness/scripts/verify.mjs:scratch-script-write-scan-tests",
+         "verify-phase:harness/scripts/verify.mjs:scripts-pipeline-state-tests",
+         "verify-phase:harness/scripts/verify.mjs:sdlc-efficiency-metrics-tests",
+         "verify-phase:harness/scripts/verify.mjs:sdlc-run-graph-tests",
+@@ -1877,6 +1881,7 @@
+       "surfaceIds": [
+         "agent-role:plugins/pipeline-core/agents/browser-verifier.md:browser-verifier",
+         "agent-role:plugins/pipeline-core/agents/consult-advisor.md:consult-advisor",
++        "agent-role:plugins/pipeline-core/agents/critic-high-risk.md:critic-high-risk",
+         "agent-role:plugins/pipeline-core/agents/critic.md:critic",
+         "agent-role:plugins/pipeline-core/agents/goldfish-deep.md:goldfish-deep",
+         "agent-role:plugins/pipeline-core/agents/goldfish-implementor.md:goldfish-implementor",
+@@ -1918,6 +1923,7 @@
+       "productionEvidence": [
+         "plugins/pipeline-core/agents/afk-claude-worker.md",
+         "plugins/pipeline-core/agents/consult-advisor.md",
++        "plugins/pipeline-core/agents/critic-high-risk.md",
+         "plugins/pipeline-core/agents/critic.md",
+         "plugins/pipeline-core/agents/goldfish-deep.md",
+         "plugins/pipeline-core/agents/goldfish-implementor.md",
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index 2386093cb2470f9944aa958c824cba30a82194ba..e5e64e130c48675313a3bcfc464219d98f0bcbff 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -2316,6 +2316,12 @@
+       "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/critic-zone.test.mjs",
+       "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/critic-zone.test.mjs"
+     },
++    {
++      "name": "argument-findings-tests",
++      "file": "plugins/pipeline-core/lib/argument-findings.test.mjs",
++      "invariantPinned": "An argument refusal names every missing or invalid flag of one call at once, in table order, with a bounded excerpt of an invalid value and the usage line of the called subcommand; the collector reads and runs nothing and never decides a code or an exit code (C71 P, AC-264)",
++      "nonOverlapNote": "Unique cases: the shared collector of argument findings (argumentFindings, argvProblems, flagValues, argumentRefusalReason)"
++    },
+     {
+       "name": "git-stash-readonly-tests",
+       "file": "plugins/pipeline-core/lib/guard/git-stash-readonly.test.mjs",
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs b/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs
+index b246550a62cd9ed47b300fc176188cf5e005a9a0..a58ef50ec26d3d029700319b1e1f03fe5cfa1b44 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs
+@@ -60,7 +60,7 @@ export function promptTemplateShapeWarning({ subagentType, prompt } = {}) {
+   if (typeof subagentType !== "string" || typeof prompt !== "string" || !subagentType.startsWith("pipeline-core:")) return "";
+   const bare = subagentType.slice("pipeline-core:".length);
+   const goldfish = bare.startsWith("goldfish-");
+-  if (!goldfish && bare !== "critic") return "";
++  if (!goldfish && bare !== "critic" && bare !== "critic-high-risk") return "";
+   const missing = (goldfish ? GOLDFISH_SHAPE_MARKERS : CRITIC_SHAPE_MARKERS).filter((marker) => !prompt.includes(marker));
+   if (missing.length === 0) return "";
+   const template = goldfish ? "templates/prompts/goldfish-task.md" : "templates/prompts/critic-review.md";
+@@ -208,7 +208,7 @@ export function requiresGovernedItemAdmission(policy) {
+ export function writeCapableCarrierAdmission({ subagentType, transport = "direct" } = {}) {
+   const type = typeof subagentType === "string" ? subagentType : "";
+   const bareType = type.startsWith("pipeline-core:") ? type.slice("pipeline-core:".length) : type;
+-  if (isShippedPipelineAgentType(type) && ["browser-verifier", "consult-advisor", "critic", "plan-verifier", "readiness-reviewer"].includes(bareType)) return null;
++  if (isShippedPipelineAgentType(type) && ["browser-verifier", "consult-advisor", "critic", "critic-high-risk", "plan-verifier", "readiness-reviewer"].includes(bareType)) return null;
+   if (transport === "codex" && type === "explorer") return null;
+   if (transport === "direct" && type === "Explore") return null;
+   // C67 T35 (AC-175): the Claude `web-fetch` agent type carries only the WebFetch tool (no write, no shell), so, like a direct `Explore`, it is an
+@@ -222,7 +222,7 @@ export function writeCapableCarrierAdmission({ subagentType, transport = "direct
+   // the Pipeline carriers (lib/agy-native-goldfish.mjs already treats both spellings alike); Claude and Codex keep the
+   // namespaced form, where a bare name could be a project's own agent.
+   if (transport === "antigravity" && ["goldfish-deep", "goldfish-implementor", "goldfish-mechanic", "image-generator"].includes(type)) return null;
+-  return { code: "DISPATCH-WRITE-CARRIER-REQUIRED", message: `a write-capable dispatch requires a pipeline-core Goldfish or Critic carrier; ${type === "" ? "no agent type was named" : `${JSON.stringify(type)} is not a shipped Pipeline role, and a runner-native type carries no read-only guarantee`}; repair: for a read-only review dispatch a shipped read-only role (pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor, or browser-verifier for the browser check of the built product; on Antigravity prepare the call first, references/antigravity-native-dispatch.md; for read-only research a direct Explore call, or the direct web-fetch agent type to read one documentation page, each with the tool-layer \`model\` parameter), for implementation a shipped pipeline-core:goldfish-* role (on Antigravity the bare goldfish-implementor, goldfish-mechanic or goldfish-deep: the host refuses a colon in an agent name), and dispatch its generated or required role briefing; the Antigravity prepare command is \`node <plugin-root>/scripts/antigravity-native-dispatch-prepare.mjs prepare --root <repo> --request <file>\`; on Codex run \`node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repo> --briefing scratch/<briefing>.md\` first, then spawn_agent with the arguments it prints (G20-63)` };
++  return { code: "DISPATCH-WRITE-CARRIER-REQUIRED", message: `a write-capable dispatch requires a pipeline-core Goldfish or Critic carrier; ${type === "" ? "no agent type was named" : `${JSON.stringify(type)} is not a shipped Pipeline role, and a runner-native type carries no read-only guarantee`}; repair: for a read-only review dispatch a shipped read-only role (pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor (pipeline-core:critic-high-risk for a batch that touches a critical zone of the signed Spec), or browser-verifier for the browser check of the built product; on Antigravity prepare the call first, references/antigravity-native-dispatch.md; for read-only research a direct Explore call, or the direct web-fetch agent type to read one documentation page, each with the tool-layer \`model\` parameter), for implementation a shipped pipeline-core:goldfish-* role (on Antigravity the bare goldfish-implementor, goldfish-mechanic or goldfish-deep: the host refuses a colon in an agent name), and dispatch its generated or required role briefing; the Antigravity prepare command is \`node <plugin-root>/scripts/antigravity-native-dispatch-prepare.mjs prepare --root <repo> --request <file>\`; on Codex run \`node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repo> --briefing scratch/<briefing>.md\` first, then spawn_agent with the arguments it prints (G20-63)` };
+ }
+ 
+ export function briefingRouteRefusal(route) {
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch.test.mjs b/plugins/pipeline-core/hooks/guard-dispatch.test.mjs
+index 4553465134f046b14f65c220bad47ce5c4871005..632f281c981ef4a8879efb2468672ed80c6bc5b2 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch.test.mjs
+@@ -1477,7 +1477,7 @@ manualCheck("GD85 block  C30D-G3: a Critic pointer carried by a Workflow script,
+ // C71 F4 (ADR-0024 addendum 2026-11-29, AC-264): the high-risk Critic is dispatched over the same Critic pointer route as the normal Critic, and
+ // no other agent type is admitted for a Critic marker. The pointer is the documented Claude route, so a high-risk Critic that needed the
+ // full briefing text inline could not be dispatched the way every Critic is.
+-manualCheck("GD86 allow/block  C71-F4: the loader admits a Critic pointer prompt for pipeline-core:critic-high-risk exactly as for pipeline-core:critic and the hook raises no DBG-REF refusal for it; every other agent type keeps DBG-REF-AMBIGUOUS", () => {
++manualCheck("GD86 allow/block  C71-F4/R: a Critic pointer is admitted for critic-high-risk as for critic; the hook ALLOWS it for a touched signed zone, refuses an untouched range; other types keep DBG-REF-AMBIGUOUS", () => {
+   const body = criticBodyText();
+   const { prompt } = criticPointerFixture(body, { name: "critic-high-risk.final.md" });
+   for (const type of ["pipeline-core:critic", "pipeline-core:critic-high-risk"]) {
+@@ -1490,11 +1490,58 @@ manualCheck("GD86 allow/block  C71-F4: the loader admits a Critic pointer prompt
+     assert.equal(loaded.ok, false, `${String(type)} must not be admitted`);
+     assert.equal(loaded.code, "DBG-REF-AMBIGUOUS", `${String(type)}: ${JSON.stringify(loaded)}`);
+   }
+-  // The hook half asserts the POINTER route only: the pointer is no longer refused for the high-risk type. The carrier admission of that type
+-  // (hooks/guard-dispatch-host-support.mjs writeCapableCarrierAdmission, line 203) still refuses it as DISPATCH-WRITE-CARRIER-REQUIRED; that file
+-  // is outside this slice (follow-up in the C71-F4 notes), so the exit code of the whole dispatch is deliberately not asserted here.
+-  const { stderr } = runAtOut(criticCall("gd86", prompt, "pipeline-core:critic-high-risk"), bindingRepo);
+-  assert.ok(!stderr.includes("DBG-REF-"), JSON.stringify(stderr.slice(0, 600)));
++  // C71 R (follow-up 1 of C71-F4): the carrier admission now names pipeline-core:critic-high-risk, so a high-risk Critic POINTER dispatch whose reviewed range
++  // touches a zone of the signed Spec is ALLOWED end to end (the Opus route: model opus, effort max) and the Critic receives the expanded briefing.
++  const zone = mkdtempSync(join(repoRoot, "scratch", "guard-dispatch-zone-"));
++  process.once("exit", () => rmSync(zone, { recursive: true, force: true }));
++  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { cwd: zone, encoding: "utf8" }).trim();
++  git("init", "-q");
++  mkdirSync(join(zone, ".claude"), { recursive: true });
++  recordConsentGiven({ rootDir: zone });
++  writeFileSync(join(zone, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\n");
++  const zoneSpec = "# Spec\n\n## Critical zones\n\n- `plugins/**` — the guard code of the plugin\n\n## Other\n\ntext\n";
++  mkdirSync(join(zone, "specs", "f"), { recursive: true });
++  mkdirSync(join(zone, "plugins", "x"), { recursive: true });
++  writeFileSync(join(zone, "specs", "f", "spec.md"), zoneSpec);
++  writeFileSync(join(zone, "README.md"), "one\n");
++  git("add", "--", "."); git("commit", "-q", "-m", "base");
++  const zoneBase = git("rev-parse", "--short=12", "HEAD");
++  writeFileSync(join(zone, ".claude", "pipeline-state.json"), JSON.stringify({ schema: "pipeline.state.v0", planApproved: true, planApproval: { schema: "pipeline.plan-approval.v9", designApprovalBinding: { sources: { spec: { path: "specs/f/spec.md", sha256: sha256Of(zoneSpec) } } } } }));
++  writeFileSync(join(zone, "plugins", "x", "hook.mjs"), "export {};\n");
++  git("add", "--", "plugins"); git("commit", "-q", "-m", "touch the zone");
++  const zoneTouched = git("rev-parse", "--short=12", "HEAD");
++  writeFileSync(join(zone, "README.md"), "two\n");
++  git("add", "--", "README.md"); git("commit", "-q", "-m", "docs only");
++  const zoneDocs = git("rev-parse", "--short=12", "HEAD");
++  const zoneBody = (range) => {
++    const text = body.replace(/Batch scope \(MP-07\): FILLED/u, `Batch scope (MP-07): the reviewed range ${range}, one batch.`).replace(/Spec \(the contract\): FILLED/u, "Spec (the contract): specs/f/spec.md");
++    assert.notEqual(text, body, "the template's Batch scope and Spec lines were not filled with FILLED -- the fixture is stale");
++    return text;
++  };
++  const zonePointer = (range, name) => {
++    const text = criticRef.stampCriticBriefing(zoneBody(range));
++    mkdirSync(join(zone, CRITIC_FINAL_DIR), { recursive: true });
++    writeFileSync(join(zone, CRITIC_FINAL_DIR, name), text);
++    return criticRef.renderPointerPrompt({ text, path: `${CRITIC_FINAL_DIR}/${name}` });
++  };
++  const opusCall = (id, range, name) => ({ tool_use_id: id, tool_name: "Agent", tool_input: { subagent_type: "pipeline-core:critic-high-risk", model: "opus", effort: "max", prompt: zonePointer(range, name) } });
++  const allowed = runAtOut(opusCall("gd86-zone", `${zoneBase}..${zoneTouched}`, "critic-zone-touched.final.md"), zone);
++  assert.equal(allowed.code, ALLOW, `a high-risk Critic with a touched signed zone is admitted -- ${allowed.stderr.trim().slice(-700)}`);
++  const answer = JSON.parse(allowed.stdout).hookSpecificOutput;
++  assert.equal(answer.permissionDecision, "allow");
++  assert.equal(answer.updatedInput.prompt, zoneBody(`${zoneBase}..${zoneTouched}`), "the Critic receives the expanded briefing, not the pointer");
++  assert.equal(answer.updatedInput.subagent_type, "pipeline-core:critic-high-risk");
++  assert.equal(answer.updatedInput.model, "opus");
++  // The carrier admission is no bypass of the zone rule: the same type over a range that touches no zone is still refused.
++  const untouched = runAtOut(opusCall("gd86-docs", `${zoneTouched}..${zoneDocs}`, "critic-zone-docs.final.md"), zone);
++  assert.equal(untouched.code, BLOCK, untouched.stderr.slice(0, 300));
++  assert.ok(untouched.stderr.includes("DISPATCH-CRITIC-HIGH-RISK-NO-ZONE"), untouched.stderr.slice(0, 300));
++  // The high-risk Critic is judged like the normal Critic everywhere else too: a freehand prompt gets the template-shape warning and a claims list is refused with the same code.
++  const freehand = runAtOut(criticCall("gd86-freehand", "Review the change and tell me what you think.", "pipeline-core:critic-high-risk"), bindingRepo);
++  assert.ok(freehand.stderr.includes("GUARD-DISPATCH-PROMPT-NOT-TEMPLATE-SHAPED"), freehand.stderr.slice(0, 400));
++  const claims = runAtOut(criticCall("gd86-claims", criticBodyText("\nWHAT THE CHANGE CLAIMS (verify each):\n 1. x\n"), "pipeline-core:critic-high-risk"), bindingRepo);
++  assert.equal(claims.code, BLOCK, claims.stderr.slice(0, 300));
++  assert.ok(claims.stderr.includes("DISPATCH-CONTAMINATION-CLAIMS-LIST"), claims.stderr.slice(0, 300));
+   const lookalike = runAtOut(criticCall("gd86-lookalike", prompt, "pipeline-core:critic-high-risk-2"), bindingRepo);
+   assert.equal(lookalike.code, BLOCK, lookalike.stderr.slice(0, 300));
+   assert.ok(lookalike.stderr.includes("DBG-REF-AMBIGUOUS"), lookalike.stderr.slice(0, 300));
+diff --git a/plugins/pipeline-core/lib/dispatch-policy.test.mjs b/plugins/pipeline-core/lib/dispatch-policy.test.mjs
+index f20bda54b5c77384b1e437bf759fcfdf612f7f1b..d0289821984cfc8b16d6ecfed8846735dbed6619 100644
+--- a/plugins/pipeline-core/lib/dispatch-policy.test.mjs
++++ b/plugins/pipeline-core/lib/dispatch-policy.test.mjs
+@@ -955,9 +955,9 @@ check("C71F2-DP1 pipeline-core:critic-high-risk is a shipped, budgeted Critic ro
+   assert.equal(codes.includes("DISPATCH-ROLE-UNKNOWN"), false);
+ });
+ 
+-check("C71F2-DP2 the routing authority registers the high-risk Critic agent as dispatch-bound Opus at max and the normal Critic assignment at the route cell's effort", () => {
++check("C71F2-DP2 the routing authority registers the high-risk Critic agent as dispatch-bound to the design capability at max and the normal Critic assignment at the route cell's effort", () => {
+   const authority = JSON.parse(readFileSync(join(CRITIC_BUDGET_PLUGIN_ROOT, "config", "routing-authority.json"), "utf8"));
+-  assert.deepEqual(authority.dispatchBoundAgents["plugins/pipeline-core/agents/critic-high-risk.md"], { model: "opus", effort: "max" });
++  assert.deepEqual(authority.dispatchBoundAgents["plugins/pipeline-core/agents/critic-high-risk.md"], { capability: "design", effort: "max" });
+   assert.equal(authority.agentAssignments["plugins/pipeline-core/agents/critic-high-risk.md"], undefined, "an Opus pin is not a capability projection (the review capability projects to sonnet)");
+   assert.deepEqual(authority.agentAssignments["plugins/pipeline-core/agents/critic.md"], { capability: "review", effort: "high" }, "the normal Critic runs at the effort of its critic_normal cell");
+   const definition = readFileSync(join(CRITIC_BUDGET_PLUGIN_ROOT, "agents", "critic-high-risk.md"), "utf8").split(/\r?\n---/u)[0];
+diff --git a/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json b/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
+index cb1f88129abe875dd4e6922ec4d1901d4680aec3..fb733da64655c8a568492384e08efa3d9d53e0cb 100644
+--- a/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
++++ b/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
+@@ -4,11 +4,11 @@
+   "files": [
+     {
+       "path": "harness/review-protocol.md",
+-      "rawSha256": "0f6973933a669b6bd4211b887ef2892da36b50d4d09c208253a8c7dd802f7ec4"
++      "rawSha256": "18abed6400a318af14e68ad5b6a9298364ea4eac9825ae7b844c453cee8100d5"
+     },
+     {
+       "path": "plugins/pipeline-core/agents/critic.md",
+-      "rawSha256": "b1ba2b73fc373dbcd3df2fbf13e479c8ba1f968b6095d9603de48a5c482c3bef"
++      "rawSha256": "63f90fc08bab977386f161c40202707e0c65b905180c2fa478371d130cc4c8e4"
+     },
+     {
+       "path": "plugins/pipeline-core/scripts/codex-critic-dispatch.schema.json",
+@@ -32,15 +32,15 @@
+     },
+     {
+       "path": "plugins/pipeline-core/skills/critic-review/SKILL.md",
+-      "rawSha256": "a0d8ecf63d232f00b2ee76b46c1b6c8370fdff9ad9171832d1ec577263027e6b"
++      "rawSha256": "e71f6b182c08fc94fe518d2ce1418779bf3c043ef01c202f31537d329108f941"
+     },
+     {
+       "path": "roles/critic.md",
+-      "rawSha256": "859d0ce62fbb4027dcca323490a678604b6ff569620adeb7460152f964186e51"
++      "rawSha256": "a08aebb93d45202dcb772dccb8c6768237d4691ee024309f4a46fa43fc80bcf6"
+     },
+     {
+       "path": "templates/prompts/critic-review.md",
+-      "rawSha256": "fc60438cebdc7ab08d8c96f9d2b415efb4004428c85899e7d105cf85ba2d2de5"
++      "rawSha256": "fbf4b583ab361e6c717cd83f85ce2cf8875237abb98bd4e3f8148350f8988d07"
+     }
+   ]
+ }
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+index dc671d4e042313c8adc6b0f737069d2ccced39e0..6d1fb9ec608d03e53ad61eede67afb2177e7b6e4 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+@@ -915,9 +915,12 @@ test("actual direct CLI preserves complete packet-ready and representative rejec
+   const unknownFlag = directCli(fx, ["--unknown"]);
+   assert.equal(unknownFlag.status, 1);
+   assert.equal(unknownFlag.stdout, "");
+-  const { reason: unknownReason, ...unknownBody } = JSON.parse(unknownFlag.stderr);
++  // C71-P restatement, criterion kept (same schema/status/code): the refusal also carries `usage`, the usage line of the called form (the review, not the sweep).
++  const { reason: unknownReason, usage: unknownUsage, ...unknownBody } = JSON.parse(unknownFlag.stderr);
+   assert.deepEqual(unknownBody, { schema: "pipeline.critic-dispatch-preflight.v1", status: "rejected", code: "CDP-ARGUMENT" });
+   assert.match(unknownReason, /Unknown argument: --unknown/u);
++  assert.match(unknownUsage, /^critic-dispatch-preflight\.mjs --root <dir> --spec <path> --base <ref> --candidate <full-oid>/u);
++  assert.equal(unknownUsage.includes("--sweep-evidence"), false, "only the usage line of the called form");
+   assert.equal(git(fx.root, ["status", "--porcelain", "--untracked-files=all"]), before);
+   assert.equal(fs.existsSync(join(fx.root, "telemetry")), false);
+ });
+diff --git a/scripts/hook-bench.mjs b/scripts/hook-bench.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c95a07c65bbf190b222b7b42c2e586fc6a4b634b
+--- /dev/null
++++ b/scripts/hook-bench.mjs
+@@ -0,0 +1,89 @@
++#!/usr/bin/env node
++// hook-bench.mjs -- time every PreToolUse hook of the plugin's hooks.json for sample tool calls.
++//
++// Purpose: a slow tool call on a host (above all on Windows) is the sum of its PreToolUse hooks. This tool feeds each matching
++// hook the same JSON a host sends on stdin and measures its wall time per run, so the hook that costs the time is named, and
++// it reports the native Windows DACL observations (PowerShell starts) the hook made, read from the existing opt-in authority
++// trace (PIPELINE_AUTHORITY_TRACE=1 plus scripts/authority-trace-preload.mjs of the plugin).
++//
++// Usage (run with the node of the host under test, e.g. the Windows node): node scripts/hook-bench.mjs <plugin-root> <project-dir> [runs]
++//   <plugin-root>  the plugin directory whose hooks/hooks.json is measured
++//   <project-dir>  the enrolled project the hooks run in; the sample calls name its README.md and a probe file under scratch/
++//   [runs]         runs per hook (default 5); the table shows the median and the maximum
++// Output: the start cost of node, git and (Windows) PowerShell and icacls, then one table row per tool and hook, with a serial sum
++// per tool. The sample tool calls only name files; a hook that refuses (exit 2) is timed the same way.
++// Writes only under <project-dir>/scratch/hook-bench/: the trace lines, and on Windows one probe file whose ACL it changes with
++// icacls to see whether an ACL change moves the file's ctime (the key question for a cross-process cache).
++import { spawnSync } from "node:child_process";
++import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
++import { join, resolve } from "node:path";
++import { pathToFileURL } from "node:url";
++
++const [pluginArg, projectArg, runsArg] = process.argv.slice(2);
++if (!pluginArg || !projectArg) { console.error("usage: node scripts/hook-bench.mjs <plugin-root> <project-dir> [runs]"); process.exit(2); }
++const pluginRoot = resolve(pluginArg); const projectDir = resolve(projectArg);
++const runs = Number(runsArg ?? 5);
++const work = join(projectDir, "scratch", "hook-bench");
++mkdirSync(work, { recursive: true });
++const hooks = JSON.parse(readFileSync(join(pluginRoot, "hooks", "hooks.json"), "utf8")).hooks.PreToolUse;
++const samples = {
++  Read: { file_path: join(projectDir, "README.md") },
++  Grep: { pattern: "Pipeline", path: projectDir },
++  Edit: { file_path: join(projectDir, "scratch", "hook-bench-probe.md"), old_string: "a", new_string: "b" },
++  Write: { file_path: join(projectDir, "scratch", "hook-bench-probe.md"), content: "probe\n" },
++  Bash: { command: "git status --short", description: "probe" },
++};
++const preload = pathToFileURL(join(pluginRoot, "scripts", "authority-trace-preload.mjs")).href;
++const baseEnv = { ...process.env, CLAUDE_PLUGIN_ROOT: pluginRoot, CLAUDE_PROJECT_DIR: projectDir };
++function time(fn) { const s = process.hrtime.bigint(); const r = fn(); return { ms: Number(process.hrtime.bigint() - s) / 1e6, r }; }
++const median = (v) => [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)];
++
++const medianOf = (fn) => { const t = []; for (let i = 0; i < runs; i += 1) t.push(time(fn).ms); return median(t); };
++console.log(`platform ${process.platform}; node ${process.version}; runs ${runs}`);
++console.log(`node start median ${medianOf(() => spawnSync(process.execPath, ["-e", ""], { env: baseEnv })).toFixed(0)} ms`);
++console.log(`git status median ${medianOf(() => spawnSync("git", ["-C", projectDir, "status", "--short"], { env: baseEnv })).toFixed(0)} ms`);
++if (process.platform === "win32") {
++  if (!process.env.SystemRoot) { console.error("hook-bench: SystemRoot is not set; the Windows probes need it"); process.exit(2); }
++  const ps = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
++  console.log(`powershell start (-NoProfile, exit) median ${medianOf(() => spawnSync(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "exit 0"], { windowsHide: true })).toFixed(0)} ms`);
++  console.log(`powershell Get-Acl one file median ${medianOf(() => spawnSync(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `(Get-Acl -LiteralPath '${join(projectDir, "README.md")}').Owner | Out-Null`], { windowsHide: true })).toFixed(0)} ms`);
++  console.log(`icacls one file median ${medianOf(() => spawnSync("icacls", [join(projectDir, "README.md")], { windowsHide: true })).toFixed(0)} ms`);
++  // Does an ACL change move ctime (NTFS ChangeTime)? A cache keyed by (path, file id, ctime) then sees every DACL change at once.
++  const probe = join(work, "ctime-probe.txt");
++  writeFileSync(probe, "probe\n");
++  const before = statSync(probe, { bigint: true });
++  spawnSync("icacls", [probe, "/grant", "*S-1-5-32-545:(R)"], { windowsHide: true });
++  const after = statSync(probe, { bigint: true });
++  spawnSync("icacls", [probe, "/remove:g", "*S-1-5-32-545"], { windowsHide: true });
++  const reverted = statSync(probe, { bigint: true });
++  console.log(`ctime probe: ACL grant moved ctime: ${after.ctimeNs !== before.ctimeNs}; ACL removal moved ctime: ${reverted.ctimeNs !== after.ctimeNs}; mtime unchanged: ${reverted.mtimeNs === before.mtimeNs}; ino stable: ${reverted.ino === before.ino}`);
++  rmSync(probe, { force: true });
++}
++
++console.log("\n| tool | hook | median ms | max ms | exit | DACL probes per call | DACL probe ms per call |\n|---|---|---|---|---|---|---|");
++for (const [tool, input] of Object.entries(samples)) {
++  let total = 0; let totalProbeMs = 0;
++  for (const group of hooks) {
++    if (!new RegExp(`^(${group.matcher})$`, "u").test(tool)) continue;
++    for (const hook of group.hooks) {
++      const match = /node\s+"\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)"(.*)$/u.exec(hook.command);
++      if (!match) continue;
++      const args = match[2].trim() === "" ? [] : match[2].trim().split(/\s+/u);
++      const payload = JSON.stringify({ session_id: "hook-bench", transcript_path: "", cwd: projectDir, hook_event_name: "PreToolUse", tool_name: tool, tool_input: input });
++      const times = []; const probes = []; const probeMs = []; let exit = null;
++      for (let i = 0; i < runs; i += 1) {
++        const traceFile = join(work, `trace-${tool}-${i}.jsonl`);
++        rmSync(traceFile, { force: true });
++        const env = { ...baseEnv, PIPELINE_AUTHORITY_TRACE: "1", PIPELINE_AUTHORITY_TRACE_FILE: traceFile, NODE_OPTIONS: `--import ${preload}` };
++        const { ms, r } = time(() => spawnSync(process.execPath, [join(pluginRoot, match[1]), ...args], { input: payload, env, cwd: projectDir, encoding: "utf8" }));
++        times.push(ms); exit = r.status;
++        const last = existsSync(traceFile) ? readFileSync(traceFile, "utf8").split("\n").filter((l) => l.includes("hook-authority-trace.v1")).at(-1) : undefined;
++        const trace = last ? JSON.parse(last) : null;
++        probes.push(trace?.nativeObservations?.count ?? NaN); probeMs.push(trace?.nativeObservations?.ms ?? NaN);
++      }
++      total += median(times); totalProbeMs += Number.isNaN(median(probeMs)) ? 0 : median(probeMs);
++      console.log(`| ${tool} | ${match[1].replace("hooks/", "")} ${args.join(" ")} | ${median(times).toFixed(0)} | ${Math.max(...times).toFixed(0)} | ${exit} | ${median(probes)} | ${Number.isNaN(median(probeMs)) ? "-" : median(probeMs).toFixed(0)} |`);
++    }
++  }
++  console.log(`| ${tool} | **sum (serial)** | ${total.toFixed(0)} | | | | ${totalProbeMs.toFixed(0)} |`);
++}
+diff --git a/scripts/transcript-cost-profile.mjs b/scripts/transcript-cost-profile.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2d5b5fcc20157209dd14f0e0e22e59ebc136497c
+--- /dev/null
++++ b/scripts/transcript-cost-profile.mjs
+@@ -0,0 +1,164 @@
++#!/usr/bin/env node
++// transcript-cost-profile.mjs -- where the time of one recorded Claude Code run went, per subagent and per role.
++//
++// Purpose: a greenfield report names phases and token pots; this tool answers the follow-up questions for one
++// Claude Code session folder: how long each subagent ran, how much of that was model time (thinking and writing)
++// against tool time (hooks plus execution), which tools it used (Bash split into browser, test, git, Pipeline
++// script, read), how many calls were refused, and the median tool time of trivial native reads (Read/Grep/Glob),
++// which is close to the pure hook cost of one tool call on that host.
++//
++// Usage (from the repository root; keep the copied transcripts under scratch/, they hold private paths):
++//   node scripts/transcript-cost-profile.mjs <main-session.jsonl> [<subagents-dir>]
++// The subagents directory defaults to <main-session without .jsonl>/subagents. Each subagent's role, model and
++// effort come from its agent-<id>.meta.json and the first assistant line.
++// Output: one row per subagent (sorted by start), then one row per role, then the main session; minutes are
++// wall-clock spans of that transcript, model and tool minutes are sums of the gaps that end at an assistant line
++// (model) or at a tool result (tool). Tokens are de-duplicated by message.id (the runner writes one line per
++// content block with the same usage). Read-only: writes nothing.
++// First used for the Claude Code Windows greenfield report of 2026-11-29
++// (specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md).
++import { existsSync, readdirSync, readFileSync } from "node:fs";
++import { basename, join } from "node:path";
++
++const [mainPath, subsArg] = process.argv.slice(2);
++if (!mainPath) {
++  console.error("usage: node scripts/transcript-cost-profile.mjs <main-session.jsonl> [<subagents-dir>]");
++  process.exit(2);
++}
++const subsDir = subsArg ?? join(mainPath.replace(/\.jsonl$/u, ""), "subagents");
++
++const BROWSER = /playwright|chromium|chrome|msedge|headless|screenshot|puppeteer|browser-evidence|browser-verif/iu;
++const TEST = /node\s+--test|npm\s+(run\s+)?test|vitest|jest|test-in\.mjs|verify\.mjs|run-verify/iu;
++const GIT = /^\s*git\s/iu;
++const PIPELINE = /pipeline-core[\\/]+scripts[\\/]|\bscripts[\\/][\w.-]+\.mjs/iu;
++const REFUSED = /BLOCKED \(|GUARD-[A-Z-]+:|refused|DENIED/u;
++
++function lines(path) {
++  return readFileSync(path, "utf8").split("\n").filter(Boolean).map((text) => {
++    try { return JSON.parse(text); } catch { return null; }
++  }).filter(Boolean);
++}
++
++function bashClass(command) {
++  if (BROWSER.test(command)) return "bash:browser";
++  if (TEST.test(command)) return "bash:test";
++  if (GIT.test(command)) return "bash:git";
++  if (PIPELINE.test(command)) return "bash:pipeline";
++  return "bash:other";
++}
++
++function median(values) {
++  if (values.length === 0) return null;
++  const sorted = [...values].sort((a, b) => a - b);
++  return sorted[Math.floor(sorted.length / 2)];
++}
++
++function profile(path, { sidechainOnly = null } = {}) {
++  const events = lines(path).filter((event) => event.timestamp
++    && (sidechainOnly === null || Boolean(event.isSidechain) === sidechainOnly));
++  const seen = new Set();
++  const toolStart = new Map();
++  const tools = {};
++  const trivialToolMs = [];
++  const toolSpans = {};
++  let output = 0; let cacheRead = 0; let modelMs = 0; let toolMs = 0; let refusals = 0;
++  let effort = null; let model = null; let previous = null;
++  for (const event of events) {
++    const at = Date.parse(event.timestamp);
++    const message = event.message ?? {};
++    if (event.type === "assistant") {
++      if (effort === null && event.effort) effort = event.effort;
++      if (model === null && message.model) model = message.model;
++      const id = message.id ?? event.uuid;
++      if (!seen.has(id)) {
++        seen.add(id);
++        output += message.usage?.output_tokens ?? 0;
++        cacheRead += message.usage?.cache_read_input_tokens ?? 0;
++        if (previous !== null && previous.type !== "assistant") modelMs += Math.max(0, at - previous.at);
++      }
++      for (const block of Array.isArray(message.content) ? message.content : []) {
++        if (block.type !== "tool_use") continue;
++        const kind = block.name === "Bash" ? bashClass(String(block.input?.command ?? "")) : block.name;
++        tools[kind] = (tools[kind] ?? 0) + 1;
++        toolStart.set(block.id, { at, kind });
++      }
++    } else if (event.type === "user") {
++      for (const block of Array.isArray(message.content) ? message.content : []) {
++        if (block.type !== "tool_result") continue;
++        const start = toolStart.get(block.tool_use_id);
++        if (start) {
++          const span = Math.max(0, at - start.at);
++          toolMs += span;
++          (toolSpans[start.kind] ??= []).push(span);
++          if (["Read", "Grep", "Glob"].includes(start.kind)) trivialToolMs.push(span);
++        }
++        const text = typeof block.content === "string" ? block.content : JSON.stringify(block.content ?? "");
++        if (block.is_error || REFUSED.test(text.slice(0, 400))) refusals += 1;
++      }
++    }
++    previous = { type: event.type, at };
++  }
++  const first = events.length ? Date.parse(events[0].timestamp) : 0;
++  const last = events.length ? Date.parse(events.at(-1).timestamp) : 0;
++  return { first, last, wallMin: (last - first) / 60000, modelMin: modelMs / 60000, toolMin: toolMs / 60000,
++    output, cacheRead, tools, toolSpans, refusals, effort, model, trivialMedianMs: median(trivialToolMs), trivialCount: trivialToolMs.length };
++}
++
++const fmt = (n, digits = 1) => (n === null ? "-" : Number(n).toFixed(digits));
++const k = (n) => `${Math.round(n / 1000)}k`;
++const toolText = (tools) => Object.entries(tools).sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} ${n}`).join(", ");
++
++const rows = [];
++if (existsSync(subsDir)) {
++  for (const file of readdirSync(subsDir).filter((name) => /^agent-.*\.jsonl$/u.test(name))) {
++    const id = basename(file, ".jsonl");
++    const metaPath = join(subsDir, `${id}.meta.json`);
++    const meta = existsSync(metaPath) ? JSON.parse(readFileSync(metaPath, "utf8")) : {};
++    rows.push({ id, role: meta.agentType ?? "?", description: meta.description ?? "", ...profile(join(subsDir, file)) });
++  }
++}
++rows.sort((a, b) => a.first - b.first);
++
++console.log("| start (UTC) | role | description | model / effort | wall min | model min | tool min | out | cache read | tool calls | refusals | Read/Grep median ms |");
++console.log("|---|---|---|---|---|---|---|---|---|---|---|---|");
++for (const row of rows) {
++  const calls = Object.values(row.tools).reduce((sum, n) => sum + n, 0);
++  console.log(`| ${new Date(row.first).toISOString().slice(11, 16)} | ${row.role.replace("pipeline-core:", "")} | ${row.description} | ${row.model ?? "?"} / ${row.effort ?? "?"} | ${fmt(row.wallMin)} | ${fmt(row.modelMin)} | ${fmt(row.toolMin)} | ${k(row.output)} | ${k(row.cacheRead)} | ${calls} (${toolText(row.tools)}) | ${row.refusals} | ${fmt(row.trivialMedianMs, 0)} |`);
++}
++
++const byRole = new Map();
++for (const row of rows) {
++  const sum = byRole.get(row.role) ?? { n: 0, wallMin: 0, modelMin: 0, toolMin: 0, output: 0, calls: 0, refusals: 0, tools: {} };
++  sum.n += 1; sum.wallMin += row.wallMin; sum.modelMin += row.modelMin; sum.toolMin += row.toolMin; sum.output += row.output;
++  sum.refusals += row.refusals;
++  for (const [name, n] of Object.entries(row.tools)) { sum.tools[name] = (sum.tools[name] ?? 0) + n; sum.calls += n; }
++  byRole.set(row.role, sum);
++}
++console.log("\n| role | runs | wall min (sum) | model min | tool min | out | tool calls | refusals | tool mix |");
++console.log("|---|---|---|---|---|---|---|---|---|");
++for (const [role, sum] of byRole) {
++  console.log(`| ${role.replace("pipeline-core:", "")} | ${sum.n} | ${fmt(sum.wallMin)} | ${fmt(sum.modelMin)} | ${fmt(sum.toolMin)} | ${k(sum.output)} | ${sum.calls} | ${sum.refusals} | ${toolText(sum.tools)} |`);
++}
++
++const main = profile(mainPath, { sidechainOnly: false });
++const mainCalls = Object.values(main.tools).reduce((sum, n) => sum + n, 0);
++console.log(`\nmain session: wall ${fmt(main.wallMin)} min (includes waits), model ${fmt(main.modelMin)} min, tool ${fmt(main.toolMin)} min (includes waiting for subagents and the PO), out ${k(main.output)}, cache read ${k(main.cacheRead)}, ${mainCalls} tool calls, ${main.refusals} refusals, Read/Grep/Glob median ${fmt(main.trivialMedianMs, 0)} ms over ${main.trivialCount}`);
++console.log(`main tool mix: ${toolText(main.tools)}`);
++
++// Tool time by kind: the median of a native Read/Grep/Glob is close to the pure hook cost per call on that host;
++// Agent, TaskOutput and AskUserQuestion spans are waits, not work.
++function spanTable(label, spans) {
++  console.log(`\n${label}\n| tool kind | calls | sum min | median s | max s |\n|---|---|---|---|---|`);
++  for (const [kind, values] of Object.entries(spans).sort((a, b) => b[1].reduce((s, v) => s + v, 0) - a[1].reduce((s, v) => s + v, 0))) {
++    const sum = values.reduce((s, v) => s + v, 0);
++    console.log(`| ${kind} | ${values.length} | ${fmt(sum / 60000)} | ${fmt(median(values) / 1000)} | ${fmt(Math.max(...values) / 1000)} |`);
++  }
++}
++const roleSpans = new Map();
++for (const row of rows) {
++  const target = roleSpans.get(row.role) ?? {};
++  for (const [kind, values] of Object.entries(row.toolSpans)) (target[kind] ??= []).push(...values);
++  roleSpans.set(row.role, target);
++}
++spanTable("main session tool time by kind", main.toolSpans);
++for (const [role, spans] of roleSpans) spanTable(`${role.replace("pipeline-core:", "")} tool time by kind`, spans);

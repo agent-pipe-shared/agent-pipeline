@@ -1,0 +1,446 @@
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
+index de5e2cfe5050508f8341eae8e2b90568b630f51c..429cda0e35fbea2d16808187f82fd5757ee13e93 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
+@@ -39,6 +39,85 @@ export function heldDependencyRepair() {
+   return `a never-started dependency is released with: node ${SLICE_QUEUE_SCRIPT} cancel <slice id> --reason "<why>" ${cancelClassArg()}. ${cancelClassTeaching()}. A started one needs its "Dispatch: <slice id> (goldfish)" commit; when its Goldfish no longer runs and the work landed another way, add --started and use --class integrated-elsewhere`;
+ }
+ 
++// The held-dependency refusal, spelled once for the queue preparation, the launch admission and the read-only check; `queueNotWritten` is the sentence the preparation adds when it refuses before it publishes a row.
++function heldDependencyRefusal(held, slices, { queueNotWritten = false } = {}) {
++  return { ...fail("NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD"), reason: `${heldDependencyReason(held, slices)}${queueNotWritten ? "; the queue was not written" : ""}`, repair: heldDependencyRepair() };
++}
++
++/**
++ * C71-Q (W-T3): the item checks of a launch, in ONE place. The host's admission (prepareNativeGoldfishHostStateOnce) and the read-only pre-dispatch check
++ * (inspectGovernedItemAdmission) both run this, so the two can never disagree. Answers `{ item }` or `{ refusal }`. `observeReadiness` reads the dependency
++ * readiness; with `unobserved: "skip"` (the read-only, advisory caller) a readiness that cannot be observed is not judged, the host judges it at launch.
++ */
++function governedItemAdmissionRefusal({ named, slices, binding, observeReadiness, unobserved = "refuse", queueNotWritten = false }) {
++  const item = slices.find(row => row.id === named.sliceId);
++  if (!item || item.state !== "ready") return { refusal: { ...fail("NGHS-ITEM-NOT-READY"), reason: itemNotReadyReason(named, item) } };
++  if ((item.delivery.criterionLocator || isMaintenanceDelivery(item.delivery)) && !binding.itemDelivery) return { refusal: fail("NGHS-ITEM-ORIGINAL-BRIEFING-REQUIRED") };
++  if (item.dependsOn.length > 0) {
++    const readiness = observeReadiness();
++    if (readiness.status === "observed") {
++      const held = item.dependsOn.filter(id => !readiness.integrated.includes(id));
++      if (held.length > 0) return { refusal: heldDependencyRefusal(held, slices, { queueNotWritten }) };
++    } else if (unobserved === "refuse") return { refusal: integrationReadinessRefusal(readiness) };
++  }
++  if (item.delivery.baseCommit !== binding.candidateCommit) return { refusal: fail("NGHS-ITEM-BASE-MISMATCH") };
++  // Native adapters currently carry literal file paths. A glob/prefix queue
++  // requires a separately admitted concrete path amendment; do not guess it.
++  if (!binding.allowedPaths.every(path => item.writeScope.includes(path))) return { refusal: fail("NGHS-ITEM-SCOPE-UNBOUND") };
++  return { item };
++}
++
++/** True when the queue preparation rewrites `existing` for this binding (a legacy row, a legacy-shaped row of the same criterion, or a never-started ready row of the same binding and scope) instead of comparing it. */
++function itemRowRebinds(existing, itemDelivery, writeScope) {
++  if (existing?.delivery?.status === "unbound-legacy") return true;
++  const maintenance = isMaintenanceDelivery(itemDelivery), locator = maintenance ? null : itemDelivery.criterionLocator;
++  const sameScope = nativeManagedDigest(existing.writeScope) === nativeManagedDigest(writeScope);
++  const legacy = !maintenance && !existing.delivery?.criterionLocator && !isMaintenanceDelivery(existing.delivery)
++    && existing.delivery.itemId === itemDelivery.itemId && nativeManagedDigest(existing.delivery.criteria) === nativeManagedDigest([locator.criterionId]) && sameScope;
++  // A never-dispatched `ready` slice with the identical item, criterion (or maintenance check) and write scope rebinds to the current candidate.
++  const ready = existing.state === "ready" && existing.delivery?.itemId === itemDelivery.itemId
++    && itemDeliveryBindingKey(existing.delivery) === itemDeliveryBindingKey(itemDelivery) && sameScope;
++  return legacy || ready;
++}
++
++/** The queue row the preparation publishes for a binding: `existing` rewritten, or a new row, and the dependency order that follows from it. Works on `raw` in place. */
++function placeItemRow(raw, existing, { itemDelivery, writeScope, candidate, delivery, source }) {
++  const maintenance = isMaintenanceDelivery(itemDelivery), locator = maintenance ? null : itemDelivery.criterionLocator;
++  if (existing) { existing.delivery = delivery; existing.state = "ready"; delete existing.holdReason; existing.writeScope = [...writeScope]; if (itemDelivery.continuationOf !== undefined) existing.continuationOf = itemDelivery.continuationOf; }
++  else raw.slices.push({ id: itemDelivery.sliceId, title: maintenance ? `maintenance of ${describeMaintenanceCheck(itemDelivery.checks[0])}`.slice(0, 120) : locator.criterionId, state: "ready", ...(itemDelivery.continuationOf !== undefined ? { continuationOf: itemDelivery.continuationOf } : {}), dependsOn: [], writeScope: [...writeScope], ...(source ? { readScope: [source.path] } : {}), tier: "implementor", commitMode: "host-commit", loadClass: "light", delivery });
++  orderAndCoverAdmittedSlice(raw, itemDelivery.sliceId, candidate.commit);
++}
++
++/**
++ * C71-Q (W-T3, AC-264 closest accepted criterion): the item checks the host runs at launch, run READ-ONLY before the dispatch (the briefing steps call this). It writes no queue, no pending state and
++ * takes no registry lock (the dependency readiness is read through the lock-free read scope), and answers `{ status: "clear" }`, `{ status: "refused", code, reason?, repair? }` with the code, reason and repair
++ * the host's own check gives, or `{ status: "not-judged", code }` when the repository is not governed, the course is not readable or the readiness cannot be observed (advisory: the host still judges at launch).
++ * The row the host's preparation would publish (a new row, or a rewritten rebindable one) is projected on a copy of the queue; any other existing row is judged as it is.
++ */
++export function inspectGovernedItemAdmission({ root, itemDelivery, candidate, writeScope } = {}) {
++  const notJudged = code => ({ status: "not-judged", code });
++  try {
++    if (typeof root !== "string" || !validateItemDeliveryBriefing(itemDelivery).ok || typeof candidate?.commit !== "string" || !Array.isArray(writeScope)) return notJudged("NGHS-ITEM-CHECK-INPUT");
++    const physical = realpathSync(resolve(root)), governed = resolveGovernedItemQueue({ root: physical });
++    if (governed.status !== "required") return notJudged(governed.code);
++    const raw = structuredClone(governed.queue), existing = raw.slices.find(row => row.id === itemDelivery.sliceId);
++    let slices = governed.normalized.slices, projected = false;
++    if (!existing || itemRowRebinds(existing, itemDelivery, writeScope)) {
++      const maintenance = isMaintenanceDelivery(itemDelivery);
++      placeItemRow(raw, existing, { itemDelivery, writeScope, candidate, source: null,
++        delivery: maintenance ? { itemId: itemDelivery.itemId, baseCommit: candidate.commit, maintenance: { ...itemDelivery.maintenance }, checks: itemDelivery.checks }
++          : { itemId: itemDelivery.itemId, criteria: [itemDelivery.criterionLocator.criterionId], baseCommit: candidate.commit, criterionLocator: itemDelivery.criterionLocator, checks: itemDelivery.checks } });
++      // The projection is judged as it stands: the approval digest and the red proof of a published row are not read by any item check, and the preparation validates its own row at launch.
++      slices = raw.slices.map(row => ({ ...row, dependsOn: row.dependsOn ?? [] })); projected = true;
++    }
++    const checked = governedItemAdmissionRefusal({ named: { sliceId: itemDelivery.sliceId }, slices, binding: { itemDelivery, candidateCommit: candidate.commit, allowedPaths: writeScope },
++      observeReadiness: () => observeGovernedItemIntegrationReadiness({ root: physical, lockFree: true }), unobserved: "skip", queueNotWritten: projected });
++    if (!checked.refusal) return { status: "clear" };
++    const { ok: _ok, ...refusal } = checked.refusal;
++    return { status: "refused", ...refusal };
++  } catch (error) { return notJudged(typeof error?.code === "string" ? error.code : "NGHS-ITEM-CHECK-UNAVAILABLE"); }
++}
++
+ // PO 2026-10-30 (D203): when the registry cannot be read (a producer refuses its reconcile), the refusal names the whole
+ // repair route itself: inspect, then the routine heal, and when heal did not clear it and no Goldfish runs, move-aside.
+ /**
+@@ -139,19 +218,12 @@ function prepareNativeGoldfishHostStateOnce({ root, runner, input, subagentStopC
+   if (deliveryQueue.status === "refused") return { ...fail(deliveryQueue.code), ...(deliveryQueue.reason ? { reason: deliveryQueue.reason } : {}), ...(deliveryQueue.repair ? { repair: deliveryQueue.repair } : {}) };
+   let delivery;
+   if (deliveryQueue.status === "required") {
+-    const named = parseDispatchSlice(fields.prompt);
+-    const item = deliveryQueue.normalized.slices.find(row => row.id === named.sliceId);
+-    if (!item || item.state !== "ready") return { ...fail("NGHS-ITEM-NOT-READY"), reason: itemNotReadyReason(named, item) };
+-    if((item.delivery.criterionLocator||isMaintenanceDelivery(item.delivery))&&!binding.itemDelivery)return fail("NGHS-ITEM-ORIGINAL-BRIEFING-REQUIRED");
+-    if(item.dependsOn.length>0){checkpoint("integration-readiness");const readiness=observeGovernedItemIntegrationReadiness({root:root??input.cwd??process.cwd(),admissionDeadline,publishRetry:dependencies.publishRetry});
+-      if(readiness.status!=='observed')return integrationReadinessRefusal(readiness);
+-      const held=item.dependsOn.filter(id=>!readiness.integrated.includes(id));
+-      if(held.length>0)return {...fail('NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD'),reason:heldDependencyReason(held,deliveryQueue.normalized.slices),repair:heldDependencyRepair()};}
+-    if (item.delivery.baseCommit !== binding.candidateCommit) return fail("NGHS-ITEM-BASE-MISMATCH");
+-    // Native adapters currently carry literal file paths. A glob/prefix queue
+-    // requires a separately admitted concrete path amendment; do not guess it.
+-    if (!binding.allowedPaths.every(path => item.writeScope.includes(path))) return fail("NGHS-ITEM-SCOPE-UNBOUND");
+-    delivery = { itemId: item.delivery.itemId, sliceId: item.id,
++    // C71-Q: these item checks are run by governedItemAdmissionRefusal, the one implementation the read-only pre-dispatch check (inspectGovernedItemAdmission) calls too.
++    const admitted = governedItemAdmissionRefusal({ named: parseDispatchSlice(fields.prompt), slices: deliveryQueue.normalized.slices, binding,
++      observeReadiness: () => { checkpoint("integration-readiness"); return observeGovernedItemIntegrationReadiness({ root: root ?? input.cwd ?? process.cwd(), admissionDeadline, publishRetry: dependencies.publishRetry }); } });
++    if (admitted.refusal) return admitted.refusal;
++    const item = admitted.item;
++    delivery ={ itemId: item.delivery.itemId, sliceId: item.id,
+       queuePath: deliveryQueue.path, queueSha256: deliveryQueue.sha256, writeScope:[...item.writeScope] };
+   }
+   if (binding.runner !== runner) return fail("NGHS-RUNNER-MISMATCH");
+@@ -459,13 +531,7 @@ export function prepareGovernedItemQueue({root,itemDelivery,candidate,writeScope
+         :{itemId:itemDelivery.itemId,criteria:[locator.criterionId],baseCommit:candidate.commit,
+           criterionLocator:locator,checks:itemDelivery.checks,approvalSha256:approval.approvalSha256};
+       const sameBinding=row=>itemDeliveryBindingKey(row?.delivery)===bindingKey;
+-      const canRebindLegacy=!maintenance&&existing&&existing.delivery?.status!=='unbound-legacy'&&!existing.delivery?.criterionLocator&&!isMaintenanceDelivery(existing.delivery)
+-        &&existing.delivery.itemId===itemDelivery.itemId&&nativeManagedDigest(existing.delivery.criteria)===nativeManagedDigest([locator.criterionId])
+-        &&nativeManagedDigest(existing.writeScope)===nativeManagedDigest(writeScope);
+-      // A never-dispatched `ready` slice with the identical item, criterion (or maintenance check) and write scope rebinds to the current candidate.
+-      const canRebindReady=existing&&existing.state==='ready'&&existing.delivery?.status!=='unbound-legacy'&&existing.delivery?.itemId===itemDelivery.itemId
+-        &&sameBinding(existing)&&nativeManagedDigest(existing.writeScope)===nativeManagedDigest(writeScope);
+-      if(existing?.delivery?.status!=='unbound-legacy'&&existing&&!canRebindLegacy&&!canRebindReady){
++      if(existing&&!itemRowRebinds(existing,itemDelivery,writeScope)){
+         if(nativeManagedDigest(existing.delivery)!==nativeManagedDigest(delivery)||nativeManagedDigest(existing.writeScope)!==nativeManagedDigest(writeScope)){
+           // PF-47: nothing was written; name the queue row the binding must match instead of a generic authority fault.
+           const differs=[existing.state!=='ready'?`state ${existing.state}`:null,nativeManagedDigest(existing.writeScope)!==nativeManagedDigest(writeScope)?'write scope':null,
+@@ -477,9 +543,7 @@ export function prepareGovernedItemQueue({root,itemDelivery,candidate,writeScope
+         }
+         return resolveGovernedItemQueue({root:physical});
+       }
+-      if(existing){existing.delivery=delivery;existing.state='ready';delete existing.holdReason;existing.writeScope=[...writeScope];if(itemDelivery.continuationOf!==undefined)existing.continuationOf=itemDelivery.continuationOf;}
+-      else raw.slices.push({id:itemDelivery.sliceId,title:maintenance?`maintenance of ${describeMaintenanceCheck(itemDelivery.checks[0])}`.slice(0,120):locator.criterionId,state:'ready',...(itemDelivery.continuationOf!==undefined?{continuationOf:itemDelivery.continuationOf}:{}),dependsOn:[],writeScope:[...writeScope],...(source?{readScope:[source.path]}:{}),tier:'implementor',commitMode:'host-commit',loadClass:'light',delivery});
+-      orderAndCoverAdmittedSlice(raw,itemDelivery.sliceId,candidate.commit);
++      placeItemRow(raw,existing,{itemDelivery,writeScope,candidate,delivery,source});
+       if(!validateSliceQueue(raw).ok)throw nativeManagedFault('item-course-prepared-queue-invalid');
+       // A held dependency refuses before the queue is written, so a refused dispatch leaves the tree as it was.
+       // Readiness is read only when there is a dependency (as the admission does); when it is not observable,
+@@ -487,8 +551,7 @@ export function prepareGovernedItemQueue({root,itemDelivery,candidate,writeScope
+       const dependsOn=raw.slices.find(row=>row.id===itemDelivery.sliceId).dependsOn??[];
+       const readiness=dependsOn.length?observeGovernedItemIntegrationReadiness({root:physical}):null;
+       const held=readiness?.status==='observed'?dependsOn.filter(id=>!readiness.integrated.includes(id)):[];
+-      if(held.length>0)return {status:'refused',code:'NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD',reason:`${heldDependencyReason(held,raw.slices)}; the queue was not written`,
+-        repair:heldDependencyRepair()};
++      if(held.length>0){const refusal=heldDependencyRefusal(held,raw.slices,{queueNotWritten:true});return {status:'refused',code:refusal.code,reason:refusal.reason,repair:refusal.repair};}
+       // Approval, requester, candidate and preimage are checked again immediately
+       // before publishing a fresh inode. Existing linked bytes remain unchanged.
+       const after=observeCurrentPlanApprovalForCalibration({rootDir:physical});
+@@ -735,7 +798,7 @@ const itemReadinessHandles=new WeakMap();
+ 
+ /** Opaque readiness observation consumed by the pure queue projection. A
+  * serialized integratedIds/PASS object cannot promote v2 dependencies. */
+-export function observeGovernedItemIntegrationReadiness({root,admissionDeadline=null,publishRetry}={}) {
++export function observeGovernedItemIntegrationReadiness({root,admissionDeadline=null,publishRetry,lockFree=false}={}) {
+   try {
+     const governed=resolveGovernedItemQueue({root});if(governed.status!=='required')return governed;
+     const repository=inspectSignedDescriptorCustodyRepository(root);
+@@ -743,7 +806,9 @@ export function observeGovernedItemIntegrationReadiness({root,admissionDeadline=
+     // integration record, so commit evidence alone decides; every other registry fault still refuses.
+     let native,nativeRegistry='read';
+     // C19I-W236: the admission's readiness read waits for a sibling launch's registry lock within the admission deadline (only a lock met before the read ran is retried).
+-    try{native=retryPublishWhileLockHeld(entered=>withSessionAuthorityBoundary({repository},boundary=>{entered.value=true;return readNativeIntegratedSlices({governed,repository,boundary,checkSource:'worktree'}).integrated;}),admissionDeadline,publishRetry);}
++    // C71-Q: the read-only pre-dispatch check (`lockFree`) reads the registry through the lock-free read scope and takes no lock.
++    try{native=lockFree?withSessionAuthorityReadScope({repository},boundary=>readNativeIntegratedSlices({governed,repository,boundary,checkSource:'worktree'}).integrated).result
++      :retryPublishWhileLockHeld(entered=>withSessionAuthorityBoundary({repository},boundary=>{entered.value=true;return readNativeIntegratedSlices({governed,repository,boundary,checkSource:'worktree'}).integrated;}),admissionDeadline,publishRetry);}
+     catch(error){if(!sessionAuthorityRegistryAbsent(error))throw error;native=[];nativeRegistry='absent';}
+     const integrated=[...new Set([...native,...readOrchestratorCommitIntegratedSlices({root:repository.primaryRoot,candidateCommit:repository.candidate.commit,slices:governed.normalized.slices})])];
+     const handle=Object.freeze({});itemReadinessHandles.set(handle,{queueSha256:nativeManagedDigest(governed.queue),integrated,observedAt:Date.now()});
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
+index 0753ac8e36407608f141ad2a1f3d760cd3815b4d..ab311aa03d6731b063f5186620087f6d9ee0ed55 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
+@@ -31,6 +31,7 @@ import { enterClaudeHookSessionOwner, leaveClaudeHookSessionOwner, readClaudeHoo
+ import { initializeSessionAuthorityRegistry, inspectSessionAuthorityRegistryRead, refreshSourceOwnedDispatchAuthorityMember, withSessionAuthorityBoundary, inspectSourceOwnedSessionAuthorityProducerRecord } from "./session-authority-registry.mjs";
+ import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
+ import { createControlledMethodRuntimeFixture } from "./session-requester-bridge.mjs";
++import * as hostState from "./native-goldfish-host-state.mjs";
+ 
+ // QG-04 extension (AC-108): the governed queue's working copy lives under the Git common directory and the tracked path is only the handover copy,
+ // so the cases that read the queue a dispatch wrote (or tamper with it) read and write the working copy through the module. No case is removed or weakened.
+@@ -2362,8 +2363,113 @@ const cases = [
+     assert.equal(calls.length, 1);
+   } },
+ 
++  // C71-Q (W-T3, AC-264 closest accepted criterion): the item checks the host runs at launch can be run read-only before the dispatch, from the one implementation the host path calls.
++  { id: "NGHSQ01", name: "C71-Q: a held dependency of a not yet queued slice is named read-only with the host's own code, reason and repair, and nothing is written (no queue, no pending state, no registry file)", run: () => fixture(({ root }) => {
++    assert.equal(typeof hostState.inspectGovernedItemAdmission, "function", "the read-only item check is exported next to the host path");
++    const q = governedItemQHarness(root);
++    assert.equal(q.prepare("ITEM-AC-1").status, "required");
++    const snapshot = () => [readFileSync(queueFile(root), "utf8"), q.tree()];
++    const before = snapshot();
++    const read = q.inspect("ITEM-AC-2");
++    assert.equal(read.status, "refused", JSON.stringify(read));
++    assert.equal(read.code, "NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD");
++    assert.deepEqual(snapshot(), before, "the read-only check wrote nothing");
++    const host = q.prepare("ITEM-AC-2");
++    assert.deepEqual([host.code, host.reason, host.repair], [read.code, read.reason, read.repair], "the host's preparation refuses with the same code, reason and repair");
++    assert.deepEqual(snapshot(), before, "the host's refusal also wrote nothing");
++  }) },
++
++  { id: "NGHSQ02", name: "C71-Q: a queue row that is not ready is refused read-only with NGHS-ITEM-NOT-READY and the reason the host gives at launch", run: () => fixture(({ root }) => {
++    assert.equal(typeof hostState.inspectGovernedItemAdmission, "function");
++    const q = governedItemQHarness(root);
++    assert.equal(q.prepare("ITEM-AC-1").status, "required");
++    q.rewriteRow("ITEM-AC-1", (row) => ({ ...row, state: "deferred", holdReason: "held for the fixture" }));
++    const read = q.inspect("ITEM-AC-1");
++    assert.equal(read.status, "refused", JSON.stringify(read));
++    assert.equal(read.code, "NGHS-ITEM-NOT-READY");
++    const host = q.hostPrepare("ITEM-AC-1");
++    assert.deepEqual([host.ok, host.code, host.reason], [false, read.code, read.reason], "the host refuses the same launch with the same code and reason");
++  }) },
++
++  { id: "NGHSQ03", name: "C71-Q: a row the host's preparation rebinds (never started, same binding, older base) and a slice not yet queued are clear read-only; the host then admits them (no false refusal)", run: () => fixture(({ root }) => {
++    assert.equal(typeof hostState.inspectGovernedItemAdmission, "function");
++    const q = governedItemQHarness(root);
++    assert.equal(q.prepare("ITEM-AC-1").status, "required");
++    q.rewriteRow("ITEM-AC-1", (row) => ({ ...row, delivery: { ...row.delivery, baseCommit: "d".repeat(40) } }));
++    const stale = q.inspect("ITEM-AC-1");
++    assert.equal(stale.status, "clear", JSON.stringify(stale));
++    assert.equal(q.hostPrepare("ITEM-AC-1").ok, true, "the host rebinds the row to the current candidate and admits the launch");
++  }) },
++
++  { id: "NGHSQ04", name: "C71-Q: a write scope outside the queue row is NGHS-ITEM-SCOPE-UNBOUND; a repository without a governed course, an invalid delivery and an unreadable root are not judged and never throw", run: () => fixture(({ root }) => {
++    assert.equal(typeof hostState.inspectGovernedItemAdmission, "function");
++    const q = governedItemQHarness(root);
++    assert.equal(q.prepare("ITEM-AC-1").status, "required");
++    const scope = q.inspect("ITEM-AC-1", ["src/change.mjs", "src/other.mjs"]);
++    assert.equal(scope.status, "refused", JSON.stringify(scope));
++    assert.equal(scope.code, "NGHS-ITEM-SCOPE-UNBOUND");
++    for (const [label, args] of [["no root", { itemDelivery: q.delivery("ITEM-AC-1"), candidate: q.original.candidate, writeScope: ["src/change.mjs"] }],
++      ["an invalid delivery", { root, itemDelivery: { sliceId: "ITEM-AC-1" }, candidate: q.original.candidate, writeScope: ["src/change.mjs"] }],
++      ["an unreadable root", { root: join(root, "missing"), itemDelivery: q.delivery("ITEM-AC-1"), candidate: q.original.candidate, writeScope: ["src/change.mjs"] }]]) {
++      const answer = hostState.inspectGovernedItemAdmission(args);
++      assert.equal(answer.status, "not-judged", `${label}: ${JSON.stringify(answer)}`);
++    }
++  }) },
++
++  { id: "NGHSQ05", name: "C71-Q: with a populated session-authority registry (a first slice admitted and reserved) the read-only check still names the held dependency, takes no registry lock and writes nothing", run: () => fixture(({ root }) => {
++    assert.equal(typeof hostState.inspectGovernedItemAdmission, "function");
++    const q = governedItemQHarness(root);
++    assert.equal(q.hostPrepare("ITEM-AC-1").ok, true, "the first slice is admitted: its pending state and registry member exist");
++    const before = q.tree();
++    const read = q.inspect("ITEM-AC-2");
++    assert.equal(read.status, "refused", JSON.stringify(read));
++    assert.equal(read.code, "NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD");
++    assert.deepEqual(q.tree(), before, "the read-only check left no file, lock or record behind");
++    const host = q.hostPrepare("ITEM-AC-2");
++    assert.deepEqual([host.ok, host.code, host.reason], [false, read.code, read.reason], "the launch of the same slice is refused with the same code and reason");
++  }) },
++
++  { id: "NGHSQ06", name: "C71-Q: one implementation: the five item refusals are spelled once in the library and both the host preparation and the read-only check call the shared function", run: () => {
++    const sources = ["", "-part-1", "-part-2", "-part-3"].map((part) => readFileSync(new URL(`./native-goldfish-host-state${part}.mjs`, import.meta.url), "utf8"));
++    for (const code of ["NGHS-ITEM-NOT-READY", "NGHS-ITEM-ORIGINAL-BRIEFING-REQUIRED", "NGHS-ITEM-BASE-MISMATCH", "NGHS-ITEM-SCOPE-UNBOUND"]) {
++      assert.equal(sources.join("\n").split(`"${code}"`).length - 1, 1, `${code} is spelled in exactly one place`);
++    }
++    const calls = sources[0].split("governedItemAdmissionRefusal(").length - 1;
++    assert.ok(calls >= 3, `the shared function is defined once and called by the host path and the read-only check (${calls} occurrences)`);
++  } },
++
+ ];
+ 
++/** C71-Q fixture: an approved item course in a real repository; `prepare` is the host's queue preparation, `inspect` the read-only check, `hostPrepare` the whole launch admission. */
++function governedItemQHarness(root) {
++  const controller = createGovernanceScopeController({ hostStateRoot: join(root, "fixture-host") });
++  const plan = controller.planDecision({ rootDir: root, decision: "enroll", by: "fixture explicit course" });
++  assert.equal(controller.applyDecision(plan, { activate: true, planSha256: plan.planSha256 }).state, "active");
++  const original = prepareApprovedItemCourseFixture({ root });
++  const repository = inspectSignedDescriptorCustodyRepository(root);
++  const runtime = createControlledMethodRuntimeFixture({ repository, fixtureRoot: join(repository.commonDir, "agent-pipeline/controlled-method-fixtures/original-course"), sessionId: "original-course-owner" });
++  const delivery = (sliceId) => ({ schema: "pipeline.item-delivery-briefing.v1", sliceId, itemId: "AC-1", criterionLocator: original.criterionLocator, checks: [{ id: "criterion-one", path: "src/change.test.mjs", dependencies: ["src/change.mjs", "src/change.test.mjs"] }] });
++  const listing = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? listing(join(dir, entry.name)).map((name) => `${entry.name}/${name}`) : [`${entry.name}:${statSync(join(dir, entry.name)).size}`]).sort();
++  let launches = 0;
++  return { original, delivery,
++    tree: () => listing(join(repository.commonDir, "agent-pipeline")),
++    prepare: (sliceId, writeScope = ["src/change.mjs"]) => runtime.run(() => prepareGovernedItemQueue({ root, itemDelivery: delivery(sliceId), candidate: original.candidate, writeScope })),
++    inspect: (sliceId, writeScope = ["src/change.mjs"]) => runtime.run(() => hostState.inspectGovernedItemAdmission({ root, itemDelivery: delivery(sliceId), candidate: original.candidate, writeScope })),
++    rewriteRow: (sliceId, change) => {
++      const location = sliceQueueLocation({ root, planDir: "specs/unit" }), source = readSliceQueueSource(location, { maxBytes: SLICE_QUEUE_MAX_BYTES });
++      const queue = JSON.parse(source.bytes.toString("utf8"));
++      queue.slices = queue.slices.map((row) => row.id === sliceId ? change(row) : row);
++      writeWorkingQueue(location, Buffer.from(`${JSON.stringify(queue, null, 2)}\n`), source);
++    },
++    hostPrepare: (sliceId) => {
++      launches += 1;
++      const binding = { ...makeBinding({ dispatchId: `DELIVER-${sliceId}`, commit: original.candidate.commit, tree: original.candidate.tree }), schema: "pipeline.native-goldfish-host-briefing.v3", model: "sonnet", effort: "medium", itemDelivery: delivery(sliceId) };
++      const input = toolInput("claude", { root, session: `native-session-q${launches}`, toolUseId: `native-tool-q${launches}`, binding });
++      input.tool_input.prompt = input.tool_input.prompt.replace("host-commit:v1", "host-commit:v3") + `\nSlice: ${sliceId}\nWrite scope: src/change.mjs\n`;
++      return runtime.run(() => prepareNativeGoldfishHostState({ root, runner: "claude", input }));
++    } };
++}
++
+ /** G20-65 fixture: real commits of documents; the check is `{id, path, document, dependencies}` over them. */
+ function documentCheckHarness(root){
+   const git=(...args)=>assert.equal(spawnSync('git',['-C',root,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c',`core.hooksPath=${devNull}`,'-c','commit.gpgsign=false',...args]).status,0,args.join(' '));
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+index 38cd05bbfb7b9b0f6526c908b6151da171229722..558d87b83041bcd0af2958b61ecef9e34a5c7f56 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+@@ -20,6 +20,22 @@ if (cliHelp) {
+   }
+ }
+ 
++const { inspectGovernedItemAdmission } = cliHelp ? {} : await import("../lib/native-goldfish-host-state.mjs");
++
++/**
++ * C71-Q (W-T3): the item checks the host runs at launch (NGHS-ITEM-NOT-READY, -ORIGINAL-BRIEFING-REQUIRED, -INTEGRATION-DEPENDENCY-HELD, -BASE-MISMATCH, -SCOPE-UNBOUND), run here read-only against the
++ * resolved queue, before a prompt pointer is printed. One implementation: the host's own function. A refusal carries the host's code, reason and repair; anything the check could not judge, and a binding
++ * without an item delivery, is no refusal. Advisory: the host runs its own checks at launch and stays the authority.
++ */
++function itemQueueRefusal(root, generated, deps) {
++  const binding = generated?.binding;
++  if (binding?.itemDelivery === undefined) return null;
++  try {
++    const answer = (deps.inspectItemAdmission ?? inspectGovernedItemAdmission)?.({ root, itemDelivery: binding.itemDelivery, candidate: { commit: binding.candidateCommit, tree: binding.candidateTree }, writeScope: binding.allowedPaths });
++    return answer?.status === "refused" && typeof answer.code === "string" ? answer : null;
++  } catch { return null; }
++}
++
+ const BUILD_FLAGS = Object.freeze({ "--root": "root", "--package": "package", "--out": "out" });
+ 
+ /** `build --package <repo-relative json> [--out scratch/<file>.md] [--root <dir>]`; the same strict flag rules as `binding`. */
+@@ -294,6 +310,9 @@ export function buildDispatchBriefing(options, deps = {}) {
+   const bind = (agentType) => generateDispatchBinding(packageBindingOptions(root, pkg, agentType), deps);
+   // Test-first budget (D193, PO 2026-10-29): an estimate above the tier cap is refused unless the package plans a grant; the tier is never raised silently.
+   const generated = bind(pkg.agentType);
++  // C71-Q: the host's item checks, before the briefing file is written and before any prompt pointer exists.
++  const itemRefusal = itemQueueRefusal(root, generated, deps);
++  if (itemRefusal !== null) throw Object.assign(new BriefingRefusal(itemRefusal.code, `${itemRefusal.reason ?? itemRefusal.code}${itemRefusal.repair === undefined ? "" : `; repair: ${itemRefusal.repair}`}`), { reason: itemRefusal.reason ?? itemRefusal.code, ...(itemRefusal.repair === undefined ? {} : { repair: itemRefusal.repair }) });
+   const budget = skeletonToolBudget(generated.skeleton);
+   const decision = budgetDecision(pkg, budget);
+   // D196 (R4): warnings only. An estimate above the base cap with no planned grant, and one far above a single grant step.
+@@ -418,6 +437,9 @@ export function probeDispatchReadiness(options, deps = {}) {
+       if (decision !== null && calibration !== null && findings.length === 0) {
+         try { renderGoldfishBriefing(pkg, generated, calibration, decision); } catch (error) { failWith("render", error); }
+       } else if (findings.length > 0 || decision === null || calibration === null) skipped.push("render");
++      // C71-Q: an earlier finding about the queue row says the same thing; the host's own code is added only when nothing else is wrong.
++      const itemRefusal = findings.length === 0 ? itemQueueRefusal(root, generated, deps) : null;
++      if (itemRefusal !== null) find("item-queue", itemRefusal.code, itemRefusal.reason ?? itemRefusal.code, itemRefusal.repair ?? "repair: dispatch again once the queue row is ready");
+     }
+   }
+ 
+@@ -464,7 +486,8 @@ export function runDispatchBriefing(argv, deps = {}) {
+     return generateDispatchBinding(parseBindingArgv(argv), deps);
+   } catch (error) {
+     const code = error instanceof BriefingRefusal || error instanceof BriefingPackageRefusal ? error.code : "DBG-INTERNAL";
+-    return { schema: DISPATCH_REFUSAL_SCHEMA, ok: false, code, message: String(error?.message ?? error) };
++    return { schema: DISPATCH_REFUSAL_SCHEMA, ok: false, code, message: String(error?.message ?? error),
++      ...(typeof error?.reason === "string" ? { reason: error.reason } : {}), ...(typeof error?.repair === "string" ? { repair: error.repair } : {}) };
+   }
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index 6cccba4ed5c0531c70e5bda6e5e8cae11e6f8f35..dd15a4c6d6a9452ac50fc2ece8e9ea9c1b002fda 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -4292,3 +4292,51 @@ test("C71 O2: every runner's generated briefing carries the same follow-up rule
+     assert.match(paragraph, /`followUps`/u, runner);
+   }
+ });
++
++// C71 Q (W-T3, AC-264 closest accepted criterion): the host's item checks run before the prompt pointer exists; the host's own function does the judging.
++const hostItemRefusal = { status: "refused", code: "NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD", reason: "held on ALF-T0 (no \"Dispatch: ALF-T0 (goldfish)\" commit after its base touches its write scope); the queue was not written", repair: "a never-started dependency is released with: slice-queue.mjs cancel <slice id>" };
++
++test("C71 Q: build refuses with the host's code, reason and repair when the item checks refuse, writes no briefing file and prints no prompt pointer", async () => {
++  const { runDispatchBriefing } = await lib();
++  const { fx, argv } = packageFixture();
++  const seen = [];
++  const refused = runDispatchBriefing([...argv, "--out", "scratch/q.briefing.md"], depsOf(fx, { inspectItemAdmission: (args) => { seen.push(args); return hostItemRefusal; } }));
++  assert.equal(refused.ok, false, JSON.stringify(refused));
++  assert.equal(refused.code, "NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD");
++  assert.equal(refused.reason, hostItemRefusal.reason);
++  assert.equal(refused.repair, hostItemRefusal.repair);
++  assert.equal(Object.hasOwn(refused, "dispatchCall"), false, "no dispatch call and so no prompt pointer");
++  assert.throws(() => lstatSync(join(fx.root, "scratch/q.briefing.md")), { code: "ENOENT" }, "the refused build wrote no briefing file");
++  assert.equal(seen.length, 1);
++  assert.equal(seen[0].root, realpathSync(fx.root));
++  assert.equal(seen[0].itemDelivery.sliceId, "ALF-T1", "the check judges the item delivery of the generated binding");
++  assert.deepEqual(seen[0].candidate, { commit: COMMIT, tree: TREE });
++  assert.deepEqual(seen[0].writeScope, [CHECK, PATH_A].sort());
++});
++
++test("C71 Q: build is unchanged when the check is clear, cannot judge, throws, or the repository is not governed (the real check on a fixture without a governed queue)", async () => {
++  const { runDispatchBriefing } = await lib();
++  const baseline = (() => { const { fx, argv } = packageFixture(); return runDispatchBriefing(argv, depsOf(fx)); })();
++  assert.equal(baseline.ok, true, "the real host check is no refusal on a repository without a governed course");
++  for (const answer of [{ status: "clear" }, { status: "not-judged", code: "SQ-NO-GOVERNANCE" }, () => { throw new Error("boom"); }, undefined]) {
++    const { fx, argv } = packageFixture();
++    const built = runDispatchBriefing(argv, depsOf(fx, { inspectItemAdmission: typeof answer === "function" ? answer : () => answer }));
++    assert.equal(built.ok, true, JSON.stringify(built));
++    assert.equal(built.sha256, baseline.sha256, "the briefing bytes do not depend on the advisory check");
++  }
++});
++
++test("C71 Q: probe reports the host's refusal as one item-queue finding with its code, reason and repair, and only when nothing else is wrong", async () => {
++  const { runDispatchBriefing } = await lib();
++  const { fx } = packageFixture();
++  const result = runDispatchBriefing(probeArgvOf(fx), probeDepsOf(fx, { inspectItemAdmission: () => hostItemRefusal }));
++  assert.equal(result.ready, false, JSON.stringify(result));
++  assert.equal(result.findings.length, 1, JSON.stringify(result.findings));
++  assert.deepEqual([result.findings[0].check, result.findings[0].code, result.findings[0].message, result.findings[0].repair], ["item-queue", hostItemRefusal.code, hostItemRefusal.reason, hostItemRefusal.repair]);
++  assert.equal(Object.hasOwn(result, "dispatchCall"), false);
++  const other = packageFixture();
++  const doubled = runDispatchBriefing(probeArgvOf(other.fx), probeDepsOf(other.fx, { queueRow: () => ({ ...QUEUE_ROW, state: "cancelled" }), inspectItemAdmission: () => hostItemRefusal }));
++  assert.deepEqual(doubled.findings.map((finding) => finding.code), ["DBG-QUEUE-ROW-NOT-READY"], "a finding about the same queue row is not repeated under the host's code");
++  const clear = packageFixture();
++  assert.equal(runDispatchBriefing(probeArgvOf(clear.fx), probeDepsOf(clear.fx, { inspectItemAdmission: () => ({ status: "clear" }) })).ready, true);
++});
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index 3d8f5dfbf125f731cf838b8ccd51149b4e0b474b..abbe77b2a383103683441cbe576468c10ff87969 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -91,6 +91,30 @@ test("a failing probe stops with all failures and runs no build", () => {
+   assert.deepEqual(steps.keys(), ["dispatch-briefing.mjs probe"]);
+ });
+ 
++// C71 Q (W-T3, AC-264 closest accepted criterion): the host's item checks run inside the probe and the build, so a refusal reaches the agent as that step's own code, reason and repair,
++// before any prompt pointer exists (the stopped answer has no `next`, no `dispatchCall`, no promptPointer) and with the stopped status the command exits 2 on.
++const HOST_ITEM_REFUSAL = { code: "NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD", reason: "held on W0 (no commit); the queue was not written", repair: "cancel the never-started dependency with slice-queue.mjs cancel" };
++
++test("C71 Q: a probe that carries the host's item refusal stops with its code, reason and repair and runs no build", () => {
++  const finding = { check: "item-queue", code: HOST_ITEM_REFUSAL.code, message: HOST_ITEM_REFUSAL.reason, repair: HOST_ITEM_REFUSAL.repair };
++  const steps = stub({ "dispatch-briefing.mjs probe": no({ ready: false, findings: [finding], warnings: [] }) });
++  const result = prepareGoldfishDispatch(input, { ...withRunner("claude"), runCommand: steps.runCommand });
++  assert.equal(result.status, "stopped");
++  assert.deepEqual(result.stop, { step: "probe", ...HOST_ITEM_REFUSAL });
++  assert.equal(Object.hasOwn(result, "next"), false);
++  assert.doesNotMatch(JSON.stringify(result), /promptPointer|pipeline-briefing-file/u);
++  assert.deepEqual(steps.keys(), ["dispatch-briefing.mjs probe"]);
++});
++
++test("C71 Q: a build that refuses with the host's item refusal stops with its code, reason and repair and prints no prompt pointer", () => {
++  const steps = stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": no({ ok: false, message: `${HOST_ITEM_REFUSAL.reason}; repair: ${HOST_ITEM_REFUSAL.repair}`, ...HOST_ITEM_REFUSAL }) });
++  const result = prepareGoldfishDispatch(input, { ...withRunner("claude"), runCommand: steps.runCommand });
++  assert.equal(result.status, "stopped");
++  assert.deepEqual(result.stop, { step: "build", ...HOST_ITEM_REFUSAL });
++  assert.equal(Object.hasOwn(result, "next"), false);
++  assert.doesNotMatch(JSON.stringify(result), /promptPointer|pipeline-briefing-file/u);
++});
++
+ const HEAL_WARNING = { code: "DBG-SETTLED-PENDING-HEAL", message: "1 settled remain; run before dispatching: node /x/routine-repair.mjs run heal --root /r --reason retire settled pending states before dispatch" };
+ 
+ test("a pending heal without --no-goldfish-running runs nothing and names the command", () => {

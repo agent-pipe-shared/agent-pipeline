@@ -1,0 +1,436 @@
+diff --git a/plugins/pipeline-core/lib/audit-bundle.mjs b/plugins/pipeline-core/lib/audit-bundle.mjs
+index f56c1f20209c5b55f8977f58d593a1c5dde7bcc6..3d181e27581e2e6e9be839cb52293e35f8d99674 100644
+--- a/plugins/pipeline-core/lib/audit-bundle.mjs
++++ b/plugins/pipeline-core/lib/audit-bundle.mjs
+@@ -22,7 +22,7 @@ function evidenceSection(manifest) {
+   if (!Object.hasOwn(manifest, "evidence")) return "";
+   const line = (entry) => `- ${entry.item}: ${entry.status}${entry.code ? ` (${entry.code})` : ""}${entry.bundlePath ? ` at \`${entry.bundlePath}\`` : ""}`;
+   // C22 (CGR-12): the Critic round reports are their own section; a round without a report names what is missing instead of being left out.
+-  const approval = manifest.evidence.items.filter((entry) => !entry.item.startsWith("critic-report:") && entry.item !== "critic-released-rounds" && entry.item !== "dispatch-projection" && !entry.item.startsWith("sbom") && entry.item !== "gate-changes"); const reports = manifest.evidence.items.filter((entry) => entry.item.startsWith("critic-report:") || entry.item === "critic-released-rounds");
++  const approval = manifest.evidence.items.filter((entry) => !entry.item.startsWith("critic-report:") && entry.item !== "critic-released-rounds" && entry.item !== "dispatch-projection" && !entry.item.startsWith("sbom") && !entry.item.startsWith("security-record") && entry.item !== "gate-changes"); const reports = manifest.evidence.items.filter((entry) => entry.item.startsWith("critic-report:") || entry.item === "critic-released-rounds");
+   // C28: the dispatch projection is its own section, printed after the reports.
+   const projections = manifest.evidence.items.filter((entry) => entry.item === "dispatch-projection");
+   const projectionText = projections.length === 0 ? "" : `\n## Dispatch projection\n\nThe tracked, redacted projection of the feature's dispatches: each briefing's digest and each completed dispatch record. \`redacted\` means an absolute host path was masked (the digest of the original bytes is kept next to the digest of the text carried); a \`gap\` names why a text is not carried (a typed gap with the original digest, never an omission). In the local checkout, the git-ignored \`local-raw/\` subdirectory carries the raw \`evidence/dispatch-record-*.json\` and \`evidence/*-red-evidence.txt\` files so \`audit-bundle.mjs verify\` checks the redacted projection against them; only the redacted projection is pushed, so no host path or private key reaches the remote.\n\n${projections.map(line).join("\n")}\n`;
+@@ -34,14 +34,26 @@ function evidenceSection(manifest) {
+   // ADR-0096: the gate-definition changes of the feature range, each with the proof that admitted it.
+   const gates = manifest.evidence.items.filter((entry) => entry.item === "gate-changes");
+   const gateText = gates.length === 0 ? "" : `\n## Gate-definition changes\n\nEvery change of a file that decides how strong a gate is (verify command, calibration, manifest, guard and boundary policy, fitness model, push-approval mode, trust anchors) in this feature's range, with the proof that admitted it. \`GATE-CHANGE-LABELLED\` means at least one proof is not a signature: \`confirmed via runner prompt, not signed\` (configure-verify) or \`acknowledged after the fact\` (the PO's acknowledgement). The record lists each one; the Critic reviews the content of each change.\n\n${gates.map(line).join("\n")}\n`;
+-  return `${approvalText}${reportText}${projectionText}${sbomText}${gateText}`;
++  // C71 A (W5): the Verify security record of the candidate (the policy-complete v2 envelope and its verdict), carried by digest like the other evidence.
++  const securities = manifest.evidence.items.filter((entry) => entry.item.startsWith("security-record"));
++  const securityText = securities.length === 0 ? "" : `\n## Security record\n\nThe security scan record the candidate Verify left: the policy-complete v2 envelope, bound to this candidate by its own commit and tree, and the verdict beside it. \`OTHER-CANDIDATE\` means the record on disk named another candidate and \`UNREADABLE\` that it was missing or malformed at the close: it is then NOT part of this bundle. The record states what the scan covered; it is no triage and no approval.\n\n${securities.map(line).join("\n")}\n`;
++  return `${approvalText}${reportText}${projectionText}${sbomText}${securityText}${gateText}`;
+ }
+ // C22B (CGR-13): printed prose only, from a build input that is NOT a manifest field (the manifest and its keys are hashed by the verifier and the bindings).
+ // The README digest is recorded in the manifest at build time, so the extra text is bound like the rest of the README.
++// C71 A (W16): every commit of the range whose message carries none of the evidence the installed commit-msg hook requires (the `AI-Assisted: true` marker and one `Dispatch:` entry in the final trailer block).
++// Listed by short sha and subject, never refused, and never a manifest field: a caller that passes no list (an older close) gets the README it always got.
++function unhookedSection(split) {
++  const list = Array.isArray(split.unhooked) ? split.unhooked.filter((entry) => entry !== null && typeof entry === "object" && typeof entry.commit === "string" && typeof entry.subject === "string") : [];
++  if (list.length === 0) return "";
++  const count = Number.isSafeInteger(split.unhookedCount) && split.unhookedCount >= list.length ? split.unhookedCount : list.length;
++  const rest = count > list.length ? `\n${count - list.length} more commit(s) are not listed here.\n` : "";
++  return `\n## Commits without commit-msg hook evidence\n\n${count} commit(s) of the feature range carry no evidence of the commit-msg hook: the message lacks the \`AI-Assisted: true\` marker or the \`Dispatch:\` entry in its final trailer block, which the installed hook requires. A commit made with \`--no-verify\`, or while the hook was not installed or was off, shows here. Nothing is refused; this is a finding for the reader, oldest first:\n\n${list.map((entry) => `- \`${entry.commit}\` ${entry.subject}`).join("\n")}\n${rest}`;
++}
+ function commitSplitSection(split) {
+   if (split === undefined || split === null || typeof split !== "object") return "";
+   if (split.status === "counted" && Number.isSafeInteger(split.product) && Number.isSafeInteger(split.evidence) && Number.isSafeInteger(split.total)) {
+-    return `\n## Commits of the feature range\n\nThe feature range holds ${split.product} product commit(s) and ${split.evidence} evidence commit(s) (${split.total} in total). A commit is an evidence commit when every path it touches is an administration or documentation path, a path under the feature's evidence directory or under audit-bundles, or a root evidence record; any other path (source, tests, configuration, an ADR, the spec text) makes it a product commit. The range starts at the first commit that touched the feature's directory (\`${split.rangeSource}\`). The commits themselves are unchanged; this count is printed here only and is not part of the manifest.\n`;
++    return `${unhookedSection(split)}\n## Commits of the feature range\n\nThe feature range holds ${split.product} product commit(s) and ${split.evidence} evidence commit(s) (${split.total} in total). A commit is an evidence commit when every path it touches is an administration or documentation path, a path under the feature's evidence directory or under audit-bundles, or a root evidence record; any other path (source, tests, configuration, an ADR, the spec text) makes it a product commit. The range starts at the first commit that touched the feature's directory (\`${split.rangeSource}\`). The commits themselves are unchanged; this count is printed here only and is not part of the manifest.\n`;
+   }
+   return "\n## Commits of the feature range\n\nThe commits of the feature range could not be counted at the time this bundle was built; no count is stated.\n";
+ }
+@@ -207,8 +219,8 @@ function followUpFindings(root, manifest) {
+   return findings;
+ }
+ function optionalKeys(value) { return value !== null && typeof value === "object" && !Array.isArray(value) ? OPTIONAL_KEYS.filter((key) => Object.hasOwn(value, key)) : []; }
+-const EVIDENCE_ITEMS = new Set(["approval-trace", "approval-proofs", "verify-record", "security-scan", "critic-report", "dispatch-projection", "sbom", "sbom-document", "sbom-override", "gate-changes", "critic-released-rounds"]);
+-const EVIDENCE_CLASSES = Object.freeze({ trace: "approval-trace", proof: "approval-proof", verify: "verify-record", security: "security-scan", critic: "critic-report", dispatch: "dispatch-projection", sbom: "sbom-record", sbomDocument: "sbom-document", sbomOverride: "sbom-override", gateChanges: "gate-changes", releasedRounds: "critic-released-rounds" });
++const EVIDENCE_ITEMS = new Set(["approval-trace", "approval-proofs", "verify-record", "security-scan", "security-record", "critic-report", "dispatch-projection", "sbom", "sbom-document", "sbom-override", "gate-changes", "critic-released-rounds"]);
++const EVIDENCE_CLASSES = Object.freeze({ trace: "approval-trace", proof: "approval-proof", verify: "verify-record", security: "security-scan", securityRecord: "security-record", securityVerdict: "security-verdict", critic: "critic-report", dispatch: "dispatch-projection", sbom: "sbom-record", sbomDocument: "sbom-document", sbomOverride: "sbom-override", gateChanges: "gate-changes", releasedRounds: "critic-released-rounds" });
+ // ADR-0096: the close's list of every gate-definition change of the feature range with the proof that admitted it (lib/gate-definition-changes.mjs).
+ const GATE_CHANGES_SCHEMA = "pipeline.gate-definition-changes.v1";
+ const GATE_PROOF_KINDS = new Set(["first-appearance", "trust-anchor-bootstrap", "materialization", "configure-verify", "verify-replacement", "human-guard-override", "po-acknowledgement"]);
+@@ -362,7 +374,7 @@ const sameCandidate = (value, candidate) => value !== null && typeof value === "
+  */
+ function collectEvidence(root, candidate, evidence, firstIndex) {
+   if (evidence === null || typeof evidence !== "object" || Array.isArray(evidence)) fail("AB-EVIDENCE-INPUT");
+-  const known = new Set(["traceReportPath", "proofPaths", "verifyRecordPath", "securityScanPath", "criticReports", "dispatchProjectionPath", "sbomRecordPath", "gateChangesRecordPath", "releasedRoundsPath", "approvalGaps"]);
++  const known = new Set(["traceReportPath", "proofPaths", "verifyRecordPath", "securityScanPath", "criticReports", "dispatchProjectionPath", "sbomRecordPath", "gateChangesRecordPath", "releasedRoundsPath", "securityRecordPath", "approvalGaps"]);
+   if (Object.keys(evidence).some((key) => !known.has(key)) || (evidence.proofPaths !== undefined && (!Array.isArray(evidence.proofPaths) || evidence.proofPaths.length > 16))) fail("AB-EVIDENCE-INPUT");
+   // C30K-K15: the approval gaps a close already computed (lib/audit-proof-collection.mjs `auditApprovalGaps`): at most 16 `{ kind, code }`, each an absence NAMED under an admitted item name, never a record.
+   const approvalGaps = evidence.approvalGaps;
+@@ -383,7 +395,9 @@ function collectEvidence(root, candidate, evidence, firstIndex) {
+   if (evidence.gateChangesRecordPath !== undefined && typeof evidence.gateChangesRecordPath !== "string") fail("AB-EVIDENCE-INPUT");
+   // C67-TD T22: the released Critic rounds the close writes; a request naming only this invents no approval item either.
+   if (evidence.releasedRoundsPath !== undefined && typeof evidence.releasedRoundsPath !== "string") fail("AB-EVIDENCE-INPUT");
+-  if (approvalNamed || (reports === undefined && evidence.dispatchProjectionPath === undefined && evidence.sbomRecordPath === undefined && evidence.gateChangesRecordPath === undefined && evidence.releasedRoundsPath === undefined && approvalGaps === undefined)) {
++  // C71 A (W5): the Verify security record the close names; a request naming only this invents no approval item either.
++  if (evidence.securityRecordPath !== undefined && typeof evidence.securityRecordPath !== "string") fail("AB-EVIDENCE-INPUT");
++  if (approvalNamed || (reports === undefined && evidence.dispatchProjectionPath === undefined && evidence.sbomRecordPath === undefined && evidence.gateChangesRecordPath === undefined && evidence.releasedRoundsPath === undefined && evidence.securityRecordPath === undefined && approvalGaps === undefined)) {
+   if (evidence.traceReportPath === undefined) gap("approval-trace", "NOT-REFERENCED");
+   else {
+     const file = readEvidenceFile(root, evidence.traceReportPath); const report = file && jsonOrNull(file.bytes);
+@@ -459,6 +473,18 @@ function collectEvidence(root, candidate, evidence, firstIndex) {
+       }
+     }
+   }
++  // C71 A (W5): the v2 envelope the security completeness gate reads (bound to the candidate by its own input) and the verdict beside it. A record of another candidate or an unreadable one is a typed gap, never carried.
++  if (evidence.securityRecordPath !== undefined) {
++    const file = readEvidenceFile(root, evidence.securityRecordPath); const record = file && jsonOrNull(file.bytes);
++    if (file === null || record === null || typeof record !== "object" || Array.isArray(record)) gap("security-record", "UNREADABLE");
++    else if (!sameCandidate(record.input, candidate)) gap("security-record", "OTHER-CANDIDATE");
++    else {
++      items.push({ item: "security-record", status: "carried", code: null, bundlePath: carry(EVIDENCE_CLASSES.securityRecord, evidence.securityRecordPath, file.sha256) });
++      const verdictPath = evidence.securityRecordPath.replace(/\.json$/u, ".verdict.json"); const verdictFile = readEvidenceFile(root, verdictPath); const verdict = verdictFile && jsonOrNull(verdictFile.bytes);
++      if (verdictPath === evidence.securityRecordPath || verdict === null || verdict?.schema !== "pipeline.security-verdict.v2") gap("security-record:verdict", "UNREADABLE");
++      else items.push({ item: "security-record:verdict", status: "carried", code: null, bundlePath: carry(EVIDENCE_CLASSES.securityVerdict, verdictPath, verdictFile.sha256) });
++    }
++  }
+   if (evidence.gateChangesRecordPath !== undefined) {
+     const file = readEvidenceFile(root, evidence.gateChangesRecordPath); const record = file && jsonOrNull(file.bytes);
+     if (file === null || !gateChangesRecordHolds(record)) gap("gate-changes", "UNREADABLE");
+diff --git a/plugins/pipeline-core/lib/audit-bundle.test.mjs b/plugins/pipeline-core/lib/audit-bundle.test.mjs
+index 2f15eff5cf59709ce95ebedbedcfa23ff4fcb7c1..920d44dc63b2dd83bdae8053fde392b6f1787d96 100644
+--- a/plugins/pipeline-core/lib/audit-bundle.test.mjs
++++ b/plugins/pipeline-core/lib/audit-bundle.test.mjs
+@@ -878,3 +878,77 @@ test("C66-CM F18: the README names the real stamped bundle path (audit-bundles/<
+   const other = readFileSync(join(input.root, "elsewhere", "one", "README.md"), "utf8");
+   assert.ok(other.includes("`elsewhere/one/`") && other.includes("verify --bundle ./elsewhere/one`"), "another explicit output path is named as it is");
+ });
++
++// C71 A (W5, closest accepted criterion AC-264): the close hands the Verify security record (the v2 envelope the security completeness gate reads, and its verdict) to the bundle,
++// which lists both as members with their digests. A request naming only this record invents no approval item.
++const SECURITY_ENVELOPE = "evidence/security-latest.v2.json"; const SECURITY_VERDICT = "evidence/security-latest.v2.verdict.json";
++const securityEnvelope = (candidate = CANDIDATE) => ({ schema: "pipeline.security-evidence.v2", input: { commit: candidate.commit, tree: candidate.tree } });
++const securityVerdict = () => ({ schema: "pipeline.security-verdict.v2", verdict: { blocking: false } });
++function securityBundle(input, envelope, verdict) {
++  mkdirSync(join(input.root, "evidence"), { recursive: true });
++  if (envelope !== null) writeFileSync(join(input.root, SECURITY_ENVELOPE), `${JSON.stringify(envelope)}\n`);
++  if (verdict !== null) writeFileSync(join(input.root, SECURITY_VERDICT), `${JSON.stringify(verdict)}\n`);
++  return planWith(input, { candidate: CANDIDATE, evidence: { securityRecordPath: SECURITY_ENVELOPE } });
++}
++const itemLines = (plan) => plan.evidence.items.map((entry) => `${entry.item}:${entry.status}:${entry.code}`);
++test("C71 A W5: the bundle lists the Verify security record and its verdict as members with their digests, names the section, verifies offline, and invents no approval item", async () => {
++  const input = fixture(); const plan = securityBundle(input, securityEnvelope(), securityVerdict());
++  assert.deepEqual(itemLines(plan), ["security-record:carried:null", "security-record:verdict:carried:null"], "only the named record: no approval item is invented");
++  await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle", plan });
++  const manifest = JSON.parse(readFileSync(join(input.root, "bundle", "manifest.json"), "utf8"));
++  const member = (suffix) => manifest.artifacts.find((entry) => entry.path.endsWith(suffix));
++  assert.equal(member("-security-record")?.sha256, hash(readFileSync(join(input.root, SECURITY_ENVELOPE))), "the envelope is a member with its digest");
++  assert.equal(member("-security-verdict")?.sha256, hash(readFileSync(join(input.root, SECURITY_VERDICT))), "the verdict is a member with its digest");
++  const readme = readFileSync(join(input.root, "bundle", "README.md"), "utf8");
++  assert.match(readme, /## Security record/u); assert.match(readme, /security-record: carried/u); assert.doesNotMatch(readme, /## Human approval evidence/u, "a security record is no approval evidence");
++  assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle") })).status, "verified");
++  writeFileSync(join(input.root, "bundle", member("-security-verdict").path), "tampered");
++  assert.ok((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle") })).findings.some((finding) => finding.startsWith("AB-DIGEST")), "a damaged member is found offline");
++});
++test("C71 A W5: a security record of another candidate, a missing envelope and a missing verdict are typed gaps, never carried", () => {
++  const foreign = { commit: "9".repeat(40), tree: "8".repeat(40) };
++  assert.deepEqual(itemLines(securityBundle(fixture(), securityEnvelope(foreign), securityVerdict())), ["security-record:gap:OTHER-CANDIDATE"]);
++  assert.deepEqual(itemLines(securityBundle(fixture(), null, securityVerdict())), ["security-record:gap:UNREADABLE"]);
++  assert.deepEqual(itemLines(securityBundle(fixture(), securityEnvelope(), null)), ["security-record:carried:null", "security-record:verdict:gap:UNREADABLE"]);
++  assert.deepEqual(itemLines(securityBundle(fixture(), { schema: "pipeline.security-evidence.v2" }, securityVerdict())), ["security-record:gap:OTHER-CANDIDATE"], "an envelope that names no candidate is not this one");
++  assert.throws(() => planWith(fixture(), { candidate: CANDIDATE, evidence: { securityRecordPath: 7 } }), (error) => error.code === "AB-EVIDENCE-INPUT");
++});
++
++// C71 A (W16): the commits of the feature range whose message carries none of the evidence the installed commit-msg hook requires (the AI-Assisted marker and one Dispatch entry in the final trailer block)
++// are named in the README by sha and subject. A commit made with --no-verify, or while the hook was not installed, shows there. Listed, never refused; no manifest field.
++const SPLIT = { schema: "pipeline.close-commit-split.v1", status: "counted", base: null, rangeSource: "first-commit-touching-feature-directory", product: 2, evidence: 1, total: 3 };
++test("C71 A W16: the README names each unhooked commit of the range by sha and subject and leaves the manifest alone; no list, no section", async () => {
++  const input = fixture(); const plan = planAuditBundle({ repositoryRoot: input.root, manifestPath: input.manifest, bundleId: "release-evidence", coreVersion: "0.4.7", packs: [pack()] });
++  const unhooked = [{ commit: "0123456789ab", subject: "fix: made with --no-verify" }, { commit: "fedcba987654", subject: "chore: the PO's signed apply" }];
++  await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle", plan, commitSplit: { ...SPLIT, unhooked, unhookedCount: 2 } });
++  const readme = readFileSync(join(input.root, "bundle", "README.md"), "utf8");
++  assert.match(readme, /## Commits without commit-msg hook evidence/u); assert.match(readme, /- `0123456789ab` fix: made with --no-verify/u); assert.match(readme, /- `fedcba987654` chore: the PO's signed apply/u);
++  assert.match(readme, /Nothing is refused/u);
++  const manifest = JSON.parse(readFileSync(join(input.root, "bundle", "manifest.json"), "utf8"));
++  assert.deepEqual(Object.keys(manifest).sort(), ["artifacts", "bundleId", "candidate", "effectivePolicySha256", "readmeSha256", "schema"], "no manifest field was added");
++  assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle") })).status, "verified");
++  for (const [name, split] of [["empty", { ...SPLIT, unhooked: [], unhookedCount: 0 }], ["absent", SPLIT]]) {
++    await buildAuditBundle({ repositoryRoot: input.root, outputPath: `bundle-${name}`, plan, commitSplit: split });
++    assert.doesNotMatch(readFileSync(join(input.root, `bundle-${name}`, "README.md"), "utf8"), /Commits without commit-msg hook evidence/u, name);
++  }
++  await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle-more", plan, commitSplit: { ...SPLIT, unhooked, unhookedCount: 5 } });
++  assert.match(readFileSync(join(input.root, "bundle-more", "README.md"), "utf8"), /3 more commit\(s\) are not listed/u, "a list shorter than the count says how many are left out");
++});
++test("C71 A W16: the range count lists the commits whose message lacks the marker or the Dispatch entry, oldest first, by short sha and subject", async () => {
++  const { featureRangeCommitSplit } = await import("./close-commit-split.mjs");
++  const root = mkdtempSync(join(tmpdir(), "range-hook-evidence-"));
++  const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
++  try {
++    git("init", "-q"); git("config", "user.name", "Fixture"); git("config", "user.email", "fixture@example.invalid");
++    const commit = (path, subject, ...paragraphs) => { mkdirSync(join(root, path, ".."), { recursive: true }); writeFileSync(join(root, path), `${subject}\n`); git("add", "-A"); git("commit", "-q", "-m", subject, ...paragraphs.flatMap((paragraph) => ["-m", paragraph])); return git("rev-parse", "HEAD").trim(); };
++    const trailers = "AI-Assisted: true\nDispatch: stage-0 (elephant)";
++    commit("specs/feature-abc/result.md", "chore: start the feature", trailers);
++    const bypassed = commit("src/a.mjs", "feat: made with --no-verify");
++    const half = commit("src/b.mjs", "fix: marker without a Dispatch entry", "AI-Assisted: true");
++    commit("src/c.mjs", "feat: a hooked commit", "A body paragraph.", trailers);
++    const split = featureRangeCommitSplit({ rootDir: root, featureId: "feature-abc" });
++    assert.equal(split.status, "counted"); assert.equal(split.total, 4);
++    assert.deepEqual(split.unhooked, [{ commit: bypassed.slice(0, 12), subject: "feat: made with --no-verify" }, { commit: half.slice(0, 12), subject: "fix: marker without a Dispatch entry" }]);
++    assert.equal(split.unhookedCount, 2);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/lib/close-commit-split.mjs b/plugins/pipeline-core/lib/close-commit-split.mjs
+index b79cadb32a16e995ffbcfc8316bf2091518d3307..4a3c6e7e9a25bcc6b0c6cf462a75135429cfea0b 100644
+--- a/plugins/pipeline-core/lib/close-commit-split.mjs
++++ b/plugins/pipeline-core/lib/close-commit-split.mjs
+@@ -17,6 +17,7 @@
+  */
+ import { spawnSync } from "node:child_process";
+ import { administrationDocumentationClassOf } from "./administration-documentation-paths.mjs";
++import { finishedCommitMessageFindings } from "./commit-message-policy.mjs";
+ 
+ export const CLOSE_COMMIT_SPLIT_SCHEMA = "pipeline.close-commit-split.v1";
+ export const RANGE_SOURCE = "first-commit-touching-feature-directory";
+@@ -87,7 +88,27 @@ export function featureRangeCommitSplit({ rootDir, featureId, head = "HEAD", run
+   if (listing === null) return unavailable("git log could not read the range");
+   const counts = { product: 0, evidence: 0 };
+   for (const { paths } of parseCommitPaths(listing)) counts[classifyCommitPaths(paths, featureId)] += 1;
+-  return Object.freeze({ schema: CLOSE_COMMIT_SPLIT_SCHEMA, status: "counted", rangeSource: RANGE_SOURCE, base, product: counts.product, evidence: counts.evidence, total: counts.product + counts.evidence });
++  return Object.freeze({ schema: CLOSE_COMMIT_SPLIT_SCHEMA, status: "counted", rangeSource: RANGE_SOURCE, base, product: counts.product, evidence: counts.evidence, total: counts.product + counts.evidence, ...unhookedCommits({ git, text, base, head }) });
++}
++
++const UNHOOKED_LISTED_MAX = 200;
++const PROVENANCE_FINDINGS = new Set(["GIT-03-MARKER-MISSING", "GIT-03-MARKER-AMBIGUOUS", "GIT-03-DISPATCH-MISSING", "GIT-03-DISPATCH-AMBIGUOUS", "GIT-03-DISPATCH-MALFORMED"]);
++/**
++ * C71 A (W16): the commits of the range that carry no evidence of the commit-msg hook. The hook leaves no file of its own: what it requires of a finished message is the `AI-Assisted: true` marker and one admitted
++ * `Dispatch:` entry in the final trailer block, so a message the hook's own policy (`finishedCommitMessageFindings`, the function the hook calls) finds incomplete on those points was not admitted by it:
++ * `--no-verify`, a hook that was not installed, or the hook switched off. Listed oldest first, at most UNHOOKED_LISTED_MAX with the full count; never a refusal. A message list that cannot be read adds nothing.
++ */
++function unhookedCommits({ git, text, base, head }) {
++  const log = text(git(["log", "--first-parent", "--reverse", "--format=%x00%H%x01%B", base === null ? head : `${base}..${head}`]));
++  if (log === null) return {};
++  const found = [];
++  for (const chunk of log.split("\0")) {
++    const [commit, ...message] = chunk.split("\x01");
++    if (!OID.test((commit ?? "").trim())) continue;
++    const body = message.join("\x01");
++    if (finishedCommitMessageFindings(body, { requireMarker: true, requireDispatch: true }).findings.some((finding) => PROVENANCE_FINDINGS.has(finding.code))) found.push({ commit: commit.trim().slice(0, 12), subject: (body.split("\n")[0] ?? "").trim().slice(0, 120) });
++  }
++  return { unhooked: Object.freeze(found.slice(0, UNHOOKED_LISTED_MAX).map((entry) => Object.freeze(entry))), unhookedCount: found.length };
+ }
+ 
+ /** One sentence for a printed text; never states a count the split does not hold. */
+diff --git a/plugins/pipeline-core/scripts/finish-feature-support.mjs b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+index c41c02eac51d0e46b14b96ed9c9a04992aebf3f6..45efe98b9a528275e0563bc0d6c50c8f90a42308 100644
+--- a/plugins/pipeline-core/scripts/finish-feature-support.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+@@ -16,6 +16,7 @@ import { readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
+ import { discardConsumedUntrackedResumeHint as discardConsumedResumeHintFromLib } from "../lib/pipeline-owned-files.mjs";
+ import { MERGED_EXPIRY_MS, createMergedAcceptanceRequest } from "../lib/close-acceptance-record.mjs";
+ import { scanAcceptedCriterionRows } from "../lib/critic-accepted-contract-core.mjs";
++import { inspectAdrDraftBindings } from "../lib/architecture-effective-decisions.mjs";
+ import { PUSH_THREAT_MODEL_DEFAULT_PATH } from "./pipeline-state-c34-1.mjs";
+ 
+ const HERE = new URL(".", import.meta.url);
+@@ -312,6 +313,31 @@ export function detectMissingProjectAdrs(root) {
+   };
+ }
+ 
++/**
++ * C71 A (W15, closest accepted criterion AC-264): the ADR drafts (docs/adr/draft-<slug>.md) that have no accepted ADR record, listed by path as an open check of the close result. A draft that was
++ * materialized (an accepted or superseded NNNN-<slug> record exists) or discarded with a recorded reason is not open; a bound or an unbound draft is. Never refuses the close: null when nothing is open
++ * or docs/adr cannot be read.
++ */
++export function detectOpenAdrDrafts(root) {
++  let drafts;
++  try { drafts = inspectAdrDraftBindings({ rootDir: root }).filter((entry) => entry.state !== "materialized" && entry.state !== "discarded"); } catch { return null; }
++  if (drafts.length === 0) return null;
++  const listed = drafts.map(({ path, state }) => ({ path, state }));
++  return { status: "listed", count: listed.length, drafts: listed, notice: `Open check: ${listed.length === 1 ? "an ADR draft has" : `${listed.length} ADR drafts have`} no accepted ADR record (${listed.map((entry) => entry.path).join(", ")}). Nothing is refused; materialize each (bind-adr-proposals.mjs, then the design approval and materialize-architecture) or discard it with create-adr.mjs --discard --reason.` };
++}
++
++/**
++ * C71 A (W7): the outputs of an earlier call of the close that a reader reads (the Critic exports and released-rounds record under the feature's critic/ directory, gate-changes.json) are untracked
++ * leftovers when the call stopped after writing them. The leftover rollback keeps their bytes and puts them back once the candidate Verify has run; it never deletes what the audit request, the bundle and the one
++ * close commit read. `isCloseHeldOutput` names them; `holdOutputs` reads, `putBackOutputs` writes the same bytes again.
++ */
++export const isCloseHeldOutput = (path, evidenceDir) => path === `${evidenceDir}/gate-changes.json` || path.startsWith(`${evidenceDir}/critic/`);
++export const holdOutputs = (root, paths) => paths.map((path) => ({ path, bytes: readFileSync(resolve(root, path)) }));
++export function putBackOutputs(root, held) { for (const { path, bytes } of held) { mkdirSync(dirname(resolve(root, path)), { recursive: true }); writeFileSync(resolve(root, path), bytes); } }
++// W5: the Verify security record (the v2 envelope the security completeness gate reads, and its verdict) the audit request names for the bundle.
++export const SECURITY_RECORD_PATH = "evidence/security-latest.v2.json";
++export const SECURITY_RECORD_FILES = Object.freeze([SECURITY_RECORD_PATH, "evidence/security-latest.v2.verdict.json"]);
++
+ /**
+  * `--stage` (C28c, PO decision 2026-11-11), the last argument of `--one-shot`: when the result names the commit the close needs (status commit-required, or the commit-pending stop),
+  * stage exactly `commit.paths` with the add form its own first step prescribes (`git add -f --` when it says so), and report them in `staged`. It never commits: the commit
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index 7da2f60c7858f4c954035a93caf2894be2472260..7c865cd9c38ffddc0c07abb86a2e6836adcccd23 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -31,7 +31,7 @@ import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy
+ import { loadResidualAcceptanceDepsForPacket } from "../lib/critic-verify-readiness.mjs";
+ import { gateChangeWayOutText, gateDefinitionRuleFor } from "../lib/gate-definition-changes.mjs";
+ import { diagnoseResultCloseBinding } from "./pipeline-state.mjs";
+-import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, buildMergedOffer, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, mergedAcceptanceFacts, parse, parseOneShot, poSignBlock, readFeatureState, readJsonFile, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
++import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, buildMergedOffer, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, isCloseHeldOutput, mergedAcceptanceFacts, parse, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
+ 
+ import { RERUN_KEEPS_VERIFY, collectCriticReports, decideVerifyReuse, lifecycleFileOf as lifecycleFileFor, packetOfAuditRequestIn, pushEvidenceStepOf, readHeldVerify, verifyStatementOf } from "../lib/finish-feature-verify-reuse.mjs";
+ import { cleanTreeRouteOf, closeFollowUpOf, commitPaths, readCloseStatus, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
+@@ -546,9 +546,16 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+       const leftovers = runner("git", ["status", "--porcelain=v1", "--untracked-files=all"]);
+       const dirtyOutputs = leftovers?.status === 0 ? String(leftovers.stdout ?? "").split("\n").filter((line) => line !== "").map((line) => ({ tracked: !line.startsWith("??"), path: line.slice(3) })) : [];
+       // A decline discards exactly the own outputs even beside a foreign dirty path (never that path): its commit sweeps specs/<feature>, and the asking call's Verify evidence and package move must not travel in it.
+-      if (dirtyOutputs.some(({ tracked, path }) => !tracked && (path === auditRequestPath || path === verifyPath)) && (humanDecline !== null || dirtyOutputs.every(({ path }) => ownOutputs.has(path)))) {
++      // C71 A (W7): the Critic exports and gate-changes.json an earlier call left UNTRACKED are such outputs too, but a reader reads them (the audit request, the bundle, the one close commit): the rollback keeps their bytes
++      // and puts them back after the Verify below, never deletes them. A decline keeps them where they are; a modified tracked export is a person's work and stays foreign.
++      const keptOutputs = humanDecline === null ? dirtyOutputs.filter(({ tracked, path }) => !tracked && isCloseHeldOutput(path, evidenceDir)).map(({ path }) => path) : [];
++      let heldOutputs = []; let heldSecurity = [];
++      if (dirtyOutputs.some(({ tracked, path }) => !tracked && (path === auditRequestPath || path === verifyPath)) && (humanDecline !== null || dirtyOutputs.every(({ path }) => ownOutputs.has(path) || keptOutputs.includes(path)))) {
+         stages.push("discard-own-leftovers");
+-        for (const { tracked, path } of dirtyOutputs.filter(({ path }) => ownOutputs.has(path))) {
++        heldOutputs = holdOutputs(root, keptOutputs);
++        // C71 A (W5): the Verify security record of the asking call belongs to the Verify the rerun may reuse; held here and put back only when the reuse is decided below.
++        heldSecurity = holdOutputs(root, dirtyOutputs.filter(({ tracked, path }) => !tracked && SECURITY_RECORD_FILES.includes(path)).map(({ path }) => path));
++        for (const { tracked, path } of dirtyOutputs.filter(({ path }) => ownOutputs.has(path) || keptOutputs.includes(path))) {
+           if (tracked) runner("git", ["checkout", "--", path]); else rmSync(resolve(root, path), { force: true });
+         }
+       }
+@@ -650,6 +657,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+       let verify = verifyReuse.reused ? { status: 0 } : runner(process.execPath, verifyArgv);
+       // C68 D6 (A20): the transient Windows read code is told apart from a red suite: ONE bounded rerun, recorded; any other exit, or a second one, stays red at once.
+       if (!verifyReuse.reused && failedWithTransientWindowsOpen(verify)) { stages.push("verify-candidate-rerun"); verifyReport.rerun = "WIN-AUTH-OPEN"; verify = runner(process.execPath, verifyArgv); }
++      putBackOutputs(root, heldOutputs); if (verifyReuse.reused) putBackOutputs(root, heldSecurity); // C71 A (W7, W5): after the Verify judged the clean tree, the kept outputs return; the security record only with the Verify it belongs to
+       if (verify?.status !== 0) {
+         // C30G-D2 (AC-108): the producer reports a dirty tree as status "dirty" (exit 1, no red suite). "Without committing" left a half-closed tree with no way on; the same ordered route as the signature stops names it.
+         let reportedDirty = false;
+@@ -722,7 +730,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+       const gateChangesRecordPath = writeGateChangesRecord({ root, evidenceDir, listGateChanges: () => command(runner, process.execPath, [COORDINATOR, "gate-changes", "--root", root], "ONESHOT-GATE-CHANGES") });
+       if (gateChangesRecordPath !== null) stages.push("gate-changes");
+       stages.push("audit-request");
+-      writeRepoJson(root, auditRequestPath, { schema: "pipeline.feature-close-audit-request.v1", manifestPath: manifest, coreVersion, packs: ["pipeline-core-baseline"], criticVerifyLifecycleId: criticVerifyLifecycle, evidence: { criticReports, ...(releasedRoundsPath === null ? {} : { releasedRoundsPath }), ...(dispatchProjectionPath === null ? {} : { dispatchProjectionPath }), sbomRecordPath, ...(gateChangesRecordPath === null ? {} : { gateChangesRecordPath }) } });
++      writeRepoJson(root, auditRequestPath, { schema: "pipeline.feature-close-audit-request.v1", manifestPath: manifest, coreVersion, packs: ["pipeline-core-baseline"], criticVerifyLifecycleId: criticVerifyLifecycle, evidence: { criticReports, ...(releasedRoundsPath === null ? {} : { releasedRoundsPath }), ...(dispatchProjectionPath === null ? {} : { dispatchProjectionPath }), sbomRecordPath, ...(gateChangesRecordPath === null ? {} : { gateChangesRecordPath }), securityRecordPath: SECURITY_RECORD_PATH } }); // C71 A (W5): always named like the SBOM record: a Verify that left none is then a typed gap in the bundle, never a silent absence
+       if (state.continuity !== null && typeof state.continuity === "object") {
+         let current = state;
+         if (state.continuity.queueHead?.nextAction !== "close") {
+@@ -894,17 +902,18 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+     try { dispatchCheckCoverage = detectUncoveredDispatchChecks(root, { runGit: (args) => runner("git", args) }); } catch { dispatchCheckCoverage = null; }
+     let adrCoverage = null;
+     try { adrCoverage = detectMissingProjectAdrs(root); } catch { adrCoverage = null; }
++    const adrDrafts = detectOpenAdrDrafts(root); // C71 A (W15): a listing, never a refusal
+     const stageZeroWithoutTest = stageZeroCommitsWithoutTest({ root, featureId: closedFeatureId, runner }); // C67-TD T11: a warning, never a refusal
+     const testFirstOpen = testFirstBriefedWithoutEvidence({ root, featureId: closedFeatureId }); // C68 D13 T20: a warning, never a refusal
+     // C68 D6 (VEP-DRIFT): a project-owned .gitignore without /evidence/ is named with the exact line to add; no .gitignore at all (onboarding seeds one) or an unreadable one says nothing.
+     let evidenceIgnoreGap = null; try { const ignorePath = resolve(root, ".gitignore"); evidenceIgnoreGap = existsSync(ignorePath) ? projectEvidenceIgnoreFinding(readFileSync(ignorePath, "utf8")) : null; } catch { evidenceIgnoreGap = null; }
+     // C68 D6 (A14/X7): an untriaged medium DOM-injection-sink finding is an open item (it stays below the block threshold, so it never blocks the close).
+     let securityTriageOpen = []; try { securityTriageOpen = securityTriageOpenItems({ projectDir: root }); } catch { securityTriageOpen = []; }
+-    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(stageZeroWithoutTest === null ? {} : { stageZeroWithoutTest }), ...(testFirstOpen === null ? {} : { testFirstOpen }), ...(repositoryMode === null ? {} : { repositoryMode }), ...(remoteSetup === null ? {} : { remoteSetup }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...(evidenceIgnoreGap === null ? {} : { evidenceIgnoreGap }), ...(securityTriageOpen.length === 0 ? {} : { securityTriageOpen }), ...pushEvidenceStep(closedFeatureId),
++    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(stageZeroWithoutTest === null ? {} : { stageZeroWithoutTest }), ...(testFirstOpen === null ? {} : { testFirstOpen }), ...(repositoryMode === null ? {} : { repositoryMode }), ...(remoteSetup === null ? {} : { remoteSetup }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...(adrDrafts === null ? {} : { adrDrafts }), ...(evidenceIgnoreGap === null ? {} : { evidenceIgnoreGap }), ...(securityTriageOpen.length === 0 ? {} : { securityTriageOpen }), ...pushEvidenceStep(closedFeatureId),
+       ...(followUp === null ? {} : { followUp }),
+       ...(followUp?.status === "committed" ? { next: "The evidence follow-up is committed. Run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER this commit, because the commit moved HEAD; then push-init." }
+         : followUp?.status === "written-uncommitted" ? { next: "Commit followUp.commit.steps first, then run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER that commit, because the commit moves HEAD; then push-init." } : {}),
+-      message: `The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${remoteSetup === null ? "" : ` The project is local-only and has no remote yet (${remoteSetup.status}): ${remoteSetup.next}`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`}${stageZeroWithoutTest === null ? "" : ` ${stageZeroWithoutTest.notice}`}${testFirstOpen === null ? "" : ` ${testFirstOpen.notice}`}${adrCoverage === null ? "" : ` ${adrCoverage.notice}`}${evidenceIgnoreGap === null ? "" : ` ${evidenceIgnoreGap.notice}`}${securityTriageOpen.map((line) => ` ${line}`).join("")} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
++      message: `The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${remoteSetup === null ? "" : ` The project is local-only and has no remote yet (${remoteSetup.status}): ${remoteSetup.next}`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`}${stageZeroWithoutTest === null ? "" : ` ${stageZeroWithoutTest.notice}`}${testFirstOpen === null ? "" : ` ${testFirstOpen.notice}`}${adrCoverage === null ? "" : ` ${adrCoverage.notice}`}${adrDrafts === null ? "" : ` ${adrDrafts.notice}`}${evidenceIgnoreGap === null ? "" : ` ${evidenceIgnoreGap.notice}`}${securityTriageOpen.map((line) => ` ${line}`).join("")} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
+   }
+   return stopResult("inspect", "ONESHOT-PHASE-UNEXPECTED", `The close coordinator is in phase ${phase}, which this command does not continue from.`, `inspect it: node ${COORDINATOR} drive --root ${root} --lifecycle ${id} --actor ${JSON.stringify(actor)}`, { resumeLifecycleId: id });
+ }
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 1f5e4a986c9d9b85e1947b4503dcc94e55cfde55..a7824e3170954df0694879c08e0d5793efa2cc56 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -3459,3 +3459,102 @@ test("C70-Z-F5: round trip: the record approve-push writes from the merged evide
+     assert.equal(treeA.length > 0, true);
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
++
++// ---- C71 A (closest accepted criterion AC-264; Claude Code Windows greenfield W5, W7, W15) ----
++// W5: the candidate Verify leaves the security record (the v2 envelope and its verdict) in evidence/; the close hands it to the audit bundle through the audit request, also on the rerun that reuses the Verify.
++const SECURITY_ENVELOPE_PATH = "evidence/security-latest.v2.json"; const SECURITY_VERDICT_PATH = "evidence/security-latest.v2.verdict.json";
++function withVerifySecurityRecord(f) {
++  return (executable, argv) => {
++    const result = f.runner(executable, argv);
++    if (String(argv?.[0]).endsWith("verify-evidence-producer.mjs") && result.status === 0) {
++      mkdirSync(join(f.root, "evidence"), { recursive: true });
++      writeFileSync(join(f.root, SECURITY_ENVELOPE_PATH), `${JSON.stringify({ schema: "pipeline.security-evidence.v2", input: { commit: f.git("rev-parse", "HEAD").trim(), tree: f.git("rev-parse", "HEAD^{tree}").trim() } })}\n`);
++      writeFileSync(join(f.root, SECURITY_VERDICT_PATH), `${JSON.stringify({ schema: "pipeline.security-verdict.v2", verdict: { blocking: false } })}\n`);
++    }
++    return result;
++  };
++}
++const auditRequestOf = (f) => JSON.parse(readFileSync(join(f.root, "specs/feature-abc/evidence/audit-request.json"), "utf8"));
++test("C71 A W5: the audit request names the Verify security record, also when the rerun rolls the earlier outputs back and reuses the Verify", () => {
++  const single = oneShotFixture();
++  try {
++    assert.equal(oneShotClose(single.input, { runCommand: withVerifySecurityRecord(single) }).status, "commit-required");
++    assert.equal(auditRequestOf(single).evidence.securityRecordPath, SECURITY_ENVELOPE_PATH, "the one-call close names the record its Verify left");
++  } finally { rmSync(single.root, { recursive: true, force: true }); }
++  const f = oneShotFixture({ acceptance: false });
++  try {
++    const seen = []; const deps = { runCommand: withVerifySecurityRecord(f), readCriticVerifyLifecycleFn: receiptReader(f, seen) };
++    assert.equal(oneShotClose(f.input, deps).stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
++    const bytes = { envelope: readFileSync(join(f.root, SECURITY_ENVELOPE_PATH), "utf8"), verdict: readFileSync(join(f.root, SECURITY_VERDICT_PATH), "utf8") };
++    const result = oneShotClose({ ...f.input, humanAcceptance: "yes, I accept" }, deps);
++    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
++    assert.ok(result.stages.includes("discard-own-leftovers") && result.stages.includes("verify-candidate-reused"), JSON.stringify(result.stages));
++    assert.equal(verifyRuns(f), 1, "the Verify of the asking call was reused");
++    assert.equal(auditRequestOf(f).evidence.securityRecordPath, SECURITY_ENVELOPE_PATH, "the record the rollback removed is the one the reused Verify produced: it is put back and named");
++    assert.deepEqual({ envelope: readFileSync(join(f.root, SECURITY_ENVELOPE_PATH), "utf8"), verdict: readFileSync(join(f.root, SECURITY_VERDICT_PATH), "utf8") }, bytes, "byte for byte");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++  const none = oneShotFixture();
++  try {
++    assert.equal(oneShotClose(none.input, { runCommand: none.runner }).status, "commit-required");
++    // Changed after the first GREEN with a written justification (AC-264, W5 "never silent"): a Verify that left no record is still named, so the bundle prints the typed gap `security-record: gap (UNREADABLE)` instead of saying nothing about security.
++    assert.equal(auditRequestOf(none).evidence.securityRecordPath, SECURITY_ENVELOPE_PATH, "the request names the record even when the Verify left none: the bundle then carries a typed gap, not silence");
++    assert.equal(existsSync(join(none.root, SECURITY_ENVELOPE_PATH)), false);
++  } finally { rmSync(none.root, { recursive: true, force: true }); }
++});
++
++// W7: the Critic exports (critic/), the released-rounds record and gate-changes.json an earlier call of the close left untracked are the close's own outputs, and the bundle and the one close commit read them.
++// The rollback that clears the tree for the candidate Verify therefore keeps their bytes and puts them back; it never deletes what a reader reads.
++test("C71 A W7: untracked critic/ exports and gate-changes.json of an earlier call no longer stop the leftover rollback, and they are kept and carried by the close commit", () => {
++  const f = oneShotFixture({ acceptance: false });
++  try {
++    const seen = []; const deps = { runCommand: f.runner, readCriticVerifyLifecycleFn: receiptReader(f, seen) };
++    assert.equal(oneShotClose(f.input, deps).stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
++    const dir = "specs/feature-abc/evidence"; const exported = "d".repeat(32);
++    const kept = { [`${dir}/critic/${exported}/report.md`]: "# a round exported by an earlier call\n", [`${dir}/critic/released-rounds.json`]: `${JSON.stringify({ schema: "pipeline.critic-released-rounds.v1", featureId: "feature-abc", rounds: [] })}\n` };
++    for (const [path, text] of Object.entries({ ...kept, [`${dir}/gate-changes.json`]: "{}\n" })) { mkdirSync(dirname(join(f.root, path)), { recursive: true }); writeFileSync(join(f.root, path), text); }
++    const result = oneShotClose({ ...f.input, humanAcceptance: "yes, I accept" }, deps);
++    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
++    assert.ok(result.stages.includes("discard-own-leftovers"), `the earlier outputs no longer count as foreign dirt: ${JSON.stringify(result.stages)}`);
++    for (const [path, text] of Object.entries(kept)) assert.equal(readFileSync(join(f.root, path), "utf8"), text, `${path} was kept byte for byte`);
++    assert.equal(JSON.parse(readFileSync(join(f.root, `${dir}/gate-changes.json`), "utf8")).schema, "pipeline.gate-definition-changes.v1", "the record is written again by this call");
++    assert.deepEqual(auditRequestOf(f).evidence.criticReports.find((entry) => entry.packetId === exported), { packetId: exported, path: `${dir}/critic/${exported}/report.md` }, "the bundle reads the kept export");
++    for (const path of [...Object.keys(kept), `${dir}/gate-changes.json`]) assert.ok(result.commit.paths.includes(path), `${path} travels in the one close commit`);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++test("C71 A W7: a decline keeps the earlier critic/ exports where they are, and a tracked critic export is never rolled back", () => {
++  const f = oneShotFixture({ acceptance: false });
++  try {
++    const dir = "specs/feature-abc/evidence"; const tracked = `${dir}/critic/${"b".repeat(32)}/report.md`; const untracked = `${dir}/critic/${"c".repeat(32)}/report.md`;
++    mkdirSync(dirname(join(f.root, tracked)), { recursive: true }); writeFileSync(join(f.root, tracked), "# committed\n"); f.git("add", "-A"); f.git("commit", "-q", "-m", "chore: a committed export");
++    const seen = []; const deps = { runCommand: f.runner, readCriticVerifyLifecycleFn: receiptReader(f, seen) };
++    assert.equal(oneShotClose(f.input, deps).stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
++    writeFileSync(join(f.root, tracked), "# edited by a person\n"); mkdirSync(dirname(join(f.root, untracked)), { recursive: true }); writeFileSync(join(f.root, untracked), "# untracked export\n");
++    const declined = oneShotClose({ ...f.input, humanDecline: "no" }, deps);
++    assert.equal(declined.status, "declined", JSON.stringify(declined).slice(0, 300));
++    assert.equal(readFileSync(join(f.root, tracked), "utf8"), "# edited by a person\n", "a modified tracked export is a person's work: never checked out");
++    assert.equal(readFileSync(join(f.root, untracked), "utf8"), "# untracked export\n", "a decline deletes no export");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++// W15: an ADR draft (docs/adr/draft-<slug>.md) with no accepted record is listed by path as an open check of the close result; a materialized or discarded draft is not; the close is never refused.
++function adrDraft(root, slug, { status = "proposed" } = {}) {
++  const adr = join(root, "docs/adr"); mkdirSync(adr, { recursive: true }); const markdown = `# ${slug}\n`;
++  writeFileSync(join(adr, `draft-${slug}.md`), markdown);
++  writeFileSync(join(adr, `draft-${slug}.json`), `${JSON.stringify({ schema: "pipeline.architecture-decision.v1", id: `draft-${slug}`, title: slug, status, digest: sha256Of(markdown), scope: "project", date: "2026-11-29" }, null, 2)}\n`);
++  return markdown;
++}
++test("C71 A W15: closed-local lists every ADR draft without an accepted record by path, leaves materialized and discarded drafts out, and never refuses the close", () => {
++  const f = closedLocalFixture();
++  try {
++    const clean = oneShotClose(f.resumed, { runCommand: f.runner });
++    assert.equal(clean.status, "closed-local"); assert.equal(clean.adrDrafts, undefined, "no draft, no entry");
++    adrDraft(f.root, "storage-strategy"); adrDraft(f.root, "auth-model"); adrDraft(f.root, "already-accepted"); const discarded = adrDraft(f.root, "not-wanted");
++    writeFileSync(join(f.root, "docs/adr/0001-already-accepted.md"), "# 0001\n"); writeFileSync(join(f.root, "docs/adr/0001-already-accepted.json"), `${JSON.stringify({ status: "accepted" })}\n`);
++    mkdirSync(join(f.root, "docs/adr/discarded"), { recursive: true }); writeFileSync(join(f.root, "docs/adr/discarded/draft-not-wanted.json"), `${JSON.stringify({ schema: "pipeline.adr-draft-discard.v1", id: "draft-not-wanted", markdownSha256: sha256Of(discarded) })}\n`);
++    const done = oneShotClose(f.resumed, { runCommand: f.runner });
++    assert.equal(done.status, "closed-local", "an open draft never refuses the close");
++    assert.equal(done.adrDrafts.status, "listed");
++    assert.deepEqual(done.adrDrafts.drafts.map((entry) => entry.path), ["docs/adr/draft-auth-model.md", "docs/adr/draft-storage-strategy.md"]);
++    assert.match(done.message, /docs\/adr\/draft-auth-model\.md/u); assert.match(done.message, /docs\/adr\/draft-storage-strategy\.md/u); assert.doesNotMatch(done.message, /draft-already-accepted|draft-not-wanted/u);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});

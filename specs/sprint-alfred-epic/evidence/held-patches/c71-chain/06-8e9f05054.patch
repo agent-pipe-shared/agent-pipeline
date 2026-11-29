@@ -1,0 +1,327 @@
+diff --git a/plugins/pipeline-core/hooks/guard-devplan.test.mjs b/plugins/pipeline-core/hooks/guard-devplan.test.mjs
+index 33948d13d26beebcccba13e215e142657529b6e3..e424b33926fca54dd02931e321f88588e3608411 100644
+--- a/plugins/pipeline-core/hooks/guard-devplan.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-devplan.test.mjs
+@@ -1236,6 +1236,93 @@ console.log("PASS  private Advisor transaction and exact final-approval matrix i
+   }
+ }
+ 
++// ---- C71 W8 / W14 (Claude Code Windows greenfield report) -------------------------------
++// W8: `module-slice-proposal.mjs` and `design-review-receipt.mjs` run in the design (draft) phase with exactly the argument shapes the skills and
++// references document; a shape they do not document stays refused. W14 (draft half): an inline interpreter program is refused with its cause AND the working route.
++{
++  const dir = freshDir("c71-w8");
++  writeManifest(dir, MANIFEST_BLOCKING);
++  writeState(dir, UNAPPROVED_STATE);
++  mkdirSync(join(dir, "specs", "feature"), { recursive: true });
++  for (const name of ["prd.md", "spec.md", "report.md", "answer-1.md", "answer-2.md", "companion.md", "previous-receipt.json"]) writeFileSync(join(dir, "specs", "feature", name), `# ${name}\n`);
++  mkdirSync(join(dir, "evidence"), { recursive: true });
++  writeFileSync(join(dir, "evidence", "design-review-original-1.md"), "# original\n");
++  const scriptsDir = fileURLToPath(new URL("../scripts/", import.meta.url));
++  const quoteWord = (value) => JSON.stringify(value);
++  const run = (script, args) => [process.execPath, join(scriptsDir, script), ...args].map(quoteWord).join(" ");
++  const prd = "specs/feature/prd.md";
++  const create = ["create", "--repo", dir, "--feature", "feature", "--report", "specs/feature/report.md", "--prd", prd, "--spec", "specs/feature/spec.md", "--out", "specs/feature/review-receipt.json"];
++  const answer = (n) => ["--answer", `specs/feature/answer-${n}.md`];
++  const cases = [
++    // module-slice-proposal.mjs: happy-path.md (`--prd <plan path>`) and the C68 D17 raised cap.
++    ["W8 module-slice-proposal --prd", "module-slice-proposal.mjs", ["--prd", prd], true],
++    ["W8 module-slice-proposal --prd --max-serial-depth", "module-slice-proposal.mjs", ["--prd", prd, "--max-serial-depth", "4"], true],
++    ["W8 module-slice-proposal --root stays undocumented and refused", "module-slice-proposal.mjs", ["--prd", prd, "--root", "."], false],
++    ["W8 module-slice-proposal absolute PRD path refused", "module-slice-proposal.mjs", ["--prd", join(dir, prd)], false],
++    ["W8 module-slice-proposal non-markdown PRD refused", "module-slice-proposal.mjs", ["--prd", "specs/feature/prd.txt"], false],
++    ["W8 module-slice-proposal cap above 16 refused", "module-slice-proposal.mjs", ["--prd", prd, "--max-serial-depth", "17"], false],
++    // design-review-receipt.mjs: design-course.md (`export-report`, `create`, and the one-call `create --stage [--answer <path>]...`).
++    ["W8 design-review-receipt export-report", "design-review-receipt.mjs", ["export-report", "--repo", dir, "--out", "evidence/design-review-original-1.md"], true],
++    ["W8 design-review-receipt create", "design-review-receipt.mjs", create, true],
++    ["W8 design-review-receipt create with the documented optional flags", "design-review-receipt.mjs", [...create, "--companion", "specs/feature/companion.md", "--previous", "specs/feature/previous-receipt.json", "--open-finding", "AC-155", "--original-report", "evidence/design-review-original-1.md"], true],
++    ["W8 design-review-receipt create --stage with the documented optional flags", "design-review-receipt.mjs", [...create, "--companion", "specs/feature/companion.md", "--open-finding", "AC-155", "--stage", ...answer(1)], true],
++    ["W8 design-review-receipt create --stage", "design-review-receipt.mjs", [...create, "--stage"], true],
++    ["W8 design-review-receipt create --stage --answer", "design-review-receipt.mjs", [...create, "--stage", ...answer(1)], true],
++    ["W8 design-review-receipt create --stage with two answers", "design-review-receipt.mjs", [...create, "--stage", ...answer(1), ...answer(2)], true],
++    ["W8 design-review-receipt --stage may come first", "design-review-receipt.mjs", ["create", "--stage", ...create.slice(1)], true],
++    ["W8 design-review-receipt --answer without --stage refused", "design-review-receipt.mjs", [...create, ...answer(1)], false],
++    ["W8 design-review-receipt --stage twice refused", "design-review-receipt.mjs", [...create, "--stage", "--stage"], false],
++    ["W8 design-review-receipt the same answer twice refused", "design-review-receipt.mjs", [...create, "--stage", ...answer(1), ...answer(1)], false],
++    ["W8 design-review-receipt a missing answer file refused", "design-review-receipt.mjs", [...create, "--stage", "--answer", "specs/feature/missing.md"], false],
++    ["W8 design-review-receipt an answer outside the root refused", "design-review-receipt.mjs", [...create, "--stage", "--answer", "../outside.md"], false],
++    ["W8 design-review-receipt an absolute answer path refused", "design-review-receipt.mjs", [...create, "--stage", "--answer", join(dir, "specs", "feature", "answer-1.md")], false],
++    ["W8 design-review-receipt --stage with a stray operand refused", "design-review-receipt.mjs", [...create, "--stage", "extra"], false],
++    ["W8 design-review-receipt --answer without a value refused", "design-review-receipt.mjs", [...create, "--stage", "--answer"], false],
++    ["W8 design-review-receipt export-report takes no --stage", "design-review-receipt.mjs", ["export-report", "--repo", dir, "--out", "evidence/design-review-original-1.md", "--stage"], false],
++  ];
++  for (const [id, script, args, admitted] of cases) {
++    if (checkFilter !== "" && !id.includes(checkFilter)) continue;
++    const command = run(script, args);
++    const sanctioned = isSanctionedLifecycleCommand(command, dir);
++    const hit = devPlanShellRefusalHit(command, dir);
++    const blockedInDraft = hit?.verdict === "block";
++    if (sanctioned === admitted && blockedInDraft === !admitted) { pass++; console.log(`PASS  ${id}`); }
++    else { failures.push(`${id}: sanctioned=${sanctioned} blockedInDraft=${blockedInDraft} (expected admitted=${admitted})`); console.log(`FAIL  ${id}`); }
++  }
++  // W14 (draft half): the refusal of an inline interpreter program names the cause and the route, and stays a refusal.
++  for (const command of ['node -e "console.log(1)"', 'node -p "1"', "node --eval 1", "node --print 1", "node --eval=1", 'python -c "print(1)"']) {
++    const id = `W14 draft lane names the opaque interpreter and the route (${command})`;
++    if (checkFilter !== "" && !id.includes(checkFilter)) continue;
++    const hit = devPlanShellRefusalHit(command, dir);
++    const reason = String(hit?.reason ?? "");
++    if (hit?.verdict === "block" && /inline interpreter program/u.test(reason) && reason.includes("native Read tool") && reason.includes("pipeline-state.mjs inspect")) { pass++; console.log(`PASS  ${id}`); }
++    else { failures.push(`${id}: ${JSON.stringify(hit)?.slice(0, 300)}`); console.log(`FAIL  ${id}`); }
++  }
++  {
++    // A candidate that is a real path the inline program names keeps its File line (DEVPLANSHELL-1 pins the same in the lifecycle-ready suite).
++    const id = "W14 draft lane keeps the File line of a real path an inline program writes";
++    const hit = devPlanShellRefusalHit(`node -e "require('fs').writeFileSync('src/foo.ts','x')"`, dir);
++    if (hit?.verdict === "block" && String(hit.reason).includes("File: src/foo.ts") && !String(hit.reason).includes("native Read tool")) { pass++; console.log(`PASS  ${id}`); }
++    else { failures.push(`${id}: ${JSON.stringify(hit)?.slice(0, 300)}`); console.log(`FAIL  ${id}`); }
++  }
++  {
++    // The printed refusal (not only the hit) carries the code, the cause and both routes.
++    const id = "W14 the printed draft refusal names GUARD-DEVPLAN-SHELL, the opaque-interpreter cause and the routes";
++    const printed = evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command: 'node -p "1"' } }, {
++      projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }),
++    });
++    const text = String(printed.stderr);
++    if (printed.exitCode === BLOCK && text.includes("GUARD-DEVPLAN-SHELL") && text.includes("opaque to the guard") && text.includes("native Read tool") && text.includes("pipeline-state.mjs inspect")) { pass++; console.log(`PASS  ${id}`); }
++    else { failures.push(`${id}: exit ${printed.exitCode}: ${text.slice(0, 300)}`); console.log(`FAIL  ${id}`); }
++  }
++  {
++    const id = "W14 draft lane keeps the unchanged text for a script outside the project";
++    const hit = devPlanShellRefusalHit(`node ${join(dir, "..", "outside-script.mjs")}`, dir);
++    if (hit?.verdict === "block" && !String(hit.reason).includes("native Read tool")) { pass++; console.log(`PASS  ${id}`); }
++    else { failures.push(`${id}: ${JSON.stringify(hit)?.slice(0, 300)}`); console.log(`FAIL  ${id}`); }
++  }
++}
++
+ // ---- Cleanup --------------------------------------------------------------------------
+ for (const dir of ALL_DIRS) {
+   try {
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index 14741413b771bc97cdef18990349704e8014bdae..3b7f6897436e4ce8d2ba5071e6bf21e348864d7e 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -189,6 +189,30 @@ function relativeMarkdown(value) {
+   return /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.md$/u.test(value ?? "") && !value.split("/").includes("..");
+ }
+ 
++// C71 W8: design-course.md documents `design-review-receipt.mjs create ... --stage [--answer <path>]...` (the one call after a reviewer returns, C66-DR). The core
++// validator (sanctionedDesignReviewReceiptArgs) knows neither flag, so this form was refused in draft. `--stage` is the one value-less flag, once; `--answer` takes one
++// path and needs `--stage`. Each answer file is judged exactly like a companion input (the same physical-path policy: a regular file inside the root, no symlink, no dot
++// segment, no duplicate), by handing it to the core validator as a `--companion`; everything else about the command is still judged there.
++function sanctionedDesignReviewReceiptArgsWithStage(args, root) {
++  if (args[0] !== "create" || !args.includes("--stage")) return sanctionedDesignReviewReceiptArgs(args, root);
++  const rest = [], answers = [];
++  let stages = 0;
++  for (let index = 0; index < args.length; index += 1) {
++    const token = args[index];
++    if (index > 0 && token === "--stage") { stages += 1; continue; }
++    if (index > 0 && token.startsWith("--") && index + 1 < args.length) {
++      // Every other flag of `create` takes exactly one value, so a value that reads like a flag is never taken for `--stage`.
++      if (token === "--answer") answers.push(args[index + 1]); else rest.push(token, args[index + 1]);
++      index += 1;
++      continue;
++    }
++    if (token === "--answer") return false;
++    rest.push(token);
++  }
++  if (stages > 1 || (answers.length > 0 && stages !== 1)) return false;
++  return sanctionedDesignReviewReceiptArgs([...rest, ...answers.flatMap((path) => ["--companion", path])], root);
++}
++
+ // C68 D18: `design-size-budget.mjs` is read-only and advisory. Budget form, counts in this order: --profile <feature|epic> --modules <n> --criteria <n>
+ // [--adrs <n>]. Measure form: --prd <md> --spec <md> [--profile <feature|epic>] [--adr <md>]... (repo-relative paths, no --root).
+ function sanctionedDesignSizeBudgetArgs(args) {
+@@ -277,7 +301,7 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
+   // C68 D18: the design size budget, read-only; the budget form takes the counts in a fixed order, the measure form repo-relative .md paths only (no --root).
+   if (script === DESIGN_SIZE_BUDGET_SCRIPT) return sanctionedDesignSizeBudgetArgs(args);
+   if (script === CHECK_PRIVATE_IDENTIFIERS_SCRIPT || script === CHECK_PO_GATE_AUTHORITY_SCRIPT) return args.length === 2 && exactRoot(args, root, 0);
+-  if (script === DESIGN_REVIEW_RECEIPT_SCRIPT) return sanctionedDesignReviewReceiptArgs(args, root);
++  if (script === DESIGN_REVIEW_RECEIPT_SCRIPT) return sanctionedDesignReviewReceiptArgsWithStage(args, root);
+   if (script === PREPARE_DISPATCH_SCRIPT) return sanctionedPrepareDispatchDesignReviewArgs(args, root);
+   if (script === REGISTER_FEATURE_PACKAGE_SCRIPT) return sanctionedRegisterFeaturePackageArgs(args, root);
+   if (script === ARCHITECTURE_BASELINE_SCRIPT) return sanctionedArchitectureBaselineArgs(args, root);
+diff --git a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+index 3832a7462693223cb7a250aa907e55323e8db032..56122812ac159a10871ff4d72bee72615cbc1187 100644
+--- a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
++++ b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+@@ -15,6 +15,7 @@ import { PIPELINE_STATE_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT } from "./consta
+ import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
+ import { verdict } from "./verdict.mjs";
+ import { resolveSanctionedScriptInvocation } from "./sanctioned-args-scripts.mjs";
++import { inlineInterpreterFlag, opaqueInterpreterHint } from "./read-command-diagnosis.mjs";
+ import { isSourceOwnedOwningVerificationControllerCommand, isSourceOwnedContinuityVerificationCommand, isExactObservedRunnerPermissionsPlannerAction, isExactObservedRunnerPermissionsRepairAction, isSanctionedLifecycleCommand, observedOnboardingCommandMatch, resolveBoundArtifactPublicationInvocation, sameNodeInterpreter, scriptHelpRefusalHint } from "./command-catalogue.mjs";
+ 
+ /**
+@@ -182,11 +183,17 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
+         const isDispatchBriefingDraftCall = lane === "opaque-script-execution" && words !== null && words.length >= 2
+           && isNodeInterpreterWord(words[0]) && /(?:^|[/\\])dispatch-briefing\.mjs$/iu.test(String(words[1] ?? ""));
+         // Codex greenfield 2026-11-08: the placeholder read like a real file and sent the agent looking for it.
++        // C71 W14: an inline interpreter program (`node -e`, `-p`, `--eval`, `--print`, `python -c`) is opaque to this gate; say so with the routes that work (the extractor's
++        // own candidate for it, such as `-p`, read like a file name), and name no PO override: reading needs none. Only a candidate that is the flag itself or the placeholder is
++        // rewritten: a candidate that is a real path the program names (`src/foo.ts`) stays the File line.
++        const flagLikeCandidate = candidate === ".pipeline-opaque-execution" || String(candidate).startsWith("-");
++        const inlineFlag = toolName === "Bash" && flagLikeCandidate && (lane === "opaque-script-execution" || lane === "opaque-interpreter-code") ? inlineInterpreterFlag(command, root) : null;
+         const named = typeof result.reason === "string"
+-          ? result.reason.replace("File: .pipeline-opaque-execution", "File: none (the command runs inline code or a script outside this project, which this gate cannot inspect)")
++          ? result.reason.replace(inlineFlag === null ? "File: .pipeline-opaque-execution" : `File: ${candidate}`, "File: none (the command runs inline code or a script outside this project, which this gate cannot inspect)")
+           : result.reason;
++        const inlineRoute = inlineFlag !== null && typeof named === "string" ? `\nInline interpreter program: ${opaqueInterpreterHint(command, inlineFlag, root)}.` : "";
+         const reason = typeof named === "string"
+-          ? `${named}${absoluteNode ? "\nUse the bare `node` (not an absolute path to it): `node scratch/<name>.mjs` is the admitted draft-phase scratch-script shape." : ""}${isDispatchBriefingDraftCall ? "\nDo NOT request a PO override for `dispatch-briefing.mjs` in draft: for a design review (`readiness-reviewer`), run `node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>` (admitted in draft without an override; auto-fills `Ruleset-SHA`) or use the 7-character suffix of the preflight `version` as `Ruleset-SHA:`." : ""}`
++          ? `${named}${inlineRoute}${absoluteNode ? "\nUse the bare `node` (not an absolute path to it): `node scratch/<name>.mjs` is the admitted draft-phase scratch-script shape." : ""}${isDispatchBriefingDraftCall ? "\nDo NOT request a PO override for `dispatch-briefing.mjs` in draft: for a design review (`readiness-reviewer`), run `node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>` (admitted in draft without an override; auto-fills `Ruleset-SHA`) or use the 7-character suffix of the preflight `version` as `Ruleset-SHA:`." : ""}`
+           : named;
+         const helpHint = lane === "opaque-script-execution" && toolName === "Bash" ? scriptHelpRefusalHint(command, root, lifecycleOptions) : null;
+         return { ...result, ...(reason === undefined ? {} : { reason }), candidate, lane, ...(helpHint === null ? {} : { helpHint }) };
+diff --git a/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs b/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
+index 06929c50edfc56f3ea774f8e85bf767b77c2f278..6a2fb99623e3868270cfe679fcf698bb2db8f9d9 100644
+--- a/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
++++ b/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
+@@ -6,7 +6,8 @@
+  * read command ("a flag, a repeated option or a spelling it does not admit") did not say WHICH token it objected to,
+  * so an agent re-spelled blindly and spent tool uses. This helper asks the grammar itself, never a second copy of it:
+  * a flag is the culprit when removing that one token makes the grammar admit the command. It reports nothing when no single removal is enough (two bad flags, a bad operand, a pipeline) --
+- * a diagnosis that may be wrong is worse than none.
++ * a diagnosis that may be wrong is worse than none. One named exception (C71 W14): the flag that starts an inline interpreter program (`node -e`, `python -c`) is named although
++ * removing it admits nothing, because that flag IS the cause (the program is opaque to the guard); see inlineInterpreterFlag.
+  *
+  * Pure and read-only: it parses and re-asks `isReadOnlyDiagnosticCommand`, it grants nothing.
+  */
+@@ -95,6 +96,53 @@ export function flagSpellingHint(flag) {
+   return null;
+ }
+ 
++const NODE_INLINE_FLAG = /^(--eval|--print|-pe|-ep|-e|-p)(?:=|$|[^-])/u;
++const POWERSHELL_INLINE_FLAG = /^-(?:command|c|encodedcommand|ec|e)$/iu;
++
++/**
++ * C71 W14 (Claude Code Windows greenfield report): `node -e "<program that reads the state file>"` was refused as GUARD-READ-COMMAND-UNSUPPORTED with no hint why. An inline
++ * interpreter program (`node -e`/`-p`/`--eval`/`--print`, `python -c`, `powershell -Command`) is opaque to the guard: it cannot read what the program does, so re-spelling it
++ * does not help. Names the flag that starts the program (as written, without its value, so the program text is never echoed) for a single segment with no pipeline and no
++ * redirect, else null. It only reads the command: it grants nothing, and the refusal it explains stays a refusal.
++ * @returns {string|null}
++ */
++export function inlineInterpreterFlag(command, root) {
++  if (typeof command !== "string" || command.trim() === "") return null;
++  let parsed;
++  try { parsed = parseGuardCommand(command, root, { platform: "linux" }); } catch { return null; }
++  if (parsed?.parseStatus !== "accepted" || parsed.segments.length !== 1
++    || parsed.operators.length !== 0 || parsed.redirects.length !== 0) return null;
++  const { executable, argv } = parsed.segments[0];
++  const name = basename(String(executable).replaceAll("\\", "/")).toLowerCase().replace(/\.exe$/u, "");
++  if (name === "node") return NODE_INLINE_FLAG.exec(argv[0] ?? "")?.[1] ?? null;
++  if (name === "python" || name === "python3") {
++    for (const word of argv) {
++      if (word === "-c") return word;
++      if (!word.startsWith("-")) return null;
++    }
++    return null;
++  }
++  if (name === "powershell" || name === "pwsh") {
++    for (const word of argv) {
++      if (/^-(?:file|f)$/iu.test(word)) return null;
++      if (POWERSHELL_INLINE_FLAG.test(word)) return word;
++    }
++  }
++  return null;
++}
++
++export const OPAQUE_INTERPRETER_HINT = "this starts an inline interpreter program, which is opaque to the guard (it cannot read what the program does), "
++  + "so re-spelling it does not help; read a file with the native Read tool, and read the project state with "
++  + "`node <plugin-root>/scripts/pipeline-state.mjs inspect`";
++
++/**
++ * C71 W14: the cause and the working routes of an inline interpreter program refusal, only for the flag `inlineInterpreterFlag` named for this command. Prose only; it grants nothing.
++ * @returns {string|null}
++ */
++export function opaqueInterpreterHint(command, flag, root) {
++  return typeof flag === "string" && inlineInterpreterFlag(command, root) === flag ? OPAQUE_INTERPRETER_HINT : null;
++}
++
+ /**
+  * F9 (candidate 19): a short-flag cluster is refused where the same flags given one by one are admitted. C22B (2026-11-09): a cluster of boolean flags
+  * (`rg -ln`) is now admitted by the grammar itself, so this hint fires only for a cluster that holds a flag taking a value (`rg -nA 5`, split `-n -A 5`).
+@@ -102,6 +150,10 @@ export function flagSpellingHint(flag) {
+  * @returns {string|null}
+  */
+ export function clusterSpellingHint(command, flag, root) {
++  // C71 W14: the refusal composer (evaluate.mjs) prints the first non-null of this hint, the `ls` hint and the repeated-option hint after the flag it names; an inline
++  // interpreter program has no spelling that is admitted, so it is answered here first, with its cause and route, before the split-spelling probe below.
++  const inline = opaqueInterpreterHint(command, flag, root);
++  if (inline !== null) return inline;
+   if (typeof command !== "string" || typeof flag !== "string" || !/^-[A-Za-z]{2,}$/u.test(flag)) return null;
+   let parsed;
+   try { parsed = parseGuardCommand(command, root, { platform: "linux" }); } catch { return null; }
+@@ -203,7 +255,7 @@ export function repeatedFlagHint(command, flag, root) {
+   return `this option is given more than once and is admitted once here; keep one ${flag}${alternation}`;
+ }
+ 
+-/** @returns {string|null} the flag token (as written) whose removal makes the command admitted, else null. */
++/** @returns {string|null} the flag token (as written) whose removal makes the command admitted, or the flag that starts an inline interpreter program, else null. */
+ export function firstUnadmittedFlag(command, root) {
+   if (typeof command !== "string" || command.trim() === "") return null;
+   let parsed;
+@@ -211,6 +263,9 @@ export function firstUnadmittedFlag(command, root) {
+   if (parsed?.parseStatus !== "accepted" || parsed.segments.length !== 1
+     || parsed.operators.length !== 0 || parsed.redirects.length !== 0) return null;
+   if (isReadOnlyDiagnosticCommand(command, root)) return null;
++  // C71 W14: an inline interpreter program has no single faulty flag to remove; the flag that starts it IS the whole fault, so it is named for its cause (never admitted).
++  const inline = inlineInterpreterFlag(command, root);
++  if (inline !== null) return inline;
+   const { executable, argv } = parsed.segments[0];
+   const endOfOptions = argv.indexOf("--");
+   const limit = endOfOptions === -1 ? argv.length : endOfOptions;
+diff --git a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+index 3cf630040caf1a0a6da598677daa1958bc870447..4ddb58f3192b1d51f07cc788793ec5d687c18a96 100644
+--- a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
++++ b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+@@ -469,6 +469,50 @@ test("RCD7: the helper never grants: the diagnosed command itself stays refused"
+   assert.equal(isReadOnlyDiagnosticCommand(command, root), false);
+ });
+ 
++// C71 W14 (Claude Code Windows greenfield report): `node -e` that read the state file was refused as GUARD-READ-COMMAND-UNSUPPORTED with no hint why.
++// The cause is that an inline interpreter program is opaque to the guard; the working routes are the native Read tool and the state reader script.
++const INLINE_PROGRAMS = [
++  ['node -e "console.log(1)"', "-e"], ['node -p "1+1"', "-p"], ["node --eval 1", "--eval"], ["node --eval=1", "--eval"],
++  ["node --print 1", "--print"], ["node --print=1", "--print"], ["node -pe 1", "-pe"], ["node.exe -e 1", "-e"],
++];
++
++test("RCD25 (C71 W14): the refusal of an inline node program names the opaque-interpreter cause and both working routes, and stays a refusal", async () => {
++  for (const [command, flag] of INLINE_PROGRAMS) {
++    assert.equal(isReadOnlyDiagnosticCommand(command, root), false, `${command}: never admitted`);
++    assert.equal(firstUnadmittedFlag(command, root), flag, command);
++    const result = await refusal(command);
++    const stderr = String(result.stderr);
++    assert.equal(result.exitCode, 2, command);
++    assert.match(stderr, /GUARD-READ-COMMAND-UNSUPPORTED/u, command);
++    assert.match(stderr, new RegExp(`Rejected element: the flag "${flag}" \\(this starts an inline interpreter program, which is opaque to the guard`, "u"), command);
++    assert.match(stderr, /native Read tool/u, command);
++    assert.match(stderr, /re-spelling it does not help/u, command);
++    assert.match(stderr, /pipeline-state\.mjs inspect/u, command);
++    assert.ok(!stderr.includes("--eval=") && !stderr.includes("--print="), `${command}: the program text is never echoed`);
++  }
++});
++
++test("RCD26 (C71 W14): the inline-program cause covers python -c and powershell -Command, and nothing else", () => {
++  for (const [command, flag] of [
++    ['python -c "print(1)"', "-c"], ['python3 -c "print(1)"', "-c"], ['python.exe -c "print(1)"', "-c"],
++    ['powershell -NoProfile -Command "Get-Content x"', "-Command"], ['pwsh -c "Get-Content x"', "-c"], ['powershell.exe -command "1"', "-command"],
++  ]) {
++    assert.equal(firstUnadmittedFlag(command, root), flag, command);
++    assert.match(String(diagnosis.opaqueInterpreterHint(command, flag, root)), /inline interpreter program/u, command);
++  }
++  for (const command of ["python scratch/x.py", "node scratch/x.mjs", "powershell -File x.ps1", "powershell -File x.ps1 -c y", "python x.py -c y", 'node -e 1 | head -n 1', "node -e 1 > out.txt"]) {
++    assert.equal(firstUnadmittedFlag(command, root), null, command);
++  }
++  assert.equal(diagnosis.opaqueInterpreterHint("rg --hidden needle README.md", "--hidden", root), null);
++  assert.equal(diagnosis.opaqueInterpreterHint("node -e 1", "-x", root), null, "the hint belongs to the flag the helper named");
++});
++
++test("RCD27 (C71 W14): the route the refusal names is a route the guard admits", async () => {
++  const { isSanctionedLifecycleCommand } = await import("../../hooks/guard-lifecycle-ready.mjs");
++  const script = join(root, "plugins", "pipeline-core", "scripts", "pipeline-state.mjs");
++  assert.equal(isSanctionedLifecycleCommand(`node ${script} inspect`, root), true);
++});
++
+ test("C41-READ-DIAGNOSTICS: git worktree list and read-only icacls <in-root-path> are admitted while mutating forms stay refused", (t) => {
+   const plain = repoFixture(t, PLAIN_FILES);
+   for (const okCmd of ["git worktree list", "git worktree list --porcelain", "git worktree list -v", "icacls README.md", "icacls src"]) {

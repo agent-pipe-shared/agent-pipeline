@@ -1,0 +1,420 @@
+diff --git a/plugins/pipeline-core/lib/critical-action-approval-card.mjs b/plugins/pipeline-core/lib/critical-action-approval-card.mjs
+index 11ef306f687268717631d20dcf6dd87a99db1326..fd203607735d5f33561733e0fc7bc94dd3e34ca3 100644
+--- a/plugins/pipeline-core/lib/critical-action-approval-card.mjs
++++ b/plugins/pipeline-core/lib/critical-action-approval-card.mjs
+@@ -696,16 +696,30 @@ export function wrapSignaturePurposeLines(text, maxColumns = 72) {
+   return Object.freeze(out);
+ }
+ 
++// C71 H (W3/W4, ADR-0093 addendum 2026-11-29): the acceptance card lists each triage receipt (finding id, rule, path, decision, reason), because the receipts are part of the
++// accepted candidate. The reason is free text from the writer (up to 2000 characters), so each field is flattened to one bounded line and the list is bounded like every card list.
++const receiptField = (value, max) => { const flat = String(value ?? "").replace(/[\u0000-\u001f\u007f\s]+/gu, " ").trim(); return flat.length > max ? `${flat.slice(0, max - 3)}...` : (flat === "" ? "?" : flat); };
++function triageReceiptSentence(receipts, lang) {
++  const rows = list(receipts).filter((entry) => isObject(entry) && typeof entry.findingId === "string").map((entry) =>
++    `${receiptField(entry.findingId, 24)} ${receiptField(entry.rule, 60)} ${receiptField(entry.path, 80)} ${receiptField(entry.decision, 24)}: "${receiptField(entry.reason, 120)}"`);
++  if (rows.length === 0) return "";
++  const rest = rows.length - 10;
++  const shown = `${rows.slice(0, 10).join("; ")}${rest > 0 ? ` ${lang === "de" ? "und" : "and"} ${rest} ${lang === "de" ? "weitere" : "more"}` : ""}`;
++  return lang === "de" ? `Die Triage-Belege dieses Kandidaten (${rows.length}; Befund, Regel, Pfad, Entscheidung, Begründung): ${shown}.` : `The triage receipts of this candidate (${rows.length}; finding, rule, path, decision, reason): ${shown}.`;
++}
++
+ // C68 D1: the acceptance request of a close whose Critic assurance is reduced names that disposition (round, route, reason, open findings) in this text and in its signed binding.
+-export function signatureHandoverPurpose({ kind, language = "en", criticDisposition = null } = {}) {
++export function signatureHandoverPurpose({ kind, language = "en", criticDisposition = null, triageReceipts = [] } = {}) {
+   const merged = kind === MERGED_ACCEPTANCE_PURPOSE_KIND;
+   if (!merged && !Object.hasOwn(HANDOVER_PURPOSES, kind)) return null;
+   const lang = language === "de" ? "de" : "en";
+   const entry = merged ? MERGED_ACCEPTANCE_PURPOSES[lang] : HANDOVER_PURPOSES[kind][lang];
+   const named = kind === "feature-acceptance" || merged ? criticDispositionSentence(criticDisposition, lang) : "";
++  const receipted = kind === "feature-acceptance" || merged ? triageReceiptSentence(triageReceipts, lang) : "";
+   // The merged purpose line stays the exact sentence the PO is asked to stand behind; a named Critic disposition is added to what the signature binds.
+   const approves = named === "" || merged ? entry.approves : `${entry.approves} ${named}`;
+-  const binds = named === "" ? entry.binds : `${entry.binds} ${merged ? `${named} ` : ""}${lang === "de" ? "Bindet zusätzlich die genannte Critic-Zusicherung." : "Also binds the Critic disposition named above."}`;
++  const bindsNamed = named === "" ? entry.binds : `${entry.binds} ${merged ? `${named} ` : ""}${lang === "de" ? "Bindet zusätzlich die genannte Critic-Zusicherung." : "Also binds the Critic disposition named above."}`;
++  const binds = receipted === "" ? bindsNamed : `${bindsNamed} ${receipted}`;
+   const text = `${approves} ${binds} ${entry.afterSigning} ${entry.withoutSigning}`;
+   return Object.freeze({
+     kind,
+diff --git a/plugins/pipeline-core/lib/critical-action-approval-card.test.mjs b/plugins/pipeline-core/lib/critical-action-approval-card.test.mjs
+index 17f39e9a63b3668504c84862b8fa5d8fbd880be7..6921f3249cc69d81c563649ffbec32785bcdafd3 100644
+--- a/plugins/pipeline-core/lib/critical-action-approval-card.test.mjs
++++ b/plugins/pipeline-core/lib/critical-action-approval-card.test.mjs
+@@ -393,6 +393,36 @@ test("C68-D1 SIG: the feature-acceptance purpose names the Critic round, route,
+   assert.deepEqual(cardModule.signatureHandoverPurpose({ kind: "design-approval", language: "en", criticDisposition: D1_DISPOSITION }), cardModule.signatureHandoverPurpose({ kind: "design-approval", language: "en" }), "no other kind carries a disposition");
+ });
+ 
++// C71 H (W3/W4, ADR-0093 addendum 2026-11-29; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): the acceptance card lists each triage receipt.
++const H_RECEIPTS = [
++  { findingId: `sf-${"a".repeat(16)}`, rule: "pipeline-default-sql-string-build", path: "src/db.js", decision: "accepted-with-reason", reason: "the query parameters are bound" },
++  { findingId: `sf-${"b".repeat(16)}`, rule: "pipeline-default-dom-injection-sink", path: "src/view.js", decision: "fixed", reason: "textContent replaces innerHTML" },
++];
++test("C71-H SIG: the acceptance purpose lists each triage receipt (finding id, rule, path, decision, reason) in both languages, for both acceptance kinds, and adds nothing without receipts", () => {
++  for (const kind of ["feature-acceptance", "feature-acceptance-push"]) {
++    for (const language of ["en", "de"]) {
++      const plain = cardModule.signatureHandoverPurpose({ kind, language });
++      assert.deepEqual(cardModule.signatureHandoverPurpose({ kind, language, triageReceipts: [] }), plain, `${kind} ${language}: no receipts, no change`);
++      const listed = cardModule.signatureHandoverPurpose({ kind, language, triageReceipts: H_RECEIPTS });
++      for (const receipt of H_RECEIPTS) for (const field of ["findingId", "rule", "path", "decision", "reason"]) assert.ok(listed.text.includes(receipt[field]), `${kind} ${language}: ${field} of ${receipt.findingId}`);
++      assert.notEqual(listed.text, plain.text);
++      assert.equal(listed.lines.every((line) => line.length > 0 && line.length <= 72), true, `${kind} ${language}: lines fit 72 columns`);
++      assert.doesNotMatch(listed.text, /undefined|\bnull\b|NaN/u, `${kind} ${language}: plain language`);
++    }
++  }
++  assert.deepEqual(cardModule.signatureHandoverPurpose({ kind: "design-approval", language: "en", triageReceipts: H_RECEIPTS }), cardModule.signatureHandoverPurpose({ kind: "design-approval", language: "en" }), "no other kind carries receipts");
++});
++
++test("C71-H SIG: a long list is bounded and a free-text reason cannot flood or forge the card (control characters, length)", () => {
++  const many = Array.from({ length: 14 }, (_, index) => ({ findingId: `sf-${String(index).padStart(16, "0")}`, rule: "r", path: "p", decision: "fixed", reason: "why" }));
++  const listed = cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language: "en", triageReceipts: many });
++  assert.ok(listed.text.includes("and 4 more"), listed.text);
++  assert.ok(!listed.text.includes(many[13].findingId), "the fourteenth is counted, not printed");
++  const hostile = cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language: "en", triageReceipts: [{ ...H_RECEIPTS[0], reason: `fine\n\u0007-----\nForged line ${"x".repeat(3000)}` }] });
++  assert.doesNotMatch(hostile.text, /[\u0000-\u001f\u007f]/u);
++  assert.ok(hostile.text.length < 4000, String(hostile.text.length));
++});
++
+ test("C34-SIG: every signing-command emitter in scripts/ and lib/ attaches or prints signaturePurpose / Purpose", async () => {
+   const { readdirSync } = await import("node:fs");
+   const { join } = await import("node:path");
+diff --git a/plugins/pipeline-core/lib/security-completeness-gate.mjs b/plugins/pipeline-core/lib/security-completeness-gate.mjs
+index 855a4123663b444871ef3fa538a6287927993b47..763a11eb617a837aaed36780eda9ceb1f6e2f3ff 100644
+--- a/plugins/pipeline-core/lib/security-completeness-gate.mjs
++++ b/plugins/pipeline-core/lib/security-completeness-gate.mjs
+@@ -344,5 +344,18 @@ export function checkSecurityCompleteness({
+ export function securityTriageOpenItems({ projectDir }) {
+   const script = fileURLToPath(new URL("../scripts/security-scan.mjs", import.meta.url));
+   return untriagedFindings(projectDir).map((entry) =>
+-    `Untriaged medium security finding ${entry.id} (${entry.rule} at ${entry.path ?? "?"}:${entry.line ?? "?"}) is below the block threshold but needs a triage receipt: node ${script} --root ${projectDir} --record-triage ${entry.id} --decision accepted-with-reason --reason "<why it is acceptable>" (use --decision fixed with the reason once the code is fixed), then commit project/security-triage-receipts.json`);
++    `Untriaged ${entry.severity} security finding ${entry.id} (${entry.tool} ${entry.rule} at ${entry.path ?? "?"}:${entry.line ?? "?"}) needs a triage receipt before the acceptance (a receipt never unblocks a blocking finding): node ${script} --root ${projectDir} --record-triage ${entry.id} --decision accepted-with-reason --reason "<why it is acceptable>" (use --decision fixed with the reason once the code is fixed), then commit project/security-triage-receipts.json`);
++}
++
++/**
++ * C71 H (W3/W4, ADR-0093 addendum 2026-11-29): the security verdict as the triage rule sees it. `PASS` when every finding at medium or above that the
++ * feature introduced has a receipt (or the scan found none); `PASS-PENDING-TRIAGE` while one has none, with the open count and the recording command
++ * in `message`. It never changes `checkSecurityCompleteness`, the threshold or a blocking result. The close reads it BEFORE the product-acceptance stop,
++ * so the receipts are part of the candidate the acceptance signature binds.
++ */
++export function securityTriageVerdict({ projectDir }) {
++  const items = securityTriageOpenItems({ projectDir });
++  if (items.length === 0) return Object.freeze({ verdict: "PASS", openCount: 0, items: Object.freeze([]), message: "PASS: every finding at medium or above that the feature introduced has a triage receipt, or the scan found none." });
++  const message = `PASS-PENDING-TRIAGE: ${items.length} finding${items.length === 1 ? "" : "s"} at severity medium or above ${items.length === 1 ? "has" : "have"} no triage receipt yet; record each before the acceptance.\n${items.join("\n")}`;
++  return Object.freeze({ verdict: "PASS-PENDING-TRIAGE", openCount: items.length, items: Object.freeze(items), message });
+ }
+diff --git a/plugins/pipeline-core/lib/security-completeness-gate.test.mjs b/plugins/pipeline-core/lib/security-completeness-gate.test.mjs
+index 7198a853a298cbd612c7c9758ba2ffe5b677f3de..9c4e5f25153acb620ebe3e89cf9309068250f93f 100644
+--- a/plugins/pipeline-core/lib/security-completeness-gate.test.mjs
++++ b/plugins/pipeline-core/lib/security-completeness-gate.test.mjs
+@@ -281,8 +281,14 @@ test("C68 D6 TR-1 an untriaged medium DOM-sink finding is an open item naming it
+   const { securityFindingId } = await import("./security-triage-receipt.mjs");
+   const dir = triageProject([domFinding(), domFinding({ rule: "pipeline-default-some-other-rule", line: 3 }), domFinding({ severity: "high", line: 99 })]);
+   const open = securityTriageOpenItems({ projectDir: dir });
+-  assert.equal(open.length, 1, "one medium finding of the class; the other medium rule and the high finding are not the receipt class");
+-  assert.ok(open[0].includes(securityFindingId(domFinding())), open[0]);
++  // C71 H (ADR-0093 addendum 2026-11-29, Decision 1; AC-264 binding): the receipt class widened from the DOM-sink rule to every finding at medium or above, so the
++  // other medium rule and the high finding are now open items too. The case keeps what it always pinned (id, place, recording command, commit sentence).
++  assert.equal(open.length, 3, "the DOM-sink finding, the other medium rule and the high finding all need a receipt");
++  const mine = open.find((entry) => entry.includes(securityFindingId(domFinding())));
++  assert.ok(mine, open.join("\n"));
++  assert.ok(open.some((entry) => entry.includes(securityFindingId(domFinding({ rule: "pipeline-default-some-other-rule", line: 3 })))), "the other medium rule is open");
++  assert.ok(open.some((entry) => entry.includes(securityFindingId(domFinding({ severity: "high", line: 99 })))), "the high finding is open");
++  open.splice(0, open.length, mine);
+   assert.ok(open[0].includes("src/view.js") && open[0].includes(DOM_RULE), open[0]);
+   assert.match(open[0], /security-scan\.mjs .*--record-triage sf-[0-9a-f]{16} --decision accepted-with-reason --reason "<why it is acceptable>"/u);
+   assert.ok(!open[0].includes("|"), "no bare pipe a shell would read as a pipeline when the command is pasted");
+@@ -329,6 +335,162 @@ test("C68 D6 TR-4 a hand-written or malformed receipt file triages nothing: the
+   }
+ });
+ 
++// ---- C71 H (W3/W4, ADR-0093 addendum 2026-11-29; AC-264 binding, PRD and Spec unchanged) ---------------------------------------------------
++// Every finding at medium or above that the feature introduced needs a triage receipt before the acceptance freeze; until then the verdict is PASS-PENDING-TRIAGE.
++const fiveMediums = () => [
++  domFinding(),
++  { tool: "semgrep", severity: "medium", rule: "pipeline-default-sql-string-build", path: "src/db.js", line: 7, msg: "string-built query" },
++  { tool: "semgrep", severity: "medium", rule: "pipeline-default-weak-hash", path: "src/hash.js", line: 3, msg: "md5" },
++  { tool: "semgrep", severity: "medium", rule: "pipeline-default-open-redirect", path: "src/redirect.js", line: 21, msg: "redirect" },
++  { tool: "semgrep", severity: "medium", rule: "pipeline-default-insecure-random", path: "src/token.js", line: 9, msg: "Math.random" },
++];
++
++test("C71 H TH-1 five medium Semgrep findings of which one is a DOM sink: all five are open items, none is the DOM sink only", async () => {
++  const { securityTriageOpenItems } = await import("./security-completeness-gate.mjs");
++  const { triageRequiredFindings } = await import("./security-triage-receipt.mjs");
++  const findings = fiveMediums();
++  const dir = triageProject(findings);
++  assert.equal(triageRequiredFindings(findings).length, 5);
++  const open = securityTriageOpenItems({ projectDir: dir });
++  assert.equal(open.length, 5, open.join("\n"));
++  for (const finding of findings) assert.ok(open.some((entry) => entry.includes(finding.rule) && entry.includes(finding.path)), `${finding.rule} is named`);
++});
++
++test("C71 H TH-2 the scanners are an allow-list (semgrep, trivy, osv-scanner) at medium or above; gitleaks, license-check, low and info never need a receipt", async () => {
++  const { triageRequiredFindings } = await import("./security-triage-receipt.mjs");
++  const base = { rule: "r", path: "p", line: 1, msg: "m" };
++  const needs = [{ tool: "semgrep", severity: "medium" }, { tool: "trivy", severity: "medium" }, { tool: "osv-scanner", severity: "medium" }, { tool: "osv-scanner", severity: "high" }, { tool: "trivy", severity: "critical" }];
++  const never = [{ tool: "gitleaks", severity: "medium" }, { tool: "gitleaks", severity: "high" }, { tool: "license-check", severity: "high" }, { tool: "semgrep", severity: "low" }, { tool: "trivy", severity: "info" }, { tool: "osv-scanner", severity: "low" }];
++  assert.equal(triageRequiredFindings(needs.map((entry) => ({ ...base, ...entry }))).length, needs.length);
++  assert.deepEqual(triageRequiredFindings(never.map((entry) => ({ ...base, ...entry }))), []);
++  assert.deepEqual(triageRequiredFindings(null), []);
++});
++
++test("C71 H TH-3 a finding the applied baseline names as existing needs no receipt; an unavailable baseline exempts nothing; Trivy existing entries are counted per rule and path", async () => {
++  const { triageRequiredFindings } = await import("./security-triage-receipt.mjs");
++  const semgrep = (line) => ({ tool: "semgrep", severity: "high", rule: "pipeline-default-sql", path: "src/db.js", line, msg: "m" });
++  const trivy = (line) => ({ tool: "trivy", severity: "high", rule: "DS-0002", path: "Dockerfile", line, msg: "m" });
++  const findings = [semgrep(7), semgrep(8), trivy(1), trivy(2), trivy(3)];
++  const applied = { status: "applied", existing: [{ rule: "pipeline-default-sql", path: "src/db.js", line: 7, severity: "high" }] };
++  assert.deepEqual(triageRequiredFindings(findings, { semgrepBaseline: applied }).filter((f) => f.tool === "semgrep").map((f) => f.line), [8], "only the new Semgrep finding needs a receipt");
++  assert.equal(triageRequiredFindings(findings, { semgrepBaseline: { ...applied, status: "unavailable" } }).filter((f) => f.tool === "semgrep").length, 2);
++  const trivyApplied = { status: "applied", existing: [{ rule: "DS-0002", path: "Dockerfile", line: null, severity: "high" }, { rule: "DS-0002", path: "Dockerfile", line: null, severity: "high" }] };
++  assert.equal(triageRequiredFindings(findings, { trivyBaseline: trivyApplied }).filter((f) => f.tool === "trivy").length, 1, "two existing entries exempt two of three");
++  assert.equal(triageRequiredFindings(findings, {}).length, 5);
++});
++
++test("C71 H TH-4 the evidence's baseline record is honoured end to end: an existing Semgrep finding is not an open item", async () => {
++  const { securityTriageOpenItems } = await import("./security-completeness-gate.mjs");
++  const dir = freshProjectDir();
++  dirsToClean.push(dir);
++  const existing = { tool: "semgrep", severity: "high", rule: "pipeline-default-sql", path: "src/old.js", line: 4, msg: "m" };
++  writeEvidence(dir, "evidence/security-latest.json", { schema: "pipeline.security-evidence.v1", findings: [existing, domFinding()], scanners: [],
++    execution: { semgrepBaseline: { status: "applied", existing: [{ rule: existing.rule, path: existing.path, line: 4, severity: "high" }] } } });
++  const open = securityTriageOpenItems({ projectDir: dir });
++  assert.equal(open.length, 1);
++  assert.ok(open[0].includes(DOM_RULE) && !open[0].includes("src/old.js"), open[0]);
++});
++
++test("C71 H TH-5 the verdict is PASS-PENDING-TRIAGE with the open count and the triage command until every finding has a receipt, then PASS", async () => {
++  const { securityTriageVerdict } = await import("./security-completeness-gate.mjs");
++  const { recordTriageReceipt, securityFindingId } = await import("./security-triage-receipt.mjs");
++  const findings = fiveMediums();
++  const dir = triageProject(findings);
++  const pending = securityTriageVerdict({ projectDir: dir });
++  assert.equal(pending.verdict, "PASS-PENDING-TRIAGE");
++  assert.equal(pending.openCount, 5);
++  assert.match(pending.message, /^PASS-PENDING-TRIAGE: 5 /u);
++  assert.match(pending.message, /--record-triage sf-[0-9a-f]{16} --decision accepted-with-reason/u);
++  assert.equal(pending.items.length, 5);
++  for (const [index, finding] of findings.entries()) {
++    recordTriageReceipt({ root: dir, findingId: securityFindingId(finding), decision: index === 0 ? "fixed" : "accepted-with-reason", reason: `reason ${index}` });
++    assert.equal(securityTriageVerdict({ projectDir: dir }).openCount, 4 - index);
++  }
++  const done = securityTriageVerdict({ projectDir: dir });
++  assert.deepEqual([done.verdict, done.openCount, done.items], ["PASS", 0, []]);
++  assert.equal(securityTriageVerdict({ projectDir: freshProjectDir() }).verdict, "PASS", "no evidence, nothing to triage");
++});
++
++test("C71 H TH-6 gitleaks is never triaged and a receipt leaves the completeness check unchanged: the writer refuses a gitleaks id, the check does not read receipts", async () => {
++  const { recordTriageReceipt, securityFindingId } = await import("./security-triage-receipt.mjs");
++  const { securityTriageVerdict } = await import("./security-completeness-gate.mjs");
++  const secret = { tool: "gitleaks", severity: "high", rule: "generic-api-key", path: "src/key.js", line: 2, msg: "secret" };
++  const high = { tool: "semgrep", severity: "high", rule: "pipeline-default-sql", path: "src/db.js", line: 7, msg: "m" };
++  const dir = triageProject([secret, high]);
++  assert.throws(() => recordTriageReceipt({ root: dir, findingId: securityFindingId(secret), decision: "accepted-with-reason", reason: "ok" }), (error) => error.code === "TRIAGE-UNKNOWN-FINDING");
++  const before = checkSecurityCompleteness({ projectDir: dir, commit: HEAD, tree: TREE });
++  recordTriageReceipt({ root: dir, findingId: securityFindingId(high), decision: "accepted-with-reason", reason: "ok" });
++  assert.deepEqual(checkSecurityCompleteness({ projectDir: dir, commit: HEAD, tree: TREE }), before, "a receipt changes nothing about the completeness check or the scan's blocking verdict");
++  assert.equal(securityTriageVerdict({ projectDir: dir }).verdict, "PASS", "the gitleaks finding is not a triage item; it blocks in the scan");
++});
++
++test("C71 H TH-7 the receipts of the acceptance card are listed with finding id, rule, path, decision and reason, joined from the evidence", async () => {
++  const { triageReceiptRows, recordTriageReceipt, securityFindingId } = await import("./security-triage-receipt.mjs");
++  const findings = fiveMediums();
++  const dir = triageProject(findings);
++  assert.deepEqual(triageReceiptRows(dir), []);
++  // An older receipt (written first) whose finding is no longer in the evidence (an earlier feature) is listed AFTER the current ones, with no rule and path.
++  recordTriageReceipt({ root: dir, findingId: securityFindingId(findings[2]), decision: "fixed", reason: "an earlier feature" });
++  recordTriageReceipt({ root: dir, findingId: securityFindingId(findings[1]), decision: "accepted-with-reason", reason: "parameters are bound" });
++  recordTriageReceipt({ root: dir, findingId: securityFindingId(findings[0]), decision: "fixed", reason: "textContent now" });
++  writeEvidence(dir, "evidence/security-latest.json", { schema: "pipeline.security-evidence.v1", findings: findings.filter((_, index) => index !== 2), scanners: [] });
++  assert.deepEqual(triageReceiptRows(dir), [
++    { findingId: securityFindingId(findings[1]), rule: "pipeline-default-sql-string-build", path: "src/db.js", decision: "accepted-with-reason", reason: "parameters are bound" },
++    { findingId: securityFindingId(findings[0]), rule: DOM_RULE, path: "src/view.js", decision: "fixed", reason: "textContent now" },
++    { findingId: securityFindingId(findings[2]), rule: null, path: null, decision: "fixed", reason: "an earlier feature" },
++  ]);
++});
++
++// W4: the receipt file is part of the accepted candidate. The shapes below are real Git fixtures through the real readers.
++async function receiptRepo() {
++  const { spawnSync } = await import("node:child_process");
++  const dir = freshProjectDir();
++  dirsToClean.push(dir);
++  const git = (...args) => { const result = spawnSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }); return result.stdout.trim(); };
++  const commit = (message, files) => { for (const [path, body] of Object.entries(files)) writeEvidence(dir, path, body); git("add", "-A"); git("commit", "-q", "-m", message); return git("rev-parse", "HEAD"); };
++  git("init", "-q");
++  return { dir, git, commit };
++}
++const receiptsBody = `${JSON.stringify({ schema: "pipeline.security-triage-receipts.v1", receipts: [{ findingId: `sf-${"1".repeat(16)}`, decision: "fixed", reason: "r", recordedAt: "2026-11-29T00:00:00.000Z" }] })}\n`;
++
++test("C71 H TH-8 the Critic carry accepts an accepted candidate whose receipts were written before the reviewed commit", async () => {
++  const { decideCriticEvidenceCarry } = await import("./critic-evidence-carry.mjs");
++  const repo = await receiptRepo();
++  const reviewed = repo.commit("code and receipts, reviewed together", { "src/a.js": "export const a = 1;\n", "project/security-triage-receipts.json": receiptsBody });
++  const accepted = repo.commit("documentation after the review", { "docs/note.md": "# note\n" });
++  const decision = decideCriticEvidenceCarry({ repoRoot: repo.dir, reviewedCommit: reviewed, candidateCommit: accepted });
++  assert.equal(decision.carried, true, JSON.stringify(decision));
++});
++
++// The W4 shape itself: the triage commit lies BETWEEN the reviewed commit and the acceptance (triage before the freeze). Today the carry names the receipt file as a content change.
++// Admitting that path (as the close's own record) needs lib/critic-evidence-carry.mjs or lib/administration-documentation-paths.mjs, outside this slice: kept as a todo case, never weakened.
++test("C71 H TH-9 the Critic carry accepts a triage commit between the reviewed commit and the acceptance", { todo: "needs project/security-triage-receipts.json admitted in lib/critic-evidence-carry.mjs (outside the C71 H write scope)" }, async () => {
++  const { decideCriticEvidenceCarry } = await import("./critic-evidence-carry.mjs");
++  const repo = await receiptRepo();
++  const reviewed = repo.commit("code", { "src/a.js": "export const a = 1;\n" });
++  const accepted = repo.commit("triage before the acceptance", { "project/security-triage-receipts.json": receiptsBody });
++  const decision = decideCriticEvidenceCarry({ repoRoot: repo.dir, reviewedCommit: reviewed, candidateCommit: accepted });
++  assert.equal(decision.carried, true, JSON.stringify(decision));
++});
++
++test("C71 H TH-10 the push reader's follow-up rule refuses a receipt change AFTER the accepted candidate: the receipts belong to the candidate, not to the close's follow-up", async () => {
++  const { authorizeAcceptedCandidateFollowUp } = await import("./accepted-candidate-follow-up.mjs");
++  const repo = await receiptRepo();
++  const accepted = repo.commit("accepted candidate with receipts", { "src/a.js": "export const a = 1;\n", "project/security-triage-receipts.json": receiptsBody });
++  const tip = repo.commit("a later triage", { "project/security-triage-receipts.json": receiptsBody.replace("fixed", "accepted-with-reason") });
++  const refused = authorizeAcceptedCandidateFollowUp({ root: repo.dir, featureId: "demo-feature", acceptedCommit: accepted, deliveryTip: tip });
++  assert.deepEqual([refused.ok, refused.code, refused.offending], [false, "ACCEPTED-FOLLOWUP-PATH-NOT-CLOSE-OWN", ["project/security-triage-receipts.json"]]);
++});
++
++test("C71 H TH-11 the push reader accepts the accepted candidate itself when the receipts were written before it: no follow-up commit is needed", async () => {
++  const { authorizeAcceptedCandidateFollowUp } = await import("./accepted-candidate-follow-up.mjs");
++  const repo = await receiptRepo();
++  const accepted = repo.commit("accepted candidate with receipts", { "src/a.js": "export const a = 1;\n", "project/security-triage-receipts.json": receiptsBody });
++  const tip = repo.commit("the close's own record", { "specs/demo-feature/result.md": "# result\n" });
++  const decision = authorizeAcceptedCandidateFollowUp({ root: repo.dir, featureId: "demo-feature", acceptedCommit: accepted, deliveryTip: tip });
++  assert.equal(decision.ok, true, JSON.stringify(decision));
++});
++
+ after(() => {
+   for (const dir of dirsToClean) {
+     try {
+diff --git a/plugins/pipeline-core/lib/security-triage-receipt.mjs b/plugins/pipeline-core/lib/security-triage-receipt.mjs
+index 7607afab731ab8427ea961bd5ab224e39992c474..a8d0fd7849fb43a17727f6822e6aac93a78f641c 100644
+--- a/plugins/pipeline-core/lib/security-triage-receipt.mjs
++++ b/plugins/pipeline-core/lib/security-triage-receipt.mjs
+@@ -1,8 +1,9 @@
+ // SPDX-License-Identifier: SUL-1.0
+-// C68 D6 (A14/X7): the triage receipt of a medium semgrep finding of the DOM-injection-sink class.
++// C68 D6 (A14/X7), widened by C71 H (ADR-0093 addendum 2026-11-29): the triage receipt of a finding at medium or above that the feature introduced
++// (Semgrep after its baseline pass, Trivy, osv-scanner; never gitleaks). C68 D6 required it only for the DOM-injection-sink class.
+ //
+-// Such a finding stays BELOW the block threshold (`security.block_on`, default critical and high: unchanged) and used to leave no record at all. A
+-// receipt is an additional record, never a verdict: it names the finding (id), the decision (`accepted-with-reason` or `fixed`) and the reason text, and
++// Such a finding may stay BELOW the block threshold (`security.block_on`, default critical and high: unchanged) and used to leave no record at all. A
++// receipt is an additional record, never a verdict (it never unblocks a blocking finding): it names the finding (id), the decision (`accepted-with-reason` or `fixed`) and the reason text, and
+ // it is written only by `recordTriageReceipt` (the sanctioned writer, reached through `security-scan.mjs --record-triage`). A finding without a valid
+ // receipt is an open item that the close reports (security-completeness-gate.mjs `securityTriageOpenItems`). The file is the project's own record
+ // under project/, not evidence the scan overwrites; the reader accepts only the closed shape this writer produces.
+@@ -13,8 +14,9 @@ import { dirname, join } from "node:path";
+ export const SECURITY_TRIAGE_RECEIPTS_PATH = "project/security-triage-receipts.json";
+ export const SECURITY_TRIAGE_RECEIPT_SCHEMA = "pipeline.security-triage-receipts.v1";
+ export const TRIAGE_DECISIONS = Object.freeze(["accepted-with-reason", "fixed"]);
+-/** The rule ids (shipped semgrep rules, `shippedRuleId` form) whose MEDIUM findings need a receipt. */
+-export const TRIAGE_REQUIRED_RULES = Object.freeze(["pipeline-default-dom-injection-sink"]);
++/** C71 H: the scanners and severities whose findings need a receipt (gitleaks still blocks and is never triaged; license-check is not in the list). */
++export const TRIAGE_REQUIRED_TOOLS = Object.freeze(["semgrep", "trivy", "osv-scanner"]);
++export const TRIAGE_REQUIRED_SEVERITIES = Object.freeze(["medium", "high", "critical"]);
+ const EVIDENCE_PATH = "evidence/security-latest.json";
+ const ID_RE = /^sf-[0-9a-f]{16}$/u;
+ const MAX_REASON = 2000;
+@@ -29,18 +31,38 @@ export function securityFindingId(finding) {
+   return `sf-${createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 16)}`;
+ }
+ 
+-/** The findings of `findings` that need a receipt: a medium semgrep finding of a TRIAGE_REQUIRED_RULES rule. */
+-export function triageRequiredFindings(findings) {
+-  return (Array.isArray(findings) ? findings : []).filter((finding) => finding?.tool === "semgrep" && finding?.severity === "medium" && TRIAGE_REQUIRED_RULES.includes(finding?.rule));
++/**
++ * The findings of `findings` that need a receipt (C71 H, ADR-0093 addendum 2026-11-29): every finding at medium or above of the scanners whose
++ * findings the verdict reads (an allow-list, so a new scanner or the license check is never silently pulled in; gitleaks never), except one that the
++ * evidence's applied baseline record (`execution`, as the scan wrote it) names as existing before the feature. Both baselines list only the
++ * blocking severities, so a medium finding is never judged existing and always needs its receipt.
++ */
++export function triageRequiredFindings(findings, execution = null) {
++  const applied = (record) => (record?.status === "applied" && Array.isArray(record.existing) ? record.existing : []);
++  const semgrepExisting = new Set(applied(execution?.semgrepBaseline).map((entry) => [entry?.rule, entry?.path, entry?.line].map((part) => String(part ?? "")).join("\0")));
++  const trivyLeft = new Map();
++  for (const entry of applied(execution?.trivyBaseline)) { const key = `${entry?.rule ?? ""}\0${entry?.path ?? ""}`; trivyLeft.set(key, (trivyLeft.get(key) ?? 0) + 1); }
++  return (Array.isArray(findings) ? findings : []).filter((finding) => {
++    if (!TRIAGE_REQUIRED_TOOLS.includes(finding?.tool) || !TRIAGE_REQUIRED_SEVERITIES.includes(finding?.severity)) return false;
++    if (finding.tool === "semgrep") return !semgrepExisting.has([finding.rule, finding.path, finding.line].map((part) => String(part ?? "")).join("\0"));
++    if (finding.tool === "trivy") {
++      const key = `${finding.rule ?? ""}\0${finding.path ?? ""}`;
++      const left = trivyLeft.get(key) ?? 0;
++      if (left > 0) { trivyLeft.set(key, left - 1); return false; }
++    }
++    return true;
++  });
+ }
+ 
+-function evidenceFindings(root) {
++function evidenceDocument(root) {
+   try {
+-    const findings = JSON.parse(readFileSync(join(root, EVIDENCE_PATH), "utf8"))?.findings;
+-    return Array.isArray(findings) ? findings : [];
+-  } catch { return []; }
++    const document = JSON.parse(readFileSync(join(root, EVIDENCE_PATH), "utf8"));
++    return { findings: Array.isArray(document?.findings) ? document.findings : [], execution: document?.execution ?? null };
++  } catch { return { findings: [], execution: null }; }
+ }
+ 
++const requiredInEvidence = (root) => { const { findings, execution } = evidenceDocument(root); return triageRequiredFindings(findings, execution); };
++
+ const validReceipt = (entry) => entry !== null && typeof entry === "object" && ID_RE.test(entry.findingId ?? "") && TRIAGE_DECISIONS.includes(entry.decision)
+   && typeof entry.reason === "string" && entry.reason.trim() !== "" && entry.reason.length <= MAX_REASON;
+ 
+@@ -56,7 +78,14 @@ export function readTriageReceipts(root) {
+ /** The findings that need a receipt and have none. */
+ export function untriagedFindings(root) {
+   const triaged = new Set(readTriageReceipts(root).receipts.map((entry) => entry.findingId));
+-  return triageRequiredFindings(evidenceFindings(root)).map((finding) => ({ id: securityFindingId(finding), rule: finding.rule, path: finding.path ?? null, line: finding.line ?? null })).filter((entry) => !triaged.has(entry.id));
++  return requiredInEvidence(root).map((finding) => ({ id: securityFindingId(finding), tool: finding.tool, severity: finding.severity, rule: finding.rule, path: finding.path ?? null, line: finding.line ?? null })).filter((entry) => !triaged.has(entry.id));
++}
++
++/** The receipts of the project joined with their finding (rule, path) from the evidence, for the acceptance card; a receipt whose finding is gone keeps null rule and path. */
++export function triageReceiptRows(root) {
++  const byId = new Map(requiredInEvidence(root).map((finding) => [securityFindingId(finding), finding]));
++  const rows = readTriageReceipts(root).receipts.map((entry) => ({ findingId: entry.findingId, rule: byId.get(entry.findingId)?.rule ?? null, path: byId.get(entry.findingId)?.path ?? null, decision: entry.decision, reason: entry.reason }));
++  return rows.sort((a, b) => (a.rule === null) - (b.rule === null)); // stable: the receipts of the current scan first, so a bounded card shows them before older ones
+ }
+ 
+ /**
+@@ -67,7 +96,7 @@ export function recordTriageReceipt({ root, findingId, decision, reason, now = n
+   if (!TRIAGE_DECISIONS.includes(decision)) throw new TriageError("TRIAGE-DECISION", `The decision must be one of ${TRIAGE_DECISIONS.join(" or ")}, got: ${String(decision)}.`);
+   if (typeof reason !== "string" || reason.trim() === "" || reason.length > MAX_REASON) throw new TriageError("TRIAGE-REASON", `The reason text must be 1 to ${MAX_REASON} characters and not blank.`);
+   if (!ID_RE.test(findingId ?? "")) throw new TriageError("TRIAGE-FINDING-ID", "The finding id must look like sf-<16 hex digits>, as printed by the open item.");
+-  const known = triageRequiredFindings(evidenceFindings(root)).map(securityFindingId);
++  const known = requiredInEvidence(root).map(securityFindingId);
+   if (!known.includes(findingId)) throw new TriageError("TRIAGE-UNKNOWN-FINDING", `${findingId} is not a finding of ${EVIDENCE_PATH} that needs a receipt (${known.length === 0 ? "none does" : `known: ${known.join(", ")}`}).`);
+   const receipt = { findingId, decision, reason: reason.trim(), recordedAt: now.toISOString() };
+   const path = join(root, SECURITY_TRIAGE_RECEIPTS_PATH);
+diff --git a/plugins/pipeline-core/scripts/security-scan.test.mjs b/plugins/pipeline-core/scripts/security-scan.test.mjs
+index 07f0ed7c727c28b9230710810ada705f375be02a..6198a29ff601d08fe911da3d2858c65f90c60bbd 100644
+--- a/plugins/pipeline-core/scripts/security-scan.test.mjs
++++ b/plugins/pipeline-core/scripts/security-scan.test.mjs
+@@ -2366,6 +2366,29 @@ security:
+   assertEqual("C68 D6: --record-triage without a decision and a reason is a usage error (exit 1)", half.status, 1);
+ }
+ 
++// ---- C71 H (W3/W4, ADR-0093 addendum 2026-11-29; AC-264 binding): every finding at medium or above needs a receipt; the writer reaches them and never a gitleaks finding -------
++{
++  const rootDir = makeRootDir("triage-every-medium-root");
++  const semgrep = (rule, path, line) => ({ tool: "semgrep", severity: "medium", rule, path, line, msg: "m" });
++  const findings = [semgrep("pipeline-default-dom-injection-sink", "src/view.js", 12), semgrep("pipeline-default-sql-string-build", "src/db.js", 7), semgrep("pipeline-default-weak-hash", "src/hash.js", 3),
++    semgrep("pipeline-default-open-redirect", "src/redirect.js", 21), semgrep("pipeline-default-insecure-random", "src/token.js", 9)];
++  const trivy = { tool: "trivy", severity: "medium", rule: "DS-0026", path: "Dockerfile", line: 1, msg: "no healthcheck" };
++  const osv = { tool: "osv-scanner", severity: "medium", rule: "GHSA-xxxx-yyyy-zzzz", path: "package-lock.json", line: null, msg: "advisory" };
++  const secret = { tool: "gitleaks", severity: "high", rule: "generic-api-key", path: "src/key.js", line: 2, msg: "secret" };
++  mkdirSync(join(rootDir, "evidence"), { recursive: true });
++  writeFileSync(join(rootDir, "evidence", "security-latest.json"), `${JSON.stringify({ schema: "pipeline.security-evidence.v1", findings: [...findings, trivy, osv, secret], scanners: [] })}\n`);
++  const triage = await import("../lib/security-triage-receipt.mjs");
++  const cli = (args) => spawnSync(process.execPath, [SCRIPT, "--root", rootDir, ...args], { encoding: "utf8", shell: false });
++  assertEqual("C71 H: five medium Semgrep findings, one a DOM sink, plus a Trivy and an osv-scanner medium: seven need a receipt, the gitleaks finding does not", triage.untriagedFindings(rootDir).length, 7);
++  const writtenSemgrep = cli(["--record-triage", triage.securityFindingId(findings[1]), "--decision", "accepted-with-reason", "--reason", "parameters are bound"]);
++  assertEqual("C71 H: the writer records a receipt for a medium Semgrep finding that is not a DOM sink (exit 0)", writtenSemgrep.status, 0);
++  const writtenTrivy = cli(["--record-triage", triage.securityFindingId(trivy), "--decision", "fixed", "--reason", "healthcheck added"]);
++  assertEqual("C71 H: the writer records a receipt for a medium Trivy finding (exit 0)", writtenTrivy.status, 0);
++  const refusedSecret = cli(["--record-triage", triage.securityFindingId(secret), "--decision", "accepted-with-reason", "--reason", "it is a test key"]);
++  assertEqual("C71 H: a gitleaks finding is never triaged: the writer refuses it (exit 2, TRIAGE-UNKNOWN-FINDING)", [refusedSecret.status, /TRIAGE-UNKNOWN-FINDING/u.test(refusedSecret.stderr)], [2, true]);
++  assertEqual("C71 H: after two receipts five findings are still open", triage.untriagedFindings(rootDir).length, 5);
++}
++
+ // ---- Summary -------------------------------------------------------------------------------------
+ try {
+   rmSync(FIXTURE_ROOT, { recursive: true, force: true });
