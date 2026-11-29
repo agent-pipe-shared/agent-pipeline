@@ -318,6 +318,57 @@ test("ABC16 the preview reads the proposed modules from a real PRD design block 
   assert.match(cli.stdout, /\[forbidden-dependency\] module api imports src\/core\/index\.mjs of module core/u);
 });
 
+test("ABC16B the preview applies the accepted exceptions of the policy like the check: within its ratchet a pass, past it and any new violation a finding (C72 adopted-repository deadlock)", () => {
+  const root = fixture({ map: false, files: {
+    "src/app/main.mjs": 'import { x } from "../lib/x.mjs";\n',
+    "src/app/migration.mjs": "export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 5;\n",
+    "src/lib/x.mjs": "export const x = 1;\n",
+  } });
+  const modules = (allowed) => ({ ok: true, modules: [{ id: "app", ownedPaths: ["src/app/**"], allowedDependencies: allowed }, { id: "lib", ownedPaths: ["src/lib/**"], allowedDependencies: [] }] });
+  const policy = (maxLines) => () => ({ ok: true, policy: { lineBound: 3, excludedPaths: [], source: BOUNDARY_POLICY_PATH, exceptions: [{ rule: "over-line-bound", path: "src/app/migration.mjs", maxLines, reason: "a rolled-out migration is never split" }] } });
+  const accepted = previewArchitectureBoundaries({ rootDir: root, prd: "specs/f/prd.md" }, { readPrdModules: () => modules(["lib"]), readPolicy: policy(5) });
+  assert.equal(accepted.status, "pass", JSON.stringify(accepted.violations));
+  assert.equal(accepted.counts.excepted, 1);
+  assert.equal(accepted.counts.observed, 1, "the raw finding is still counted");
+  const pastRatchet = previewArchitectureBoundaries({ rootDir: root, prd: "specs/f/prd.md" }, { readPrdModules: () => modules(["lib"]), readPolicy: policy(4) });
+  assert.equal(pastRatchet.status, "findings");
+  assert.deepEqual(rules(pastRatchet), [["over-line-bound", "src/app/migration.mjs", null]]);
+  assert.match(pastRatchet.violations[0].detail, /past its accepted 4 lines/u);
+  const newDependency = previewArchitectureBoundaries({ rootDir: root, prd: "specs/f/prd.md" }, { readPrdModules: () => modules([]), readPolicy: policy(5) });
+  assert.equal(newDependency.status, "findings");
+  assert.deepEqual(rules(newDependency), [["forbidden-dependency", "src/app/main.mjs", "src/lib/x.mjs"]], "a violation with no accepted entry still refuses");
+});
+
+test("ABC16C a design block that is present but invalid is design-invalid with its field before any signature, never a silent design-unavailable (C72)", () => {
+  const root = fixture({ map: false, files: { "src/app/main.mjs": "export {};\n" } });
+  const invalid = previewArchitectureBoundaries({ rootDir: root, prd: "specs/f/prd.md" }, { readPrdModules: () => ({ ok: false, code: "ARCHITECTURE-DESIGN-PACKAGE-INVALID", message: "not valid", field: "repositoryKind", expected: "\"greenfield\"", rejectedValue: "existing" }) });
+  assert.equal(invalid.status, "design-invalid");
+  assert.equal(invalid.field, "repositoryKind");
+  assert.equal(invalid.rejectedValue, "existing");
+  assert.equal(exitCodeForBoundaryCheck(invalid), 2);
+  const absent = previewArchitectureBoundaries({ rootDir: root, prd: "specs/f/prd.md" }, { readPrdModules: () => ({ ok: false, code: "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED", message: "no block" }) });
+  assert.equal(absent.status, "design-unavailable", "a PRD with no design block stays undecided, as before");
+});
+
+test("ABC16D a real PRD design block with repositoryKind existing or fitnessModel.revision 2 names that field in the preview (C72)", () => {
+  const module = (id) => ({ id, responsibility: `the ${id} module`, nonResponsibilities: [], ownedPaths: [`src/${id}/**`], publicContracts: [`src/${id}/index.mjs`], allowedDependencies: [], authorityEffects: [], verificationEntryPoints: [`tests/${id}.test.mjs`], adrReferences: [] });
+  const prd = (repositoryKind, revision) => `# PRD\n\n\`\`\`pipeline-architecture-design\n${JSON.stringify({
+    schema: "pipeline.architecture-design.v1", repositoryKind,
+    disposition: { decision: "approved-scoped", scope: ["specs/", "src/"], rationale: "fixture" },
+    modules: [module("core")], implementationSurface: ["src/core/index.mjs"],
+    fitnessModel: { schema: "pipeline.fitness-model.v1", profileId: "fixture", revision, allowedBoundaryCrossings: [], antiFragmentationPolicy: { minimumModuleFiles: 1 } },
+  }, null, 2)}\n\`\`\`\n`;
+  const root = fixture({ map: false, files: { "src/core/index.mjs": "export {};\n", "specs/existing.md": prd("existing", 1), "specs/revision.md": prd("greenfield", 2) } });
+  const kind = previewArchitectureBoundaries({ rootDir: root, prd: "specs/existing.md" });
+  assert.equal(kind.status, "design-invalid", JSON.stringify(kind));
+  assert.equal(kind.field, "repositoryKind");
+  assert.equal(kind.rejectedValue, "existing");
+  const revision = previewArchitectureBoundaries({ rootDir: root, prd: "specs/revision.md" });
+  assert.equal(revision.status, "design-invalid", JSON.stringify(revision));
+  assert.equal(revision.field, "fitnessModel.revision");
+  assert.equal(revision.rejectedValue, "2");
+});
+
 test("ABC15 the preview names a PRD it cannot read as a typed refusal, never a pass, and --preview-prd excludes --write-policy", () => {
   const root = fixture({ map: false, files: { "src/app/main.mjs": "export {};\n" } });
   const missing = previewArchitectureBoundaries({ rootDir: root, prd: "specs/none/prd.md" });

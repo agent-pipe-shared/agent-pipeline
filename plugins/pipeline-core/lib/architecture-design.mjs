@@ -186,7 +186,9 @@ export function parseArchitectureDesign(prd) {
     && ["schema", "repositoryKind", "disposition", "modules", "implementationSurface", "fitnessModel"]
       .every(key => Object.hasOwn(input, key))
     && Object.keys(input).every(key => ["schema", "repositoryKind", "disposition", "modules", "implementationSurface", "fitnessModel", "baseline"].includes(key))
-    && input.schema === ARCHITECTURE_DESIGN_SCHEMA && input.repositoryKind === "greenfield", "ARCHITECTURE-DESIGN-PACKAGE-INVALID");
+    && input.schema === ARCHITECTURE_DESIGN_SCHEMA, "ARCHITECTURE-DESIGN-PACKAGE-INVALID");
+  // C72 (Antigravity existing-repository report): the one accepted value is named, so the refusal says which field to correct (it was a bare code after the signature).
+  requireField(input.repositoryKind === "greenfield", "ARCHITECTURE-DESIGN-PACKAGE-INVALID", "repositoryKind", "\"greenfield\" (the design package schema accepts no other value, also for a later epic in an adopted repository)", input.repositoryKind);
   requireValue(exact(input.disposition, ["decision", "scope", "rationale"])
     && input.disposition.decision === "approved-scoped" && input.disposition.rationale?.trim()
     && Array.isArray(input.disposition.scope) && input.disposition.scope.length > 0,
@@ -239,7 +241,8 @@ export function parseArchitectureDesign(prd) {
       "a path owned by exactly one declared module (a module's ownedPaths must cover it)", path);
   });
   const model = input.fitnessModel;
-  requireValue(model?.schema === "pipeline.fitness-model.v1" && model.profileId?.trim() && model.revision === 1
+  requireField(model?.revision === 1, "ARCHITECTURE-DESIGN-FITNESS-MISMATCH", "fitnessModel.revision", "1 (the fitness model schema accepts no other revision)", model?.revision === undefined ? undefined : String(model.revision));
+  requireValue(model?.schema === "pipeline.fitness-model.v1" && model.profileId?.trim()
     && Array.isArray(model.allowedBoundaryCrossings) && model.antiFragmentationPolicy
     && (model.modules === undefined || Array.isArray(model.modules)), "ARCHITECTURE-DESIGN-FITNESS-MISMATCH");
   const budgets = model.sizeBudgets;

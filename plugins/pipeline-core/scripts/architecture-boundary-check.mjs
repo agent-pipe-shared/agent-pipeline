@@ -722,25 +722,7 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
   const extensions = new Set(sourceExtensions);
   const { sources, violations: observed, usage, edges, reaches, rows, excluded, excludedSources, sharedGlobals } = observe(root, bundle.modules, policy, listed, readFile, extensions, keepUnowned);
 
-  const accepted = new Map(policy.exceptions.map((entry) => [exceptionKey(entry.rule, entry.path, entry.target ?? null), entry]));
-  const used = new Set();
-  const violations = [];
-  let excepted = 0;
-  for (const violation of observed) {
-    const key = exceptionKey(violation.rule, violation.file, violation.rule === "forbidden-dependency" ? violation.target : null);
-    const entry = accepted.get(key);
-    if (entry && (violation.rule !== "over-line-bound" || violation.lines <= entry.maxLines)) {
-      used.add(key);
-      excepted += 1;
-      continue;
-    }
-    if (entry) {
-      used.add(key);
-      violations.push({ ...violation, detail: `${violation.detail}, and past its accepted ${entry.maxLines} lines in ${BOUNDARY_POLICY_PATH}; split it rather than raise the ratchet` });
-      continue;
-    }
-    violations.push({ ...violation, detail: `${violation.detail}; fix it, or accept it in ${BOUNDARY_POLICY_PATH} exceptions with a reason` });
-  }
+  const { violations, excepted, used } = applyAcceptedExceptions(observed, policy);
   // C68-D10 step B (AC-239): the per-module ratchet over the contract-bypass report below. A project that recorded no baseline is not checked; growth, or a baseline edited by hand, is a finding on the baseline file
   // and no policy exception covers it (a ratchet lowers by the record route, it is never excepted).
   const bypassBaseline = readContractBypassBaseline(root);
@@ -775,13 +757,36 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
   };
 }
 
+// C72 (Antigravity existing-repository report): the accepted exceptions of the boundary policy, applied by the check AND by the present-plan preview, so
+// both give one verdict over one tree. An accepted over-line-bound entry passes only within its maxLines; past it, and every violation with no entry, stays a finding.
+function applyAcceptedExceptions(observed, policy) {
+  const accepted = new Map(policy.exceptions.map((entry) => [exceptionKey(entry.rule, entry.path, entry.target ?? null), entry]));
+  const used = new Set();
+  const violations = [];
+  let excepted = 0;
+  for (const violation of observed) {
+    const key = exceptionKey(violation.rule, violation.file, violation.rule === "forbidden-dependency" ? violation.target : null);
+    const entry = accepted.get(key);
+    if (entry && (violation.rule !== "over-line-bound" || violation.lines <= entry.maxLines)) { used.add(key); excepted += 1; continue; }
+    if (entry) {
+      used.add(key);
+      violations.push({ ...violation, detail: `${violation.detail}, and past its accepted ${entry.maxLines} lines in ${BOUNDARY_POLICY_PATH}; split it rather than raise the ratchet` });
+      continue;
+    }
+    violations.push({ ...violation, detail: `${violation.detail}; fix it, or accept it in ${BOUNDARY_POLICY_PATH} exceptions with a reason` });
+  }
+  return { violations, excepted, used };
+}
+
 export const BOUNDARY_PREVIEW_SCHEMA = "pipeline.architecture-boundary-preview.v1";
 
 /**
  * C28 (Windows greenfield run, backlog: 2026-11-11-no-read-only-preview-of-the-architecture-check-before-the-design-signature): the tracked tree checked against the PROPOSED
  * architecture design of a PRD, before the PO signs it. The real check reads the map, which exists only after the signature, so a session had to rebuild the guard's rule by hand to
  * know whether a design change would be enough, and every wrong guess cost a signature round. This uses the very same observation (`observe`: ownership, forbidden dependency, line bound)
- * with the modules of the PRD's design block, writes nothing and needs no signature. It is a preview, never an approval; an accepted-exceptions policy is not applied (the raw findings show).
+ * with the modules of the PRD's design block, writes nothing and needs no signature. It is a preview, never an approval. C72: the accepted exceptions of the policy apply exactly as in
+ * the check (an accepted, unchanged ratchet entry blocked present-plan forever in an adopted repository: no draft may shrink a rolled-out migration); `counts.observed` keeps the raw number.
+ * A design block that is present but invalid is reported with its field (`design-invalid`), so present-plan refuses it before the signature instead of materialize after it.
  * `deps.readPrdModules(root, prd)`, `deps.readPolicy`, `deps.listFiles` and `deps.readFile` are injectable for tests.
  */
 export function previewArchitectureBoundaries({ rootDir = process.cwd(), prd, sourceExtensions = DEFAULT_SOURCE_EXTENSIONS } = {}, deps = {}) {
@@ -789,7 +794,9 @@ export function previewArchitectureBoundaries({ rootDir = process.cwd(), prd, so
   const base = { schema: BOUNDARY_PREVIEW_SCHEMA, rules: BOUNDARY_RULES, coverage: BOUNDARY_COVERAGE, scope: "preview against the PROPOSED architecture design of the PRD: not an approval, nothing is written, no signature is needed", prd: typeof prd === "string" ? prd : null };
   const design = (deps.readPrdModules ?? readPrdModules)(root, prd);
   if (design?.ok !== true || !Array.isArray(design.modules)) {
-    return { ...base, status: "design-unavailable", code: design?.code ?? "PREVIEW-DESIGN-UNAVAILABLE", message: design?.message ?? "the PRD holds no readable architecture design block", violations: [] };
+    const invalid = typeof design?.code === "string" && design.code.startsWith("ARCHITECTURE-DESIGN-") && design.code !== "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED";
+    const named = invalid ? { ...(design.field ? { field: design.field } : {}), ...(design.expected ? { expected: design.expected } : {}), ...(design.rejectedValue !== undefined ? { rejectedValue: design.rejectedValue } : {}) } : {};
+    return { ...base, status: invalid ? "design-invalid" : "design-unavailable", code: design?.code ?? "PREVIEW-DESIGN-UNAVAILABLE", message: design?.message ?? "the PRD holds no readable architecture design block", ...named, violations: [] };
   }
   const policyRead = (deps.readPolicy ?? readBoundaryPolicy)(root);
   if (!policyRead.ok) return { ...base, status: "policy-invalid", errors: policyRead.errors, violations: [] };
@@ -797,8 +804,10 @@ export function previewArchitectureBoundaries({ rootDir = process.cwd(), prd, so
   const listed = (deps.listFiles ?? trackedFiles)(root);
   if (listed === null) return { ...base, status: "unavailable", reason: "git ls-files failed; the preview needs a Git work tree", violations: [] };
   const readFile = deps.readFile ?? ((abs) => readFileSync(abs, "utf8"));
-  const { sources, violations } = observe(root, design.modules, policy, listed, readFile, new Set(sourceExtensions));
-  return { ...base, status: violations.length ? "findings" : "pass", counts: { sourceFiles: sources.length, modules: design.modules.length, violations: violations.length }, violations };
+  const keepUnowned = new Set(policy.exceptions.filter((entry) => entry.rule === "unowned-path").map((entry) => entry.path));
+  const { sources, violations: observed } = observe(root, design.modules, policy, listed, readFile, new Set(sourceExtensions), keepUnowned);
+  const { violations, excepted } = applyAcceptedExceptions(observed, policy);
+  return { ...base, status: violations.length ? "findings" : "pass", counts: { sourceFiles: sources.length, modules: design.modules.length, violations: violations.length, excepted, observed: observed.length }, violations };
 }
 
 // G20-36 (AC-108): what the Verify path measures on top of the check -- the real cross-module imports and the size of every
@@ -876,7 +885,7 @@ function sharedGlobalLines(result, indent) {
 
 export function exitCodeForBoundaryCheck(result) {
   if (result.status === "pass" || result.status === "not-applicable" || result.status === "unverified") return 0;
-  if (result.status === "unavailable" || result.status === "design-unavailable") return 2;
+  if (result.status === "unavailable" || result.status === "design-unavailable" || result.status === "design-invalid") return 2;
   return 1;
 }
 

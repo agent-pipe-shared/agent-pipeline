@@ -826,6 +826,12 @@ export function handleStateVerb_8(sCtx) {
           console.error(`Error: present-plan refused (ARCHITECTURE-BOUNDARY-PREVIEW-REFUSED): the tracked tree violates the proposed architecture design of ${submitted.planPath} (${preview.status}${preview.counts ? `, ${preview.counts.violations} violations` : ""}). ${[...shown, ...(preview.errors ?? [])].join("; ")}. Correct the design block of the PRD (or the code) and run again; the full list: node ${fileURLToPath(new URL("./architecture-boundary-check.mjs", import.meta.url))} --root . --preview-prd ${submitted.planPath}`);
           return 2;
         }
+        // C72 (Antigravity existing-repository report): a design block that is present but invalid failed only at materialize-architecture, AFTER the PO signed (a reopen-design and a
+        // second signature). It is refused here, before the request exists, with the field the parser names.
+        if (preview?.status === "design-invalid") {
+          console.error(`Error: present-plan refused (ARCHITECTURE-DESIGN-INVALID-BEFORE-SIGNATURE): the architecture design block of ${submitted.planPath} is not valid (${preview.code}${preview.field ? `, field ${preview.field}` : ""}${preview.rejectedValue !== undefined ? `, value ${preview.rejectedValue}` : ""}${preview.expected ? `; expected ${preview.expected}` : ""}). Correct the block in the PRD, run submit-plan again, then present-plan.`);
+          return 2;
+        }
         // The entry gate: every condition the signature will later meet, all at once, before a request exists (PO 2026-11-08: no reopen-design in the happy path).
         const presentHandoffVerdict = (deps.inspectPlanDeliveryHandoff ?? inspectPlanDeliveryHandoff)({ rootDir: dir, specPath: submitted.specPath, expectedSpecSha256: submitted.specSha256 });
         const presentHandoff = planHandoffRefusal("present-plan", presentHandoffVerdict);

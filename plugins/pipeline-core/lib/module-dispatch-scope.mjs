@@ -55,7 +55,7 @@ export function readPrdModules(root, prd) {
   } catch { return refuse("DBG-MODULE-PLAN-UNREADABLE", `${prd} could not be read; repair: name the PRD that holds the approved architecture design`); }
   try { return { ok: true, modules: parseArchitectureDesign(text).modules }; }
   catch (error) {
-    return { ok: false, schema: MODULE_DISPATCH_SCOPE_SCHEMA, code: architectureDesignFailureCode(error), message: "the architecture design of the PRD is not valid; the module cut needs the approved design package", ...(typeof error?.field === "string" ? { field: error.field } : {}) };
+    return { ok: false, schema: MODULE_DISPATCH_SCOPE_SCHEMA, code: architectureDesignFailureCode(error), message: "the architecture design of the PRD is not valid; the module cut needs the approved design package", ...(typeof error?.field === "string" ? { field: error.field } : {}), ...(typeof error?.expected === "string" ? { expected: error.expected } : {}), ...(error?.rejectedValue !== undefined ? { rejectedValue: error.rejectedValue } : {}) };
   }
 }
 
