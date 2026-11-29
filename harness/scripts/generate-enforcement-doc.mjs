@@ -13,6 +13,9 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { isDirectInvocation } from "../../plugins/pipeline-core/lib/entrypoint.mjs";
+import { GUARDS as PRETOOL_GUARDS, TOOLS as PRETOOL_TOOLS } from "../../plugins/pipeline-core/hooks/pretool-guard-table.mjs";
+
+const PRETOOL_TABLE_FILE = fileURLToPath(new URL("../../plugins/pipeline-core/hooks/pretool-guard-table.mjs", import.meta.url));
 
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const ENFORCEMENT_PATH = join(REPO_ROOT, "docs", "enforcement.md");
@@ -133,6 +136,34 @@ export function compareEnforcementRegistrations(left, right) {
   );
 }
 
+// C71 S3 (ADR-0127 Decision 2): the Claude manifest registers ONE dispatcher process per tool family; which guard runs for which tool is the
+// table's content (hooks/pretool-guard-table.mjs, read from the plugin source this script lives in, never from `rootDir`). Each dispatcher
+// registration therefore also yields one row per tool and guard, with the matcher set to that tool, so the page still names every guard
+// (the `guard-slicing.mjs` row is asserted by check-doc-contracts.test.mjs). A matcher token the table does not list is a malformed registration.
+export const PRETOOL_TABLE_PATH = "plugins/pipeline-core/hooks/pretool-guard-table.mjs";
+const DISPATCHER_COMMAND = /\/hooks\/pretool-dispatch\.mjs"/u;
+
+function dispatchedGuardRows(registrations, source) {
+  const rows = [];
+  for (const registration of registrations) {
+    if (registration.event !== "PreToolUse" || !DISPATCHER_COMMAND.test(registration.command)) continue;
+    for (const tool of registration.matcher.split("|")) {
+      const ids = Object.hasOwn(PRETOOL_TOOLS, tool) ? PRETOOL_TOOLS[tool] : fail(`${source}.hooks.PreToolUse`, `the dispatcher matcher names ${tool}, which ${PRETOOL_TABLE_PATH} does not list`);
+      for (const id of ids) {
+        const guard = PRETOOL_GUARDS[id];
+        rows.push({
+          runner: "Claude Code",
+          event: "PreToolUse",
+          matcher: tool,
+          command: `dispatched by pretool-dispatch.mjs: node "\${CLAUDE_PLUGIN_ROOT}/hooks/${guard.file}"${(guard.args ?? []).map((arg) => ` ${arg}`).join("")}`,
+          commandWindows: null,
+        });
+      }
+    }
+  }
+  return rows;
+}
+
 /** Parse the actual schemas for all three runner manifests. */
 export function collectEnforcementRegistrations({ rootDir = REPO_ROOT } = {}) {
   const resolvedRoot = resolve(rootDir);
@@ -144,8 +175,10 @@ export function collectEnforcementRegistrations({ rootDir = REPO_ROOT } = {}) {
     { runner: "Codex", path: MANIFEST_PATHS.Codex, parsed: codex },
     { runner: "Antigravity", path: MANIFEST_PATHS.Antigravity, parsed: antigravity },
   ];
+  const claudeRows = nestedHooks("Claude Code", claude.value, MANIFEST_PATHS["Claude Code"]);
   const rows = [
-    ...nestedHooks("Claude Code", claude.value, MANIFEST_PATHS["Claude Code"]),
+    ...claudeRows,
+    ...dispatchedGuardRows(claudeRows, MANIFEST_PATHS["Claude Code"]),
     ...nestedHooks("Codex", codex.value, MANIFEST_PATHS.Codex),
     ...antigravityHooks(antigravity.value, MANIFEST_PATHS.Antigravity),
   ].sort(compareEnforcementRegistrations);
@@ -156,6 +189,7 @@ export function collectEnforcementRegistrations({ rootDir = REPO_ROOT } = {}) {
       path,
       sha256: createHash("sha256").update(parsed.raw).digest("hex"),
     })),
+    tableSource: { path: PRETOOL_TABLE_PATH, sha256: createHash("sha256").update(readFileSync(PRETOOL_TABLE_FILE)).digest("hex") },
   };
 }
 
@@ -187,7 +221,7 @@ function commandCell(row) {
 
 /** Render the complete, deterministic Markdown document from manifest bytes. */
 export function renderEnforcementDocument({ rootDir = REPO_ROOT } = {}) {
-  const { rows, sources } = collectEnforcementRegistrations({ rootDir });
+  const { rows, sources, tableSource } = collectEnforcementRegistrations({ rootDir });
   const lines = [];
   const put = (line = "") => lines.push(line);
 
@@ -233,6 +267,7 @@ export function renderEnforcementDocument({ rootDir = REPO_ROOT } = {}) {
   put("Plugin file paths on this page are code text relative to `<plugin root>`, the root folder of the installed `pipeline-core` plugin; they are not links, because a project that installed the plugin does not hold the plugin's source repository.");
   put();
   put(`- **Direct hooks and native bridges.** Claude Code registers direct hook commands in ${installedPluginPath(MANIFEST_PATHS["Claude Code"])}. Codex and Antigravity register their own native bridge/wrapper commands in ${installedPluginPath(MANIFEST_PATHS.Codex)} and ${installedPluginPath(MANIFEST_PATHS.Antigravity)}; neither registration imports Claude Code coverage into another runner.`);
+  put(`- **One dispatcher per tool family (Claude Code).** The Claude Code manifest registers one \`pretool-dispatch.mjs\` process per tool family instead of one process per guard. The guards that dispatcher runs for each tool, in order, are listed in ${installedPluginPath(PRETOOL_TABLE_PATH)}; each such guard has one derived row per tool below, whose invocation starts with \`dispatched by pretool-dispatch.mjs:\`. These rows state the table's content, not a second registration.`);
   put(`- **Advisory slicing.** The slicing adapters are expressly advisory: Codex (${installedPluginPath("plugins/pipeline-core/hooks/codex-slicing-hint.mjs")}), Antigravity (${installedPluginPath("plugins/pipeline-core/hooks/antigravity-slicing-hint.mjs")}), and the Claude Code slicing hook (${installedPluginPath("plugins/pipeline-core/hooks/guard-slicing.mjs")}). Their registrations therefore do not establish a blocking rail. The table does not classify any other registered command as blocking.`);
   put("- **Missing or unavailable native coverage.** A missing row means only that the installed release manifest has no matching registration. It does not prove a provider lacks a hook API, that an adapter is absent elsewhere, or that a local installed plugin has the same bytes. Confirm installed delivery and candidate-specific behavior separately.");
   put();
@@ -243,6 +278,7 @@ export function renderEnforcementDocument({ rootDir = REPO_ROOT } = {}) {
   put("| Runner | Manifest | SHA-256 |");
   put("| --- | --- | --- |");
   for (const source of sources) put(`| ${escapeMarkdownCell(source.runner)} | ${installedPluginPath(source.path)} | \`${source.sha256}\` |`);
+  put(`| Claude Code (dispatcher table) | ${installedPluginPath(tableSource.path)} | \`${tableSource.sha256}\` |`);
   return `${lines.join("\n")}\n`;
 }
 

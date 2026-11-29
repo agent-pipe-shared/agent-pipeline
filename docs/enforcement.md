@@ -35,21 +35,74 @@ no hand-maintained guard count or command list.
 | Antigravity | Stop | (all) | node hooks/publication-readback-stop.mjs |
 | Claude Code | PostToolUse | Bash&#124;PowerShell | node "${CLAUDE_PLUGIN_ROOT}/hooks/claude-task-output-scope-posttool.mjs" |
 | Claude Code | PostToolUse | Task&#124;Agent | node "${CLAUDE_PLUGIN_ROOT}/hooks/native-goldfish-host.mjs" --runner claude |
-| Claude Code | PreToolUse | Bash&#124;Edit&#124;Glob&#124;Grep&#124;NotebookEdit&#124;Read&#124;SendMessage&#124;Task&#124;TodoWrite&#124;WebFetch&#124;WebSearch&#124;Write | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
-| Claude Code | PreToolUse | Bash&#124;Edit&#124;Glob&#124;Grep&#124;NotebookEdit&#124;Read&#124;Task&#124;Agent&#124;TodoWrite&#124;WebFetch&#124;WebSearch&#124;Write&#124;Workflow | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
-| Claude Code | PreToolUse | Bash&#124;PowerShell | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-git.mjs" |
-| Claude Code | PreToolUse | Bash&#124;PowerShell | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-push.mjs" |
-| Claude Code | PreToolUse | Bash&#124;PowerShell&#124;Read&#124;Grep&#124;Glob | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
-| Claude Code | PreToolUse | Edit&#124;Write&#124;NotebookEdit | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-devplan.mjs" |
-| Claude Code | PreToolUse | Edit&#124;Write&#124;NotebookEdit | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-el01-tripwire.mjs" |
-| Claude Code | PreToolUse | Edit&#124;Write&#124;NotebookEdit | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-gate-strength.mjs" |
-| Claude Code | PreToolUse | Edit&#124;Write&#124;NotebookEdit | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-handover-size.mjs" |
-| Claude Code | PreToolUse | Edit&#124;Write&#124;NotebookEdit | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
-| Claude Code | PreToolUse | Edit&#124;Write&#124;NotebookEdit | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-onboarding-consent-lock.mjs" |
-| Claude Code | PreToolUse | Edit&#124;Write&#124;NotebookEdit | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-testpath.mjs" |
+| Claude Code | PreToolUse | Agent | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch.mjs" |
+| Claude Code | PreToolUse | Agent | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-slicing.mjs" |
+| Claude Code | PreToolUse | Agent | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
+| Claude Code | PreToolUse | Bash | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
+| Claude Code | PreToolUse | Bash | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-git.mjs" |
+| Claude Code | PreToolUse | Bash | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
+| Claude Code | PreToolUse | Bash | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-push.mjs" |
+| Claude Code | PreToolUse | Bash | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
+| Claude Code | PreToolUse | Bash&#124;PowerShell | node "${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs" --runner claude |
+| Claude Code | PreToolUse | Edit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-devplan.mjs" |
+| Claude Code | PreToolUse | Edit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
+| Claude Code | PreToolUse | Edit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-el01-tripwire.mjs" |
+| Claude Code | PreToolUse | Edit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-gate-strength.mjs" |
+| Claude Code | PreToolUse | Edit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-handover-size.mjs" |
+| Claude Code | PreToolUse | Edit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
+| Claude Code | PreToolUse | Edit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-onboarding-consent-lock.mjs" |
+| Claude Code | PreToolUse | Edit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-testpath.mjs" |
+| Claude Code | PreToolUse | Edit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
+| Claude Code | PreToolUse | Edit&#124;Write&#124;NotebookEdit | node "${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs" --runner claude |
+| Claude Code | PreToolUse | Glob | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
+| Claude Code | PreToolUse | Glob | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
+| Claude Code | PreToolUse | Glob | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
+| Claude Code | PreToolUse | Grep | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
+| Claude Code | PreToolUse | Grep | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
+| Claude Code | PreToolUse | Grep | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
+| Claude Code | PreToolUse | NotebookEdit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-devplan.mjs" |
+| Claude Code | PreToolUse | NotebookEdit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
+| Claude Code | PreToolUse | NotebookEdit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-el01-tripwire.mjs" |
+| Claude Code | PreToolUse | NotebookEdit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-gate-strength.mjs" |
+| Claude Code | PreToolUse | NotebookEdit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-handover-size.mjs" |
+| Claude Code | PreToolUse | NotebookEdit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
+| Claude Code | PreToolUse | NotebookEdit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-onboarding-consent-lock.mjs" |
+| Claude Code | PreToolUse | NotebookEdit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-testpath.mjs" |
+| Claude Code | PreToolUse | NotebookEdit | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
+| Claude Code | PreToolUse | PowerShell | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-git.mjs" |
+| Claude Code | PreToolUse | PowerShell | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
+| Claude Code | PreToolUse | PowerShell | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-push.mjs" |
+| Claude Code | PreToolUse | Read | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
+| Claude Code | PreToolUse | Read | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
+| Claude Code | PreToolUse | Read | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
+| Claude Code | PreToolUse | Read&#124;Grep&#124;Glob | node "${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs" --runner claude |
+| Claude Code | PreToolUse | SendMessage | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
 | Claude Code | PreToolUse | SubagentHandback | node "${CLAUDE_PLUGIN_ROOT}/hooks/native-goldfish-host.mjs" --runner claude |
-| Claude Code | PreToolUse | Task&#124;Agent&#124;Workflow | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch.mjs" |
-| Claude Code | PreToolUse | Task&#124;Agent&#124;Workflow&#124;TodoWrite | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-slicing.mjs" |
+| Claude Code | PreToolUse | Task | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
+| Claude Code | PreToolUse | Task | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch.mjs" |
+| Claude Code | PreToolUse | Task | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-slicing.mjs" |
+| Claude Code | PreToolUse | Task | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
+| Claude Code | PreToolUse | Task&#124;Agent&#124;Workflow&#124;TodoWrite | node "${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs" --runner claude |
+| Claude Code | PreToolUse | TodoWrite | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
+| Claude Code | PreToolUse | TodoWrite | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-slicing.mjs" |
+| Claude Code | PreToolUse | TodoWrite | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
+| Claude Code | PreToolUse | WebFetch | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
+| Claude Code | PreToolUse | WebFetch | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
+| Claude Code | PreToolUse | WebFetch&#124;WebSearch&#124;SendMessage | node "${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs" --runner claude |
+| Claude Code | PreToolUse | WebSearch | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
+| Claude Code | PreToolUse | WebSearch | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
+| Claude Code | PreToolUse | Workflow | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch.mjs" |
+| Claude Code | PreToolUse | Workflow | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-slicing.mjs" |
+| Claude Code | PreToolUse | Workflow | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
+| Claude Code | PreToolUse | Write | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-devplan.mjs" |
+| Claude Code | PreToolUse | Write | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-dispatch-budget.mjs" |
+| Claude Code | PreToolUse | Write | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-el01-tripwire.mjs" |
+| Claude Code | PreToolUse | Write | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-gate-strength.mjs" |
+| Claude Code | PreToolUse | Write | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-handover-size.mjs" |
+| Claude Code | PreToolUse | Write | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-lifecycle-ready.mjs" --runner claude |
+| Claude Code | PreToolUse | Write | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-onboarding-consent-lock.mjs" |
+| Claude Code | PreToolUse | Write | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-testpath.mjs" |
+| Claude Code | PreToolUse | Write | dispatched by pretool-dispatch.mjs: node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-worktree-isolation.mjs" |
 | Claude Code | PreToolUse | advisor | node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-advisor-prohibition.mjs" |
 | Claude Code | SessionStart | compact | node "${CLAUDE_PLUGIN_ROOT}/hooks/post-compact-reground.mjs" |
 | Claude Code | SessionStart | startup&#124;resume&#124;clear | node "${CLAUDE_PLUGIN_ROOT}/hooks/codex-session-start-hint.mjs" --runner claude |
@@ -81,6 +134,7 @@ adapter source explains behavior.
 Plugin file paths on this page are code text relative to `<plugin root>`, the root folder of the installed `pipeline-core` plugin; they are not links, because a project that installed the plugin does not hold the plugin's source repository.
 
 - **Direct hooks and native bridges.** Claude Code registers direct hook commands in `<plugin root>/hooks/hooks.json`. Codex and Antigravity register their own native bridge/wrapper commands in `<plugin root>/hooks/codex-hooks.json` and `<plugin root>/hooks.json`; neither registration imports Claude Code coverage into another runner.
+- **One dispatcher per tool family (Claude Code).** The Claude Code manifest registers one `pretool-dispatch.mjs` process per tool family instead of one process per guard. The guards that dispatcher runs for each tool, in order, are listed in `<plugin root>/hooks/pretool-guard-table.mjs`; each such guard has one derived row per tool below, whose invocation starts with `dispatched by pretool-dispatch.mjs:`. These rows state the table's content, not a second registration.
 - **Advisory slicing.** The slicing adapters are expressly advisory: Codex (`<plugin root>/hooks/codex-slicing-hint.mjs`), Antigravity (`<plugin root>/hooks/antigravity-slicing-hint.mjs`), and the Claude Code slicing hook (`<plugin root>/hooks/guard-slicing.mjs`). Their registrations therefore do not establish a blocking rail. The table does not classify any other registered command as blocking.
 - **Missing or unavailable native coverage.** A missing row means only that the installed release manifest has no matching registration. It does not prove a provider lacks a hook API, that an adapter is absent elsewhere, or that a local installed plugin has the same bytes. Confirm installed delivery and candidate-specific behavior separately.
 
@@ -90,6 +144,7 @@ The hashes bind this generated page to the exact manifest bytes it read.
 
 | Runner | Manifest | SHA-256 |
 | --- | --- | --- |
-| Claude Code | `<plugin root>/hooks/hooks.json` | `e5895c9ce3fa52c1a9bc591b77f41856e296435ea18824bd91f9c7fe56c17b5e` |
+| Claude Code | `<plugin root>/hooks/hooks.json` | `27c38db341abddb8da0aa7b0f28674ffb85f7a894476799bd16f44c61007abe3` |
 | Codex | `<plugin root>/hooks/codex-hooks.json` | `9ec0305e54edabc55612407426ff3cdd3e286fe353d469e402dcb7204f98b5b9` |
 | Antigravity | `<plugin root>/hooks.json` | `38a8af5f8bacface9ad5e1e3086167098e77f95408f989ccd97d404fc9feb36f` |
+| Claude Code (dispatcher table) | `<plugin root>/hooks/pretool-guard-table.mjs` | `e8e7bbeb2ebcb65ba557d2e658b1c7ac74edf8340eec04c7203c7867bc021f87` |

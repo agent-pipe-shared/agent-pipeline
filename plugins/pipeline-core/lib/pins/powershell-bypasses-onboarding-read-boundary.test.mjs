@@ -24,6 +24,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { evaluateLifecycleReadyGuard } from "../../hooks/guard-lifecycle-ready.mjs";
+import { guardIdsReaching, guardsForTool } from "../../hooks/pretool-guard-table.mjs";
 import {
   PROJECT_ONBOARDING_CONTROLLING_NON_READY_STATUSES,
   ProjectOnboardingReadyError,
@@ -185,10 +186,10 @@ test("A3: Read, Grep and Glob admit in-root targets and refuse synthetic outside
 
 test("A4: hook registration covers the same tools the guard enforces", () => {
   const manifest = JSON.parse(readFileSync(HOOKS_JSON, "utf8"));
-  const entries = manifest.hooks.PreToolUse.filter((entry) =>
-    entry.hooks?.some((hook) => hook.command?.includes("guard-lifecycle-ready.mjs")));
-  assert.ok(entries.length > 0, "guard-lifecycle-ready is registered for PreToolUse");
-  const registered = (tool) => entries.some((entry) => new RegExp(`(^|\\|)${tool}(\\||$)`, "u").test(entry.matcher ?? ""));
+  // S3 (ADR-0127 Decision 2): one dispatcher entry per tool family; a tool is routed to the guard when its entry's matcher names it AND
+  // the table lists the lifecycle guard for it (`guardIdsReaching`; the per-guard wiring answers the same way).
+  const registered = (tool) => guardIdsReaching(manifest.hooks.PreToolUse, tool).includes("lifecycle-ready") && guardsForTool(tool).includes("lifecycle-ready");
+  assert.ok(manifest.hooks.PreToolUse.some((entry) => entry.hooks?.some((hook) => /guard-lifecycle-ready\.mjs|pretool-dispatch\.mjs/u.test(hook.command ?? ""))), "guard-lifecycle-ready is registered for PreToolUse");
   for (const tool of ["Bash", "PowerShell", "Read", "Grep", "Glob"]) {
     assert.ok(registered(tool), `${tool} is routed to the guard`);
   }

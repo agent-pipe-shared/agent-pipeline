@@ -23,6 +23,7 @@ export const HOST_LIMITATION = { code: "HOST-LIMIT-NO-DIR-MODE-OR-SYMLINK", owne
 
 // Hook runtime set is derived from the real wiring files, so a newly wired hook is covered automatically.
 const WIRING = ["hooks/hooks.json", "hooks/codex-hooks.json", "hooks.json"];
+const TABLE = await import(pathToFileURL(join(hookRoot, "pretool-guard-table.mjs")).href);
 function wiredHooks() {
   const wired = new Set();
   const walk = (v) => {
@@ -35,6 +36,9 @@ function wiredHooks() {
       }
   };
   for (const p of WIRING) walk(JSON.parse(readFileSync(join(pluginRoot, p), "utf8")));
+  // C71 S3 (ADR-0127 Decision 2): Claude wires one dispatcher per tool family, so the guards it runs are named by the table, not by a command;
+  // the table's guard files are enumerated too, or the guards would silently leave this check.
+  for (const row of Object.values(TABLE.GUARDS)) wired.add(row.file);
   return [...wired].sort();
 }
 
@@ -265,7 +269,7 @@ test("AC-226 docs: SETUP.md and runner-support.md state that a global install is
 
 test("AC-226 item 7: wiring enumeration covers every hook command of all three runners (new hooks are noticed)", () => {
   const hooks = wiredHooks();
-  for (const must of ["guard-git.mjs", "guard-lifecycle-ready.mjs", "codex-pretool-guard.mjs", "antigravity-pretool-guard.mjs", "staleness-check.mjs"])
+  for (const must of ["guard-git.mjs", "guard-lifecycle-ready.mjs", "codex-pretool-guard.mjs", "antigravity-pretool-guard.mjs", "staleness-check.mjs", "pretool-dispatch.mjs", "guard-testpath.mjs", "guard-dispatch-budget.mjs"])
     assert.ok(hooks.includes(must), must + " missing from wiring enumeration");
   for (const name of hooks) assert.ok(existsSync(join(hookRoot, name)), "wired hook file missing: " + name);
 });

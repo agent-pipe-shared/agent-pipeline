@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: SUL-1.0
 /**
  * pretool-guard-table.mjs -- the single source of truth, per TOOL, of the Claude PreToolUse guards (ADR-0127 Decision 2, design
- * section 1.3). Derived from hooks.json entry by entry as it stands today (order, timeouts, arguments); the parity suite
- * (pretool-dispatch.parity.test.mjs, PTD-20) re-derives it from hooks.json and fails on any drift, so this file is never a second
- * hand-kept copy. hooks.json itself is NOT changed by this slice: the dispatcher is proven here and wired in a later slice.
+ * section 1.3). Derived from the per-guard hooks.json entries (order, timeouts, arguments). Since C71 S3 hooks.json registers ONE dispatcher
+ * process per tool family (five families, `pretool-dispatch.mjs --runner claude`) and this file is the only place that says which guards
+ * run for which tool; hooks-manifest-shape.test.mjs pins each family matcher against the TOOLS keys, and `guardIdsReaching` below answers
+ * "which guards does this manifest reach for this tool" for every pin and for the enforcement-page generator.
  *
  * GUARDS: id -> row
  *   file        the guard script in this directory (also its direct-invocation entry point: Codex and Antigravity keep using it).
@@ -62,8 +63,12 @@ const lifecycleReady = (_input, ctx) => {
   return { exitCode, stderr };
 };
 
+// C71 S3 (ADR-0127 Decision 2): hooks.json registers one dispatcher process per tool family, so the `$comment` of each removed per-guard entry moves
+// here, next to the row it explains, verbatim.
 export const GUARDS = Object.freeze({
+  // Dispatch budget (NVA-BUDGETGUARD-1, 2026-08-27). Counts a dispatched subagent's tool calls externally instead of trusting its self-report, and once the working cap is reached permits only closing acts -- so the dispatch stops BEFORE the harness cliff, at the one point where a handover is still possible. Measured motivation: three dispatches ran 62, 53 and 50 tool calls against a stated ~40-45 allowance, and one reported "34 logged" while the runtime recorded 62. The matcher is MATCH-ALL ON PURPOSE -- the budget is a count of ALL tool calls, so a matcher naming individual tools would undercount silently, the same failure class this file already paid for with NotebookEdit; the installed runtime treats an absent matcher, "*" and ".*" as match-all, and that was verified against the running binary rather than assumed, because a matcher the runtime does not recognise is a SILENT no-op that looks exactly like success. The orchestrating session is identified and exempted INSIDE the guard (subagent detection on transcript_path), never by the matcher, so this hook never limits the Elephant. CORRECTION (2026-08-27, same day): this registration first carried a match-all matcher, and it matched NOTHING -- a live dispatch made 34 tool calls without moving the counter once. The runtime binary does contain a match-all predicate accepting an absent matcher and the two wildcard literals, which is why the choice was believed proven; that predicate simply does not govern plugin PreToolUse matchers. Hooks DO reach subagents -- the same dispatch was refused mid-run by guard-lifecycle-ready on its Bash|PowerShell matcher, which is the control separating "hooks do not fire in subagents" from "this matcher is not honoured". The matcher now enumerates, using the identical alternation construction every other working matcher here already uses, deliberately wider than any single agent's toolset because undercounting is the failure this guard exists to prevent. Wired by harness/scripts/wire-dispatch-budget-hook.mjs; see hooks/guard-dispatch-budget.mjs. C28 (AC-108): SendMessage joins the list, because a resume of a stopped Critic is a SendMessage of the orchestrator, and the guard admits only the generated resume text of the Critic's recorded grant (DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED); the payload fields tool_input.to and tool_input.message are those of the Claude SendMessage tool. S3: the "matcher" is now the list of tools whose TOOLS row names "dispatch-budget" below.
   "dispatch-budget": { file: "guard-dispatch-budget.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: true, evaluate: budget },
+  // Worktree-isolation count check (NVA-W7-WORKTREECOUNT, 2026-08-29). Compares a pre/post `git worktree list` count around an isolation:"worktree"-flagged Agent/Workflow dispatch and surfaces a mismatch as a stderr warning (exit 1, never blocks -- it cannot un-launch a dispatch that already ran). Matcher is match-all for the same reason guard-dispatch-budget.mjs's is: the check needs to observe the FIRST tool call after a dispatch launches, whatever tool that happens to be, not just another dispatch call. See lib/worktree-count-check.mjs for the tested comparison logic and backlog/items/2026-08-25-workflow-tool-isolation-worktree-never-created-a-worktree-this-session.md for the incident this closes the detection gap for.
   "worktree-isolation": { file: "guard-worktree-isolation.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: true, module: "guard-worktree-isolation.mjs" },
   "lifecycle-ready": { file: "guard-lifecycle-ready.mjs", args: ["--runner", "claude"], timeoutSec: null, standDown: "own", mustRun: false, evaluate: lifecycleReady },
   "gate-strength": { file: "guard-gate-strength.mjs", timeoutSec: null, standDown: "own", mustRun: false, module: "guard-gate-strength.mjs" },
@@ -74,7 +79,9 @@ export const GUARDS = Object.freeze({
   "consent-lock": { file: "guard-onboarding-consent-lock.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-onboarding-consent-lock.mjs" },
   "el01-tripwire": { file: "guard-el01-tripwire.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-el01-tripwire.mjs" },
   "handover-size": { file: "guard-handover-size.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: handoverSize },
+  // Dispatch preflight (2026-08-06). The FIRST matcher in this family that covers the subagent tool at all -- until now the role contracts in roles/ and templates/prompts/ were prose an Elephant could simply not open, and on 2026-08-06 one did not: a hand-written Critic briefing carried a claims list, a hunt list and a rerun-commands list, all three forbidden verbatim by critic-review.md. Both tool names are matched deliberately (`Task` in Claude Code, `Agent` elsewhere): a matcher naming the wrong tool is a SILENT no-op, the exact failure class this file already paid for with NotebookEdit. Structural check only -- it catches the accident, not a reworded steer; see hooks/guard-dispatch.mjs.
   dispatch: { file: "guard-dispatch.mjs", timeoutSec: 330, standDown: "exit0-unenrolled", mustRun: false, module: "guard-dispatch.mjs" },
+  // Dispatch slicing nudge (NVA-B-SLICING-WIRE-1). Claude-only attended wiring for the non-blocking orchestrator slicing advisory. Wired by harness/scripts/wire-slicing-hook.mjs.
   slicing: { file: "guard-slicing.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: slicing },
   "advisor-prohibition": { file: "guard-advisor-prohibition.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: advisorProhibition },
   "native-goldfish-host": { file: "native-goldfish-host.mjs", args: ["--runner", "claude"], timeoutSec: 120, standDown: "exit0-unenrolled", mustRun: false },
@@ -117,4 +124,27 @@ export function familyTimeoutSec(tool) {
   const ids = guardsForTool(tool);
   if (ids === null || ids.some((id) => GUARDS[id].timeoutSec === null)) return null;
   return ids.reduce((sum, id) => sum + GUARDS[id].timeoutSec, 0);
+}
+
+/**
+ * The guard ids a Claude PreToolUse array reaches for `tool` (S3 wiring: hooks.json registers one dispatcher process per family, so which
+ * guard a tool reaches is read from the matcher PLUS this table, never from the command alone). An entry whose matcher names the tool
+ * reaches the table's guards for the tool through a `pretool-dispatch.mjs` command, and the guard named by the command through any other
+ * command; the same answer holds for the per-guard wiring before S3, so a pin written on it passes on both manifests. `table` is a
+ * parameter only so a pin can feed it a deliberately broken table.
+ */
+export function guardIdsReaching(entries, tool, table = { GUARDS, TOOLS }) {
+  const reached = [];
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (typeof entry?.matcher !== "string" || !entry.matcher.split("|").includes(tool)) continue;
+    for (const hook of Array.isArray(entry.hooks) ? entry.hooks : []) {
+      const command = String(hook?.command ?? "");
+      if (command.includes("/hooks/pretool-dispatch.mjs")) {
+        if (Object.hasOwn(table.TOOLS, tool)) reached.push(...table.TOOLS[tool]);
+      } else {
+        reached.push(...Object.entries(table.GUARDS).filter(([, row]) => command.includes(`/hooks/${row.file}`)).map(([id]) => id));
+      }
+    }
+  }
+  return reached;
 }

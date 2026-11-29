@@ -32,6 +32,7 @@ function enrollFixtureGovernance(root) {
 
 import { GATE_STRENGTH_PATHS, LIVE_PLUGIN_RULE, gateStrengthRuleFor, insideLivePlugin, livePluginRoots } from "./guard-gate-strength.mjs";
 import { GATE_STRENGTH_SHELL_READ_ONLY_SCRIPTS } from "./guard-lifecycle-ready.mjs";
+import { GUARDS, TOOLS, guardIdsReaching, guardsForTool } from "./pretool-guard-table.mjs";
 import { installGuardMaintenanceWindow, prepareGuardMaintenanceWindowRequest } from "../lib/guard-maintenance-window.mjs";
 import {
   applyOnboardingIntakeCapture,
@@ -155,14 +156,20 @@ try {
     // against an exact matcher string, so adding a newly discovered write tool is a
     // one-line wiring change and not a test rewrite -- NotebookEdit was added on
     // 2026-08-06 after it was found to be covered by no matcher at all.
+    // S3 (ADR-0127 Decision 2): hooks.json registers one dispatcher per tool family, so what a tool reaches is the family matcher PLUS the
+    // table (`guardIdsReaching`): exactly one registration of the guard per write tool, the same count the per-guard wiring was held to.
     const hooks = JSON.parse(readFileSync(join(HOOKS, "hooks.json"), "utf8"));
-    const wired = (hooks.hooks?.PreToolUse ?? []).filter((entry) =>
-      (entry.hooks ?? []).some((hook) => String(hook.command).includes("guard-gate-strength.mjs")));
-    assert.equal(wired.length, 1, `expected exactly one wiring, found ${wired.length}`);
-    const tools = String(wired[0].matcher).split("|");
+    const entries = hooks.hooks?.PreToolUse ?? [];
     for (const tool of ["Edit", "Write", "NotebookEdit"]) {
-      assert.ok(tools.includes(tool), `matcher "${wired[0].matcher}" does not name ${tool}`);
+      const count = guardIdsReaching(entries, tool).filter((id) => id === "gate-strength").length;
+      assert.equal(count, 1, `${tool} reaches the gate-strength guard ${count} times, expected exactly one`);
+      assert.equal(guardsForTool(tool).filter((id) => id === "gate-strength").length, 1, `the table lists the guard once for ${tool}`);
     }
+    // RED proof: a manifest whose family matcher omits NotebookEdit, and a table that lists the guard twice, fail the same count.
+    const dispatcher = (matcher) => [{ matcher, hooks: [{ command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs" --runner claude' }] }];
+    assert.equal(guardIdsReaching(dispatcher("Edit|Write"), "NotebookEdit").filter((id) => id === "gate-strength").length, 0);
+    assert.equal(guardIdsReaching(dispatcher("Edit|Write|NotebookEdit"), "Edit", { GUARDS, TOOLS: { Edit: ["gate-strength", "gate-strength"] } })
+      .filter((id) => id === "gate-strength").length, 2);
   });
 
   check("GST08 this repository's own gate is not currently weakened", () => {

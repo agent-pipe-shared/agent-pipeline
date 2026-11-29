@@ -40,6 +40,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { GUARDS, SINGLE_ENTRY_TOOLS, TOOLS, familyTimeoutSec, guardIdsReaching } from "./pretool-guard-table.mjs";
+
 const hookDir = dirname(fileURLToPath(import.meta.url));
 const pluginRoot = join(hookDir, "..");
 let passed = 0;
@@ -138,15 +140,67 @@ check("Claude manifest: every command references a hook script that exists on di
 });
 
 check("Claude worktree-isolation hook explicitly matches every supported dispatch tool name", () => {
-  const manifest = loadJson(CLAUDE_PATH);
-  const entry = manifest.hooks.PreToolUse.find(({ hooks }) => hooks.some(({ command }) => command.includes("guard-worktree-isolation.mjs")));
-  assert.ok(entry, "guard-worktree-isolation.mjs must be registered under PreToolUse");
-  const tokens = new Set(entry.matcher.split("|"));
-  assert.deepEqual(
-    [...["Task", "Agent", "Workflow"].filter((tool) => tokens.has(tool))],
-    ["Task", "Agent", "Workflow"],
-    "the worktree baseline must observe Task, Agent, and Workflow dispatch calls",
-  );
+  // S3 (ADR-0127 Decision 2): hooks.json registers one dispatcher per tool family, so the guard a tool reaches is the matcher PLUS the table.
+  const { PreToolUse } = loadJson(CLAUDE_PATH).hooks;
+  for (const tool of ["Task", "Agent", "Workflow"]) {
+    assert.ok(guardIdsReaching(PreToolUse, tool).includes("worktree-isolation"),
+      `the worktree baseline must observe ${tool} dispatch calls (matcher names it and the table lists the guard for it)`);
+    assert.ok(TOOLS[tool].includes("worktree-isolation"), `the table row of ${tool} lists the worktree guard`);
+  }
+  const dispatchTokens = new Set(PreToolUse.find(({ matcher }) => matcher === "Task|Agent|Workflow|TodoWrite")?.matcher.split("|") ?? []);
+  for (const tool of ["Task", "Agent", "Workflow"]) assert.ok(dispatchTokens.has(tool), `the dispatch family matcher names ${tool}`);
+});
+
+// The class pin of S3: the dispatcher family entries and the table are one description of the same routing. A tool in the table but in
+// no family matcher is the NotebookEdit failure again (a guard that is correct and never reached); a tool in a matcher that the table does
+// not know reaches the dispatcher's unknown-tool warning and no guard.
+const FAMILIES = {
+  write: ["Edit", "Write", "NotebookEdit"], shell: ["Bash", "PowerShell"], read: ["Read", "Grep", "Glob"],
+  dispatch: ["Task", "Agent", "Workflow", "TodoWrite"], light: ["WebFetch", "WebSearch", "SendMessage"],
+};
+const isDispatcherEntry = (entry) => entry.hooks.some(({ command }) => command.includes("/hooks/pretool-dispatch.mjs"));
+
+check("Claude PreToolUse: each dispatcher family entry names exactly its family's tools, every table tool is in exactly one family matcher, every guard module exists", () => {
+  const { PreToolUse } = loadJson(CLAUDE_PATH).hooks;
+  const dispatchers = PreToolUse.filter(isDispatcherEntry);
+  assert.deepEqual(dispatchers.map(({ matcher }) => matcher.split("|").sort()).sort(), Object.values(FAMILIES).map((tools) => [...tools].sort()).sort(),
+    "the dispatcher entries are exactly the five families");
+  const tableTools = Object.keys(TOOLS).filter((tool) => !SINGLE_ENTRY_TOOLS.includes(tool));
+  assert.deepEqual([...tableTools].sort(), Object.values(FAMILIES).flat().sort(), "the families partition the table's dispatcher tools");
+  for (const tool of tableTools) {
+    assert.equal(dispatchers.filter(({ matcher }) => matcher.split("|").includes(tool)).length, 1, `${tool} is in exactly one family matcher`);
+  }
+  for (const entry of dispatchers) {
+    assert.equal(entry.hooks.length, 1, `${entry.matcher}: one dispatcher command`);
+    assert.equal(entry.hooks[0].command, 'node "${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs" --runner claude', `${entry.matcher}: the command names the dispatcher and --runner claude`);
+    // Timeout: the sum of the slowest tool's member timeouts; members that declare none count at the largest declared member of that tool.
+    const slowest = Math.max(...entry.matcher.split("|").map((tool) => {
+      const declared = TOOLS[tool].map((id) => GUARDS[id].timeoutSec).filter((sec) => sec !== null);
+      return declared.reduce((sum, sec) => sum + sec, 0) + (TOOLS[tool].length - declared.length) * Math.max(...declared);
+    }));
+    assert.equal(entry.hooks[0].timeout, slowest, `${entry.matcher}: timeout is the slowest tool's member sum`);
+    if (entry.matcher.split("|").every((tool) => familyTimeoutSec(tool) !== null)) {
+      assert.ok(entry.hooks[0].timeout >= Math.max(...entry.matcher.split("|").map(familyTimeoutSec)), `${entry.matcher}: never below the dispatcher's own deadline`);
+    }
+  }
+  for (const [id, row] of Object.entries(GUARDS)) {
+    assert.ok(existsSync(join(hookDir, row.file)), `${id}: ${row.file} exists on disk`);
+    if (row.module !== undefined) assert.ok(existsSync(join(hookDir, row.module)), `${id}: module ${row.module} exists on disk`);
+  }
+  assert.ok(existsSync(join(hookDir, "pretool-dispatch.mjs")), "the dispatcher exists on disk");
+});
+
+check("class pin RED proof: a family matcher that omits a tool of the table, or names one the table lacks, breaks the same partition check", () => {
+  const partition = (matchers) => {
+    const tableTools = Object.keys(TOOLS).filter((tool) => !SINGLE_ENTRY_TOOLS.includes(tool));
+    for (const tool of tableTools) assert.equal(matchers.filter((matcher) => matcher.split("|").includes(tool)).length, 1, tool);
+    for (const tool of matchers.flatMap((matcher) => matcher.split("|"))) assert.ok(tableTools.includes(tool), `${tool} is not in the table`);
+  };
+  const all = Object.values(FAMILIES).map((tools) => tools.join("|"));
+  partition(all);
+  assert.throws(() => partition(all.map((matcher) => matcher.replace("|NotebookEdit", ""))), /NotebookEdit/u);
+  assert.throws(() => partition([...all, "Edit"]), /Edit/u);
+  assert.throws(() => partition([...all, "MadeUpTool"]), /MadeUpTool/u);
 });
 
 check("Claude Advisor prohibition is wired once to the measured raw Advisor tool name", () => {

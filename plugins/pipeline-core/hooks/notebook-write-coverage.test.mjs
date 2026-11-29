@@ -32,6 +32,9 @@ function enrollFixtureGovernance(root) {
 }
 
 import { writeTargetPath } from "../lib/tool-write-target.mjs";
+import { guardIdsReaching } from "./pretool-guard-table.mjs";
+
+const WRITE_GUARDS = ["dispatch-budget", "worktree-isolation", "lifecycle-ready", "gate-strength", "testpath", "devplan", "consent-lock", "el01-tripwire", "handover-size"];
 
 const HOOKS = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(HOOKS, "..");
@@ -112,7 +115,16 @@ try {
     const writeMatchers = entries
       .map((entry) => matcherTokens(entry.matcher))
       .filter((tokens) => tokens.includes("Edit") || tokens.includes("Write") || tokens.includes("NotebookEdit"));
-    assert.ok(writeMatchers.length >= 3, `expected the write matchers, found ${writeMatchers.length}`);
+    // S3 (ADR-0127 Decision 2): the nine write guards used to sit in several matchers (the old floor was "at least 3 write matchers");
+    // they now sit behind one dispatcher entry, so the floor is restated per cell: every one of the nine guards is reached for every
+    // write tool (27 cells, matcher AND table, `guardIdsReaching`) -- stronger than a count of matchers, and true of both wirings.
+    assert.ok(writeMatchers.length >= 1, `expected the write matchers, found ${writeMatchers.length}`);
+    for (const tool of ["Edit", "Write", "NotebookEdit"]) {
+      const reached = guardIdsReaching(entries, tool);
+      for (const guard of WRITE_GUARDS) assert.ok(reached.includes(guard), `${tool} does not reach the ${guard} guard`);
+    }
+    const missing = guardIdsReaching([{ matcher: "Edit|Write", hooks: [{ command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs" --runner claude' }] }], "NotebookEdit");
+    assert.deepEqual(missing, [], "RED proof: a write family matcher without NotebookEdit reaches no guard for it");
     assert.deepEqual(writeMatchersMissingNotebookEdit(entries), [], "a declared file-write matcher omits NotebookEdit");
     assert.deepEqual(writeMatchersMissingNotebookEdit([{ matcher: "Edit|Write" }]), [["Edit", "Write"]],
       "an actual Edit/Write registration without NotebookEdit must fail coverage");

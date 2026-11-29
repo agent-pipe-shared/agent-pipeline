@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { classifyGhCommand } from "../gh-cmd.mjs";
+import { guardIdsReaching, guardsForTool } from "../../hooks/pretool-guard-table.mjs";
 
 const HOOKS = fileURLToPath(new URL("../../hooks/", import.meta.url));
 const GUARD = join(HOOKS, "guard-push.mjs");
@@ -121,7 +122,7 @@ test("wiring: Codex and Antigravity adapters route refused gh commands to guard-
 
 test("wiring: the Claude hook registration invokes guard-push for Bash", () => {
   const hooks = JSON.parse(readFileSync(join(HOOKS, "hooks.json"), "utf8"));
-  const bashEntries = (hooks.hooks?.PreToolUse ?? []).filter((entry) => /Bash/.test(entry.matcher ?? ""));
-  const commands = bashEntries.flatMap((entry) => (entry.hooks ?? []).map((hook) => hook.command ?? ""));
-  assert.ok(commands.some((command) => command.includes("guard-push.mjs")), "guard-push registered on Bash PreToolUse");
+  // S3 (ADR-0127 Decision 2): the Bash entry is a dispatcher family; guard-push is reached when the matcher names Bash AND the table lists it.
+  assert.ok(guardIdsReaching(hooks.hooks?.PreToolUse ?? [], "Bash").includes("push"), "guard-push registered on Bash PreToolUse");
+  assert.ok(guardsForTool("Bash").includes("push") && guardsForTool("PowerShell").includes("push"), "the table lists guard-push for Bash and PowerShell");
 });

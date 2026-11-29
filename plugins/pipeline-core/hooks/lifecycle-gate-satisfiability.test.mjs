@@ -28,6 +28,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
+import { guardIdsReaching, guardsForTool } from "./pretool-guard-table.mjs";
 function enrollFixtureGovernance(root) {
   const initialized = spawnSync("git", ["init", "-q"], { cwd: root, encoding: "utf8" });
   if (initialized.status !== 0) throw new Error("fixture git init failed: " + initialized.stderr);
@@ -91,20 +92,27 @@ try {
   check("LGS01 the guard is wired into hooks.json for BOTH PreToolUse matcher groups", () => {
     // Absent here, the gate is not mandatory for Claude Code at all, whatever the
     // guard itself does. This is the "mandatory" half and it is a wiring assertion.
+    // S3 (ADR-0127 Decision 2): one dispatcher entry per tool family, so "wired" means the entry's matcher names the tool AND the table lists
+    // the lifecycle guard for it (`guardIdsReaching`); the per-guard wiring answers the same way, so this holds on both manifests.
     const hooks = JSON.parse(readFileSync(join(HOOKS, "hooks.json"), "utf8"));
     const pre = hooks.hooks?.PreToolUse ?? [];
-    const wired = pre.filter((entry) => (entry.hooks ?? []).some((hook) => String(hook.command).includes("guard-lifecycle-ready.mjs")));
-    assert.ok(wired.length >= 2, `guard-lifecycle-ready appears in ${wired.length} PreToolUse entries`);
+    const reaches = (entry, tool) => guardIdsReaching([entry], tool).includes("lifecycle-ready");
+    const wired = pre.filter((entry) => String(entry.matcher).split("|").some((tool) => reaches(entry, tool)));
+    assert.ok(wired.length >= 2, `guard-lifecycle-ready is reached by ${wired.length} PreToolUse entries`);
     // Asserted per tool name rather than against exact matcher strings: a newly
     // discovered write tool must be a one-line wiring change, not a test rewrite.
     // NotebookEdit was added on 2026-08-06 after it was found to reach no matcher at all,
     // which meant a .ipynb write never had to prove a ready bootstrap.
-    const tools = new Set(wired.flatMap((entry) => String(entry.matcher).split("|")));
     for (const tool of ["Bash", "PowerShell", "Edit", "Write", "NotebookEdit"]) {
-      assert.ok(tools.has(tool), `no PreToolUse matcher names ${tool}`);
+      assert.ok(guardIdsReaching(pre, tool).includes("lifecycle-ready"), `no PreToolUse entry routes ${tool} to the lifecycle guard`);
+      assert.ok(guardsForTool(tool).includes("lifecycle-ready"), `the table lists the lifecycle guard for ${tool}`);
     }
     for (const entry of wired) {
       assert.match(entry.hooks[0].command, /--runner\s+claude/u, "the Claude wiring must name its runner explicitly (ADR-0051)");
+    }
+    // Every dispatcher family entry carries the runner too: the lifecycle guard inside it reads `ctx.runner` from this argument.
+    for (const entry of pre.filter((item) => item.hooks.some((hook) => String(hook.command).includes("/hooks/pretool-dispatch.mjs")))) {
+      assert.match(entry.hooks[0].command, /--runner\s+claude/u, `family ${entry.matcher} must name its runner explicitly`);
     }
   });
 

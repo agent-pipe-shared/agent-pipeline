@@ -76,6 +76,7 @@ import { dirname, join, relative } from "node:path";
 import { describe, test, before, after, beforeEach, afterEach } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { GUARDS, TOOLS, guardIdsReaching } from "../../hooks/pretool-guard-table.mjs";
 import { observeGovernanceScope } from "../governance-scope.mjs";
 import { recordConsentGiven } from "../onboarding-consent-marker.mjs";
 import { buildGeneratedGoldfishBriefing, prepareGeneratedDispatchRoot } from "../test-generated-goldfish-briefing-fixture.mjs";
@@ -995,24 +996,24 @@ describe("V-10 runner registration: the shipped Codex and Antigravity routes rea
 
   // A Workflow call is a PreToolUse event of the Workflow tool: its script text reaches guard-dispatch. Whether the host fires the hook
   // again for each agent() the running script launches is host behaviour this repository cannot observe and is NOT claimed here.
-  const claudeDispatchMatchers = (manifest) => (manifest.hooks?.PreToolUse ?? [])
-    .filter((entry) => (entry.hooks ?? []).some((hook) => /hooks\/guard-dispatch\.mjs/u.test(hook.command ?? "")))
-    .map((entry) => String(entry.matcher ?? "").split("|"));
+  // S3 (ADR-0127 Decision 2): hooks.json registers one dispatcher per tool family; a tool reaches guard-dispatch when its entry's matcher
+  // names it AND the table lists the guard for it (`guardIdsReaching`; a per-guard entry answers the same way).
+  const covers = (manifest, table) => ["Task", "Agent", "Workflow"].every((tool) => guardIdsReaching(manifest.hooks?.PreToolUse ?? [], tool, table).includes("dispatch"));
 
   test("V-10 runner registration: hooks.json runs guard-dispatch.mjs on the Workflow tool as well as Task and Agent", () => {
     const hooks = JSON.parse(readFileSync(join(PLUGIN_ROOT, "hooks", "hooks.json"), "utf8"));
-    const matchers = claudeDispatchMatchers(hooks);
-    assert.ok(matchers.length > 0, "hooks.json has no PreToolUse entry for guard-dispatch.mjs");
-    assert.ok(matchers.some((tools) => ["Task", "Agent", "Workflow"].every((tool) => tools.includes(tool))),
-      `guard-dispatch.mjs must be matched on Task, Agent and Workflow: ${JSON.stringify(matchers)}`);
+    assert.ok(covers(hooks), `guard-dispatch must be reached for Task, Agent and Workflow: ${JSON.stringify(hooks.hooks.PreToolUse.map((entry) => entry.matcher))}`);
   });
 
-  test("V-10 runner registration RED proof: a hooks.json whose dispatch matcher omits Workflow fails the same check", () => {
-    const covers = (manifest) => claudeDispatchMatchers(manifest).some((tools) => ["Task", "Agent", "Workflow"].every((tool) => tools.includes(tool)));
-    const entry = (matcher, script) => ({ hooks: { PreToolUse: [{ matcher, hooks: [{ command: `node "\${CLAUDE_PLUGIN_ROOT}/hooks/${script}"` }] }] } });
-    assert.equal(covers(entry("Task|Agent|Workflow", "guard-dispatch.mjs")), true);
-    assert.equal(covers(entry("Task|Agent", "guard-dispatch.mjs")), false);
-    assert.equal(covers(entry("Task|Agent|Workflow", "guard-dispatch-budget.mjs")), false);
+  test("V-10 runner registration RED proof: a hooks.json whose dispatch matcher omits Workflow, runs the wrong script, or a table without it for Workflow fails the same check", () => {
+    const entry = (matcher, command) => ({ hooks: { PreToolUse: [{ matcher, hooks: [{ command }] }] } });
+    const dispatcher = 'node "${CLAUDE_PLUGIN_ROOT}/hooks/pretool-dispatch.mjs" --runner claude';
+    const direct = (script) => `node "\${CLAUDE_PLUGIN_ROOT}/hooks/${script}"`;
+    assert.equal(covers(entry("Task|Agent|Workflow|TodoWrite", dispatcher)), true);
+    assert.equal(covers(entry("Task|Agent|Workflow", direct("guard-dispatch.mjs"))), true);
+    assert.equal(covers(entry("Task|Agent|TodoWrite", dispatcher)), false);
+    assert.equal(covers(entry("Task|Agent|Workflow", direct("guard-dispatch-budget.mjs"))), false);
+    assert.equal(covers(entry("Task|Agent|Workflow|TodoWrite", dispatcher), { GUARDS, TOOLS: { ...TOOLS, Workflow: TOOLS.Workflow.filter((id) => id !== "dispatch") } }), false);
   });
 
   test("V-10 runner registration RED proof: a manifest without the spawn_agent entry, or one that runs another script there, fails the same check", () => {
