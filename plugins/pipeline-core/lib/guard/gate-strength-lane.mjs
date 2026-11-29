@@ -3,10 +3,11 @@
 
 import { physicalQualityPackageFile, validateQualityPackageCommandArgs, relatedCommittedQualityPackageCommandAdmission } from "../signed-quality-package.mjs";
 import { isBoundedScratchOnlyWords } from "../physical-scratch-boundary.mjs";
-import { realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { loadProtectedTestPathRules, protectedTestPathShellHit, TESTPATH_SHELL_DENIAL_CODE } from "../protected-test-paths.mjs";
 import { GATE_STRENGTH_PATHS } from "../guard-gate-strength-core.mjs";
+import { resolveAuthorityArtifactPath } from "../project-authority-read.mjs";
 import { CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PLUGIN_ROOT } from "./constants.mjs";
 import { isPathWithinRealpathedRoot } from "./path-containment.mjs";
 import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
@@ -43,6 +44,13 @@ import { isNodeInterpreterWord } from "../path-spelling.mjs";
  * by the exact, closed exemption below (GATE_STRENGTH_SHELL_READ_ONLY_SCRIPTS): not "any
  * read-only command", but one specific, provably write-free plugin-local script, matched
  * on exact identity rather than shape.
+ *
+ * A script that writes or runs something is NOT read-only and never joins that listing; it has its own exact-argv admission
+ * instead (`prepare-dispatch.mjs critic|critic-round prepare`, the signed quality package materializer, and
+ * `critic-diagnostic-evidence.mjs`), and stays refused outside that one exact shape. `critic-diagnostic-evidence.mjs` (C70 P,
+ * G7) reads its `--guardrail` paths but also RUNS the command after `--` (the suite it captures), so it is admitted only with
+ * that trailing command byte-identical to the project's calibrated verify command, and a gate-strength path only as a
+ * `--guardrail` or `--full-verify` value.
  */
 /**
  * GSSHELL-STAGE-1. Git verbs that cannot write the file, and are therefore not this
@@ -145,6 +153,7 @@ export function gateStrengthShellRefusal(command, root, dependencies = {}) {
   if (isGateStrengthSafeGitCommand(command, root)) return null;
   if (gateStrengthShellReadOnlyScriptExemption(command, root, dependencies)) return null;
   if (prepareDispatchCriticCommandAdmission(command, root, dependencies)) return null;
+  if (criticDiagnosticEvidenceCommandAdmission(command, root, dependencies)) return null;
   if (signedQualityPackageCommandAdmission(command, root, dependencies)) return null;
   // Needles are every entry of GATE_STRENGTH_PATHS (imported above), by basename -- not
   // restated here as a count or a fixed category, because that is what went stale last
@@ -379,6 +388,81 @@ function prepareDispatchCriticCommandAdmission(command, root, dependencies = {})
     if (needles.some((needle) => matchesProtectedBasename(trailingHaystack, needle.replace(/\\/gu, "/").toLowerCase()))) return false;
   }
   return true;
+}
+
+/** The project's calibrated verify command, read the way the Verify producer reads it (`readConsumerVerifyConfiguration().fullCommand`): the `verify` string, not blank, not the not-configured placeholder; null otherwise. */
+function calibratedVerifyCommand(root) {
+  try {
+    const artifact = resolveAuthorityArtifactPath("calibration", { rootDir: root });
+    if (!artifact.exists || !lstatSync(artifact.path).isFile()) return null;
+    const verify = JSON.parse(readFileSync(artifact.path, "utf8"))?.verify;
+    const usable = typeof verify === "string" && verify.trim() && !verify.includes("the verify contract of this project is not configured")
+      && !/verify-evidence-producer\.mjs|consumer-verify\.mjs|consumer-verify-check\.mjs/u.test(verify); // the producer's recursive-command refusal
+    return usable ? verify : null;
+  } catch { return null; }
+}
+
+const DIAGNOSTIC_EVIDENCE_FLAGS = Object.freeze({ single: ["--root", "--spec", "--log", "--out", "--candidate", "--base", "--label", "--full-verify"], repeated: ["--guardrail", "--pending"] });
+// A literal word: no character the shell could expand or treat specially (quote, glob, brace, a leading tilde or `=`, `#`), so the words parsed here are what the script receives.
+const LITERAL_WORD = /^[A-Za-z0-9_@%+:,./^-][A-Za-z0-9_@%+=:,./~^-]*$/u;
+const DIAGNOSTIC_EVIDENCE_PATH = /^specs\/([a-z0-9]+(?:-[a-z0-9]+)*)\/evidence\/[A-Za-z0-9][A-Za-z0-9._-]*$/u;
+// The repository-relative, dot-segment-free spelling `critic-diagnostic-evidence.mjs` itself accepts (`diagnosticPath()`).
+const isPlainRelativePath = (path) => typeof path === "string" && path !== "" && path.length <= 240 && !isAbsolute(path) && !/[\\\x00-\x1f]/u.test(path) && path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+
+/**
+ * C70 P (G7, AC-264): `critic-diagnostic-evidence.mjs` only READS a `--guardrail` path and writes only its `--log` and `--out`
+ * under `specs/<feature>/evidence/`, but it also RUNS the command after `--`, so it is not write-free and cannot join
+ * `GATE_STRENGTH_SHELL_READ_ONLY_SCRIPTS` (GST33). Admit exactly one argv shape bound to this plugin root:
+ * `node <plugin>/scripts/critic-diagnostic-evidence.mjs --root <root> --spec <path> --log <L> --out <O> [--candidate R] [--base R]
+ * [--guardrail P]... [--full-verify P] [--pending ID]... [--label T] -- <command>`, where `--root` is the project root, `L` and `O`
+ * are two different files directly under `specs/<feature>/evidence/` of one feature, every `--guardrail` and `--full-verify`
+ * value is a plain repository-relative path (the ONLY places a gate-strength path may appear), no other word (script and `--root`
+ * included) names a gate-strength file, no shell metacharacter and no expandable character (quote, glob, brace, leading tilde) occurs,
+ * and the command after the first `--` is byte-identical to the calibrated verify command.
+ * The flags are paired exactly as the script pairs them, so what is checked here is what the script receives.
+ */
+function criticDiagnosticEvidenceCommandAdmission(command, root, dependencies = {}) {
+  const platform = dependencies.platform ?? process.platform;
+  const nativeWin32 = platform === "win32";
+  if (typeof command !== "string" || (nativeWin32 ? /[$\x60;&|<>\r\n]/u : /[\\$\x60;&|<>\r\n]/u).test(command)) return false;
+  const words = simpleWords(command, root, nativeWin32 ? { platform: CLAUDE_BASH_SHELL_DIALECT_PLATFORM } : {});
+  if (!words || words.length < 4) return false;
+  if (nativeWin32 && command.includes("\\") && !win32CanonicalWordRendering(command, words)) return false;
+  if (!isNodeInterpreterWord(words[0], { root, platform, trustedNode: dependencies.processExecPath ?? process.execPath })) return false;
+  const scriptArg = words[1];
+  if (typeof scriptArg !== "string" || scriptArg === "" || scriptArg.startsWith("-")) return false;
+  const realpath = dependencies.realpathSyncFn ?? realpathSync;
+  let pluginRoot;
+  try { pluginRoot = realpath(PLUGIN_ROOT); } catch { return false; }
+  const resolvedScript = resolve(root, scriptArg);
+  if (resolvedScript !== resolve(pluginRoot, "scripts", "critic-diagnostic-evidence.mjs") || !isPathWithinRealpathedRoot(resolvedScript, pluginRoot, dependencies)) return false;
+  const args = words.slice(2);
+  const split = args.indexOf("--");
+  if (split < 0 || split % 2 !== 0) return false;
+  const given = new Map(), scanned = [scriptArg];
+  for (let index = 0; index < split; index += 2) {
+    const [flag, value] = [args[index], args[index + 1]];
+    if (!DIAGNOSTIC_EVIDENCE_FLAGS.repeated.includes(flag)) {
+      if (!DIAGNOSTIC_EVIDENCE_FLAGS.single.includes(flag) || given.has(flag)) return false;
+      given.set(flag, value);
+    }
+    if (flag === "--guardrail" || flag === "--full-verify") { if (!isPlainRelativePath(value) || !LITERAL_WORD.test(value)) return false; }
+    else {
+      scanned.push(value);
+      if (flag !== "--root" && !LITERAL_WORD.test(value)) return false;
+    }
+  }
+  if (!["--root", "--spec", "--log", "--out"].every((flag) => given.has(flag)) || resolve(root, given.get("--root")) !== resolve(root)) return false;
+  const [log, out] = [given.get("--log"), given.get("--out")];
+  const [logMatch, outMatch] = [DIAGNOSTIC_EVIDENCE_PATH.exec(log), DIAGNOSTIC_EVIDENCE_PATH.exec(out)];
+  if (!logMatch || !outMatch || logMatch[1] !== outMatch[1] || log === out || !isPlainRelativePath(given.get("--spec"))) return false;
+  const verify = calibratedVerifyCommand(root);
+  const trailing = args.slice(split + 1);
+  if (verify === null || trailing.join(" ") !== verify || !command.endsWith(` -- ${verify}`) || !trailing.every((word) => LITERAL_WORD.test(word))) return false;
+  // The script word, the --root value, every other flag value and the trailing words are scanned; only --guardrail and --full-verify values (the only admitted homes of a gate-strength path) are not.
+  const haystack = [...scanned, ...trailing].join(" ").replace(/\\/gu, "/").toLowerCase();
+  const needles = GATE_STRENGTH_PATHS.map((rule) => gateStrengthShellNeedleFor(rule.path)).filter(isMeaningfulGateStrengthShellNeedle);
+  return !needles.some((needle) => matchesProtectedBasename(haystack, needle.replace(/\\/gu, "/").toLowerCase()));
 }
 
 /**

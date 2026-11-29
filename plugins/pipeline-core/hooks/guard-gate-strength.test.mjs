@@ -938,6 +938,87 @@ try {
     for (const command of refusedCommands) assert.match(shell(root, command).stderr, /GUARD-GATE-STRENGTH-SHELL/u, command);
   });
 
+  // C70 P (AC-264, G7): `critic-diagnostic-evidence.mjs` READS its --guardrail paths but RUNS the command after `--`, so it is never a read-only listing (GST33); one exact argv shape is admitted instead.
+  const DIAG_VERIFY = "node harness/scripts/verify.mjs";
+  const diagScript = resolve(dirname(GUARD), "..", "scripts", "critic-diagnostic-evidence.mjs");
+  const diagRoot = (verify = DIAG_VERIFY) => {
+    const root = governed();
+    if (verify !== null) writeFileSync(join(root, "project", "pipeline.json"), JSON.stringify({ verify }) + "\n");
+    return root;
+  };
+  const diagCommand = (root, { script = diagScript, middle = "", trailing = ` -- ${DIAG_VERIFY}`, rootFlag = `--root ${root} ` } = {}) =>
+    `node ${script} ${rootFlag}--spec specs/f/spec.md --log specs/f/evidence/diag.log --out specs/f/evidence/diag.json${middle}${trailing}`;
+  const diagGuardrails = " --candidate HEAD --base HEAD~1 --guardrail project/guard-config.json --guardrail pipeline.user.yaml --full-verify project/pipeline.yaml --pending full-verify --label targeted-check";
+  const gateRefused = (root, command) => assert.match(shell(root, command).stderr, /GUARD-GATE-STRENGTH-SHELL/u, command);
+
+  check("C70-P-DIAG-ADMIT critic-diagnostic-evidence.mjs naming gate-strength paths only as --guardrail and --full-verify is admitted when the trailing command is the calibrated verify command", () => {
+    const root = diagRoot();
+    assert.doesNotMatch(shell(root, diagCommand(root, { middle: diagGuardrails })).stderr, /GUARD-GATE-STRENGTH-SHELL/u);
+    assert.doesNotMatch(shell(root, diagCommand(root)).stderr, /GUARD-GATE-STRENGTH-SHELL/u);
+  });
+
+  check("C70-P-DIAG-REFUSE-COMMAND a trailing command that is not byte-identical to the calibrated verify command stays refused, and so does an uncalibrated or placeholder project", () => {
+    const root = diagRoot();
+    for (const trailing of [` -- ${DIAG_VERIFY} --quick`, " -- node harness/scripts/other.mjs", " -- touch project/guard-config.json", " -- node  harness/scripts/verify.mjs", " --", ""]) {
+      gateRefused(root, diagCommand(root, { middle: diagGuardrails, trailing }));
+    }
+    for (const verify of [null, "the verify contract of this project is not configured", ""]) {
+      const bare = diagRoot(verify);
+      gateRefused(bare, diagCommand(bare, { middle: diagGuardrails }));
+    }
+  });
+
+  check("C70-P-DIAG-REFUSE-PATHS a gate-strength path as --out, --log or --spec, a malformed --log/--out or --guardrail/--full-verify stays refused", () => {
+    const root = diagRoot();
+    const base = diagCommand(root, { middle: diagGuardrails });
+    const refused = [
+      base.replace("--out specs/f/evidence/diag.json", "--out project/guard-config.json"),
+      base.replace("--out specs/f/evidence/diag.json", "--out specs/f/evidence/pipeline.user.yaml"),
+      base.replace("--log specs/f/evidence/diag.log", "--log project/guard-config.json"),
+      base.replace("--spec specs/f/spec.md", "--spec project/guard-config.json"),
+      base.replace("--spec specs/f/spec.md", "--spec pipeline.user.yaml"),
+      base.replace("--out specs/f/evidence/diag.json", "--out specs/f/evidence/diag.log"),
+      base.replace("--out specs/f/evidence/diag.json", "--out specs/g/evidence/diag.json"),
+      base.replace("--out specs/f/evidence/diag.json", "--out evidence/diag.json"),
+      base.replace("--guardrail pipeline.user.yaml", "--guardrail ../pipeline.user.yaml"),
+      base.replace("--guardrail pipeline.user.yaml", `--guardrail ${join(root, "pipeline.user.yaml")}`),
+      base.replace("--guardrail pipeline.user.yaml", "--guardrail ./pipeline.user.yaml"),
+      base.replace("--full-verify project/pipeline.yaml", "--full-verify project/../project/pipeline.yaml"),
+      base.replace("--candidate HEAD", "--candidate project/guard-config.json"),
+      base.replace("--label targeted-check", "--label pipeline.user.yaml"),
+      base.replace("--label targeted-check", "--label x*"),
+      base.replace("--base HEAD~1", "--base ~root"),
+      // A gate-strength name hidden in a word that only RESOLVES to the expected value: the --root value and the script word.
+      diagCommand(root, { middle: diagGuardrails, rootFlag: `--root ${root}/pipeline.user.yaml/.. ` }),
+      diagCommand(root, { middle: diagGuardrails, script: diagScript.replace("/scripts/critic", "/scripts/pipeline.user.yaml/../critic") }),
+    ];
+    for (const command of refused) gateRefused(root, command);
+  });
+
+  check("C70-P-DIAG-REFUSE-SMUGGLE a command chained behind the admitted shape (; && | redirect, substitution) stays refused", () => {
+    const root = diagRoot();
+    const base = diagCommand(root, { middle: diagGuardrails });
+    for (const suffix of ["; git push", " && git push", " ; git push", " | tee scratch/x", " > project/guard-config.json", " $(touch pipeline.user.yaml)", " `touch pipeline.user.yaml`", "\ntouch pipeline.user.yaml"]) {
+      gateRefused(root, base + suffix);
+    }
+    gateRefused(root, `${base.replace(" -- ", "; git push -- ")}`);
+  });
+
+  check("C70-P-DIAG-REFUSE-SHAPE another --root, no --root, an extra or repeated flag, an unknown flag and a copy of the script elsewhere stay refused", () => {
+    const root = diagRoot();
+    const refused = [
+      diagCommand(root, { middle: diagGuardrails, rootFlag: "--root /elsewhere " }),
+      diagCommand(root, { middle: diagGuardrails, rootFlag: "" }),
+      diagCommand(root, { middle: `${diagGuardrails} --evil x` }),
+      diagCommand(root, { middle: `${diagGuardrails} --spec specs/f/spec.md` }),
+      diagCommand(root, { middle: `${diagGuardrails} --root ${root}` }),
+      diagCommand(root, { middle: `${diagGuardrails} --out specs/f/evidence/other.json` }),
+      diagCommand(root, { middle: diagGuardrails, script: "/tmp/evil/critic-diagnostic-evidence.mjs" }),
+      diagCommand(root, { middle: diagGuardrails, script: "scripts/critic-diagnostic-evidence.mjs" }),
+    ];
+    for (const command of refused) gateRefused(root, command);
+  });
+
   check("GST37 every path-table rule stands down, in both lanes, when no governance marker is present", () => {
     // Mirrors GST17's shape but on the opposite fixture: none of the five governance
     // markers (pipeline.user.yaml, project/pipeline.yaml, .claude/pipeline.yaml,
