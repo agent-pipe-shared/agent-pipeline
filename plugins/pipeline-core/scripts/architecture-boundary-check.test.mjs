@@ -2622,3 +2622,49 @@ report(out);`);
   assert.deepEqual(result.first, { ok: true, known: { path: true, frozen: true }, forged: null, released: true }, "a lock the facade acquired is known to the core's inspector, a copy of it is not, and the facade's release still works");
   assert.deepEqual(result.second, { ok: true, known: { path: true, frozen: true }, released: true }, "a lock the second facade instance acquired is known to the same set: the set exists once");
 });
+
+// C71-E (W12, AC-264): modules that couple through a shared browser global are not "pass": the import rule never sees that edge, so the verdict is `unverified`.
+const sharedGlobalFiles = (writer, reader) => ({ "src/app/ui.js": reader, "src/lib/store.js": writer });
+
+test("C71E-01 two modules coupled through window.familyStore are unverified, naming both files and the property; exit stays 0", () => {
+  const root = fixture({ files: sharedGlobalFiles("window.familyStore = { members: [] };\n", "const n = window.familyStore.members.length;\nexport { n };\n") });
+  const result = checkArchitectureBoundaries({ rootDir: root });
+  assert.equal(result.status, "unverified", JSON.stringify(result));
+  assert.deepEqual(result.violations, []);
+  assert.equal(result.sharedGlobals.length, 1);
+  assert.deepEqual(result.sharedGlobals[0], { root: "window", property: "familyStore", writers: ["src/lib/store.js"], readers: ["src/app/ui.js"] });
+  assert.equal(exitCodeForBoundaryCheck(result), 0);
+  const run = spawnSync(process.execPath, [SCRIPT, "--root", root], { encoding: "utf8" });
+  assert.match(run.stdout, /unverified/u);
+  assert.match(run.stdout, /window\.familyStore/u);
+  assert.match(run.stdout, /src\/lib\/store\.js/u);
+  assert.match(run.stdout, /src\/app\/ui\.js/u);
+});
+
+test("C71E-02 globalThis, self and document expandos count, a comparison is a read, and the reader may be in either module", () => {
+  for (const [rootName, write] of [["globalThis", "globalThis.cfg = 1;\n"], ["self", "self.cfg ||= 1;\n"], ["document", "document.cfg = 1;\n"]]) {
+    const result = checkArchitectureBoundaries({ rootDir: fixture({ files: sharedGlobalFiles(write, `if (${rootName}.cfg === 1) {}\n`) }) });
+    assert.equal(result.status, "unverified", rootName);
+    assert.equal(result.sharedGlobals[0].root, rootName);
+  }
+  const compared = checkArchitectureBoundaries({ rootDir: fixture({ files: sharedGlobalFiles("if (window.cfg == 1) {}\n", "if (window.cfg === 2) {}\n") }) });
+  assert.equal(compared.status, "pass", "two reads and no write are no coupling");
+});
+
+test("C71E-03 a property only one module touches, or a write and read in one module, or a test file, stays a pass", () => {
+  const single = checkArchitectureBoundaries({ rootDir: fixture({ files: sharedGlobalFiles("window.a = 1;\n", "window.b = 2;\n") }) });
+  assert.equal(single.status, "pass");
+  assert.equal(single.sharedGlobals, undefined);
+  const sameModule = checkArchitectureBoundaries({ rootDir: fixture({ files: { "src/app/a.js": "window.x = 1;\n", "src/app/b.js": "const y = window.x;\nexport { y };\n" } }) });
+  assert.equal(sameModule.status, "pass");
+  const lookalike = checkArchitectureBoundaries({ rootDir: fixture({ files: sharedGlobalFiles("this.window.x = 1;\n", "const y = mywindow.x;\nexport { y };\n") }) });
+  assert.equal(lookalike.status, "pass");
+});
+
+test("C71E-04 a real finding stays findings, and the shared global is still listed; import edges are unchanged", () => {
+  const root = fixture({ deps: { app: [] }, files: { "src/app/ui.js": 'import "../lib/store.js";\nconst n = window.familyStore;\nexport { n };\n', "src/lib/store.js": "window.familyStore = 1;\n" } });
+  const result = checkArchitectureBoundaries({ rootDir: root });
+  assert.equal(result.status, "findings");
+  assert.deepEqual(rules(result), [["forbidden-dependency", "src/app/ui.js", "src/lib/store.js"]]);
+  assert.equal(result.sharedGlobals.length, 1);
+});

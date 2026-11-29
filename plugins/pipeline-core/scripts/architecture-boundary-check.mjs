@@ -204,6 +204,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
   const rows = []; // C33-AFA: one { file, module, lines, bytes, test } per source file that was read, for the size and context-cost reports
   const edges = new Map(); // module id -> Set of module ids its source files really import (allowed or not)
   const reaches = []; // C33-AFB: one { file, module, target, targetModule } per relative import of an ALLOWED dependency, for the contract-bypass report; only recorded here, read in `contractBypassReport`
+  const globalAccesses = []; // C71-E: one { file, module, root, property, write } per member access of a shared global object
   const mirrored = new Map(); // stem -> Set of module ids owning a non-test source file of that stem
   for (const file of sources) {
     if (isTestFile(file)) continue;
@@ -241,6 +242,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
     }
     if (owners.length !== 1 || !IMPORT_EXTENSIONS.has(path.extname(file))) continue;
     const caller = owners[0];
+    if (!isTestOrSupportFile(file)) for (const access of extractGlobalAccesses(text)) globalAccesses.push({ file, module: caller.id, ...access });
     const allowed = caller.allowedDependencies ?? [];
     for (const spec of new Set(extractJsImports(text))) {
       if (!spec.startsWith("./") && !spec.startsWith("../")) continue;
@@ -281,7 +283,31 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
     }
   }
   const excludedSources = listed.filter((file) => extensions.has(path.extname(file)) && excluded(file)).length;
-  return { sources, violations: violations.sort(order), usage, edges, reaches, rows, excluded, excludedSources };
+  return { sources, violations: violations.sort(order), usage, edges, reaches, rows, excluded, excludedSources, sharedGlobals: sharedGlobalReport(globalAccesses) };
+}
+
+// C71-E (W12, AC-264): a browser app can couple its modules through a property of a shared global object, which no import shows. Detection is static and bounded: `root.name` of the four
+// roots below, a plain or compound assignment is a write and every other member access a read; no data flow, no bracket access, no aliasing.
+const GLOBAL_ACCESS = /(?<![\w$.])(window|globalThis|self|document)\s*\.\s*([A-Za-z_$][\w$]*)(\s*(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?![=>]))?/gu;
+export function extractGlobalAccesses(text) {
+  const clean = text.replace(/\/\*[\s\S]*?\*\//gu, " ").replace(/^\s*\/\/.*$/gmu, "");
+  return [...clean.matchAll(GLOBAL_ACCESS)].map((match) => ({ root: match[1], property: match[2], write: match[3] !== undefined }));
+}
+/** The properties one module's file writes and a file of another module reads, sorted; a property only one module touches is not listed. */
+function sharedGlobalReport(accesses) {
+  const byKey = new Map();
+  for (const { file, module, root, property, write } of accesses) {
+    const row = byKey.get(`${root}.${property}`) ?? { root, property, writers: new Map(), readers: new Map() };
+    (write ? row.writers : row.readers).set(file, module);
+    byKey.set(`${root}.${property}`, row);
+  }
+  const shared = [];
+  for (const row of byKey.values()) {
+    const coupled = [...row.writers].some(([, writer]) => [...row.readers].some(([, reader]) => reader !== writer));
+    if (!coupled) continue;
+    shared.push({ root: row.root, property: row.property, writers: [...row.writers.keys()].sort(), readers: [...row.readers.keys()].sort() });
+  }
+  return shared.sort((a, b) => `${a.root}.${a.property}`.localeCompare(`${b.root}.${b.property}`));
 }
 
 const MARKUP_EXTENSIONS = new Set([".html", ".htm"]);
@@ -694,7 +720,7 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
   const readFile = deps.readFile ?? ((abs) => readFileSync(abs, "utf8"));
   const keepUnowned = new Set(policy.exceptions.filter((entry) => entry.rule === "unowned-path").map((entry) => entry.path));
   const extensions = new Set(sourceExtensions);
-  const { sources, violations: observed, usage, edges, reaches, rows, excluded, excludedSources } = observe(root, bundle.modules, policy, listed, readFile, extensions, keepUnowned);
+  const { sources, violations: observed, usage, edges, reaches, rows, excluded, excludedSources, sharedGlobals } = observe(root, bundle.modules, policy, listed, readFile, extensions, keepUnowned);
 
   const accepted = new Map(policy.exceptions.map((entry) => [exceptionKey(entry.rule, entry.path, entry.target ?? null), entry]));
   const used = new Set();
@@ -730,10 +756,12 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
   const staleExceptions = policy.exceptions
     .filter((entry) => !used.has(exceptionKey(entry.rule, entry.path, entry.target ?? null)))
     .map((entry) => ({ rule: entry.rule, path: entry.path, ...(entry.target ? { target: entry.target } : {}) }));
-  const status = violations.length ? "findings" : "pass";
+  // C71-E (W12): modules coupled through a shared global are a coupling this check cannot see: never a pass, and never a failure either (exit 0). A real finding keeps the status `findings`.
+  const status = violations.length ? "findings" : sharedGlobals.length ? "unverified" : "pass";
   return {
     ...base,
     status,
+    ...(sharedGlobals.length ? { sharedGlobals } : {}),
     // CGF-08/CGF-23: this check blocks, over the tracked tree at one candidate. A candidate it cannot read leaves the verdict unobserved,
     // never "current". measureArchitecture adds the open report-only classes (the size budgets) beside it.
     verdict: boundaryVerdictLabel(root, status, deps),
@@ -841,8 +869,13 @@ export function proposeBoundaryPolicy(result, { lineBound = DEFAULT_LINE_BOUND, 
   };
 }
 
+/** C71-E: one line per property two modules share through a global object; the status is `unverified` (exit 0) when that is all there is. */
+function sharedGlobalLines(result, indent) {
+  return (result.sharedGlobals ?? []).map((row) => `${indent}unverified coupling: ${row.root}.${row.property} is written in ${row.writers.join(", ")} and read in ${row.readers.join(", ")}; no import shows it, so this check cannot verify the boundary`);
+}
+
 export function exitCodeForBoundaryCheck(result) {
-  if (result.status === "pass" || result.status === "not-applicable") return 0;
+  if (result.status === "pass" || result.status === "not-applicable" || result.status === "unverified") return 0;
   if (result.status === "unavailable" || result.status === "design-unavailable") return 2;
   return 1;
 }
@@ -865,6 +898,7 @@ export function runConsumerVerifyCheck(check) {
   for (const line of findingLines(violations, { indent: "", bullet: "", moreHint: "the full list is the JSON line above" })) console.error(line);
   for (const line of contextSummaryLines(result.measurement?.context, "")) console.error(line);
   for (const line of result.errors ?? []) console.error(line);
+  for (const line of sharedGlobalLines(result, "")) console.error(line);
   if (result.reason && result.status !== "not-applicable") console.error(result.reason);
   const code = exitCodeForBoundaryCheck(result);
   if (code !== 0) {
@@ -937,6 +971,7 @@ function runCli(argv) {
     if (result.violations.length > 0) process.stdout.write(`  by rule: ${ruleTally(result.violations)}\n`);
     for (const line of result.errors ?? []) process.stdout.write(`  - ${line}\n`);
     if (result.reason) process.stdout.write(`  - ${result.reason}\n`);
+    for (const line of sharedGlobalLines(result, "  ")) process.stdout.write(`${line}\n`);
     const text = [
       ...findingLines(result.violations, { indent: "  ", bullet: "- ", moreHint: "the full list is in --json" }),
       ...distributionLines(result.sizeDistribution, "  "),
