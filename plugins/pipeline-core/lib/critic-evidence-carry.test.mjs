@@ -15,6 +15,7 @@ import { postReviewCarryAddendumFinding } from "./critic-dispatch-carry-read.mjs
 import { CONSUMER_VERIFY_ADAPTER, CONSUMER_VERIFY_ADAPTER_PATH } from "./consumer-verify.mjs";
 import { DISPATCH_RECORD_SCHEMA } from "./dispatch-record.mjs";
 import { isRecordOnlyPath } from "./record-only-paths.mjs";
+import { securityFindingId } from "./security-triage-receipt.mjs";
 
 function repo(t) {
   const root = mkdtempSync(join(tmpdir(), "critic-evidence-carry-"));
@@ -552,4 +553,101 @@ test("C67C-S3: a close-attempt commit of dispatch records and pipeline state car
   chmodSync(join(modeRepo.root, "project/consumer-verify.mjs"), 0o755);
   const executable = modeRepo.commit("executable adapter");
   assert.equal(decide(modeRepo, modeReviewed, executable).carried, false, "an executable adapter is content");
+});
+
+// C71 H2 (W4; AC-264, PRD and Spec unchanged; ADR-0093 addendum 2026-11-29): the triage receipts are written between the review and the acceptance, so receipt rows added for findings of the
+// scan evidence are carry-neutral; any other change of that file, and a row that names no finding that needs a receipt, is content.
+const RECEIPTS = "project/security-triage-receipts.json";
+const MEDIUM = { tool: "semgrep", severity: "medium", rule: "pipeline-default-sql-string-build", path: "src/db.js", line: 7, msg: "m" };
+const HIGH_TRIVY = { tool: "trivy", severity: "high", rule: "CVE-2026-0001", path: "package-lock.json", line: null, msg: "m" };
+const SECRET = { tool: "gitleaks", severity: "high", rule: "generic-api-key", path: "src/key.js", line: 2, msg: "m" };
+const LOW = { tool: "semgrep", severity: "low", rule: "pipeline-default-low", path: "src/low.js", line: 1, msg: "m" };
+const rowOf = (finding, extra = {}) => ({ findingId: securityFindingId(finding), decision: "accepted-with-reason", reason: "bound parameters", recordedAt: "2026-11-29T00:00:00.000Z", ...extra });
+const receiptsText = (rows, extra = {}) => `${JSON.stringify({ schema: "pipeline.security-triage-receipts.v1", receipts: rows, ...extra }, null, 2)}\n`;
+const scanEvidence = (findings) => `${JSON.stringify({ schema: "pipeline.security-evidence.v1", findings, scanners: [] })}\n`;
+const FINDINGS = [MEDIUM, HIGH_TRIVY, SECRET, LOW];
+
+test("C71 H2 CEC-H2-1 receipt rows added between the review and the acceptance are carried, over several triage commits, with the evidence tracked at the reviewed commit", (t) => {
+  const r = repo(t);
+  r.write("src/db.js", "1\n"); r.write("evidence/security-latest.json", scanEvidence(FINDINGS));
+  const reviewed = r.commit("reviewed code and scan evidence");
+  r.write(RECEIPTS, receiptsText([rowOf(MEDIUM)]));
+  const first = r.commit("triage: first receipt");
+  r.write(RECEIPTS, receiptsText([rowOf(MEDIUM), rowOf(HIGH_TRIVY, { decision: "fixed" })]));
+  const second = r.commit("triage: second receipt");
+  const decision = decide(r, reviewed, second);
+  assert.equal(decision.carried, true, JSON.stringify(decision));
+  assert.deepEqual(decision.passedOverCommits, [first, second]); assert.deepEqual(decision.changedPaths, [RECEIPTS]);
+  assert.equal(administrationDocumentationOnlyCommit(r.root, first), true, "the per-commit test agrees");
+  assert.equal(decide(r, first, second).carried, true, "a later review of the first triage carries the second one the same way");
+});
+
+test("C71 H2 CEC-H2-2 the evidence is usually an untracked output: the work-tree evidence names the findings when the reviewed commit holds none", (t) => {
+  const r = repo(t);
+  r.write("src/db.js", "1\n"); r.write(".git/info/exclude", "/evidence/\n");
+  const reviewed = r.commit("reviewed code");
+  r.write("evidence/security-latest.json", scanEvidence(FINDINGS));
+  r.write(RECEIPTS, receiptsText([rowOf(MEDIUM)]));
+  const decision = decide(r, reviewed, r.commit("triage"));
+  assert.equal(decision.carried, true, JSON.stringify(decision));
+  const bare = repo(t); // no evidence anywhere: a row names no finding
+  bare.write("src/db.js", "1\n"); const bareReviewed = bare.commit("reviewed code");
+  bare.write(RECEIPTS, receiptsText([rowOf(MEDIUM)]));
+  const refused = decide(bare, bareReviewed, bare.commit("triage"));
+  assert.deepEqual([refused.carried, refused.code, refused.offendingPaths], [false, "CEC-CONTENT-CHANGED", [RECEIPTS]]);
+});
+
+test("C71 H2 CEC-H2-3 every other shape of the receipt file stays content (CEC-CONTENT-CHANGED, offending path the receipt file): unknown finding, gitleaks, low severity, removed or rewritten row, bad row, bad shape, mode, deletion", (t) => {
+  const base = [rowOf(MEDIUM)];
+  const miss = (name, mutate, { prior = base } = {}) => {
+    const m = repo(t);
+    m.write("src/db.js", "1\n"); m.write("evidence/security-latest.json", scanEvidence(FINDINGS)); if (prior !== null) m.write(RECEIPTS, receiptsText(prior));
+    const reviewed = m.commit("reviewed");
+    mutate(m);
+    const decision = decide(m, reviewed, m.commit("change"));
+    assert.deepEqual([name, decision.carried, decision.code, decision.offendingPaths], [name, false, "CEC-CONTENT-CHANGED", [RECEIPTS]]);
+  };
+  const add = (...rows) => (m) => m.write(RECEIPTS, receiptsText([...base, ...rows]));
+  miss("a row for a finding of no evidence", add({ ...rowOf(MEDIUM), findingId: `sf-${"1".repeat(16)}` }));
+  miss("a row for a gitleaks finding", add(rowOf(SECRET)));
+  miss("a row for a low finding", add(rowOf(LOW)));
+  miss("a malformed finding id", add({ ...rowOf(HIGH_TRIVY), findingId: "not-an-id" }));
+  miss("an unknown decision", add(rowOf(HIGH_TRIVY, { decision: "waived" })));
+  miss("an empty reason", add(rowOf(HIGH_TRIVY, { reason: "  " })));
+  miss("an oversized reason", add(rowOf(HIGH_TRIVY, { reason: "x".repeat(2001) })));
+  miss("an earlier row is removed", (m) => m.write(RECEIPTS, receiptsText([rowOf(HIGH_TRIVY)])));
+  miss("an earlier row is rewritten", (m) => m.write(RECEIPTS, receiptsText([rowOf(MEDIUM, { reason: "changed afterwards" }), rowOf(HIGH_TRIVY)])));
+  miss("no row is added (the same rows, other formatting)", (m) => m.write(RECEIPTS, `${JSON.stringify({ schema: "pipeline.security-triage-receipts.v1", receipts: base })}\n`));
+  miss("another top-level key", (m) => m.write(RECEIPTS, receiptsText([...base, rowOf(HIGH_TRIVY)], { note: "x" })));
+  miss("another schema", (m) => m.write(RECEIPTS, receiptsText([...base, rowOf(HIGH_TRIVY)]).replace("receipts.v1", "receipts.v2")));
+  miss("not JSON", (m) => m.write(RECEIPTS, "receipts\n"));
+  miss("the file becomes executable", (m) => { m.write(RECEIPTS, receiptsText([...base, rowOf(HIGH_TRIVY)])); chmodSync(join(m.root, RECEIPTS), 0o755); });
+  miss("the file is deleted", (m) => m.git(["rm", "--quiet", RECEIPTS]));
+  miss("an existing file is replaced by a non-appending one", (m) => m.write(RECEIPTS, receiptsText([rowOf(HIGH_TRIVY), ...base])));
+  const ride = repo(t);
+  ride.write("src/db.js", "1\n"); ride.write("evidence/security-latest.json", scanEvidence(FINDINGS));
+  const reviewed = ride.commit("reviewed");
+  ride.write(RECEIPTS, receiptsText([rowOf(MEDIUM)])); ride.write("src/db.js", "2\n");
+  const rider = decide(ride, reviewed, ride.commit("triage with a source change"));
+  assert.deepEqual([rider.carried, rider.offendingPaths], [false, ["src/db.js"]], "a source change riding along is the only offending path");
+});
+
+test("C71 H2 CEC-H2-4 the findings that may carry a receipt are exactly the receipt module's: every required scanner and severity is admitted, nothing else", async (t) => {
+  // The carry inlines the receipt module's rules (kernel closure); the constants it inlines are pinned to the module here.
+  const module = await import("./security-triage-receipt.mjs");
+  assert.equal(module.SECURITY_TRIAGE_RECEIPTS_PATH, RECEIPTS); assert.equal(module.SECURITY_TRIAGE_RECEIPT_SCHEMA, "pipeline.security-triage-receipts.v1");
+  assert.deepEqual([...module.TRIAGE_REQUIRED_TOOLS], ["semgrep", "trivy", "osv-scanner"]); assert.deepEqual([...module.TRIAGE_REQUIRED_SEVERITIES], ["medium", "high", "critical"]);
+  assert.deepEqual([...module.TRIAGE_DECISIONS], ["accepted-with-reason", "fixed"]);
+  const r = repo(t);
+  const all = [];
+  for (const tool of ["semgrep", "trivy", "osv-scanner"]) for (const severity of ["medium", "high", "critical"]) all.push({ tool, severity, rule: `r-${tool}-${severity}`, path: "src/a.js", line: 1, msg: "m" });
+  r.write("src/a.js", "1\n"); r.write("evidence/security-latest.json", scanEvidence([...all, { ...MEDIUM, tool: "license-check" }]));
+  const reviewed = r.commit("reviewed");
+  r.write(RECEIPTS, receiptsText(all.map((finding) => rowOf(finding))));
+  assert.equal(decide(r, reviewed, r.commit("all")).carried, true);
+  const other = repo(t);
+  other.write("src/a.js", "1\n"); other.write("evidence/security-latest.json", scanEvidence([{ ...MEDIUM, tool: "license-check" }]));
+  const otherReviewed = other.commit("reviewed");
+  other.write(RECEIPTS, receiptsText([rowOf({ ...MEDIUM, tool: "license-check" })]));
+  assert.equal(decide(other, otherReviewed, other.commit("license")).carried, false, "the license check is not triaged");
 });

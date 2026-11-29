@@ -462,13 +462,15 @@ test("C71 H TH-8 the Critic carry accepts an accepted candidate whose receipts w
   assert.equal(decision.carried, true, JSON.stringify(decision));
 });
 
-// The W4 shape itself: the triage commit lies BETWEEN the reviewed commit and the acceptance (triage before the freeze). Today the carry names the receipt file as a content change.
-// Admitting that path (as the close's own record) needs lib/critic-evidence-carry.mjs or lib/administration-documentation-paths.mjs, outside this slice: kept as a todo case, never weakened.
-test("C71 H TH-9 the Critic carry accepts a triage commit between the reviewed commit and the acceptance", { todo: "needs project/security-triage-receipts.json admitted in lib/critic-evidence-carry.mjs (outside the C71 H write scope)" }, async () => {
+// The W4 shape itself: the triage commit lies BETWEEN the reviewed commit and the acceptance (triage before the freeze). C71 H2 admits that path in lib/critic-evidence-carry.mjs when the added rows
+// name findings of the scan evidence, so the case is a normal one now. Its fixture gained the scan evidence the rule reads (the receipt must name a finding of it: the old fixture's id named none).
+test("C71 H TH-9 the Critic carry accepts a triage commit between the reviewed commit and the acceptance", async () => {
   const { decideCriticEvidenceCarry } = await import("./critic-evidence-carry.mjs");
+  const { securityFindingId } = await import("./security-triage-receipt.mjs");
   const repo = await receiptRepo();
-  const reviewed = repo.commit("code", { "src/a.js": "export const a = 1;\n" });
-  const accepted = repo.commit("triage before the acceptance", { "project/security-triage-receipts.json": receiptsBody });
+  const finding = { tool: "semgrep", severity: "medium", rule: "pipeline-default-sql-string-build", path: "src/db.js", line: 7, msg: "m" };
+  const reviewed = repo.commit("code", { "src/a.js": "export const a = 1;\n", "evidence/security-latest.json": `${JSON.stringify({ schema: "pipeline.security-evidence.v1", findings: [finding], scanners: [] })}\n` });
+  const accepted = repo.commit("triage before the acceptance", { "project/security-triage-receipts.json": receiptsBody.replace(`sf-${"1".repeat(16)}`, securityFindingId(finding)) });
   const decision = decideCriticEvidenceCarry({ repoRoot: repo.dir, reviewedCommit: reviewed, candidateCommit: accepted });
   assert.equal(decision.carried, true, JSON.stringify(decision));
 });

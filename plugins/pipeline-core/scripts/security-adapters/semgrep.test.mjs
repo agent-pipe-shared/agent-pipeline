@@ -399,7 +399,8 @@ test("C68 D6 a WARNING DOM-injection-sink result is a medium finding of the ship
   const result = await runFixture({ version: "1.172.0", results: [dom, other], errors: [], paths: { scanned: [] } });
   assert.equal(result.status, "FINDINGS");
   assert.deepEqual(result.findings.map((finding) => [finding.rule, finding.severity]), [["pipeline-default-dom-injection-sink", "medium"], ["pipeline-default-some-other-rule", "medium"]]);
-  assert.deepEqual(triageRequiredFindings(result.findings).map((finding) => finding.rule), ["pipeline-default-dom-injection-sink"]);
-  assert.deepEqual(triageRequiredFindings([{ ...result.findings[0], severity: "high" }, { ...result.findings[0], tool: "gitleaks" }]), [], "only a medium semgrep finding needs the receipt");
+  // C71 H2 (ADR-0093 addendum 2026-11-29, Decision 1): every Semgrep finding at medium or above needs a receipt, not only the DOM-sink rule; a gitleaks finding still never does.
+  assert.deepEqual(triageRequiredFindings(result.findings).map((finding) => finding.rule), ["pipeline-default-dom-injection-sink", "pipeline-default-some-other-rule"]);
+  assert.deepEqual(triageRequiredFindings([{ ...result.findings[0], severity: "high" }, { ...result.findings[0], tool: "gitleaks" }]).map((finding) => [finding.tool, finding.severity]), [["semgrep", "high"]], "a high semgrep finding needs a receipt, a gitleaks finding does not");
   assert.deepEqual(resolveBlockOn(null), ["critical", "high"], "the block threshold does not change");
 });

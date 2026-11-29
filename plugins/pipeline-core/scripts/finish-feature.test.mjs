@@ -3079,6 +3079,81 @@ test("C68 D6: the close reports an untriaged medium DOM-sink finding as an open 
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+// C71 H2 (W3/W4 rest of C71 H; ADR-0093 addendum 2026-11-29; AC-264, PRD and Spec unchanged): the close stops BEFORE the product acceptance while a finding at medium or above has no triage receipt, and the
+// acceptance card lists the receipts. The candidate Verify writes the scan evidence into the work tree (an own output, uncommitted); the wrapped runner does the same after a green Verify.
+const H2_FINDING = { tool: "semgrep", severity: "medium", rule: "pipeline-default-sql-string-build", path: "src/db.js", line: 7, msg: "string-built query" };
+const withScanEvidence = (f, findings) => (executable, argv) => {
+  const result = f.runner(executable, argv);
+  if (argv[0].split("/").at(-1) === "verify-evidence-producer.mjs" && result.status === 0) { mkdirSync(join(f.root, "evidence"), { recursive: true }); writeFileSync(join(f.root, "evidence/security-latest.json"), `${JSON.stringify({ schema: "pipeline.security-evidence.v1", findings, scanners: [] })}\n`); }
+  return result;
+};
+const commitReceipt = async (f, finding, extra = {}) => {
+  const { securityFindingId, SECURITY_TRIAGE_RECEIPTS_PATH, SECURITY_TRIAGE_RECEIPT_SCHEMA } = await import("../lib/security-triage-receipt.mjs");
+  mkdirSync(join(f.root, "project"), { recursive: true });
+  writeFileSync(join(f.root, SECURITY_TRIAGE_RECEIPTS_PATH), `${JSON.stringify({ schema: SECURITY_TRIAGE_RECEIPT_SCHEMA, receipts: [{ findingId: securityFindingId(finding), decision: "accepted-with-reason", reason: "the query binds its parameters", recordedAt: "2026-11-29T00:00:00.000Z", ...extra }] })}\n`);
+  f.git("add", "--", SECURITY_TRIAGE_RECEIPTS_PATH); f.git("commit", "-q", "-m", "chore(security): record the triage receipt");
+  return securityFindingId(finding);
+};
+
+test("C71 H2 TH2-1 chat mode: a medium finding without a receipt stops the close before the acceptance question, with the open count and the recording command; nothing is recorded", () => {
+  const f = oneShotFixture({ acceptance: false });
+  try {
+    const stopped = oneShotClose(f.input, { runCommand: withScanEvidence(f, [H2_FINDING]) });
+    assert.deepEqual({ status: stopped.status, stage: stopped.stage, code: stopped.stop.code }, { status: "stopped", stage: "security-triage", code: "ONESHOT-SECURITY-TRIAGE-PENDING" }, JSON.stringify(stopped).slice(0, 500));
+    assert.match(stopped.stop.reason, /PASS-PENDING-TRIAGE: 1 finding/u);
+    assert.match(stopped.stop.repair, /Untriaged medium security finding sf-[0-9a-f]{16} \(semgrep pipeline-default-sql-string-build at src\/db\.js:7\)/u);
+    assert.match(stopped.stop.repair, /--record-triage sf-[0-9a-f]{16} --decision accepted-with-reason/u);
+    assert.match(stopped.stop.repair, /project\/security-triage-receipts\.json/u);
+    assert.doesNotMatch(JSON.stringify(stopped), /counts as the human acceptance/u, "the acceptance question is not offered");
+    assert.equal(existsSync(join(f.root, ACCEPTANCE_FILE)), false, "no acceptance was recorded");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C71 H2 TH2-2 signature mode: the same stop comes before the signature request; no request is written and no card is offered", () => {
+  const f = signatureFixture();
+  try {
+    const stopped = oneShotClose(f.input, { runCommand: withScanEvidence(f, [H2_FINDING, { ...H2_FINDING, tool: "gitleaks", rule: "generic-api-key", path: "src/key.js" }]) });
+    assert.deepEqual({ stage: stopped.stage, code: stopped.stop.code }, { stage: "security-triage", code: "ONESHOT-SECURITY-TRIAGE-PENDING" }, JSON.stringify(stopped).slice(0, 500));
+    assert.match(stopped.stop.reason, /PASS-PENDING-TRIAGE: 1 finding /u, "the gitleaks finding is never a triage item");
+    assert.equal(stopped.signaturePurpose, undefined); assert.equal(stopped.awaitSignature, undefined);
+    assert.equal(requestPathOf(stopped.stop), undefined); nothingRecorded(f);
+    assert.equal(existsSync(join(f.root, "scratch")), false, "no signature request file was written");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C71 H2 TH2-3 signature mode: with the receipt committed the close reaches the signature stop and the card lists the receipt (id, rule, path, decision, reason); a gitleaks or low finding alone never stops it", async () => {
+  const f = signatureFixture();
+  try {
+    const id = await commitReceipt(f, H2_FINDING);
+    const asked = oneShotClose(f.input, { runCommand: withScanEvidence(f, [H2_FINDING]) });
+    assert.deepEqual({ stage: asked.stage, code: asked.stop.code }, { stage: "acceptance", code: "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED" }, JSON.stringify(asked).slice(0, 500));
+    assert.match(asked.signaturePurpose.text, new RegExp(`The triage receipts of this candidate \\(1; finding, rule, path, decision, reason\\): ${id} pipeline-default-sql-string-build src/db\\.js accepted-with-reason: "the query binds its parameters"`, "u"));
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+  const other = signatureFixture();
+  try {
+    const asked = oneShotClose(other.input, { runCommand: withScanEvidence(other, [{ ...H2_FINDING, tool: "gitleaks", severity: "high" }, { ...H2_FINDING, severity: "low" }]) });
+    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 300));
+    assert.doesNotMatch(asked.signaturePurpose.text, /triage receipts/u, "no receipt, no sentence");
+  } finally { rmSync(other.root, { recursive: true, force: true }); }
+});
+
+test("C71 H2 TH2-4 a plain rerun does not pass the stop: the Verify is reused (it does not run again), the scan evidence survives the rollback of the asking call's outputs, and a rerun with the human's yes records nothing", () => {
+  for (const [mode, make] of [["chat", () => oneShotFixture({ acceptance: false })], ["signature", () => signatureFixture()]]) {
+    const f = make();
+    try {
+      const deps = { runCommand: withScanEvidence(f, [H2_FINDING]), readCriticVerifyLifecycleFn: receiptReader(f) }; // the injected receipt reader is what lets a rerun reuse the Verify (C66 WP-9)
+      const first = oneShotClose(f.input, deps);
+      assert.equal(first.stop.code, "ONESHOT-SECURITY-TRIAGE-PENDING", `${mode}: ${JSON.stringify(first).slice(0, 300)}`);
+      for (const extra of [{}, { humanAcceptance: "yes, I accept" }]) {
+        const again = oneShotClose({ ...f.input, ...extra }, deps);
+        assert.equal(again.stop?.code, "ONESHOT-SECURITY-TRIAGE-PENDING", `${mode} ${JSON.stringify(extra)}: ${JSON.stringify(again).slice(0, 300)}`);
+        assert.equal(verifyRuns(f), 1, `${mode}: the candidate Verify ran once; the reruns reused it, so only the kept evidence can keep the stop`);
+      }
+      assert.equal(existsSync(join(f.root, ACCEPTANCE_FILE)), false, `${mode}: no acceptance was recorded`);
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  }
+});
+
 test("C66-CM F17: a local-only close with no remote says no-remote-yet and what to do next; a remote or another mode leaves it out", () => {
   const f = closedLocalFixture();
   try {

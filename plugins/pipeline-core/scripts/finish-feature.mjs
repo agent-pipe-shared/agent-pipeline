@@ -21,7 +21,8 @@ import { CLOSE_COMMIT_SPLIT_SCHEMA, describeCommitSplit, featureRangeCommitSplit
 import { minorsFromOpenChecks, minorsFromVerdictFindings, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
 import { closeSecurityScope, closeSecurityCoverage, describeCloseSecurityScope, closeFollowUpSentence } from "../lib/security-close-status.mjs";
 import { projectEvidenceIgnoreFinding } from "../lib/project-onboarding-v3-c34-1.mjs";
-import { securityTriageOpenItems } from "../lib/security-completeness-gate.mjs";
+import { securityTriageOpenItems, securityTriageVerdict } from "../lib/security-completeness-gate.mjs";
+import { triageReceiptRows } from "../lib/security-triage-receipt.mjs";
 import { declaredRepositoryMode } from "./repository-freshness.mjs";
 import { exportCriticRoundFromJournal } from "./session-critic-finalizer.mjs";
 import { FOLLOWUP_EVIDENCE } from "../lib/critical-action-authorization.mjs";
@@ -554,7 +555,8 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
         stages.push("discard-own-leftovers");
         heldOutputs = holdOutputs(root, keptOutputs);
         // C71 A (W5): the Verify security record of the asking call belongs to the Verify the rerun may reuse; held here and put back only when the reuse is decided below.
-        heldSecurity = holdOutputs(root, dirtyOutputs.filter(({ tracked, path }) => !tracked && SECURITY_RECORD_FILES.includes(path)).map(({ path }) => path));
+        // C71 H2: the scan evidence the triage stop reads (evidence/security-latest.json) is held the same way, so a rerun that reuses the Verify still finds the findings and stops again instead of passing the stop.
+        heldSecurity = holdOutputs(root, dirtyOutputs.filter(({ tracked, path }) => !tracked && (SECURITY_RECORD_FILES.includes(path) || path === "evidence/security-latest.json")).map(({ path }) => path));
         for (const { tracked, path } of dirtyOutputs.filter(({ path }) => ownOutputs.has(path) || keptOutputs.includes(path))) {
           if (tracked) runner("git", ["checkout", "--", path]); else rmSync(resolve(root, path), { force: true });
         }
@@ -689,6 +691,11 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
       try { coreVersion = String(JSON.parse(readFileSync(PLUGIN_MANIFEST, "utf8")).version).split(/[+-]/u)[0]; } catch { /* the request is refused by the coordinator with its typed code */ }
       // C30G-E1 (PO decision 2026-11-17): the question is asked here, after the candidate Verify passed and its evidence and the package moves are written, so the human sees the Verify result before accepting and a red or dirty
       // Verify never reaches the human. This stop is AFTER writes and says so: the rerun with the answer discards those uncommitted outputs (discard-own-leftovers) and keeps this Verify while the candidate, the Critic packet and the private receipt are unchanged (C66 WP-9).
+      // C71 H2 (W3/W4; ADR-0093 addendum 2026-11-29): the triage rule's stop, BEFORE any acceptance is offered (the question, the signature request): a finding at medium or above without a receipt is open, and the receipts are part of the candidate the acceptance binds.
+      // Read from the scan evidence the candidate Verify wrote; an unreadable verdict never stops the close (the scan itself still blocks). The receipt commit moves the candidate, the rerun verifies and asks for the new one.
+      let triage = null; try { const verdict = securityTriageVerdict({ projectDir: root }); if (verdict.verdict === "PASS-PENDING-TRIAGE") triage = verdict; } catch { triage = null; }
+      if (triage !== null) return stopResult("security-triage", "ONESHOT-SECURITY-TRIAGE-PENDING", triage.message.split("\n")[0],
+        `nothing is signed or recorded, and no acceptance is offered before this. Record a receipt for each open finding (it never unblocks a blocking finding), commit only project/security-triage-receipts.json, and leave everything else uncommitted:\n${triage.items.join("\n")}\nthen rerun the identical command: ${rerun(again)}${named}; the rerun verifies the new candidate again and then asks for the acceptance, whose card lists the receipts.`, { securityTriageOpen: triage.items });
       if (accepted === null && signatureMode) {
         // C33-ACC-S3: the signature stop, written like the question after the Verify (its repair says the same about the uncommitted outputs). Every refusal of a proof prints the same two commands again.
         if (signaturePending === null) return stopResult("acceptance", "ONESHOT-HEAD-UNREADABLE", "The candidate tree (HEAD^{tree}) could not be read, so the signature request cannot be bound to it.", `diagnose the repository read-only with \`git rev-parse --verify HEAD^{tree}\` and \`git fsck --no-dangling\`, repair what they name, then rerun the identical command: ${rerun(again)}${named}`);
@@ -697,7 +704,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
         const noteArg = startedNote === null ? "" : ` --started-note ${JSON.stringify(startedNote)}`;
         const mergedStop = signaturePending.merged;
         const poCommand = poSignBlock(mergedStop ? "PO tests, accepts and signs" : "PO signs the feature acceptance", root, requestPath);
-        const acceptancePurpose = signatureHandoverPurpose({ kind: mergedStop ? "feature-acceptance-push" : "feature-acceptance", language: mergedStop ? signaturePending.language : state.continuity?.runtime?.humanFacingLanguage, criticDisposition });
+        const acceptancePurpose = signatureHandoverPurpose({ kind: mergedStop ? "feature-acceptance-push" : "feature-acceptance", language: mergedStop ? signaturePending.language : state.continuity?.runtime?.humanFacingLanguage, criticDisposition, triageReceipts: triageReceiptRows(root) });
         const awaitSignature = closeSignatureWait(root, proofPath, poCommand);
         const lead = refused ?? (humanAcceptance === null ? "" : "The answer given with --human-acceptance was not recorded: in signature mode no sentence is an acceptance, only the PO's signature is. ");
         if (mergedStop) { // C70 Z: ONE signature, a product acceptance first; the test list is shown to the PO before the wait (the guard requires it on every runner)
