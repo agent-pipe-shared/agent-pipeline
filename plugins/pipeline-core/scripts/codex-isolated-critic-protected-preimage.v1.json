@@ -4,11 +4,11 @@
   "files": [
     {
       "path": "harness/review-protocol.md",
-      "rawSha256": "0f6973933a669b6bd4211b887ef2892da36b50d4d09c208253a8c7dd802f7ec4"
+      "rawSha256": "18abed6400a318af14e68ad5b6a9298364ea4eac9825ae7b844c453cee8100d5"
     },
     {
       "path": "plugins/pipeline-core/agents/critic.md",
-      "rawSha256": "b1ba2b73fc373dbcd3df2fbf13e479c8ba1f968b6095d9603de48a5c482c3bef"
+      "rawSha256": "63f90fc08bab977386f161c40202707e0c65b905180c2fa478371d130cc4c8e4"
     },
     {
       "path": "plugins/pipeline-core/scripts/codex-critic-dispatch.schema.json",
@@ -32,15 +32,15 @@
     },
     {
       "path": "plugins/pipeline-core/skills/critic-review/SKILL.md",
-      "rawSha256": "a0d8ecf63d232f00b2ee76b46c1b6c8370fdff9ad9171832d1ec577263027e6b"
+      "rawSha256": "e71f6b182c08fc94fe518d2ce1418779bf3c043ef01c202f31537d329108f941"
     },
     {
       "path": "roles/critic.md",
-      "rawSha256": "859d0ce62fbb4027dcca323490a678604b6ff569620adeb7460152f964186e51"
+      "rawSha256": "a08aebb93d45202dcb772dccb8c6768237d4691ee024309f4a46fa43fc80bcf6"
     },
     {
       "path": "templates/prompts/critic-review.md",
-      "rawSha256": "fc60438cebdc7ab08d8c96f9d2b415efb4004428c85899e7d105cf85ba2d2de5"
+      "rawSha256": "fbf4b583ab361e6c717cd83f85ce2cf8875237abb98bd4e3f8148350f8988d07"
     }
   ]
 }

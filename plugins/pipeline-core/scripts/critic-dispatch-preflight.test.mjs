@@ -915,9 +915,12 @@ test("actual direct CLI preserves complete packet-ready and representative rejec
   const unknownFlag = directCli(fx, ["--unknown"]);
   assert.equal(unknownFlag.status, 1);
   assert.equal(unknownFlag.stdout, "");
-  const { reason: unknownReason, ...unknownBody } = JSON.parse(unknownFlag.stderr);
+  // C71-P restatement, criterion kept (same schema/status/code): the refusal also carries `usage`, the usage line of the called form (the review, not the sweep).
+  const { reason: unknownReason, usage: unknownUsage, ...unknownBody } = JSON.parse(unknownFlag.stderr);
   assert.deepEqual(unknownBody, { schema: "pipeline.critic-dispatch-preflight.v1", status: "rejected", code: "CDP-ARGUMENT" });
   assert.match(unknownReason, /Unknown argument: --unknown/u);
+  assert.match(unknownUsage, /^critic-dispatch-preflight\.mjs --root <dir> --spec <path> --base <ref> --candidate <full-oid>/u);
+  assert.equal(unknownUsage.includes("--sweep-evidence"), false, "only the usage line of the called form");
   assert.equal(git(fx.root, ["status", "--porcelain", "--untracked-files=all"]), before);
   assert.equal(fs.existsSync(join(fx.root, "telemetry")), false);
 });

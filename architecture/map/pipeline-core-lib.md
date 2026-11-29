@@ -102,6 +102,8 @@ publicContracts:
   - plugins/pipeline-core/lib/architecture-contract-bypass-ratchet.mjs
   - plugins/pipeline-core/lib/human-guard-override-denial-footer.mjs
   - plugins/pipeline-core/lib/design-size-budget.mjs
+  - plugins/pipeline-core/lib/critic-zone.mjs
+  - plugins/pipeline-core/lib/argument-findings.mjs
 allowedDependencies: []
 authorityEffects:
   - read-write-workspace

@@ -955,9 +955,9 @@ check("C71F2-DP1 pipeline-core:critic-high-risk is a shipped, budgeted Critic ro
   assert.equal(codes.includes("DISPATCH-ROLE-UNKNOWN"), false);
 });
 
-check("C71F2-DP2 the routing authority registers the high-risk Critic agent as dispatch-bound Opus at max and the normal Critic assignment at the route cell's effort", () => {
+check("C71F2-DP2 the routing authority registers the high-risk Critic agent as dispatch-bound to the design capability at max and the normal Critic assignment at the route cell's effort", () => {
   const authority = JSON.parse(readFileSync(join(CRITIC_BUDGET_PLUGIN_ROOT, "config", "routing-authority.json"), "utf8"));
-  assert.deepEqual(authority.dispatchBoundAgents["plugins/pipeline-core/agents/critic-high-risk.md"], { model: "opus", effort: "max" });
+  assert.deepEqual(authority.dispatchBoundAgents["plugins/pipeline-core/agents/critic-high-risk.md"], { capability: "design", effort: "max" });
   assert.equal(authority.agentAssignments["plugins/pipeline-core/agents/critic-high-risk.md"], undefined, "an Opus pin is not a capability projection (the review capability projects to sonnet)");
   assert.deepEqual(authority.agentAssignments["plugins/pipeline-core/agents/critic.md"], { capability: "review", effort: "high" }, "the normal Critic runs at the effort of its critic_normal cell");
   const definition = readFileSync(join(CRITIC_BUDGET_PLUGIN_ROOT, "agents", "critic-high-risk.md"), "utf8").split(/\r?\n---/u)[0];

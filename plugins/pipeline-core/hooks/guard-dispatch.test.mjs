@@ -1477,7 +1477,7 @@ manualCheck("GD85 block  C30D-G3: a Critic pointer carried by a Workflow script,
 // C71 F4 (ADR-0024 addendum 2026-11-29, AC-264): the high-risk Critic is dispatched over the same Critic pointer route as the normal Critic, and
 // no other agent type is admitted for a Critic marker. The pointer is the documented Claude route, so a high-risk Critic that needed the
 // full briefing text inline could not be dispatched the way every Critic is.
-manualCheck("GD86 allow/block  C71-F4: the loader admits a Critic pointer prompt for pipeline-core:critic-high-risk exactly as for pipeline-core:critic and the hook raises no DBG-REF refusal for it; every other agent type keeps DBG-REF-AMBIGUOUS", () => {
+manualCheck("GD86 allow/block  C71-F4/R: a Critic pointer is admitted for critic-high-risk as for critic; the hook ALLOWS it for a touched signed zone, refuses an untouched range; other types keep DBG-REF-AMBIGUOUS", () => {
   const body = criticBodyText();
   const { prompt } = criticPointerFixture(body, { name: "critic-high-risk.final.md" });
   for (const type of ["pipeline-core:critic", "pipeline-core:critic-high-risk"]) {
@@ -1490,11 +1490,58 @@ manualCheck("GD86 allow/block  C71-F4: the loader admits a Critic pointer prompt
     assert.equal(loaded.ok, false, `${String(type)} must not be admitted`);
     assert.equal(loaded.code, "DBG-REF-AMBIGUOUS", `${String(type)}: ${JSON.stringify(loaded)}`);
   }
-  // The hook half asserts the POINTER route only: the pointer is no longer refused for the high-risk type. The carrier admission of that type
-  // (hooks/guard-dispatch-host-support.mjs writeCapableCarrierAdmission, line 203) still refuses it as DISPATCH-WRITE-CARRIER-REQUIRED; that file
-  // is outside this slice (follow-up in the C71-F4 notes), so the exit code of the whole dispatch is deliberately not asserted here.
-  const { stderr } = runAtOut(criticCall("gd86", prompt, "pipeline-core:critic-high-risk"), bindingRepo);
-  assert.ok(!stderr.includes("DBG-REF-"), JSON.stringify(stderr.slice(0, 600)));
+  // C71 R (follow-up 1 of C71-F4): the carrier admission now names pipeline-core:critic-high-risk, so a high-risk Critic POINTER dispatch whose reviewed range
+  // touches a zone of the signed Spec is ALLOWED end to end (the Opus route: model opus, effort max) and the Critic receives the expanded briefing.
+  const zone = mkdtempSync(join(repoRoot, "scratch", "guard-dispatch-zone-"));
+  process.once("exit", () => rmSync(zone, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { cwd: zone, encoding: "utf8" }).trim();
+  git("init", "-q");
+  mkdirSync(join(zone, ".claude"), { recursive: true });
+  recordConsentGiven({ rootDir: zone });
+  writeFileSync(join(zone, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\n");
+  const zoneSpec = "# Spec\n\n## Critical zones\n\n- `plugins/**` — the guard code of the plugin\n\n## Other\n\ntext\n";
+  mkdirSync(join(zone, "specs", "f"), { recursive: true });
+  mkdirSync(join(zone, "plugins", "x"), { recursive: true });
+  writeFileSync(join(zone, "specs", "f", "spec.md"), zoneSpec);
+  writeFileSync(join(zone, "README.md"), "one\n");
+  git("add", "--", "."); git("commit", "-q", "-m", "base");
+  const zoneBase = git("rev-parse", "--short=12", "HEAD");
+  writeFileSync(join(zone, ".claude", "pipeline-state.json"), JSON.stringify({ schema: "pipeline.state.v0", planApproved: true, planApproval: { schema: "pipeline.plan-approval.v9", designApprovalBinding: { sources: { spec: { path: "specs/f/spec.md", sha256: sha256Of(zoneSpec) } } } } }));
+  writeFileSync(join(zone, "plugins", "x", "hook.mjs"), "export {};\n");
+  git("add", "--", "plugins"); git("commit", "-q", "-m", "touch the zone");
+  const zoneTouched = git("rev-parse", "--short=12", "HEAD");
+  writeFileSync(join(zone, "README.md"), "two\n");
+  git("add", "--", "README.md"); git("commit", "-q", "-m", "docs only");
+  const zoneDocs = git("rev-parse", "--short=12", "HEAD");
+  const zoneBody = (range) => {
+    const text = body.replace(/Batch scope \(MP-07\): FILLED/u, `Batch scope (MP-07): the reviewed range ${range}, one batch.`).replace(/Spec \(the contract\): FILLED/u, "Spec (the contract): specs/f/spec.md");
+    assert.notEqual(text, body, "the template's Batch scope and Spec lines were not filled with FILLED -- the fixture is stale");
+    return text;
+  };
+  const zonePointer = (range, name) => {
+    const text = criticRef.stampCriticBriefing(zoneBody(range));
+    mkdirSync(join(zone, CRITIC_FINAL_DIR), { recursive: true });
+    writeFileSync(join(zone, CRITIC_FINAL_DIR, name), text);
+    return criticRef.renderPointerPrompt({ text, path: `${CRITIC_FINAL_DIR}/${name}` });
+  };
+  const opusCall = (id, range, name) => ({ tool_use_id: id, tool_name: "Agent", tool_input: { subagent_type: "pipeline-core:critic-high-risk", model: "opus", effort: "max", prompt: zonePointer(range, name) } });
+  const allowed = runAtOut(opusCall("gd86-zone", `${zoneBase}..${zoneTouched}`, "critic-zone-touched.final.md"), zone);
+  assert.equal(allowed.code, ALLOW, `a high-risk Critic with a touched signed zone is admitted -- ${allowed.stderr.trim().slice(-700)}`);
+  const answer = JSON.parse(allowed.stdout).hookSpecificOutput;
+  assert.equal(answer.permissionDecision, "allow");
+  assert.equal(answer.updatedInput.prompt, zoneBody(`${zoneBase}..${zoneTouched}`), "the Critic receives the expanded briefing, not the pointer");
+  assert.equal(answer.updatedInput.subagent_type, "pipeline-core:critic-high-risk");
+  assert.equal(answer.updatedInput.model, "opus");
+  // The carrier admission is no bypass of the zone rule: the same type over a range that touches no zone is still refused.
+  const untouched = runAtOut(opusCall("gd86-docs", `${zoneTouched}..${zoneDocs}`, "critic-zone-docs.final.md"), zone);
+  assert.equal(untouched.code, BLOCK, untouched.stderr.slice(0, 300));
+  assert.ok(untouched.stderr.includes("DISPATCH-CRITIC-HIGH-RISK-NO-ZONE"), untouched.stderr.slice(0, 300));
+  // The high-risk Critic is judged like the normal Critic everywhere else too: a freehand prompt gets the template-shape warning and a claims list is refused with the same code.
+  const freehand = runAtOut(criticCall("gd86-freehand", "Review the change and tell me what you think.", "pipeline-core:critic-high-risk"), bindingRepo);
+  assert.ok(freehand.stderr.includes("GUARD-DISPATCH-PROMPT-NOT-TEMPLATE-SHAPED"), freehand.stderr.slice(0, 400));
+  const claims = runAtOut(criticCall("gd86-claims", criticBodyText("\nWHAT THE CHANGE CLAIMS (verify each):\n 1. x\n"), "pipeline-core:critic-high-risk"), bindingRepo);
+  assert.equal(claims.code, BLOCK, claims.stderr.slice(0, 300));
+  assert.ok(claims.stderr.includes("DISPATCH-CONTAMINATION-CLAIMS-LIST"), claims.stderr.slice(0, 300));
   const lookalike = runAtOut(criticCall("gd86-lookalike", prompt, "pipeline-core:critic-high-risk-2"), bindingRepo);
   assert.equal(lookalike.code, BLOCK, lookalike.stderr.slice(0, 300));
   assert.ok(lookalike.stderr.includes("DBG-REF-AMBIGUOUS"), lookalike.stderr.slice(0, 300));

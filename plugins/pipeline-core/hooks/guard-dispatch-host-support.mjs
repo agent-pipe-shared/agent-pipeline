@@ -60,7 +60,7 @@ export function promptTemplateShapeWarning({ subagentType, prompt } = {}) {
   if (typeof subagentType !== "string" || typeof prompt !== "string" || !subagentType.startsWith("pipeline-core:")) return "";
   const bare = subagentType.slice("pipeline-core:".length);
   const goldfish = bare.startsWith("goldfish-");
-  if (!goldfish && bare !== "critic") return "";
+  if (!goldfish && bare !== "critic" && bare !== "critic-high-risk") return "";
   const missing = (goldfish ? GOLDFISH_SHAPE_MARKERS : CRITIC_SHAPE_MARKERS).filter((marker) => !prompt.includes(marker));
   if (missing.length === 0) return "";
   const template = goldfish ? "templates/prompts/goldfish-task.md" : "templates/prompts/critic-review.md";
@@ -208,7 +208,7 @@ export function requiresGovernedItemAdmission(policy) {
 export function writeCapableCarrierAdmission({ subagentType, transport = "direct" } = {}) {
   const type = typeof subagentType === "string" ? subagentType : "";
   const bareType = type.startsWith("pipeline-core:") ? type.slice("pipeline-core:".length) : type;
-  if (isShippedPipelineAgentType(type) && ["browser-verifier", "consult-advisor", "critic", "plan-verifier", "readiness-reviewer"].includes(bareType)) return null;
+  if (isShippedPipelineAgentType(type) && ["browser-verifier", "consult-advisor", "critic", "critic-high-risk", "plan-verifier", "readiness-reviewer"].includes(bareType)) return null;
   if (transport === "codex" && type === "explorer") return null;
   if (transport === "direct" && type === "Explore") return null;
   // C67 T35 (AC-175): the Claude `web-fetch` agent type carries only the WebFetch tool (no write, no shell), so, like a direct `Explore`, it is an
@@ -222,7 +222,7 @@ export function writeCapableCarrierAdmission({ subagentType, transport = "direct
   // the Pipeline carriers (lib/agy-native-goldfish.mjs already treats both spellings alike); Claude and Codex keep the
   // namespaced form, where a bare name could be a project's own agent.
   if (transport === "antigravity" && ["goldfish-deep", "goldfish-implementor", "goldfish-mechanic", "image-generator"].includes(type)) return null;
-  return { code: "DISPATCH-WRITE-CARRIER-REQUIRED", message: `a write-capable dispatch requires a pipeline-core Goldfish or Critic carrier; ${type === "" ? "no agent type was named" : `${JSON.stringify(type)} is not a shipped Pipeline role, and a runner-native type carries no read-only guarantee`}; repair: for a read-only review dispatch a shipped read-only role (pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor, or browser-verifier for the browser check of the built product; on Antigravity prepare the call first, references/antigravity-native-dispatch.md; for read-only research a direct Explore call, or the direct web-fetch agent type to read one documentation page, each with the tool-layer \`model\` parameter), for implementation a shipped pipeline-core:goldfish-* role (on Antigravity the bare goldfish-implementor, goldfish-mechanic or goldfish-deep: the host refuses a colon in an agent name), and dispatch its generated or required role briefing; the Antigravity prepare command is \`node <plugin-root>/scripts/antigravity-native-dispatch-prepare.mjs prepare --root <repo> --request <file>\`; on Codex run \`node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repo> --briefing scratch/<briefing>.md\` first, then spawn_agent with the arguments it prints (G20-63)` };
+  return { code: "DISPATCH-WRITE-CARRIER-REQUIRED", message: `a write-capable dispatch requires a pipeline-core Goldfish or Critic carrier; ${type === "" ? "no agent type was named" : `${JSON.stringify(type)} is not a shipped Pipeline role, and a runner-native type carries no read-only guarantee`}; repair: for a read-only review dispatch a shipped read-only role (pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor (pipeline-core:critic-high-risk for a batch that touches a critical zone of the signed Spec), or browser-verifier for the browser check of the built product; on Antigravity prepare the call first, references/antigravity-native-dispatch.md; for read-only research a direct Explore call, or the direct web-fetch agent type to read one documentation page, each with the tool-layer \`model\` parameter), for implementation a shipped pipeline-core:goldfish-* role (on Antigravity the bare goldfish-implementor, goldfish-mechanic or goldfish-deep: the host refuses a colon in an agent name), and dispatch its generated or required role briefing; the Antigravity prepare command is \`node <plugin-root>/scripts/antigravity-native-dispatch-prepare.mjs prepare --root <repo> --request <file>\`; on Codex run \`node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repo> --briefing scratch/<briefing>.md\` first, then spawn_agent with the arguments it prints (G20-63)` };
 }
 
 export function briefingRouteRefusal(route) {

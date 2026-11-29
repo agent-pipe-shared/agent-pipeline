@@ -2317,6 +2317,12 @@
       "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/critic-zone.test.mjs"
     },
     {
+      "name": "argument-findings-tests",
+      "file": "plugins/pipeline-core/lib/argument-findings.test.mjs",
+      "invariantPinned": "An argument refusal names every missing or invalid flag of one call at once, in table order, with a bounded excerpt of an invalid value and the usage line of the called subcommand; the collector reads and runs nothing and never decides a code or an exit code (C71 P, AC-264)",
+      "nonOverlapNote": "Unique cases: the shared collector of argument findings (argumentFindings, argvProblems, flagValues, argumentRefusalReason)"
+    },
+    {
       "name": "git-stash-readonly-tests",
       "file": "plugins/pipeline-core/lib/guard/git-stash-readonly.test.mjs",
       "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/guard/git-stash-readonly.test.mjs",
