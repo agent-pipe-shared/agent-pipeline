@@ -160,6 +160,14 @@ Headline figures from that analysis: about 3 h 05 min net against 15.8 min for a
 | C17, C18, C21, C23 | name the right flag or field in the refusal |
 | C1 | validate the verify command at submit-plan |
 
+## Build principle (PO 2026-11-29)
+
+The PO rates the measured administration share (about 18 % of output tokens, onboarding included, small repository) as solid: optimize it sensibly, **without creating new drifts**. For C72 that means:
+- prefer fixes that remove a step, a refusal or a duplicate run over fixes that add a new route, artifact, schema or state file;
+- reuse the existing writers and readbacks; no second source for a fact that already has one (for example, reuse bound Verify evidence instead of a new evidence kind);
+- every behaviour change ships with its test and keeps the three runners on one shared core;
+- the larger cost lever is the main agent's context (89 M of 169 M cache-read tokens), so compact outputs (C36) and fewer refusal loops count more than shaving output tokens.
+
 ## Draft slice bundling for the build (PO 2026-11-29: few, sufficiently large slices)
 
 Draft only; it is finalized once the runs end and the tiles are decided. Each slice has one disjoint write scope, so S1-S5 can run in parallel (serial depth 1, plus the stamp).
