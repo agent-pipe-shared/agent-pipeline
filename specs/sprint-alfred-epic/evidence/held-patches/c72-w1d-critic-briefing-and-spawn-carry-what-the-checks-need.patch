@@ -1,0 +1,468 @@
+diff --git a/plugins/pipeline-core/agents/critic-high-risk.md b/plugins/pipeline-core/agents/critic-high-risk.md
+index 83e354399..37e0013ef 100644
+--- a/plugins/pipeline-core/agents/critic-high-risk.md
++++ b/plugins/pipeline-core/agents/critic-high-risk.md
+@@ -63,6 +63,8 @@ never raw prompt, verdict, absolute path, credential, or private coordinate.
+ 
+ > Bootstrap check passed: ruleset {{SHA_FROM_DISPATCH}} loaded · Project {{PROJECT}} · Calibration {{CALIBRATION_FILE_OR_NA}} · State n/a (Critic sees no history) · Role Critic
+ 
++Print this line only after an exit-0 preflight in this session; when the preflight failed or was never run, print no confirmation line and stop with a bootstrap failure.
++
+ For native isolation, confirm that no write tools are available; otherwise stop
+ with bootstrap failure. For the Codex functional-equivalent lane, a
+ write-capable host is a disclosed residual limitation rather than a bootstrap
+diff --git a/plugins/pipeline-core/agents/critic.md b/plugins/pipeline-core/agents/critic.md
+index 9686d8d8d..54250bac0 100644
+--- a/plugins/pipeline-core/agents/critic.md
++++ b/plugins/pipeline-core/agents/critic.md
+@@ -78,6 +78,8 @@ never raw prompt, verdict, absolute path, credential, or private coordinate.
+ 
+ > Bootstrap check passed: ruleset {{SHA_FROM_DISPATCH}} loaded · Project {{PROJECT}} · Calibration {{CALIBRATION_FILE_OR_NA}} · State n/a (Critic sees no history) · Role Critic
+ 
++Print this line only after an exit-0 preflight in this session; when the preflight failed or was never run, print no confirmation line and stop with a bootstrap failure.
++
+ For native isolation, confirm that no write tools are available; otherwise stop
+ with bootstrap failure. For the Codex functional-equivalent lane, a
+ write-capable host is a disclosed residual limitation rather than a bootstrap
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.mjs b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+index a1ebeee12..fb1967f65 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+@@ -89,6 +89,9 @@ export function criticTemplateEnvelope(templateText) {
+   return lines;
+ }
+ 
++/** C72 W1-D (B27): a briefing names a commit or the ruleset by a 12 character id (git resolves it), never by a 40-64 character value a model would have to retype and mangle. */
++const shortId = (id) => String(id).slice(0, 12);
++
+ function reviewFacts(preflight, entry) {
+   const input = entry?.reviewerInput ?? preflight?.dispatch?.reviewerInput;
+   if (input === null || typeof input !== "object") refuse("CBB-PREFLIGHT-SHAPE", "the preflight result carries no reviewer input");
+@@ -197,7 +200,7 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
+   // C28-CRITIC-TOIL: the paths this Critic reads are the part's own, or the range's reviewable ones the preflight printed; both come without any path the bindings exclude, and the diff
+   // command names them as literal pathspecs (critic-review.md: exact literal source pathspecs, external diff and text conversion off), so the range diff never carries an excluded file.
+   const paths = entry ? (entry.reviewerInput?.changedPaths ?? entry.paths ?? []) : (Array.isArray(reviewPaths) && reviewPaths.length > 0 ? reviewPaths : null);
+-  const diffCommand = paths === null || paths.length === 0 ? "" : `\n- Diff command: \`git diff --no-textconv --no-ext-diff ${facts.base} ${facts.candidate} -- ${paths.join(" ")}\``;
++  const diffCommand = paths === null || paths.length === 0 ? "" : `\n- Diff command: \`git diff --no-textconv --no-ext-diff ${shortId(facts.base)} ${shortId(facts.candidate)} -- ${paths.join(" ")}\``;
+   const scopeValue = scope.replace(/^Batch scope \(MP-07\):\s*/u, "")
+     + (entry ? ` Paths of this part: ${paths.map((path) => `\`${path}\``).join(", ")}. Begin trajectory_evidence with "${entry.scopeMarker} ".` : (paths === null ? "" : ` Paths of this range: ${paths.map((path) => `\`${path}\``).join(", ")}.`))
+     + diffCommand;
+@@ -205,9 +208,9 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
+   const list = (paths, none) => (paths.length === 0 ? none : paths.map((path) => `\`${path}\``).join(", "));
+   const values = {
+     SPEC_PATH: facts.spec,
+-    COMMIT_SHAS: commits.join(", "),
+-    FIRST_SHA: commits[0],
+-    LAST_SHA: commits[commits.length - 1],
++    COMMIT_SHAS: commits.map(shortId).join(", "),
++    FIRST_SHA: shortId(commits[0]),
++    LAST_SHA: shortId(commits[commits.length - 1]),
+     REVIEWED_DIFF_SNAPSHOT_PATH: "not applicable (committed range)",
+     CORRECTION_INPUT_BINDINGS_PATH_OR_NOT_APPLICABLE: bindingsPath ?? "not applicable",
+     DISPATCH_LIST_PATH: Array.isArray(strippedDispatchPaths) && strippedDispatchPaths.length > 0
+@@ -218,7 +221,7 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
+     GUARDRAILS_PATHS: list(facts.guardrails, "none named for this review"),
+     EVIDENCE_PATHS: list([...facts.evidence, ...(deltaTargetsPath === null ? [] : [deltaTargetsPath])], "none"),
+     CLAIMS_EVIDENCE_PATH: "none beyond the evidence artifacts above",
+-    RULESET_SHA: facts.rulesetSha,
++    RULESET_SHA: shortId(facts.rulesetSha),
+     CRITICALITY_MODEL: rationale === null ? "standard → review-tier model" : "genuinely critical architecture or security change, ONE batched Critic → higher-capability review model",
+     BATCH_SCOPE: scopeValue,
+     MODEL_ID: open("MODEL_ID", "the concrete model id the dispatch call passes as model"),
+@@ -240,7 +243,7 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
+   for (const name of ["RECRITIC_LINE", "REVIEW_ORDINAL_LINE", "ADVISOR_DEMAND_LINE", "RISKS_WITHOUT_BEHAVIOUR_LINE"]) {
+     if (!lineOf(name).test(text)) refuse("CBB-TEMPLATE-MARKER", `the template has no ${name} line`);
+   }
+-  text = text.replace(lineOf("RECRITIC_LINE"), ordinal === null ? "" : `- Re-critic (MP-07): ${facts.base}..${facts.candidate}\n`);
++  text = text.replace(lineOf("RECRITIC_LINE"), ordinal === null ? "" : `- Re-critic (MP-07): ${shortId(facts.base)}..${shortId(facts.candidate)}\n`);
+   text = text.replace(lineOf("REVIEW_ORDINAL_LINE"), ordinal === null ? "" : `- Review ordinal: ${ordinal}\n`);
+   text = text.replace(lineOf("ADVISOR_DEMAND_LINE"), "");
+   // C31-M9: one derived inspection hint (ids and a fixed sentence only), empty when the Spec has no table, no untraced row or cannot be read.
+@@ -332,7 +335,7 @@ function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, r
+     if (name === null) {
+       if (/Tool budget.*≤\d+ tool uses\./u.test(line)) {
+         if (ordinal !== null) {
+-          lines.push(`delta-range: ${facts.base}..${facts.candidate}`);
++          lines.push(`delta-range: ${shortId(facts.base)}..${shortId(facts.candidate)}`);
+           lines.push(`ordinal: ${ordinal}`);
+         }
+         lines.push(line.replace(/≤\d+ tool uses\./u, `≤${budgetCap} tool uses.`));
+@@ -342,12 +345,12 @@ function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, r
+       continue;
+     }
+     if (name === "SPEC_PATH") lines.push(line.replace(`{{${name}}}`, abs(facts.spec)));
+-    else if (name === "COMMIT_SHA") for (const sha of commits) lines.push(line.replace(`{{${name}}}`, sha));
++    else if (name === "COMMIT_SHA") for (const sha of commits) lines.push(line.replace(`{{${name}}}`, shortId(sha)));
+     else if (name === "GUARDRAIL_PATH") for (const path of facts.guardrails) lines.push(line.replace(`{{${name}}}`, abs(path)));
+     // The correction input bindings (and delta-targets manifest when present) travel as evidence rows: the envelope stays paths-only.
+     else if (name === "EVIDENCE_PATH") for (const path of [...facts.evidence, ...extraEvidence]) lines.push(line.replace(`{{${name}}}`, abs(path)));
+     else if (name === "TRIGGER_ROW") lines.push(line.replace(`{{${name}}}`, trigger));
+-    else if (name === "RULESET_SHA") lines.push(line.replace(`{{${name}}}`, facts.rulesetSha));
++    else if (name === "RULESET_SHA") lines.push(line.replace(`{{${name}}}`, shortId(facts.rulesetSha)));
+     else if (name === "MODEL") { placeholders.push("MODEL"); lines.push(line.replace(`{{${name}}}`, fill("MODEL", "the concrete model id this session runs on (the Critic inherits it); never the word inherit, and the call itself passes no Model"))); }
+     // C29e T5 + C41: one part of a split review names its scope marker and its exact absolute scope paths; the template tells the Critic to begin trajectory_evidence with the marker and review only those paths. A whole-range review has no row.
+     else if (name === "SCOPE_MARKER") {
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+index eb2e33588..4d8eb7985 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+@@ -205,7 +205,8 @@ test("C37-ENFORCE-AGY-PARITY: Antigravity Critic envelope scales tool budget dyn
+     }).briefings[0].text;
+ 
+     assert.match(rendered, /≤85 tool uses\./u, "20 paths scale Antigravity Critic envelope to 85 tool uses");
+-    assert.match(rendered, new RegExp(`^delta-range: ${BASE}\\.\\.${HEAD}$`, "mu"));
++    // C72 W1-D (B27, AC-264): the delta range is named by 12 character ids git resolves, never by two 40 character values a model would retype.
++    assert.match(rendered, new RegExp(`^delta-range: ${BASE.slice(0, 12)}\\.\\.${HEAD.slice(0, 12)}$`, "mu"));
+     assert.match(rendered, /^ordinal: 2$/mu);
+     assert.equal(CRITIC_DISPATCH_PROSE.test(rendered), false, "rendered delta envelope contains zero prose trigger words");
+ 
+@@ -471,3 +472,36 @@ test("C70-M the Codex carrier fills T1_ASSURANCE from the closed adapter table o
+     assert.equal(Object.isFrozen(CODEX_T1_ASSURANCE_BY_ADAPTER), true);
+   });
+ });
++
++// C72 W1-D (B27, C29, C30; AC-264): a Critic briefing never asks a model to retype a 40-64 character value, names one compact bootstrap and prints the
++// confirmation line only after an exit-0 preflight.
++const w1dBriefing = (runner) => renderCriticBriefings({ preflight: preflight(), templateText: TEMPLATE, commits: [BASE, HEAD], runner, root: runner === "antigravity" ? "/work/repo" : null, projectName: "p" }).briefings[0].text;
++
++test("C72 W1-D B27 no Critic briefing carries a long hash: the candidate, base and ruleset appear as short ids", () => {
++  for (const runner of ["claude", "antigravity"]) {
++    // The Antigravity generator stamp is a digest the generator checks itself, never a value the model retypes.
++    const text = w1dBriefing(runner).split("\n").filter((line) => !line.includes("pipeline-agy-critic-envelope:")).join("\n");
++    assert.deepEqual(text.match(/[0-9a-f]{40,}/gu) ?? [], [], `${runner}: no 40-64 hex run`);
++    assert.ok(text.includes(HEAD.slice(0, 12)), `${runner}: the candidate is named by its 12 character id`);
++  }
++  assert.match(w1dBriefing("claude"), /git log -1 --format=%H%x20%T /u, "the full ids and the tree id are one admitted command away");
++});
++
++test("C72 W1-D B27 the confirmation line is printed only after an exit-0 preflight in this session (briefing, template and agent definition)", () => {
++  const agent = readFileSync(fileURLToPath(new URL("../agents/critic.md", import.meta.url)), "utf8");
++  for (const [label, text] of [["briefing", w1dBriefing("claude")], ["template", TEMPLATE], ["agent", agent]]) assert.match(text, /only after an exit-0 preflight in this session/u, label);
++});
++
++test("C72 W1-D C29 the briefing names one compact bootstrap (at most four files) and says to run the preflight exactly once", () => {
++  const text = w1dBriefing("claude");
++  const line = text.split("\n").find((entry) => entry.startsWith("- **Compact bootstrap"));
++  assert.ok(line !== undefined, "a Compact bootstrap line");
++  const files = [...line.matchAll(/`([^`]+\.(?:md|json|mjs))`/gu)].map((match) => match[1]);
++  assert.ok(files.length >= 1 && files.length <= 4, `files named: ${files.join(", ")}`);
++  assert.match(text, /preflight exactly once/u);
++});
++
++test("C72 W1-D C30 the briefing names the admitted forms for tree ids, hashes and derived digests", () => {
++  const text = w1dBriefing("claude");
++  for (const needle of ["git log -1 --format=%H%x20%T <commit>", "sha256sum <file>", "critic-correction-input-bindings.mjs derive"]) assert.ok(text.includes(needle), needle);
++});
+diff --git a/plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs b/plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs
+index b07f8ff08..5db4a7007 100644
+--- a/plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs
++++ b/plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs
+@@ -530,7 +530,7 @@ export function verifyCommit(sha, deps) {
+     }
+     return result(sha, VERDICT.unverifiable, "orchestrator-attested-delivery",
+       `record for \`${taskId}\` is an orchestrator-attested delivery of commit \`${sha}\`: the orchestrator vouches for it, no host observation backs it, so it is weaker than a host-observed authored commit`,
+-      { taskId, assurance: "orchestrator-attested", declaredShas: attestedShas });
++      { taskId, assurance: "orchestrator-attested", declaredShas: attestedShas, informational: true });
+   }
+   if (isV4 && !isCommitAuthorshipOutcome(record)) {
+     return result(
+diff --git a/plugins/pipeline-core/lib/pins/critic-briefing-commands-are-admitted.test.mjs b/plugins/pipeline-core/lib/pins/critic-briefing-commands-are-admitted.test.mjs
+new file mode 100644
+index 000000000..2f21abb8a
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pins/critic-briefing-commands-are-admitted.test.mjs
+@@ -0,0 +1,95 @@
++// SPDX-License-Identifier: SUL-1.0
++// Pin for C72 W1-D (AC-264; findings B5, C24, C30 of the C72 intake): every shell command the Critic briefing suggests is admitted by the closed shell grammar as
++// written, and the Claude Critic spawn instruction of `critic-round prepare` carries its model and says to issue the launches in ONE message.
++// Every case drives the real grammar module and the real round code; only the host steps (preflight, fill, admission) are stubs.
++//
++// Points:
++//   P1 every `git ...` / `sha256sum ...` command of a rendered briefing and of the Critic agent definition is admitted by isReadOnlyDiagnosticCommand
++//   P2 no suggested command chains with `;`
++//   P3 the Claude spawn entry carries `model` (the fill result's model when it has one, else the --model-id the briefing's slot was filled with)
++//   P4 the printed note says to issue every launch in ONE message
++import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
++import { dirname, join, resolve } from "node:path";
++import test from "node:test";
++import { fileURLToPath } from "node:url";
++
++import { isReadOnlyDiagnosticCommand } from "../guard/shell-grammar.mjs";
++import { renderCriticBriefings } from "../critic-briefing-build.mjs";
++import { prepareCriticRound } from "../../scripts/critic-round-cli.mjs";
++
++const here = dirname(fileURLToPath(import.meta.url));
++const repoRoot = resolve(here, "..", "..", "..", "..");
++const pluginRoot = resolve(here, "..", "..");
++const TEMPLATE = readFileSync(join(pluginRoot, "templates", "prompts", "critic-review.md"), "utf8");
++const AGENT = readFileSync(join(pluginRoot, "agents", "critic.md"), "utf8");
++const BASE = "a".repeat(40), HEAD = "b".repeat(40);
++
++const briefing = () => renderCriticBriefings({
++  preflight: { status: "packet-ready", admitRequest: { trigger: "T1" }, dispatch: { reviewerInput: { baseCommit: BASE, candidateCommit: HEAD, rulesetSha: "c".repeat(64), specPath: "specs/demo/spec.md" } } },
++  templateText: TEMPLATE, commits: [BASE, HEAD], runner: "claude", root: null, projectName: "p", reviewPaths: ["src/x.mjs"] }).briefings[0].text;
++
++/** The inline code spans that are shell commands of the git / sha256sum family, with `<name>` and `{{NAME}}` fillers replaced by concrete words. */
++function suggestedCommands(text) {
++  return [...text.matchAll(/`([^`\n]+)`/gu)].map((match) => match[1].trim())
++    .filter((span) => /^(?:git|sha256sum)\s/u.test(span))
++    // The grammar admits a hash command only over an existing file, so the filler is a file every checkout has.
++    .map((span) => span.replace(/<[a-z-]+>/gu, span.startsWith("sha256sum") ? "VERSION" : "HEAD").replace(/\{\{[^}]*\}\}/gu, "HEAD"));
++}
++
++for (const [label, source] of [["rendered briefing", briefing()], ["agent definition", AGENT]]) {
++  test(`C72 W1-D C30 every suggested git or sha256sum command of the ${label} is admitted by the shell grammar as written`, () => {
++    const commands = suggestedCommands(source);
++    if (label === "rendered briefing") {
++      assert.ok(commands.length >= 3, `the briefing suggests commands: ${commands.join(" | ")}`);
++      for (const head of ["git log -1 --format=%H%x20%T ", "sha256sum "]) assert.ok(commands.some((command) => command.startsWith(head)), `the briefing suggests ${head}: ${commands.join(" | ")}`);
++    }
++    for (const command of commands) {
++      assert.equal(command.includes(";"), false, `no ; chain: ${command}`);
++      assert.equal(isReadOnlyDiagnosticCommand(command, repoRoot), true, `admitted: ${command}`);
++    }
++  });
++}
++
++function memoryFs(files) {
++  const key = (path) => String(path).replace(/\\/gu, "/");
++  return { exists: (path) => files.has(key(path)), mkdir: () => {}, writeFile: (path, text) => files.set(key(path), String(text)), rename: (from, to) => { files.set(key(to), files.get(key(from))); files.delete(key(from)); },
++    readFile: (path) => { if (!files.has(key(path))) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); return files.get(key(path)); } };
++}
++
++function claudeRound(fill) {
++  const root = resolve(repoRoot, "scratch", "w1d-pin-root");
++  const files = new Map();
++  const slot = (path) => `<FILL ${path}: hint>`;
++  const request = { packetId: "d".repeat(32), sessionId: slot("sessionId"), verdictPath: slot("verdictPath"), event: slot("event"),
++    route: Object.fromEntries(["routeId", "runner", "adapter", "provider", "modelTier", "effortTier"].map((key) => [key, slot(`route.${key}`)])) };
++  const fs = memoryFs(files);
++  files.set(join(root, "scratch", "req.json").replace(/\\/gu, "/"), JSON.stringify(request));
++  const host = {
++    SELF: "prepare-dispatch.mjs", usageRepair: (verb) => `run ${verb} --print-template`, criticArgv: () => ["critic"],
++    stopped: (verb, step, stop, code) => ({ status: "stopped", verb, step, stop, code }),
++    outcome: (verb, status, value) => ({ status, verb, ...value }),
++    prepareCriticDispatch: () => ({ status: "ready", candidate: HEAD, next: { requestPath: "scratch/req.json", briefings: [{ entryId: null, path: "scratch/critic-briefing/f/critic.briefing.md" }] } }),
++    prepareCriticFill: () => ({ status: "ready", next: { tool: "Agent", subagent_type: "pipeline-core:critic", prompt: "pointer", ...fill } }),
++  };
++  const options = { root, modelId: "claude-sonnet-5-5", effort: "high", routeId: "session-critic", adapter: "session-functional-equivalent", provider: "anthropic" };
++  return prepareCriticRound(options, { ...fs, env: { CLAUDECODE: "1" }, admitCli: () => ({ exitCode: 0, output: { status: "admitted" } }) }, host);
++}
++
++test("C72 W1-D B5 the Claude spawn instruction carries the model of the briefing and tells to issue every launch in ONE message", () => {
++  const result = claudeRound({});
++  assert.equal(result.status, "ready", JSON.stringify(result.stop ?? result));
++  assert.equal(result.next.spawn[0].model, "claude-sonnet-5-5");
++  assert.equal(result.next.spawn[0].subagent_type, "pipeline-core:critic");
++  assert.match(result.next.note, /ONE message/u);
++});
++
++test("C72 W1-D C14 the critic-review skill states one route per review: the skill or the hand preparation, never both", () => {
++  const skill = readFileSync(join(pluginRoot, "skills", "critic-review", "SKILL.md"), "utf8");
++  assert.match(skill, /\*\*One route per review:\*\*[^\n]*never both/u);
++});
++
++test("C72 W1-D B5 a model the fill step names wins over the flag", () => {
++  const result = claudeRound({ model: "sonnet" });
++  assert.equal(result.next.spawn[0].model, "sonnet");
++});
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
+index b6856c47b..09ac16aba 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
+@@ -727,6 +727,9 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
+   // defaults to and which selects the high-risk Critic duty, so it can never lower a check.
+   const appliedRow = taskId === null ? undefined : found.appliedRows.get(taskId);
+   const trigger = ["T1", "T2", "T3"].includes(appliedRow) ? appliedRow : "T1";
++  const selection = criticZoneSelection(root, result, reviewer.specPath);
++  // C72 W1-D (B5): the tier hint follows the signed Spec like the duty does (criticDutyForPreflight): review tier by default, high-risk tier only for a touched signed zone, never opus otherwise.
++  const tierHint = selection.highRisk ? "opus, the high-risk tier: the signed Spec declares a critical zone this diff touches" : "sonnet at effort high, the review tier (a higher tier only for a touched signed critical zone)";
+   const request = {
+     schema: course ? ADMIT_REQUEST_V2 : ADMIT_REQUEST_V3,
+     taskId: taskId ?? fillPlaceholder("taskId", "the dispatch record task id, see taskIdResolution"),
+@@ -735,7 +738,7 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
+     packetId: (deps.randomBytesFn ?? randomBytes)(16).toString("hex"),
+     trigger,
+     route: Object.fromEntries([["routeId", "route id of the Critic route, for example session-critic"], ["runner", "claude, codex or antigravity"], ["adapter", "route adapter of the runner"],
+-      ["provider", "model provider"], ["modelTier", "model tier of the Critic route"], ["effortTier", "effort tier of the Critic route"]].map(([key, hint]) => [key, fillPlaceholder(`route.${key}`, hint)])),
++      ["provider", "model provider"], ["modelTier", `model tier of the Critic route: ${tierHint}`], ["effortTier", "effort tier of the Critic route"]].map(([key, hint]) => [key, fillPlaceholder(`route.${key}`, hint)])),
+     review: {
+       base: requestBase,
+       candidate: result.candidate.commit,
+@@ -752,7 +755,6 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
+     verdictPath: fillPlaceholder("verdictPath", "repository-relative path of the JSON verdict the fresh Critic returns"),
+     event: fillPlaceholder("event", "null, or an object with eventOutPath and featureId"),
+   };
+-  const selection = criticZoneSelection(root, result, reviewer.specPath);
+   // C71 F: a requested Opus Critic needs a signed, touched zone, and the normal Critic never runs above its route cell (typed refusals naming the Spec section).
+   const refusal = criticRouteRefusal({ highRisk: selection.highRisk, signed: selection.signed, model: input.criticModel, effort: input.criticEffort,
+     normalEffort: criticRouteCell(root, deps.env ?? process.env, deps.registry, "critic_normal")?.effort });
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+index 6d1fb9ec6..7f89e5559 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+@@ -3343,4 +3343,20 @@ test("C71 F the CLI takes --critic-model and --critic-effort and the registered
+   assert.equal(duties.critic_normal.antigravity.state, "unavailable", "the Antigravity cell is unchanged");
+ });
+ 
++// C72 W1-D (B5, AC-264): the printed admit request names the Critic tier that follows the signed Spec, so a hand fill never defaults to Opus.
++test("C72 W1-D B5 the printed route.modelTier slot names the review tier by default and the high-risk tier only for a touched signed zone", () => {
++  const plain = c71fFixture(C71F_NO_ZONE_SPEC);
++  const zoned = c71fFixture(C71F_ZONE_SPEC);
++  try {
++    n33bRequiredRecord(plain.root, "W1D-PLAIN", plain.candidate);
++    n33bRequiredRecord(zoned.root, "W1D-ZONE", zoned.candidate);
++    const normal = g2069Printed(plain, { taskId: "W1D-PLAIN" }, C71F_CLAUDE).admitRequest.route.modelTier;
++    const high = g2069Printed(zoned, { taskId: "W1D-ZONE" }, C71F_CLAUDE).admitRequest.route.modelTier;
++    assert.match(normal, /^<FILL route\.modelTier: /u, "still an open slot the caller fills");
++    assert.match(normal, /sonnet/u, "the review tier is named");
++    assert.doesNotMatch(normal, /opus/u, "never opus without a touched signed zone");
++    assert.match(high, /opus/u, "a touched signed zone names the high-risk tier");
++  } finally { rmSync(plain.root, { recursive: true, force: true }); rmSync(zoned.root, { recursive: true, force: true }); }
++});
++
+ registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 32768});
+diff --git a/plugins/pipeline-core/scripts/critic-round-cli.mjs b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+index 30b142908..d2c08e65d 100644
+--- a/plugins/pipeline-core/scripts/critic-round-cli.mjs
++++ b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+@@ -83,7 +83,8 @@ export function prepareCriticRound(options, deps, host) {
+     if (runner === "claude") {
+       const filled = host.prepareCriticFill({ root, briefing: file.path, fills: [`MODEL_ID=${options.modelId}`, `EFFORT=${options.effort}`] }, deps);
+       if (filled.status !== "ready") return { ...filled, verb: VERB };
+-      spawn.push({ entryId: file.entryId, tool: "Agent", subagent_type: filled.next.subagent_type, prompt: filled.next.prompt });
++      // C72 W1-D (B5): the Agent call passes the same concrete model the briefing's MODEL_ID slot was filled with (the fill result's own model when it names one); a missing `model` was DISPATCH-MODEL-MISSING on every launch.
++      spawn.push({ entryId: file.entryId, tool: "Agent", subagent_type: filled.next.subagent_type, model: filled.next.model ?? options.modelId, prompt: filled.next.prompt });
+     } else if (runner === "antigravity") {
+       const native = next.agyNativeRequests?.[index];
+       if (native === undefined) return refuse(host, "briefing", "prepare", "PREP-ROUND-NO-NATIVE-REQUEST", `the preparation printed no native request for briefing ${file.path}`, "run the identical command again; report this code if it repeats");
+@@ -132,7 +133,7 @@ export function prepareCriticRound(options, deps, host) {
+   return host.outcome(VERB, "ready", { packetId: state.packetId, candidate: prepared.candidate, admission, folder, ...(prepared.previousRequest === undefined ? {} : { previousRequest: prepared.previousRequest }),
+     next: { spawn, ...(next.splitPath === undefined ? {} : { splitPath: next.splitPath }),
+       close: `node ${herePosix}/prepare-dispatch.mjs ${VERB} close --root ${root} --folder ${folder}${runner === "codex" ? " [--message-file <the Critic's saved final message>] [--allow-caller-authored-fallback]" : ""}`,
+-      note: "spawn one fresh Critic per entry, hand over only the printed arguments, then run close" } });
++      note: `spawn one fresh Critic per entry (when there are several, issue ALL the launches in ONE message: parallel calls, never one per message), hand over only the printed arguments${runner === "claude" ? " including model" : ""}, then run close` } });
+ }
+ 
+ const finished = (host, state, commitPaths, extra = {}) => host.outcome(VERB, "ready", { packetId: state.packetId, finalized: true, commitPaths,
+diff --git a/plugins/pipeline-core/scripts/dispatch-authorship-verify.mjs b/plugins/pipeline-core/scripts/dispatch-authorship-verify.mjs
+index a94dabba3..c01d94e18 100644
+--- a/plugins/pipeline-core/scripts/dispatch-authorship-verify.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-authorship-verify.mjs
+@@ -97,7 +97,7 @@
+  *     nothing more.
+  *
+  * EXIT CODES: 0 = every commit PASS. 1 = at least one FAIL. 2 = at least one UNVERIFIABLE
+- * and no FAIL (with `--strict`, 2 is folded into 1). 3 = usage/environment error.
++ * and no FAIL (with `--strict`, 2 is folded into 1); an orchestrator-attested delivery (land-wave) is informational and exits 0 unless `--strict`. 3 = usage/environment error.
+  *
+  * Usage:
+  *   node plugins/pipeline-core/scripts/dispatch-authorship-verify.mjs <sha> [<sha> ...]
+@@ -132,12 +132,13 @@ export {
+ 
+ export function exitCodeFor(results, { strict = false } = {}) {
+   if (results.some((entry) => entry.verdict === VERDICT.fail)) return 1;
+-  if (results.some((entry) => entry.verdict === VERDICT.unverifiable)) return strict ? 1 : 2;
++  // C72 W1-D (C40): an orchestrator-attested delivery (the land-wave route) is informational: it never fails a command unless --strict asks for every unverifiable to count.
++  if (results.some((entry) => entry.verdict === VERDICT.unverifiable && (strict || entry.informational !== true))) return strict ? 1 : 2;
+   return 0;
+ }
+ 
+ export function formatLine(entry) {
+-  return `${entry.verdict.padEnd(12)} ${String(entry.sha).slice(0, 12).padEnd(12)} ${entry.classification}: ${entry.reason}`;
++  return `${entry.verdict.padEnd(12)} ${String(entry.sha).slice(0, 12).padEnd(12)} ${entry.classification}${entry.informational === true ? " (informational)" : ""}: ${entry.reason}`;
+ }
+ 
+ function main(argv) {
+diff --git a/plugins/pipeline-core/scripts/dispatch-authorship-verify.test.mjs b/plugins/pipeline-core/scripts/dispatch-authorship-verify.test.mjs
+index d49b6ca07..ff3a37627 100644
+--- a/plugins/pipeline-core/scripts/dispatch-authorship-verify.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-authorship-verify.test.mjs
+@@ -32,6 +32,7 @@ import {
+   declaredOrchestratorPaths,
+   declaredPaths,
+   exitCodeFor,
++  formatLine,
+   gitDeps,
+   isTerminalOutcome,
+   missingBriefingFields,
+@@ -1149,6 +1150,21 @@ test("D56-3b an attested record for a different commit, or one whose diff the re
+   assert.deepEqual(uncovered.uncovered, ["src/other.mjs"]);
+ });
+ 
++// C72 W1-D (C40, AC-264): the delivery the Pipeline's own land-wave route produces is reported as informational and does not fail a command.
++test("C72 W1-D C40 an orchestrator-attested delivery is informational: exit 0, and --strict keeps the exit 1; a real UNVERIFIABLE keeps exit 2", () => {
++  const sha = "8".repeat(40);
++  writeRecord("DOD-ATT-3", attestedAuthored("DOD-ATT-3", sha));
++  const verdict = verifyCommit(sha, commit({ message: "feat(x): done\n\nDispatch: DOD-ATT-3 (goldfish)\nAI-Assisted: true\n", paths: ["src/thing.mjs"] }));
++  assert.equal(verdict.classification, "orchestrator-attested-delivery");
++  assert.equal(verdict.informational, true);
++  assert.match(formatLine(verdict), /informational/u);
++  const pass = { verdict: VERDICT.pass }, fail = { verdict: VERDICT.fail }, unver = { verdict: VERDICT.unverifiable, classification: "no-record" };
++  assert.equal(exitCodeFor([pass, verdict]), 0);
++  assert.equal(exitCodeFor([verdict], { strict: true }), 1);
++  assert.equal(exitCodeFor([verdict, unver]), 2);
++  assert.equal(exitCodeFor([verdict, fail]), 1);
++});
++
+ test("D59 an attested record refusal names the queue/state path class, the rule and the repair; the code is unchanged", () => {
+   const sha = "9".repeat(40);
+   writeRecord("DOD-ATT-4", attestedAuthored("DOD-ATT-4", sha));
+diff --git a/plugins/pipeline-core/skills/critic-review/SKILL.md b/plugins/pipeline-core/skills/critic-review/SKILL.md
+index 54be42f04..b5cae2600 100644
+--- a/plugins/pipeline-core/skills/critic-review/SKILL.md
++++ b/plugins/pipeline-core/skills/critic-review/SKILL.md
+@@ -51,6 +51,8 @@ binds that evidence to the session packet instead.
+ 
+ **Reference:** the two-command round route (`prepare-dispatch.mjs critic-round prepare` and `critic-round close`, the same on every runner) is `references/coordinator-course.md` section G; Coordinator, load it before the first dispatch.
+ 
++**One route per review:** either start this skill (forked, `context: fork`) with the Spec path and the fixed range, or prepare and spawn the Critic by hand through the round route above; never both for the same review (a forked skill plus a hand-prepared Critic spends two Critics on one batch).
++
+ The canonical before/after commands are:
+ 
+ ```bash
+diff --git a/plugins/pipeline-core/templates/prompts/critic-review.md b/plugins/pipeline-core/templates/prompts/critic-review.md
+index e59d65852..cd6049aa6 100644
+--- a/plugins/pipeline-core/templates/prompts/critic-review.md
++++ b/plugins/pipeline-core/templates/prompts/critic-review.md
+@@ -341,6 +341,8 @@ Dispatch metadata (`roles/goldfish.md` GF-01 field 6, critic variant):
+ - **80 % checkpoint (all runners, all dispatches):** at about 80 % of the base tool budget, if the task is not done, stop editing, commit what is already green, write an interim report (done / remaining / next step) into the dispatch record (Critic: into its own `critic-notes.md`) and end the turn with that report; the dispatcher decides whether to grant more budget or dispatch a follow-up. Claude enforces this with a hook notice from `guard-dispatch-budget.mjs`; Codex and Antigravity have no authenticated budget adapter yet, so there it is this briefing duty.
+ - {{ADVISOR_DEMAND_LINE: if the Elephant has a current bounded Advisor demand, include verbatim: "Do not invoke or reuse the Advisor; consultation ownership remains with the Elephant" (MP-26) — else delete this line.}}
+ - {{RISKS_WITHOUT_BEHAVIOUR_LINE: ONLY when the Spec's risk trace table lists risks that no test path, command or stated residual covers (derived on read by `inspectSpecRiskTrace`, ids only), replace this whole line with `risks without behaviour: <ids>; inspect whether the delivered behaviour or a stated residual covers each`; otherwise delete this line. Never add Spec prose or a characterization.}}
++- **Compact bootstrap (MUST):** besides the files this briefing names, read only `roles/critic.md` and `plugins/pipeline-core/skills/critic-review/references/critic-protocol.md`, and run the preflight exactly once (`node <plugin-root>/scripts/pipeline-start-preflight.mjs --role critic`). Open no other role, protocol or Pipeline document unless this briefing names it.
++- **Admitted commands (one per tool call, never a `;` chain):** the full id and the tree id of a commit are `git log -1 --format=%H%x20%T <commit>`; the SHA-256 of a file is `sha256sum <file>`; a derived digest of the correction input bindings comes from `node plugins/pipeline-core/scripts/critic-correction-input-bindings.mjs derive --root --base --head --out`, never from code you write yourself. Commit ids in this briefing are 12 character ids that git resolves: type them as given, never retype a longer value.
+ 
+ If anything else was handed to you (explanations, "background", implementor
+ justifications, summaries of intent beyond the spec): do not read its content.
+@@ -351,6 +353,8 @@ First output line (compact bootstrap confirmation, verbatim canonical format):
+ 
+ > Bootstrap check passed: ruleset {{RULESET_SHA}} loaded · Project {{PROJECT_NAME}} · Calibration {{CALIBRATION_FILE|n/a}} · State n/a (Critic sees no history) · Role Critic
+ 
++Print this line only after an exit-0 preflight in this session: if the preflight failed or was never run, print no confirmation line and stop with a bootstrap failure.
++
+ For a runner-native lane, confirm that no write tools are available; otherwise
+ stop with bootstrap failure. In the Codex functional-equivalent lane, disclose
+ `functional-equivalent-read-only; OS isolation not asserted`; write capability
+diff --git a/templates/prompts/critic-review.md b/templates/prompts/critic-review.md
+index e59d65852..cd6049aa6 100644
+--- a/templates/prompts/critic-review.md
++++ b/templates/prompts/critic-review.md
+@@ -341,6 +341,8 @@ Dispatch metadata (`roles/goldfish.md` GF-01 field 6, critic variant):
+ - **80 % checkpoint (all runners, all dispatches):** at about 80 % of the base tool budget, if the task is not done, stop editing, commit what is already green, write an interim report (done / remaining / next step) into the dispatch record (Critic: into its own `critic-notes.md`) and end the turn with that report; the dispatcher decides whether to grant more budget or dispatch a follow-up. Claude enforces this with a hook notice from `guard-dispatch-budget.mjs`; Codex and Antigravity have no authenticated budget adapter yet, so there it is this briefing duty.
+ - {{ADVISOR_DEMAND_LINE: if the Elephant has a current bounded Advisor demand, include verbatim: "Do not invoke or reuse the Advisor; consultation ownership remains with the Elephant" (MP-26) — else delete this line.}}
+ - {{RISKS_WITHOUT_BEHAVIOUR_LINE: ONLY when the Spec's risk trace table lists risks that no test path, command or stated residual covers (derived on read by `inspectSpecRiskTrace`, ids only), replace this whole line with `risks without behaviour: <ids>; inspect whether the delivered behaviour or a stated residual covers each`; otherwise delete this line. Never add Spec prose or a characterization.}}
++- **Compact bootstrap (MUST):** besides the files this briefing names, read only `roles/critic.md` and `plugins/pipeline-core/skills/critic-review/references/critic-protocol.md`, and run the preflight exactly once (`node <plugin-root>/scripts/pipeline-start-preflight.mjs --role critic`). Open no other role, protocol or Pipeline document unless this briefing names it.
++- **Admitted commands (one per tool call, never a `;` chain):** the full id and the tree id of a commit are `git log -1 --format=%H%x20%T <commit>`; the SHA-256 of a file is `sha256sum <file>`; a derived digest of the correction input bindings comes from `node plugins/pipeline-core/scripts/critic-correction-input-bindings.mjs derive --root --base --head --out`, never from code you write yourself. Commit ids in this briefing are 12 character ids that git resolves: type them as given, never retype a longer value.
+ 
+ If anything else was handed to you (explanations, "background", implementor
+ justifications, summaries of intent beyond the spec): do not read its content.
+@@ -351,6 +353,8 @@ First output line (compact bootstrap confirmation, verbatim canonical format):
+ 
+ > Bootstrap check passed: ruleset {{RULESET_SHA}} loaded · Project {{PROJECT_NAME}} · Calibration {{CALIBRATION_FILE|n/a}} · State n/a (Critic sees no history) · Role Critic
+ 
++Print this line only after an exit-0 preflight in this session: if the preflight failed or was never run, print no confirmation line and stop with a bootstrap failure.
++
+ For a runner-native lane, confirm that no write tools are available; otherwise
+ stop with bootstrap failure. In the Codex functional-equivalent lane, disclose
+ `functional-equivalent-read-only; OS isolation not asserted`; write capability
