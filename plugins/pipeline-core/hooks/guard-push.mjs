@@ -35,6 +35,11 @@ if (LAUNCHED_AS_HOOK && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PR
 // `allowExit`) lives inside the function. Every `emitFn` call of the part files sits outside a `try` whose `catch` would swallow an exit.
 export async function evaluatePreToolUse(input, ctx) {
 return runGuardBody(async () => {
+// C71 GP (ADR-0127 D2): the process is read only here, through the context. The direct entry below passes `process.env` and `process.cwd()`, so its behaviour is
+// unchanged; the Codex and Antigravity adapters pass the env and the project root they would have given the spawned child. `procCtx` goes to the part files, every
+// `fallbackProjectDir` call and every git child (`env: procCtx.env`).
+const procCtx = { env: ctx?.env ?? process.env, cwd: ctx?.cwd ?? process.cwd() };
+
 // NVA-B-TAGNOTICE3: deferred release-tag-ancestry skip notice, set by
 // `checkReleaseTagAncestry()` further below when refs/remotes/origin/main is absent
 // locally. Declared here (call scope, next to `emit`) rather than local to that
@@ -107,8 +112,8 @@ if (!rawCommand) exit(0);
  * push target, which is exactly the widening this helper must not cause there.
  */
 function resolveShellCwd() {
-  if (typeof declaredCwd !== "string" || declaredCwd.trim() === "") return process.cwd();
-  return isAbsolute(declaredCwd) ? declaredCwd : resolve(process.cwd(), declaredCwd);
+  if (typeof declaredCwd !== "string" || declaredCwd.trim() === "") return procCtx.cwd;
+  return isAbsolute(declaredCwd) ? declaredCwd : resolve(procCtx.cwd, declaredCwd);
 }
 
 const cmd = commandAfterDocumentedOverridePrefix(rawCommand);
@@ -138,7 +143,7 @@ if (!isPush) exit(0); // fast path: not a push at all
 
 if (provenNonPushMarkerCandidate(cmd)) exit(0); // marker-only candidate proven to be a plain non-push read or commit
 
-if (provenReadOnlySearch(cmd, process.env.CLAUDE_PROJECT_DIR || process.cwd())) exit(0); // C23: a read-only rg/grep search that only names git inside its pattern
+if (provenReadOnlySearch(cmd, procCtx.env.CLAUDE_PROJECT_DIR || procCtx.cwd)) exit(0); // C23: a read-only rg/grep search that only names git inside its pattern
 
 /**
  * `detectionTokens` below is a SEPARATE concern from push detection above:
@@ -235,6 +240,7 @@ function parsePushBinding(rawCmd) {
   const shellCwd = resolveShellCwd();
   const candidateDir = gitC ? (isAbsolute(gitC) ? gitC : resolve(shellCwd, gitC)) : shellCwd;
   const rootResult = spawnSync("git", ["-C", candidateDir, "rev-parse", "--show-toplevel"], {
+    env: procCtx.env,
     encoding: "utf8",
     timeout: 5000,
   });
@@ -278,7 +284,7 @@ function resolveImplicitPushDestination(projectDir, remote, source) {
   if (source === "HEAD") return null;
   const configuredPush = spawnSync(
     "git", ["-C", projectDir, "config", "--get-all", `remote.${remote}.push`],
-    { encoding: "utf8", timeout: 5000 },
+    { env: procCtx.env, encoding: "utf8", timeout: 5000 },
   );
   // git config exit codes: 0 = at least one value found (a non-default push refspec IS
   // configured -- do not guess), 1 = the key is simply absent (the ordinary/default
@@ -290,12 +296,12 @@ function resolveImplicitPushDestination(projectDir, remote, source) {
   // tag, which git's own DWIM order would prefer) before guessing refs/heads/<source>.
   const headRef = spawnSync(
     "git", ["-C", projectDir, "show-ref", "--verify", "--quiet", `refs/heads/${source}`],
-    { timeout: 5000 },
+    { env: procCtx.env, timeout: 5000 },
   );
   if (headRef.status !== 0) return null; // no local branch by this name -- cannot resolve as a branch push.
   const tagRef = spawnSync(
     "git", ["-C", projectDir, "show-ref", "--verify", "--quiet", `refs/tags/${source}`],
-    { timeout: 5000 },
+    { env: procCtx.env, timeout: 5000 },
   );
   if (tagRef.status === 0) return null; // same-named local tag exists -- ambiguous; don't guess.
   return `refs/heads/${source}`;
@@ -314,6 +320,7 @@ function resolveDeclaredPushProject(rawCmd, allowWrapper = true) {
       }
       if (tokens[pushIndex]?.toLowerCase() === "push") {
         const result = spawnSync("git", ["-C", candidate, "rev-parse", "--show-toplevel"], {
+          env: procCtx.env,
           encoding: "utf8",
           timeout: 5000,
         });
@@ -372,19 +379,19 @@ const mainPublicationAttempt = pushBinding.ok
     || (pushBinding.destination === null && new Set(["main", "refs/heads/main"]).has(pushBinding.source)));
 
 // Only evaluated when actually needed (attestedMainPublication does real git/fs work).
-const mainAttestation = mainPublicationAttempt ? attestedMainPublication(pushBinding) : null;
+const mainAttestation = mainPublicationAttempt ? attestedMainPublication(pushBinding, procCtx) : null;
 
 // C20E-AP (AC-108), widened by the PO tile of 2026-11-10: the ONE evidence-only follow-up commit of an approved push or release (the approval proofs and the final Verify
 // and Security records added to the audit bundle) is not covered by the approval of the commit it follows, so for exactly that commit the boundary above is not the deciding
 // check; `authorizeAuditProofFollowUp` admits it, on any branch, only when its diff adds nothing but that bundle's proofs/ files. It does NOT allow the push: every later check
 // (publication mode, deploy adapters, the manifest gate) still runs, and the block after the consumer release tag decides. Any other commit meets the boundary exactly as before.
 const auditFollowUp = pushBinding.ok && typeof pushBinding.destination === "string" && pushBinding.destination.startsWith("refs/heads/") && !(mainPublicationAttempt && mainAttestation.authorized) && isConsumerReleaseProject(pushBinding.projectDir)
-  ? authorizeAuditProofFollowUp({ projectDir: pushBinding.projectDir, anchorDir: fallbackProjectDir(), commit: resolveSourceCommit(pushBinding), remote: pushBinding.remote, destination: pushBinding.destination })
+  ? authorizeAuditProofFollowUp({ projectDir: pushBinding.projectDir, anchorDir: fallbackProjectDir(procCtx), commit: resolveSourceCommit(pushBinding, procCtx), remote: pushBinding.remote, destination: pushBinding.destination })
   : null;
 
 // PO tile 2026-11-10: a consumer release includes its push. The release approval stands in for the push approval of exactly its own commit to origin's main; Verify, Security and every other gate below still apply.
 const releaseIncludedPush = mainPublicationAttempt && !mainAttestation.authorized && auditFollowUp?.ok !== true && pushBinding.destination === "refs/heads/main" && isConsumerReleaseProject(pushBinding.projectDir)
-  ? authorizeReleaseIncludedPush({ projectDir: pushBinding.projectDir, anchorDir: fallbackProjectDir(), commit: resolveSourceCommit(pushBinding), remote: pushBinding.remote, destination: pushBinding.destination })
+  ? authorizeReleaseIncludedPush({ projectDir: pushBinding.projectDir, anchorDir: fallbackProjectDir(procCtx), commit: resolveSourceCommit(pushBinding, procCtx), remote: pushBinding.remote, destination: pushBinding.destination })
   : null;
 
 if (mainPublicationAttempt && !mainAttestation.authorized && auditFollowUp?.ok !== true && releaseIncludedPush?.ok !== true) {
@@ -392,7 +399,7 @@ if (mainPublicationAttempt && !mainAttestation.authorized && auditFollowUp?.ok !
   // `mainAttestation.code` is always a typed identifier (PUSH-PROOF-*), never free text --
   // it names the predicate that refused, not how to satisfy it, so it carries nothing an
   // unauthorized caller could use to learn about the anchor or key material.
-  const attestationDiagnostic = attestationFailureDiagnostic(mainAttestation.code, fallbackProjectDir());
+  const attestationDiagnostic = attestationFailureDiagnostic(mainAttestation.code, fallbackProjectDir(procCtx));
   const lines = [
     "BLOCKED (guard-push publication boundary): raw Bash/Git cannot publish refs/heads/main.",
     "Only the plugin-owned fixed publication executor may consume exact-candidate main authority; GG-03 and Human Guard Override do not widen it.",
@@ -427,7 +434,7 @@ if (!pushBinding.ok && !declaredProjectDir && declaresCrossRepositoryPush(cmd)) 
   emit(2, ["BLOCKED (guard-push, plugin pipeline-core): push target is not unambiguous; cross-repository target cannot be resolved safely."]);
 }
 
-const projectDir = declaredProjectDir ?? fallbackProjectDir();
+const projectDir = declaredProjectDir ?? fallbackProjectDir(procCtx);
 
 function enforcePublicationAuthorization(mode, rawCmd, binding) {
   if (!mode.active) return;
@@ -482,7 +489,7 @@ const manifestResult = loadManifest(projectDir);
 // the main-publication-boundary check) -- `manifestResult.manifest?.release` is `undefined`
 // when the manifest is absent or carries no release section, which the function above
 // already treats as "no adapters declared, nothing to defer to".
-checkReleaseTagAncestry(pushBinding, manifestResult.manifest?.release, { emitFn: emit, setAncestryNotice: (n) => { releaseTagAncestryNotice = n; } });
+checkReleaseTagAncestry(pushBinding, manifestResult.manifest?.release, { emitFn: emit, setAncestryNotice: (n) => { releaseTagAncestryNotice = n; }, procCtx });
 
 if (manifestResult.status === "absent") allowExit(); // opt-in feature, nothing configured
 
@@ -531,11 +538,11 @@ if (!pushBinding.ok) {
 let invalidityNote = null;
 
 if (hasRelease) {
-  const outcome = runDeployBranch(releaseSection, manifestResult, cmd, { projDir: projectDir, pBind: pushBinding, emitFn: emit, scriptRefFn: pipelineStateScriptRef, deployDirPair: { projectDir, anchorDir: fallbackProjectDir() } });
+  const outcome = runDeployBranch(releaseSection, manifestResult, cmd, { procCtx, projDir: projectDir, pBind: pushBinding, emitFn: emit, scriptRefFn: pipelineStateScriptRef, deployDirPair: { projectDir, anchorDir: fallbackProjectDir(procCtx) } });
   invalidityNote = outcome.invalidityNote;
 }
 
-const sourceCommit = resolveSourceCommit(pushBinding);
+const sourceCommit = resolveSourceCommit(pushBinding, procCtx);
 
 if (!sourceCommit) {
   emit(2, ["BLOCKED (guard-push, plugin pipeline-core): the explicit push source does not resolve to one commit."]);
@@ -553,9 +560,9 @@ if (manifestResult.status !== "ok" && declaresPushDestinationPolicy) {
 // approval bound to exactly this annotated tag and commit; any other release tag, or one with no approval, is refused with the command that
 // records it. The Pipeline's own source checkout is not a consumer project and keeps its full gate below, unchanged.
 if (true) {
-  const releaseTagRef = resolvePushedTagRef(pushBinding);
+  const releaseTagRef = resolvePushedTagRef(pushBinding, procCtx);
   if (releaseTagRef !== null && RELEASE_TAG_REF.test(releaseTagRef) && isConsumerReleaseProject(pushBinding.projectDir)) {
-    const release = authorizeRecordedReleaseTag({ projectDir: pushBinding.projectDir, anchorDir: fallbackProjectDir(), tagRef: releaseTagRef, commit: sourceCommit });
+    const release = authorizeRecordedReleaseTag({ projectDir: pushBinding.projectDir, anchorDir: fallbackProjectDir(procCtx), tagRef: releaseTagRef, commit: sourceCommit });
     if (release.ok) {
       if (invalidityNote) emit(1, [invalidityNote]);
       allowExit();
@@ -575,10 +582,10 @@ if (true) {
 // Its Verify evidence and push approval are bound to that earlier commit and cannot be met by a commit that adds no code, so they are the only checks it skips; what
 // stays is every check above this block and the two that concern the pushed range itself: uncommitted evidence files and the anonymous-public identity range.
 if (auditFollowUp?.ok === true) {
-  const uncommitted = spawnSync("git", ["status", "--porcelain", "--", "specs", "docs", "backlog"], { encoding: "utf8", cwd: pushBinding.projectDir });
+  const uncommitted = spawnSync("git", ["status", "--porcelain", "--", "specs", "docs", "backlog"], { env: procCtx.env, encoding: "utf8", cwd: pushBinding.projectDir });
   const problems = [
     ...(uncommitted.status === 0 && uncommitted.stdout.trim().length > 0 ? ["Uncommitted changes detected in specs/, docs/, or backlog/; commit them before pushing."] : []),
-    ...checkAnonymousPublicPush(pushBinding, sourceCommit),
+    ...checkAnonymousPublicPush(pushBinding, sourceCommit, procCtx),
   ];
   if (problems.length > 0) emit(2, ["BLOCKED (guard-push approval-proof follow-up, plugin pipeline-core): the follow-up commit is admitted without a second approval, but:", ...problems.map((problem) => `- ${problem}`)]);
   if (invalidityNote) emit(1, [invalidityNote]);
@@ -591,7 +598,7 @@ if (auditFollowUp?.ok === true) {
 // remote-tracking ref of the same remote is the record of publication). Release tags and every tag on an unpublished commit
 // keep the full gate below, unchanged; so does a tag that triggers a declared release adapter (a deployment is not nothing new).
 if (true) {
-  const publishedTagRef = resolvePushedTagRef(pushBinding);
+  const publishedTagRef = resolvePushedTagRef(pushBinding, procCtx);
   const releaseTriggers = publishedTagRef !== null && hasRelease ? collectTriggerPatterns(releaseSection) : null;
   // An unreadable trigger declaration fails TOWARD the gate (collectTriggerPatterns' own contract), never toward the pass.
   const triggersReleaseAdapter = releaseTriggers !== null
@@ -607,13 +614,13 @@ if (true) {
   }
 }
 
-const portableCleanupFailure = portableCleanupBaselineFailure(pushBinding, sourceCommit);
+const portableCleanupFailure = portableCleanupBaselineFailure(pushBinding, sourceCommit, procCtx);
 
 if (portableCleanupFailure) {
   emit(2, [`BLOCKED (guard-push, plugin pipeline-core): ${portableCleanupFailure}.`]);
 }
 
-const evidenceProject = resolveEvidenceProject(pushBinding, sourceCommit);
+const evidenceProject = resolveEvidenceProject(pushBinding, sourceCommit, procCtx);
 
 if (!evidenceProject.ok) {
   emit(2, [`BLOCKED (guard-push, plugin pipeline-core): ${evidenceProject.reason}.`]);
@@ -639,9 +646,9 @@ const evidenceProjectDir = evidenceProject.projectDir;
  */
 function checkpointEligibility({ binding, commit, projectDir, signatureMode = false, stateRelPath = null }) {
   const failures = [];
-  const head = spawnSync("git", ["-C", projectDir, "rev-parse", "--verify", "HEAD^{commit}"], { encoding: "utf8", timeout: 5000 });
+  const head = spawnSync("git", ["-C", projectDir, "rev-parse", "--verify", "HEAD^{commit}"], { env: procCtx.env, encoding: "utf8", timeout: 5000 });
   if (head.status !== 0 || head.stdout?.trim() !== commit) failures.push("checkpoint source is not the clean checked-out candidate");
-  const status = spawnSync("git", ["-C", projectDir, "status", "--porcelain"], { encoding: "utf8", timeout: 5000 });
+  const status = spawnSync("git", ["-C", projectDir, "status", "--porcelain"], { env: procCtx.env, encoding: "utf8", timeout: 5000 });
   // The UNTRIMMED text: porcelain entries begin with a significant space, and a trim would
   // turn ` M <state>` into what reads as a staged `M <state>` (checkpoint-push-approval.mjs).
   const porcelain = status.status === 0
@@ -651,12 +658,12 @@ function checkpointEligibility({ binding, commit, projectDir, signatureMode = fa
   const trailers = spawnSync(
     "git",
     ["-C", projectDir, "show", "-s", "--format=%(trailers:key=Checkpoint-Intent,valueonly)", commit],
-    { encoding: "utf8", timeout: 5000 },
+    { env: procCtx.env, encoding: "utf8", timeout: 5000 },
   );
   const values = trailers.status === 0 ? trailers.stdout.split("\n").map((value) => value.trim()).filter(Boolean) : [];
   if (values.length !== 1 || !validCheckpointIntent(values[0])) failures.push("checkpoint candidate needs exactly one bounded Checkpoint-Intent commit trailer");
   if (failures.length > 0) return { ok: false, failures };
-  const tree = spawnSync("git", ["-C", projectDir, "rev-parse", `${commit}^{tree}`], { encoding: "utf8", timeout: 5000 });
+  const tree = spawnSync("git", ["-C", projectDir, "rev-parse", `${commit}^{tree}`], { env: procCtx.env, encoding: "utf8", timeout: 5000 });
   if (tree.status !== 0 || !/^[0-9a-f]{40,64}$/i.test(tree.stdout?.trim() ?? "")) return { ok: false, failures: ["checkpoint candidate tree cannot be resolved"] };
   const currency = inspectArchitecturePushCurrency({ projectDir, commit, checkpoint: true });
   if (!currency.ok) return { ok: false, failures: [`architecture map currency cannot be checked: ${currency.reason}`] };
@@ -675,7 +682,7 @@ function checkpointEligibility({ binding, commit, projectDir, signatureMode = fa
 const pushDestination = classifyPushDestination({
   manifestStatus: manifestResult.status,
   policy: manifest?.pushDestinationPolicy,
-  binding: { ...pushBinding, sourceRef: resolvedPushSourceRef(pushBinding) },
+  binding: { ...pushBinding, sourceRef: resolvedPushSourceRef(pushBinding, procCtx) },
 });
 
 if (!pushGate || pushGate.mode === "off") {
@@ -703,7 +710,7 @@ if (pushDestination.lane === CHECKPOINT_LANE) {
   // here because an uncaught throw exits 1, which this hook's harness treats as ALLOW.
   let checkpointWaiver = null;
   try {
-    checkpointWaiver = criticalProofWaiverFor(fallbackProjectDir(), "push");
+    checkpointWaiver = criticalProofWaiverFor(fallbackProjectDir(procCtx), "push");
   } catch {
     checkpointWaiver = null;
   }
@@ -758,7 +765,7 @@ if (pushDestination.lane === CHECKPOINT_LANE) {
         ? { ok: false, code: "PUSH-PROOF-CANDIDATE-UNRESOLVED", reason: "the pushed candidate's tree cannot be resolved" }
         : checkCheckpointPushApproval({
           projectDir,
-          anchorDir: fallbackProjectDir(), // governed session root -- see attestedMainPublication
+          anchorDir: fallbackProjectDir(procCtx), // governed session root -- see attestedMainPublication
           state: checkpointState,
           candidate: { commit: sourceCommit, tree: checkpointTree },
           remote: pushBinding.remote,
@@ -807,7 +814,7 @@ if (!architectureCurrency.ok || architectureCurrency.stale) {
   ]);
 }
 
-const { failures, securityFailures, securityGate } = evaluateProtectedPushGate({ evDir: evidenceProjectDir, evDirPair: { projectDir: evidenceProjectDir }, authDirPair: { projectDir, anchorDir: fallbackProjectDir() }, srcCommit: sourceCommit, pBind: pushBinding, projDir: projectDir, loadedManifest: manifest, gate: pushGate, relIncluded: releaseIncludedPush, emitFn: emit, scriptRefFn: pipelineStateScriptRef });
+const { failures, securityFailures, securityGate } = evaluateProtectedPushGate({ procCtx, evDir: evidenceProjectDir, evDirPair: { projectDir: evidenceProjectDir }, authDirPair: { projectDir, anchorDir: fallbackProjectDir(procCtx) }, srcCommit: sourceCommit, pBind: pushBinding, projDir: projectDir, loadedManifest: manifest, gate: pushGate, relIncluded: releaseIncludedPush, emitFn: emit, scriptRefFn: pipelineStateScriptRef });
 
 const allFailures = [...failures, ...securityFailures];
 
@@ -816,10 +823,10 @@ if (allFailures.length === 0) {
   // emit(1, ...) still ALLOWS the push (hooks.json's own exit-code contract: 1 = allow +
   // config warning, shown to the user); the process.exit(0) below is reached only when there
   // is nothing to advise.
-  const scratchAdvisory = buildScratchOrphanAdvisory(fallbackProjectDir());
+  const scratchAdvisory = buildScratchOrphanAdvisory(fallbackProjectDir(procCtx));
   let custodyReport;
   try {
-    custodyReport = reportScratchCustody({ root: fallbackProjectDir(), pushCommit: sourceCommit });
+    custodyReport = reportScratchCustody({ root: fallbackProjectDir(procCtx), pushCommit: sourceCommit });
   } catch {
     custodyReport = { schema: "pipeline.scratch-custody-report.v1", mode: "report-only", warnings: [{ code: "observer-unavailable" }], views: [] };
   }

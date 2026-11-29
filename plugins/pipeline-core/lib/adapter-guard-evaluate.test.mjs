@@ -14,9 +14,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -73,6 +73,12 @@ function spawnRoute(guardFile, raw, root, env, args = []) {
 const edit = (file) => JSON.stringify({ tool_name: "Edit", tool_input: { file_path: file, old_string: "a", new_string: "b" } });
 const write = (file, content) => JSON.stringify({ tool_name: "Write", tool_input: { file_path: file, content } });
 const bash = (command) => JSON.stringify({ tool_name: "Bash", tool_input: { command } });
+const GP_PUSH = "git push origin HEAD:refs/heads/feature-test";
+/** A blocking push gate that asks for an approval (the push-gate manifest of hooks/guard-push.test.mjs). */
+function writePushGate(root) {
+  mkdirSync(join(root, ".claude"), { recursive: true });
+  writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  push:\n    mode: blocking\n    type: human\n    approval: required\n");
+}
 
 /** A directory no governance decision has enrolled (guard-git still blocks the dangerous union there; guard-gate-strength still protects the live plugin root). */
 function plainProject() {
@@ -152,6 +158,12 @@ const CASES = {
   "guard-dispatch.mjs": [ // its refused and pointer cases move state: their own tests below
     ["admitted (a tool it has no opinion on)", () => JSON.stringify({ tool_name: "Read", tool_input: { file_path: "README.md" } }), 0, "git"],
     ["unreadable", () => "not json", 0],
+  ],
+  // C71 GP: guard-push reads the process only through its context. Its stand-down for an unenrolled repository is the caller's (`evaluatorGuard`), as for the direct entry.
+  "guard-push.mjs": [
+    ["GP-ADMITTED admitted (not a push)", () => bash("git status"), 0, "git"],
+    ["GP-REFUSED refusing (a push in a gated project without an approval)", (root) => { writePushGate(root); return bash(GP_PUSH); }, 2, "git"],
+    ["GP-UNENROLLED stands down in an unenrolled project (the same gated push)", (root) => { writePushGate(root); return bash(GP_PUSH); }, 0, "plain"],
   ],
 };
 
@@ -436,3 +448,92 @@ function copyTree(from, to) {
   copyFileSync(from, to);
   chmodSync(to, info.mode & 0o7777);
 }
+
+// ---------------------------------------------------------------- C71 GP: guard-push reads the process only through its context
+
+const SSH_OVERRIDE_LINE = "anonymous-public transport must not override the calibrated SSH host-alias path";
+const SSH_ACCOUNT_LINE = "anonymous-public SSH account evidence does not name the calibrated dedicated account";
+const GP_BRANCH = "feat/gp-fixture";
+
+/**
+ * An enrolled git project with the anonymous-public calibration of hooks/guard-push.test.mjs and a blocking push gate, plus a fake `ssh` in a directory that is NOT
+ * on the test process's PATH: only an env that carries it (`ctx.env`, the spawned guard's env) lets the account probe find it.
+ */
+function anonymousGatedProject() {
+  const root = gitProject();
+  writePushGate(root);
+  writeFileSync(join(root, ".claude", "pipeline.json"), JSON.stringify({
+    publicPushIdentity: {
+      schema: "pipeline.public-push-identity.v1", mode: "required", repositoryOwner: "agent-pipe-shared", repositoryName: "agent-pipeline", remoteName: "origin",
+      approvedFeatureBranch: GP_BRANCH, sshHostAlias: "github-share", sshAccount: "agent-pipe-shared", authorName: "The Agent-Pipeline Contributors", authorEmail: "pipeline-fixture@example.invalid",
+    },
+  }));
+  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+  git("config", "--local", "remote.origin.url", "git@github-share:agent-pipe-shared/agent-pipeline.git");
+  git("update-ref", `refs/remotes/origin/${GP_BRANCH}`, git("rev-parse", "HEAD").trim());
+  const bin = join(root, "fake-ssh-bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "ssh"), "#!/bin/sh\necho \"Hi agent-pipe-shared! You've successfully authenticated, but GitHub does not provide shell access.\"\nexit 1\n");
+  chmodSync(join(bin, "ssh"), 0o755);
+  return { root, command: `git push origin HEAD:refs/heads/${GP_BRANCH}`, pathWithFakeSsh: `${bin}${delimiter}${process.env.PATH}` };
+}
+const gpEnv = (adapterName, fixture, extra = {}) => ({ ...ADAPTERS[adapterName](fixture.root), PATH: fixture.pathWithFakeSsh, ...extra });
+const GUARD_PUSH_URL = pathToFileURL(join(HOOKS_DIR, "guard-push.mjs")).href;
+
+test("GP-SSH-ENV guard-push reads GIT_SSH_COMMAND from ctx.env only, never from process.env", async () => {
+  assert.equal(process.env.GIT_SSH, undefined, "the test process itself carries no GIT_SSH");
+  assert.equal(process.env.GIT_SSH_COMMAND, undefined, "the test process itself carries no GIT_SSH_COMMAND");
+  const before = JSON.stringify(Object.entries(process.env).sort());
+  const mod = await import(GUARD_PUSH_URL);
+  const fixture = anonymousGatedProject();
+  const input = { tool_name: "Bash", tool_input: { command: fixture.command } };
+  const raw = JSON.stringify(input);
+  const withOverride = await mod.evaluatePreToolUse(input, { raw, env: gpEnv("codex", fixture, { GIT_SSH_COMMAND: "ssh -i wrong-key" }), cwd: fixture.root });
+  assert.equal(withOverride.exitCode, 2, withOverride.stderr);
+  assert.ok(withOverride.stderr.includes(SSH_OVERRIDE_LINE), `ctx.env's GIT_SSH_COMMAND must be seen: ${withOverride.stderr}`);
+  const without = await mod.evaluatePreToolUse(input, { raw, env: gpEnv("codex", fixture), cwd: fixture.root });
+  assert.equal(without.stderr.includes(SSH_OVERRIDE_LINE), false, `non-vacuity: without the variable in ctx.env the finding is absent: ${without.stderr}`);
+  assert.equal(JSON.stringify(Object.entries(process.env).sort()), before, "process.env must be unchanged");
+});
+
+test("GP-CHILD-ENV the children guard-push starts get ctx.env: a fake ssh that is only on ctx.env's PATH answers the account probe", async () => {
+  assert.equal(process.env.PATH.includes("fake-ssh-bin"), false, "the test process PATH carries no fake ssh");
+  const mod = await import(GUARD_PUSH_URL);
+  const fixture = anonymousGatedProject();
+  const input = { tool_name: "Bash", tool_input: { command: fixture.command } };
+  const answered = await mod.evaluatePreToolUse(input, { raw: JSON.stringify(input), env: gpEnv("codex", fixture), cwd: fixture.root });
+  assert.equal(answered.stderr.includes(SSH_ACCOUNT_LINE), false, `the fake ssh of ctx.env's PATH must answer the probe: ${answered.stderr}`);
+  const unanswered = await mod.evaluatePreToolUse(input, { raw: JSON.stringify(input), env: { ...gpEnv("codex", fixture), PATH: process.env.PATH }, cwd: fixture.root });
+  assert.equal(unanswered.stderr.includes(SSH_ACCOUNT_LINE), true, `non-vacuity: without the fake ssh on PATH the probe fails: ${unanswered.stderr}`);
+});
+
+for (const adapterName of Object.keys(ADAPTERS)) {
+  test(`${adapterName}: GP-SSH-ENV the in-process guard-push refuses a GIT_SSH_COMMAND set only in the adapter's env exactly like its spawned twin`, async () => {
+    const fixture = anonymousGatedProject();
+    const env = gpEnv(adapterName, fixture, { GIT_SSH_COMMAND: "ssh -i wrong-key" });
+    const raw = bash(fixture.command);
+    const spawned = spawnRoute("guard-push.mjs", raw, fixture.root, env);
+    assert.equal(spawned.status, 2, `non-vacuity: the spawned guard refuses: ${spawned.stderr}`);
+    assert.ok(spawned.stderr.includes(SSH_OVERRIDE_LINE), spawned.stderr);
+    const before = JSON.stringify(Object.entries(process.env).sort());
+    const inProcess = await runAdapterGuard({ guardFile: "guard-push.mjs", raw, projectRoot: fixture.root, env, timeoutMs: 60_000, spawnGuard: noSpawn });
+    sameAnswer("guard-push GIT_SSH_COMMAND", inProcess, spawned, fixture.root);
+    assert.equal(JSON.stringify(Object.entries(process.env).sort()), before, "process.env must be unchanged");
+  });
+}
+
+test("GP-SPAWN-ENV every git or ssh child guard-push starts is given an env (source pin of the four push files)", () => {
+  for (const file of ["guard-push.mjs", "guard-push-part-1.mjs", "guard-push-part-2.mjs", "guard-push-part-3.mjs"]) {
+    const text = readFileSync(join(HOOKS_DIR, file), "utf8");
+    let count = 0;
+    for (let at = text.indexOf("spawnSync("); at !== -1; at = text.indexOf("spawnSync(", at + 1)) {
+      let depth = 0;
+      let end = at + "spawnSync".length;
+      do { if (text[end] === "(") depth += 1; else if (text[end] === ")") depth -= 1; end += 1; } while (depth > 0 && end < text.length);
+      assert.equal(depth, 0, `${file}: an unbalanced spawnSync call at offset ${at}`);
+      assert.match(text.slice(at, end), /\benv\s*:/u, `${file}: the spawnSync call at line ${text.slice(0, at).split("\n").length} passes no env`);
+      count += 1;
+    }
+    assert.ok(count > 0, `${file}: the pin found no spawnSync call to check`);
+  }
+});

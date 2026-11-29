@@ -47,11 +47,11 @@ function readEvidence(relPath) {
 /** Read only the proposed push tree. A source lookup fault is never an absent package. */
 function readPushedSource(path) {
   const listing = spawnSync("git", ["-C", pCtx.evDir, "ls-tree", "--name-only", pCtx.srcCommit, "--", path],
-    { encoding: "utf8", timeout: 5000 });
+    { env: pCtx.procCtx?.env, encoding: "utf8", timeout: 5000 });
   if (listing.status !== 0) throw new Error("pushed source tree unavailable");
   if (String(listing.stdout).trim() === "") return null;
   const shown = spawnSync("git", ["-C", pCtx.evDir, "show", `${pCtx.srcCommit}:${path}`],
-    { encoding: null, timeout: 5000, maxBuffer: 1048576 });
+    { env: pCtx.procCtx?.env, encoding: null, timeout: 5000, maxBuffer: 1048576 });
   if (shown.status !== 0 || !Buffer.isBuffer(shown.stdout)) throw new Error("pushed source bytes unavailable");
   return shown.stdout;
 }
@@ -144,7 +144,7 @@ function checkEvidenceFreshness(relPath) {
   if (relPath === VERIFY_EVIDENCE_DEFAULT_PATH && data?.selection?.execution === "impacted") {
     const base = data.selection.baseCommit;
     const ancestry = typeof base === "string" && base !== pCtx.srcCommit
-      ? spawnSync("git", ["-C", pCtx.evDir, "merge-base", "--is-ancestor", base, pCtx.srcCommit], { encoding: "utf8", timeout: 5000 })
+      ? spawnSync("git", ["-C", pCtx.evDir, "merge-base", "--is-ancestor", base, pCtx.srcCommit], { env: pCtx.procCtx?.env, encoding: "utf8", timeout: 5000 })
       : null;
     if (ancestry === null || ancestry.status !== 0) {
       pFailures.push(`${relPath}: impacted Verify base is not a strict ancestor of the pushed source commit`);
@@ -174,7 +174,7 @@ function validSha256(value) {
 let cachedSourceTree;
 function resolveSourceTree() {
   if (cachedSourceTree === undefined) {
-    const tree = spawnSync("git", ["-C", pCtx.evDir, "rev-parse", `${pCtx.srcCommit}^{tree}`], { encoding: "utf8", timeout: 5000 });
+    const tree = spawnSync("git", ["-C", pCtx.evDir, "rev-parse", `${pCtx.srcCommit}^{tree}`], { env: pCtx.procCtx?.env, encoding: "utf8", timeout: 5000 });
     cachedSourceTree = tree.status === 0 ? tree.stdout.trim() : null;
   }
   return cachedSourceTree;
@@ -253,7 +253,7 @@ try {
   // name AND the exact sentinel value are set; it can only route into the SAME
   // fail-closed/non-blocking dispatch a real fault would, never into an allow, so it
   // cannot be used to bypass the gate even if somehow set outside a test.
-  if (process.env.PIPELINE_GUARD_PUSH_TEST_FAULT === "PUSHBOUND-1-inject") {
+  if ((pCtx.procCtx?.env ?? process.env).PIPELINE_GUARD_PUSH_TEST_FAULT === "PUSHBOUND-1-inject") {
     throw new Error("PUSHBOUND-1 injected test fault");
   }
 
@@ -290,7 +290,7 @@ try {
   }
 
   // Methodological Agent Guard: Block push if there are uncommitted files in specs/, docs/, or backlog/
-  const uncommittedCheck = spawnSync("git", ["status", "--porcelain", "--", "specs", "docs", "backlog"], { encoding: "utf8", cwd: pCtx.evDir });
+  const uncommittedCheck = spawnSync("git", ["status", "--porcelain", "--", "specs", "docs", "backlog"], { env: pCtx.procCtx?.env, encoding: "utf8", cwd: pCtx.evDir });
   if (uncommittedCheck.status === 0 && uncommittedCheck.stdout.trim().length > 0) {
     pFailures.push(
       "Uncommitted changes detected in specs/, docs/, or backlog/. Agents often forget to commit new files because 'git commit -a' ignores untracked files. Review your 'git status' and commit these files before pushing."
@@ -300,7 +300,7 @@ try {
   // (b.1) self-application-only anonymous public range and dedicated authenticated
   // SSH-account evidence. The close ritual repeats this preflight immediately before
   // the actual network operation, then fetches the pushed ref from a fresh repository.
-  pFailures.push(...checkAnonymousPublicPush(pCtx.pBind, pCtx.srcCommit));
+  pFailures.push(...checkAnonymousPublicPush(pCtx.pBind, pCtx.srcCommit, pCtx.procCtx));
 
   // (c) approval.
   if (pCtx.gate.approval === "standing-approved") {
@@ -338,7 +338,7 @@ try {
       const approval = state?.pushApproval?.lastApproved;
       const forCommit = approval?.forCommit;
       // ADR-0055: read first (it was read below, unchanged) -- a waived push stays on the exact-commit rule.
-      const pushWaiver = criticalProofWaiverFor(fallbackProjectDir(), "push");
+      const pushWaiver = criticalProofWaiverFor(fallbackProjectDir(pCtx.procCtx), "push");
       // C70 X (T1 S2): a recorded approval that selects the accepted-candidate follow-up is decided by authorizeRecordedPush below (signature over A, then the closed predicate for the
       // pushed commit). The selector admits nothing by itself: where that call is not reached (a waived push, a gate other than "required") the exact-commit rule stands.
       const followUpDeferred = pCtx.gate.approval === "required" && !pushWaiver.waived && isMergedFollowUpRecord(approval);
@@ -407,7 +407,7 @@ try {
             if (referenceTree === null) return false; // candidate unresolvable -> cannot confirm
             let fingerprint;
             try {
-              const repository = discoverRepository(fallbackProjectDir(), { timeout: 5000 });
+              const repository = discoverRepository(fallbackProjectDir(pCtx.procCtx), { timeout: 5000 });
               fingerprint = derivePoGateRepositoryFingerprint({
                 gitCommonDir: repository.commonDir,
                 primaryRoot: repository.primaryRoot,
@@ -475,7 +475,7 @@ try {
             now: new Date().toISOString(),
           });
         if (!attested.authorized) {
-          const attestationDiagnostic = `${attestationFailureDiagnostic(attested.code, fallbackProjectDir())}${followUpRefusalSuffix(attested)}`;
+          const attestationDiagnostic = `${attestationFailureDiagnostic(attested.code, fallbackProjectDir(pCtx.procCtx))}${followUpRefusalSuffix(attested)}`;
           pFailures.push(
             pushWaiver.code === null
               // Operand text is deliberately NOT interpolated here. `remote` is any positional
@@ -490,7 +490,7 @@ try {
                 + "--proof-request <path> --proof-authority <path> --proof <path>."
               : `Push approval critical proof is unavailable: project/critical-human-proof.json is ${pushWaiver.code}.`,
           );
-        } else if (externalPushLedgerGate(fallbackProjectDir()) !== "off") {
+        } else if (externalPushLedgerGate(fallbackProjectDir(pCtx.procCtx)) !== "off") {
           // PHX-2 additive external ledger (opt-in, see design doc §2/§5). AND-ed onto the
           // base signature attestation above -- evaluated only once `attested.authorized` is
           // already true, since there is nothing to consume-check if the base proof did not
@@ -508,7 +508,7 @@ try {
           // the fix belongs in both places or in neither.
           let repository = null;
           try {
-            repository = discoverRepository(fallbackProjectDir(), { timeout: 5000 });
+            repository = discoverRepository(fallbackProjectDir(pCtx.procCtx), { timeout: 5000 });
           } catch {
             // discoverRepository throws on >=7 paths (missing/symlinked start path, git spawn
             // failure/non-zero exit incl. WT-GIT-SPAWN, submodule/`--separate-git-dir` common-dir

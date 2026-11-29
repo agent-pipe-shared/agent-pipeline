@@ -18,8 +18,8 @@
  * `projectDir`; process.env and process.cwd() are never mutated. A guard that merely exports `evaluatePreToolUse` is NOT switched on
  * automatically: the body must read the process only through its context. C71 R4 moved guard-git, guard-gate-strength,
  * guard-worktree-isolation and guard-dispatch there (the spawned twin got PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE and the project root from the
- * adapter; in-process they come from `ctx.env` and `ctx.cwd`). guard-push is still spawned: `fallbackProjectDir()` of hooks/guard-push-part-1.mjs reads
- * process.env and process.cwd() and is called from the three part files, so switching it would change a verdict (see the C71-R4 notes). Adding
+ * adapter; in-process they come from `ctx.env` and `ctx.cwd`). C71 GP did the same for guard-push: `fallbackProjectDir(procCtx)` of
+ * hooks/guard-push-part-1.mjs and every git or ssh child of the four push files take their env and root from the context. Adding
  * one is one entry in IN_PROCESS plus its equality cases. An entry whose file does not export the evaluator (checked on the source text:
  * importing a legacy script runs its body) is spawned.
  */
@@ -69,6 +69,7 @@ export const IN_PROCESS = Object.freeze({
   "guard-gate-strength.mjs": exportsEvaluatorOwnScope,
   "guard-worktree-isolation.mjs": exportsEvaluator,
   "guard-dispatch.mjs": exportsEvaluator, // keeps its stand-down for an unenrolled repository to the caller, which is `evaluatorGuard` here
+  "guard-push.mjs": exportsEvaluator, // its direct entry stands down first (exit 0 before reading stdin); env, root and every git child come from ctx (C71 GP)
   "guard-handover-size.mjs": { // the evaluator observes the scope itself; its direct entry reads `raw || "{}"`
     call: (mod, { raw, projectRoot }) => {
       const parsed = parseStrict(raw || "{}");

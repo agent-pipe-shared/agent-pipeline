@@ -131,10 +131,10 @@ function isolatePushSegment(rawCmd) {
  * uses for this same file elsewhere in this hook.
  */
 /** The pushed candidate, resolved without the module-level bindings (see the call site). */
-function deployCandidate(pBind) {
-  const commit = resolveSourceCommit(pBind);
+function deployCandidate(pBind, procCtx) {
+  const commit = resolveSourceCommit(pBind, procCtx);
   if (commit === null) return null;
-  const tree = spawnSync("git", ["-C", pBind.projectDir, "rev-parse", `${commit}^{tree}`], { encoding: "utf8", timeout: 5000 });
+  const tree = spawnSync("git", ["-C", pBind.projectDir, "rev-parse", `${commit}^{tree}`], { env: procCtx?.env, encoding: "utf8", timeout: 5000 });
   return tree.status === 0 && /^[0-9a-f]{40,64}$/i.test(tree.stdout?.trim() ?? "")
     ? { commit, tree: tree.stdout.trim() }
     : null;
@@ -189,11 +189,11 @@ function checkDeployApprovals(required, dCtx) {
   // from the pushed repository lets that repository decide whether it needs a proof, and a
   // nested one could simply omit `deploy` from requiredKinds. Not part of the T6 finding —
   // found while fixing it, and fixed here rather than left as the next report's F1.
-  const waiver = criticalProofWaiverFor(fallbackProjectDir(), "deploy");
+  const waiver = criticalProofWaiverFor(fallbackProjectDir(dCtx.procCtx), "deploy");
   const globalChat = isTrustedGlobalChatWaiver(waiver, "deploy");
   let proofDemanded = false;
   if (!globalChat) {
-    const policy = readCriticalHumanProofPolicy(fallbackProjectDir());
+    const policy = readCriticalHumanProofPolicy(fallbackProjectDir(dCtx.procCtx));
     if (!policy.ok) {
       return [`Deploy approval policy cannot be read (${policy.code}); a gate of unknown strength is treated as demanding proof.`];
     }
@@ -203,7 +203,7 @@ function checkDeployApprovals(required, dCtx) {
   // pair: this function runs from the deploy branch, which executes BEFORE either of those
   // bindings is initialized. Reaching for them here would be a temporal-dead-zone throw on
   // every deploy-triggering push, i.e. a crash rather than a decision.
-  const candidate = proofDemanded ? deployCandidate(dCtx.pBind) : null;
+  const candidate = proofDemanded ? deployCandidate(dCtx.pBind, dCtx.procCtx) : null;
   const now = new Date().toISOString();
 
   const reasons = [];
@@ -241,7 +241,7 @@ function checkDeployApprovals(required, dCtx) {
         now,
       });
     if (!attested.authorized) {
-      const attestationDiagnostic = attestationFailureDiagnostic(attested.code, fallbackProjectDir());
+      const attestationDiagnostic = attestationFailureDiagnostic(attested.code, fallbackProjectDir(dCtx.procCtx));
       reasons.push(
         `Environment '${req.environment}': the deployApproval for artifact '${req.display}' is not externally attested ` +
           `for this exact candidate (${attestationDiagnostic}). Re-record it with --proof-request/--proof-authority/--proof.`,
@@ -408,7 +408,7 @@ export function runDeployBranch(release, mRes, rawCmdText, dCtx) {
  * git's own DWIM resolves to an existing local tag before any branch (refs/tags/<name> BEFORE refs/heads/<name>).
  * Shared by the release-tag ancestry check and the N27a published-tag pass so both agree on what a tag push is.
  */
-export function resolvePushedTagRef(binding) {
+export function resolvePushedTagRef(binding, procCtx) {
   if (!binding.ok) return null;
   const { dst } = parseRefspec(binding.refspec, false);
   if (!dst) return null;
@@ -416,7 +416,7 @@ export function resolvePushedTagRef(binding) {
   if (dst.startsWith(HEAD_REF_PREFIX)) return null; // explicit branch destination -- never a tag (AC-4).
   const localTag = spawnSync(
     "git", ["-C", binding.projectDir, "show-ref", "--verify", "--quiet", `${TAG_REF_PREFIX}${dst}`],
-    { timeout: 5000 },
+    { env: procCtx?.env, timeout: 5000 },
   );
   return localTag.status === 0 ? `${TAG_REF_PREFIX}${dst}` : null; // no local tag by this name -- not a tag push here.
 }
@@ -433,10 +433,11 @@ export function resolvePushedTagRef(binding) {
  * this function has to special-case.
  */
 export function checkReleaseTagAncestry(binding, relSec, dCtx) {
+  const procCtx = dCtx?.procCtx;
   // Bare name: git's own ref DWIM lookup for an unqualified push source checks refs/tags/<name> BEFORE
   // refs/heads/<name> (resolveImplicitPushDestination's own docstring above records this precedence) --
   // resolvePushedTagRef mirrors it instead of assuming branch.
-  const tagRef = resolvePushedTagRef(binding);
+  const tagRef = resolvePushedTagRef(binding, procCtx);
   if (tagRef === null) return;
   if (!RELEASE_TAG_REF.test(tagRef)) return; // AC-4: a non-release tag is unaffected.
 
@@ -457,7 +458,7 @@ export function checkReleaseTagAncestry(binding, relSec, dCtx) {
   // Peels an annotated tag object down to the commit it targets (AC-4) via the exact same
   // helper the ordinary source-commit check further below reuses, so there is only ONE
   // peeling rule in this file rather than two that could drift apart.
-  const tagCommit = resolveSourceCommit(binding);
+  const tagCommit = resolveSourceCommit(binding, procCtx);
   if (!tagCommit) {
     dCtx.emitFn(2, [
       `BLOCKED (guard-push release-tag ancestry, plugin pipeline-core): release tag '${tagRef}' does not resolve ` +
@@ -469,7 +470,7 @@ export function checkReleaseTagAncestry(binding, relSec, dCtx) {
 
   const originMain = spawnSync(
     "git", ["-C", binding.projectDir, "show-ref", "--verify", "--quiet", "refs/remotes/origin/main"],
-    { timeout: 5000 },
+    { env: procCtx?.env, timeout: 5000 },
   );
   if (originMain.status !== 0) {
     // AC-2 (ADR-0078 D5 correction, NVA-B-TAGFIX -- replaces the earlier fail-closed
@@ -532,7 +533,7 @@ export function checkReleaseTagAncestry(binding, relSec, dCtx) {
 
   const ancestry = spawnSync(
     "git", ["-C", binding.projectDir, "merge-base", "--is-ancestor", tagCommit, "refs/remotes/origin/main"],
-    { timeout: 5000 },
+    { env: procCtx?.env, timeout: 5000 },
   );
   if (ancestry.status === 0) return; // reachable from main -- ALLOWED, unchanged behaviour.
 
@@ -569,19 +570,19 @@ const WHY_MARKER_RE = /[$`{()]/u;
 export const commandCarriesNamedMarker = (text) =>
   WHY_MARKER_RE.test(text) || WHY_NESTED_POSIX_SHELL_RE.test(text) || WHY_NESTED_WINDOWS_SHELL_RE.test(text);
 
-export function portableCleanupBaselineFailure(binding, commit) {
+export function portableCleanupBaselineFailure(binding, commit, procCtx) {
   const selectedState = projectStateRelPath(binding.projectDir);
   let shown = spawnSync(
     "git",
     ["-C", binding.projectDir, "show", `${commit}:${selectedState}`],
-    { encoding: "utf8", timeout: 5000 },
+    { env: procCtx?.env, encoding: "utf8", timeout: 5000 },
   );
   if (shown.status !== 0) {
     const compatibilityState = selectedState === NEUTRAL_STATE ? LEGACY_STATE : NEUTRAL_STATE;
     shown = spawnSync(
       "git",
       ["-C", binding.projectDir, "show", `${commit}:${compatibilityState}`],
-      { encoding: "utf8", timeout: 5000 },
+      { env: procCtx?.env, encoding: "utf8", timeout: 5000 },
     );
   }
   // Projects without portable Pipeline State retain the guard's historical
@@ -614,8 +615,9 @@ export function portableCleanupBaselineFailure(binding, commit) {
  * registry and only use the matching worktree when it still resolves to the
  * exact pushed commit.  Detached/OID sources retain the bound command project.
  */
-export function resolveEvidenceProject(binding, commit) {
+export function resolveEvidenceProject(binding, commit, procCtx) {
   const symbolic = spawnSync("git", ["-C", binding.projectDir, "rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", binding.source], {
+    env: procCtx?.env,
     encoding: "utf8",
     timeout: 5000,
   });
@@ -629,6 +631,7 @@ export function resolveEvidenceProject(binding, commit) {
   }
 
   const listed = spawnSync("git", ["-C", binding.projectDir, "worktree", "list", "--porcelain"], {
+    env: procCtx?.env,
     encoding: "utf8",
     timeout: 5000,
   });
@@ -661,6 +664,7 @@ export function resolveEvidenceProject(binding, commit) {
     return { ok: false, reason: "the explicit source branch has no matching attached worktree" };
   }
   const head = spawnSync("git", ["-C", worktree, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"], {
+    env: procCtx?.env,
     encoding: "utf8",
     timeout: 5000,
   });
@@ -670,11 +674,11 @@ export function resolveEvidenceProject(binding, commit) {
   return { ok: true, projectDir: worktree };
 }
 
-export function resolvedPushSourceRef(binding) {
+export function resolvedPushSourceRef(binding, procCtx) {
   const source = spawnSync(
     "git",
     ["-C", binding.projectDir, "rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", binding.source],
-    { encoding: "utf8", timeout: 5000 },
+    { env: procCtx?.env, encoding: "utf8", timeout: 5000 },
   );
   const ref = source.status === 0 ? source.stdout?.trim() : "";
   return ref.startsWith("refs/heads/") ? ref : null;

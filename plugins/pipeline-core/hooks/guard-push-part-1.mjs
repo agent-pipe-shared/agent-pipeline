@@ -291,8 +291,9 @@ export function gitInvocationIndex(tokens) {
   return tokens.findIndex((token) => /^(?:git|git\.exe)$/i.test(token));
 }
 
-export function resolveSourceCommit(binding) {
+export function resolveSourceCommit(binding, procCtx) {
   const result = spawnSync("git", ["-C", binding.projectDir, "rev-parse", "--verify", "--end-of-options", `${binding.source}^{commit}`], {
+    env: procCtx?.env,
     encoding: "utf8",
     timeout: 5000,
   });
@@ -321,24 +322,27 @@ const MACHINE_ABSOLUTE_PATH_IN_MESSAGE = /(?:^|[^A-Za-z0-9._-])(?:\/[A-Za-z0-9._
 
 const SECRET_LIKE_VALUE_IN_MESSAGE = /\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{12,}|AKIA[0-9A-Z]{12,})\b/;
 
-function localGitConfig(binding, key) {
+function localGitConfig(binding, key, procCtx) {
   const result = spawnSync("git", ["-C", binding.projectDir, "config", "--local", "--get", key], {
+    env: procCtx?.env,
     encoding: "utf8",
     timeout: 5000,
   });
   return result.status === 0 ? result.stdout.trim() : null;
 }
 
-function effectiveGitConfig(binding, key) {
+function effectiveGitConfig(binding, key, procCtx) {
   const result = spawnSync("git", ["-C", binding.projectDir, "config", "--get", key], {
+    env: procCtx?.env,
     encoding: "utf8",
     timeout: 5000,
   });
   return result.status === 0 ? result.stdout.trim() : null;
 }
 
-function effectivePushUrls(binding) {
+function effectivePushUrls(binding, procCtx) {
   const result = spawnSync("git", ["-C", binding.projectDir, "remote", "get-url", "--push", "--all", binding.remote], {
+    env: procCtx?.env,
     encoding: "utf8",
     timeout: 5000,
   });
@@ -376,7 +380,7 @@ function remoteCoordinates(remoteUrl) {
   return match ? { host: match[1], owner: match[2], repository: match[3] } : null;
 }
 
-function anonymousRange(binding, aSrcCommit, expected) {
+function anonymousRange(binding, aSrcCommit, expected, procCtx) {
   if (!binding.destination || binding.destination !== `refs/heads/${expected.approvedFeatureBranch}`) {
     return { ok: false, reason: "anonymous-public pushes require an explicit refs/heads/<feature-branch> destination" };
   }
@@ -384,6 +388,7 @@ function anonymousRange(binding, aSrcCommit, expected) {
   if (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch === "main") return { ok: false, reason: "anonymous-public destination branch is malformed" };
   const trackingRef = `refs/remotes/${binding.remote}/${branch}`;
   const base = spawnSync("git", ["-C", binding.projectDir, "rev-parse", "--verify", "--end-of-options", trackingRef], {
+    env: procCtx?.env,
     encoding: "utf8",
     timeout: 5000,
   });
@@ -392,11 +397,13 @@ function anonymousRange(binding, aSrcCommit, expected) {
     return { ok: false, reason: "anonymous-public range lacks the fetched destination tracking ref" };
   }
   const ancestry = spawnSync("git", ["-C", binding.projectDir, "merge-base", "--is-ancestor", baseCommit, aSrcCommit], {
+    env: procCtx?.env,
     encoding: "utf8",
     timeout: 5000,
   });
   if (ancestry.status !== 0) return { ok: false, reason: "anonymous-public destination is not an ancestor of the pushed source" };
   const commits = spawnSync("git", ["-C", binding.projectDir, "rev-list", "--reverse", `${baseCommit}..${aSrcCommit}`], {
+    env: procCtx?.env,
     encoding: "utf8",
     timeout: 5000,
   });
@@ -405,8 +412,8 @@ function anonymousRange(binding, aSrcCommit, expected) {
   if (commitIds.length === 0) return { ok: false, reason: "anonymous-public push contains no newly reachable commit" };
   const entries = [];
   for (const commit of commitIds) {
-    const object = spawnSync("git", ["-C", binding.projectDir, "cat-file", "-p", commit], { encoding: "utf8", timeout: 5000 });
-    const signature = spawnSync("git", ["-C", binding.projectDir, "log", "-1", "--format=%G?", "--no-notes", commit], { encoding: "utf8", timeout: 5000 });
+    const object = spawnSync("git", ["-C", binding.projectDir, "cat-file", "-p", commit], { env: procCtx?.env, encoding: "utf8", timeout: 5000 });
+    const signature = spawnSync("git", ["-C", binding.projectDir, "log", "-1", "--format=%G?", "--no-notes", commit], { env: procCtx?.env, encoding: "utf8", timeout: 5000 });
     if (object.status !== 0 || signature.status !== 0) return { ok: false, reason: "anonymous-public commit range cannot be decoded" };
     const bodyAt = object.stdout.indexOf("\n\n");
     const headers = bodyAt === -1 ? object.stdout : object.stdout.slice(0, bodyAt);
@@ -427,7 +434,7 @@ function anonymousRange(binding, aSrcCommit, expected) {
   return { ok: true, entries };
 }
 
-function authenticatedSshAccount(identity) {
+function authenticatedSshAccount(identity, procCtx) {
   // `ssh -T` intentionally returns exit 1 after successful GitHub public-key
   // authentication because GitHub exposes no shell.  The bounded greeting is
   // the account evidence; a configured host alias alone only proves selection.
@@ -435,6 +442,7 @@ function authenticatedSshAccount(identity) {
     "ssh",
     ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", identity.sshHostAlias],
     {
+      env: procCtx?.env,
       encoding: "utf8",
       timeout: 7000,
       // Node does not directly execute a .cmd fixture on Windows. The host alias
@@ -448,7 +456,7 @@ function authenticatedSshAccount(identity) {
     : { ok: false, reason: "anonymous-public SSH account evidence does not name the calibrated dedicated account" };
 }
 
-export function checkAnonymousPublicPush(binding, aSrcCommit) {
+export function checkAnonymousPublicPush(binding, aSrcCommit, procCtx) {
   const calibration = readPublicPushIdentity(binding);
   if (!calibration.enabled) return [];
   if (calibration.error) return [calibration.error];
@@ -461,25 +469,26 @@ export function checkAnonymousPublicPush(binding, aSrcCommit) {
     "user.email": expected.authorEmail,
   };
   for (const [key, value] of Object.entries(expectedConfig)) {
-    if (localGitConfig(binding, key) !== value) aFails.push(`anonymous-public local ${key} must equal its calibrated value`);
+    if (localGitConfig(binding, key, procCtx) !== value) aFails.push(`anonymous-public local ${key} must equal its calibrated value`);
   }
   if (binding.remote !== expected.remoteName) aFails.push("anonymous-public push must use the calibrated remote name");
-  const remote = remoteCoordinates(localGitConfig(binding, `remote.${binding.remote}.url`));
+  const remote = remoteCoordinates(localGitConfig(binding, `remote.${binding.remote}.url`, procCtx));
   if (!remote || remote.host !== expected.sshHostAlias || remote.owner !== expected.repositoryOwner || remote.repository !== expected.repositoryName) {
     aFails.push("anonymous-public remote must bind the calibrated SSH host alias and repository owner");
   }
   const expectedPushUrl = `git@${expected.sshHostAlias}:${expected.repositoryOwner}/${expected.repositoryName}.git`;
-  const effectiveUrls = effectivePushUrls(binding);
+  const effectiveUrls = effectivePushUrls(binding, procCtx);
   if (effectiveUrls.length !== 1 || effectiveUrls[0] !== expectedPushUrl) {
     aFails.push("anonymous-public effective push URL must be exactly the calibrated SSH endpoint");
   }
-  if (process.env.GIT_SSH || process.env.GIT_SSH_COMMAND || effectiveGitConfig(binding, "core.sshCommand")) {
+  const env = procCtx?.env ?? process.env;
+  if (env.GIT_SSH || env.GIT_SSH_COMMAND || effectiveGitConfig(binding, "core.sshCommand", procCtx)) {
     aFails.push("anonymous-public transport must not override the calibrated SSH host-alias path");
   }
   if (expected.sshAccount !== expected.repositoryOwner) aFails.push("anonymous-public calibration must bind the dedicated SSH account to the repository owner");
-  const ssh = authenticatedSshAccount(expected);
+  const ssh = authenticatedSshAccount(expected, procCtx);
   if (!ssh.ok) aFails.push(ssh.reason);
-  const range = anonymousRange(binding, aSrcCommit, expected);
+  const range = anonymousRange(binding, aSrcCommit, expected, procCtx);
   if (!range.ok) return [...aFails, range.reason];
   for (const { commit, authorName, authorEmail, committerName, committerEmail, signature, aMsg } of range.entries) {
     if (authorName !== expected.authorName || authorEmail !== expected.authorEmail) aFails.push(`anonymous-public commit ${commit} has a non-neutral Author identity`);
@@ -589,13 +598,13 @@ export function globalChatPushApprovalBound(approval, candidate, binding) {
  * `PUSH-PROOF-TREE-UNREADABLE`, `PUSH-PROOF-STATE-UNREADABLE`, or `PUSH-PROOF-WAIVED`
  * (the ADR-0056 §7 `chat`-mode fallback below, on success).
  */
-export function attestedMainPublication(binding) {
+export function attestedMainPublication(binding, procCtx) {
   if (!binding.ok || typeof binding.remote !== "string") return { authorized: false, code: "PUSH-PROOF-BINDING-INVALID" };
   if (binding.destination === null) return { authorized: false, code: "PUSH-PROOF-DESTINATION-UNRESOLVED" };
   if (binding.destination !== "refs/heads/main") return { authorized: false, code: "PUSH-PROOF-DESTINATION-MISMATCH" };
-  const commit = resolveSourceCommit(binding);
+  const commit = resolveSourceCommit(binding, procCtx);
   if (commit === null) return { authorized: false, code: "PUSH-PROOF-COMMIT-UNRESOLVED" };
-  const tree = spawnSync("git", ["-C", binding.projectDir, "rev-parse", `${commit}^{tree}`], { encoding: "utf8", timeout: 5000 });
+  const tree = spawnSync("git", ["-C", binding.projectDir, "rev-parse", `${commit}^{tree}`], { env: procCtx?.env, encoding: "utf8", timeout: 5000 });
   if (tree.status !== 0 || !/^[0-9a-f]{40,64}$/i.test(tree.stdout?.trim() ?? "")) return { authorized: false, code: "PUSH-PROOF-TREE-UNREADABLE" };
   let state;
   try {
@@ -611,7 +620,7 @@ export function attestedMainPublication(binding) {
   // named. T6 Critic F1: `<root>/sub/project/critical-human-proof.json` is not a
   // gate-strength path, so reading the anchor from the push target let an agent mint
   // its own. PG12s13 exited 0 before this line existed.
-  const anchorDir = fallbackProjectDir();
+  const anchorDir = fallbackProjectDir(procCtx);
   const candidate = { commit, tree: tree.stdout.trim() };
   const waiver = criticalProofWaiverFor(anchorDir, "push");
   // The committed global chat selector resolves before any policy/anchor
@@ -653,9 +662,10 @@ export function attestedMainPublication(binding) {
   return waiverBound ? { authorized: true, code: "PUSH-PROOF-WAIVED" } : { authorized: false, code: refusedCode };
 }
 
-export function fallbackProjectDir() {
-  const candidate = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+export function fallbackProjectDir(procCtx) {
+  const candidate = (procCtx?.env ?? process.env).CLAUDE_PROJECT_DIR || (procCtx?.cwd ?? process.cwd());
   const result = spawnSync("git", ["-C", candidate, "rev-parse", "--show-toplevel"], {
+    env: procCtx?.env,
     encoding: "utf8",
     timeout: 5000,
   });
