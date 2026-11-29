@@ -8016,21 +8016,23 @@ test("C68-D1 R14: after an expired proof the scratch mirrors of that request are
 // C70-W (X11, AC-264): the PO terminal says, in one plain line, that nothing needs to be pasted back where the agent's proof wait sees the record.
 import * as approvalCli from "./po-human-approval.mjs";
 const nothingToPasteResult = (code, extra = {}) => ({ ok: true, code, intentSha256: "a".repeat(64), paths: { proof: "/repo/scratch/p.json" }, ...extra });
-test("C70-W1: the sign-intent success output ends with one English line: recorded, the agent sees it, nothing to paste", () => {
+test("C70-W1: the sign-intent success output ends with one English line: saved, and the fallback when the agent does not continue (C72: no promise that the agent sees it)", () => {
   assert.equal(typeof approvalCli.signatureRecordedLine, "function", "the line builder is exported");
   const line = approvalCli.signatureRecordedLine(nothingToPasteResult("PO-HUMAN-SIGN-INTENT-READY"), { humanFacing: true, language: "en" });
-  assert.match(line, /signature is recorded/iu);
-  assert.match(line, /agent sees it on its own/iu);
-  assert.match(line, /nothing needs to be pasted into the chat/iu);
+  assert.match(line, /signature is saved/iu);
+  assert.match(line, /if the agent does not continue within a few seconds, type "signed" in the chat/iu);
+  assert.doesNotMatch(line, /sees it on its own|nothing needs to be pasted/iu, "the line never promises that the agent observes the proof");
+  assert.doesNotMatch(line, /claude|codex|antigravity|powershell|wsl|terminal/iu, "runner- and platform-neutral");
   assert.equal(line.endsWith("\n"), true);
   assert.equal(line.trimEnd().includes("\n"), false, "exactly one line");
 });
 test("C70-W2: the critical authorization (authorize-critical, push approval) success output carries the line, in German when the ceremony language is de", () => {
   const result = nothingToPasteResult("PO-HUMAN-CRITICAL-AUTHORIZATION-READY", { action: { kind: "push" }, externalPaths: { proof: "/keys/proof-x.json" } });
-  assert.match(approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "en" }), /nothing needs to be pasted into the chat/iu);
+  assert.match(approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "en" }), /type "signed" in the chat/iu);
   const de = approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "de" });
-  assert.match(de, /Signatur/u);
-  assert.match(de, /nichts in den Chat/u);
+  assert.match(de, /Signatur ist gespeichert/u);
+  assert.match(de, /schreiben Sie „signiert“ in den Chat/u);
+  assert.doesNotMatch(de, /sieht sie selbst/u, "the German line makes no promise either");
   assert.equal(approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "fr" }), approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "en" }), "an unknown language falls back to English");
 });
 test("C70-W3: no line where no agent wait sees the record, nor for a refusal or a non-terminal output", () => {

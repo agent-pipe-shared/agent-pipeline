@@ -499,8 +499,10 @@ export function formatHumanApprovalCliResult(result, { humanFacing = process.std
 // C70-W (X11, AC-264): one plain line after the JSON on the PO's terminal. Only the two outputs whose proof the agent's own wait
 // (lib/signed-proof-wait.mjs, scripts/proof-wait.mjs) observes carry it; PO-HUMAN-PROOF-READY (the key-directory sign route) has no agent wait and says nothing.
 const SIGNATURE_RECORDED_LINE = Object.freeze({
-  en: "Your signature is recorded. The agent sees it on its own; nothing needs to be pasted into the chat.",
-  de: "Ihre Signatur ist erfasst. Der Agent sieht sie selbst; es muss nichts in den Chat eingefügt werden.",
+  // C72 (PO decision 2026-11-29): the agent's wait observes the proof often but not always, so the line no longer promises that it
+  // will; it names the one fallback that always works. Runner- and platform-neutral: no runner, shell or path is named.
+  en: "Your signature is saved. If the agent does not continue within a few seconds, type \"signed\" in the chat.",
+  de: "Ihre Signatur ist gespeichert. Wenn der Agent nicht innerhalb weniger Sekunden weitermacht, schreiben Sie „signiert“ in den Chat.",
 });
 export function signatureRecordedLine(result, { humanFacing = process.stdout.isTTY === true, language = "en" } = {}) {
   if (!humanFacing || result?.ok !== true || !["PO-HUMAN-SIGN-INTENT-READY", "PO-HUMAN-CRITICAL-AUTHORIZATION-READY"].includes(result.code)) return "";
