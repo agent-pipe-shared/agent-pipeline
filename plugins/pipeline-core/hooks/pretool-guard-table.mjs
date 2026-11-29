@@ -16,12 +16,16 @@
  *               guard counts every tool call; the worktree-isolation guard compares worktree counts around a dispatch).
  *   evaluate    in-process evaluator `(input, ctx) => verdict` (contract: lib/guard-run.mjs); absent = the guard is started as its
  *               own process exactly as the host starts it today, until a later slice extracts it.
+ *   module      (S2a) the guard's own file exports `evaluatePreToolUse(input, ctx)` with the same contract; the dispatcher imports that
+ *               module only when this row runs (a computed `import()` in hooks/pretool-dispatch.mjs, declared in the kernel closure
+ *               test), so a call pays for the guards of its own tool only. The direct entry of the file is unchanged.
  *
  * TOOLS: tool name -> guard ids in today's order. A matcher is only a routing set; the table is per tool because the matchers
  * overlap and differ (PowerShell has no budget or worktree guard, Agent has no budget guard, SendMessage only the budget guard):
  * those gaps are kept bit for bit.
  *
- * The five guards that already export an evaluator run in-process through the wrappers below. Each wrapper reproduces the
+ * The four write-family guards of S2a (testpath, devplan, consent-lock, el01-tripwire) are named by `module` and loaded lazily by the
+ * dispatcher; they take the parsed input and `ctx` directly, no wrapper. The five guards that already export an evaluator run in-process through the wrappers below. Each wrapper reproduces the
  * parse rule and the options of that guard's own direct entry, line for line, so the verdict cannot differ:
  *   budget, handover-size  `JSON.parse(raw || "{}")`; unparsable input exits 0.   slicing, advisor-prohibition  strict parse; unparsable exits 0.
  *   lifecycle-ready        its own `main(raw, { runner })`; unparsable input is a refusal.
@@ -64,10 +68,10 @@ export const GUARDS = Object.freeze({
   "gate-strength": { file: "guard-gate-strength.mjs", timeoutSec: null, standDown: "own", mustRun: false },
   git: { file: "guard-git.mjs", timeoutSec: 10, standDown: "own", mustRun: false },
   push: { file: "guard-push.mjs", timeoutSec: 30, standDown: "exit0-unenrolled", mustRun: false },
-  testpath: { file: "guard-testpath.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false },
-  devplan: { file: "guard-devplan.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false },
-  "consent-lock": { file: "guard-onboarding-consent-lock.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false },
-  "el01-tripwire": { file: "guard-el01-tripwire.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false },
+  testpath: { file: "guard-testpath.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-testpath.mjs" },
+  devplan: { file: "guard-devplan.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-devplan.mjs" },
+  "consent-lock": { file: "guard-onboarding-consent-lock.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-onboarding-consent-lock.mjs" },
+  "el01-tripwire": { file: "guard-el01-tripwire.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-el01-tripwire.mjs" },
   "handover-size": { file: "guard-handover-size.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: handoverSize },
   dispatch: { file: "guard-dispatch.mjs", timeoutSec: 330, standDown: "exit0-unenrolled", mustRun: false },
   slicing: { file: "guard-slicing.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: slicing },

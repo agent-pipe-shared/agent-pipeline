@@ -501,6 +501,11 @@ export const KERNEL_PATHS_A = Object.freeze([
   "plugins/pipeline-core/hooks/guard-advisor-prohibition.mjs",
   "plugins/pipeline-core/hooks/guard-handover-size.mjs",
   "plugins/pipeline-core/hooks/guard-slicing.mjs",
+  // C71 W-S2a: the dispatcher imports these four write-family guards lazily (a computed `import()` declared in the closure test); a window may not change them.
+  "plugins/pipeline-core/hooks/guard-testpath.mjs",
+  "plugins/pipeline-core/hooks/guard-devplan.mjs",
+  "plugins/pipeline-core/hooks/guard-onboarding-consent-lock.mjs",
+  "plugins/pipeline-core/hooks/guard-el01-tripwire.mjs",
   // Pre-existing closure gaps at the base of this slice (red before it, identical in the integration clone): kernel files import both (GMWKC01).
   "plugins/pipeline-core/lib/spec-user-guide-duty.mjs",
   "plugins/pipeline-core/lib/argument-findings.mjs",

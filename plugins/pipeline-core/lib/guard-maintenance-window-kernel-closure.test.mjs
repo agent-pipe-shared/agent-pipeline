@@ -201,6 +201,12 @@ const DYNAMIC_IMPORT_EDGES = {
     computed: "new URL(relative, base).href",
     alternatives: ["./worktree-lifecycle.mjs", "./windows-private-state.mjs", "./windows-owned-authority-backend.mjs"],
   }],
+  // C71 W-S2a (ADR-0127 Decision 2): the PreToolUse dispatcher imports the in-process evaluator of a guard row that names a `module` only
+  // when that row runs, through ONE computed site; it resolves to one of the four write-family guard files the table names.
+  "plugins/pipeline-core/hooks/pretool-dispatch.mjs": [{
+    computed: "pathToFileURL(join(hooksDir, moduleFile)).href",
+    alternatives: ["./guard-testpath.mjs", "./guard-devplan.mjs", "./guard-onboarding-consent-lock.mjs", "./guard-el01-tripwire.mjs"],
+  }],
   // The generated Git hook admission contains four dynamic calls. Builtins count
   // toward call-site parity but only the snapshot observer is a first-party edge.
   "plugins/pipeline-core/lib/git-hook-snapshot-admission.mjs": [

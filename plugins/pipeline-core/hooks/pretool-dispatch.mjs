@@ -25,13 +25,14 @@
  *      that spawn children keep their own `spawnSync` timeouts.
  * Exit semantics are the host's: 0 allow, 2 block (stderr to the agent), 1 allow with a warning (stderr to the user).
  *
- * The in-process evaluators are reached by static import in the table (a dynamic `import()` in a kernel file needs a declared edge
- * in the closure test; lazy loading of the other families is a follow-up named in the slice notes). Guards without an evaluator
- * are spawned exactly as the host spawns them.
+ * The in-process evaluators of the first five guards are reached by static import in the table; the write-family guards of S2a
+ * (a row with `module`) are imported lazily, only when their row runs, through the one computed `import()` below (its edge is
+ * declared in the closure test; lazy loading of the five static ones is a follow-up named in the slice notes). Guards without
+ * an evaluator are spawned exactly as the host spawns them.
  */
 import { appendFileSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { installHookAuthorityTrace } from "../lib/authority-trace-hook.mjs";
@@ -42,6 +43,17 @@ import * as PRETOOL_TABLE from "./pretool-guard-table.mjs";
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 
 const firstLine = (error) => String(error?.stack ?? error?.message ?? error).split("\n").map((line) => line.trim()).find((line) => line !== "") ?? "unknown error";
+
+/**
+ * The in-process evaluator of a row that names a `module` (S2a): the guard's own file, imported only when its row runs. The one
+ * computed `import()` of this file; the kernel closure test declares its alternatives (the table's guard modules). A module that
+ * cannot be imported or does not export the evaluator throws, and the caller degrades that guard alone.
+ */
+async function loadGuardEvaluator(hooksDir, moduleFile) {
+  const loaded = await import(pathToFileURL(join(hooksDir, moduleFile)).href);
+  if (typeof loaded.evaluatePreToolUse !== "function") throw new TypeError(`${moduleFile} does not export evaluatePreToolUse`);
+  return loaded.evaluatePreToolUse;
+}
 
 /** Opt-in: a warning that does not reach the agent (the call was refused) is appended to the authority trace file when that trace is on. */
 function traceSuppressed(env, tool, suppressed) {
@@ -82,7 +94,9 @@ export async function runPreToolUseChain({ raw, runner = null, table, env, cwd, 
     try {
       verdict = typeof row.evaluate === "function"
         ? await runGuardBody(row.evaluate, input, ctx)
-        : spawnGuardScript(join(hooksDir, row.file), { id, raw, cwd, env, timeoutSec: row.timeoutSec, args: row.args ?? [] });
+        : typeof row.module === "string"
+          ? await runGuardBody(await loadGuardEvaluator(hooksDir, row.module), input, ctx)
+          : spawnGuardScript(join(hooksDir, row.file), { id, raw, cwd, env, timeoutSec: row.timeoutSec, args: row.args ?? [] });
     } catch (error) {
       verdict = { exitCode: 1, stdout: "", stderr: `pretool-dispatch: guard ${id} failed (${firstLine(error)}); treated as exit 1 (allow with a warning), the other guards ran.\n` };
     }

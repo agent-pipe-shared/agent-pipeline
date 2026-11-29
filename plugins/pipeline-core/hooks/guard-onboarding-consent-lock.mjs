@@ -74,33 +74,43 @@ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.m
 if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
 
 
-// ---- read tool input (fail-open) --------------------------------------------------
-let filePath = "";
-let toolName = "";
-try {
-  const input = JSON.parse(readFileSync(0, "utf8"));
-  toolName = String(input?.tool_name ?? "");
-  filePath = writeTargetPath(input?.tool_input, toolName);
-} catch {
-  process.exit(0); // fail-open: a guard that cannot read its input has no opinion
-}
-if (!filePath) process.exit(0);
+/**
+ * The rule body (ADR-0127 Decision 2: exit-shim extraction, no rule edit). Never exits the process and never reads fd 0: the
+ * PreToolUse dispatcher calls it in-process, the direct entry below calls it with the parsed stdin. `input` is the parsed payload
+ * (null when unparseable, which no tool target can be read from: fail-open). `ctx` = `{ env, cwd }`, defaulting to the process's own.
+ * @returns {{ exitCode: 0|2, stdout: string, stderr: string }}
+ */
+export function evaluatePreToolUse(input, ctx = {}) {
+  const env = ctx.env ?? process.env;
+  const cwd = ctx.cwd ?? process.cwd();
+  let stderr = "";
+  const done = (exitCode) => ({ exitCode, stdout: "", stderr });
 
-// ---- root resolution (same convention as guard-testpath.mjs) ----------------------
-const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  // ---- read tool input (fail-open) --------------------------------------------------
+  let filePath = "";
+  let toolName = "";
+  try {
+    toolName = String(input?.tool_name ?? "");
+    filePath = writeTargetPath(input?.tool_input, toolName);
+  } catch {
+    return done(0); // fail-open: a guard that cannot read its input has no opinion
+  }
+  if (!filePath) return done(0);
 
-// ---- verdict ------------------------------------------------------------------------
-let marker;
-try {
-  marker = readConsentMarker({ rootDir: projectDir });
-} catch {
-  process.exit(0); // an unobservable marker location is not this hook's business
-}
+  // ---- root resolution (same convention as guard-testpath.mjs) ----------------------
+  const projectDir = env.CLAUDE_PROJECT_DIR || cwd;
 
-if (marker.status !== "consent-given-onboarding-incomplete") process.exit(0);
+  // ---- verdict ------------------------------------------------------------------------
+  let marker;
+  try {
+    marker = readConsentMarker({ rootDir: projectDir });
+  } catch {
+    return done(0); // an unobservable marker location is not this hook's business
+  }
 
-process.stderr.write(
-  [
+  if (marker.status !== "consent-given-onboarding-incomplete") return done(0);
+
+  stderr += [
     "BLOCKED (guard-onboarding-consent-lock, plugin pipeline-core): CONSENT-GIVEN-ONBOARDING-INCOMPLETE",
     "Agent Pipeline consent was given for this repository but onboarding has not yet",
     "completed. Write/Edit is refused until project-onboarding-v3.mjs reaches a genuine",
@@ -109,6 +119,20 @@ process.stderr.write(
     '  node "<pluginRoot>/scripts/onboarding-consent.mjs" override-clear --root "<repoRoot>" --reason "<reason>"',
     `Marker file: ${projectDir}/.agent-pipeline/onboarding-consent.json`,
     "",
-  ].join("\n"),
-);
-process.exit(2);
+  ].join("\n");
+  return done(2);
+}
+
+// ---- direct entry: the host starts this file as its own process (Codex and Antigravity too) -----------------------------
+if (isGovernanceHookEntry(import.meta.url)) {
+  let input;
+  try {
+    input = JSON.parse(readFileSync(0, "utf8"));
+  } catch {
+    process.exit(0); // fail-open: a guard that cannot read its input has no opinion
+  }
+  const verdict = evaluatePreToolUse(input);
+  if (verdict.stdout !== "") process.stdout.write(verdict.stdout);
+  if (verdict.stderr !== "") process.stderr.write(verdict.stderr);
+  process.exit(verdict.exitCode);
+}

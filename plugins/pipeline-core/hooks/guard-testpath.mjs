@@ -143,262 +143,291 @@ if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir:
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-// ---- read tool input (fail-open) --------------------------------------------------
-let filePath = "";
-let toolName = "";
-let toolInput = {};
-try {
-  const input = JSON.parse(readFileSync(0, "utf8"));
-  filePath = writeTargetPath(input?.tool_input, String(input?.tool_name ?? ""));
-  toolName = String(input?.tool_name ?? "");
-  toolInput = input?.tool_input ?? {};
-} catch {
-  process.exit(0); // fail-open: guard is a safety net, not a prison
-}
-if (!filePath) process.exit(0);
-
-// ---- per-project config (config instead of fork) ----------------------------------
-// The parsing itself now lives in lib/protected-test-paths.mjs so this write lane and the
-// Bash/PowerShell shell lane in guard-lifecycle-ready.mjs cannot drift apart about which
-// paths are protected — the same "one definition of what these paths are" arrangement
-// guard-gate-strength.mjs already has with GATE_STRENGTH_PATHS. Semantics are unchanged.
-const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
-const { rules: PROTECTED_PATHS, warnings, configPath } = loadProtectedTestPathRules({ rootDir: projectDir });
-
-// ---- verdict -------------------------------------------------------------------------
-function emit(code, lines) {
-  process.stderr.write(lines.filter(Boolean).join("\n") + "\n");
-  process.exit(code);
-}
-
 /**
- * The audited escape hatch (PO decision, 2026-08-06).
- *
- * This guard previously had NO override of any kind. That was deliberate, but it left the
- * repository with an authorization it could not exercise: a "briefed test-change task" is
- * a real, sanctioned reason to touch these files, and the only route was the PO editing
- * the guard config outside the session — which GS-4 refuses to the agent, so every such
- * change cost a human round trip with no record of why.
- *
- * It reuses the existing v2 `human-guard-override` protocol rather than inventing a
- * second mechanism: attended, bound to this exact tool call, single-use, carrying the
- * human's stated reason, and appended to the audit chain. Be precise about what that is
- * worth — it is attribution and an audit trail, NOT proof. The same distinction ADR-0056
- * draws between a signature and a chat approval applies here.
- *
- * Fail-closed everywhere: an override that cannot be read, validated or consumed leaves
- * the refusal exactly as it was.
+ * The rule body (ADR-0127 Decision 2: exit-shim extraction, no rule edit). Never exits the process and never reads fd 0: the
+ * PreToolUse dispatcher calls it in-process, the direct entry below calls it with the parsed stdin. `input` is the parsed payload
+ * (null when unparseable, which no tool target can be read from: fail-open). `ctx` = `{ env, cwd }`, defaulting to the process's own.
+ * What the body printed on stdout and stderr is returned instead of written, in the order it was produced.
+ * @returns {{ exitCode: 0|1|2, stdout: string, stderr: string }}
  */
-const matched = protectedTestPathRuleFor(PROTECTED_PATHS, filePath, {
-  rootDir: projectDir,
-  // Include the executing hook even when its helper is loaded from another
-  // public source root. An active plugin under scratch remains protected.
-  liveRoots: [...scratchLivePluginRoots(), PLUGIN_ROOT],
-});
-if (matched) {
-  const denials = [{ guard: "guard-testpath.mjs", reason: `${matched.id}: ${matched.reason}` }];
+export function evaluatePreToolUse(input, ctx = {}) {
+  const env = ctx.env ?? process.env;
+  const cwd = ctx.cwd ?? process.cwd();
+  let stdout = "";
+  let stderr = "";
+  const errOut = (text) => { stderr += text; };
+  const done = (exitCode) => ({ exitCode, stdout, stderr });
 
-  // GMW (ADR-0058): a valid, unexpired, correctly-scoped window is a real proof
-  // regardless of push-approval mode -- unlike the chat-mode HGO branch below, this
-  // check does not depend on `gates.push_approval`. It is a pure addition alongside
-  // the existing overrideAdmitted/HGO logic, checked first and falling through
-  // unchanged when the rule is not covered.
-  let gmwKernelPath = true;
-  try { gmwKernelPath = isNeverLiftableKernelPath(filePath, { rootDir: projectDir, livePluginRoot: PLUGIN_ROOT }); } catch { gmwKernelPath = true; }
-  if (!gmwKernelPath) {
-    try {
-      const { covered, window } = windowCoversRule({ rootDir: projectDir, ruleId: matched.id });
-      if (covered) {
-        process.stderr.write(
-          `[pipeline-guard-maintenance-window] ${matched.id} lifted: expires ${new Date(window.expiresAtMs).toISOString()}, reason: ${window.reason}\n`,
-        );
-        process.exit(0);
-      }
-    } catch { /* an unusable window is not a lift; the refusal below still stands */ }
-  }
-
-  // Briefed test-change authorization check (WP-B2-1):
-  const briefingDigest = process.env.PIPELINE_BRIEFING_DIGEST
-    || process.env.BRIEFING_DIGEST
-    || toolInput?.briefingDigest
-    || toolInput?.briefing_digest
-    || null;
-
+  // ---- read tool input (fail-open) --------------------------------------------------
+  let filePath = "";
+  let toolName = "";
+  let toolInput = {};
   try {
-    const briefed = checkBriefedTestChangeAdmitted({
-      rootDir: projectDir,
-      targetPath: filePath,
-      briefingDigest,
-    });
-    if (briefed.admitted) {
-      process.stderr.write(
-        `[pipeline-briefed-test-authorization] admitted exact target ${filePath} (briefing=${briefed.authorization?.briefingDigest ?? "active"}).\n`,
-      );
-      process.exit(0);
-    }
+    filePath = writeTargetPath(input?.tool_input, String(input?.tool_name ?? ""));
+    toolName = String(input?.tool_name ?? "");
+    toolInput = input?.tool_input ?? {};
   } catch {
-    /* fail open to normal refusal evaluation */
+    return done(0); // fail-open: guard is a safety net, not a prison
+  }
+  if (!filePath) return done(0);
+
+  // ---- per-project config (config instead of fork) ----------------------------------
+  // The parsing itself now lives in lib/protected-test-paths.mjs so this write lane and the
+  // Bash/PowerShell shell lane in guard-lifecycle-ready.mjs cannot drift apart about which
+  // paths are protected — the same "one definition of what these paths are" arrangement
+  // guard-gate-strength.mjs already has with GATE_STRENGTH_PATHS. Semantics are unchanged.
+  const projectDir = env.CLAUDE_PROJECT_DIR || cwd;
+  const { rules: PROTECTED_PATHS, warnings, configPath } = loadProtectedTestPathRules({ rootDir: projectDir });
+
+  // ---- verdict -------------------------------------------------------------------------
+  function emit(code, lines) {
+    errOut(lines.filter(Boolean).join("\n") + "\n");
+    return done(code);
   }
 
-  // Which clearances count is one setting, and it is not this guard's to decide
-  // (ADR-0056). Reading it still matters -- the message below and the CLI continuation
-  // it prints must name the CURRENTLY CONFIGURED mode's actual next step -- but it no
-  // longer gates WHETHER an attempt to consume happens at all (ADR-0059 Decision 3):
-  // consuming only ever succeeds against a genuinely armed, matching capability, and in
-  // `signature` mode that capability can now only have been armed by a verified external
-  // Ed25519 signature (`authorizeHumanGuardOverrideBySignature()`) -- the in-session
-  // `activate: true` path stays refused for that mode by `authorizeHumanGuardOverride()`
-  // itself (defense in depth, ADR-0059 Decision 1). So attempting to consume unconditionally
-  // is harmless: it can never admit an edit an agent armed by itself.
-  //
-  // The setting lives in pipeline.user.yaml. An earlier version of this comment claimed
-  // GS-1 refuses that file "through both the write lane and the shell lane", and that the
-  // agent therefore could not reach `chat` by writing it. The second half was false, and
-  // the T2 Critic found it: the shell lane matches the literal filename in the command
-  // text, so a name assembled at runtime walks past it — and no string matching closes
-  // that, since an interpreter fed inline code is opaque to a guard reading a command line.
-  //
-  // What makes this a gate is therefore NOT the shell lane. It is that readPushApprovalMode
-  // ignores a working-tree copy that differs from the blob committed at that file's own
-  // path, and returns the strongest mode instead. So an in-session WRITE cannot weaken this
-  // gate -- but a write followed by a COMMIT can, and saying "can only strengthen, never
-  // weaken" without that qualifier is the same overselling that produced C1 in this exact
-  // spot. What the commit costs an agent is invisibility, not capability. Full reasoning on
-  // committedUnchanged in critical-human-proof-policy.
-  let approval = { mode: "signature", scope: "default", source: "default" };
-  try { approval = readHumanApprovalMode(projectDir, { legacyKind: "push" }) ?? approval; } catch { /* fail closed */ }
-  const approvalMode = approval.mode;
-  const globalChat = approvalMode === "chat" && approval.scope === "global" && approval.source === USER_SOURCE_PATH;
+  /**
+   * The audited escape hatch (PO decision, 2026-08-06).
+   *
+   * This guard previously had NO override of any kind. That was deliberate, but it left the
+   * repository with an authorization it could not exercise: a "briefed test-change task" is
+   * a real, sanctioned reason to touch these files, and the only route was the PO editing
+   * the guard config outside the session — which GS-4 refuses to the agent, so every such
+   * change cost a human round trip with no record of why.
+   *
+   * It reuses the existing v2 `human-guard-override` protocol rather than inventing a
+   * second mechanism: attended, bound to this exact tool call, single-use, carrying the
+   * human's stated reason, and appended to the audit chain. Be precise about what that is
+   * worth — it is attribution and an audit trail, NOT proof. The same distinction ADR-0056
+   * draws between a signature and a chat approval applies here.
+   *
+   * Fail-closed everywhere: an override that cannot be read, validated or consumed leaves
+   * the refusal exactly as it was.
+   */
+  const matched = protectedTestPathRuleFor(PROTECTED_PATHS, filePath, {
+    rootDir: projectDir,
+    // Include the executing hook even when its helper is loaded from another
+    // public source root. An active plugin under scratch remains protected.
+    liveRoots: [...scratchLivePluginRoots(), PLUGIN_ROOT],
+  });
+  if (matched) {
+    const denials = [{ guard: "guard-testpath.mjs", reason: `${matched.id}: ${matched.reason}` }];
 
-  let consumed = { status: "absent" };
-  try {
-    consumed = consumeHumanGuardOverride({ rootDir: projectDir, pluginRoot: PLUGIN_ROOT, toolName, toolInput, denials });
-  } catch (error) {
-    // An unusable capability is not an authorization -- the refusal below still stands --
-    // but the prior silent swallow here made a real internal exception indistinguishable
-    // from "never attempted", which cost two live PO ceremonies their diagnosis. Surface it.
-    process.stderr.write(`[pipeline-human-override] guard-testpath consumeHumanGuardOverride threw: ${error?.message ?? error}\n`);
-    consumed = { status: "absent" };
-  }
-  if (consumed.status === "consumed") {
-    process.stderr.write(
-      `[pipeline-human-override] guard-testpath ${matched.id}: exact one-time capability consumed; plan=${consumed.planSha256}.\n`,
-    );
-    process.exit(0);
-  }
-
-  // Offering the route is a convenience, never a gate: if the request cannot be recorded
-  // the refusal still stands, it just carries no copyable next step. Attempted unconditionally
-  // now (Decision 3) -- both `chat` and `signature` mode have a real, working next step
-  // (Decision 4), so there is no mode left to withhold it from.
-  //
-  // "No copyable next step" is not the same as saying nothing, and this guard used to
-  // conflate them. The case that made it visible is this repository's own: a TP-7 write to
-  // a `plugins/pipeline-core/**` path is classified as Pipeline-author repair, which needs
-  // an explicit author source root and therefore never reaches `planned` -- so the refusal
-  // printed no route AND no hint that one had been attempted, exactly like a rule that has
-  // no override at all. Both no-route outcomes now render a bounded typed reason instead
-  // (humanGuardRouteUnavailableReason(); see its header for the disclosure bound).
-  let overrideGuidance = "";
-  // C68 D2 (A11): a denial that declares no override is not followed by an override footer.
-  if ((consumed.status === "absent" || consumed.status === "replan") && !denialsDeclareNoOverride(denials)) {
-    try {
-      const planned = recordHumanGuardDenial({ rootDir: projectDir, pluginRoot: PLUGIN_ROOT, toolName, toolInput, denials });
-      if (planned.status === "planned") {
-        const script = join(PLUGIN_ROOT, "scripts", "guard-human-override.mjs");
-        // NVA-W12-COPYSAFE: every ceremony command line built through the shared
-        // renderer instead of a hand-assembled `${JSON.stringify(...)}` template.
-        // A human fill-in slot like "<plan-sha256>" passes through placeholder()
-        // verbatim -- never shellWord()-quoted like a literal value, which is
-        // what the backlog item's mode targets. script/projectDir are ALSO
-        // passed through placeholder() here, but pre-rendered with
-        // JSON.stringify() -- the exact quoting this denial already used before
-        // this change (pinned by this file's sibling guard-lifecycle-ready.mjs
-        // test suite's own exact-text assertions) -- rather than shellWord()'s
-        // conditional quoting, which would drop the surrounding quotes for an
-        // already-safe path and change this denial's exact text for no reason
-        // the backlog item asked for. request-sha256 is the one real value that
-        // goes through ordinary shellWord() quoting.
-        const ceremonyCommand = (label, subcommand, ...extraArgv) =>
-          renderHumanCopySafeCommand({
-            label,
-            executable: process.execPath,
-            argv: [
-              placeholder(JSON.stringify(script)), subcommand, "--repo", placeholder(JSON.stringify(projectDir)),
-              "--request-sha256", planned.requestSha256, ...extraArgv,
-            ],
-          });
-        const planCommand = ceremonyCommand("plan", "plan");
-        const prepareAuthorizationChat = ceremonyCommand(
-          "prepare-authorization", "prepare-authorization", "--plan-sha256", placeholder("<plan-sha256-from-plan>"), "--reason", placeholder('"<human-reason>"'),
-        );
-        const authorizeChat = ceremonyCommand(
-          "authorize", "authorize", "--plan-sha256", placeholder("<plan-sha256>"), "--selection-sha256", placeholder("<selection-sha256>"),
-          "--reason", placeholder('"<human-reason>"'), "--reason-sha256", placeholder("<reason-sha256>"), "--activate",
-        );
-        // Slice A2 (PO decision 2026-10-27): signature mode prints the one agent command.
-        const prepareForSignature = ceremonyCommand("prepare-for-signature", "prepare-for-signature");
-        // ADR-0059 Decision 4: name the exact next command for the CURRENTLY CONFIGURED
-        // mode, not just the mode-common `plan` step -- mirrors the continuation
-        // codex-pretool-guard.mjs's own adapter prints, adapted to this guard's shorter
-        // "for this exact edit" message shape.
-        const continuation = approvalMode === "chat"
-          ? [
-            globalChat
-              ? "Then (the committed global human approval is chat-attributed-unattested; no terminal ceremony, key, or proof is required):"
-              : "Then (the human confirms in-session; this is attribution, not proof):",
-            prepareAuthorizationChat.text,
-            authorizeChat.text,
-          ].join("\n")
-          : [
-            `Then, in this session, the agent runs prepare-for-signature (it needs no external key, ADR-0059 Decision 1); ` +
-              `the person then receives exactly one sign-intent command, and the agent imports the proof ` +
-              `with authorize-by-signature by the full path that command writes:`,
-            prepareForSignature.text,
-          ].join("\n");
-        overrideGuidance = [
-          "",
-          "Human override available for this exact edit (one use; audited; the human confirms):",
-          `Request binding (not a command): --request-sha256 ${planned.requestSha256}`,
-          planCommand.text,
-          continuation,
-        ].join("\n");
-      } else {
-        overrideGuidance = ["", humanGuardRouteUnavailableReason("edit", { planned })].join("\n");
-      }
-    } catch (error) {
-      overrideGuidance = ["", humanGuardRouteUnavailableReason("edit", { error })].join("\n");
+    // GMW (ADR-0058): a valid, unexpired, correctly-scoped window is a real proof
+    // regardless of push-approval mode -- unlike the chat-mode HGO branch below, this
+    // check does not depend on `gates.push_approval`. It is a pure addition alongside
+    // the existing overrideAdmitted/HGO logic, checked first and falling through
+    // unchanged when the rule is not covered.
+    let gmwKernelPath = true;
+    try { gmwKernelPath = isNeverLiftableKernelPath(filePath, { rootDir: projectDir, livePluginRoot: PLUGIN_ROOT }); } catch { gmwKernelPath = true; }
+    if (!gmwKernelPath) {
+      try {
+        const { covered, window } = windowCoversRule({ rootDir: projectDir, ruleId: matched.id });
+        if (covered) {
+          errOut(
+            `[pipeline-guard-maintenance-window] ${matched.id} lifted: expires ${new Date(window.expiresAtMs).toISOString()}, reason: ${window.reason}\n`,
+          );
+          return done(0);
+        }
+      } catch { /* an unusable window is not a lift; the refusal below still stands */ }
     }
+
+    // Briefed test-change authorization check (WP-B2-1):
+    const briefingDigest = env.PIPELINE_BRIEFING_DIGEST
+      || env.BRIEFING_DIGEST
+      || toolInput?.briefingDigest
+      || toolInput?.briefing_digest
+      || null;
+
+    try {
+      const briefed = checkBriefedTestChangeAdmitted({
+        rootDir: projectDir,
+        targetPath: filePath,
+        briefingDigest,
+      });
+      if (briefed.admitted) {
+        errOut(
+          `[pipeline-briefed-test-authorization] admitted exact target ${filePath} (briefing=${briefed.authorization?.briefingDigest ?? "active"}).\n`,
+        );
+        return done(0);
+      }
+    } catch {
+      /* fail open to normal refusal evaluation */
+    }
+
+    // Which clearances count is one setting, and it is not this guard's to decide
+    // (ADR-0056). Reading it still matters -- the message below and the CLI continuation
+    // it prints must name the CURRENTLY CONFIGURED mode's actual next step -- but it no
+    // longer gates WHETHER an attempt to consume happens at all (ADR-0059 Decision 3):
+    // consuming only ever succeeds against a genuinely armed, matching capability, and in
+    // `signature` mode that capability can now only have been armed by a verified external
+    // Ed25519 signature (`authorizeHumanGuardOverrideBySignature()`) -- the in-session
+    // `activate: true` path stays refused for that mode by `authorizeHumanGuardOverride()`
+    // itself (defense in depth, ADR-0059 Decision 1). So attempting to consume unconditionally
+    // is harmless: it can never admit an edit an agent armed by itself.
+    //
+    // The setting lives in pipeline.user.yaml. An earlier version of this comment claimed
+    // GS-1 refuses that file "through both the write lane and the shell lane", and that the
+    // agent therefore could not reach `chat` by writing it. The second half was false, and
+    // the T2 Critic found it: the shell lane matches the literal filename in the command
+    // text, so a name assembled at runtime walks past it — and no string matching closes
+    // that, since an interpreter fed inline code is opaque to a guard reading a command line.
+    //
+    // What makes this a gate is therefore NOT the shell lane. It is that readPushApprovalMode
+    // ignores a working-tree copy that differs from the blob committed at that file's own
+    // path, and returns the strongest mode instead. So an in-session WRITE cannot weaken this
+    // gate -- but a write followed by a COMMIT can, and saying "can only strengthen, never
+    // weaken" without that qualifier is the same overselling that produced C1 in this exact
+    // spot. What the commit costs an agent is invisibility, not capability. Full reasoning on
+    // committedUnchanged in critical-human-proof-policy.
+    let approval = { mode: "signature", scope: "default", source: "default" };
+    try { approval = readHumanApprovalMode(projectDir, { legacyKind: "push" }) ?? approval; } catch { /* fail closed */ }
+    const approvalMode = approval.mode;
+    const globalChat = approvalMode === "chat" && approval.scope === "global" && approval.source === USER_SOURCE_PATH;
+
+    let consumed = { status: "absent" };
+    try {
+      consumed = consumeHumanGuardOverride({ rootDir: projectDir, pluginRoot: PLUGIN_ROOT, toolName, toolInput, denials });
+    } catch (error) {
+      // An unusable capability is not an authorization -- the refusal below still stands --
+      // but the prior silent swallow here made a real internal exception indistinguishable
+      // from "never attempted", which cost two live PO ceremonies their diagnosis. Surface it.
+      errOut(`[pipeline-human-override] guard-testpath consumeHumanGuardOverride threw: ${error?.message ?? error}\n`);
+      consumed = { status: "absent" };
+    }
+    if (consumed.status === "consumed") {
+      errOut(
+        `[pipeline-human-override] guard-testpath ${matched.id}: exact one-time capability consumed; plan=${consumed.planSha256}.\n`,
+      );
+      return done(0);
+    }
+
+    // Offering the route is a convenience, never a gate: if the request cannot be recorded
+    // the refusal still stands, it just carries no copyable next step. Attempted unconditionally
+    // now (Decision 3) -- both `chat` and `signature` mode have a real, working next step
+    // (Decision 4), so there is no mode left to withhold it from.
+    //
+    // "No copyable next step" is not the same as saying nothing, and this guard used to
+    // conflate them. The case that made it visible is this repository's own: a TP-7 write to
+    // a `plugins/pipeline-core/**` path is classified as Pipeline-author repair, which needs
+    // an explicit author source root and therefore never reaches `planned` -- so the refusal
+    // printed no route AND no hint that one had been attempted, exactly like a rule that has
+    // no override at all. Both no-route outcomes now render a bounded typed reason instead
+    // (humanGuardRouteUnavailableReason(); see its header for the disclosure bound).
+    let overrideGuidance = "";
+    // C68 D2 (A11): a denial that declares no override is not followed by an override footer.
+    if ((consumed.status === "absent" || consumed.status === "replan") && !denialsDeclareNoOverride(denials)) {
+      try {
+        const planned = recordHumanGuardDenial({ rootDir: projectDir, pluginRoot: PLUGIN_ROOT, toolName, toolInput, denials });
+        if (planned.status === "planned") {
+          const script = join(PLUGIN_ROOT, "scripts", "guard-human-override.mjs");
+          // NVA-W12-COPYSAFE: every ceremony command line built through the shared
+          // renderer instead of a hand-assembled `${JSON.stringify(...)}` template.
+          // A human fill-in slot like "<plan-sha256>" passes through placeholder()
+          // verbatim -- never shellWord()-quoted like a literal value, which is
+          // what the backlog item's mode targets. script/projectDir are ALSO
+          // passed through placeholder() here, but pre-rendered with
+          // JSON.stringify() -- the exact quoting this denial already used before
+          // this change (pinned by this file's sibling guard-lifecycle-ready.mjs
+          // test suite's own exact-text assertions) -- rather than shellWord()'s
+          // conditional quoting, which would drop the surrounding quotes for an
+          // already-safe path and change this denial's exact text for no reason
+          // the backlog item asked for. request-sha256 is the one real value that
+          // goes through ordinary shellWord() quoting.
+          const ceremonyCommand = (label, subcommand, ...extraArgv) =>
+            renderHumanCopySafeCommand({
+              label,
+              executable: process.execPath,
+              argv: [
+                placeholder(JSON.stringify(script)), subcommand, "--repo", placeholder(JSON.stringify(projectDir)),
+                "--request-sha256", planned.requestSha256, ...extraArgv,
+              ],
+            });
+          const planCommand = ceremonyCommand("plan", "plan");
+          const prepareAuthorizationChat = ceremonyCommand(
+            "prepare-authorization", "prepare-authorization", "--plan-sha256", placeholder("<plan-sha256-from-plan>"), "--reason", placeholder('"<human-reason>"'),
+          );
+          const authorizeChat = ceremonyCommand(
+            "authorize", "authorize", "--plan-sha256", placeholder("<plan-sha256>"), "--selection-sha256", placeholder("<selection-sha256>"),
+            "--reason", placeholder('"<human-reason>"'), "--reason-sha256", placeholder("<reason-sha256>"), "--activate",
+          );
+          // Slice A2 (PO decision 2026-10-27): signature mode prints the one agent command.
+          const prepareForSignature = ceremonyCommand("prepare-for-signature", "prepare-for-signature");
+          // ADR-0059 Decision 4: name the exact next command for the CURRENTLY CONFIGURED
+          // mode, not just the mode-common `plan` step -- mirrors the continuation
+          // codex-pretool-guard.mjs's own adapter prints, adapted to this guard's shorter
+          // "for this exact edit" message shape.
+          const continuation = approvalMode === "chat"
+            ? [
+              globalChat
+                ? "Then (the committed global human approval is chat-attributed-unattested; no terminal ceremony, key, or proof is required):"
+                : "Then (the human confirms in-session; this is attribution, not proof):",
+              prepareAuthorizationChat.text,
+              authorizeChat.text,
+            ].join("\n")
+            : [
+              `Then, in this session, the agent runs prepare-for-signature (it needs no external key, ADR-0059 Decision 1); ` +
+                `the person then receives exactly one sign-intent command, and the agent imports the proof ` +
+                `with authorize-by-signature by the full path that command writes:`,
+              prepareForSignature.text,
+            ].join("\n");
+          overrideGuidance = [
+            "",
+            "Human override available for this exact edit (one use; audited; the human confirms):",
+            `Request binding (not a command): --request-sha256 ${planned.requestSha256}`,
+            planCommand.text,
+            continuation,
+          ].join("\n");
+        } else {
+          overrideGuidance = ["", humanGuardRouteUnavailableReason("edit", { planned })].join("\n");
+        }
+      } catch (error) {
+        overrideGuidance = ["", humanGuardRouteUnavailableReason("edit", { error })].join("\n");
+      }
+    }
+
+    const isBriefedEligible = isBriefedTestChangeEligible(filePath, { rootDir: projectDir, livePluginRoot: PLUGIN_ROOT });
+    const briefedRouteGuidance = isBriefedEligible
+      ? "Briefed test-change route: route-available-via-briefed-authorization (target is an eligible test file; a PO may grant authorization binding { targetPath, briefingDigest, expiry } before dispatch)."
+      : "Briefed test-change route: no-route-for-this-target (target is not an eligible test file for briefed test-change authorization).";
+
+    return emit(2, [
+      `BLOCKED (guard-testpath, plugin pipeline-core): ${matched.reason}`,
+      `Rule ID: ${matched.id}`,
+      `File: ${filePath}`,
+      `Why: an implementing Goldfish MUST NOT modify, weaken, skip or delete the tests/checks ` +
+        `that gate its own implementation (QG-04 / roles/goldfish.md GF-04). A genuine test ` +
+        `change is its own, explicitly briefed task.`,
+      briefedRouteGuidance,
+      approvalMode === "chat"
+        ? (globalChat
+          ? "Clearance: committed gates.human_approval is \"chat\", so this exact edit is chat-attributed-unattested without a terminal ceremony, key, or proof — see below."
+          : `Clearance: gates.push_approval is "chat", so an in-session audited override is ` +
+            `admitted for this exact edit — see below. It is attribution, not proof.`)
+        : `Clearance: gates.push_approval is "${approvalMode}", so the in-session activation ` +
+          `step is refused — a ready session could otherwise clear its own gate. A signed ` +
+          `override is admitted instead: presence of a valid, correctly-bound external ` +
+          `Ed25519 signature IS the authorization — see below for the exact next command.`,
+      overrideGuidance,
+    ]);
   }
 
-  const isBriefedEligible = isBriefedTestChangeEligible(filePath, { rootDir: projectDir, livePluginRoot: PLUGIN_ROOT });
-  const briefedRouteGuidance = isBriefedEligible
-    ? "Briefed test-change route: route-available-via-briefed-authorization (target is an eligible test file; a PO may grant authorization binding { targetPath, briefingDigest, expiry } before dispatch)."
-    : "Briefed test-change route: no-route-for-this-target (target is not an eligible test file for briefed test-change authorization).";
+  if (warnings.length > 0) {
+    return emit(1, [`[guard-testpath] WARN in ${configPath}: ${warnings.join("; ")}`, `Fail-open: nothing blocked; fix the guard-config.`]);
+  }
 
-  emit(2, [
-    `BLOCKED (guard-testpath, plugin pipeline-core): ${matched.reason}`,
-    `Rule ID: ${matched.id}`,
-    `File: ${filePath}`,
-    `Why: an implementing Goldfish MUST NOT modify, weaken, skip or delete the tests/checks ` +
-      `that gate its own implementation (QG-04 / roles/goldfish.md GF-04). A genuine test ` +
-      `change is its own, explicitly briefed task.`,
-    briefedRouteGuidance,
-    approvalMode === "chat"
-      ? (globalChat
-        ? "Clearance: committed gates.human_approval is \"chat\", so this exact edit is chat-attributed-unattested without a terminal ceremony, key, or proof — see below."
-        : `Clearance: gates.push_approval is "chat", so an in-session audited override is ` +
-          `admitted for this exact edit — see below. It is attribution, not proof.`)
-      : `Clearance: gates.push_approval is "${approvalMode}", so the in-session activation ` +
-        `step is refused — a ready session could otherwise clear its own gate. A signed ` +
-        `override is admitted instead: presence of a valid, correctly-bound external ` +
-        `Ed25519 signature IS the authorization — see below for the exact next command.`,
-    overrideGuidance,
-  ]);
+  return done(0);
 }
 
-if (warnings.length > 0) {
-  emit(1, [`[guard-testpath] WARN in ${configPath}: ${warnings.join("; ")}`, `Fail-open: nothing blocked; fix the guard-config.`]);
+// ---- direct entry: the host starts this file as its own process (Codex and Antigravity too) -----------------------------
+if (isGovernanceHookEntry(import.meta.url)) {
+  let input;
+  try {
+    input = JSON.parse(readFileSync(0, "utf8"));
+  } catch {
+    process.exit(0); // fail-open: guard is a safety net, not a prison
+  }
+  const verdict = evaluatePreToolUse(input);
+  if (verdict.stdout !== "") process.stdout.write(verdict.stdout);
+  if (verdict.stderr !== "") process.stderr.write(verdict.stderr);
+  process.exit(verdict.exitCode);
 }
-
-process.exit(0);

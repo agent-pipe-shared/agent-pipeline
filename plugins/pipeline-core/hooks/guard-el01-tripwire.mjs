@@ -182,11 +182,6 @@ const SKIP_DIR = /^(?:\.|node_modules$|coverage$|dist$|build$)/;
 const SHA256 = /^[a-f0-9]{64}$/i;
 const MAX_WALK_ENTRIES = 200000; // defensive cap; see header NOT COVERED
 
-function emit(code, lines) {
-  process.stderr.write(lines.filter(Boolean).join("\n") + "\n");
-  process.exit(code);
-}
-
 function normalize(p) {
   return String(p ?? "").replace(/\\/g, "/").toLowerCase();
 }
@@ -295,343 +290,379 @@ function findOpenDispatchRecord(rootDir) {
   return null;
 }
 
-// ---- read tool input (fail-open) --------------------------------------------------
-let filePath = "";
-let parsedInput = null;
-try {
-  parsedInput = JSON.parse(readFileSync(0, "utf8"));
-  filePath = writeTargetPath(parsedInput?.tool_input, String(parsedInput?.tool_name ?? ""));
-} catch {
-  process.exit(0); // fail-open: guard is a safety net, not a prison
-}
-if (!filePath) process.exit(0);
-// Authenticated subagent / dispatched worker carriers (set by the runner adapters or Claude host payload / subagent transcript layout).
-// On Codex, codex-pretool-guard.mjs sets PIPELINE_SUBAGENT_CALL="1" for bound workers and "0" for orchestrator/unbound workers;
-// on Claude Code, hooks.json invokes this hook directly (PIPELINE_SUBAGENT_CALL unset) and the Claude host attaches `agent_id`
-// and `agent_type` only on dispatched subagent PreToolUse payloads (never on the parent orchestrator), even when `transcript_path`
-// does not contain `/subagents/`.
-const explicitSubagentEnv = process.env.PIPELINE_SUBAGENT_CALL;
-const isClaudeHostSubagent = explicitSubagentEnv !== "0"
-  && (
-    (typeof parsedInput?.agent_id === "string" && parsedInput.agent_id.trim() !== "")
-    || (typeof parsedInput?.agent_type === "string" && /^(?:pipeline-core:)?goldfish-(?:implementor|mechanic|deep)$/u.test(parsedInput.agent_type.trim()))
-  );
-if (
-  explicitSubagentEnv === "1"
-  || isClaudeHostSubagent
-  || (typeof parsedInput?.native_child_cwd === "string" && parsedInput.native_child_cwd !== "")
-  || /[\\/]subagents[\\/]/u.test(String(parsedInput?.transcript_path ?? ""))
-) {
-  process.exit(0);
-}
+/**
+ * The rule body (ADR-0127 Decision 2: exit-shim extraction, no rule edit). Never exits the process and never reads fd 0: the
+ * PreToolUse dispatcher calls it in-process, the direct entry below calls it with the parsed stdin. `input` is the parsed payload
+ * (null when unparseable, which no tool target can be read from: fail-open). `ctx` = `{ env, cwd }`, defaulting to the process's own.
+ * What the body printed on stdout and stderr is returned instead of written, in the order it was produced.
+ * @returns {{ exitCode: 0|1|2, stdout: string, stderr: string }}
+ */
+export function evaluatePreToolUse(input, ctx = {}) {
+  const env = ctx.env ?? process.env;
+  const cwd = ctx.cwd ?? process.cwd();
+  let stdout = "";
+  let stderr = "";
+  const errOut = (text) => { stderr += text; };
+  const done = (exitCode) => ({ exitCode, stdout, stderr });
 
-const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
-
-// ---- resolve absolute file_path against the project root, traversal-hardened -------
-// Same technique as guard-devplan.mjs (see that file's header for the full rationale):
-// slashify -> posix.normalize() BEFORE the prefix match, so a `..`/`.` traversal segment
-// cannot walk a candidate back under an exempt prefix as a raw string while resolving
-// outside it once collapsed, identically on every host OS.
-let relPath = filePath;
-if (isAbsolute(filePath)) {
-  const rel = relative(projectDir, filePath);
-  const relSlashes = rel.replace(/\\/g, "/");
-  const outsideRoot = rel === ".." || relSlashes.startsWith("../") || isAbsolute(rel);
-  if (outsideRoot) process.exit(0); // not this project's file -- allow unconditionally
-  relPath = rel;
-}
-relPath = posix.normalize(relPath.replace(/\\/g, "/"));
-const normalizedPath = normalize(relPath);
-const baseName = relPath.split("/").pop() ?? "";
-
-// Detect nested git checkouts inside scratch/ (e.g. scratch/agent-out/<slice>/clone/...) so Stage-0 / EL-01 cannot be bypassed via scratch clones.
-let nestedGitRoot = null;
-if (normalizedPath.startsWith("scratch/")) {
-  const scratchRoot = resolve(projectDir, "scratch");
-  let cursor = dirname(resolve(projectDir, relPath));
-  while (cursor.startsWith(scratchRoot) && cursor.length > scratchRoot.length) {
-    if (existsSync(join(cursor, ".git"))) {
-      nestedGitRoot = cursor;
-      break;
-    }
-    const parent = dirname(cursor);
-    if (parent === cursor) break;
-    cursor = parent;
+  function emit(code, lines) {
+    errOut(lines.filter(Boolean).join("\n") + "\n");
+    return done(code);
   }
-}
-const evalDir = nestedGitRoot ?? projectDir;
-const evalRelPath = nestedGitRoot
-  ? posix.normalize(relative(nestedGitRoot, resolve(projectDir, relPath)).replace(/\\/g, "/"))
-  : relPath;
-const normalizedEvalPath = normalize(evalRelPath);
-const evalBaseName = evalRelPath.split("/").pop() ?? "";
 
-function estimateIncomingDeltaLines(toolName, toolInput) {
-  if (process.env.PIPELINE_APPLY_PATCH_LINES !== undefined) {
-    const n = Number.parseInt(process.env.PIPELINE_APPLY_PATCH_LINES, 10);
-    return Number.isFinite(n) && n >= 0 ? n : 0;
-  }
-  const name = String(toolName ?? "");
-  const inp = toolInput && typeof toolInput === "object" ? toolInput : {};
-  if (name === "Write") {
-    const text = String(inp.content ?? inp.CodeContent ?? "");
-    return text === "" ? 0 : text.split(/\r?\n/).length;
-  }
-  const oldLines = String(inp.old_string ?? inp.TargetContent ?? "").split(/\r?\n/).filter((l) => l !== "");
-  const newLines = String(inp.new_string ?? inp.ReplacementContent ?? "").split(/\r?\n/).filter((l) => l !== "");
-  const counts = new Map();
-  for (const line of oldLines) counts.set(line, (counts.get(line) ?? 0) + 1);
-  let shared = 0;
-  for (const line of newLines) {
-    const c = counts.get(line) ?? 0;
-    if (c > 0) { shared++; counts.set(line, c - 1); }
-  }
-  return (oldLines.length - shared) + (newLines.length - shared);
-}
 
-function measureStage0Footprint(rootDir, targetRelPath, toolName, toolInput) {
-  const touched = new Set();
-  const normalizedTarget = posix.normalize(targetRelPath.replace(/\\/g, "/"));
-  if (!isStage0ExemptPath(normalizedTarget, { allowPlainScratch: true })) touched.add(normalizedTarget);
-  if (process.env.PIPELINE_APPLY_PATCH_PATHS) {
-    try {
-      for (const raw of JSON.parse(process.env.PIPELINE_APPLY_PATCH_PATHS)) {
-        const rawStr = String(raw ?? "");
-        let relCandidate = rawStr;
-        if (isAbsolute(rawStr)) {
-          const rel = relative(rootDir, rawStr);
-          const relSlashes = rel.replace(/\\/g, "/");
-          if (rel === "" || rel === ".." || relSlashes.startsWith("../") || isAbsolute(rel)) continue;
-          relCandidate = rel;
-        }
-        const clean = posix.normalize(relCandidate.replace(/\\/g, "/"));
-        if (!isStage0ExemptPath(clean, { allowPlainScratch: true })) touched.add(clean);
-      }
-    } catch { /* ignore malformed env */ }
-  }
-  let gitDiffLines = 0;
-  const targetAlreadyDirty = new Set();
-  if (existsSync(join(rootDir, ".git"))) {
-    const st = spawnSync("git", ["-C", rootDir, "status", "--porcelain", "-uall"], { encoding: "utf8", timeout: 3_000 });
-    if (st.status === 0 && st.stdout) {
-      for (const rawLine of st.stdout.split(/\r?\n/)) {
-        if (rawLine.length < 4) continue;
-        const code = rawLine.slice(0, 2);
-        let entryPath = rawLine.slice(3).trim();
-        const arrow = entryPath.indexOf(" -> ");
-        if (arrow >= 0) entryPath = entryPath.slice(arrow + 4).trim();
-        entryPath = entryPath.replace(/^"|"$/g, "");
-        const clean = posix.normalize(entryPath.replace(/\\/g, "/"));
-        if (isStage0ExemptPath(clean, { allowPlainScratch: true })) continue;
-        touched.add(clean);
-        targetAlreadyDirty.add(clean);
-        if (code === "??") {
-          try {
-            const abs = join(rootDir, clean);
-            const sz = statSync(abs).size;
-            if (sz > 64 * 1024) gitDiffLines += STAGE0_MAX_LINES + 1;
-            else gitDiffLines += readFileSync(abs, "utf8").split(/\r?\n/).length;
-          } catch { /* ignore */ }
-        }
-      }
-    }
-    let numstat = spawnSync("git", ["-C", rootDir, "diff", "HEAD", "--numstat"], { encoding: "utf8", timeout: 3_000 });
-    if (numstat.status !== 0) {
-      numstat = spawnSync("git", ["-C", rootDir, "diff", "--numstat"], { encoding: "utf8", timeout: 3_000 });
-    }
-    if (numstat.status === 0 && numstat.stdout) {
-      for (const rawLine of numstat.stdout.split(/\r?\n/)) {
-        const parts = rawLine.split("\t");
-        if (parts.length < 3) continue;
-        const clean = posix.normalize(parts.slice(2).join("\t").trim().replace(/\\/g, "/"));
-        if (isStage0ExemptPath(clean, { allowPlainScratch: true })) continue;
-        const add = Number.parseInt(parts[0], 10);
-        const del = Number.parseInt(parts[1], 10);
-        if (Number.isFinite(add)) gitDiffLines += add;
-        if (Number.isFinite(del)) gitDiffLines += del;
-      }
-    }
-  }
-  const incoming = estimateIncomingDeltaLines(toolName, toolInput);
-  return { files: touched.size, lines: gitDiffLines + incoming, touched: [...touched].sort() };
-}
-
-// ---- exemptions: EL-01's own permitted set, plus the bootstrap exemption -----------
-if (DISPATCH_RECORD_BASENAME.test(evalBaseName)) process.exit(0);
-if (EXEMPT_PREFIXES.some((prefix) => normalizedEvalPath.startsWith(normalize(prefix)))) process.exit(0);
-
-// ---- state: nothing to enforce is allowed; evidence that cannot be read is not --------
-// PO decision D86 (2026-10-22): the tripwire must not fail open on conditions it cannot
-// evaluate. The line it draws: ABSENT evidence (no state file, no active feature, a low or
-// medium risk class) means there is nothing to enforce and exits 0, unchanged; evidence that
-// IS there but cannot be read or interpreted (a corrupt state file, a malformed activeFeature,
-// an unresolvable or unreadable spec, a risk row outside the vocabulary) is treated as the
-// risk flag being set, so the write is refused unless an open dispatch record admits it --
-// the same outcome as a feature that is plainly risk class high.
-const projectAuthority = resolveProjectAuthorityPaths({ rootDir: projectDir });
-const stateRel = projectAuthority.status === "ready"
-  ? projectAuthority.state
-  : (existsSync(join(projectDir, NEUTRAL_STATE)) ? NEUTRAL_STATE : LEGACY_STATE);
-const statePath = join(projectDir, stateRel);
-
-/** Set when the guard cannot evaluate its evidence: { cause, repair, selfRepairable? }. */
-let unevaluable = null;
-let state;
-let feature;
-let specPath = null;
-let riskClass = null;
-let boundSpecUnreadable = false;
-
-let stateRaw;
-try {
-  stateRaw = readFileSync(statePath, "utf8");
-} catch (e) {
-  // No state file at all means no active feature: nothing to enforce yet. Any other failure
-  // (EISDIR, EACCES, ...) means the file is there and unreadable -- not the same thing.
-  if (e?.code === "ENOENT" || e?.code === "ENOTDIR") process.exit(0);
-  unevaluable = {
-    cause: `the state file ${stateRel} exists but cannot be read (${e?.code ?? "read error"})`,
-    repair: `make ${stateRel} a readable file holding valid pipeline state JSON (restore the last committed copy with "git show HEAD:${stateRel}" as the reference), then retry.`,
-    selfRepairable: true,
-  };
-}
-if (!unevaluable) {
+  // ---- read tool input (fail-open) --------------------------------------------------
+  let filePath = "";
+  let parsedInput = null;
   try {
-    state = JSON.parse(stateRaw);
-  } catch (e) {
-    unevaluable = {
-      cause: `the state file ${stateRel} contains invalid JSON (${String(e.message).slice(0, 120)})`,
-      repair: `fix the JSON syntax in ${stateRel}, or restore the last committed copy ("git show HEAD:${stateRel}" prints it); a write to that one file is admitted while the tripwire cannot evaluate it, then retry.`,
-      selfRepairable: true,
-    };
+    parsedInput = input;
+    filePath = writeTargetPath(parsedInput?.tool_input, String(parsedInput?.tool_name ?? ""));
+  } catch {
+    return done(0); // fail-open: guard is a safety net, not a prison
   }
-}
-if (!unevaluable && (state === null || typeof state !== "object" || Array.isArray(state))) {
-  unevaluable = {
-    cause: `the state file ${stateRel} is not a JSON object`,
-    repair: `replace ${stateRel} with the pipeline state object ("git show HEAD:${stateRel}" prints the last committed copy); a write to that one file is admitted while the tripwire cannot evaluate it, then retry.`,
-    selfRepairable: true,
-  };
-}
+  if (!filePath) return done(0);
+  // Authenticated subagent / dispatched worker carriers (set by the runner adapters or Claude host payload / subagent transcript layout).
+  // On Codex, codex-pretool-guard.mjs sets PIPELINE_SUBAGENT_CALL="1" for bound workers and "0" for orchestrator/unbound workers;
+  // on Claude Code, hooks.json invokes this hook directly (PIPELINE_SUBAGENT_CALL unset) and the Claude host attaches `agent_id`
+  // and `agent_type` only on dispatched subagent PreToolUse payloads (never on the parent orchestrator), even when `transcript_path`
+  // does not contain `/subagents/`.
+  const explicitSubagentEnv = env.PIPELINE_SUBAGENT_CALL;
+  const isClaudeHostSubagent = explicitSubagentEnv !== "0"
+    && (
+      (typeof parsedInput?.agent_id === "string" && parsedInput.agent_id.trim() !== "")
+      || (typeof parsedInput?.agent_type === "string" && /^(?:pipeline-core:)?goldfish-(?:implementor|mechanic|deep)$/u.test(parsedInput.agent_type.trim()))
+    );
+  if (
+    explicitSubagentEnv === "1"
+    || isClaudeHostSubagent
+    || (typeof parsedInput?.native_child_cwd === "string" && parsedInput.native_child_cwd !== "")
+    || /[\\/]subagents[\\/]/u.test(String(parsedInput?.transcript_path ?? ""))
+  ) {
+    return done(0);
+  }
 
-if (!unevaluable) {
-  feature = state.activeFeature;
-  if (feature === undefined || feature === null) {
-    process.exit(0); // no active feature -- nothing to enforce
-  }
-  if (typeof feature !== "object" || Array.isArray(feature) || typeof feature.id !== "string" || feature.id === "") {
-    unevaluable = {
-      cause: `activeFeature in ${stateRel} is present but malformed (it must be an object with a non-empty string id)`,
-      repair: `restore a well-formed activeFeature in ${stateRel} through the pipeline-state writer, or close the feature (close-feature) if it is finished; a write to that one file is admitted while the tripwire cannot evaluate it, then retry.`,
-      selfRepairable: true,
-    };
-  }
-}
+  const projectDir = env.CLAUDE_PROJECT_DIR || cwd;
 
-// ---- risk class: the one EL-01 stage-0 criterion resolvable per-call (see header) --
-if (!unevaluable) {
-  specPath = resolveSpecPath(state);
-  if (!specPath) {
-    unevaluable = {
-      cause: `the spec path of feature "${feature.id}" cannot be resolved (no continuity.authority.spec.path and no planPath with a directory)`,
-      repair: `give the feature a planPath whose directory holds a spec.md with a "| Risk class | low, medium or high |" row (for example specs/${feature.id}/prd.md beside specs/${feature.id}/spec.md), then retry. Writes under specs/ are admitted.`,
-    };
+  // ---- resolve absolute file_path against the project root, traversal-hardened -------
+  // Same technique as guard-devplan.mjs (see that file's header for the full rationale):
+  // slashify -> posix.normalize() BEFORE the prefix match, so a `..`/`.` traversal segment
+  // cannot walk a candidate back under an exempt prefix as a raw string while resolving
+  // outside it once collapsed, identically on every host OS.
+  let relPath = filePath;
+  if (isAbsolute(filePath)) {
+    const rel = relative(projectDir, filePath);
+    const relSlashes = rel.replace(/\\/g, "/");
+    const outsideRoot = rel === ".." || relSlashes.startsWith("../") || isAbsolute(rel);
+    if (outsideRoot) return done(0); // not this project's file -- allow unconditionally
+    relPath = rel;
   }
-}
-if (!unevaluable) {
-  let specText;
-  try {
-    specText = readFileSync(resolve(projectDir, specPath), "utf8");
-  } catch (e) {
-    boundSpecUnreadable = true;
-    const siblingPath = e?.code === "ENOENT" ? planSiblingSpecPath(feature) : null;
-    if (siblingPath && siblingPath !== specPath) {
+  relPath = posix.normalize(relPath.replace(/\\/g, "/"));
+  const normalizedPath = normalize(relPath);
+  const baseName = relPath.split("/").pop() ?? "";
+
+  // Detect nested git checkouts inside scratch/ (e.g. scratch/agent-out/<slice>/clone/...) so Stage-0 / EL-01 cannot be bypassed via scratch clones.
+  let nestedGitRoot = null;
+  if (normalizedPath.startsWith("scratch/")) {
+    const scratchRoot = resolve(projectDir, "scratch");
+    let cursor = dirname(resolve(projectDir, relPath));
+    while (cursor.startsWith(scratchRoot) && cursor.length > scratchRoot.length) {
+      if (existsSync(join(cursor, ".git"))) {
+        nestedGitRoot = cursor;
+        break;
+      }
+      const parent = dirname(cursor);
+      if (parent === cursor) break;
+      cursor = parent;
+    }
+  }
+  const evalDir = nestedGitRoot ?? projectDir;
+  const evalRelPath = nestedGitRoot
+    ? posix.normalize(relative(nestedGitRoot, resolve(projectDir, relPath)).replace(/\\/g, "/"))
+    : relPath;
+  const normalizedEvalPath = normalize(evalRelPath);
+  const evalBaseName = evalRelPath.split("/").pop() ?? "";
+
+  function estimateIncomingDeltaLines(toolName, toolInput) {
+    if (env.PIPELINE_APPLY_PATCH_LINES !== undefined) {
+      const n = Number.parseInt(env.PIPELINE_APPLY_PATCH_LINES, 10);
+      return Number.isFinite(n) && n >= 0 ? n : 0;
+    }
+    const name = String(toolName ?? "");
+    const inp = toolInput && typeof toolInput === "object" ? toolInput : {};
+    if (name === "Write") {
+      const text = String(inp.content ?? inp.CodeContent ?? "");
+      return text === "" ? 0 : text.split(/\r?\n/).length;
+    }
+    const oldLines = String(inp.old_string ?? inp.TargetContent ?? "").split(/\r?\n/).filter((l) => l !== "");
+    const newLines = String(inp.new_string ?? inp.ReplacementContent ?? "").split(/\r?\n/).filter((l) => l !== "");
+    const counts = new Map();
+    for (const line of oldLines) counts.set(line, (counts.get(line) ?? 0) + 1);
+    let shared = 0;
+    for (const line of newLines) {
+      const c = counts.get(line) ?? 0;
+      if (c > 0) { shared++; counts.set(line, c - 1); }
+    }
+    return (oldLines.length - shared) + (newLines.length - shared);
+  }
+
+  function measureStage0Footprint(rootDir, targetRelPath, toolName, toolInput) {
+    const touched = new Set();
+    const normalizedTarget = posix.normalize(targetRelPath.replace(/\\/g, "/"));
+    if (!isStage0ExemptPath(normalizedTarget, { allowPlainScratch: true })) touched.add(normalizedTarget);
+    if (env.PIPELINE_APPLY_PATCH_PATHS) {
       try {
-        specText = readFileSync(resolve(projectDir, siblingPath), "utf8");
-        specPath = siblingPath; // bound spec missing: the planPath-sibling spec decides the risk class
-      } catch { /* fall through to unevaluable */ }
+        for (const raw of JSON.parse(env.PIPELINE_APPLY_PATCH_PATHS)) {
+          const rawStr = String(raw ?? "");
+          let relCandidate = rawStr;
+          if (isAbsolute(rawStr)) {
+            const rel = relative(rootDir, rawStr);
+            const relSlashes = rel.replace(/\\/g, "/");
+            if (rel === "" || rel === ".." || relSlashes.startsWith("../") || isAbsolute(rel)) continue;
+            relCandidate = rel;
+          }
+          const clean = posix.normalize(relCandidate.replace(/\\/g, "/"));
+          if (!isStage0ExemptPath(clean, { allowPlainScratch: true })) touched.add(clean);
+        }
+      } catch { /* ignore malformed env */ }
     }
-    if (specText === undefined) {
+    let gitDiffLines = 0;
+    const targetAlreadyDirty = new Set();
+    if (existsSync(join(rootDir, ".git"))) {
+      const st = spawnSync("git", ["-C", rootDir, "status", "--porcelain", "-uall"], { encoding: "utf8", timeout: 3_000 });
+      if (st.status === 0 && st.stdout) {
+        for (const rawLine of st.stdout.split(/\r?\n/)) {
+          if (rawLine.length < 4) continue;
+          const code = rawLine.slice(0, 2);
+          let entryPath = rawLine.slice(3).trim();
+          const arrow = entryPath.indexOf(" -> ");
+          if (arrow >= 0) entryPath = entryPath.slice(arrow + 4).trim();
+          entryPath = entryPath.replace(/^"|"$/g, "");
+          const clean = posix.normalize(entryPath.replace(/\\/g, "/"));
+          if (isStage0ExemptPath(clean, { allowPlainScratch: true })) continue;
+          touched.add(clean);
+          targetAlreadyDirty.add(clean);
+          if (code === "??") {
+            try {
+              const abs = join(rootDir, clean);
+              const sz = statSync(abs).size;
+              if (sz > 64 * 1024) gitDiffLines += STAGE0_MAX_LINES + 1;
+              else gitDiffLines += readFileSync(abs, "utf8").split(/\r?\n/).length;
+            } catch { /* ignore */ }
+          }
+        }
+      }
+      let numstat = spawnSync("git", ["-C", rootDir, "diff", "HEAD", "--numstat"], { encoding: "utf8", timeout: 3_000 });
+      if (numstat.status !== 0) {
+        numstat = spawnSync("git", ["-C", rootDir, "diff", "--numstat"], { encoding: "utf8", timeout: 3_000 });
+      }
+      if (numstat.status === 0 && numstat.stdout) {
+        for (const rawLine of numstat.stdout.split(/\r?\n/)) {
+          const parts = rawLine.split("\t");
+          if (parts.length < 3) continue;
+          const clean = posix.normalize(parts.slice(2).join("\t").trim().replace(/\\/g, "/"));
+          if (isStage0ExemptPath(clean, { allowPlainScratch: true })) continue;
+          const add = Number.parseInt(parts[0], 10);
+          const del = Number.parseInt(parts[1], 10);
+          if (Number.isFinite(add)) gitDiffLines += add;
+          if (Number.isFinite(del)) gitDiffLines += del;
+        }
+      }
+    }
+    const incoming = estimateIncomingDeltaLines(toolName, toolInput);
+    return { files: touched.size, lines: gitDiffLines + incoming, touched: [...touched].sort() };
+  }
+
+  // ---- exemptions: EL-01's own permitted set, plus the bootstrap exemption -----------
+  if (DISPATCH_RECORD_BASENAME.test(evalBaseName)) return done(0);
+  if (EXEMPT_PREFIXES.some((prefix) => normalizedEvalPath.startsWith(normalize(prefix)))) return done(0);
+
+  // ---- state: nothing to enforce is allowed; evidence that cannot be read is not --------
+  // PO decision D86 (2026-10-22): the tripwire must not fail open on conditions it cannot
+  // evaluate. The line it draws: ABSENT evidence (no state file, no active feature, a low or
+  // medium risk class) means there is nothing to enforce and exits 0, unchanged; evidence that
+  // IS there but cannot be read or interpreted (a corrupt state file, a malformed activeFeature,
+  // an unresolvable or unreadable spec, a risk row outside the vocabulary) is treated as the
+  // risk flag being set, so the write is refused unless an open dispatch record admits it --
+  // the same outcome as a feature that is plainly risk class high.
+  const projectAuthority = resolveProjectAuthorityPaths({ rootDir: projectDir });
+  const stateRel = projectAuthority.status === "ready"
+    ? projectAuthority.state
+    : (existsSync(join(projectDir, NEUTRAL_STATE)) ? NEUTRAL_STATE : LEGACY_STATE);
+  const statePath = join(projectDir, stateRel);
+
+  /** Set when the guard cannot evaluate its evidence: { cause, repair, selfRepairable? }. */
+  let unevaluable = null;
+  let state;
+  let feature;
+  let specPath = null;
+  let riskClass = null;
+  let boundSpecUnreadable = false;
+
+  let stateRaw;
+  try {
+    stateRaw = readFileSync(statePath, "utf8");
+  } catch (e) {
+    // No state file at all means no active feature: nothing to enforce yet. Any other failure
+    // (EISDIR, EACCES, ...) means the file is there and unreadable -- not the same thing.
+    if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return done(0);
+    unevaluable = {
+      cause: `the state file ${stateRel} exists but cannot be read (${e?.code ?? "read error"})`,
+      repair: `make ${stateRel} a readable file holding valid pipeline state JSON (restore the last committed copy with "git show HEAD:${stateRel}" as the reference), then retry.`,
+      selfRepairable: true,
+    };
+  }
+  if (!unevaluable) {
+    try {
+      state = JSON.parse(stateRaw);
+    } catch (e) {
       unevaluable = {
-        cause: `the spec ${specPath} of feature "${feature.id}" cannot be read (${e?.code ?? "read error"})`,
-        repair: `create or restore ${specPath} with a "| Risk class | low, medium or high |" row in its ID card, or rebind the feature's continuity.authority.spec.path (or planPath) to where the spec now lives (a half-moved feature directory), then retry. Writes under specs/ and scratch/ are admitted meanwhile.`,
+        cause: `the state file ${stateRel} contains invalid JSON (${String(e.message).slice(0, 120)})`,
+        repair: `fix the JSON syntax in ${stateRel}, or restore the last committed copy ("git show HEAD:${stateRel}" prints it); a write to that one file is admitted while the tripwire cannot evaluate it, then retry.`,
+        selfRepairable: true,
+      };
+    }
+  }
+  if (!unevaluable && (state === null || typeof state !== "object" || Array.isArray(state))) {
+    unevaluable = {
+      cause: `the state file ${stateRel} is not a JSON object`,
+      repair: `replace ${stateRel} with the pipeline state object ("git show HEAD:${stateRel}" prints the last committed copy); a write to that one file is admitted while the tripwire cannot evaluate it, then retry.`,
+      selfRepairable: true,
+    };
+  }
+
+  if (!unevaluable) {
+    feature = state.activeFeature;
+    if (feature === undefined || feature === null) {
+      return done(0); // no active feature -- nothing to enforce
+    }
+    if (typeof feature !== "object" || Array.isArray(feature) || typeof feature.id !== "string" || feature.id === "") {
+      unevaluable = {
+        cause: `activeFeature in ${stateRel} is present but malformed (it must be an object with a non-empty string id)`,
+        repair: `restore a well-formed activeFeature in ${stateRel} through the pipeline-state writer, or close the feature (close-feature) if it is finished; a write to that one file is admitted while the tripwire cannot evaluate it, then retry.`,
+        selfRepairable: true,
+      };
+    }
+  }
+
+  // ---- risk class: the one EL-01 stage-0 criterion resolvable per-call (see header) --
+  if (!unevaluable) {
+    specPath = resolveSpecPath(state);
+    if (!specPath) {
+      unevaluable = {
+        cause: `the spec path of feature "${feature.id}" cannot be resolved (no continuity.authority.spec.path and no planPath with a directory)`,
+        repair: `give the feature a planPath whose directory holds a spec.md with a "| Risk class | low, medium or high |" row (for example specs/${feature.id}/prd.md beside specs/${feature.id}/spec.md), then retry. Writes under specs/ are admitted.`,
       };
     }
   }
   if (!unevaluable) {
-    const row = readRiskRow(specText);
-    if (row.kind === "unrecognized") {
-      unevaluable = {
-        cause: `the Risk class row of ${specPath} says "${row.value.replace(/[^\x20-\x7e]/g, "?")}", which is not low, medium or high`,
-        repair: `set the Risk class row of ${specPath} to low, medium or high (templates/spec.md; when in doubt: higher), then retry. Writes under specs/ are admitted.`,
-      };
-    } else {
-      riskClass = row.kind;
+    let specText;
+    try {
+      specText = readFileSync(resolve(projectDir, specPath), "utf8");
+    } catch (e) {
+      boundSpecUnreadable = true;
+      const siblingPath = e?.code === "ENOENT" ? planSiblingSpecPath(feature) : null;
+      if (siblingPath && siblingPath !== specPath) {
+        try {
+          specText = readFileSync(resolve(projectDir, siblingPath), "utf8");
+          specPath = siblingPath; // bound spec missing: the planPath-sibling spec decides the risk class
+        } catch { /* fall through to unevaluable */ }
+      }
+      if (specText === undefined) {
+        unevaluable = {
+          cause: `the spec ${specPath} of feature "${feature.id}" cannot be read (${e?.code ?? "read error"})`,
+          repair: `create or restore ${specPath} with a "| Risk class | low, medium or high |" row in its ID card, or rebind the feature's continuity.authority.spec.path (or planPath) to where the spec now lives (a half-moved feature directory), then retry. Writes under specs/ and scratch/ are admitted meanwhile.`,
+        };
+      }
+    }
+    if (!unevaluable) {
+      const row = readRiskRow(specText);
+      if (row.kind === "unrecognized") {
+        unevaluable = {
+          cause: `the Risk class row of ${specPath} says "${row.value.replace(/[^\x20-\x7e]/g, "?")}", which is not low, medium or high`,
+          repair: `set the Risk class row of ${specPath} to low, medium or high (templates/spec.md; when in doubt: higher), then retry. Writes under specs/ are admitted.`,
+        };
+      } else {
+        riskClass = row.kind;
+      }
     }
   }
-}
 
-if (!unevaluable && riskClass !== "high") {
-  // Plain non-clone scratch/ orchestration files (briefings, request packets, scratch notes) are exempt when risk !== high.
-  if (nestedGitRoot === null && normalizedPath.startsWith("scratch/")) process.exit(0);
-  const footprint = measureStage0Footprint(evalDir, evalRelPath, parsedInput?.tool_name, parsedInput?.tool_input);
-  if (footprint.files <= STAGE0_MAX_FILES && footprint.lines <= STAGE0_MAX_LINES) {
-    process.exit(0); // Within ADR-0101 Stage-0 fast-path bounds (<= 3 non-exempt files and <= 60 changed lines)
+  if (!unevaluable && riskClass !== "high") {
+    // Plain non-clone scratch/ orchestration files (briefings, request packets, scratch notes) are exempt when risk !== high.
+    if (nestedGitRoot === null && normalizedPath.startsWith("scratch/")) return done(0);
+    const footprint = measureStage0Footprint(evalDir, evalRelPath, parsedInput?.tool_name, parsedInput?.tool_input);
+    if (footprint.files <= STAGE0_MAX_FILES && footprint.lines <= STAGE0_MAX_LINES) {
+      return done(0); // Within ADR-0101 Stage-0 fast-path bounds (<= 3 non-exempt files and <= 60 changed lines)
+    }
+    const openForStage0 = findOpenDispatchRecord(evalDir) || (evalDir !== projectDir ? findOpenDispatchRecord(projectDir) : null);
+    if (openForStage0) return done(0);
+    return emit(2, [
+      `BLOCKED (guard-el01-tripwire, plugin pipeline-core): GUARD-EL01-STAGE0-EXCEEDED: orchestrator-session write exceeds the EL-01 Stage-0 fast-path bounds (ADR-0101: at most ${STAGE0_MAX_FILES} non-exempt files and ${STAGE0_MAX_LINES} changed lines).`,
+      `Feature: "${feature.id}" (risk class: ${riskClass ?? "absent"}, spec: ${specPath})`,
+      `File: ${filePath}${nestedGitRoot ? ` (nested checkout: ${evalDir})` : ""}`,
+      `Measured Stage-0 footprint: ${footprint.files} non-exempt file(s) (${footprint.touched.slice(0, 5).join(", ")}), ${footprint.lines} changed line(s) (limits: <=${STAGE0_MAX_FILES} files, <=${STAGE0_MAX_LINES} lines).`,
+      `Sanctioned route: dispatch a Goldfish worker (templates/prompts/goldfish-task.md, EL-05 / EL-16) instead of editing multi-file or >60-line changes directly in Elephant.`,
+    ]);
   }
-  const openForStage0 = findOpenDispatchRecord(evalDir) || (evalDir !== projectDir ? findOpenDispatchRecord(projectDir) : null);
-  if (openForStage0) process.exit(0);
-  emit(2, [
-    `BLOCKED (guard-el01-tripwire, plugin pipeline-core): GUARD-EL01-STAGE0-EXCEEDED: orchestrator-session write exceeds the EL-01 Stage-0 fast-path bounds (ADR-0101: at most ${STAGE0_MAX_FILES} non-exempt files and ${STAGE0_MAX_LINES} changed lines).`,
-    `Feature: "${feature.id}" (risk class: ${riskClass ?? "absent"}, spec: ${specPath})`,
-    `File: ${filePath}${nestedGitRoot ? ` (nested checkout: ${evalDir})` : ""}`,
-    `Measured Stage-0 footprint: ${footprint.files} non-exempt file(s) (${footprint.touched.slice(0, 5).join(", ")}), ${footprint.lines} changed line(s) (limits: <=${STAGE0_MAX_FILES} files, <=${STAGE0_MAX_LINES} lines).`,
-    `Sanctioned route: dispatch a Goldfish worker (templates/prompts/goldfish-task.md, EL-05 / EL-16) instead of editing multi-file or >60-line changes directly in Elephant.`,
-  ]);
-}
 
-// The one write that must stay possible while the state file is unreadable is the repair of
-// that file itself: refusing it would make the refusal unrepairable by the agent.
-if (unevaluable?.selfRepairable && normalizedPath === normalize(posix.normalize(stateRel.replace(/\\/g, "/")))) {
-  process.exit(0);
-}
+  // The one write that must stay possible while the state file is unreadable is the repair of
+  // that file itself: refusing it would make the refusal unrepairable by the agent.
+  if (unevaluable?.selfRepairable && normalizedPath === normalize(posix.normalize(stateRel.replace(/\\/g, "/")))) {
+    return done(0);
+  }
 
-// A scratch/ write is admitted ONLY while the bound spec is unreadable (half-moved feature
-// directory): the rebind is staged there. A readable risk-high spec keeps the tripwire.
-// normalizedPath is posix-normalized above, so scratch/../src/x cannot pass this prefix test.
-if (boundSpecUnreadable && normalizedPath.startsWith("scratch/")) process.exit(0);
+  // A scratch/ write is admitted ONLY while the bound spec is unreadable (half-moved feature
+  // directory): the rebind is staged there. A readable risk-high spec keeps the tripwire.
+  // normalizedPath is posix-normalized above, so scratch/../src/x cannot pass this prefix test.
+  if (boundSpecUnreadable && normalizedPath.startsWith("scratch/")) return done(0);
 
-// ---- dispatch-record match: the PO-adopted, independently-checkable signal ---------
-const openRecord = findOpenDispatchRecord(evalDir) || (evalDir !== projectDir ? findOpenDispatchRecord(projectDir) : null);
-if (openRecord) process.exit(0);
+  // ---- dispatch-record match: the PO-adopted, independently-checkable signal ---------
+  const openRecord = findOpenDispatchRecord(evalDir) || (evalDir !== projectDir ? findOpenDispatchRecord(projectDir) : null);
+  if (openRecord) return done(0);
 
-// ---- verdict ------------------------------------------------------------------------
-const NO_RECORD_LINES = [
-  `No active, matching, currently-open dispatch record (dispatch-record*.json, outcome ` +
-    `"in-progress") was found anywhere under the project root -- this write cannot be tied to ` +
-    `a dispatched Goldfish.`,
-  `Sanctioned route: dispatch a Goldfish from templates/prompts/goldfish-task.md (EL-05); its ` +
-    `opening act (GF-09-D) creates exactly the dispatch-record*.json this guard looks for.`,
-];
-if (unevaluable) {
-  emit(2, [
+  // ---- verdict ------------------------------------------------------------------------
+  const NO_RECORD_LINES = [
+    `No active, matching, currently-open dispatch record (dispatch-record*.json, outcome ` +
+      `"in-progress") was found anywhere under the project root -- this write cannot be tied to ` +
+      `a dispatched Goldfish.`,
+    `Sanctioned route: dispatch a Goldfish from templates/prompts/goldfish-task.md (EL-05); its ` +
+      `opening act (GF-09-D) creates exactly the dispatch-record*.json this guard looks for.`,
+  ];
+  if (unevaluable) {
+    return emit(2, [
+      `BLOCKED (guard-el01-tripwire, plugin pipeline-core): orchestrator-session write to a ` +
+        `source path while the EL-01 risk flag cannot be evaluated.`,
+      `Cause: ${unevaluable.cause}.`,
+      `File: ${filePath}`,
+      `Why: the tripwire fails closed (PO decision D86) when it cannot read the evidence it ` +
+        `enforces on; an unevaluable risk flag is treated as set, so the no-risk-flag ` +
+        `stage-0 exception (EL-01, roles/elephant.md) is unavailable until the evidence is readable.`,
+      `Repair: ${unevaluable.repair}`,
+      ...NO_RECORD_LINES,
+    ]);
+  }
+  return emit(2, [
     `BLOCKED (guard-el01-tripwire, plugin pipeline-core): orchestrator-session write to a ` +
-      `source path while the EL-01 risk flag cannot be evaluated.`,
-    `Cause: ${unevaluable.cause}.`,
+      `source path while a risk-flagged feature is active.`,
+    `Feature: "${feature.id}" (risk class: ${riskClass}, spec: ${specPath})`,
     `File: ${filePath}`,
-    `Why: the tripwire fails closed (PO decision D86) when it cannot read the evidence it ` +
-      `enforces on; an unevaluable risk flag is treated as set, so the no-risk-flag ` +
-      `stage-0 exception (EL-01, roles/elephant.md) is unavailable until the evidence is readable.`,
-    `Repair: ${unevaluable.repair}`,
+    `Why: EL-01 (roles/elephant.md) forbids the Elephant from writing production code outside ` +
+      `the narrow no-risk-flag stage-0 fast path; this feature's risk flag is set, so ` +
+      `that exception is categorically unavailable.`,
     ...NO_RECORD_LINES,
   ]);
 }
-emit(2, [
-  `BLOCKED (guard-el01-tripwire, plugin pipeline-core): orchestrator-session write to a ` +
-    `source path while a risk-flagged feature is active.`,
-  `Feature: "${feature.id}" (risk class: ${riskClass}, spec: ${specPath})`,
-  `File: ${filePath}`,
-  `Why: EL-01 (roles/elephant.md) forbids the Elephant from writing production code outside ` +
-    `the narrow no-risk-flag stage-0 fast path; this feature's risk flag is set, so ` +
-    `that exception is categorically unavailable.`,
-  ...NO_RECORD_LINES,
-]);
+
+// ---- direct entry: the host starts this file as its own process (Codex and Antigravity too) -----------------------------
+if (isGovernanceHookEntry(import.meta.url)) {
+  let input;
+  try {
+    input = JSON.parse(readFileSync(0, "utf8"));
+  } catch {
+    process.exit(0); // fail-open: guard is a safety net, not a prison
+  }
+  const verdict = evaluatePreToolUse(input);
+  if (verdict.stdout !== "") process.stdout.write(verdict.stdout);
+  if (verdict.stderr !== "") process.stderr.write(verdict.stderr);
+  process.exit(verdict.exitCode);
+}

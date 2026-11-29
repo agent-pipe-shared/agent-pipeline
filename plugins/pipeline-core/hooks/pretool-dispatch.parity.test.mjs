@@ -28,6 +28,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { applyGovernanceScopeDecision, planGovernanceScopeDecision } from "../lib/governance-scope.mjs";
+import { recordConsentGiven } from "../lib/onboarding-consent-marker.mjs";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(HOOKS_DIR, "..", "..", "..");
@@ -103,8 +104,9 @@ function runProcess(args, raw, root, projectDir = root) {
   return { status: run.status, stdout: run.stdout ?? "", stderr: run.stderr ?? "", error: run.error?.code ?? null };
 }
 
-function runOracle(tool, raw, root, projectDir = root) {
-  const runs = wiredGuardCommands(tool).map((command) => ({
+/** `onlyFiles` (S2a cells): the oracle starts just those guard scripts of the tool's hooks.json entries, in hooks.json order. */
+function runOracle(tool, raw, root, projectDir = root, onlyFiles = null) {
+  const runs = wiredGuardCommands(tool).filter((command) => onlyFiles === null || onlyFiles.includes(command.file)).map((command) => ({
     ...command, ...runProcess([join(HOOKS_DIR, command.file), ...command.args], raw, root, projectDir),
   }));
   const refusers = runs.filter((run) => run.status === 2);
@@ -118,7 +120,11 @@ function runOracle(tool, raw, root, projectDir = root) {
 
 // A refusal that offers a human override embeds a request digest that differs on every run (it is bound to a fresh nonce), split over
 // `CMD=${CMD}'<hex>'` lines. Both sides are compared with that digest masked; everything else stays byte for byte.
-const unvolatile = (text) => text.replace(/CMD=\$\{CMD\}'[0-9a-f]+'\n/gu, "CMD=${CMD}'<digest>'\n").replace(/\b[0-9a-f]{64}\b/gu, "<sha256>");
+// The PowerShell and cmd.exe renderings of the same digest are wrapped over two lines the same way (S2a: the test-path guard's refusal carries all three).
+const unvolatile = (text) => text.replace(/CMD=\$\{CMD\}'[0-9a-f]+'\n/gu, "CMD=${CMD}'<digest>'\n")
+  .replace(/\$CMD \+= '''[0-9a-f]+'\n\$CMD \+= '[0-9a-f]+'''\n/gu, "$$CMD += '''<digest>'''\n")
+  .replace(/set "CMD=%CMD%[0-9a-f]{20,}"\r\nset "CMD=%CMD%[0-9a-f]+"\r\n/gu, "set \"CMD=%CMD%<digest>\"\r\n")
+  .replace(/\b[0-9a-f]{64}\b/gu, "<sha256>");
 
 // State the guards wrote: every file under the fixture except the git object store, with timestamps masked.
 function snapshot(root) {
@@ -131,6 +137,7 @@ function snapshot(root) {
       if (statSync(path).isDirectory()) { walk(path); continue; }
       if (rel.endsWith(".key")) { out[rel] = "<random key material>"; continue; } // generated per run (the override audit key)
       out[unvolatile(rel)] = unvolatile(readFileSync(path, "utf8"))
+        .replace(/"identity":\{[^}]*\}/gu, "\"identity\":\"<directory identity>\"") // an override request records the project directory's device, inode and mode; the fixture is rebuilt between the two runs
         .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/gu, "<time>")
         .replace(/"(?:pid|atMs|at_ms|updatedAtMs|startedAtMs|observedAtMs)":\s*\d+/gu, "\"<n>\":0");
     }
@@ -153,11 +160,11 @@ function runCell(cell) {
     const raw = cell.raw ?? JSON.stringify(payload);
     cpSync(root, pristine, { recursive: true });
     const before = snapshot(root);
-    const reference = runOracle(cell.tool, raw, root, projectDir);
+    const reference = runOracle(cell.tool, raw, root, projectDir, cell.subset ? cell.subset.map((id) => S2A[id].file) : null);
     const referenceState = snapshot(root);
     rmSync(root, { recursive: true, force: true });
     cpSync(pristine, root, { recursive: true });
-    const got = runProcess([DISPATCHER, "--runner", "claude"], raw, root, projectDir);
+    const got = cell.subset ? runSubsetChain(cell.subset, raw, root, projectDir) : runProcess([DISPATCHER, "--runner", "claude"], raw, root, projectDir);
     const gotState = snapshot(root);
     if (DEBUG) console.error(JSON.stringify({ cell: cell.name, reference: reference.runs.map((run) => ({ file: run.file, status: run.status, stderr: run.stderr.slice(0, 160), stdout: run.stdout.slice(0, 80) })), got: { status: got.status, stderr: got.stderr.slice(0, 200), error: got.error } }, null, 1));
     return { reference, got, before, referenceState, gotState };
@@ -354,8 +361,23 @@ const scenario = JSON.parse(Buffer.from(process.argv[2], "base64").toString("utf
 const core = await import(pathToFileURL(scenario.dispatcher).href);
 if (scenario.kind === "table") {
   const table = await import(pathToFileURL(scenario.table).href);
-  const rows = Object.fromEntries(Object.entries(table.GUARDS).map(([id, row]) => [id, { file: row.file, args: row.args ?? [], timeoutSec: row.timeoutSec, standDown: row.standDown, mustRun: row.mustRun === true, inProcess: typeof row.evaluate === "function" }]));
+  const rows = Object.fromEntries(Object.entries(table.GUARDS).map(([id, row]) => [id, { file: row.file, args: row.args ?? [], timeoutSec: row.timeoutSec, standDown: row.standDown, mustRun: row.mustRun === true, inProcess: typeof row.evaluate === "function" || typeof row.module === "string", module: row.module ?? null }]));
   process.stdout.write(JSON.stringify({ rows, tools: table.TOOLS, forRead: table.guardsForTool("Read"), forNull: table.guardsForTool(null), forUnknown: table.guardsForTool("NoSuchTool"), familySec: { Task: table.familyTimeoutSec("Task"), Edit: table.familyTimeoutSec("Edit") } }));
+} else if (scenario.kind === "evaluate") {
+  // S2a: the guard's own exported evaluator, called in this process exactly as the dispatcher calls it (no process.exit, no stdin).
+  const mod = await import(pathToFileURL(scenario.guard).href);
+  if (typeof mod.evaluatePreToolUse !== "function") {
+    process.stdout.write(JSON.stringify({ exported: false }));
+  } else {
+    const verdict = await mod.evaluatePreToolUse(JSON.parse(scenario.raw), { raw: scenario.raw, env: process.env, cwd: process.cwd(), runner: "claude" });
+    process.stdout.write(JSON.stringify({ exported: true, verdict }));
+  }
+} else if (scenario.kind === "subset") {
+  // S2a: the dispatcher core over the REAL table rows of the named guards only (the lifecycle guard needs a fully onboarded repository).
+  const table = await import(pathToFileURL(scenario.table).href);
+  const guards = Object.fromEntries(scenario.ids.map((id) => [id, table.GUARDS[id]]));
+  const subset = { GUARDS: guards, TOOLS: { T: scenario.ids }, guardsForTool: () => scenario.ids };
+  process.stdout.write(JSON.stringify(await core.runPreToolUseChain({ raw: scenario.raw, runner: "claude", table: subset, env: process.env, cwd: process.cwd() })));
 } else if (scenario.kind === "cache") {
   const run = await import(pathToFileURL(scenario.guardRun).href);
   const cache = run.createCallCache();
@@ -426,10 +448,10 @@ test("PTD-21 the observers are marked mustRun in the table (the dispatch-budget 
   assert.deepEqual(Object.keys(rows).filter((id) => rows[id].mustRun).sort(), ["dispatch-budget", "worktree-isolation"]);
 });
 
-test("PTD-22 the five guards that already expose an evaluator run in-process; every other guard of a family is spawned", () => {
+test("PTD-22 the nine guards that expose an evaluator run in-process (S1: five; S2a: testpath, devplan, consent-lock, el01-tripwire); every other guard of a family is spawned", () => {
   const { rows } = runScenario({ kind: "table" });
   const inProcess = Object.keys(rows).filter((id) => rows[id].inProcess).sort();
-  assert.deepEqual(inProcess, ["advisor-prohibition", "dispatch-budget", "handover-size", "lifecycle-ready", "slicing"]);
+  assert.deepEqual(inProcess, ["advisor-prohibition", "consent-lock", "devplan", "dispatch-budget", "el01-tripwire", "handover-size", "lifecycle-ready", "slicing", "testpath"]);
 });
 
 test("PTD-23 guardsForTool: null (no readable tool name) is every family guard once, an unknown tool is null; familyTimeoutSec sums declared timeouts only", () => {
@@ -557,4 +579,149 @@ test("PTD-37 spawned guards: exit codes 0/1/2 and stdout are carried as the host
     assert.match(timedOut.stderr, /sleep/u);
     assert.match(timedOut.stderr, /timed out/u);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------------------------------------------------------------- S2a: the write-family guards expose an in-process evaluator (ADR-0127 D2, design 2 and 6)
+//
+// Per guard: the evaluator the dispatcher now uses is compared with the guard's own process on a refusing and an admitted input (same exit code, same
+// stderr, same stdout, same files written). Then the Edit, Write and NotebookEdit cells of the matrix run the dispatcher core in-process over the REAL
+// table rows and the real hooks.json order of these four guards (the lifecycle guard in front of them needs a fully onboarded repository, so it is left out
+// of the subset on both sides). The evaluator is only ever called inside a child process, never imported here.
+
+const writeAt = (root, rel, text) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), text); };
+const DEVPLAN_BLOCKING = "schema: pipeline.manifest.v0\ngates:\n  dev-plan:\n    mode: blocking\n    type: human\n";
+const EL01_STATE = JSON.stringify({ schema: "pipeline.state.v0", activeFeature: { id: "s2a-feature", planPath: "specs/s2a/prd.md", phase: "implementation" } });
+const EL01_SPEC = "# Spec\n\n| Field | Value |\n| --- | --- |\n| Risk class | high |\n";
+const el01Setup = (root) => { writeAt(root, "project/pipeline-state.json", EL01_STATE); writeAt(root, "specs/s2a/spec.md", EL01_SPEC); };
+
+const S2A = {
+  testpath: {
+    file: "guard-testpath.mjs", refuse: "tests/protected.test.mjs", admit: "src/a.mjs",
+    setup: (root) => writeAt(root, ".claude/guard-config.json", JSON.stringify({ protectedTestPaths: [{ id: "TP-S2A", pattern: "tests/protected\\.test\\.mjs$", reason: "S2a parity fixture" }] })),
+  },
+  devplan: {
+    file: "guard-devplan.mjs", refuse: "src/a.mjs", admit: "docs/a.md",
+    setup: (root) => {
+      writeAt(root, ".claude/pipeline.yaml", DEVPLAN_BLOCKING);
+      writeAt(root, ".claude/pipeline-state.json", JSON.stringify({ schema: "pipeline.state.v0", activeFeature: { id: "s2a-feature", planPath: "specs/s2a/plan.md", phase: "design" }, planApproved: false }));
+      writeAt(root, "specs/s2a/spec.md", EL01_SPEC.replace("| high |", "| low |")); // the tripwire reads the same state: a low risk class admits, so only the dev-plan gate refuses
+    },
+  },
+  "consent-lock": {
+    file: "guard-onboarding-consent-lock.mjs", refuse: "src/a.mjs", admit: "src/a.mjs",
+    setup: (root) => recordConsentGiven({ rootDir: root }), admitSetup: () => {},
+  },
+  "el01-tripwire": {
+    file: "guard-el01-tripwire.mjs", refuse: "src/a.mjs", admit: "src/a.mjs", setup: el01Setup,
+    admitSetup: (root) => { el01Setup(root); writeAt(root, "dispatch-record.json", JSON.stringify({ taskId: "S2A", dispatcher: "parity", rulesetSha: "a".repeat(64), outcome: "in-progress", log: [] })); },
+  },
+};
+
+const s2aEnv = (root) => {
+  const env = childEnv(root);
+  for (const name of ["PIPELINE_SUBAGENT_CALL", "PIPELINE_APPLY_PATCH_LINES", "PIPELINE_APPLY_PATCH_PATHS", "PIPELINE_BRIEFING_DIGEST", "BRIEFING_DIGEST"]) delete env[name];
+  return env;
+};
+
+function s2aPayload(root, tool, rel) {
+  const toolInput = tool === "NotebookEdit" ? { notebook_path: join(root, rel), new_source: "x" } : { file_path: join(root, rel), content: "x\n", old_string: "a", new_string: "b" };
+  return JSON.stringify({ session_id: "s2a", cwd: root, hook_event_name: "PreToolUse", tool_name: tool, tool_input: toolInput, tool_use_id: "toolu_s2a" });
+}
+
+function runSubsetChain(ids, raw, root, projectDir = root) {
+  const scenario = Buffer.from(JSON.stringify({ kind: "subset", ids, raw, dispatcher: DISPATCHER, table: TABLE_MODULE })).toString("base64");
+  const run = spawnSync(process.execPath, [RUNNER_FILE, scenario], { cwd: root, env: childEnv(projectDir), encoding: "utf8", timeout: 120000 });
+  if (run.status !== 0) return { status: null, stdout: "", stderr: run.stderr ?? "", error: "RUNNER" };
+  const result = JSON.parse(run.stdout);
+  return { status: result.exitCode, stdout: result.stdout, stderr: result.stderr, error: null };
+}
+
+function evaluateVersusSpawn(id, tool, expectExit) {
+  const spec = S2A[id];
+  const root = newRepo(`s2a-${id}`.slice(0, 22));
+  const pristine = `${root}-pristine`;
+  const target = expectExit === 2 ? spec.refuse : spec.admit;
+  try {
+    enroll(root);
+    (expectExit === 2 ? spec.setup : spec.admitSetup ?? spec.setup)(root);
+    const raw = s2aPayload(root, tool, target);
+    cpSync(root, pristine, { recursive: true });
+    const before = snapshot(root);
+    const spawned = spawnSync(process.execPath, [join(HOOKS_DIR, spec.file)], { cwd: root, env: s2aEnv(root), input: raw, encoding: "utf8", timeout: 120000 });
+    const spawnedState = snapshot(root);
+    rmSync(root, { recursive: true, force: true });
+    cpSync(pristine, root, { recursive: true });
+    const scenario = Buffer.from(JSON.stringify({ kind: "evaluate", dispatcher: DISPATCHER, guard: join(HOOKS_DIR, spec.file), raw })).toString("base64");
+    const evaluated = spawnSync(process.execPath, [RUNNER_FILE, scenario], { cwd: root, env: s2aEnv(root), encoding: "utf8", timeout: 120000 });
+    assert.equal(evaluated.status, 0, `${id}: the evaluate runner failed: ${evaluated.stderr.slice(0, 400)}`);
+    assert.notEqual(evaluated.stdout, "", `${id}: importing ${spec.file} ended the process before the evaluator could be asked (the module runs its rule body at load and exports no evaluatePreToolUse)`);
+    const result = JSON.parse(evaluated.stdout);
+    assert.equal(result.exported, true, `${id}: ${spec.file} must export evaluatePreToolUse(input, ctx)`);
+    const evaluatedState = snapshot(root);
+    assert.equal(spawned.status, expectExit, `${id}: the guard's own process must give exit ${expectExit} (stderr: ${(spawned.stderr ?? "").slice(0, 300)})`);
+    assert.equal(result.verdict.exitCode, spawned.status, `${id}: exit code`);
+    assert.equal(unvolatile(result.verdict.stderr), unvolatile(spawned.stderr), `${id}: stderr`);
+    assert.equal(result.verdict.stdout, spawned.stdout, `${id}: stdout`);
+    assert.deepEqual(evaluatedState, spawnedState, `${id}: files written`);
+    return { before, spawnedState };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(pristine, { recursive: true, force: true });
+  }
+}
+
+for (const id of Object.keys(S2A)) {
+  test(`PTD-40 ${id}: evaluatePreToolUse equals the guard's own process on a refusing input (exit 2, same stderr, same files written)`, () => {
+    const { before, spawnedState } = evaluateVersusSpawn(id, "Edit", 2);
+    if (id === "testpath") assert.notDeepEqual(spawnedState, before, "the refusal path of the test-path guard seeds an override request: the files-written comparison is not vacuous");
+  });
+  test(`PTD-41 ${id}: evaluatePreToolUse equals the guard's own process on an admitted input (exit 0, silent, nothing written)`, () => {
+    evaluateVersusSpawn(id, "Write", 0);
+  });
+}
+
+for (const tool of WRITE_TOOLS) {
+  for (const id of Object.keys(S2A)) {
+    test(`PTD-42 ${tool} through the dispatcher core, in-process: ${id} refuses; the agent sees that refusal; the files written equal the separate-process union`, () => {
+      const spec = S2A[id];
+      const { reference } = assertParity({
+        name: `s2a ${id} ${tool}`, tool, subset: Object.keys(S2A), setup: spec.setup, expectExit: 2, expectRefusers: [spec.file],
+        toolInput: tool === "NotebookEdit" ? { notebook_path: spec.refuse, new_source: "x" } : { file_path: spec.refuse, content: "x\n", old_string: "a", new_string: "b" },
+      });
+      assert.equal(reference.refusers.length, 1);
+    });
+  }
+  test(`PTD-43 ${tool} through the dispatcher core, in-process: nothing configured, every guard of the subset admits silently`, () => {
+    assertParity({ name: `s2a admit ${tool}`, tool, subset: Object.keys(S2A), expectExit: 0, toolInput: tool === "NotebookEdit" ? { notebook_path: "src/a.ipynb", new_source: "x" } : { file_path: "src/a.mjs", content: "x\n", old_string: "a", new_string: "b" } });
+  });
+}
+
+test("PTD-44 two of the four refuse at once (test path and consent lock): the agent sees the FIRST refuser only; the later guard's refusal text does not reach it", () => {
+  const { reference, got } = assertParity({
+    name: "s2a two refusers", tool: "Write", subset: Object.keys(S2A), expectExit: 2,
+    setup: (root) => { S2A.testpath.setup(root); S2A["consent-lock"].setup(root); },
+    toolInput: { file_path: S2A.testpath.refuse, content: "x\n" },
+  });
+  assert.deepEqual(reference.refusers.map((run) => run.file), ["guard-testpath.mjs", "guard-onboarding-consent-lock.mjs"]);
+  assert.ok(!got.stderr.includes("CONSENT-GIVEN-ONBOARDING-INCOMPLETE"), "the consent-lock text must not reach the agent when the test-path guard already refused");
+});
+
+test("PTD-46 an unparsable payload (the evaluators receive null) fails open in all four, as their own processes do, even with every refusal fixture seeded", () => {
+  for (const raw of ["{not json", ""]) {
+    assertParity({
+      name: `s2a unparsable ${raw === "" ? "empty" : "garbled"}`, tool: "Write", subset: Object.keys(S2A), raw, expectExit: 0,
+      setup: (root) => { for (const spec of Object.values(S2A)) spec.setup(root); },
+    });
+  }
+});
+
+test("PTD-45 the dispatcher and the table load these four guard modules lazily: neither names them in a static import (only the dispatcher's computed import() reaches them)", () => {
+  for (const file of [DISPATCHER, TABLE_MODULE]) {
+    const source = readFileSync(file, "utf8");
+    for (const guardFile of Object.values(S2A).map((spec) => spec.file)) {
+      assert.ok(!new RegExp(`from\\s+["']\\./${guardFile.replace(".", "\\.")}["']`, "u").test(source), `${relative(REPO_ROOT, file)} must not import ${guardFile} statically`);
+    }
+  }
+  const { rows } = runScenario({ kind: "table" });
+  for (const [id, spec] of Object.entries(S2A)) assert.equal(rows[id].module, spec.file, `${id}: the row names its module`);
 });

@@ -347,260 +347,291 @@ function isSanctionedCloseArtifact(normalizedCandidatePath) {
     || CLOSE_ARTIFACT_PREFIXES.some((prefix) => normalizedCandidatePath.startsWith(prefix));
 }
 
-/**
- * NVA-B-REBWIRE-1 / Requirement 5: every refusal this hook emits while an authorized rebase is
- * in progress names the route forward — the current conflict surface, the exact continuation in
- * prose, and a NON-EMPTY `pipeline.guard-retry-actions.v1` envelope of read-only diagnostics.
- * Attached here, at the one place every exit-2 path funnels through, rather than at each verdict
- * site: a denial this hook grows later inherits the disclosure instead of silently reintroducing
- * the stranding this item was filed for. Deliberately NOT a relief — attaching text cannot turn
- * a refusal into an admission, so the stricter neutral-State portability refusal below keeps
- * refusing and merely explains itself.
- */
-function emit(code, lines) {
-  let disclosure = "";
-  try {
-    if (code === 2) {
-      const active = resolveActiveRebaseAuthority(projectDir);
-      if (active !== null) disclosure = rebaseAuthorityDisclosure(active);
-    }
-  } catch {
-    disclosure = ""; // an advisory block must never change the verdict it annotates
-  }
-  process.stderr.write(lines.filter(Boolean).join("\n") + "\n" + disclosure);
-  process.exit(code);
-}
-
 function normalize(p) {
   return String(p ?? "").replace(/\\/g, "/").toLowerCase();
 }
 
-// ---- read tool input (fail-open) --------------------------------------------------
-let filePath = "";
-try {
-  const input = JSON.parse(readFileSync(0, "utf8"));
-  filePath = writeTargetPath(input?.tool_input, String(input?.tool_name ?? ""));
-} catch {
-  process.exit(0); // fail-open: guard is a safety net, not a prison
-}
-if (!filePath) process.exit(0);
+/**
+ * The rule body (ADR-0127 Decision 2: exit-shim extraction, no rule edit). Never exits the process and never reads fd 0: the
+ * PreToolUse dispatcher calls it in-process, the direct entry below calls it with the parsed stdin. `input` is the parsed payload
+ * (null when unparseable, which no tool target can be read from: fail-open). `ctx` = `{ env, cwd }`, defaulting to the process's own.
+ * What the body printed on stdout and stderr is returned instead of written, in the order it was produced.
+ * @returns {{ exitCode: 0|1|2, stdout: string, stderr: string }}
+ */
+export function evaluatePreToolUse(input, ctx = {}) {
+  const env = ctx.env ?? process.env;
+  const cwd = ctx.cwd ?? process.cwd();
+  let stdout = "";
+  let stderr = "";
+  const outOut = (text) => { stdout += text; };
+  const errOut = (text) => { stderr += text; };
+  const done = (exitCode) => ({ exitCode, stdout, stderr });
 
-const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
-
-// ---- resolve absolute file_path against the project root (C1 fix) ----------------
-// See header "ABSOLUTE PATHS AND THE PROJECT ROOT" for the full rationale.
-let relPath = filePath;
-if (isAbsolute(filePath)) {
-  const rel = relative(projectDir, filePath);
-  const relSlashes = rel.replace(/\\/g, "/");
-  const outsideRoot = rel === ".." || relSlashes.startsWith("../") || isAbsolute(rel);
-  if (outsideRoot) process.exit(0); // not this project's file -- allow unconditionally
-  relPath = rel;
-}
-// Collapse ".."/"." traversal segments BEFORE the prefix match (see header "TRAVERSAL
-// HARDENING"). No-op for a path already free of traversal segments. Slashify backslashes
-// FIRST, then collapse with POSIX semantics explicitly -- platform-native `path.normalize`
-// only treats "\" as a separator on win32; on POSIX hosts (e.g. Linux CI) a literal "\"
-// in the input is just an ordinary filename character to it, so a backslash-form traversal
-// like "docs\\..\\src\\foo.ts" would pass through UNCOLLAPSED and then wrongly match the
-// "docs/" exempt prefix once the later case-insensitive slash normalization runs. Using
-// `posix.normalize()` on an already-slashified string collapses "docs/../src/foo.ts" the
-// same way on every host OS.
-relPath = posix.normalize(relPath.replace(/\\/g, "/"));
-const normalizedPath = normalize(relPath);
-
-// ---- scratch/: UNCONDITIONAL allow, before any gate evaluation ---------------------
-// Mirrors lib/guard-devplan-policy.mjs's devPlanGateVerdict() (the source of truth the
-// shell lane -- GUARD-DEVPLAN-SHELL -- calls directly): scratch/ is the Pipeline's own
-// shipped scratch location and must never be gated, not even by the neutral-State
-// private-cleanup-identity refusal or ledger-authority resolution below (VFX-GUARDS
-// reconciliation -- this hook's PHX-restored ledger-authority/close-artifact logic ran
-// its checks before scratch/ was ever considered, diverging from the lib the shell lane
-// still uses).
-if (normalizedPath.startsWith("scratch/")) process.exit(0);
-if (isDispatchRecordCoordinationPath(normalizedPath)) process.exit(0);
-// C21F: the shared refusal of a hand edit of a feature package past `implementing` (lib/guard-devplan-policy.mjs).
-const packageEditDenial = completedFeaturePackageEditDenial(relPath, projectDir);
-if (packageEditDenial !== null) { process.stderr.write(`${packageEditDenial}\n`); process.exit(2); }
-// CGF-09: said whatever the lifecycle, the drift check applies during and after a feature. Never a verdict: the gate below decides as before.
-// stdout carries it to the model and takes no permission decision; stderr is the channel of the other admission notices.
-const architectureNotice = approvedArchitectureEditNotice(normalizedPath, projectDir);
-if (architectureNotice !== null) {
-  process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: architectureNotice } })}\n`);
-  process.stderr.write(`${architectureNotice}\n`);
-}
-
-// ---- manifest: gate config (fail-open on absent, WARN on genuine YAML failure) -----
-const manifestResult = loadManifest(projectDir);
-if (manifestResult.status === "absent") process.exit(0);
-if (manifestResult.status === "invalid" && manifestResult.manifest === undefined) {
-  // Genuine YAML syntax failure -- the manifest could not even be parsed into a
-  // structure, so there is nothing to read a gate config off. See file header WARN.
-  const reason = manifestResult.errors?.[0]?.reason ?? "YAML error";
-  emit(1, [
-    `[guard-devplan] WARN: .claude/pipeline.yaml is not readable (${reason}).`,
-    `Dev-Plan gate is being skipped (fail-open) -- please repair the manifest file.`,
-  ]);
-}
-// status "ok", OR "invalid" with a structurally parsed manifest (schema/semantic
-// errors elsewhere -- e.g. an as-yet-unschematized exemptPaths field, see DEVIATION
-// NOTE above): still usable for this hook's own gate slice.
-const manifest = manifestResult.manifest;
-const gate = gateConfig(manifest, "dev-plan");
-if (!gate || gate.mode === "off") process.exit(0);
-
-// ---- state: activeFeature / planApproved (fail-open on absent, WARN on malformed) --
-const projectAuthority = resolveProjectAuthorityPaths({ rootDir: projectDir });
-const statePath = join(
-  projectDir,
-  projectAuthority.status === "ready"
-    ? projectAuthority.state
-    : (existsSync(join(projectDir, NEUTRAL_STATE)) ? NEUTRAL_STATE : LEGACY_STATE),
-);
-let stateRaw;
-try {
-  stateRaw = readFileSync(statePath, "utf8");
-} catch {
-  process.exit(0); // no state file at all -- fail-open
-}
-let state;
-try {
-  state = JSON.parse(stateRaw);
-} catch (e) {
-  emit(1, [
-    `[guard-devplan] WARN: ${statePath} contains invalid JSON (${e.message}).`,
-    `Dev-Plan gate is being skipped (fail-open) -- please repair the state file (rewrite only via ` +
-      `harness/scripts/pipeline-state.mjs, never by hand).`,
-  ]);
-}
-
-const closedDenial = closedFeatureArtifactDenial(relPath, state);
-if (closedDenial !== null) emit(2, [closedDenial]);
-
-const activeFeature = state && typeof state === "object" ? state.activeFeature : undefined;
-if (!activeFeature || typeof activeFeature !== "object" || typeof activeFeature.id !== "string" || activeFeature.id === "") {
-  const noFeatureWarn = noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate, { state, projectDir });
-  // ADR-0119 (F23): refused while gates.dev-plan is blocking, like the closed-feature denial above; warn mode keeps the admission with the warning.
-  if (noFeatureWarn !== null && noFeatureWarn.blocking) emit(2, [noFeatureWarn.text]);
-  if (noFeatureWarn !== null) {
-    process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: noFeatureWarn.text } })}\n`);
-    emit(0, [noFeatureWarn.text]);
+  /**
+   * NVA-B-REBWIRE-1 / Requirement 5: every refusal this hook emits while an authorized rebase is
+   * in progress names the route forward — the current conflict surface, the exact continuation in
+   * prose, and a NON-EMPTY `pipeline.guard-retry-actions.v1` envelope of read-only diagnostics.
+   * Attached here, at the one place every exit-2 path funnels through, rather than at each verdict
+   * site: a denial this hook grows later inherits the disclosure instead of silently reintroducing
+   * the stranding this item was filed for. Deliberately NOT a relief — attaching text cannot turn
+   * a refusal into an admission, so the stricter neutral-State portability refusal below keeps
+   * refusing and merely explains itself.
+   */
+  function emit(code, lines) {
+    let disclosure = "";
+    try {
+      if (code === 2) {
+        const active = resolveActiveRebaseAuthority(projectDir);
+        if (active !== null) disclosure = rebaseAuthorityDisclosure(active);
+      }
+    } catch {
+      disclosure = ""; // an advisory block must never change the verdict it annotates
+    }
+    errOut(lines.filter(Boolean).join("\n") + "\n" + disclosure);
+    return done(code);
   }
-  process.exit(0); // no active feature -- routine between-feature paths stay silent
-}
 
-if (statePath === join(projectDir, NEUTRAL_STATE)) {
-  const portability = validatePortablePipelineState(state);
-  if (!portability.ok) {
-    emit(gate.mode === "warn" ? 1 : 2, [
-      `[guard-devplan] ${gate.mode === "warn" ? "WARN" : "BLOCKED"}: neutral State contains private cleanup identity (${portability.code}).`,
-      "Repair through the sanctioned cleanup recovery transaction; direct State edits are not authority.",
+
+  // ---- read tool input (fail-open) --------------------------------------------------
+  let filePath = "";
+  try {
+    filePath = writeTargetPath(input?.tool_input, String(input?.tool_name ?? ""));
+  } catch {
+    return done(0); // fail-open: guard is a safety net, not a prison
+  }
+  if (!filePath) return done(0);
+
+  const projectDir = env.CLAUDE_PROJECT_DIR || cwd;
+
+  // ---- resolve absolute file_path against the project root (C1 fix) ----------------
+  // See header "ABSOLUTE PATHS AND THE PROJECT ROOT" for the full rationale.
+  let relPath = filePath;
+  if (isAbsolute(filePath)) {
+    const rel = relative(projectDir, filePath);
+    const relSlashes = rel.replace(/\\/g, "/");
+    const outsideRoot = rel === ".." || relSlashes.startsWith("../") || isAbsolute(rel);
+    if (outsideRoot) return done(0); // not this project's file -- allow unconditionally
+    relPath = rel;
+  }
+  // Collapse ".."/"." traversal segments BEFORE the prefix match (see header "TRAVERSAL
+  // HARDENING"). No-op for a path already free of traversal segments. Slashify backslashes
+  // FIRST, then collapse with POSIX semantics explicitly -- platform-native `path.normalize`
+  // only treats "\" as a separator on win32; on POSIX hosts (e.g. Linux CI) a literal "\"
+  // in the input is just an ordinary filename character to it, so a backslash-form traversal
+  // like "docs\\..\\src\\foo.ts" would pass through UNCOLLAPSED and then wrongly match the
+  // "docs/" exempt prefix once the later case-insensitive slash normalization runs. Using
+  // `posix.normalize()` on an already-slashified string collapses "docs/../src/foo.ts" the
+  // same way on every host OS.
+  relPath = posix.normalize(relPath.replace(/\\/g, "/"));
+  const normalizedPath = normalize(relPath);
+
+  // ---- scratch/: UNCONDITIONAL allow, before any gate evaluation ---------------------
+  // Mirrors lib/guard-devplan-policy.mjs's devPlanGateVerdict() (the source of truth the
+  // shell lane -- GUARD-DEVPLAN-SHELL -- calls directly): scratch/ is the Pipeline's own
+  // shipped scratch location and must never be gated, not even by the neutral-State
+  // private-cleanup-identity refusal or ledger-authority resolution below (VFX-GUARDS
+  // reconciliation -- this hook's PHX-restored ledger-authority/close-artifact logic ran
+  // its checks before scratch/ was ever considered, diverging from the lib the shell lane
+  // still uses).
+  if (normalizedPath.startsWith("scratch/")) return done(0);
+  if (isDispatchRecordCoordinationPath(normalizedPath)) return done(0);
+  // C21F: the shared refusal of a hand edit of a feature package past `implementing` (lib/guard-devplan-policy.mjs).
+  const packageEditDenial = completedFeaturePackageEditDenial(relPath, projectDir);
+  if (packageEditDenial !== null) { errOut(`${packageEditDenial}\n`); return done(2); }
+  // CGF-09: said whatever the lifecycle, the drift check applies during and after a feature. Never a verdict: the gate below decides as before.
+  // stdout carries it to the model and takes no permission decision; stderr is the channel of the other admission notices.
+  const architectureNotice = approvedArchitectureEditNotice(normalizedPath, projectDir);
+  if (architectureNotice !== null) {
+    outOut(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: architectureNotice } })}\n`);
+    errOut(`${architectureNotice}\n`);
+  }
+
+  // ---- manifest: gate config (fail-open on absent, WARN on genuine YAML failure) -----
+  const manifestResult = loadManifest(projectDir);
+  if (manifestResult.status === "absent") return done(0);
+  if (manifestResult.status === "invalid" && manifestResult.manifest === undefined) {
+    // Genuine YAML syntax failure -- the manifest could not even be parsed into a
+    // structure, so there is nothing to read a gate config off. See file header WARN.
+    const reason = manifestResult.errors?.[0]?.reason ?? "YAML error";
+    return emit(1, [
+      `[guard-devplan] WARN: .claude/pipeline.yaml is not readable (${reason}).`,
+      `Dev-Plan gate is being skipped (fail-open) -- please repair the manifest file.`,
     ]);
   }
-}
+  // status "ok", OR "invalid" with a structurally parsed manifest (schema/semantic
+  // errors elsewhere -- e.g. an as-yet-unschematized exemptPaths field, see DEVIATION
+  // NOTE above): still usable for this hook's own gate slice.
+  const manifest = manifestResult.manifest;
+  const gate = gateConfig(manifest, "dev-plan");
+  if (!gate || gate.mode === "off") return done(0);
 
-function fileSha256(path) {
-  try { return createHash("sha256").update(readFileSync(resolve(projectDir, path))).digest("hex"); }
-  catch { return null; }
-}
-
-const submitted = state.planSubmission;
-const approvalAuthority = state.planApproval?.poGateAuthority;
-const planPath = typeof submitted?.planPath === "string"
-  ? submitted.planPath
-  : approvalAuthority?.planPath;
-const specPath = typeof submitted?.specPath === "string"
-  ? submitted.specPath
-  : approvalAuthority?.specPath;
-const lifecycle = derivePlanLifecycle(state, {
-  ...(typeof planPath === "string" ? { planSha256: fileSha256(planPath) } : {}),
-  ...(typeof specPath === "string" ? { specSha256: fileSha256(specPath) } : {}),
-});
-// PHX-LEDGERAUTH: AND-ed onto the existing permit, never a second permit path. A v3
-// approval is ledger-first by construction, so the stored human-decision reference must
-// still resolve from the canonical ledger at THIS read before the lifecycle verdict is
-// honoured. H-AC-12 (narrowed scope, see hasGeneralizedLedgerBackedPlanApproval's own
-// docstring above): every other schema now ALSO runs through the shared dual-evaluation
-// primitive -- trusting the old structural verdict when no ledger reference is present
-// (unchanged standing), but failing closed on disagreement the moment one is.
-let ledgerAuthorityUnresolved = false;
-if (lifecycle.status === "implementing" && lifecycle.ok && lifecycle.nextAction === null) {
-  const resolved = state.planApproval?.schema === LEDGER_FIRST_APPROVAL_SCHEMA
-    ? hasLedgerBackedPlanApproval(state, projectDir)
-    : hasGeneralizedLedgerBackedPlanApproval(state, projectDir);
-  if (resolved) {
-    const admission = designAdvisoryAdmission(state, projectDir, planPath, specPath);
-    // D117 / BI: an approval whose verification input is unavailable degrades to ONE advisory (exit 0 + stderr notice,
-    // the same channel as the rebase-admission notice below) instead of a block. Every other refusal is unchanged.
-    const unverified = admission.ok ? null : unverifiedApprovalAdvisory(admission, state);
-    if (unverified !== null) emit(0, [unverified.text]);
-    if (!admission.ok) emit(gate.mode === "warn" ? 1 : 2, [designAdvisoryRemediation(admission.code)]);
-    process.exit(0);
+  // ---- state: activeFeature / planApproved (fail-open on absent, WARN on malformed) --
+  const projectAuthority = resolveProjectAuthorityPaths({ rootDir: projectDir });
+  const statePath = join(
+    projectDir,
+    projectAuthority.status === "ready"
+      ? projectAuthority.state
+      : (existsSync(join(projectDir, NEUTRAL_STATE)) ? NEUTRAL_STATE : LEGACY_STATE),
+  );
+  let stateRaw;
+  try {
+    stateRaw = readFileSync(statePath, "utf8");
+  } catch {
+    return done(0); // no state file at all -- fail-open
   }
-  ledgerAuthorityUnresolved = true;
+  let state;
+  try {
+    state = JSON.parse(stateRaw);
+  } catch (e) {
+    return emit(1, [
+      `[guard-devplan] WARN: ${statePath} contains invalid JSON (${e.message}).`,
+      `Dev-Plan gate is being skipped (fail-open) -- please repair the state file (rewrite only via ` +
+        `harness/scripts/pipeline-state.mjs, never by hand).`,
+    ]);
+  }
+
+  const closedDenial = closedFeatureArtifactDenial(relPath, state);
+  if (closedDenial !== null) return emit(2, [closedDenial]);
+
+  const activeFeature = state && typeof state === "object" ? state.activeFeature : undefined;
+  if (!activeFeature || typeof activeFeature !== "object" || typeof activeFeature.id !== "string" || activeFeature.id === "") {
+    const noFeatureWarn = noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate, { state, projectDir });
+    // ADR-0119 (F23): refused while gates.dev-plan is blocking, like the closed-feature denial above; warn mode keeps the admission with the warning.
+    if (noFeatureWarn !== null && noFeatureWarn.blocking) return emit(2, [noFeatureWarn.text]);
+    if (noFeatureWarn !== null) {
+      outOut(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: noFeatureWarn.text } })}\n`);
+      return emit(0, [noFeatureWarn.text]);
+    }
+    return done(0); // no active feature -- routine between-feature paths stay silent
+  }
+
+  if (statePath === join(projectDir, NEUTRAL_STATE)) {
+    const portability = validatePortablePipelineState(state);
+    if (!portability.ok) {
+      return emit(gate.mode === "warn" ? 1 : 2, [
+        `[guard-devplan] ${gate.mode === "warn" ? "WARN" : "BLOCKED"}: neutral State contains private cleanup identity (${portability.code}).`,
+        "Repair through the sanctioned cleanup recovery transaction; direct State edits are not authority.",
+      ]);
+    }
+  }
+
+  function fileSha256(path) {
+    try { return createHash("sha256").update(readFileSync(resolve(projectDir, path))).digest("hex"); }
+    catch { return null; }
+  }
+
+  const submitted = state.planSubmission;
+  const approvalAuthority = state.planApproval?.poGateAuthority;
+  const planPath = typeof submitted?.planPath === "string"
+    ? submitted.planPath
+    : approvalAuthority?.planPath;
+  const specPath = typeof submitted?.specPath === "string"
+    ? submitted.specPath
+    : approvalAuthority?.specPath;
+  const lifecycle = derivePlanLifecycle(state, {
+    ...(typeof planPath === "string" ? { planSha256: fileSha256(planPath) } : {}),
+    ...(typeof specPath === "string" ? { specSha256: fileSha256(specPath) } : {}),
+  });
+  // PHX-LEDGERAUTH: AND-ed onto the existing permit, never a second permit path. A v3
+  // approval is ledger-first by construction, so the stored human-decision reference must
+  // still resolve from the canonical ledger at THIS read before the lifecycle verdict is
+  // honoured. H-AC-12 (narrowed scope, see hasGeneralizedLedgerBackedPlanApproval's own
+  // docstring above): every other schema now ALSO runs through the shared dual-evaluation
+  // primitive -- trusting the old structural verdict when no ledger reference is present
+  // (unchanged standing), but failing closed on disagreement the moment one is.
+  let ledgerAuthorityUnresolved = false;
+  if (lifecycle.status === "implementing" && lifecycle.ok && lifecycle.nextAction === null) {
+    const resolved = state.planApproval?.schema === LEDGER_FIRST_APPROVAL_SCHEMA
+      ? hasLedgerBackedPlanApproval(state, projectDir)
+      : hasGeneralizedLedgerBackedPlanApproval(state, projectDir);
+    if (resolved) {
+      const admission = designAdvisoryAdmission(state, projectDir, planPath, specPath);
+      // D117 / BI: an approval whose verification input is unavailable degrades to ONE advisory (exit 0 + stderr notice,
+      // the same channel as the rebase-admission notice below) instead of a block. Every other refusal is unchanged.
+      const unverified = admission.ok ? null : unverifiedApprovalAdvisory(admission, state);
+      if (unverified !== null) return emit(0, [unverified.text]);
+      if (!admission.ok) return emit(gate.mode === "warn" ? 1 : 2, [designAdvisoryRemediation(admission.code)]);
+      return done(0);
+    }
+    ledgerAuthorityUnresolved = true;
+  }
+
+  // ---- exempt paths -------------------------------------------------------------------
+  const exemptPrefixes = [...DEFAULT_EXEMPT_PREFIXES];
+  if (lifecycle.status === "draft"
+    && typeof activeFeature.planPath === "string"
+    && activeFeature.planPath !== "") {
+    exemptPrefixes.push(activeFeature.planPath);
+  }
+  if (Array.isArray(gate.exemptPaths)) {
+    for (const p of gate.exemptPaths) if (typeof p === "string" && p !== "") exemptPrefixes.push(p);
+  }
+
+  const authoritativePaths = [planPath, specPath]
+    .filter((path) => typeof path === "string")
+    .map(normalize);
+  const touchesAuthority = authoritativePaths.some((path) => normalizedPath === path);
+  const isDraftAuthority = lifecycle.status === "draft" && touchesAuthority;
+  const isExempt = isDraftAuthority
+    || (!touchesAuthority
+      && (exemptPrefixes.some((prefix) => normalizedPath.startsWith(normalize(prefix)))
+        || isSanctionedCloseArtifact(normalizedPath)
+        // D165 D5: same onboarding scaffold the shell lane and staged-commit check exempt (AC-207).
+        || isOnboardingScaffoldPath(normalizedPath)));
+  if (isExempt) return done(0);
+
+  // ---- rebase authority: the ONE relief, and it is narrower than the gate it relieves -----
+  // NVA-B-REBWIRE-1. Consulted here and nowhere earlier, deliberately: this is the last line
+  // before a refusal, so the authority can only ever turn a BLOCK into an ALLOW and can never
+  // turn an allow into anything. It admits exactly the paths the resolver reports as currently
+  // conflicted in a genuine rebase whose `orig-head` is validly approved and in implementation
+  // (`rebaseAuthorityPermitsPath`, deny-by-default, no options bag) -- so an implementation file
+  // untouched by a conflict stays blocked while a rebase is active somewhere, which is the
+  // narrowness Requirement 2 demands and negative case 1 pins. The refusal path needs no code
+  // here: emit() already attaches the surface, the exact continuation and the retry actions to
+  // every exit-2 this hook produces.
+  const activeRebase = resolveActiveRebaseAuthority(projectDir);
+  if (activeRebase !== null && rebaseAuthorityPermitsPath(activeRebase, filePath)) {
+    return emit(0, [rebaseAuthorityAdmissionNotice(activeRebase, "write")]);
+  }
+
+  // ---- verdict --------------------------------------------------------------------------
+  const lifecycleReason = ledgerAuthorityUnresolved
+    ? "The recorded plan approval has an associated human-decision reference (H-AC-12 "
+      + "migration boundary -- either the v3 approval's own ledger-first binding, or a "
+      + "top-level planApprovalDecisionReference dual-evaluated alongside a legacy/v2/v4 "
+      + "approval) that must still resolve from the canonical human ledger at THIS read, and "
+      + "it did not. A mutable planApproved projection is never authority by itself. "
+      + "Re-record it: node harness/scripts/pipeline-state.mjs approve-plan --by <name> "
+      + "--human-decision-file <repo-relative-reference>."
+    : lifecycleDesignApprovalDenial(state, lifecycle) ?? (lifecycle.nextAction === "reopen-design"
+    ? `Current Plan/Spec authority is stale or closed. ${REOPEN_DESIGN_PO_STEP}`
+    : lifecycle.status === "awaiting-approval"
+      ? `The submitted Plan/Spec is immutable until approval. To change it before the PO has signed, run \`cancel-submitted-plan --by <name> --submission-sha256 ${lifecycle.submissionSha256 ?? "<digest>"}\` (agent work, no PO step), commit, and submit again. Only an already signed design goes through \`${REOPEN_DESIGN_PO_COMMAND}\`, which the PO runs.`
+      : lifecycle.status === "approved"
+        ? "The approved design must enter implementation through `set-phase --phase implementation`, or be reopened before design edits."
+        : "The feature is still in draft design and has no implementation authority.");
+  const message = [
+    `BLOCKED (guard-devplan, plugin pipeline-core): Feature "${activeFeature.id}" lifecycle is "${lifecycle.status ?? "invalid"}".`,
+    `Plan: ${typeof activeFeature.planPath === "string" ? activeFeature.planPath : "(no planPath recorded in state)"}`,
+    `File: ${filePath}`,
+    `Why: ${lifecycleReason}`,
+  ];
+
+  if (gate.mode === "warn") return emit(1, message);
+  return emit(2, message); // mode "blocking" (or any unrecognized non-"off" value -- errs safe)
 }
 
-// ---- exempt paths -------------------------------------------------------------------
-const exemptPrefixes = [...DEFAULT_EXEMPT_PREFIXES];
-if (lifecycle.status === "draft"
-  && typeof activeFeature.planPath === "string"
-  && activeFeature.planPath !== "") {
-  exemptPrefixes.push(activeFeature.planPath);
+// ---- direct entry: the host starts this file as its own process (Codex and Antigravity too) -----------------------------
+if (isGovernanceHookEntry(import.meta.url)) {
+  let input;
+  try {
+    input = JSON.parse(readFileSync(0, "utf8"));
+  } catch {
+    process.exit(0); // fail-open: guard is a safety net, not a prison
+  }
+  const verdict = evaluatePreToolUse(input);
+  if (verdict.stdout !== "") process.stdout.write(verdict.stdout);
+  if (verdict.stderr !== "") process.stderr.write(verdict.stderr);
+  process.exit(verdict.exitCode);
 }
-if (Array.isArray(gate.exemptPaths)) {
-  for (const p of gate.exemptPaths) if (typeof p === "string" && p !== "") exemptPrefixes.push(p);
-}
-
-const authoritativePaths = [planPath, specPath]
-  .filter((path) => typeof path === "string")
-  .map(normalize);
-const touchesAuthority = authoritativePaths.some((path) => normalizedPath === path);
-const isDraftAuthority = lifecycle.status === "draft" && touchesAuthority;
-const isExempt = isDraftAuthority
-  || (!touchesAuthority
-    && (exemptPrefixes.some((prefix) => normalizedPath.startsWith(normalize(prefix)))
-      || isSanctionedCloseArtifact(normalizedPath)
-      // D165 D5: same onboarding scaffold the shell lane and staged-commit check exempt (AC-207).
-      || isOnboardingScaffoldPath(normalizedPath)));
-if (isExempt) process.exit(0);
-
-// ---- rebase authority: the ONE relief, and it is narrower than the gate it relieves -----
-// NVA-B-REBWIRE-1. Consulted here and nowhere earlier, deliberately: this is the last line
-// before a refusal, so the authority can only ever turn a BLOCK into an ALLOW and can never
-// turn an allow into anything. It admits exactly the paths the resolver reports as currently
-// conflicted in a genuine rebase whose `orig-head` is validly approved and in implementation
-// (`rebaseAuthorityPermitsPath`, deny-by-default, no options bag) -- so an implementation file
-// untouched by a conflict stays blocked while a rebase is active somewhere, which is the
-// narrowness Requirement 2 demands and negative case 1 pins. The refusal path needs no code
-// here: emit() already attaches the surface, the exact continuation and the retry actions to
-// every exit-2 this hook produces.
-const activeRebase = resolveActiveRebaseAuthority(projectDir);
-if (activeRebase !== null && rebaseAuthorityPermitsPath(activeRebase, filePath)) {
-  emit(0, [rebaseAuthorityAdmissionNotice(activeRebase, "write")]);
-}
-
-// ---- verdict --------------------------------------------------------------------------
-const lifecycleReason = ledgerAuthorityUnresolved
-  ? "The recorded plan approval has an associated human-decision reference (H-AC-12 "
-    + "migration boundary -- either the v3 approval's own ledger-first binding, or a "
-    + "top-level planApprovalDecisionReference dual-evaluated alongside a legacy/v2/v4 "
-    + "approval) that must still resolve from the canonical human ledger at THIS read, and "
-    + "it did not. A mutable planApproved projection is never authority by itself. "
-    + "Re-record it: node harness/scripts/pipeline-state.mjs approve-plan --by <name> "
-    + "--human-decision-file <repo-relative-reference>."
-  : lifecycleDesignApprovalDenial(state, lifecycle) ?? (lifecycle.nextAction === "reopen-design"
-  ? `Current Plan/Spec authority is stale or closed. ${REOPEN_DESIGN_PO_STEP}`
-  : lifecycle.status === "awaiting-approval"
-    ? `The submitted Plan/Spec is immutable until approval. To change it before the PO has signed, run \`cancel-submitted-plan --by <name> --submission-sha256 ${lifecycle.submissionSha256 ?? "<digest>"}\` (agent work, no PO step), commit, and submit again. Only an already signed design goes through \`${REOPEN_DESIGN_PO_COMMAND}\`, which the PO runs.`
-    : lifecycle.status === "approved"
-      ? "The approved design must enter implementation through `set-phase --phase implementation`, or be reopened before design edits."
-      : "The feature is still in draft design and has no implementation authority.");
-const message = [
-  `BLOCKED (guard-devplan, plugin pipeline-core): Feature "${activeFeature.id}" lifecycle is "${lifecycle.status ?? "invalid"}".`,
-  `Plan: ${typeof activeFeature.planPath === "string" ? activeFeature.planPath : "(no planPath recorded in state)"}`,
-  `File: ${filePath}`,
-  `Why: ${lifecycleReason}`,
-];
-
-if (gate.mode === "warn") emit(1, message);
-emit(2, message); // mode "blocking" (or any unrecognized non-"off" value -- errs safe)
