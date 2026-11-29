@@ -196,6 +196,21 @@ with `PLR-HANDOFF-NO-JOURNEY` and this repair, the Critic reports the missing
 journey as a finding, and the close readback lists each criterion as covered or
 not covered.
 
+#### User guide for a non-technical audience (optional)
+
+When the PRD names the closed marker `Audience: non-technical (<language>)`, one
+acceptance criterion carries the closed marker `[user-guide: <language>]` (the
+same language) and requires a plain-language user guide in that language: what
+the app does, how to start it, the daily tasks step by step, and what to do when
+something goes wrong. It is a user-facing criterion, so it carries a `Journeys:`
+clause like any other. The readiness review names a missing one as advice and
+never blocks on it; the close lists it as an open item. An unfilled template
+declares nothing, so the example stays in a comment:
+
+<!-- Example (German audience):
+- AC-n: WHEN a family member opens the guide, THE SYSTEM SHALL provide a plain-language user guide in German [user-guide: German]. Journeys: first start; a task step by step; a second action after an error. Asserts: the guide file exists and names each daily task and what to do when something goes wrong.
+-->
+
 #### Optional mechanical requirement map
 
 Use this only for criteria whose minimum artifact presence is meaningful. Keep

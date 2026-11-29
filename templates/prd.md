@@ -86,7 +86,11 @@ in the running text.>
 project that uses it): name that audience and the document(s) that will tell them what
 changed and how to use it (a path or a README section), or say in one line that none
 is needed. The readiness review asks about a missing section once and never blocks on
-it; the close offers one reader review of the named documents (ADR-0105).>
+it; the close offers one reader review of the named documents (ADR-0105).
+
+When the readers are non-technical, add the closed marker `Audience: non-technical (<language>)` on a line of its own,
+for example `Audience: non-technical (German)`: the Spec then needs a `[user-guide: <language>]` criterion for a
+plain-language guide in that language, and the readiness review and the close name a missing one (advice, never a block).>
 
 ## Risks & mitigation
 <The 2–4 most important risks, each with a countermeasure.>

@@ -25,3 +25,17 @@ The path of a design through review and signature was blocked three times in the
 - A later row in the close readback that lists which named documents exist (as it does for the ADR paths) is possible without changing this decision; it is not built now.
 - The reader review costs one round per feature that names documents. A feature that names none pays nothing.
 - If the greenfield runs show the section ignored, the PO decides whether to strengthen it; that would be a new decision and a new ADR.
+
+## Addendum 2026-11-29: a named non-technical audience leads to a Spec criterion (C71 W-U4)
+
+**Why.** The Windows greenfield app was built for a family (non-technical users), yet the run shipped only a developer README; a native run on another runner wrote a better plain-language guide. Nothing tied a named non-technical audience to a criterion.
+
+**What changes.**
+
+1. `templates/prd.md`, section "User documentation (optional)", gains the closed marker `Audience: non-technical (<language>)`, for example `Audience: non-technical (German)`.
+2. `templates/spec.md` gains the closed criterion marker `[user-guide: <language>]` for the acceptance criterion that requires a plain-language user guide (what the app does, how to start it, the daily tasks step by step, what to do when something goes wrong), with a `Journeys:` clause like any user-facing criterion; the example stays in an HTML comment so an unfilled template declares nothing.
+3. A pure reader, `lib/spec-user-guide-duty.mjs`, takes the PRD and Spec bytes and returns `not-applicable` (no marker), `covered` (a `[user-guide: <same language>]` criterion exists) or `missing` (with a one-line repair naming the marker and the language). It writes, runs and fetches nothing, and never infers an audience without the closed marker.
+4. `lib/plan-handoff-readiness.mjs` reports a `missing` result as the named advisory `PLR-HANDOFF-USER-GUIDE-MISSING` on a ready result.
+5. `lib/close-quality-readback.mjs` lists a `missing` result as an open item of the `journey-coverage` row ("user guide for non-technical readers in <language>: no criterion"), never as present; `covered` adds nothing.
+
+**Kept.** Decision 2 and 4 stand: the readiness review never blocks on user documentation, and no refusal, schema key or registry entry is added; the close readback row list is unchanged (the open item travels in an existing row).

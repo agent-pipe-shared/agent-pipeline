@@ -25,6 +25,7 @@ import { createHash } from "node:crypto";
 import { SCANNER_EXCEPTIONS_PATH, closeSecurityScopeNote, elementsOfCompletedScan, formatSecurityCloseStatus, isCriticalStakes, parseScannerExceptions } from "./security-close-status.mjs";
 import { LEGACY_CALIBRATION, NEUTRAL_CALIBRATION } from "./project-authority-read.mjs";
 import { inspectSpecJourneys, JOURNEY_REPAIR } from "./spec-journey-coverage.mjs";
+import { inspectUserGuideDuty, userGuideOpenItem } from "./spec-user-guide-duty.mjs";
 import { inspectSpecRiskTrace, RISK_TRACE_HEADER } from "./spec-risk-trace.mjs";
 import { describeVerdictLabel, fitnessObservationVerdictLabel } from "./architecture-verdict-label.mjs";
 
@@ -183,16 +184,24 @@ function criticRow(readers, featureId) {
 }
 
 // G20-27: per user-facing criterion of the Spec, covered / not covered by a named journey and an asserted effect (never a bare count).
-function journeyRow(readers, specPath) {
+function journeyRow(readers, specPath, prdPath) {
   const id = "journey-coverage";
   const bytes = call(readers.readBytes, specPath);
   if (!bytes.ok) return unknown(id, JOURNEY_REPAIR);
+  const specText = Buffer.from(bytes.value).toString("utf8");
   let coverage;
-  try { coverage = inspectSpecJourneys(Buffer.from(bytes.value).toString("utf8")); } catch { return unknown(id, JOURNEY_REPAIR); }
+  try { coverage = inspectSpecJourneys(specText); } catch { return unknown(id, JOURNEY_REPAIR); }
+  // C71 W-U4 (ADR-0105 addendum): a PRD that names a non-technical audience with the closed marker and a Spec without the matching
+  // `[user-guide: <language>]` criterion is an open item of this row, never green. An unreadable PRD adds nothing (the readback never claims what it cannot read).
+  let guide = { status: "not-applicable" };
+  const prd = call(readers.readBytes, prdPath);
+  if (prd.ok) { try { guide = inspectUserGuideDuty(Buffer.from(prd.value).toString("utf8"), specText); } catch { /* no marker read */ } }
+  const guideOpen = guide.status === "missing" ? userGuideOpenItem(guide.language) : null;
   const userFacing = coverage.criteria.filter((entry) => entry.status !== "not-user-facing");
-  if (userFacing.length === 0) return row(id, "not-applicable");
-  const listing = userFacing.map((entry) => `${entry.id}: ${entry.status === "covered" ? "covered" : `not covered (no ${entry.missing.join(", no ")})`}`).join("; ");
-  return coverage.notCovered.length === 0 ? row(id, "present", `${specPath} (${listing})`) : row(id, "missing", `${specPath} (${listing})`, JOURNEY_REPAIR);
+  if (userFacing.length === 0 && guideOpen === null) return row(id, "not-applicable");
+  const listing = [...userFacing.map((entry) => `${entry.id}: ${entry.status === "covered" ? "covered" : `not covered (no ${entry.missing.join(", no ")})`}`), ...(guideOpen === null ? [] : [guideOpen])].join("; ");
+  if (coverage.notCovered.length === 0 && guideOpen === null) return row(id, "present", `${specPath} (${listing})`);
+  return row(id, "missing", `${specPath} (${listing})`, [...(coverage.notCovered.length === 0 ? [] : [JOURNEY_REPAIR]), ...(guideOpen === null ? [] : [guide.repair])].join("; "));
 }
 
 // AC-112 (candidate 30k K16): per row of the Spec's closed risk table, how the accepted risk is traced (covered / residual-stated /
@@ -233,14 +242,14 @@ function handoverRow(readers, handoverPath) {
   return head.value - updated.value <= HANDOVER_FRESHNESS_BOUND_MS ? row(id, "present", handoverPath) : row(id, "missing", handoverPath);
 }
 
-export function closeQualityReadback({ featureId, handoverPath = "docs/state.md", specPath = `specs/${featureId}/spec.md`, readers = {} } = {}) {
+export function closeQualityReadback({ featureId, handoverPath = "docs/state.md", specPath = `specs/${featureId}/spec.md`, prdPath = `specs/${featureId}/prd.md`, readers = {} } = {}) {
   return [
     securityRow(readers),
     adrRow(readers),
     fitnessRow(readers, featureId),
     criticRow(readers, featureId),
     handoverRow(readers, handoverPath),
-    journeyRow(readers, specPath),
+    journeyRow(readers, specPath, prdPath),
     riskTraceRow(readers, specPath),
     readmeRow(readers),
   ];

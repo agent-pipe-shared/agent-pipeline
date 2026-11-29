@@ -59,6 +59,19 @@ test("AC-239: exactly the eight ids, in order, with the closed row shape", () =>
   assert.equal(list.find((r) => r.id === "risk-trace").status, "unknown");
 });
 
+// C71 W-U4 (ADR-0105 addendum): a PRD naming a non-technical audience without a `[user-guide: <language>]` Spec criterion is an open item of the
+// journey-coverage row (the closed row list is unchanged); a covering criterion or no marker adds nothing.
+test("C71 W-U4: a missing user-guide criterion is an open item of the journey-coverage row, never present", () => {
+  const spec = (tag) => `# Spec\n\n## Acceptance criteria\n\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | WHEN the user opens the app, THE SYSTEM SHALL show the list. Journeys: reload in the middle. Asserts: the stored list holds three rows. ${tag} | named suite |\n`;
+  const withFiles = (prd, specText) => rows(full({ readBytes: (rel) => { if (rel === `specs/${FEATURE}/prd.md`) return Buffer.from(prd); if (rel === `specs/${FEATURE}/spec.md`) return Buffer.from(specText); throw new Error("absent"); } }))["journey-coverage"];
+  const open = withFiles("Audience: non-technical (German)\n", spec(""));
+  assert.equal(open.status, "missing");
+  assert.ok(open.evidence.includes("user guide for non-technical readers in German: no criterion"), open.evidence);
+  assert.ok(open.remedy.includes("[user-guide: German]"), open.remedy);
+  assert.equal(withFiles("Audience: non-technical (German)\n", spec("[user-guide: German]")).status, "present");
+  assert.equal(withFiles("# PRD\n", spec("")).status, "present");
+});
+
 // C32: the report-only readme-filled row reports the onboarding skeleton sentence, as a hint (the chain guide lists a missing row as advice, never a gate).
 test("C32 readme-filled: present without the skeleton sentence, missing with the remedy while it is there, not-applicable without a README, unknown when unreadable", () => {
   const readme = (text, exists = true) => rows(full({ exists: (rel) => (rel === "README.md" ? exists : true), readBytes: (rel) => Buffer.from(rel === "README.md" ? text : "x") }))["readme-filled"];

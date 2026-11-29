@@ -33,6 +33,7 @@ import { inspectSpecCriterionRows, parseAcceptedCriticCriterion, scanAcceptedCri
 import { validateItemDeliveryBriefing } from './native-goldfish-host-return.mjs';
 import { readConsumerVerifyConfiguration } from './consumer-verify.mjs';
 import { inspectSpecJourneys, JOURNEY_REPAIR } from './spec-journey-coverage.mjs';
+import { inspectUserGuideDuty, userGuideOpenItem } from './spec-user-guide-duty.mjs';
 
 export const PLAN_HANDOFF_CODES = Object.freeze([
   'PLR-NO-GOVERNANCE', 'PLR-HANDOFF-READY', 'PLR-HANDOFF-NO-CRITERION', 'PLR-HANDOFF-NO-JOURNEY', 'PLR-HANDOFF-SPEC-UNREADABLE',
@@ -73,6 +74,27 @@ function readSpec(root, specPath, expectedSha256) {
     const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
     return { bytes, source };
   } catch { return null; }
+}
+
+/**
+ * C71 W-U4 (ADR-0105 addendum): the PRD next to the Spec names a non-technical audience with the closed marker, and the Spec has no
+ * `[user-guide: <language>]` criterion. An advisory only: the readiness review never blocks on user documentation, and any fault reading the
+ * PRD (absent, symlink, oversized, not UTF-8) yields no advisory.
+ */
+function userGuideAdvisories(root, specPath, specSource) {
+  try {
+    const parts = [...specPath.split('/').slice(0, -1), 'prd.md'];
+    let target = root;
+    for (const part of parts) {
+      target = join(target, part);
+      if (lstatSync(target).isSymbolicLink()) return [];
+    }
+    const seen = lstatSync(target);
+    if (!seen.isFile() || seen.size < 1 || seen.size > MAX_SPEC_BYTES) return [];
+    const prd = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(target));
+    const duty = inspectUserGuideDuty(prd, specSource);
+    return duty.status === 'missing' ? [{ code: 'PLR-HANDOFF-USER-GUIDE-MISSING', message: `${userGuideOpenItem(duty.language)} (advisory, never a block): ${duty.repair}` }] : [];
+  } catch { return []; }
 }
 
 // The shipped spec template's own marker form: two opening braces, upper-case identifier, two closing braces.
@@ -232,6 +254,7 @@ export function inspectPlanDeliveryHandoff(input, deps = {}) {
       }
       for (const id of commandIds) checks.push({ command: id, state: 'registered' });
     }
-    return { ok: true, code: 'PLR-HANDOFF-READY', admittedCriteria: admitted.map((entry) => entry.id), checks };
+    const advisories = userGuideAdvisories(root, specPath, source);
+    return { ok: true, code: 'PLR-HANDOFF-READY', admittedCriteria: admitted.map((entry) => entry.id), checks, ...(advisories.length === 0 ? {} : { advisories }) };
   } catch { return unavailable('unexpected fault'); }
 }
