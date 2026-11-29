@@ -1,0 +1,157 @@
+diff --git a/plugins/pipeline-core/lib/architecture-entry-readiness.mjs b/plugins/pipeline-core/lib/architecture-entry-readiness.mjs
+index 288e7a941..7607c049f 100644
+--- a/plugins/pipeline-core/lib/architecture-entry-readiness.mjs
++++ b/plugins/pipeline-core/lib/architecture-entry-readiness.mjs
+@@ -124,7 +124,19 @@ function buildPlanPathTokenRegex(roots) {
+   );
+ }
+ 
++/** C72 B14: the declared `implementationSurface` of the plan's pipeline-architecture-design block, or null when the block is absent, unreadable or lists no surface. */
++function declaredImplementationSurface(source) {
++  const blocks = [...String(source ?? "").matchAll(/^```pipeline-architecture-design\r?\n([\s\S]*?)^```\s*$/gmu)];
++  if (blocks.length !== 1) return null;
++  try {
++    const surface = JSON.parse(blocks[0][1])?.implementationSurface;
++    return Array.isArray(surface) && surface.length > 0 && surface.every((path) => typeof path === "string") ? [...new Set(surface)].sort() : null;
++  } catch { return null; }
++}
++
+ export function extractPlanningSurfacePaths(rootDir, source, read = readFileSync, extraScopes = []) {
++  const declared = declaredImplementationSurface(source);
++  if (declared !== null) return declared;
+   const root = resolve(rootDir);
+   const tokenRegex = buildPlanPathTokenRegex(discoverPlanPathRoots(root, read, extraScopes));
+   const paths = new Set();
+@@ -614,7 +626,7 @@ export function inspectArchitectureEntryReadiness({ rootDir = process.cwd(), tas
+       code: "ARCHITECTURE-FITNESS-REPAIR",
+       blockingOutcomes,
+       planningSurfacePaths: surface.paths,
+-      guidance: "Planning fitness runs over every path the PRD names (the planning surface listed here) and one or more of the ten fitness classes reports a finding or is unavailable. Fix the cause named in blockingOutcomes (the PRD path list, the fitness model, the baseline or the architecture map), then submit again. No adoption disposition is asked for here.",
++      guidance: "Planning fitness runs over the planning surface listed here: the implementationSurface of the PRD's pipeline-architecture-design block, or, when the PRD has no readable block, every path-looking token in its text (a path only mentioned in a sentence then counts too; add the block, or reword the sentence). One or more of the ten fitness classes reports a finding or is unavailable. Fix the cause named in blockingOutcomes (the PRD path list, the fitness model, the baseline or the architecture map), then submit again. No adoption disposition is asked for here.",
+     });
+   }
+ 
+diff --git a/plugins/pipeline-core/lib/architecture-entry-readiness.test.mjs b/plugins/pipeline-core/lib/architecture-entry-readiness.test.mjs
+index 22954cfe9..26c3088c7 100644
+--- a/plugins/pipeline-core/lib/architecture-entry-readiness.test.mjs
++++ b/plugins/pipeline-core/lib/architecture-entry-readiness.test.mjs
+@@ -12,6 +12,7 @@ import { fixtureAdoption } from "../scripts/architecture-adoption-test-fixture.m
+ import {
+   ARCHITECTURE_ENTRY_SCOPE,
+   deriveArchitecturePlanningSurface,
++  extractPlanningSurfacePaths,
+   greenfieldPendingFitnessAllowance,
+   inspectArchitectureEntryReadiness,
+   inspectPlanningDecisionApplicability,
+@@ -787,3 +788,47 @@ test("C44: deriveArchitecturePlanningSurface discovers custom case-sensitive mod
+     ]);
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
++
++// C72 W1-F2 (B14): a path-looking token in PRD prose (architecture/adoption-state.json in a sentence) became a fitness path and blocked submit-plan.
++function surfaceRoot() {
++  const root = fixture();
++  mkdirSync(join(root, "architecture"), { recursive: true });
++  writeFileSync(join(root, "architecture/adoption-state.json"), JSON.stringify({ schema: "pipeline.adoption-state.v1", state: "approved-scoped", scope: ["src", "architecture"] }));
++  return root;
++}
++const designBlock = (value) => ["```pipeline-architecture-design", typeof value === "string" ? value : JSON.stringify(value), "```"].join("\n");
++
++test("B14: with a design block the planning surface is its declared implementationSurface, prose path tokens do not count", () => {
++  const root = surfaceRoot();
++  try {
++    const prd = ["# PRD", "The close reads architecture/adoption-state.json and src/prose-only.js later.", designBlock({ implementationSurface: ["src/a.js", "src/b.js"] })].join("\n");
++    assert.deepEqual(extractPlanningSurfacePaths(root, prd), ["src/a.js", "src/b.js"]);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("B14: an unreadable design block, or one without a surface list, keeps the prose scan", () => {
++  const root = surfaceRoot();
++  try {
++    const prose = "Touches src/prose-only.js.";
++    assert.deepEqual(extractPlanningSurfacePaths(root, `${prose}\n${designBlock("{ not json")}`), ["src/prose-only.js"]);
++    assert.deepEqual(extractPlanningSurfacePaths(root, `${prose}\n${designBlock({ modules: [] })}`), ["src/prose-only.js"]);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("B14: the fitness repair names where the surface comes from and the declaring field", () => {
++  const result = inspectArchitectureEntryReadiness({
++    rootDir: repoRoot,
++    planningSurface: { planPath: "specs/f/prd.md", paths: ["src/a.js"] },
++    deps: { readCheckpointArchitectureDebt: clearCheckpointDebt,
++      checkPlanningAdoptionDisposition: readyDisposition,
++      evaluateArchitectureFitness: () => ({
++        overallStatus: "blocked",
++        summary: { passCount: 9, findingCount: 1, exceptedCount: 0, unavailableCount: 0, unsupportedCount: 0, unknownCount: 0, totalClasses: 10 },
++        outcomes: [...Array.from({ length: 9 }, (_, index) => ({ classId: index + 1, outcome: "pass" })),
++          { classId: 10, propertyId: "x", outcome: "finding", violations: ["src/a.js"] }],
++      }) },
++  });
++  assert.equal(result.nextAction.code, "ARCHITECTURE-FITNESS-REPAIR");
++  assert.match(result.nextAction.guidance, /implementationSurface/u);
++  assert.match(result.nextAction.guidance, /pipeline-architecture-design/u);
++});
+diff --git a/plugins/pipeline-core/lib/pins/greenfield-architecture-entry-names-materialization.test.mjs b/plugins/pipeline-core/lib/pins/greenfield-architecture-entry-names-materialization.test.mjs
+index 01b6cac6b..1f35cd1aa 100644
+--- a/plugins/pipeline-core/lib/pins/greenfield-architecture-entry-names-materialization.test.mjs
++++ b/plugins/pipeline-core/lib/pins/greenfield-architecture-entry-names-materialization.test.mjs
+@@ -9,9 +9,11 @@
+ // Pinned here: the adoption disposition, the guard and the adoption CLI name the materialization step for an approved
+ // greenfield design, and every other disposition keeps its previous text.
+ import assert from "node:assert/strict";
+-import { mkdtempSync, rmSync } from "node:fs";
++import { spawnSync } from "node:child_process";
++import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
++import { fileURLToPath } from "node:url";
+ import test from "node:test";
+ 
+ import {
+@@ -91,3 +93,24 @@ test("the design-pending orientation names the materialization step and warns of
+   assert.match(readback.guidance, /Do not use architecture-adoption\.mjs prepare\/apply/u);
+   assert.doesNotMatch(readback.guidance, /then record a scoped architecture disposition/u, "the sentence that sent the session down the brownfield route is gone");
+ }));
++
++// C72 W1-F2 (C3): create-adr --modules on a project whose map is absent or empty refused without the step that fills the map.
++const CREATE_ADR = fileURLToPath(new URL("../../scripts/create-adr.mjs", import.meta.url));
++const createAdr = (root, ...args) => spawnSync(process.execPath, [CREATE_ADR, "--root", root, ...args], { encoding: "utf8" });
++
++test("C3: create-adr --modules without a physical map names the materialize step and writes nothing", () => withRoot((root) => {
++  const refused = createAdr(root, "--slug", "mod", "--title", "Mod", "--modules", "alpha", "--date", "2026-11-07");
++  assert.notEqual(refused.status, 0);
++  assert.match(refused.stderr, /pipeline-state\.mjs materialize-architecture/u);
++  assert.equal(existsSync(join(root, "docs", "adr", "draft-mod.md")), false);
++}));
++
++test("C3: create-adr --modules on a map with no modules says to bind the map first and names the command", () => withRoot((root) => {
++  mkdirSync(join(root, "architecture", "map"), { recursive: true });
++  writeFileSync(join(root, "architecture", "map", "index.md"), "# Map\n\nOKF v0.1 concept bundle.\n");
++  const refused = createAdr(root, "--slug", "mod", "--title", "Mod", "--modules", "alpha", "--date", "2026-11-07");
++  assert.notEqual(refused.status, 0);
++  assert.match(refused.stderr, /map has no modules/u);
++  assert.match(refused.stderr, /pipeline-state\.mjs materialize-architecture/u);
++  assert.equal(existsSync(join(root, "docs", "adr", "draft-mod.md")), false);
++}));
+diff --git a/plugins/pipeline-core/scripts/create-adr.mjs b/plugins/pipeline-core/scripts/create-adr.mjs
+index 53085b281..934e22f4e 100644
+--- a/plugins/pipeline-core/scripts/create-adr.mjs
++++ b/plugins/pipeline-core/scripts/create-adr.mjs
+@@ -33,6 +33,7 @@ import { LEGACY_STATE, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../li
+ const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/u;
+ const MODULE_ID = /^[a-z][a-z0-9-]{0,79}$/u;
+ const ADR_ID = /^[A-Za-z0-9._-]+$/u;
++const MATERIALIZE_COMMAND = `${fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url))} materialize-architecture`;
+ const FLAGS = new Set(["--root", "--slug", "--title", "--scope", "--modules", "--supersedes", "--date", "--refresh", "--discard", "--reason", "--from-design"]);
+ const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+ 
+@@ -161,7 +162,8 @@ function createProposal(root, values) {
+     if (listed.some((id) => !MODULE_ID.test(id))) refuse("--modules must be a comma-separated list of lower-case module ids");
+     moduleIds = [...new Set(listed)].sort();
+     const map = loadPhysicalArchitectureMap(root);
+-    if (!map) refuse("--modules needs the physical architecture map (architecture/map); it does not exist yet. Draft a project- or global-scope proposal, or create the proposal after the map is materialized");
++    if (!map) refuse(`--modules needs the physical architecture map (architecture/map); it does not exist yet. Draft a project- or global-scope proposal, or bind the map first: node ${MATERIALIZE_COMMAND} (needs the approved design package), then create the proposal`);
++    if (map.modules.length === 0) refuse(`architecture/map has no modules yet, so --modules has nothing to name. Bind the map first: node ${MATERIALIZE_COMMAND} (needs the approved design package), or draft a project- or global-scope proposal`);
+     const known = new Set(map.modules.map((module) => module.id));
+     const unknown = moduleIds.filter((id) => !known.has(id));
+     if (unknown.length) refuse(`module ids not in architecture/map: ${unknown.join(", ")}; known: ${[...known].sort().join(", ")}`);
