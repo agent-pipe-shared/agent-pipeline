@@ -24,7 +24,7 @@ export const ROUTINE_REPAIRS = Object.freeze([
   Object.freeze({ kind: "stop-failure-aside", usage: "run stop-failure-aside --root <root> --reason \"<why>\"", does: "moves each finalizer stop-failure record aside under session-authority-abandoned, unless its dispatch has an unsettled pending state" }),
   Object.freeze({ kind: "move-aside", usage: "run move-aside --no-goldfish-running --root <root> --reason \"<why>\"", does: "session-authority-repair move-aside, only when inspect reports nothing but unknown-registry-entry or native-managed-unknown-native-entry, or only a member left armed (the case heal defers on); an open item reservation does not block it (move-aside does not touch reservations); D203: a producer that is reconcile-refused or drifted (with the registry read refusal naming it) is healed first, and moved aside only when it is still refused after that heal", findings: Object.freeze(["unknown-registry-entry", "native-managed-unknown-native-entry"]) }),
   Object.freeze({ kind: "settled-pending-aside", usage: "run settled-pending-aside --root <root> --reason \"<why>\"", does: "moves aside the pending states (with their authority-terminal and authority-integration siblings) of dispatches that session-authority-repair inspect reports settled (integrated, integrated-by-commit, cancelled), then the stop-failure records that no longer have an unsettled pending state; heal does the same before its delegate, except while a producer reports a bound member armed or running: it then defers the retirement and reports settledPending.deferred (count, reason); run heal again when nothing is armed" }),
-  Object.freeze({ kind: "stale-record-aside", usage: "run stale-record-aside --no-goldfish-running --older-than-days <n, at least 7> --root <root> --reason \"<why>\"", does: "with --no-goldfish-running (you assert that no dispatch runs) moves each open dispatch record that has no owner claim, no governed queue row, no generated briefing under scratch/, no pending host-commit state, no reservation, no armed registry member and a last write older than n days into a retained -stale-dispatch-records aside (never deleted, never edited), so the running-scope check (DBG-RUNNING-SCOPE-UNKNOWN) sees only real dispatches again; reports movedRecords and keptRecords with the reason each was kept; a second run moves nothing" }),
+  Object.freeze({ kind: "stale-record-aside", usage: "run stale-record-aside --no-goldfish-running --older-than-days <n, at least 7> --root <root> --reason \"<why>\"", does: "with --no-goldfish-running (you assert that no dispatch runs) moves each open dispatch record that has no owner claim, no governed queue row, no generated briefing under scratch/, no pending host-commit state, no reservation, no armed registry member, is not tracked by git (a committed record is kept with the reason tracked) and a last write older than n days into a retained -stale-dispatch-records aside (never deleted, never edited), so the running-scope check (DBG-RUNNING-SCOPE-UNKNOWN) sees only real dispatches again; reports movedRecords and keptRecords with the reason each was kept; a second run moves nothing" }),
 ]);
 export const STALE_RECORD_MIN_DAYS = 7;
 const KINDS = new Set(ROUTINE_REPAIRS.map((row) => row.kind));
@@ -182,19 +182,21 @@ const outside = (what, kind, args) => refuse("RR-OUTSIDE-LIST", `${what} is not 
 /** Validates a request and returns the plan; mutates nothing. */
 export function planRoutineRepair({ kind, reason, root, sliceId, cancelClass, started, noGoldfishRunning, olderThanDays } = {}) {
   if (typeof kind !== "string" || !KINDS.has(kind)) return outside(`repair kind ${JSON.stringify(String(kind).slice(0, 40))}`, kind);
-  if (!validRoutineReason(reason)) return refuse("RR-REASON-REQUIRED", "a routine repair is recorded with its reason: pass --reason \"<one line, at most 500 characters>\"");
-  if (typeof root !== "string" || root === "") return refuse("RR-ARGS", "--root <root> is required");
-  if (kind === "slice-cancel") {
-    if (typeof sliceId !== "string" || !SLICE_ID.test(sliceId)) return refuse("RR-ARGS", "slice-cancel needs one <slice id>");
-    const allowed = ROUTINE_REPAIRS.find((row) => row.kind === kind).classes;
-    if (!allowed.includes(cancelClass)) return outside(`cancel class ${JSON.stringify(String(cancelClass).slice(0, 40))}`, kind, { started });
-  }
+  // C70-B: every missing or invalid argument of one call is collected in today's order; one problem keeps its own refusal, several carry the first code plus `missing`.
+  const problems = [];
+  const problem = (flag, expected, code, text) => problems.push({ flag, expected, code, text });
+  if (!validRoutineReason(reason)) problem("--reason", "\"<one line, at most 500 characters>\"", "RR-REASON-REQUIRED", "a routine repair is recorded with its reason: pass --reason \"<one line, at most 500 characters>\"");
+  if (typeof root !== "string" || root === "") problem("--root", "<root>", "RR-ARGS", "--root <root> is required");
+  if (kind === "slice-cancel" && (typeof sliceId !== "string" || !SLICE_ID.test(sliceId))) problem("<slice id>", "one slice id", "RR-ARGS", "slice-cancel needs one <slice id>");
   let days;
   if (kind === "stale-record-aside") {
-    if (noGoldfishRunning !== true) return refuse("RR-NO-GOLDFISH-RUNNING", "stale-record-aside needs --no-goldfish-running (you assert that no dispatch runs)");
+    if (noGoldfishRunning !== true) problem("--no-goldfish-running", "no value (you assert that no dispatch runs)", "RR-NO-GOLDFISH-RUNNING", "stale-record-aside needs --no-goldfish-running (you assert that no dispatch runs)");
     days = typeof olderThanDays === "number" ? olderThanDays : /^[0-9]{1,5}$/u.test(String(olderThanDays)) ? Number(olderThanDays) : Number.NaN;
-    if (!Number.isInteger(days) || days < STALE_RECORD_MIN_DAYS) return refuse("RR-OLDER-THAN-DAYS", `stale-record-aside needs --older-than-days <n>, a whole number of at least ${STALE_RECORD_MIN_DAYS}`);
+    if (!Number.isInteger(days) || days < STALE_RECORD_MIN_DAYS) problem("--older-than-days", `<n>, a whole number of at least ${STALE_RECORD_MIN_DAYS}`, "RR-OLDER-THAN-DAYS", `stale-record-aside needs --older-than-days <n>, a whole number of at least ${STALE_RECORD_MIN_DAYS}`);
   }
+  if (problems.length === 1) return refuse(problems[0].code, problems[0].text);
+  if (problems.length > 1) return { ...refuse(problems[0].code, `${problems.length} arguments are missing or invalid: ${problems.map((row) => `${row.flag} ${row.expected}`).join("; ")}`), missing: problems.map(({ flag, expected }) => ({ flag, expected })) };
+  if (kind === "slice-cancel" && !ROUTINE_REPAIRS.find((row) => row.kind === kind).classes.includes(cancelClass)) return outside(`cancel class ${JSON.stringify(String(cancelClass).slice(0, 40))}`, kind, { started });
   return { ok: true, kind, reason: reason.trim(), root, ...(kind === "slice-cancel" ? { sliceId, cancelClass, started: started === true } : {}), ...(kind === "heal" && noGoldfishRunning === true ? { noGoldfishRunning: true } : {}), ...(kind === "stale-record-aside" ? { olderThanDays: days } : {}) };
 }
 
@@ -620,6 +622,14 @@ function retireStaleRecords(ctx, inspect, days) {
   const pending = pendingDispatchIds(commonDir), briefed = briefedDispatchIds(root, ctx.parseBriefing, records.map((row) => row.taskId)), armed = armedDispatchIds(inspect);
   const asideName = `${stamp(now)}-${randomBytes(4).toString("hex")}-stale-dispatch-records`;
   const asideDir = join(commonDir, "agent-pipeline", "session-authority-abandoned", asideName);
+  // C70-B: ONE git call over the candidate records names the tracked ones; a committed record is never moved (the move would be a deletion in the tree). A git failure refuses the run before any move.
+  const tracked = new Set();
+  const candidatePaths = records.filter((row) => /^[A-Za-z0-9._-]+$/u.test(row.taskId)).map((row) => `evidence/dispatch-record-${row.taskId}.json`);
+  if (candidatePaths.length) {
+    const listed = spawnSync("git", ["ls-files", "-z", "--", ...candidatePaths], { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+    if (listed.error || listed.status !== 0) return refuse("RR-GIT-UNREADABLE", `git ls-files could not read which records are tracked (${short(listed.error ?? listed.stderr ?? `exit ${listed.status}`)}), so no record is moved`);
+    for (const name of listed.stdout.split("\0")) if (name !== "") tracked.add(name);
+  }
   const movedRecords = [], keptRecords = [];
   for (const row of records) {
     const id = row.taskId, file = `dispatch-record-${id}.json`, path = join(root, "evidence", file);
@@ -634,6 +644,7 @@ function retireStaleRecords(ctx, inspect, days) {
     if (queueIds.has(id)) { keep("the governed queue has a row for this dispatch"); continue; }
     if (briefed.problem !== null) { keep(briefed.problem); continue; }
     if (briefed.ids.has(id)) { keep("a generated briefing under scratch/ names this dispatch"); continue; }
+    if (tracked.has(`evidence/${file}`)) { keep("tracked"); continue; }
     try {
       const info = lstatSync(path);
       if (!info.isFile() || info.isSymbolicLink() || info.size > RECORD_FILE_LIMIT) { keep("not a regular file of a readable size"); continue; }

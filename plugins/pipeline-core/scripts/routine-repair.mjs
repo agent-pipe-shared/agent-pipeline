@@ -64,7 +64,18 @@ export function runRoutineRepairCli(argv, out = (text) => process.stdout.write(t
     return emit({ schema: ROUTINE_REPAIR_RECORD_SCHEMA, status: "refused", code: "RR-ARGS", reason: parsed.error }, 2);
   }
   const { result, exit } = runRoutineRepair(parsed.request, deps);
-  return emit(result, exit);
+  return emit(parsed.request.kind === "stale-record-aside" ? compactMoved(result) : result, exit);
+}
+
+// C70-B: the per-file `moved` list of stale-record-aside (one line per record, twice with movedRecords) is printed as the aside directory and a count when every entry lies
+// in that one directory; the full list stays in the ledger line of the run.
+function compactMoved(result) {
+  const moved = result?.moved;
+  if (!Array.isArray(moved) || moved.length === 0) return result;
+  const dirs = new Set(moved.map((row) => String(row?.to ?? "").split("/").slice(0, -1).join("/")));
+  if (dirs.size !== 1 || [...dirs][0] === "") return result;
+  const { moved: ignored, ...rest } = result;
+  return { ...rest, asideDir: [...dirs][0], movedCount: moved.length };
 }
 
 // C69-I3: the real dispatch-record, governed-queue and briefing readers pull in the native-goldfish host state, so only a direct run of stale-record-aside loads them; a library

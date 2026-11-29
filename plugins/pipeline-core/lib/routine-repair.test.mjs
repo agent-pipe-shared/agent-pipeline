@@ -927,6 +927,82 @@ test("C69-I3-9 CLI: flags parse, a missing flag is a typed refusal, --older-than
   assert.equal(existsSync(stale), false);
 }));
 
+// C70-B (AC-239 binding, 2026-11-28 first real run): a git-tracked record is never moved, a call names every missing flag at once, and the CLI output is compact.
+const git = (root, ...args) => spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd: root, encoding: "utf8" });
+function trackedFixture(root) {
+  const a = writeStaleRecord(root, "D-A"), b = writeStaleRecord(root, "D-B"), tracked = writeStaleRecord(root, "D-TRK");
+  assert.equal(git(root, "add", "--", "evidence/dispatch-record-D-TRK.json").status, 0);
+  assert.equal(git(root, "commit", "-q", "-m", "fixture").status, 0);
+  return { a, b, tracked };
+}
+
+test("C70-B-1 stale-record-aside keeps a git-tracked record with the reason tracked, moves the untracked ones, and leaves the tree without a deletion", () => withRepo((root, ap) => {
+  const { a, b, tracked } = trackedFixture(root);
+  const { exit, result } = staleRun(root, [ownerless("D-A"), ownerless("D-B"), ownerless("D-TRK")]);
+  assert.equal(exit, 0, JSON.stringify(result));
+  assert.deepEqual(result.movedRecords.map((row) => row.taskId).sort(), ["D-A", "D-B"]);
+  assert.deepEqual(result.keptRecords, [{ taskId: "D-TRK", reason: "tracked" }]);
+  assert.equal(existsSync(a) || existsSync(b), false);
+  assert.equal(existsSync(tracked), true, "the committed record stays in the tree");
+  assert.equal(git(root, "status", "--porcelain", "--", "evidence/dispatch-record-D-TRK.json").stdout, "");
+  assert.deepEqual(ledger(ap)[0].moved.map((row) => row.from).sort(), ["evidence/dispatch-record-D-A.json", "evidence/dispatch-record-D-B.json"]);
+}));
+
+test("C70-B-2 a git failure while reading the tracked set refuses the whole run before any move", () => withRepo((root) => {
+  const { a, b, tracked } = trackedFixture(root);
+  writeFileSync(join(root, ".git", "index"), "not an index");
+  const { exit, result } = staleRun(root, [ownerless("D-A"), ownerless("D-B"), ownerless("D-TRK")]);
+  assert.equal(exit, 2);
+  assert.equal(result.code, "RR-GIT-UNREADABLE");
+  assert.deepEqual([a, b, tracked].map((path) => existsSync(path)), [true, true, true]);
+}));
+
+test("C70-B-3 a call with several missing or invalid arguments names every one with its expected shape; one wrong argument keeps its code and text", () => {
+  const all = planRoutineRepair({ kind: "stale-record-aside" });
+  assert.equal(all.code, "RR-REASON-REQUIRED", "the code of the first problem in today's order");
+  assert.deepEqual(all.missing.map((row) => row.flag), ["--reason", "--root", "--no-goldfish-running", "--older-than-days"]);
+  assert.ok(all.missing.every((row) => typeof row.expected === "string" && row.expected !== ""));
+  const two = planRoutineRepair({ kind: "heal" });
+  assert.equal(two.code, "RR-REASON-REQUIRED");
+  assert.deepEqual(two.missing.map((row) => row.flag), ["--reason", "--root"]);
+  const slice = planRoutineRepair({ kind: "slice-cancel", reason: "r", root: "/x" });
+  assert.equal(slice.code, "RR-ARGS");
+  assert.equal(slice.reason, "slice-cancel needs one <slice id>");
+  assert.equal(slice.missing, undefined);
+  const noRoot = planRoutineRepair({ kind: "heal", reason: "r" });
+  assert.deepEqual([noRoot.code, noRoot.reason, noRoot.missing], ["RR-ARGS", "--root <root> is required", undefined]);
+  const noReason = planRoutineRepair({ kind: "heal", root: "/x" });
+  assert.equal(noReason.code, "RR-REASON-REQUIRED");
+  assert.equal(noReason.missing, undefined);
+  const days = planRoutineRepair({ ...staleRequest("/x"), olderThanDays: 3 });
+  assert.deepEqual([days.code, days.missing], ["RR-OLDER-THAN-DAYS", undefined]);
+  const both = planRoutineRepair({ ...staleRequest("/x"), noGoldfishRunning: false, olderThanDays: 3 });
+  assert.equal(both.code, "RR-NO-GOLDFISH-RUNNING");
+  assert.deepEqual(both.missing.map((row) => row.flag), ["--no-goldfish-running", "--older-than-days"]);
+});
+
+test("C70-B-4 CLI: a call with neither --reason nor --root prints both in one refusal", () => {
+  const out = [];
+  const code = runRoutineRepairCli(["run", "heal"], (text) => out.push(text));
+  const json = JSON.parse(out.join(""));
+  assert.equal(code, 2);
+  assert.equal(json.code, "RR-REASON-REQUIRED");
+  assert.deepEqual(json.missing.map((row) => row.flag), ["--reason", "--root"]);
+});
+
+test("C70-B-5 CLI: stale-record-aside prints the aside directory and a count instead of every moved file; the ledger keeps the full list", () => withRepo((root, ap) => {
+  for (const id of ["D-A", "D-B", "D-C"]) writeStaleRecord(root, id);
+  const out = [];
+  const code = runRoutineRepairCli(["run", STALE, "--root", root, "--reason", "stale records", "--no-goldfish-running", "--older-than-days", "9"], (text) => out.push(text), staleDeps(stub(staleInspect()).spawn, ["D-A", "D-B", "D-C"].map((id) => ownerless(id))));
+  const json = JSON.parse(out.join(""));
+  assert.equal(code, 0, JSON.stringify(json));
+  assert.equal(json.movedRecords.length, 3, "movedRecords stays");
+  assert.equal(json.moved, undefined, "the per-file list is not printed");
+  assert.equal(json.movedCount, 3);
+  assert.match(json.asideDir, /^agent-pipeline\/session-authority-abandoned\/[^/]+-stale-dispatch-records$/u);
+  assert.equal(ledger(ap)[0].moved.length, 3, "the full list stays in the ledger line");
+}));
+
 test("interim: heal on a clean project does exactly what it did before and records no automatic move-aside", () => withRepo((root) => {
   const { calls, spawn } = stub(emptyInspect);
   const { exit, result } = runRoutineRepair({ kind: "heal", root, reason: "r" }, { spawn, ...SETTLED_DEPS });
