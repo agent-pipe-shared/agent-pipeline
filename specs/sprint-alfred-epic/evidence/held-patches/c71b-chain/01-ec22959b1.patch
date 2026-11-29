@@ -1,0 +1,104 @@
+diff --git a/plugins/pipeline-core/lib/windows-private-state.mjs b/plugins/pipeline-core/lib/windows-private-state.mjs
+index 9af8d67a17e97362fbd65abd15d475f494400c2a..39e1f77b335a5bb734515ef7539543c9f52ebc07 100644
+--- a/plugins/pipeline-core/lib/windows-private-state.mjs
++++ b/plugins/pipeline-core/lib/windows-private-state.mjs
+@@ -140,19 +140,22 @@ const CHILD_ERROR_TYPE_MARKER = "PIPELINE-ERROR-TYPE:";
+ // (SeSecurityPrivilege) even for an unmodified ACL object or one holding only those two sections, so a second
+ // hardening of the same directory was refused (WIN-HARDEN-F, Ruling 148). Directory.SetAccessControl stayed
+ // repeatable for an ordinary token in the mechanism probe. The batch observer below reads the same two sections.
++// C71b: the private DACL is BUILT, never edited. Editing the read DACL (SetAccessRuleProtection, ResetAccessRule on the
++// object GetAccessControl returned) throws InvalidOperationException ("not in canonical form") whenever the directory
++// inherited a non-canonical DACL, which a real Windows greenfield hit under an ordinary drive folder (inherited and
++// explicit entries out of order). A fresh DirectorySecurity holds exactly one explicit ACE (the current user, full
++// control, inherited by children) with inheritance cut, and persists only the sections it changed: the DACL, plus the
++// owner when it is not already the current user. Only the Owner section is read, so a non-canonical DACL is never parsed.
+ const HARDEN_DIRECTORY_SCRIPT = [
+   "$ErrorActionPreference='Stop'",
+   "$p=$env:PIPELINE_PRIVATE_STATE_PATH",
+   "try{" + [
+-    "$me=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name",
+-    "$sections=[System.Security.AccessControl.AccessControlSections]'Access,Owner'",
+-    "$a=[System.IO.Directory]::GetAccessControl($p,$sections)",
++    "$me=[System.Security.Principal.WindowsIdentity]::GetCurrent().User",
++    "$ownerSid=[System.IO.Directory]::GetAccessControl($p,[System.Security.AccessControl.AccessControlSections]::Owner).GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
++    "$a=[System.Security.AccessControl.DirectorySecurity]::new()",
+     "$a.SetAccessRuleProtection($true,$false)",
+-    "$ownerSid=$a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
+-    "$currentSid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+-    "if($ownerSid -ne $currentSid){$a.SetOwner([System.Security.Principal.NTAccount]::new($me))}",
+-    "$rule=[System.Security.AccessControl.FileSystemAccessRule]::new($me,[System.Security.AccessControl.FileSystemRights]::FullControl,[System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit',[System.Security.AccessControl.PropagationFlags]::None,[System.Security.AccessControl.AccessControlType]::Allow)",
+-    "$a.ResetAccessRule($rule)",
++    "if($ownerSid -ne $me.Value){$a.SetOwner($me)}",
++    "$a.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($me,[System.Security.AccessControl.FileSystemRights]::FullControl,[System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit',[System.Security.AccessControl.PropagationFlags]::None,[System.Security.AccessControl.AccessControlType]::Allow))",
+     "[System.IO.Directory]::SetAccessControl($p,$a)",
+   ].join(";") + "}catch{$e=$_.Exception;while($e.InnerException){$e=$e.InnerException};[Console]::Error.WriteLine('" + CHILD_ERROR_TYPE_MARKER + "'+$e.GetType().Name);exit 1}",
+ ].join(";");
+diff --git a/plugins/pipeline-core/lib/windows-private-state.test.mjs b/plugins/pipeline-core/lib/windows-private-state.test.mjs
+index 9a78c20ce19b18954d9633cbc0e7240da6a9e91e..6fa91baadde6732029d774c4dbd121d5eeb456b0 100644
+--- a/plugins/pipeline-core/lib/windows-private-state.test.mjs
++++ b/plugins/pipeline-core/lib/windows-private-state.test.mjs
+@@ -2,7 +2,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import assert from "node:assert/strict";
+ import { spawnSync } from "node:child_process";
+-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir, devNull } from "node:os";
+ import { join } from "node:path";
+ import {
+@@ -13,6 +13,7 @@ import {
+   hardenWindowsPrivateDirectory,
+   observeWindowsPrivatePath,
+   sanitizeChildEnvironment,
++  WINDOWS_POWERSHELL_PATHS,
+ } from "./windows-private-state.mjs";
+ import { hasExpectedSpawnStatus, isSuccessfulSpawn } from "./successful-spawn.mjs";
+ import { PrivateBoundaryError, assureWindowsPrivateDirectories } from "./private-boundary.mjs";
+@@ -318,7 +319,46 @@ check("D165-S7A the root is assessed once per process and re-assessed after its
+   assert.ok(table);
+ });
+ 
+-if (completionCases.length !== 24) throw new Error("case completion count drift: expected 24, got " + completionCases.length);
++check("C71b the directory hardener builds a fresh DACL and reads only the Owner section, so a non-canonical inherited DACL is never edited", () => {
++  const source = readFileSync(new URL("./windows-private-state.mjs", import.meta.url), "utf8");
++  const start = source.indexOf("const HARDEN_DIRECTORY_SCRIPT = [");
++  const script = source.slice(start, source.indexOf("].join(\";\");", start));
++  assert.ok(start >= 0 && script.length > 0, "the hardener script is found");
++  assert.match(script, /DirectorySecurity\]::new\(\)/u, "a fresh DirectorySecurity is built");
++  assert.match(script, /AccessControlSections\]::Owner\)/u, "only the Owner section is read");
++  for (const edit of ["ResetAccessRule", "'Access,Owner'", "RemoveAccessRule", "SetAccessRule("]) assert.ok(!script.includes(edit), `the hardener never edits a read ACL (${edit})`);
++});
++check("invoke() hardening replaces a non-canonical DACL with the private one (C71b Windows greenfield regression)", () => {
++  if (process.platform !== "win32") return;
++  const probeRoot = mkdtempSync(join(tmpdir(), "wps-noncanonical-"));
++  try {
++    const target = join(probeRoot, "private");
++    mkdirSync(target);
++    const powershell = WINDOWS_POWERSHELL_PATHS.find((candidate) => existsSync(candidate));
++    assert.ok(powershell, "fixed Windows PowerShell is present");
++    // An explicit ALLOW before an explicit DENY is out of canonical order; a protected DACL keeps that order on disk.
++    const setup = [
++      "$ErrorActionPreference='Stop'",
++      "$p=$env:WPS_TARGET",
++      "$me=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
++      "$d=[System.Security.AccessControl.DirectorySecurity]::new()",
++      "$d.SetSecurityDescriptorSddlForm('O:'+$me+'D:P(A;OICI;FA;;;'+$me+')(D;;WD;;;S-1-1-0)','Access,Owner')",
++      "[System.IO.Directory]::SetAccessControl($p,$d)",
++      "$a=[System.IO.Directory]::GetAccessControl($p,[System.Security.AccessControl.AccessControlSections]'Access,Owner')",
++      "try{$a.SetAccessRuleProtection($true,$false);'CANONICAL'}catch{'NONCANONICAL'}",
++    ].join(";");
++    const prepared = spawnSync(powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", setup], { encoding: "utf8", windowsHide: true, timeout: 20_000, env: { ...process.env, WPS_TARGET: target } });
++    assert.equal(prepared.status, 0, prepared.stderr);
++    assert.equal(prepared.stdout.trim(), "NONCANONICAL", "precondition: the fixture DACL refuses an in-place edit, as the greenfield folder did");
++    const hardened = hardenWindowsPrivateDirectory(target);
++    assert.equal(hardened.status, "secure", JSON.stringify(hardened));
++    assert.equal(hardenWindowsPrivateDirectory(target).status, "secure", "a second hardening of the same directory stays secure");
++  } finally {
++    rmSync(probeRoot, { recursive: true, force: true });
++  }
++});
++
++if (completionCases.length !== 26) throw new Error("case completion count drift: expected 26, got " + completionCases.length);
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
