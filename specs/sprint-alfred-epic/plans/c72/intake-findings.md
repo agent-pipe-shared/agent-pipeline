@@ -8,7 +8,8 @@ Single source of truth for the next candidate. Every finding from the four live 
 |---|---|---|---|---|
 | R1 | Claude Code, WSL | greenfield | **finished: closed and pushed** (close 20:29, push 20:35 UTC; net about 3 h 07 min, of which Goldfish about 98 min, Critic about 10 min, Elephant ceremony and recovery about 70 min; 3 compactions) | final |
 | R2 | Codex CLI, WSL | greenfield | correction worker running 27+ min (bound, large scope, not stuck) | 6 |
-| R3 | Antigravity, Windows | existing repository | spec addendum signed and registered; full Verify green; close waits on a third residual-acceptance signature | 8 |
+| R3 | Antigravity, Windows | existing repository, **real development, not a test run** (PO 2026-11-29); its findings are field data and stay, reading stopped after pass 8 | spec addendum signed and registered; full Verify green; close waits on a third residual-acceptance signature | 8 |
+| R5 | Antigravity, Windows | greenfield (TabletApp), the actual AGY test run | reading started 2026-11-29 | 0 |
 | R4 | Claude Code, Windows | greenfield | boundary check passes after the signed exception; fix round for the Critic findings (1 of 5 workers started, B25); Critic finalization B21 still open | 6 |
 | F1 | Antigravity, WSL | existing repository | PO field report: present-plan deadlock | PO report |
 | F2 | Antigravity, Windows | existing repository | PO field report: close and push-evidence chain | PO report |
@@ -167,6 +168,6 @@ Draft only; it is finalized once the runs end and the tiles are decided. Each sl
 
 ## Verification still pending in the live runs
 
-- F2/R3: whether the close, the `/evidence/` ignore commit and the 71c pushEvidence pass (A3, A4).
+- F2: whether the close, the `/evidence/` ignore commit and the 71c pushEvidence pass (A3, A4); R3 is real development and no longer read, so this needs the PO's report.
 - F1: whether present-plan passes after 71c (A1); not covered by a transcript reader.
 - R2, R4: Critic verdicts, close and push. R1: closed and pushed; the push needed no evidence-carry repair.
