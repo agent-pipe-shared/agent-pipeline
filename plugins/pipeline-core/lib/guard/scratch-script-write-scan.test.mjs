@@ -206,6 +206,16 @@ test("lane use: in warn mode an active feature leaves the decision to the shared
   assert.equal(outcome.targets.length, 1);
 });
 
+test("C71 G2: a nested scratch script is read and scanned with its own directory as the base of a relative path", () => {
+  const here = project("nested-lane");
+  put("nested-lane/scratch/analysis/t10-write.mjs", `import { appendFileSync } from "node:fs";\nappendFileSync("app/core/family.js", "x");\n`);
+  const outcome = scratchScriptWriteOutcome("scratch/analysis/t10-write.mjs", here);
+  assert.deepEqual(outcome.targets.map((target) => target.candidate), ["app/core/family.js"]);
+  assert.match(outcome.targets[0].note, /scratch\/analysis\/t10-write\.mjs/u);
+  assert.deepEqual(scanScratchScriptText(`writeFileSync(join(__dirname, "..", "..", "src", "a.js"), "x");`, here, "scratch/analysis/t10-write.mjs").candidates, ["src/a.js"]);
+  assert.deepEqual(scanScratchScriptText(`writeFileSync(join(__dirname, "..", "r.json"), "x");`, here, "scratch/analysis/t10-write.mjs").candidates, []);
+});
+
 test("lane use: an unreadable script under an armed gate is refused through the placeholder", () => {
   const dir = project("unreadable");
   writeFileSync(join(dir, "scratch", "big.mjs"), `// ${"x".repeat(256 * 1024 + 1)}\n`);

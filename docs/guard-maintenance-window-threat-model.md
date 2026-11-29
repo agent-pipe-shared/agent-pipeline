@@ -648,6 +648,7 @@ the kernel closure test found imported by kernel modules but not yet listed:
 `lib/continuity-authority-drift.mjs`, `lib/critical-action-authorization.mjs`,
 `lib/fs-durability.mjs`, `lib/git-null-device.mjs`,
 `lib/guard/env-dump-lane.mjs`, `lib/guard/control-plane-script-scan.mjs`,
+`lib/guard/scratch-script-write-scan.mjs`, `lib/critic-zone.mjs`,
 `lib/record-only-paths.mjs`, `lib/evidence-freshness-codes.mjs`,
 `lib/runbook-link.mjs`, `lib/authority-seal-reader.mjs`,
 `lib/evidence-carry-forward-reader.mjs`, `lib/evidence-carry-forward.mjs`,

@@ -125,8 +125,10 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
     const draftScratchScript = words !== null && words.length === 2 && sameNodeInterpreter(words[0], "node", root, dependencies)
       && scratchScriptRelative(words[1], root) !== null;
     // C71 G (ADR-0119 addendum 2026-11-29): the admitted scratch script is read before it runs; one that writes outside scratch/ meets the product-write decision.
+    // C71 G2: the scan reaches every `node scratch/<path>.mjs` (nested directories and extra arguments included, which take the opaque-script route below); it never admits one.
     const scratchScript = draftScratchScript ? scratchScriptRelative(words[1], root)
-      : (toolName === "PowerShell" ? powerShellScratchScript(command, root) : null);
+      : (toolName === "PowerShell" ? powerShellScratchScript(command, root)
+        : (words !== null && words.length >= 2 && sameNodeInterpreter(words[0], "node", root, dependencies) ? scratchScriptRelative(words[1], root, true) : null));
     if (scratchScript !== null) {
       const scratchWrite = scratchScriptWriteOutcome(scratchScript, root);
       if (scratchWrite.block !== null) return { ...scratchWrite.block, planPath: null, lifecycleStatus: null };
@@ -230,10 +232,11 @@ function powerShellScratchScript(command, root) {
   if (parsed.parseStatus !== "accepted" || parsed.segments.length !== 1 || parsed.operators.length !== 0 || parsed.redirects.length !== 0) return null;
   const { executable, argv } = parsed.segments[0];
   if (!["node", "node.exe"].includes(basename(String(executable).replace(/\\/gu, "/")).toLowerCase()) || argv.length !== 1) return null;
-  return scratchScriptRelative(argv[0], root);
+  return scratchScriptRelative(argv[0], root, true);
 }
 
-function scratchScriptRelative(word, root) {
+// `nested` (C71 G2) reads a script in a sub-directory of scratch/ too; only the product-write scan asks for it, admission keeps the direct-child shape.
+function scratchScriptRelative(word, root, nested = false) {
   if (typeof word !== "string" || word === "") return null;
   const slashed = word.replace(/\\/gu, "/");
   let rel = slashed;
@@ -241,6 +244,11 @@ function scratchScriptRelative(word, root) {
     const fromRoot = relative(resolve(root), resolve(word));
     if (fromRoot === "" || fromRoot.startsWith("..") || isAbsolute(fromRoot)) return null;
     rel = fromRoot.split(sep).join("/");
+  }
+  if (nested) {
+    // The spelling must not decide whether the scan runs: `./scratch/a.mjs`, `scratch/./a/x.mjs` and `scratch/a/../a/x.mjs` name the scripts they resolve to; a path that leaves scratch/ is not one.
+    const resolved = relative(resolve(root), resolve(root, rel)).split(sep).join("/");
+    return /^scratch(?:\/[A-Za-z0-9._-]+)+\.mjs$/u.test(resolved) && !resolved.split("/").some((segment) => segment === "." || segment === "..") ? resolved : null;
   }
   return /^scratch\/[A-Za-z0-9._-]+\.mjs$/u.test(rel) ? rel : null;
 }

@@ -43,6 +43,9 @@
     "control-plane-script-scan": {
       "layer": 6
     },
+    "scratch-script-write-scan": {
+      "layer": 9
+    },
     "sanctioned-args-onboarding": {
       "layer": 9
     },

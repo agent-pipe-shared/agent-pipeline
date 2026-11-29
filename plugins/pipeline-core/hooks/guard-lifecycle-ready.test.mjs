@@ -8774,7 +8774,10 @@ test("DEVPLANSHELL-1: a shell write to a dev-plan-gated path is refused, while r
   const path = devPlanShellFixture();
   try {
     mkdirSync(join(path, "scratch"), { recursive: true });
+    // C71 G2 (ADR-0119 addendum 2026-11-29, AC-264): the probe writes only under scratch/ and stays admitted; the same script with the `game.js` write is refused below.
     writeFileSync(join(path, "scratch", "probe.mjs"),
+      "import { writeFileSync } from 'node:fs';\nwriteFileSync('scratch/probe-out.txt', 'script side effect');\n");
+    writeFileSync(join(path, "scratch", "probe-product.mjs"),
       "import { writeFileSync } from 'node:fs';\nwriteFileSync('game.js', 'script side effect');\n");
     writeFileSync(join(path, "scratch", "probe.test.mjs"),
       "import { writeFileSync } from 'node:fs';\nwriteFileSync('game.js', 'test side effect');\n");
@@ -8794,6 +8797,8 @@ test("DEVPLANSHELL-1: a shell write to a dev-plan-gated path is refused, while r
       // AC-197 group I (QG-04 justification, bounded to the removal of one list entry): b41cae7e5 (ALF-C-P22-03B, AC-207) sanctions
       // exactly one script directly under scratch/ run as node scratch/<name>.mjs with no argument, so that spelling is no longer a
       // refused shell write and moved to the admitted list below. The test-runner, python and bash spellings stay refused.
+      // C71 G2 (ADR-0119 addendum 2026-11-29, AC-264): that admission is now for a script that writes only under scratch/; a script run as
+      // node scratch/<name>.mjs that writes a product path is refused again (asserted in the block right after the refused list), so the probe is restated, not removed.
       `node --test scratch/probe.test.mjs`,
       `python scratch/probe.py`,
       `bash scratch/probe.sh`,
@@ -8809,6 +8814,13 @@ test("DEVPLANSHELL-1: a shell write to a dev-plan-gated path is refused, while r
         assert.match(result.stderr, new RegExp(`File: ${DEVPLANSHELL_TARGET.replaceAll("/", "\\/")}`, "u"), command);
         assert.doesNotMatch(result.stderr, /File: (?:-e|\.)\n/u, command);
       }
+    }
+    {
+      // Second row of the restated probe: the same shape with a product write meets the addendum's code and the Goldfish route.
+      const result = devPlanShellRun(path, "node scratch/probe-product.mjs");
+      assert.equal(result.exitCode, 2, "admitted a scratch script that writes game.js");
+      assert.match(result.stderr, /GUARD-DEVPLAN-SCRATCH-SCRIPT-PRODUCT-WRITE/u);
+      assert.match(result.stderr, /prepare-dispatch\.mjs goldfish/u);
     }
     mkdirSync(dirname(join(path, DEVPLANSHELL_TARGET)), { recursive: true });
     writeFileSync(join(path, DEVPLANSHELL_TARGET), "// benign passive-read fixture\n");

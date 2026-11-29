@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
@@ -1454,6 +1454,89 @@ console.log("PASS  private Advisor transaction and exact final-approval matrix i
     verify("C71-G no Pipeline State (before kickoff) admits as before", devPlanShellRefusalHit("node scratch/append-family.mjs", bareDir) === null, "no State must not scan");
     const noManifest = prepare(freshDir("c71-g-no-manifest"));
     verify("C71-G no manifest admits as before", devPlanShellRefusalHit("node scratch/append-family.mjs", noManifest) === null, "no manifest must not scan");
+  }
+
+  // ---- C71-G2 (ADR-0119 addendum 2026-11-29): the addendum's measured command is a NESTED scratch script, `node scratch/analysis/t10-write.mjs`. It takes the
+  // opaque-script route (ADR-0119 Decision 4), which admits with no active feature; the product-write scan now reaches every `node scratch/<path>.mjs`, nested included. ----
+  const NESTED = {
+    "analysis/t10-write": SCRIPTS["append-family"],
+    "analysis/deep/dir-relative": `import { appendFileSync } from "node:fs";\nimport { join } from "node:path";\nappendFileSync(join(import.meta.dirname, "..", "..", "..", "app", "core", "family.js"), "x");\n`,
+    "analysis/computed": SCRIPTS["computed-path"],
+    "analysis/scratch-only": SCRIPTS["scratch-only"],
+    "analysis/dir-scratch": `import { writeFileSync } from "node:fs";\nimport { join } from "node:path";\nwriteFileSync(join(import.meta.dirname, "report.json"), "{}");\n`,
+    "analysis/read-only": SCRIPTS["read-only"],
+    "analysis/docs-writer": SCRIPTS["docs-writer"],
+  };
+  const prepareNested = (dir) => {
+    prepare(dir);
+    for (const [name, text] of Object.entries(NESTED)) {
+      mkdirSync(dirname(join(dir, "scratch", `${name}.mjs`)), { recursive: true });
+      writeFileSync(join(dir, "scratch", `${name}.mjs`), text);
+    }
+    symlinkSync(join(dir, "scratch", "analysis", "read-only.mjs"), join(dir, "scratch", "analysis", "linked.mjs"));
+    symlinkSync(join(dir, "scratch", "analysis"), join(dir, "scratch", "linkdir"));
+    return dir;
+  };
+  const nestedNoFeature = prepareNested(freshDir("c71-g2-no-feature"));
+  writeManifest(nestedNoFeature, MANIFEST_BLOCKING);
+  writeState(nestedNoFeature, NO_FEATURE_STATE);
+  {
+    const measuredNested = guard(nestedNoFeature, "node scratch/analysis/t10-write.mjs");
+    verify("C71-G2 measured shape: the nested scratch script appending to app/core/family.js is refused with no active feature", refusedBy(measuredNested, NO_FEATURE_CODE, "set-feature", "scratch/analysis/t10-write.mjs"), summary(measuredNested));
+    const relative = guard(nestedNoFeature, "node scratch/analysis/deep/dir-relative.mjs");
+    verify("C71-G2 no feature: a nested script's own directory is the base of its relative path (import.meta.dirname)", refusedBy(relative, NO_FEATURE_CODE), summary(relative));
+    const computed = guard(nestedNoFeature, "node scratch/analysis/computed.mjs");
+    verify("C71-G2 no feature: a nested script with a path the scan cannot resolve is refused", refusedBy(computed, NO_FEATURE_CODE), summary(computed));
+    const linked = guard(nestedNoFeature, "node scratch/analysis/linked.mjs");
+    verify("C71-G2 no feature: an unreadable nested script is refused, fail-closed", refusedBy(linked, NO_FEATURE_CODE, "fail-closed"), summary(linked));
+    const linkedDir = guard(nestedNoFeature, "node scratch/linkdir/t10-write.mjs");
+    verify("C71-G2 no feature: a nested script reached through a symlinked directory is refused, fail-closed", refusedBy(linkedDir, NO_FEATURE_CODE, "fail-closed"), summary(linkedDir));
+    const absolute = guard(nestedNoFeature, `node ${join(nestedNoFeature, "scratch", "analysis", "t10-write.mjs")}`);
+    verify("C71-G2 no feature: the absolute spelling of the nested script is scanned too", refusedBy(absolute, NO_FEATURE_CODE), summary(absolute));
+    const withArg = guard(nestedNoFeature, "node scratch/append-family.mjs extra");
+    verify("C71-G2 no feature: a scratch script run with an argument is scanned as well", refusedBy(withArg, NO_FEATURE_CODE), summary(withArg));
+    const nestedWithArg = guard(nestedNoFeature, "node scratch/analysis/t10-write.mjs extra");
+    verify("C71-G2 no feature: a nested scratch script run with an argument is scanned as well", refusedBy(nestedWithArg, NO_FEATURE_CODE), summary(nestedWithArg));
+    for (const name of ["analysis/scratch-only", "analysis/dir-scratch", "analysis/read-only", "analysis/docs-writer"]) {
+      const result = guard(nestedNoFeature, `node scratch/${name}.mjs`);
+      verify(`C71-G2 no feature: a nested read-only script, a scratch-only writer and an exempt-path writer stay admitted (${name})`, admitted(result), summary(result));
+    }
+    const missing = guard(nestedNoFeature, "node scratch/analysis/not-written-yet.mjs");
+    verify("C71-G2 no feature: a missing nested script stays admitted (nothing can run)", admitted(missing), summary(missing));
+    const shellHit = devPlanShellRefusalHit("node scratch/analysis/t10-write.mjs", nestedNoFeature, {}, "PowerShell");
+    verify("C71-G2 no feature: the shared lane applies the same rule to a nested PowerShell command", shellHit?.verdict === "block" && String(shellHit.reason).includes(NO_FEATURE_CODE), JSON.stringify(shellHit)?.slice(0, 200));
+    for (const traversal of ["node scratch/../app/x.mjs", "node scratch/analysis/../../app/x.mjs"]) {
+      const hit = devPlanShellRefusalHit(traversal, nestedNoFeature);
+      verify(`C71-G2 no feature: a path that leaves scratch/ through a dot-dot segment is not read as a scratch script (${traversal})`, hit === null || !String(hit.reason ?? "").includes("scratch-script"), JSON.stringify(hit)?.slice(0, 200));
+    }
+    // The same scripts spelled with a dot segment that stays inside scratch/ are the same scripts: the spelling must not decide whether the scan runs.
+    for (const spelling of ["node ./scratch/analysis/t10-write.mjs", "node scratch/./analysis/t10-write.mjs", "node scratch/analysis/../analysis/t10-write.mjs", "node ./scratch/append-family.mjs", "node scratch/./append-family.mjs"]) {
+      const result = guard(nestedNoFeature, spelling);
+      verify(`C71-G2 no feature: a dot-segment spelling of a scratch script is scanned too (${spelling})`, refusedBy(result, NO_FEATURE_CODE), summary(result));
+    }
+  }
+
+  const nestedDraft = prepareNested(freshDir("c71-g2-draft-feature"));
+  writeManifest(nestedDraft, MANIFEST_BLOCKING);
+  writeState(nestedDraft, UNAPPROVED_STATE);
+  {
+    const result = guard(nestedDraft, "node scratch/analysis/t10-write.mjs");
+    verify("C71-G2 active feature (draft): the nested write is refused with the scratch-script code and the Goldfish route", refusedBy(result, SCRIPT_CODE, "ap1-pipeline-tuning", "scratch/analysis/t10-write.mjs", "prepare-dispatch.mjs goldfish"), summary(result));
+    const clean = guard(nestedDraft, "node scratch/analysis/scratch-only.mjs");
+    verify("C71-G2 active feature (draft): admission is not widened (a clean nested script keeps the opaque-script refusal)", clean.exitCode === BLOCK && String(clean.stderr).includes("opaque-script-execution") && !String(clean.stderr).includes(SCRIPT_CODE), summary(clean));
+    const docs = guard(nestedDraft, "node scratch/analysis/docs-writer.mjs");
+    verify("C71-G2 active feature (draft): a nested script that writes only an exempt path is not refused by the scan", !String(docs.stderr).includes(SCRIPT_CODE), summary(docs));
+  }
+  {
+    const warnNested = prepareNested(freshDir("c71-g2-warn"));
+    writeManifest(warnNested, MANIFEST_WARN);
+    writeState(warnNested, NO_FEATURE_STATE);
+    const hit = devPlanShellRefusalHit("node scratch/analysis/t10-write.mjs", warnNested);
+    verify("C71-G2 warn mode keeps the admission of a nested script with the warning", hit?.advisory === true && String(hit.notice).includes(NO_FEATURE_CODE), JSON.stringify(hit)?.slice(0, 200));
+    const offNested = prepareNested(freshDir("c71-g2-off"));
+    writeManifest(offNested, MANIFEST_OFF);
+    writeState(offNested, NO_FEATURE_STATE);
+    verify("C71-G2 gate off admits a nested script as before", devPlanShellRefusalHit("node scratch/analysis/t10-write.mjs", offNested) === null, "gate off must not scan");
   }
 }
 

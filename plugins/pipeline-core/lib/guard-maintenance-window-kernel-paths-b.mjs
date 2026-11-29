@@ -269,6 +269,9 @@ export const KERNEL_PATHS_B = Object.freeze([
   "plugins/pipeline-core/lib/git-null-device.mjs",
   "plugins/pipeline-core/lib/guard/env-dump-lane.mjs",
   "plugins/pipeline-core/lib/guard/control-plane-script-scan.mjs",
+  // C71 G2 (ADR-0119 addendum 2026-11-29): the scratch-script write scan decides what an admitted `node scratch/<path>.mjs` may write; critic-zone is the signed-zone reader the high-risk Critic route imports.
+  "plugins/pipeline-core/lib/guard/scratch-script-write-scan.mjs",
+  "plugins/pipeline-core/lib/critic-zone.mjs",
   "plugins/pipeline-core/lib/hardened-private-directory.mjs",
   "plugins/pipeline-core/lib/hook-currentness.mjs",
   // Candidate 29e (ADR-0103, GMWKC01): the toolchain preflight imports the Trivy adapter's trigger rule and the Trivy readiness probe.

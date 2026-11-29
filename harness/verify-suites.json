@@ -2305,6 +2305,18 @@
       "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/guard/control-plane-script-scan.test.mjs"
     },
     {
+      "name": "scratch-script-write-scan-tests",
+      "file": "plugins/pipeline-core/lib/guard/scratch-script-write-scan.test.mjs",
+      "invariantPinned": "An admitted node scratch/<path>.mjs, nested paths included, is read before it runs and a write API aimed outside scratch/ (or at a path the scan cannot resolve) meets the dev-plan product-write decision; unreadable scripts are refused fail-closed (C71 G and G2, AC-264, ADR-0119 addendum 2026-11-29)",
+      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/guard/scratch-script-write-scan.test.mjs"
+    },
+    {
+      "name": "critic-zone-tests",
+      "file": "plugins/pipeline-core/lib/critic-zone.test.mjs",
+      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/critic-zone.test.mjs",
+      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/critic-zone.test.mjs"
+    },
+    {
       "name": "git-stash-readonly-tests",
       "file": "plugins/pipeline-core/lib/guard/git-stash-readonly.test.mjs",
       "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/guard/git-stash-readonly.test.mjs",
