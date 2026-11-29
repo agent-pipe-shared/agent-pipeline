@@ -16,6 +16,7 @@ import { readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
 import { discardConsumedUntrackedResumeHint as discardConsumedResumeHintFromLib } from "../lib/pipeline-owned-files.mjs";
 import { MERGED_EXPIRY_MS, createMergedAcceptanceRequest } from "../lib/close-acceptance-record.mjs";
 import { scanAcceptedCriterionRows } from "../lib/critic-accepted-contract-core.mjs";
+import { inspectAdrDraftBindings } from "../lib/architecture-effective-decisions.mjs";
 import { PUSH_THREAT_MODEL_DEFAULT_PATH } from "./pipeline-state-c34-1.mjs";
 
 const HERE = new URL(".", import.meta.url);
@@ -311,6 +312,31 @@ export function detectMissingProjectAdrs(root) {
     notice: "No project ADRs (docs/adr/NNNN-*.md) are recorded yet; record significant architecture, persistence, security, or contract decisions with create-adr.mjs.",
   };
 }
+
+/**
+ * C71 A (W15, closest accepted criterion AC-264): the ADR drafts (docs/adr/draft-<slug>.md) that have no accepted ADR record, listed by path as an open check of the close result. A draft that was
+ * materialized (an accepted or superseded NNNN-<slug> record exists) or discarded with a recorded reason is not open; a bound or an unbound draft is. Never refuses the close: null when nothing is open
+ * or docs/adr cannot be read.
+ */
+export function detectOpenAdrDrafts(root) {
+  let drafts;
+  try { drafts = inspectAdrDraftBindings({ rootDir: root }).filter((entry) => entry.state !== "materialized" && entry.state !== "discarded"); } catch { return null; }
+  if (drafts.length === 0) return null;
+  const listed = drafts.map(({ path, state }) => ({ path, state }));
+  return { status: "listed", count: listed.length, drafts: listed, notice: `Open check: ${listed.length === 1 ? "an ADR draft has" : `${listed.length} ADR drafts have`} no accepted ADR record (${listed.map((entry) => entry.path).join(", ")}). Nothing is refused; materialize each (bind-adr-proposals.mjs, then the design approval and materialize-architecture) or discard it with create-adr.mjs --discard --reason.` };
+}
+
+/**
+ * C71 A (W7): the outputs of an earlier call of the close that a reader reads (the Critic exports and released-rounds record under the feature's critic/ directory, gate-changes.json) are untracked
+ * leftovers when the call stopped after writing them. The leftover rollback keeps their bytes and puts them back once the candidate Verify has run; it never deletes what the audit request, the bundle and the one
+ * close commit read. `isCloseHeldOutput` names them; `holdOutputs` reads, `putBackOutputs` writes the same bytes again.
+ */
+export const isCloseHeldOutput = (path, evidenceDir) => path === `${evidenceDir}/gate-changes.json` || path.startsWith(`${evidenceDir}/critic/`);
+export const holdOutputs = (root, paths) => paths.map((path) => ({ path, bytes: readFileSync(resolve(root, path)) }));
+export function putBackOutputs(root, held) { for (const { path, bytes } of held) { mkdirSync(dirname(resolve(root, path)), { recursive: true }); writeFileSync(resolve(root, path), bytes); } }
+// W5: the Verify security record (the v2 envelope the security completeness gate reads, and its verdict) the audit request names for the bundle.
+export const SECURITY_RECORD_PATH = "evidence/security-latest.v2.json";
+export const SECURITY_RECORD_FILES = Object.freeze([SECURITY_RECORD_PATH, "evidence/security-latest.v2.verdict.json"]);
 
 /**
  * `--stage` (C28c, PO decision 2026-11-11), the last argument of `--one-shot`: when the result names the commit the close needs (status commit-required, or the commit-pending stop),

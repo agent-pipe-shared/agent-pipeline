@@ -3459,3 +3459,102 @@ test("C70-Z-F5: round trip: the record approve-push writes from the merged evide
     assert.equal(treeA.length > 0, true);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+// ---- C71 A (closest accepted criterion AC-264; Claude Code Windows greenfield W5, W7, W15) ----
+// W5: the candidate Verify leaves the security record (the v2 envelope and its verdict) in evidence/; the close hands it to the audit bundle through the audit request, also on the rerun that reuses the Verify.
+const SECURITY_ENVELOPE_PATH = "evidence/security-latest.v2.json"; const SECURITY_VERDICT_PATH = "evidence/security-latest.v2.verdict.json";
+function withVerifySecurityRecord(f) {
+  return (executable, argv) => {
+    const result = f.runner(executable, argv);
+    if (String(argv?.[0]).endsWith("verify-evidence-producer.mjs") && result.status === 0) {
+      mkdirSync(join(f.root, "evidence"), { recursive: true });
+      writeFileSync(join(f.root, SECURITY_ENVELOPE_PATH), `${JSON.stringify({ schema: "pipeline.security-evidence.v2", input: { commit: f.git("rev-parse", "HEAD").trim(), tree: f.git("rev-parse", "HEAD^{tree}").trim() } })}\n`);
+      writeFileSync(join(f.root, SECURITY_VERDICT_PATH), `${JSON.stringify({ schema: "pipeline.security-verdict.v2", verdict: { blocking: false } })}\n`);
+    }
+    return result;
+  };
+}
+const auditRequestOf = (f) => JSON.parse(readFileSync(join(f.root, "specs/feature-abc/evidence/audit-request.json"), "utf8"));
+test("C71 A W5: the audit request names the Verify security record, also when the rerun rolls the earlier outputs back and reuses the Verify", () => {
+  const single = oneShotFixture();
+  try {
+    assert.equal(oneShotClose(single.input, { runCommand: withVerifySecurityRecord(single) }).status, "commit-required");
+    assert.equal(auditRequestOf(single).evidence.securityRecordPath, SECURITY_ENVELOPE_PATH, "the one-call close names the record its Verify left");
+  } finally { rmSync(single.root, { recursive: true, force: true }); }
+  const f = oneShotFixture({ acceptance: false });
+  try {
+    const seen = []; const deps = { runCommand: withVerifySecurityRecord(f), readCriticVerifyLifecycleFn: receiptReader(f, seen) };
+    assert.equal(oneShotClose(f.input, deps).stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
+    const bytes = { envelope: readFileSync(join(f.root, SECURITY_ENVELOPE_PATH), "utf8"), verdict: readFileSync(join(f.root, SECURITY_VERDICT_PATH), "utf8") };
+    const result = oneShotClose({ ...f.input, humanAcceptance: "yes, I accept" }, deps);
+    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
+    assert.ok(result.stages.includes("discard-own-leftovers") && result.stages.includes("verify-candidate-reused"), JSON.stringify(result.stages));
+    assert.equal(verifyRuns(f), 1, "the Verify of the asking call was reused");
+    assert.equal(auditRequestOf(f).evidence.securityRecordPath, SECURITY_ENVELOPE_PATH, "the record the rollback removed is the one the reused Verify produced: it is put back and named");
+    assert.deepEqual({ envelope: readFileSync(join(f.root, SECURITY_ENVELOPE_PATH), "utf8"), verdict: readFileSync(join(f.root, SECURITY_VERDICT_PATH), "utf8") }, bytes, "byte for byte");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+  const none = oneShotFixture();
+  try {
+    assert.equal(oneShotClose(none.input, { runCommand: none.runner }).status, "commit-required");
+    // Changed after the first GREEN with a written justification (AC-264, W5 "never silent"): a Verify that left no record is still named, so the bundle prints the typed gap `security-record: gap (UNREADABLE)` instead of saying nothing about security.
+    assert.equal(auditRequestOf(none).evidence.securityRecordPath, SECURITY_ENVELOPE_PATH, "the request names the record even when the Verify left none: the bundle then carries a typed gap, not silence");
+    assert.equal(existsSync(join(none.root, SECURITY_ENVELOPE_PATH)), false);
+  } finally { rmSync(none.root, { recursive: true, force: true }); }
+});
+
+// W7: the Critic exports (critic/), the released-rounds record and gate-changes.json an earlier call of the close left untracked are the close's own outputs, and the bundle and the one close commit read them.
+// The rollback that clears the tree for the candidate Verify therefore keeps their bytes and puts them back; it never deletes what a reader reads.
+test("C71 A W7: untracked critic/ exports and gate-changes.json of an earlier call no longer stop the leftover rollback, and they are kept and carried by the close commit", () => {
+  const f = oneShotFixture({ acceptance: false });
+  try {
+    const seen = []; const deps = { runCommand: f.runner, readCriticVerifyLifecycleFn: receiptReader(f, seen) };
+    assert.equal(oneShotClose(f.input, deps).stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
+    const dir = "specs/feature-abc/evidence"; const exported = "d".repeat(32);
+    const kept = { [`${dir}/critic/${exported}/report.md`]: "# a round exported by an earlier call\n", [`${dir}/critic/released-rounds.json`]: `${JSON.stringify({ schema: "pipeline.critic-released-rounds.v1", featureId: "feature-abc", rounds: [] })}\n` };
+    for (const [path, text] of Object.entries({ ...kept, [`${dir}/gate-changes.json`]: "{}\n" })) { mkdirSync(dirname(join(f.root, path)), { recursive: true }); writeFileSync(join(f.root, path), text); }
+    const result = oneShotClose({ ...f.input, humanAcceptance: "yes, I accept" }, deps);
+    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
+    assert.ok(result.stages.includes("discard-own-leftovers"), `the earlier outputs no longer count as foreign dirt: ${JSON.stringify(result.stages)}`);
+    for (const [path, text] of Object.entries(kept)) assert.equal(readFileSync(join(f.root, path), "utf8"), text, `${path} was kept byte for byte`);
+    assert.equal(JSON.parse(readFileSync(join(f.root, `${dir}/gate-changes.json`), "utf8")).schema, "pipeline.gate-definition-changes.v1", "the record is written again by this call");
+    assert.deepEqual(auditRequestOf(f).evidence.criticReports.find((entry) => entry.packetId === exported), { packetId: exported, path: `${dir}/critic/${exported}/report.md` }, "the bundle reads the kept export");
+    for (const path of [...Object.keys(kept), `${dir}/gate-changes.json`]) assert.ok(result.commit.paths.includes(path), `${path} travels in the one close commit`);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+test("C71 A W7: a decline keeps the earlier critic/ exports where they are, and a tracked critic export is never rolled back", () => {
+  const f = oneShotFixture({ acceptance: false });
+  try {
+    const dir = "specs/feature-abc/evidence"; const tracked = `${dir}/critic/${"b".repeat(32)}/report.md`; const untracked = `${dir}/critic/${"c".repeat(32)}/report.md`;
+    mkdirSync(dirname(join(f.root, tracked)), { recursive: true }); writeFileSync(join(f.root, tracked), "# committed\n"); f.git("add", "-A"); f.git("commit", "-q", "-m", "chore: a committed export");
+    const seen = []; const deps = { runCommand: f.runner, readCriticVerifyLifecycleFn: receiptReader(f, seen) };
+    assert.equal(oneShotClose(f.input, deps).stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
+    writeFileSync(join(f.root, tracked), "# edited by a person\n"); mkdirSync(dirname(join(f.root, untracked)), { recursive: true }); writeFileSync(join(f.root, untracked), "# untracked export\n");
+    const declined = oneShotClose({ ...f.input, humanDecline: "no" }, deps);
+    assert.equal(declined.status, "declined", JSON.stringify(declined).slice(0, 300));
+    assert.equal(readFileSync(join(f.root, tracked), "utf8"), "# edited by a person\n", "a modified tracked export is a person's work: never checked out");
+    assert.equal(readFileSync(join(f.root, untracked), "utf8"), "# untracked export\n", "a decline deletes no export");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// W15: an ADR draft (docs/adr/draft-<slug>.md) with no accepted record is listed by path as an open check of the close result; a materialized or discarded draft is not; the close is never refused.
+function adrDraft(root, slug, { status = "proposed" } = {}) {
+  const adr = join(root, "docs/adr"); mkdirSync(adr, { recursive: true }); const markdown = `# ${slug}\n`;
+  writeFileSync(join(adr, `draft-${slug}.md`), markdown);
+  writeFileSync(join(adr, `draft-${slug}.json`), `${JSON.stringify({ schema: "pipeline.architecture-decision.v1", id: `draft-${slug}`, title: slug, status, digest: sha256Of(markdown), scope: "project", date: "2026-11-29" }, null, 2)}\n`);
+  return markdown;
+}
+test("C71 A W15: closed-local lists every ADR draft without an accepted record by path, leaves materialized and discarded drafts out, and never refuses the close", () => {
+  const f = closedLocalFixture();
+  try {
+    const clean = oneShotClose(f.resumed, { runCommand: f.runner });
+    assert.equal(clean.status, "closed-local"); assert.equal(clean.adrDrafts, undefined, "no draft, no entry");
+    adrDraft(f.root, "storage-strategy"); adrDraft(f.root, "auth-model"); adrDraft(f.root, "already-accepted"); const discarded = adrDraft(f.root, "not-wanted");
+    writeFileSync(join(f.root, "docs/adr/0001-already-accepted.md"), "# 0001\n"); writeFileSync(join(f.root, "docs/adr/0001-already-accepted.json"), `${JSON.stringify({ status: "accepted" })}\n`);
+    mkdirSync(join(f.root, "docs/adr/discarded"), { recursive: true }); writeFileSync(join(f.root, "docs/adr/discarded/draft-not-wanted.json"), `${JSON.stringify({ schema: "pipeline.adr-draft-discard.v1", id: "draft-not-wanted", markdownSha256: sha256Of(discarded) })}\n`);
+    const done = oneShotClose(f.resumed, { runCommand: f.runner });
+    assert.equal(done.status, "closed-local", "an open draft never refuses the close");
+    assert.equal(done.adrDrafts.status, "listed");
+    assert.deepEqual(done.adrDrafts.drafts.map((entry) => entry.path), ["docs/adr/draft-auth-model.md", "docs/adr/draft-storage-strategy.md"]);
+    assert.match(done.message, /docs\/adr\/draft-auth-model\.md/u); assert.match(done.message, /docs\/adr\/draft-storage-strategy\.md/u); assert.doesNotMatch(done.message, /draft-already-accepted|draft-not-wanted/u);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});

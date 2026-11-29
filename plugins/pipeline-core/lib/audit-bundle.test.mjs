@@ -878,3 +878,77 @@ test("C66-CM F18: the README names the real stamped bundle path (audit-bundles/<
   const other = readFileSync(join(input.root, "elsewhere", "one", "README.md"), "utf8");
   assert.ok(other.includes("`elsewhere/one/`") && other.includes("verify --bundle ./elsewhere/one`"), "another explicit output path is named as it is");
 });
+
+// C71 A (W5, closest accepted criterion AC-264): the close hands the Verify security record (the v2 envelope the security completeness gate reads, and its verdict) to the bundle,
+// which lists both as members with their digests. A request naming only this record invents no approval item.
+const SECURITY_ENVELOPE = "evidence/security-latest.v2.json"; const SECURITY_VERDICT = "evidence/security-latest.v2.verdict.json";
+const securityEnvelope = (candidate = CANDIDATE) => ({ schema: "pipeline.security-evidence.v2", input: { commit: candidate.commit, tree: candidate.tree } });
+const securityVerdict = () => ({ schema: "pipeline.security-verdict.v2", verdict: { blocking: false } });
+function securityBundle(input, envelope, verdict) {
+  mkdirSync(join(input.root, "evidence"), { recursive: true });
+  if (envelope !== null) writeFileSync(join(input.root, SECURITY_ENVELOPE), `${JSON.stringify(envelope)}\n`);
+  if (verdict !== null) writeFileSync(join(input.root, SECURITY_VERDICT), `${JSON.stringify(verdict)}\n`);
+  return planWith(input, { candidate: CANDIDATE, evidence: { securityRecordPath: SECURITY_ENVELOPE } });
+}
+const itemLines = (plan) => plan.evidence.items.map((entry) => `${entry.item}:${entry.status}:${entry.code}`);
+test("C71 A W5: the bundle lists the Verify security record and its verdict as members with their digests, names the section, verifies offline, and invents no approval item", async () => {
+  const input = fixture(); const plan = securityBundle(input, securityEnvelope(), securityVerdict());
+  assert.deepEqual(itemLines(plan), ["security-record:carried:null", "security-record:verdict:carried:null"], "only the named record: no approval item is invented");
+  await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle", plan });
+  const manifest = JSON.parse(readFileSync(join(input.root, "bundle", "manifest.json"), "utf8"));
+  const member = (suffix) => manifest.artifacts.find((entry) => entry.path.endsWith(suffix));
+  assert.equal(member("-security-record")?.sha256, hash(readFileSync(join(input.root, SECURITY_ENVELOPE))), "the envelope is a member with its digest");
+  assert.equal(member("-security-verdict")?.sha256, hash(readFileSync(join(input.root, SECURITY_VERDICT))), "the verdict is a member with its digest");
+  const readme = readFileSync(join(input.root, "bundle", "README.md"), "utf8");
+  assert.match(readme, /## Security record/u); assert.match(readme, /security-record: carried/u); assert.doesNotMatch(readme, /## Human approval evidence/u, "a security record is no approval evidence");
+  assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle") })).status, "verified");
+  writeFileSync(join(input.root, "bundle", member("-security-verdict").path), "tampered");
+  assert.ok((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle") })).findings.some((finding) => finding.startsWith("AB-DIGEST")), "a damaged member is found offline");
+});
+test("C71 A W5: a security record of another candidate, a missing envelope and a missing verdict are typed gaps, never carried", () => {
+  const foreign = { commit: "9".repeat(40), tree: "8".repeat(40) };
+  assert.deepEqual(itemLines(securityBundle(fixture(), securityEnvelope(foreign), securityVerdict())), ["security-record:gap:OTHER-CANDIDATE"]);
+  assert.deepEqual(itemLines(securityBundle(fixture(), null, securityVerdict())), ["security-record:gap:UNREADABLE"]);
+  assert.deepEqual(itemLines(securityBundle(fixture(), securityEnvelope(), null)), ["security-record:carried:null", "security-record:verdict:gap:UNREADABLE"]);
+  assert.deepEqual(itemLines(securityBundle(fixture(), { schema: "pipeline.security-evidence.v2" }, securityVerdict())), ["security-record:gap:OTHER-CANDIDATE"], "an envelope that names no candidate is not this one");
+  assert.throws(() => planWith(fixture(), { candidate: CANDIDATE, evidence: { securityRecordPath: 7 } }), (error) => error.code === "AB-EVIDENCE-INPUT");
+});
+
+// C71 A (W16): the commits of the feature range whose message carries none of the evidence the installed commit-msg hook requires (the AI-Assisted marker and one Dispatch entry in the final trailer block)
+// are named in the README by sha and subject. A commit made with --no-verify, or while the hook was not installed, shows there. Listed, never refused; no manifest field.
+const SPLIT = { schema: "pipeline.close-commit-split.v1", status: "counted", base: null, rangeSource: "first-commit-touching-feature-directory", product: 2, evidence: 1, total: 3 };
+test("C71 A W16: the README names each unhooked commit of the range by sha and subject and leaves the manifest alone; no list, no section", async () => {
+  const input = fixture(); const plan = planAuditBundle({ repositoryRoot: input.root, manifestPath: input.manifest, bundleId: "release-evidence", coreVersion: "0.4.7", packs: [pack()] });
+  const unhooked = [{ commit: "0123456789ab", subject: "fix: made with --no-verify" }, { commit: "fedcba987654", subject: "chore: the PO's signed apply" }];
+  await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle", plan, commitSplit: { ...SPLIT, unhooked, unhookedCount: 2 } });
+  const readme = readFileSync(join(input.root, "bundle", "README.md"), "utf8");
+  assert.match(readme, /## Commits without commit-msg hook evidence/u); assert.match(readme, /- `0123456789ab` fix: made with --no-verify/u); assert.match(readme, /- `fedcba987654` chore: the PO's signed apply/u);
+  assert.match(readme, /Nothing is refused/u);
+  const manifest = JSON.parse(readFileSync(join(input.root, "bundle", "manifest.json"), "utf8"));
+  assert.deepEqual(Object.keys(manifest).sort(), ["artifacts", "bundleId", "candidate", "effectivePolicySha256", "readmeSha256", "schema"], "no manifest field was added");
+  assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle") })).status, "verified");
+  for (const [name, split] of [["empty", { ...SPLIT, unhooked: [], unhookedCount: 0 }], ["absent", SPLIT]]) {
+    await buildAuditBundle({ repositoryRoot: input.root, outputPath: `bundle-${name}`, plan, commitSplit: split });
+    assert.doesNotMatch(readFileSync(join(input.root, `bundle-${name}`, "README.md"), "utf8"), /Commits without commit-msg hook evidence/u, name);
+  }
+  await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle-more", plan, commitSplit: { ...SPLIT, unhooked, unhookedCount: 5 } });
+  assert.match(readFileSync(join(input.root, "bundle-more", "README.md"), "utf8"), /3 more commit\(s\) are not listed/u, "a list shorter than the count says how many are left out");
+});
+test("C71 A W16: the range count lists the commits whose message lacks the marker or the Dispatch entry, oldest first, by short sha and subject", async () => {
+  const { featureRangeCommitSplit } = await import("./close-commit-split.mjs");
+  const root = mkdtempSync(join(tmpdir(), "range-hook-evidence-"));
+  const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
+  try {
+    git("init", "-q"); git("config", "user.name", "Fixture"); git("config", "user.email", "fixture@example.invalid");
+    const commit = (path, subject, ...paragraphs) => { mkdirSync(join(root, path, ".."), { recursive: true }); writeFileSync(join(root, path), `${subject}\n`); git("add", "-A"); git("commit", "-q", "-m", subject, ...paragraphs.flatMap((paragraph) => ["-m", paragraph])); return git("rev-parse", "HEAD").trim(); };
+    const trailers = "AI-Assisted: true\nDispatch: stage-0 (elephant)";
+    commit("specs/feature-abc/result.md", "chore: start the feature", trailers);
+    const bypassed = commit("src/a.mjs", "feat: made with --no-verify");
+    const half = commit("src/b.mjs", "fix: marker without a Dispatch entry", "AI-Assisted: true");
+    commit("src/c.mjs", "feat: a hooked commit", "A body paragraph.", trailers);
+    const split = featureRangeCommitSplit({ rootDir: root, featureId: "feature-abc" });
+    assert.equal(split.status, "counted"); assert.equal(split.total, 4);
+    assert.deepEqual(split.unhooked, [{ commit: bypassed.slice(0, 12), subject: "feat: made with --no-verify" }, { commit: half.slice(0, 12), subject: "fix: marker without a Dispatch entry" }]);
+    assert.equal(split.unhookedCount, 2);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

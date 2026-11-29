@@ -22,7 +22,7 @@ function evidenceSection(manifest) {
   if (!Object.hasOwn(manifest, "evidence")) return "";
   const line = (entry) => `- ${entry.item}: ${entry.status}${entry.code ? ` (${entry.code})` : ""}${entry.bundlePath ? ` at \`${entry.bundlePath}\`` : ""}`;
   // C22 (CGR-12): the Critic round reports are their own section; a round without a report names what is missing instead of being left out.
-  const approval = manifest.evidence.items.filter((entry) => !entry.item.startsWith("critic-report:") && entry.item !== "critic-released-rounds" && entry.item !== "dispatch-projection" && !entry.item.startsWith("sbom") && entry.item !== "gate-changes"); const reports = manifest.evidence.items.filter((entry) => entry.item.startsWith("critic-report:") || entry.item === "critic-released-rounds");
+  const approval = manifest.evidence.items.filter((entry) => !entry.item.startsWith("critic-report:") && entry.item !== "critic-released-rounds" && entry.item !== "dispatch-projection" && !entry.item.startsWith("sbom") && !entry.item.startsWith("security-record") && entry.item !== "gate-changes"); const reports = manifest.evidence.items.filter((entry) => entry.item.startsWith("critic-report:") || entry.item === "critic-released-rounds");
   // C28: the dispatch projection is its own section, printed after the reports.
   const projections = manifest.evidence.items.filter((entry) => entry.item === "dispatch-projection");
   const projectionText = projections.length === 0 ? "" : `\n## Dispatch projection\n\nThe tracked, redacted projection of the feature's dispatches: each briefing's digest and each completed dispatch record. \`redacted\` means an absolute host path was masked (the digest of the original bytes is kept next to the digest of the text carried); a \`gap\` names why a text is not carried (a typed gap with the original digest, never an omission). In the local checkout, the git-ignored \`local-raw/\` subdirectory carries the raw \`evidence/dispatch-record-*.json\` and \`evidence/*-red-evidence.txt\` files so \`audit-bundle.mjs verify\` checks the redacted projection against them; only the redacted projection is pushed, so no host path or private key reaches the remote.\n\n${projections.map(line).join("\n")}\n`;
@@ -34,14 +34,26 @@ function evidenceSection(manifest) {
   // ADR-0096: the gate-definition changes of the feature range, each with the proof that admitted it.
   const gates = manifest.evidence.items.filter((entry) => entry.item === "gate-changes");
   const gateText = gates.length === 0 ? "" : `\n## Gate-definition changes\n\nEvery change of a file that decides how strong a gate is (verify command, calibration, manifest, guard and boundary policy, fitness model, push-approval mode, trust anchors) in this feature's range, with the proof that admitted it. \`GATE-CHANGE-LABELLED\` means at least one proof is not a signature: \`confirmed via runner prompt, not signed\` (configure-verify) or \`acknowledged after the fact\` (the PO's acknowledgement). The record lists each one; the Critic reviews the content of each change.\n\n${gates.map(line).join("\n")}\n`;
-  return `${approvalText}${reportText}${projectionText}${sbomText}${gateText}`;
+  // C71 A (W5): the Verify security record of the candidate (the policy-complete v2 envelope and its verdict), carried by digest like the other evidence.
+  const securities = manifest.evidence.items.filter((entry) => entry.item.startsWith("security-record"));
+  const securityText = securities.length === 0 ? "" : `\n## Security record\n\nThe security scan record the candidate Verify left: the policy-complete v2 envelope, bound to this candidate by its own commit and tree, and the verdict beside it. \`OTHER-CANDIDATE\` means the record on disk named another candidate and \`UNREADABLE\` that it was missing or malformed at the close: it is then NOT part of this bundle. The record states what the scan covered; it is no triage and no approval.\n\n${securities.map(line).join("\n")}\n`;
+  return `${approvalText}${reportText}${projectionText}${sbomText}${securityText}${gateText}`;
 }
 // C22B (CGR-13): printed prose only, from a build input that is NOT a manifest field (the manifest and its keys are hashed by the verifier and the bindings).
 // The README digest is recorded in the manifest at build time, so the extra text is bound like the rest of the README.
+// C71 A (W16): every commit of the range whose message carries none of the evidence the installed commit-msg hook requires (the `AI-Assisted: true` marker and one `Dispatch:` entry in the final trailer block).
+// Listed by short sha and subject, never refused, and never a manifest field: a caller that passes no list (an older close) gets the README it always got.
+function unhookedSection(split) {
+  const list = Array.isArray(split.unhooked) ? split.unhooked.filter((entry) => entry !== null && typeof entry === "object" && typeof entry.commit === "string" && typeof entry.subject === "string") : [];
+  if (list.length === 0) return "";
+  const count = Number.isSafeInteger(split.unhookedCount) && split.unhookedCount >= list.length ? split.unhookedCount : list.length;
+  const rest = count > list.length ? `\n${count - list.length} more commit(s) are not listed here.\n` : "";
+  return `\n## Commits without commit-msg hook evidence\n\n${count} commit(s) of the feature range carry no evidence of the commit-msg hook: the message lacks the \`AI-Assisted: true\` marker or the \`Dispatch:\` entry in its final trailer block, which the installed hook requires. A commit made with \`--no-verify\`, or while the hook was not installed or was off, shows here. Nothing is refused; this is a finding for the reader, oldest first:\n\n${list.map((entry) => `- \`${entry.commit}\` ${entry.subject}`).join("\n")}\n${rest}`;
+}
 function commitSplitSection(split) {
   if (split === undefined || split === null || typeof split !== "object") return "";
   if (split.status === "counted" && Number.isSafeInteger(split.product) && Number.isSafeInteger(split.evidence) && Number.isSafeInteger(split.total)) {
-    return `\n## Commits of the feature range\n\nThe feature range holds ${split.product} product commit(s) and ${split.evidence} evidence commit(s) (${split.total} in total). A commit is an evidence commit when every path it touches is an administration or documentation path, a path under the feature's evidence directory or under audit-bundles, or a root evidence record; any other path (source, tests, configuration, an ADR, the spec text) makes it a product commit. The range starts at the first commit that touched the feature's directory (\`${split.rangeSource}\`). The commits themselves are unchanged; this count is printed here only and is not part of the manifest.\n`;
+    return `${unhookedSection(split)}\n## Commits of the feature range\n\nThe feature range holds ${split.product} product commit(s) and ${split.evidence} evidence commit(s) (${split.total} in total). A commit is an evidence commit when every path it touches is an administration or documentation path, a path under the feature's evidence directory or under audit-bundles, or a root evidence record; any other path (source, tests, configuration, an ADR, the spec text) makes it a product commit. The range starts at the first commit that touched the feature's directory (\`${split.rangeSource}\`). The commits themselves are unchanged; this count is printed here only and is not part of the manifest.\n`;
   }
   return "\n## Commits of the feature range\n\nThe commits of the feature range could not be counted at the time this bundle was built; no count is stated.\n";
 }
@@ -207,8 +219,8 @@ function followUpFindings(root, manifest) {
   return findings;
 }
 function optionalKeys(value) { return value !== null && typeof value === "object" && !Array.isArray(value) ? OPTIONAL_KEYS.filter((key) => Object.hasOwn(value, key)) : []; }
-const EVIDENCE_ITEMS = new Set(["approval-trace", "approval-proofs", "verify-record", "security-scan", "critic-report", "dispatch-projection", "sbom", "sbom-document", "sbom-override", "gate-changes", "critic-released-rounds"]);
-const EVIDENCE_CLASSES = Object.freeze({ trace: "approval-trace", proof: "approval-proof", verify: "verify-record", security: "security-scan", critic: "critic-report", dispatch: "dispatch-projection", sbom: "sbom-record", sbomDocument: "sbom-document", sbomOverride: "sbom-override", gateChanges: "gate-changes", releasedRounds: "critic-released-rounds" });
+const EVIDENCE_ITEMS = new Set(["approval-trace", "approval-proofs", "verify-record", "security-scan", "security-record", "critic-report", "dispatch-projection", "sbom", "sbom-document", "sbom-override", "gate-changes", "critic-released-rounds"]);
+const EVIDENCE_CLASSES = Object.freeze({ trace: "approval-trace", proof: "approval-proof", verify: "verify-record", security: "security-scan", securityRecord: "security-record", securityVerdict: "security-verdict", critic: "critic-report", dispatch: "dispatch-projection", sbom: "sbom-record", sbomDocument: "sbom-document", sbomOverride: "sbom-override", gateChanges: "gate-changes", releasedRounds: "critic-released-rounds" });
 // ADR-0096: the close's list of every gate-definition change of the feature range with the proof that admitted it (lib/gate-definition-changes.mjs).
 const GATE_CHANGES_SCHEMA = "pipeline.gate-definition-changes.v1";
 const GATE_PROOF_KINDS = new Set(["first-appearance", "trust-anchor-bootstrap", "materialization", "configure-verify", "verify-replacement", "human-guard-override", "po-acknowledgement"]);
@@ -362,7 +374,7 @@ const sameCandidate = (value, candidate) => value !== null && typeof value === "
  */
 function collectEvidence(root, candidate, evidence, firstIndex) {
   if (evidence === null || typeof evidence !== "object" || Array.isArray(evidence)) fail("AB-EVIDENCE-INPUT");
-  const known = new Set(["traceReportPath", "proofPaths", "verifyRecordPath", "securityScanPath", "criticReports", "dispatchProjectionPath", "sbomRecordPath", "gateChangesRecordPath", "releasedRoundsPath", "approvalGaps"]);
+  const known = new Set(["traceReportPath", "proofPaths", "verifyRecordPath", "securityScanPath", "criticReports", "dispatchProjectionPath", "sbomRecordPath", "gateChangesRecordPath", "releasedRoundsPath", "securityRecordPath", "approvalGaps"]);
   if (Object.keys(evidence).some((key) => !known.has(key)) || (evidence.proofPaths !== undefined && (!Array.isArray(evidence.proofPaths) || evidence.proofPaths.length > 16))) fail("AB-EVIDENCE-INPUT");
   // C30K-K15: the approval gaps a close already computed (lib/audit-proof-collection.mjs `auditApprovalGaps`): at most 16 `{ kind, code }`, each an absence NAMED under an admitted item name, never a record.
   const approvalGaps = evidence.approvalGaps;
@@ -383,7 +395,9 @@ function collectEvidence(root, candidate, evidence, firstIndex) {
   if (evidence.gateChangesRecordPath !== undefined && typeof evidence.gateChangesRecordPath !== "string") fail("AB-EVIDENCE-INPUT");
   // C67-TD T22: the released Critic rounds the close writes; a request naming only this invents no approval item either.
   if (evidence.releasedRoundsPath !== undefined && typeof evidence.releasedRoundsPath !== "string") fail("AB-EVIDENCE-INPUT");
-  if (approvalNamed || (reports === undefined && evidence.dispatchProjectionPath === undefined && evidence.sbomRecordPath === undefined && evidence.gateChangesRecordPath === undefined && evidence.releasedRoundsPath === undefined && approvalGaps === undefined)) {
+  // C71 A (W5): the Verify security record the close names; a request naming only this invents no approval item either.
+  if (evidence.securityRecordPath !== undefined && typeof evidence.securityRecordPath !== "string") fail("AB-EVIDENCE-INPUT");
+  if (approvalNamed || (reports === undefined && evidence.dispatchProjectionPath === undefined && evidence.sbomRecordPath === undefined && evidence.gateChangesRecordPath === undefined && evidence.releasedRoundsPath === undefined && evidence.securityRecordPath === undefined && approvalGaps === undefined)) {
   if (evidence.traceReportPath === undefined) gap("approval-trace", "NOT-REFERENCED");
   else {
     const file = readEvidenceFile(root, evidence.traceReportPath); const report = file && jsonOrNull(file.bytes);
@@ -457,6 +471,18 @@ function collectEvidence(root, candidate, evidence, firstIndex) {
         if (file === null || file.bytes.length === 0) gap(item, "UNREADABLE");
         else items.push({ item, status: "carried", code: null, bundlePath: carry(EVIDENCE_CLASSES.sbomOverride, `${directory}override-${part}.json`, file.sha256) });
       }
+    }
+  }
+  // C71 A (W5): the v2 envelope the security completeness gate reads (bound to the candidate by its own input) and the verdict beside it. A record of another candidate or an unreadable one is a typed gap, never carried.
+  if (evidence.securityRecordPath !== undefined) {
+    const file = readEvidenceFile(root, evidence.securityRecordPath); const record = file && jsonOrNull(file.bytes);
+    if (file === null || record === null || typeof record !== "object" || Array.isArray(record)) gap("security-record", "UNREADABLE");
+    else if (!sameCandidate(record.input, candidate)) gap("security-record", "OTHER-CANDIDATE");
+    else {
+      items.push({ item: "security-record", status: "carried", code: null, bundlePath: carry(EVIDENCE_CLASSES.securityRecord, evidence.securityRecordPath, file.sha256) });
+      const verdictPath = evidence.securityRecordPath.replace(/\.json$/u, ".verdict.json"); const verdictFile = readEvidenceFile(root, verdictPath); const verdict = verdictFile && jsonOrNull(verdictFile.bytes);
+      if (verdictPath === evidence.securityRecordPath || verdict === null || verdict?.schema !== "pipeline.security-verdict.v2") gap("security-record:verdict", "UNREADABLE");
+      else items.push({ item: "security-record:verdict", status: "carried", code: null, bundlePath: carry(EVIDENCE_CLASSES.securityVerdict, verdictPath, verdictFile.sha256) });
     }
   }
   if (evidence.gateChangesRecordPath !== undefined) {

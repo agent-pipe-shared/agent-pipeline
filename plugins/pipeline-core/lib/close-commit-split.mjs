@@ -17,6 +17,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { administrationDocumentationClassOf } from "./administration-documentation-paths.mjs";
+import { finishedCommitMessageFindings } from "./commit-message-policy.mjs";
 
 export const CLOSE_COMMIT_SPLIT_SCHEMA = "pipeline.close-commit-split.v1";
 export const RANGE_SOURCE = "first-commit-touching-feature-directory";
@@ -87,7 +88,27 @@ export function featureRangeCommitSplit({ rootDir, featureId, head = "HEAD", run
   if (listing === null) return unavailable("git log could not read the range");
   const counts = { product: 0, evidence: 0 };
   for (const { paths } of parseCommitPaths(listing)) counts[classifyCommitPaths(paths, featureId)] += 1;
-  return Object.freeze({ schema: CLOSE_COMMIT_SPLIT_SCHEMA, status: "counted", rangeSource: RANGE_SOURCE, base, product: counts.product, evidence: counts.evidence, total: counts.product + counts.evidence });
+  return Object.freeze({ schema: CLOSE_COMMIT_SPLIT_SCHEMA, status: "counted", rangeSource: RANGE_SOURCE, base, product: counts.product, evidence: counts.evidence, total: counts.product + counts.evidence, ...unhookedCommits({ git, text, base, head }) });
+}
+
+const UNHOOKED_LISTED_MAX = 200;
+const PROVENANCE_FINDINGS = new Set(["GIT-03-MARKER-MISSING", "GIT-03-MARKER-AMBIGUOUS", "GIT-03-DISPATCH-MISSING", "GIT-03-DISPATCH-AMBIGUOUS", "GIT-03-DISPATCH-MALFORMED"]);
+/**
+ * C71 A (W16): the commits of the range that carry no evidence of the commit-msg hook. The hook leaves no file of its own: what it requires of a finished message is the `AI-Assisted: true` marker and one admitted
+ * `Dispatch:` entry in the final trailer block, so a message the hook's own policy (`finishedCommitMessageFindings`, the function the hook calls) finds incomplete on those points was not admitted by it:
+ * `--no-verify`, a hook that was not installed, or the hook switched off. Listed oldest first, at most UNHOOKED_LISTED_MAX with the full count; never a refusal. A message list that cannot be read adds nothing.
+ */
+function unhookedCommits({ git, text, base, head }) {
+  const log = text(git(["log", "--first-parent", "--reverse", "--format=%x00%H%x01%B", base === null ? head : `${base}..${head}`]));
+  if (log === null) return {};
+  const found = [];
+  for (const chunk of log.split("\0")) {
+    const [commit, ...message] = chunk.split("\x01");
+    if (!OID.test((commit ?? "").trim())) continue;
+    const body = message.join("\x01");
+    if (finishedCommitMessageFindings(body, { requireMarker: true, requireDispatch: true }).findings.some((finding) => PROVENANCE_FINDINGS.has(finding.code))) found.push({ commit: commit.trim().slice(0, 12), subject: (body.split("\n")[0] ?? "").trim().slice(0, 120) });
+  }
+  return { unhooked: Object.freeze(found.slice(0, UNHOOKED_LISTED_MAX).map((entry) => Object.freeze(entry))), unhookedCount: found.length };
 }
 
 /** One sentence for a printed text; never states a count the split does not hold. */
