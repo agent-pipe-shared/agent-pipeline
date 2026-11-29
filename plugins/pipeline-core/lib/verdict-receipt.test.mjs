@@ -300,7 +300,7 @@ test("VR17 a receipt of another plugin version is a miss", () => {
   assert.equal(lookup("dacl", [fx.file], undefined, { treeRoot: fx.treeRoot, now: now + 1000 }), null);
 });
 
-// ---- integrations: the DACL observation (OFF), the governance scope and the plugin attestation ----
+// ---- integrations: the DACL observation (ON since C71 DA), the governance scope and the plugin attestation ----
 const wps = await import("./windows-private-state.mjs");
 const PLANTED = { currentOwner: "DESKTOP\\planted", owner: "DESKTOP\\planted", reparsePoint: false, principals: ["DESKTOP\\planted"] };
 
@@ -311,14 +311,18 @@ function treeObject(fx) {
   return object;
 }
 
-test("VR18 as shipped the DACL receipt is OFF: a planted valid receipt is ignored by the observation", () => {
+// C71 DA: VR18 used to pin the constant OFF. The Windows ctime bench (2026-11-29, Node 26, elevated: 10 measured, 0 UNCHANGED) switched it on, so
+// the case now pins the opposite premise: the observation consults the receipt. A path of this fixture is never observed natively first, so a
+// returned observation can only have come from the receipt (the memo is empty). The planting is recorded at the real time, after the racy window.
+test("VR18 as shipped the DACL receipt is ON: a recorded receipt answers the observation of the same object without a native read", () => {
   const fx = fixture();
   const object = treeObject(fx);
-  assert.equal(wps.DACL_RECEIPT_ENABLED, false);
-  assert.equal(wps.rememberSecureObservation(object, captureIdentities([object]), PLANTED, true, recordingTime()), true, "the planting itself works through the explicit helper");
+  assert.equal(wps.DACL_RECEIPT_ENABLED, true);
+  sleep(2200);
+  assert.equal(wps.rememberSecureObservation(object, captureIdentities([object]), PLANTED, wps.DACL_RECEIPT_ENABLED, Date.now()), true, "the observation is recorded");
   assert.equal(entryFiles(fx).length, 1);
-  assert.notEqual(wps.observeWindowsPrivatePath(object).observation?.owner, "DESKTOP\\planted");
-  assert.notEqual(wps.assessWindowsPrivatePath(object).status, "secure", "the planted receipt did not make the path secure");
+  assert.deepEqual(wps.observeWindowsPrivatePath(object).observation, PLANTED, "the first observation of the object is answered from the receipt");
+  assert.deepEqual(wps.observeWindowsPrivatePath(object).observation, PLANTED, "and so is the second identical observation of the same process");
 });
 
 test("VR19 the DACL lookup honours only enabled === true, only inside the private tree, only while the identity matches", () => {
@@ -356,6 +360,84 @@ test("VR21 hardening a private directory purges the receipts of its tree before 
   assert.equal(entryFiles(fx).length, 1);
   wps.hardenWindowsPrivateDirectory(join(fx.treeRoot, "sub"));
   assert.deepEqual(entryFiles(fx), []);
+});
+
+// ---- C71 DA (ADR-0127 D3, addendum 2026-11-29): the DACL receipt is ON; an ACL change can never leave an honoured entry ----
+// The Windows ctime bench (Node 26, elevated, 10 measured, 0 UNCHANGED) showed that an ACL grant, an ACL removal, an owner change and an
+// inherited-ACE change at the parent (file and directory each) all MOVE ctimeNs. The bound ctime therefore refuses the entry in EVERY process, with or
+// without a recorder; the purge around this module's own ACL write is an optimisation of the disk, not the safety argument. On Linux a chmod is the
+// stand-in for "something moved the ctime"; the Windows cases below use the real ACL commands and are skipped elsewhere.
+const WINDOWS_ONLY = process.platform === "win32" ? false : "Windows-only: needs the native ACL commands and the fixed powershell.exe";
+
+test("VR28 a moved ctime is a miss for the DACL observation, a real one and an injected one, and nothing answers from a stale entry", () => {
+  const fx = fixture();
+  const object = treeObject(fx);
+  sleep(2200);
+  const now = Date.now();
+  assert.equal(wps.rememberSecureObservation(object, captureIdentities([object]), PLANTED, wps.DACL_RECEIPT_ENABLED, now), true);
+  assert.deepEqual(wps.receiptObservation(object, wps.DACL_RECEIPT_ENABLED, now + 1), PLANTED, "control: nothing moved, a hit");
+  const file = join(receiptDirectory(fx.treeRoot), entryFiles(fx)[0]);
+  const entry = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, `${JSON.stringify({ ...entry, identity: entry.identity.map((element) => ({ ...element, ctimeNs: String(BigInt(element.ctimeNs) - 1n) })) })}\n`);
+  assert.equal(wps.receiptObservation(object, true, now + 1), null, "an injected ctime that differs by one nanosecond is a miss");
+  assert.deepEqual(entryFiles(fx), [], "the stale entry is deleted");
+  assert.equal(wps.rememberSecureObservation(object, captureIdentities([object]), PLANTED, true, Date.now()), true, "recorded again");
+  assert.deepEqual(wps.receiptObservation(object, true, Date.now()), PLANTED);
+  sleep(30);
+  chmodSync(object, 0o400);
+  assert.equal(wps.receiptObservation(object, true, Date.now()), null, "a real ctime change is a miss");
+  assert.notDeepEqual(wps.observeWindowsPrivatePath(object).observation, PLANTED, "the observation does not answer from the stale entry");
+});
+
+test("VR29 an ACL write by this module leaves no honoured entry in a process without a recorder: the purge deletes nothing there, the bound ctime refuses", () => {
+  const fx = fixture();
+  const directory = join(fx.treeRoot, "dir");
+  mkdirSync(directory);
+  sleep(2200);
+  const now = Date.now();
+  assert.equal(wps.rememberSecureObservation(directory, captureIdentities([directory]), PLANTED, wps.DACL_RECEIPT_ENABLED, now), true);
+  setVerdictReceiptRecorder(null);
+  try {
+    assert.deepEqual(wps.receiptObservation(directory, wps.DACL_RECEIPT_ENABLED, Date.now()), PLANTED, "control: without a recorder the entry is a hit");
+    wps.hardenWindowsPrivateDirectory(directory);
+    assert.equal(entryFiles(fx).length, 1, "without a recorder the purge around the ACL write removed nothing: the entry is still on disk");
+    if (process.platform === "win32") assert.equal(wps.receiptObservation(directory, true, Date.now()), null, "the real ACL write moved the directory's ctime");
+    else assert.deepEqual(wps.receiptObservation(directory, true, Date.now()), PLANTED, "control: off Windows the hardener changed nothing, so it is still a hit; only the ctime move below refuses it");
+    sleep(30);
+    chmodSync(directory, 0o500);
+    assert.equal(wps.receiptObservation(directory, true, Date.now()), null, "after a ctime-moving change the entry is not honoured");
+    assert.equal(entryFiles(fx).length, 1, "and without a recorder it is still not removed");
+  } finally {
+    chmodSync(directory, 0o700);
+    enableVerdictReceiptRecording();
+  }
+});
+
+test("VR30 an ACL change made outside the Pipeline after a receipt was recorded misses the receipt: a fresh observation and the next ordinary one both see it natively", { skip: WINDOWS_ONLY }, (t) => {
+  const fx = fixture();
+  // The tree root is hardened first: the verdict of a path below it first judges that root, which in a temp folder inherits foreign ACEs.
+  const rootHardened = wps.hardenWindowsPrivateDirectory(fx.treeRoot);
+  if (rootHardened.status !== "secure") { t.skip(`premise unbuildable: the fixture tree root could not be hardened (${rootHardened.status})`); return; }
+  const target = join(fx.treeRoot, "private");
+  mkdirSync(target);
+  const hardened = wps.hardenWindowsPrivateDirectory(target);
+  if (hardened.status !== "secure") { t.skip(`premise unbuildable: the fixture directory could not be hardened (${hardened.status})`); return; }
+  sleep(2200);
+  // The hardener's own re-assessment memoized the object inside the racy window (no receipt then). The memo key has no ctime, so drop it
+  // with one fresh observation; the next ordinary observation is native, outside the racy window, and records.
+  wps.observeWindowsPrivatePath(target, { fresh: true });
+  const first = wps.observeWindowsPrivatePath(target);
+  assert.equal(first.status, null, JSON.stringify(first));
+  assert.equal(wps.evaluateWindowsPrivateState(first.observation).status, "secure");
+  assert.ok(lookup("dacl", [target], undefined, { treeRoot: fx.treeRoot }), "the secure native observation was recorded");
+  const icacls = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe");
+  const granted = spawnSync(icacls, [target, "/grant", "*S-1-1-0:(R)"], { encoding: "utf8", shell: false, windowsHide: true, timeout: 20_000 });
+  if (granted.status !== 0) { t.skip(`premise unbuildable: icacls could not grant Everyone (exit ${granted.status})`); return; }
+  const fresh = wps.observeWindowsPrivatePath(target, { fresh: true });
+  assert.equal(wps.evaluateWindowsPrivateState(fresh.observation).status, "insecure", "fresh:true re-observes natively and sees the foreign ACE");
+  assert.equal(lookup("dacl", [target], undefined, { treeRoot: fx.treeRoot }), null, "the recorded entry misses: the ACL change moved ctime");
+  const later = wps.observeWindowsPrivatePath(target);
+  assert.equal(wps.evaluateWindowsPrivateState(later.observation).status, "insecure", "the next ordinary observation re-observes natively as well");
 });
 
 // ---- governance scope: only an ACTIVE explicit record in the Git config, bound to the config file ----

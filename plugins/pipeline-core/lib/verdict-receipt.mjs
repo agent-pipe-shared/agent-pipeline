@@ -178,7 +178,10 @@ export function lookup(fact, subject, identity, { treeRoot, now = Date.now() } =
   } catch { return null; }
 }
 
-/** Delete every entry under the tree through the installed recorder (used around a DACL write); without one nothing is deleted and lookups re-check every entry anyway. */
+/**
+ * Delete every entry under the tree through the installed recorder (used around a DACL write); without one nothing is deleted and lookups re-check
+ * every entry anyway: an ACL, owner or inherited-ACE change moves the bound ctime (Windows bench 2026-11-29), so a leftover entry is a miss.
+ */
 export function purge(treeRoot) {
   try { recorder?.purge(treeRoot); } catch { /* nothing to purge */ }
 }

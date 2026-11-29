@@ -13,11 +13,14 @@ import { join } from "node:path";
 import { isSuccessfulSpawn } from "./successful-spawn.mjs";
 import { captureIdentities, lookup, purge, record } from "./verdict-receipt.mjs";
 
-// C71 V (ADR-0127 Decision 3, design 5.3): receipt-backed DACL observations of objects inside `<.git>/agent-pipeline`, bound to path, file id and
-// ctime, reused for at most four hours. OFF, behind this one constant, until a Windows run of scripts/receipt-ctime-bench.mjs proves that Node's
-// ctimeNs moves on an ACL grant, an ACL removal, an owner change and an inherited-ACE propagation (file and directory). No option, environment
-// variable or caller can enable it; the call sites below pass this constant literally. Flipping it is the follow-up that carries the measurement.
-export const DACL_RECEIPT_ENABLED = false;
+// C71 V / C71 DA (ADR-0127 Decision 3, design 5.3): receipt-backed DACL observations of objects inside `<.git>/agent-pipeline`, bound to path, file id
+// and ctime, reused for at most four hours. ON because of a measurement: the PO ran scripts/receipt-ctime-bench.mjs on native Windows on 2026-11-29
+// (Node 26, elevated shell): 10 measured, 0 UNCHANGED, 0 NOT-RUN. For a file and for a directory each, an ACL grant (Everyone, read) MOVED ctimeNs,
+// an ACL removal (Everyone) MOVED it, an owner change (Administrators) MOVED it, an inherited ACE added at the parent MOVED it and an inherited ACE
+// removed at the parent MOVED it. Premise of the fail-closed argument: every ACL, owner or inherited-ACE change moves the bound ctime, so an entry
+// recorded before such a change is a miss in EVERY process, whichever one made the change (see hardenWindowsPrivateDirectory). No option,
+// environment variable or caller can change this; the call sites below pass this constant literally.
+export const DACL_RECEIPT_ENABLED = true;
 
 /** A reusable, still-matching DACL observation of `path` from the receipt, or null (always null unless `enabled === true`). */
 export function receiptObservation(path, enabled, now = Date.now()) {
@@ -602,7 +605,10 @@ export function hardenWindowsPrivateDirectory(path, options = {}) {
   OBSERVATION_MEMO.delete(path);
   ROOT_MEMO.clear();
   PREFETCH_TREES.clear();
-  // Every earlier DACL receipt of the tree is obsolete around this module's own ACL write: purged before and after it.
+  // Every earlier DACL receipt of the tree is obsolete around this module's own ACL write: purged before and after it. That purge only deletes
+  // in a process that installed a recorder (a hook); in any other process (a script, a test) it removes nothing. It is not the safety argument:
+  // this write changes the object's ACL or owner, which moves the ctime every entry is bound to (Windows bench, see DACL_RECEIPT_ENABLED), so an
+  // entry left on disk is a miss for every later lookup in every process. The observers stay read-only and never import the write path.
   const treeRoot = privateTreeRoot(path);
   if (treeRoot !== null) purge(treeRoot);
   const result = invoke(path, HARDEN_DIRECTORY_SCRIPT, options, "hardening");
