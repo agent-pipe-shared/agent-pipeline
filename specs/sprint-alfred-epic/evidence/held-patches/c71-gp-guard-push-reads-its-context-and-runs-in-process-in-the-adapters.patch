@@ -1,0 +1,890 @@
+diff --git a/plugins/pipeline-core/hooks/guard-push-part-1.mjs b/plugins/pipeline-core/hooks/guard-push-part-1.mjs
+index a854e20e0..de0030cb9 100644
+--- a/plugins/pipeline-core/hooks/guard-push-part-1.mjs
++++ b/plugins/pipeline-core/hooks/guard-push-part-1.mjs
+@@ -291,8 +291,9 @@ export function gitInvocationIndex(tokens) {
+   return tokens.findIndex((token) => /^(?:git|git\.exe)$/i.test(token));
+ }
+ 
+-export function resolveSourceCommit(binding) {
++export function resolveSourceCommit(binding, procCtx) {
+   const result = spawnSync("git", ["-C", binding.projectDir, "rev-parse", "--verify", "--end-of-options", `${binding.source}^{commit}`], {
++    env: procCtx?.env,
+     encoding: "utf8",
+     timeout: 5000,
+   });
+@@ -321,24 +322,27 @@ const MACHINE_ABSOLUTE_PATH_IN_MESSAGE = /(?:^|[^A-Za-z0-9._-])(?:\/[A-Za-z0-9._
+ 
+ const SECRET_LIKE_VALUE_IN_MESSAGE = /\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{12,}|AKIA[0-9A-Z]{12,})\b/;
+ 
+-function localGitConfig(binding, key) {
++function localGitConfig(binding, key, procCtx) {
+   const result = spawnSync("git", ["-C", binding.projectDir, "config", "--local", "--get", key], {
++    env: procCtx?.env,
+     encoding: "utf8",
+     timeout: 5000,
+   });
+   return result.status === 0 ? result.stdout.trim() : null;
+ }
+ 
+-function effectiveGitConfig(binding, key) {
++function effectiveGitConfig(binding, key, procCtx) {
+   const result = spawnSync("git", ["-C", binding.projectDir, "config", "--get", key], {
++    env: procCtx?.env,
+     encoding: "utf8",
+     timeout: 5000,
+   });
+   return result.status === 0 ? result.stdout.trim() : null;
+ }
+ 
+-function effectivePushUrls(binding) {
++function effectivePushUrls(binding, procCtx) {
+   const result = spawnSync("git", ["-C", binding.projectDir, "remote", "get-url", "--push", "--all", binding.remote], {
++    env: procCtx?.env,
+     encoding: "utf8",
+     timeout: 5000,
+   });
+@@ -376,7 +380,7 @@ function remoteCoordinates(remoteUrl) {
+   return match ? { host: match[1], owner: match[2], repository: match[3] } : null;
+ }
+ 
+-function anonymousRange(binding, aSrcCommit, expected) {
++function anonymousRange(binding, aSrcCommit, expected, procCtx) {
+   if (!binding.destination || binding.destination !== `refs/heads/${expected.approvedFeatureBranch}`) {
+     return { ok: false, reason: "anonymous-public pushes require an explicit refs/heads/<feature-branch> destination" };
+   }
+@@ -384,6 +388,7 @@ function anonymousRange(binding, aSrcCommit, expected) {
+   if (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch === "main") return { ok: false, reason: "anonymous-public destination branch is malformed" };
+   const trackingRef = `refs/remotes/${binding.remote}/${branch}`;
+   const base = spawnSync("git", ["-C", binding.projectDir, "rev-parse", "--verify", "--end-of-options", trackingRef], {
++    env: procCtx?.env,
+     encoding: "utf8",
+     timeout: 5000,
+   });
+@@ -392,11 +397,13 @@ function anonymousRange(binding, aSrcCommit, expected) {
+     return { ok: false, reason: "anonymous-public range lacks the fetched destination tracking ref" };
+   }
+   const ancestry = spawnSync("git", ["-C", binding.projectDir, "merge-base", "--is-ancestor", baseCommit, aSrcCommit], {
++    env: procCtx?.env,
+     encoding: "utf8",
+     timeout: 5000,
+   });
+   if (ancestry.status !== 0) return { ok: false, reason: "anonymous-public destination is not an ancestor of the pushed source" };
+   const commits = spawnSync("git", ["-C", binding.projectDir, "rev-list", "--reverse", `${baseCommit}..${aSrcCommit}`], {
++    env: procCtx?.env,
+     encoding: "utf8",
+     timeout: 5000,
+   });
+@@ -405,8 +412,8 @@ function anonymousRange(binding, aSrcCommit, expected) {
+   if (commitIds.length === 0) return { ok: false, reason: "anonymous-public push contains no newly reachable commit" };
+   const entries = [];
+   for (const commit of commitIds) {
+-    const object = spawnSync("git", ["-C", binding.projectDir, "cat-file", "-p", commit], { encoding: "utf8", timeout: 5000 });
+-    const signature = spawnSync("git", ["-C", binding.projectDir, "log", "-1", "--format=%G?", "--no-notes", commit], { encoding: "utf8", timeout: 5000 });
++    const object = spawnSync("git", ["-C", binding.projectDir, "cat-file", "-p", commit], { env: procCtx?.env, encoding: "utf8", timeout: 5000 });
++    const signature = spawnSync("git", ["-C", binding.projectDir, "log", "-1", "--format=%G?", "--no-notes", commit], { env: procCtx?.env, encoding: "utf8", timeout: 5000 });
+     if (object.status !== 0 || signature.status !== 0) return { ok: false, reason: "anonymous-public commit range cannot be decoded" };
+     const bodyAt = object.stdout.indexOf("\n\n");
+     const headers = bodyAt === -1 ? object.stdout : object.stdout.slice(0, bodyAt);
+@@ -427,7 +434,7 @@ function anonymousRange(binding, aSrcCommit, expected) {
+   return { ok: true, entries };
+ }
+ 
+-function authenticatedSshAccount(identity) {
++function authenticatedSshAccount(identity, procCtx) {
+   // `ssh -T` intentionally returns exit 1 after successful GitHub public-key
+   // authentication because GitHub exposes no shell.  The bounded greeting is
+   // the account evidence; a configured host alias alone only proves selection.
+@@ -435,6 +442,7 @@ function authenticatedSshAccount(identity) {
+     "ssh",
+     ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", identity.sshHostAlias],
+     {
++      env: procCtx?.env,
+       encoding: "utf8",
+       timeout: 7000,
+       // Node does not directly execute a .cmd fixture on Windows. The host alias
+@@ -448,7 +456,7 @@ function authenticatedSshAccount(identity) {
+     : { ok: false, reason: "anonymous-public SSH account evidence does not name the calibrated dedicated account" };
+ }
+ 
+-export function checkAnonymousPublicPush(binding, aSrcCommit) {
++export function checkAnonymousPublicPush(binding, aSrcCommit, procCtx) {
+   const calibration = readPublicPushIdentity(binding);
+   if (!calibration.enabled) return [];
+   if (calibration.error) return [calibration.error];
+@@ -461,25 +469,26 @@ export function checkAnonymousPublicPush(binding, aSrcCommit) {
+     "user.email": expected.authorEmail,
+   };
+   for (const [key, value] of Object.entries(expectedConfig)) {
+-    if (localGitConfig(binding, key) !== value) aFails.push(`anonymous-public local ${key} must equal its calibrated value`);
++    if (localGitConfig(binding, key, procCtx) !== value) aFails.push(`anonymous-public local ${key} must equal its calibrated value`);
+   }
+   if (binding.remote !== expected.remoteName) aFails.push("anonymous-public push must use the calibrated remote name");
+-  const remote = remoteCoordinates(localGitConfig(binding, `remote.${binding.remote}.url`));
++  const remote = remoteCoordinates(localGitConfig(binding, `remote.${binding.remote}.url`, procCtx));
+   if (!remote || remote.host !== expected.sshHostAlias || remote.owner !== expected.repositoryOwner || remote.repository !== expected.repositoryName) {
+     aFails.push("anonymous-public remote must bind the calibrated SSH host alias and repository owner");
+   }
+   const expectedPushUrl = `git@${expected.sshHostAlias}:${expected.repositoryOwner}/${expected.repositoryName}.git`;
+-  const effectiveUrls = effectivePushUrls(binding);
++  const effectiveUrls = effectivePushUrls(binding, procCtx);
+   if (effectiveUrls.length !== 1 || effectiveUrls[0] !== expectedPushUrl) {
+     aFails.push("anonymous-public effective push URL must be exactly the calibrated SSH endpoint");
+   }
+-  if (process.env.GIT_SSH || process.env.GIT_SSH_COMMAND || effectiveGitConfig(binding, "core.sshCommand")) {
++  const env = procCtx?.env ?? process.env;
++  if (env.GIT_SSH || env.GIT_SSH_COMMAND || effectiveGitConfig(binding, "core.sshCommand", procCtx)) {
+     aFails.push("anonymous-public transport must not override the calibrated SSH host-alias path");
+   }
+   if (expected.sshAccount !== expected.repositoryOwner) aFails.push("anonymous-public calibration must bind the dedicated SSH account to the repository owner");
+-  const ssh = authenticatedSshAccount(expected);
++  const ssh = authenticatedSshAccount(expected, procCtx);
+   if (!ssh.ok) aFails.push(ssh.reason);
+-  const range = anonymousRange(binding, aSrcCommit, expected);
++  const range = anonymousRange(binding, aSrcCommit, expected, procCtx);
+   if (!range.ok) return [...aFails, range.reason];
+   for (const { commit, authorName, authorEmail, committerName, committerEmail, signature, aMsg } of range.entries) {
+     if (authorName !== expected.authorName || authorEmail !== expected.authorEmail) aFails.push(`anonymous-public commit ${commit} has a non-neutral Author identity`);
+@@ -589,13 +598,13 @@ export function globalChatPushApprovalBound(approval, candidate, binding) {
+  * `PUSH-PROOF-TREE-UNREADABLE`, `PUSH-PROOF-STATE-UNREADABLE`, or `PUSH-PROOF-WAIVED`
+  * (the ADR-0056 §7 `chat`-mode fallback below, on success).
+  */
+-export function attestedMainPublication(binding) {
++export function attestedMainPublication(binding, procCtx) {
+   if (!binding.ok || typeof binding.remote !== "string") return { authorized: false, code: "PUSH-PROOF-BINDING-INVALID" };
+   if (binding.destination === null) return { authorized: false, code: "PUSH-PROOF-DESTINATION-UNRESOLVED" };
+   if (binding.destination !== "refs/heads/main") return { authorized: false, code: "PUSH-PROOF-DESTINATION-MISMATCH" };
+-  const commit = resolveSourceCommit(binding);
++  const commit = resolveSourceCommit(binding, procCtx);
+   if (commit === null) return { authorized: false, code: "PUSH-PROOF-COMMIT-UNRESOLVED" };
+-  const tree = spawnSync("git", ["-C", binding.projectDir, "rev-parse", `${commit}^{tree}`], { encoding: "utf8", timeout: 5000 });
++  const tree = spawnSync("git", ["-C", binding.projectDir, "rev-parse", `${commit}^{tree}`], { env: procCtx?.env, encoding: "utf8", timeout: 5000 });
+   if (tree.status !== 0 || !/^[0-9a-f]{40,64}$/i.test(tree.stdout?.trim() ?? "")) return { authorized: false, code: "PUSH-PROOF-TREE-UNREADABLE" };
+   let state;
+   try {
+@@ -611,7 +620,7 @@ export function attestedMainPublication(binding) {
+   // named. T6 Critic F1: `<root>/sub/project/critical-human-proof.json` is not a
+   // gate-strength path, so reading the anchor from the push target let an agent mint
+   // its own. PG12s13 exited 0 before this line existed.
+-  const anchorDir = fallbackProjectDir();
++  const anchorDir = fallbackProjectDir(procCtx);
+   const candidate = { commit, tree: tree.stdout.trim() };
+   const waiver = criticalProofWaiverFor(anchorDir, "push");
+   // The committed global chat selector resolves before any policy/anchor
+@@ -653,9 +662,10 @@ export function attestedMainPublication(binding) {
+   return waiverBound ? { authorized: true, code: "PUSH-PROOF-WAIVED" } : { authorized: false, code: refusedCode };
+ }
+ 
+-export function fallbackProjectDir() {
+-  const candidate = process.env.CLAUDE_PROJECT_DIR || process.cwd();
++export function fallbackProjectDir(procCtx) {
++  const candidate = (procCtx?.env ?? process.env).CLAUDE_PROJECT_DIR || (procCtx?.cwd ?? process.cwd());
+   const result = spawnSync("git", ["-C", candidate, "rev-parse", "--show-toplevel"], {
++    env: procCtx?.env,
+     encoding: "utf8",
+     timeout: 5000,
+   });
+diff --git a/plugins/pipeline-core/hooks/guard-push-part-2.mjs b/plugins/pipeline-core/hooks/guard-push-part-2.mjs
+index 139995151..21c1f0df4 100644
+--- a/plugins/pipeline-core/hooks/guard-push-part-2.mjs
++++ b/plugins/pipeline-core/hooks/guard-push-part-2.mjs
+@@ -131,10 +131,10 @@ function isolatePushSegment(rawCmd) {
+  * uses for this same file elsewhere in this hook.
+  */
+ /** The pushed candidate, resolved without the module-level bindings (see the call site). */
+-function deployCandidate(pBind) {
+-  const commit = resolveSourceCommit(pBind);
++function deployCandidate(pBind, procCtx) {
++  const commit = resolveSourceCommit(pBind, procCtx);
+   if (commit === null) return null;
+-  const tree = spawnSync("git", ["-C", pBind.projectDir, "rev-parse", `${commit}^{tree}`], { encoding: "utf8", timeout: 5000 });
++  const tree = spawnSync("git", ["-C", pBind.projectDir, "rev-parse", `${commit}^{tree}`], { env: procCtx?.env, encoding: "utf8", timeout: 5000 });
+   return tree.status === 0 && /^[0-9a-f]{40,64}$/i.test(tree.stdout?.trim() ?? "")
+     ? { commit, tree: tree.stdout.trim() }
+     : null;
+@@ -189,11 +189,11 @@ function checkDeployApprovals(required, dCtx) {
+   // from the pushed repository lets that repository decide whether it needs a proof, and a
+   // nested one could simply omit `deploy` from requiredKinds. Not part of the T6 finding —
+   // found while fixing it, and fixed here rather than left as the next report's F1.
+-  const waiver = criticalProofWaiverFor(fallbackProjectDir(), "deploy");
++  const waiver = criticalProofWaiverFor(fallbackProjectDir(dCtx.procCtx), "deploy");
+   const globalChat = isTrustedGlobalChatWaiver(waiver, "deploy");
+   let proofDemanded = false;
+   if (!globalChat) {
+-    const policy = readCriticalHumanProofPolicy(fallbackProjectDir());
++    const policy = readCriticalHumanProofPolicy(fallbackProjectDir(dCtx.procCtx));
+     if (!policy.ok) {
+       return [`Deploy approval policy cannot be read (${policy.code}); a gate of unknown strength is treated as demanding proof.`];
+     }
+@@ -203,7 +203,7 @@ function checkDeployApprovals(required, dCtx) {
+   // pair: this function runs from the deploy branch, which executes BEFORE either of those
+   // bindings is initialized. Reaching for them here would be a temporal-dead-zone throw on
+   // every deploy-triggering push, i.e. a crash rather than a decision.
+-  const candidate = proofDemanded ? deployCandidate(dCtx.pBind) : null;
++  const candidate = proofDemanded ? deployCandidate(dCtx.pBind, dCtx.procCtx) : null;
+   const now = new Date().toISOString();
+ 
+   const reasons = [];
+@@ -241,7 +241,7 @@ function checkDeployApprovals(required, dCtx) {
+         now,
+       });
+     if (!attested.authorized) {
+-      const attestationDiagnostic = attestationFailureDiagnostic(attested.code, fallbackProjectDir());
++      const attestationDiagnostic = attestationFailureDiagnostic(attested.code, fallbackProjectDir(dCtx.procCtx));
+       reasons.push(
+         `Environment '${req.environment}': the deployApproval for artifact '${req.display}' is not externally attested ` +
+           `for this exact candidate (${attestationDiagnostic}). Re-record it with --proof-request/--proof-authority/--proof.`,
+@@ -408,7 +408,7 @@ export function runDeployBranch(release, mRes, rawCmdText, dCtx) {
+  * git's own DWIM resolves to an existing local tag before any branch (refs/tags/<name> BEFORE refs/heads/<name>).
+  * Shared by the release-tag ancestry check and the N27a published-tag pass so both agree on what a tag push is.
+  */
+-export function resolvePushedTagRef(binding) {
++export function resolvePushedTagRef(binding, procCtx) {
+   if (!binding.ok) return null;
+   const { dst } = parseRefspec(binding.refspec, false);
+   if (!dst) return null;
+@@ -416,7 +416,7 @@ export function resolvePushedTagRef(binding) {
+   if (dst.startsWith(HEAD_REF_PREFIX)) return null; // explicit branch destination -- never a tag (AC-4).
+   const localTag = spawnSync(
+     "git", ["-C", binding.projectDir, "show-ref", "--verify", "--quiet", `${TAG_REF_PREFIX}${dst}`],
+-    { timeout: 5000 },
++    { env: procCtx?.env, timeout: 5000 },
+   );
+   return localTag.status === 0 ? `${TAG_REF_PREFIX}${dst}` : null; // no local tag by this name -- not a tag push here.
+ }
+@@ -433,10 +433,11 @@ export function resolvePushedTagRef(binding) {
+  * this function has to special-case.
+  */
+ export function checkReleaseTagAncestry(binding, relSec, dCtx) {
++  const procCtx = dCtx?.procCtx;
+   // Bare name: git's own ref DWIM lookup for an unqualified push source checks refs/tags/<name> BEFORE
+   // refs/heads/<name> (resolveImplicitPushDestination's own docstring above records this precedence) --
+   // resolvePushedTagRef mirrors it instead of assuming branch.
+-  const tagRef = resolvePushedTagRef(binding);
++  const tagRef = resolvePushedTagRef(binding, procCtx);
+   if (tagRef === null) return;
+   if (!RELEASE_TAG_REF.test(tagRef)) return; // AC-4: a non-release tag is unaffected.
+ 
+@@ -457,7 +458,7 @@ export function checkReleaseTagAncestry(binding, relSec, dCtx) {
+   // Peels an annotated tag object down to the commit it targets (AC-4) via the exact same
+   // helper the ordinary source-commit check further below reuses, so there is only ONE
+   // peeling rule in this file rather than two that could drift apart.
+-  const tagCommit = resolveSourceCommit(binding);
++  const tagCommit = resolveSourceCommit(binding, procCtx);
+   if (!tagCommit) {
+     dCtx.emitFn(2, [
+       `BLOCKED (guard-push release-tag ancestry, plugin pipeline-core): release tag '${tagRef}' does not resolve ` +
+@@ -469,7 +470,7 @@ export function checkReleaseTagAncestry(binding, relSec, dCtx) {
+ 
+   const originMain = spawnSync(
+     "git", ["-C", binding.projectDir, "show-ref", "--verify", "--quiet", "refs/remotes/origin/main"],
+-    { timeout: 5000 },
++    { env: procCtx?.env, timeout: 5000 },
+   );
+   if (originMain.status !== 0) {
+     // AC-2 (ADR-0078 D5 correction, NVA-B-TAGFIX -- replaces the earlier fail-closed
+@@ -532,7 +533,7 @@ export function checkReleaseTagAncestry(binding, relSec, dCtx) {
+ 
+   const ancestry = spawnSync(
+     "git", ["-C", binding.projectDir, "merge-base", "--is-ancestor", tagCommit, "refs/remotes/origin/main"],
+-    { timeout: 5000 },
++    { env: procCtx?.env, timeout: 5000 },
+   );
+   if (ancestry.status === 0) return; // reachable from main -- ALLOWED, unchanged behaviour.
+ 
+@@ -569,19 +570,19 @@ const WHY_MARKER_RE = /[$`{()]/u;
+ export const commandCarriesNamedMarker = (text) =>
+   WHY_MARKER_RE.test(text) || WHY_NESTED_POSIX_SHELL_RE.test(text) || WHY_NESTED_WINDOWS_SHELL_RE.test(text);
+ 
+-export function portableCleanupBaselineFailure(binding, commit) {
++export function portableCleanupBaselineFailure(binding, commit, procCtx) {
+   const selectedState = projectStateRelPath(binding.projectDir);
+   let shown = spawnSync(
+     "git",
+     ["-C", binding.projectDir, "show", `${commit}:${selectedState}`],
+-    { encoding: "utf8", timeout: 5000 },
++    { env: procCtx?.env, encoding: "utf8", timeout: 5000 },
+   );
+   if (shown.status !== 0) {
+     const compatibilityState = selectedState === NEUTRAL_STATE ? LEGACY_STATE : NEUTRAL_STATE;
+     shown = spawnSync(
+       "git",
+       ["-C", binding.projectDir, "show", `${commit}:${compatibilityState}`],
+-      { encoding: "utf8", timeout: 5000 },
++      { env: procCtx?.env, encoding: "utf8", timeout: 5000 },
+     );
+   }
+   // Projects without portable Pipeline State retain the guard's historical
+@@ -614,8 +615,9 @@ export function portableCleanupBaselineFailure(binding, commit) {
+  * registry and only use the matching worktree when it still resolves to the
+  * exact pushed commit.  Detached/OID sources retain the bound command project.
+  */
+-export function resolveEvidenceProject(binding, commit) {
++export function resolveEvidenceProject(binding, commit, procCtx) {
+   const symbolic = spawnSync("git", ["-C", binding.projectDir, "rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", binding.source], {
++    env: procCtx?.env,
+     encoding: "utf8",
+     timeout: 5000,
+   });
+@@ -629,6 +631,7 @@ export function resolveEvidenceProject(binding, commit) {
+   }
+ 
+   const listed = spawnSync("git", ["-C", binding.projectDir, "worktree", "list", "--porcelain"], {
++    env: procCtx?.env,
+     encoding: "utf8",
+     timeout: 5000,
+   });
+@@ -661,6 +664,7 @@ export function resolveEvidenceProject(binding, commit) {
+     return { ok: false, reason: "the explicit source branch has no matching attached worktree" };
+   }
+   const head = spawnSync("git", ["-C", worktree, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"], {
++    env: procCtx?.env,
+     encoding: "utf8",
+     timeout: 5000,
+   });
+@@ -670,11 +674,11 @@ export function resolveEvidenceProject(binding, commit) {
+   return { ok: true, projectDir: worktree };
+ }
+ 
+-export function resolvedPushSourceRef(binding) {
++export function resolvedPushSourceRef(binding, procCtx) {
+   const source = spawnSync(
+     "git",
+     ["-C", binding.projectDir, "rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", binding.source],
+-    { encoding: "utf8", timeout: 5000 },
++    { env: procCtx?.env, encoding: "utf8", timeout: 5000 },
+   );
+   const ref = source.status === 0 ? source.stdout?.trim() : "";
+   return ref.startsWith("refs/heads/") ? ref : null;
+diff --git a/plugins/pipeline-core/hooks/guard-push-part-3.mjs b/plugins/pipeline-core/hooks/guard-push-part-3.mjs
+index 72dbb62a5..bb9e01342 100644
+--- a/plugins/pipeline-core/hooks/guard-push-part-3.mjs
++++ b/plugins/pipeline-core/hooks/guard-push-part-3.mjs
+@@ -47,11 +47,11 @@ function readEvidence(relPath) {
+ /** Read only the proposed push tree. A source lookup fault is never an absent package. */
+ function readPushedSource(path) {
+   const listing = spawnSync("git", ["-C", pCtx.evDir, "ls-tree", "--name-only", pCtx.srcCommit, "--", path],
+-    { encoding: "utf8", timeout: 5000 });
++    { env: pCtx.procCtx?.env, encoding: "utf8", timeout: 5000 });
+   if (listing.status !== 0) throw new Error("pushed source tree unavailable");
+   if (String(listing.stdout).trim() === "") return null;
+   const shown = spawnSync("git", ["-C", pCtx.evDir, "show", `${pCtx.srcCommit}:${path}`],
+-    { encoding: null, timeout: 5000, maxBuffer: 1048576 });
++    { env: pCtx.procCtx?.env, encoding: null, timeout: 5000, maxBuffer: 1048576 });
+   if (shown.status !== 0 || !Buffer.isBuffer(shown.stdout)) throw new Error("pushed source bytes unavailable");
+   return shown.stdout;
+ }
+@@ -144,7 +144,7 @@ function checkEvidenceFreshness(relPath) {
+   if (relPath === VERIFY_EVIDENCE_DEFAULT_PATH && data?.selection?.execution === "impacted") {
+     const base = data.selection.baseCommit;
+     const ancestry = typeof base === "string" && base !== pCtx.srcCommit
+-      ? spawnSync("git", ["-C", pCtx.evDir, "merge-base", "--is-ancestor", base, pCtx.srcCommit], { encoding: "utf8", timeout: 5000 })
++      ? spawnSync("git", ["-C", pCtx.evDir, "merge-base", "--is-ancestor", base, pCtx.srcCommit], { env: pCtx.procCtx?.env, encoding: "utf8", timeout: 5000 })
+       : null;
+     if (ancestry === null || ancestry.status !== 0) {
+       pFailures.push(`${relPath}: impacted Verify base is not a strict ancestor of the pushed source commit`);
+@@ -174,7 +174,7 @@ function validSha256(value) {
+ let cachedSourceTree;
+ function resolveSourceTree() {
+   if (cachedSourceTree === undefined) {
+-    const tree = spawnSync("git", ["-C", pCtx.evDir, "rev-parse", `${pCtx.srcCommit}^{tree}`], { encoding: "utf8", timeout: 5000 });
++    const tree = spawnSync("git", ["-C", pCtx.evDir, "rev-parse", `${pCtx.srcCommit}^{tree}`], { env: pCtx.procCtx?.env, encoding: "utf8", timeout: 5000 });
+     cachedSourceTree = tree.status === 0 ? tree.stdout.trim() : null;
+   }
+   return cachedSourceTree;
+@@ -253,7 +253,7 @@ try {
+   // name AND the exact sentinel value are set; it can only route into the SAME
+   // fail-closed/non-blocking dispatch a real fault would, never into an allow, so it
+   // cannot be used to bypass the gate even if somehow set outside a test.
+-  if (process.env.PIPELINE_GUARD_PUSH_TEST_FAULT === "PUSHBOUND-1-inject") {
++  if ((pCtx.procCtx?.env ?? process.env).PIPELINE_GUARD_PUSH_TEST_FAULT === "PUSHBOUND-1-inject") {
+     throw new Error("PUSHBOUND-1 injected test fault");
+   }
+ 
+@@ -290,7 +290,7 @@ try {
+   }
+ 
+   // Methodological Agent Guard: Block push if there are uncommitted files in specs/, docs/, or backlog/
+-  const uncommittedCheck = spawnSync("git", ["status", "--porcelain", "--", "specs", "docs", "backlog"], { encoding: "utf8", cwd: pCtx.evDir });
++  const uncommittedCheck = spawnSync("git", ["status", "--porcelain", "--", "specs", "docs", "backlog"], { env: pCtx.procCtx?.env, encoding: "utf8", cwd: pCtx.evDir });
+   if (uncommittedCheck.status === 0 && uncommittedCheck.stdout.trim().length > 0) {
+     pFailures.push(
+       "Uncommitted changes detected in specs/, docs/, or backlog/. Agents often forget to commit new files because 'git commit -a' ignores untracked files. Review your 'git status' and commit these files before pushing."
+@@ -300,7 +300,7 @@ try {
+   // (b.1) self-application-only anonymous public range and dedicated authenticated
+   // SSH-account evidence. The close ritual repeats this preflight immediately before
+   // the actual network operation, then fetches the pushed ref from a fresh repository.
+-  pFailures.push(...checkAnonymousPublicPush(pCtx.pBind, pCtx.srcCommit));
++  pFailures.push(...checkAnonymousPublicPush(pCtx.pBind, pCtx.srcCommit, pCtx.procCtx));
+ 
+   // (c) approval.
+   if (pCtx.gate.approval === "standing-approved") {
+@@ -338,7 +338,7 @@ try {
+       const approval = state?.pushApproval?.lastApproved;
+       const forCommit = approval?.forCommit;
+       // ADR-0055: read first (it was read below, unchanged) -- a waived push stays on the exact-commit rule.
+-      const pushWaiver = criticalProofWaiverFor(fallbackProjectDir(), "push");
++      const pushWaiver = criticalProofWaiverFor(fallbackProjectDir(pCtx.procCtx), "push");
+       // C70 X (T1 S2): a recorded approval that selects the accepted-candidate follow-up is decided by authorizeRecordedPush below (signature over A, then the closed predicate for the
+       // pushed commit). The selector admits nothing by itself: where that call is not reached (a waived push, a gate other than "required") the exact-commit rule stands.
+       const followUpDeferred = pCtx.gate.approval === "required" && !pushWaiver.waived && isMergedFollowUpRecord(approval);
+@@ -407,7 +407,7 @@ try {
+             if (referenceTree === null) return false; // candidate unresolvable -> cannot confirm
+             let fingerprint;
+             try {
+-              const repository = discoverRepository(fallbackProjectDir(), { timeout: 5000 });
++              const repository = discoverRepository(fallbackProjectDir(pCtx.procCtx), { timeout: 5000 });
+               fingerprint = derivePoGateRepositoryFingerprint({
+                 gitCommonDir: repository.commonDir,
+                 primaryRoot: repository.primaryRoot,
+@@ -475,7 +475,7 @@ try {
+             now: new Date().toISOString(),
+           });
+         if (!attested.authorized) {
+-          const attestationDiagnostic = `${attestationFailureDiagnostic(attested.code, fallbackProjectDir())}${followUpRefusalSuffix(attested)}`;
++          const attestationDiagnostic = `${attestationFailureDiagnostic(attested.code, fallbackProjectDir(pCtx.procCtx))}${followUpRefusalSuffix(attested)}`;
+           pFailures.push(
+             pushWaiver.code === null
+               // Operand text is deliberately NOT interpolated here. `remote` is any positional
+@@ -490,7 +490,7 @@ try {
+                 + "--proof-request <path> --proof-authority <path> --proof <path>."
+               : `Push approval critical proof is unavailable: project/critical-human-proof.json is ${pushWaiver.code}.`,
+           );
+-        } else if (externalPushLedgerGate(fallbackProjectDir()) !== "off") {
++        } else if (externalPushLedgerGate(fallbackProjectDir(pCtx.procCtx)) !== "off") {
+           // PHX-2 additive external ledger (opt-in, see design doc §2/§5). AND-ed onto the
+           // base signature attestation above -- evaluated only once `attested.authorized` is
+           // already true, since there is nothing to consume-check if the base proof did not
+@@ -508,7 +508,7 @@ try {
+           // the fix belongs in both places or in neither.
+           let repository = null;
+           try {
+-            repository = discoverRepository(fallbackProjectDir(), { timeout: 5000 });
++            repository = discoverRepository(fallbackProjectDir(pCtx.procCtx), { timeout: 5000 });
+           } catch {
+             // discoverRepository throws on >=7 paths (missing/symlinked start path, git spawn
+             // failure/non-zero exit incl. WT-GIT-SPAWN, submodule/`--separate-git-dir` common-dir
+diff --git a/plugins/pipeline-core/hooks/guard-push.mjs b/plugins/pipeline-core/hooks/guard-push.mjs
+index 1caffbddb..ac122c16f 100644
+--- a/plugins/pipeline-core/hooks/guard-push.mjs
++++ b/plugins/pipeline-core/hooks/guard-push.mjs
+@@ -35,6 +35,11 @@ if (LAUNCHED_AS_HOOK && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PR
+ // `allowExit`) lives inside the function. Every `emitFn` call of the part files sits outside a `try` whose `catch` would swallow an exit.
+ export async function evaluatePreToolUse(input, ctx) {
+ return runGuardBody(async () => {
++// C71 GP (ADR-0127 D2): the process is read only here, through the context. The direct entry below passes `process.env` and `process.cwd()`, so its behaviour is
++// unchanged; the Codex and Antigravity adapters pass the env and the project root they would have given the spawned child. `procCtx` goes to the part files, every
++// `fallbackProjectDir` call and every git child (`env: procCtx.env`).
++const procCtx = { env: ctx?.env ?? process.env, cwd: ctx?.cwd ?? process.cwd() };
++
+ // NVA-B-TAGNOTICE3: deferred release-tag-ancestry skip notice, set by
+ // `checkReleaseTagAncestry()` further below when refs/remotes/origin/main is absent
+ // locally. Declared here (call scope, next to `emit`) rather than local to that
+@@ -107,8 +112,8 @@ if (!rawCommand) exit(0);
+  * push target, which is exactly the widening this helper must not cause there.
+  */
+ function resolveShellCwd() {
+-  if (typeof declaredCwd !== "string" || declaredCwd.trim() === "") return process.cwd();
+-  return isAbsolute(declaredCwd) ? declaredCwd : resolve(process.cwd(), declaredCwd);
++  if (typeof declaredCwd !== "string" || declaredCwd.trim() === "") return procCtx.cwd;
++  return isAbsolute(declaredCwd) ? declaredCwd : resolve(procCtx.cwd, declaredCwd);
+ }
+ 
+ const cmd = commandAfterDocumentedOverridePrefix(rawCommand);
+@@ -138,7 +143,7 @@ if (!isPush) exit(0); // fast path: not a push at all
+ 
+ if (provenNonPushMarkerCandidate(cmd)) exit(0); // marker-only candidate proven to be a plain non-push read or commit
+ 
+-if (provenReadOnlySearch(cmd, process.env.CLAUDE_PROJECT_DIR || process.cwd())) exit(0); // C23: a read-only rg/grep search that only names git inside its pattern
++if (provenReadOnlySearch(cmd, procCtx.env.CLAUDE_PROJECT_DIR || procCtx.cwd)) exit(0); // C23: a read-only rg/grep search that only names git inside its pattern
+ 
+ /**
+  * `detectionTokens` below is a SEPARATE concern from push detection above:
+@@ -235,6 +240,7 @@ function parsePushBinding(rawCmd) {
+   const shellCwd = resolveShellCwd();
+   const candidateDir = gitC ? (isAbsolute(gitC) ? gitC : resolve(shellCwd, gitC)) : shellCwd;
+   const rootResult = spawnSync("git", ["-C", candidateDir, "rev-parse", "--show-toplevel"], {
++    env: procCtx.env,
+     encoding: "utf8",
+     timeout: 5000,
+   });
+@@ -278,7 +284,7 @@ function resolveImplicitPushDestination(projectDir, remote, source) {
+   if (source === "HEAD") return null;
+   const configuredPush = spawnSync(
+     "git", ["-C", projectDir, "config", "--get-all", `remote.${remote}.push`],
+-    { encoding: "utf8", timeout: 5000 },
++    { env: procCtx.env, encoding: "utf8", timeout: 5000 },
+   );
+   // git config exit codes: 0 = at least one value found (a non-default push refspec IS
+   // configured -- do not guess), 1 = the key is simply absent (the ordinary/default
+@@ -290,12 +296,12 @@ function resolveImplicitPushDestination(projectDir, remote, source) {
+   // tag, which git's own DWIM order would prefer) before guessing refs/heads/<source>.
+   const headRef = spawnSync(
+     "git", ["-C", projectDir, "show-ref", "--verify", "--quiet", `refs/heads/${source}`],
+-    { timeout: 5000 },
++    { env: procCtx.env, timeout: 5000 },
+   );
+   if (headRef.status !== 0) return null; // no local branch by this name -- cannot resolve as a branch push.
+   const tagRef = spawnSync(
+     "git", ["-C", projectDir, "show-ref", "--verify", "--quiet", `refs/tags/${source}`],
+-    { timeout: 5000 },
++    { env: procCtx.env, timeout: 5000 },
+   );
+   if (tagRef.status === 0) return null; // same-named local tag exists -- ambiguous; don't guess.
+   return `refs/heads/${source}`;
+@@ -314,6 +320,7 @@ function resolveDeclaredPushProject(rawCmd, allowWrapper = true) {
+       }
+       if (tokens[pushIndex]?.toLowerCase() === "push") {
+         const result = spawnSync("git", ["-C", candidate, "rev-parse", "--show-toplevel"], {
++          env: procCtx.env,
+           encoding: "utf8",
+           timeout: 5000,
+         });
+@@ -372,19 +379,19 @@ const mainPublicationAttempt = pushBinding.ok
+     || (pushBinding.destination === null && new Set(["main", "refs/heads/main"]).has(pushBinding.source)));
+ 
+ // Only evaluated when actually needed (attestedMainPublication does real git/fs work).
+-const mainAttestation = mainPublicationAttempt ? attestedMainPublication(pushBinding) : null;
++const mainAttestation = mainPublicationAttempt ? attestedMainPublication(pushBinding, procCtx) : null;
+ 
+ // C20E-AP (AC-108), widened by the PO tile of 2026-11-10: the ONE evidence-only follow-up commit of an approved push or release (the approval proofs and the final Verify
+ // and Security records added to the audit bundle) is not covered by the approval of the commit it follows, so for exactly that commit the boundary above is not the deciding
+ // check; `authorizeAuditProofFollowUp` admits it, on any branch, only when its diff adds nothing but that bundle's proofs/ files. It does NOT allow the push: every later check
+ // (publication mode, deploy adapters, the manifest gate) still runs, and the block after the consumer release tag decides. Any other commit meets the boundary exactly as before.
+ const auditFollowUp = pushBinding.ok && typeof pushBinding.destination === "string" && pushBinding.destination.startsWith("refs/heads/") && !(mainPublicationAttempt && mainAttestation.authorized) && isConsumerReleaseProject(pushBinding.projectDir)
+-  ? authorizeAuditProofFollowUp({ projectDir: pushBinding.projectDir, anchorDir: fallbackProjectDir(), commit: resolveSourceCommit(pushBinding), remote: pushBinding.remote, destination: pushBinding.destination })
++  ? authorizeAuditProofFollowUp({ projectDir: pushBinding.projectDir, anchorDir: fallbackProjectDir(procCtx), commit: resolveSourceCommit(pushBinding, procCtx), remote: pushBinding.remote, destination: pushBinding.destination })
+   : null;
+ 
+ // PO tile 2026-11-10: a consumer release includes its push. The release approval stands in for the push approval of exactly its own commit to origin's main; Verify, Security and every other gate below still apply.
+ const releaseIncludedPush = mainPublicationAttempt && !mainAttestation.authorized && auditFollowUp?.ok !== true && pushBinding.destination === "refs/heads/main" && isConsumerReleaseProject(pushBinding.projectDir)
+-  ? authorizeReleaseIncludedPush({ projectDir: pushBinding.projectDir, anchorDir: fallbackProjectDir(), commit: resolveSourceCommit(pushBinding), remote: pushBinding.remote, destination: pushBinding.destination })
++  ? authorizeReleaseIncludedPush({ projectDir: pushBinding.projectDir, anchorDir: fallbackProjectDir(procCtx), commit: resolveSourceCommit(pushBinding, procCtx), remote: pushBinding.remote, destination: pushBinding.destination })
+   : null;
+ 
+ if (mainPublicationAttempt && !mainAttestation.authorized && auditFollowUp?.ok !== true && releaseIncludedPush?.ok !== true) {
+@@ -392,7 +399,7 @@ if (mainPublicationAttempt && !mainAttestation.authorized && auditFollowUp?.ok !
+   // `mainAttestation.code` is always a typed identifier (PUSH-PROOF-*), never free text --
+   // it names the predicate that refused, not how to satisfy it, so it carries nothing an
+   // unauthorized caller could use to learn about the anchor or key material.
+-  const attestationDiagnostic = attestationFailureDiagnostic(mainAttestation.code, fallbackProjectDir());
++  const attestationDiagnostic = attestationFailureDiagnostic(mainAttestation.code, fallbackProjectDir(procCtx));
+   const lines = [
+     "BLOCKED (guard-push publication boundary): raw Bash/Git cannot publish refs/heads/main.",
+     "Only the plugin-owned fixed publication executor may consume exact-candidate main authority; GG-03 and Human Guard Override do not widen it.",
+@@ -427,7 +434,7 @@ if (!pushBinding.ok && !declaredProjectDir && declaresCrossRepositoryPush(cmd))
+   emit(2, ["BLOCKED (guard-push, plugin pipeline-core): push target is not unambiguous; cross-repository target cannot be resolved safely."]);
+ }
+ 
+-const projectDir = declaredProjectDir ?? fallbackProjectDir();
++const projectDir = declaredProjectDir ?? fallbackProjectDir(procCtx);
+ 
+ function enforcePublicationAuthorization(mode, rawCmd, binding) {
+   if (!mode.active) return;
+@@ -482,7 +489,7 @@ const manifestResult = loadManifest(projectDir);
+ // the main-publication-boundary check) -- `manifestResult.manifest?.release` is `undefined`
+ // when the manifest is absent or carries no release section, which the function above
+ // already treats as "no adapters declared, nothing to defer to".
+-checkReleaseTagAncestry(pushBinding, manifestResult.manifest?.release, { emitFn: emit, setAncestryNotice: (n) => { releaseTagAncestryNotice = n; } });
++checkReleaseTagAncestry(pushBinding, manifestResult.manifest?.release, { emitFn: emit, setAncestryNotice: (n) => { releaseTagAncestryNotice = n; }, procCtx });
+ 
+ if (manifestResult.status === "absent") allowExit(); // opt-in feature, nothing configured
+ 
+@@ -531,11 +538,11 @@ if (!pushBinding.ok) {
+ let invalidityNote = null;
+ 
+ if (hasRelease) {
+-  const outcome = runDeployBranch(releaseSection, manifestResult, cmd, { projDir: projectDir, pBind: pushBinding, emitFn: emit, scriptRefFn: pipelineStateScriptRef, deployDirPair: { projectDir, anchorDir: fallbackProjectDir() } });
++  const outcome = runDeployBranch(releaseSection, manifestResult, cmd, { procCtx, projDir: projectDir, pBind: pushBinding, emitFn: emit, scriptRefFn: pipelineStateScriptRef, deployDirPair: { projectDir, anchorDir: fallbackProjectDir(procCtx) } });
+   invalidityNote = outcome.invalidityNote;
+ }
+ 
+-const sourceCommit = resolveSourceCommit(pushBinding);
++const sourceCommit = resolveSourceCommit(pushBinding, procCtx);
+ 
+ if (!sourceCommit) {
+   emit(2, ["BLOCKED (guard-push, plugin pipeline-core): the explicit push source does not resolve to one commit."]);
+@@ -553,9 +560,9 @@ if (manifestResult.status !== "ok" && declaresPushDestinationPolicy) {
+ // approval bound to exactly this annotated tag and commit; any other release tag, or one with no approval, is refused with the command that
+ // records it. The Pipeline's own source checkout is not a consumer project and keeps its full gate below, unchanged.
+ if (true) {
+-  const releaseTagRef = resolvePushedTagRef(pushBinding);
++  const releaseTagRef = resolvePushedTagRef(pushBinding, procCtx);
+   if (releaseTagRef !== null && RELEASE_TAG_REF.test(releaseTagRef) && isConsumerReleaseProject(pushBinding.projectDir)) {
+-    const release = authorizeRecordedReleaseTag({ projectDir: pushBinding.projectDir, anchorDir: fallbackProjectDir(), tagRef: releaseTagRef, commit: sourceCommit });
++    const release = authorizeRecordedReleaseTag({ projectDir: pushBinding.projectDir, anchorDir: fallbackProjectDir(procCtx), tagRef: releaseTagRef, commit: sourceCommit });
+     if (release.ok) {
+       if (invalidityNote) emit(1, [invalidityNote]);
+       allowExit();
+@@ -575,10 +582,10 @@ if (true) {
+ // Its Verify evidence and push approval are bound to that earlier commit and cannot be met by a commit that adds no code, so they are the only checks it skips; what
+ // stays is every check above this block and the two that concern the pushed range itself: uncommitted evidence files and the anonymous-public identity range.
+ if (auditFollowUp?.ok === true) {
+-  const uncommitted = spawnSync("git", ["status", "--porcelain", "--", "specs", "docs", "backlog"], { encoding: "utf8", cwd: pushBinding.projectDir });
++  const uncommitted = spawnSync("git", ["status", "--porcelain", "--", "specs", "docs", "backlog"], { env: procCtx.env, encoding: "utf8", cwd: pushBinding.projectDir });
+   const problems = [
+     ...(uncommitted.status === 0 && uncommitted.stdout.trim().length > 0 ? ["Uncommitted changes detected in specs/, docs/, or backlog/; commit them before pushing."] : []),
+-    ...checkAnonymousPublicPush(pushBinding, sourceCommit),
++    ...checkAnonymousPublicPush(pushBinding, sourceCommit, procCtx),
+   ];
+   if (problems.length > 0) emit(2, ["BLOCKED (guard-push approval-proof follow-up, plugin pipeline-core): the follow-up commit is admitted without a second approval, but:", ...problems.map((problem) => `- ${problem}`)]);
+   if (invalidityNote) emit(1, [invalidityNote]);
+@@ -591,7 +598,7 @@ if (auditFollowUp?.ok === true) {
+ // remote-tracking ref of the same remote is the record of publication). Release tags and every tag on an unpublished commit
+ // keep the full gate below, unchanged; so does a tag that triggers a declared release adapter (a deployment is not nothing new).
+ if (true) {
+-  const publishedTagRef = resolvePushedTagRef(pushBinding);
++  const publishedTagRef = resolvePushedTagRef(pushBinding, procCtx);
+   const releaseTriggers = publishedTagRef !== null && hasRelease ? collectTriggerPatterns(releaseSection) : null;
+   // An unreadable trigger declaration fails TOWARD the gate (collectTriggerPatterns' own contract), never toward the pass.
+   const triggersReleaseAdapter = releaseTriggers !== null
+@@ -607,13 +614,13 @@ if (true) {
+   }
+ }
+ 
+-const portableCleanupFailure = portableCleanupBaselineFailure(pushBinding, sourceCommit);
++const portableCleanupFailure = portableCleanupBaselineFailure(pushBinding, sourceCommit, procCtx);
+ 
+ if (portableCleanupFailure) {
+   emit(2, [`BLOCKED (guard-push, plugin pipeline-core): ${portableCleanupFailure}.`]);
+ }
+ 
+-const evidenceProject = resolveEvidenceProject(pushBinding, sourceCommit);
++const evidenceProject = resolveEvidenceProject(pushBinding, sourceCommit, procCtx);
+ 
+ if (!evidenceProject.ok) {
+   emit(2, [`BLOCKED (guard-push, plugin pipeline-core): ${evidenceProject.reason}.`]);
+@@ -639,9 +646,9 @@ const evidenceProjectDir = evidenceProject.projectDir;
+  */
+ function checkpointEligibility({ binding, commit, projectDir, signatureMode = false, stateRelPath = null }) {
+   const failures = [];
+-  const head = spawnSync("git", ["-C", projectDir, "rev-parse", "--verify", "HEAD^{commit}"], { encoding: "utf8", timeout: 5000 });
++  const head = spawnSync("git", ["-C", projectDir, "rev-parse", "--verify", "HEAD^{commit}"], { env: procCtx.env, encoding: "utf8", timeout: 5000 });
+   if (head.status !== 0 || head.stdout?.trim() !== commit) failures.push("checkpoint source is not the clean checked-out candidate");
+-  const status = spawnSync("git", ["-C", projectDir, "status", "--porcelain"], { encoding: "utf8", timeout: 5000 });
++  const status = spawnSync("git", ["-C", projectDir, "status", "--porcelain"], { env: procCtx.env, encoding: "utf8", timeout: 5000 });
+   // The UNTRIMMED text: porcelain entries begin with a significant space, and a trim would
+   // turn ` M <state>` into what reads as a staged `M <state>` (checkpoint-push-approval.mjs).
+   const porcelain = status.status === 0
+@@ -651,12 +658,12 @@ function checkpointEligibility({ binding, commit, projectDir, signatureMode = fa
+   const trailers = spawnSync(
+     "git",
+     ["-C", projectDir, "show", "-s", "--format=%(trailers:key=Checkpoint-Intent,valueonly)", commit],
+-    { encoding: "utf8", timeout: 5000 },
++    { env: procCtx.env, encoding: "utf8", timeout: 5000 },
+   );
+   const values = trailers.status === 0 ? trailers.stdout.split("\n").map((value) => value.trim()).filter(Boolean) : [];
+   if (values.length !== 1 || !validCheckpointIntent(values[0])) failures.push("checkpoint candidate needs exactly one bounded Checkpoint-Intent commit trailer");
+   if (failures.length > 0) return { ok: false, failures };
+-  const tree = spawnSync("git", ["-C", projectDir, "rev-parse", `${commit}^{tree}`], { encoding: "utf8", timeout: 5000 });
++  const tree = spawnSync("git", ["-C", projectDir, "rev-parse", `${commit}^{tree}`], { env: procCtx.env, encoding: "utf8", timeout: 5000 });
+   if (tree.status !== 0 || !/^[0-9a-f]{40,64}$/i.test(tree.stdout?.trim() ?? "")) return { ok: false, failures: ["checkpoint candidate tree cannot be resolved"] };
+   const currency = inspectArchitecturePushCurrency({ projectDir, commit, checkpoint: true });
+   if (!currency.ok) return { ok: false, failures: [`architecture map currency cannot be checked: ${currency.reason}`] };
+@@ -675,7 +682,7 @@ function checkpointEligibility({ binding, commit, projectDir, signatureMode = fa
+ const pushDestination = classifyPushDestination({
+   manifestStatus: manifestResult.status,
+   policy: manifest?.pushDestinationPolicy,
+-  binding: { ...pushBinding, sourceRef: resolvedPushSourceRef(pushBinding) },
++  binding: { ...pushBinding, sourceRef: resolvedPushSourceRef(pushBinding, procCtx) },
+ });
+ 
+ if (!pushGate || pushGate.mode === "off") {
+@@ -703,7 +710,7 @@ if (pushDestination.lane === CHECKPOINT_LANE) {
+   // here because an uncaught throw exits 1, which this hook's harness treats as ALLOW.
+   let checkpointWaiver = null;
+   try {
+-    checkpointWaiver = criticalProofWaiverFor(fallbackProjectDir(), "push");
++    checkpointWaiver = criticalProofWaiverFor(fallbackProjectDir(procCtx), "push");
+   } catch {
+     checkpointWaiver = null;
+   }
+@@ -758,7 +765,7 @@ if (pushDestination.lane === CHECKPOINT_LANE) {
+         ? { ok: false, code: "PUSH-PROOF-CANDIDATE-UNRESOLVED", reason: "the pushed candidate's tree cannot be resolved" }
+         : checkCheckpointPushApproval({
+           projectDir,
+-          anchorDir: fallbackProjectDir(), // governed session root -- see attestedMainPublication
++          anchorDir: fallbackProjectDir(procCtx), // governed session root -- see attestedMainPublication
+           state: checkpointState,
+           candidate: { commit: sourceCommit, tree: checkpointTree },
+           remote: pushBinding.remote,
+@@ -807,7 +814,7 @@ if (!architectureCurrency.ok || architectureCurrency.stale) {
+   ]);
+ }
+ 
+-const { failures, securityFailures, securityGate } = evaluateProtectedPushGate({ evDir: evidenceProjectDir, evDirPair: { projectDir: evidenceProjectDir }, authDirPair: { projectDir, anchorDir: fallbackProjectDir() }, srcCommit: sourceCommit, pBind: pushBinding, projDir: projectDir, loadedManifest: manifest, gate: pushGate, relIncluded: releaseIncludedPush, emitFn: emit, scriptRefFn: pipelineStateScriptRef });
++const { failures, securityFailures, securityGate } = evaluateProtectedPushGate({ procCtx, evDir: evidenceProjectDir, evDirPair: { projectDir: evidenceProjectDir }, authDirPair: { projectDir, anchorDir: fallbackProjectDir(procCtx) }, srcCommit: sourceCommit, pBind: pushBinding, projDir: projectDir, loadedManifest: manifest, gate: pushGate, relIncluded: releaseIncludedPush, emitFn: emit, scriptRefFn: pipelineStateScriptRef });
+ 
+ const allFailures = [...failures, ...securityFailures];
+ 
+@@ -816,10 +823,10 @@ if (allFailures.length === 0) {
+   // emit(1, ...) still ALLOWS the push (hooks.json's own exit-code contract: 1 = allow +
+   // config warning, shown to the user); the process.exit(0) below is reached only when there
+   // is nothing to advise.
+-  const scratchAdvisory = buildScratchOrphanAdvisory(fallbackProjectDir());
++  const scratchAdvisory = buildScratchOrphanAdvisory(fallbackProjectDir(procCtx));
+   let custodyReport;
+   try {
+-    custodyReport = reportScratchCustody({ root: fallbackProjectDir(), pushCommit: sourceCommit });
++    custodyReport = reportScratchCustody({ root: fallbackProjectDir(procCtx), pushCommit: sourceCommit });
+   } catch {
+     custodyReport = { schema: "pipeline.scratch-custody-report.v1", mode: "report-only", warnings: [{ code: "observer-unavailable" }], views: [] };
+   }
+diff --git a/plugins/pipeline-core/lib/adapter-guard-evaluate.mjs b/plugins/pipeline-core/lib/adapter-guard-evaluate.mjs
+index af1e843d9..e481d46af 100644
+--- a/plugins/pipeline-core/lib/adapter-guard-evaluate.mjs
++++ b/plugins/pipeline-core/lib/adapter-guard-evaluate.mjs
+@@ -18,8 +18,8 @@
+  * `projectDir`; process.env and process.cwd() are never mutated. A guard that merely exports `evaluatePreToolUse` is NOT switched on
+  * automatically: the body must read the process only through its context. C71 R4 moved guard-git, guard-gate-strength,
+  * guard-worktree-isolation and guard-dispatch there (the spawned twin got PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE and the project root from the
+- * adapter; in-process they come from `ctx.env` and `ctx.cwd`). guard-push is still spawned: `fallbackProjectDir()` of hooks/guard-push-part-1.mjs reads
+- * process.env and process.cwd() and is called from the three part files, so switching it would change a verdict (see the C71-R4 notes). Adding
++ * adapter; in-process they come from `ctx.env` and `ctx.cwd`). C71 GP did the same for guard-push: `fallbackProjectDir(procCtx)` of
++ * hooks/guard-push-part-1.mjs and every git or ssh child of the four push files take their env and root from the context. Adding
+  * one is one entry in IN_PROCESS plus its equality cases. An entry whose file does not export the evaluator (checked on the source text:
+  * importing a legacy script runs its body) is spawned.
+  */
+@@ -69,6 +69,7 @@ export const IN_PROCESS = Object.freeze({
+   "guard-gate-strength.mjs": exportsEvaluatorOwnScope,
+   "guard-worktree-isolation.mjs": exportsEvaluator,
+   "guard-dispatch.mjs": exportsEvaluator, // keeps its stand-down for an unenrolled repository to the caller, which is `evaluatorGuard` here
++  "guard-push.mjs": exportsEvaluator, // its direct entry stands down first (exit 0 before reading stdin); env, root and every git child come from ctx (C71 GP)
+   "guard-handover-size.mjs": { // the evaluator observes the scope itself; its direct entry reads `raw || "{}"`
+     call: (mod, { raw, projectRoot }) => {
+       const parsed = parseStrict(raw || "{}");
+diff --git a/plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs b/plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs
+index cca4839ca..ad24ca9dd 100644
+--- a/plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs
++++ b/plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs
+@@ -14,9 +14,9 @@
+ import assert from "node:assert/strict";
+ import { createHash } from "node:crypto";
+ import { execFileSync, spawnSync } from "node:child_process";
+-import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
++import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+-import { dirname, join } from "node:path";
++import { delimiter, dirname, join } from "node:path";
+ import { after, test } from "node:test";
+ import { fileURLToPath, pathToFileURL } from "node:url";
+ 
+@@ -73,6 +73,12 @@ function spawnRoute(guardFile, raw, root, env, args = []) {
+ const edit = (file) => JSON.stringify({ tool_name: "Edit", tool_input: { file_path: file, old_string: "a", new_string: "b" } });
+ const write = (file, content) => JSON.stringify({ tool_name: "Write", tool_input: { file_path: file, content } });
+ const bash = (command) => JSON.stringify({ tool_name: "Bash", tool_input: { command } });
++const GP_PUSH = "git push origin HEAD:refs/heads/feature-test";
++/** A blocking push gate that asks for an approval (the push-gate manifest of hooks/guard-push.test.mjs). */
++function writePushGate(root) {
++  mkdirSync(join(root, ".claude"), { recursive: true });
++  writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  push:\n    mode: blocking\n    type: human\n    approval: required\n");
++}
+ 
+ /** A directory no governance decision has enrolled (guard-git still blocks the dangerous union there; guard-gate-strength still protects the live plugin root). */
+ function plainProject() {
+@@ -153,6 +159,12 @@ const CASES = {
+     ["admitted (a tool it has no opinion on)", () => JSON.stringify({ tool_name: "Read", tool_input: { file_path: "README.md" } }), 0, "git"],
+     ["unreadable", () => "not json", 0],
+   ],
++  // C71 GP: guard-push reads the process only through its context. Its stand-down for an unenrolled repository is the caller's (`evaluatorGuard`), as for the direct entry.
++  "guard-push.mjs": [
++    ["GP-ADMITTED admitted (not a push)", () => bash("git status"), 0, "git"],
++    ["GP-REFUSED refusing (a push in a gated project without an approval)", (root) => { writePushGate(root); return bash(GP_PUSH); }, 2, "git"],
++    ["GP-UNENROLLED stands down in an unenrolled project (the same gated push)", (root) => { writePushGate(root); return bash(GP_PUSH); }, 0, "plain"],
++  ],
+ };
+ 
+ test("the shared helper exists and exports runAdapterGuard", () => {
+@@ -436,3 +448,92 @@ function copyTree(from, to) {
+   copyFileSync(from, to);
+   chmodSync(to, info.mode & 0o7777);
+ }
++
++// ---------------------------------------------------------------- C71 GP: guard-push reads the process only through its context
++
++const SSH_OVERRIDE_LINE = "anonymous-public transport must not override the calibrated SSH host-alias path";
++const SSH_ACCOUNT_LINE = "anonymous-public SSH account evidence does not name the calibrated dedicated account";
++const GP_BRANCH = "feat/gp-fixture";
++
++/**
++ * An enrolled git project with the anonymous-public calibration of hooks/guard-push.test.mjs and a blocking push gate, plus a fake `ssh` in a directory that is NOT
++ * on the test process's PATH: only an env that carries it (`ctx.env`, the spawned guard's env) lets the account probe find it.
++ */
++function anonymousGatedProject() {
++  const root = gitProject();
++  writePushGate(root);
++  writeFileSync(join(root, ".claude", "pipeline.json"), JSON.stringify({
++    publicPushIdentity: {
++      schema: "pipeline.public-push-identity.v1", mode: "required", repositoryOwner: "agent-pipe-shared", repositoryName: "agent-pipeline", remoteName: "origin",
++      approvedFeatureBranch: GP_BRANCH, sshHostAlias: "github-share", sshAccount: "agent-pipe-shared", authorName: "The Agent-Pipeline Contributors", authorEmail: "pipeline-fixture@example.invalid",
++    },
++  }));
++  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
++  git("config", "--local", "remote.origin.url", "git@github-share:agent-pipe-shared/agent-pipeline.git");
++  git("update-ref", `refs/remotes/origin/${GP_BRANCH}`, git("rev-parse", "HEAD").trim());
++  const bin = join(root, "fake-ssh-bin");
++  mkdirSync(bin, { recursive: true });
++  writeFileSync(join(bin, "ssh"), "#!/bin/sh\necho \"Hi agent-pipe-shared! You've successfully authenticated, but GitHub does not provide shell access.\"\nexit 1\n");
++  chmodSync(join(bin, "ssh"), 0o755);
++  return { root, command: `git push origin HEAD:refs/heads/${GP_BRANCH}`, pathWithFakeSsh: `${bin}${delimiter}${process.env.PATH}` };
++}
++const gpEnv = (adapterName, fixture, extra = {}) => ({ ...ADAPTERS[adapterName](fixture.root), PATH: fixture.pathWithFakeSsh, ...extra });
++const GUARD_PUSH_URL = pathToFileURL(join(HOOKS_DIR, "guard-push.mjs")).href;
++
++test("GP-SSH-ENV guard-push reads GIT_SSH_COMMAND from ctx.env only, never from process.env", async () => {
++  assert.equal(process.env.GIT_SSH, undefined, "the test process itself carries no GIT_SSH");
++  assert.equal(process.env.GIT_SSH_COMMAND, undefined, "the test process itself carries no GIT_SSH_COMMAND");
++  const before = JSON.stringify(Object.entries(process.env).sort());
++  const mod = await import(GUARD_PUSH_URL);
++  const fixture = anonymousGatedProject();
++  const input = { tool_name: "Bash", tool_input: { command: fixture.command } };
++  const raw = JSON.stringify(input);
++  const withOverride = await mod.evaluatePreToolUse(input, { raw, env: gpEnv("codex", fixture, { GIT_SSH_COMMAND: "ssh -i wrong-key" }), cwd: fixture.root });
++  assert.equal(withOverride.exitCode, 2, withOverride.stderr);
++  assert.ok(withOverride.stderr.includes(SSH_OVERRIDE_LINE), `ctx.env's GIT_SSH_COMMAND must be seen: ${withOverride.stderr}`);
++  const without = await mod.evaluatePreToolUse(input, { raw, env: gpEnv("codex", fixture), cwd: fixture.root });
++  assert.equal(without.stderr.includes(SSH_OVERRIDE_LINE), false, `non-vacuity: without the variable in ctx.env the finding is absent: ${without.stderr}`);
++  assert.equal(JSON.stringify(Object.entries(process.env).sort()), before, "process.env must be unchanged");
++});
++
++test("GP-CHILD-ENV the children guard-push starts get ctx.env: a fake ssh that is only on ctx.env's PATH answers the account probe", async () => {
++  assert.equal(process.env.PATH.includes("fake-ssh-bin"), false, "the test process PATH carries no fake ssh");
++  const mod = await import(GUARD_PUSH_URL);
++  const fixture = anonymousGatedProject();
++  const input = { tool_name: "Bash", tool_input: { command: fixture.command } };
++  const answered = await mod.evaluatePreToolUse(input, { raw: JSON.stringify(input), env: gpEnv("codex", fixture), cwd: fixture.root });
++  assert.equal(answered.stderr.includes(SSH_ACCOUNT_LINE), false, `the fake ssh of ctx.env's PATH must answer the probe: ${answered.stderr}`);
++  const unanswered = await mod.evaluatePreToolUse(input, { raw: JSON.stringify(input), env: { ...gpEnv("codex", fixture), PATH: process.env.PATH }, cwd: fixture.root });
++  assert.equal(unanswered.stderr.includes(SSH_ACCOUNT_LINE), true, `non-vacuity: without the fake ssh on PATH the probe fails: ${unanswered.stderr}`);
++});
++
++for (const adapterName of Object.keys(ADAPTERS)) {
++  test(`${adapterName}: GP-SSH-ENV the in-process guard-push refuses a GIT_SSH_COMMAND set only in the adapter's env exactly like its spawned twin`, async () => {
++    const fixture = anonymousGatedProject();
++    const env = gpEnv(adapterName, fixture, { GIT_SSH_COMMAND: "ssh -i wrong-key" });
++    const raw = bash(fixture.command);
++    const spawned = spawnRoute("guard-push.mjs", raw, fixture.root, env);
++    assert.equal(spawned.status, 2, `non-vacuity: the spawned guard refuses: ${spawned.stderr}`);
++    assert.ok(spawned.stderr.includes(SSH_OVERRIDE_LINE), spawned.stderr);
++    const before = JSON.stringify(Object.entries(process.env).sort());
++    const inProcess = await runAdapterGuard({ guardFile: "guard-push.mjs", raw, projectRoot: fixture.root, env, timeoutMs: 60_000, spawnGuard: noSpawn });
++    sameAnswer("guard-push GIT_SSH_COMMAND", inProcess, spawned, fixture.root);
++    assert.equal(JSON.stringify(Object.entries(process.env).sort()), before, "process.env must be unchanged");
++  });
++}
++
++test("GP-SPAWN-ENV every git or ssh child guard-push starts is given an env (source pin of the four push files)", () => {
++  for (const file of ["guard-push.mjs", "guard-push-part-1.mjs", "guard-push-part-2.mjs", "guard-push-part-3.mjs"]) {
++    const text = readFileSync(join(HOOKS_DIR, file), "utf8");
++    let count = 0;
++    for (let at = text.indexOf("spawnSync("); at !== -1; at = text.indexOf("spawnSync(", at + 1)) {
++      let depth = 0;
++      let end = at + "spawnSync".length;
++      do { if (text[end] === "(") depth += 1; else if (text[end] === ")") depth -= 1; end += 1; } while (depth > 0 && end < text.length);
++      assert.equal(depth, 0, `${file}: an unbalanced spawnSync call at offset ${at}`);
++      assert.match(text.slice(at, end), /\benv\s*:/u, `${file}: the spawnSync call at line ${text.slice(0, at).split("\n").length} passes no env`);
++      count += 1;
++    }
++    assert.ok(count > 0, `${file}: the pin found no spawnSync call to check`);
++  }
++});
