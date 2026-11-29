@@ -14,6 +14,7 @@ import { criticDisposition } from "../lib/critic-skip-decision.mjs";
 import { SAFE_ID, admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
 import { SPLIT_MAX_ENTRIES, buildCriticSplit, criticReviewPaths, criticSizing } from "../lib/critic-split.mjs";
 import { loadProjectRoutingRegistry } from "../lib/runner-profiles-v3.mjs";
+import { criticRouteRefusal, readSignedSpecZones, zonesTouched } from "../lib/critic-zone.mjs";
 import { CriticGuardrailDerivationError, deriveRequiredCriticGuardrails } from "../lib/critic-required-guardrails.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { CALIBRATION_PATHS, resolveAuthorityArtifactPath } from "../lib/project-authority-read.mjs";
@@ -657,29 +658,42 @@ function featureRigor(root, candidateCommit, specPath) {
   try { const value = JSON.parse(candidateText(root, candidateCommit, `specs/${id}/lifecycle.json`))?.feature?.rigor; return Number.isInteger(value) && value >= 0 ? value : null; } catch { return null; }
 }
 
-/** MP-07 prompt lines for a Critic route that resolves to an Opus model; null for any other route. T1 and T2 select the high-risk Critic duty (as admit does). */
-function opusCriticPromptLines({ root, result, env, registry, trigger }) {
-  // Antigravity greenfield 2026-11-10: an Antigravity session got the Claude Opus lines (its own Critic route is a Gemini one), pasted them and
-  // was refused twice. The cell is read for the runner the session really is; an unknown session keeps the Claude cell as before.
+/** The Critic route cell of the PROJECT (its pipeline.user.yaml, C23), not the shipped registry; null when unreadable. No fallback is announced: this CLI's stderr protocol is closed. */
+function criticRouteCell(root, env, registry, duty) {
+  // Antigravity greenfield 2026-11-10: an Antigravity session got the Claude Opus lines (its own Critic route is a Gemini one). The cell is read for the runner the session really is.
   const detected = criticRunnerFromEnv(env);
   const runner = detected === "codex" || detected === "antigravity" ? detected : "claude";
-  const duty = trigger === "T1" || trigger === "T2" ? "critic_high_risk" : "critic_normal";
-  let cell;
-  // C23: the Critic route of the PROJECT (its pipeline.user.yaml), not the shipped registry. This CLI's stderr protocol is closed
-  // (a complete packet-ready result prints nothing there), so a fallback to the registry is not announced here; the line below only
-  // quotes the route it found.
-  try { cell = (registry ?? loadProjectRoutingRegistry(root, { warn: () => {} })).duties?.[duty]?.[runner]; } catch { return null; }
-  if (!isObject(cell) || cell.state === "unavailable" || !isObject(cell.selector) || typeof cell.selector.value !== "string" || !/opus/iu.test(cell.selector.value)) return null;
-  const base = result.base.commit ?? result.base.tree, head = result.candidate.commit;
+  try { return (registry ?? loadProjectRoutingRegistry(root, { warn: () => {} })).duties?.[duty]?.[runner] ?? null; } catch { return null; }
+}
+
+/**
+ * C71 F (ADR-0024 addendum 2026-11-29): the high-risk Critic duty is selected ONLY by a zone of the SIGNED Spec (`## Critical zones`, bytes bound by the plan approval and
+ * read from the candidate commit) that the reviewed range touches; the trigger never selects it. Any fault is "no zone".
+ */
+function criticZoneSelection(root, result, specPath) {
+  let state = null;
+  try { state = JSON.parse(readFileSync(resolve(root, resolveAuthorityArtifactPath("state", { rootDir: root }).relPath), "utf8")); } catch { state = null; }
+  const head = result.candidate.commit, base = result.base.commit ?? result.base.tree;
+  const signed = readSignedSpecZones({ state, readBlob: (path) => candidateBytes(root, head, path), fallbackSpecPath: specPath });
   const names = gitOrNull(root, ["diff", "--name-only", base, head]);
-  const files = names === null ? [] : names.split("\n").filter((line) => line !== "");
-  const modules = new Set(files.map((file) => file.split("/")[0]));
-  const counts = names === null ? "" : ` (${files.length} changed file${files.length === 1 ? "" : "s"} in ${modules.size} top-level path${modules.size === 1 ? "" : "s"})`;
+  const files = names === null ? null : names.split("\n").filter((line) => line !== "");
+  const touched = zonesTouched(signed.zones, files ?? []);
+  return { signed, files, touched, highRisk: touched.length > 0 };
+}
+
+/** MP-07 prompt lines of the high-risk Critic route when this review is selected for it and the route resolves to an Opus model; null otherwise. */
+function opusCriticPromptLines({ root, result, env, registry, selection }) {
+  const cell = selection.highRisk ? criticRouteCell(root, env, registry, "critic_high_risk") : null;
+  if (!isObject(cell) || cell.state === "unavailable" || !isObject(cell.selector) || typeof cell.selector.value !== "string" || !/opus/iu.test(cell.selector.value)) return null;
+  const base = result.base.commit ?? result.base.tree, head = result.candidate.commit, { files } = selection;
+  const modules = new Set((files ?? []).map((file) => file.split("/")[0]));
+  const counts = files === null ? "" : ` (${files.length} changed file${files.length === 1 ? "" : "s"} in ${modules.size} top-level path${modules.size === 1 ? "" : "s"})`;
   return [
     `Batch scope (MP-07): the reviewed range ${base.slice(0, 12)}..${head.slice(0, 12)}${counts}, one batch.`,
     // CGR-20: the cell is what the route REQUESTS. Nothing at this point observes the effort that is applied, and the project calibration is
     // a different value that this line neither reads nor overwrites, so the line says "requests" and states the missing observation.
-    `Rationale (MP-07): the registered Critic route duty.${duty} requests ${cell.selector.value} at effort ${cell.effort}; it is used for critical architecture or security checks of this one batch only. The applied effort is not observed by this packet: report the requested effort as requested, and name an applied effort only where a dispatch receipt shows it.`,
+    // C71 F: the rationale names the declared zone (its glob only: the free-text reason of the Spec could trip the Antigravity contamination rule).
+    `Rationale (MP-07): the registered Critic route duty.critic_high_risk requests ${cell.selector.value} at effort ${cell.effort}; it is used for critical architecture or security checks of this one batch only, because the signed Spec ${selection.signed.specPath} declares the critical zone ${selection.touched.map((zone) => zone.glob).join(", ")} (Critical zones) and this batch touches it. The applied effort is not observed by this packet: report the requested effort as requested, and name an applied effort only where a dispatch receipt shows it.`,
   ];
 }
 
@@ -737,7 +751,12 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
     verdictPath: fillPlaceholder("verdictPath", "repository-relative path of the JSON verdict the fresh Critic returns"),
     event: fillPlaceholder("event", "null, or an object with eventOutPath and featureId"),
   };
-  const promptLines = opusCriticPromptLines({ root, result, env: deps.env ?? process.env, registry: deps.registry, trigger });
+  const selection = criticZoneSelection(root, result, reviewer.specPath);
+  // C71 F: a requested Opus Critic needs a signed, touched zone, and the normal Critic never runs above its route cell (typed refusals naming the Spec section).
+  const refusal = criticRouteRefusal({ highRisk: selection.highRisk, signed: selection.signed, model: input.criticModel, effort: input.criticEffort,
+    normalEffort: criticRouteCell(root, deps.env ?? process.env, deps.registry, "critic_normal")?.effort });
+  if (refusal !== null) fail(refusal.code, refusal.reason, { reason: refusal.reason, criticZones: { status: selection.signed.status, specPath: selection.signed.specPath } });
+  const promptLines = opusCriticPromptLines({ root, result, env: deps.env ?? process.env, registry: deps.registry, selection });
   // C22 (CGF-03, CGF-20) + C41 (WSL): what the planned route will really deliver and whether the close will need its own acknowledgement, stated now (printed only, like the fields above).
   const routeAssurance = describeCriticRouteAssurance({ runner: criticRunnerFromEnv(deps.env ?? process.env), trigger, rigor: featureRigor(root, result.candidate.commit, reviewer.specPath), packetId: request.packetId, launchRoute: deps.criticLaunchRoute ?? null, wsl: isWslEnv(deps.env ?? process.env, deps.platform ?? process.platform) });
   // G20-72: a range above the one named bound is split per module; `admit` rebuilds the identical object and binds its digest.
@@ -770,6 +789,7 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
   ].join(" ");
   return { ...result, admitRequest: request, admitCommand: ["node", ADMIT_SCRIPT, "admit", "--root", input.root, "--request", ADMIT_REQUEST_FILE], nextStep,
     ...(taskIdResolution === null ? {} : { taskIdResolution }), ...(promptLines === null ? {} : { criticDispatchPromptLines: promptLines }), ...(split === null ? {} : { split }),
+    ...(!selection.highRisk ? {} : { criticHighRisk: { specPath: selection.signed.specPath, specSha256: selection.signed.specSha256, zones: selection.touched } }),
     criticSizing: { parts: sizingParts }, ...(reviewPaths === null ? {} : { criticReviewPaths: reviewPaths }),
     routeAssurance };
 }
@@ -828,8 +848,10 @@ export function parseCriticDispatchPreflightArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
     const value = argv[index + 1];
-    if (["--root", "--base", "--candidate", "--spec", "--guardrail", "--evidence", "--prior-critic", "--sweep-evidence", "--registration-commit", "--accepted-contract", "--criterion-locator", "--delta-request", "--correction-input-bindings", "--task-id", "--successor-of"].includes(flag) && value === undefined) fail("CDP-ARGUMENT", `${flag} requires a value.`);
+    if (["--root", "--base", "--candidate", "--spec", "--guardrail", "--evidence", "--prior-critic", "--sweep-evidence", "--registration-commit", "--accepted-contract", "--criterion-locator", "--delta-request", "--correction-input-bindings", "--task-id", "--successor-of", "--critic-model", "--critic-effort"].includes(flag) && value === undefined) fail("CDP-ARGUMENT", `${flag} requires a value.`);
     if (flag === "--correction-input-bindings") values.correctionInputBindings = value;
+    else if (flag === "--critic-model") values.criticModel = value;
+    else if (flag === "--critic-effort") values.criticEffort = value;
     else if (flag === "--task-id") {
       if (Object.hasOwn(values, "taskId")) fail("CDP-ARGUMENT", "Duplicate --task-id.");
       if (!isSafeTaskId(value)) fail("CDP-ARGUMENT", "--task-id is not a safe task id.");
@@ -849,7 +871,7 @@ export function parseCriticDispatchPreflightArgs(argv) {
       if (flag === "--successor-of" && !PACKAGE_FEATURE_ID.test(value)) fail("CDP-ARGUMENT", "--successor-of takes the feature id of the discarded predecessor.");
       selectors[flag] = value;
     }
-    else fail("CDP-ARGUMENT", `Unknown argument: ${flag}; the preflight takes --root, --base, --candidate, --spec, --guardrail, --evidence, --prior-critic, --sweep-evidence, --task-id, --registration-commit, --accepted-contract, --criterion-locator, --delta-request, --successor-of and --correction-input-bindings, each with a value${flag === "--range" ? "; there is no --range: pass the exact range as --base <base commit> --candidate <candidate commit>" : ""}.`);
+    else fail("CDP-ARGUMENT", `Unknown argument: ${flag}; the preflight takes --root, --base, --candidate, --spec, --guardrail, --evidence, --prior-critic, --sweep-evidence, --task-id, --registration-commit, --accepted-contract, --criterion-locator, --delta-request, --successor-of, --correction-input-bindings, --critic-model and --critic-effort, each with a value${flag === "--range" ? "; there is no --range: pass the exact range as --base <base commit> --candidate <candidate commit>" : ""}.`);
     index += 1;
   }
   // D223 (slice 3): no --registration-commit given. The registration commit is the ONE commit after the candidate (an evidence-only chain, as
@@ -898,7 +920,7 @@ export function parseCriticDispatchPreflightArgs(argv) {
   return values;
 }
 
-const CRITIC_PREFLIGHT_HELP = `Usage: critic-dispatch-preflight.mjs --root <dir> --spec <path> --base <ref> --candidate <full-oid> [--guardrail <path>]... [--evidence <path>]... [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--registration-commit <full-oid>] [--successor-of <feature-id>]
+const CRITIC_PREFLIGHT_HELP = `Usage: critic-dispatch-preflight.mjs --root <dir> --spec <path> --base <ref> --candidate <full-oid> [--guardrail <path>]... [--evidence <path>]... [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--registration-commit <full-oid>] [--successor-of <feature-id>] [--critic-model <model> --critic-effort <effort>]
        critic-dispatch-preflight.mjs --root <dir> --sweep-evidence <task-id>
        critic-dispatch-preflight.mjs --help | -h
 

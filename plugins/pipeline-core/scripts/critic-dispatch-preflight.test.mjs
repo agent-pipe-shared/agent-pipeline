@@ -46,7 +46,15 @@ function commit(root, message) {
   git(root, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", message]);
   return git(root, ["rev-parse", "HEAD"]);
 }
-function fixture() {
+// C71 F: `zone` makes the candidate's Spec declare a critical zone (`specs/**`, which the candidate diff touches) and binds exactly those bytes in the
+// project state as the signed Spec, the only way a review is selected for the high-risk Critic. Without it no zone is declared.
+const ZONE_SPEC_TEXT = "# Spec\n\n## Critical zones\n\n- `specs/**` — fixture zone: the signed Spec itself is the critical surface\n";
+/** The project state of an approved plan (schema v9) whose design-approval binding names `specPath` with the digest of `text`: the signed Spec. */
+function writeSignedSpecState(root, specPath, text) {
+  const state = { planApproved: true, planApproval: { schema: "pipeline.plan-approval.v9", designApprovalBinding: { sources: { spec: { path: specPath, sha256: sha256(Buffer.from(text, "utf8")) } } } } };
+  writeFileSync(join(root, ".claude", "pipeline-state.json"), `${JSON.stringify(state)}\n`);
+}
+function fixture(zone = false) {
   const root = mkdtempSync(join(tmpdir(), "critic-dispatch-preflight-"));
   mkdirSync(join(root, ".claude"), { recursive: true });
   mkdirSync(join(root, "governance", "guidelines"), { recursive: true });
@@ -59,9 +67,10 @@ function fixture() {
   writeFileSync(join(root, "governance", "policies", "checklist.md"), "- verify\n");
   writeFileSync(join(root, "specs", "spec.md"), "# Spec\n");
   const base = commit(root, "base");
-  writeFileSync(join(root, "specs", "spec.md"), "# Spec\n\nchanged\n");
+  writeFileSync(join(root, "specs", "spec.md"), zone ? ZONE_SPEC_TEXT : "# Spec\n\nchanged\n");
   const candidate = commit(root, "candidate");
   const tree = git(root, ["rev-parse", "HEAD^{tree}"]);
+  if (zone) writeSignedSpecState(root, "specs/spec.md", ZONE_SPEC_TEXT);
   writeFileSync(join(root, "evidence", "verify.json"), `${JSON.stringify(verifyValue(candidate, tree))}\n`);
   writeFileSync(join(root, "evidence", "verify-root.json"), `${JSON.stringify(verifyValue(candidate, tree))}\n`);
   writeFileSync(join(root, "evidence", "verify-canonical.json"), `${JSON.stringify({ ...verifyValue(candidate, tree), candidate: { start: { status: "clean" }, finish: { status: "clean" }, binding: "exact" } })}\n`);
@@ -2583,7 +2592,7 @@ test("AGY report: an Antigravity session is sent to the absolute-path envelope, 
 // Rule, because the rationale line said "security review". Every generated prompt line must pass that same rule (imported from the guard,
 // not copied), and an Antigravity session gets the Opus lines only when its own route cell is Opus.
 test("AGY report: an Antigravity session gets no Claude Opus lines, and every generated Critic prompt line passes the Contamination Rule", () => {
-  const fx = fixture();
+  const fx = fixture(true); // C71 F: the high-risk Critic (Opus) is selected by a signed zone the diff touches
   try {
     const agy = { env: { ANTIGRAVITY_AGENT: "antigravity" } };
     const printed = g2069Printed(fx, {}, agy);
@@ -2601,7 +2610,7 @@ test("AGY report: an Antigravity session gets no Claude Opus lines, and every ge
 });
 
 test("G20-71 an Opus Critic route carries the MP-07 prompt lines the dispatch policy admits unchanged; a non-Opus route carries none", () => {
-  const fx = fixture();
+  const fx = fixture(true); // C71 F: the high-risk Critic (Opus) is selected by a signed zone the diff touches
   try {
     const claude = { env: { CLAUDE_CODE_SESSION_ID: "session-g2071" } };
     const printed = g2069Printed(fx, {}, claude);
@@ -2627,7 +2636,7 @@ test("G20-71 an Opus Critic route carries the MP-07 prompt lines the dispatch po
 // The printed rationale states the effort the route REQUESTS (the registry cell, per duty) and, separately, that the applied effort is
 // not observed here; it never presents the requested value as an observed fact and never reads the project calibration.
 test("CGR-20 the Opus Critic rationale names the requested effort and says the applied effort is not observed", () => {
-  const fx = fixture();
+  const fx = fixture(true); // C71 F: the high-risk Critic (Opus) is selected by a signed zone the diff touches
   try {
     const claude = { env: { CLAUDE_CODE_SESSION_ID: "session-cgr20" } };
     // No matched record row: the strictest default, the high-risk Critic duty. The effort printed is the registry cell, whatever it is.
@@ -2670,7 +2679,7 @@ test("C22 CGF-03/CGF-20 the printed result states the route assurance and the cl
 });
 
 test("G20-69 the request trigger is the applied Critic row of the matched dispatch record where admit has that trigger, else the strictest default", () => {
-  const fx = fixture();
+  const fx = fixture(true); // C71 F: the high-risk Critic (Opus) is selected by a signed zone the diff touches
   try {
     const rows = { "G2069-R2": ["T2", { rigorLevel: 2, riskClass: "high", riskFlag: true, diff: { mechanical: false, architecture: false, guardrails: false, security: false } }],
       "G2069-R3": ["T3", { rigorLevel: 2, riskClass: "medium", riskFlag: false, diff: { mechanical: false, architecture: false, guardrails: false, security: false } }],
@@ -2687,8 +2696,9 @@ test("G20-69 the request trigger is the applied Critic row of the matched dispat
     assert.equal(g2069Printed(fx, { taskId: "G2069-R4" }).admitRequest.trigger, "T1", "admit has no T4: the strictest default");
     assert.match(g2069Printed(fx, { taskId: "G2069-R2" }).nextStep, /trigger T2 is the applied Critic row/u);
     assert.match(g2069Printed(fx, { taskId: "G2069-R4" }).nextStep, /trigger T1 is the strictest default/u);
-    // The duty follows the trigger as admit's does: the normal Critic duty for T3, the high-risk one for T1 and T2 (both are Opus on the registered Claude route).
-    assert.match(g2069Printed(fx, { taskId: "G2069-R3" }).criticDispatchPromptLines[1], /duty\.critic_normal/u);
+    // C71 F (ADR-0024 addendum 2026-11-29): the duty follows the signed zone the diff touches, never the trigger: with the zone every row prints the high-risk
+    // Critic lines; without it (see the C71 F cases below) T1, T2 and T3 alike print none (the normal Critic is Sonnet, not Opus).
+    assert.match(g2069Printed(fx, { taskId: "G2069-R3" }).criticDispatchPromptLines[1], /duty\.critic_high_risk/u);
     assert.match(g2069Printed(fx, { taskId: "G2069-R2" }).criticDispatchPromptLines[1], /duty\.critic_high_risk/u);
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
@@ -3169,6 +3179,149 @@ test("C66 CD3 the direct CLI prints the unrecorded commits and the repair on std
     assert.equal(body.missingAuthorship[0].commit, fx.commits[0]);
     assert.match(body.missingAuthorship[0].repair, /dispatch-record-write\.mjs/u);
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+// C71 F (ADR-0024 addendum 2026-11-29, AC-264): the normal Critic runs Sonnet at effort high; the high-risk Critic (Opus, max) runs only for a zone the SIGNED Spec
+// declares in `## Critical zones` and the diff touches. Criterion-bound cases, written before the implementation existed.
+const C71F_CLAUDE = { env: { CLAUDE_CODE_SESSION_ID: "session-c71f" } };
+/** A fixture whose signed Spec is `specText` (bound in the project state) and whose diff adds `src/auth/login.mjs`; `signed` false leaves the state without a binding. */
+function c71fFixture(specText, { signed = true } = {}) {
+  const fx = fixture();
+  mkdirSync(join(fx.root, "src", "auth"), { recursive: true });
+  writeFileSync(join(fx.root, "specs", "spec.md"), specText);
+  writeFileSync(join(fx.root, "src", "auth", "login.mjs"), "export const pin = 1;\n");
+  git(fx.root, ["add", "specs", "src"]);
+  git(fx.root, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "zone candidate"]);
+  fx.candidate = git(fx.root, ["rev-parse", "HEAD"]);
+  fx.tree = git(fx.root, ["rev-parse", "HEAD^{tree}"]);
+  for (const name of ["verify.json", "verify-root.json"]) writeFileSync(join(fx.root, "evidence", name), `${JSON.stringify(verifyValue(fx.candidate, fx.tree))}\n`);
+  if (signed) writeSignedSpecState(fx.root, "specs/spec.md", specText);
+  return fx;
+}
+const C71F_ZONE_SPEC = "# Spec\n\n## Critical zones\n\n- `src/auth/**` — the PIN check of a multi-user login\n- `src/crypto/**`: key handling\n\n## Other\n";
+const C71F_NO_ZONE_SPEC = "# Spec\n\n## Plan\n\nText.\n";
+function c71fRefusal(fx, extra) {
+  try { g2069Printed(fx, extra, C71F_CLAUDE); } catch (error) { return error; }
+  return null;
+}
+
+test("C71 F a T1 review with no declared critical zone selects the normal Critic: no Opus prompt lines, no high-risk selection", () => {
+  const fx = c71fFixture(C71F_NO_ZONE_SPEC);
+  try {
+    n33bRequiredRecord(fx.root, "C71F-T1", fx.candidate);
+    const printed = g2069Printed(fx, { taskId: "C71F-T1" }, C71F_CLAUDE);
+    assert.equal(printed.admitRequest.trigger, "T1", "control: the matched record's applied row is T1");
+    assert.equal(Object.hasOwn(printed, "criticDispatchPromptLines"), false, "T1 alone no longer selects the Opus high-risk Critic");
+    assert.equal(Object.hasOwn(printed, "criticHighRisk"), false);
+    assert.doesNotMatch(printed.nextStep, /The Critic route is Opus/u);
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("C71 F a declared zone the diff touches selects the high-risk Critic, whatever the trigger, and the rationale names the zone", () => {
+  const fx = c71fFixture(C71F_ZONE_SPEC);
+  try {
+    for (const taskId of ["C71F-ZONE-T1", "C71F-ZONE-T3"]) n33bRequiredRecord(fx.root, taskId, fx.candidate);
+    const recordPath = join(fx.root, "evidence/dispatch-record-C71F-ZONE-T3.json");
+    const record = JSON.parse(readFileSync(recordPath, "utf8"));
+    record.criticRequired = { ...record.criticRequired, appliedRow: "T3", trigger: { ...record.criticRequired.trigger, rigorLevel: 2, riskClass: "medium", riskFlag: false, diff: { mechanical: false, architecture: false, guardrails: false, security: false } } };
+    writeFileSync(recordPath, `${JSON.stringify(record)}\n`);
+    for (const taskId of ["C71F-ZONE-T1", "C71F-ZONE-T3"]) {
+      const printed = g2069Printed(fx, { taskId }, C71F_CLAUDE);
+      assert.equal(printed.criticDispatchPromptLines.length, 2, taskId);
+      assert.match(printed.criticDispatchPromptLines[1], /duty\.critic_high_risk requests opus at effort max/u);
+      assert.match(printed.criticDispatchPromptLines[1], /src\/auth\/\*\*/u, "the rationale names the declared zone");
+      assert.doesNotMatch(printed.criticDispatchPromptLines[1], /src\/crypto/u, "only a zone the diff touches is named");
+      for (const line of printed.criticDispatchPromptLines) assert.doesNotMatch(line, CRITIC_DISPATCH_PROSE, line);
+      assert.equal(printed.criticHighRisk.specPath, "specs/spec.md");
+      assert.deepEqual(printed.criticHighRisk.zones.map((zone) => zone.glob), ["src/auth/**"]);
+      const prompt = ["Model/effort for this run: claude-opus-4-1 / max", `Ruleset SHA: ${fx.candidate}`, ...printed.criticDispatchPromptLines].join("\n");
+      assert.equal(dispatchFindings({ subagentType: "critic-high-risk", prompt }).findings.some(({ code }) => code === "DISPATCH-OPUS-NO-BATCH-RATIONALE"), false);
+    }
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("C71 F a declared zone the diff does not touch keeps the normal Critic", () => {
+  const fx = c71fFixture("# Spec\n\n## Critical zones\n\n- `src/payments/**` — card data\n");
+  try {
+    n33bRequiredRecord(fx.root, "C71F-UNTOUCHED", fx.candidate);
+    const printed = g2069Printed(fx, { taskId: "C71F-UNTOUCHED" }, C71F_CLAUDE);
+    assert.equal(Object.hasOwn(printed, "criticDispatchPromptLines"), false);
+    assert.equal(Object.hasOwn(printed, "criticHighRisk"), false);
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("C71 F a zone the agent adds to the Spec after the signature does not select the high-risk Critic (bytes are bound, not the working tree)", () => {
+  // The signed bytes carry no zone; the candidate commit and the working tree both carry one.
+  const fx = c71fFixture(C71F_ZONE_SPEC, { signed: false });
+  try {
+    writeSignedSpecState(fx.root, "specs/spec.md", C71F_NO_ZONE_SPEC);
+    n33bRequiredRecord(fx.root, "C71F-DRIFT", fx.candidate);
+    assert.equal(Object.hasOwn(g2069Printed(fx, { taskId: "C71F-DRIFT" }, C71F_CLAUDE), "criticHighRisk"), false, "candidate bytes differ from the signed digest");
+    // The signed bytes carry the zone, the working tree is edited to a different file afterwards: the committed bound bytes still decide.
+    writeSignedSpecState(fx.root, "specs/spec.md", C71F_ZONE_SPEC);
+    writeFileSync(join(fx.root, "specs", "spec.md"), C71F_NO_ZONE_SPEC);
+    assert.equal(g2069Printed(fx, { taskId: "C71F-DRIFT" }, C71F_CLAUDE).criticHighRisk.zones.length, 1, "an edited working tree neither adds nor removes a signed zone");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("C71 F no plan approval, an unsigned state or an unreadable state never selects the high-risk Critic", () => {
+  const fx = c71fFixture(C71F_ZONE_SPEC, { signed: false });
+  try {
+    n33bRequiredRecord(fx.root, "C71F-NOSIG", fx.candidate);
+    const run = () => g2069Printed(fx, { taskId: "C71F-NOSIG" }, C71F_CLAUDE);
+    assert.equal(Object.hasOwn(run(), "criticHighRisk"), false, "no state file");
+    writeFileSync(join(fx.root, ".claude", "pipeline-state.json"), "{ not json");
+    assert.equal(Object.hasOwn(run(), "criticHighRisk"), false, "unreadable state");
+    writeSignedSpecState(fx.root, "specs/spec.md", C71F_ZONE_SPEC);
+    const state = JSON.parse(readFileSync(join(fx.root, ".claude", "pipeline-state.json"), "utf8"));
+    writeFileSync(join(fx.root, ".claude", "pipeline-state.json"), JSON.stringify({ ...state, planApproved: false }));
+    assert.equal(Object.hasOwn(run(), "criticHighRisk"), false, "plan not approved");
+    writeSignedSpecState(fx.root, "specs/spec.md", C71F_ZONE_SPEC);
+    assert.equal(Object.hasOwn(run(), "criticHighRisk"), true, "control: the signed binding selects it");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("C71 F an Opus Critic dispatch with no declared zone touched is refused with a typed code naming the Spec section", () => {
+  const fx = c71fFixture(C71F_NO_ZONE_SPEC);
+  try {
+    n33bRequiredRecord(fx.root, "C71F-OPUS", fx.candidate);
+    for (const model of ["opus", "claude-opus-4-1"]) {
+      const error = c71fRefusal(fx, { taskId: "C71F-OPUS", criticModel: model, criticEffort: "max" });
+      assert.ok(error instanceof CriticDispatchPreflightError, model);
+      assert.equal(error.code, "CDP-CRITIC-HIGH-RISK-NO-ZONE");
+      assert.match(error.details.reason, /## Critical zones/u);
+      assert.match(error.details.reason, /signed Spec/u);
+    }
+    assert.equal(c71fRefusal(fx, { taskId: "C71F-OPUS", criticModel: "sonnet", criticEffort: "high" }), null, "control: the normal route is admitted");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("C71 F a normal Critic dispatch at an effort above its route cell is refused; the high-risk route at max is admitted for a touched zone", () => {
+  const fx = c71fFixture(C71F_NO_ZONE_SPEC);
+  const zoned = c71fFixture(C71F_ZONE_SPEC);
+  try {
+    n33bRequiredRecord(fx.root, "C71F-EFF", fx.candidate);
+    n33bRequiredRecord(zoned.root, "C71F-EFF-Z", zoned.candidate);
+    for (const effort of ["xhigh", "max"]) {
+      const error = c71fRefusal(fx, { taskId: "C71F-EFF", criticModel: "sonnet", criticEffort: effort });
+      assert.equal(error?.code, "CDP-CRITIC-EFFORT-ABOVE-ROUTE", effort);
+      assert.match(error.details.reason, /effort high/u);
+    }
+    for (const effort of ["low", "medium", "high"]) assert.equal(c71fRefusal(fx, { taskId: "C71F-EFF", criticModel: "sonnet", criticEffort: effort }), null, effort);
+    assert.equal(c71fRefusal(zoned, { taskId: "C71F-EFF-Z", criticModel: "opus", criticEffort: "max" }), null, "high risk by a touched signed zone");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); rmSync(zoned.root, { recursive: true, force: true }); }
+});
+
+test("C71 F the CLI takes --critic-model and --critic-effort and the registered Claude cells are Sonnet/high (normal) and Opus/max (high risk)", () => {
+  const parsed = parseCriticDispatchPreflightArgs(["--critic-model", "opus", "--critic-effort", "max"]);
+  assert.equal(parsed.criticModel, "opus");
+  assert.equal(parsed.criticEffort, "max");
+  assert.throws(() => parseCriticDispatchPreflightArgs(["--critic-model"]), (error) => error.code === "CDP-ARGUMENT");
+  const duties = loadRunnerProfilesV3Registry().duties;
+  assert.deepEqual([duties.critic_normal.claude.selector.value, duties.critic_normal.claude.effort], ["sonnet", "high"]);
+  assert.deepEqual([duties.critic_high_risk.claude.selector.value, duties.critic_high_risk.claude.effort], ["opus", "max"]);
+  assert.deepEqual([duties.critic_normal.codex.selector.value, duties.critic_normal.codex.effort], ["gpt-6-sol", "medium"], "the Codex cell is unchanged");
+  assert.equal(duties.critic_normal.antigravity.state, "unavailable", "the Antigravity cell is unchanged");
 });
 
 registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 32768});

@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { projectFunctionalTaskRoutes, registeredFunctionalTaskRoutes } from "./model-role-route-source.mjs";
 import { isShippedPipelineAgentType } from "./dispatch-policy.mjs";
+import { effortRank, isOpusModel } from "./critic-zone.mjs";
 import { aliasOfModel, deriveExceptionStates, exceptionScopeText, findModelException, readModelExceptionStore } from "./dispatch-model-exception.mjs";
 
 /** Runners whose dispatch tool carries a tool-layer `model` parameter this guard can observe. */
@@ -45,10 +46,33 @@ const AGENT_TYPE_DUTIES = Object.freeze({
   "pipeline-core:goldfish-implementor": ["implement"],
   "pipeline-core:goldfish-mechanic": ["mechanic"],
   "pipeline-core:goldfish-deep": ["deep"],
-  "pipeline-core:critic": ["critic_normal", "critic_high_risk"],
+  // C71 F (ADR-0024 addendum 2026-11-29): the normal Critic serves critic_normal only; the high-risk Critic is its own agent type and duty.
+  "pipeline-core:critic": ["critic_normal"],
+  "pipeline-core:critic-high-risk": ["critic_high_risk"],
   "pipeline-core:readiness-reviewer": ["readiness"],
   "pipeline-core:consult-advisor": ["advisory"],
 });
+
+/** C71 F: the two Claude Critic agent types, judged by the signed-zone rule (lib/critic-zone.mjs). */
+const CRITIC_TYPES = Object.freeze(["pipeline-core:critic", "pipeline-core:critic-high-risk"]);
+
+/**
+ * C71 F: the refusal of a Critic dispatch the signed Spec does not select for the high-risk route, or null. `criticZone` is the dispatch guard's observation
+ * `{ touched: true }` (a signed `## Critical zones` zone the reviewed diff touches); anything else, including no observation, means no zone. An Opus model needs the zone;
+ * without it the effort may not exceed the normal Critic's route cell, with it the ceiling is the high-risk cell's. Efforts outside the ladder are not ordered (warned, as before).
+ */
+function criticZoneFinding({ subagentType, model, effort, criticZone, dutyRoutes }) {
+  if (!CRITIC_TYPES.includes(subagentType)) return null;
+  const touched = criticZone?.touched === true;
+  if (isOpusModel(model) && !touched) return { code: "DISPATCH-CRITIC-HIGH-RISK-NO-ZONE",
+    message: `${subagentType} dispatched with the Opus model "${model}", but only the signed Spec selects the high-risk Critic: the Spec bound to the plan approval must carry a "## Critical zones" section (a path glob and a one-line reason per zone) with a zone the reviewed diff touches, and no such zone was observed. Re-issue the dispatch as the normal Critic (pipeline-core:critic, model "sonnet"), or add the zone to the Spec through a new plan approval.` };
+  const cells = dutyRoutes.filter((route) => route.taskRoute === "duty.critic_normal" || (touched && route.taskRoute === "duty.critic_high_risk"));
+  const ceiling = Math.max(-1, ...cells.map((route) => effortRank(route.effort)));
+  if (typeof effort !== "string" || effortRank(effort) < 0 || ceiling < 0 || effortRank(effort) <= ceiling) return null;
+  const configured = [...new Set(cells.map((route) => route.effort))].join(" or ");
+  return { code: "DISPATCH-CRITIC-EFFORT-ABOVE-ROUTE",
+    message: `${subagentType} dispatched at effort "${effort}", above its route cell (effort "${configured}"): a higher effort belongs only to the high-risk Critic, which the signed Spec selects through a "## Critical zones" zone the reviewed diff touches. Re-issue the dispatch with \`effort\` set to "${configured}" or lower.` };
+}
 
 const normalized = (value) => String(value).trim().toLowerCase();
 
@@ -180,7 +204,7 @@ export function evaluateDispatchModel({ root, warn, routeSource, exceptionStore,
   return extra.length === 0 ? result : { ...result, warnings: [...(result.warnings ?? []), ...extra] };
 }
 
-function decideDispatchModel({ runner, subagentType, model, effort, routeSource, exceptions = null } = {}) {
+function decideDispatchModel({ runner, subagentType, model, effort, routeSource, criticZone, exceptions = null } = {}) {
   if (runner === "antigravity") {
     // Antigravity's enum is routed through the explicit PO-approved nativeTier projection
     // in model-role-route-source. Concrete V3 model IDs remain a separate CLI route.
@@ -242,7 +266,7 @@ function decideDispatchModel({ runner, subagentType, model, effort, routeSource,
   if (!hasModel) {
     // The same greenfield then met DISPATCH-OPUS-NO-BATCH-RATIONALE (MP-07, dispatch-policy.mjs) after following an Opus route,
     // so a Critic route on the Opus tier names that prompt condition in the same breath.
-    const opusCritic = subagentType === "pipeline-core:critic" && ownRoutes.some((route) => /\bopus\b/iu.test(route.selector.value));
+    const opusCritic = CRITIC_TYPES.includes(subagentType) && ownRoutes.some((route) => /\bopus\b/iu.test(route.selector.value));
     const routeHint = ownRoutes.length > 0
       ? `${subagentType} serves ${ownRoutes.map((route) => `${route.taskRoute} = "${route.selector.value}"`).join(" / ")}`
         + (opusCritic ? `; an Opus Critic prompt also needs a non-empty \`Batch scope (MP-07):\` line and a rationale line naming critical architecture or security (else DISPATCH-OPUS-NO-BATCH-RATIONALE)` : "")
@@ -271,6 +295,8 @@ function decideDispatchModel({ runner, subagentType, model, effort, routeSource,
     }
   }
   const routes = ownRoutes;
+  const zoneFinding = criticZoneFinding({ subagentType, model, effort, criticZone, dutyRoutes });
+  if (zoneFinding !== null) return { ok: false, skipped: null, findings: [zoneFinding] };
   const warnings = [];
   if (modelException === null && routes.length > 0 && !routes.some((route) => selectorMatches(route.selector, model))) {
     const expected = [...new Set(routes.map((route) => `"${route.selector.value}"`))].join(" or ");

@@ -343,9 +343,9 @@
         "state": "default",
         "selector": {
           "kind": "alias",
-          "value": "opus"
+          "value": "sonnet"
         },
-        "effort": "medium",
+        "effort": "high",
         "unavailable": "defer",
         "evidence": "dispatch-receipt"
       },

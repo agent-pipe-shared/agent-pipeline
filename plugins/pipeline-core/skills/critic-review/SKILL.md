@@ -139,7 +139,7 @@ supersede adds `"digestSha256"` and `"reason"` and uses the `...-supersede-reque
 
 ## 1. Stage gate (self-enforcing, before any review work)
 
-Construct the touched-file list yourself: `git diff --name-only {{DIFF_RANGE}}`. If it touches **architecture/guardrail/security surfaces** — `hooks/`, `agents/`, `.claude/settings*`, permission/guard config, `guardrails/`, `policies/`, secrets/auth/credentials, or A/G/S-marked `riskZones` from the calibration — it is T1. Dispatch the default fresh functional-equivalent session Critic on its own review-tier route (the higher-capability tier only for the one batched Critic over genuinely critical architecture or security changes, MP-07). Runner-native isolation is optional only when explicitly configured or requested.
+Construct the touched-file list yourself: `git diff --name-only {{DIFF_RANGE}}`. If it touches **architecture/guardrail/security surfaces** — `hooks/`, `agents/`, `.claude/settings*`, permission/guard config, `guardrails/`, `policies/`, secrets/auth/credentials, or A/G/S-marked `riskZones` from the calibration — it is T1. Dispatch the default fresh functional-equivalent session Critic on its own review-tier route (Sonnet at effort high; the higher-capability tier, the `critic-high-risk` agent at Opus/max, only for the one batched Critic over a critical zone the signed Spec declares in `## Critical zones` and the diff touches, MP-07, ADR-0024 addendum 2026-11-29). Runner-native isolation is optional only when explicitly configured or requested.
 
 For T1, first require `verdict:yes` and one `assurance:` argument. Missing,
 contradictory, or unrecognized assurance → report `dispatch defect: T1 requires

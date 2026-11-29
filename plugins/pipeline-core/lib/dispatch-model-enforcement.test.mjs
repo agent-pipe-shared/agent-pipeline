@@ -7,7 +7,7 @@ import { registeredFunctionalTaskRoutes } from "./model-role-route-source.mjs";
 
 const claudeSelectors = {
   implement: "sonnet", mechanic: "haiku", deep: "sonnet", test_author: "opus",
-  critic_normal: "opus", critic_high_risk: "opus", readiness: "sonnet", advisory: "opus", read: "haiku",
+  critic_normal: "sonnet", critic_high_risk: "opus", readiness: "sonnet", advisory: "opus", read: "haiku",
 };
 const states = { mechanic: "opt-in", deep: "opt-in", read: "opt-in" };
 const routes = (overrides = {}) => ({
@@ -37,11 +37,17 @@ test("DME02 an empty or non-string model counts as missing", () => {
 test("DME02b a missing model names the dispatched agent type's own duty selector, not the implementation default", () => {
   const critic = evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:critic", model: undefined, routeSource: routes() });
   assert.equal(critic.findings[0].code, "DISPATCH-MODEL-MISSING");
-  assert.match(critic.findings[0].message, /pipeline-core:critic serves duty\.critic_normal = "opus" \/ duty\.critic_high_risk = "opus"/u);
+  // C71 F (ADR-0024 addendum 2026-11-29): the normal Critic agent type serves critic_normal only (Sonnet); the Opus MP-07 hint belongs to the high-risk agent type.
+  assert.match(critic.findings[0].message, /pipeline-core:critic serves duty\.critic_normal = "sonnet"/u);
+  assert.doesNotMatch(critic.findings[0].message, /critic_high_risk/u);
   assert.doesNotMatch(critic.findings[0].message, /implementation work uses/u);
-  assert.match(critic.findings[0].message, /Batch scope \(MP-07\):.*critical architecture or security.*DISPATCH-OPUS-NO-BATCH-RATIONALE/u);
-  const sonnetCritic = evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:critic", model: undefined,
-    routeSource: routes({ critic_normal: "sonnet", critic_high_risk: "sonnet" }) });
+  assert.doesNotMatch(critic.findings[0].message, /MP-07/u);
+  const highRisk = evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:critic-high-risk", model: undefined, routeSource: routes() });
+  assert.equal(highRisk.findings[0].code, "DISPATCH-MODEL-MISSING");
+  assert.match(highRisk.findings[0].message, /pipeline-core:critic-high-risk serves duty\.critic_high_risk = "opus"/u);
+  assert.match(highRisk.findings[0].message, /Batch scope \(MP-07\):.*critical architecture or security.*DISPATCH-OPUS-NO-BATCH-RATIONALE/u);
+  const sonnetCritic = evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:critic-high-risk", model: undefined,
+    routeSource: routes({ critic_high_risk: "sonnet" }) });
   assert.doesNotMatch(sonnetCritic.findings[0].message, /MP-07/u);
   const mechanic = evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:goldfish-mechanic", model: undefined, routeSource: routes() });
   assert.match(mechanic.findings[0].message, /pipeline-core:goldfish-mechanic serves duty\.mechanic = "haiku"/u);
@@ -75,8 +81,10 @@ test("DME05 a pipeline-core agent type is bound to its duty's selector", () => {
   // A model no route selects still refuses, for a duty-bound agent type too.
   const unrouted = evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:goldfish-implementor", model: "fable", routeSource: routes() });
   assert.equal(unrouted.findings[0].code, "DISPATCH-MODEL-UNROUTED");
-  const critic = evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:critic", model: "opus", routeSource: routes() });
+  // C71 F: Opus is not the normal Critic's route; it is admitted on the Critic agent types only for a touched, signed critical zone (see DME-C71F-*).
+  const critic = evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:critic", model: "sonnet", routeSource: routes() });
   assert.equal(critic.ok, true);
+  assert.equal(critic.warnings, undefined);
   const mechanic = evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:goldfish-mechanic", model: "haiku", routeSource: routes() });
   assert.equal(mechanic.ok, true);
 });
@@ -479,6 +487,67 @@ test("DME-T35b a web-fetch dispatch with a configured model is admitted: the rea
   assert.match(other.warnings[0].message, /web-fetch serves duty\.read/u);
   const unrouted = evaluateDispatchModel({ runner: "claude", subagentType: "web-fetch", model: "fable", routeSource: routes() });
   assert.equal(unrouted.findings[0].code, "DISPATCH-MODEL-UNROUTED");
+});
+
+// C71 F (ADR-0024 addendum 2026-11-29, AC-264): `pipeline-core:critic` serves critic_normal only; `pipeline-core:critic-high-risk` serves critic_high_risk; an Opus
+// Critic needs a signed zone the diff touches (the observation `criticZone`, supplied by the dispatch guard); the normal Critic never runs above its route cell.
+const withEfforts = (overrides = {}) => {
+  const source = routes(overrides);
+  const efforts = { critic_normal: "high", critic_high_risk: "max" };
+  source.taskRoutes = source.taskRoutes.map((route) => (route.runner === "claude" && efforts[route.taskRoute.slice(5)] ? { ...route, effort: efforts[route.taskRoute.slice(5)] } : route));
+  return source;
+};
+const critic = (extra) => evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:critic", routeSource: withEfforts(), ...extra });
+const highRisk = (extra) => evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:critic-high-risk", routeSource: withEfforts(), ...extra });
+
+test("DME-C71F-a the normal Critic type maps to critic_normal only and runs Sonnet at high without a finding or a warning", () => {
+  const result = critic({ model: "sonnet", effort: "high" });
+  assert.equal(result.ok, true);
+  assert.equal(result.warnings, undefined);
+  assert.equal(critic({ model: "sonnet", effort: "medium" }).ok, true, "an effort below the cell is the dispatcher's choice");
+  assert.equal(critic({ model: "sonnet" }).ok, true);
+});
+
+test("DME-C71F-b a normal Critic dispatch at an effort above its route cell is refused DISPATCH-CRITIC-EFFORT-ABOVE-ROUTE, repairably", () => {
+  for (const effort of ["xhigh", "max"]) {
+    const result = critic({ model: "sonnet", effort });
+    assert.equal(result.ok, false, effort);
+    assert.equal(result.findings[0].code, "DISPATCH-CRITIC-EFFORT-ABOVE-ROUTE");
+    assert.match(result.findings[0].message, /effort "high"/u);
+    assert.match(result.findings[0].message, /## Critical zones/u, "the repair names the only route to the higher effort");
+    assert.match(dispatchModelRefusalText(result), /^BLOCKED \(guard-dispatch\): DISPATCH-CRITIC-EFFORT-ABOVE-ROUTE/u);
+  }
+  assert.equal(critic({ model: "sonnet", effort: "turbo" }).ok, true, "an effort outside the ladder keeps the existing warning, never a refusal");
+});
+
+test("DME-C71F-c an Opus Critic dispatch with no signed zone the diff touches is refused DISPATCH-CRITIC-HIGH-RISK-NO-ZONE naming the Spec section", () => {
+  for (const [type, call] of [["critic", critic], ["critic-high-risk", highRisk]]) {
+    for (const criticZone of [undefined, null, { touched: false }, { touched: "yes" }, {}]) {
+      const result = call({ model: "opus", effort: "max", criticZone });
+      assert.equal(result.ok, false, `${type}/${JSON.stringify(criticZone)}`);
+      assert.equal(result.findings[0].code, "DISPATCH-CRITIC-HIGH-RISK-NO-ZONE");
+      assert.match(result.findings[0].message, /## Critical zones/u);
+      assert.match(result.findings[0].message, /signed Spec/u);
+    }
+  }
+});
+
+test("DME-C71F-d the high-risk Critic type runs Opus at max for a touched signed zone, and only that", () => {
+  const touched = { touched: true };
+  const ok = highRisk({ model: "opus", effort: "max", criticZone: touched });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.warnings, undefined, "the route cell is the one the dispatch names");
+  assert.equal(highRisk({ model: "claude-opus-4-1", effort: "max", criticZone: touched }).ok, true);
+  assert.equal(critic({ model: "opus", effort: "max", criticZone: touched }).warnings[0].code, "DISPATCH-MODEL-DUTY-MISMATCH", "Opus on the normal type stays the warned escalation shape");
+  // Sonnet on the high-risk type is a configured different selector: warned, never a way around the zone.
+  assert.equal(highRisk({ model: "sonnet", effort: "high" }).warnings[0].code, "DISPATCH-MODEL-DUTY-MISMATCH");
+});
+
+test("DME-C71F-e the Antigravity and Codex routes and an unreadable route source are untouched by the zone rule", () => {
+  const source = registeredFunctionalTaskRoutes();
+  assert.equal(evaluateDispatchModel({ runner: "antigravity", subagentType: "critic", model: undefined, routeSource: source }).ok, true);
+  assert.equal(evaluateDispatchModel({ runner: "codex", subagentType: "pipeline-core:critic", model: "opus", effort: "max", routeSource: withEfforts() }).skipped, "runner-not-enforced");
+  assert.equal(evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:critic", model: "opus", routeSource: { ok: false } }).skipped, "route-source-unavailable");
 });
 
 test("DME-T35c a near-miss spelling of web-fetch is not the duty-bound type and keeps the implementation default", () => {
