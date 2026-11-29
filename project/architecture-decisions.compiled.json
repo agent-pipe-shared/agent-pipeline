@@ -1,6 +1,6 @@
 {
   "schema": "pipeline.architecture-decisions-summary.v1",
-  "compiledAt": "2026-11-22T07:42:27.697Z",
+  "compiledAt": "2026-11-28T22:33:16.263Z",
   "authorityStatus": "inventory-only",
   "effectiveProjection": {
     "status": "blocked",
@@ -15,7 +15,7 @@
       }
     ]
   },
-  "count": 143,
+  "count": 160,
   "decisions": [
     {
       "id": "0001-distribution-plugin-marketplace",
@@ -31,7 +31,7 @@
       "title": "ADR-0002: Versioning strategy — SHA phase, then SemVer",
       "status": "accepted",
       "scope": "project",
-      "digest": "40ae92db0698a8cd17729fef98455cb1c16b01505342474a0fbfa8cd8122722e",
+      "digest": "10d0ac86a541a2df2581c1b901d4d28ab5566d5c44f5e8c040bab801b10c1c56",
       "supersedes": null,
       "exception": null
     },
@@ -58,7 +58,7 @@
       "title": "ADR-0005: Quality-Gate Chain and Two-Part Definition of Done",
       "status": "accepted",
       "scope": "project",
-      "digest": "827a5128a0d6ac49a2b66bb40528b41bd89617edbb020970779ab3e1897d75ac",
+      "digest": "f52ba81312c127fd60618b5a4ba89977596398bdd817a27d68e2901811add6cf",
       "supersedes": null,
       "exception": null
     },
@@ -67,7 +67,7 @@
       "title": "ADR-0006: Model and Effort Policy per Role",
       "status": "accepted",
       "scope": "project",
-      "digest": "404320daf309182f96573b93d57dea5e4e26450c003984baccde6a58b8a2ae31",
+      "digest": "67902ced66e1c0034fbde96f18f7c260a617627d4a224488c652271da9156d5a",
       "supersedes": null,
       "exception": null
     },
@@ -94,7 +94,7 @@
       "title": "Session Hygiene and Session Lifecycle",
       "status": "accepted",
       "scope": "module",
-      "digest": "a976536902b969b6a3b154fc4f69577f12feaf98014e002fdcf64a13ef208c07",
+      "digest": "a4a92051064b52cbf1786f8e68fd99be27a66f1b1f71d7b5cf82980915123722",
       "supersedes": null,
       "exception": null,
       "moduleIds": [
@@ -153,7 +153,7 @@
       "title": "ADR-0015: Self-Application of the Pipeline to the Pipeline Repo",
       "status": "accepted",
       "scope": "project",
-      "digest": "27007efc664d83d5d59c8abc5a96cc6d3df47637b849187073fbea2f47f6d004",
+      "digest": "fd5446d8a411f27473d6f89a3fe6ca6d3d83199ecb3702325f2e9de80cb5cb9c",
       "supersedes": null,
       "exception": null
     },
@@ -162,7 +162,7 @@
       "title": "ADR-0016: Git hosting — stay with GitHub",
       "status": "accepted",
       "scope": "project",
-      "digest": "1cf1a9fad908d14cdeb7f8c80965ce3584d3643d57e24b461297633a311e04a9",
+      "digest": "56efda1b6665f3d3857ed4de334120407a77fc42e2c87a14838e47e64ed63ea0",
       "supersedes": null,
       "exception": null
     },
@@ -198,7 +198,7 @@
       "title": "ADR-0020: Every Implementation Runs as a Bounded Executor Dispatch",
       "status": "accepted",
       "scope": "project",
-      "digest": "3c45022c82919534fbd054638a431e0c9fa8388896e22d5490edf6009ef2bf0f",
+      "digest": "0b4641d9f024ae29322177ff5c5b9cd465cf1a44d29efdd835db3bcaf74912db",
       "supersedes": null,
       "exception": null
     },
@@ -225,7 +225,7 @@
       "title": "ADR-0023: Orchestrator Context Diet and Latency Measure Bundle",
       "status": "accepted",
       "scope": "project",
-      "digest": "94e9ed71191b0e254e689625f82863f8f83bc96045211c44df1102747c9d1b6d",
+      "digest": "0d9d5b0f7cef3f3d0ccd6cb76930c210c496b41c407375200f3e557dce42989b",
       "supersedes": null,
       "exception": null
     },
@@ -234,7 +234,7 @@
       "title": "ADR-0024: Risk-Based Critic Staffing",
       "status": "accepted",
       "scope": "project",
-      "digest": "c882287476423ee27626f21763cbaedd2666dff730cfbcd4a6971d81c96fe7b4",
+      "digest": "404a86f290030e69f71fc6727d07fe014457d6f0f575e41f17f8923231c6f50d",
       "supersedes": null,
       "exception": null
     },
@@ -243,7 +243,7 @@
       "title": "ADR-0025: Haiku Research Fetcher — Rescoping MP-03 for Read-Only Research",
       "status": "accepted",
       "scope": "project",
-      "digest": "5b7de1f93027288d1efb8763e6288212d57a3f60c6db0d70af5efd23a9f1dd31",
+      "digest": "5ecf25da970a0de64a10c1164d7796b5602136718a55f64c9dc2cb1a3f3bc08e",
       "supersedes": null,
       "exception": null
     },
@@ -252,7 +252,7 @@
       "title": "ADR-0026: Three-Role Split and the Plan-Verifier Capability",
       "status": "accepted",
       "scope": "project",
-      "digest": "9c0ac68491485880fa968867dfeb753f275bf296c26fd0a43f80855159ddbb8d",
+      "digest": "c3cf1c0efb50e063af5987db19001e4a6ced591aa13c6c4dca0a45aa719f3d14",
       "supersedes": null,
       "exception": null
     },
@@ -261,7 +261,7 @@
       "title": "ADR-0027: Gate philosophy — exactly 2 blocking human gates, hook-enforced, manifest modes as calibration",
       "status": "accepted",
       "scope": "project",
-      "digest": "2d043641e29d40ea8370de5acd182b4b5ef83ec585f15305aa097321defab05d",
+      "digest": "ef04e5f1632d02bee4fdf19147b86cfaaafa3580a040e49d46f8ea36a0746bc2",
       "supersedes": null,
       "exception": null
     },
@@ -270,7 +270,7 @@
       "title": "ADR-0028: Manifest Approach — `.claude/pipeline.yaml` additive, in-house YAML parser, agents stay in the plugin",
       "status": "accepted",
       "scope": "project",
-      "digest": "122bb936c5937278bd6c169591fba4d3c8c86afa3a40602f593c3096c249e9fe",
+      "digest": "d1fa271fbadafba2a2a6e054c910e1e2f5f165fab5ad739e6d81f7f297daaf0c",
       "supersedes": null,
       "exception": null
     },
@@ -279,7 +279,7 @@
       "title": "ADR-0029: File Handoffs & Status — `pipeline-state.json`, Plan Artifacts, Evidence Freshness Instead of Self-Computation",
       "status": "accepted",
       "scope": "project",
-      "digest": "95f4febfae49b74a2b5c14eac8742004ad9b3081dd45e1b4772826b77c0c049d",
+      "digest": "adbd93327a62a112fb7118217285fcad4b99843bea7f6fbc724c5b6e2b2570f4",
       "supersedes": null,
       "exception": null
     },
@@ -333,7 +333,7 @@
       "title": "ADR-0035: Codex normal Critic through a native host boundary",
       "status": "accepted",
       "scope": "project",
-      "digest": "be8106a8e630af637c6cce97e843820044f56c4979400415d57f4d4e397814b9",
+      "digest": "019610799922573388f9c1b841738e7998927b152dfb50530ef64bc4a2a0f699",
       "supersedes": null,
       "exception": null
     },
@@ -342,7 +342,7 @@
       "title": "ADR-0036: Runner-honest profiles and usage contracts v2",
       "status": "accepted",
       "scope": "project",
-      "digest": "1d7fa27a340b515ae0a5cda560a5b27f43dc195f1680d5a72c92fade46dfcc1e",
+      "digest": "0cdfde57b0f62ac5279584747e0805281a8c92dfe59b1dff3179c7823bb5cf87",
       "supersedes": null,
       "exception": null
     },
@@ -351,7 +351,7 @@
       "title": "ADR-0037: Batman bounded assurance, static Verify extension and typed delivery",
       "status": "accepted",
       "scope": "project",
-      "digest": "0c620daaa22737809f4b9c39cf9a84212651c23fb0d93441078fa085ef2d51a9",
+      "digest": "27a9f4d893ea0b2cc496b22979f7c5fb40a62aab638aeff13283a72b18b784b2",
       "supersedes": null,
       "exception": null
     },
@@ -405,7 +405,7 @@
       "title": "ADR-0043: Post-go-live Sprint model and common-base branch rule",
       "status": "accepted",
       "scope": "project",
-      "digest": "1511c61af5589293f66b895f35848a4736616ba0225f688ca6531e1de80a01fd",
+      "digest": "10569839be28fda9087410341293c76d1723e0eaf4fa5f325b407e6dd8ffe836",
       "supersedes": null,
       "exception": null
     },
@@ -468,7 +468,7 @@
       "title": "ADR-0050 — Candidate-bound private Verify run journal",
       "status": "accepted",
       "scope": "project",
-      "digest": "268a7031d22d154dd65d431383f6e1a40084eb25ead76ff54ca6b7dcc5d8300b",
+      "digest": "adb852cd9d6ac231363b882e4c6e4f0f1613b6b7b90731d4c0d9b996e34b1735",
       "supersedes": null,
       "exception": null
     },
@@ -477,7 +477,7 @@
       "title": "ADR-0051: Dual-runner (Claude Code + Codex), tri-platform (Windows/macOS/Unix-WSL) development contract",
       "status": "accepted",
       "scope": "project",
-      "digest": "6c67f23dbf023788f52ae5161c96713b793efac0ff2c9fe94b79a6d784150191",
+      "digest": "164b8182307b35e51b6898adfafd6838ed3c68207b35931c54442e57d3d14843",
       "supersedes": null,
       "exception": null
     },
@@ -522,7 +522,7 @@
       "title": "ADR-0056: the push gate stays; how a human clears it becomes a configured mode",
       "status": "accepted",
       "scope": "project",
-      "digest": "78faa214acbd210119688e42f316cb80862e677aa6e7ce456409c84b087e2933",
+      "digest": "d22953cc532ddeef09ff8c076beaaa4885a98f4aef861892aaa6e0796487d690",
       "supersedes": null,
       "exception": null
     },
@@ -531,7 +531,7 @@
       "title": "ADR-0057: runner/platform support is an implementation obligation, not a per-cell evidence duty",
       "status": "accepted",
       "scope": "project",
-      "digest": "850b2b1269444a621737b0649d59147d9b8be0b3f6e9a96965784ba222258c3c",
+      "digest": "8e3469034845c9c8a91ff26ac6ce6c8a1c542ede8270fe04ce23de8d2ce1ed2e",
       "supersedes": null,
       "exception": null
     },
@@ -567,7 +567,7 @@
       "title": "ADR-0061: every human gate is the same ceremony — one command, one word, one PIN",
       "status": "accepted",
       "scope": "project",
-      "digest": "5d07396300795bd7899a35636cfb118d2dbc1d16c4e1c07a80606291510548f6",
+      "digest": "1896cf77a790eef0bcc137a3dfea8d2bfc565f6cf6a188cee003ec806582f815",
       "supersedes": null,
       "exception": null
     },
@@ -585,7 +585,7 @@
       "title": "ADR-0063 — Repository directory contract (lean, Nightwing-pending)",
       "status": "accepted",
       "scope": "project",
-      "digest": "f619f3a851c4cb0732cc35dc874001b6d031f892441639d0e77beaa458504b2b",
+      "digest": "6f1d67d0b49b437c17bedf4bf75c46f391ed5439880897a55ebaa8605312e912",
       "supersedes": null,
       "exception": null
     },
@@ -594,7 +594,7 @@
       "title": "ADR-0064: release-preflight consent is a fourth critical-action kind, not a fourth ceremony",
       "status": "accepted",
       "scope": "project",
-      "digest": "bca334a84dfaf952a460a7676f01976c2a5552df7f7bd50fe02c1c3197a8bb0d",
+      "digest": "49f39061e22d339eaa5b989575051a3e44a9eb458ca863e603403934156b57fe",
       "supersedes": null,
       "exception": null
     },
@@ -603,7 +603,7 @@
       "title": "ADR-0065: a voided gate is re-earned from declared inputs, not preserved by a narrower binding",
       "status": "accepted",
       "scope": "project",
-      "digest": "f5e3a505279e17c7625205de282da90f86a1b4c6a230b3debc969164f9542497",
+      "digest": "d626359959a67c1e7d884a3b262315e7926653f538f61d95086baa314456590c",
       "supersedes": null,
       "exception": null
     },
@@ -612,7 +612,7 @@
       "title": "ADR-0066: the handover rotates via extraction-then-archive, gated by a hard size cap that fires independently of block closure",
       "status": "accepted",
       "scope": "project",
-      "digest": "c55174fdda2fa19b86d6cf44f2a9c1d6159b66e302320280d71e6034896ceeac",
+      "digest": "b9282b40719d28e844c90cf96ecc4af802141ac78bb7ef9214e436f7592aa87f",
       "supersedes": null,
       "exception": null
     },
@@ -621,7 +621,7 @@
       "title": "ADR-0067: Tri-runner (Claude Code + Codex + Antigravity CLI) development contract",
       "status": "accepted",
       "scope": "project",
-      "digest": "99375a37093da56869173c41f4510a2d25c31c7b891e42df3bcab8c5c5d99468",
+      "digest": "0357a387f9c94924a550214863fbecc623f2a8e0e04ba3e3f6f7ced4efddd745",
       "supersedes": null,
       "exception": null
     },
@@ -666,7 +666,7 @@
       "title": "ADR-0072: fork disposition requires a PO approval proof, using the same signature/chat mode this repository already applies to push",
       "status": "accepted",
       "scope": "project",
-      "digest": "fac482f228ff39a909b69aec597983683ccaaa5eb9c8ea3fd4629b8c5218d9d5",
+      "digest": "999b5951208846e136778aad176b45c11f9d6a044f48e538d87c1142c6bcc743",
       "supersedes": null,
       "exception": null
     },
@@ -675,7 +675,7 @@
       "title": "ADR-0073: adopt Nova's extraction-then-archive rotation shape for Phoenix's own handover, re-derived against this repo's file — mechanism build and rotation itself are NOT done by this ADR",
       "status": "accepted",
       "scope": "project",
-      "digest": "6c5cc59c5e959acadadbed94a87b833f569719bf72f37e1f6f7e792a52e1a9a1",
+      "digest": "6d6934b0709eb5842cb7f70c7230a0bd012d745a33721b4fe733ed42d12a708d",
       "supersedes": null,
       "exception": null
     },
@@ -684,7 +684,7 @@
       "title": "ADR-0074: port origin/main's `authorize-critical` single-command ceremony (ADR-0061) into Phoenix",
       "status": "accepted",
       "scope": "project",
-      "digest": "f612b270742764376677bd154aac7178542bed96a9442677f57d12a402e44d17",
+      "digest": "87001fffde9356f6916b6b77df0c291f67de9a73343d0c66624b3faf71db2d2c",
       "supersedes": null,
       "exception": null
     },
@@ -711,7 +711,7 @@
       "title": "Push approvals are stored per destination, not in a single overwritable slot",
       "status": "change",
       "scope": "project",
-      "digest": "9fa9bd5353b2f0c1030dcaa847cdd873ab242215822cad2180c370f76b736df7",
+      "digest": "d5bc04339dd3af46896938f077047d8c5992020910f6568d54281b3e6e678f62",
       "supersedes": null,
       "exception": null
     },
@@ -720,7 +720,7 @@
       "title": "`main` is the only published channel; alpha is the working channel and beta is reserved",
       "status": "accepted",
       "scope": "project",
-      "digest": "3bb6867c0a2d083dd77d13ecefca718222ea4e1235e086a03154343a3befbdf2",
+      "digest": "a3bed7b3f22a8e9c4ba917455b2082199e6245126d154fbbb5d4650b8e93b88c",
       "supersedes": null,
       "exception": null
     },
@@ -729,7 +729,7 @@
       "title": "Hook-bypass is never agent-overridable",
       "status": "accepted",
       "scope": "project",
-      "digest": "f27a851e6d541840c01755330a2d979c03dfd2a2d9e471f16b245bcefbf8f4c6",
+      "digest": "3de56e68eb721cedb7b2f5bc91fb58f9a09d0472979eb6407d69f9682a49a002",
       "supersedes": null,
       "exception": null
     },
@@ -1067,11 +1067,110 @@
       "exception": null
     },
     {
+      "id": "0117-po-trust-anchor-rotation",
+      "title": "ADR-0117: Attended PO Trust-Anchor Rotation Command",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "510d1e889a5e818e2ca3e820f84bcde9e83f678ec2b0a87fd4dadb4f28fa29ee",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0118-three-update-channels-on-the-published-main-line",
+      "title": "Three update channels on the published main line",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "54c03621036cf61cb1b9d28caddac857b2a3bbe46a9553e8e7a78e3c0133b9ae",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0119-a-product-edit-with-no-active-feature-is-refused",
+      "title": "A product edit with no active feature is refused",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "4e1e9975dd95df9ac82065651e5b505b998919193c97339b1ad6aedef9bc1cbb",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0120-a-partly-usable-split-critic-round-counts-as-round-one",
+      "title": "A partly usable split Critic round counts as round one",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "89b0815622faae78abc29282ba003cc7c0c868d3310449e6791bdef807697722",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0121-the-design-readiness-course-ends-after-a-pass",
+      "title": "The design readiness course ends after a pass",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "06705a1135e41a586ff3b9bd0ed8dac60018a11b5ec502dab45ba538a3bf7165",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0122-a-verify-result-is-reused-when-its-product-inputs-are-identical",
+      "title": "A Verify result is reused when its product inputs are identical",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "e10126c6f313f6f9f7b5b7a2535dddc2862e1a7fe3ca48a7cec310a099c8a965",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0123-the-critic-fallback-acknowledgement-rides-on-the-design-signature",
+      "title": "The Critic fallback acknowledgement rides on the design signature",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "f17744bdc0a8d09a8df12dd40dd6bdf38643a490dd6b084c7ca5855b5c558994",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0124-declared-generated-output-is-not-a-dirty-baseline",
+      "title": "Declared generated output is not a dirty baseline",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "d98ce56bb8696b84c614714722fa27934e804685572ee6da07b2571491b0ad89",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0125-codex-onboarding-allows-read-only-pipeline-scripts",
+      "title": "Codex onboarding allows read-only Pipeline scripts",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "95bc994231c82517d41a4cb372d33f98049256e2be8721a0958a14ece57b4d72",
+      "supersedes": null,
+      "exception": null
+    },
+    {
       "id": "README",
       "title": "ADR-Index — Agent-Pipeline",
       "status": "superseded",
       "scope": "project",
-      "digest": "aac0f68a5f4f5d2edcb36cbaac808acdc0e3746abe3aff12a7280d35b81dbb4f",
+      "digest": "32786c18b361d1b2f9fdb90e47b7fee8379f2259286848b46e7c3189cf2227c7",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "draft-a-cross-runner-run-event-stream",
+      "title": "A cross-runner run event stream and a candidate-bound run table",
+      "status": "draft",
+      "scope": "project",
+      "digest": "31b817d575531cb4fe854c68f9b55ab3c47350cc63039c9e9809975c4927dcd0",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "draft-a-write-free-browser-verifier-role",
+      "title": "A write-free browser-verifier role checks the built product in Verify",
+      "status": "draft",
+      "scope": "project",
+      "digest": "f136e36ee68affe9a66db2499c0103bbe1d3fb24e7c667297ea0c4cf43354dee",
       "supersedes": null,
       "exception": null
     },
@@ -1099,6 +1198,24 @@
       "status": "proposed",
       "scope": "global",
       "digest": "ad0abc3a453afdc56ce803903836907381caa8429c253228e03be88839354b06",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "draft-an-effort-profile-per-risk-before-intake",
+      "title": "An effort profile per risk, shown before the intake",
+      "status": "draft",
+      "scope": "project",
+      "digest": "8dd2bbcc234330eecedb45ca824e47745fc757109b037b2d81fdf3ff5c97715b",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "draft-an-os-boundary-for-critical-stakes",
+      "title": "An OS-level boundary for agent scripts under `stakes: critical`",
+      "status": "draft",
+      "scope": "project",
+      "digest": "0bdb32e91444fe70eb55baa30fb9576c474e839f169ddfba5bdf16777bb1a503",
       "supersedes": null,
       "exception": null
     },
@@ -1135,6 +1252,15 @@
       "status": "proposed",
       "scope": "project",
       "digest": "c7633817796fe78b6aff2c2b34d649ec8367746fbabf75b98778cf93e7e067d9",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "draft-codex-strong-sandbox-runtime",
+      "title": "ADR draft: the strong Codex sandbox reads the platform runtime through Codex's own `minimal` entry",
+      "status": "draft",
+      "scope": "project",
+      "digest": "6b73dbf1b47defa48eed163739409791db75928dd7f3acaecc5301f01b597488",
       "supersedes": null,
       "exception": null
     },
@@ -1220,6 +1346,15 @@
       "exception": null
     },
     {
+      "id": "draft-library-domain-modules-after-breaking-the-import-cycles",
+      "title": "ADR draft: the plugin library is cut into domain modules only after its import cycles are broken, which needs file moves",
+      "status": "draft",
+      "scope": "project",
+      "digest": "3d1e870bdcf11c6c7a2b4403b7ee759389b354755065857d761e700280f5f21d",
+      "supersedes": null,
+      "exception": null
+    },
+    {
       "id": "draft-model-family-approval-and-automatic-version-upgrades",
       "title": "Approve model families and upgrade versions automatically",
       "status": "proposed",
@@ -1292,11 +1427,29 @@
       "exception": null
     },
     {
+      "id": "draft-the-pipeline-hardens-its-own-goldfish-worktree",
+      "title": "The Pipeline hardens the private folder of a Goldfish worktree it registered",
+      "status": "draft",
+      "scope": "project",
+      "digest": "1452a3a4e163ed8f8eb1c6bc637506d4ac914da76972ffca829cf6e7538190b3",
+      "supersedes": null,
+      "exception": null
+    },
+    {
       "id": "draft-three-main-update-channels",
       "title": "Three update channels on the published main line",
       "status": "proposed",
       "scope": "global",
       "digest": "0a3401d235d0fd122f8749456da364ec617545e31ae5fccadb2bc6e8790f021b",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "draft-two-signatures-at-the-end",
+      "title": "Two signatures at the end: the acceptance signature carries the Critic disposition",
+      "status": "draft",
+      "scope": "project",
+      "digest": "d3782929e76e1f2e15437ed85ef9e86b475a6131735398ceef42009b7d2968c9",
       "supersedes": null,
       "exception": null
     },
