@@ -14,6 +14,7 @@ publicContracts:
   - plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
   - plugins/pipeline-core/hooks/guard-lifecycle-ready.mjs
   - plugins/pipeline-core/hooks/native-goldfish-host.mjs
+  - plugins/pipeline-core/hooks/pretool-guard-table.mjs
 allowedDependencies:
   - pipeline-core-lib
   - pipeline-core-guard
