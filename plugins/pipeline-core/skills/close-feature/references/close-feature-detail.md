@@ -99,7 +99,11 @@ A value that is public by design (for example an IndexNow key) is reviewed throu
 tracked file `public/<key>.txt` containing exactly that key (hex, 32 to 64 characters): put the key alone in
 the reviewed-value file under `scratch/` and add `--reason "<why this value is public by design>"` (at least
 10 characters; the command prints it, quote it in the chat confirmation and the close report). Any other
-value is refused with a text that names what is accepted. The suppression is an entry in `.gitleaksignore`,
+value is refused with a text that names what is accepted. A finding in product source (any path outside
+`specs/<feature>/evidence/` and `audit-bundles/`), such as a public browser-storage identifier that gitleaks reads
+as a generic API key, is never reviewable: rename the binding or move the value out of the source, then scan
+again. That is a code change, so make it before the first Critic round; a rename after the Critic accepted the
+candidate repeats the round. The suppression is an entry in `.gitleaksignore`,
 so commit it BEFORE the freeze, or renew the freeze as above.
 
 `cleanup-complete` takes one private evidence file, `pipeline.close-cleanup-receipt.v1`, with exactly the keys

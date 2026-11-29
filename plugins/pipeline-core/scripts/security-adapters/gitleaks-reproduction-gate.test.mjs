@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { REVIEWED_VALUE_REFUSAL, reproduceReviewedFinding, reproductionGateFactsStillMatch, reviewedValueClass, verifyReproductionGate } from "./gitleaks-reproduction-gate.mjs";
 import { parseArgv } from "../gitleaks-repair-ignore.mjs";
+import { gitleaksContentAuthorityLine, run as runGitleaks } from "./gitleaks.mjs";
 
 const VALUE = "playgame.example-studio.example";
 const PATH = "src/game.js";
@@ -109,6 +110,8 @@ test("the public-value class is closed: untracked, missing, differing or malform
     }
     assert.match(REVIEWED_VALUE_REFUSAL, /plain domain/u);
     assert.match(REVIEWED_VALUE_REFUSAL, /public\/<key>\.txt/u);
+    // C70 H (X5): the refusal also names the remedy for a finding in product source, the one thing no reviewed class admits.
+    assert.match(REVIEWED_VALUE_REFUSAL, /a finding in product source: rename the binding or move the value out of the source, then scan again/u);
     assert.equal(reviewedValueClass(f.rootDir, "playgame.example-studio.example"), "domain", "the domain class is unchanged");
   } finally { rmSync(f.rootDir, { recursive: true, force: true }); }
 });
@@ -163,6 +166,43 @@ test("C28e (Codex test run): a public identifier the tracked source holds verbat
     assert.equal((await verifyReproductionGate({ ...f, gate: result.gate })).ok, true);
     assert.match(REVIEWED_VALUE_REFUSAL, /public identifier/u);
   } finally { rmSync(f.rootDir, { recursive: true, force: true }); }
+});
+
+// C70 H (X5, Codex greenfield 2026-11-28): a public browser-storage identifier in product source was refused with no remedy. The class stays
+// closed (no new suppression authority); the refusal now says what to do, and the near-miss hint no longer calls every value a plain domain.
+test("C70 H (X5): a source finding is refused with a reason that names the remedy, and the class stays closed for source paths", async () => {
+  const f = identifierFixture();
+  try {
+    const refused = await reproduceReviewedFinding({ ...f, path: "src/platform/results.js" });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.reason, REVIEWED_VALUE_REFUSAL);
+    assert.match(refused.reason, /a finding in product source: rename the binding or move the value out of the source, then scan again/u);
+    assert.equal(reviewedValueClass(f.rootDir, IDENTIFIER, spawnSync, RULE, "src/platform/results.js"), null, "no new suppression class for source code");
+    assert.equal(reviewedValueClass(f.rootDir, IDENTIFIER, spawnSync, RULE, RECORD_PATH), "public-identifier", "the record-path class is unchanged");
+  } finally { rmSync(f.rootDir, { recursive: true, force: true }); }
+});
+
+test("C70 H (X5): the possibly-stale hint names a plain domain only for a domain value, never for another value", async () => {
+  const hintFor = async (secret) => {
+    const rootDir = mkdtempSync(join(tmpdir(), "gitleaks-hint-class-"));
+    try {
+      mkdirSync(join(rootDir, "src"), { recursive: true });
+      writeFileSync(join(rootDir, "src/app.js"), "fixture content\n");
+      writeFileSync(join(rootDir, ".gitleaksignore"), `${gitleaksContentAuthorityLine({ File: "src/app.js", RuleID: RULE, StartLine: 3, StartColumn: 4, Secret: secret })}\n`);
+      const live = [{ File: join(rootDir, "src/app.js"), RuleID: RULE, StartLine: 9, StartColumn: 4, Secret: secret, Description: "Generic API Key" }];
+      const spawnFn = (_command, args) => { writeFileSync(args[args.indexOf("--report-path") + 1], JSON.stringify(live)); return { status: 0, stdout: "", stderr: "", error: null }; };
+      const result = await runGitleaks({ rootDir, config: { binaryPath: join(rootDir, "unused-fake-gitleaks") }, spawnFn, timeoutMs: 5000 });
+      assert.equal(result.findings.length, 1);
+      return result.findings[0].msg;
+    } finally { rmSync(rootDir, { recursive: true, force: true }); }
+  };
+  const forDomain = await hintFor(VALUE);
+  assert.match(forDomain, /possibly-stale/u);
+  assert.match(forDomain, /Put only the reviewed plain domain in scratch\/reviewed-domain\.txt/u, "the domain hint is unchanged");
+  const forIdentifier = await hintFor(IDENTIFIER);
+  assert.match(forIdentifier, /possibly-stale/u);
+  assert.doesNotMatch(forIdentifier, /reviewed plain domain/u, "a non-domain value is not called a plain domain");
+  assert.match(forIdentifier, /a finding in product source: rename the binding or move the value out of the source, then scan again/u);
 });
 
 test("C28e (Codex test run): the public-identifier class is closed: other rule, untracked or record-only source, and token shapes stay refused", async () => {

@@ -18,7 +18,7 @@ const safePath = value => typeof value === "string" && value.length > 0 && !isAb
 // a hex key of 32..64 characters that the project itself publishes as the tracked file `public/<key>.txt` whose whole content is that
 // key (the IndexNow protocol). The proof is checked here, not claimed: a regular non-linked file, tracked by Git, identical content.
 // Any other credential-shaped value stays refused, and the refusal text names what is accepted.
-export const REVIEWED_VALUE_REFUSAL = "reviewed value is not accepted: give a plain domain, a hex key of 32 to 64 characters that is published as the tracked file public/<key>.txt containing exactly that key, or (rule generic-api-key only, for a finding in a Pipeline record under specs/<feature>/evidence/ or audit-bundles/) a public identifier such as app.results.v1 that the project's own tracked source code holds verbatim as a quoted string";
+export const REVIEWED_VALUE_REFUSAL = "reviewed value is not accepted: give a plain domain, a hex key of 32 to 64 characters that is published as the tracked file public/<key>.txt containing exactly that key, or (rule generic-api-key only, for a finding in a Pipeline record under specs/<feature>/evidence/ or audit-bundles/) a public identifier such as app.results.v1 that the project's own tracked source code holds verbatim as a quoted string; a finding in product source: rename the binding or move the value out of the source, then scan again";
 const PUBLIC_KEY = /^[a-f0-9]{32,64}$/u;
 // Candidate 28e (Codex test run, PO decision 2026-11-13): a public application identifier (a storage key or namespace name such as
 // `app.results.v1`) is admitted for the rule generic-api-key only. The shape is closed: 2 to 8 segments joined by `.`, `_` or `-`, each a

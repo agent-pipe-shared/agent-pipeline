@@ -96,6 +96,14 @@ function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
 }
 
+// C70 H (X5): the near-miss hint calls a value a plain domain only when it is one (the same shape as the reproduction gate's `domain`
+// class, which lives in scripts/ and cannot be imported from lib/); any other value gets the neutral wording and the source remedy.
+const PLAIN_DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/iu;
+const REVIEWED_VALUE_HINT = {
+  domain: "Put only the reviewed plain domain in scratch/reviewed-domain.txt",
+  other: "Put only the reviewed value in scratch/reviewed-domain.txt (the file name is historical; the reproduction gate reviews a plain domain, a published public key file, or a public identifier in a Pipeline record; a finding in product source: rename the binding or move the value out of the source, then scan again)",
+};
+
 function canonicalContentFingerprint(finding) {
   const path = finding?.File ?? finding?.file;
   const rule = finding?.RuleID ?? finding?.rule;
@@ -560,7 +568,7 @@ export async function run({ rootDir, config = {}, spawnFn = nodeSpawnSync, timeo
         const repairCmd = `node plugins/pipeline-core/scripts/gitleaks-repair-ignore.mjs ${selectors} ${reviewFiles}`;
         const recomputeCmd = `node plugins/pipeline-core/scripts/gitleaks-repair-ignore.mjs --recompute ${selectors} ${reviewFiles}`;
         const recomputedEntry = gitleaksContentAuthorityLine(f);
-        base.msg = `${base.msg} [possibly-stale .gitleaksignore suppression: an entry exists for ${fingerprint.path}:${fingerprint.rule} column ${fingerprint.column} recorded at line ${nearMissLine}, but this finding is now at line ${fingerprint.line} -- likely the suppression just needs its line updated, not a new secret. Recomputed entry (diagnostic only, not reviewed authorization): ${recomputedEntry}. Put only the reviewed plain domain in scratch/reviewed-domain.txt; reproduce: ${prepareCmd}. Recompute without writing: ${recomputeCmd}. Explicit repair after review: ${repairCmd}]`;
+        base.msg = `${base.msg} [possibly-stale .gitleaksignore suppression: an entry exists for ${fingerprint.path}:${fingerprint.rule} column ${fingerprint.column} recorded at line ${nearMissLine}, but this finding is now at line ${fingerprint.line} -- likely the suppression just needs its line updated, not a new secret. Recomputed entry (diagnostic only, not reviewed authorization): ${recomputedEntry}. ${PLAIN_DOMAIN.test(String(f?.Secret ?? f?.secret ?? "")) ? REVIEWED_VALUE_HINT.domain : REVIEWED_VALUE_HINT.other}; reproduce: ${prepareCmd}. Recompute without writing: ${recomputeCmd}. Explicit repair after review: ${repairCmd}]`;
       }
     }
     return base;
