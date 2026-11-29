@@ -71,3 +71,12 @@ Toil the ranked findings do not name, from the phase, loop, gate and cost tables
 | W-U4 | The family gets a developer README, the native run gave a better plain-language guide | when the PRD names non-technical users, the spec carries an acceptance criterion for a user guide in their language, checked at close |
 | W-U5 | A late tool decision (browser install) instead of one onboarding question | ask once at onboarding with the capability readback (W-T6) |
 | W-U6 | No progress signal during long phases | one status line per return (feature, phase, next step) is already the skill rule; the next report should count whether it held |
+
+## PO decisions (tiles, 2026-11-29)
+
+| Tile | Decision | Consequence |
+|---|---|---|
+| W1 scratch script writes | **Scan the text.** Before an admitted `node scratch/<name>.mjs` runs, the guard reads the script, as the control-plane scan already does; a script that holds a write API (`writeFile*`, `appendFile*`, `rm*`, `rename*`, `copyFile*`, `mkdir*`, streams, `child_process` writers) together with a path outside `scratch/` is refused, and the refusal names the feature route. Read-only and scratch-only scripts stay admitted. | narrows AC-207 (PO decision 2026-10-16 #10 B): ADR addendum and register entry before code; deep tier (guard code) |
+| W3/W4 security triage | **Triage before acceptance.** Every finding from medium upward needs a triage receipt before the acceptance freeze; until then the verdict is not PASS but names the number of open findings; the acceptance signature shows the receipts, so they belong to the accepted candidate and the Critic carry and the push stay intact. | changes the receipt rule of `lib/security-triage-receipt.mjs` (today only the DOM-injection-sink class): ADR addendum and register entry; deep tier (security) |
+| W9 vertical slice | **Gate for `feature` and `epic`.** The first implementation wave is one end-to-end slice (start screen, one domain module, one browser check); only then does the Pipeline release the breadth wave. `mini` stays free. | supersedes the warning-only PO decision of 2026-11-10: ADR and register entry; deep tier (lifecycle gate) |
+| W10 stop without gate | **Keep as is.** The Stop hook continues to block only for an unwaited live Goldfish. | no change; the next greenfield report counts stops without a gate again |
