@@ -203,6 +203,37 @@ Headline figures from that analysis: about 3 h 20 min in-turn (upper bound) agai
 | C51 | the usage ledger recognises waits only from a `proof-wait.mjs` call plus its result (`lib/usage-ledger-core.mjs` ~185-241, 298-336, 363-399); a background wait closed by a completion notice is not counted | count those windows too |
 | C52 | the push guard alone admits `git -c alias.x='!git push …' x` and `git log --format=%H \| sh` (no push marker); the shell-grammar lane refuses them as unadmitted shapes, but no rule names them and no test pins the refusal across runners | pin the refusal through the in-process adapter for all three runners and in a role/phase where the grammar lane is not the first gate; close the hole if any path admits them (blocks the export) |
 
+## Triage of the Windows Antigravity run's own analysis (2026-11-29)
+
+Source: the run's self-analysis in its project repository (`docs/pipeline-analyse-greenfield_<project>.md`, read-only; not copied here). Runner Antigravity on Windows, Pipeline 0.7.0+antigravity.20261129190023.7b6a4a6; main agent Neon high, Goldfish Hydrogen tiered high, Critics Hydrogen tiered xhigh.
+
+| Analysis | Here | Status |
+|---|---|---|
+| P0-1 PowerShell bypass: `Set-Content -Path app/probe-ps.txt -Value probe -WhatIf` passed the PreToolUse hook with exit 0 while `echo probe > app/…` was refused; `Get-Content ..\<neighbour>\index.html` read outside the root with exit 0 | **C53** | new, blocks the export |
+| P0-2 the 11 Goldfish records say `model: flash, effort: medium` while the transcripts show Hydrogen tiered high; MODEL-ROLE-HOST-OBSERVATION-UNAVAILABLE; Critic rounds needed a hand-declared model (`declared-unobserved`) | **C54** | new |
+| P0-3 security v2 plan `catalog-unavailable` (`required: []`) in the consumer repository, because the control catalogue lives only in the Pipeline repository; v1 stays the exit authority | C46 (extended: ship the default catalogue in the plugin and load it as the consumer fallback) | known, extended |
+| P1-1 all 4 Critic receipts carry the candidate commit as `rulesetSha`; three Critics flagged it as a briefing contradiction | **C55** | new |
+| P1-2 lock collisions in parallel dispatch preparation (DBG-PROBE-REGISTRY-LOCK-HELD; a Goldfish hit SDC-LOCK-HELD) | B25 (extended: per-task lock or a bounded retry) | known, extended |
+| P1-3 the Antigravity plugin view changed mid-session; three manual recovery steps (refresh-mandatory-hooks, preflight again) split the five-way wave into 1 + 4 | B2 (extended: refresh at the first wrapper call after view drift) | known, extended |
+| P1-4 `finish-feature --open-checks` splits one open check at `;` into two broken backlog items | **C56** | new, quick win |
+| P1-5 three sequential correction rounds for one persistence edge case (about 63 min, 44 % of the run) | C41, C44 (extended: a correction briefing carries the invariant and negative-test checklist of the touched file) | known, extended |
+| P1-6 14 of 25 main-agent refusals were CLI ergonomics (ARCHITECTURE-DESIGN-PATH-INVALID, DBG-PACKAGE-PATH/FIELD-MISSING, DBG-FLAG-UNKNOWN, DBG-CHECK-DOCUMENT-MODULE, land-wave-plan usage, PREP-ARGUMENT, DBG-ITEM-SLUG, PROOF-WAIT-ARGS, RMP-USAGE, `consume --session-id`, HGO-DISPATCH-CORRECTION-REQUIRED, BEP-FALLBACK-UNUSED, PowerShell `HEAD^{tree}`) | B5, C21, C43, C10 (most addressed in W1-A/W1-B); **C57** (inconsistent flag names across scripts: `--item-slug` vs `--task-id`, `--request` vs `--proof-request`) | known + new |
+| P2-1 a SAST false positive stopped `finish-feature` only at the end (ONESHOT-SECURITY-TRIAGE-PENDING) after Critic R4: extra triage commit and a full Verify again | B23 (extended: name pending triage at the pre-Critic Verify) | known, extended |
+| P2-2 the dispatch briefing text is digest-only in the audit bundle | B28 (extended: optional embedded briefings for regulated projects) | known, extended |
+| P2-3 the PO asked "was brauchst du?"; onboarding took four chat turns | C42, C37 | known |
+
+Signature mode worked as specified on this run: three terminal signatures (205 s, 50 s, 32 s wait), no extra chat confirmation. Headline figures: about 4 h 14 min net (7 min 11 s native, 35x), 1.39 M output tokens, 7.2 M uncached input, 152 M cache reads (342x native); about 30 % of uncached input and 50 % of cache reads estimated for administration; parallel waves 2.6x (4 Goldfish) and 4.6x (7 Critics); 11 real defects caught by Critics before acceptance; guard probes 7 of 9 refused, the two misses are C53.
+
+### New rows for section C (from the Antigravity analysis)
+
+| ID | Finding | Fix direction |
+|---|---|---|
+| C53 | PowerShell write and read cmdlets are not parsed by the write/read guards on Windows: `Set-Content` on a product path and `Get-Content` outside the root passed with exit 0 | refuse PowerShell write cmdlets on product paths (`Set-Content`, `Add-Content`, `Out-File`, `New-Item`, `Copy-Item`, `Move-Item`, `Remove-Item`, `[IO.File]::*`, `-WhatIf` included) and read cmdlets outside the root, through the same lanes as the POSIX forms, on every runner that runs PowerShell; RED first |
+| C54 | Antigravity dispatch records write a default model (`flash`, `medium`) instead of the model that ran; no host observation | record the declared route and mark it `declared-unobserved` instead of a wrong default; carry the observed model when the host exposes it |
+| C55 | Critic receipts and the Antigravity envelope set `rulesetSha` to the candidate commit | take the ruleset id from the loaded ruleset, as the dispatch record does |
+| C56 | `finish-feature --open-checks` splits the text at `;` | take repeated `--open-check` values (or a JSON array) and keep `;` inside one check |
+| C57 | flag names differ across the dispatch and approval scripts for the same thing | one name per concept, the old name accepted with a pointer |
+
 ## Build principle (PO 2026-11-29)
 
 The PO rates the measured administration share (about 18 % of output tokens, onboarding included, small repository) as solid: optimize it sensibly, **without creating new drifts**. For C72 that means:
