@@ -36,6 +36,15 @@ Cost: 10 children, 205 min summed wall time (about 75 min on the critical path: 
 
 Round 1 reviewed the whole implementation range `6337333..13405c6`, split into six groups because the range was over the one-Critic file bound. Round 2 (`13405c6..7a076a2`) and round 3 (`7a076a2..c584615`) reviewed only the correction ranges: the Critic of round 2 group 1 ran `git diff 13405c6 7a076a2 -- app/` and `-- tests/`, read the six changed files and the spec, and ran the four affected test files. The delta rule held; the round cost comes from model and effort, not from scope.
 
+## PO decisions (tiles, 2026-11-29)
+
+| Tile | Decision |
+|---|---|
+| Critic route on Claude | The normal Critic runs **Sonnet at effort high** (the review protocol's Sonnet route for T1 to T4). A separate agent role `critic-high-risk` (Opus, max) carries the high-risk duty, as the Codex route already has its own high-risk role. T1 or T2 alone no longer selects Opus; `agents/critic.md` no longer pins `effort: max`. |
+| Who selects the high-risk Critic | **Only the signed spec.** The high-risk Critic runs only for a batch whose PO-signed spec declares a critical security or architecture zone (for example payments, multi-user authentication, cryptography); its correction rounds run as delta reviews on the normal route. The agent never selects it on its own. |
+| Windows enforcement layer | Measure first, on this PC under Windows (PO offer 2026-11-29); then decide the single-process hook dispatcher. |
+| Windows DACL checks (PO direction 2026-11-29) | Suspected main cost: `lib/windows-private-state.mjs` starts one `powershell.exe` per native DACL observation, and its memo is process-local, so every hook process pays again. Direction: a **verdict receipt** (a lock-file-like record) that confirms the checked owner/DACL facts once and is honoured for **at most 4 hours**, bound to each object's identity (path, file id, ctime) so that any ACL change invalidates it at once; the receipt lives in the guarded private tree. To check first with the hook bench: the DACL probes per hook, the PowerShell start cost, and whether an NTFS ACL change moves ctime. A security-decision change: ADR addendum and register entry before code. |
+
 ## 4. Other measured points
 
 | Point | Measurement |
