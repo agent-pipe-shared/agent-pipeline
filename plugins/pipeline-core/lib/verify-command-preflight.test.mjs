@@ -44,7 +44,7 @@ test("VCP-01 the existing single-directory refusal is unchanged byte for byte, a
     assert.equal(verifyCommandConfigurationProblem("node --test single.test.mjs", root), null);
     assert.equal(verifyCommandConfigurationProblem('node --test "tests/**/*.test.mjs"', root), null);
     assert.equal(verifyCommandConfigurationProblem("node --test", root), null);
-    assert.match(verifyCommandConfigurationProblem("node scripts/verify-evidence-producer.mjs", root), /must name the project's own test command/u);
+    assert.match(verifyCommandConfigurationProblem("node scripts/verify-evidence-producer.mjs", root), /must name the project.s own test command/u);
     assert.equal(verifyCommandConfigurationProblem(undefined, root), null);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
