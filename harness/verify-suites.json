@@ -4636,6 +4636,12 @@
       "nonOverlapNote": "Unique cases: scripts/land-wave.mjs; the recover suite keeps findLandedCommit and readPendingBindings behaviour"
     },
     {
+      "name": "sync-process-tests",
+      "file": "plugins/pipeline-core/lib/sync-process.test.mjs",
+      "invariantPinned": "The synchronous spawn helper never gives a child a stdin pipe: stdin is closed by default, input travels through a private 0600 file that is removed after the child exits, an explicit stdio is respected, and the result keeps the spawnSync and execFileSync shapes, so the Codex sandbox's network-off profile can no longer turn a finished child into EPERM or a hang (C70-Q, AC-264)",
+      "nonOverlapNote": "Unique cases: lib/sync-process.mjs; the preflight and toolchain suites keep their call-site contracts"
+    },
+    {
       "name": "accepted-candidate-follow-up-tests",
       "file": "plugins/pipeline-core/lib/accepted-candidate-follow-up.test.mjs",
       "invariantPinned": "The accepted-candidate follow-up predicate admits commits after an accepted candidate only under the closed rule of the ADR-0056 candidate-70 addendum (ancestor, linear, 1 to 3 commits, delivery tip, remote not ahead, add or modify of 100644 files at most 1 MiB without a private-key block, every path in the close-own set of the feature at A); each refusal is the admitted shape with one condition changed and has its own code; acceptance records stay refused until a read-only reader exists (C70-N, AC-264)",
