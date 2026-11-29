@@ -98,6 +98,18 @@ Severity: **B** blocker (no safe way forward without a fix), **M** major (forwar
 | D3 | C71 leftovers: case-completion row adapter-guard-evaluate-tests; GP ssh cases POSIX-only; in-process guard body keeps running after an adapter timeout; docs/state.md rotation | open |
 | D4 | po-human-approval.test.mjs C30I-S6: 7 reds that already existed before C71c (mistyped-passphrase ceremony) | open, triage |
 
+## Draft slice bundling for the build (PO 2026-11-29: few, sufficiently large slices)
+
+Draft only; it is finalized once the runs end and the tiles are decided. Each slice has one disjoint write scope, so S1-S5 can run in parallel (serial depth 1, plus the stamp).
+
+| Slice | Scope (component) | Findings |
+|---|---|---|
+| S1 | Goldfish stop and the Pipeline's own commits: host commit, RED evidence, writer trailers, evidence-only classification, ignored-path commits | B1, B4, C4, C25, C27, the evidence-only part of B19 |
+| S2 | Critic round end to end: verdict schema and return, resume route, admit/finalize binding, delta chain, close dispositions, lineage, admission recovery | B17, B21, B19, B22, B24, B9, the Critic part of B5, C14, C17, C24 |
+| S3 | Dispatch preparation: uniform `--help`, refusals with values, wave and slice release, batch lock, heal pre-step, Codex pointer default, progress | the dispatch part of B5, B6, B12, B25, C1, C20, C21, C26 |
+| S4 | Gates and close order: signature ceremonies and expiry, proof-wait, close stage order, SBOM and security early warning, boundary policy and fitness | B7, B8, B10, B14, B20, B23, C18, C12, C19 |
+| S5 | Runtime and platform: install drift, Codex bind hard stop, Windows authority retry, index lock, hook latency, address namespace, guard texts and shell grammar | B2, B3, B11, B13, B15, B18, B16, C2, C3, C5, C6, C8, C9, C10, C11, C13, C15, C16, C23 |
+
 ## Verification still pending in the live runs
 
 - F2/R3: whether the close, the `/evidence/` ignore commit and the 71c pushEvidence pass (A3, A4).
