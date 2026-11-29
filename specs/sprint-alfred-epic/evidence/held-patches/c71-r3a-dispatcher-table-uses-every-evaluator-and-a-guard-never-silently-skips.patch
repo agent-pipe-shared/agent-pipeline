@@ -1,0 +1,1059 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index ceeb78a62..6ecbfa792 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -73,7 +73,7 @@ below assumes it holds and is written to catch a change that would break it.
+ - The never-liftable kernel: `hooks/guard-gate-strength.mjs`, the GMW
+   verifier module, `hooks/hooks.json`, `lib/tool-write-target.mjs`,
+   `hooks/guard-command-grammar.mjs`, `hooks/guard-lifecycle-ready.mjs`,
+-  `lib/guard-devplan-policy.mjs`, `lib/guard-devplan-rebase-authority.mjs`, the PreToolUse dispatcher that decides which guards run for a tool call and with which verdict (ADR-0127 Decision 2; not yet wired in `hooks/hooks.json`): `hooks/pretool-dispatch.mjs`, `hooks/pretool-guard-table.mjs`, `lib/guard-run.mjs`, and the three evaluators its table imports, `hooks/guard-advisor-prohibition.mjs`, `hooks/guard-handover-size.mjs`, `hooks/guard-slicing.mjs`, the four write-family guards the dispatcher loads lazily through one computed import (S2a), `hooks/guard-testpath.mjs`, `hooks/guard-devplan.mjs`, `hooks/guard-onboarding-consent-lock.mjs` and `hooks/guard-el01-tripwire.mjs`, the two modules that `lib/plan-handoff-readiness.mjs` and `scripts/commit-pipeline-owned.mjs` import, `lib/spec-user-guide-duty.mjs` and `lib/argument-findings.mjs`, the bounded verdict receipt those private-state, governance-scope and attestation observers import (ADR-0127 Decision 3), `lib/verdict-receipt.mjs`, and its write path that only the dispatcher hook imports (C71 AB; no read-only script reaches it), `lib/verdict-receipt-record.mjs`, `project/critical-human-proof.json` (the
++  `lib/guard-devplan-policy.mjs`, `lib/guard-devplan-rebase-authority.mjs`, the PreToolUse dispatcher that decides which guards run for a tool call and with which verdict (ADR-0127 Decision 2; not yet wired in `hooks/hooks.json`): `hooks/pretool-dispatch.mjs`, `hooks/pretool-guard-table.mjs`, `lib/guard-run.mjs`, and the three evaluators its table imports, `hooks/guard-advisor-prohibition.mjs`, `hooks/guard-handover-size.mjs`, `hooks/guard-slicing.mjs`, the four write-family guards the dispatcher loads lazily through one computed import (S2a), `hooks/guard-testpath.mjs`, `hooks/guard-devplan.mjs`, `hooks/guard-onboarding-consent-lock.mjs` and `hooks/guard-el01-tripwire.mjs`, the five further guards the dispatcher loads lazily through the same computed import (C71 R3a): `hooks/guard-gate-strength.mjs`, `hooks/guard-dispatch.mjs`, `hooks/guard-worktree-isolation.mjs`, `hooks/guard-git.mjs` with its support `hooks/guard-git-support.mjs` and `hooks/recursive-delete-policy.mjs` and the libraries `lib/guard-override-ledger.mjs` and `lib/held-git-author.mjs`, `hooks/guard-push.mjs` with its three parts `hooks/guard-push-part-1.mjs`, `hooks/guard-push-part-2.mjs` and `hooks/guard-push-part-3.mjs` and the libraries `lib/gh-cmd.mjs` and `lib/scratch-custody-report.mjs`, and `lib/worktree-count-check.mjs` (the worktree guard's count check), the two modules that `lib/plan-handoff-readiness.mjs` and `scripts/commit-pipeline-owned.mjs` import, `lib/spec-user-guide-duty.mjs` and `lib/argument-findings.mjs`, the bounded verdict receipt those private-state, governance-scope and attestation observers import (ADR-0127 Decision 3), `lib/verdict-receipt.mjs`, and its write path that only the dispatcher hook imports (C71 AB; no read-only script reaches it), `lib/verdict-receipt-record.mjs`, `project/critical-human-proof.json` (the
+   trust anchor), and
+   `lib/critical-human-proof-policy.mjs`/`lib/po-approval-proof.mjs` (the two
+   modules that verify a window and every push/deploy/publication/
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index 2d83b20de..8268bfc53 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -2508,6 +2508,12 @@
+       "invariantPinned": "guard-dispatch exposes evaluatePreToolUse(input, ctx), which returns the exit code, the stdout (updatedInput answer) and the stderr without process.exit or process stream writes, and equals a spawned guard-dispatch on verdict and files written (ADR-0127 Decision 2, slice S5)",
+       "nonOverlapNote": "Evaluate-versus-spawn equality of guard-dispatch only; its rules are pinned by the guard-dispatch suites"
+     },
++    {
++      "name": "guard-evaluate-equality-launch-tests",
++      "file": "plugins/pipeline-core/hooks/guard-evaluate-equality-launch.test.mjs",
++      "invariantPinned": "The nine extracted PreToolUse guards (testpath, devplan, consent-lock, el01-tripwire, gate-strength, worktree-isolation, git, push, dispatch) decide whether they were started as a hook with import.meta.main and never exit 0 without judging: a symlink under another name and an argv[1] that names no file give the verdict of the guard's own path, the stand-down is spelling-independent, and a launch nothing can tell is refused GUARD-LAUNCH-UNDETERMINED (ADR-0127 Decision 2, C71 R3a)",
++      "nonOverlapNote": "Launch-spelling equality only; each guard's rules are pinned by its own suite and the evaluator equality suites"
++    },
+     {
+       "name": "dispatch-briefing-route-record-tests",
+       "file": "plugins/pipeline-core/lib/dispatch-briefing-route-record.test.mjs",
+diff --git a/plugins/pipeline-core/hooks/guard-devplan.mjs b/plugins/pipeline-core/hooks/guard-devplan.mjs
+index b557d5c98..bf939f510 100644
+--- a/plugins/pipeline-core/hooks/guard-devplan.mjs
++++ b/plugins/pipeline-core/hooks/guard-devplan.mjs
+@@ -167,7 +167,11 @@ import { dualEvaluateDecisionReference } from "../lib/decision-reference-dual-ev
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+ // Repository admission precedes hook input hardening and all governed effects.
+-if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
++// C71 R3a: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
++// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
++const LAUNCHED_AS_HOOK = import.meta.main ?? isGovernanceHookEntry(import.meta.url);
++const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
++if (LAUNCHED_AS_HOOK && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
+ 
+ 
+ // ---- PHX-LEDGERAUTH: restored read-time ledger resolution -----------------------------
+@@ -623,7 +627,7 @@ export function evaluatePreToolUse(input, ctx = {}) {
+ }
+ 
+ // ---- direct entry: the host starts this file as its own process (Codex and Antigravity too) -----------------------------
+-if (isGovernanceHookEntry(import.meta.url)) {
++if (LAUNCHED_AS_HOOK) {
+   let input;
+   try {
+     input = JSON.parse(readFileSync(0, "utf8"));
+@@ -634,4 +638,7 @@ if (isGovernanceHookEntry(import.meta.url)) {
+   if (verdict.stdout !== "") process.stdout.write(verdict.stdout);
+   if (verdict.stderr !== "") process.stderr.write(verdict.stderr);
+   process.exit(verdict.exitCode);
++} else if (LAUNCH_UNDETERMINED) {
++  process.stderr.write("BLOCKED (guard-devplan, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
++  process.exit(2);
+ }
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch.mjs b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+index 76bb8e410..7f162141b 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+@@ -9,8 +9,8 @@ import { persistPendingDispatchBudgetBindings } from "../lib/dispatch-budget-bin
+ import { designReviewRoundFinding, dispatchBudgetBinding, dispatchFindings, parseDispatchSlice } from "../lib/dispatch-policy.mjs";
+ import { listUnreceiptedDesignReviewRounds } from "../lib/design-review-observation.mjs";
+ import { recordDispatchBriefingRoute } from "../lib/dispatch-briefing-route-record.mjs";
+-import { isDirectInvocation, isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+-import { exit, err, out, runGuardBody } from "../lib/guard-run.mjs";
++import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
++import { exit, err as collectStderr, out, runGuardBody } from "../lib/guard-run.mjs";
+ import { prepareNativeGoldfishHostState, recordNativeGoldfishPrepareFailure, resolveGovernedItemQueue, prepareGovernedItemQueue, rollbackGovernedItemQueue } from "../lib/native-goldfish-host-state.mjs";
+ import { parseNativeGoldfishBriefing } from "../lib/native-goldfish-host-return.mjs";
+ import { generatedBriefingAdmission } from "../lib/dispatch-briefing-build.mjs";
+@@ -40,15 +40,25 @@ export {
+ // GD73: the one admission budget of this hook (the queue preparation and the host-state preparation share it).
+ const ADMISSION_BUDGET_MS = 300000;
+ 
++// C71 R3a (Z note a): on the direct entry (`ctx.liveStreams`) everything the body writes to stderr goes to the process as it is written, as before C71 Z, so a host that
++// ends the hook at its timeout has seen the phase marks and the warnings so far. In-process (the dispatcher) it is collected in the verdict.
++let liveStderr = false;
++const err = (text) => (liveStderr ? process.stderr.write(String(text)) : collectStderr(text));
++
++// C71 R3a: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
++// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
++const LAUNCHED_AS_HOOK = import.meta.main ?? isGovernanceHookEntry(import.meta.url);
++const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
++
+ // Opt-in diagnostic: nothing is imported or written unless PIPELINE_AUTHORITY_TRACE is exactly "1".
+-if (process.env.PIPELINE_AUTHORITY_TRACE === "1" && isGovernanceHookEntry(import.meta.url)) await (await import("../lib/authority-trace-hook.mjs")).installHookAuthorityTrace();
++if (process.env.PIPELINE_AUTHORITY_TRACE === "1" && LAUNCHED_AS_HOOK) await (await import("../lib/authority-trace-hook.mjs")).installHookAuthorityTrace();
+ 
+ admissionProgress("hook-entry");
+ 
+ const LIVENESS_SCRIPT = fileURLToPath(new URL("../scripts/dispatch-record-liveness.mjs", import.meta.url));
+ 
+ // Repository admission precedes hook input hardening and all governed effects.
+-if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
++if (LAUNCHED_AS_HOOK && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
+ 
+ // ---------------------------------------------------------------------------------------------
+ // Completion-route registration fact for a background Claude Goldfish launch (ALF-G2C2A-BACKGROUND-PENDING-GATE).
+@@ -735,16 +745,26 @@ export async function evaluatePreToolUse(input, ctx = {}) {
+   // What one process remembered for its single call is the state of this call.
+   commonDirMemo.clear();
+   modelExceptionIdCache = undefined;
++  liveStderr = ctx.liveStreams === true;
+   const exitHooks = [];
+   const frame = { env: ctx.env ?? process.env, cwd: ctx.cwd ?? process.cwd(), onExit: (hook) => { exitHooks.push(hook); } };
+   const runExitHooks = (code) => runGuardBody(() => { for (const hook of exitHooks) hook(code); }, input, ctx);
++  // The direct entry (`ctx.liveStreams`) lets the admission libraries write their phase marks to the process streams as they happen, as before C71 Z; the
++  // in-process route (the dispatcher) keeps collecting them.
++  const collected = ctx.liveStreams === true ? (run) => run() : withProcessStreamsCollected;
+   let verdict;
+   try {
+-    verdict = await runGuardBody((callInput, bodyCtx) => withProcessStreamsCollected(() => dispatchBody(callInput, bodyCtx)), input, frame);
++    verdict = await runGuardBody((callInput, bodyCtx) => collected(() => dispatchBody(callInput, bodyCtx)), input, frame);
+   } catch (error) {
+     await runExitHooks(1);
+     throw error;
+   }
++  // Called by the dispatcher (`ctx.onCallExit`), the listeners belong to the WHOLE call: a guard after this one may still refuse it, and what this
++  // guard admitted is then put back. The direct entry has no registrar and runs them here, with this guard's own exit code.
++  if (typeof ctx.onCallExit === "function") {
++    ctx.onCallExit((code) => runExitHooks(code));
++    return verdict;
++  }
+   const after = await runExitHooks(verdict.exitCode);
+   return { exitCode: verdict.exitCode, stdout: verdict.stdout, stderr: verdict.stderr + after.stderr };
+ }
+@@ -752,7 +772,7 @@ export async function evaluatePreToolUse(input, ctx = {}) {
+ // The admission libraries write their own lines to the process streams (the phase marks of the host-state preparation: "guard-dispatch: phase ... at 0.7s").
+ // While the body runs, such a write is collected in order with the body's own, so the evaluator prints nothing and the direct entry prints exactly what it printed.
+ async function withProcessStreamsCollected(run) {
+-  const saved = [["stderr", err], ["stdout", out]].map(([name, collect]) => {
++  const saved = [["stderr", collectStderr], ["stdout", out]].map(([name, collect]) => {
+     const stream = process[name];
+     const own = Object.hasOwn(stream, "write");
+     const previous = stream.write;
+@@ -771,7 +791,7 @@ async function withProcessStreamsCollected(run) {
+ // must never itself read stdin, parse it, or call `process.exit` -- see `../lib/entrypoint.mjs`'s
+ // header for the 2026-08-06 incident (a naive entrypoint check left six hooks dead through a
+ // symlinked marketplace root) this gate must not reproduce.
+-if (isDirectInvocation(import.meta.url)) {
++if (LAUNCHED_AS_HOOK) {
+   let raw;
+   let parsed;
+   try {
+@@ -780,8 +800,11 @@ if (isDirectInvocation(import.meta.url)) {
+   } catch {
+     process.exit(0); // unreadable input -> no opinion; a broken hook must not stop work
+   }
+-  const verdict = await evaluatePreToolUse(parsed, { raw, env: process.env, cwd: process.cwd() });
++  const verdict = await evaluatePreToolUse(parsed, { raw, env: process.env, cwd: process.cwd(), liveStreams: true });
+   if (verdict.stderr !== "") process.stderr.write(verdict.stderr);
+   if (verdict.stdout !== "") writeSync(1, verdict.stdout);
+   process.exit(verdict.exitCode);
++} else if (LAUNCH_UNDETERMINED) {
++  process.stderr.write("BLOCKED (guard-dispatch, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
++  process.exit(2);
+ }
+diff --git a/plugins/pipeline-core/hooks/guard-el01-tripwire.mjs b/plugins/pipeline-core/hooks/guard-el01-tripwire.mjs
+index 0e5a4557f..f38ca3f91 100644
+--- a/plugins/pipeline-core/hooks/guard-el01-tripwire.mjs
++++ b/plugins/pipeline-core/hooks/guard-el01-tripwire.mjs
+@@ -174,7 +174,11 @@ import { writeTargetPath } from "../lib/tool-write-target.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+ // Repository admission precedes hook input hardening and all governed effects.
+-if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
++// C71 R3a: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
++// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
++const LAUNCHED_AS_HOOK = import.meta.main ?? isGovernanceHookEntry(import.meta.url);
++const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
++if (LAUNCHED_AS_HOOK && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
+ 
+ 
+ // C68 D2: the ADR-0101 exempt-path rule and bound live in lib/stage0-commit-footprint.mjs (the commit-msg hook uses them too).
+@@ -654,7 +658,7 @@ export function evaluatePreToolUse(input, ctx = {}) {
+ }
+ 
+ // ---- direct entry: the host starts this file as its own process (Codex and Antigravity too) -----------------------------
+-if (isGovernanceHookEntry(import.meta.url)) {
++if (LAUNCHED_AS_HOOK) {
+   let input;
+   try {
+     input = JSON.parse(readFileSync(0, "utf8"));
+@@ -665,4 +669,7 @@ if (isGovernanceHookEntry(import.meta.url)) {
+   if (verdict.stdout !== "") process.stdout.write(verdict.stdout);
+   if (verdict.stderr !== "") process.stderr.write(verdict.stderr);
+   process.exit(verdict.exitCode);
++} else if (LAUNCH_UNDETERMINED) {
++  process.stderr.write("BLOCKED (guard-el01-tripwire, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
++  process.exit(2);
+ }
+diff --git a/plugins/pipeline-core/hooks/guard-evaluate-equality-launch.test.mjs b/plugins/pipeline-core/hooks/guard-evaluate-equality-launch.test.mjs
+new file mode 100644
+index 000000000..065ac45cf
+--- /dev/null
++++ b/plugins/pipeline-core/hooks/guard-evaluate-equality-launch.test.mjs
+@@ -0,0 +1,191 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * guard-evaluate-equality-launch.test.mjs -- ADR-0127 D2 (C71 R3a): an extracted guard never silently skips.
++ *
++ * C71 W, X, Y and Z moved each guard's rule behind its direct-invocation tail. A tail that asks "is this file the entry?" with a path
++ * comparison answers false for a launch spelling that does not match the file (a symlink under another name, a junction, a Windows short or
++ * differently cased path), and then the process exits 0 without judging: exit 0 IS "allow". The nine extracted guards now decide with
++ * `import.meta.main` (Node 24) and fall back to the path comparison only where it is undefined; where neither can tell they refuse.
++ *
++ * Per guard (testpath, devplan, consent-lock, el01-tripwire, gate-strength, worktree-isolation, git, push, dispatch) one refusing input is started
++ * three ways in a fresh enrolled repository: by its own path (the reference, which must refuse), through a symlink under another name, and with
++ * `process.argv[1]` rewritten by a preload to a spelling that names no file (the portable stand-in for a junction or a short or differently cased
++ * Windows path). The verdicts must be the reference's. A fourth group pins the stand-down: an unenrolled repository gives the same answer under every
++ * launch spelling. Every start is a child process; this file never imports a guard (importing one runs it in a legacy shape).
++ */
++import assert from "node:assert/strict";
++import { execFileSync, spawnSync } from "node:child_process";
++import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
++import { dirname, join } from "node:path";
++import { test } from "node:test";
++import { fileURLToPath } from "node:url";
++
++import { applyGovernanceScopeDecision, planGovernanceScopeDecision } from "../lib/governance-scope.mjs";
++import { recordConsentGiven } from "../lib/onboarding-consent-marker.mjs";
++
++const HOOKS = dirname(fileURLToPath(import.meta.url));
++const SCRATCH = join(HOOKS, "..", "..", "..", "scratch");
++mkdirSync(SCRATCH, { recursive: true });
++const WORK = realpathSync(mkdtempSync(join(SCRATCH, "guard-launch-")));
++process.once("exit", () => rmSync(WORK, { recursive: true, force: true }));
++const REWRITE_ARGV = join(WORK, "rewrite-argv.cjs");
++writeFileSync(REWRITE_ARGV, "process.argv[1] = process.argv[1].toUpperCase();\n"); // names no file: the path comparison cannot match
++
++// ---------------------------------------------------------------- fixtures
++
++let counter = 0;
++function newRepo(enroll = true) {
++  counter += 1;
++  const root = join(WORK, `repo-${counter}`);
++  mkdirSync(root);
++  execFileSync("git", ["init", "--quiet", "-b", "main"], { cwd: root });
++  execFileSync("git", ["-c", "user.email=f@example.invalid", "-c", "user.name=F", "commit", "--allow-empty", "-q", "-m", "init"], { cwd: root });
++  if (enroll) {
++    const plan = planGovernanceScopeDecision({ rootDir: root, decision: "enroll", by: "guard launch fixture" });
++    assert.equal(applyGovernanceScopeDecision(plan, { activate: true, planSha256: plan.planSha256 }).state, "active");
++  }
++  return root;
++}
++
++const writeAt = (root, rel, text) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), text); };
++const payload = (root, tool, toolInput, extra = {}) => JSON.stringify({ session_id: "guard-launch", cwd: root, hook_event_name: "PreToolUse", tool_name: tool, tool_input: toolInput, tool_use_id: "toolu_launch", ...extra });
++const fileInput = (root, rel) => ({ file_path: join(root, rel), content: "x\n", old_string: "a", new_string: "b" });
++const FORCE_PUSH = "git push --force origin HEAD:refs/heads/feature-test";
++const CLEAN_CRITIC = [
++  "Independent Critic review. Build your own input from the references below.", "DIFF RANGE: 754b32b..1568fe3", "SPEC: specs/sprint-nova-epic/spec.md",
++  "GUARDRAILS: guardrails/global.md", "EVIDENCE ARTIFACTS: evidence/verify-latest.json", "TASK FRAME: risk class high; Ruleset-SHA: 0f38b425; Model: claude-opus-5.",
++  "- **Tool budget (hard cap, first-class field):** ≤24 tool uses.",
++].join("\n");
++const GATE_FILES = {
++  "pipeline.user.yaml": 'schema: "pipeline.user.v3"\ngates:\n  push_approval: "signature"\n', "project/pipeline.yaml": "schema: pipeline.manifest.v0\n",
++  "project/guard-config.json": '{"protectedTestPaths":[]}\n', "project/critical-human-proof.json": '{"schema":"pipeline.critical-human-proof-policy.v1","requiredKinds":["push"]}\n', "README.md": "# fixture\n",
++};
++const EL01_STATE = JSON.stringify({ schema: "pipeline.state.v0", activeFeature: { id: "launch-feature", planPath: "specs/launch/prd.md", phase: "implementation" } });
++const EL01_SPEC = "# Spec\n\n| Field | Value |\n| --- | --- |\n| Risk class | high |\n";
++const TRANSCRIPT = "/transcripts/launch-orchestrator.jsonl";
++
++/** One refusing input per extracted guard: `setup(root)`, `calls(root)` (run in order), `expect` (the exit codes of the reference). */
++const SPECS = {
++  testpath: {
++    file: "guard-testpath.mjs", expect: [2],
++    setup: (root) => writeAt(root, ".claude/guard-config.json", JSON.stringify({ protectedTestPaths: [{ id: "TP-L", pattern: "tests/protected\\.test\\.mjs$", reason: "launch fixture" }] })),
++    calls: (root) => [payload(root, "Edit", fileInput(root, "tests/protected.test.mjs"))],
++  },
++  devplan: {
++    file: "guard-devplan.mjs", expect: [2],
++    setup: (root) => {
++      writeAt(root, ".claude/pipeline.yaml", "schema: pipeline.manifest.v0\ngates:\n  dev-plan:\n    mode: blocking\n    type: human\n");
++      writeAt(root, ".claude/pipeline-state.json", JSON.stringify({ schema: "pipeline.state.v0", activeFeature: { id: "launch-feature", planPath: "specs/launch/plan.md", phase: "design" }, planApproved: false }));
++      writeAt(root, "specs/launch/spec.md", EL01_SPEC.replace("| high |", "| low |"));
++    },
++    calls: (root) => [payload(root, "Edit", fileInput(root, "src/a.mjs"))],
++  },
++  "consent-lock": { file: "guard-onboarding-consent-lock.mjs", expect: [2], setup: (root) => recordConsentGiven({ rootDir: root }), calls: (root) => [payload(root, "Edit", fileInput(root, "src/a.mjs"))] },
++  "el01-tripwire": {
++    file: "guard-el01-tripwire.mjs", expect: [2],
++    setup: (root) => { writeAt(root, "project/pipeline-state.json", EL01_STATE); writeAt(root, "specs/launch/spec.md", EL01_SPEC); },
++    calls: (root) => [payload(root, "Edit", fileInput(root, "src/a.mjs"))],
++  },
++  "gate-strength": {
++    file: "guard-gate-strength.mjs", expect: [2],
++    setup: (root) => { for (const [rel, text] of Object.entries(GATE_FILES)) writeAt(root, rel, text); },
++    calls: (root) => [payload(root, "Write", { file_path: join(root, ".git", "agent-pipeline", "receipt.json"), content: "{}" })],
++  },
++  "worktree-isolation": {
++    file: "guard-worktree-isolation.mjs", expect: [0, 1], setup: () => {},
++    calls: (root) => [
++      payload(root, "Agent", { subagent_type: "goldfish-implementor", isolation: "worktree" }, { transcript_path: TRANSCRIPT }),
++      payload(root, "Read", { file_path: "README.md" }, { transcript_path: TRANSCRIPT }),
++    ],
++  },
++  git: {
++    file: "guard-git.mjs", expect: [2], setup: (root) => writeAt(root, ".claude/guard-config.json", JSON.stringify({ commitTrailerPolicy: "off" })),
++    calls: (root) => [payload(root, "Bash", { command: FORCE_PUSH })],
++  },
++  push: {
++    file: "guard-push.mjs", expect: [2],
++    setup: (root) => writeAt(root, ".claude/pipeline.yaml", "schema: pipeline.manifest.v0\ngates:\n  push:\n    mode: blocking\n    type: human\n    approval: required\n"),
++    calls: (root) => [payload(root, "Bash", { command: FORCE_PUSH })],
++  },
++  dispatch: {
++    file: "guard-dispatch.mjs", expect: [2], setup: () => {},
++    calls: (root) => [payload(root, "Task", { subagent_type: "pipeline-core:critic", model: "sonnet", prompt: `${CLEAN_CRITIC}\n\nWHAT THE CHANGE CLAIMS (verify each):\n 1. x` })],
++  },
++};
++
++const FORMS = ["own path", "symlink", "argv rewritten"];
++
++function launchArgs(id, form) {
++  const file = join(HOOKS, SPECS[id].file);
++  if (form === "own path") return [file];
++  if (form === "argv rewritten") return ["--require", REWRITE_ARGV, file];
++  const link = join(WORK, `launcher-${id}.mjs`); // a symlink under another name: the name no longer ends in the guard's own
++  try { symlinkSync(file, link); } catch (error) { if (error.code !== "EEXIST") throw error; }
++  return [link];
++}
++
++// The first lines of a refusal name the guard, the rule and the file; what follows (an override request) embeds the repository path in wrapped fragments and a fresh digest.
++const unvolatile = (text, root) => text.split(root).join("<ROOT>").split("\n").slice(0, 3).join("\n").replace(/\b[0-9a-f]{16,}\b/gu, "<hex>").replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/gu, "<time>").replace(/ at \d+\.\ds$/gmu, " at <s>s");
++
++function childEnv(root) {
++  const env = { ...process.env, CLAUDE_PROJECT_DIR: root };
++  for (const name of ["PIPELINE_AUTHORITY_TRACE", "PIPELINE_AUTHORITY_TRACE_FILE", "NODE_TEST_CONTEXT", "PIPELINE_SUBAGENT_CALL", "PIPELINE_APPLY_PATCH_LINES", "PIPELINE_APPLY_PATCH_PATHS", "PIPELINE_BRIEFING_DIGEST", "BRIEFING_DIGEST", "PIPELINE_GUARD_OVERRIDE"]) delete env[name];
++  return env;
++}
++
++/** The calls of one spec in a fresh repository, started the given way; `{ codes, last }` (the last call's normalised stderr). */
++function run(id, form, enroll = true) {
++  const root = newRepo(enroll);
++  SPECS[id].setup(root);
++  const results = SPECS[id].calls(root).map((raw) => spawnSync(process.execPath, launchArgs(id, form), { cwd: root, env: childEnv(root), input: raw, encoding: "utf8", timeout: 120000 }));
++  for (const result of results) assert.equal(result.error, undefined, `${id} (${form}) did not start: ${result.error?.message}`);
++  return { codes: results.map((result) => result.status), last: unvolatile(results.at(-1).stderr ?? "", root), stdout: results.at(-1).stdout ?? "" };
++}
++
++// ---------------------------------------------------------------- one refusing input per guard, started three ways
++
++const CASE = { testpath: "01", devplan: "02", "consent-lock": "03", "el01-tripwire": "04", "gate-strength": "05", "worktree-isolation": "06", git: "07", push: "08", dispatch: "09" };
++
++for (const id of Object.keys(SPECS)) {
++  test(`LAUNCH-SYMLINK-${CASE[id]} ${id}: started through a symlink under another name it judges exactly as when started by its own path`, () => {
++    const reference = run(id, "own path");
++    assert.deepEqual(reference.codes, SPECS[id].expect, `non-vacuity: the reference refuses (stderr: ${reference.last.slice(0, 300)})`);
++    assert.notEqual(reference.last, "", "non-vacuity: the refusal carries a reason on stderr");
++    const linked = run(id, "symlink");
++    assert.deepEqual(linked.codes, reference.codes, `the symlink launch exits ${JSON.stringify(reference.codes)} (stderr: ${linked.last.slice(0, 300)})`);
++    assert.equal(linked.last, reference.last, "same stderr");
++  });
++  test(`LAUNCH-ARGV-${CASE[id]} ${id}: started with an argv[1] spelling that names no file (junction, short or differently cased path) it still judges`, () => {
++    const reference = run(id, "own path");
++    assert.deepEqual(reference.codes, SPECS[id].expect, `non-vacuity: the reference refuses (stderr: ${reference.last.slice(0, 300)})`);
++    const rewritten = run(id, "argv rewritten");
++    assert.deepEqual(rewritten.codes, reference.codes, `the launch with a rewritten argv[1] exits ${JSON.stringify(reference.codes)}, never 0 without judging (stderr: ${rewritten.last.slice(0, 300)})`);
++    assert.equal(rewritten.last, reference.last, "same stderr");
++  });
++}
++
++// ---------------------------------------------------------------- the stand-down does not depend on the spelling either
++
++test("LAUNCH-UNENROLLED an unenrolled repository gives the same answer under every launch spelling (the git guard still blocks the dangerous union)", () => {
++  for (const id of Object.keys(SPECS)) {
++    const reference = run(id, "own path", false);
++    for (const form of FORMS.slice(1)) {
++      const other = run(id, form, false);
++      assert.deepEqual(other.codes, reference.codes, `${id} (${form}): exit codes in an unenrolled repository`);
++      assert.equal(other.last, reference.last, `${id} (${form}): stderr in an unenrolled repository`);
++    }
++    if (id === "git") assert.deepEqual(reference.codes, [2], "non-vacuity: an unenrolled repository is still refused by the git guard");
++    if (id === "testpath") assert.deepEqual(reference.codes, [0], "non-vacuity: the test-path guard stands down in an unenrolled repository");
++  }
++});
++
++// ---------------------------------------------------------------- the decision is written down, and it cannot be an exit 0 where nothing could tell
++
++test("LAUNCH-SOURCE each extracted guard decides the launch with import.meta.main, falls back to the path comparison only where it is undefined, and refuses where neither can tell", () => {
++  for (const [id, spec] of Object.entries(SPECS)) {
++    const source = readFileSync(join(HOOKS, spec.file), "utf8");
++    assert.match(source, /import\.meta\.main/u, `${id}: decides with import.meta.main`);
++    assert.match(source, /GUARD-LAUNCH-UNDETERMINED/u, `${id}: a launch that nothing can tell is refused with a typed message`);
++    assert.doesNotMatch(source, /endsWith\("guard-gate-strength\.mjs"\)/u, `${id}: no file-name suffix test decides a launch`);
++  }
++});
+diff --git a/plugins/pipeline-core/hooks/guard-gate-strength.mjs b/plugins/pipeline-core/hooks/guard-gate-strength.mjs
+index a9bb24155..88add1e83 100644
+--- a/plugins/pipeline-core/hooks/guard-gate-strength.mjs
++++ b/plugins/pipeline-core/hooks/guard-gate-strength.mjs
+@@ -90,6 +90,7 @@ import {
+   queryHumanGovernanceDecisions,
+ } from "../lib/human-governance-ledger.mjs";
+ import { err, exit, runGuardBody } from "../lib/guard-run.mjs";
++import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { buildAppendIntent, buildOverrideDecisions, requestDecisionId } from "../lib/guard-authority-ledger-intake.mjs";
+ // NVA-CF-BL19-COPYSAFEADOPT: ceremony command lines built through the shared
+ // renderer instead of hand-assembled `${JSON.stringify(...)}` templates,
+@@ -625,8 +626,13 @@ async function gateStrengthBody(input, ctx) {
+   exit(2);
+ }
+ 
++// C71 R3a: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
++// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
++const LAUNCHED_AS_HOOK = import.meta.main ?? isDirectInvocation(import.meta.url);
++const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
++
+ // Direct invocation (the host starts this file as a process): stdin, the evaluator, then the same exit code and bytes as before.
+-if (process.argv[1] && resolve(process.argv[1]).endsWith("guard-gate-strength.mjs")) {
++if (LAUNCHED_AS_HOOK) {
+   let raw = "";
+   let input = null;
+   try {
+@@ -639,4 +645,7 @@ if (process.argv[1] && resolve(process.argv[1]).endsWith("guard-gate-strength.mj
+   if (verdict.stdout) process.stdout.write(verdict.stdout);
+   if (verdict.stderr) process.stderr.write(verdict.stderr);
+   process.exit(verdict.exitCode);
++} else if (LAUNCH_UNDETERMINED) {
++  process.stderr.write("BLOCKED (guard-gate-strength, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
++  process.exit(2);
+ }
+diff --git a/plugins/pipeline-core/hooks/guard-git.mjs b/plugins/pipeline-core/hooks/guard-git.mjs
+index 9ccbf0a3d..33a5fadb6 100644
+--- a/plugins/pipeline-core/hooks/guard-git.mjs
++++ b/plugins/pipeline-core/hooks/guard-git.mjs
+@@ -922,8 +922,13 @@ if (matched.length > 0) {
+ }, input, ctx);
+ }
+ 
++// C71 R3a: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
++// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
++const LAUNCHED_AS_HOOK = import.meta.main ?? isDirectInvocation(import.meta.url);
++const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
++
+ // ---- direct entry: the host starts this file as its own process -------------------------------------
+-if (isDirectInvocation(import.meta.url)) {
++if (LAUNCHED_AS_HOOK) {
+   let raw = "";
+   try { raw = readFileSync(0, "utf8"); } catch { /* unreadable stdin: the evaluator sees no input and allows (fail-open, as before) */ }
+   let input = null;
+@@ -932,4 +937,7 @@ if (isDirectInvocation(import.meta.url)) {
+   if (verdict.stdout) process.stdout.write(verdict.stdout);
+   if (verdict.stderr) process.stderr.write(verdict.stderr);
+   process.exit(verdict.exitCode);
++} else if (LAUNCH_UNDETERMINED) {
++  process.stderr.write("BLOCKED (guard-git, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
++  process.exit(2);
+ }
+diff --git a/plugins/pipeline-core/hooks/guard-onboarding-consent-lock.mjs b/plugins/pipeline-core/hooks/guard-onboarding-consent-lock.mjs
+index a282769e2..0302d3388 100644
+--- a/plugins/pipeline-core/hooks/guard-onboarding-consent-lock.mjs
++++ b/plugins/pipeline-core/hooks/guard-onboarding-consent-lock.mjs
+@@ -71,7 +71,11 @@ import { writeTargetPath } from "../lib/tool-write-target.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+ // Repository admission precedes hook input hardening and all governed effects.
+-if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
++// C71 R3a: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
++// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
++const LAUNCHED_AS_HOOK = import.meta.main ?? isGovernanceHookEntry(import.meta.url);
++const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
++if (LAUNCHED_AS_HOOK && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
+ 
+ 
+ /**
+@@ -124,7 +128,7 @@ export function evaluatePreToolUse(input, ctx = {}) {
+ }
+ 
+ // ---- direct entry: the host starts this file as its own process (Codex and Antigravity too) -----------------------------
+-if (isGovernanceHookEntry(import.meta.url)) {
++if (LAUNCHED_AS_HOOK) {
+   let input;
+   try {
+     input = JSON.parse(readFileSync(0, "utf8"));
+@@ -135,4 +139,7 @@ if (isGovernanceHookEntry(import.meta.url)) {
+   if (verdict.stdout !== "") process.stdout.write(verdict.stdout);
+   if (verdict.stderr !== "") process.stderr.write(verdict.stderr);
+   process.exit(verdict.exitCode);
++} else if (LAUNCH_UNDETERMINED) {
++  process.stderr.write("BLOCKED (guard-onboarding-consent-lock, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
++  process.exit(2);
+ }
+diff --git a/plugins/pipeline-core/hooks/guard-push.mjs b/plugins/pipeline-core/hooks/guard-push.mjs
+index fe8a65d4b..1caffbddb 100644
+--- a/plugins/pipeline-core/hooks/guard-push.mjs
++++ b/plugins/pipeline-core/hooks/guard-push.mjs
+@@ -23,7 +23,11 @@ import { buildScratchOrphanAdvisory, checkReleaseTagAncestry, collectTriggerPatt
+ import { evaluateProtectedPushGate } from "./guard-push-part-3.mjs";
+ 
+ // Repository admission precedes hook input hardening and all governed effects. A direct entry only: the dispatcher stands a guard down itself.
+-if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
++// C71 R3a: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
++// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
++const LAUNCHED_AS_HOOK = import.meta.main ?? isGovernanceHookEntry(import.meta.url);
++const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
++if (LAUNCHED_AS_HOOK && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
+ 
+ // ADR-0127 D2 (design slice S4): the rule body below is `evaluatePreToolUse(input, ctx)`. It never calls `process.exit` and never touches the process
+ // streams: `exit`/`err` (lib/guard-run.mjs) end it and write its stderr, `runGuardBody` turns that into `{ exitCode, stdout, stderr }`. The direct
+@@ -857,7 +861,7 @@ emit(1, message); // every failing bucket here is configured "warn" -- non-block
+ }
+ 
+ // ---- direct entry: the host starts this file as its own process -------------------------------------
+-if (isGovernanceHookEntry(import.meta.url)) {
++if (LAUNCHED_AS_HOOK) {
+   let raw = "";
+   try { raw = readFileSync(0, "utf8"); } catch { /* unreadable stdin: the evaluator sees no input and allows (fail-open, as before) */ }
+   let input = null;
+@@ -866,4 +870,7 @@ if (isGovernanceHookEntry(import.meta.url)) {
+   if (verdict.stdout) process.stdout.write(verdict.stdout);
+   if (verdict.stderr) process.stderr.write(verdict.stderr);
+   process.exit(verdict.exitCode);
++} else if (LAUNCH_UNDETERMINED) {
++  process.stderr.write("BLOCKED (guard-push, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
++  process.exit(2);
+ }
+diff --git a/plugins/pipeline-core/hooks/guard-testpath.mjs b/plugins/pipeline-core/hooks/guard-testpath.mjs
+index 49b4be178..a7d0f9a31 100644
+--- a/plugins/pipeline-core/hooks/guard-testpath.mjs
++++ b/plugins/pipeline-core/hooks/guard-testpath.mjs
+@@ -138,7 +138,11 @@ import { scratchLivePluginRoots } from "../lib/physical-scratch-boundary.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+ // Repository admission precedes hook input hardening and all governed effects.
+-if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
++// C71 R3a: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
++// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
++const LAUNCHED_AS_HOOK = import.meta.main ?? isGovernanceHookEntry(import.meta.url);
++const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
++if (LAUNCHED_AS_HOOK && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
+ 
+ 
+ const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+@@ -419,7 +423,7 @@ export function evaluatePreToolUse(input, ctx = {}) {
+ }
+ 
+ // ---- direct entry: the host starts this file as its own process (Codex and Antigravity too) -----------------------------
+-if (isGovernanceHookEntry(import.meta.url)) {
++if (LAUNCHED_AS_HOOK) {
+   let input;
+   try {
+     input = JSON.parse(readFileSync(0, "utf8"));
+@@ -430,4 +434,7 @@ if (isGovernanceHookEntry(import.meta.url)) {
+   if (verdict.stdout !== "") process.stdout.write(verdict.stdout);
+   if (verdict.stderr !== "") process.stderr.write(verdict.stderr);
+   process.exit(verdict.exitCode);
++} else if (LAUNCH_UNDETERMINED) {
++  process.stderr.write("BLOCKED (guard-testpath, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
++  process.exit(2);
+ }
+diff --git a/plugins/pipeline-core/hooks/guard-worktree-isolation.mjs b/plugins/pipeline-core/hooks/guard-worktree-isolation.mjs
+index 3e7512739..e64c03041 100644
+--- a/plugins/pipeline-core/hooks/guard-worktree-isolation.mjs
++++ b/plugins/pipeline-core/hooks/guard-worktree-isolation.mjs
+@@ -17,7 +17,11 @@ import {
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+ // Opt-in diagnostic: nothing is imported or written unless PIPELINE_AUTHORITY_TRACE is exactly "1".
+-if (process.env.PIPELINE_AUTHORITY_TRACE === "1" && isGovernanceHookEntry(import.meta.url)) await (await import("../lib/authority-trace-hook.mjs")).installHookAuthorityTrace();
++// C71 R3a: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
++// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
++const LAUNCHED_AS_HOOK = import.meta.main ?? isGovernanceHookEntry(import.meta.url);
++const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
++if (process.env.PIPELINE_AUTHORITY_TRACE === "1" && LAUNCHED_AS_HOOK) await (await import("../lib/authority-trace-hook.mjs")).installHookAuthorityTrace();
+ 
+ /**
+  * The rule body as an in-process evaluator (ADR-0127 D2, design slice S2b): returns `{ exitCode, stdout, stderr }` and never
+@@ -51,7 +55,7 @@ export async function evaluatePreToolUse(input, ctx = {}) {
+ }
+ 
+ // Direct invocation (the host starts this file as a process): the stand-down, stdin, then the evaluator, exactly as before.
+-if (isGovernanceHookEntry(import.meta.url)) {
++if (LAUNCHED_AS_HOOK) {
+   // Repository admission precedes hook input hardening and all governed effects.
+   if (!observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
+ 
+@@ -68,4 +72,7 @@ if (isGovernanceHookEntry(import.meta.url)) {
+   if (verdict.stdout) process.stdout.write(verdict.stdout);
+   if (verdict.stderr) process.stderr.write(verdict.stderr);
+   process.exit(verdict.exitCode);
++} else if (LAUNCH_UNDETERMINED) {
++  process.stderr.write("BLOCKED (guard-worktree-isolation, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
++  process.exit(2);
+ }
+diff --git a/plugins/pipeline-core/hooks/pretool-dispatch.mjs b/plugins/pipeline-core/hooks/pretool-dispatch.mjs
+index c69220b41..f77bfd3ee 100644
+--- a/plugins/pipeline-core/hooks/pretool-dispatch.mjs
++++ b/plugins/pipeline-core/hooks/pretool-dispatch.mjs
+@@ -79,7 +79,18 @@ export async function runPreToolUseChain({ raw, runner = null, table, env, cwd,
+   if (ids === null) return { exitCode: 1, stdout: "", stderr: `pretool-dispatch: no PreToolUse guard is registered for tool "${toolName}"; no guard ran.\n` };
+ 
+   const cache = createCallCache();
+-  const ctx = { raw, env, cwd, runner, cache };
++  // C71 R3a: a guard whose rule undoes its own effects when the call is refused (guard-dispatch: queue row, route records, model exception) registers
++  // that undo here instead of at process exit. It runs once, with the exit code of the WHOLE call, after every guard and the stdout merge have spoken:
++  // a guard after it may still refuse the call.
++  const exitHooks = [];
++  const ctx = { raw, env, cwd, runner, cache, onCallExit: (hook) => { exitHooks.push(hook); } };
++  const settle = async (result) => {
++    let extra = "";
++    for (const hook of exitHooks) {
++      try { const outcome = await hook(result.exitCode); if (typeof outcome?.stderr === "string") extra += outcome.stderr; } catch (error) { extra += `pretool-dispatch: an exit listener failed (${firstLine(error)}).\n`; }
++    }
++    return extra === "" ? result : { ...result, stderr: result.stderr + extra };
++  };
+   const rootDir = env.CLAUDE_PROJECT_DIR ?? cwd;
+   const enforced = () => cache.memo("governance-scope", rootDir, () => observeGovernanceScope({ rootDir }).requiresEnforcement === true);
+   const started = now();
+@@ -113,14 +124,14 @@ export async function runPreToolUseChain({ raw, runner = null, table, env, cwd,
+ 
+   if (refusals.length > 0) {
+     traceSuppressed(env, toolName, warnings);
+-    return { exitCode: 2, stdout: "", stderr: refusals.map((refusal) => refusal.stderr).join("") };
++    return settle({ exitCode: 2, stdout: "", stderr: refusals.map((refusal) => refusal.stderr).join("") });
+   }
+   const merged = mergeStdout(emitters);
+   if ("conflict" in merged) {
+     traceSuppressed(env, toolName, warnings);
+-    return { exitCode: 2, stdout: "", stderr: `BLOCKED (pretool-dispatch): PRETOOL-DISPATCH-STDOUT-CONFLICT: ${merged.conflict}; the dispatcher fails closed rather than pick one.\n` };
++    return settle({ exitCode: 2, stdout: "", stderr: `BLOCKED (pretool-dispatch): PRETOOL-DISPATCH-STDOUT-CONFLICT: ${merged.conflict}; the dispatcher fails closed rather than pick one.\n` });
+   }
+-  return { exitCode: warnings.length > 0 ? 1 : 0, stdout: merged.stdout, stderr: warnings.map((warning) => warning.stderr).join("") };
++  return settle({ exitCode: warnings.length > 0 ? 1 : 0, stdout: merged.stdout, stderr: warnings.map((warning) => warning.stderr).join("") });
+ }
+ 
+ function argValue(argv, flag) {
+@@ -147,4 +158,11 @@ async function runFromProcess() {
+   else finish();
+ }
+ 
+-if (isDirectInvocation(import.meta.url)) await runFromProcess();
++// C71 R3a: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
++// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
++const LAUNCHED_AS_HOOK = import.meta.main ?? isDirectInvocation(import.meta.url);
++const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
++if (LAUNCHED_AS_HOOK) await runFromProcess(); else if (LAUNCH_UNDETERMINED) {
++  process.stderr.write("BLOCKED (pretool-dispatch, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
++  process.exit(2);
++}
+diff --git a/plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs b/plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs
+index b3f373d59..8d1fc63bd 100644
+--- a/plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs
++++ b/plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs
+@@ -22,13 +22,17 @@
+  */
+ import assert from "node:assert/strict";
+ import { execFileSync, spawnSync } from "node:child_process";
+-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
++import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+ import { dirname, join, relative } from "node:path";
+ import { test } from "node:test";
+ import { fileURLToPath } from "node:url";
+ 
++import { createHash } from "node:crypto";
+ import { applyGovernanceScopeDecision, planGovernanceScopeDecision } from "../lib/governance-scope.mjs";
++import { parseNativeGoldfishBriefing } from "../lib/native-goldfish-host-return.mjs";
+ import { recordConsentGiven } from "../lib/onboarding-consent-marker.mjs";
++import { nativeContractFixtureParent, prepareApprovedItemCourseFixture } from "../lib/test-item-approved-course-fixture.mjs";
++import { runDispatchBriefing } from "../scripts/dispatch-briefing.mjs";
+ 
+ const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
+ const REPO_ROOT = join(HOOKS_DIR, "..", "..", "..");
+@@ -40,6 +44,15 @@ const HOOKS_JSON = join(HOOKS_DIR, "hooks.json");
+ const GUARD_RUN_MODULE = join(HOOKS_DIR, "..", "lib", "guard-run.mjs");
+ const DEBUG = process.env.PARITY_DEBUG === "1";
+ 
++// C71 R3a: a preload that logs the script of every node process started under it. The dispatcher run of a cell carries it, so a guard that is still
++// STARTED AS ITS OWN PROCESS (a spawned row) is visible; with every row in-process the dispatcher starts no guard script at all.
++const PRELOAD_DIR = mkdtempSync(join(SCRATCH_ROOT, "pretool-parity-preload-"));
++const START_LOG_PRELOAD = join(PRELOAD_DIR, "log-starts.cjs");
++writeFileSync(START_LOG_PRELOAD, "require('node:fs').appendFileSync(process.env.PTD_START_LOG, `${process.argv[1]}\\n`);\n");
++let startLogCounter = 0;
++const startedGuardScripts = (log) => (existsSync(log) ? readFileSync(log, "utf8").split("\n") : []).filter((line) => /[\\/]hooks[\\/](?:guard-|native-goldfish-host)[^\\/]*\.mjs$/u.test(line)).map((line) => relative(HOOKS_DIR, line));
++let extraNormalize = (text) => text; // set per cell: the admission state names members by random ids and file identities
++
+ // ---------------------------------------------------------------- fixtures
+ 
+ function newRepo(label) {
+@@ -99,8 +112,8 @@ function childEnv(root) {
+ }
+ 
+ /** `projectDir` is CLAUDE_PROJECT_DIR; it differs from the cwd only in the cell that pins the two root rules apart. */
+-function runProcess(args, raw, root, projectDir = root) {
+-  const run = spawnSync(process.execPath, args, { cwd: root, env: childEnv(projectDir), input: raw, encoding: "utf8", timeout: 120000 });
++function runProcess(args, raw, root, projectDir = root, extraEnv = {}) {
++  const run = spawnSync(process.execPath, args, { cwd: root, env: { ...childEnv(projectDir), ...extraEnv }, input: raw, encoding: "utf8", timeout: 120000 });
+   return { status: run.status, stdout: run.stdout ?? "", stderr: run.stderr ?? "", error: run.error?.code ?? null };
+ }
+ 
+@@ -140,7 +153,7 @@ function snapshot(root) {
+       if (rel === ".git/agent-pipeline/verdict-receipt") continue;
+       if (statSync(path).isDirectory()) { walk(path); continue; }
+       if (rel.endsWith(".key")) { out[rel] = "<random key material>"; continue; } // generated per run (the override audit key)
+-      out[unvolatile(rel)] = unvolatile(readFileSync(path, "utf8"))
++      out[extraNormalize(unvolatile(rel))] = extraNormalize(unvolatile(readFileSync(path, "utf8")))
+         .replace(/"identity":\{[^}]*\}/gu, "\"identity\":\"<directory identity>\"") // an override request records the project directory's device, inode and mode; the fixture is rebuilt between the two runs
+         .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/gu, "<time>")
+         .replace(/"(?:pid|atMs|at_ms|updatedAtMs|startedAtMs|observedAtMs)":\s*\d+/gu, "\"<n>\":0");
+@@ -152,27 +165,50 @@ function snapshot(root) {
+ 
+ // ---------------------------------------------------------------- one parity cell
+ 
++// A copy that keeps the modes: the private state of an admission is accepted only as owner-only (no group or other bits), which fs.cpSync does not keep.
++function cpSync(from, to) {
++  const info = lstatSync(from);
++  if (info.isSymbolicLink()) { symlinkSync(readlinkSync(from), to); return; }
++  if (info.isDirectory()) {
++    mkdirSync(to);
++    for (const name of readdirSync(from)) cpSync(join(from, name), join(to, name));
++    chmodSync(to, info.mode & 0o7777);
++    return;
++  }
++  copyFileSync(from, to);
++  chmodSync(to, info.mode & 0o7777);
++}
++
++// The guard script of a table id (the in-process subset cells): S2a names four by hand, every other guard is hooks/guard-<id>.mjs.
++const subsetFile = (id) => S2A[id]?.file ?? `guard-${id}.mjs`;
++
+ function runCell(cell) {
+-  const root = newRepo(cell.name.replace(/[^a-z0-9]+/giu, "-").slice(0, 24));
++  const root = cell.makeRoot ? cell.makeRoot() : newRepo(cell.name.replace(/[^a-z0-9]+/giu, "-").slice(0, 24));
+   const pristine = `${root}-pristine`;
+   // `otherProjectDir`: CLAUDE_PROJECT_DIR names a second, never enrolled repository while the cwd is the enrolled one.
+   const projectDir = cell.otherProjectDir === true ? newRepo("other-project") : root;
++  const startLog = join(PRELOAD_DIR, `starts-${startLogCounter += 1}.log`);
++  const spawnWatch = { NODE_OPTIONS: `--require ${START_LOG_PRELOAD}`, PTD_START_LOG: startLog };
++  extraNormalize = cell.normalize ?? ((text) => text);
+   try {
+-    if (cell.enrolled !== false) enroll(root);
++    if (cell.enrolled !== false && !cell.makeRoot) enroll(root);
+     const extra = cell.setup?.(root) ?? {};
+-    const payload = { session_id: "pretool-parity", cwd: root, hook_event_name: "PreToolUse", tool_name: cell.tool, tool_input: cell.toolInput, tool_use_id: "toolu_parity", ...extra };
++    const toolInput = typeof cell.toolInput === "function" ? cell.toolInput(root) : cell.toolInput;
++    const payload = { session_id: "pretool-parity", cwd: root, hook_event_name: "PreToolUse", tool_name: cell.tool, tool_input: toolInput, tool_use_id: "toolu_parity", ...extra };
+     const raw = cell.raw ?? JSON.stringify(payload);
+-    cpSync(root, pristine, { recursive: true });
++    cpSync(root, pristine, { recursive: true, verbatimSymlinks: true });
+     const before = snapshot(root);
+-    const reference = runOracle(cell.tool, raw, root, projectDir, cell.subset ? cell.subset.map((id) => S2A[id].file) : null);
++    const reference = runOracle(cell.tool, raw, root, projectDir, cell.subset ? cell.subset.map(subsetFile) : null);
+     const referenceState = snapshot(root);
+     rmSync(root, { recursive: true, force: true });
+-    cpSync(pristine, root, { recursive: true });
+-    const got = cell.subset ? runSubsetChain(cell.subset, raw, root, projectDir) : runProcess([DISPATCHER, "--runner", "claude"], raw, root, projectDir);
++    cpSync(pristine, root, { recursive: true, verbatimSymlinks: true });
++    const got = cell.subset ? runSubsetChain(cell.subset, raw, root, projectDir, spawnWatch) : runProcess([DISPATCHER, "--runner", "claude"], raw, root, projectDir, spawnWatch);
++    got.spawnedGuards = startedGuardScripts(startLog);
+     const gotState = snapshot(root);
+     if (DEBUG) console.error(JSON.stringify({ cell: cell.name, reference: reference.runs.map((run) => ({ file: run.file, status: run.status, stderr: run.stderr.slice(0, 160), stdout: run.stdout.slice(0, 80) })), got: { status: got.status, stderr: got.stderr.slice(0, 200), error: got.error } }, null, 1));
+     return { reference, got, before, referenceState, gotState };
+   } finally {
++    extraNormalize = (text) => text;
+     rmSync(root, { recursive: true, force: true });
+     rmSync(pristine, { recursive: true, force: true });
+     if (projectDir !== root) rmSync(projectDir, { recursive: true, force: true });
+@@ -181,6 +217,8 @@ function runCell(cell) {
+ 
+ function assertParity(cell) {
+   const { reference, got, before, referenceState, gotState } = runCell(cell);
++  // C71 R3a: every row runs in-process, so the dispatcher starts no guard script of its own (a spawned row would show here).
++  if (cell.allowSpawn !== true) assert.deepEqual(got.spawnedGuards, [], `${cell.name}: the dispatcher started guard scripts as processes instead of running them in-process`);
+   // Non-vacuity: the reference side must show what the cell is about.
+   if (cell.expectRefusers !== undefined) assert.deepEqual(reference.refusers.map((run) => run.file), cell.expectRefusers, `${cell.name}: reference refusers`);
+   if (cell.expectExit !== undefined) assert.equal(reference.exitCode, cell.expectExit, `${cell.name}: reference exit code`);
+@@ -402,6 +440,7 @@ if (scenario.kind === "table") {
+     if (spec.mode !== "spawn") {
+       row.evaluate = async (input, ctx) => {
+         log.push(spec.id);
++        if (spec.registers) ctx.onCallExit?.((code) => { log.push("exit:" + spec.id + ":" + code); });
+         if (spec.sleepMs) { const end = Date.now() + spec.sleepMs; while (Date.now() < end) { /* busy */ } }
+         if (spec.mode === "throw") throw new Error(spec.message ?? "boom");
+         return { exitCode: spec.exitCode ?? 0, stderr: spec.stderr ?? "", stdout: spec.stdout ?? "" };
+@@ -452,10 +491,22 @@ test("PTD-21 the observers are marked mustRun in the table (the dispatch-budget
+   assert.deepEqual(Object.keys(rows).filter((id) => rows[id].mustRun).sort(), ["dispatch-budget", "worktree-isolation"]);
+ });
+ 
+-test("PTD-22 the nine guards that expose an evaluator run in-process (S1: five; S2a: testpath, devplan, consent-lock, el01-tripwire); every other guard of a family is spawned", () => {
++test("PTD-22 the fourteen guards that expose an evaluator run in-process (S1: five; S2a: four; R3a: gate-strength, worktree-isolation, git, push, dispatch); only the native-goldfish-host entry is still started as a process", () => {
+   const { rows } = runScenario({ kind: "table" });
+   const inProcess = Object.keys(rows).filter((id) => rows[id].inProcess).sort();
+-  assert.deepEqual(inProcess, ["advisor-prohibition", "consent-lock", "devplan", "dispatch-budget", "el01-tripwire", "handover-size", "lifecycle-ready", "slicing", "testpath"]);
++  assert.deepEqual(inProcess, ["advisor-prohibition", "consent-lock", "devplan", "dispatch", "dispatch-budget", "el01-tripwire", "gate-strength", "git", "handover-size", "lifecycle-ready", "push", "slicing", "testpath", "worktree-isolation"]);
++  assert.deepEqual(Object.keys(rows).filter((id) => !rows[id].inProcess), ["native-goldfish-host"]);
++});
++
++test("PTD-48 the five R3a rows name their own file as `module` (lazily loaded) with the stand-down flag their slice notes name", () => {
++  const { rows } = runScenario({ kind: "table" });
++  const expected = { "gate-strength": ["guard-gate-strength.mjs", "own"], "worktree-isolation": ["guard-worktree-isolation.mjs", "exit0-unenrolled"], git: ["guard-git.mjs", "own"], push: ["guard-push.mjs", "exit0-unenrolled"], dispatch: ["guard-dispatch.mjs", "exit0-unenrolled"] };
++  for (const [id, [file, standDown]] of Object.entries(expected)) {
++    assert.equal(rows[id].module, file, `${id}: module`);
++    assert.equal(rows[id].standDown, standDown, `${id}: stand-down`);
++    for (const source of [DISPATCHER, TABLE_MODULE].map((path) => readFileSync(path, "utf8"))) assert.ok(!new RegExp(`from\\s+["']\\./${file.replace(".", "\\.")}["']`, "u").test(source), `${file} is never imported statically`);
++  }
++  assert.equal(rows["worktree-isolation"].mustRun, true, "the observer stays an observer");
+ });
+ 
+ test("PTD-23 guardsForTool: null (no readable tool name) is every family guard once, an unknown tool is null; familyTimeoutSec sums declared timeouts only", () => {
+@@ -632,9 +683,9 @@ function s2aPayload(root, tool, rel) {
+   return JSON.stringify({ session_id: "s2a", cwd: root, hook_event_name: "PreToolUse", tool_name: tool, tool_input: toolInput, tool_use_id: "toolu_s2a" });
+ }
+ 
+-function runSubsetChain(ids, raw, root, projectDir = root) {
++function runSubsetChain(ids, raw, root, projectDir = root, extraEnv = {}) {
+   const scenario = Buffer.from(JSON.stringify({ kind: "subset", ids, raw, dispatcher: DISPATCHER, table: TABLE_MODULE })).toString("base64");
+-  const run = spawnSync(process.execPath, [RUNNER_FILE, scenario], { cwd: root, env: childEnv(projectDir), encoding: "utf8", timeout: 120000 });
++  const run = spawnSync(process.execPath, [RUNNER_FILE, scenario], { cwd: root, env: { ...childEnv(projectDir), ...extraEnv }, encoding: "utf8", timeout: 120000 });
+   if (run.status !== 0) return { status: null, stdout: "", stderr: run.stderr ?? "", error: "RUNNER" };
+   const result = JSON.parse(run.stdout);
+   return { status: result.exitCode, stdout: result.stdout, stderr: result.stderr, error: null };
+@@ -760,3 +811,144 @@ test("PTD-47 the verdict receipt is a cache: a cold and a warm receipt give the
+     rmSync(root, { recursive: true, force: true });
+   }
+ });
++
++// ---------------------------------------------------------------- C71 R3a: the shell and dispatch families run every guard in-process (ADR-0127 D2)
++//
++// Every cell below (and every cell above, by assertParity) also asserts that the dispatcher STARTED NO GUARD SCRIPT as a process. Bash and PowerShell cells that
++// must reach the git and push guards use the in-process subset of those two rows: in an enrolled, not-ready repository the lifecycle guard in front of them
++// refuses first, so the full chain would never run them. Task, Agent and Workflow have no lifecycle guard and run the whole real chain.
++
++const FORCE_PUSH = "git push --force origin HEAD:refs/heads/feature-test";
++const PLAIN_PUSH = "git push origin HEAD:refs/heads/feature-test";
++const PUSH_MANIFEST = "schema: pipeline.manifest.v0\ngates:\n  push:\n    mode: blocking\n    type: human\n    approval: required\n";
++const withCommit = (root) => execFileSync("git", ["-c", "user.email=f@example.invalid", "-c", "user.name=F", "commit", "--allow-empty", "-q", "-m", "init"], { cwd: root });
++
++for (const tool of ["Bash", "PowerShell"]) {
++  test(`PTD-50 ${tool}: a force push is refused by the git guard in-process; the push guard's later text does not reach the agent`, () => {
++    assertParity({ name: `r3a ${tool} force push`, tool, subset: ["git", "push"], setup: (root) => { withCommit(root); writeAt(root, ".claude/pipeline.yaml", PUSH_MANIFEST); }, toolInput: { command: FORCE_PUSH }, expectExit: 2, expectRefusers: ["guard-git.mjs", "guard-push.mjs"] });
++  });
++  test(`PTD-51 ${tool}: a push without a recorded approval is refused by the push guard in-process (the git guard admits the shape)`, () => {
++    assertParity({ name: `r3a ${tool} push no approval`, tool, subset: ["git", "push"], setup: (root) => { withCommit(root); writeAt(root, ".claude/pipeline.yaml", PUSH_MANIFEST); }, toolInput: { command: PLAIN_PUSH }, expectExit: 2, expectRefusers: ["guard-push.mjs"] });
++  });
++  test(`PTD-52 ${tool}: an admitted command is silent in-process`, () => {
++    assertParity({ name: `r3a ${tool} admitted`, tool, subset: ["git", "push"], setup: withCommit, toolInput: { command: "git status --short" }, expectExit: 0 });
++  });
++}
++
++test("PTD-53 Bash, unenrolled repository WITH a push manifest: the push guard stands down (the table flag replaces its entry gate), the git guard still blocks the dangerous union", () => {
++  assertParity({ name: "r3a unenrolled manifest push", tool: "Bash", enrolled: false, subset: ["git", "push"], setup: (root) => { withCommit(root); writeAt(root, ".claude/pipeline.yaml", PUSH_MANIFEST); }, toolInput: { command: PLAIN_PUSH }, expectExit: 0 });
++  assertParity({ name: "r3a unenrolled union", tool: "Bash", enrolled: false, subset: ["git", "push"], setup: (root) => { withCommit(root); writeAt(root, ".claude/pipeline.yaml", PUSH_MANIFEST); }, toolInput: { command: "git reset --hard HEAD~1 && git push --force origin main" }, expectExit: 2, expectRefusers: ["guard-git.mjs"] });
++});
++
++// An approved-course project and a briefing from the real generator, handed over as a pointer (the shape of the S5 equality fixture).
++let goldfish = null;
++function goldfishPointerFixture() {
++  const root = realpathSync(mkdtempSync(join(nativeContractFixtureParent(), "pretool-parity-goldfish-")));
++  prepareApprovedItemCourseFixture({ root, calibrationExtra: { handover: "docs/state.md" } });
++  recordConsentGiven({ rootDir: root });
++  mkdirSync(join(root, "scratch"), { recursive: true });
++  writeFileSync(join(root, "scratch", "pkg.json"), JSON.stringify({
++    id: "GD-ITEM-BG", item: "unit-item", criterion: "AC-1", agentType: "goldfish-implementor", modelId: "claude-sonnet-5-5", modelWhy: "role default",
++    check: "src/change.test.mjs", paths: ["src/change.mjs"], spec: "specs/unit/spec.md", title: "Fixture title", ac: "AC-1", goal: "Fixture goal text.",
++    context: ["`src/change.mjs` -- the module."], targeted: ["`node --test src/change.test.mjs` (green)"], forbidden: ["Fixture forbidden rule."], stops: ["Fixture stop rule."],
++  }));
++  const built = runDispatchBriefing(["build", "--root", root, "--package", "scratch/pkg.json"], {
++    observePreflight: () => ({ rulesetSource: { selectedPlugin: { id: "pipeline-core", version: "9.9.9+test" }, loadedIdentity: { status: "available", algorithm: "content-sha256", value: "c".repeat(64) } } }),
++    resolveBaseline: () => ({ status: "ready", entries: [] }),
++    claudeRoute: (taskRoute) => ({ taskRoute, runner: "claude", role: "worker", state: "default", selector: { kind: "alias", value: "sonnet" }, effort: "medium" }),
++  });
++  assert.equal(built.ok, true, `the generator must build the fixture briefing -- ${JSON.stringify(built).slice(0, 300)}`);
++  assert.equal(parseNativeGoldfishBriefing(built.text).ok, true);
++  writeFileSync(join(root, "scratch", "briefing-parity.md"), built.text);
++  const marker = built.text.split("\n").find((line) => line.startsWith("<!-- pipeline-briefing-generator:v1 sha256="));
++  goldfish = { root, text: built.text, pointer: `${marker}\npipeline-briefing-file: scratch/briefing-parity.md sha256=${createHash("sha256").update(built.text, "utf8").digest("hex")}\n` };
++  return root;
++}
++// The admission names its members by random ids and its files by identity: both are masked on both sides (the same masks as the S5 equality suite).
++// A producer lists its source facts in the order of their file identities, which differ between two runs.
++const sourceFactsSorted = (text) => {
++  try {
++    const sorted = (value) => {
++      if (Array.isArray(value)) return value.map(sorted);
++      if (value === null || typeof value !== "object") return value;
++      return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, key === "sourceFacts" && Array.isArray(inner) ? inner.map(sorted).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) : sorted(inner)]));
++    };
++    return JSON.stringify(sorted(JSON.parse(text)));
++  } catch { return text; }
++};
++const admissionNormalize = (text) => sourceFactsSorted(text.replace(/member-[0-9a-f]{32}/gu, "member-<id>").replace(/"(?:dev|ino)":\s*"\d+"/gu, "\"<n>\":\"0\"")
++  .replace(/"ownerNonce":\s*"[A-Za-z0-9_-]+"/gu, "\"ownerNonce\":\"<nonce>\"").replace(/"(?:mtimeMs|createdAtMs|expiresAtMs)":\s*\d+/gu, "\"<n>\":0"));
++const goldfishInput = () => ({ subagent_type: "pipeline-core:goldfish-implementor", model: "sonnet", prompt: goldfish.pointer });
++
++for (const tool of ["Task", "Agent"]) {
++  test(`PTD-54 ${tool}: an admitted Goldfish pointer dispatch, in-process: the same exit code, state and updatedInput byte for byte (the briefing text)`, () => {
++    try {
++      const { reference, got } = assertParity({ name: `r3a ${tool} goldfish`, tool, makeRoot: goldfishPointerFixture, toolInput: goldfishInput, normalize: admissionNormalize, expectExit: 0, stateMoves: true });
++      assert.equal(reference.stdoutEmitters.length, 1, "non-vacuity: only guard-dispatch prints");
++      assert.equal(JSON.parse(got.stdout).hookSpecificOutput.updatedInput.prompt, goldfish.text, "the child receives exactly the file bytes");
++    } finally { rmSync(goldfish?.root ?? "", { recursive: true, force: true }); }
++  });
++}
++
++test("PTD-55 Agent: guard-dispatch (updatedInput) and guard-slicing (additionalContext) both print; the dispatcher merges them, updatedInput stays byte-identical", () => {
++  try {
++    const rows = ["m1", "m2", "m3"].map((id) => ({ message: { id, content: [{ type: "tool_use", name: "Task", id: `tu-${id}`, input: { agentType: "goldfish-implementor" } }] }, timestamp: "t" }));
++    const setup = (root) => { writeAt(root, "session/orchestrator.jsonl", `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`); return { transcript_path: join(root, "session", "orchestrator.jsonl") }; };
++    const { reference, got } = assertParity({ name: "r3a agent merged stdout", tool: "Agent", makeRoot: goldfishPointerFixture, setup, toolInput: goldfishInput, normalize: admissionNormalize, expectExit: 0 });
++    assert.equal(reference.stdoutEmitters.length, 2, "non-vacuity: two guards print");
++    const [dispatchOut, slicingOut] = reference.stdoutEmitters.map((run) => JSON.parse(run.stdout));
++    assert.deepEqual(reference.stdoutEmitters.map((run) => run.file), ["guard-dispatch.mjs", "guard-slicing.mjs"]);
++    const merged = JSON.parse(got.stdout).hookSpecificOutput;
++    assert.deepEqual(merged, { ...dispatchOut.hookSpecificOutput, additionalContext: slicingOut.hookSpecificOutput.additionalContext }, "design 3.2 step 5: additionalContext joined, the other keys carried");
++    assert.equal(JSON.stringify(merged.updatedInput), JSON.stringify(dispatchOut.hookSpecificOutput.updatedInput), "updatedInput is byte-identical to guard-dispatch's own");
++  } finally { rmSync(goldfish?.root ?? "", { recursive: true, force: true }); }
++});
++
++test("PTD-56 Task and Agent: a refused freehand Critic prompt and a Workflow call with an agent() dispatch, in-process (the verdict and the files written equal the union)", () => {
++  for (const tool of ["Task", "Agent"]) assertParity({ name: `r3a ${tool} refused critic`, tool, toolInput: FREEHAND_CRITIC_DISPATCH, expectExit: 2, expectRefusers: ["guard-dispatch.mjs"] });
++  assertParity({ name: "r3a workflow agent dispatch", tool: "Workflow", toolInput: { script: "async function main() {\n  return await agent({ agentType: 'pipeline-core:critic', prompt: 'x', isolation: 'worktree' });\n}\n" } });
++});
++
++// -- the exit listeners of a guard belong to the whole call: they run once the dispatcher knows the final verdict
++
++test("PTD-57 a guard's exit listeners (ctx.onCallExit) run ONCE with the exit code of the WHOLE call, also when a later guard refuses and when the stdout merge refuses", () => {
++  const code = (result, id) => result.log.filter((entry) => entry.startsWith(`exit:${id}:`));
++  const refusedLater = runScenario({ kind: "chain", guards: [guard("reg", { registers: true }), guard("late", { exitCode: 2, stderr: "NO\n" })] });
++  assert.deepEqual([refusedLater.exitCode, code(refusedLater, "reg")], [2, ["exit:reg:2"]], "a later refusal puts the earlier guard's admission back");
++  const admitted = runScenario({ kind: "chain", guards: [guard("reg", { registers: true }), guard("ok")] });
++  assert.deepEqual([admitted.exitCode, code(admitted, "reg")], [0, ["exit:reg:0"]]);
++  const warned = runScenario({ kind: "chain", guards: [guard("reg", { registers: true }), guard("w", { exitCode: 1, stderr: "w\n" })] });
++  assert.deepEqual([warned.exitCode, code(warned, "reg")], [1, ["exit:reg:1"]]);
++  const conflict = runScenario({ kind: "chain", guards: [guard("reg", { registers: true }), guard("a", { stdout: JSON.stringify({ decision: "x" }) }), guard("b", { stdout: JSON.stringify({ decision: "y" }) })] });
++  assert.deepEqual([conflict.exitCode, code(conflict, "reg")], [2, ["exit:reg:2"]], "the stdout conflict is a refusal of the whole call");
++  const degraded = runScenario({ kind: "chain", guards: [guard("reg", { registers: true }), guard("boom", { mode: "throw" })] });
++  assert.deepEqual([degraded.exitCode, code(degraded, "reg")], [1, ["exit:reg:1"]]);
++});
++
++// -- the stderr timing of guard-dispatch (Z note a): live on the direct entry, collected in-process
++
++const WRITE_LOG_PRELOAD = join(PRELOAD_DIR, "log-stderr-writes.cjs");
++writeFileSync(WRITE_LOG_PRELOAD, "const fs = require('node:fs'); const write = process.stderr.write.bind(process.stderr);\nprocess.stderr.write = (chunk, ...rest) => { fs.appendFileSync(process.env.PTD_WRITE_LOG, `${JSON.stringify(String(chunk))}\\n`); return write(chunk, ...rest); };\n");
++
++test("PTD-58 guard-dispatch's direct entry writes each admission phase mark to stderr as it happens (one write per mark); the in-process route never prints them", () => {
++  try {
++    const root = goldfishPointerFixture();
++    const raw = JSON.stringify({ cwd: root, session_id: "pretool-parity", tool_name: "Agent", tool_use_id: "toolu_parity", tool_input: goldfishInput() });
++    const writesOf = (args, name) => {
++      const log = join(PRELOAD_DIR, `stderr-${name}.log`);
++      const run = spawnSync(process.execPath, ["--require", WRITE_LOG_PRELOAD, ...args], { cwd: root, env: { ...childEnv(root), PTD_WRITE_LOG: log }, input: raw, encoding: "utf8", timeout: 120000 });
++      assert.equal(run.status, 0, `${name}: ${run.stderr.slice(0, 300)}`);
++      return (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
++    };
++    cpSync(root, `${root}-twin`);
++    const direct = writesOf([join(HOOKS_DIR, "guard-dispatch.mjs")], "direct");
++    const marks = direct.filter((chunk) => chunk.startsWith("guard-dispatch: phase "));
++    assert.ok(marks.length >= 5, `each phase mark is its own write on the direct entry (got ${direct.length} writes, ${marks.length} marks)`);
++    assert.ok(marks.every((chunk) => chunk.split("\n").filter(Boolean).length === 1), "one mark per write, not one blob at the end");
++    rmSync(root, { recursive: true, force: true }); // the direct run admitted the dispatch: the in-process run starts from the pristine copy
++    cpSync(`${root}-twin`, root);
++    rmSync(`${root}-twin`, { recursive: true, force: true });
++    const inProcess = writesOf([DISPATCHER, "--runner", "claude"], "in-process");
++    assert.deepEqual(inProcess.filter((chunk) => chunk.includes("phase ")), [], "the dispatcher collects the marks and prints nothing of them on an admitted call");
++  } finally { rmSync(goldfish?.root ?? "", { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/hooks/pretool-guard-table.mjs b/plugins/pipeline-core/hooks/pretool-guard-table.mjs
+index 1757f610b..87906eafb 100644
+--- a/plugins/pipeline-core/hooks/pretool-guard-table.mjs
++++ b/plugins/pipeline-core/hooks/pretool-guard-table.mjs
+@@ -24,8 +24,9 @@
+  * overlap and differ (PowerShell has no budget or worktree guard, Agent has no budget guard, SendMessage only the budget guard):
+  * those gaps are kept bit for bit.
+  *
+- * The four write-family guards of S2a (testpath, devplan, consent-lock, el01-tripwire) are named by `module` and loaded lazily by the
+- * dispatcher; they take the parsed input and `ctx` directly, no wrapper. The five guards that already export an evaluator run in-process through the wrappers below. Each wrapper reproduces the
++ * The nine guards of S2a (testpath, devplan, consent-lock, el01-tripwire) and C71 R3a (gate-strength, worktree-isolation, git, push, dispatch) are named by
++ * `module` and loaded lazily by the dispatcher; they take the parsed input and `ctx` directly, no wrapper. Only `native-goldfish-host` (a single-entry
++ * hook of the SubagentHandback matcher, never a dispatcher member) is still started as a process. The five guards that already export an evaluator run in-process through the wrappers below. Each wrapper reproduces the
+  * parse rule and the options of that guard's own direct entry, line for line, so the verdict cannot differ:
+  *   budget, handover-size  `JSON.parse(raw || "{}")`; unparsable input exits 0.   slicing, advisor-prohibition  strict parse; unparsable exits 0.
+  *   lifecycle-ready        its own `main(raw, { runner })`; unparsable input is a refusal.
+@@ -63,17 +64,17 @@ const lifecycleReady = (_input, ctx) => {
+ 
+ export const GUARDS = Object.freeze({
+   "dispatch-budget": { file: "guard-dispatch-budget.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: true, evaluate: budget },
+-  "worktree-isolation": { file: "guard-worktree-isolation.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: true },
++  "worktree-isolation": { file: "guard-worktree-isolation.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: true, module: "guard-worktree-isolation.mjs" },
+   "lifecycle-ready": { file: "guard-lifecycle-ready.mjs", args: ["--runner", "claude"], timeoutSec: null, standDown: "own", mustRun: false, evaluate: lifecycleReady },
+-  "gate-strength": { file: "guard-gate-strength.mjs", timeoutSec: null, standDown: "own", mustRun: false },
+-  git: { file: "guard-git.mjs", timeoutSec: 10, standDown: "own", mustRun: false },
+-  push: { file: "guard-push.mjs", timeoutSec: 30, standDown: "exit0-unenrolled", mustRun: false },
++  "gate-strength": { file: "guard-gate-strength.mjs", timeoutSec: null, standDown: "own", mustRun: false, module: "guard-gate-strength.mjs" },
++  git: { file: "guard-git.mjs", timeoutSec: 10, standDown: "own", mustRun: false, module: "guard-git.mjs" },
++  push: { file: "guard-push.mjs", timeoutSec: 30, standDown: "exit0-unenrolled", mustRun: false, module: "guard-push.mjs" },
+   testpath: { file: "guard-testpath.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-testpath.mjs" },
+   devplan: { file: "guard-devplan.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-devplan.mjs" },
+   "consent-lock": { file: "guard-onboarding-consent-lock.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-onboarding-consent-lock.mjs" },
+   "el01-tripwire": { file: "guard-el01-tripwire.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-el01-tripwire.mjs" },
+   "handover-size": { file: "guard-handover-size.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: handoverSize },
+-  dispatch: { file: "guard-dispatch.mjs", timeoutSec: 330, standDown: "exit0-unenrolled", mustRun: false },
++  dispatch: { file: "guard-dispatch.mjs", timeoutSec: 330, standDown: "exit0-unenrolled", mustRun: false, module: "guard-dispatch.mjs" },
+   slicing: { file: "guard-slicing.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: slicing },
+   "advisor-prohibition": { file: "guard-advisor-prohibition.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: advisorProhibition },
+   "native-goldfish-host": { file: "native-goldfish-host.mjs", args: ["--runner", "claude"], timeoutSec: 120, standDown: "exit0-unenrolled", mustRun: false },
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
+index b8c51df7b..2ab03af59 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
+@@ -202,11 +202,20 @@ const DYNAMIC_IMPORT_EDGES = {
+     alternatives: ["./worktree-lifecycle.mjs", "./windows-private-state.mjs", "./windows-owned-authority-backend.mjs"],
+   }],
+   // C71 W-S2a (ADR-0127 Decision 2): the PreToolUse dispatcher imports the in-process evaluator of a guard row that names a `module` only
+-  // when that row runs, through ONE computed site; it resolves to one of the four write-family guard files the table names.
++  // when that row runs, through ONE computed site; it resolves to one of the guard files the table names (C71 W: the four write-family guards; C71 R3a: gate-strength,
++  // worktree-isolation, git, push and dispatch).
+   "plugins/pipeline-core/hooks/pretool-dispatch.mjs": [{
+     computed: "pathToFileURL(join(hooksDir, moduleFile)).href",
+-    alternatives: ["./guard-testpath.mjs", "./guard-devplan.mjs", "./guard-onboarding-consent-lock.mjs", "./guard-el01-tripwire.mjs"],
++    alternatives: [
++      "./guard-testpath.mjs", "./guard-devplan.mjs", "./guard-onboarding-consent-lock.mjs", "./guard-el01-tripwire.mjs",
++      "./guard-gate-strength.mjs", "./guard-worktree-isolation.mjs", "./guard-git.mjs", "./guard-push.mjs", "./guard-dispatch.mjs",
++    ],
+   }],
++  // C71 R3a: three guards the dispatcher now loads have one literal dynamic import each: the opt-in authority trace (worktree-isolation), the held-author step of the
++  // git guard, and the signed-push authorization its support module loads on demand.
++  "plugins/pipeline-core/hooks/guard-worktree-isolation.mjs": ["../lib/authority-trace-hook.mjs"],
++  "plugins/pipeline-core/hooks/guard-git.mjs": ["../lib/held-git-author.mjs"],
++  "plugins/pipeline-core/hooks/guard-git-support.mjs": ["../lib/critical-action-authorization.mjs"],
+   // The generated Git hook admission contains four dynamic calls. Builtins count
+   // toward call-site parity but only the snapshot observer is a first-party edge.
+   "plugins/pipeline-core/lib/git-hook-snapshot-admission.mjs": [
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs
+index 9648aa9c1..237a99a1d 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs
+@@ -506,6 +506,22 @@ export const KERNEL_PATHS_A = Object.freeze([
+   "plugins/pipeline-core/hooks/guard-devplan.mjs",
+   "plugins/pipeline-core/hooks/guard-onboarding-consent-lock.mjs",
+   "plugins/pipeline-core/hooks/guard-el01-tripwire.mjs",
++  // C71 R3a: the dispatcher now also loads gate-strength, worktree-isolation, git, push and dispatch lazily (guard-gate-strength.mjs and guard-dispatch.mjs are kernel
++  // above); the modules those reach that were not kernel yet are listed here: the git guard's support and its recursive-delete policy, the three parts of the push guard,
++  // and the libraries the git, push and worktree guards import.
++  "plugins/pipeline-core/hooks/guard-worktree-isolation.mjs",
++  "plugins/pipeline-core/hooks/guard-git.mjs",
++  "plugins/pipeline-core/hooks/guard-git-support.mjs",
++  "plugins/pipeline-core/hooks/recursive-delete-policy.mjs",
++  "plugins/pipeline-core/hooks/guard-push.mjs",
++  "plugins/pipeline-core/hooks/guard-push-part-1.mjs",
++  "plugins/pipeline-core/hooks/guard-push-part-2.mjs",
++  "plugins/pipeline-core/hooks/guard-push-part-3.mjs",
++  "plugins/pipeline-core/lib/worktree-count-check.mjs",
++  "plugins/pipeline-core/lib/guard-override-ledger.mjs",
++  "plugins/pipeline-core/lib/gh-cmd.mjs",
++  "plugins/pipeline-core/lib/scratch-custody-report.mjs",
++  "plugins/pipeline-core/lib/held-git-author.mjs",
+   // Pre-existing closure gaps at the base of this slice (red before it, identical in the integration clone): kernel files import both (GMWKC01).
+   "plugins/pipeline-core/lib/spec-user-guide-duty.mjs",
+   "plugins/pipeline-core/lib/argument-findings.mjs",
