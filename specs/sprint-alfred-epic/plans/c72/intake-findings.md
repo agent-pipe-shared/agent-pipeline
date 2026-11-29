@@ -169,6 +169,22 @@ The PO rates the measured administration share (about 18 % of output tokens, onb
 - every behaviour change ships with its test and keeps the three runners on one shared core;
 - the larger cost lever is the main agent's context (89 M of 169 M cache-read tokens), so compact outputs (C36) and fewer refusal loops count more than shaving output tokens.
 
+## Synthesis: the cost of a Critic round that does not work (PO 2026-11-29)
+
+PO: "in several runners the Critics do not work like this; a complete new round because the first one fails is really expensive." Measured cost of repeated or broken rounds:
+
+| Run | What forced the extra work | Cost |
+|---|---|---|
+| R1 Claude WSL | no Source return in 3 of 3 rounds, verdicts transcribed by hand (B17), close dispositions by hand (B22), late lockfile round (B20) | about 25 min round close plus about 6 min extra round |
+| R2 Codex WSL | three rounds; each delta round an 8-step ritual, driver crash, worktree re-run (B19) | about 20-25 min per correction round |
+| R3 AGY existing repository | round 4a FAIL without findings, not registrable, retired and redone as 4b (B24) | about 30 min |
+| R4 Claude Windows | admit kept the wrong tier, finalize blocked (B21); verdicts transcribed (B17) | the close blocked |
+| R5 AGY greenfield | three rounds, every Critic reloading docs and re-running tests (B26, C29) | about 25-30 min per correction round |
+
+Two different costs, two different answers (both in S2, both following the build principle):
+1. **A mechanical failure must never cost a new round.** The Critic's verdict is written and sealed by the Critic (B17); a tier or route mismatch is re-bound or refused at admit (B21); an unregistrable result is a typed retry of the finalization over the SAME Critic output, never a new dispatch (B24); the guard and the tooling never let a round end in an unfinalizable state.
+2. **A real follow-up finding should cost a narrow re-check, not a full round.** The delta Critic reviews only the corrected findings and the changed lines, reuses the bound Verify evidence (B26), runs one compact bootstrap (C29), is one Critic rather than a split, and the delta preparation is one chained command (B19). Whether a still lighter route for a tiny correction is acceptable is the PO tile C44.
+
 ## Draft slice bundling for the build (PO 2026-11-29: few, sufficiently large slices)
 
 Draft only; it is finalized once the runs end and the tiles are decided. Each slice has one disjoint write scope, so S1-S5 can run in parallel (serial depth 1, plus the stamp).
