@@ -2330,24 +2330,25 @@ const CKPT_BASE_CALLS = 50;
 const CKPT_TOOL_USE_ID = "parent-tool-critic-1";
 const CKPT_NOTES_PATH = "scratch/dispatch/critic-abc123/critic-notes.md";
 
-function ckptCriticFiles() {
-  const definition = readFileSync(fileURLToPath(new URL("../agents/critic.md", import.meta.url)), "utf8");
-  const maxTurns = readAgentMaxTurns("critic", "/shipped-plugin", { existsSyncFn: () => true, readFileSyncFn: () => definition });
-  assert.ok(Number.isSafeInteger(maxTurns), "the shipped agents/critic.md must carry a well-formed maxTurns line");
+// C71 F3: `type` is the Critic agent type of the scenario (the normal Critic by default, or "critic-high-risk"); its shipped definition is read, never a copy.
+function ckptCriticFiles(type = "critic") {
+  const definition = readFileSync(fileURLToPath(new URL(`../agents/${type}.md`, import.meta.url)), "utf8");
+  const maxTurns = readAgentMaxTurns(type, "/shipped-plugin", { existsSyncFn: () => true, readFileSyncFn: () => definition });
+  assert.ok(Number.isSafeInteger(maxTurns), `the shipped agents/${type}.md must carry a well-formed maxTurns line`);
   const effectiveCap = effectiveDispatchBaseCap(CKPT_BASE_CALLS, maxTurns);
   assert.ok(Number.isSafeInteger(effectiveCap), `the shipped maxTurns ${maxTurns} must leave a working cap for a base cap of ${CKPT_BASE_CALLS}`);
   return {
-    [agentDefPath("critic")]: definition,
-    [PARENT_META_PATH]: JSON.stringify({ agentType: "pipeline-core:critic", description: "x", toolUseId: CKPT_TOOL_USE_ID, spawnDepth: 1 }),
+    [agentDefPath(type)]: definition,
+    [PARENT_META_PATH]: JSON.stringify({ agentType: `pipeline-core:${type}`, description: "x", toolUseId: CKPT_TOOL_USE_ID, spawnDepth: 1 }),
     [pendingBindingPath(CKPT_TOOL_USE_ID)]: `${JSON.stringify({
       schema: "pipeline.pending-dispatch-budget-binding.v1",
       toolUseIdSha256: createHash("sha256").update(CKPT_TOOL_USE_ID).digest("hex"),
-      bindings: [{ agentType: "critic", baseCalls: CKPT_BASE_CALLS, maxTurns, effectiveCap }],
+      bindings: [{ agentType: type, baseCalls: CKPT_BASE_CALLS, maxTurns, effectiveCap }],
     })}\n`,
   };
 }
 
-const ckptCriticCall = (tool_name, tool_input) => ({ op: "guard", input: measuredSubagentPayload({ agent_type: "pipeline-core:critic", tool_name, tool_input }) });
+const ckptCriticCall = (tool_name, tool_input, type = "critic") => ({ op: "guard", input: measuredSubagentPayload({ agent_type: `pipeline-core:${type}`, tool_name, tool_input }) });
 const ckptReads = (count) => ({ ...ckptCriticCall("Read", { file_path: "/x" }), repeat: count });
 const ckptWrite = (path) => ckptCriticCall("Write", { file_path: path, content: "interim notes" });
 
@@ -2385,7 +2386,7 @@ const ckptWhy = (verdict) => `${verdict.stderr.trim().slice(0, 300)}`;
  * and counter directory; the pending binding and agent definition stay in the virtual map, re-keyed onto that root. The
  * root is removed after the run (restore-before-yield). Assertions of the cases that use it are unchanged.
  */
-function ckptRealRun(steps) {
+function ckptRealRun(steps, type = "critic") {
   const root = activeGovernanceRoot("ckpt");
   try {
     const commonDir = join(root, ".git");
@@ -2394,7 +2395,7 @@ function ckptRealRun(steps) {
     const metaPath = join(root, "session", "parent", "subagents", "agent-abc123.meta.json");
     mkdirSync(dirname(metaPath), { recursive: true });
     const files = {};
-    for (const [key, value] of Object.entries(ckptCriticFiles())) {
+    for (const [key, value] of Object.entries(ckptCriticFiles(type))) {
       const mapped = key === PARENT_META_PATH ? metaPath
         : key.startsWith(COMMON_DIR) ? commonDir + key.slice(COMMON_DIR.length)
         : key.startsWith(FAKE_ROOT) ? root + key.slice(FAKE_ROOT.length)
@@ -2573,6 +2574,48 @@ test("CRITIC-CKPT-T3 (g, control): a goldfish-deep Write to plugins/pipeline-cor
   const steps = [{ op: "guard", input: trgDeepCall("Write", { file_path: "plugins/pipeline-core/lib/x.mjs", content: "export {};" }) }];
   const { results } = run({ rootDir: FAKE_ROOT, files: seedSubagentFiles(20), steps });
   assert.equal(results[0].exitCode, 0, `a goldfish-deep source Write at call 1 must stay admitted -- got: ${results[0].stderr.trim().slice(0, 300)}`);
+});
+
+// ---------------------------------------------------------------------------
+// C71 F3 (ADR-0024 addendum 2026-11-29): the high-risk Critic (`pipeline-core:critic-high-risk`) is a Critic agent type for this guard: the same write confinement, notes directory,
+// notes notice and closing-call text as the normal Critic. The scenarios read the shipped agents/critic-high-risk.md, exactly as the CRITIC-CKPT cases read agents/critic.md.
+// ---------------------------------------------------------------------------
+const HR = "critic-high-risk";
+const hrScenario = (steps) => ({ rootDir: FAKE_ROOT, realBudgetBinding: true, files: ckptCriticFiles(HR), steps });
+const hrReads = (count) => ({ ...ckptCriticCall("Read", { file_path: "/x" }, HR), repeat: count });
+const hrWrite = (path, tool = "Write") => ckptCriticCall(tool, tool === "Edit" ? { file_path: path, old_string: "a", new_string: "b" } : { file_path: path, content: "interim notes" }, HR);
+
+test("C71-F3 HR1: a high-risk Critic Write or Edit of any path but its notes file is refused with a typed DISPATCH-BUDGET-* code before the cap, as for the normal Critic", () => {
+  const pairs = [...CKPT3_REFUSED_PATHS, CKPT3_OTHER_DIR_NOTES_PATH].flatMap((path) => [["Write", path], ["Edit", path]]);
+  const { results } = ckptRun(hrScenario(pairs.map(([tool, path]) => hrWrite(path, tool))));
+  const problems = pairs.flatMap(([tool, path], index) => (ckpt3Problem(results[index]) === null ? [] : [`${tool} ${path}: ${ckpt3Problem(results[index])}`]));
+  assert.equal(problems.length, 0, `${problems.length} of ${pairs.length} were not confined -- ${problems.join(" | ")}`);
+  assert.ok(results.every((verdict) => /DISPATCH-BUDGET-CRITIC-WRITE-CONFINED/u.test(verdict.stderr)), "every refusal is the Critic confinement code");
+});
+
+test("C71-F3 HR1b: exactly the two Critic names are Critic agent types, with or without the plugin prefix; a lookalike or a non-string is not", async () => {
+  const { isCriticAgentType } = await import("../lib/guard-dispatch-budget-part-1.mjs");
+  for (const type of ["critic", "pipeline-core:critic", "critic-high-risk", "pipeline-core:critic-high-risk"]) assert.equal(isCriticAgentType(type), true, type);
+  for (const type of ["critic-x", "critic-high-risk-x", "pipeline-core:criticism", "goldfish-deep", "Critic", "", undefined, null, 7]) assert.equal(isCriticAgentType(type), false, String(type));
+});
+
+test("C71-F3 HR2: a high-risk Critic Write and Edit of scratch/dispatch/critic-<id>/critic-notes.md are admitted at call 1 and at call 20", () => {
+  for (const call of [1, 20]) {
+    for (const tool of ["Write", "Edit"]) {
+      const { results } = ckptRealRun([...(call > 1 ? [hrReads(call - 1)] : []), hrWrite(CKPT_NOTES_PATH, tool)], HR);
+      assert.equal(results[call - 1].exitCode, 0, `a ${tool} of the confined notes file must be admitted at call ${call} -- got: ${ckptWhy(results[call - 1])}`);
+    }
+  }
+});
+
+test("C71-F3 HR3: the high-risk Critic's first two counted calls name its notes file, the third does not; after the cap the closing acts include the notes write", () => {
+  const notice = ckptRun(hrScenario([hrReads(3)])).results;
+  for (const index of [0, 1]) assert.match(notice[index].stdout, /CRITIC-NOTES-PATH: your one writable file is scratch\/dispatch\/critic-abc123\/critic-notes\.md/u, `call ${index + 1}: ${notice[index].stdout}`);
+  assert.doesNotMatch(notice[2].stdout, /CRITIC-NOTES-PATH/u);
+  const exhausted = ckptRun(hrScenario([hrReads(51)])).results[50];
+  assert.equal(exhausted.exitCode, 2);
+  assert.match(exhausted.stderr, /DISPATCH-BUDGET-EXHAUSTED/u);
+  assert.match(exhausted.stderr, /\(4\) write your own scratch\/dispatch\/critic-<id>\/critic-notes\.md/u, "the closing text names the one writable notes file");
 });
 
 // ---------------------------------------------------------------------------

@@ -129,8 +129,12 @@ export const GRANT_REFUSAL_CODE = "DISPATCH-BUDGET-GRANT-ORCHESTRATOR-ONLY";
 
 export const CRITIC_WRITE_CONFINED_CODE = "DISPATCH-BUDGET-CRITIC-WRITE-CONFINED";
 
+// C71 F3 (ADR-0024 addendum 2026-11-29): both Critic roles are Critic agent types: the normal Critic and the high-risk Critic (Opus, selected only by a zone of the signed Spec) share the
+// write confinement, the notes directory, the notes notice, the checkpoint text and the grant lookup. Exact names only: a prefix or a lookalike (`critic-x`) is no Critic.
+const CRITIC_AGENT_TYPES = new Set(["critic", "critic-high-risk"]);
+
 export function isCriticAgentType(agentType) {
-  return normalizedAgentType(agentType) === "critic";
+  return CRITIC_AGENT_TYPES.has(normalizedAgentType(agentType));
 }
 
 function closingNotesClause(agentType) {

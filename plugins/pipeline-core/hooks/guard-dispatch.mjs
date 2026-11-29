@@ -19,6 +19,9 @@ import { generatedBriefingAdmission } from "../lib/dispatch-briefing-build.mjs";
 import { carriesBriefingFilePointer, loadReferencedBriefing } from "../lib/briefing-file-reference.mjs";
 import { dispatchModelRefusalText, dispatchModelWarningText, evaluateDispatchModel } from "../lib/dispatch-model-enforcement.mjs";
 import { consumeModelException } from "../lib/dispatch-model-exception.mjs";
+import { isOpusModel, readSignedSpecZones, zonesTouched } from "../lib/critic-zone.mjs";
+import { candidateBytes, gitOrNull } from "../lib/critic-dispatch-preflight-cli-support.mjs";
+import { resolveAuthorityArtifactPath } from "../lib/project-authority-read.mjs";
 import { enterAntigravityHookSessionOwner, enterClaudeHookSessionOwner, enterCodexHookSessionOwner } from "../lib/claude-hook-session-owner.mjs";
 import { resolveGitCommonDir } from "./guard-dispatch-budget.mjs";
 import { evaluateForegroundSplitShard, recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
@@ -418,6 +421,35 @@ function modelExceptionDispatchId(toolInput, root, subagentType) {
   return id;
 }
 
+// C71 F3 (ADR-0024 addendum 2026-11-29): the `criticZone` observation of an Opus Critic dispatch. `{ touched: true }` only when the plan approval of the project state binds a Spec whose
+// candidate-commit bytes carry the signed digest, that Spec declares a `## Critical zones` zone, and the reviewed range the briefing names (its `Re-critic (MP-07)` line, else the
+// `Batch scope (MP-07)` range) changes a path of that zone: the same reading as the preflight's `criticZoneSelection`. Every fault (no approval, drift, no or unresolvable range,
+// an unreadable repository) is `{ touched: false }`; a dispatch of any other model or type gets no observation (the decision needs none).
+const CRITIC_ZONE_TYPES = new Set(["pipeline-core:critic", "pipeline-core:critic-high-risk"]);
+const CRITIC_RANGE_LINES = [/Re-critic \(MP-07\):\s*([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})(?![0-9a-f])/u, /Batch scope \(MP-07\):[^\n]*?reviewed range\s+([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})(?![0-9a-f])/u];
+
+function criticZoneObservation({ toolInput, root, subagentType }) {
+  if (!CRITIC_ZONE_TYPES.has(subagentType) || !isOpusModel(toolInput.model)) return undefined;
+  try {
+    let prompt = typeof toolInput.prompt === "string" ? toolInput.prompt : typeof toolInput.message === "string" ? toolInput.message : "";
+    if (carriesBriefingFilePointer(prompt)) {
+      const loaded = loadReferencedBriefing({ root, prompt, subagentType });
+      if (!loaded?.ok) return { touched: false };
+      prompt = loaded.text;
+    }
+    const range = CRITIC_RANGE_LINES.map((line) => line.exec(prompt)).find((found) => found !== null);
+    if (range === undefined) return { touched: false };
+    const [base, head] = [range[1], range[2]].map((id) => gitOrNull(root, ["rev-parse", "--verify", "--quiet", `${id}^{commit}`]));
+    const names = base && head ? gitOrNull(root, ["diff", "--name-only", base, head]) : null;
+    if (names === null) return { touched: false };
+    const specPath = /^[-*\s]*Spec \(the contract\):\s*(\S+)/mu.exec(prompt)?.[1] ?? null;
+    let state = null;
+    try { state = JSON.parse(readFileSync(resolve(root, resolveAuthorityArtifactPath("state", { rootDir: root }).relPath), "utf8")); } catch { state = null; }
+    const signed = readSignedSpecZones({ state, readBlob: (path) => candidateBytes(root, head, path), fallbackSpecPath: specPath });
+    return { touched: zonesTouched(signed.zones, names.split("\n").filter((line) => line !== "")).length > 0 };
+  } catch { return { touched: false }; }
+}
+
 // Gate the entire hook body on being the process entrypoint (matching
 // guard-dispatch-budget.mjs's shape). Importing this module for `extractWorkflowDispatches`
 // must never itself read stdin, parse it, or call `process.exit` -- see `../lib/entrypoint.mjs`'s
@@ -459,6 +491,8 @@ if (isDirectInvocation(import.meta.url)) {
     const modelCheck = Array.isArray(toolInput.Subagents)
       ? toolInput.Subagents.map((entry) => evaluateDispatchModel({ runner: "antigravity", subagentType: entry?.TypeName, model: entry?.Model, root: modelRoot }))
       : [evaluateDispatchModel({ runner: "claude", subagentType: typeof subagentType === "string" ? subagentType : "", model: toolInput.model, effort: toolInput.effort, root: modelRoot,
+        // C71 F3: the signed-zone observation of an Opus Critic dispatch (undefined for every other dispatch).
+        criticZone: criticZoneObservation({ toolInput, root: modelRoot, subagentType }),
         // C30G-M16: the id the briefing declares (read from the pointed-at briefing when the prompt is a pointer) keys a PO model exception; without one the call itself does.
         dispatchId: () => modelExceptionDispatchId(toolInput, modelRoot, subagentType),
         dispatchKey: () => modelExceptionDispatchId(toolInput, modelRoot, subagentType) ?? `call-${sha256Hex(JSON.stringify([subagentType, toolInput.model ?? null, toolInput.effort ?? null, toolInput.prompt ?? toolInput.message ?? ""]))}` })];

@@ -10,7 +10,8 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, openSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { devNull } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
 import { recordConsentGiven } from "../lib/onboarding-consent-marker.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+import { resolveAuthorityArtifactPath } from "../lib/project-authority-read.mjs";
 
 const GUARD = fileURLToPath(new URL("./guard-dispatch.mjs", import.meta.url));
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", ".."); mkdirSync(join(repoRoot, "scratch"), { recursive: true }); // a fresh checkout has no scratch/
@@ -234,7 +236,76 @@ register("C68-A5 the Antigravity `browser` subagent stays refused as no Pipeline
   assert.ok(stderr.includes("browser-verifier"), `the refusal names the routed role: ${stderr.slice(0, 600)}`);
 });
 
-assert.equal(cases.length, 13,"the dispatch-model hook corpus must register thirteen cases");
+// C71 F3 (ADR-0024 addendum 2026-11-29): the hook supplies the `criticZone` observation. A repository whose approved plan binds a Spec with a `## Critical zones` section is
+// built here; the Critic dispatch names its reviewed range in the briefing's own Batch scope line, the hook reads the signed Spec bytes at the candidate commit and the diff of that range.
+const ZONE_SPEC = "# Spec\n\n## Critical zones\n\n- `plugins/**` — the guard code of the plugin\n\n## Other\n\ntext\n";
+function zoneRepo({ signedText = ZONE_SPEC, approve = true } = {}) {
+  const root = mkdtempSync(join(repoRoot, "scratch", "guard-dispatch-zone-"));
+  process.once("exit", () => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { cwd: root, encoding: "utf8" }).trim();
+  git("init", "-q");
+  mkdirSync(join(root, ".claude"), { recursive: true });
+  recordConsentGiven({ rootDir: root });
+  mkdirSync(join(root, "specs", "f"), { recursive: true });
+  mkdirSync(join(root, "plugins", "x"), { recursive: true });
+  writeFileSync(join(root, "specs", "f", "spec.md"), ZONE_SPEC);
+  writeFileSync(join(root, "README.md"), "one\n");
+  git("add", "--", "."); git("commit", "-q", "-m", "base");
+  const base = git("rev-parse", "HEAD");
+  if (approve) {
+    const statePath = join(root, resolveAuthorityArtifactPath("state", { rootDir: root }).relPath);
+    mkdirSync(dirname(statePath), { recursive: true });
+    writeFileSync(statePath, JSON.stringify({ planApproved: true, planApproval: { schema: "pipeline.plan-approval.v9", designApprovalBinding: { sources: { spec: { path: "specs/f/spec.md", sha256: createHash("sha256").update(signedText).digest("hex") } } } } }));
+  }
+  writeFileSync(join(root, "plugins", "x", "hook.mjs"), "export {};\n");
+  git("add", "--", "plugins"); git("commit", "-q", "-m", "touch the zone");
+  const zoned = git("rev-parse", "HEAD");
+  writeFileSync(join(root, "README.md"), "two\n");
+  git("add", "--", "README.md"); git("commit", "-q", "-m", "docs only");
+  return { root, base, zoned, docsOnly: git("rev-parse", "HEAD"), git };
+}
+const shortId = (id) => id.slice(0, 12);
+const criticPrompt = (range) => `Critic review.\n- Spec (the contract): specs/f/spec.md\n- Batch scope (MP-07): the reviewed range ${range}, one batch.\n`;
+function zoneDispatch(root, { type = "pipeline-core:critic-high-risk", model = "opus", effort = "max", prompt }) {
+  const res = spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ tool_name: "Agent", cwd: root, tool_input: { subagent_type: type, model, effort, prompt } }), encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
+  return { code: res.status, stderr: res.stderr ?? "" };
+}
+const NO_ZONE = "DISPATCH-CRITIC-HIGH-RISK-NO-ZONE";
+
+register("C71-F3 an Opus Critic dispatch whose reviewed range touches a zone of the signed Spec passes the model check, on both Critic types; an untouched range stays refused", () => {
+  const repo = zoneRepo();
+  const touching = criticPrompt(`${shortId(repo.base)}..${shortId(repo.zoned)}`);
+  for (const type of ["pipeline-core:critic-high-risk", "pipeline-core:critic"]) {
+    const result = zoneDispatch(repo.root, { type, prompt: touching });
+    assert.ok(!result.stderr.includes(NO_ZONE), `${type}: a touched signed zone must be observed -- ${result.stderr.trim().slice(0, 300)}`);
+    assert.ok(!result.stderr.includes("DISPATCH-CRITIC-EFFORT-ABOVE-ROUTE"), `${type}: ${result.stderr.trim().slice(0, 300)}`);
+  }
+  const full = zoneDispatch(repo.root, { prompt: `Critic review.\n- Re-critic (MP-07): ${repo.base}..${repo.zoned}\n- Spec (the contract): specs/f/spec.md\n` });
+  assert.ok(!full.stderr.includes(NO_ZONE), `a full-id re-critic range is read as well -- ${full.stderr.trim().slice(0, 300)}`);
+  const untouched = zoneDispatch(repo.root, { prompt: criticPrompt(`${shortId(repo.zoned)}..${shortId(repo.docsOnly)}`) });
+  assert.equal(untouched.code, BLOCK);
+  assert.ok(untouched.stderr.includes(NO_ZONE), untouched.stderr.trim().slice(0, 300));
+  const sonnet = zoneDispatch(repo.root, { type: "pipeline-core:critic", model: "sonnet", effort: "high", prompt: criticPrompt(`${shortId(repo.zoned)}..${shortId(repo.docsOnly)}`) });
+  assert.ok(!sonnet.stderr.includes(NO_ZONE) && !sonnet.stderr.includes("DISPATCH-MODEL"), `the normal Critic needs no zone -- ${sonnet.stderr.trim().slice(0, 300)}`);
+});
+
+register("C71-F3 every fault of the zone observation is no zone: no approval, drifted Spec bytes, no or unresolvable range, a symbolic range", () => {
+  const faults = [
+    ["no plan approval", zoneRepo({ approve: false }), (r) => criticPrompt(`${shortId(r.base)}..${shortId(r.zoned)}`)],
+    ["the Spec differs from the signed bytes", zoneRepo({ signedText: `${ZONE_SPEC}drift\n` }), (r) => criticPrompt(`${shortId(r.base)}..${shortId(r.zoned)}`)],
+    ["the prompt names no range", zoneRepo(), () => "Critic review.\n- Spec (the contract): specs/f/spec.md\n"],
+    ["an unresolvable range", zoneRepo(), () => criticPrompt("0123456789ab..ba9876543210")],
+  ];
+  for (const [label, repo, promptOf] of faults) {
+    const result = zoneDispatch(repo.root, { prompt: promptOf(repo) });
+    assert.equal(result.code, BLOCK, label);
+    assert.ok(result.stderr.includes(NO_ZONE), `${label}: ${result.stderr.trim().slice(0, 300)}`);
+  }
+  const outside = zoneRepo();
+  assert.ok(zoneDispatch(outside.root, { prompt: "Critic review.\n- Batch scope (MP-07): the reviewed range HEAD~1..HEAD, one batch.\n- Spec (the contract): specs/f/spec.md\n" }).stderr.includes(NO_ZONE), "a symbolic range is not a commit id");
+});
+
+assert.equal(cases.length, 15,"the dispatch-model hook corpus must register fifteen cases");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined ? openSync(devNull, "w") : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
 const completionCases = cases.map((entry, index) => ({ ...entry, id: `GDM${String(index + 1).padStart(2, "0")}` }));
 registerTestCaseCompletion({ cases: completionCases, fd: completionFd, maxBytes: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_MAX_BYTES ?? "65536") });

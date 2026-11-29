@@ -219,6 +219,28 @@ test("an explicit registration commit passes through, and a step with a code but
   assert.match(result.stop.reason, /CDP-GIT/u);
 });
 
+test("C71-F3 --critic-model and --critic-effort pass through to the preflight and into the rerun command of both critic verbs, and are absent without the flags", () => {
+  const steps = stub({ "critic-dispatch-preflight.mjs": ok(PACKET_READY), "git rev-list": REV_LIST });
+  prepareCriticDispatch({ ...CRITIC, label: null, command: [], evidence: ["e.json"], criticModel: "opus", criticEffort: "max" }, { ...noFiles, runCommand: steps.runCommand });
+  const argv = steps.calls.find((call) => call.key === "critic-dispatch-preflight.mjs").argv;
+  assert.equal(argv[argv.indexOf("--critic-model") + 1], "opus");
+  assert.equal(argv[argv.indexOf("--critic-effort") + 1], "max");
+  const plain = stub({ "critic-dispatch-preflight.mjs": ok(PACKET_READY), "git rev-list": REV_LIST });
+  prepareCriticDispatch({ ...CRITIC, label: null, command: [], evidence: ["e.json"] }, { ...noFiles, runCommand: plain.runCommand });
+  const plainArgv = plain.calls.find((call) => call.key === "critic-dispatch-preflight.mjs").argv;
+  assert.equal(plainArgv.includes("--critic-model") || plainArgv.includes("--critic-effort"), false, "nothing is passed unless the caller names it");
+  for (const verb of [["critic"], ["critic-round", "prepare", "--model-id", "m-1", "--effort", "max"]]) {
+    const parsed = parsePrepareDispatchArgv([...verb, "--root", ROOT, "--spec", "s", "--base", "b", "--candidate", CANDIDATE, "--critic-model", "opus", "--critic-effort", "max"]);
+    assert.equal(parsed.options.criticModel, "opus", verb[0]);
+    assert.equal(parsed.options.criticEffort, "max", verb[0]);
+  }
+  assert.match(parsePrepareDispatchArgv(["goldfish", "--root", ROOT, "--critic-model", "opus"]).error, /unknown flag/u);
+  assert.match(PREPARE_DISPATCH_HELP, /--critic-model <m> --critic-effort <e>/u);
+  const commit = stub({ "git log": { status: 0, stdout: "", stderr: "" }, "critic-diagnostic-evidence.mjs": ok({}), "register-feature-package.mjs": ok({ commitPaths: [] }), "commit-pipeline-owned.mjs": no({ status: "refused", code: "CPO-FOREIGN-CHANGES" }) });
+  const stopped = prepareCriticDispatch({ ...CRITIC, criticModel: "opus", criticEffort: "max" }, { ...noFiles, runCommand: commit.runCommand });
+  assert.ok(stopped.rerun === undefined || (stopped.rerun.argv.includes("--critic-model") && stopped.rerun.argv.includes("--critic-effort")), "the evidence-commit rerun keeps both flags");
+});
+
 test("C30F-G4B --successor-of passes through to the preflight and into the rerun command, and is absent without the flag", () => {
   const steps = stub({ "critic-dispatch-preflight.mjs": ok(PACKET_READY), "git rev-list": REV_LIST });
   prepareCriticDispatch({ ...CRITIC, label: null, command: [], evidence: ["e.json"], successorOf: "feature-a" }, { ...noFiles, runCommand: steps.runCommand });

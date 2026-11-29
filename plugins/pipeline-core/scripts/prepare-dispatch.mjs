@@ -39,7 +39,7 @@ const ADMIT_REQUEST_FILE = "scratch/session-critic-finalization-request.json";
 export const PREPARE_DISPATCH_HELP = `Usage:
   node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--package <package.json>]... [--out scratch/<briefing>.md] [--no-goldfish-running]
   node <plugin-root>/scripts/prepare-dispatch.mjs critic --root <root> --spec <path> --base <ref> --candidate <full commit id> [--guardrail <path>]... [--evidence <path>]...
-       [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--correction-input-bindings <file>] [--registration-commit <full commit id>] [--successor-of <feature-id>] [--model-id <concrete model id>] [--label <name> -- <check command> <args>]
+       [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--correction-input-bindings <file>] [--registration-commit <full commit id>] [--successor-of <feature-id>] [--model-id <model id>] [--critic-model <m> --critic-effort <e>] [--label <name> -- <check command> <args>]
   node <plugin-root>/scripts/prepare-dispatch.mjs critic-round prepare --root <root> --spec <path> --base <ref> --candidate <full commit id> --model-id <id> --effort <effort>
        [--route-id <id> --adapter <id> --provider <id> | --agent-type <type> on Codex] [--session-label <label>] [other critic flags, --label <name> -- <check command>]
   node <plugin-root>/scripts/prepare-dispatch.mjs critic-round close --root <root> --folder <folder> [--message-file <path>] [--allow-caller-authored-fallback] [--stage]
@@ -224,7 +224,7 @@ function commitStepFor({ root, commitPaths, step }) {
 
 export function prepareCriticDispatch(input, deps = {}) {
   const verb = "critic";
-  const { root, spec, base, candidate, guardrails = [], evidence = [], taskId = null, priorCritic = null, deltaRequest = null, correctionInputBindings = null, registrationCommit = null, successorOf = null, label = null, modelId = null, command = [] } = input;
+  const { root, spec, base, candidate, guardrails = [], evidence = [], taskId = null, priorCritic = null, deltaRequest = null, correctionInputBindings = null, registrationCommit = null, successorOf = null, label = null, modelId = null, criticModel = null, criticEffort = null, command = [] } = input;
   for (const [flag, value] of [["--spec", spec], ["--base", base], ["--candidate", candidate]]) {
     if (typeof value !== "string" || value === "") return stopped(verb, "arguments", { code: "PREP-ARGUMENT", reason: `${flag} is required`, repair: usageRepair(verb) }, "PREP-ARGUMENT");
   }
@@ -259,7 +259,9 @@ export function prepareCriticDispatch(input, deps = {}) {
     ...guardrails.flatMap((path) => ["--guardrail", path]), ...evidencePaths.flatMap((path) => ["--evidence", path]),
     ...(registrationCommit === null ? [] : ["--registration-commit", registrationCommit]), ...(successorOf === null ? [] : ["--successor-of", successorOf]), ...(taskId === null ? [] : ["--task-id", taskId]),
     ...(priorCritic === null ? [] : ["--prior-critic", priorCritic]), ...(deltaRequest === null ? [] : ["--delta-request", deltaRequest]),
-    ...(correctionInputBindings === null ? [] : ["--correction-input-bindings", correctionInputBindings])]);
+    ...(correctionInputBindings === null ? [] : ["--correction-input-bindings", correctionInputBindings]),
+    // C71 F3: a requested Critic route is judged by the preflight against the signed zones (CDP-CRITIC-HIGH-RISK-NO-ZONE, CDP-CRITIC-EFFORT-ABOVE-ROUTE); nothing is passed unless the caller names it.
+    ...(criticModel === null ? [] : ["--critic-model", criticModel]), ...(criticEffort === null ? [] : ["--critic-effort", criticEffort])]);
   if (preflight.value?.status !== "packet-ready") return stopped(verb, "preflight", asReason(preflight), "PREP-PREFLIGHT-FAILED");
   let value = preflight.value;
   // A current-artifact review scope prints no admit request; the preflight's own result then says what follows.
@@ -532,11 +534,11 @@ function criticArgv(input) {
   return ["critic", "--root", input.root, "--spec", input.spec, "--base", input.base, "--candidate", input.candidate,
     ...(input.guardrails ?? []).flatMap((path) => ["--guardrail", path]), ...(input.evidence ?? []).flatMap((path) => ["--evidence", path]),
     ...pair("--task-id", input.taskId), ...pair("--prior-critic", input.priorCritic), ...pair("--delta-request", input.deltaRequest),
-    ...pair("--correction-input-bindings", input.correctionInputBindings), ...pair("--registration-commit", input.registrationCommit), ...pair("--successor-of", input.successorOf), ...pair("--model-id", input.modelId), ...pair("--label", input.label),
+    ...pair("--correction-input-bindings", input.correctionInputBindings), ...pair("--registration-commit", input.registrationCommit), ...pair("--successor-of", input.successorOf), ...pair("--model-id", input.modelId), ...pair("--critic-model", input.criticModel), ...pair("--critic-effort", input.criticEffort), ...pair("--label", input.label),
     ...((input.command ?? []).length === 0 ? [] : ["--", ...input.command])];
 }
 
-const CRITIC_FLAGS = { "--root": "root", "--spec": "spec", "--base": "base", "--candidate": "candidate", "--task-id": "taskId", "--prior-critic": "priorCritic", "--delta-request": "deltaRequest", "--correction-input-bindings": "correctionInputBindings", "--registration-commit": "registrationCommit", "--successor-of": "successorOf", "--model-id": "modelId", "--label": "label" };
+const CRITIC_FLAGS = { "--root": "root", "--spec": "spec", "--base": "base", "--candidate": "candidate", "--task-id": "taskId", "--prior-critic": "priorCritic", "--delta-request": "deltaRequest", "--correction-input-bindings": "correctionInputBindings", "--registration-commit": "registrationCommit", "--successor-of": "successorOf", "--model-id": "modelId", "--critic-model": "criticModel", "--critic-effort": "criticEffort", "--label": "label" };
 const SINGLE_FLAGS = { goldfish: { "--root": "root", "--package": "packagePath", "--out": "out" },
   "critic-fill": { "--root": "root", "--briefing": "briefing" },
   "critic-pointer": { "--root": "root", "--briefing": "briefing" },

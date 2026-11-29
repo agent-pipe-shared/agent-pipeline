@@ -5,7 +5,7 @@ autonomy:
   branch_model: "feature-branch"
   push_policy: "gated"
   wip_limit: 3
-core_registry_sha256: "637c10fc28f29675412f12d834faa2b7bde64185429ca72e358e1d6a44476f34"
+core_registry_sha256: "38ed08009ab5f2d64a7cbf50281ed6aaa68ef64f40c6587839bd22588a53ba8e"
 critic_export:
   mode: "allowlisted"
   rules:
@@ -129,11 +129,11 @@ routing:
         state: "unavailable"
         unavailable: "defer"
       claude:
-        effort: "medium"
+        effort: "high"
         evidence: "dispatch-receipt"
         selector:
           kind: "alias"
-          value: "opus"
+          value: "sonnet"
         state: "default"
         unavailable: "defer"
       codex:

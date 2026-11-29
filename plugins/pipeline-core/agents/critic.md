@@ -2,6 +2,7 @@
 name: critic
 description: "Agent-Pipeline Critic - independent read-only reviewer in a fresh context. Dispatch with PATHS/REFS ONLY (spec, fixed candidate/diff, guardrails, evidence, ruleset SHA); it constructs its own input and never accepts prose justifications. Two-phase protocol (adversarial hunt, then evidence-gated report); findings go to the Elephant exactly once; no fixes, no dialog. Default session stage for T1-T4; runner-native isolation is an optional explicit escalation."
 model: sonnet
+effort: high
 maxTurns: 100
 tools: [Read, Grep, Glob, Bash, Write, Edit]
 # READ-ONLY toward the repository: Write/Edit are in `tools` for ONE file only, the Critic's own
@@ -13,8 +14,9 @@ tools: [Read, Grep, Glob, Bash, Write, Edit]
 #   scope Bash patterns, so the hard backstop is the git-guard union hook plus this contract;
 #   Strong input isolation is runner-native. `claude -p --bare` is the Claude adapter;
 #   it is not a global Claude-CLI-only requirement (ADR-0003/0035).
-# ROUTE (C71 F, ADR-0024 addendum 2026-11-29): this is the NORMAL Critic. It pins no effort level: the route cell
-#   `duty.critic_normal` sets it (Claude: Sonnet at effort high) and a dispatch above that effort is refused.
+# ROUTE (C71 F/F3, ADR-0024 addendum 2026-11-29): this is the NORMAL Critic. Its `effort: high` is the effort of the route cell
+#   `duty.critic_normal` (Claude: Sonnet at effort high), the same value config/routing-authority.json assigns it (check-routing-projections);
+#   a dispatch above that effort is refused.
 #   The HIGH-RISK Critic is its own agent, `critic-high-risk` (Opus, effort max, the same tools and body); the
 #   preflight selects it ONLY when the signed Spec declares a critical zone (`## Critical zones`) that the
 #   reviewed diff touches, never on a trigger, a guardrail touch or a risk class alone. For T1 diffs use ONE
