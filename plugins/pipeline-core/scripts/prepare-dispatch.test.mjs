@@ -375,6 +375,56 @@ test("R14 (Antigravity run 3): on Antigravity the briefing use names the prepare
   assert.equal(reqObj.packets[0].resultDestination.kind, "return");
 });
 
+function agyCriticRun(extra = {}, env = { AI_AGENT: "antigravity" }) {
+  const steps = stub({ "critic-dispatch-preflight.mjs": ok({ ...deltaSplitPreflight(), split: undefined }), "critic-correction-input-bindings.mjs derive": ok({ digestSha256: "9".repeat(64), path: BINDINGS_FILE }), "git rev-list": { status: 0, stdout: `${MID}\n${HEAD}\n`, stderr: "" }, "git rev-parse": { status: 0, stdout: `${HEAD}\n`, stderr: "" } });
+  const written = new Map();
+  const result = prepareCriticDispatch({ root: ROOT, spec: "specs/f/spec.md", base: PREV, candidate: HEAD, evidence: ["specs/f/evidence/suite-2.json"], ...extra },
+    { exists: () => false, mkdir: () => {}, writeFile: (p, t) => written.set(p.replace(/\\/gu, "/"), t), readFile: () => Buffer.from("spec-bytes"), env, runCommand: steps.runCommand });
+  return { result, written };
+}
+
+test("C70-E G4: critic --model-id fills the Antigravity request's model row in both prompt copies, keeps the stamp, leaves the written briefing a draft, and a bad id stops before anything is written", () => {
+  const { verifyAgyCriticEnvelope } = criticBriefingLib;
+  const open = agyCriticRun();
+  assert.equal(open.result.status, "ready", JSON.stringify(open.result.stop ?? null));
+  assert.match(open.result.next.agyNativeRequests[0].request.Prompt, /^model: <FILL MODEL: /mu, "without --model-id the request still carries the open slot");
+  const { result, written } = agyCriticRun({ modelId: "gemini-4-argon" });
+  assert.equal(result.status, "ready", JSON.stringify(result.stop ?? null));
+  const request = result.next.agyNativeRequests[0].request;
+  assert.match(request.Prompt, /^model: gemini-4-argon$/mu);
+  assert.equal(request.Prompt.includes("<FILL"), false);
+  assert.equal(request.packets[0].prompt, request.Prompt, "both copies are identical");
+  assert.deepEqual(verifyAgyCriticEnvelope(request.Prompt), { ok: true });
+  assert.equal(Object.hasOwn(request, "Model"), false, "the call itself still passes no Model");
+  const [[, draft]] = [...written].filter(([path]) => path.endsWith("critic.briefing.md"));
+  assert.match(draft, /^model: <FILL MODEL: /mu, "the written briefing stays the draft the admit step lists");
+  assert.equal(request.Prompt, draft.replace(/^model: <FILL MODEL: [^>\n]+>$/mu, "model: gemini-4-argon"));
+  for (const modelId of ["inherit", "gemini 4", "a>b"]) {
+    const refused = agyCriticRun({ modelId });
+    assert.equal(refused.result.status, "stopped", modelId);
+    assert.equal(refused.result.stop.code, "CBB-FILL-VALUE", modelId);
+    assert.deepEqual([...refused.written.keys()], [], `${modelId}: nothing is written`);
+  }
+  assert.equal(parsePrepareDispatchArgv(["critic", "--root", ROOT, "--spec", "s", "--base", "b", "--candidate", "c", "--model-id", "gemini-4-argon"]).options.modelId, "gemini-4-argon");
+});
+
+test("C70-E G4: --model-id leaves the Claude and Codex routes byte for byte as they are", () => {
+  for (const env of [{ CLAUDECODE: "1" }, { CODEX_THREAD_ID: "t-1" }]) {
+    const without = agyCriticRun({}, env);
+    const given = agyCriticRun({ modelId: "gemini-4-argon" }, env);
+    assert.equal(given.result.status, "ready", JSON.stringify(given.result.stop ?? null));
+    assert.equal(given.result.next.agyNativeRequests, undefined, "not the Antigravity route");
+    assert.equal(given.result.next.codexCriticLaunch !== undefined, env.CODEX_THREAD_ID !== undefined, "the runner really was the one the case names");
+    assert.deepEqual(given.result, without.result, JSON.stringify(env));
+    assert.deepEqual([...given.written], [...without.written], JSON.stringify(env));
+  }
+});
+
+test("C70-E G4: the Antigravity briefing use names --model-id as the way the printed request arrives with its model row filled", () => {
+  const { result } = agyCriticRun();
+  assert.match(result.next.briefingUse, /already done in both when this verb ran with --model-id/u);
+});
+
 test("C30d: the Antigravity envelope's model row asks for the session's concrete id, and the policy finding says what to write for it", () => {
   const { briefings: [{ text }] } = criticBriefingLib.renderCriticBriefings({ preflight: { ...deltaSplitPreflight(), split: undefined }, templateText: TEMPLATE, commits: [MID, HEAD], bindingsPath: BINDINGS_FILE, runner: "antigravity", root: "/repo/root", projectName: "p" });
   const row = text.split("\n").find((line) => line.startsWith("model: "));
@@ -562,11 +612,34 @@ test("C34 the fill step refuses an EFFORT that contradicts the effort the draft'
   assert.equal(free.result.status, "ready", `a draft without a rationale line takes any effort of the vocabulary: ${JSON.stringify(free.result.stop ?? null)}`);
 });
 
-test("C30D-G3 the fill step takes only a Claude-carrier draft: a Codex slot, the Antigravity envelope, a marked, hand-edited or not template-shaped draft are refused", () => {
+test("C70-E G4: critic-fill takes the Antigravity envelope's MODEL slot, writes the filled envelope beside the draft with its own stamp, and prints no Claude pointer", () => {
+  const draft = draftFor("antigravity");
+  const { result, written } = fillRun(draft, ["MODEL=gemini-4-argon"], DRAFT_PATH);
+  assert.equal(result.status, "ready", JSON.stringify(result.stop ?? null));
+  assert.deepEqual(result.slots, ["MODEL"]);
+  assert.equal(result.path, `${DRAFT_DIR}/critic.final.md`);
+  assert.equal(Object.hasOwn(result, "promptPointer"), false, "the Antigravity carrier takes the full text, never a pointer");
+  const [[path, text]] = written;
+  assert.equal(path.endsWith(result.path), true);
+  assert.equal(text, draft.replace(/^model: <FILL MODEL: [^>\n]+>$/mu, "model: gemini-4-argon").replace(/\n*$/u, "\n"));
+  assert.deepEqual(criticBriefingLib.verifyAgyCriticEnvelope(text), { ok: true });
+  assert.doesNotMatch(text, /pipeline-(?:critic-)?briefing-generator:/u);
+  assert.match(result.next.use, /Antigravity/u);
+  for (const bad of ["inherit", "gemini 4"]) {
+    const refused = fillRun(draft, [`MODEL=${bad}`]);
+    assert.equal(refused.result.stop.code, "CBB-FILL-VALUE", bad);
+    assert.deepEqual(refused.written, [], bad);
+  }
+});
+
+test("C30D-G3 the fill step takes only a Claude-carrier draft (the Antigravity envelope only for MODEL): a Codex slot, an edited or foreign-slot Antigravity envelope, a marked, hand-edited or not template-shaped draft are refused", () => {
   const codex = fillRun(draftFor("codex"), [...FILL_VALUES, "T1_ASSURANCE=runner-native"]);
   assert.equal(codex.result.stop.code, "CBB-FILL-UNSUPPORTED-SLOT", "Codex carries the full text");
-  const antigravity = fillRun(draftFor("antigravity"), ["MODEL=claude-opus-4-1"]);
-  assert.equal(antigravity.result.stop.code, "CBB-FILL-UNSUPPORTED-SLOT", "Antigravity carries the full text");
+  // C70-E G4: the Antigravity envelope's MODEL slot IS filled now (see the C70-E critic-fill test below); its other slots, an unstamped or edited envelope stay refused.
+  const antigravity = fillRun(draftFor("antigravity"), ["MODEL_ID=claude-opus-4-1", "EFFORT=max"]);
+  assert.equal(antigravity.result.stop.code, "CBB-FILL-UNKNOWN-SLOT", "an Antigravity envelope has no MODEL_ID or EFFORT slot");
+  const editedEnvelope = fillRun(draftFor("antigravity").replace(/≤\d+ tool uses\./u, "≤999 tool uses."), ["MODEL=claude-opus-4-1"]);
+  assert.equal(editedEnvelope.result.stop.code, "CBB-FILL-UNSUPPORTED-SLOT", "an edited envelope is not a generated one");
   const draft = draftFor();
   const refused = [
     ["marked", `${draft}<!-- pipeline-critic-briefing-generator:v1 sha256=${"a".repeat(64)} -->\n`],
@@ -774,7 +847,12 @@ test("C41-WSL-CODEX-CRITIC: prepareCriticDispatch on Codex + WSL emits wslNote, 
   assert.equal(launch.admitRequestDefaults.sessionId, "01a20374-thread");
   assert.equal(launch.admitRequestDefaults.route.routeId, "session-critic");
   assert.equal(launch.admitRequestDefaults.route.adapter, "session-functional-equivalent");
-  assert.match(launch.fallbackWorkflow.merge, /critic-split-merge\.mjs --root .* --split .*split\.json --child/u);
+  // C70-E G5: the printed route is the packet form (the finalizer re-derives the merge from the packet's Source returns); the --child form is named as the offline form only.
+  assert.match(launch.fallbackWorkflow.merge, /^node .*critic-split-merge\.mjs --root \S+ --packet c{32} --out \S+$/u);
+  assert.doesNotMatch(launch.fallbackWorkflow.merge, /--child|--split/u);
+  assert.match(launch.fallbackWorkflow.mergeOffline, /critic-split-merge\.mjs --root .* --split .*split\.json --child/u);
+  assert.match(launch.fallbackWorkflow.mergeOfflineNote, /offline form/u);
+  assert.match(launch.fallbackWorkflow.mergeOfflineNote, /SCF-SPLIT-MERGE-MISMATCH/u);
   assert.match(launch.fallbackWorkflow.finalize, /--allow-caller-authored-fallback/u);
   assert.match(launch.fallbackWorkflow.poAcknowledgement, /approve-critic-acknowledgement --by <name> --critic-packet c{32}/u);
 });

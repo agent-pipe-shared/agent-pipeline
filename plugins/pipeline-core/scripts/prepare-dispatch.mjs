@@ -38,7 +38,7 @@ const ADMIT_REQUEST_FILE = "scratch/session-critic-finalization-request.json";
 export const PREPARE_DISPATCH_HELP = `Usage:
   node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--package <package.json>]... [--out scratch/<briefing>.md] [--no-goldfish-running]
   node <plugin-root>/scripts/prepare-dispatch.mjs critic --root <root> --spec <path> --base <ref> --candidate <full commit id> [--guardrail <path>]... [--evidence <path>]...
-       [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--correction-input-bindings <file>] [--registration-commit <full commit id>] [--successor-of <feature-id>] [--label <name> -- <check command> <args>]
+       [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--correction-input-bindings <file>] [--registration-commit <full commit id>] [--successor-of <feature-id>] [--model-id <concrete model id>] [--label <name> -- <check command> <args>]
   node <plugin-root>/scripts/prepare-dispatch.mjs critic-fill --root <root> --briefing <path> --fill NAME=value [--fill NAME=value]...
   node <plugin-root>/scripts/prepare-dispatch.mjs critic-pointer --root <root> --briefing <final path>
   node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <root> --feature <id> --prd <path> --spec <path> [--companion <path>]... [--previous <receipt>] [--previous-commit <sha>] [--out scratch/<file>.md]
@@ -61,10 +61,11 @@ critic: with --label, runs the check command as Critic diagnostic evidence under
   A request you had already filled is kept and named in "previousRequest": if that Critic still runs, finalize it with that file. A --label that recorded another candidate is refused.
   --candidate must be the full commit id, because the evidence commit moves HEAD. The preflight derives the registration commit itself; pass --registration-commit only when it reports several candidates.
   --successor-of <feature-id> names the DISCARDED predecessor of a feature whose registered manifest does not declare it (supersedes is null): the first full review may then start from the commit before the inherited implementation, a strict ancestor of the commit that first added the feature manifest. The predecessor must be recorded as discarded in the State and, when the manifest declares supersedes, must equal it. It is needed for the first round only; a later round recovers the predecessor from the retained course.
+  --model-id <id> applies to the Antigravity route only: it fills the model row of each printed next.agyNativeRequests[i].request (both prompt copies) with that concrete id (one token, never inherit); the other routes ignore it.
 critic-fill: the Claude route to hand a Critic its briefing as a verified pointer instead of retyping the ~12k-token file. --briefing is a draft the critic verb wrote
   (scratch/critic-briefing/<folder>/critic[-<part>].briefing.md); every <FILL ...> slot needs one --fill NAME=value: MODEL_ID takes the concrete model id (one token, never
-  inherit) and EFFORT one of low, medium, high, xhigh, max. A value for no slot, an open slot, a value outside that vocabulary and a draft with a Codex or Antigravity slot are
-  refused; nothing else in the file can change. It writes critic[-<part>].final.md beside the draft (never over it) with a Critic generator marker and prints "promptPointer": the two-line prompt
+  inherit) and EFFORT one of low, medium, high, xhigh, max. A value for no slot, an open slot, a value outside that vocabulary and a draft with a Codex slot are
+  refused; nothing else in the file can change. An Antigravity envelope draft takes only --fill MODEL=<concrete model id>: its filled copy is written as final.md with no pointer (that carrier hands over the full text). It writes critic[-<part>].final.md beside the draft (never over it) with a Critic generator marker and prints "promptPointer": the two-line prompt
   to pass, unchanged and alone, to a direct Claude Agent call of pipeline-core:critic. The dispatch guard verifies the file and the Critic receives the filled briefing exactly.
   Antigravity and Codex carriers still carry the full text; a Workflow carrier refuses a pointer.
 critic-pointer: prints the same promptPointer again for a critic[-<part>].final.md that critic-fill already wrote, after checking its Critic marker; it writes nothing.
@@ -212,7 +213,7 @@ function commitStepFor({ root, commitPaths, step }) {
 
 export function prepareCriticDispatch(input, deps = {}) {
   const verb = "critic";
-  const { root, spec, base, candidate, guardrails = [], evidence = [], taskId = null, priorCritic = null, deltaRequest = null, correctionInputBindings = null, registrationCommit = null, successorOf = null, label = null, command = [] } = input;
+  const { root, spec, base, candidate, guardrails = [], evidence = [], taskId = null, priorCritic = null, deltaRequest = null, correctionInputBindings = null, registrationCommit = null, successorOf = null, label = null, modelId = null, command = [] } = input;
   for (const [flag, value] of [["--spec", spec], ["--base", base], ["--candidate", candidate]]) {
     if (typeof value !== "string" || value === "") return stopped(verb, "arguments", { code: "PREP-ARGUMENT", reason: `${flag} is required`, repair: usageRepair(verb) }, "PREP-ARGUMENT");
   }
@@ -255,6 +256,13 @@ export function prepareCriticDispatch(input, deps = {}) {
   // The briefing is built before anything is written, so a refusal here leaves no half-prepared state behind.
   const briefing = buildCriticBriefingFiles({ root, value, run, step, deps });
   if (briefing.stop !== undefined) return stopped(verb, "briefing", briefing.stop, "PREP-BRIEFING-FAILED");
+  // C70-E (G4): on Antigravity, --model-id fills the model row of the printed request itself (the written briefing stays the draft the admit step lists). A bad id stops here, before anything is written.
+  const agyPrompts = new Map();
+  if (briefing.runner === "antigravity" && modelId !== null) {
+    try { for (const file of briefing.files) agyPrompts.set(file.path, fillCriticBriefing({ text: file.text, values: new Map([["MODEL", modelId]]) }).text); } catch (error) {
+      return stopped(verb, "briefing", { code: error?.code ?? "PREP-BRIEFING-FAILED", reason: String(error?.message ?? error), repair: "pass --model-id <the concrete model id this session runs on>: one token of letters, digits, dot, underscore and hyphen, never the word inherit" }, "PREP-BRIEFING-FAILED");
+    }
+  }
   const target = resolve(root, ADMIT_REQUEST_FILE);
   const previousRequest = setAsideFilledRequest(target, deps);
   (deps.mkdir ?? mkdirSync)(dirname(target), { recursive: true });
@@ -282,6 +290,7 @@ export function prepareCriticDispatch(input, deps = {}) {
       }))
     : null;
   const agyNativeRequests = briefing.runner !== "antigravity" ? null : briefing.files.map((file) => {
+    const prompt = agyPrompts.get(file.path) ?? file.text;
     const dispatchId = `critic-${String(value.admitRequest.packetId ?? "round").slice(0, 12)}${file.entryId === null ? "" : `-${file.entryId}`}`.toLowerCase().replace(/[^a-z0-9._-]/gu, "-");
     return {
       suggestedRequestPath: file.path.replace(/\.briefing\.md$/u, ".agy-request.json"),
@@ -291,7 +300,7 @@ export function prepareCriticDispatch(input, deps = {}) {
           dispatchId,
           transport: "antigravity",
           role: "critic",
-          prompt: file.text,
+          prompt,
           candidate: { commit: agyHeadCommit, tree: agyHeadTree },
           requiredPaths: agyRequiredPaths,
           requiredPathSha256: agyRequiredSha256,
@@ -299,7 +308,7 @@ export function prepareCriticDispatch(input, deps = {}) {
         }],
         TypeName: "critic",
         Role: "Critic Review",
-        Prompt: file.text,
+        Prompt: prompt,
       },
     };
   });
@@ -333,7 +342,10 @@ export function prepareCriticDispatch(input, deps = {}) {
       admit: `node ${herePosix}/session-critic-finalizer.mjs admit --root ${root} --request ${ADMIT_REQUEST_FILE}`,
       spawn: "spawn_agent with agent_type: 'default', fork_turns: 'none', and the filled briefing text as message (one call per split entry when split is present)",
       ...(splitPath === null ? {} : {
-        merge: `node ${herePosix}/critic-split-merge.mjs --root ${root} --split ${splitPath} --child <entryId>=${briefing.folder}/verdict-<entryId>.json ... --out ${suggestedVerdictPath}`,
+        // C70-E (G5): the packet form is the route (it settles the packet's Source returns exactly as the finalizer re-derives them); the --child form is the offline form for a packet that holds no Source return.
+        merge: `node ${herePosix}/critic-split-merge.mjs --root ${root} --packet ${value.admitRequest.packetId} --out ${suggestedVerdictPath}`,
+        mergeOffline: `node ${herePosix}/critic-split-merge.mjs --root ${root} --split ${splitPath} --child <entryId>=${briefing.folder}/verdict-<entryId>.json ... --out ${suggestedVerdictPath}`,
+        mergeOfflineNote: "mergeOffline is the offline form, only for a packet that holds no Source return (the instruction-only default carrier): it skips the settled returns, so its output is refused SCF-SPLIT-MERGE-MISMATCH at finalize when the packet holds records; use merge otherwise",
       }),
       finalize: `node ${herePosix}/session-critic-finalizer.mjs finalize --root ${root} --request ${ADMIT_REQUEST_FILE} --allow-caller-authored-fallback`,
       poAcknowledgement: `node ${herePosix}/pipeline-state.mjs approve-critic-acknowledgement --by <name> --critic-packet ${value.admitRequest.packetId} (run AFTER finalize when rigor >= 1 or trigger is T1/T2)`,
@@ -358,7 +370,7 @@ export function prepareCriticDispatch(input, deps = {}) {
       ...(briefing.bindingsPath === null ? {} : { correctionInputBindings: briefing.bindingsPath }),
       ...(briefing.deltaTargetsPath === null ? {} : { deltaTargets: briefing.deltaTargetsPath }),
       briefingUse: briefing.runner === "antigravity"
-        ? "After admit, each briefing file is the Prompt of one invoke_subagent call (TypeName critic, no Model), verbatim; replace only its <FILL ...> values. The `model:` row takes the concrete model id this session runs on (the Critic inherits it), never the word inherit; the call itself still passes no Model. It holds paths and refs only: add nothing. A Critic is a read-only role, so prepare each call before issuing it: take the ready request skeleton in next.agyNativeRequests[i].request (bound to HEAD with requiredPaths and requiredPathSha256, flat TypeName, Role and Prompt), replace <FILL MODEL: ...> identically in both packets[0].prompt and Prompt, save it to suggestedRequestPath, run `antigravity-native-dispatch-prepare.mjs prepare --root <root> --request <file>`, and pass the returned invocation's fields unchanged; an unprepared call is refused AGY-NATIVE-ARTIFACT-MISSING (skills/pipeline-start/references/antigravity-native-dispatch.md). This carrier carries the full text; the pointer route (critic-fill) is for a direct Claude call only."
+        ? "After admit, each briefing file is the Prompt of one invoke_subagent call (TypeName critic, no Model), verbatim; replace only its <FILL ...> values. The `model:` row takes the concrete model id this session runs on (the Critic inherits it), never the word inherit; the call itself still passes no Model. It holds paths and refs only: add nothing. A Critic is a read-only role, so prepare each call before issuing it: take the ready request skeleton in next.agyNativeRequests[i].request (bound to HEAD with requiredPaths and requiredPathSha256, flat TypeName, Role and Prompt), replace <FILL MODEL: ...> identically in both packets[0].prompt and Prompt (already done in both when this verb ran with --model-id <that concrete id>), save it to suggestedRequestPath, run `antigravity-native-dispatch-prepare.mjs prepare --root <root> --request <file>`, and pass the returned invocation's fields unchanged; an unprepared call is refused AGY-NATIVE-ARTIFACT-MISSING (skills/pipeline-start/references/antigravity-native-dispatch.md). This carrier carries the full text; the pointer route (critic-fill) is for a direct Claude call only."
         : briefing.runner === "codex"
           ? "After admit, each briefing file is the full prompt of one fresh Codex Critic spawn_agent call; replace only its <FILL ...> values and add nothing. Before the first Critic on this machine, run `codex-sandbox-preflight.mjs --run --kind intermediate` to write a receipt under scratch/, then run `codex-critic-launch-route.mjs --role critic --receipt <that absolute receipt>` (or `--role critic-high-risk` for higher effort) and pass the printed `agentType` (`critic` or `critic-high-risk`) explicitly as `agent_type` on `spawn_agent` (see `next.codexCriticLaunch`); omitting `agent_type` or `--receipt` falls back to `default` (`caller-authored-fallback`, requiring PO acknowledgement at close)."
           : "After admit, each briefing file is the prompt of one fresh Critic dispatch, verbatim; replace only its <FILL ...> values. Add nothing to it: no earlier round, no verdict, no explanation (critic-review.md, fail-closed reference boundary). "
@@ -398,6 +410,11 @@ export function prepareCriticFill({ root, briefing, fills = [] }, deps = {}) {
   const path = `scratch/critic-briefing/${match[1]}/${match[2]}.final.md`;
   (deps.mkdir ?? mkdirSync)(dirname(resolve(root, path)), { recursive: true });
   (deps.writeFile ?? writeFileSync)(resolve(root, path), filled.text, "utf8");
+  // C70-E (G4): the Antigravity carrier hands over the full text, never a pointer; the filled envelope is the Prompt of the invoke_subagent call.
+  if (filled.carrier === "antigravity") {
+    return outcome(verb, "ready", { path, sha256: createHash("sha256").update(filled.text, "utf8").digest("hex"), slots: filled.slots,
+      next: { tool: "invoke_subagent", use: "Antigravity carrier: the filled envelope at path is the Prompt of one invoke_subagent call (TypeName critic, no Model), verbatim; there is no pointer prompt. Prepare the call with antigravity-native-dispatch-prepare.mjs as the critic verb's briefingUse says; its next.agyNativeRequests[i].request already holds this value when the critic verb ran with --model-id." } });
+  }
   const promptPointer = renderPointerPrompt({ text: filled.text, path });
   return outcome(verb, "ready", { path, sha256: createHash("sha256").update(filled.text, "utf8").digest("hex"), slots: filled.slots, promptPointer,
     next: { tool: "Agent", subagent_type: CRITIC_BRIEFING_ROLE, prompt: promptPointer,
@@ -501,7 +518,7 @@ function criticArgv(input) {
   return ["critic", "--root", input.root, "--spec", input.spec, "--base", input.base, "--candidate", input.candidate,
     ...(input.guardrails ?? []).flatMap((path) => ["--guardrail", path]), ...(input.evidence ?? []).flatMap((path) => ["--evidence", path]),
     ...pair("--task-id", input.taskId), ...pair("--prior-critic", input.priorCritic), ...pair("--delta-request", input.deltaRequest),
-    ...pair("--correction-input-bindings", input.correctionInputBindings), ...pair("--registration-commit", input.registrationCommit), ...pair("--successor-of", input.successorOf), ...pair("--label", input.label),
+    ...pair("--correction-input-bindings", input.correctionInputBindings), ...pair("--registration-commit", input.registrationCommit), ...pair("--successor-of", input.successorOf), ...pair("--model-id", input.modelId), ...pair("--label", input.label),
     ...((input.command ?? []).length === 0 ? [] : ["--", ...input.command])];
 }
 
@@ -510,7 +527,7 @@ const SINGLE_FLAGS = { goldfish: { "--root": "root", "--package": "packagePath",
   "critic-pointer": { "--root": "root", "--briefing": "briefing" },
   "design-review": { "--root": "root", "--feature": "featureId", "--prd": "prdPath", "--spec": "specPath", "--previous": "previousPath", "--previous-commit": "previousCommit", "--ruleset-sha": "rulesetSha", "--model-id": "modelId", "--effort": "effort", "--out": "outPath" },
   "reader-review": { "--root": "root", "--feature": "featureId", "--candidate": "candidate", "--previous-round": "previousRound", "--previous-commit": "previousCommit", "--checker": "checkerPath" },
-  critic: { "--root": "root", "--spec": "spec", "--base": "base", "--candidate": "candidate", "--task-id": "taskId", "--prior-critic": "priorCritic", "--delta-request": "deltaRequest", "--correction-input-bindings": "correctionInputBindings", "--registration-commit": "registrationCommit", "--successor-of": "successorOf", "--label": "label" } };
+  critic: { "--root": "root", "--spec": "spec", "--base": "base", "--candidate": "candidate", "--task-id": "taskId", "--prior-critic": "priorCritic", "--delta-request": "deltaRequest", "--correction-input-bindings": "correctionInputBindings", "--registration-commit": "registrationCommit", "--successor-of": "successorOf", "--model-id": "modelId", "--label": "label" } };
 
 function defaultDesignReviewRulesetSha(readFile = readFileSync) {
   for (const rel of ["../.claude-plugin/plugin.json", "../.codex-plugin/plugin.json", "../.agents-plugin/plugin.json"]) {

@@ -407,3 +407,36 @@ test("C68 F6: the Antigravity envelope carries the stripped dispatch paths as ev
     assert.ok(pathsBuild(fx, { runner: "claude", strippedDispatchPaths: [stripped] }).briefings[0].text.includes("dispatch-record-FIX1.stripped.json"));
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
+
+test("C70-E G4: the Antigravity envelope's MODEL slot takes a concrete model id under the MODEL_ID token rule, keeps the envelope stamp, adds no Claude marker, and changes no other line", async () => {
+  const { fillCriticBriefing, verifyAgyCriticEnvelope } = await import("./critic-briefing-build.mjs");
+  withRoot("# Spec\n", (root) => {
+    const draft = briefing(root, { runner: "antigravity" });
+    assert.match(draft, /^model: <FILL MODEL: /mu);
+    const filled = fillCriticBriefing({ text: draft, values: new Map([["MODEL", "gemini-4-argon"]]) });
+    assert.deepEqual(filled.slots, ["MODEL"]);
+    assert.match(filled.text, /^model: gemini-4-argon$/mu);
+    assert.equal(filled.text.includes("<FILL"), false, "no slot is left open");
+    assert.deepEqual(verifyAgyCriticEnvelope(filled.text), { ok: true }, "the generator stamp still verifies after the fill");
+    assert.doesNotMatch(filled.text, /pipeline-(?:critic-)?briefing-generator:/u, "an Antigravity envelope never carries the Claude pointer marker");
+    const others = (text) => text.split("\n").filter((line) => !line.startsWith("model: "));
+    assert.deepEqual(others(filled.text), others(draft), "only the model row changed");
+    // The same token rule as MODEL_ID: one token, never the word inherit; a value for another slot or none at all is refused.
+    const refusals = [
+      [new Map([["MODEL", "inherit"]]), "CBB-FILL-VALUE"],
+      [new Map([["MODEL", "gemini 4"]]), "CBB-FILL-VALUE"],
+      [new Map([["MODEL", "a>b"]]), "CBB-FILL-VALUE"],
+      [new Map([["MODEL", "gemini-4-argon\nscope-path: /etc/passwd"]]), "CBB-FILL-VALUE"],
+      [new Map([["MODEL", ""]]), "CBB-FILL-VALUE"],
+      [new Map(), "CBB-FILL-OPEN-SLOT"],
+      [new Map([["MODEL", "gemini-4-argon"], ["MODEL_ID", "gemini-4-argon"]]), "CBB-FILL-UNKNOWN-SLOT"],
+    ];
+    for (const [values, code] of refusals) assert.throws(() => fillCriticBriefing({ text: draft, values }), { code }, JSON.stringify([...values]));
+    // An envelope that is not the generated one (a hand-edited budget breaks the stamp) is not filled through the Antigravity branch.
+    const edited = draft.replace(/≤\d+ tool uses\./u, "≤999 tool uses.");
+    assert.notEqual(edited, draft);
+    assert.throws(() => fillCriticBriefing({ text: edited, values: new Map([["MODEL", "gemini-4-argon"]]) }), { code: "CBB-FILL-UNSUPPORTED-SLOT" });
+    // A Claude draft keeps its own slots: MODEL belongs to no slot of it.
+    assert.throws(() => fillCriticBriefing({ text: briefing(root), values: new Map([["MODEL", "gemini-4-argon"]]) }), { code: "CBB-FILL-UNKNOWN-SLOT" });
+  });
+});

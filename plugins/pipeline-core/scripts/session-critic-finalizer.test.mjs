@@ -3521,6 +3521,9 @@ test("C33-T29 the finalizer re-derives the merge from the settled returns: a ver
     const result = t29Finalize(fx, admitted);
     assert.equal(result.exitCode, 2);
     assert.equal(result.output.code, "SCF-SPLIT-MERGE-MISMATCH");
+    // C70-E G5: the repair names the packet form with this packet's id, and says the --child form is what produced a mismatching merge.
+    assert.match(result.output.detail, new RegExp(`critic-split-merge\\.mjs --root <repo> --packet ${admitted.packetId}, never --child; `, "u"), result.output.detail);
+    assert.ok(!result.output.detail.includes("\n") && result.output.detail.length <= 200, "the whole repair fits the CLI's one-line detail");
   } finally { cleanup(fx); }
 });
 

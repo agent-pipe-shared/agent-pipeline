@@ -250,7 +250,7 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
 
 // C30D-G3: the fill step. A generated Claude Critic briefing holds `<FILL NAME: hint>` slots; this turns it into the FINAL file a pointer prompt names.
 // Only a closed table of slots takes a value, and every value is a fixed-vocabulary token (never prose); the bytes outside the slots are copied unchanged.
-// A slot of another carrier (Codex T1_ASSURANCE, the Antigravity MODEL row) is refused: those carriers hand over the full text.
+// A slot of another carrier (Codex T1_ASSURANCE) is refused: that carrier hands over the full text. The Antigravity envelope's MODEL row has its own branch below (C70-E).
 const FILL_SLOT = /<FILL ([A-Z0-9_]+): [^>\n]*>/gu;
 const FILL_EFFORTS = Object.freeze(["low", "medium", "high", "xhigh", "max"]);
 export const CRITIC_FILL_VOCABULARY = Object.freeze({
@@ -259,16 +259,33 @@ export const CRITIC_FILL_VOCABULARY = Object.freeze({
 });
 // The same template markers guard-dispatch's shape check reads (promptTemplateShapeWarning): a text without them is not a generated Critic briefing.
 const FILL_BODY_MARKERS = Object.freeze(["Fail-closed reference boundary", "## Phase A", "## Phase B"]);
+// C70-E (G4): the Antigravity envelope has one slot, `model:`, under the same token rule as MODEL_ID. Only an envelope whose generator stamp verifies takes it, so the fill changes that one row
+// and nothing else (the stamp ignores `model:` lines); it gets no Claude marker, because the Antigravity carrier hands over the full text.
+const AGY_FILL_VOCABULARY = Object.freeze({ MODEL: CRITIC_FILL_VOCABULARY.MODEL_ID });
 
 /**
  * `values` is a Map of slot name to value. Returns `{ text, body, slots }` (`text` = the body plus the Critic marker line) or throws a
  * CriticBriefingError: CBB-FILL-SHAPE, CBB-FILL-UNSUPPORTED-SLOT, CBB-FILL-UNKNOWN-SLOT, CBB-FILL-OPEN-SLOT, CBB-FILL-VALUE.
+ * A stamped Antigravity envelope is filled through its own branch and returns `{ text, body: text, slots, carrier: "antigravity" }`.
  */
 export function fillCriticBriefing({ text, values }) {
   if (typeof text !== "string" || /pipeline-(?:critic-)?briefing-generator:/u.test(text) || /\{\{/u.test(text)) {
     refuse("CBB-FILL-SHAPE", "the draft is not an unfilled generated Critic briefing (it is empty, already carries a generator marker, or holds a template placeholder)");
   }
   const slots = [...new Set([...text.matchAll(FILL_SLOT)].map((match) => match[1]))];
+  if (verifyAgyCriticEnvelope(text).ok) {
+    if (/<FILL\b/u.test(text.replace(FILL_SLOT, ""))) refuse("CBB-FILL-SHAPE", "the envelope holds a <FILL ...> slot of an unknown shape");
+    const foreign = slots.filter((name) => !Object.hasOwn(AGY_FILL_VOCABULARY, name));
+    if (foreign.length > 0) refuse("CBB-FILL-UNSUPPORTED-SLOT", `the Antigravity envelope has slot(s) ${foreign.join(", ")} that this route does not fill; only MODEL is filled`);
+    for (const name of values.keys()) if (!slots.includes(name)) refuse("CBB-FILL-UNKNOWN-SLOT", `${name} is not a slot of this envelope (its slots: ${slots.join(", ") || "none"}); a value that belongs to no slot is never placed anywhere`);
+    for (const name of slots) {
+      if (!values.has(name)) refuse("CBB-FILL-OPEN-SLOT", `slot ${name} has no value; pass --fill ${name}=<value> for every slot (${slots.join(", ")})`);
+      if (!AGY_FILL_VOCABULARY[name](values.get(name))) refuse("CBB-FILL-VALUE", `the value for ${name} is outside its fixed vocabulary (one token of letters, digits, dot, underscore and hyphen, never the word inherit)`);
+    }
+    const filled = text.replace(FILL_SLOT, (whole, name) => values.get(name));
+    if (!verifyAgyCriticEnvelope(filled).ok) refuse("CBB-FILL-SHAPE", "the filled envelope no longer verifies against its generator stamp");
+    return { text: filled, body: filled, slots, carrier: "antigravity" };
+  }
   const unsupported = slots.filter((name) => !Object.hasOwn(CRITIC_FILL_VOCABULARY, name));
   if (unsupported.length > 0) refuse("CBB-FILL-UNSUPPORTED-SLOT", `the draft has slot(s) ${unsupported.join(", ")} that the pointer route does not fill: the Antigravity and Codex carriers still carry the full briefing text`);
   if (/<FILL\b/u.test(text.replace(FILL_SLOT, ""))) refuse("CBB-FILL-SHAPE", "the draft holds a <FILL ...> slot of an unknown shape");
