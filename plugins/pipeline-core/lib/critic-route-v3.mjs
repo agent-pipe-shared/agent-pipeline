@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 
 import { validatePipelineUserV3 } from "./runner-profiles-v3.mjs";
 import { parseYaml } from "./yaml-lite.mjs";
+import { readSignedSpecZones, zonesTouched } from "./critic-zone.mjs";
 
 const DUTY_ID = "critic_high_risk";
 
@@ -49,6 +50,17 @@ export function resolveV3DutyRoute({
   if (typeof cell.state !== "string" || !(cell.selector.kind === "model-id" || (runner === "claude" && cell.selector.kind === "alias")) || typeof cell.selector.value !== "string" || cell.selector.value.length === 0
     || typeof cell.effort !== "string" || cell.effort.length === 0) fail("requested duty route is unavailable");
   return Object.freeze({ dutyId, runner, model: cell.selector.value, effort: cell.effort, state: cell.state, sourceSha256: sha256(source), candidateCommit });
+}
+
+/**
+ * C71 F2 (ADR-0024 addendum 2026-11-29): the Critic duty of a reviewed range. The high-risk duty is selected ONLY by a critical zone of the SIGNED Spec that the
+ * changed paths touch, the same decision the dispatch preflight makes (lib/critic-zone.mjs); a trigger never selects it. Pure: the caller reads the project state,
+ * the candidate's bytes (`readBlob`) and the changed paths; every fault is "no zone" (`critic_normal`).
+ */
+export function criticDutyForZones({ state, readBlob, fallbackSpecPath = null, changedPaths = [] }) {
+  const signed = readSignedSpecZones({ state, readBlob, fallbackSpecPath });
+  const touched = zonesTouched(signed.zones, Array.isArray(changedPaths) ? changedPaths : []);
+  return Object.freeze({ dutyId: touched.length > 0 ? "critic_high_risk" : "critic_normal", signed, touched });
 }
 
 /** Resolve the selected high-risk Codex Critic from the generic V3 duty source. */

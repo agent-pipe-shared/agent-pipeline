@@ -104,7 +104,7 @@ const cases = [
       "critic-high-risk.codex": "gpt-6-sol / max", "critic-high-risk.claude": "opus / max",
       // G20-43 (PO 2026-11-07): the Antigravity Critic inherits the session model (no Model alias selects a model on the host).
       "critic-high-risk.antigravity": "inherit / high",
-      "critic-normal.codex": "gpt-6-sol / medium", "critic-normal.claude": "opus / medium",
+      "critic-normal.codex": "gpt-6-sol / medium", "critic-normal.claude": "sonnet / high",
       "critic-normal.antigravity": "inherit / high",
       // QG-04 restated (C23, PO tile 2026-11-09, D184): the shipped default effort of the Claude deep duty is high (was medium). A
       // project keeps its own value; this pin is the seed a new project starts from.

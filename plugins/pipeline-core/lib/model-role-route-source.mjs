@@ -25,7 +25,7 @@ const DUTY_ROLES = Object.freeze({
   mechanic: ["efficient", "efficient", "efficient"],
   deep: ["worker", "frontier", "worker"],
   test_author: ["frontier", "frontier", "worker"],
-  critic_normal: ["frontier", "frontier", "worker"],
+  critic_normal: ["worker", "frontier", "worker"],
   critic_high_risk: ["frontier", "frontier", "frontier"],
   readiness: ["worker", "worker", "worker"],
   advisory: ["frontier", "frontier", "frontier"],

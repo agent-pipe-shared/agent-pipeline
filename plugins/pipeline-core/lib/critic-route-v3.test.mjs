@@ -8,12 +8,15 @@ function test(name, run) {
   completionCases.push({ id: "RC07C" + String(completionCases.length + 1).padStart(3, "0"), name, run });
 }
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { loadRunnerProfilesV3Registry, validatePipelineUserV3 } from './runner-profiles-v3.mjs';
 import { resolveV3DutyRoute, resolveCriticHighRiskRoute } from './critic-route-v3.mjs';
+import * as routeModule from './critic-route-v3.mjs';
+import { parseCriticalZones } from './critic-zone.mjs';
 import { parseYaml } from './yaml-lite.mjs';
 import { devNull } from 'node:os';
 function yaml(value,indent=''){
@@ -66,9 +69,38 @@ test('uncommitted edits cannot replace exact selected committed route authority'
   const f=fixture(t);writeFileSync(join(f.root,'pipeline.user.yaml'),'schema: broken\n');
   const route=resolveV3DutyRoute({rootDir:f.root,dutyId:'readiness',runner:'claude',candidateCommit:f.candidateCommit});assert.equal(route.model,f.registry.duties.readiness.claude.selector.value);
 });
+// C71 F2 (ADR-0024 addendum 2026-11-29; AC-264): the Critic duty follows the SAME zone decision as the dispatch preflight, never the trigger.
+const specText='# Spec\n\n## Critical zones\n\n- `plugins/pipeline-core/hooks/**` — the guard hooks decide every admission\n\n## Other\n';
+function signedState(text=specText,path='specs/x/spec.md'){return {planApproved:true,planApproval:{designApprovalBinding:{sources:{spec:{path,sha256:createHash('sha256').update(text).digest('hex')}}}}};}
+const blobOf=(text=specText)=>()=>Buffer.from(text);
+test('C71-F2 the duty is the high-risk Critic only for a signed zone that the reviewed paths touch',()=>{
+  assert.equal(typeof routeModule.criticDutyForZones,'function');
+  const hit=routeModule.criticDutyForZones({state:signedState(),readBlob:blobOf(),changedPaths:['plugins/pipeline-core/hooks/guard-x.mjs','docs/a.md']});
+  assert.equal(hit.dutyId,'critic_high_risk');assert.deepEqual(hit.touched.map(zone=>zone.glob),['plugins/pipeline-core/hooks/**']);
+  const miss=routeModule.criticDutyForZones({state:signedState(),readBlob:blobOf(),changedPaths:['docs/a.md']});
+  assert.equal(miss.dutyId,'critic_normal');assert.equal(miss.signed.status,'declared');
+});
+test('C71-F2 no approval, a drifted Spec, no declared zone or an unreadable diff resolve to the normal Critic duty',()=>{
+  assert.equal(typeof routeModule.criticDutyForZones,'function');
+  const paths=['plugins/pipeline-core/hooks/guard-x.mjs'];
+  assert.equal(routeModule.criticDutyForZones({state:null,readBlob:blobOf(),changedPaths:paths}).dutyId,'critic_normal');
+  assert.equal(routeModule.criticDutyForZones({state:{...signedState(),planApproved:false},readBlob:blobOf(),changedPaths:paths}).dutyId,'critic_normal');
+  const drift=routeModule.criticDutyForZones({state:signedState(),readBlob:blobOf(`${specText}\n- \`**\` — everything\n`),changedPaths:paths});
+  assert.equal(drift.dutyId,'critic_normal');assert.equal(drift.signed.status,'drift');
+  assert.equal(routeModule.criticDutyForZones({state:signedState('# Spec\n'),readBlob:blobOf('# Spec\n'),changedPaths:paths}).dutyId,'critic_normal');
+  assert.equal(routeModule.criticDutyForZones({state:signedState(),readBlob:()=>{throw new Error('unreadable');},changedPaths:paths}).dutyId,'critic_normal');
+  assert.equal(routeModule.criticDutyForZones({state:signedState(),readBlob:blobOf(),changedPaths:null}).dutyId,'critic_normal');
+});
+test('C71-F2 templates/spec.md documents the optional Critical zones section and declares no zone itself',()=>{
+  const template=readFileSync(new URL('../../../templates/spec.md',import.meta.url),'utf8');
+  assert.match(template,/^## Critical zones$/mu);assert.match(template,/Only a zone declared here[^\n]*selects the high-risk Critic/u);
+  const own=parseCriticalZones(template);assert.deepEqual(own,{zones:[],invalid:[]});
+  const example=/<!-- OPTIONAL[\s\S]*?\n(- `[^\n]+)\n-->/u.exec(template);assert.notEqual(example,null,'the section carries an example bullet');
+  const declared=parseCriticalZones(`## Critical zones\n\n${example[1]}\n`);assert.equal(declared.zones.length,1);assert.deepEqual(declared.invalid,[]);
+});
 
 // Each original sibling callback is registered individually; no envelope case.
-if (completionCases.length !== 6) throw new Error("Required completion declared case count drift");
+if (completionCases.length !== 9) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

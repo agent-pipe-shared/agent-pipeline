@@ -18,6 +18,9 @@ import { admittedSplitCoverageProblem, buildCriticSplit, criticSplitDigest, isDe
 import { deriveCriticDeltaTargets, readPacketDeltaScope, writePacketDeltaScope, constrainDeltaVerdictToDiffHunks } from "../lib/critic-delta-targets.mjs";
 import { GOVERNANCE_REVIEW_SOURCE_SCHEMA, buildGovernanceReviewAction, buildGovernanceReviewRetry, preflightGovernanceReviewActionOutput, writeGovernanceReviewAction } from "../lib/governance-review-action.mjs";
 import { preflightCriticDispatch } from "./critic-dispatch-preflight.mjs";
+import { criticDutyForZones } from "../lib/critic-route-v3.mjs";
+import { candidateBytes, gitOrNull } from "../lib/critic-dispatch-preflight-cli-support.mjs";
+import { resolveAuthorityArtifactPath } from "../lib/project-authority-read.mjs";
 import { addCriticReviewLineage } from "../lib/feature-package-registration.mjs";
 import { createLocalDispatchEvidenceBinding, evaluateSignedQualityImportReviewAdmission } from "./check-critic-skip-coverage.mjs";
 import { registerGenericCriticBatch, appendGenericCriticBatchCorrection, reserveGenericCriticBatchAdmission, readReservedGenericCriticBatchAdmission, SESSION_PACKET_BINDING_SCHEMA, canonicalJson, claimCandidatePacket, cleanupCandidatePacket, consumeCandidatePacket, inspectClaimedSessionAdmission, inspectClaimedCandidatePacket, inspectCandidatePacket, packetDigestMatches, prepareCandidatePacket, publishClaimedSessionAdmission, readConsumedCandidateReceipt, recordCandidateResult, sha256 } from "./critic-packet-preflight.mjs";
@@ -105,12 +108,25 @@ function courseDigestsFor(preflight) {
   };
 }
 
-function admittedRouteFor(packet, requestedRoute, trigger, preflightSha256) {
+/**
+ * C71 F2 (ADR-0024 addendum 2026-11-29): the Critic duty of this review is the SAME zone decision as the dispatch preflight (critic-dispatch-preflight.mjs
+ * `criticZoneSelection`): the high-risk duty only for a zone of the SIGNED Spec that the reviewed range touches, read from the candidate commit; a trigger never
+ * selects it. Any fault (unreadable state, Spec or diff) is "no zone": the normal duty.
+ */
+export function criticDutyForPreflight({ root, preflight }) {
+  let state = null;
+  try { state = JSON.parse(readFileSync(resolve(root, resolveAuthorityArtifactPath("state", { rootDir: root }).relPath), "utf8")); } catch { state = null; }
+  const { base, commit } = candidateFor(preflight);
+  const names = gitOrNull(root, ["diff", "--name-only", base, commit]);
+  return criticDutyForZones({ state, readBlob: (path) => candidateBytes(root, commit, path), fallbackSpecPath: preflight.dispatch?.reviewerInput?.specPath ?? null,
+    changedPaths: names === null ? [] : names.split("\n").filter((line) => line !== "") }).dutyId;
+}
+
+function admittedRouteFor(packet, requestedRoute, dutyId, preflightSha256) {
   const binding = packet.request.sessionBinding;
   const role = binding?.modelRole;
   if (role === undefined) return routeFor(requestedRoute, preflightSha256);
-  const taskRoute = trigger === "T1" || trigger === "T2"
-    ? "duty.critic_high_risk" : "duty.critic_normal";
+  const taskRoute = `duty.${dutyId}`;
   if (!exact(role, ["schema", "runner", "taskRoute", "modelId", "effort", "readbackSha256", "receiptSha256"])
     || role.schema !== "pipeline.session-critic-model-role.v1"
     || role.runner !== requestedRoute.runner || role.taskRoute !== taskRoute
@@ -201,7 +217,10 @@ export function admitSessionCriticReview(options, deps = {}) {
   // G20-72: the split of a range above the bound is rebuilt here from the repository, never taken from the request, and bound into the admission.
   const split = buildCriticSplit({ root, result: preflight });
   const signedImportAnchor = signedImportAnchorFor(preflight, options.signedQualityImportAnchor, options.taskId);
-  const modelRole = selectedSessionCriticModelRole(root, options.trigger ?? "T1", options.route, deps);
+  // The model-role selector still derives its task route from a trigger (session-critic-finalizer-cli-support.mjs, T1/T2 = high-risk); the zone decision is handed to it as
+  // the equivalent trigger until that mapping itself follows the zone (named in the C71 F2 notes).
+  const dutyId = (deps.criticDutyFn ?? criticDutyForPreflight)({ root, preflight });
+  const modelRole = selectedSessionCriticModelRole(root, dutyId === "critic_high_risk" ? "T1" : "T3", options.route, deps);
   const route = routeFor(modelRole === null ? options.route
     : { ...options.route, modelTier: modelRole.modelId }, preflightSha256);
   const genericBatch = genericBatchFor(options, preflight);
@@ -444,7 +463,7 @@ export function finalizeSessionCriticReview(options, deps = {}) {
     || packet.candidate.tree !== preflight.candidate.tree
     || packet.ruleset.oid !== preflight.dispatch.reviewerInput.rulesetSha
     || canonicalJson(packet.route) !== canonicalJson(admittedRouteFor(packet, options.route,
-      options.trigger ?? "T1", preflightSha256))
+      (deps.criticDutyFn ?? criticDutyForPreflight)({ root, preflight }), preflightSha256))
     || canonicalJson(actualReferences) !== canonicalJson(expectedReferences)) fail("SCF-PRELAUNCH-BINDING");
   // The packet view may carry a normalized legacy binding; the receipt binds the digest of the packet as it lies on disk
   // (the admission digest, already verified against the raw packet), which is what every consumed-packet reader recomputes.

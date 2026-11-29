@@ -25,6 +25,7 @@ import * as CCA from "../lib/critic-course-admission.mjs";
 import { readBoundConsumedCriticReceipt, readConsumedCriticCourseResult } from "../lib/critic-verify-lifecycle.mjs";
 import { preflightCriticDispatch, preflightCriticDispatchWithAdmitRequest } from "./critic-dispatch-preflight.mjs";
 import { admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
+import * as finalizerModule from "./session-critic-finalizer.mjs";
 
 import {
   SESSION_CRITIC_ASSURANCE,
@@ -736,8 +737,9 @@ test("invalid optional Critic selection retains V3, while valid selection binds 
       assert.equal(taskRoute, "duty.critic_high_risk");
       return { ok: true, status: "ready", modelId: "wrong-model", effort: "xhigh" };
     };
+    // C71 F2 (AC-264): the duty follows the signed zone, never the trigger; these cases keep their high-risk assertions through a zone decision.
     admitSessionCriticReview(request, {
-      modelRoleEnvironment: env, selectModelRoleForTaskFn: select,
+      modelRoleEnvironment: env, selectModelRoleForTaskFn: select, criticDutyFn: () => "critic_high_risk",
     });
     const common = git(fx.root, ["rev-parse", "--git-common-dir"]);
     const controlRoot = join(fx.root, common, "agent-pipeline", "critic-packets");
@@ -746,7 +748,7 @@ test("invalid optional Critic selection retains V3, while valid selection binds 
     assert.equal(Object.hasOwn(fallback.packet.request.sessionBinding, "modelRole"), false);
     const approvedRequest = registered(approvedFx, { packetId: "9".repeat(32) });
     const admitted = admitSessionCriticReview(approvedRequest, {
-      modelRoleEnvironment: env,
+      modelRoleEnvironment: env, criticDutyFn: () => "critic_high_risk",
       selectModelRoleForTaskFn: () => ({ ok: true, status: "ready",
         runner: "codex", taskRoute: "duty.critic_high_risk",
         modelId: "new-reviewed-model", effort: request.route.effortTier,
@@ -775,8 +777,9 @@ test("an admitted exact session model survives finalization without reselecting 
       const request = registered(fx, { packetId: "a".repeat(32),
         route: { ...options(fx).route, runner, provider } });
       let selections = 0;
+      const zoneDecision = { criticDutyFn: () => "critic_high_risk" };
       admitSessionCriticReview(request, {
-        modelRoleEnvironment: env,
+        modelRoleEnvironment: env, ...zoneDecision,
         selectModelRoleForTaskFn: ({ runner: selectedRunner, taskRoute }) => {
           selections += 1;
           assert.equal(selectedRunner, runner);
@@ -787,10 +790,10 @@ test("an admitted exact session model survives finalization without reselecting 
         },
       });
       assert.throws(() => finalizeSessionCriticReview({ ...request,
-        route: { ...request.route, effortTier: "medium" } }),
+        route: { ...request.route, effortTier: "medium" } }, zoneDecision),
       (error) => error.code === "SCF-MODEL-ROLE");
       const finalized = finalizeSessionCriticReview(request, {
-        selectModelRoleForTaskFn: () => { throw new Error("must not reselect after launch"); },
+        ...zoneDecision, selectModelRoleForTaskFn: () => { throw new Error("must not reselect after launch"); },
       });
       assert.equal(finalized.status, "completed");
       assert.equal(finalized.receipt.reviewPass, true);
@@ -830,13 +833,15 @@ test("missing optional model selection retains the independently admitted V3 Cri
   } finally { cleanup(fx); cleanup(throwingFx); }
 });
 
-test("high-risk T2 and normal T3 retain their V3 duties when optional selection is unavailable", () => {
-  for (const [trigger, expected] of [["T2", "duty.critic_high_risk"],
-    ["T3", "duty.critic_normal"]]) {
+test("the duty follows the signed zone, not the trigger, when optional selection is unavailable", () => {
+  // C71 F2 (AC-264): T2 without a signed zone is the normal duty; the zone decision alone selects the high-risk duty, whatever the trigger.
+  for (const [trigger, zoneDuty, expected] of [["T2", undefined, "duty.critic_normal"], ["T3", undefined, "duty.critic_normal"],
+    ["T2", "critic_high_risk", "duty.critic_high_risk"], ["T3", "critic_high_risk", "duty.critic_high_risk"]]) {
     const fx = fixture();
     try {
       const request = registered(fx, { trigger });
       admitSessionCriticReview(request, {
+        ...(zoneDuty === undefined ? {} : { criticDutyFn: () => zoneDuty }),
         modelRoleEnvironment: { CODEX_SESSION_ID: "fixture-codex-session" },
         selectModelRoleForTaskFn: ({ runner, taskRoute }) => {
           assert.equal(runner, "codex");
@@ -852,6 +857,64 @@ test("high-risk T2 and normal T3 retain their V3 duties when optional selection 
       assert.equal(Object.hasOwn(readback.packet.request.sessionBinding, "modelRole"), false);
     } finally { cleanup(fx); }
   }
+});
+
+// C71 F2 (ADR-0024 addendum 2026-11-29, AC-264): admission and finalization read the SAME zone decision as the dispatch preflight; T1 and T2 alone never select the high-risk duty.
+function zoneAdmitDeps(request, seen, effort = request.route.effortTier) {
+  return { modelRoleEnvironment: { CODEX_SESSION_ID: "fixture-codex-session" },
+    selectModelRoleForTaskFn: ({ runner, taskRoute }) => { seen.push(taskRoute);
+      return { ok: true, status: "ready", runner, taskRoute, modelId: "zone-model", effort, readbackSha256: "a".repeat(64), receiptSha256: "b".repeat(64) }; } };
+}
+test("C71 F2 a T1 admission with no signed zone seals duty.critic_normal and finalization agrees", () => {
+  const fx = fixture();
+  try {
+    const request = registered(fx, { packetId: "5".repeat(32) });
+    const seen = [];
+    admitSessionCriticReview(request, zoneAdmitDeps(request, seen));
+    assert.deepEqual(seen, ["duty.critic_normal"]);
+    const common = git(fx.root, ["rev-parse", "--git-common-dir"]);
+    const readback = inspectClaimedSessionAdmission({ controlRoot: join(fx.root, common, "agent-pipeline", "critic-packets"), packetId: request.packetId });
+    assert.equal(readback.packet.request.sessionBinding.modelRole?.taskRoute, "duty.critic_normal");
+    const finalized = finalizeSessionCriticReview(request, { selectModelRoleForTaskFn: () => { throw new Error("must not reselect after launch"); } });
+    assert.equal(finalized.status, "completed");
+  } finally { cleanup(fx); }
+});
+test("C71 F2 a high-risk duty sealed at admission is refused at finalization once the zone decision no longer holds", () => {
+  const fx = fixture();
+  try {
+    const request = registered(fx, { packetId: "4".repeat(32) });
+    const seen = [];
+    admitSessionCriticReview(request, { ...zoneAdmitDeps(request, seen), criticDutyFn: () => "critic_high_risk" });
+    assert.deepEqual(seen, ["duty.critic_high_risk"]);
+    assert.throws(() => finalizeSessionCriticReview(request), (error) => error.code === "SCF-MODEL-ROLE");
+    assert.equal(finalizeSessionCriticReview(request, { criticDutyFn: () => "critic_high_risk" }).status, "completed");
+  } finally { cleanup(fx); }
+});
+test("C71 F2 criticDutyForPreflight reads the signed Spec at the candidate and the reviewed range", () => {
+  assert.equal(typeof finalizerModule.criticDutyForPreflight, "function");
+  const zoneSpec = "# Spec\n\n## Critical zones\n\n- `src/auth/**` — the PIN check\n";
+  const root = mkdtempSync(join(tmpdir(), "session-critic-zone-"));
+  try {
+    git(root, ["init", "-q", "-b", "main"]);
+    mkdirSync(join(root, ".claude")); mkdirSync(join(root, "specs")); mkdirSync(join(root, "src", "auth"), { recursive: true });
+    writeFileSync(join(root, "specs", "spec.md"), zoneSpec);
+    writeFileSync(join(root, "src", "auth", "a.txt"), "a\n");
+    writeFileSync(join(root, "README.md"), "r\n");
+    const base = commit(root, "base");
+    writeFileSync(join(root, "README.md"), "r2\n");
+    const docsOnly = commit(root, "docs only");
+    writeFileSync(join(root, "src", "auth", "a.txt"), "b\n");
+    const touching = commit(root, "touches the zone");
+    const statePath = join(root, ".claude", "pipeline-state.json");
+    const bind = (sha256) => writeFileSync(statePath, `${JSON.stringify({ planApproved: true, planApproval: { schema: "pipeline.plan-approval.v9", designApprovalBinding: { sources: { spec: { path: "specs/spec.md", sha256 } } } } })}\n`);
+    const dutyOf = (candidate) => finalizerModule.criticDutyForPreflight({ root, preflight: { base: { commit: base }, candidate: { commit: candidate }, dispatch: { reviewerInput: { specPath: "specs/spec.md" } } } });
+    assert.equal(dutyOf(touching), "critic_normal", "no approval: no zone");
+    bind(createHash("sha256").update(zoneSpec).digest("hex"));
+    assert.equal(dutyOf(touching), "critic_high_risk");
+    assert.equal(dutyOf(docsOnly), "critic_normal", "a zone the reviewed range does not touch");
+    bind("0".repeat(64));
+    assert.equal(dutyOf(touching), "critic_normal", "drifted bytes: nothing in the Spec is signed");
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("normal fresh-session finalization consumes the prelaunch packet, reads back, and emits", () => {

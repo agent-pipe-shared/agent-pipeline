@@ -65,6 +65,13 @@ HARD RULES (checkable)
 | Readiness check | {{result + date — MANDATORY for level 2, any architecture/guardrail/core-contract change, OR risk class high; optional at Elephant judgment otherwise (recommended for multi-file waves) — `docs/operating-model.md`, *The lifecycle* (step 3)}} |
 | Related | {{ISSUE_OR_BACKLOG_REF}} · {{ADR_REFS_IF_ANY}} |
 
+## Critical zones
+
+<!-- OPTIONAL: delete this section when the change has no critical zone. One bullet per critical security or architecture zone: a repository-relative path glob in backticks, a dash, and a one-line reason. Example bullet (remove the comment markers to declare it):
+- `plugins/pipeline-core/hooks/**` — the guard hooks decide every admission
+-->
+Only a zone declared here, in the Spec that the plan approval signs, selects the high-risk Critic (Opus); a trigger, a guardrail touch or a risk class alone never does.
+
 ---
 
 ## PART A — Full spec (level 2; also usable for large level-1 features)

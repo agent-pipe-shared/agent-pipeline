@@ -38,6 +38,7 @@ const PIPELINE_AGENT_TYPES = new Set([
   "browser-verifier",
   "consult-advisor",
   "critic",
+  "critic-high-risk",
   "goldfish-deep",
   "goldfish-implementor",
   "goldfish-mechanic",
@@ -48,12 +49,14 @@ const PIPELINE_AGENT_TYPES = new Set([
 // restated here -- it is read from the agent definition (readAgentMaxTurns), the one source.
 const BUDGETED_ROLES = Object.freeze([
   "critic",
+  "critic-high-risk",
   "goldfish-deep",
   "goldfish-implementor",
   "goldfish-mechanic",
 ]);
 const DEFAULT_DISPATCH_BASE_CALL_CAP = Object.freeze({
   critic: 30,
+  "critic-high-risk": 30,
   "goldfish-deep": 160,
   "goldfish-implementor": 80,
   "goldfish-mechanic": 40,

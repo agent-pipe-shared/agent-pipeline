@@ -937,7 +937,35 @@ check("BV5 browser-verifier is a shipped role with a duty route on Claude and An
   assert.equal(evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:browser-verifier", model: "sonnet", routeSource }).ok, true);
 });
 
-assert.equal(cases.length, 51,"the complete dispatch-policy corpus must be registered before execution begins");
+// C71 F2 (ADR-0024 addendum 2026-11-29, AC-264): the high-risk Critic is its own agent type, registered wherever the normal Critic is, with the same budget contract and review rules.
+check("C71F2-DP1 pipeline-core:critic-high-risk is a shipped, budgeted Critic role with the Critic's contamination rules", async () => {
+  const { isShippedPipelineAgentType } = await import("./dispatch-policy.mjs");
+  for (const type of ["critic-high-risk", "pipeline-core:critic-high-risk"]) assert.equal(isShippedPipelineAgentType(type), true, type);
+  for (const lookalike of ["critic-high", "critic-highrisk", "pipeline-core:critic-high-risk-2", "Critic-High-Risk"]) assert.equal(isShippedPipelineAgentType(lookalike), false, lookalike);
+  assert.notEqual(dispatchBudgetLineForRole("critic-high-risk"), null);
+  assert.equal(dispatchBudgetLineForRole("critic-high-risk"), dispatchBudgetLineForRole("critic"), "the same base cap as the normal Critic");
+  const binding = dispatchBudgetBinding({ subagentType: "pipeline-core:critic-high-risk", prompt: dispatchBudgetLineForRole("critic-high-risk"), pluginRoot: CRITIC_BUDGET_PLUGIN_ROOT });
+  assert.equal(binding.code, "DBB-PREPARED", JSON.stringify(binding));
+  assert.equal(binding.baseCalls, 30);
+  assert.equal(binding.maxTurns, readAgentMaxTurns("critic-high-risk", CRITIC_BUDGET_PLUGIN_ROOT), "maxTurns read from agents/critic-high-risk.md");
+  const found = dispatchFindings({ subagentType: "pipeline-core:critic-high-risk", prompt: "Claims to verify: the form saves.\n" });
+  assert.equal(found.role, "critic");
+  const codes = found.findings.map((finding) => finding.code);
+  assert.ok(codes.includes("DISPATCH-CONTAMINATION-CLAIMS-LIST"), codes.join(","));
+  assert.equal(codes.includes("DISPATCH-ROLE-UNKNOWN"), false);
+});
+
+check("C71F2-DP2 the routing authority registers the high-risk Critic agent as dispatch-bound Opus at max and the normal Critic assignment at the route cell's effort", () => {
+  const authority = JSON.parse(readFileSync(join(CRITIC_BUDGET_PLUGIN_ROOT, "config", "routing-authority.json"), "utf8"));
+  assert.deepEqual(authority.dispatchBoundAgents["plugins/pipeline-core/agents/critic-high-risk.md"], { model: "opus", effort: "max" });
+  assert.equal(authority.agentAssignments["plugins/pipeline-core/agents/critic-high-risk.md"], undefined, "an Opus pin is not a capability projection (the review capability projects to sonnet)");
+  assert.deepEqual(authority.agentAssignments["plugins/pipeline-core/agents/critic.md"], { capability: "review", effort: "high" }, "the normal Critic runs at the effort of its critic_normal cell");
+  const definition = readFileSync(join(CRITIC_BUDGET_PLUGIN_ROOT, "agents", "critic-high-risk.md"), "utf8").split(/\r?\n---/u)[0];
+  assert.match(definition, /^model: opus$/mu);
+  assert.match(definition, /^effort: max$/mu);
+});
+
+assert.equal(cases.length, 53,"the complete dispatch-policy corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

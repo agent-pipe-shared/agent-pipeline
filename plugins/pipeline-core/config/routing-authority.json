@@ -94,11 +94,12 @@
     "plugins/pipeline-core/agents/goldfish-mechanic.md": { "capability": "mechanic", "effort": "medium" },
     "plugins/pipeline-core/agents/goldfish-implementor.md": { "capability": "implement", "effort": "medium" },
     "plugins/pipeline-core/agents/goldfish-deep.md": { "capability": "deep", "effort": "high" },
-    "plugins/pipeline-core/agents/critic.md": { "capability": "review", "effort": "max" },
+    "plugins/pipeline-core/agents/critic.md": { "capability": "review", "effort": "high" },
     "plugins/pipeline-core/agents/plan-verifier.md": { "capability": "review", "effort": "high" }
   },
   "dispatchBoundAgents": {
-    "plugins/pipeline-core/agents/consult-advisor.md": { "model": null, "effort": "max" }
+    "plugins/pipeline-core/agents/consult-advisor.md": { "model": null, "effort": "max" },
+    "plugins/pipeline-core/agents/critic-high-risk.md": { "model": "opus", "effort": "max" }
   },
   "dispatchProfiles": {
     "light": {
