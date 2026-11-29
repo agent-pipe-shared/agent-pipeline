@@ -219,6 +219,7 @@
       "benefit": "Registered Verify runs declared checks with progress and candidate-bound journal evidence. Consumer projects combine pipeline baseline checks with their real configured product command; missing product verification cannot pass. The macOS-acceptance suite remains a synthetic, non-native contract check and never substitutes for Apple Silicon evidence.",
       "status": "shipped",
       "surfaceIds": [
+        "verify-phase:harness/scripts/verify.mjs:accepted-candidate-follow-up-tests",
         "verify-phase:harness/scripts/verify.mjs:administrative-commit-policy-tests",
         "verify-phase:harness/scripts/verify.mjs:advisor-capability-preflight-tests",
         "verify-phase:harness/scripts/verify.mjs:advisor-consult-v3-tests",
@@ -1226,6 +1227,7 @@
         "verify-phase:harness/scripts/verify.mjs:verify-case-completion-check",
         "verify-phase:harness/scripts/verify.mjs:verify-case-completion-receipt-tests",
         "verify-phase:harness/scripts/verify.mjs:verify-case-completion-registry-tests",
+        "verify-phase:harness/scripts/verify.mjs:verify-command-preflight-tests",
         "verify-phase:harness/scripts/verify.mjs:verify-evidence-producer-tests",
         "verify-phase:harness/scripts/verify.mjs:verify-evidence-root-tests",
         "verify-phase:harness/scripts/verify.mjs:verify-evidence-writer-tests",

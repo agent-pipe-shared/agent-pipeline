@@ -4636,6 +4636,18 @@
       "nonOverlapNote": "Unique cases: scripts/land-wave.mjs; the recover suite keeps findLandedCommit and readPendingBindings behaviour"
     },
     {
+      "name": "accepted-candidate-follow-up-tests",
+      "file": "plugins/pipeline-core/lib/accepted-candidate-follow-up.test.mjs",
+      "invariantPinned": "The accepted-candidate follow-up predicate admits commits after an accepted candidate only under the closed rule of the ADR-0056 candidate-70 addendum (ancestor, linear, 1 to 3 commits, delivery tip, remote not ahead, add or modify of 100644 files at most 1 MiB without a private-key block, every path in the close-own set of the feature at A); each refusal is the admitted shape with one condition changed and has its own code; acceptance records stay refused until a read-only reader exists (C70-N, AC-264)",
+      "nonOverlapNote": "Unique cases: lib/accepted-candidate-follow-up.mjs, which has no caller yet; the push and close suites keep the exact-commit rule"
+    },
+    {
+      "name": "verify-command-preflight-tests",
+      "file": "plugins/pipeline-core/lib/verify-command-preflight.test.mjs",
+      "invariantPinned": "Every route that records a verify command (first configure-verify, set-phase, configure-verify --replace) refuses a `node --test` form that passes a directory, also with several paths, flags before the paths, or one package.json script level behind npm, pnpm or yarn, and names a working spelling; forms it cannot decide pass unchanged (C70-O, AC-264)",
+      "nonOverlapNote": "Unique cases: lib/verify-command-preflight.mjs; pipeline-state and the configure-verify pins keep the route contracts"
+    },
+    {
       "name": "guard-land-wave-catalogue-tests",
       "file": "plugins/pipeline-core/hooks/guard-land-wave-catalogue.test.mjs",
       "invariantPinned": "The lifecycle catalogue admits land-wave.mjs only as `plan --root <root> --wave scratch/<manifest>` and `apply --root <root> --wave scratch/<manifest> --expect-sha256 <64 hex>`: apply without its digest, plan with a digest, another root, an unknown flag, a dot-segment value and a smuggled trailing command are refused at the classifier and at the guard entry (C70-L, AC-264)",
