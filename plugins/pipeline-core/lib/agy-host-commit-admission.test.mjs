@@ -8,6 +8,7 @@ import { join } from "node:path";
 import * as admission from "./agy-host-commit-admission.mjs";
 import { captureAgyHostCommitBaseline, assessAgyHostCommit, observeAgyHostHead } from "./agy-host-commit-admission.mjs";
 import { nativeGoldfishHookMessage } from "../hooks/native-goldfish-host.mjs";
+import { sanitizeStopFailureDetail } from "./native-goldfish-host-finalizer.mjs";
 import { redEvidencePath } from "./dispatch-briefing-build.mjs";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
 
@@ -575,7 +576,95 @@ test("AHC31 C71 B W6: a RED-looking path the package does not name still refuses
   assert.deepEqual(admission.declaredRedEvidencePaths({ dispatchId: "GF-1", itemDelivery: { criterionLocator: { sourcePath: "specs/../x/spec.md" } } }), ["evidence/GF-1-red-evidence.txt"]);
 }));
 
-assert.equal(cases.length, 31,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
+// C71 B2 (W6, measured): the host commit of Goldfish A was refused with AGY-HOST-COMMIT-PATH-MISMATCH because the sibling B, running at the same time in the same
+// checkout, had written its own RED evidence file (an untracked file outside B's write scope: it is B's declared capture, never part of B's claim). The derived RED
+// evidence path of a live registered sibling is B's, never this host commit's: it stays untracked and uncommitted, and the result names it with its owner.
+const B2_SIBLING = { itemDelivery: { criterionLocator: { sourcePath: "specs/feat/spec.md" } } };
+const b2Red = ["evidence/B2-B-red-evidence.txt", "specs/feat/evidence/B2-B-red-evidence.txt"];
+function b2Write(context, paths) {
+  for (const path of paths) { mkdirSync(join(context.root, ...path.split("/").slice(0, -1)), { recursive: true }); writeFileSync(join(context.root, path), "RED output of B\n"); }
+}
+test("AHC32 C71 B2 W6: the RED evidence file of a live sibling dispatch, present at the stop, is no extra path of this host commit and is named with its owner", () => fixture((context) => {
+  registerRunning(context, "B2-A", ["src/one.mjs"]);
+  registerRunning(context, "B2-B", ["src/b-one.mjs"], B2_SIBLING);
+  const baseline = capture(context);
+  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+  writeFileSync(join(context.root, "src", "b-one.mjs"), "b work\n");
+  b2Write(context, b2Red);
+  const own = admission.declaredRedEvidencePaths({ dispatchId: "B2-A" });
+  const admitted = assessAgyHostCommit({ baseline, ...aClaim, evidencePaths: own });
+  assert.equal(admitted.code, "AGY-HOST-COMMIT-ADMITTED", JSON.stringify(admitted));
+  assert.deepEqual(admitted.paths, ["src/one.mjs"], "B's RED evidence and work are never part of A's commit");
+  assert.deepEqual(admitted.siblingOwnedPaths, [{ path: "evidence/B2-B-red-evidence.txt", dispatchId: "B2-B" }, { path: "specs/feat/evidence/B2-B-red-evidence.txt", dispatchId: "B2-B" },
+    { path: "src/b-one.mjs", dispatchId: "B2-B" }], "the result names every sibling-owned path it left alone, with the owner");
+  writeFileSync(join(context.root, "specs", "feat", "evidence", "B2-B-red-evidence.txt"), "B rewrote its RED run\n");
+  assert.equal(assessAgyHostCommit({ baseline, ...aClaim, evidencePaths: own }).code, "AGY-HOST-COMMIT-ADMITTED", "a rewrite of the sibling's file changes nothing for A");
+}));
+
+test("AHC33 C71 B2 W6: a sibling RED file that was already in A's baseline is preserved for B, not a changed baseline of A; with no sibling nothing is named", () => fixture((context) => {
+  registerRunning(context, "B2-A", ["src/one.mjs"]);
+  registerRunning(context, "B2-B", ["src/b-one.mjs"], B2_SIBLING);
+  b2Write(context, b2Red);
+  const baseline = capture(context);
+  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+  b2Write(context, ["specs/feat/evidence/B2-B-red-evidence.txt"]);
+  writeFileSync(join(context.root, "specs", "feat", "evidence", "B2-B-red-evidence.txt"), "B rewrote the file that was present at A's launch\n");
+  const admitted = assessAgyHostCommit({ baseline, ...aClaim });
+  assert.equal(admitted.code, "AGY-HOST-COMMIT-ADMITTED", JSON.stringify(admitted));
+  assert.deepEqual(admitted.paths, ["src/one.mjs"]);
+  assert.deepEqual(admitted.siblingOwnedPaths?.map((entry) => entry.path), b2Red);
+  const alone = fixture((other) => {
+    registerRunning(other, "B2-A", ["src/one.mjs"]);
+    const clean = capture(other);
+    writeFileSync(join(other.root, "src", "one.mjs"), "export const one = 2;\n");
+    return assessAgyHostCommit({ baseline: clean, ...aClaim });
+  });
+  assert.equal(alone.code, "AGY-HOST-COMMIT-ADMITTED");
+  assert.equal("siblingOwnedPaths" in alone, false, "nothing was left alone, nothing is named");
+}));
+
+test("AHC34 C71 B2 W6: the sibling's RED path is the only addition: a path no LIVE dispatch owns, another capture file, another folder, a stopped sibling, or a strict baseline still refuses", () => fixture((context) => {
+  registerRunning(context, "B2-A", ["src/one.mjs"]);
+  registerRunning(context, "B2-B", ["src/b-one.mjs"], B2_SIBLING);
+  registerRunning(context, "B2-S", ["src/s-one.mjs"], B2_SIBLING);
+  mkdirSync(join(context.root, "evidence"), { recursive: true });
+  writeFileSync(join(context.root, "evidence", "dispatch-record-B2-S.json"), "{}\n");
+  const baseline = capture(context);
+  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+  const input = { baseline, ...aClaim };
+  for (const stray of ["evidence/B2-B-green-evidence.txt", "evidence/B2-B-check-1.txt", "specs/feat/notes/B2-B-red-evidence.txt", "specs/feat/sub/evidence/B2-B-red-evidence.txt", "specs/other/evidence/B2-B-red-evidence.txt",
+    "evidence/b2-b-red-evidence.txt", "evidence/B2-X-red-evidence.txt", "specs/feat/evidence/B2-X-red-evidence.txt", "evidence/B2-S-red-evidence.txt", "evidence/B2-B-red-evidence.txt.bak"]) {
+    b2Write(context, [stray]);
+    const refused = assessAgyHostCommit(input);
+    assert.equal(refused.code, "AGY-HOST-COMMIT-PATH-MISMATCH", stray);
+    assert.deepEqual(refused.detail.extraPaths, [stray]);
+    rmSync(join(context.root, stray));
+  }
+  // A refusal for a real stray stays readable: only the stray is an extra path, and the sibling-owned files left alone are named with their owner.
+  b2Write(context, ["src/stray.mjs", "evidence/B2-B-red-evidence.txt", "specs/feat/evidence/B2-B-red-evidence.txt"]);
+  const named = assessAgyHostCommit(input);
+  assert.equal(named.code, "AGY-HOST-COMMIT-PATH-MISMATCH");
+  assert.deepEqual(named.detail.extraPaths, ["src/stray.mjs"], "the sibling's files are not extra paths");
+  assert.deepEqual(named.detail.siblingOwnedPaths, ["evidence/B2-B-red-evidence.txt", "specs/feat/evidence/B2-B-red-evidence.txt"]);
+  assert.deepEqual(named.detail.siblingOwners, ["B2-B", "B2-B"], "index-aligned with siblingOwnedPaths");
+  const stored = sanitizeStopFailureDetail(named.detail);
+  assert.deepEqual([stored.siblingOwnedPaths, stored.siblingOwners, stored.extraPaths], [named.detail.siblingOwnedPaths, named.detail.siblingOwners, ["src/stray.mjs"]], "the stop-failure record keeps the sibling-owned files and their owners");
+  rmSync(join(context.root, "src", "stray.mjs"));
+  rmSync(join(context.root, "specs", "feat", "evidence", "B2-B-red-evidence.txt"));
+  // A's own RED file and an allowed path stay ordinary: a path A is allowed to write is never left alone, even when it looks like B's RED file.
+  b2Write(context, ["evidence/B2-B-red-evidence.txt"]);
+  const claimed = assessAgyHostCommit({ baseline, final: { changedPaths: ["evidence/B2-B-red-evidence.txt", "src/one.mjs"] }, allowedPaths: ["evidence/B2-B-red-evidence.txt", "src/one.mjs"] });
+  assert.equal(claimed.code, "AGY-HOST-COMMIT-ADMITTED", JSON.stringify(claimed));
+  assert.deepEqual(claimed.paths, ["evidence/B2-B-red-evidence.txt", "src/one.mjs"], "an allowed path stays A's own claim");
+  const forgedClaim = assessAgyHostCommit({ baseline, final: { changedPaths: ["evidence/B2-B-red-evidence.txt", "src/one.mjs"] }, allowedPaths: ["src/one.mjs"] });
+  assert.equal(forgedClaim.code, "AGY-HOST-COMMIT-PATH-MISMATCH", "claiming the sibling's file without being allowed to write it is refused, never staged");
+  const { siblingReservations: _flag, ...strict } = baseline;
+  const strictRefused = assessAgyHostCommit({ baseline: strict, ...aClaim });
+  assert.equal(strictRefused.code, "AGY-HOST-COMMIT-PATH-MISMATCH", "without the opt-in the sibling's RED file is an extra path, as before");
+  assert.deepEqual(strictRefused.detail.extraPaths, ["evidence/B2-B-red-evidence.txt"]);
+}));
+
+assert.equal(cases.length, 34,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

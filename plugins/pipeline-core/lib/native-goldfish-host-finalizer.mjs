@@ -345,7 +345,7 @@ function recordSubagentStopOutcome({ stop, dispatch, unresolved }, result) {
 // text can travel. Exported for the hook reader, which sanitizes again on read.
 const DETAIL_SLUG_KEYS = ["condition", "errorName", "errorCode", "reason"];
 // C23: `missingKeys` / `unexpectedKeys` name the keys of a wrong-field-set return; a key that is no slug is dropped like any other entry.
-const DETAIL_LIST_KEYS = ["conditions", "missingKeys", "unexpectedKeys"];
+const DETAIL_LIST_KEYS = ["conditions", "missingKeys", "unexpectedKeys", "siblingOwners"];
 // C18-1C: the error message of a commit exception travels bounded (<= 160 chars, printable) and without any token that holds a path separator.
 const detailMessage = (value) => typeof value === "string" && value.length > 0 && value.length <= 160 && !/[\\/\u0000-\u001f]/u.test(value);
 export function boundedErrorMessage(error) {
@@ -353,7 +353,7 @@ export function boundedErrorMessage(error) {
   const scrubbed = error.message.replace(/[\u0000-\u001f]+/gu, " ").replace(/\S*[\\/]\S*/gu, "<path>").trim().slice(0, 160);
   return detailMessage(scrubbed) ? scrubbed : undefined;
 }
-const DETAIL_PATH_KEYS = ["paths", "stagedPaths", "extraPaths", "missingPaths", "outsideAllowed"];
+const DETAIL_PATH_KEYS = ["paths", "stagedPaths", "extraPaths", "missingPaths", "outsideAllowed", "siblingOwnedPaths"];
 const DETAIL_COUNT_KEYS = ["extraCount", "missingCount"];
 const detailSlug = (value) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/u.test(value);
 const detailPath = (value) => typeof value === "string" && value.length > 0 && value.length <= 200 && !/[\\\0\r\n]/u.test(value)
@@ -781,7 +781,8 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
       postCommitStage = "checks-publication";
       checks = publishNativeDispatchChecks({ physical, dispatchId: state.binding.dispatchId, commit: committed.commit, published, delivery: deliveryResult });
     }
-    return { attempt, terminalAssociation, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), gitleaks,...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
+    // C71 B2 (W6): the files of running siblings this host commit left alone (their own host commit takes them), each with its owner.
+    return { attempt, terminalAssociation, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), gitleaks, ...(!concurrent && admission?.siblingOwnedPaths ? { siblingOwnedPaths: admission.siblingOwnedPaths } : {}),...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
       commit: committed.commit, record: { target: published.target, sha256: published.sha256,
         authorship: "host-observed-local" } };
   } catch(error) { return { ...fail(`NGHF-${postCommitStage.toUpperCase()}-EXCEPTION`), causeCode:error?.code??null, causeMessage:error?.message??null, stage:postCommitStage, causeReason:causeReason(error), commit: committed.commit }; }

@@ -151,7 +151,7 @@ function fixture(run, runner = "claude", adapterVersion = 1, agentName = "goldfi
     git("init","-q");git("config","user.name","Fixture");git("config","user.email","fixture@example.invalid");git("config","commit.gpgsign","false");
     mkdirSync(join(root,"src"));mkdirSync(join(root,"evidence"));
     writeFileSync(join(root,"src/change.mjs"),"export const value='before';\n");
-    writeFileSync(join(root,".gitignore"),"evidence/\n.claude/\n");git("add",".");git("commit","-qm","fixture baseline");
+    writeFileSync(join(root,".gitignore"),options.gitignore??"evidence/\n.claude/\n");git("add",".");git("commit","-qm","fixture baseline");
     writeFileSync(join(root,"pipeline.user.yaml"),readFileSync(join(nativeContractFixtureRepositoryRoot(),"pipeline.user.yaml")));
     git("add","pipeline.user.yaml");git("commit","-qm","committed V3 configured route");
     const runtime=sourceRuntime(root);
@@ -163,6 +163,9 @@ function fixture(run, runner = "claude", adapterVersion = 1, agentName = "goldfi
       const input=runner==="claude"?{cwd:root,session_id:"session-claude",hook_event_name:"PreToolUse",tool_name:"Agent",tool_use_id:"tool-claude",tool_input:{subagent_type:binding.role,prompt,run_in_background:background}}
         :{cwd:root,session_id:"session-codex",hook_event_name:"PreToolUse",tool_name:"spawn_agent",tool_use_id:"tool-codex",tool_input:{agent_type:binding.nativeAgentType??binding.agentType,message:prompt}};
       const prepared=prepareNativeGoldfishHostState({root,runner,input,...(background?{subagentStopCompletionRegistered:true}:{})});assert.equal(prepared.ok,true,JSON.stringify(prepared));
+      // C71 B2: a second, live registered dispatch of the same session (prepared like the first, before this fixture's own change is written), as a parallel sibling Goldfish.
+      if(options.sibling){const sibling={...binding,dispatchId:options.sibling,allowedPaths:["src/sibling.mjs"]};
+        const siblingPrepared=prepareNativeGoldfishHostState({root,runner,input:{...input,tool_use_id:"tool-claude-sibling",tool_input:{...input.tool_input,prompt:`Goldfish task\n<!-- pipeline-native-goldfish-host-commit:v${adapterVersion}\n${JSON.stringify(sibling)}\n-->\n${NATIVE_GOLDFISH_HOST_DIRECTIVE}`}}});assert.equal(siblingPrepared.ok,true,JSON.stringify(siblingPrepared));}
       if(runner==="codex") {const started=finalizeNativeGoldfishHostReturn({runner,root,input:{...input,hook_event_name:"SubagentStart",agent_id:"agent-1",agent_type:binding.nativeAgentType??binding.agentType,model:binding.model}});assert.equal(started.status,"agent-bound",started.code);}
       writeFileSync(join(root,"src/change.mjs"),"export const value='after';\n");
       const dependencies={commit:request=>{facts.commits++;const actual=commitAdmittedNativeGoldfishReturn(request);facts.lastCommit=actual.commit;return actual;},writeRecord:request=>{facts.publishedRecord=request.record;return writeHostObservedNativeGoldfishDispatchRecord(request);}};
@@ -1427,6 +1430,21 @@ const cases = [
     assert.match(facts.publishedRecord.log[1].note, /testFirstBriefed: no\b/u);
     assert.doesNotMatch(facts.publishedRecord.log[1].note, /No RED evidence attested for a briefed test-first dispatch/u);
   }) },
+  // C71 B2 (W6, measured on the Claude Code Windows greenfield run): 13 of 26 returns were refused because a sibling Goldfish running in the same checkout had written its own RED
+  // evidence file. The sibling's file belongs to the sibling's own later host commit: this stop commits only its own path, leaves the file untracked, and names it with its owner.
+  // The fixture ignores evidence/ (the Pipeline's own records); only the sibling's RED file is left visible, as it is in a project that does not ignore its capture files.
+  { id: "NGHF69", name: "C71 B2 W6: the host commit of one Goldfish leaves the RED evidence file of a live sibling dispatch alone, commits only its own path, and names the file with its owner", run: () => fixture(({ root, binding, dependencies, facts, git }) => {
+    const sibling = "NGHF-SIBLING-2", redPath = `evidence/${sibling}-red-evidence.txt`;
+    writeFileSync(join(root, redPath), "RED output of the sibling\n");
+    const input = { hook_event_name: "PostToolUse", tool_name: "Agent", session_id: "session-claude", tool_use_id: "tool-claude", tool_input: { subagent_type: binding.role, prompt: "marked" },
+      tool_response: { status: "completed", resolvedModel: binding.model, modelsUsed: [binding.model], content: [{ type: "text", text: finalText(binding) }] } };
+    const result = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input }, dependencies);
+    assert.equal(result.status, "authored-commit-recorded", JSON.stringify(result));
+    assert.deepEqual(result.siblingOwnedPaths, [{ path: redPath, dispatchId: sibling }], "the result names the sibling-owned file it left alone, with the owner");
+    assert.deepEqual(git("show", "--name-only", "--format=", facts.lastCommit).split("\n").filter(Boolean).sort(), ["src/change.mjs"], "only this dispatch's own path is committed");
+    assert.match(git("status", "--short", "-uall", "--", "evidence"), new RegExp(`^\\?\\? ${redPath}$`, "mu"), "the sibling's file stays untracked for its own host commit");
+    assert.deepEqual(facts.publishedRecord.report.changedFiles, ["src/change.mjs"], "the record covers only the claimed path");
+  }, "claude", 1, "goldfish-implementor", { sibling: "NGHF-SIBLING-2", gitignore: "/evidence/*\n!/evidence/NGHF-SIBLING-2-red-evidence.txt\n.claude/\n" }) },
 ];
 
 const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined

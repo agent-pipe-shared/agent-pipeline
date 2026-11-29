@@ -2,8 +2,9 @@
 import { inspectSourceOwnedNativeConcurrentAuthority } from "./native-goldfish-host-state.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { resolveGitCommonDir } from "./po-key-directory.mjs";
 import { CONSENT_LOCK_GIT_PATH, CONSENT_LOCK_SCHEMA } from "./onboarding-consent-marker.mjs";
 import { runningGoldfishDispatches, scopesTouch } from "./running-goldfish-scope.mjs";
 
@@ -83,7 +84,24 @@ function consentLockIsTransient(root) {
  */
 function siblingReservations(root, allowedPaths) {
   if (allowedPaths.length === 0) return [];
-  return runningGoldfishDispatches({ root }).filter((entry) => !allowedPaths.every((path) => entry.scope.includes(path))).flatMap((entry) => entry.scope);
+  return runningGoldfishDispatches({ root }).filter((entry) => !allowedPaths.every((path) => entry.scope.includes(path)))
+    .map((entry) => ({ dispatchId: entry.dispatchId, scope: entry.scope, red: siblingRedEvidence(root, entry.dispatchId) }));
+}
+/**
+ * C71 B2 (W6): the literal RED evidence path(s) of a live sibling, derived like our own (`declaredRedEvidencePaths`) from the sibling's registered binding, read from the same
+ * private pending states the running-dispatch reader reads. The file is the sibling's capture, written outside its write scope; it belongs to the sibling's own host commit.
+ * A binding that cannot be read or matched derives nothing, so the path stays a foreign path.
+ */
+function siblingRedEvidence(root, dispatchId) {
+  try {
+    const directory = join(resolveGitCommonDir(root), "agent-pipeline", "run", "native-goldfish-host-commit");
+    for (const name of readdirSync(directory).sort()) {
+      if (!/^pending-.+\.json$/u.test(name)) continue;
+      const binding = JSON.parse(readFileSync(join(directory, name), "utf8"))?.binding;
+      if (binding?.dispatchId === dispatchId) return declaredRedEvidencePaths(binding);
+    }
+  } catch { /* unreadable: nothing is derived */ }
+  return [];
 }
 function paths(output) { return output === null ? null : output.split("\0").filter(Boolean).sort(); }
 function same(left, right) { return JSON.stringify([...left].sort()) === JSON.stringify([...right].sort()); }
@@ -209,8 +227,10 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] } 
   const generated = baseline.generatedPaths ?? [];
   const isGenerated = (path) => declaredGenerated(path, generated, allowedPaths);
   // C68 D5 (R2/X5): a path in the reserved scope of another running dispatch is that dispatch's, never this host commit's: it stays unstaged and uncommitted.
-  const siblingScopes = baseline.siblingReservations === true ? siblingReservations(baseline.root, allowedPaths) : [];
-  const ownedBySibling = (path) => !allowedPaths.includes(path) && siblingScopes.some((entry) => scopesTouch(entry, path));
+  // C71 B2 (W6): the same holds for the derived RED evidence file of a running sibling; the owner is named so the result and a refusal stay readable.
+  const siblings = baseline.siblingReservations === true ? siblingReservations(baseline.root, allowedPaths) : [];
+  const siblingOwner = (path) => (allowedPaths.includes(path) ? undefined : siblings.find((entry) => entry.red.includes(path) || entry.scope.some((scope) => scopesTouch(scope, path)))?.dispatchId);
+  const ownedBySibling = (path) => siblingOwner(path) !== undefined;
   const head = git(baseline.root, ["rev-parse", "--verify", "HEAD^{commit}"]);
   const topLevel = git(baseline.root, ["rev-parse", "--show-toplevel"]);
   const conflicts = git(baseline.root, ["ls-files", "-u", "-z"]);
@@ -245,6 +265,10 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] } 
   if (preserved === null || !same(preserved.map((entry) => `${entry.path}:${entry.sha256}`), kept.map((entry) => `${entry.path}:${entry.sha256}`))) return fail("AGY-HOST-COMMIT-BASELINE-CHANGED");
   const newUntracked = untracked.filter((path) => (reclaimed.includes(path) || !baseline.untracked.some((entry) => entry.path === path)) && path !== baseline.resultPath && !unclaimedEvidence(path));
   const actual = [...new Set([...tracked, ...newUntracked])].filter(path=>!concurrent?.foreignPaths.includes(path)&&!ownedBySibling(path)).sort();
+  // C71 B2: what this host commit left alone because a running sibling owns it (never staged, never committed), each with its owner.
+  const left = [...new Set([...tracked, ...untracked])].filter(ownedBySibling).sort().map((path) => ({ path, dispatchId: siblingOwner(path) }));
+  const leftShown = left.filter((entry) => normalizedPath(entry.path)).slice(0, 5);
+  const leftDetail = leftShown.length === 0 ? {} : { siblingOwnedPaths: leftShown.map((entry) => entry.path), siblingOwners: leftShown.map((entry) => entry.dispatchId) };
   if (!same(actual, final.changedPaths)) {
     // pipeline.owned-gitignore-without-evidence-breaks-every-item-governed-host-commit: when the claim is exactly the actual change
     // minus unignored Pipeline working files, say so; any other mismatch keeps its code.
@@ -255,10 +279,10 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] } 
     const extra = actual.filter((path) => !final.changedPaths.includes(path));
     const missing = final.changedPaths.filter((path) => !actual.includes(path)).sort();
     return { ...fail("AGY-HOST-COMMIT-PATH-MISMATCH"), detail: { extraPaths: boundedPaths(extra), missingPaths: boundedPaths(missing),
-      extraCount: extra.length, missingCount: missing.length } };
+      extraCount: extra.length, missingCount: missing.length, ...leftDetail } };
   }
   if (actual.length === 0 || !actual.every((path) => allowedPaths.includes(path))) {
-    return { ...fail("AGY-HOST-COMMIT-CONSENT-PATH"), detail: { outsideAllowed: boundedPaths(actual.filter((path) => !allowedPaths.includes(path))) } };
+    return { ...fail("AGY-HOST-COMMIT-CONSENT-PATH"), detail: { outsideAllowed: boundedPaths(actual.filter((path) => !allowedPaths.includes(path))), ...leftDetail } };
   }
   const admittedBlobs = [];
   for (const path of actual) {
@@ -275,7 +299,7 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] } 
       admittedBlobs.push({ path, oid: null });
     }
   }
-  return { ok: true, code: "AGY-HOST-COMMIT-ADMITTED", root: baseline.root, candidateCommit: admittedAgainst, paths: actual, admittedBlobs, ...(tolerated ? { headMoved: true, baselineCommit: baseline.candidateCommit } : {}) };
+  return { ok: true, code: "AGY-HOST-COMMIT-ADMITTED", root: baseline.root, candidateCommit: admittedAgainst, paths: actual, admittedBlobs, ...(left.length > 0 ? { siblingOwnedPaths: left.slice(0, 20) } : {}), ...(tolerated ? { headMoved: true, baselineCommit: baseline.candidateCommit } : {}) };
 }
 /** True only when `from` is an ancestor of `head` and no path changed between them equals one of `watched`. Any git failure is false. */
 function siblingMovedHeadIsDisjoint(root, from, head, watched) {
