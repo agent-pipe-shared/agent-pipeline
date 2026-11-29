@@ -27,7 +27,7 @@ export const CRITIC_SOURCE_RETURN_SCHEMA = "pipeline.session-critic-source-retur
 export const CRITIC_SPLIT_SOURCE_RETURN_SCHEMA = "pipeline.session-critic-source-return-split.v1";
 export const CRITIC_SOURCE_RETURN_FILE = "source-return.json";
 /** C70 I (X10): the verdict of a non-split Source return, kept beside the record (mode 0600, exclusive); `verdictSha256` of the record is the digest of exactly this verdict. */
-export const CRITIC_SOURCE_RETURN_VERDICT_FILE = "source-return-verdict.json";
+export const CRITIC_SOURCE_RETURN_VERDICT_FILE = "critic-verdict-sidecar.json";
 const VERDICT_SCHEMA = JSON.parse(readFileSync(new URL("../scripts/critic-verdict.schema.json", import.meta.url), "utf8"));
 const MAX_PACKETS = 4096;
 const RUNNERS = new Set(["claude", "codex"]); // the runners whose subagent STOP event issues the record

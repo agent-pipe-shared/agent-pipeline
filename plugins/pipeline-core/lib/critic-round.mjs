@@ -4,7 +4,7 @@
  *
  * - `readRoundState` / `writeRoundState`: the validated state file `scratch/critic-briefing/<folder>/round.json` that makes a re-run reuse its packet id.
  * - `collectRoundVerdict`: the one function that returns the verdict of a round. With a Source return record it reads the verdict kept beside the record
- *   (`source-return-verdict.json`, written by the stop hook) and re-checks its digest against the record; a split round goes through the packet-form merge; with no record
+ *   (`critic-verdict-sidecar.json`, written by the stop hook) and re-checks its digest against the record; a split round goes through the packet-form merge; with no record
  *   at all (the Codex default route) a saved runner message is parsed by the shared extractor and the result is labelled caller-authored. A verdict is never produced
  *   as source-issued without a matching record digest.
  * - `admitOutcome`: a repeated admission of the round's own packet is not a failure.

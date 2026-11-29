@@ -13,7 +13,7 @@ import { issueCriticSourceReturn } from "./critic-source-return.mjs";
 
 const lib = () => import("./critic-round.mjs");
 const PACKET_ID = "5".repeat(32);
-const SIDECAR = "source-return-verdict.json";
+const SIDECAR = "critic-verdict-sidecar.json";
 const verdict = (overrides = {}) => ({ findings: [], deliberately_not_flagged: ["scope"], trajectory_verdict: "consistent", trajectory_evidence: "candidate evidence inspected", briefing_violations: [], pass: true, ...overrides });
 const returnText = (value = verdict()) => `Report written.\n\n\`\`\`json\n${JSON.stringify(value, null, 2)}\n\`\`\`\n`;
 const stop = (text) => ({ hook_event_name: "SubagentStop", session_id: "33333333-aaaa-bbbb-cccc-444444444444", agent_type: "critic", last_assistant_message: text, stop_hook_active: false, cwd: "/work" });
