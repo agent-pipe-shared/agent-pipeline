@@ -208,6 +208,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed 
     ["critic-generic-batch-tests","plugins/pipeline-core/lib/critic-generic-batch.test.mjs","top-level-assertions",171], // C67C S2 (QG-04: extension only, measured): 163->171; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 157->163; before: cand. 20 w252 (QG-04: extension only), measured
     // C67C S2 (QG-04): critic-packet-release-tests left this list, not a lost case: C66 CD1 (8f21027a3) added node:test cases to it, so the
     // classifier no longer reports it vulnerable (its 21 pinned sites row is removed; the registry row and the suite stay).
+    ["critic-packet-release-tests","plugins/pipeline-core/lib/critic-packet-release.test.mjs","node-test-single",31], // C70 Y1B (2026-11-29, QG-04: measured with the corrected classifier): null -> node-test-single 31. The suite imports `test as nodeTest` and registers its cases through registerTestCaseCompletion; its regex /["':]\/[a-z]|.../u opened a string state in the unflagged mask and hid the one nodeTest call. The registry row stays `required` (it already uses the completion protocol).
     ["current-session-artifact-cross-runner-tests","plugins/pipeline-core/lib/current-session-artifact-cross-runner.test.mjs","top-level-assertions",11],
     ["current-session-artifact-export-tests","plugins/pipeline-core/lib/current-session-artifact-export.test.mjs","top-level-assertions",20],
     ["darwin-native-process-observer-tests","plugins/pipeline-core/lib/darwin-native-process-observer.test.mjs","top-level-assertions",24],
@@ -260,7 +261,10 @@ check("VCR01", "the repository registry covers all arrays and pins the observed 
     ["phoenix-authority-revision-installed-package-tests","plugins/pipeline-core/scripts/phoenix-authority-revision-installed-package.test.mjs","top-level-assertions",21],
     ["pin-denial-names-a-diagnosis-it-refuses-tests","plugins/pipeline-core/lib/pins/denial-names-a-diagnosis-it-refuses.test.mjs","top-level-assertions",50], // C67C S2 (QG-04: extension only, measured): 47->50 (the three assertions of DND015); before: cand. 20 G20-20 DND014 (QG-04: extension only), measured
     ["pin-devplan-lane-admits-the-producer-materialize-step-tests","plugins/pipeline-core/lib/pins/devplan-lane-admits-the-producer-materialize-step.test.mjs","top-level-assertions",16],
-    ["pin-installed-design-trailer-example-is-rejected-by-git-guard-tests","plugins/pipeline-core/lib/pins/installed-design-trailer-example-is-rejected-by-git-guard.test.mjs","node-test-single",60],
+    // C70 Y1B (2026-11-29, QG-04: measured with the corrected classifier): pin-installed-design-trailer-example-is-rejected-by-git-guard-tests left this list
+    // (node-test-single 60 -> null). Its regex literals with an apostrophe or backtick hid all but one node:test call from the unflagged mask; with regex literals masked it
+    // shows two or more node:test calls and is not classified vulnerable. The registry row stays legacy-process-only (the suite has not adopted the completion protocol) and the suite is
+    // already excluded from the R5 set (registered after R5), so no identity pin moves for it.
     ["pipeline-state-approve-push-chat-catalogue-repair-tests","plugins/pipeline-core/scripts/pipeline-state-approve-push-chat-catalogue-repair.test.mjs","node-test-single",13],
     ["pipeline-state-calibration-recovery-tests","plugins/pipeline-core/scripts/pipeline-state-calibration-recovery.test.mjs","top-level-assertions",69],
     ["plan-reopen-current-action-tests","harness/scripts/plan-reopen-current-action.test.mjs","top-level-assertions",27],
@@ -302,7 +306,11 @@ check("VCR01", "the repository registry covers all arrays and pins the observed 
   // antigravity-topology-refresh-host-tests, leaving the pinned 266 and its digest unchanged.
   // cand. 20e (QG-04, extension only): onboarding-consent-mark-tests gained the G20-45 case (two node:test cases), so the classifier no longer reports it `node-test-single`
   // (measured: re-adding exactly this row restores the pinned digest); re-added the same way, 266 and the digest stay pinned.
-  const convertedSinceR8 = ["antigravity-topology-refresh-host-tests", "pipeline-state-approve-announce-tests", "onboarding-consent-mark-tests"];
+  // C70 Y1B (2026-11-29, QG-04: measured with the corrected classifier): codex-isolated-critic-contract-tests no longer classifies vulnerable (node-test-single 92 -> null):
+  // an apostrophe inside a regex literal opened a string state in the unflagged mask and hid its node:test calls, so it showed one call; with regex literals masked it shows
+  // two or more. It is re-added from its registry row (legacy-process-only, unchanged) exactly like the three before it, so the pinned 266 and its digest stay unchanged.
+  // Counts: 266 retained + newlyCounted (the pin-installed row leaves and the critic-packet-release row enters, so the length is unchanged) - 4 converted = 366 classified.
+  const convertedSinceR8 = ["antigravity-topology-refresh-host-tests", "pipeline-state-approve-announce-tests", "onboarding-consent-mark-tests", "codex-isolated-critic-contract-tests"];
   const retainedIdentities = [
     ...classified.filter((entry) => !addedNames.has(entry[0])).map(([name, path]) => [name, path]),
     ...convertedSinceR8.map((name) => [name, registry.entries.find((entry) => entry.name === name).path]),
@@ -416,7 +424,8 @@ check("VCR01", "the repository registry covers all arrays and pins the observed 
   // re-added from its registry row like the two before it, so the R5 set (284) and its digest stay unchanged.
   // cand. 20 w252 (QG-04, extension only): pipeline-state-approve-announce-tests converted by the G20-32 cases, re-added like the others.
   // cand. 20e (QG-04, extension only): onboarding-consent-mark-tests converted by the G20-45 cases (a second node:test case), re-added like the others.
-  const convertedSinceR5 = ["antigravity-topology-refresh-host-tests","clone-hook-readiness-tests","commit-msg-hook-install-tests","onboarding-consent-mark-tests","pipeline-state-approve-announce-tests"];
+  // C70 Y1B (2026-11-29, QG-04): codex-isolated-critic-contract-tests (an R5 member) no longer classifies vulnerable (see convertedSinceR8), re-added from its registry row.
+  const convertedSinceR5 = ["antigravity-topology-refresh-host-tests","clone-hook-readiness-tests","codex-isolated-critic-contract-tests","commit-msg-hook-install-tests","onboarding-consent-mark-tests","pipeline-state-approve-announce-tests"];
   const retainedR5Identities = [
     ...classified.filter((entry) => entry[0] !== "design-course-command-admission-tests" && !addedAfterR5.has(entry[0])).map(([suite, path]) => [suite, path]),
     ...convertedSinceR5.map((name) => [name, registry.entries.find((entry) => entry.name === name).path]),
@@ -469,6 +478,15 @@ check("VCR02", "the closed classifier distinguishes vulnerable and separately re
       false,
       "a regex brace before a genuine top-level registration must not hide its protocol",
     );
+    // C70 Y1B (AC-264): an apostrophe inside a regex literal in a registered case must not swallow the registration envelope.
+    const requiredWithRegexApostrophe = REQUIRED.replace(
+      "assert.equal(1, 1);",
+      "assert.match(\"it's\", /it's/u);",
+    );
+    assert.notEqual(requiredWithRegexApostrophe, REQUIRED);
+    write(regexFixture.root, "plugins/pipeline-core/lib/required.test.mjs", requiredWithRegexApostrophe);
+    const apostropheResult = checkVerifyCaseCompletion({ root: regexFixture.root });
+    assert.equal(apostropheResult.ok, true, apostropheResult.findings.join("\n"));
   } finally {
     rmSync(regexFixture.root, { recursive: true, force: true });
   }
@@ -491,6 +509,13 @@ registry.test("method one");
 registry.test("method two");
 `;
   assert.equal(classifyVulnerableSuite(methods), null, "method .test calls are not node:test registrations");
+  // C70 Y1B (AC-264): an apostrophe inside a regex literal must not open a string state that swallows the second test( call.
+  const regexApostrophe = `import { test } from "node:test";
+import assert from "node:assert/strict";
+test("one", () => assert.match("must name the project's own test command", /must name the project's own test command/u));
+test("two", () => assert.equal(2, 2));
+`;
+  assert.equal(classifyVulnerableSuite(regexApostrophe), null, "a regex literal with an apostrophe must not hide the second node:test call");
   assert.equal(
     classifyVulnerableSuite(readFileSync(join(REPO_ROOT, "harness/scripts/print-verify-failures.test.mjs"), "utf8"))?.classification,
     "throwing-check-wrapper",

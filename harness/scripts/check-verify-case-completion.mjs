@@ -150,7 +150,7 @@ function topLevelMatches(source, pattern) {
 }
 
 function topLevelElements(source) {
-  const masked = maskNonCode(source);
+  const masked = maskNonCode(source, true);
   const elements = [];
   let start = 0;
   let round = 0;
@@ -216,7 +216,7 @@ function hasOnboardingParentRecorder(source, suitePath, bindings) {
   const open = masked.indexOf("{", entry.index);
   const close = matchingClose(source, open, "{", "}", true);
   if (close === -1) return false;
-  const body = source.slice(open + 1, close), bodyCode = maskNonCode(body);
+  const body = source.slice(open + 1, close), bodyCode = maskNonCode(body, true);
   const calls = topLevelMatches(bodyCode, /^\s*const recorder = createTestCaseCompletionRecorder\s*\(/gmu);
   if (calls.length !== 1 || [...masked.matchAll(/(?<![\w$.])createTestCaseCompletionRecorder\s*\(/gu)].length !== 1) return false;
   const beforeCall = bodyCode.slice(0, calls[0].index);
@@ -258,7 +258,7 @@ function closedCompletionRegistration(source, start) {
   const callTail = source.slice(start);
   const open = callTail.indexOf("(");
   if (open === -1) return null;
-  const close = matchingClose(callTail, open, "(", ")");
+  const close = matchingClose(callTail, open, "(", ")", true);
   if (close === -1) return null;
   const argument = callTail.slice(open + 1, close).trim();
   if (!argument.startsWith("{") || !argument.endsWith("}")) return null;
@@ -431,7 +431,7 @@ function parseDeclarativeRegistrations(reader, findings, root, candidate) {
  * process-only until they adopt the standard descriptor protocol.
  */
 export function classifyVulnerableSuite(source) {
-  const masked = maskNonCode(source);
+  const masked = maskNonCode(source, true);
   const assertions = (source.match(/\bassert(?:\.\w+)?\s*\(/gu) ?? []).length;
   const wrapperDefinition = /(?:async\s+)?function\s+(check|run)\s*\([^)]*(?:fn|callback)[^)]*\)\s*\{|(?:const|let|var)\s+(check|run)\s*=\s*\([^)]*(?:fn|callback)[^)]*\)\s*=>\s*\{/gu;
   const definition = topLevelMatches(masked, wrapperDefinition)[0] ?? null;
