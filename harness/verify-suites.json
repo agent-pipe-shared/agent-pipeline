@@ -2515,6 +2515,12 @@
       "nonOverlapNote": "Launch-spelling equality only; each guard's rules are pinned by its own suite and the evaluator equality suites"
     },
     {
+      "name": "adapter-guard-evaluate-tests",
+      "file": "plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs",
+      "invariantPinned": "The Codex and Antigravity PreToolUse adapters run each allow-listed guard in-process with the same verdict, stdout and stderr as the spawned child under both adapters' environments; a guard outside the allow-list or without an evaluator is spawned unchanged, process.env is never mutated, and a throw or an overrun budget is a failed child the adapters deny (ADR-0127 Decision 2, C71-AA)",
+      "nonOverlapNote": "Adapter in-process route only; the adapters' aggregation, memo and override flow stay pinned by codex-pretool-guard and antigravity-pretool-guard tests"
+    },
+    {
       "name": "dispatch-briefing-route-record-tests",
       "file": "plugins/pipeline-core/lib/dispatch-briefing-route-record.test.mjs",
       "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/dispatch-briefing-route-record.test.mjs",

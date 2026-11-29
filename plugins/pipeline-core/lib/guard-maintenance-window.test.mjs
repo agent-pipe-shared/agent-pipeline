@@ -520,7 +520,7 @@ try {
       true,
     );
     assert.equal(
-      isNeverLiftableKernelPath(join(root, "plugins", "pipeline-core", "hooks", "guard-git.mjs"), { rootDir: root }),
+      isNeverLiftableKernelPath(join(root, "plugins", "pipeline-core", "hooks", "codex-slicing-hint.mjs"), { rootDir: root }),
       false,
       "an ordinary plugin file must not be claimed as kernel",
     );
@@ -537,7 +537,7 @@ try {
       "must be caught via the livePluginRoot anchor",
     );
     assert.equal(
-      isNeverLiftableKernelPath(join(globalPluginRoot, "hooks", "guard-git.mjs"), { rootDir: root, livePluginRoot: globalPluginRoot }),
+      isNeverLiftableKernelPath(join(globalPluginRoot, "hooks", "codex-slicing-hint.mjs"), { rootDir: root, livePluginRoot: globalPluginRoot }),
       false,
     );
   });

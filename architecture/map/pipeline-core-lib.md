@@ -112,6 +112,7 @@ publicContracts:
   - plugins/pipeline-core/lib/guard-devplan-policy.mjs
   - plugins/pipeline-core/lib/critic-route-v3.mjs
   - plugins/pipeline-core/lib/verdict-receipt-record.mjs
+  - plugins/pipeline-core/lib/adapter-guard-evaluate.mjs
 allowedDependencies: []
 authorityEffects:
   - read-write-workspace

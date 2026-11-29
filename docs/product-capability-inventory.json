@@ -220,6 +220,7 @@
       "status": "shipped",
       "surfaceIds": [
         "verify-phase:harness/scripts/verify.mjs:accepted-candidate-follow-up-tests",
+        "verify-phase:harness/scripts/verify.mjs:adapter-guard-evaluate-tests",
         "verify-phase:harness/scripts/verify.mjs:administrative-commit-policy-tests",
         "verify-phase:harness/scripts/verify.mjs:advisor-capability-preflight-tests",
         "verify-phase:harness/scripts/verify.mjs:advisor-consult-v3-tests",
@@ -557,6 +558,7 @@
         "verify-phase:harness/scripts/verify.mjs:guard-dispatch-native-worker-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-dispatch-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-el01-tripwire-tests",
+        "verify-phase:harness/scripts/verify.mjs:guard-evaluate-equality-launch-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-evaluate-equality-s2b-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-evaluate-equality-s4-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-evaluate-equality-s5-tests",
