@@ -862,3 +862,117 @@ test("C25 the Verify security check applies the declared reading: a declared cap
   const undeclared = run(make(null));
   assert.equal(undeclared.code, 0, undeclared.text); // its warnings are printed by the scan child process itself (security-scan.mjs, C22c)
 });
+
+// C70-H2 (AC-264; Codex greenfield finding X5, 2026-11-28): the Verify security check blocks exactly where the close's secret scan will block, so a
+// gitleaks finding surfaces before the first Critic round, not at the close's ONESHOT-SECURITY-BLOCKING stop. Acceptance, written from the finding
+// and the briefing, not from the code. The close (finish-feature.mjs, stage security-scan) runs `security-scan.mjs --root <root>` unconditionally and
+// stops on every non-zero exit; the scan's exit already folds in the gate mode (blocking 2, warn 1, off 0, no gate = blocking). The Verify check
+// runs the same scan (snapshot mode, because Verify runs before the commit and a dirty tree must not read as an uncertain candidate) and compares on
+// the gitleaks result only:
+//   H2a no gate + a gitleaks finding (the scan exits non-zero) is refused by the Verify check, naming the finding, the close stop and the remedy;
+//   H2b a warn-mode gate + a gitleaks finding (scan exit 1) is refused, exactly where the close stops; a non-zero warn exit WITHOUT a gitleaks
+//       finding is left to the gate mode as before;
+//   H2c a clean scan stays admitted with and without a gate; a gate mode of off never stops the close, so the Verify check admits it too;
+//   H2d every existing refusal (critical without gate, declared capabilities) is unchanged and still reached first.
+// The scan is injected through the check's own `spawn` seam (a real gitleaks binary is untrusted outside the system scanner roots).
+const gitleaksEntry = (status, findingCount = 0) => ({ tool: "gitleaks", status, classification: status === "FINDINGS" ? "findings" : "success", findingCount });
+// The finding record as the real scan writes it (gitleaks-core.mjs): tool, severity, rule, path, line, msg; never the secret value.
+const gitleaksRecord = { tool: "gitleaks", severity: "high", rule: "generic-api-key", path: "src/app.js", line: 42, msg: "Generic API Key detected" };
+function h2Check(root, { status, scanners }) {
+  const calls = [];
+  const spawn = (command, args, options) => {
+    calls.push({ args, cwd: options?.cwd });
+    if (scanners) writeJson(root, "evidence/security-latest.json", { scanners, findings: scanners.some((s) => s.tool === "gitleaks" && s.status === "FINDINGS") ? [gitleaksRecord] : [] });
+    if (scanners) writeJson(root, "evidence/security-latest.v2.verdict.json", { scan: "written by the Verify scan" });
+    return { status };
+  };
+  const lines = [];
+  const log = console.log; const error = console.error;
+  console.log = (...a) => lines.push(a.join(" ")); console.error = (...a) => lines.push(a.join(" "));
+  return import("../../scripts/security-close-check.mjs").then(({ runSecurityCloseCheck }) => {
+    try { return { code: runSecurityCloseCheck(root, { PATH: "", Path: "", HOME: root }, { spawn }), text: lines.join("\n"), calls }; } finally { console.log = log; console.error = error; }
+  });
+}
+const h2Project = (stakes, mode) => {
+  const root = project(stakes);
+  if (mode) put(root, ".claude/pipeline.yaml", `schema: pipeline.manifest.v0\ngates:\n  security:\n    mode: ${mode}\n    type: automated\n`);
+  return root;
+};
+
+test("C70-H2a no security gate + a gitleaks finding is refused by the Verify check, naming the finding, the close stop it prevents and the remedy", async () => {
+  const run = await h2Check(h2Project("standard"), { status: 2, scanners: [gitleaksEntry("FINDINGS", 1)] });
+  assert.equal(run.code, 1, run.text);
+  assert.equal(run.calls.length, 1, "the scan the close runs unconditionally is run here too");
+  assert.deepEqual(run.calls[0].args.slice(-2), ["--scan-mode", "snapshot"]);
+  assert.match(run.text, /gitleaks/u);
+  assert.match(run.text, /1 finding/u);
+  assert.match(run.text, /generic-api-key at src\/app\.js:42/u, "names the finding by rule, path and line");
+  assert.match(run.text, /ONESHOT-SECURITY-BLOCKING/u, "names the close stop it prevents");
+  assert.match(run.text, /rename the binding|move the value/u, "names the remedy");
+  assert.match(run.text, /ignore/u, "and the scanner's own ignore route");
+  assert.doesNotMatch(run.text, /not applicable/u);
+});
+
+test("C70-H2b a warn-mode gate + a gitleaks finding is refused exactly where the close stops; a warn exit without a gitleaks finding is left to the gate mode", async () => {
+  const refused = await h2Check(h2Project("standard", "warn"), { status: 1, scanners: [gitleaksEntry("FINDINGS", 2)] });
+  assert.equal(refused.code, 1, refused.text);
+  assert.match(refused.text, /ONESHOT-SECURITY-BLOCKING/u);
+  assert.match(refused.text, /2 finding/u);
+  const blocking = await h2Check(h2Project("standard", "blocking"), { status: 2, scanners: [gitleaksEntry("FINDINGS", 1)] });
+  assert.equal(blocking.code, 1, blocking.text);
+  assert.match(blocking.text, /ONESHOT-SECURITY-BLOCKING/u);
+  const otherScanner = await h2Check(h2Project("standard", "warn"), { status: 1, scanners: [gitleaksEntry("PASS"), { tool: "semgrep", status: "FINDINGS", classification: "findings", findingCount: 1 }] });
+  assert.equal(otherScanner.code, 0, otherScanner.text);
+  assert.doesNotMatch(otherScanner.text, /ONESHOT-SECURITY-BLOCKING/u);
+});
+
+test("C70-H2c a clean scan stays admitted with and without a gate; a gate mode of off never stops the close, so it never stops the Verify check", async () => {
+  for (const mode of [undefined, "warn", "blocking"]) {
+    const run = await h2Check(h2Project("standard", mode), { status: 0, scanners: [gitleaksEntry("PASS")] });
+    assert.equal(run.code, 0, `${mode}: ${run.text}`);
+    assert.equal(run.calls.length, 1, String(mode));
+  }
+  const unconfigured = await h2Check(h2Project("standard"), { status: 0, scanners: [gitleaksEntry("PASS")] });
+  assert.match(unconfigured.text, /not applicable/u, "the no-gate reading is unchanged when nothing was found");
+  // A project without a gate keeps no delivery evidence: what the admitted scan created is removed, what was there before stays, a refusal keeps its evidence.
+  const noGate = h2Project("standard");
+  await h2Check(noGate, { status: 0, scanners: [gitleaksEntry("PASS")] });
+  assert.equal(existsSync(join(noGate, "evidence")), false, "the evidence directory the scan created is gone");
+  const kept = h2Project("standard");
+  writeJson(kept, "evidence/critic-older.json", { keep: true });
+  await h2Check(kept, { status: 0, scanners: [gitleaksEntry("PASS")] });
+  assert.deepEqual(readdirSync(join(kept, "evidence")), ["critic-older.json"]);
+  // The close binds the digest of its own evidence files into the final record: a gate-less Verify after the close leaves those bytes exactly as they were.
+  const closed = h2Project("standard");
+  const closeBound = { scan: "written by the close", digest: "d".repeat(64) };
+  writeJson(closed, "evidence/security-latest.v2.verdict.json", closeBound);
+  writeJson(closed, "evidence/security-latest.json", { scanners: [gitleaksEntry("PASS")], findings: [] });
+  const closedBefore = readFileSync(join(closed, "evidence/security-latest.v2.verdict.json"), "utf8");
+  const closedRun = await h2Check(closed, { status: 0, scanners: [gitleaksEntry("PASS")] });
+  assert.equal(closedRun.code, 0, closedRun.text);
+  assert.equal(readFileSync(join(closed, "evidence/security-latest.v2.verdict.json"), "utf8"), closedBefore, "a pre-existing scan output keeps its bytes");
+  assert.deepEqual(JSON.parse(readFileSync(join(closed, "evidence/security-latest.json"), "utf8")).scanners, [gitleaksEntry("PASS")]);
+  assert.deepEqual(readdirSync(join(closed, "evidence")).sort(), ["security-latest.json", "security-latest.v2.verdict.json"], "and nothing new stays");
+  const refusedRoot = h2Project("standard");
+  await h2Check(refusedRoot, { status: 2, scanners: [gitleaksEntry("FINDINGS", 1)] });
+  assert.equal(existsSync(join(refusedRoot, "evidence", "security-latest.json")), true, "a refusal keeps the evidence that holds the findings");
+  // A stale finding from an earlier run is not read while the scan itself exits 0.
+  const stale = await h2Check(h2Project("standard", "warn"), { status: 0, scanners: [gitleaksEntry("FINDINGS", 1)] });
+  assert.equal(stale.code, 0, stale.text);
+  const off = await h2Check(h2Project("standard", "off"), { status: 2, scanners: [gitleaksEntry("FINDINGS", 1)] });
+  assert.equal(off.code, 0, off.text);
+  assert.equal(off.calls.length, 0, "the close's scan exits 0 in mode off, so there is nothing to compare");
+});
+
+test("C70-H2d the existing refusals are unchanged and reached before the scan: critical without a gate, a declared capability without a gate", async () => {
+  const critical = await h2Check(h2Project("critical"), { status: 2, scanners: [gitleaksEntry("FINDINGS", 1)] });
+  assert.equal(critical.code, 1);
+  assert.match(critical.text, /SEC-CLOSE-GATE-NOT-CONFIGURED/u);
+  assert.equal(critical.calls.length, 0);
+  const declared = h2Project("standard");
+  put(declared, ".claude/pipeline.yaml", "schema: pipeline.manifest.v0\nsecurity:\n  required_capabilities:\n    - sast\n");
+  const refused = await h2Check(declared, { status: 2, scanners: [gitleaksEntry("FINDINGS", 1)] });
+  assert.equal(refused.code, 1);
+  assert.match(refused.text, /SEC-CLOSE-REQUIRED-CAPABILITY-NOT-RUN/u);
+  assert.equal(refused.calls.length, 0);
+});
