@@ -2,7 +2,7 @@
 // Guard module "po-human-approval-part-2" (layer 1), split out of po-human-approval.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawnSyncClosed } from "../lib/sync-process.mjs";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
@@ -369,7 +369,9 @@ export function spawnOpenssl(args, options, dependencies) {
   if (dependencies.spawn) return dependencies.spawn(OPENSSL, args, { ...options, env, shell: false });
   const resolved = resolveOpensslExecutable({ platform });
   if (resolved === null) return { status: null, error: Object.assign(new Error("openssl was not found outside every repository"), { code: "ENOENT" }) };
-  return spawnSync(resolved, args, { ...options, env, shell: false });
+  // C70-Q2: with no stdio named the child gets a closed stdin (a default stdin pipe reports EPERM under the Codex `:workspace`
+  // sandbox and the probe said "openssl not on PATH"); an explicit stdio (the signing spawn's "inherit") is passed through as is.
+  return spawnSyncClosed(resolved, args, { ...options, env, shell: false });
 }
 
 /** The signing/setup spawn: inherits the terminal (the passphrase prompt) and runs from `cwd`,
@@ -532,7 +534,7 @@ function probeSigningToolchain(dependencies) {
   let cwd = null;
   try { const value = realpathSync((dependencies.homedirFn ?? homedir)()); if (statSync(value).isDirectory() && outsideEveryRepository(value)) cwd = value; } catch { /* no admissible working directory */ }
   if (cwd === null) return [environmentUnavailable("no working directory outside every repository was available for the probe")];
-  const options = { cwd, stdio: "pipe", encoding: "utf8", timeout: PROBE_TIMEOUT_MS, maxBuffer: 65_536 };
+  const options = { cwd, encoding: "utf8", timeout: PROBE_TIMEOUT_MS, maxBuffer: 65_536 };
   const resolved = spawnOpenssl(["version"], options, dependencies);
   if (!resolved || (resolved.error && NOT_STARTED_CODES.has(resolved.error.code))) {
     return [readinessFinding("signing-toolchain", "attended", "openssl-not-on-path: the name openssl is not found on the PATH of this terminal",

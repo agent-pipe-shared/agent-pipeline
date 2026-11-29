@@ -57,6 +57,7 @@ import test, { after } from "node:test";
 
 import { authorizeCriticalActionCommand, authorizeCriticalPushCommand, criticalScratchArtifactPaths, describeArchitectureInheritedSourcesRequest, keyDirectoryUnsetFinding, outside, parseHumanArgs as parseHumanArgsUnguarded, persistExplicitDirectoryIntoMachinePlane, poHumanApprovalSetupCommand, readPoHumanApprovalAuthority, resolvePoKeyDirectory, runForkDispositionApproval as runForkDispositionApprovalUnguarded, runHumanApproval as runHumanApprovalUnguarded } from "./po-human-approval.mjs";
 import { organizationArchitectureConfigIntentSha256 } from "../lib/organization-architecture-source-store.mjs";
+import { spawnOpenssl } from "./po-human-approval-part-2.mjs";
 import { run as runApprovalGate } from "./po-approval-gate.mjs";
 import { canonical, createPoApprovalIntent, PO_APPROVAL_PROOF_SCHEMA, verifyPoApprovalProof } from "../lib/po-approval-proof.mjs";
 import { GIT_NULL_DEVICE } from "../lib/git-null-device.mjs";
@@ -6171,6 +6172,48 @@ test("R7-6b(i): a spawn that cannot find openssl yields the typed openssl-not-on
     assert.match(JSON.stringify(finding.repair), /PATH/u, "the generic repair names the PATH of the signing terminal");
     assert.equal(r76Prompts(env), 0, "the typed result ends the command before any prompt");
     assert.deepEqual(r76KeyPathSpawns(spy), [], "no process may be started with a key path");
+  } finally { r76Release(env); }
+});
+
+// C70-Q2 (X3, AC-264): under the Codex sandbox profile `:workspace` a spawnSync with the default stdin PIPE reports EPERM for a
+// child that ran, so the readiness probe reported "openssl not on PATH". The real openssl spawn goes through the sync-process
+// helper (stdin `ignore`) when the caller names no stdio; an explicit stdio is passed through unchanged, so the passphrase spawn
+// (`runOpenssl`, stdio "inherit") is untouched.
+/** A PATH directory holding a fake `openssl` that prints the kind of its standard input (shell builtins only). */
+function q2FakeOpensslDirectory() {
+  const directory = outsideRepositoryTemp("q2-fake-openssl-");
+  writeFileSync(join(directory, "openssl"), "#!/bin/sh\nif [ -c /dev/stdin ]; then echo closed; elif [ -p /dev/stdin ] || [ -S /dev/stdin ]; then echo pipe; else echo other; fi\n", { mode: 0o755 });
+  return directory;
+}
+test("C70-Q2-1: the real openssl spawn gets a closed stdin when the caller names no stdio", { skip: process.platform === "win32" }, () => {
+  const directory = q2FakeOpensslDirectory();
+  try {
+    const result = r76WithPath(directory, () => spawnOpenssl(["version"], { encoding: "utf8" }, {}));
+    assert.equal(result.status, 0, JSON.stringify({ error: result.error?.code, stderr: result.stderr }));
+    assert.equal(String(result.stdout).trim(), "closed", "the child's stdin is /dev/null (stdio ignore), not a pipe");
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+test("C70-Q2-2: an explicit stdio is passed through to the real openssl spawn unchanged", { skip: process.platform === "win32" }, () => {
+  const directory = q2FakeOpensslDirectory();
+  try {
+    const result = r76WithPath(directory, () => spawnOpenssl(["version"], { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }, {}));
+    assert.equal(result.status, 0, JSON.stringify({ error: result.error?.code, stderr: result.stderr }));
+    assert.equal(String(result.stdout).trim(), "pipe", "an explicit stdio is the caller's own choice and is not replaced");
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+test("C70-Q2-3: the readiness probe names no stdio, while the passphrase signing spawn still inherits the terminal", () => {
+  const env = r76Env();
+  const spy = r76Spy("healthy", env.events);
+  try {
+    r76KeyFixture(env);
+    const outcome = r76Sign(env, spy);
+    assert.equal(outcome.threw, false, `observed ${r76Describe(outcome)}`);
+    const probe = spy.calls.filter((call) => !call.touchesPoKey);
+    const signing = spy.calls.filter((call) => call.touchesPoKey);
+    assert.ok(probe.some((call) => call.args[0] === "version"), "the readiness probe ran its version call");
+    for (const call of probe) assert.equal(call.options.stdio, undefined, `probe call ${call.args[0]} must name no stdio so the real spawn closes stdin`);
+    assert.ok(signing.length > 0, "the signing spawn ran");
+    for (const call of signing) assert.equal(call.options.stdio, "inherit", "the passphrase spawn keeps stdio inherit");
   } finally { r76Release(env); }
 });
 

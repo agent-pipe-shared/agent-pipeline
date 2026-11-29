@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 // Source target: plugins/pipeline-core/lib/governance-scope.mjs
 import {createHash,randomBytes} from 'node:crypto';
-import {execFileSync} from 'node:child_process';
+import {execFileSyncClosed} from './sync-process.mjs';
 import {fileURLToPath} from 'node:url';
 import {constants,closeSync,fchmodSync,fstatSync,fsyncSync,ftruncateSync,lstatSync,mkdirSync,openSync,readSync,realpathSync,renameSync,unlinkSync,writeSync} from 'node:fs';
 import {dirname,isAbsolute,join,parse,resolve,sep} from 'node:path';
@@ -449,10 +449,10 @@ export const recordGovernanceEnrollmentAfterOnboarding=({controller=defaultContr
 
 const ENROLLMENT_WRITER=fileURLToPath(new URL('../scripts/pipeline-state.mjs',import.meta.url));
 function invokeEnrollmentRetirement(command,{root,scopeKey,barrierSha256,by}){
- const result=JSON.parse(execFileSync(process.execPath,[ENROLLMENT_WRITER,command,'--root',root,'--scope-key',scopeKey,'--barrier-sha256',barrierSha256,'--by',by],{encoding:'utf8',maxBuffer:4194304,stdio:['ignore','pipe','pipe']}));
+ const result=JSON.parse(execFileSyncClosed(process.execPath,[ENROLLMENT_WRITER,command,'--root',root,'--scope-key',scopeKey,'--barrier-sha256',barrierSha256,'--by',by],{encoding:'utf8',maxBuffer:4194304,outputThroughFiles:true}));
  if(result.schema!=='pipeline.enrollment-retirement-result.v1')fail('GS-RETIREMENT-RESULT');return result;
 }
-export function readGovernanceEnrollmentRetirement({rootDir,exec=execFileSync}){
+export function readGovernanceEnrollmentRetirement({rootDir,exec=execFileSyncClosed}){
  const ctx=physicalContext(rootDir);
  if(ctx.hostControlIdentity){
   let retained;try{retained=enrollmentHistory(ctx);}catch{fail('GS-HOST-MANAGED-RETAINED-HISTORY');}
@@ -466,7 +466,7 @@ export function readGovernanceEnrollmentRetirement({rootDir,exec=execFileSync}){
   if(scope.state==='unverifiable-active')fail(scope.diagnostics[0]??'GS-NONGIT-RETAINED-HISTORY');
   if(scope.state==='active')return null;if(noGitEnrollmentHistory(ctx.root))fail('GS-NONGIT-RETAINED-HISTORY');return null;
  }
- const output=exec(process.execPath,[ENROLLMENT_WRITER,'inspect-enrollment-retirement','--root',rootDir],{encoding:'utf8',maxBuffer:4194304,stdio:['ignore','pipe','pipe']});
+ const output=exec(process.execPath,[ENROLLMENT_WRITER,'inspect-enrollment-retirement','--root',rootDir],{encoding:'utf8',maxBuffer:4194304,outputThroughFiles:true});
  // A successful child launch with no bytes is a host readback failure, not
  // evidence that the retirement journal is absent or safe to bypass.
  if(typeof output!=='string'||output.trim()===''){

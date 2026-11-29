@@ -238,8 +238,28 @@ test('Git common-directory inode replacement invalidates enrollment without chan
  const before=readFileSync(join(common,'config'),'utf8'),observed=f.controller.observe({rootDir:f.root});assert.equal(observed.state,'unverifiable-active');assert.equal(observed.requiresEnforcement,true);assert.ok(observed.diagnostics.includes('GS-RECORD-BINDING'));assert.throws(()=>f.controller.planDecision({rootDir:f.root,decision:'decline',by:'Fixture'}),/GS-RECORD-BINDING/);assert.equal(readFileSync(join(common,'config'),'utf8'),before);
 });
 
+// C70-Q2 (X3, AC-264): under the Codex sandbox profile `:workspace` a Node child on a stdout PIPE delivers 0 bytes, so the retirement
+// readback came back empty (GS-RETIREMENT-READBACK-EMPTY) and the preflight proposed onboarding. Both spawn sites of this module
+// go through the sync-process helper with the output returned through files; a real empty output stays refused.
+test('C70-Q2-1: the retirement readback calls its exec with a closed stdin and the output through files; an injected exec is read as before',t=>{
+ const f=fixture(t,{git:true}),calls=[];
+ const exec=(command,args,options)=>{calls.push({command,args,options});return JSON.stringify({schema:'pipeline.enrollment-retirement-inspection.v1',journal:null});};
+ assert.equal(readGovernanceEnrollmentRetirement({rootDir:f.root,exec}),null);
+ assert.equal(calls.length,1);assert.equal(calls[0].command,process.execPath);assert.ok(calls[0].args.includes('inspect-enrollment-retirement'));assert.ok(calls[0].args.includes(f.root));
+ assert.equal(calls[0].options.stdio,undefined,'no explicit stdio: the helper closes stdin itself');
+ assert.equal(calls[0].options.outputThroughFiles,true);assert.equal(calls[0].options.encoding,'utf8');assert.equal(calls[0].options.maxBuffer,4194304);
+ assert.throws(()=>readGovernanceEnrollmentRetirement({rootDir:f.root,exec:()=>'  \n'}),error=>error.code==='GS-RETIREMENT-READBACK-EMPTY'&&error.nextAction.kind==='command');
+});
+test('C70-Q2-2: both Node-child spawn sites (readback default and retirement writer) run through execFileSyncClosed with outputThroughFiles',()=>{
+ const source=readFileSync(new URL('./governance-scope.mjs',import.meta.url),'utf8');
+ assert.doesNotMatch(source,/\bexecFileSync\(/);assert.doesNotMatch(source,/stdio:\[/);
+ assert.match(source,/exec=execFileSyncClosed\}/);
+ assert.equal(source.match(/execFileSyncClosed\(process\.execPath,\[ENROLLMENT_WRITER,command,[^\n]*outputThroughFiles:true\}\)/g)?.length,1);
+ assert.equal(source.match(/outputThroughFiles:true/g)?.length,2);
+});
+
 // Each original sibling callback is registered individually; no envelope case.
-if (completionCases.length !== 23) throw new Error("Required completion declared case count drift");
+if (completionCases.length !== 25) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
