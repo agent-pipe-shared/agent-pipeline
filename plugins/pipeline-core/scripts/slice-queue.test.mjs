@@ -656,7 +656,28 @@ check("an absent queue and an unknown slice id each carry the working next comma
   assert.match(unknown.json.repair, /slice-queue\.mjs next/u, "the repair names the command that lists the slices");
 });
 
-assert.equal(cases.length, 36, "the complete CLI corpus must be registered before execution begins");
+check("C71 J holdModulePackages: without a gate every row stays; with the vertical-slice gate the module cut is held with the typed code and the next step, the rest is planned", () => {
+  const row = (id, writeScope) => ({ id, title: `slice ${id}`, writeScope, tier: "implementor", commitMode: "host-commit", loadClass: "light", protected: false, briefingRef: null });
+  const rows = [row("slice-core", ["src/core/**"]), row("thin-path", ["src/path/**"]), row("slice-api", ["src/api/**"])];
+  assert.deepEqual(queueCli.holdModulePackages(rows, null), { rows, held: [] });
+  const gate = { code: "DBG-VERTICAL-SLICE-FIRST", message: "Next step: brief the thin path first", held: (id) => id.startsWith("slice-") };
+  const split = queueCli.holdModulePackages(rows, gate);
+  assert.deepEqual(split.rows.map((entry) => entry.id), ["thin-path"], "a package with explicit paths and no module stays offered");
+  assert.deepEqual(split.held.map((entry) => [entry.id, entry.code, entry.cause]), [["slice-core", "DBG-VERTICAL-SLICE-FIRST", "vertical-slice-first"], ["slice-api", "DBG-VERTICAL-SLICE-FIRST", "vertical-slice-first"]]);
+  assert.match(split.held[0].reason, /Next step: /u);
+  assert.deepEqual(queueCli.planWave(split.rows).wave.map((member) => member.id), ["thin-path"]);
+});
+
+check("C71 J wave: a repository with no readable feature profile offers every ready slice as before", () => {
+  const dir = sandbox();
+  writeQueue(dir, [slice("slice-core", ["src/core/a.mjs"]), slice("thin-path", ["src/path/a.mjs"])]);
+  const result = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.json.wave.map((member) => member.id), ["slice-core", "thin-path"]);
+  assert.equal(result.json.serialized.some((entry) => entry.cause === "vertical-slice-first"), false);
+});
+
+assert.equal(cases.length, 38, "the complete CLI corpus must be registered before execution begins");
 process.on("exit", () => {
   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
 });

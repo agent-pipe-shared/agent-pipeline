@@ -58,6 +58,7 @@ import { retireDispatchMember } from "../lib/routine-repair.mjs";
 import { appendEvent, FANOUT_FINISH_HOWS, FanoutLedgerError, liveSlices, readEvents } from "../lib/fanout-ledger.mjs";
 import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, DEFAULT_MAX_SERIAL_DEPTH, loadSliceQueue, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, readyAndLive, scopesOverlap, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_TIERS, sliceSerialDepth, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
 import { PARALLEL_DISPATCH_BLOCKED_CODES, PARALLEL_DISPATCH_INPUT_SCHEMA, planParallelDispatch } from "../lib/parallel-dispatch-planner.mjs";
+import { verticalSliceWaveGate } from "./dispatch-briefing.mjs";
 
 export const CLI_SCHEMA = "pipeline.slice-queue-cli.v1";
 export const EXIT = Object.freeze({ OK: 0, USAGE: 2, INVALID: 3, NOT_FOUND: 4, IO: 5 });
@@ -454,6 +455,18 @@ export function planWave(rows, { limit = null } = {}) {
   return { wave, serialized };
 }
 
+/**
+ * C71 J (ADR-0126 Decision 4): splits the ready rows by the vertical-slice gate (`verticalSliceWaveGate`, the predicate of the dispatch refusal).
+ * No gate: every row stays. A gate: the rows of the plan's module cut are held, each as a `serialized` entry with the typed code and the next step.
+ * Pure: `{ rows, held }`.
+ */
+export function holdModulePackages(rows, gate) {
+  if (gate === null || gate === undefined) return { rows, held: [] };
+  const held = rows.filter((row) => gate.held(row.id)).map((row) => ({ id: row.id, title: row.title, code: gate.code, blockers: [], cause: "vertical-slice-first", reason: gate.message }));
+  const heldIds = new Set(held.map((entry) => entry.id));
+  return { rows: rows.filter((row) => !heldIds.has(row.id)), held };
+}
+
 // AC-108 / C33-FAN: read-only. The ready slices of `next`, planned as one parallel wave.
 function verbWave({ flags }) {
   let loaded;
@@ -468,7 +481,11 @@ function verbWave({ flags }) {
   const summaries = new Map(status.slices.map((entry) => [entry.id, entry]));
   const stored = new Map(loaded.raw.slices.map((entry) => [entry.id, entry]));
   const rows = status.ready.map((id) => ({ ...summaries.get(id), writeScope: stored.get(id).writeScope, protected: summaries.get(id).protected === true, briefingRef: summaries.get(id).briefingRef ?? null }));
-  const { wave, serialized } = planWave(rows, { limit });
+  // C71 J (ADR-0126 Decision 4): a module package of a feature or epic is not offered before its journey slice is integrated (the dispatch refuses it too).
+  const split = holdModulePackages(rows, verticalSliceWaveGate(queueRoot()));
+  const planned = planWave(split.rows, { limit });
+  const wave = planned.wave;
+  const serialized = [...planned.serialized, ...split.held].sort((a, b) => rows.findIndex((row) => row.id === a.id) - rows.findIndex((row) => row.id === b.id));
   const empty = wave.length === 0;
   // C68 D17: the planner's own receipt sees only the ready rows (no dependencies), so the queue's chain is measured here, over the slices that are not done or cancelled.
   const { depth: serialDepth, criticalPath } = sliceSerialDepth(status.slices.map((entry) => ({ id: entry.id, dependsOn: stored.get(entry.id).dependsOn ?? [], terminal: entry.status === "done" || entry.status === "cancelled" })));

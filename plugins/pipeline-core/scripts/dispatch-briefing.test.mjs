@@ -3204,6 +3204,92 @@ test("C28 vertical slice: silent once a dispatch outside the module cut is integ
   assert.equal(verticalSliceFirstWarning({ ...input, moduleCount: 2, specText: null }), null, "an unreadable Spec yields no warning");
 });
 
+// --- C71 J (ADR-0126 Decisions 1-3, 5): under feature or epic the same condition REFUSES; only a journey slice integrated outside the module cut releases it ---
+const gated = (profile, rows = []) => ({ planProfile: () => profile, queueRows: () => rows });
+const journeyRow = (id, criteria = ["AC-4"]) => ({ id, state: "ready", delivery: { itemId: "item-1", criteria, criterionLocator: { criterionId: criteria[0] } } });
+
+test("C71 J vertical slice: under feature and epic a module dispatch with no journey slice integrated is refused with the typed code and the next step, on build and as a probe finding", async () => {
+  const { runDispatchBriefing } = await lib();
+  for (const profile of ["feature", "epic"]) {
+    const { fx, argv } = withJourneySpec(modulePackage());
+    const refused = runDispatchBriefing(argv, depsOf(fx, { integratedSliceIds: () => [], ...gated(profile) }));
+    assert.equal(refused.ok, false, `${profile}: ${JSON.stringify(refused).slice(0, 200)}`);
+    assert.equal(refused.code, "DBG-VERTICAL-SLICE-FIRST");
+    assert.match(refused.message, /module core/u);
+    assert.match(refused.message, /2 modules/u);
+    assert.match(refused.message, /AC-4/u, "names the journey criterion");
+    assert.match(refused.message, /Next step: /u);
+    assert.match(refused.message, /as its own package without "module"/u);
+    assert.match(refused.message, /paths through the modules it needs/u);
+    assert.match(refused.message, /integrate it/u);
+    assert.doesNotMatch(refused.message, /ignore this warning|override|--force|nothing is refused/iu, "no override and no foundation exception is named");
+    const probed = runDispatchBriefing(probeArgvOf(fx), probeDepsOf(fx, gated(profile)));
+    assert.equal(probed.findings.find((entry) => entry.check === "module-scope")?.code, "DBG-VERTICAL-SLICE-FIRST", JSON.stringify(probed.findings));
+  }
+});
+
+test("C71 J vertical slice: mini, an unreadable profile and a Spec without a journey keep the warning of today and refuse nothing", async () => {
+  const { runDispatchBriefing } = await lib();
+  for (const profile of ["mini", null]) {
+    const { fx, argv } = withJourneySpec(modulePackage());
+    const built = runDispatchBriefing(argv, depsOf(fx, { integratedSliceIds: () => [], ...gated(profile) }));
+    assert.equal(built.ok, true, `${profile}: ${JSON.stringify(built).slice(0, 200)}`);
+    assert.ok(verticalWarning(built), "still a warning");
+  }
+  const noJourney = modulePackage();
+  assert.equal(runDispatchBriefing(noJourney.argv, depsOf(noJourney.fx, { integratedSliceIds: () => [], ...gated("feature") })).ok, true, "no journey criterion, nothing to cut a path through");
+});
+
+test("C71 J vertical slice: a journey slice integrated outside the module cut releases the refusal; a non-journey slice, a slice with no queue row and a further module attempt do not", async () => {
+  const { runDispatchBriefing } = await lib();
+  const attempt = (integrated, rows) => { const { fx, argv } = withJourneySpec(modulePackage({ module: "api" })); return runDispatchBriefing(argv, depsOf(fx, { integratedSliceIds: () => integrated, ...gated("feature", rows) })); };
+  const released = attempt(["slice-core", "thin-end-to-end"], [journeyRow("thin-end-to-end")]);
+  assert.equal(released.ok, true, JSON.stringify(released).slice(0, 300));
+  assert.equal(verticalWarning(released), undefined, "released: no warning either");
+  assert.equal(attempt(["slice-core", "thin-end-to-end"], [journeyRow("thin-end-to-end", ["AC-1"])]).code, "DBG-VERTICAL-SLICE-FIRST", "its criterion is no journey criterion of the Spec");
+  assert.equal(attempt(["slice-core", "thin-end-to-end"], []).code, "DBG-VERTICAL-SLICE-FIRST", "no queue row, so no criterion is readable");
+  assert.equal(attempt(["slice-core", "slice-core-r2"], [journeyRow("slice-core-r2")]).code, "DBG-VERTICAL-SLICE-FIRST", "a further attempt on a module slice is the module cut");
+});
+
+test("C71 J vertical slice: a package with explicit paths and no module is never refused, under feature or epic", async () => {
+  const { runDispatchBriefing } = await lib();
+  for (const profile of ["feature", "epic"]) {
+    const plain = packageFixture();
+    withJourneySpec(plain);
+    assert.equal(runDispatchBriefing(plain.argv, depsOf(plain.fx, { integratedSliceIds: () => [], ...gated(profile) })).ok, true, profile);
+  }
+});
+
+test("C71 J vertical slice: the pure predicate refuses only for feature or epic and reads the journey criterion of an integrated slice", async () => {
+  const { verticalSliceFirstWarning } = await lib();
+  const specText = `## Acceptance criteria\n\n| # | Criterion | Evidence |\n| --- | --- | --- |\n| AC-4 | The user reloads the page and sees the saved game. Journeys: entry from the menu; reload in the middle of a save. Asserts: the stored save slot holds the game state. | x |\n`;
+  const input = { moduleId: "core", moduleCount: 2, planSliceIds: ["slice-core", "slice-api"], integrated: [], specText };
+  assert.equal(verticalSliceFirstWarning({ ...input, profile: "feature" })?.refused, true);
+  assert.equal(verticalSliceFirstWarning({ ...input, profile: "epic" })?.refused, true);
+  assert.notEqual(verticalSliceFirstWarning({ ...input, profile: "mini" })?.refused, true);
+  assert.notEqual(verticalSliceFirstWarning(input)?.refused, true);
+  const withThin = { ...input, profile: "feature", integrated: ["thin"] };
+  assert.equal(verticalSliceFirstWarning({ ...withThin, criteriaOf: () => ["AC-4"] }), null);
+  assert.equal(verticalSliceFirstWarning({ ...withThin, criteriaOf: () => ["AC-9"] })?.refused, true);
+  assert.equal(verticalSliceFirstWarning(withThin)?.refused, true, "no criterion reader, no release");
+});
+
+test("C71 J vertical slice: the wave gate holds the module cut of a feature or epic until the journey slice is integrated and reads the same predicate", async () => {
+  const { verticalSliceWaveGate } = await lib();
+  const { fx } = withJourneySpec(modulePackage());
+  const state = { activeFeature: { planPath: "specs/prd.md" }, planSubmission: { specPath: fx.specRel } };
+  const deps = (over = {}) => ({ projectState: () => state, integratedSliceIds: () => [], ...gated("feature"), ...over });
+  const gate = verticalSliceWaveGate(fx.root, deps());
+  assert.equal(gate?.code, "DBG-VERTICAL-SLICE-FIRST");
+  assert.match(gate.message, /Next step: /u);
+  assert.deepEqual(["slice-core", "slice-api", "slice-core-r2", "thin-end-to-end"].map((id) => gate.held(id)), [true, true, true, false]);
+  assert.equal(verticalSliceWaveGate(fx.root, deps(gated("epic")))?.code, "DBG-VERTICAL-SLICE-FIRST");
+  assert.equal(verticalSliceWaveGate(fx.root, deps(gated("mini"))), null, "mini has no gate");
+  assert.equal(verticalSliceWaveGate(fx.root, deps(gated(null))), null, "no readable profile, no gate");
+  assert.equal(verticalSliceWaveGate(fx.root, deps({ projectState: () => null })), null, "no readable state, no gate");
+  assert.equal(verticalSliceWaveGate(fx.root, deps({ integratedSliceIds: () => ["thin-end-to-end"], ...gated("feature", [journeyRow("thin-end-to-end")]) })), null, "released by the integrated journey slice");
+});
+
 test("module package: the two reference keys come together, and a package without them keeps the old shape and the old paths rule", async () => {
   const { runDispatchBriefing } = await lib();
   const half = packageFixture({ module: "core" });

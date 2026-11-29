@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
 
-import { existsSync, lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderPointerPrompt } from "../lib/briefing-file-reference.mjs";
-import { ANTIGRAVITY_NATIVE_MODELS, BRIEFING_BUILD_SCHEMA, BriefingPackageRefusal, BriefingRefusal, COMMAND_CHECK_PREFIX, DISPATCH_REFUSAL_SCHEMA, DOCUMENT_CHECK_PREFIX, USAGE, assertPackagePathsExist, budgetDecision, cliArguments, cliHelp, defaultIntegratedSliceIds, defaultRegistryLock, deliversModuleSlice, directInvocation, inspectSpecJourneys, listDirectoryFiles, moduleDispatchScope, observeCurrentPlanApprovalForCalibration, collectBriefingPackageProblems, estimateFloor, packageAdvisories, parseBindingArgv, readPrdModules, readRepoFile, refuse, renderGoldfishBriefing, resolveBriefingCalibration, resolveBriefingLineBound, scopesOverlap, skeletonToolBudget, staleApprovalRepair, validRepoPath, validateBriefingPackage } from "./dispatch-briefing-support-1.mjs";
+import { ANTIGRAVITY_NATIVE_MODELS, BRIEFING_BUILD_SCHEMA, BriefingPackageRefusal, BriefingRefusal, COMMAND_CHECK_PREFIX, DISPATCH_REFUSAL_SCHEMA, DOCUMENT_CHECK_PREFIX, USAGE, assertPackagePathsExist, budgetDecision, cliArguments, cliHelp, defaultIntegratedSliceIds, defaultQueueRows, defaultRegistryLock, resolveProjectAuthorityPaths, deliversModuleSlice, directInvocation, inspectSpecJourneys, listDirectoryFiles, moduleDispatchScope, observeCurrentPlanApprovalForCalibration, collectBriefingPackageProblems, estimateFloor, packageAdvisories, parseBindingArgv, readPrdModules, readRepoFile, refuse, renderGoldfishBriefing, resolveBriefingCalibration, resolveBriefingLineBound, scopesOverlap, skeletonToolBudget, staleApprovalRepair, validRepoPath, validateBriefingPackage } from "./dispatch-briefing-support-1.mjs";
 import { generateDispatchBinding } from "./dispatch-briefing-support-2.mjs";
 
 export { BriefingRefusal, DISPATCH_BINDING_SCHEMA, DISPATCH_REFUSAL_SCHEMA, budgetEnforcementFor, defaultStartedOwners, parseBindingArgv } from "./dispatch-briefing-support-1.mjs";
@@ -92,7 +92,9 @@ function resolveModulePackage(root, pkg, deps) {
   const withDocumentation = (value) => (checked.documentationOnly === true ? { ...value, documentationModule: pkg.module } : value);
   const specBytes = (() => { try { return readRepoFile(root, pkg.spec); } catch { return null; } })();
   const vertical = verticalSliceFirstWarning({ moduleId: pkg.module, moduleCount: read.modules.length, planSliceIds: checked.planSliceIds, integrated,
-    specText: specBytes === null ? null : specBytes.toString("utf8") });
+    specText: specBytes === null ? null : specBytes.toString("utf8"), ...verticalGateInputs(root, deps) });
+  // C71 J (ADR-0126): under feature or epic the same condition is a refusal; under mini or with no readable profile it stays the warning.
+  if (vertical?.refused === true) throw new BriefingPackageRefusal(vertical.code, vertical.message);
   const verticalWarnings = vertical === null ? [] : [vertical];
   if (pkg.paths !== undefined) return { pkg: withDocumentation(pkg), warnings: verticalWarnings };
   const derived = declared.length === 0 ? checked : moduleDispatchScope(input);
@@ -106,21 +108,93 @@ function resolveModulePackage(root, pkg, deps) {
   };
 }
 
+/** C71 J: the plan profile of the active feature (`planSubmission.profile`, else `selectedProfile`) from the project state; null when it is not readable. */
+function readProjectState(root) {
+  try {
+    const paths = resolveProjectAuthorityPaths({ rootDir: root });
+    if (paths.status !== "ready" || typeof paths.state !== "string") return null;
+    return JSON.parse(readFileSync(resolve(root, paths.state), "utf8"));
+  } catch { return null; }
+}
+
+export function defaultPlanProfile(root) {
+  try {
+    const state = readProjectState(root);
+    const profile = state?.planSubmission?.profile ?? state?.selectedProfile;
+    return profile === "mini" || profile === "feature" || profile === "epic" ? profile : null;
+  } catch { return null; }
+}
+
+/** C71 J: the two inputs of the vertical-slice predicate that are not in the module plan: the profile and the criteria of an integrated slice (its queue row). */
+function verticalGateInputs(root, deps) {
+  let profile = null;
+  let rows = [];
+  try { profile = (deps.planProfile ?? defaultPlanProfile)(root) ?? null; } catch { profile = null; }
+  try { const read = (deps.queueRows ?? defaultQueueRows)(root); if (Array.isArray(read)) rows = read; } catch { rows = []; }
+  const criteriaOf = (id) => {
+    const delivery = rows.find((row) => row?.id === id)?.delivery;
+    return [...(Array.isArray(delivery?.criteria) ? delivery.criteria : []), delivery?.criterionLocator?.criterionId].filter((value) => typeof value === "string");
+  };
+  return { profile, criteriaOf };
+}
+
+/**
+ * C71 J (ADR-0126 Decision 4): the wave command reads the same predicate. Null when no module package of the active feature is held back;
+ * otherwise `{ held(id), code, message }`, where `held` says whether a queue slice id belongs to the module cut of the plan.
+ */
+export function verticalSliceWaveGate(root, deps = {}) {
+  try {
+    const profile = (deps.planProfile ?? defaultPlanProfile)(root);
+    if (profile !== "feature" && profile !== "epic") return null;
+    const state = (deps.projectState ?? readProjectState)(root);
+    const plan = state?.activeFeature?.planPath;
+    const specPath = state?.planSubmission?.specPath;
+    if (typeof plan !== "string" || typeof specPath !== "string") return null;
+    const read = readPrdModules(root, plan);
+    const specBytes = readRepoFile(root, specPath);
+    if (!read.ok || read.modules.length < 2 || !specBytes) return null;
+    const ids = (deps.integratedSliceIds ?? defaultIntegratedSliceIds)(root);
+    const integrated = Array.isArray(ids) || ids instanceof Set ? [...ids] : [];
+    // the plan's slice ids come with any runnable module (one with no waiting dependency always exists in an acyclic cut)
+    const first = read.modules.map((module) => moduleDispatchScope({ modules: read.modules, moduleId: module.id, integratedSliceIds: integrated })).find((checked) => checked.ok);
+    if (first === undefined) return null;
+    const refusal = verticalSliceFirstWarning({ moduleId: first.moduleId, moduleCount: read.modules.length, planSliceIds: first.planSliceIds, integrated,
+      specText: specBytes.toString("utf8"), ...verticalGateInputs(root, deps) });
+    if (refusal?.refused !== true) return null;
+    return { code: refusal.code, message: refusal.message, held: (id) => first.planSliceIds.some((slice) => deliversModuleSlice(id, slice, first.planSliceIds)) };
+  } catch { return null; }
+}
+
 /**
  * C28-PLAN-GATES (AC-108; Codex and WSL greenfield 2026-11): the Spec's plan is sliced vertical first (kickoff-design.md), yet the dispatches went
  * module by module and nothing noticed. PO decision 2026-11-10: a WARNING only, never a refusal. The measurable signal the Pipeline already holds,
  * and nothing more: this is a module dispatch, the design has two or more modules, the Spec names at least one user journey (a criterion with
  * `Journeys:` and `Asserts:`), and no integrated dispatch outside the module cut exists yet. It is a proxy: the Spec has no field that names the
  * planned thin path, so a design that deliberately builds a foundation module first is told it may ignore the warning. Pure; null when it does not apply.
+ *
+ * C71 J (ADR-0126 Decisions 1-3, 5, supersedes the warning-only decision): with `profile` feature or epic the same condition is a REFUSAL
+ * (`refused: true`), with no override and no foundation exception, and it lifts only once an integrated dispatch outside the module cut
+ * exists whose criterion (`criteriaOf(id)`, the criterion ids of its queue row) is a journey criterion of the Spec. Under mini or with no
+ * readable profile it is the warning of today. The green targeted-check record at the host commit is not part of the `integrated` input
+ * (ids only); integration is the release evidence read here (see the held-patch notes).
  */
-export function verticalSliceFirstWarning({ moduleId, moduleCount, planSliceIds, integrated, specText } = {}) {
+export function verticalSliceFirstWarning({ moduleId, moduleCount, planSliceIds, integrated, specText, profile, criteriaOf } = {}) {
   if (!(moduleCount >= 2) || typeof specText !== "string") return null;
   const slices = Array.isArray(planSliceIds) ? planSliceIds : [];
   const done = Array.isArray(integrated) ? integrated : [];
-  if (done.some((id) => !slices.some((slice) => deliversModuleSlice(id, slice, slices)))) return null;
+  const outside = done.filter((id) => !slices.some((slice) => deliversModuleSlice(id, slice, slices)));
   const journeys = inspectSpecJourneys(specText).covered;
+  const refused = profile === "feature" || profile === "epic";
+  if (!refused && outside.length > 0) return null;
   if (journeys.length === 0) return null;
+  if (refused && outside.some((id) => { try { return (criteriaOf?.(id) ?? []).some((criterion) => journeys.includes(criterion)); } catch { return false; } })) return null;
   const named = journeys.slice(0, 5);
+  if (refused) {
+    return { code: "DBG-VERTICAL-SLICE-FIRST", moduleId, journeyCriteria: named, refused: true,
+      message: `module ${moduleId} is a module dispatch under profile ${profile}, the design has ${moduleCount} modules, and no integrated dispatch outside the module cut exists yet whose criterion is a journey criterion of the Spec (${named.join(", ")}${journeys.length > named.length ? ", ..." : ""}; ${outside.length} such dispatch(es) integrated without one). `
+        + `The first implementation wave of a ${profile} is one end-to-end slice (ADR-0126): a module dispatch is refused until it is integrated. `
+        + `Next step: brief the thin path first as its own package without "module", with paths through the modules it needs and the criterion of that journey, and integrate it; a foundation module is not an exception, and the next module dispatch is admitted once that package is integrated.` };
+  }
   return { code: "DBG-VERTICAL-SLICE-FIRST", moduleId, journeyCriteria: named,
     message: `module ${moduleId} is a module dispatch, the design has ${moduleCount} modules, and no integrated dispatch outside the module cut exists yet (${done.length} module slice(s) integrated so far), although the Spec names a user journey (${named.join(", ")}${journeys.length > named.length ? ", ..." : ""}). `
       + `The plan is sliced vertical first: one thin end-to-end path for the most important journey, then widened, never all of one layer before the next. This is a warning, nothing is refused. `
