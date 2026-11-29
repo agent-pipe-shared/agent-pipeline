@@ -56,7 +56,7 @@
  *     no information about it at all) -- dropped from the report entirely
  *     rather than surfaced as a sixth "not-applicable" verdict.
  */
-import { spawnSync } from "node:child_process";
+import { spawnSyncClosed as spawnSync } from "../lib/sync-process.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";

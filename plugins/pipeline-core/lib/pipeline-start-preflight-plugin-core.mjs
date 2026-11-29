@@ -5,7 +5,7 @@
  * Moved byte-exact out of scripts/pipeline-start-preflight.mjs (candidate 33 layer order: lib imports
  * only lib); the script keeps its command line and re-exports every name it exported before.
  */
-import { spawnSync } from "node:child_process";
+import { spawnSyncClosed as spawnSync } from "./sync-process.mjs";
 import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
@@ -94,6 +94,8 @@ export function readInstalledPluginList(runner) {
     timeout: 5_000,
     maxBuffer: 1024 * 1024,
     windowsHide: true,
+    // The host CLI is a Node program: under the Codex `:workspace` sandbox it delivers nothing on a stdout pipe (sync-process.mjs).
+    outputThroughFiles: true,
   });
   if (result.status !== 0 || typeof result.stdout !== "string") return null;
   return result.stdout;

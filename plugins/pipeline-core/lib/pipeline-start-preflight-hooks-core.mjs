@@ -5,7 +5,7 @@
  * Moved byte-exact out of scripts/pipeline-start-preflight.mjs (candidate 33 layer order: lib imports
  * only lib); the script keeps its command line and re-exports every name it exported before.
  */
-import { spawnSync } from "node:child_process";
+import { spawnSyncClosed as spawnSync } from "./sync-process.mjs";
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, lstatSync, opendirSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";

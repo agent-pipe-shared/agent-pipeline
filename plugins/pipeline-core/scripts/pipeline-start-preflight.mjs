@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: SUL-1.0
 
 /** Report loaded distribution identity and restart-handoff presence without secrets. */
-import { spawnSync } from "node:child_process";
+import { spawnSyncClosed as spawnSync } from "../lib/sync-process.mjs";
 import { createHash } from "node:crypto";
 import { accessSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";

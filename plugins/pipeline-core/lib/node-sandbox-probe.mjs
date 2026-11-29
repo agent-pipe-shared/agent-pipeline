@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: SUL-1.0
 
-import { spawnSync } from "node:child_process";
+import { spawnSyncClosed as spawnSync } from "./sync-process.mjs";
 import { existsSync } from "node:fs";
 
 export const NODE_SANDBOX_PROBE_SCHEMA = "pipeline.node-sandbox-probe.v1";

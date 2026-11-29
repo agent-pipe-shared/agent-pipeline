@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { delimiter } from "node:path";
-import { spawnSync as nodeSpawnSync } from "node:child_process";
+import { spawnSyncClosed as nodeSpawnSync } from "./sync-process.mjs";
 export { assessTrustedExecutablePath, resolveSystemExecutable, resolveTrustedSystemExecutable } from "./trusted-tool-resolution.mjs";
 
 export function sha256(value) { return createHash("sha256").update(value).digest("hex"); }
@@ -30,7 +30,9 @@ export function closedProbeEnv(tempDir, probeEnv = {}) {
   const fixedPath = process.platform === "win32"
     ? ["C:\\Windows\\System32", "C:\\Windows"].join(delimiter)
     : ["/usr/local/bin", "/usr/bin", "/bin"].join(delimiter);
-  return { LANG: "C", LC_ALL: "C", PATH: fixedPath, TMPDIR: tempDir, TEMP: tempDir, TMP: tempDir, ...probeEnv };
+  // SEMGREP_ENABLE_VERSION_CHECK=0: a readiness probe never needs semgrep's "is a newer version out" request; with the network
+  // off (Codex `:workspace`) that request hangs `semgrep --version` past the probe timeout (0.8 s with it off, > 15 s without).
+  return { LANG: "C", LC_ALL: "C", PATH: fixedPath, TMPDIR: tempDir, TEMP: tempDir, TMP: tempDir, SEMGREP_ENABLE_VERSION_CHECK: "0", ...probeEnv };
 }
 export function runProbe(executable, args, { cwd, tempDir, spawnFn = nodeSpawnSync, timeoutMs = 5000, acceptSuccessfulEperm = false, probeEnv = {} } = {}) {
   let result;
