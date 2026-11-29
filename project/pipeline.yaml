@@ -94,8 +94,8 @@ modelRouting:
     model: sonnet-5
     effort: high
   critic:
-    model: opus
-    effort: medium
+    model: sonnet-5
+    effort: high
 
 criticExport:
   policy: pipeline.critic-export-policy.v1

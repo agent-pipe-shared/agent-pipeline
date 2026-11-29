@@ -15,6 +15,8 @@ import { verifyGeneratedBriefing, GENERATOR_MARKER_PREFIX } from "./dispatch-bri
 // exactly the text an inline paste of the filled briefing would carry.
 export const CRITIC_GENERATOR_MARKER_PREFIX = "<!-- pipeline-critic-briefing-generator:v1 sha256=";
 export const CRITIC_BRIEFING_ROLE = "pipeline-core:critic";
+// C71 F4 (ADR-0024 addendum 2026-11-29): the high-risk Critic travels the same pointer route as the normal Critic; no other agent type carries a Critic marker.
+export const CRITIC_BRIEFING_ROLES = Object.freeze([CRITIC_BRIEFING_ROLE, "pipeline-core:critic-high-risk"]);
 export const CRITIC_BRIEFING_DIRECTORY = "scratch/critic-briefing";
 const CRITIC_MARKER_LINE = /^<!-- pipeline-critic-briefing-generator:v1 sha256=([a-f0-9]{64}) -->$/u;
 const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
@@ -63,7 +65,7 @@ export function parseBriefingFileReference(prompt) {
 
 /**
  * Reads and verifies the referenced file: `{ ok:true, text, path }` or `{ ok:false, code, message }`; `null` for a non-pointer prompt.
- * A Critic marker is accepted only for a `pipeline-core:critic` dispatch (`subagentType`), only for a file under scratch/critic-briefing/,
+ * A Critic marker is accepted only for a `pipeline-core:critic` or `pipeline-core:critic-high-risk` dispatch (`subagentType`), only for a file under scratch/critic-briefing/,
  * and hands back the body without its marker line; a file that still holds an open `<FILL` slot is refused.
  */
 export function loadReferencedBriefing({ root, prompt, subagentType, readFile = (file) => readFileSync(file) } = {}) {
@@ -71,8 +73,8 @@ export function loadReferencedBriefing({ root, prompt, subagentType, readFile = 
   if (ref === null) return null;
   if (!ref.ok) return ref;
   const critic = ref.kind === "critic";
-  if (critic && subagentType !== CRITIC_BRIEFING_ROLE) {
-    return { ok: false, code: "DBG-REF-AMBIGUOUS", message: `a Critic briefing marker is admitted only for a ${CRITIC_BRIEFING_ROLE} dispatch (got ${JSON.stringify(subagentType ?? null)}); a Goldfish dispatch carries a Goldfish briefing` };
+  if (critic && !CRITIC_BRIEFING_ROLES.includes(subagentType)) {
+    return { ok: false, code: "DBG-REF-AMBIGUOUS", message: `a Critic briefing marker is admitted only for a ${CRITIC_BRIEFING_ROLES.join(" or ")} dispatch (got ${JSON.stringify(subagentType ?? null)}); a Goldfish dispatch carries a Goldfish briefing` };
   }
   const parts = ref.path.split(/[\\/]/u);
   if (isAbsolute(ref.path) || /^[A-Za-z]:/u.test(ref.path) || parts.includes("..") || parts[0] !== "scratch" || parts.length < 2 || parts.includes("")) {

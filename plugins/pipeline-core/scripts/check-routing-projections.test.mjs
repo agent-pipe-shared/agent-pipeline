@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -23,6 +23,7 @@ import {
   validateDirectRouting,
 } from "../lib/routing-projection.mjs";
 import {
+  DEFAULT_ROOT,
   checkCodexPartialMappingContract,
   checkCodexNormalCriticDuty,
   checkRepository,
@@ -233,6 +234,21 @@ check("RP40 Antigravity direct routes validate against observed model-ids",
     unavailability: "defer",
     evidenceRequirement: "dispatch-receipt",
   }).ok
+);
+
+// C71 F4 (ADR-0024 addendum 2026-11-29): the high-risk Critic is dispatch-bound to the higher-capability route (the `design` capability, effort max).
+// The authority names a capability, never a model (RP01 stays strict); the Claude agent definition must equal what that capability projects to.
+const highRiskCriticPath = "plugins/pipeline-core/agents/critic-high-risk.md";
+const highRiskCritic = ROUTING_AUTHORITY.dispatchBoundAgents[highRiskCriticPath];
+const highRiskRoute = typeof highRiskCritic?.capability === "string" ? projectRunnerAssignment("claude", highRiskCritic) : null;
+const highRiskDefinition = readFileSync(join(DEFAULT_ROOT, highRiskCriticPath), "utf8").split(/\r?\n---/u)[0];
+check("RP41 the high-risk Critic is dispatch-bound by capability and effort, not by a model name",
+  highRiskCritic?.capability === "design" && highRiskCritic.effort === "max" && !Object.hasOwn(highRiskCritic, "model")
+  && ROUTING_AUTHORITY.agentAssignments[highRiskCriticPath] === undefined
+);
+check("RP41a that capability projects to the agent definition's model and effort on Claude",
+  highRiskRoute !== null && new RegExp(`^model: ${highRiskRoute.model}$`, "mu").test(highRiskDefinition) && new RegExp(`^effort: ${highRiskRoute.effort}$`, "mu").test(highRiskDefinition)
+  && highRiskRoute.model !== projectAgentFrontmatter()["plugins/pipeline-core/agents/critic.md"].model
 );
 
 console.log(`\n${passed}/${passed + failed} checks passed.`);

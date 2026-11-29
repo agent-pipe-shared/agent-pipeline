@@ -112,7 +112,8 @@ test("P4 the pending binding round-trips the recorded maxTurns; only a genuinely
 });
 
 test("P5 default roots: the dispatch policy and the guard read the same shipped definition for every budgeted role", () => {
-  for (const role of ["critic", "goldfish-implementor", "goldfish-mechanic", "goldfish-deep"]) {
+  // C71 F4: the high-risk Critic is a budgeted role with its own definition (agents/critic-high-risk.md), read by the same one reader.
+  for (const role of ["critic", "critic-high-risk", "goldfish-implementor", "goldfish-mechanic", "goldfish-deep"]) {
     const type = `pipeline-core:${role}`;
     const contract = dispatchBudgetContractForRole(type, {});
     if (!contract.applicable) continue;

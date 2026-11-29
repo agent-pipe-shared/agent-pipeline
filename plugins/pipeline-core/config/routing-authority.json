@@ -99,7 +99,7 @@
   },
   "dispatchBoundAgents": {
     "plugins/pipeline-core/agents/consult-advisor.md": { "model": null, "effort": "max" },
-    "plugins/pipeline-core/agents/critic-high-risk.md": { "model": "opus", "effort": "max" }
+    "plugins/pipeline-core/agents/critic-high-risk.md": { "capability": "design", "effort": "max" }
   },
   "dispatchProfiles": {
     "light": {

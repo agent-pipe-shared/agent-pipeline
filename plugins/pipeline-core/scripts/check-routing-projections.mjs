@@ -172,7 +172,9 @@ export function checkRepository(root = DEFAULT_ROOT) {
 
   for (const [path, assignment] of Object.entries(ROUTING_AUTHORITY.dispatchBoundAgents)) {
     const text = readFileSync(join(root, path), "utf8");
-    if (frontmatterValue(text, "model") !== assignment.model) findings.push(`${path} must stay dispatch-bound`);
+    // C71 F4: an entry names either `model: null` (no pin) or a capability, which projects to the Claude model; the authority never names a model.
+    const expectedModel = typeof assignment.capability === "string" ? projectRunnerAssignment("claude", assignment).model : assignment.model;
+    if (frontmatterValue(text, "model") !== expectedModel) findings.push(`${path} must stay dispatch-bound`);
     if (frontmatterValue(text, "effort") !== assignment.effort) findings.push(`${path} effort drift`);
   }
 

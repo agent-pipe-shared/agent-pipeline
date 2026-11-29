@@ -133,13 +133,13 @@ function nativeCodexWorkerPrompt(extra = {}) {
 // GD1 -- the failure this hook exists for, at the hook boundary.
 check("GD1 block  a Critic dispatch carrying a claims list", {
   tool_name: "Task",
-  tool_input: { subagent_type: "pipeline-core:critic", model: "opus", prompt: `${CLEAN_CRITIC}\n\nWHAT THE CHANGE CLAIMS (verify each):\n 1. x` },
+  tool_input: { subagent_type: "pipeline-core:critic", model: "sonnet", prompt: `${CLEAN_CRITIC}\n\nWHAT THE CHANGE CLAIMS (verify each):\n 1. x` },
 }, BLOCK, { stderrIncludes: ["DISPATCH-CONTAMINATION-CLAIMS-LIST", "templates/prompts/critic-review.md"] });
 
 check("GD2 allow  a references-only Critic dispatch", {
   tool_use_id: "gd2",
   tool_name: "Task",
-  tool_input: { subagent_type: "pipeline-core:critic", model: "opus", prompt: CLEAN_CRITIC },
+  tool_input: { subagent_type: "pipeline-core:critic", model: "sonnet", prompt: CLEAN_CRITIC },
 }, ALLOW);
 
 // C23 (draft ADR "a project's pipeline.user.yaml owns its routing", decisions 5 and 6, AC-108): a Claude Agent call may carry the configured
@@ -148,12 +148,12 @@ check("GD2 allow  a references-only Critic dispatch", {
 check("GD2-C23a allow  a Critic dispatch that carries an effort next to its model", {
   tool_use_id: "gd2-c23a",
   tool_name: "Task",
-  tool_input: { subagent_type: "pipeline-core:critic", model: "opus", effort: "max", prompt: CLEAN_CRITIC },
+  tool_input: { subagent_type: "pipeline-core:critic", model: "sonnet", effort: "high", prompt: CLEAN_CRITIC },
 }, ALLOW);
 check("GD2-C23b allow  an effort the configuration does not name for the duty only warns", {
   tool_use_id: "gd2-c23b",
   tool_name: "Task",
-  tool_input: { subagent_type: "pipeline-core:critic", model: "opus", effort: "low", prompt: CLEAN_CRITIC },
+  tool_input: { subagent_type: "pipeline-core:critic", model: "sonnet", effort: "low", prompt: CLEAN_CRITIC },
 }, ALLOW, { stderrIncludes: ["DISPATCH-EFFORT-DUTY-MISMATCH"] });
 check("GD2-C23c block  a dispatch that names an effort but no model still inherits the session model", {
   tool_use_id: "gd2-c23c",
@@ -165,7 +165,7 @@ const prohibitedToolUseId = "gd2-advisor-prohibited";
 check("GD2a allow and bind a policy-clean Critic dispatch carrying the exact Advisor prohibition", {
   tool_use_id: prohibitedToolUseId,
   tool_name: "Task",
-  tool_input: { subagent_type: "pipeline-core:critic", model: "opus", prompt: `${CLEAN_CRITIC}\n- ${ADVISOR_PROHIBITION_LINE} (MP-26)` },
+  tool_input: { subagent_type: "pipeline-core:critic", model: "sonnet", prompt: `${CLEAN_CRITIC}\n- ${ADVISOR_PROHIBITION_LINE} (MP-26)` },
 }, ALLOW);
 manualCheck("GD2b the pre-launch carrier contains only the exact role, disposition and prompt digest", () => {
   const key = createHash("sha256").update(prohibitedToolUseId).digest("hex");
@@ -186,7 +186,7 @@ manualCheck("GD2b the pre-launch carrier contains only the exact role, dispositi
 
 check("GD2c block a prohibition-bearing child whose parent tool-use id is absent", {
   tool_name: "Task",
-  tool_input: { subagent_type: "pipeline-core:critic", model: "opus", prompt: `${CLEAN_CRITIC}\n- ${ADVISOR_PROHIBITION_LINE} (MP-26)` },
+  tool_input: { subagent_type: "pipeline-core:critic", model: "sonnet", prompt: `${CLEAN_CRITIC}\n- ${ADVISOR_PROHIBITION_LINE} (MP-26)` },
 }, BLOCK, { stderrIncludes: ["APB-PARENT-TOOL-USE-ID-MISSING"] });
 
 check("GD2d block a same-role Workflow batch whose mixed Advisor dispositions cannot map to exact children", {
@@ -380,7 +380,7 @@ manualCheck("GD2l the real Claude hook path resolves the dispatch carrier, denie
 // GD3 -- the `subagentType` spelling, so a runner that uses camelCase is not a silent no-op.
 check("GD3 block  the camelCase subagentType field is read too", {
   tool_name: "Agent",
-  tool_input: { subagentType: "pipeline-core:critic", model: "opus", prompt: `${CLEAN_CRITIC}\n\nADVERSARIAL FOCUS: look here.` },
+  tool_input: { subagentType: "pipeline-core:critic", model: "sonnet", prompt: `${CLEAN_CRITIC}\n\nADVERSARIAL FOCUS: look here.` },
 }, BLOCK, { stderrIncludes: ["DISPATCH-CONTAMINATION-HUNT-LIST"] });
 
 check("GD4 block  an incomplete Goldfish briefing", {
@@ -410,7 +410,7 @@ check("GD8 the real critic-review.md template, filled, is dispatchable", {
   tool_use_id: "gd8",
   tool_name: "Task",
   // Mirrors dispatch-policy.test.mjs DP11: a filled Critic template at the implement-tier model needs no Opus rationale.
-  tool_input: { subagent_type: "pipeline-core:critic", model: "opus", prompt: filledTemplateBody("templates/prompts/critic-review.md", { modelId: "claude-sonnet-5", effort: "max" }) },
+  tool_input: { subagent_type: "pipeline-core:critic", model: "sonnet", prompt: filledTemplateBody("templates/prompts/critic-review.md", { modelId: "claude-sonnet-5", effort: "max" }) },
 }, ALLOW);
 
 // QG-04 justification (D185): the template filled BY HAND is no longer dispatchable -- the briefing generator is the only
@@ -602,18 +602,18 @@ manualCheck("GD16 extractWorkflowDispatches is importable and callable directly,
 
 check("GD17 block  via the real path, a refusable dispatch still refuses after the entrypoint gate", {
   tool_name: "Task",
-  tool_input: { subagent_type: "pipeline-core:critic", model: "opus", prompt: `${CLEAN_CRITIC}\n\nWHAT THE CHANGE CLAIMS (verify each):\n 1. x` },
+  tool_input: { subagent_type: "pipeline-core:critic", model: "sonnet", prompt: `${CLEAN_CRITIC}\n\nWHAT THE CHANGE CLAIMS (verify each):\n 1. x` },
 }, BLOCK, { stderrIncludes: ["DISPATCH-CONTAMINATION-CLAIMS-LIST", "templates/prompts/critic-review.md"] });
 
 check("GD18 allow  via the real path, an admissible dispatch still admits after the entrypoint gate", {
   tool_use_id: "gd18",
   tool_name: "Task",
-  tool_input: { subagent_type: "pipeline-core:critic", model: "opus", prompt: CLEAN_CRITIC },
+  tool_input: { subagent_type: "pipeline-core:critic", model: "sonnet", prompt: CLEAN_CRITIC },
 }, ALLOW);
 
 check("GD18a block a budget-bearing Claude dispatch without its parent tool-use id before launch", {
   tool_name: "Task",
-  tool_input: { subagent_type: "pipeline-core:critic", model: "opus", prompt: CLEAN_CRITIC },
+  tool_input: { subagent_type: "pipeline-core:critic", model: "sonnet", prompt: CLEAN_CRITIC },
 }, BLOCK, { stderrIncludes: ["DBB-PARENT-TOOL-USE-ID-MISSING"] });
 
 manualCheck("GD19 block  invoked through a symlink to the module, the hook still refuses (the 2026-08-06 failure shape)", () => {
@@ -623,7 +623,7 @@ manualCheck("GD19 block  invoked through a symlink to the module, the hook still
     symlinkSync(GUARD, linked);
     const payload = {
       tool_name: "Task",
-      tool_input: { subagent_type: "pipeline-core:critic", model: "opus", prompt: `${CLEAN_CRITIC}\n\nWHAT THE CHANGE CLAIMS (verify each):\n 1. x` },
+      tool_input: { subagent_type: "pipeline-core:critic", model: "sonnet", prompt: `${CLEAN_CRITIC}\n\nWHAT THE CHANGE CLAIMS (verify each):\n 1. x` },
     };
     const res = spawnSync(process.execPath, [linked], { input: JSON.stringify(payload), encoding: "utf8" });
     const stderr = res.stderr ?? "";
@@ -722,7 +722,7 @@ function writeRoute(sliceId, record) {
 }
 const routeRecord = (sliceId, text) => ({ schema: "pipeline.dispatch-briefing-route.v1", sliceId, briefingSha256: routeSha(text) });
 const routeDispatch = (toolUseId, prompt) => ({
-  tool_use_id: toolUseId, tool_name: "Task", tool_input: { subagent_type: "pipeline-core:critic", model: "opus", prompt },
+  tool_use_id: toolUseId, tool_name: "Task", tool_input: { subagent_type: "pipeline-core:critic", model: "sonnet", prompt },
 });
 
 manualCheck("GD21 allow  the inline briefing hashes to the digest its route record carries", () => {
@@ -1185,11 +1185,11 @@ manualCheck("GD67 a pipeline-core goldfish dispatch without the six template hea
 manualCheck("GD68 a template-shaped goldfish or critic prompt emits no shape warning (W7 A-ii)", () => {
   const goldfish = run({ tool_use_id: "gd68a", tool_name: "Agent", tool_input: { subagent_type: "pipeline-core:goldfish-implementor", model: "sonnet", prompt: filledTemplateBody("templates/prompts/goldfish-task.md") } });
   assert.equal(shapeWarningLine(goldfish.stderr), "", goldfish.stderr.slice(0, 300));
-  const critic = run({ tool_use_id: "gd68b", tool_name: "Agent", tool_input: { subagent_type: "pipeline-core:critic", model: "opus", prompt: filledTemplateBody("templates/prompts/critic-review.md", { modelId: "claude-sonnet-5", effort: "max" }) } });
+  const critic = run({ tool_use_id: "gd68b", tool_name: "Agent", tool_input: { subagent_type: "pipeline-core:critic", model: "sonnet", prompt: filledTemplateBody("templates/prompts/critic-review.md", { modelId: "claude-sonnet-5", effort: "max" }) } });
   assert.equal(shapeWarningLine(critic.stderr), "", critic.stderr.slice(0, 300));
 });
 manualCheck("GD69 a pipeline-core critic dispatch without the review-template headings is warned about and still admitted (W7 A-iii)", () => {
-  const { code, stderr } = run({ tool_use_id: "gd69", tool_name: "Agent", tool_input: { subagent_type: "pipeline-core:critic", model: "opus", prompt: CLEAN_CRITIC } });
+  const { code, stderr } = run({ tool_use_id: "gd69", tool_name: "Agent", tool_input: { subagent_type: "pipeline-core:critic", model: "sonnet", prompt: CLEAN_CRITIC } });
   const line = shapeWarningLine(stderr);
   assert.equal(code, ALLOW, `the shape warning must never refuse -- ${stderr.trim().slice(0, 300)}`);
   assert.ok(line.startsWith("WARNING (guard-dispatch):") && line.includes("templates/prompts/critic-review.md"), `got ${JSON.stringify(stderr.slice(0, 300))}`);
@@ -1408,7 +1408,7 @@ function criticPointerFixture(body, { dir = CRITIC_FINAL_DIR, name = "critic.fin
   writeFileSync(join(bindingRepo, dir, name), text);
   return { text, prompt: criticRef.renderPointerPrompt({ text, path: path ?? `${dir}/${name}` }) };
 }
-const criticCall = (id, prompt, subagentType = "pipeline-core:critic") => ({ tool_use_id: id, tool_name: "Agent", tool_input: { subagent_type: subagentType, model: "opus", prompt } });
+const criticCall = (id, prompt, subagentType = "pipeline-core:critic") => ({ tool_use_id: id, tool_name: "Agent", tool_input: { subagent_type: subagentType, model: "sonnet", prompt } });
 
 manualCheck("GD81 allow  C30D-G3: a Critic pointer prompt is admitted and the PreToolUse answer carries updatedInput.prompt equal to the filled body (no marker line), every other field kept", () => {
   const body = criticBodyText();
@@ -1419,7 +1419,7 @@ manualCheck("GD81 allow  C30D-G3: a Critic pointer prompt is admitted and the Pr
   assert.equal(answer.hookSpecificOutput.permissionDecision, "allow");
   assert.equal(answer.hookSpecificOutput.updatedInput.prompt, body, "the Critic receives the filled briefing exactly, the way an inline paste would carry it");
   assert.equal(answer.hookSpecificOutput.updatedInput.subagent_type, "pipeline-core:critic");
-  assert.equal(answer.hookSpecificOutput.updatedInput.model, "opus");
+  assert.equal(answer.hookSpecificOutput.updatedInput.model, "sonnet");
 });
 
 manualCheck("GD82 differential  C30D-G3: the same Critic text by pointer and inline gives the same exit, the same findings text and the same advisor-prohibition binding digest; a claims list is refused by pointer with the inline code", () => {
@@ -1474,11 +1474,38 @@ manualCheck("GD85 block  C30D-G3: a Critic pointer carried by a Workflow script,
   }
 });
 
+// C71 F4 (ADR-0024 addendum 2026-11-29, AC-264): the high-risk Critic is dispatched over the same Critic pointer route as the normal Critic, and
+// no other agent type is admitted for a Critic marker. The pointer is the documented Claude route, so a high-risk Critic that needed the
+// full briefing text inline could not be dispatched the way every Critic is.
+manualCheck("GD86 allow/block  C71-F4: the loader admits a Critic pointer prompt for pipeline-core:critic-high-risk exactly as for pipeline-core:critic and the hook raises no DBG-REF refusal for it; every other agent type keeps DBG-REF-AMBIGUOUS", () => {
+  const body = criticBodyText();
+  const { prompt } = criticPointerFixture(body, { name: "critic-high-risk.final.md" });
+  for (const type of ["pipeline-core:critic", "pipeline-core:critic-high-risk"]) {
+    const loaded = criticRef.loadReferencedBriefing({ root: bindingRepo, prompt, subagentType: type });
+    assert.equal(loaded.ok, true, `${type}: ${JSON.stringify(loaded)}`);
+    assert.equal(loaded.text, body, `${type}: the loader hands back the filled body without its marker line`);
+  }
+  for (const type of ["pipeline-core:critic-high-risk-2", "pipeline-core:critic-x", "pipeline-core:goldfish-implementor", "critic-high-risk", "pipeline-core:Critic-High-Risk", undefined, null]) {
+    const loaded = criticRef.loadReferencedBriefing({ root: bindingRepo, prompt, subagentType: type });
+    assert.equal(loaded.ok, false, `${String(type)} must not be admitted`);
+    assert.equal(loaded.code, "DBG-REF-AMBIGUOUS", `${String(type)}: ${JSON.stringify(loaded)}`);
+  }
+  // The hook half asserts the POINTER route only: the pointer is no longer refused for the high-risk type. The carrier admission of that type
+  // (hooks/guard-dispatch-host-support.mjs writeCapableCarrierAdmission, line 203) still refuses it as DISPATCH-WRITE-CARRIER-REQUIRED; that file
+  // is outside this slice (follow-up in the C71-F4 notes), so the exit code of the whole dispatch is deliberately not asserted here.
+  const { stderr } = runAtOut(criticCall("gd86", prompt, "pipeline-core:critic-high-risk"), bindingRepo);
+  assert.ok(!stderr.includes("DBG-REF-"), JSON.stringify(stderr.slice(0, 600)));
+  const lookalike = runAtOut(criticCall("gd86-lookalike", prompt, "pipeline-core:critic-high-risk-2"), bindingRepo);
+  assert.equal(lookalike.code, BLOCK, lookalike.stderr.slice(0, 300));
+  assert.ok(lookalike.stderr.includes("DBG-REF-AMBIGUOUS"), lookalike.stderr.slice(0, 300));
+});
+
+// C71 F4 (QG-04, restated in place): 95 -> 96, the one GD86 case for the high-risk Critic pointer.
 // QG-04 restatement (candidate 20b, G20-47/G20-48): the corpus grew by the Antigravity bare-name and generated-briefing cases.
 // C23 (QG-04, restated in place): 85 -> 88, the three GD2-C23 cases for a call that carries an effort.
 // C30D-G3 (QG-04, restated in place): 88 -> 93, the five GD81-GD85 cases for a Critic briefing handed over as a pointer.
 // C31-M10 (QG-04, restated in place): 93 -> 95, the two GD80b/GD80c cases for the digest-mismatch refusal that names the first differing line.
-assert.equal(cases.length, 95,"the complete dispatch guard corpus must register before execution");
+assert.equal(cases.length, 96,"the complete dispatch guard corpus must register before execution");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

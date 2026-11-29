@@ -58,6 +58,8 @@ const KNOWN_OLDER_REGISTRY_SHA256 = Object.freeze(new Set([
   "20ee1ddb3fc4d717cc3fd93e6f22898611cb1737c41601fda1ed0d48cb4a9d4a",
   // C34: the registry before Antigravity routes moved from Gemini 3 (retired gemini-3.1-pro-*) to Gemini 4.
   GEMINI3_PREDECESSOR_REGISTRY_SHA256,
+  // C71 F4: the registry before the Claude Critic duties split into critic_normal (Sonnet, high) and critic_high_risk (Opus, max) (ADR-0024 addendum 2026-11-29).
+  "637c10fc28f29675412f12d834faa2b7bde64185429ca72e358e1d6a44476f34",
 ]));
 
 const GEMINI3_ANTIGRAVITY_DEFAULTS = Object.freeze({
