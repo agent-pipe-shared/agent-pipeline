@@ -30,11 +30,13 @@ function git(root, args, spawn) {
 }
 function paths(output) { return output === null ? null : output.split("\0").filter(Boolean).sort(); }
 function same(left, right) { return JSON.stringify(left) === JSON.stringify(right); }
-function committedMessage(root, commit, spawn) {
+// One read of the commit object answers the readback's tree, first parent and message (C71-I: three spawns became this one).
+function committedObject(root, commit, spawn) {
   const object = git(root, ["cat-file", "commit", commit], spawn);
   if (object === null) return null;
   const boundary = object.indexOf("\n\n");
-  return boundary < 0 ? null : object.slice(boundary + 2);
+  const header = boundary < 0 ? object : object.slice(0, boundary);
+  return { tree: /^tree ([a-f0-9]+)$/mu.exec(header)?.[1], parent: /^parent ([a-f0-9]+)$/mu.exec(header)?.[1], message: boundary < 0 ? null : object.slice(boundary + 2) };
 }
 function stagedBlob(root, path, spawn) {
   const output = git(root, ["--literal-pathspecs", "ls-files", "--stage", "-z", "--", path], spawn); // K-32: `[ ]` is a filename, not a glob
@@ -44,6 +46,21 @@ function stagedBlob(root, path, spawn) {
   if (entries.length !== 1) return undefined;
   const match = /^(?:100644|100755) ([a-f0-9]{40}|[a-f0-9]{64}) 0\t([^\0]+)$/u.exec(entries[0]);
   return match && match[2] === path ? match[1] : undefined;
+}
+
+// The same judgement as `stagedBlob(...) === oid` for every admitted blob, from ONE ls-files over all paths (C71-I). A path holds when exactly one
+// stage-0 entry lies at or under it and that entry is the path with the admitted oid (a deletion: no entry and oid null); anything else, or a failed read, is drift.
+function stagedBlobsMatch(root, blobs, spawn) {
+  if (blobs.length === 0) return true;
+  const output = git(root, ["--literal-pathspecs", "ls-files", "--stage", "-z", "--", ...blobs.map(({ path }) => path)], spawn);
+  if (output === null) return false;
+  const entries = output.split("\0").filter(Boolean).map((entry) => ({ entry, name: entry.slice(entry.indexOf("\t") + 1) }));
+  return blobs.every(({ path, oid }) => {
+    const under = entries.filter(({ name }) => name === path || name.startsWith(`${path}/`));
+    if (under.length === 0) return oid === null;
+    const match = under.length === 1 ? /^(?:100644|100755) ([a-f0-9]{40}|[a-f0-9]{64}) 0\t([^\0]+)$/u.exec(under[0].entry) : null;
+    return match !== null && match[2] === path && match[1] === oid;
+  });
 }
 
 // Physical snapshots are only retry prerequisites; an unavailable snapshot
@@ -124,7 +141,7 @@ function commitAdmittedReturn({ baseline, final, allowedPaths, evidencePaths, ta
   if (staged === null || unstaged === null || !same(staged, admitted.paths) || unstaged.some(path=>!nativePlan?.foreignPaths.includes(path)&&!declaredGenerated(path,baseline.generatedPaths??[],allowedPaths))) { // C67 TC2W: a declared generated path is never drift (and never staged: it is not in admitted.paths)
     return fail(code("HOST-COMMIT-STAGED-DRIFT"));
   }
-  if (admitted.admittedBlobs.some(({ path, oid }) => stagedBlob(root, path, spawn) !== oid)) {
+  if (!stagedBlobsMatch(root, admitted.admittedBlobs, spawn)) {
     return fail(code("HOST-COMMIT-CONTENT-DRIFT"));
   }
   // A patch or diff file stores its context lines as " " + the line, so every blank context line is a trailing-whitespace "error" in
@@ -170,10 +187,9 @@ function commitAdmittedReturn({ baseline, final, allowedPaths, evidencePaths, ta
     return fail(code("HOST-COMMIT-GUARD-OR-GIT-FAILED"));
   }
   const commit = git(root, ["rev-parse", "--verify", "HEAD^{commit}"], spawn)?.trim();
-  const parent = git(root, ["rev-parse", "--verify", "HEAD^"], spawn)?.trim();
-  const committedTree = git(root, ["rev-parse", "--verify", "HEAD^{tree}"], spawn)?.trim();
   const committedPaths = paths(git(root, ["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "HEAD"], spawn));
-  const actualMessage = commit ? committedMessage(root, commit, spawn) : null;
+  const object = commit ? committedObject(root, commit, spawn) : null;
+  const parent = object?.parent, committedTree = object?.tree, actualMessage = object?.message ?? null;
   const finalHead = git(root, ["rev-parse", "--verify", "HEAD^{commit}"], spawn)?.trim();
   if (!commit || parent !== baseline.candidateCommit || committedTree !== stagedTree
     || committedPaths === null || !same(committedPaths, admitted.paths) || actualMessage !== message

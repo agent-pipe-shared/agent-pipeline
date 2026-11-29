@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "guard-dispatch-host-support" (layer 0), split out of guard-dispatch.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { hardenWindowsPrivateDirectory } from "../lib/windows-private-state.mjs";
@@ -19,6 +20,28 @@ export const HOOK_ENTRY_MS = Math.round(performance.timeOrigin);
 
 // G20-48: the runner-neutral admission parses an Antigravity binding too; the host-commit paths keep the claude/codex default.
 export const parseAdmissionBriefing = (prompt) => parseNativeGoldfishBriefing(prompt, { runners: DISPATCH_ADMISSION_BRIEFING_RUNNERS });
+
+/**
+ * C71-I (ADR-0127 Decision 1): starts one run of scripts/dispatch-record-liveness.mjs without waiting for it, so the hook can start both of its
+ * read-only checks (second writer, write-scope overlap) at once and pay one process start and module load instead of two in a row. `done` settles with
+ * what the blocking spawn used to return, `{ status, stderr }` (`status` null when the child could not start, was killed or timed out); `kill()` ends a run
+ * whose result is no longer needed. `input` is the child's stdin text, or undefined for none.
+ */
+export function startLivenessCheck(script, args, { input, timeoutMs = 30000 } = {}) {
+  let child = null, settle;
+  const done = new Promise((resolveDone) => { settle = resolveDone; });
+  let stderr = "", finished = false;
+  const finish = (status) => { if (!finished) { finished = true; settle({ status, stderr }); } };
+  try {
+    child = spawn(process.execPath, [script, ...args], { stdio: [input === undefined ? "ignore" : "pipe", "ignore", "pipe"], timeout: timeoutMs });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.once("error", () => finish(null));
+    child.once("close", (code) => finish(code));
+    if (input !== undefined) { child.stdin.on("error", () => {}); child.stdin.end(input); }
+  } catch { finish(null); }
+  return { done, kill: () => { try { child?.kill(); } catch { /* already gone */ } } };
+}
 
 // W7 A: the template markers a shipped Goldfish or Critic briefing carries (templates/prompts/goldfish-task.md, critic-review.md).
 const GOLDFISH_SHAPE_MARKERS = ["### 1. Goal", "### 2. Context files", "### 3. DoD checks", "### 4. Forbidden", "### 5. Stop conditions", "### 6. Dispatch metadata"];

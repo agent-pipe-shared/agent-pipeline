@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: SUL-1.0
 /** Claude/Codex native hook bridge for the explicitly marked Goldfish host-commit route. */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describeGrantRecord, isValidGrantAgentId } from "../lib/dispatch-budget-core.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
@@ -289,6 +289,17 @@ export function criticSourceReturnMessage(outcome) {
   }
 }
 
+// C71-I (ADR-0127 Decision 1): the git common dir is a fact of the checkout, so one `git rev-parse` answers every consumer of this hook process
+// (it was one spawn per consumer, three to four per stop). Only a found directory is remembered: a failed read is asked again, as before.
+const commonDirMemo = new Map();
+function commonDirOnce(root) {
+  const key = resolve(root);
+  if (commonDirMemo.has(key)) return commonDirMemo.get(key);
+  const found = resolveGitCommonDir(root);
+  if (typeof found === "string" && found !== "") commonDirMemo.set(key, found);
+  return found;
+}
+
 if (isDirectInvocation(import.meta.url)) {
   const runnerIndex = process.argv.indexOf("--runner");
   const runner = runnerIndex >= 0 ? process.argv[runnerIndex + 1] : null;
@@ -322,7 +333,7 @@ if (isDirectInvocation(import.meta.url)) {
   if (runner === "claude" && ["PostToolUse", "SubagentStop"].includes(input.hook_event_name)) {
     let observed = { status: "not-applicable" };
     try {
-      observed = recordDesignReviewObservation({ commonDir: resolveGitCommonDir(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), runner, input,
+      observed = recordDesignReviewObservation({ commonDir: commonDirOnce(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), runner, input,
         readHandbackFn: readSubagentHandbackMessage });
     } catch { observed = { status: "not-applicable" }; }
     if (observed.status !== "not-applicable") {
@@ -339,14 +350,14 @@ if (isDirectInvocation(import.meta.url)) {
     try {
       const startRoot = process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd();
       const startPrompts = [input.prompt, input.message, input.tool_input?.prompt, input.tool_input?.message].filter((v) => typeof v === "string" && v !== "");
-      if (startPrompts.length > 0) recordSplitWaveLaunches({ commonDir: resolveGitCommonDir(startRoot), prompts: startPrompts });
+      if (startPrompts.length > 0) recordSplitWaveLaunches({ commonDir: commonDirOnce(startRoot), prompts: startPrompts });
     } catch { /* diagnostic wave tracking never blocks SubagentStart */ }
   }
   // G20-39: the Critic subagent's stop issues the Critic Source return record (this hook, never the calling agent). Any other stop, and
   // any fault here, continues below exactly as before; this branch never blocks the stop and prints nothing on stdout.
   if (input.hook_event_name === "SubagentStop") {
     try {
-      const criticStop = issueCriticSourceReturn({ commonDir: resolveGitCommonDir(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), runner, input,
+      const criticStop = issueCriticSourceReturn({ commonDir: commonDirOnce(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), runner, input,
         readHandbackFn: runner === "claude" ? readSubagentHandbackMessage : null });
       if (criticStop.status !== "not-applicable") {
         process.stderr.write(`${criticSourceReturnMessage(criticStop)}\n`);
@@ -356,7 +367,7 @@ if (isDirectInvocation(import.meta.url)) {
   }
   let result;
   const changedBriefing = runner === "codex" ? codexPointerBriefingCheck({ root: process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd(),
-    commonDir: resolveGitCommonDir(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), input }) : null;
+    commonDir: commonDirOnce(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), input }) : null;
   if (changedBriefing) result = { status: "recovery-required", code: changedBriefing.code, dispatchId: changedBriefing.dispatchId, stopDispatchId: changedBriefing.dispatchId, briefingPath: changedBriefing.path };
   else try {
     result = finalizeNativeGoldfishHostReturn({ runner,
@@ -375,18 +386,18 @@ if (isDirectInvocation(import.meta.url)) {
   // Slice C: a PostToolUse call is the one channel the Elephant reads, so a failed background stop is shown there.
   let stopFailure = null;
   if (runner === "claude" && input.hook_event_name === "PostToolUse" && ["Agent", "Task"].includes(input.tool_name)) {
-    try { stopFailure = readNativeGoldfishStopFailure({ commonDir: resolveGitCommonDir(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), dispatchId: result?.dispatchId ?? null, strict: true }); }
+    try { stopFailure = readNativeGoldfishStopFailure({ commonDir: commonDirOnce(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), dispatchId: result?.dispatchId ?? null, strict: true }); }
     catch { stopFailure = null; }
   }
   // C19L-W250: a stop that just left an unresolved stop-failure record names it here, only when the newest record is that dispatch's own.
   if (input.hook_event_name === "SubagentStop" && typeof result?.unresolvedStop?.dispatchId === "string") {
     try {
-      const own = readNativeGoldfishStopFailure({ commonDir: resolveGitCommonDir(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), dispatchId: result.unresolvedStop.dispatchId });
+      const own = readNativeGoldfishStopFailure({ commonDir: commonDirOnce(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), dispatchId: result.unresolvedStop.dispatchId });
       stopFailure = own?.dispatchId === result.unresolvedStop.dispatchId ? own : null;
     } catch { stopFailure = null; }
   }
   let block = null;
-  try { block = nativeGoldfishCheckpointBlock({ commonDir: resolveGitCommonDir(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), input, runner, result }); }
+  try { block = nativeGoldfishCheckpointBlock({ commonDir: commonDirOnce(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), input, runner, result }); }
   catch { block = null; }
   if (block) {
     process.stdout.write(`${JSON.stringify(block)}\n`);
@@ -397,7 +408,7 @@ if (isDirectInvocation(import.meta.url)) {
   const message = nativeGoldfishHookMessage(result, { stopFailure, waitCommand, root: projectRoot });
   // Last step of a Goldfish stop: the commit, the record and the integration are done, so whoever waits for this may start the next step.
   if (input.hook_event_name === "SubagentStop" && typeof result?.stopDispatchId === "string") {
-    try { writeNativeGoldfishStopOutcome({ commonDir: resolveGitCommonDir(projectRoot), dispatchId: result.stopDispatchId, result, message }); }
+    try { writeNativeGoldfishStopOutcome({ commonDir: commonDirOnce(projectRoot), dispatchId: result.stopDispatchId, result, message }); }
     catch { /* a stop never depends on this record */ }
   }
   // C23: the effective effort of the stopped Claude Goldfish, observed or unobserved; stderr only, never a decision.

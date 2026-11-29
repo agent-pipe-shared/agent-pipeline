@@ -5,7 +5,6 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawnSync } from "node:child_process";
 import { persistPendingAdvisorProhibitionBindings, prepareAdvisorProhibitionBindings } from "../lib/advisor-prohibition-binding.mjs";
 import { persistPendingDispatchBudgetBindings } from "../lib/dispatch-budget-binding.mjs";
 import { designReviewRoundFinding, dispatchBudgetBinding, dispatchFindings, fanoutDispatchFindings, parseDispatchSlice } from "../lib/dispatch-policy.mjs";
@@ -30,7 +29,7 @@ import { describeWindowsAuthorityRefusal, prepareWithWindowsContentionRetry } fr
 import { lastWindowsAuthorityFailedPath } from "../lib/windows-owned-authority-backend.mjs";
 import { admissionProgress } from "../lib/admission-progress.mjs";
 import { BRIEFING_ROUTE_MAX_BYTES, BRIEFING_ROUTE_ORIGIN_ADMISSION, briefingRoutePath, evaluateBriefingRoute } from "../lib/guard-dispatch-core.mjs";
-import { BRIEFING_GENERATOR_SCRIPT, HOOK_ENTRY_MS, REFUSED_RETRY_POINTER, briefingRouteRefusal, briefingRouteWriteFault, extractAntigravityDispatches, extractWorkflowDispatches, findUnresolvedWorkflowGoldfishPrompts, parseAdmissionBriefing, planAdmittedBriefingRoutes, precheckAdmittedBriefingRouteTargets, promptTemplateShapeWarning, queueRowKeptWarning, refusedDispatchRetrySeen, requiresGovernedItemAdmission, sessionAuthorityRepair, sha256Hex, shownRoutePath, workflowPromptUnresolvedNotice, writeCapableCarrierAdmission } from "./guard-dispatch-host-support.mjs";
+import { BRIEFING_GENERATOR_SCRIPT, HOOK_ENTRY_MS, REFUSED_RETRY_POINTER, briefingRouteRefusal, briefingRouteWriteFault, extractAntigravityDispatches, extractWorkflowDispatches, findUnresolvedWorkflowGoldfishPrompts, parseAdmissionBriefing, planAdmittedBriefingRoutes, precheckAdmittedBriefingRouteTargets, promptTemplateShapeWarning, queueRowKeptWarning, refusedDispatchRetrySeen, requiresGovernedItemAdmission, sessionAuthorityRepair, sha256Hex, shownRoutePath, startLivenessCheck, workflowPromptUnresolvedNotice, writeCapableCarrierAdmission } from "./guard-dispatch-host-support.mjs";
 
 export { extractAntigravityDispatches, extractWorkflowDispatches, findUnresolvedWorkflowGoldfishPrompts, planAdmittedBriefingRoutes, precheckAdmittedBriefingRouteTargets, promptTemplateShapeWarning, queueRowKeptWarning, refusedDispatchRetrySeen, requiresGovernedItemAdmission, workflowPromptUnresolvedNotice, writeCapableCarrierAdmission } from "./guard-dispatch-host-support.mjs";
 export {
@@ -387,6 +386,18 @@ export function dispatchWriteScope(prompt) {
   } catch { return { id: null, scope: null }; }
 }
 
+// C71-I (ADR-0127 Decision 1): the git common dir is a fact of the checkout, so one `git rev-parse` answers every consumer of this hook process
+// (the correction-wave policy, the wave gate, the Advisor and budget bindings each spawned their own). Only a found directory is remembered:
+// a failed read is asked again, as before. The key is the resolved path, the same one `resolveGitCommonDir` itself resolves first.
+const commonDirMemo = new Map();
+function commonDirOnce(root) {
+  const key = resolve(root);
+  if (commonDirMemo.has(key)) return commonDirMemo.get(key);
+  const found = resolveGitCommonDir(root);
+  if (typeof found === "string" && found !== "") commonDirMemo.set(key, found);
+  return found;
+}
+
 // C30G-M16: the dispatch id a PO model exception is keyed by. The model check runs before the briefing pointer is expanded, so a pointer prompt is
 // read here through the same verified loader (read-only); a prompt that declares no id gives null and the exception is then keyed by the call itself.
 let modelExceptionIdCache;
@@ -551,7 +562,7 @@ if (isDirectInvocation(import.meta.url)) {
   for (const entry of evaluated) {
     if (!/readiness-reviewer/u.test(String(entry.dispatch.subagentType ?? ""))) continue;
     const reviewRoot = resolve(process.env.CLAUDE_PROJECT_DIR || (typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : process.cwd()));
-    const reviewCommonDir = resolveGitCommonDir(reviewRoot);
+    const reviewCommonDir = commonDirOnce(reviewRoot);
     if (typeof reviewCommonDir === "string" && reviewCommonDir !== "") {
       const finding = designReviewRoundFinding({ subagentType: entry.dispatch.subagentType, unreceiptedRounds: listUnreceiptedDesignReviewRounds({ commonDir: reviewCommonDir }) });
       if (finding !== null) entry.policy.findings.push(finding);
@@ -622,11 +633,19 @@ if (isDirectInvocation(import.meta.url)) {
   }
   const productive = evaluated.filter(({ policy }) => requiresGovernedItemAdmission(policy));
   const isolatedCall = toolInput.isolation === "worktree" || toolInput.workspace === "branch" || (Array.isArray(toolInput.Subagents) && toolInput.Subagents.length > 0 && toolInput.Subagents.every((e) => e?.Workspace === "branch")) || /isolation\s*:\s*['"`]worktree/u.test(String(toolInput.script ?? ""));
-  const second = blocked.length === 0 && productive.length > 0 && !isolatedCall ? spawnSync(process.execPath, [LIVENESS_SCRIPT, "--root", routeRoot, "--second-writer", productive.map(({ dispatch }) => parseDispatchSlice(dispatch.prompt).sliceId).filter(Boolean).join(",") || "-"], { encoding: "utf8", stdio: ["ignore", "ignore", "pipe"], timeout: 30000 }) : null;
-  if (second) { process.stderr.write(second.stderr || (second.status === 0 ? "" : "WARNING (guard-dispatch): GUARD-DISPATCH-SECOND-WRITER-UNJUDGED: the second-writer check could not run; this dispatch is admitted without it (ALF-K39, D110).\n")); if (second.status === 2) process.exit(2); }
+  // C71-I: both liveness checks are read-only and independent, so they start together (one process start and module load each, side by side
+  // instead of in a row); their verdicts are applied in the same order as before: the second-writer output and refusal first, then the scope-overlap's.
+  const livenessCall = blocked.length === 0 && productive.length > 0 && !isolatedCall;
+  const secondRun = livenessCall ? startLivenessCheck(LIVENESS_SCRIPT, ["--root", routeRoot, "--second-writer", productive.map(({ dispatch }) => parseDispatchSlice(dispatch.prompt).sliceId).filter(Boolean).join(",") || "-"]) : null;
   // K93: write scopes of one call and of the open dispatch records must be disjoint, queue or not (enforce by default).
-  if (blocked.length === 0 && productive.length > 0 && !isolatedCall) {
-    const scopes = spawnSync(process.execPath, [LIVENESS_SCRIPT, "--root", routeRoot, "--scope-overlap", "stdin"], { encoding: "utf8", input: JSON.stringify(productive.map(({ dispatch }) => dispatchWriteScope(dispatch.prompt))), stdio: ["pipe", "ignore", "pipe"], timeout: 30000 });
+  const scopesRun = livenessCall ? startLivenessCheck(LIVENESS_SCRIPT, ["--root", routeRoot, "--scope-overlap", "stdin"], { input: JSON.stringify(productive.map(({ dispatch }) => dispatchWriteScope(dispatch.prompt))) }) : null;
+  if (secondRun) {
+    const second = await secondRun.done;
+    process.stderr.write(second.stderr || (second.status === 0 ? "" : "WARNING (guard-dispatch): GUARD-DISPATCH-SECOND-WRITER-UNJUDGED: the second-writer check could not run; this dispatch is admitted without it (ALF-K39, D110).\n"));
+    if (second.status === 2) { scopesRun.kill(); process.exit(2); }
+  }
+  if (scopesRun) {
+    const scopes = await scopesRun.done;
     process.stderr.write(scopes.stderr || (scopes.status === 0 ? "" : "WARNING (guard-dispatch): GUARD-DISPATCH-SCOPE-UNJUDGED: the write-scope overlap check could not run; this call is admitted without it.\n"));
     if (scopes.status === 2) process.exit(2);
   }
@@ -643,7 +662,7 @@ if (isDirectInvocation(import.meta.url)) {
       const isParallelCorrection = /Parallel module correction \(ADR-0114\)/u.test(dispatch.prompt);
       const corrVerdict = evaluateCorrectionWavePolicy({
         root: routeRoot,
-        commonDir: resolveGitCommonDir(routeRoot),
+        commonDir: commonDirOnce(routeRoot),
         dispatchId: parsedCorrection.binding.dispatchId,
         agentType: dispatch.subagentType,
         effortEscalation: hasMp05 ? "MP-05" : undefined,
@@ -661,9 +680,11 @@ if (isDirectInvocation(import.meta.url)) {
   let nativePendingPrepared = false;
   if (productive.length > 0) {
     const courseRoot=input.cwd??process.env.CLAUDE_PROJECT_DIR??process.cwd();
-    let governed=resolveGovernedItemQueue({root:courseRoot});
+    // C71-I: the read-only resolve is the answer only when no preparation follows; a briefing that carries an item delivery is prepared
+    // (which resolves the same queue itself), so reading it first was a whole queue read whose result was always replaced.
+    const parsed=productive.length===1?parseAdmissionBriefing(productive[0].dispatch.prompt):null;
+    let governed=parsed?.ok&&parsed.binding.itemDelivery?undefined:resolveGovernedItemQueue({root:courseRoot});
     if(productive.length===1) {
-      const parsed=parseAdmissionBriefing(productive[0].dispatch.prompt);
       if(parsed.ok&&parsed.binding.itemDelivery)governed=prepareGovernedItemQueue({root:courseRoot,itemDelivery:parsed.binding.itemDelivery,
         candidate:{commit:parsed.binding.candidateCommit,tree:parsed.binding.candidateTree},writeScope:parsed.binding.allowedPaths,
         // E4: the queue preparation waits for a sibling launch's registry lock within this hook's admission deadline.
@@ -703,7 +724,7 @@ if (isDirectInvocation(import.meta.url)) {
     // and record launched `scope:<entryId>` shards once all checks pass so wait/poll gates enforce full parallel wave launch.
     const criticPrompts = evaluated.filter(({ policy }) => policy.role === "critic").map(({ dispatch }) => dispatch.prompt);
     if (criticPrompts.length > 0) {
-      const waveCommonDir = resolveGitCommonDir(routeRoot);
+      const waveCommonDir = commonDirOnce(routeRoot);
       if (["Task", "Agent"].includes(input?.tool_name) && dispatches.length === 1) {
         const fgVerdict = evaluateForegroundSplitShard({ commonDir: waveCommonDir, prompts: criticPrompts, runInBackground: toolInput?.run_in_background });
         if (!fgVerdict.ok) {
@@ -755,7 +776,7 @@ if (isDirectInvocation(import.meta.url)) {
         process.exit(2);
       }
       const rootDir = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
-      const commonDir = resolveGitCommonDir(rootDir);
+      const commonDir = commonDirOnce(rootDir);
       const persisted = commonDir === null
         ? { status: "rejected", code: "APB-PENDING-WRITE" }
         : persistPendingAdvisorProhibitionBindings({ commonDir, toolUseId, bindings: advisorBinding.bindings });
@@ -784,7 +805,7 @@ if (isDirectInvocation(import.meta.url)) {
         process.exit(2);
       }
       const rootDir = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
-      const commonDir = resolveGitCommonDir(rootDir);
+      const commonDir = commonDirOnce(rootDir);
       const persisted = commonDir === null
         ? { status: "rejected", code: "DBB-PENDING-BINDING-WRITE" }
         : persistPendingDispatchBudgetBindings({ commonDir, toolUseId, bindings: budgetBindings });
