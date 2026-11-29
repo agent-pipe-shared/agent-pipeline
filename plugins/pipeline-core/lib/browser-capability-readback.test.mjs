@@ -187,3 +187,54 @@ test("T-10 a throwing probe is unknown, and a malformed or foreign cache record 
   writeFileSync(path, JSON.stringify({ ...record, hostKey: "0000000000000000" }), { mode: 0o600 });
   assert.equal(mod.observeBrowserCapability(f.options("host-dependency-missing")).state, "host-dependency-missing", "a record naming another hostKey is not trusted");
 });
+
+// C71 M (W-T7, AC-264 closest accepted criterion): a missing Playwright package names the exact install command of the pinned version.
+function pinnedProject(t, { manifest, files = {} }) {
+  const f = fixture(t, { playwright: null });
+  writeFileSync(join(f.rootDir, "package.json"), JSON.stringify(manifest));
+  for (const [name, body] of Object.entries(files)) writeFileSync(join(f.rootDir, name), body);
+  return f;
+}
+
+test("T-11 package-missing with a pin and an npm lock file names the exact locked version, the browser download and never launches", (t) => {
+  const f = pinnedProject(t, {
+    manifest: { devDependencies: { "@playwright/test": "^1.50.0" } },
+    files: { "package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/@playwright/test": { version: "1.50.1" } } }) },
+  });
+  const r = mod.observeBrowserCapability(f.options("ready"));
+  assert.equal(r.state, "package-missing");
+  assert.equal(r.installCommand, "npm install --save-dev @playwright/test@1.50.1 && npx playwright install chromium");
+  assert.ok(r.notice.includes(r.installCommand), "the refusal message prints the command");
+  assert.equal(f.calls.length, 0);
+});
+
+test("T-12 the package manager follows the lock file: pnpm and yarn", (t) => {
+  const pnpm = pinnedProject(t, { manifest: { dependencies: { playwright: "1.49.0" } }, files: { "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" } });
+  assert.equal(mod.observeBrowserCapability(pnpm.options("ready")).installCommand, "pnpm add playwright@1.49.0 && pnpm exec playwright install chromium");
+  const yarn = pinnedProject(t, {
+    manifest: { devDependencies: { "@playwright/test": "^1.48.0" } },
+    files: { "yarn.lock": '"@playwright/test@^1.48.0":\n  version "1.48.2"\n  resolved "x"\n' },
+  });
+  assert.equal(mod.observeBrowserCapability(yarn.options("ready")).installCommand, "yarn add --dev @playwright/test@1.48.2 && yarn playwright install chromium");
+});
+
+test("T-13 no lock version uses the manifest pin; no pin names the unpinned command and says so", (t) => {
+  const f = pinnedProject(t, { manifest: { devDependencies: { "@playwright/test": "1.47.0" } } });
+  assert.equal(mod.observeBrowserCapability(f.options("ready")).installCommand, "npm install --save-dev @playwright/test@1.47.0 && npx playwright install chromium");
+  const none = pinnedProject(t, { manifest: { name: "x" } });
+  const r = mod.observeBrowserCapability(none.options("ready"));
+  assert.equal(r.installCommand, "npm install --save-dev @playwright/test && npx playwright install chromium");
+  assert.match(r.notice, /pins no Playwright version/u);
+  const bare = fixture(t, { playwright: null });
+  assert.equal(mod.observeBrowserCapability(bare.options("ready")).installCommand, "npm install --save-dev @playwright/test && npx playwright install chromium", "no manifest at all is also unpinned");
+});
+
+test("T-14 a malformed manifest or a hostile version string yields the unpinned command, and other states carry no install command", (t) => {
+  const bad = fixture(t, { playwright: null });
+  writeFileSync(join(bad.rootDir, "package.json"), "{ nope");
+  assert.equal(mod.observeBrowserCapability(bad.options("ready")).installCommand, "npm install --save-dev @playwright/test && npx playwright install chromium");
+  const evil = pinnedProject(t, { manifest: { devDependencies: { "@playwright/test": "1.0.0; rm -rf /" } } });
+  assert.equal(mod.observeBrowserCapability(evil.options("ready")).installCommand, "npm install --save-dev @playwright/test && npx playwright install chromium");
+  const installed = fixture(t);
+  assert.equal("installCommand" in mod.observeBrowserCapability(installed.options("browser-missing")), false);
+});

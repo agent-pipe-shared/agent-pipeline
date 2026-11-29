@@ -15,6 +15,7 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 
+import { playwrightInstallCommand } from "../lib/browser-capability-readback.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 
 export const BROWSER_EVIDENCE_PREFLIGHT_SCHEMA = "pipeline.browser-evidence-preflight.v1";
@@ -152,8 +153,12 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
       exitCode: 0,
     });
   }
+  const install = observed.state === "package-missing" ? playwrightInstallCommand(resolve(rootDir)) : null;
+  const installFields = install === null ? {} : { installCommand: install.command };
+  const installSentence = install === null ? "" : ` Install command${install.pinned ? "" : " (this project pins no Playwright version)"}: ${install.command} (shown, never run).`;
   if (fallbackEvidence !== null) {
     return Object.freeze({
+      ...installFields,
       schema: BROWSER_EVIDENCE_PREFLIGHT_SCHEMA,
       status: "degraded",
       code: "BEP-BROWSER-E2E-UNAVAILABLE-FALLBACK-DECLARED",
@@ -177,7 +182,8 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
           ? "BEP-CHROMIUM-LAUNCH-UNAVAILABLE"
           : "BEP-BROWSER-PROBE-FAILED";
   return Object.freeze({
-    ...unavailable(code, `Browser E2E is unavailable before any test ran (${observed.state}).`, { requiredEvidence, fallbackEvidence }),
+    ...unavailable(code, `Browser E2E is unavailable before any test ran (${observed.state}).${installSentence}`, { requiredEvidence, fallbackEvidence }),
+    ...installFields,
     exitCode: 1,
   });
 }

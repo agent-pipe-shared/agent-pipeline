@@ -71,17 +71,69 @@ function resolvePlaywrightVersion(rootDir) {
   }
 }
 
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+const SAFE_VERSION = /^[0-9A-Za-z.^~+-]{1,40}$/u;
+const readText = (path) => { try { return readFileSync(path, "utf8"); } catch { return null; } };
+
+/** The exact version a lock file resolves for `name`, or `null` (npm JSON, pnpm importers block, yarn classic/berry block). */
+function lockedVersion(rootDir, manager, name) {
+  const n = escapeRegExp(name);
+  if (manager === "npm") {
+    const text = readText(join(rootDir, "package-lock.json")) ?? readText(join(rootDir, "npm-shrinkwrap.json"));
+    try { return JSON.parse(text)?.packages?.[`node_modules/${name}`]?.version ?? null; } catch { return null; }
+  }
+  const text = readText(join(rootDir, manager === "pnpm" ? "pnpm-lock.yaml" : "yarn.lock"));
+  if (text === null) return null;
+  const match = manager === "pnpm"
+    ? new RegExp(`^\\s+'?${n}'?:\\s*\\n\\s+specifier:[^\\n]*\\n\\s+version:\\s*'?([0-9][^\\s'()]*)`, "mu").exec(text)
+    : new RegExp(`^"?${n}@[^\\n]*:\\n\\s+version:?\\s*"?([0-9][^\\s"]*)`, "mu").exec(text);
+  return match?.[1] ?? null;
+}
+
+/**
+ * The command that installs the Playwright package the project itself pins, plus the browser download step; shown, never run.
+ * The package manager follows the lock file; the lock file's exact version wins over the manifest range; with no pin (or a
+ * version string that is not plain version text) the unpinned command is returned and `pinned` is false.
+ */
+export function playwrightInstallCommand(rootDir) {
+  const manager = existsSync(join(rootDir, "pnpm-lock.yaml")) ? "pnpm" : existsSync(join(rootDir, "yarn.lock")) ? "yarn" : "npm";
+  let manifest = null;
+  try { manifest = JSON.parse(readText(join(rootDir, "package.json"))); } catch { manifest = null; }
+  let name = "@playwright/test";
+  let dev = true;
+  let version = null;
+  for (const candidate of PLAYWRIGHT_PACKAGES) {
+    for (const section of ["devDependencies", "dependencies"]) {
+      const spec = manifest?.[section]?.[candidate];
+      if (version === null && typeof spec === "string") { name = candidate; dev = section === "devDependencies"; version = spec; }
+    }
+  }
+  if (version !== null) version = lockedVersion(rootDir, manager, name) ?? version;
+  if (version !== null && !SAFE_VERSION.test(version)) version = null;
+  if (version === null) { name = "@playwright/test"; dev = true; }
+  const target = version === null ? name : `${name}@${version}`;
+  const add = manager === "npm" ? `npm install${dev ? " --save-dev" : ""}` : manager === "pnpm" ? `pnpm add${dev ? " --save-dev" : ""}` : `yarn add${dev ? " --dev" : ""}`;
+  const download = manager === "npm" ? "npx playwright install chromium" : manager === "pnpm" ? "pnpm exec playwright install chromium" : "yarn playwright install chromium";
+  return { command: `${add} ${target} && ${download}`, pinned: version !== null };
+}
+
 const hostKeyOf = (parts) => createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 16);
 
 /** One plain sentence for a state that is not ready: the cause, and the existing design-time declaration route. */
-function noticeFor(state) {
-  return `Browser evidence is unavailable here (${CAUSE[state] ?? CAUSE.unknown}); declare a non-browser evidence class (static or offline-behaviour) `
+function noticeFor(state, install = null) {
+  const route = `Browser evidence is unavailable here (${CAUSE[state] ?? CAUSE.unknown}); declare a non-browser evidence class (static or offline-behaviour) `
     + "or a fallback in the design now, not at Verify, through the existing route: the browser-smoke entry of verifyImpact and the "
-    + "--required-evidence and --fallback-evidence classes of browser-evidence-preflight.mjs.";
+    + "--required-evidence and --fallback-evidence classes of browser-evidence-preflight.mjs";
+  if (install === null) return `${route}.`;
+  return `${route}, or install the browser runner with ${install.command} (${install.pinned ? "the version this project pins" : "this project pins no Playwright version"}; shown, never run).`;
 }
 
-function shaped({ state, code, observedAt, hostKey, cached }) {
-  return { schema: BROWSER_CAPABILITY_READBACK_SCHEMA, state, code, observedAt, hostKey, cached, ...(state === "ready" ? {} : { notice: noticeFor(state) }) };
+function shaped({ state, code, observedAt, hostKey, cached, install = null }) {
+  return {
+    schema: BROWSER_CAPABILITY_READBACK_SCHEMA, state, code, observedAt, hostKey, cached,
+    ...(state === "ready" ? {} : { notice: noticeFor(state, install) }),
+    ...(install === null ? {} : { installCommand: install.command }),
+  };
 }
 
 /** The cached record for `hostKey`, or `null` when absent or not trustworthy (replaced by the next observation). */
@@ -113,7 +165,7 @@ export function observeBrowserCapability({
     const playwright = resolvePlaywrightVersion(rootDir);
     const kernelClass = /microsoft/iu.test(String(release)) ? "wsl" : "native";
     hostKey = hostKeyOf([String(runner), String(platform), kernelClass, String(nodeVersion), playwright ?? "none"]);
-    if (playwright === null) return shaped({ state: "package-missing", code: "BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE", observedAt: now(), hostKey, cached: false });
+    if (playwright === null) return shaped({ state: "package-missing", code: "BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE", observedAt: now(), hostKey, cached: false, install: playwrightInstallCommand(resolve(rootDir)) });
     let common = null;
     try { common = resolveGitCommonDir(rootDir, dependencies); } catch { common = null; }
     if (typeof common !== "string" || common === "") return unknown("BCR-NO-PRIVATE-STORE");

@@ -96,8 +96,37 @@ test("static evidence does not launch the browser", () => {
   assert.equal(result.testExecuted, false);
 });
 
+test("a missing Playwright package names the exact install command of the pinned version, in the result and in the detail", () => {
+  const root = mkdtempSync(join(tmpdir(), "browser-pin-"));
+  try {
+    writeFileSync(join(root, "package.json"), JSON.stringify({ devDependencies: { "@playwright/test": "^1.50.0" } }));
+    writeFileSync(join(root, "pnpm-lock.yaml"), "importers:\n  .:\n    devDependencies:\n      '@playwright/test':\n        specifier: ^1.50.0\n        version: 1.50.1\n");
+    const result = preflightBrowserEvidence({ rootDir: root });
+    assert.equal(result.code, "BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE");
+    assert.equal(result.installCommand, "pnpm add --save-dev @playwright/test@1.50.1 && pnpm exec playwright install chromium");
+    assert.ok(result.detail.includes(result.installCommand));
+    assert.equal(result.installAttempted, false);
+    const degraded = preflightBrowserEvidence({ rootDir: root, fallbackEvidence: "static" });
+    assert.equal(degraded.status, "degraded");
+    assert.equal(degraded.installCommand, result.installCommand);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("an unpinned project gets the unpinned command and says it pins no version; other failures carry no install command", () => {
+  const root = mkdtempSync(join(tmpdir(), "browser-nopin-"));
+  try {
+    const result = preflightBrowserEvidence({ rootDir: root });
+    assert.equal(result.installCommand, "npm install --save-dev @playwright/test && npx playwright install chromium");
+    assert.match(result.detail, /pins no Playwright version/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+  const launch = fixture('throw new Error("browser process exited");');
+  try {
+    assert.equal("installCommand" in preflightBrowserEvidence({ rootDir: launch }), false);
+  } finally { rmSync(launch, { recursive: true, force: true }); }
+});
+
 // Each original sibling callback is registered individually; no envelope case.
-if (completionCases.length !== 7) throw new Error("Required completion declared case count drift");
+if (completionCases.length !== 9) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
