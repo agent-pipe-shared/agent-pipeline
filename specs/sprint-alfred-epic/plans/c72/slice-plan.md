@@ -22,6 +22,15 @@ Route: clone-slice (held patch per slice) into the integration clone `scratch/ag
 
 Registrations (verify-suites, kernel lists, capability inventory, case-completion rows) are reported as follow-ups and done by one reconcile slice after the wave.
 
+## Wave 1 status (2026-11-29)
+
+All eleven wave-1 slices returned and are applied in the integration clone (one commit each). W1-G and W1-H stopped at a budget checkpoint with the work complete and were landed through `goldfish-host-commit-recover`. Not yet run on the integrated state: the touched suites together. Items each slice reported as outside its scope:
+
+- reconcile: registrations of the new suites (cli-help, signed-proof-wait, proof-wait-stop-check, critic-briefing-commands-are-admitted pin), case-completion rows of every grown suite, `hooks/hook-governance-scope.test.mjs` runtime list (proof-wait-stop-check; RC03C008 red on the integrated state), the four `prepare-dispatch.test.mjs` pins of the old Critic output (spawn keys without model, full ids).
+- behaviour checks before export: W1-A default timeout 600000 → 120000 (what it governs); W1-E1 refuses a `--proof` value that is no proof reference (every printed wait command must still pass); W1-D 12-character ids (nothing may compare a briefing id with a full SHA); `close-path-e2e.test.mjs` in full; `human-guard-override.test.mjs` Q9 and the `po-human-approval` sign-readiness probes (red or flaky at the base with the default temp directory).
+- PO tile (gate, admission or authority changed or kept): W1-H kept the CGR-08 refusal of unquoted `^{commit}` reads; W1-H admitted several `^{tree}` operands in one read; W1-C inverted TF3B (e) (reuse behind evidence-only followers); W1-D restated the Antigravity parity pin to 12-character ids; C46 exit authority v1 → v2; B29 approve-plan materialization (companion check).
+- follow-up slices (no gate change): B8 rest (guard-human-override stderr, `assertPlanNotExpired`), B10 rest (push-init exit 0 awaiting-signature; printers that bypass the pair; Codex and Antigravity stop surfaces), B11 heal hint (`describeStateAuthorityRefusal`), B15 compact plan (`session-power-address-repair.mjs`), B2 status line (`pipeline-start-preflight-observe-core.mjs`), C8 printer wiring, C2 wording, C15 remedy trim (`evaluate.mjs` ~651), C16 line in the Codex/Antigravity transport, C30 push route for a non-push command (`human-guard-override-c34-3-core.mjs` ~475-524), C47, C48, C50, C51, C52 pins, the dismissal-list bound (`close-acceptance-record.mjs`).
+
 ## Wave 2 (design first)
 
 | Design | Findings | Constraint |

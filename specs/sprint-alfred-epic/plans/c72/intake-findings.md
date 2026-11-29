@@ -161,6 +161,48 @@ Headline figures from that analysis: about 3 h 05 min net against 15.8 min for a
 | C17, C18, C21, C23 | name the right flag or field in the refusal |
 | C1 | validate the verify command at submit-plan |
 
+## Triage of the WSL Codex run's own analysis (2026-11-29)
+
+Source: the run's self-analysis in its project repository (`docs/pipeline-analyse-greenfield_<project>.md`, read-only; not copied here). Runner Codex TUI, Pipeline 0.7.0+codex.20261129190023.7b6a4a6. Its points map onto this list as follows.
+
+| Analysis | Here | Status |
+|---|---|---|
+| P0 green slice to integrated candidate too fragile (first slice ended without a product commit; re-dispatch, host-commit recovery, single bound returns; the close needed an extra evidence commit and Verify again at HEAD) | B1, B16, B19, A3, C27; proposal "one resumable coordinator with exactly one readable next action, return + hooks + integration commit + evidence in one idempotent transition, runtime preflight of write/commit/resume rights before the dispatch" | known, extended (feeds design slice D-S1) |
+| P0 missing security coverage can look like a green scan | **C46** | new (narrowed by a scout) |
+| P1 retry loops: the first integration tested partial contracts that missed round-trip, concurrency and browser defects; a later delta start was blocked for a missing explicit diagnosis | C41, B19, C17 | known |
+| P1 status and approvals: push signature present, the client still asked the PO to type "signed" in chat | B10, D1 (Codex has no stop-check surface yet) | known, extended (Codex) |
+| P1 incomplete approval and evidence projections: audit-request points at local files, the close's telemetry input is empty, the proof-wait after the push still lists an older design presentation as open | B28, C33; **C47** | known + new |
+| P2 delivery bundle lands under the ignored `scratch/` | app content (PO: ignore the test app's content) | not taken |
+| planning: GUARD-DEVPLAN-SHELL (tool choice), DRR-SOURCES (missing review inputs), language mismatch at the gate | **C48** | new |
+| GUARD-EL01-STAGE0-EXCEEDED after the proof | B4 | known |
+| GUARD-PARSE-UNSUPPORTED on a composite `sed` read | C23, C15 | known |
+| GUARD-READ-COMMAND-UNSUPPORTED on a legitimate in-project search with file filters | **C49** | new |
+| GUARD-ORCHESTRATOR-BUSY-POLL, then re-preparations | C26 | known |
+| SAR-ARGS | B15 | known |
+| GUARD-DEVPLAN-SCRATCH-SCRIPT-PRODUCT-WRITE | C7 | known |
+| child runs repeatedly report ARCH-CONTINUITY-SOURCE-UNRESOLVED | **C50** | new |
+| read-only `git -C <neighbour repo> ls-files` refused as GUARD-CROSS-REPO-MUTATION | C30 | known, extended (cross-repo read text) |
+| two single-finding Critic rounds also reported a briefing violation | B27, C29, C30 | known |
+| a commit without the required trailer refused and retried | C4 (generate the trailer from the approved target path) | known, extended |
+| the usage ledger reports 0 s push/signature wait although the host shows the proof-wait | **C51** | new, minor |
+| `spawnSync git EPERM` in sandboxed CLI fixture tests | C8 | known |
+| no complete audit export from a fresh checkout of the pushed tree | B28 (verify the bundled export in a fresh checkout) | known, extended |
+
+Headline figures from that analysis: about 3 h 20 min in-turn (upper bound) against about 4 h 05 min calendar; about 556k output tokens (122k main, 434k children), about 184 M input of which 182 M cache reads; estimated 41 % product, 41 % content pipeline work, 18 % administration; five review rounds 17 → 6 → 1 → 1 → 0; one five-way parallel implementation wave (13:07 min wall for 48:17 min of child envelopes); guard probes 7 of 7 as expected.
+
+### New rows for section C (from the Codex analysis and the build)
+
+| ID | Finding | Fix direction |
+|---|---|---|
+| C45 | CVCT-AUTHORITY-STALE at a Goldfish dispatch leads to `rebind-approval`, which refuses DWP-REBIND-AUTHORITY-UNAVAILABLE ("repair the profile") without naming `po-gate-profile-repair` plan/apply (Elephant session 2026-11-29; the cause was PO-PROFILE-RECEIPT-STALE) | name the exact profile-repair command (plan, then the host-boundary apply) in both refusals |
+| C46 | security v2: a missing capability (no package sources, SCA/IaC not applicable) reads like a green scan. The capability catalogue and the `required-capability-missing` outcome already exist (`scripts/security-scan.mjs` ~182, ~194-295); the gap is that the exit authority is still v1 (~598-705; the v2 emission is exit-neutral) | making v2 the exit authority is a gate change: PO tile; meanwhile print passed / not applicable / required-capability-missing separately in the close and the acceptance |
+| C47 | the close's telemetry input is empty: `finish-feature.mjs` ~848 hashes `telemetry/costs.md` and never reads the usage ledger | fill the telemetry input from the usage ledger or say why it is absent |
+| C48 | PO-GATE-PRD-LANGUAGE-MISMATCH (`lib/po-gate-authority-read.mjs` ~589-596) against the configured language; planning also hit GUARD-DEVPLAN-SHELL and DRR-SOURCES | name the expected and the found language and their sources in the refusal; return the admitted planning tools and the required review source files at entry |
+| C49 | GUARD-READ-COMMAND-UNSUPPORTED refuses an in-project search with file filters and offers only a single-file read | admit a bounded in-project search with filename filters, or name the exact admitted form |
+| C50 | Codex child runs report ARCH-CONTINUITY-SOURCE-UNRESOLVED (`lib/architecture-decision-continuity.mjs` ~20-38) | name the failing condition in the refusal and pass the real architecture area and root to the native child |
+| C51 | the usage ledger recognises waits only from a `proof-wait.mjs` call plus its result (`lib/usage-ledger-core.mjs` ~185-241, 298-336, 363-399); a background wait closed by a completion notice is not counted | count those windows too |
+| C52 | the push guard alone admits `git -c alias.x='!git push …' x` and `git log --format=%H \| sh` (no push marker); the shell-grammar lane refuses them as unadmitted shapes, but no rule names them and no test pins the refusal across runners | pin the refusal through the in-process adapter for all three runners and in a role/phase where the grammar lane is not the first gate; close the hole if any path admits them (blocks the export) |
+
 ## Build principle (PO 2026-11-29)
 
 The PO rates the measured administration share (about 18 % of output tokens, onboarding included, small repository) as solid: optimize it sensibly, **without creating new drifts**. For C72 that means:
