@@ -1,0 +1,505 @@
+diff --git a/plugins/pipeline-core/hooks/guard-evaluate-equality-s4.test.mjs b/plugins/pipeline-core/hooks/guard-evaluate-equality-s4.test.mjs
+new file mode 100644
+index 000000000..527271b00
+--- /dev/null
++++ b/plugins/pipeline-core/hooks/guard-evaluate-equality-s4.test.mjs
+@@ -0,0 +1,237 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * guard-evaluate-equality-s4.test.mjs -- ADR-0127 D2, design slice S4 (extraction only).
++ *
++ * guard-git.mjs and guard-push.mjs expose `evaluatePreToolUse(input, ctx)`: the rule body returns `{ exitCode, stdout, stderr }` and never calls
++ * `process.exit`; the file's direct-invocation tail reads stdin, calls it and exits as before. This suite proves that the extraction changed nothing:
++ * for each guard and each case below the evaluator and a spawned `node <guard>` give the same exit code, the same stderr and the same files written.
++ *
++ * How the two runs are made comparable: a fixture is built once, copied, and the pristine copy is put back between the two runs, so both start from
++ * byte-identical state and run at the same path (a path appears in several refusals). A timestamp (ledger entries and the one-time override text carry
++ * one) is masked on both sides; nothing else is.
++ *
++ * Importing a legacy script runs it, so the first case of each guard checks the export from the source text before anything is imported: the
++ * assertion then names the missing behaviour instead of ending the test process from inside the import.
++ */
++import assert from "node:assert/strict";
++import { spawnSync } from "node:child_process";
++import { createHash } from "node:crypto";
++import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join, relative } from "node:path";
++import { test } from "node:test";
++import { fileURLToPath, pathToFileURL } from "node:url";
++import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
++
++const HOOKS = fileURLToPath(new URL(".", import.meta.url));
++const GUARD_FILE = { git: join(HOOKS, "guard-git.mjs"), push: join(HOOKS, "guard-push.mjs") };
++const TIMESTAMP = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/gu;
++const cleanup = [];
++
++function sh(dir, ...args) {
++  const run = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
++  if (run.status !== 0) throw new Error(`fixture git ${args.join(" ")} failed: ${run.stderr}`);
++}
++
++/** A temporary Git repository with one commit; `enroll` makes it a governed project the way the guards' own suites do. */
++function repo({ enroll, files = {} }) {
++  const dir = realpathSync(mkdtempSync(join(tmpdir(), "guard-eq-s4-")));
++  cleanup.push(dir, `${dir}.pristine`);
++  sh(dir, "init", "-q", "-b", "main");
++  sh(dir, "config", "user.email", "fixture@example.invalid");
++  sh(dir, "config", "user.name", "Fixture");
++  if (enroll) {
++    const controller = createGovernanceScopeController({ hostStateRoot: join(dir, ".git", "fixture-hoststate") });
++    const plan = controller.planDecision({ rootDir: dir, decision: "enroll", by: "disposable-guard-fixture" });
++    controller.applyDecision(plan, { activate: true, planSha256: plan.planSha256 });
++  }
++  for (const [name, text] of Object.entries({ "README.md": "fixture\n", ...files })) {
++    mkdirSync(join(dir, name, ".."), { recursive: true });
++    writeFileSync(join(dir, name), text);
++  }
++  sh(dir, "add", "README.md");
++  sh(dir, "commit", "-q", "-m", "init");
++  return dir;
++}
++
++/** Every file below `dir` as relative path -> sha256 of its text (timestamps masked); the index and the object store change on their own. */
++function snapshot(dir) {
++  const out = {};
++  const walk = (current) => {
++    for (const entry of readdirSync(current, { withFileTypes: true })) {
++      const full = join(current, entry.name);
++      const rel = relative(dir, full).split("\\").join("/");
++      if (rel === ".git/index" || rel === ".git/objects" || rel === ".git/index.lock") continue;
++      if (entry.isDirectory()) walk(full);
++      else if (entry.isFile()) out[rel] = createHash("sha256").update(readFileSync(full, "utf8").replace(TIMESTAMP, "<t>")).digest("hex");
++    }
++  };
++  walk(dir);
++  return out;
++}
++
++function envFor(dir, extra) {
++  const { PIPELINE_GUARD_OVERRIDE: _a, PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE: _b, ...base } = process.env;
++  return { ...base, CLAUDE_PROJECT_DIR: dir, ...extra };
++}
++
++function viaSpawn(guard, raw, dir, env) {
++  const run = spawnSync(process.execPath, [GUARD_FILE[guard]], { input: raw, encoding: "utf8", cwd: dir, env, timeout: 60000 });
++  return { exitCode: run.status, stdout: run.stdout ?? "", stderr: run.stderr ?? "" };
++}
++
++/** Run `fn` with this process standing in for the hook process: the same environment and the same working directory. */
++async function asHookProcess(dir, env, fn) {
++  const savedEnv = { ...process.env };
++  const savedCwd = process.cwd();
++  for (const key of Object.keys(process.env)) delete process.env[key];
++  Object.assign(process.env, env);
++  process.chdir(dir);
++  try { return await fn(); } finally {
++    process.chdir(savedCwd);
++    for (const key of Object.keys(process.env)) delete process.env[key];
++    Object.assign(process.env, savedEnv);
++  }
++}
++
++const EXPORT_DECLARATION = /^export\s+(?:async\s+)?function\s+evaluatePreToolUse\s*\(/mu;
++function assertExported(guard) {
++  assert.ok(EXPORT_DECLARATION.test(readFileSync(GUARD_FILE[guard], "utf8")), `guard-${guard}.mjs exports evaluatePreToolUse`);
++}
++
++async function viaEvaluate(guard, raw, dir, env) {
++  assertExported(guard);
++  const { evaluatePreToolUse } = await import(pathToFileURL(GUARD_FILE[guard]).href);
++  assert.equal(typeof evaluatePreToolUse, "function", `${guard}: evaluatePreToolUse is exported`);
++  let input = null;
++  try { input = JSON.parse(raw); } catch { input = null; }
++  const verdict = await asHookProcess(dir, env, () => evaluatePreToolUse(input, { raw, env, cwd: dir }));
++  return { exitCode: verdict.exitCode, stdout: verdict.stdout, stderr: verdict.stderr };
++}
++
++/** The same input, once as a process and once in-process, each from the same starting state. */
++async function bothWays(guard, dir, command, extraEnv = {}, tool = { command }) {
++  const raw = JSON.stringify({ tool_name: "Bash", tool_input: tool });
++  const env = envFor(dir, extraEnv);
++  cpSync(dir, `${dir}.pristine`, { recursive: true });
++  const spawned = viaSpawn(guard, raw, dir, env);
++  const spawnedFiles = snapshot(dir);
++  rmSync(dir, { recursive: true, force: true });
++  cpSync(`${dir}.pristine`, dir, { recursive: true });
++  const evaluated = await viaEvaluate(guard, raw, dir, env);
++  const evaluatedFiles = snapshot(dir);
++  const mask = (text) => text.replace(TIMESTAMP, "<t>");
++  assert.equal(evaluated.exitCode, spawned.exitCode, `${guard} exit code: ${command}`);
++  assert.equal(mask(evaluated.stderr), mask(spawned.stderr), `${guard} stderr: ${command}`);
++  assert.equal(evaluated.stdout, spawned.stdout, `${guard} stdout: ${command}`);
++  assert.deepEqual(evaluatedFiles, spawnedFiles, `${guard} files written: ${command}`);
++  return spawned;
++}
++
++test("guard-git and guard-push export evaluatePreToolUse (source check: importing a legacy script runs it)", () => {
++  for (const guard of ["git", "push"]) assertExported(guard);
++});
++
++const COMMIT = 'git commit -m "feat: add the fixture file"';
++const PUSH = "git push origin HEAD:refs/heads/feature-test";
++const FORCE_PUSH = "git push --force origin HEAD:refs/heads/feature-test";
++const GIT_CONFIG = { ".claude/guard-config.json": JSON.stringify({ commitTrailerPolicy: "off" }) };
++
++test("guard-git: evaluator equals spawn on a refused force-push (enrolled)", async () => {
++  const dir = repo({ enroll: true, files: GIT_CONFIG });
++  const result = await bothWays("git", dir, FORCE_PUSH);
++  assert.equal(result.exitCode, 2);
++  assert.match(result.stderr, /BLOCKED \(git-guard, plugin pipeline-core\)[^\n]*\nRule ID: GG-01/u);
++});
++
++test("guard-git: evaluator equals spawn on the unenrolled dangerous-union path", async () => {
++  const dir = repo({ enroll: false });
++  const result = await bothWays("git", dir, FORCE_PUSH);
++  assert.equal(result.exitCode, 2);
++  assert.match(result.stderr, /\[git-guard\] BLOCKED GG-01/u);
++});
++
++test("guard-git: evaluator equals spawn on an admitted commit", async () => {
++  const dir = repo({ enroll: true, files: GIT_CONFIG });
++  const result = await bothWays("git", dir, COMMIT);
++  assert.equal(result.exitCode, 0);
++});
++
++test("guard-git: evaluator equals spawn on an admitted push shape", async () => {
++  const dir = repo({ enroll: true, files: GIT_CONFIG });
++  const result = await bothWays("git", dir, PUSH);
++  assert.equal(result.exitCode, 0);
++});
++
++test("guard-git: evaluator equals spawn on an armed override (same ledger entry, same order of writes)", async () => {
++  const dir = repo({ enroll: true, files: GIT_CONFIG });
++  const result = await bothWays("git", dir, FORCE_PUSH, { PIPELINE_GUARD_OVERRIDE: "GG-01|tok-s4-equality|equality case" });
++  assert.equal(result.exitCode, 1);
++  assert.match(result.stderr, /OVERRIDE APPLIED/u);
++});
++
++test("guard-git: evaluator equals spawn on empty and malformed input (fail-open)", async () => {
++  const dir = repo({ enroll: true, files: GIT_CONFIG });
++  for (const raw of ["", "not json", JSON.stringify({ tool_input: {} })]) {
++    const env = envFor(dir, {});
++    const spawned = viaSpawn("git", raw, dir, env);
++    const evaluated = await viaEvaluate("git", raw, dir, env);
++    assert.deepEqual(evaluated, spawned, `input ${JSON.stringify(raw)}`);
++    assert.equal(spawned.exitCode, 0);
++  }
++});
++
++test("guard-push: evaluator equals spawn on a refused force-push (gated project)", async () => {
++  const dir = repo({ enroll: true, files: { ".claude/pipeline.yaml": "schema: pipeline.manifest.v0\ngates:\n  push:\n    mode: blocking\n    type: human\n    approval: required\n" } });
++  const result = await bothWays("push", dir, FORCE_PUSH);
++  assert.equal(result.exitCode, 2);
++  assert.match(result.stderr, /BLOCKED \(guard-push/u);
++});
++
++test("guard-push: evaluator equals spawn on an unenrolled repository without a manifest", async () => {
++  const dir = repo({ enroll: false });
++  const result = await bothWays("push", dir, PUSH);
++  assert.equal(result.exitCode, 0);
++});
++
++test("guard-push: evaluator equals spawn on an admitted commit (not a push)", async () => {
++  const dir = repo({ enroll: true });
++  const result = await bothWays("push", dir, COMMIT);
++  assert.equal(result.exitCode, 0);
++});
++
++test("guard-push: evaluator equals spawn on an admitted push shape (no manifest, nothing to gate)", async () => {
++  const dir = repo({ enroll: true });
++  const result = await bothWays("push", dir, PUSH);
++  assert.equal(result.exitCode, 0);
++});
++
++test("guard-push: evaluator equals spawn on a warning path (invalid manifest, exit 1)", async () => {
++  const dir = repo({ enroll: true, files: { ".claude/pipeline.yaml": "gates: [unterminated\n" } });
++  const result = await bothWays("push", dir, PUSH);
++  assert.equal(result.exitCode, 1);
++});
++
++test("guard-push: evaluator equals spawn on empty and malformed input (fail-open)", async () => {
++  const dir = repo({ enroll: true });
++  for (const raw of ["", "not json", JSON.stringify({ tool_input: {} })]) {
++    const env = envFor(dir, {});
++    const spawned = viaSpawn("push", raw, dir, env);
++    const evaluated = await viaEvaluate("push", raw, dir, env);
++    assert.deepEqual(evaluated, spawned, `input ${JSON.stringify(raw)}`);
++    assert.equal(spawned.exitCode, 0);
++  }
++});
++
++test("the evaluators keep no state between calls (a second call on the same guard repeats the verdict)", async () => {
++  const dir = repo({ enroll: true, files: GIT_CONFIG });
++  const raw = JSON.stringify({ tool_name: "Bash", tool_input: { command: FORCE_PUSH } });
++  const env = envFor(dir, {});
++  const first = await viaEvaluate("git", raw, dir, env);
++  const second = await viaEvaluate("git", raw, dir, env);
++  assert.deepEqual(second, first);
++  const other = await viaEvaluate("git", JSON.stringify({ tool_name: "Bash", tool_input: { command: COMMIT } }), dir, env);
++  assert.equal(other.exitCode, 0, "an earlier refusal does not leak into the next call");
++});
++
++test.after(() => { for (const path of cleanup) rmSync(path, { recursive: true, force: true }); });
+diff --git a/plugins/pipeline-core/hooks/guard-git.mjs b/plugins/pipeline-core/hooks/guard-git.mjs
+index 130b7dec9..9ccbf0a3d 100644
+--- a/plugins/pipeline-core/hooks/guard-git.mjs
++++ b/plugins/pipeline-core/hooks/guard-git.mjs
+@@ -7,6 +7,8 @@ import { createHash } from "node:crypto";
+ import { spawnSync } from "node:child_process";
+ import { isAbsolute, join, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
++import { isDirectInvocation } from "../lib/entrypoint.mjs";
++import { err, exit, runGuardBody } from "../lib/guard-run.mjs";
+ import { commitMessageFindings, commitTypeFindings, markerPolicyMode, parseIntegrationTrailerBlock, finishedCommitMessageFindings, ONE_COMMAND_TRAILER_FORM } from "../lib/commit-message-policy.mjs";
+ import { stripQuotedSegments, normalizeGlobalGitOptions, tokenizeArgv } from "../lib/git-cmd.mjs";
+ import { commitCommandPaths, runningGoldfishCommitNotice } from "../lib/running-goldfish-scope.mjs";
+@@ -19,10 +21,28 @@ import { appendGuardOverrideLedgerEntry, guardOverrideLedger, readGuardOverrideL
+ import { UNION_BLOCKERS, RAW_BLOCKERS, PRENORM_BLOCKERS, dangerousGitFindings } from "./git-dangerous-policy.mjs";
+ import { recursiveDeleteFinding } from "./recursive-delete-policy.mjs";
+ import { msysToWindows, relativeUnderRoot } from "../lib/path-spelling.mjs";
+-import { EXTRA_BLOCKERS, KNOWN_RULE_IDS, OVERRIDE_ARMING_TTL_DEFAULT_SECONDS, SIGNED_ROUTE_HINT, admitSignedPush, admitsRetry, emit, exactKeys, ledgers, matched, normalizePathspecLexically, notices, observedCandidateCommit, overrideTarget, parseInlineArming, phoenixAuthorityArming, readPhoenixOverrideReference, sha256, splitOverrideValue, warnings } from "./guard-git-support.mjs";
++import { EXTRA_BLOCKERS, KNOWN_RULE_IDS, OVERRIDE_ARMING_TTL_DEFAULT_SECONDS, SIGNED_ROUTE_HINT, admitSignedPush, admitsRetry, exactKeys, ledgers, matched, normalizePathspecLexically, notices, observedCandidateCommit, overrideTarget, parseInlineArming, phoenixAuthorityArming, readPhoenixOverrideReference, sha256, splitOverrideValue, warnings } from "./guard-git-support.mjs";
+ 
+ const GOVERNANCE_AUTHORITY_CLI = fileURLToPath(new URL("../scripts/governance-authority.mjs", import.meta.url));
+ 
++// ADR-0127 D2 (design slice S4): the rule body below is `evaluatePreToolUse(input, ctx)`. It never calls `process.exit` and never touches the process
++// streams: `exit`/`err` (lib/guard-run.mjs) end it and write its stderr, `runGuardBody` turns that into `{ exitCode, stdout, stderr }`. The direct
++// entry at the end of this file reads stdin, calls it and exits exactly as before. An exit never travels through a `try` whose `catch` would swallow
++// it: the one `emit` that used to sit inside a fail-open `try` (GG-22) records its refusal there and emits it after the block.
++// The support module's call state (warnings, notices, matched, extra blockers, ledger handles) is module-level there, so each call clears it first.
++function emit(code, lines) {
++  err(lines.filter(Boolean).join("\n") + "\n");
++  exit(code);
++}
++
++export async function evaluatePreToolUse(input, ctx) {
++return runGuardBody(async () => {
++warnings.length = 0;
++notices.length = 0;
++matched.length = 0;
++EXTRA_BLOCKERS.length = 0;
++ledgers.clear();
++
+ // ---- read tool input (fail-open) --------------------------------------------------
+ let cmd = "";
+ 
+@@ -31,15 +51,14 @@ let cmd = "";
+ let toolCwd = null;
+ 
+ try {
+-  const input = JSON.parse(readFileSync(0, "utf8"));
+   cmd = String(input?.tool_input?.command ?? input?.tool_input?.CommandLine ?? "");
+   if (typeof input?.tool_input?.cwd === "string" && isAbsolute(input.tool_input.cwd)) toolCwd = input.tool_input.cwd;
+   // A governed child's tool_input is projected onto the parent repository for policy; the adapter carries its real directory beside it.
+   if (typeof input?.native_child_cwd === "string" && isAbsolute(input.native_child_cwd)) toolCwd = input.native_child_cwd;
+ } catch {
+-  process.exit(0); // fail-open: guard is a safety net, not a prison
++  exit(0); // fail-open: guard is a safety net, not a prison
+ }
+-if (!cmd) process.exit(0);
++if (!cmd) exit(0);
+ 
+ // ---- normalize: strip quoted segments, then lowercase ------------------------------
+ // Commit messages and prose live in quotes; destructive flags never do.
+@@ -64,10 +83,10 @@ if (!governanceScope.requiresEnforcement) {
+   // No project conventions, keys, override consumption or audit writes occur.
+   const dangerous = dangerousGitFindings(cmd);
+   if (dangerous.length) {
+-    process.stderr.write(dangerous.map(rule => '[git-guard] BLOCKED ' + rule.id + ': ' + rule.why).join('\n') + '\n');
+-    process.exit(2);
++    err(dangerous.map(rule => '[git-guard] BLOCKED ' + rule.id + ': ' + rule.why).join('\n') + '\n');
++    exit(2);
+   }
+-  process.exit(0);
++  exit(0);
+ }
+ 
+ const authority = resolveProjectAuthorityPaths({ rootDir: projectDir });
+@@ -527,7 +546,7 @@ if (true) {
+ 
+ // ---- GIT-01: the commit subject must start with an admitted Conventional Commit type -------
+ //
+-// Independent from GIT-03 above: `emit()` calls `process.exit()`, so this only runs at all
++// Independent from GIT-03 above: `emit()` ends the evaluator (it exits), so this only runs at all
+ // when the GIT-03 block above did not already exit. `inspection.message === null` correctly
+ // skips the check for an editor commit (CMP7's "not looked at, never clean" case) and for a
+ // non-`git commit` command -- no new special-casing needed.
+@@ -565,6 +584,8 @@ if (inspection.message !== null) {
+ // already requires -m/-F for every agent-issued commit, so this is not a practical gap for the
+ // agents this guard governs.
+ if (inspection.message !== null) {
++  // The refusal is recorded inside the fail-open `try` and emitted after it (an exit must not pass through that `catch`).
++  let gg22Refusal = null;
+   try {
+     const root = resolve(projectDir);
+     const run = (args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 5000 });
+@@ -744,14 +765,14 @@ if (inspection.message !== null) {
+           // fresh, unreconcilable debt -- confirmed live 2026-08-29. This mirrors the comment above:
+           // "batched multi-item closures across several commits before one shared reconciliation
+           // commit are an established, legitimate pattern."
+-          emit(2, [
++          gg22Refusal = [
+             `BLOCKED (git-guard GG-22, plugin pipeline-core): an earlier commit changed ` +
+               `${debtPaths.join(", ")}'s status without a matching ledger reconciliation since ` +
+               `${lastReconcile || "repository start"}.`,
+             "Commit any pending backlog/items/ status edits first (batching several closures into one commit is fine),",
+             "then run: node plugins/pipeline-core/scripts/reconcile-backlog-ledger.mjs --activate",
+             "then commit the resulting backlog/STATUS.md / backlog/index.json / backlog/transitions.ndjson changes last.",
+-          ]);
++          ];
+         }
+       }
+     }
+@@ -760,6 +781,7 @@ if (inspection.message !== null) {
+     // any spawnSync error, timeout, or unexpected git output must never itself become a source
+     // of an unrecoverable stuck repository.
+   }
++  if (gg22Refusal !== null) emit(2, gg22Refusal);
+ }
+ 
+ // ---- C28 RGC: a commit while a Goldfish runs (AC-108, PO decision 2026-11-10) -----------------------
+@@ -895,5 +917,19 @@ if (matched.length > 0) {
+         `Fail-open: command NOT blocked, union rules stayed active — but project denies may be missing. Fix the guard-config.`,
+     ]);
+   }
+-  process.exit(0);
++  exit(0);
++}
++}, input, ctx);
++}
++
++// ---- direct entry: the host starts this file as its own process -------------------------------------
++if (isDirectInvocation(import.meta.url)) {
++  let raw = "";
++  try { raw = readFileSync(0, "utf8"); } catch { /* unreadable stdin: the evaluator sees no input and allows (fail-open, as before) */ }
++  let input = null;
++  try { input = JSON.parse(raw); } catch { input = null; }
++  const verdict = await evaluatePreToolUse(input, { raw, env: process.env, cwd: process.cwd() });
++  if (verdict.stdout) process.stdout.write(verdict.stdout);
++  if (verdict.stderr) process.stderr.write(verdict.stderr);
++  process.exit(verdict.exitCode);
+ }
+diff --git a/plugins/pipeline-core/hooks/guard-push.mjs b/plugins/pipeline-core/hooks/guard-push.mjs
+index ec7c3bb55..fe8a65d4b 100644
+--- a/plugins/pipeline-core/hooks/guard-push.mjs
++++ b/plugins/pipeline-core/hooks/guard-push.mjs
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ 
+ import { readFileSync } from "node:fs";
++import { err, exit, runGuardBody } from "../lib/guard-run.mjs";
+ import { isAbsolute, join, resolve } from "node:path";
+ import { spawnSync } from "node:child_process";
+ import { loadManifest, gateConfig } from "../lib/manifest.mjs";
+@@ -21,12 +22,18 @@ import { attestationFailureDiagnostic, attestedMainPublication, checkAnonymousPu
+ import { buildScratchOrphanAdvisory, checkReleaseTagAncestry, collectTriggerPatterns, commandCarriesNamedMarker, portableCleanupBaselineFailure, resolveEvidenceProject, resolvePushedTagRef, resolvedPushSourceRef, runDeployBranch, sameRealDirectory } from "./guard-push-part-2.mjs";
+ import { evaluateProtectedPushGate } from "./guard-push-part-3.mjs";
+ 
+-// Repository admission precedes hook input hardening and all governed effects.
++// Repository admission precedes hook input hardening and all governed effects. A direct entry only: the dispatcher stands a guard down itself.
+ if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
+ 
++// ADR-0127 D2 (design slice S4): the rule body below is `evaluatePreToolUse(input, ctx)`. It never calls `process.exit` and never touches the process
++// streams: `exit`/`err` (lib/guard-run.mjs) end it and write its stderr, `runGuardBody` turns that into `{ exitCode, stdout, stderr }`. The direct
++// entry at the end of this file reads stdin, calls it and exits exactly as before. The per-call state (`releaseTagAncestryNotice`, `emit`,
++// `allowExit`) lives inside the function. Every `emitFn` call of the part files sits outside a `try` whose `catch` would swallow an exit.
++export async function evaluatePreToolUse(input, ctx) {
++return runGuardBody(async () => {
+ // NVA-B-TAGNOTICE3: deferred release-tag-ancestry skip notice, set by
+ // `checkReleaseTagAncestry()` further below when refs/remotes/origin/main is absent
+-// locally. Declared here (module scope, next to `emit`) rather than local to that
++// locally. Declared here (call scope, next to `emit`) rather than local to that
+ // function so both `emit` and `allowExit` can read it regardless of call order --
+ // `checkReleaseTagAncestry` always runs, and therefore always has a chance to set it,
+ // before any exit point that reads it. Mirrors `scratchAdvisory`'s own shape (build once,
+@@ -40,8 +47,8 @@ function emit(code, lines) {
+   // the caller's own outcome, it only prepends one more line ahead of it in the same
+   // single stderr write.
+   const allLines = releaseTagAncestryNotice ? [releaseTagAncestryNotice, ...lines] : lines;
+-  process.stderr.write(allLines.filter(Boolean).join("\n") + "\n");
+-  process.exit(code);
++  err(allLines.filter(Boolean).join("\n") + "\n");
++  exit(code);
+ }
+ 
+ /**
+@@ -59,7 +66,7 @@ function emit(code, lines) {
+  */
+ function allowExit() {
+   if (releaseTagAncestryNotice) emit(1, []);
+-  else process.exit(0);
++  else exit(0);
+ }
+ 
+ // ---- read tool input (fail-open) --------------------------------------------------
+@@ -77,16 +84,15 @@ let rawCommand = "";
+ let declaredCwd = null;
+ 
+ try {
+-  const input = JSON.parse(readFileSync(0, "utf8"));
+   rawCommand = String(input?.tool_input?.command ?? "");
+   const cwdCandidate = typeof input?.tool_input?.cwd === "string" && input.tool_input.cwd.trim() !== ""
+     ? input.tool_input.cwd
+     : (typeof input?.cwd === "string" && input.cwd.trim() !== "" ? input.cwd : null);
+   declaredCwd = cwdCandidate;
+ } catch {
+-  process.exit(0); // fail-open: guard is a safety net, not a prison
++  exit(0); // fail-open: guard is a safety net, not a prison
+ }
+-if (!rawCommand) process.exit(0);
++if (!rawCommand) exit(0);
+ 
+ /**
+  * Resolve the directory THIS push command actually executes in. Prefers a host-
+@@ -103,7 +109,7 @@ function resolveShellCwd() {
+ 
+ const cmd = commandAfterDocumentedOverridePrefix(rawCommand);
+ 
+-if (!cmd) process.exit(0);
++if (!cmd) exit(0);
+ 
+ // ---- push detection (single shared source of truth, lib/git-cmd.mjs) ---------------
+ // The three-branch decision (heredoc-aware whole-string regex + env-skipping
+@@ -124,11 +130,11 @@ if (ghDelivery.kind === "refused") emit(2, [
+ 
+ const isPush = commandIsGitPush(cmd);
+ 
+-if (!isPush) process.exit(0); // fast path: not a push at all
++if (!isPush) exit(0); // fast path: not a push at all
+ 
+-if (provenNonPushMarkerCandidate(cmd)) process.exit(0); // marker-only candidate proven to be a plain non-push read or commit
++if (provenNonPushMarkerCandidate(cmd)) exit(0); // marker-only candidate proven to be a plain non-push read or commit
+ 
+-if (provenReadOnlySearch(cmd, process.env.CLAUDE_PROJECT_DIR || process.cwd())) process.exit(0); // C23: a read-only rg/grep search that only names git inside its pattern
++if (provenReadOnlySearch(cmd, process.env.CLAUDE_PROJECT_DIR || process.cwd())) exit(0); // C23: a read-only rg/grep search that only names git inside its pattern
+ 
+ /**
+  * `detectionTokens` below is a SEPARATE concern from push detection above:
+@@ -822,7 +828,7 @@ if (allFailures.length === 0) {
+     ? `[guard-push] WARN (report-only): scratch custody has ${custodyFindings.length} typed finding(s) for pushed source ${sourceCommit}.\n${JSON.stringify({ ...custodyReport, warnings: custodyFindings })}\nThis report does not change Push-Gate policy or refuse the push.`
+     : null;
+   if (scratchAdvisory) emit(1, [scratchAdvisory, custodyAdvisory]);
+-  if (custodyAdvisory) process.stderr.write(custodyAdvisory + "\n");
++  if (custodyAdvisory) err(custodyAdvisory + "\n");
+   allowExit(); // all-green -- allow (NVA-B-TAGNOTICE3: routes any pending ancestry notice through WARN=1 instead of discarding it at exit 0)
+ }
+ 
+@@ -847,3 +853,17 @@ const message = [
+ if (pushBlocking || securityBlocking) emit(2, message); // some bucket demands blocking
+ 
+ emit(1, message); // every failing bucket here is configured "warn" -- non-blocking
++}, input, ctx);
++}
++
++// ---- direct entry: the host starts this file as its own process -------------------------------------
++if (isGovernanceHookEntry(import.meta.url)) {
++  let raw = "";
++  try { raw = readFileSync(0, "utf8"); } catch { /* unreadable stdin: the evaluator sees no input and allows (fail-open, as before) */ }
++  let input = null;
++  try { input = JSON.parse(raw); } catch { input = null; }
++  const verdict = await evaluatePreToolUse(input, { raw, env: process.env, cwd: process.cwd() });
++  if (verdict.stdout) process.stdout.write(verdict.stdout);
++  if (verdict.stderr) process.stderr.write(verdict.stderr);
++  process.exit(verdict.exitCode);
++}
