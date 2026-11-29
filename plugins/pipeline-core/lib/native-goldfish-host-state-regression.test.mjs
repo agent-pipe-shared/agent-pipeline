@@ -8,6 +8,7 @@ import { registerTestCaseCompletion } from "./test-case-completion.mjs";
 import { bindNativeCodexStart, itemDeliveryUnobservedLine, prepareNativeGoldfishHostState,
   readNativeCodexPending, readNativeGoldfishPending } from "./native-goldfish-host-state.mjs";
 import { NATIVE_GOLDFISH_HOST_DIRECTIVE } from "./native-goldfish-host-return.mjs";
+import { codexStartMismatchNotice } from "../hooks/native-goldfish-host.mjs";
 
 function fixture(run) {
   const root = mkdtempSync(join(tmpdir(), "native-goldfish-host-state-"));
@@ -64,12 +65,24 @@ const cases = [
     const wrong = bindNativeCodexStart({ commonDir, input: { hook_event_name: "SubagentStart",
       session_id: "session-worker", agent_id: "child-wrong", agent_type: "goldfish-implementor", model: binding.model } });
     assert.equal(wrong.code, "NGHS-CODEX-START-UNBOUND");
-    assert.equal(bindNativeCodexStart({ commonDir, input: { hook_event_name: "SubagentStart",
-      session_id: "other-session", agent_id: "child-wrong-session", agent_type: "worker", model: binding.model } }).code,
-      "NGHS-CODEX-START-UNBOUND");
-    assert.equal(bindNativeCodexStart({ commonDir, input: { hook_event_name: "SubagentStart",
-      session_id: "session-worker", agent_id: "child-wrong-model", agent_type: "worker", model: "other-model" } }).code,
-      "NGHS-CODEX-START-UNBOUND");
+    // C71c: an unbound start names, per waiting dispatch, the field that kept it from binding (never the session id itself).
+    assert.deepEqual(wrong.nearMisses, [{ dispatchId: "TASK-CODEX-WORKER-1", mismatches: ["agent type: prepared worker, the start reported goldfish-implementor"] }]);
+    const otherSession = bindNativeCodexStart({ commonDir, input: { hook_event_name: "SubagentStart",
+      session_id: "other-session", agent_id: "child-wrong-session", agent_type: "worker", model: binding.model } });
+    assert.equal(otherSession.code, "NGHS-CODEX-START-UNBOUND");
+    assert.match(otherSession.nearMisses[0].mismatches[0], /^session: /u);
+    assert.doesNotMatch(JSON.stringify(otherSession.nearMisses), /session-worker|other-session/u, "no session id is shown");
+    const otherModel = bindNativeCodexStart({ commonDir, input: { hook_event_name: "SubagentStart",
+      session_id: "session-worker", agent_id: "child-wrong-model", agent_type: "worker", model: "other-model" } });
+    assert.equal(otherModel.code, "NGHS-CODEX-START-UNBOUND");
+    assert.deepEqual(otherModel.nearMisses[0].mismatches, ["model: prepared gpt-6-luna, the start reported other-model"]);
+    const late = bindNativeCodexStart({ commonDir, nowEpochMs: Date.now() + 24 * 60 * 60 * 1000, input: { hook_event_name: "SubagentStart",
+      session_id: "session-worker", agent_id: "child-late", agent_type: "worker", model: binding.model } });
+    assert.match(late.nearMisses[0].mismatches[0], /^time window: the start came \d+ s after the prepare, the window is \d+ s$/u);
+    const notice = codexStartMismatchNotice(otherModel.nearMisses);
+    assert.match(notice, /a Goldfish dispatch was prepared, but this worker's start did not match it/u);
+    assert.match(notice, /dispatch TASK-CODEX-WORKER-1: model: prepared gpt-6-luna, the start reported other-model/u);
+    assert.equal(codexStartMismatchNotice(undefined), null, "no waiting dispatch keeps the G20-63 unprepared notice");
     assert.equal(bindNativeCodexStart({ commonDir, input: { hook_event_name: "SubagentStop",
       session_id: "session-worker", agent_id: "child-malformed", agent_type: "worker", model: binding.model } }).code,
       "NGHS-CODEX-START-INPUT");

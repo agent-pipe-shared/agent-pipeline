@@ -364,22 +364,33 @@ export function bindNativeCodexStart({ commonDir, input, nowEpochMs = Date.now()
   const expectedModel = typeof input.model === "string" ? input.model : "";
   const claimedPendingFiles = claimedCodexPendingFiles(commonDir, dir, input.session_id);
   const candidates = [];
+  // C71c (Codex WSL greenfield): a prepared dispatch that did not bind said nothing about WHICH field differed, so the field run could not tell a missing
+  // hook from a mismatch. Each unclaimed waiting dispatch now names the fields that kept it from binding (never a session id; agent type and model only
+  // when they are short identifiers); the binding rule itself is unchanged.
+  const nearMisses = [];
+  const shown = (value) => (typeof value === "string" && ID.test(value) && value.length <= 64 ? value : typeof value === "string" ? "<unprintable>" : "<absent>");
   for (const filename of readdirSync(dir)) {
     if (!filename.startsWith("pending-codex-") || !filename.endsWith(".json")) continue;
     if (claimedPendingFiles.has(filename)) continue;
     try {
       const { value } = readPrivate(commonDir, filename);
-      if (nativeStateSchema(value.schema) && value.runner === "codex"
-        && value.sessionId === input.session_id
-        && (value.binding.adapterVersion === 2 ? value.binding.nativeAgentType === observedAgentType : value.binding.agentType === expectedRole)
-        && value.binding.model === expectedModel && value.agentId === null
-        && Number.isSafeInteger(value.createdAtMs) && nowEpochMs >= value.createdAtMs
-        && nowEpochMs - value.createdAtMs <= codexBindWindowMs(value.toolUseId)) {
-        candidates.push({ filename, value });
-      }
+      if (!nativeStateSchema(value.schema) || value.runner !== "codex" || value.agentId !== null) continue;
+      const expectedType = value.binding?.adapterVersion === 2 ? value.binding.nativeAgentType : value.binding?.agentType;
+      const observedType = value.binding?.adapterVersion === 2 ? observedAgentType : expectedRole;
+      const ageMs = Number.isSafeInteger(value.createdAtMs) ? nowEpochMs - value.createdAtMs : null;
+      const windowMs = codexBindWindowMs(value.toolUseId);
+      const mismatches = [
+        ...(value.sessionId === input.session_id ? [] : ["session: the worker started under another parent session than the one that prepared the dispatch"]),
+        ...(expectedType === observedType ? [] : [`agent type: prepared ${shown(expectedType)}, the start reported ${shown(observedType)}`]),
+        ...(value.binding?.model === expectedModel ? [] : [`model: prepared ${shown(value.binding?.model)}, the start reported ${shown(expectedModel)}`]),
+        ...(ageMs !== null && ageMs >= 0 && ageMs <= windowMs ? [] : [`time window: the start came ${ageMs === null ? "at an unknown time" : `${Math.round(ageMs / 1000)} s`} after the prepare, the window is ${Math.round(windowMs / 1000)} s`]),
+      ];
+      if (mismatches.length === 0) candidates.push({ filename, value });
+      else if (nearMisses.length < 3) nearMisses.push({ dispatchId: shown(value.binding?.dispatchId), mismatches });
     } catch { /* corrupt private evidence is never a match */ }
   }
-  if (candidates.length !== 1) return fail(candidates.length === 0 ? "NGHS-CODEX-START-UNBOUND" : "NGHS-CODEX-START-AMBIGUOUS");
+  if (candidates.length === 0) return { ...fail("NGHS-CODEX-START-UNBOUND"), ...(nearMisses.length > 0 ? { nearMisses } : {}) };
+  if (candidates.length !== 1) return fail("NGHS-CODEX-START-AMBIGUOUS");
   const pending = candidates[0];
   const association = { schema: "pipeline.native-goldfish-host-agent-binding.v1", runner: "codex",
     sessionId: input.session_id, agentId: input.agent_id,

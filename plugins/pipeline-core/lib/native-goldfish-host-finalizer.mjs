@@ -624,7 +624,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
   if (runner === "codex" && input.hook_event_name === "SubagentStart") {
     const bound = bindNativeCodexStart({ commonDir, input });
     return bound.ok ? { status: "agent-bound", code: bound.code, commit: null, record: null }
-      : fail(bound.code, "not-finalized");
+      : { ...fail(bound.code, "not-finalized"), ...(Array.isArray(bound.nearMisses) ? { nearMisses: bound.nearMisses } : {}) }; // C71c: which field kept a prepared dispatch from binding
   }
 
   let pending;

@@ -130,6 +130,21 @@ export function codexUnpreparedStartNotice({ root, input } = {}) {
   } catch { return null; }
 }
 
+/**
+ * C71c (Codex WSL greenfield): the SubagentStart notice when a prepared dispatch WAITED but did not bind, naming per waiting dispatch the fields that differed
+ * (from bindNativeCodexStart's nearMisses), or null when there is none. Never throws.
+ */
+export function codexStartMismatchNotice(nearMisses) {
+  try {
+    if (!Array.isArray(nearMisses) || nearMisses.length === 0) return null;
+    const rows = nearMisses.slice(0, 3).map((miss) => `dispatch ${miss.dispatchId}: ${(miss.mismatches ?? []).slice(0, 4).join("; ")}`);
+    return "Pipeline notice (NGHS-CODEX-START-UNBOUND): a Goldfish dispatch was prepared, but this worker's start did not match it, so its work will not be host-committed. "
+      + `What differed: ${rows.join(" | ")}. `
+      + "The Elephant prepares the dispatch again and calls spawn_agent with exactly the arguments the prepare command prints, in the same session, right after it. "
+      + "If you are such a Goldfish, finish the briefed work, leave your changes uncommitted and return the JSON contract.";
+  } catch { return null; }
+}
+
 /** AC-164: one short human sentence derived from a bounded failure detail, or "" when there is none. */
 function describeFailureDetail(detail) {
   const parts = failureDetailParts(detail);
@@ -380,7 +395,10 @@ if (isDirectInvocation(import.meta.url)) {
   catch { result = { status: "recovery-required", code: "NGHF-HOOK-EXCEPTION", commit: result?.commit ?? null }; }
   // G20-63: a Codex SubagentStart that bound nothing says so to the starting child (additionalContext), not only on the hook's stderr.
   if (runner === "codex" && input.hook_event_name === "SubagentStart" && result?.code === "NGHS-CODEX-START-UNBOUND") {
-    const notice = codexUnpreparedStartNotice({ root: process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd(), input });
+    // C71c: a prepared dispatch that did not bind is named with the field that differed, on stderr and to the child, instead of "no prepared dispatch".
+    const mismatch = codexStartMismatchNotice(result?.nearMisses);
+    if (mismatch) process.stderr.write(`${mismatch}\n`);
+    const notice = mismatch ?? codexUnpreparedStartNotice({ root: process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd(), input });
     if (notice) process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: notice } })}\n`);
   }
   // Slice C: a PostToolUse call is the one channel the Elephant reads, so a failed background stop is shown there.
