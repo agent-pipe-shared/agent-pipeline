@@ -1,0 +1,37 @@
+{
+  "id": "C71-E-BOUNDARY-CHECK-UNVERIFIED-ON-A-SHARED-GLOBAL",
+  "wave": "c71",
+  "slug": "e-boundary-check-unverified-on-a-shared-global",
+  "title": "C71 E (W12): the architecture boundary check reports unverified, not pass, when a module writes a shared browser global",
+  "goal": "Finding W12 of the Claude Code Windows greenfield report (triage specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md row W12). The boundary check passed while the app's modules coupled through a browser global (`window.<name> = ...`, read by another module). The coverage text discloses the gap, but scripts/architecture-boundary-check.mjs:56 still returns pass.\n\nWhen a module file assigns to a property of a shared global object (`window`, `globalThis`, `self`, `document` expando) and another module reads that property, the check result becomes `unverified`. The result names both files and the property; a property only one module touches stays as today. Detection is static and bounded: plain assignment and member reads of those four roots, no data-flow analysis. Keep the existing pass/fail semantics for import edges unchanged.\n\nRED first: a fixture with two modules that couple through `window.familyStore`.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-e",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: one bounded static detection rule in one script",
+  "write": [
+    "plugins/pipeline-core/scripts/architecture-boundary-check.mjs",
+    "plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries the applied and stamped candidate 70.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "scripts/architecture-boundary-check.mjs has 953 lines; every production file stays at or below 1000 lines. If the rule does not fit, stop (see stops).",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-e plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs"
+  ],
+  "forbidden": [
+    "Never turn the shared-global case into a fail; it is unverified."
+  ],
+  "stops": [
+    "The rule does not fit under 1000 lines: deliver the fixture as a todo case and name the helper module that the rule needs (a new file outside `write`)."
+  ],
+  "budgetRationale": "one static rule with one fixture",
+  "estimatedToolCalls": 60
+}

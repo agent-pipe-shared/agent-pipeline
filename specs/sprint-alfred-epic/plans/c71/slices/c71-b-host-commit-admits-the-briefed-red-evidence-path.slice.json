@@ -1,0 +1,39 @@
+{
+  "id": "C71-B-HOST-COMMIT-ADMITS-THE-BRIEFED-RED-EVIDENCE-PATH",
+  "wave": "c71",
+  "slug": "b-host-commit-admits-the-briefed-red-evidence-path",
+  "title": "C71 B (W6): a Goldfish return that writes its RED evidence where the briefing named it is host-committed, not refused with AGY-HOST-COMMIT-PATH-MISMATCH",
+  "goal": "Finding W6 of the Claude Code Windows greenfield report (triage specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md row W6): 13 of 26 Goldfish returns were refused with `AGY-HOST-COMMIT-PATH-MISMATCH`, and the RED evidence was committed afterwards as stage-0 commits. Probable cause: lib/agy-host-commit-admission.mjs:53-58 derives the allowed RED evidence paths `evidence/<id>-red-evidence.txt` and `specs/<feature>/evidence/...` only when the criterion source lies there, and any other RED path refuses the whole return (:255-258).\n\nStep 1, confirm with a fixture: a package whose briefing names a RED evidence path that the derivation does not produce. Use the shape of a greenfield project, with the spec under specs/<feature>/ and the evidence directory the briefing names. Step 2: the RED evidence path the briefing (package) names becomes part of the package write scope. The host commit then commits it together with the Goldfish commit. A RED path the package does not name still refuses, and the refusal names the expected path. The admission must stay a closed check: no wildcard, no path outside the project, no protected path.\n\nRED first.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-b",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: host commit admission is a write-scope guard",
+  "write": [
+    "plugins/pipeline-core/lib/agy-host-commit-admission.mjs",
+    "plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries the applied and stamped candidate 70.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "Despite its name, the admission module serves the Claude native Goldfish host as well; find its callers before changing its contract.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-b plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs"
+  ],
+  "forbidden": [
+    "Never widen the admission beyond the exact path the package names."
+  ],
+  "stops": [
+    "The package does not carry the RED evidence path at all, so the fix needs the package builder (a file outside `write`): deliver the fixture as a todo case, name the builder file and line, and stop."
+  ],
+  "budgetRationale": "one confirmed admission gap, one module and its suite",
+  "estimatedToolCalls": 90
+}

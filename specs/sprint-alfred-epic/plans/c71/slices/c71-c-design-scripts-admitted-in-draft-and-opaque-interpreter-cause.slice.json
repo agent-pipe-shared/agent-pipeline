@@ -1,0 +1,44 @@
+{
+  "id": "C71-C-DESIGN-SCRIPTS-ADMITTED-IN-DRAFT-AND-OPAQUE-INTERPRETER-CAUSE",
+  "wave": "c71",
+  "slug": "c-design-scripts-admitted-in-draft-and-opaque-interpreter-cause",
+  "title": "C71 C (W8, W14): module-slice-proposal and design-review-receipt run in the design phase, and a refused `node -e` read names the opaque-interpreter cause",
+  "goal": "Two findings of the Claude Code Windows greenfield report (triage specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md rows W8 and W14). Neither is confirmed yet.\n\n1. W8: `GUARD-DEVPLAN-SHELL` refused `module-slice-proposal.mjs` and `design-review-receipt.mjs` during the design phase. Both are listed in lib/guard/command-catalogue.mjs:131,152; their admission in draft depends on lib/guard/sanctioned-args-scripts.mjs. Write a guard fixture per script in the draft phase with the argument shapes the skills and references document (find them under plugins/pipeline-core/skills/). If a fixture is refused, admit exactly the documented shapes. If both are admitted, keep the fixtures as pins and record that the report's refusal had another cause, with the refused spelling if you can derive it from the catalogue.\n2. W14: a `node -e` that read the state file was refused as `GUARD-READ-COMMAND-UNSUPPORTED`, with no hint why. The refusal of an inline interpreter program (node -e, node -p, python -c, powershell -Command) must name the cause: it is an opaque interpreter, so the guard cannot read what it does. It must also name the working route, the native Read tool or the state reader script. Find where that refusal is built (lib/guard/read-command-diagnosis.mjs is the likely place) and add the cause and route there. Never admit the inline program.\n\nRED first for each.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-c",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: guard admission code",
+  "write": [
+    "plugins/pipeline-core/lib/guard/command-catalogue.mjs",
+    "plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs",
+    "plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs",
+    "plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs",
+    "plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs",
+    "plugins/pipeline-core/hooks/guard-devplan.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries the applied and stamped candidate 70.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "lib/guard/sanctioned-args-scripts.mjs has 982 lines and lib/guard/command-catalogue.mjs 921; every production file stays at or below 1000 lines. If an addition does not fit, stop (see stops) rather than split a guard module on your own.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-c plugins/pipeline-core/hooks/guard-devplan.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-c plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs"
+  ],
+  "forbidden": [
+    "Never admit an inline interpreter program, and never admit an argument shape that the skills or references do not document."
+  ],
+  "stops": [
+    "An admission would push a guard module over 1000 lines: deliver the fixture as a todo case and name the needed split.",
+    "The refusal is built in a file outside `write`: deliver the fixture as a todo case, name the file and line, and stop for that item."
+  ],
+  "budgetRationale": "two guard fixtures plus one refusal text, reproduction first",
+  "estimatedToolCalls": 110
+}

@@ -1,0 +1,38 @@
+{
+  "id": "C71-D-LEDGER-COUNTS-AN-OPEN-QUESTION-AS-HUMAN-WAIT",
+  "wave": "c71",
+  "slug": "d-ledger-counts-an-open-question-as-human-wait",
+  "title": "C71 D (W11): the usage ledger counts the time an AskUserQuestion stays open as human wait, not as run time",
+  "goal": "Finding W11 of the Claude Code Windows greenfield report (triage specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md row W11). The ledger counted an `AskUserQuestion` that stayed open overnight as 485 minutes of run time. lib/usage-ledger-core.mjs:549-579 counts human wait only between turns and for signature waits.\n\nTreat the interval from an `AskUserQuestion` tool call to its tool result as human wait, the same way a signature wait is treated. Merge it with the existing windows so that no interval is counted twice, and show it on its own line next to the signature wait. Do the same for the Codex and Antigravity question tools if the ledger already parses their transcripts: find the parsed tool names in the core, and add only names that are already parsed.\n\nRED first: a fixture transcript with one long open question.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-d",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: one clearly bounded counting rule in one module",
+  "write": [
+    "plugins/pipeline-core/lib/usage-ledger-core.mjs",
+    "plugins/pipeline-core/scripts/usage-ledger.mjs",
+    "plugins/pipeline-core/scripts/usage-ledger.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries the applied and stamped candidate 70.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-d plugins/pipeline-core/scripts/usage-ledger.test.mjs"
+  ],
+  "forbidden": [
+    "Never change how an existing signature wait or between-turn wait is counted."
+  ],
+  "stops": [
+    "The question tool call carries no timestamps the core can pair: deliver the fixture as a todo case and describe the transcript shape in the notes."
+  ],
+  "budgetRationale": "one counting rule with one fixture",
+  "estimatedToolCalls": 60
+}

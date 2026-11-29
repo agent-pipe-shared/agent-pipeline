@@ -1,0 +1,48 @@
+{
+  "id": "C71-A-CLOSE-CARRIES-THE-SECURITY-RECORD-AND-CLEANS-ITS-LEFTOVERS",
+  "wave": "c71",
+  "slug": "a-close-carries-the-security-record-and-cleans-its-leftovers",
+  "title": "C71 A (W5, W7, W15, W16): the close puts the security record into the audit bundle, leaves no critic/ or gate-changes.json behind, lists ADR drafts without an accepted record, and names unhooked commits",
+  "goal": "Four confirmed findings of the Claude Code Windows greenfield report. Each row of specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md (W5, W7, W15, W16) gives the evidence lines.\n\n1. W5: the audit bundle of a close carries no security evidence, because scripts/finish-feature.mjs:725 builds the bundle request without the security scan record. The close must hand the Verify security record (the one the security completeness gate read) to the bundle, and lib/audit-bundle.mjs must list it as a bundle member with its digest. Do not chase the SBOM `gap/UNREADABLE` cause; record in the notes what the bundle sees for the SBOM.\n2. W7: after a close, `critic/` and `gate-changes.json` stay behind as untracked leftovers (finish-feature.mjs:544-550, :641, :722-723; lib/pipeline-owned-files.mjs names neither). Either the close commits them as its own outputs or its leftover list removes them. Choose by what the bundle and the push readers later read: an output a reader reads is committed, never deleted.\n3. W15: the close lists every ADR draft (scripts/create-adr.mjs:14,20-21; lib/architecture-prospective-materialization.mjs:76-79) that has no accepted ADR record as an open check in its result, by path. It does not refuse the close.\n4. W16: the bundle names every commit of the feature range that lacks the commit-msg hook's own evidence. Commits made with `--no-verify` show as such: find the evidence the installed commit-msg hook leaves and use its absence. Report those commits as a bundle finding by sha and subject, not a refusal.\n\nRED first for each of the four.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c71-a",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: the close path and the audit bundle are evidence code that the acceptance signature binds",
+  "write": [
+    "plugins/pipeline-core/scripts/finish-feature.mjs",
+    "plugins/pipeline-core/scripts/finish-feature-support.mjs",
+    "plugins/pipeline-core/scripts/finish-feature.test.mjs",
+    "plugins/pipeline-core/lib/audit-bundle.mjs",
+    "plugins/pipeline-core/lib/audit-bundle.test.mjs",
+    "plugins/pipeline-core/lib/pipeline-owned-files.mjs",
+    "plugins/pipeline-core/lib/architecture-prospective-materialization.mjs",
+    "plugins/pipeline-core/lib/close-commit-split.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c71/claude-windows-greenfield-070-12-triage-2026-11-29.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C71 integration clone, which carries the applied and stamped candidate 70.",
+    "Other dispatches may run at the same time in their own clones with disjoint write scopes.",
+    "scripts/finish-feature.mjs has 934 lines; every production file stays at or below 1000 lines, so put new logic into finish-feature-support.mjs or lib/audit-bundle.mjs.",
+    "lib/pipeline-owned-files.mjs is part of the guard-maintenance kernel closure; it must stay import-free of writers.",
+    "A suite whose case list grows needs its case-completion row; report the suite name and the new case ids in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-a plugins/pipeline-core/lib/audit-bundle.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-a plugins/pipeline-core/scripts/finish-feature.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c71-a plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs"
+  ],
+  "forbidden": [
+    "Never make a W15 or W16 finding refuse the close; both are listed, not enforced.",
+    "Never delete an output a later reader (audit bundle, push readers, acceptance record) reads."
+  ],
+  "stops": [
+    "A fix needs a file outside `write`: deliver the RED case as a todo case, name the file and line, and leave the fix to a follow-up slice."
+  ],
+  "budgetRationale": "four small close-path changes in one owner area, each with a RED case",
+  "estimatedToolCalls": 180
+}
