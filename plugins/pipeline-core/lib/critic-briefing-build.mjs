@@ -61,6 +61,13 @@ export class CriticBriefingError extends Error {
 }
 const refuse = (code, message) => { throw new CriticBriefingError(code, message); };
 const fill = (name, hint) => `<FILL ${name}: ${hint}>`;
+const FUNCTIONAL_EQUIVALENT_ASSURANCE = "functional-equivalent-read-only; OS isolation not asserted";
+/**
+ * C70-M: the T1 assurance a Codex Critic briefing states, keyed by the route's adapter. The one adapter the Codex launch defaults to (prepare-dispatch.mjs codexCriticLaunch,
+ * `session-functional-equivalent`) carries the same words the other runners' briefings already state: a read-only functional equivalent, OS isolation never asserted, whether
+ * the launch route is sandboxed or not. An adapter outside this table has no assurance source and is refused by the caller; no value is ever derived or defaulted.
+ */
+export const CODEX_T1_ASSURANCE_BY_ADAPTER = Object.freeze({ "session-functional-equivalent": FUNCTIONAL_EQUIVALENT_ASSURANCE });
 
 /** The body a Critic receives: everything after the copy marker, without the Coordinator-only section at the end. */
 export function criticTemplateBody(templateText) {
@@ -216,7 +223,7 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
     BATCH_SCOPE: scopeValue,
     MODEL_ID: open("MODEL_ID", "the concrete model id the dispatch call passes as model"),
     EFFORT: open("EFFORT", "the effort the dispatch call requests"),
-    T1_ASSURANCE: runner === "codex" ? open("T1_ASSURANCE", "the Codex Critic lane and its assurance") : "functional-equivalent-read-only; OS isolation not asserted",
+    T1_ASSURANCE: runner === "codex" ? open("T1_ASSURANCE", "the Codex Critic lane and its assurance") : FUNCTIONAL_EQUIVALENT_ASSURANCE,
     // The base cap follows the path count (PO decision 2026-11-10), never above the working cap of the shipped Critic definition; without a count the template default stays.
     TOOL_BUDGET: paths === null ? "≤30 tool uses" : `≤${criticToolBudget(paths.length)} tool uses`,
     PROJECT_NAME: projectName,
@@ -250,7 +257,8 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
 
 // C30D-G3: the fill step. A generated Claude Critic briefing holds `<FILL NAME: hint>` slots; this turns it into the FINAL file a pointer prompt names.
 // Only a closed table of slots takes a value, and every value is a fixed-vocabulary token (never prose); the bytes outside the slots are copied unchanged.
-// A slot of another carrier (Codex T1_ASSURANCE) is refused: that carrier hands over the full text. The Antigravity envelope's MODEL row has its own branch below (C70-E).
+// The Codex T1_ASSURANCE slot is refused on the pointer route (no `carrier`): that carrier hands over the full text. `carrier: "codex"` (C70-M, critic-round prepare) takes it from
+// the closed CODEX_T1_ASSURANCE_BY_ADAPTER table only. The Antigravity envelope's MODEL row has its own branch below (C70-E).
 const FILL_SLOT = /<FILL ([A-Z0-9_]+): [^>\n]*>/gu;
 const FILL_EFFORTS = Object.freeze(["low", "medium", "high", "xhigh", "max"]);
 export const CRITIC_FILL_VOCABULARY = Object.freeze({
@@ -268,7 +276,7 @@ const AGY_FILL_VOCABULARY = Object.freeze({ MODEL: CRITIC_FILL_VOCABULARY.MODEL_
  * CriticBriefingError: CBB-FILL-SHAPE, CBB-FILL-UNSUPPORTED-SLOT, CBB-FILL-UNKNOWN-SLOT, CBB-FILL-OPEN-SLOT, CBB-FILL-VALUE.
  * A stamped Antigravity envelope is filled through its own branch and returns `{ text, body: text, slots, carrier: "antigravity" }`.
  */
-export function fillCriticBriefing({ text, values }) {
+export function fillCriticBriefing({ text, values, carrier = null }) {
   if (typeof text !== "string" || /pipeline-(?:critic-)?briefing-generator:/u.test(text) || /\{\{/u.test(text)) {
     refuse("CBB-FILL-SHAPE", "the draft is not an unfilled generated Critic briefing (it is empty, already carries a generator marker, or holds a template placeholder)");
   }
@@ -286,7 +294,10 @@ export function fillCriticBriefing({ text, values }) {
     if (!verifyAgyCriticEnvelope(filled).ok) refuse("CBB-FILL-SHAPE", "the filled envelope no longer verifies against its generator stamp");
     return { text: filled, body: filled, slots, carrier: "antigravity" };
   }
-  const unsupported = slots.filter((name) => !Object.hasOwn(CRITIC_FILL_VOCABULARY, name));
+  const vocabulary = carrier === "codex"
+    ? { ...CRITIC_FILL_VOCABULARY, T1_ASSURANCE: (value) => Object.values(CODEX_T1_ASSURANCE_BY_ADAPTER).includes(value) }
+    : CRITIC_FILL_VOCABULARY;
+  const unsupported = slots.filter((name) => !Object.hasOwn(vocabulary, name));
   if (unsupported.length > 0) refuse("CBB-FILL-UNSUPPORTED-SLOT", `the draft has slot(s) ${unsupported.join(", ")} that the pointer route does not fill: the Antigravity and Codex carriers still carry the full briefing text`);
   if (/<FILL\b/u.test(text.replace(FILL_SLOT, ""))) refuse("CBB-FILL-SHAPE", "the draft holds a <FILL ...> slot of an unknown shape");
   const missingMarkers = FILL_BODY_MARKERS.filter((marker) => !text.includes(marker));
@@ -294,7 +305,7 @@ export function fillCriticBriefing({ text, values }) {
   for (const name of values.keys()) if (!slots.includes(name)) refuse("CBB-FILL-UNKNOWN-SLOT", `${name} is not a slot of this draft (its slots: ${slots.join(", ") || "none"}); a value that belongs to no slot is never placed anywhere`);
   for (const name of slots) {
     if (!values.has(name)) refuse("CBB-FILL-OPEN-SLOT", `slot ${name} has no value; pass --fill ${name}=<value> for every slot (${slots.join(", ")})`);
-    if (!CRITIC_FILL_VOCABULARY[name](values.get(name))) refuse("CBB-FILL-VALUE", `the value for ${name} is outside its fixed vocabulary (${name === "EFFORT" ? FILL_EFFORTS.join(", ") : "one token of letters, digits, dot, underscore and hyphen, never the word inherit"})`);
+    if (!vocabulary[name](values.get(name))) refuse("CBB-FILL-VALUE", `the value for ${name} is outside its fixed vocabulary (${name === "EFFORT" ? FILL_EFFORTS.join(", ") : name === "T1_ASSURANCE" ? "a value of CODEX_T1_ASSURANCE_BY_ADAPTER" : "one token of letters, digits, dot, underscore and hyphen, never the word inherit"})`);
   }
   // C34 (peer report 2026-11-21): the MP-07 rationale names the effort of the registered Critic route; an EFFORT slot filled with another
   // value makes the briefing contradict itself, every Critic reports it as a briefing violation, and the merge refuses its pass. Refused here.

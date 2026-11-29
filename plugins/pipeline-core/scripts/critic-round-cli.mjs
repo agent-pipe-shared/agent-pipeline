@@ -11,7 +11,7 @@
 import * as nodeFs from "node:fs";
 import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CRITIC_FILL_VOCABULARY } from "../lib/critic-briefing-build.mjs";
+import { CODEX_T1_ASSURANCE_BY_ADAPTER, CRITIC_FILL_VOCABULARY, fillCriticBriefing } from "../lib/critic-briefing-build.mjs";
 import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
 import { admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, readRoundState, writeRoundState } from "../lib/critic-round.mjs";
 import { SAFE_ID, admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
@@ -71,6 +71,13 @@ export function prepareCriticRound(options, deps, host) {
   const folderPath = posix.dirname(next.briefings[0].path);
   const folder = posix.basename(folderPath);
   // Fill every briefing slot BEFORE anything is admitted: an admitted packet without a dispatchable Critic would be stuck.
+  const defaults = next.codexCriticLaunch?.admitRequestDefaults ?? null;
+  // C70-M: the Codex T1 assurance comes from the route's adapter (the flag, else the launch default) through the closed table of the briefing builder; no source is a typed refusal before any file is written.
+  const adapter = options.adapter ?? defaults?.route?.adapter;
+  const assurance = Object.hasOwn(CODEX_T1_ASSURANCE_BY_ADAPTER, adapter) ? CODEX_T1_ASSURANCE_BY_ADAPTER[adapter] : null;
+  if (runner === "codex" && assurance === null) {
+    return refuse(host, "briefing", "prepare", "PREP-ROUND-NO-T1-ASSURANCE", `no T1 assurance is known for the Codex route adapter ${JSON.stringify(adapter ?? null)}; the briefing's T1_ASSURANCE slot is never guessed`, `omit --adapter (the launch default is ${Object.keys(CODEX_T1_ASSURANCE_BY_ADAPTER).join(", ")}) or pass an adapter with a recorded assurance`);
+  }
   const spawn = [];
   for (const [index, file] of next.briefings.entries()) {
     if (runner === "claude") {
@@ -85,12 +92,22 @@ export function prepareCriticRound(options, deps, host) {
       (deps.writeFile ?? nodeFs.writeFileSync)(target, `${JSON.stringify(native.request, null, 2)}\n`, "utf8");
       spawn.push({ entryId: file.entryId, tool: "invoke_subagent", requestPath: native.suggestedRequestPath, prepareCommand: [process.execPath, join(HERE, "antigravity-native-dispatch-prepare.mjs"), "prepare", "--root", root, "--request", native.suggestedRequestPath] });
     } else {
-      spawn.push({ entryId: file.entryId, tool: "spawn_agent", agent_type: options.agentType, fork_turns: "none", briefing: file.path, placeholders: file.placeholders });
+      // C70-M: the Codex draft's three slots are filled here, like the Claude ones; the spawn instruction names the filled file and no slot. The file is the full briefing the
+      // spawn_agent call carries; the draft the admit step lists stays untouched.
+      let text;
+      try { text = String(fs.readFileSync(resolve(root, file.path), "utf8")); } catch (error) { return refuse(host, "briefing", "prepare", "PREP-ROUND-NO-DRAFT", `the draft ${file.path} cannot be read (${error?.code ?? "error"})`, "run the identical command again; it writes the draft"); }
+      let filled;
+      try { filled = fillCriticBriefing({ text, carrier: "codex", values: new Map([["MODEL_ID", options.modelId], ["EFFORT", options.effort], ["T1_ASSURANCE", assurance]]) }); } catch (error) {
+        return refuse(host, "fill", "prepare", String(error?.code ?? "PREP-FILL-FAILED"), String(error?.message ?? error), "fix the named value and run the identical command again; never edit the draft by hand");
+      }
+      const finalPath = file.path.replace(/\.briefing\.md$/u, ".final.md");
+      fs.mkdirSync(dirname(resolve(root, finalPath)), { recursive: true });
+      fs.writeFileSync(resolve(root, finalPath), filled.text, "utf8");
+      spawn.push({ entryId: file.entryId, tool: "spawn_agent", agent_type: options.agentType, fork_turns: "none", briefing: finalPath, placeholders: [] });
     }
   }
   const requestTarget = resolve(root, next.requestPath);
   const request = JSON.parse(String((deps.readFile ?? nodeFs.readFileSync)(requestTarget, "utf8")));
-  const defaults = next.codexCriticLaunch?.admitRequestDefaults ?? null;
   const sessionId = [defaults?.sessionId, `${options.sessionLabel ?? "critic"}-${String(request.packetId).slice(0, 8)}`].find((candidate) => typeof candidate === "string" && SAFE_ID.test(candidate));
   setIfOpen(request, "sessionId", sessionId);
   setIfOpen(request, "verdictPath", defaults?.verdictPath ?? `${folderPath}/verdict.json`);

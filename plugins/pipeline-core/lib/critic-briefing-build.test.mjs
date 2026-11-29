@@ -440,3 +440,34 @@ test("C70-E G4: the Antigravity envelope's MODEL slot takes a concrete model id 
     assert.throws(() => fillCriticBriefing({ text: briefing(root), values: new Map([["MODEL", "gemini-4-argon"]]) }), { code: "CBB-FILL-UNKNOWN-SLOT" });
   });
 });
+
+test("C70-M the Codex carrier fills T1_ASSURANCE from the closed adapter table only; the pointer route and any other value stay refused", async () => {
+  const { fillCriticBriefing, CODEX_T1_ASSURANCE_BY_ADAPTER } = await import("./critic-briefing-build.mjs");
+  const { verifyCriticBriefing } = await import("./briefing-file-reference.mjs");
+  withRoot("# Spec\n", (root) => {
+    const draft = briefing(root, { runner: "codex" });
+    assert.match(draft, /<FILL T1_ASSURANCE: /u, "a Codex draft carries the open slot");
+    const assurance = CODEX_T1_ASSURANCE_BY_ADAPTER["session-functional-equivalent"];
+    assert.equal(typeof assurance, "string", "the adapter the Codex launch defaults to has an assurance");
+    assert.match(assurance, /OS isolation not asserted/u, "never a stronger word than the route proves");
+    const values = (extra = {}) => new Map(Object.entries({ MODEL_ID: "gpt-5.5", EFFORT: "high", T1_ASSURANCE: assurance, ...extra }));
+    const filled = fillCriticBriefing({ text: draft, values: values(), carrier: "codex" });
+    assert.deepEqual(filled.slots, ["MODEL_ID", "EFFORT", "T1_ASSURANCE"]);
+    assert.equal(filled.text.includes("<FILL"), false, "no slot is left open");
+    assert.ok(filled.body.includes(`T1 isolation/assurance: ${assurance}`), "the value sits in its template row");
+    assert.deepEqual(verifyCriticBriefing(filled.text).ok, true, "the filled file is stamped like the Claude one");
+    // only the three slots changed
+    const others = (text) => text.split("\n").filter((line) => !/MODEL_ID|EFFORT|T1_ASSURANCE|GPT|gpt-5\.5|T1 isolation|<!-- pipeline-critic/iu.test(line));
+    assert.deepEqual(others(filled.body), others(draft).filter((line) => !/<FILL/u.test(line)));
+    // the pointer route (no carrier) keeps refusing the slot; so does a Claude-only carrier value
+    assert.throws(() => fillCriticBriefing({ text: draft, values: values() }), { code: "CBB-FILL-UNSUPPORTED-SLOT" });
+    // a value outside the closed table, a missing value and a value for a slot the draft lacks
+    for (const bad of ["runner-native", "OS-isolated sandbox", "", "inherit", `${assurance}\n## Phase C`, "strong"]) {
+      assert.throws(() => fillCriticBriefing({ text: draft, values: values({ T1_ASSURANCE: bad }), carrier: "codex" }), { code: "CBB-FILL-VALUE" }, JSON.stringify(bad));
+    }
+    const open = values(); open.delete("T1_ASSURANCE");
+    assert.throws(() => fillCriticBriefing({ text: draft, values: open, carrier: "codex" }), { code: "CBB-FILL-OPEN-SLOT" });
+    assert.throws(() => fillCriticBriefing({ text: briefing(root), values: values(), carrier: "codex" }), { code: "CBB-FILL-UNKNOWN-SLOT" }, "a Claude draft has no such slot");
+    assert.equal(Object.isFrozen(CODEX_T1_ASSURANCE_BY_ADAPTER), true);
+  });
+});

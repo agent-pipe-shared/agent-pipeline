@@ -1100,16 +1100,50 @@ test("C70-K critic-round prepare reuses the existing critic preparation unchange
   assert.deepEqual(result.rerun.argv.slice(-4), ["--", "node", "--test", "x.test.mjs"]);
 });
 
-test("C70-K critic-round prepare on Codex: the route defaults come from the existing helper, the agent type is explicit, the open briefing slots stay named and no message is printed", () => {
-  const { result, request, admitted } = kPrepare(["--model-id", "gpt-5.5", "--effort", "high", "--agent-type", "critic"], { runner: "codex" });
+test("C70-K critic-round prepare on Codex: the route defaults come from the existing helper, the agent type is explicit and no message is printed", () => {
+  const { result, request, admitted } = kPrepare(["--model-id", "gpt-5.5", "--effort", "max", "--agent-type", "critic"], { runner: "codex" });
   assert.equal(result.status, "ready", JSON.stringify(result.stop ?? null));
   assert.equal(admitted.length, 1);
-  assert.deepEqual(request().route, { routeId: "session-critic", runner: "codex", adapter: "session-functional-equivalent", provider: "openai", modelTier: "gpt-5.5", effortTier: "high" });
+  assert.deepEqual(request().route, { routeId: "session-critic", runner: "codex", adapter: "session-functional-equivalent", provider: "openai", modelTier: "gpt-5.5", effortTier: "max" });
   assert.equal(request().sessionId, "thread_1", "the Codex session id of the environment, as the helper sanitises it");
   assert.equal(request().verdictPath, `${K_FOLDER}/verdict.json`);
   assert.deepEqual(result.next.spawn.map((entry) => Object.keys(entry).sort()), [["agent_type", "briefing", "entryId", "fork_turns", "placeholders", "tool"]]);
   assert.deepEqual([result.next.spawn[0].tool, result.next.spawn[0].agent_type, result.next.spawn[0].fork_turns], ["spawn_agent", "critic", "none"]);
-  assert.deepEqual(result.next.spawn[0].placeholders, ["MODEL_ID", "EFFORT", "T1_ASSURANCE"]);
+  assert.deepEqual(result.next.spawn[0].placeholders, [], "C70-M: the three slots the Codex draft held are filled, none stays named");
+});
+
+const M_CODEX = ["--model-id", "gpt-5.5", "--effort", "max", "--agent-type", "critic"];
+const M_ASSURANCE = "functional-equivalent-read-only; OS isolation not asserted";
+
+test("C70-M critic-round prepare on Codex fills MODEL_ID, EFFORT and T1_ASSURANCE: the final briefing has no unfilled slot, the spawn instruction names that file and no slot, and the draft stays as it was", () => {
+  const { result, memory, admitted } = kPrepare(M_CODEX, { runner: "codex" });
+  assert.equal(result.status, "ready", JSON.stringify(result.stop ?? null));
+  assert.equal(admitted.length, 1);
+  const draft = memory.at(`${K_FOLDER}/critic.briefing.md`), final = memory.at(`${K_FOLDER}/critic.final.md`);
+  assert.match(draft, /<FILL T1_ASSURANCE: /u, "the draft the admit step lists is untouched");
+  assert.doesNotMatch(final, /<FILL/u, "no unfilled slot in the written briefing");
+  assert.ok(final.includes(`T1 isolation/assurance: ${M_ASSURANCE}`), "the assurance is the one the route defaults prove, never a stronger word");
+  assert.ok(final.includes("gpt-5.5"), "the model id flag is in the briefing");
+  const mismatch = kPrepare(["--model-id", "gpt-5.5", "--effort", "high", "--agent-type", "critic"], { runner: "codex" });
+  assert.deepEqual([mismatch.result.stop.step, mismatch.result.stop.code], ["fill", "CBB-FILL-EFFORT-MISMATCH"], "the effort must match the briefing's own MP-07 rationale, as on Claude");
+  assert.deepEqual(mismatch.admitted, []);
+  const [entry] = result.next.spawn;
+  assert.deepEqual(Object.keys(entry).sort(), ["agent_type", "briefing", "entryId", "fork_turns", "placeholders", "tool"]);
+  assert.equal(entry.briefing, `${K_FOLDER}/critic.final.md`, "the instruction names the filled file");
+  assert.deepEqual(entry.placeholders, []);
+  assert.equal(JSON.stringify(result.next).includes("T1_ASSURANCE"), false, "no slot is named anywhere in the instruction");
+  assert.deepEqual(kPrepare(M_CODEX, { runner: "codex", memory }).result.next.spawn, result.next.spawn, "a re-run prints the same instruction");
+});
+
+test("C70-M critic-round prepare on Codex refuses with a typed code, before any file or admission, when no assurance source exists for the route's adapter", () => {
+  const { result, memory, admitted, steps } = kPrepare([...M_CODEX, "--adapter", "unknown-adapter"], { runner: "codex" });
+  assert.equal(result.status, "stopped");
+  assert.deepEqual([result.stop.step, result.stop.code], ["briefing", "PREP-ROUND-NO-T1-ASSURANCE"]);
+  assert.match(result.stop.reason, /unknown-adapter/u);
+  assert.deepEqual(admitted, [], "nothing admitted");
+  assert.equal(memory.at(`${K_FOLDER}/critic.final.md`), undefined, "no briefing written");
+  assert.equal(memory.at(`${K_FOLDER}/round.json`), undefined, "no round recorded");
+  assert.ok(steps.calls.length > 0, "the refusal came after the preparation, which is unchanged");
 });
 
 test("C70-K critic-round prepare on Antigravity: the model row of the native request is filled, the request file is written for the prepare step and printed as the spawn instruction", () => {
