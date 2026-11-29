@@ -42,6 +42,7 @@ publicContracts:
   - plugins/pipeline-core/lib/critic-briefing-build.mjs
   - plugins/pipeline-core/lib/critic-route-assurance.mjs
   - plugins/pipeline-core/lib/session-critic-finalizer-read.mjs
+  - plugins/pipeline-core/lib/project-authority-read.mjs
   - plugins/pipeline-core/lib/role-dispatch-preflight.mjs
   - plugins/pipeline-core/lib/architecture-effective-decisions.mjs
   - plugins/pipeline-core/lib/architecture-decision-continuity.mjs
