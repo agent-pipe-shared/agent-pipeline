@@ -42,6 +42,7 @@ import { sameJson, stateWriteSucceeded } from "./pipeline-state-c34-2.mjs";
 import { parseAllowedOptionalFlags, readCalibrationVerifyStatus, writeCalibrationVerifyCommand } from "./pipeline-state-c34-4.mjs";
 import { inspectSelectedPlanProfile, securityScannerEntryCheck } from "./pipeline-state-c34-5.mjs";
 import { runApproveResidualAcceptance, runConfigureVerifyReplace } from "./pipeline-state-c34-11.mjs";
+import { verifyCommandConfigurationProblem } from "../lib/verify-command-preflight.mjs";
 import { beforeSignatureEntryGate, enrollmentJournal, enrollmentPublishArchive, enrollmentPublishJournal, enrollmentReadArchive, enrollmentTransactionPaths, retirementReadFile } from "./pipeline-state-c34-12.mjs";
 
 function enrollmentStateSnapshot(root){
@@ -379,30 +380,6 @@ export function handleStateVerb_0(sCtx) {
       return 0;
     }
 
-}
-
-const VERIFY_SELF_REFERENCE_RE = /verify-evidence-producer\.mjs|consumer-verify\.mjs|consumer-verify-check\.mjs/u;
-const NODE_TEST_SINGLE_ARG_RE = /^node(?:\.exe)?\s+--test\s+(?:["']?)([^"'\s*]+)(?:["']?)\s*$/u;
-
-function verifyCommandConfigurationProblem(command, dir) {
-  if (typeof command !== "string") return null;
-  if (VERIFY_SELF_REFERENCE_RE.test(command)) {
-    return "Error: --verify-command must name the project's own test command, not verify-evidence-producer.mjs or consumer-verify-check.mjs.";
-  }
-  const singleArg = NODE_TEST_SINGLE_ARG_RE.exec(command.trim());
-  if (singleArg) {
-    const rawTarget = singleArg[1];
-    const hasTrailingSlash = rawTarget.endsWith("/") || rawTarget.endsWith("\\");
-    let isExistingDir = false;
-    if (!hasTrailingSlash && typeof dir === "string" && dir !== "") {
-      try { isExistingDir = lstatSync(resolve(dir, rawTarget)).isDirectory(); } catch { isExistingDir = false; }
-    }
-    if (hasTrailingSlash || isExistingDir) {
-      const cleanDir = rawTarget.replace(/[/\\]+$/u, "");
-      return `Error: --verify-command "${command}" passes a directory to \`node --test\`, which fails on Node 24 ("Cannot find module"). Use a glob or explicit test files instead, e.g. \`node --test "${cleanDir}/**/*.test.mjs"\`.`;
-    }
-  }
-  return null;
 }
 
 export function handleStateVerb_2(sCtx) {

@@ -952,6 +952,14 @@ imports is itself a kernel path. A replacement builder read loosely would let a 
 command be signed, or bind the signature to other calibration bytes than the ones written, which is
 why it cannot be lifted by a window.
 
+Candidate 70 (O, intake G3) adds one more kernel import. `scripts/pipeline-state-c34-13.mjs` (the
+set-phase and first configure-verify routes) and `plugins/pipeline-core/lib/verify-replacement.mjs` (the
+ADR-0100 replacement route) import `plugins/pipeline-core/lib/verify-command-preflight.mjs`, the one
+write-free check that refuses a verify command whose `node --test` form passes a directory, directly or
+through a package.json script. It imports only Node built-ins. A preflight read loosely would admit a
+command that is red at Verify, or refuse a good one before any signature, which is why it cannot be
+lifted by a window.
+
 Candidate 29d (K-34) adds `plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs`, which
 `lib/native-goldfish-host-state.mjs` now imports: when HEAD carries a host commit that no lineage
 proof covers, the concurrent commit plan reads the in-flight siblings' stop outcomes and names the

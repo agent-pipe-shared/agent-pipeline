@@ -21,6 +21,7 @@ import { calibrationVerifyReplacementImages } from "./calibration-verify-commit-
 import { ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";
 import { readPrivateJson, writePrivateJsonAtomic } from "./private-boundary.mjs";
 import { resolveAuthorityArtifactPath } from "./project-authority-read.mjs";
+import { verifyCommandConfigurationProblem } from "./verify-command-preflight.mjs";
 
 export { VERIFY_REPLACEMENT_KIND };
 export const VERIFY_REPLACEMENT_TEST_RUN_SCHEMA = "pipeline.verify-replacement-test-run.v1";
@@ -188,6 +189,9 @@ export function runConfigureVerifyReplaceRoute({ dir, rest, base, now, deps }, i
     return 2;
   }
   const command = flags["verify-command"];
+  // C70 O (G3): the same check the first-configure and set-phase routes run; before the lifecycle read, the test run and the signing request.
+  const commandProblem = verifyCommandConfigurationProblem(command, dir);
+  if (commandProblem !== null) { console.error(commandProblem); return 2; }
   const lifecycle = derivePlanLifecycle(base);
   if (!isLateVerifyRecoveryLifecycle(lifecycle)) return refuse(lifecycle.code ?? "PS-LIFECYCLE-NOT-IMPLEMENTING", "a replacement needs an established implementing lifecycle; zero calibration write.");
   const committedLayout = inspectCommittedCalibrationVerifyLayout({ rootDir: dir });

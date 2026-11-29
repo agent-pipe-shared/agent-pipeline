@@ -487,6 +487,8 @@ export const KERNEL_PATHS_B = Object.freeze([
   "plugins/pipeline-core/lib/maintenance-delivery.mjs", "plugins/pipeline-core/lib/close-commit-split.mjs",
   // Candidate 29d (K-34, ADR-0100, GMWKC01): sibling stop-outcome reader and verify-command replacement.
   "plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs", "plugins/pipeline-core/lib/verify-replacement.mjs",
+  // Candidate 70 (O, G3): the verify-command preflight both configure routes and the replacement route import.
+  "plugins/pipeline-core/lib/verify-command-preflight.mjs",
   // Candidate 33a/33b closure repair (GMWKC01): Critic PO exception, carry-forward reader and push remote identity leaves.
   "plugins/pipeline-core/lib/critic-po-exception.mjs", "plugins/pipeline-core/lib/critic-po-exception-host.mjs",
   "plugins/pipeline-core/lib/critic-dispatch-carry-read.mjs", "plugins/pipeline-core/lib/security-remote-identity.mjs",

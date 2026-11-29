@@ -2642,6 +2642,17 @@ function awaitingApprovalFixture() {
   assert.ok(trailingDir.lines.some((line) => line.includes("Node 24")), trailingDir.lines.join(" "));
   const selfRef = capturedStderr(() => run(["configure-verify", "--verify-command", "node scripts/verify-evidence-producer.mjs"], deps));
   assert.equal(selfRef.result, 2, "self-referential verify command is rejected");
+  // C70 O (G3, AC-264): the shared preflight also sees several paths, flags before the paths and a package.json script (added assertions only).
+  for (const form of ["node --test tests/ other/", "node --test --test-reporter=spec tests/"]) {
+    const multi = capturedStderr(() => run(["configure-verify", "--verify-command", form], deps));
+    assert.equal(multi.result, 2, `${form} is rejected`);
+    assert.ok(multi.lines.some((line) => line.includes("passes a directory") && line.includes("Node 24")), multi.lines.join(" "));
+  }
+  writeFileSync(join(root, "package.json"), `${JSON.stringify({ name: "fx", scripts: { test: "node --test tests/" } })}\n`);
+  const indirect = capturedStderr(() => run(["configure-verify", "--verify-command", "npm test"], deps));
+  rmSync(join(root, "package.json"), { force: true });
+  assert.equal(indirect.result, 2, "an npm test indirection onto a directory is rejected");
+  assert.ok(indirect.lines.some((line) => line.includes('package.json script "test"') && line.includes('node --test "tests/**/*.test.mjs"')), indirect.lines.join(" "));
   assert.deepEqual([readFileSync(neutralPath, "utf8"), readFileSync(legacyPath, "utf8")], beforeInvalid);
 
   const realVerify = `${process.execPath} --test harness/scripts/check-consumer-safe-paths.test.mjs`;
