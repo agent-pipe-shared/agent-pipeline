@@ -289,3 +289,25 @@ gate, and answer an automatic continuation in one line until the human has acted
 - Hand a printed command over unchanged. Where you must wrap a long path yourself, break
   only at a token boundary, never inside a path.
 
+## 10. Script synopses
+
+<!-- hand-maintained: one line per script, each taken from that script's own usage text and argument
+     parser (a support file where the script keeps them). Pinned by plugins/pipeline-core/lib/pins/
+     agent-obligations-synopses-match-the-scripts.test.mjs: a flag or verb the script does not accept fails. -->
+
+The argv shape and the required flags of the scripts used most. `--help` of the script lists the rest.
+
+- `node <plugin-root>/scripts/pipeline-start-preflight.mjs [--role <elephant|goldfish|critic>]`
+- `node <plugin-root>/scripts/onboarding-init.mjs --root <project-dir> [--runner claude|codex|antigravity] [--step-cap <n>]`
+- `node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--out scratch/<briefing>.md] | critic-round prepare --root <root> --spec <path> --base <ref> --candidate <full commit id> --model-id <id> --effort <effort> | critic-round close --root <root> --folder <folder>`
+- `node <plugin-root>/scripts/dispatch-briefing.mjs build --package <package.json> [--out scratch/<briefing>.md] [--root <directory>]`
+- `node <plugin-root>/scripts/wait-host-commit.mjs --root <project-root> --dispatch <dispatch id> --after <ISO time of the launch> [--timeout-seconds <1..170>]`
+- `node <plugin-root>/scripts/slice-queue.mjs <verb> [<id>] --queue <path> [--root <dir>] [--session <id>] [--limit <n>] [--reason <why>] [--how <how>]; verbs: validate next wave add defer hold depend cancel pause reap finish report`
+- `node <plugin-root>/scripts/land-wave.mjs plan|apply --root <repo> --wave <manifest file> [--expect-sha256 <waveSha256 that plan printed>, required for apply]`
+- `node <plugin-root>/scripts/agy-native-integrate.mjs plan|apply --root <root> --branch <subagent-...> --allowed-path <p>... [--expect-sha256 <planSha256>, required for apply]`
+- `node <plugin-root>/scripts/dispatch-record-write.mjs --root <path> (--request | --attested-request | --critic-addendum) <repo-relative-json>`
+- `node <plugin-root>/scripts/routine-repair.mjs run heal --root <root> --reason <why> [--no-goldfish-running]`
+- `node <plugin-root>/scripts/finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--stage]`
+- `node <plugin-root>/scripts/push-prepare.mjs --by <name> --remote <remote> --destination refs/heads/<branch>`
+- `node <plugin-root>/scripts/pipeline-state.mjs set-phase --phase <design|implementation> | approve-push [--by <name>] --remote <remote> --destination <ref> --proof-request <path> --proof-authority <path> --proof <path>`
+

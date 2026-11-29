@@ -930,8 +930,20 @@ check("the attempt-terminal parent binding accepts the original parent and a typ
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-// QG-04: 46 -> 47, one new C23 case (a Claude record on a configured route); the corpus is otherwise unchanged.
-assert.equal(cases.length, 47, "the complete dispatch-record writer corpus must be registered before execution begins");
+check("C70-S2 --root is an exact alias of --repo-root: same result, same validation, both flags only when equal", () => {
+  assert.deepEqual(writerModule.parseArgs(["--root", "r", "--request", "a.json"]), { repoRoot: "r", requestPath: "a.json" });
+  assert.deepEqual(writerModule.parseArgs(["--root", "r", "--attested-request", "b.json"]), { repoRoot: "r", attestedRequestPath: "b.json" });
+  assert.deepEqual(writerModule.parseArgs(["--root", "r", "--critic-addendum", "c.json"]), { repoRoot: "r", criticAddendumPath: "c.json" });
+  assert.deepEqual(writerModule.parseArgs(["--root", "r", "--repo-root", "r", "--request", "a.json"]), { repoRoot: "r", requestPath: "a.json" });
+  refusedWith("usage", () => writerModule.parseArgs(["--root", "r", "--repo-root", "s", "--request", "a.json"]));
+  refusedWith("usage", () => writerModule.parseArgs(["--root", "r", "--root", "r", "--request", "a.json"]));
+  refusedWith("usage", () => writerModule.parseArgs(["--root", "r"]));
+  refusedWith("usage", () => writerModule.parseArgs(["--root", "", "--request", "a.json"]));
+  refusedWith("usage", () => writerModule.parseArgs(["--root", "r", "--request", "a.json", "--attested-request", "b.json"]));
+});
+
+// QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias); the corpus is otherwise unchanged.
+assert.equal(cases.length, 48, "the complete dispatch-record writer corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

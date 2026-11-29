@@ -251,12 +251,17 @@ export function runCriticAddendumRequest({ repoRoot, criticAddendumPath }, depen
   return writeCriticDispositionAddendumObject({ repoRoot: root, addendum }, { ...dependencies, verifyBinding });
 }
 
-const USAGE = "usage: dispatch-record-write.mjs --repo-root <path> (--request <repo-relative-json> | --attested-request <repo-relative-json> | --critic-addendum <repo-relative-json>)";
+const USAGE = "usage: dispatch-record-write.mjs --root <path> (--request <repo-relative-json> | --attested-request <repo-relative-json> | --critic-addendum <repo-relative-json>); --repo-root is the same flag";
 export function parseArgs(argv) {
-  const values = {};
+  const values = {}; const rootSpellings = new Set();
   for (let index = 0; index < argv.length; index += 2) {
-    const key = argv[index]; const value = argv[index + 1];
-    if (!["--repo-root", "--request", "--attested-request", "--critic-addendum"].includes(key) || !value || Object.hasOwn(values, key)) fail("usage", USAGE);
+    // C70-S2: --root is an exact alias of --repo-root (every other Pipeline script spells it --root); both spellings together only with one value.
+    const given = argv[index]; const key = given === "--root" ? "--repo-root" : given; const value = argv[index + 1];
+    if (!["--repo-root", "--request", "--attested-request", "--critic-addendum"].includes(key) || !value) fail("usage", USAGE);
+    if (key === "--repo-root") {
+      if (rootSpellings.has(given) || (Object.hasOwn(values, key) && values[key] !== value)) fail("usage", USAGE);
+      rootSpellings.add(given);
+    } else if (Object.hasOwn(values, key)) fail("usage", USAGE);
     values[key] = value;
   }
   const modes = ["--request", "--attested-request", "--critic-addendum"].filter((key) => values[key] !== undefined);

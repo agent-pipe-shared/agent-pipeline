@@ -661,6 +661,10 @@ test("C34-AUD part 2: a parallel wave of three Antigravity branches lands with e
       const landed = integrate.apply({ root, branch: b.branch, allowed: [b.file], expect: planned.planSha256, keepAuthorship: b.id });
       assert.equal(landed.status, "landed", JSON.stringify(landed));
       assert.equal(landed.landed.mode, i === 0 ? "fast-forward" : "rebased-commits");
+      // C70-S2: the printed hand-over names the writer's --root (not --repo-root); the plan-to-apply hand-over carries the digest.
+      assert.match(landed.next, /dispatch-record-write\.mjs'? --root /u);
+      assert.doesNotMatch(landed.next, /--repo-root/u);
+      assert.match(planned.fastForward.next ?? planned.replayAuthorship.next, new RegExp(`--expect-sha256 ${planned.planSha256}`, "u"));
       assert.equal(git(root, "log", "-1", "--format=%an <%ae> @ %aI"), `${b.author} <${b.email}> @ ${b.date}`);
       assert.doesNotMatch(git(root, "log", "-1", "--format=%B"), /Commit-Act: orchestrator/u);
 

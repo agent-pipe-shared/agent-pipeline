@@ -133,6 +133,25 @@ const PROBE_COMMANDS = Object.freeze([
   "ls | tee out.txt",
 ]);
 
+// C70-S2 (G6): the synopsis lines of section 10, each read from the script's own usage text and parser (never from memory) and
+// pinned against that script by plugins/pipeline-core/lib/pins/agent-obligations-synopses-match-the-scripts.test.mjs.
+// A line is `<script>.mjs <args>`; " | " separates the forms of one script.
+const SCRIPT_SYNOPSES = Object.freeze([
+  "pipeline-start-preflight.mjs [--role <elephant|goldfish|critic>]",
+  "onboarding-init.mjs --root <project-dir> [--runner claude|codex|antigravity] [--step-cap <n>]",
+  "prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--out scratch/<briefing>.md] | critic-round prepare --root <root> --spec <path> --base <ref> --candidate <full commit id> --model-id <id> --effort <effort> | critic-round close --root <root> --folder <folder>",
+  "dispatch-briefing.mjs build --package <package.json> [--out scratch/<briefing>.md] [--root <directory>]",
+  "wait-host-commit.mjs --root <project-root> --dispatch <dispatch id> --after <ISO time of the launch> [--timeout-seconds <1..170>]",
+  "slice-queue.mjs <verb> [<id>] --queue <path> [--root <dir>] [--session <id>] [--limit <n>] [--reason <why>] [--how <how>]; verbs: validate next wave add defer hold depend cancel pause reap finish report",
+  "land-wave.mjs plan|apply --root <repo> --wave <manifest file> [--expect-sha256 <waveSha256 that plan printed>, required for apply]",
+  "agy-native-integrate.mjs plan|apply --root <root> --branch <subagent-...> --allowed-path <p>... [--expect-sha256 <planSha256>, required for apply]",
+  "dispatch-record-write.mjs --root <path> (--request | --attested-request | --critic-addendum) <repo-relative-json>",
+  "routine-repair.mjs run heal --root <root> --reason <why> [--no-goldfish-running]",
+  "finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--stage]",
+  "push-prepare.mjs --by <name> --remote <remote> --destination refs/heads/<branch>",
+  "pipeline-state.mjs set-phase --phase <design|implementation> | approve-push [--by <name>] --remote <remote> --destination <ref> --proof-request <path> --proof-authority <path> --proof <path>",
+]);
+
 function display(command) {
   return command.replace(/\n/gu, "\\n");
 }
@@ -423,6 +442,17 @@ export function renderAgentObligations({ rootDir = REPO_ROOT } = {}) {
   put("  from memory.");
   put("- Hand a printed command over unchanged. Where you must wrap a long path yourself, break");
   put("  only at a token boundary, never inside a path.");
+  put();
+
+  put("## 10. Script synopses");
+  put();
+  put("<!-- hand-maintained: one line per script, each taken from that script's own usage text and argument");
+  put("     parser (a support file where the script keeps them). Pinned by plugins/pipeline-core/lib/pins/");
+  put("     agent-obligations-synopses-match-the-scripts.test.mjs: a flag or verb the script does not accept fails. -->");
+  put();
+  put("The argv shape and the required flags of the scripts used most. `--help` of the script lists the rest.");
+  put();
+  for (const line of SCRIPT_SYNOPSES) put(`- \`node <plugin-root>/scripts/${line}\``);
   put();
   return `${lines.join("\n")}\n`;
 }
