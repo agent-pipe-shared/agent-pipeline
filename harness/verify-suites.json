@@ -4624,6 +4624,12 @@
       "nonOverlapNote": "Unique cases: scripts/goldfish-host-commit-recover.mjs and its guard admission; the finalizer suite pins the diagnostics it reads"
     },
     {
+      "name": "critic-round-tests",
+      "file": "plugins/pipeline-core/lib/critic-round.test.mjs",
+      "invariantPinned": "A Critic round keeps its state in one round file; collect reads a non-split verdict only from the sidecar whose SHA-256 equals the record's verdictSha256 (a tampered, missing, unreadable or non-private sidecar refuses), a split round only through the packet-form merge, and a round with no record only from a saved runner message labelled caller-authored; an already-admitted refusal maps to a next step only for the round's own packet (C70-I, AC-264)",
+      "nonOverlapNote": "Unique cases: lib/critic-round.mjs and the sidecar write of lib/critic-source-return.mjs; the finalizer and split-merge suites keep the record and merge contracts"
+    },
+    {
       "name": "land-wave-tests",
       "file": "plugins/pipeline-core/scripts/land-wave.test.mjs",
       "invariantPinned": "The land-wave plan verb writes nothing, classifies every wave member with the existing host-commit, stop-outcome, recover and Antigravity integrate readers (host-observed only when the stop outcome says so), refuses a staged index, foreign dirt on a member path and an overlapping running scope, and binds the wave in one waveSha256 that is stable on a repeat run and changes with every bound input (C70-G, AC-264)",
