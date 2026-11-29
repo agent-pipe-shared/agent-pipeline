@@ -566,6 +566,7 @@
         "verify-phase:harness/scripts/verify.mjs:guard-grep-max-count-read-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-handoff-offer-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-human-override-tests",
+        "verify-phase:harness/scripts/verify.mjs:guard-land-wave-catalogue-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-lifecycle-ready-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-no-route-denials-seed-no-override-request-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-onboarding-consent-lock-tests",

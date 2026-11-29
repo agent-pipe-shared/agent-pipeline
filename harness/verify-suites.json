@@ -4636,6 +4636,12 @@
       "nonOverlapNote": "Unique cases: scripts/land-wave.mjs; the recover suite keeps findLandedCommit and readPendingBindings behaviour"
     },
     {
+      "name": "guard-land-wave-catalogue-tests",
+      "file": "plugins/pipeline-core/hooks/guard-land-wave-catalogue.test.mjs",
+      "invariantPinned": "The lifecycle catalogue admits land-wave.mjs only as `plan --root <root> --wave scratch/<manifest>` and `apply --root <root> --wave scratch/<manifest> --expect-sha256 <64 hex>`: apply without its digest, plan with a digest, another root, an unknown flag, a dot-segment value and a smuggled trailing command are refused at the classifier and at the guard entry (C70-L, AC-264)",
+      "nonOverlapNote": "Unique cases: the land-wave catalogue entry of lib/guard/command-catalogue.mjs; g23-read-help keeps the help-list parity"
+    },
+    {
       "name": "continuity-drift-exits-tests",
       "file": "plugins/pipeline-core/lib/continuity-drift-exits.test.mjs",
       "invariantPinned": "A bound-document drift is worded as a state a typed command lifts: the cause code is carried to the onboarding diagnostic, the text says it is not terminal and names both typed exits (submit-plan and authority-restore restore), and the design-lock denial names the same exits (C19-G3, AC-115)",
