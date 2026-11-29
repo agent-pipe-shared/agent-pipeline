@@ -185,6 +185,13 @@ Two different costs, two different answers (both in S2, both following the build
 1. **A mechanical failure must never cost a new round.** The Critic's verdict is written and sealed by the Critic (B17); a tier or route mismatch is re-bound or refused at admit (B21); an unregistrable result is a typed retry of the finalization over the SAME Critic output, never a new dispatch (B24); the guard and the tooling never let a round end in an unfinalizable state.
 2. **A real follow-up finding should cost a narrow re-check, not a full round.** The delta Critic reviews only the corrected findings and the changed lines, reuses the bound Verify evidence (B26), runs one compact bootstrap (C29), is one Critic rather than a split, and the delta preparation is one chained command (B19). Whether a still lighter route for a tiny correction is acceptable is the PO tile C44.
 
+**PO requirement (2026-11-29): both, the root-cause fix AND a recovery path.** "There must be a recovery path in case it happens, and the root causes fixed." So S2 delivers, for every failure class above:
+- the root-cause fix (B17, B19, B21, B24, B26, C29);
+- **one sanctioned, tested recovery route that salvages the Critic's existing output instead of a new round**: a recovery mode of the existing `critic-round close` (no new script, no new artifact kind, per the build principle) that takes the Critic's persisted `critic-notes.md` or its hand-back text, re-validates the verdict against the schema, re-binds a stale admission (tier, route, packet) and finalizes; the receipt states that recovery was used and why;
+- every refusal of the classes above (CSM-PACKET-NO-RECORDS, CRR-NO-RECORD, SCF-PRELAUNCH-BINDING, FPR-LINEAGE-COMPILE, CDI-DIRTY-CANDIDATE, a crash of the delta driver) names that route as its `repair` and never offers a route that the same runner refuses;
+- a new dispatch stays the last resort, only when no usable Critic output exists, and is then stated as such;
+- a test per failure class that walks the real chain: failure, recovery, finalized receipt (not one step in isolation).
+
 ## Draft slice bundling for the build (PO 2026-11-29: few, sufficiently large slices)
 
 Draft only; it is finalized once the runs end and the tiles are decided. Each slice has one disjoint write scope, so S1-S5 can run in parallel (serial depth 1, plus the stamp).
