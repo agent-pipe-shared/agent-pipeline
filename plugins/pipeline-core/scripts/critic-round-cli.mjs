@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: SUL-1.0
+/**
+ * C70 K (design T4, criterion AC-264): the body of `prepare-dispatch.mjs critic-round prepare|close`, one Critic round per runner.
+ *
+ * prepare: runs the existing `critic` preparation unchanged (its `commit-required` stop included), fills the briefing slots and the admit request from flags,
+ *   admits in process through the finalizer's own CLI, records the round (`scratch/critic-briefing/<folder>/round.json`, so a re-run reuses its packet id) and prints one
+ *   spawn instruction per briefing entry. close: collects the verdict (lib/critic-round.mjs), writes it where the request names it and finalizes through the finalizer's own
+ *   CLI; it prints the lineage paths and NEVER stages (unless --stage is passed), commits, signs or approves. Nothing printed here is a claim about the review: paths and arguments only.
+ * The host functions of prepare-dispatch.mjs arrive as `host`, so this module imports nothing from it (no cycle). This module is not in the closure of the preflight (GST33).
+ */
+import * as nodeFs from "node:fs";
+import { dirname, join, posix, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { CRITIC_FILL_VOCABULARY } from "../lib/critic-briefing-build.mjs";
+import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
+import { admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, readRoundState, writeRoundState } from "../lib/critic-round.mjs";
+import { SAFE_ID, admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
+import { runCriticSplitMergeCli } from "./critic-split-merge.mjs";
+import { recordedRoundOutcome, runSessionCriticFinalizerCli } from "./session-critic-finalizer.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const VERB = "critic-round";
+const AGENT_TYPES = ["critic", "critic-high-risk", "default"];
+const LABEL = /^[a-z0-9][a-z0-9._-]{0,40}$/u;
+const CODE_PREFIX = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+: /u;
+
+/** The file functions of the injected `deps` (tests keep the round in memory); the real ones otherwise. */
+const fsOf = (deps) => ({ existsSync: deps.exists ?? nodeFs.existsSync, readFileSync: deps.readFile ?? nodeFs.readFileSync, mkdirSync: deps.mkdir ?? nodeFs.mkdirSync, writeFileSync: deps.writeFile ?? nodeFs.writeFileSync });
+const refuse = (host, step, sub, code, reason, repair = host.usageRepair(`${VERB} ${sub}`)) => host.stopped(VERB, step, { code, reason, repair }, code);
+const argumentRefusal = (host, sub, reason) => refuse(host, "arguments", sub, "PREP-ARGUMENT", reason);
+
+function validatePrepareFlags(options, runner, host) {
+  const { modelId, effort, sessionLabel, agentType, routeId, adapter, provider } = options;
+  if (!["claude", "codex", "antigravity"].includes(runner)) return argumentRefusal(host, "prepare", `the runner cannot be told from the environment (got ${runner}); run this verb inside a Claude, Codex or Antigravity session`);
+  const missing = [["--model-id", modelId], ["--effort", effort], ...(runner === "codex" ? [["--agent-type", agentType]] : [["--route-id", routeId], ["--adapter", adapter], ["--provider", provider]])].filter(([, value]) => value === undefined).map(([flag]) => flag);
+  if (missing.length > 0) return argumentRefusal(host, "prepare", `${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} required on ${runner}`);
+  if (!CRITIC_FILL_VOCABULARY.MODEL_ID(modelId)) return argumentRefusal(host, "prepare", "--model-id takes one concrete model id (letters, digits, dot, underscore and hyphen), never the word inherit");
+  if (!CRITIC_FILL_VOCABULARY.EFFORT(effort)) return argumentRefusal(host, "prepare", "--effort takes one of low, medium, high, xhigh, max");
+  if (sessionLabel !== undefined && !LABEL.test(sessionLabel)) return argumentRefusal(host, "prepare", "--session-label takes lower-case letters, digits, dot, underscore and hyphen");
+  if (agentType !== undefined && (runner !== "codex" || !AGENT_TYPES.includes(agentType))) return argumentRefusal(host, "prepare", `--agent-type is the Codex spawn_agent type, one of ${AGENT_TYPES.join(", ")}`);
+  return null;
+}
+
+const roundFlags = (options) => [["--effort", options.effort], ["--session-label", options.sessionLabel], ["--agent-type", options.agentType], ["--route-id", options.routeId], ["--adapter", options.adapter], ["--provider", options.provider]]
+  .flatMap(([flag, value]) => (value === undefined ? [] : [flag, value]));
+
+/** The `critic` preparation's own rerun, rewritten so that the identical command after the evidence commit is this verb (every flag kept, the check command last). */
+function rerunAsRound(prepared, options, host) {
+  const argv = host.criticArgv(options).slice(1);
+  const at = argv.indexOf("--");
+  return { ...prepared, verb: VERB, rerun: { ...prepared.rerun, argv: [host.SELF, VERB, "prepare", ...(at < 0 ? argv : argv.slice(0, at)), ...roundFlags(options), ...(at < 0 ? [] : argv.slice(at))] } };
+}
+
+const setIfOpen = (target, key, value) => { if (admitRequestPlaceholderPaths({ [key]: target[key] }).length > 0) target[key] = value; };
+
+export function prepareCriticRound(options, deps, host) {
+  const root = options.root;
+  const runner = criticRunnerFromEnv(deps.env ?? process.env);
+  const invalid = validatePrepareFlags(options, runner, host);
+  if (invalid !== null) return invalid;
+  const fs = fsOf(deps);
+  const earlier = (folder) => { try { return readRoundState(root, folder, { fs }); } catch { return null; } };
+  // The `critic` preparation is reused as it is; the one addition is the hook that hands it the packet id of this folder's earlier round (no fresh packet on a re-run).
+  const prepared = host.prepareCriticDispatch(options, { ...deps, reusePacketId: (folderPath) => earlier(posix.basename(folderPath))?.packetId ?? null });
+  if (prepared.status === "commit-required") return rerunAsRound(prepared, options, host);
+  if (prepared.status !== "ready") return { ...prepared, verb: VERB };
+  const next = prepared.next ?? {};
+  if (typeof next.requestPath !== "string" || !Array.isArray(next.briefings) || next.briefings.length === 0) {
+    return refuse(host, "preflight", "prepare", "PREP-ROUND-NO-ADMIT-REQUEST", `the preflight returned no admit request (${String(next.nextStep ?? "a current-artifact review scope").slice(0, 300)})`, "a round needs an exact reviewed range: pass --base and --candidate");
+  }
+  const folderPath = posix.dirname(next.briefings[0].path);
+  const folder = posix.basename(folderPath);
+  // Fill every briefing slot BEFORE anything is admitted: an admitted packet without a dispatchable Critic would be stuck.
+  const spawn = [];
+  for (const [index, file] of next.briefings.entries()) {
+    if (runner === "claude") {
+      const filled = host.prepareCriticFill({ root, briefing: file.path, fills: [`MODEL_ID=${options.modelId}`, `EFFORT=${options.effort}`] }, deps);
+      if (filled.status !== "ready") return { ...filled, verb: VERB };
+      spawn.push({ entryId: file.entryId, tool: "Agent", subagent_type: filled.next.subagent_type, prompt: filled.next.prompt });
+    } else if (runner === "antigravity") {
+      const native = next.agyNativeRequests?.[index];
+      if (native === undefined) return refuse(host, "briefing", "prepare", "PREP-ROUND-NO-NATIVE-REQUEST", `the preparation printed no native request for briefing ${file.path}`, "run the identical command again; report this code if it repeats");
+      const target = resolve(root, native.suggestedRequestPath);
+      (deps.mkdir ?? nodeFs.mkdirSync)(dirname(target), { recursive: true });
+      (deps.writeFile ?? nodeFs.writeFileSync)(target, `${JSON.stringify(native.request, null, 2)}\n`, "utf8");
+      spawn.push({ entryId: file.entryId, tool: "invoke_subagent", requestPath: native.suggestedRequestPath, prepareCommand: [process.execPath, join(HERE, "antigravity-native-dispatch-prepare.mjs"), "prepare", "--root", root, "--request", native.suggestedRequestPath] });
+    } else {
+      spawn.push({ entryId: file.entryId, tool: "spawn_agent", agent_type: options.agentType, fork_turns: "none", briefing: file.path, placeholders: file.placeholders });
+    }
+  }
+  const requestTarget = resolve(root, next.requestPath);
+  const request = JSON.parse(String((deps.readFile ?? nodeFs.readFileSync)(requestTarget, "utf8")));
+  const defaults = next.codexCriticLaunch?.admitRequestDefaults ?? null;
+  const sessionId = [defaults?.sessionId, `${options.sessionLabel ?? "critic"}-${String(request.packetId).slice(0, 8)}`].find((candidate) => typeof candidate === "string" && SAFE_ID.test(candidate));
+  setIfOpen(request, "sessionId", sessionId);
+  setIfOpen(request, "verdictPath", defaults?.verdictPath ?? `${folderPath}/verdict.json`);
+  setIfOpen(request, "event", null);
+  const route = { routeId: options.routeId ?? defaults?.route?.routeId, runner, adapter: options.adapter ?? defaults?.route?.adapter, provider: options.provider ?? defaults?.route?.provider, modelTier: options.modelId, effortTier: options.effort };
+  for (const [key, value] of Object.entries(route)) setIfOpen(request.route, key, value);
+  (deps.writeFile ?? nodeFs.writeFileSync)(requestTarget, `${JSON.stringify(request, null, 2)}\n`, "utf8");
+  const state = { schema: CRITIC_ROUND_SCHEMA, packetId: request.packetId, requestPath: next.requestPath, briefings: next.briefings.map(({ path }) => path), runner, createdAt: earlier(folder)?.createdAt ?? new Date().toISOString() };
+  writeRoundState(root, folder, state, { fs });
+  const admit = (deps.admitCli ?? runSessionCriticFinalizerCli)(["admit", "--root", root, "--request", next.requestPath]);
+  let admission;
+  if (admit.exitCode === 0 && ["admitted", "already-admitted"].includes(admit.output?.status)) admission = admit.output.status;
+  else {
+    const mapped = admitOutcome({ code: admit.output?.code, message: String(admit.output?.detail ?? "").replace(CODE_PREFIX, "") }, state);
+    if (mapped.status !== "already-admitted") {
+      return refuse(host, "admit", "prepare", String(admit.output?.code ?? "SCF-INTERNAL"), String(admit.output?.detail ?? "the admission returned no usable result").slice(0, 1500),
+        `fix the cause the code names (the request stays at ${next.requestPath}) and run the identical command again: it reuses this round's packet id. If the round was already finalized, run the close command: it answers with the recorded outcome`);
+    }
+    admission = "already-admitted";
+  }
+  const herePosix = HERE.replace(/\\/gu, "/");
+  return host.outcome(VERB, "ready", { packetId: state.packetId, candidate: prepared.candidate, admission, folder, ...(prepared.previousRequest === undefined ? {} : { previousRequest: prepared.previousRequest }),
+    next: { spawn, ...(next.splitPath === undefined ? {} : { splitPath: next.splitPath }),
+      close: `node ${herePosix}/prepare-dispatch.mjs ${VERB} close --root ${root} --folder ${folder}${runner === "codex" ? " [--message-file <the Critic's saved final message>] [--allow-caller-authored-fallback]" : ""}`,
+      note: "spawn one fresh Critic per entry, hand over only the printed arguments, then run close" } });
+}
+
+const finished = (host, state, commitPaths, extra = {}) => host.outcome(VERB, "ready", { packetId: state.packetId, finalized: true, commitPaths,
+  next: { commit: "these paths are never committed by this verb: commit exactly commitPaths in one evidence-only commit BEFORE the next correction commit (git add -f -- <paths> when one is ignored)" }, ...extra });
+
+export function closeCriticRound(options, deps, host) {
+  const root = options.root;
+  if (typeof options.folder !== "string" || options.folder === "") return argumentRefusal(host, "close", "--folder is required: the folder name the prepare step printed");
+  let state;
+  try { state = readRoundState(root, options.folder, { fs: fsOf(deps) }); } catch (error) { return refuse(host, "round", "close", String(error?.code ?? "CRR-ROUND-INVALID"), String(error?.message ?? error), "prepare the round again"); }
+  if (state === null) return refuse(host, "round", "close", "PREP-ROUND-MISSING", `no round was prepared in ${options.folder}`, "run the prepare step first; it prints the close command with its folder");
+  if (options.messageFile !== undefined && state.runner !== "codex") return argumentRefusal(host, "close", "--message-file belongs to the no-record Codex route only; this round's Critic returns through its stop, which keeps the verdict");
+  // A finished round answers with what it recorded (exit 0); the finalizer would refuse the replay.
+  const recorded = (deps.recordedOutcome ?? recordedRoundOutcome)({ root, packetId: state.packetId });
+  if (recorded?.status === "recorded") return finished(host, state, [recorded.manifestPath, recorded.lineagePath]);
+  if (recorded?.status === "consumed-unregistered") return refuse(host, "lineage", "close", "PREP-ROUND-LINEAGE-OPEN", "this round was finalized but its lineage is not registered yet", `register-feature-package.mjs --root ${root} --add-review-lineage --packet ${state.packetId}, then commit the paths it prints`);
+  const collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeCli });
+  if (!collected.ok) return refuse(host, "collect", "close", collected.code, collected.message, "fix the named cause and run the identical close command again; nothing was written");
+  const fs = fsOf(deps);
+  let verdictPath;
+  try { verdictPath = JSON.parse(String(fs.readFileSync(resolve(root, state.requestPath), "utf8"))).verdictPath; } catch { verdictPath = null; }
+  const inside = typeof verdictPath === "string" && verdictPath !== "" ? relative(resolve(root), resolve(root, verdictPath)) : "";
+  if (inside === "" || inside.startsWith("..") || /^[A-Za-z]:|^[\\/]/u.test(verdictPath)) return refuse(host, "request", "close", "PREP-ROUND-REQUEST", `the request file ${state.requestPath} names no repository-relative verdictPath`, "run the prepare step again");
+  fs.mkdirSync(dirname(resolve(root, verdictPath)), { recursive: true });
+  fs.writeFileSync(resolve(root, verdictPath), `${JSON.stringify(collected.verdict, null, 2)}\n`, "utf8");
+  const result = (deps.finalizeCli ?? runSessionCriticFinalizerCli)(["finalize", "--root", root, "--request", state.requestPath, ...(options.allowCallerAuthoredFallback === true ? ["--allow-caller-authored-fallback"] : []), ...(options.stage === true ? ["--stage"] : [])]);
+  const output = result.output ?? {};
+  if (result.exitCode !== 0 || output.status !== "completed") {
+    return host.stopped(VERB, "finalize", { code: String(output.code ?? "SCF-INTERNAL"), reason: String(output.detail ?? `finalize returned status ${output.status ?? "none"}`).slice(0, 1500),
+      repair: "fix the cause the code names and run the identical close command again; a round that was already finalized is answered with its recorded outcome" }, "SCF-INTERNAL", output.recordedLineage === undefined ? {} : { recordedLineage: output.recordedLineage });
+  }
+  const lineage = output.lineage ?? null;
+  return finished(host, state, [...(Array.isArray(output.paths) ? output.paths : []), ...(Array.isArray(lineage?.commitPaths) ? lineage.commitPaths : [])],
+    { origin: collected.origin, callerAuthored: collected.callerAuthored, lineage, ...(output.staged === undefined ? {} : { staged: output.staged }), ...(output.stageRefused === undefined ? {} : { stageRefused: output.stageRefused }) });
+}

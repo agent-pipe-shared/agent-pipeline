@@ -908,6 +908,36 @@ try {
     assert.match(shell(root, smuggledCmd).stderr, /GUARD-GATE-STRENGTH-SHELL/u);
   });
 
+  // C70 K (AC-264): the one more exact argv shape, `prepare-dispatch.mjs critic-round prepare`, beside `critic`; `close` names no guardrail and was never refused.
+  const roundArgs = (root) => `--root ${root} --spec specs/f/spec.md --base 1111111111111111111111111111111111111111 --candidate 2222222222222222222222222222222222222222 --model-id claude-sonnet-5-5 --effort max --guardrail architecture/fitness-model.json`;
+  check("C70-K-ROUND-ADMIT prepare-dispatch.mjs critic-round prepare with --guardrail architecture/fitness-model.json is admitted, and critic-round close is not refused", () => {
+    const root = governed();
+    const prepScript = resolve(dirname(GUARD), "..", "scripts", "prepare-dispatch.mjs");
+    assert.doesNotMatch(shell(root, `node ${prepScript} critic-round prepare ${roundArgs(root)}`).stderr, /GUARD-GATE-STRENGTH-SHELL/u);
+    assert.doesNotMatch(shell(root, `node ${prepScript} critic-round close --root ${root} --folder 111111111111-222222222222 --message-file scratch/message.txt --stage`).stderr, /GUARD-GATE-STRENGTH-SHELL/u);
+  });
+
+  check("C70-K-ROUND-SMUGGLE-TRAILING a gate-strength write behind the trailing -- of critic-round prepare stays refused", () => {
+    const root = governed();
+    const prepScript = resolve(dirname(GUARD), "..", "scripts", "prepare-dispatch.mjs");
+    for (const trailing of ["touch project/guard-config.json", "rm pipeline.user.yaml"]) {
+      assert.match(shell(root, `node ${prepScript} critic-round prepare ${roundArgs(root)} --label l -- ${trailing}`).stderr, /GUARD-GATE-STRENGTH-SHELL/u, trailing);
+    }
+  });
+
+  check("C70-K-ROUND-SMUGGLE-SHAPE only the exact shape is admitted: another --root, no --root, an unknown sub-verb, a close naming a gate-strength guardrail and a copy of the script elsewhere stay refused", () => {
+    const root = governed();
+    const prepScript = resolve(dirname(GUARD), "..", "scripts", "prepare-dispatch.mjs");
+    const refusedCommands = [
+      `node ${prepScript} critic-round prepare ${roundArgs(root).replace(`--root ${root}`, "--root /elsewhere")}`,
+      `node ${prepScript} critic-round prepare ${roundArgs(root).replace(`--root ${root} `, "")}`,
+      `node ${prepScript} critic-round bogus ${roundArgs(root)}`,
+      `node ${prepScript} critic-round close --root ${root} --guardrail architecture/fitness-model.json`,
+      `node /tmp/evil/prepare-dispatch.mjs critic-round prepare ${roundArgs(root)}`,
+    ];
+    for (const command of refusedCommands) assert.match(shell(root, command).stderr, /GUARD-GATE-STRENGTH-SHELL/u, command);
+  });
+
   check("GST37 every path-table rule stands down, in both lanes, when no governance marker is present", () => {
     // Mirrors GST17's shape but on the opposite fixture: none of the five governance
     // markers (pipeline.user.yaml, project/pipeline.yaml, .claude/pipeline.yaml,

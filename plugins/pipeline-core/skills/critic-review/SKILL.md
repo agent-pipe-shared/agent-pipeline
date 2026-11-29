@@ -49,6 +49,8 @@ binds that evidence to the session packet instead.
 
 **Reference:** the briefing hand-over (`prepare-dispatch.mjs critic`, `critic-fill`) moved to `references/coordinator-course.md` section B; Coordinator, load it when handing the briefing over.
 
+**Reference:** the two-command round route (`prepare-dispatch.mjs critic-round prepare` and `critic-round close`, the same on every runner) is `references/coordinator-course.md` section G; Coordinator, load it before the first dispatch.
+
 The canonical before/after commands are:
 
 ```bash

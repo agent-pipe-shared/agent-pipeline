@@ -166,3 +166,22 @@ Generic `admit` and `finalize` use `pipeline.session-critic-finalization-request
 After an actual consumed non-PASS full review, the Coordinator creates one fresh Correction Goldfish task for the whole frozen batch. It owns the coherent findings, tests, fixes and targeted checks, then remains in that same task and context for subsequent correction-diff findings through genuine PASS or an explicit PO decision. Register each correction against the original source-issued batch reference and immediately preceding consumed review receipt. The source derives actual changed paths and correction commits and reuses its impact, invariant and executed-diagnostic predicates. Caller-supplied parent or PASS flags, fake receipt JSON, widened ranges, and missing or failed diagnostics grant nothing. Correction reviews are delta-only; a second full review or a new correction identity to reset the budget is refused.
 
 Registration, immutable review-unit membership, origin/logical indexes, shared round accounting (one full round, then diff rounds with no count limit) and exclusive launch slots live in the canonical private Git-common-dir packet store. Read-only inspection never creates empty history or refunds a reservation. Existing in-flight generic packets require a demonstrably complete adoption; do not silently register a fresh budget. This is Source enforcement of Coordinator-declared membership, not universal host enforcement or proof of semantic coherence. Do not claim the operating policy is enforced until the admitted source/runtime contract is verified.
+
+## G. The one-command round route (added in C70, not moved text)
+
+A Critic round is two commands on every runner; they replace the separate preparation, hand-filling of the request, `admit`, briefing fill, `finalize` and verdict-file steps of sections B and C (those commands stay the fallback):
+
+```bash
+node "${PIPELINE_PLUGIN_ROOT}/scripts/prepare-dispatch.mjs" critic-round prepare --root "$PWD" --spec <spec> --base <ref> --candidate <full commit id> --model-id <concrete model id> --effort <effort> [the other critic flags]
+node "${PIPELINE_PLUGIN_ROOT}/scripts/prepare-dispatch.mjs" critic-round close --root "$PWD" --folder <folder the prepare step printed>
+```
+
+`prepare` runs the `critic` preparation unchanged, so its `commit-required` stop stays: commit exactly the printed paths, then run the printed rerun (it names `critic-round prepare` with every flag). It then fills every briefing slot and every open request value from its flags, admits the packet in process, records the round in `scratch/critic-briefing/<folder>/round.json` and prints one spawn instruction per briefing entry (a split round has one per part). A re-run reuses the recorded packet id and admits nothing twice. Per runner:
+
+- **Claude:** `--route-id`, `--adapter` and `--provider` are required beside `--model-id` and `--effort`. The spawn instruction is the pointer prompt of one direct `pipeline-core:critic` Agent call, passed alone and unchanged.
+- **Antigravity:** the same four flags. The printed native request (model row filled) is written to its request path; run the printed `antigravity-native-dispatch-prepare.mjs prepare` command on it and pass the returned invocation to `invoke_subagent`.
+- **Codex:** `--agent-type` (`critic`, `critic-high-risk` or `default`) replaces the three route flags, whose values come from the preparation's own Codex defaults. The three briefing slots (`MODEL_ID`, `EFFORT`, `T1_ASSURANCE`) are still replaced by hand in the printed briefing file before the `spawn_agent` call; the fill function does not fill the Codex lane slot.
+
+`close` collects the verdict (the one kept beside the Critic's Source return; a split round through the packet-form merge), writes it where the request names it and runs `finalize`; a Codex round whose Critic left no Source return takes `--message-file <the saved final message>` and then needs the explicit `--allow-caller-authored-fallback` (the verdict is labelled caller-authored, so the feature close at rigor 1 or higher, or at high risk, refuses it until the PO acknowledgement named in `SKILL.md` is recorded). It prints the lineage `commitPaths` and never commits; `--stage` stages exactly those paths. A finished round answers with its recorded outcome at exit 0.
+
+The `ruleset-sha` of a session Critic packet is the candidate commit the packet binds, not the plugin version.

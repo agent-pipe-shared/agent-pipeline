@@ -332,19 +332,27 @@ function gateStrengthShellReadOnlyScriptExemption(command, root, dependencies = 
 
 /**
  * C42: `prepare-dispatch.mjs critic` only reads declared `--guardrail` paths (such as
- * `architecture/fitness-model.json` or `.claude/pipeline.yaml`) and writes exclusively to
- * `scratch/` and `specs/<feature>/evidence/`. It cannot be placed in
+ * `architecture/fitness-model.json` or `.claude/pipeline.yaml`) and writes only under
+ * `scratch/` and `specs/<feature>/evidence/` (the admit request, the briefing files and, with
+ * `--label`, the diagnostic evidence and its registration). It cannot be placed in
  * `GATE_STRENGTH_SHELL_READ_ONLY_SCRIPTS` because GST33 requires that list to stay
  * transitively write-free. Instead, admit only the exact `prepare-dispatch.mjs critic`
  * invocation bound to this plugin root, and only when any trailing `-- <command>` segment
  * itself names no gate-strength file.
+ *
+ * C70 K: the identical shape `prepare-dispatch.mjs critic-round prepare` is admitted the same way (same
+ * `--root` equality, same trailing-command scan). Beyond what `critic` writes, it fills the admit request,
+ * writes the round file and the spawn requests under `scratch/critic-briefing/` and admits the packet in
+ * process, which creates the packet in the private store of the Git common directory; it writes no
+ * gate-strength path. `critic-round close` names no `--guardrail` and needs no admission.
  */
 function prepareDispatchCriticCommandAdmission(command, root, dependencies = {}) {
   const words = simpleWords(command, root);
   if (!words || words.length < 4) return false;
   const platform = dependencies.platform ?? process.platform;
   if (!isNodeInterpreterWord(words[0], { root, platform, trustedNode: dependencies.processExecPath ?? process.execPath })) return false;
-  if (words[2] !== "critic") return false;
+  const roundPrepare = words[2] === "critic-round" && words[3] === "prepare";
+  if (words[2] !== "critic" && !roundPrepare) return false;
   const scriptArg = words[1];
   if (typeof scriptArg !== "string" || scriptArg === "" || scriptArg.startsWith("-")) return false;
   const realpath = dependencies.realpathSyncFn ?? realpathSync;
@@ -357,7 +365,7 @@ function prepareDispatchCriticCommandAdmission(command, root, dependencies = {})
   const resolvedScript = resolve(root, scriptArg);
   const expectedScript = resolve(pluginRoot, "scripts", "prepare-dispatch.mjs");
   if (resolvedScript !== expectedScript || !isPathWithinRealpathedRoot(resolvedScript, pluginRoot, dependencies)) return false;
-  const args = words.slice(3);
+  const args = words.slice(roundPrepare ? 4 : 3);
   const sepIndex = args.indexOf("--");
   const flagWords = sepIndex < 0 ? args : args.slice(0, sepIndex);
   const rootFlagIndex = flagWords.indexOf("--root");

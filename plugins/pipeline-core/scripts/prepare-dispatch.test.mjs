@@ -990,3 +990,218 @@ test("C68 D5 A1: every verb prints its JSON skeleton with --print-template (no -
   }
   assert.match(PREPARE_DISPATCH_HELP, /--print-template/u);
 });
+
+// --- C70 K (design T4, criterion AC-264): one Critic round command per runner, `critic-round prepare` and `critic-round close`. ---
+const K_FOLDER = `scratch/critic-briefing/${PREV.slice(0, 12)}-${HEAD.slice(0, 12)}`;
+const K_REQUEST = "scratch/session-critic-finalization-request.json";
+const K_PLACEHOLDER = (path) => `<FILL ${path}: hint>`;
+const kPreflight = (packetId = PACKET) => ({ ...deltaSplitPreflight(), split: undefined,
+  admitRequest: { schema: "pipeline.session-critic-finalization-request.v2", taskId: "T-1", projectId: "p", sessionId: K_PLACEHOLDER("sessionId"), packetId, trigger: "T1",
+    route: Object.fromEntries(["routeId", "runner", "adapter", "provider", "modelTier", "effortTier"].map((key) => [key, K_PLACEHOLDER(`route.${key}`)])),
+    review: { base: PREV, candidate: HEAD, specPath: "specs/f/spec.md", guardrailPaths: [], evidencePaths: [], priorCriticEvidencePath: null },
+    verdictPath: K_PLACEHOLDER("verdictPath"), event: K_PLACEHOLDER("event") },
+  admitCommand: ["node", "${PIPELINE_PLUGIN_ROOT}/scripts/session-critic-finalizer.mjs", "admit"], nextStep: "write and admit" });
+/** An in-memory file system under ROOT: the verb reads and writes only through these injected functions. */
+function memoryFs() {
+  const files = new Map();
+  const key = (path) => String(path).replace(/\\/gu, "/");
+  return { files, exists: (path) => files.has(key(path)), mkdir: () => {}, writeFile: (path, text) => files.set(key(path), String(text)), rename: (from, to) => { files.set(key(to), files.get(key(from))); files.delete(key(from)); },
+    readFile: (path) => { if (!files.has(key(path))) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); return files.get(key(path)); },
+    at: (relative) => files.get(key(join(ROOT, ...relative.split("/")))) };
+}
+const K_BASE_FLAGS = ["--root", ROOT, "--spec", "specs/f/spec.md", "--base", PREV, "--candidate", HEAD, "--evidence", "specs/f/evidence/suite-2.json"];
+const K_ROUTE = ["--route-id", "session-critic", "--adapter", "session-functional-equivalent", "--provider", "anthropic"];
+const K_CLAUDE = ["--model-id", "claude-sonnet-5-5", "--effort", "max", "--session-label", "review", ...K_ROUTE];
+const K_ENV = { claude: { CLAUDECODE: "1" }, codex: { CODEX_THREAD_ID: "Thread_1" }, antigravity: { AI_AGENT: "antigravity" } };
+/** One `critic-round prepare` run over stubbed steps; `admit` answers the in-process admission and every call to it is recorded. */
+function kPrepare(extra, { runner = "claude", memory = memoryFs(), packets = [PACKET], admit = () => ({ exitCode: 0, output: { status: "admitted" } }) } = {}) {
+  const steps = stub({ "critic-dispatch-preflight.mjs": (count) => ok(kPreflight(packets[Math.min(count, packets.length) - 1])), "critic-correction-input-bindings.mjs derive": ok({ digestSha256: "9".repeat(64), path: BINDINGS_FILE }),
+    "git rev-list": { status: 0, stdout: `${MID}\n${HEAD}\n`, stderr: "" }, "git rev-parse": { status: 0, stdout: `${HEAD}\n`, stderr: "" } });
+  const admitted = [];
+  const result = runPrepareDispatch(["critic-round", "prepare", ...K_BASE_FLAGS, ...extra], { exists: memory.exists, mkdir: memory.mkdir, writeFile: memory.writeFile, rename: memory.rename, readFile: memory.readFile,
+    env: K_ENV[runner], runCommand: steps.runCommand, admitCli: (argv) => { admitted.push(argv); return admit(argv); } });
+  return { result, memory, steps, admitted, request: () => JSON.parse(memory.at(K_REQUEST)), round: () => JSON.parse(memory.at(`${K_FOLDER}/round.json`)) };
+}
+
+test("C70-K critic-round prepare on Claude: one run prepares, fills the request and the briefing, admits in process, writes the round file and prints the pointer prompt per entry", () => {
+  const { result, admitted, request, round, memory } = kPrepare(K_CLAUDE);
+  assert.equal(result.status, "ready", JSON.stringify(result.stop ?? result));
+  assert.equal(result.verb, "critic-round");
+  assert.equal(result.admission, "admitted");
+  assert.deepEqual(admitted, [["admit", "--root", ROOT, "--request", K_REQUEST]], "admitted once, in process, through the finalizer's own CLI");
+  const filled = request();
+  assert.match(filled.sessionId, /^review-[a-f0-9]{8}$/u);
+  assert.deepEqual(filled.route, { routeId: "session-critic", runner: "claude", adapter: "session-functional-equivalent", provider: "anthropic", modelTier: "claude-sonnet-5-5", effortTier: "max" });
+  assert.equal(filled.verdictPath, `${K_FOLDER}/verdict.json`);
+  assert.equal(filled.event, null);
+  assert.equal(filled.packetId, PACKET);
+  assert.deepEqual(round(), { schema: "pipeline.critic-round.v1", packetId: PACKET, requestPath: K_REQUEST, briefings: [`${K_FOLDER}/critic.briefing.md`], runner: "claude", createdAt: round().createdAt });
+  const final = memory.at(`${K_FOLDER}/critic.final.md`);
+  assert.ok(final.includes("claude-sonnet-5-5") && !final.includes("<FILL"), "the final briefing is filled");
+  assert.deepEqual(result.next.spawn.map((entry) => Object.keys(entry).sort()), [["entryId", "prompt", "subagent_type", "tool"]], "paths and arguments only: no verdict, claim or expectation");
+  assert.equal(result.next.spawn[0].tool, "Agent");
+  assert.equal(result.next.spawn[0].subagent_type, "pipeline-core:critic");
+  assert.match(result.next.spawn[0].prompt, /critic\.final\.md/u);
+  assert.match(result.next.close, /critic-round close --root .* --folder 111111111111-333333333333/u);
+});
+
+test("C70-K critic-round prepare keeps its argument contract: the route and model flags are required per runner, a bad value stops before any step, and the verb needs prepare or close", () => {
+  for (const [extra, runner, flag] of [[["--effort", "max", ...K_ROUTE], "claude", "--model-id"], [["--model-id", "m-1", ...K_ROUTE], "claude", "--effort"], [["--model-id", "m-1", "--effort", "max"], "claude", "--route-id"],
+    [["--model-id", "m-1", "--effort", "max", "--adapter", "x-adapter", "--provider", "google"], "antigravity", "--route-id"], [["--model-id", "m-1", "--effort", "max"], "codex", "--agent-type"],
+    [["--model-id", "m-1", "--effort", "max", "--agent-type", "root", ...K_ROUTE], "codex", "--agent-type"], [["--model-id", "m-1", "--effort", "max", ...K_ROUTE, "--session-label", "Bad Label"], "claude", "--session-label"]]) {
+    const { result, steps } = kPrepare(extra, { runner });
+    assert.equal(result.status, "stopped", `${flag}: ${JSON.stringify(result)}`);
+    assert.equal(result.stop.code, "PREP-ARGUMENT");
+    assert.ok(result.stop.reason.includes(flag), `${flag}: ${result.stop.reason}`);
+    assert.deepEqual(steps.calls, [], `${flag}: nothing ran`);
+  }
+  assert.equal(kPrepare(K_CLAUDE, { runner: "claude" }).result.status, "ready");
+  const unknown = runPrepareDispatch(["critic-round", "prepare", ...K_BASE_FLAGS, ...K_CLAUDE], { env: {}, runCommand: stub({}).runCommand });
+  assert.equal(unknown.stop.code, "PREP-ARGUMENT", "a runner the environment does not name cannot be guessed");
+  for (const argv of [["critic-round"], ["critic-round", "bogus", "--root", ROOT], ["critic-round", "--root", ROOT]]) assert.equal(runPrepareDispatch(argv, {}).stop.code, "PREP-ARGUMENT", argv.join(" "));
+  assert.equal(parsePrepareDispatchArgv(["critic-round", "prepare", ...K_BASE_FLAGS, "--session-label", "x-1", "--agent-type", "critic"]).options.agentType, "critic");
+});
+
+test("C70-K critic-round prepare is idempotent: a re-run reuses the recorded packet id and session id, keeps the round's creation time and answers an already admitted packet without a failure", () => {
+  const memory = memoryFs();
+  const first = kPrepare(K_CLAUDE, { memory });
+  assert.equal(first.result.status, "ready");
+  const sessionId = first.request().sessionId, createdAt = first.round().createdAt;
+  const other = "8".repeat(32);
+  const again = kPrepare(K_CLAUDE, { memory, packets: [other], admit: () => ({ exitCode: 0, output: { status: "already-admitted", replay: true } }) });
+  assert.equal(again.result.status, "ready", JSON.stringify(again.result.stop ?? null));
+  assert.equal(again.result.packetId, PACKET, "no fresh packet on a re-run");
+  assert.equal(again.request().packetId, PACKET);
+  assert.equal(again.request().sessionId, sessionId);
+  assert.equal(again.round().createdAt, createdAt);
+  assert.equal(again.result.admission, "already-admitted");
+  assert.equal(JSON.stringify(again.request()).includes(other), false, "the fresh id is nowhere in the request");
+  // the range was admitted under the round's own packet before: that refusal is a state with a next step, any other refusal stays a failure
+  const named = kPrepare(K_CLAUDE, { memory, admit: () => ({ exitCode: 2, output: { code: "SCF-RANGE-ALREADY-ADMITTED", detail: `SCF-RANGE-ALREADY-ADMITTED: packet ${PACKET} already reviewed this exact range; one full round per range` } }) });
+  assert.equal(named.result.status, "ready");
+  assert.equal(named.result.admission, "already-admitted");
+  assert.match(named.result.next.close, /critic-round close/u);
+  const refused = kPrepare(K_CLAUDE, { memory, admit: () => ({ exitCode: 2, output: { code: "SCF-REQUEST-PLACEHOLDER", detail: "SCF-REQUEST-PLACEHOLDER: unfilled placeholders: taskId" } }) });
+  assert.equal(refused.result.status, "stopped");
+  assert.deepEqual([refused.result.stop.step, refused.result.stop.code], ["admit", "SCF-REQUEST-PLACEHOLDER"]);
+  assert.match(refused.result.stop.reason, /taskId/u);
+  const other2 = kPrepare(K_CLAUDE, { memory, packets: [other], admit: () => ({ exitCode: 2, output: { code: "SCF-RANGE-ALREADY-ADMITTED", detail: `SCF-RANGE-ALREADY-ADMITTED: packet ${"a".repeat(32)} already reviewed this exact range` } }) });
+  assert.equal(other2.result.status, "stopped", "another packet's admission of the range is a refusal, not this round's state");
+});
+
+test("C70-K critic-round prepare reuses the existing critic preparation unchanged: its commit-required stop passes through and the rerun names critic-round prepare with every flag", () => {
+  const steps = stub({ "git log": { status: 0, stdout: "\n", stderr: "" }, "critic-diagnostic-evidence.mjs": ok({ path: "x" }), "register-feature-package.mjs": ok({ status: "registered", commitPaths: ["specs/f/manifest.json"] }),
+    "commit-pipeline-owned.mjs": no({ status: "refused", code: "CPO-FOREIGN-CHANGES" }) });
+  const result = runPrepareDispatch(["critic-round", "prepare", ...K_BASE_FLAGS, ...K_CLAUDE, "--label", "suite", "--", "node", "--test", "x.test.mjs"], { ...noFiles, env: K_ENV.claude, runCommand: steps.runCommand, admitCli: () => assert.fail("no admission before the evidence commit") });
+  assert.equal(result.status, "commit-required");
+  assert.equal(result.verb, "critic-round");
+  assert.deepEqual(result.rerun.argv.slice(1, 3), ["critic-round", "prepare"]);
+  for (const flag of ["--model-id", "--effort", "--session-label", "--route-id", "--adapter", "--provider"]) assert.ok(result.rerun.argv.includes(flag), `the rerun keeps ${flag}`);
+  assert.deepEqual(result.rerun.argv.slice(-4), ["--", "node", "--test", "x.test.mjs"]);
+});
+
+test("C70-K critic-round prepare on Codex: the route defaults come from the existing helper, the agent type is explicit, the open briefing slots stay named and no message is printed", () => {
+  const { result, request, admitted } = kPrepare(["--model-id", "gpt-5.5", "--effort", "high", "--agent-type", "critic"], { runner: "codex" });
+  assert.equal(result.status, "ready", JSON.stringify(result.stop ?? null));
+  assert.equal(admitted.length, 1);
+  assert.deepEqual(request().route, { routeId: "session-critic", runner: "codex", adapter: "session-functional-equivalent", provider: "openai", modelTier: "gpt-5.5", effortTier: "high" });
+  assert.equal(request().sessionId, "thread_1", "the Codex session id of the environment, as the helper sanitises it");
+  assert.equal(request().verdictPath, `${K_FOLDER}/verdict.json`);
+  assert.deepEqual(result.next.spawn.map((entry) => Object.keys(entry).sort()), [["agent_type", "briefing", "entryId", "fork_turns", "placeholders", "tool"]]);
+  assert.deepEqual([result.next.spawn[0].tool, result.next.spawn[0].agent_type, result.next.spawn[0].fork_turns], ["spawn_agent", "critic", "none"]);
+  assert.deepEqual(result.next.spawn[0].placeholders, ["MODEL_ID", "EFFORT", "T1_ASSURANCE"]);
+});
+
+test("C70-K critic-round prepare on Antigravity: the model row of the native request is filled, the request file is written for the prepare step and printed as the spawn instruction", () => {
+  const { result, request, memory } = kPrepare(["--model-id", "gemini-4-argon", "--effort", "high", "--route-id", "session-critic", "--adapter", "session-functional-equivalent", "--provider", "google"], { runner: "antigravity" });
+  assert.equal(result.status, "ready", JSON.stringify(result.stop ?? null));
+  assert.equal(request().route.runner, "antigravity");
+  const [entry] = result.next.spawn;
+  assert.deepEqual(Object.keys(entry).sort(), ["entryId", "prepareCommand", "requestPath", "tool"]);
+  assert.equal(entry.tool, "invoke_subagent");
+  assert.equal(entry.requestPath, `${K_FOLDER}/critic.agy-request.json`);
+  const written = JSON.parse(memory.at(entry.requestPath));
+  assert.match(written.Prompt, /^model: gemini-4-argon$/mu);
+  assert.equal(written.packets[0].prompt, written.Prompt);
+  assert.deepEqual(entry.prepareCommand.slice(2), ["prepare", "--root", ROOT, "--request", entry.requestPath]);
+  assert.match(entry.prepareCommand[1], /antigravity-native-dispatch-prepare\.mjs$/u);
+});
+
+/** A real temporary Git repository holding one round, so close runs the real collect over the real Git directory. */
+function kClose({ runner = "codex", verdict = { findings: [], deliberately_not_flagged: ["x"], trajectory_verdict: "consistent", trajectory_evidence: "e", briefing_violations: [], pass: true } } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "critic-round-close-"));
+  assert.equal(spawnSync("git", ["init", "-q"], { cwd: root }).status, 0);
+  mkdirSync(join(root, "scratch", "critic-briefing", "f1"), { recursive: true });
+  const round = { schema: "pipeline.critic-round.v1", packetId: PACKET, requestPath: K_REQUEST, briefings: ["scratch/critic-briefing/f1/critic.briefing.md"], runner, createdAt: "2026-11-28T00:00:00.000Z" };
+  writeFileSync(join(root, "scratch", "critic-briefing", "f1", "round.json"), `${JSON.stringify(round)}\n`);
+  writeFileSync(join(root, K_REQUEST), `${JSON.stringify({ packetId: PACKET, verdictPath: "scratch/critic-briefing/f1/verdict.json" })}\n`);
+  writeFileSync(join(root, "scratch", "message.txt"),`done\n\`\`\`json\n${JSON.stringify(verdict)}\n\`\`\`\n`);
+  const finalized = [];
+  const run = (extra, over = {}) => runPrepareDispatch(["critic-round", "close", "--root", root, "--folder", "f1", ...extra], { finalizeCli: (argv) => { finalized.push(argv); return { exitCode: 0, output: { status: "completed", packetId: PACKET, paths: [], lineage: { status: "written", commitPaths: ["specs/f/manifest.json", "specs/f/evidence/critic-lineage.json"], commitMessageHint: "chore: lineage" } } }; }, recordedOutcome: () => null, ...over });
+  return { root, run, finalized, verdictFile: () => readFileSync(join(root, "scratch", "critic-briefing", "f1", "verdict.json"), "utf8"), cleanup: () => rmSync(root, { recursive: true, force: true }), verdict };
+}
+
+test("C70-K critic-round close on the no-record Codex route: collects the saved message, writes the verdict file, finalizes through the finalizer CLI with the explicit opt-in and prints the lineage paths without committing", () => {
+  const k = kClose();
+  try {
+    const result = k.run(["--message-file", "scratch/message.txt", "--allow-caller-authored-fallback", "--stage"]);
+    assert.equal(result.status, "ready", JSON.stringify(result.stop ?? null));
+    assert.deepEqual(k.finalized, [["finalize", "--root", k.root, "--request", K_REQUEST, "--allow-caller-authored-fallback", "--stage"]], "the opt-in is the sixth token and --stage the last");
+    assert.deepEqual(JSON.parse(k.verdictFile()), k.verdict);
+    assert.deepEqual([result.origin, result.callerAuthored], ["message-file", true]);
+    assert.deepEqual(result.commitPaths, ["specs/f/manifest.json", "specs/f/evidence/critic-lineage.json"]);
+    assert.match(result.next.commit, /never committed by this verb/u);
+    // the opt-in and the staging are explicit: without them neither token reaches the finalizer
+    k.finalized.length = 0;
+    k.run(["--message-file", "scratch/message.txt"]);
+    assert.deepEqual(k.finalized, [["finalize", "--root", k.root, "--request", K_REQUEST]]);
+  } finally { k.cleanup(); }
+});
+
+test("C70-K critic-round close stops with the collect refusal's own code before anything is written or finalized, and only a no-record Codex round takes a message file", () => {
+  const k = kClose();
+  try {
+    const noRecord = k.run([]);
+    assert.deepEqual([noRecord.status, noRecord.stop.step, noRecord.stop.code], ["stopped", "collect", "CRR-NO-RECORD"]);
+    writeFileSync(join(k.root, "scratch", "empty.txt"), "no verdict here\n");
+    assert.equal(k.run(["--message-file", "scratch/empty.txt"]).stop.code, "CRR-MESSAGE-NO-VERDICT");
+    assert.deepEqual(k.finalized, [], "no finalize after a refused collect");
+    assert.throws(() => k.verdictFile(), /ENOENT/u, "no verdict file after a refused collect");
+    const noRound = runPrepareDispatch(["critic-round", "close", "--root", k.root, "--folder", "zz"], {});
+    assert.deepEqual([noRound.status, noRound.stop.code], ["stopped", "PREP-ROUND-MISSING"]);
+    assert.equal(runPrepareDispatch(["critic-round", "close", "--root", k.root], {}).stop.code, "PREP-ARGUMENT", "--folder is required");
+  } finally { k.cleanup(); }
+  const claude = kClose({ runner: "claude" });
+  try {
+    const refused = claude.run(["--message-file", "scratch/message.txt"]);
+    assert.deepEqual([refused.status, refused.stop.code], ["stopped", "PREP-ARGUMENT"]);
+    assert.match(refused.stop.reason, /Codex/u);
+  } finally { claude.cleanup(); }
+});
+
+test("C70-K critic-round close answers a finished round with its recorded outcome at exit 0 and keeps the finalizer's refusal as it is", () => {
+  const k = kClose();
+  try {
+    const done = k.run(["--message-file", "scratch/message.txt"], { recordedOutcome: () => ({ status: "recorded", lineagePath: "specs/f/evidence/critic-lineage.json", manifestPath: "specs/f/manifest.json" }) });
+    assert.equal(done.status, "ready");
+    assert.equal(done.finalized, true);
+    assert.deepEqual(done.commitPaths, ["specs/f/manifest.json", "specs/f/evidence/critic-lineage.json"]);
+    assert.deepEqual(k.finalized, [], "a finished round is not finalized again");
+    const lineageOpen = k.run([], { recordedOutcome: () => ({ status: "consumed-unregistered" }) });
+    assert.equal(lineageOpen.stop.code, "PREP-ROUND-LINEAGE-OPEN");
+    const refused = k.run(["--message-file", "scratch/message.txt"], { finalizeCli: () => ({ exitCode: 2, output: { status: "rejected", code: "SCF-ORIGIN-GATE", detail: "SCF-ORIGIN-GATE: caller-authored fallback needs the opt-in" } }) });
+    assert.deepEqual([refused.status, refused.stop.step, refused.stop.code], ["stopped", "finalize", "SCF-ORIGIN-GATE"]);
+    assert.match(refused.stop.reason, /opt-in/u);
+  } finally { k.cleanup(); }
+});
+
+test("C70-K the verbs are in the help and the argument parser: usage lines for prepare and close, and a skeleton per verb", () => {
+  for (const usage of ["critic-round prepare --root", "critic-round close --root"]) assert.ok(PREPARE_DISPATCH_HELP.includes(`prepare-dispatch.mjs ${usage}`), usage);
+  const prepare = runPrepareDispatch(["critic-round", "prepare", "--print-template"], {}).template.skeleton;
+  for (const flag of ["--root", "--spec", "--base", "--candidate", "--model-id", "--effort", "--session-label", "--agent-type", "--route-id", "--adapter", "--provider"]) assert.ok(flag in prepare, `the prepare skeleton names ${flag}`);
+  const close = runPrepareDispatch(["critic-round", "close", "--print-template"], {}).template.skeleton;
+  for (const flag of ["--root", "--folder", "--message-file"]) assert.ok(flag in close, `the close skeleton names ${flag}`);
+  const repair = runPrepareDispatch(["critic-round", "close", "--root"], {}).stop.repair;
+  assert.match(repair, /critic-round close --root/u);
+  assert.ok(bytes(repair) < REPAIR_LIMIT);
+});

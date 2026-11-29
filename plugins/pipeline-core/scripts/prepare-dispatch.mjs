@@ -23,6 +23,7 @@ import { deriveCriticDeltaTargets } from "../lib/critic-delta-targets.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { buildDesignReviewBriefing } from "../lib/design-review-briefing.mjs";
 import { BRIEFING_PACKAGE_FIELDS_HELP, briefingPackageSkeleton } from "../lib/dispatch-briefing-build.mjs";
+import { closeCriticRound, prepareCriticRound } from "./critic-round-cli.mjs";
 
 export const DISPATCH_PREPARATION_SCHEMA = "pipeline.dispatch-preparation.v1";
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -39,6 +40,9 @@ export const PREPARE_DISPATCH_HELP = `Usage:
   node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--package <package.json>]... [--out scratch/<briefing>.md] [--no-goldfish-running]
   node <plugin-root>/scripts/prepare-dispatch.mjs critic --root <root> --spec <path> --base <ref> --candidate <full commit id> [--guardrail <path>]... [--evidence <path>]...
        [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--correction-input-bindings <file>] [--registration-commit <full commit id>] [--successor-of <feature-id>] [--model-id <concrete model id>] [--label <name> -- <check command> <args>]
+  node <plugin-root>/scripts/prepare-dispatch.mjs critic-round prepare --root <root> --spec <path> --base <ref> --candidate <full commit id> --model-id <id> --effort <effort>
+       [--route-id <id> --adapter <id> --provider <id> | --agent-type <type> on Codex] [--session-label <label>] [other critic flags, --label <name> -- <check command>]
+  node <plugin-root>/scripts/prepare-dispatch.mjs critic-round close --root <root> --folder <folder> [--message-file <path>] [--allow-caller-authored-fallback] [--stage]
   node <plugin-root>/scripts/prepare-dispatch.mjs critic-fill --root <root> --briefing <path> --fill NAME=value [--fill NAME=value]...
   node <plugin-root>/scripts/prepare-dispatch.mjs critic-pointer --root <root> --briefing <final path>
   node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <root> --feature <id> --prd <path> --spec <path> [--companion <path>]... [--previous <receipt>] [--previous-commit <sha>] [--out scratch/<file>.md]
@@ -62,6 +66,11 @@ critic: with --label, runs the check command as Critic diagnostic evidence under
   --candidate must be the full commit id, because the evidence commit moves HEAD. The preflight derives the registration commit itself; pass --registration-commit only when it reports several candidates.
   --successor-of <feature-id> names the DISCARDED predecessor of a feature whose registered manifest does not declare it (supersedes is null): the first full review may then start from the commit before the inherited implementation, a strict ancestor of the commit that first added the feature manifest. The predecessor must be recorded as discarded in the State and, when the manifest declares supersedes, must equal it. It is needed for the first round only; a later round recovers the predecessor from the retained course.
   --model-id <id> applies to the Antigravity route only: it fills the model row of each printed next.agyNativeRequests[i].request (both prompt copies) with that concrete id (one token, never inherit); the other routes ignore it.
+critic-round prepare: the whole round preparation in one run. It reuses the critic preparation unchanged (its commit-required stop included, the rerun then names this verb), fills every briefing slot and every open
+  request value from its flags (the route and tier flags are required per runner; Codex takes its route defaults from the critic verb's next.codexCriticLaunch), admits the packet in process, records the round in
+  scratch/critic-briefing/<folder>/round.json (a re-run reuses its packet id, so nothing is admitted twice) and prints one spawn instruction per briefing entry plus the close command.
+critic-round close: collects the Critic's verdict (the verdict kept beside its Source return; --message-file only for a Codex round without one, then labelled caller-authored), writes it where the request names it and
+  finalizes through the finalizer; --allow-caller-authored-fallback stays the explicit opt-in and --stage stages exactly the printed paths. It prints the lineage commitPaths and never commits; a finished round answers with its recorded outcome.
 critic-fill: the Claude route to hand a Critic its briefing as a verified pointer instead of retyping the ~12k-token file. --briefing is a draft the critic verb wrote
   (scratch/critic-briefing/<folder>/critic[-<part>].briefing.md); every <FILL ...> slot needs one --fill NAME=value: MODEL_ID takes the concrete model id (one token, never
   inherit) and EFFORT one of low, medium, high, xhigh, max. A value for no slot, an open slot, a value outside that vocabulary and a draft with a Codex slot are
@@ -83,13 +92,15 @@ function usageRepair(verb) {
 }
 
 const TEMPLATE_SCHEMA = "pipeline.prepare-dispatch-template.v1";
-const REPEATED_FLAGS = { critic: { "--guardrail": ["<path>"], "--evidence": ["<path>"] }, "critic-fill": { "--fill": ["<NAME=value>"] }, "design-review": { "--companion": ["<path>"] }, goldfish: { "--package": ["<package.json>"] } };
-/** C68 D5 (A1): the JSON skeleton of one verb's input, without running anything. goldfish: the package file; every other verb: its flags with their value slots. */
-function printTemplate(verb) {
-  const flags = Object.fromEntries(Object.entries(SINGLE_FLAGS[verb]).map(([flag, key]) => [flag, `<${key}>`]));
-  const skeleton = verb === "goldfish" ? briefingPackageSkeleton() : { ...flags, ...(REPEATED_FLAGS[verb] ?? {}) };
+const CRITIC_REPEATED_FLAGS = { "--guardrail": ["<path>"], "--evidence": ["<path>"] };
+const REPEATED_FLAGS = { critic: CRITIC_REPEATED_FLAGS, "critic-round prepare": CRITIC_REPEATED_FLAGS, "critic-fill": { "--fill": ["<NAME=value>"] }, "design-review": { "--companion": ["<path>"] }, goldfish: { "--package": ["<package.json>"] } };
+/** C68 D5 (A1): the JSON skeleton of one verb's input, without running anything. goldfish: the package file; every other verb: its flags with their value slots. `critic-round` names its sub-verb. */
+function printTemplate(verb, round = null) {
+  const key = round === null ? verb : `${verb} ${round}`;
+  const flags = Object.fromEntries(Object.entries(SINGLE_FLAGS[key]).map(([flag, name]) => [flag, `<${name}>`]));
+  const skeleton = verb === "goldfish" ? briefingPackageSkeleton() : { ...flags, ...(REPEATED_FLAGS[key] ?? {}) };
   const lines = PREPARE_DISPATCH_HELP.split("\n");
-  const at = lines.findIndex((line) => line.startsWith(`  node <plugin-root>/scripts/prepare-dispatch.mjs ${verb} `));
+  const at = lines.findIndex((line) => line.startsWith(`  node <plugin-root>/scripts/prepare-dispatch.mjs ${key} `));
   return outcome(verb, "ready", { template: { schema: TEMPLATE_SCHEMA, kind: verb === "goldfish" ? "package-file" : "flags", skeleton, usage: at < 0 ? null : lines[at].trim(),
     notes: verb === "goldfish" ? [BRIEFING_PACKAGE_FIELDS_HELP, "write the object to a file under scratch/ and pass it as --package"] : ["replace each <slot> with a value; a flag that holds a list is repeated once per entry"] } });
 }
@@ -250,12 +261,15 @@ export function prepareCriticDispatch(input, deps = {}) {
     ...(priorCritic === null ? [] : ["--prior-critic", priorCritic]), ...(deltaRequest === null ? [] : ["--delta-request", deltaRequest]),
     ...(correctionInputBindings === null ? [] : ["--correction-input-bindings", correctionInputBindings])]);
   if (preflight.value?.status !== "packet-ready") return stopped(verb, "preflight", asReason(preflight), "PREP-PREFLIGHT-FAILED");
-  const value = preflight.value;
+  let value = preflight.value;
   // A current-artifact review scope prints no admit request; the preflight's own result then says what follows.
   if (value.admitRequest === undefined) return outcome(verb, "ready", { preflight: value, next: { nextStep: value.nextStep ?? "the preflight returned packet-ready without an admit request; follow its result" } });
   // The briefing is built before anything is written, so a refusal here leaves no half-prepared state behind.
   const briefing = buildCriticBriefingFiles({ root, value, run, step, deps });
   if (briefing.stop !== undefined) return stopped(verb, "briefing", briefing.stop, "PREP-BRIEFING-FAILED");
+  // C70-K: `critic-round prepare` hands the packet id its folder's round recorded (a re-run must not mint another); the fresh id is replaced wherever the printed result carries it.
+  const reusedPacketId = deps.reusePacketId?.(briefing.folder) ?? null;
+  if (typeof reusedPacketId === "string" && /^[a-f0-9]{32}$/u.test(reusedPacketId) && /^[a-f0-9]{32}$/u.test(String(value.admitRequest.packetId))) value = JSON.parse(JSON.stringify(value).replaceAll(value.admitRequest.packetId, reusedPacketId));
   // C70-E (G4): on Antigravity, --model-id fills the model row of the printed request itself (the written briefing stays the draft the admit step lists). A bad id stops here, before anything is written.
   const agyPrompts = new Map();
   if (briefing.runner === "antigravity" && modelId !== null) {
@@ -522,12 +536,15 @@ function criticArgv(input) {
     ...((input.command ?? []).length === 0 ? [] : ["--", ...input.command])];
 }
 
+const CRITIC_FLAGS = { "--root": "root", "--spec": "spec", "--base": "base", "--candidate": "candidate", "--task-id": "taskId", "--prior-critic": "priorCritic", "--delta-request": "deltaRequest", "--correction-input-bindings": "correctionInputBindings", "--registration-commit": "registrationCommit", "--successor-of": "successorOf", "--model-id": "modelId", "--label": "label" };
 const SINGLE_FLAGS = { goldfish: { "--root": "root", "--package": "packagePath", "--out": "out" },
   "critic-fill": { "--root": "root", "--briefing": "briefing" },
   "critic-pointer": { "--root": "root", "--briefing": "briefing" },
   "design-review": { "--root": "root", "--feature": "featureId", "--prd": "prdPath", "--spec": "specPath", "--previous": "previousPath", "--previous-commit": "previousCommit", "--ruleset-sha": "rulesetSha", "--model-id": "modelId", "--effort": "effort", "--out": "outPath" },
   "reader-review": { "--root": "root", "--feature": "featureId", "--candidate": "candidate", "--previous-round": "previousRound", "--previous-commit": "previousCommit", "--checker": "checkerPath" },
-  critic: { "--root": "root", "--spec": "spec", "--base": "base", "--candidate": "candidate", "--task-id": "taskId", "--prior-critic": "priorCritic", "--delta-request": "deltaRequest", "--correction-input-bindings": "correctionInputBindings", "--registration-commit": "registrationCommit", "--successor-of": "successorOf", "--model-id": "modelId", "--label": "label" } };
+  critic: CRITIC_FLAGS,
+  "critic-round prepare": { ...CRITIC_FLAGS, "--effort": "effort", "--session-label": "sessionLabel", "--agent-type": "agentType", "--route-id": "routeId", "--adapter": "adapter", "--provider": "provider" },
+  "critic-round close": { "--root": "root", "--folder": "folder", "--message-file": "messageFile" } };
 
 function defaultDesignReviewRulesetSha(readFile = readFileSync) {
   for (const rel of ["../.claude-plugin/plugin.json", "../.codex-plugin/plugin.json", "../.agents-plugin/plugin.json"]) {
@@ -649,13 +666,20 @@ export function prepareReaderReviewDispatch(input, deps = {}) {
 
 export function parsePrepareDispatchArgv(argv) {
   const verb = argv[0];
-  if (!["goldfish", "critic", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(verb)) return { error: `the verbs are goldfish, critic, critic-fill, critic-pointer, design-review and reader-review; got ${JSON.stringify(verb ?? null)}` };
+  if (!["goldfish", "critic", "critic-round", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(verb)) return { error: `the verbs are goldfish, critic, critic-round, critic-fill, critic-pointer, design-review and reader-review; got ${JSON.stringify(verb ?? null)}` };
+  // C70-K: `critic-round` takes its sub-verb as the second word; its flag table and its critic-style flags are the sub-verb's.
+  const round = verb === "critic-round" ? argv[1] : null;
+  if (verb === "critic-round" && !["prepare", "close"].includes(round)) return { error: `critic-round takes prepare or close; got ${JSON.stringify(round ?? null)}` };
+  const flagKey = round === null ? verb : `${verb} ${round}`;
+  const criticFlags = verb === "critic" || flagKey === "critic-round prepare";
   const split = argv.indexOf("--");
-  const flags = split < 0 ? argv.slice(1) : argv.slice(1, split);
-  const options = { verb, guardrails: [], evidence: [], fills: [], companions: [], packages: [], command: split < 0 ? [] : argv.slice(split + 1) };
+  const flags = split < 0 ? argv.slice(round === null ? 1 : 2) : argv.slice(round === null ? 1 : 2, split);
+  const options = { verb, ...(round === null ? {} : { round }), guardrails: [], evidence: [], fills: [], companions: [], packages: [], command: split < 0 ? [] : argv.slice(split + 1) };
   for (let index = 0; index < flags.length; index += 1) {
     const flag = flags[index];
     if (verb === "goldfish" && flag === "--no-goldfish-running") { options.noGoldfishRunning = true; continue; }
+    if (flagKey === "critic-round close" && flag === "--allow-caller-authored-fallback") { options.allowCallerAuthoredFallback = true; continue; }
+    if (flagKey === "critic-round close" && flag === "--stage") { options.stage = true; continue; }
     if (flag === "--print-template") { options.printTemplate = true; continue; }
     const value = flags[index + 1];
     if (value === undefined || value.startsWith("--")) return { error: `${flag} needs a value` };
@@ -663,12 +687,12 @@ export function parsePrepareDispatchArgv(argv) {
     if (verb === "goldfish" && flag === "--package") {
       if (options.packages.includes(value)) return { error: `--package ${value} was given twice` };
       options.packages.push(value);
-    } else if (verb === "critic" && flag === "--guardrail") options.guardrails.push(value);
-    else if (verb === "critic" && flag === "--evidence") options.evidence.push(value);
+    } else if (criticFlags && flag === "--guardrail") options.guardrails.push(value);
+    else if (criticFlags && flag === "--evidence") options.evidence.push(value);
     else if (verb === "critic-fill" && flag === "--fill") options.fills.push(value);
     else if (verb === "design-review" && flag === "--companion") options.companions.push(value);
     else {
-      const key = SINGLE_FLAGS[verb][flag];
+      const key = SINGLE_FLAGS[flagKey][flag];
       if (key === undefined) return { error: `unknown flag ${flag}` };
       if (options[key] !== undefined) return { error: `${flag} was given twice` };
       options[key] = value;
@@ -681,10 +705,14 @@ export function parsePrepareDispatchArgv(argv) {
   return { options: { ...options, root: resolve(options.root) } };
 }
 
+/** What the critic-round verb body needs from this module (passed in, so that module imports nothing from here). */
+const ROUND_HOST = { prepareCriticDispatch, prepareCriticFill, stopped, outcome, usageRepair, criticArgv, SELF };
+
 export function runPrepareDispatch(argv, deps = {}) {
   const parsed = parsePrepareDispatchArgv(argv);
-  if (parsed.error !== undefined) return stopped(["critic", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(argv[0]) ? argv[0] : "goldfish", "arguments", { code: "PREP-ARGUMENT", reason: parsed.error, repair: usageRepair(argv[0]) }, "PREP-ARGUMENT");
-  if (parsed.options.printTemplate === true) return printTemplate(parsed.options.verb);
+  if (parsed.error !== undefined) return stopped(["critic", "critic-round", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(argv[0]) ? argv[0] : "goldfish", "arguments", { code: "PREP-ARGUMENT", reason: parsed.error, repair: usageRepair(argv[0] === "critic-round" ? `critic-round ${argv[1]}` : argv[0]) }, "PREP-ARGUMENT");
+  if (parsed.options.printTemplate === true) return printTemplate(parsed.options.verb, parsed.options.round ?? null);
+  if (parsed.options.verb === "critic-round") return (parsed.options.round === "prepare" ? prepareCriticRound : closeCriticRound)(parsed.options, deps, ROUND_HOST);
   if (parsed.options.packages.length > 1) return prepareGoldfishBatch(parsed.options, deps);
   if (parsed.options.verb === "critic-fill") return prepareCriticFill(parsed.options, deps);
   if (parsed.options.verb === "critic-pointer") return prepareCriticPointer(parsed.options, deps);
