@@ -14,6 +14,7 @@ import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { PIPELINE_STATE_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT } from "./constants.mjs";
 import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
 import { verdict } from "./verdict.mjs";
+import { SCRATCH_SCRIPT_PRODUCT_WRITE_CODE, SCRATCH_SCRIPT_WRITE_LANE, scratchScriptWriteOutcome } from "./scratch-script-write-scan.mjs";
 import { resolveSanctionedScriptInvocation } from "./sanctioned-args-scripts.mjs";
 import { inlineInterpreterFlag, opaqueInterpreterHint } from "./read-command-diagnosis.mjs";
 import { isSourceOwnedOwningVerificationControllerCommand, isSourceOwnedContinuityVerificationCommand, isExactObservedRunnerPermissionsPlannerAction, isExactObservedRunnerPermissionsRepairAction, isSanctionedLifecycleCommand, observedOnboardingCommandMatch, resolveBoundArtifactPublicationInvocation, sameNodeInterpreter, scriptHelpRefusalHint } from "./command-catalogue.mjs";
@@ -123,6 +124,14 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
     // `node` and/or an absolute path inside <root>/scratch/ is the same draft-phase shape, not an opaque implementation write.
     const draftScratchScript = words !== null && words.length === 2 && sameNodeInterpreter(words[0], "node", root, dependencies)
       && scratchScriptRelative(words[1], root) !== null;
+    // C71 G (ADR-0119 addendum 2026-11-29): the admitted scratch script is read before it runs; one that writes outside scratch/ meets the product-write decision.
+    const scratchScript = draftScratchScript ? scratchScriptRelative(words[1], root)
+      : (toolName === "PowerShell" ? powerShellScratchScript(command, root) : null);
+    if (scratchScript !== null) {
+      const scratchWrite = scratchScriptWriteOutcome(scratchScript, root);
+      if (scratchWrite.block !== null) return { ...scratchWrite.block, planPath: null, lifecycleStatus: null };
+      targets.push(...scratchWrite.targets);
+    }
     const opaqueScript = words === null || draftScratchScript ? null : opaqueScriptExecutionCandidate(words, root);
     if (opaqueScript !== null
       && !ownedVerification
@@ -151,7 +160,7 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
       });
     }
     let advisory = null;
-    for (const { candidate, lane, forceLifecycleGate = false } of targets) {
+    for (const { candidate, lane, forceLifecycleGate = false, note = null } of targets) {
       if ((lane === "opaque-interpreter-code" && ["-e", "-D", ".", ".."].includes(candidate))
         || (lane === "powershell-write-cmdlet" && ["-Path", "-D"].includes(candidate))) {
         continue;
@@ -193,7 +202,7 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
           : result.reason;
         const inlineRoute = inlineFlag !== null && typeof named === "string" ? `\nInline interpreter program: ${opaqueInterpreterHint(command, inlineFlag, root)}.` : "";
         const reason = typeof named === "string"
-          ? `${named}${inlineRoute}${absoluteNode ? "\nUse the bare `node` (not an absolute path to it): `node scratch/<name>.mjs` is the admitted draft-phase scratch-script shape." : ""}${isDispatchBriefingDraftCall ? "\nDo NOT request a PO override for `dispatch-briefing.mjs` in draft: for a design review (`readiness-reviewer`), run `node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>` (admitted in draft without an override; auto-fills `Ruleset-SHA`) or use the 7-character suffix of the preflight `version` as `Ruleset-SHA:`." : ""}`
+          ? `${named}${note === null ? "" : `\n${note}`}${inlineRoute}${absoluteNode ? "\nUse the bare `node` (not an absolute path to it): `node scratch/<name>.mjs` is the admitted draft-phase scratch-script shape." : ""}${isDispatchBriefingDraftCall ? "\nDo NOT request a PO override for `dispatch-briefing.mjs` in draft: for a design review (`readiness-reviewer`), run `node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>` (admitted in draft without an override; auto-fills `Ruleset-SHA`) or use the 7-character suffix of the preflight `version` as `Ruleset-SHA:`." : ""}`
           : named;
         const helpHint = lane === "opaque-script-execution" && toolName === "Bash" ? scriptHelpRefusalHint(command, root, lifecycleOptions) : null;
         return { ...result, ...(reason === undefined ? {} : { reason }), candidate, lane, ...(helpHint === null ? {} : { helpHint }) };
@@ -214,6 +223,15 @@ function isNodeInterpreterWord(word) {
   return typeof word === "string" && isAbsolute(word) && ["node", "node.exe"].includes(basename(word).toLowerCase());
 }
 // isNodeInterpreterWord only shapes the advice text; admission uses sameNodeInterpreter (an executable outside the project root).
+
+// The PowerShell spelling of the same draft scratch-script shape: one `node` command (optionally behind the call operator `&`), exactly one operand, no operator or redirect.
+function powerShellScratchScript(command, root) {
+  const parsed = parseGuardCommand(command.replace(/^\s*&\s+/u, ""), root, { platform: "win32" });
+  if (parsed.parseStatus !== "accepted" || parsed.segments.length !== 1 || parsed.operators.length !== 0 || parsed.redirects.length !== 0) return null;
+  const { executable, argv } = parsed.segments[0];
+  if (!["node", "node.exe"].includes(basename(String(executable).replace(/\\/gu, "/")).toLowerCase()) || argv.length !== 1) return null;
+  return scratchScriptRelative(argv[0], root);
+}
 
 function scratchScriptRelative(word, root) {
   if (typeof word !== "string" || word === "") return null;
@@ -368,6 +386,10 @@ function powerShellDevPlanWriteTargets(command, root, extracted) {
 export function devPlanShellBlocked(hit, overrideGuidance) {
   if (typeof hit.helpHint === "string") {
     return verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${DEVPLAN_SHELL_DENIAL_CODE}: ${hit.helpHint}\n${overrideGuidance ?? ""}`);
+  }
+  // C71 G: inside an active feature a scratch script that writes outside scratch/ carries its own code and the Goldfish dispatch route.
+  if (hit.lane === SCRATCH_SCRIPT_WRITE_LANE && typeof hit.reason === "string" && hit.reason.startsWith(SCRATCH_SCRIPT_PRODUCT_WRITE_CODE)) {
+    return verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${hit.reason}\n${overrideGuidance ?? ""}`);
   }
   // ADR-0119 (F23): with no active feature the reason already names the route (a feature or a mini); the implementation-phase explanation below does not fit.
   if (typeof hit.reason === "string" && hit.reason.includes(NO_ACTIVE_FEATURE_ADVISORY_CODE)) {

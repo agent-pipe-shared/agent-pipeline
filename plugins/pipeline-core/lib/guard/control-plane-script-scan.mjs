@@ -47,20 +47,34 @@ function scriptCandidates(command) {
   return candidates;
 }
 
-function readableScript(arg, root) {
+/**
+ * The ONE bounded read of a repository-local script, shared by the control-plane scan and the product-write scan of an admitted scratch script
+ * (scratch-script-write-scan.mjs), so both apply the same bounds: a regular file inside the root, no symlink, at most MAX_SCANNED_SCRIPT_BYTES.
+ * Returns { status: "ok", rel, text } | { status: "exempt" } | { status: "missing" } | { status: "unreadable", reason }.
+ * The control-plane scan skips everything but "ok"; the product-write scan refuses "unreadable" (fail-closed) and admits "missing" (nothing can run).
+ */
+export function readScriptForScan(arg, root) {
   try {
     const file = resolve(root, arg);
     const rel = relative(root, file);
-    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return null;
+    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return { status: "unreadable", reason: "outside the project root" };
     const posixRel = rel.split(sep).join("/");
-    if (posixRel.startsWith(EXEMPT_PREFIX) || EXEMPT_PATHS.has(posixRel)) return null;
-    const stat = lstatSync(file);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_SCANNED_SCRIPT_BYTES) return null;
-    if (realpathSync(file) !== join(realpathSync(root), rel)) return null;
-    return { rel: posixRel, text: readFileSync(file, "utf8") };
+    if (posixRel.startsWith(EXEMPT_PREFIX) || EXEMPT_PATHS.has(posixRel)) return { status: "exempt" };
+    let stat;
+    try { stat = lstatSync(file); } catch (error) { if (error?.code === "ENOENT") return { status: "missing" }; throw error; }
+    if (stat.isSymbolicLink()) return { status: "unreadable", reason: "a symbolic link" };
+    if (!stat.isFile()) return { status: "unreadable", reason: "not a regular file" };
+    if (stat.size > MAX_SCANNED_SCRIPT_BYTES) return { status: "unreadable", reason: `larger than ${MAX_SCANNED_SCRIPT_BYTES} bytes` };
+    if (realpathSync(file) !== join(realpathSync(root), rel)) return { status: "unreadable", reason: "its real path leaves the project" };
+    return { status: "ok", rel: posixRel, text: readFileSync(file, "utf8") };
   } catch {
-    return null;
+    return { status: "unreadable", reason: "it could not be read" };
   }
+}
+
+function readableScript(arg, root) {
+  const script = readScriptForScan(arg, root);
+  return script.status === "ok" ? script : null;
 }
 
 /** Returns { script, spelling } for the first script that names the control plane, else null. */

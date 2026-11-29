@@ -1323,6 +1323,140 @@ console.log("PASS  private Advisor transaction and exact final-approval matrix i
   }
 }
 
+// ---- C71-G (ADR-0119 addendum 2026-11-29, AC-264): the admitted `node scratch/<name>.mjs` is read before it runs and refused when it writes outside scratch/ ----
+// Measured shape (Windows greenfield 070_12, W1): a scratch script that appends to a product file while no feature was active was admitted.
+{
+  const NO_FEATURE_CODE = "GUARD-DEVPLAN-NO-ACTIVE-FEATURE";
+  const SCRIPT_CODE = "GUARD-DEVPLAN-SCRATCH-SCRIPT-PRODUCT-WRITE";
+  const SCRIPTS = {
+    "append-family": `import { appendFileSync } from "node:fs";\nappendFileSync("app/core/family.js", "\\nexport const extra = 1;\\n");\n`,
+    "write-sync-abs-ish": `import fs from "node:fs";\nfs.writeFileSync("./src/new-module.ts", "x");\n`,
+    "promises-write": `import { promises as fsp } from "node:fs";\nawait fsp.writeFile("app/core/family.js", "x");\n`,
+    "rename-product": `import { renameSync } from "node:fs";\nrenameSync("scratch/draft.js", "app/core/family.js");\n`,
+    "remove-product": `import { rmSync } from "node:fs";\nrmSync("app/core", { recursive: true });\n`,
+    "stream-product": `import { createWriteStream } from "node:fs";\ncreateWriteStream("app/out.log").end("x");\n`,
+    "open-write-flag": `import { openSync } from "node:fs";\nopenSync("app/core/family.js", "a");\n`,
+    "computed-path": `import { writeFileSync } from "node:fs";\nwriteFileSync(process.argv[2] ?? ("app/" + Date.now()), "x");\n`,
+    "template-path": "import { writeFileSync } from \"node:fs\";\nconst name = \"family\";\nwriteFileSync(`app/${name}.js`, \"x\");\n",
+    "aliased-import": `import { writeFileSync as put } from "node:fs";\nput("app/core/family.js", "x");\n`,
+    "bound-product": `import { writeFileSync } from "node:fs";\nconst target = "app/core/family.js";\nwriteFileSync(target, "x");\n`,
+    "child-process": `import { execSync } from "node:child_process";\nexecSync("echo x >> app/core/family.js");\n`,
+    "scratch-only": `import { writeFileSync, mkdirSync, appendFileSync } from "node:fs";\nmkdirSync("scratch/out", { recursive: true });\nwriteFileSync("scratch/out/a.json", "{}");\nappendFileSync("scratch/out/a.log", "x");\n`,
+    "bound-scratch": `import { writeFileSync } from "node:fs";\nconst out = "scratch/report.json";\nwriteFileSync(out, "{}");\n`,
+    "joined-scratch": `import { writeFileSync } from "node:fs";\nimport { join } from "node:path";\nwriteFileSync(join(process.cwd(), "scratch", "r.json"), "{}");\n`,
+    "read-only": `import { readFileSync, readdirSync } from "node:fs";\nconsole.log(readFileSync("app/core/family.js", "utf8").length, readdirSync("app").length);\n`,
+    "reads-src-writes-scratch": `import { readFileSync, writeFileSync, copyFileSync } from "node:fs";\nwriteFileSync("scratch/copy.json", readFileSync("app/core/family.js", "utf8"));\ncopyFileSync("app/core/family.js", "scratch/family.copy.js");\n`,
+    "docs-writer": `import { writeFileSync } from "node:fs";\nwriteFileSync("docs/note.md", "x");\n`,
+    "oversized": `// ${"x".repeat(256 * 1024 + 1)}\nconsole.log(1);\n`,
+  };
+  const prepare = (dir) => {
+    mkdirSync(join(dir, "scratch"), { recursive: true });
+    for (const [name, text] of Object.entries(SCRIPTS)) writeFileSync(join(dir, "scratch", `${name}.mjs`), text);
+    symlinkSync(join(dir, "scratch", "read-only.mjs"), join(dir, "scratch", "linked.mjs"));
+    return dir;
+  };
+  const ready = (dir) => ({ projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) });
+  const guard = (dir, command, toolName = "Bash") => evaluateLifecycleReadyGuard({ tool_name: toolName, tool_input: { command } }, ready(dir));
+  const verify = (id, ok, detail) => {
+    if (checkFilter !== "" && !id.includes(checkFilter)) return;
+    if (ok) { pass++; console.log(`PASS  ${id}`); } else { failures.push(`${id}: ${detail} (expected the briefed outcome)`); console.log(`FAIL  ${id}`); }
+  };
+  const refusedBy = (result, code, ...needles) => result.exitCode === BLOCK && String(result.stderr).includes(code) && needles.every((needle) => String(result.stderr).includes(needle));
+  const admitted = (result) => result.exitCode === ALLOW && !String(result.stderr).includes("GUARD-DEVPLAN");
+  const summary = (result) => `exit ${result.exitCode}: ${String(result.stderr).slice(0, 240)}`;
+
+  const noFeature = prepare(freshDir("c71-g-no-feature"));
+  writeManifest(noFeature, MANIFEST_BLOCKING);
+  writeState(noFeature, NO_FEATURE_STATE);
+  const measured = guard(noFeature, "node scratch/append-family.mjs");
+  verify("C71-G measured shape: a scratch script appending to app/core/family.js is refused with no active feature", refusedBy(measured, NO_FEATURE_CODE, "set-feature", "submit-plan --by <name> --profile mini", "scratch/append-family.mjs"), summary(measured));
+  for (const name of ["write-sync-abs-ish", "promises-write", "rename-product", "remove-product", "stream-product", "open-write-flag", "aliased-import", "bound-product"]) {
+    const result = guard(noFeature, `node scratch/${name}.mjs`);
+    verify(`C71-G no feature: write API with a product path literal is refused (${name})`, refusedBy(result, NO_FEATURE_CODE), summary(result));
+  }
+  for (const name of ["computed-path", "template-path", "child-process"]) {
+    const result = guard(noFeature, `node scratch/${name}.mjs`);
+    verify(`C71-G no feature: write API with a path the scan cannot resolve is refused (${name})`, refusedBy(result, NO_FEATURE_CODE), summary(result));
+  }
+  for (const name of ["oversized", "linked"]) {
+    const result = guard(noFeature, `node scratch/${name}.mjs`);
+    verify(`C71-G no feature: an unreadable script is refused, fail-closed (${name})`, refusedBy(result, NO_FEATURE_CODE, "fail-closed"), summary(result));
+  }
+  for (const name of ["scratch-only", "bound-scratch", "joined-scratch", "read-only", "reads-src-writes-scratch", "docs-writer"]) {
+    const result = guard(noFeature, `node scratch/${name}.mjs`);
+    verify(`C71-G no feature: a read-only script and a scratch-only writer stay admitted (${name})`, admitted(result), summary(result));
+  }
+  {
+    // A script that does not exist runs nothing (node itself fails), so there is nothing to refuse; the shape stays what AC-207 admitted.
+    const result = guard(noFeature, "node scratch/not-written-yet.mjs");
+    verify("C71-G no feature: a missing script stays admitted (nothing can run)", admitted(result), summary(result));
+  }
+  {
+    const absolute = guard(noFeature, `node ${join(noFeature, "scratch", "append-family.mjs")}`);
+    verify("C71-G no feature: the absolute spelling of the same script is scanned too", refusedBy(absolute, NO_FEATURE_CODE), summary(absolute));
+    // PowerShell: the dev-plan shell lane runs for it too (the lane is shared by the three runners), and the PowerShell grammar still refuses a node script it does not know.
+    const shellHit = devPlanShellRefusalHit("node scratch/append-family.mjs", noFeature, {}, "PowerShell");
+    verify("C71-G no feature: the shared lane applies the same rule to a PowerShell command", shellHit?.verdict === "block" && String(shellHit.reason).includes(NO_FEATURE_CODE), JSON.stringify(shellHit)?.slice(0, 200));
+    const shellAbs = devPlanShellRefusalHit(`& "${process.execPath}" "${join(noFeature, "scratch", "append-family.mjs")}"`, noFeature, {}, "PowerShell");
+    verify("C71-G no feature: the PowerShell lane reads the absolute spelling as well", shellAbs?.verdict === "block" && String(shellAbs.reason).includes(NO_FEATURE_CODE), JSON.stringify(shellAbs)?.slice(0, 200));
+    const shellOk = devPlanShellRefusalHit("node scratch/scratch-only.mjs", noFeature, {}, "PowerShell");
+    verify("C71-G no feature: the PowerShell lane keeps a scratch-only writer admitted", shellOk === null, JSON.stringify(shellOk)?.slice(0, 200));
+    const shellFull = guard(noFeature, "node scratch/append-family.mjs", "PowerShell");
+    verify("C71-G no feature: through the whole guard a PowerShell run of the scratch script is refused", shellFull.exitCode === BLOCK, summary(shellFull));
+  }
+
+  const draftFeature = prepare(freshDir("c71-g-draft-feature"));
+  writeManifest(draftFeature, MANIFEST_BLOCKING);
+  writeState(draftFeature, UNAPPROVED_STATE);
+  {
+    const result = guard(draftFeature, "node scratch/append-family.mjs");
+    verify("C71-G active feature (draft): the refusal has its own code and names the Goldfish dispatch route", refusedBy(result, SCRIPT_CODE, "ap1-pipeline-tuning", "scratch/append-family.mjs", "prepare-dispatch.mjs goldfish") && !String(result.stderr).includes(NO_FEATURE_CODE), summary(result));
+    const computed = guard(draftFeature, "node scratch/computed-path.mjs");
+    verify("C71-G active feature (draft): an unresolved path is refused with the same code", refusedBy(computed, SCRIPT_CODE), summary(computed));
+    const ok = guard(draftFeature, "node scratch/scratch-only.mjs");
+    verify("C71-G active feature (draft): a scratch-only writer stays admitted", admitted(ok), summary(ok));
+    const shell = devPlanShellRefusalHit("node scratch/append-family.mjs", draftFeature, {}, "PowerShell");
+    verify("C71-G active feature (draft): the PowerShell lane names the same code", shell?.verdict === "block" && String(shell.reason).includes(SCRIPT_CODE), JSON.stringify(shell)?.slice(0, 200));
+    const withArg = guard(draftFeature, "node scratch/read-only.mjs extra");
+    verify("C71-G active feature (draft): the admitted shape is not widened (an argument keeps the opaque-script refusal)", withArg.exitCode === BLOCK && String(withArg.stderr).includes("opaque-script-execution") && !String(withArg.stderr).includes(SCRIPT_CODE), summary(withArg));
+    const docs = guard(draftFeature, "node scratch/docs-writer.mjs");
+    verify("C71-G active feature (draft): a write to a path the gate exempts stays admitted", admitted(docs), summary(docs));
+  }
+
+  {
+    // The implementing phase admits the Edit tool for product paths; the scratch-script route does not follow it (the orchestrator dispatches a Goldfish).
+    const implementing = prepare(freshDir("c71-g-implementing", { enroll: false }));
+    enrollFixture(implementing);
+    writeManifest(implementing, MANIFEST_BLOCKING);
+    writeAuthorityDocs(implementing);
+    writeState(implementing, v2AuthorityState({ repositoryFingerprint: "7".repeat(64) }));
+    writeAdvisorTransaction(implementing);
+    const edit = runGuard("Edit", "src/foo.ts", implementing);
+    verify("C71-G fixture check: the Edit tool is admitted in this implementing state", edit.code === ALLOW, `Edit exit ${edit.code}`);
+    const result = guard(implementing, "node scratch/append-family.mjs");
+    verify("C71-G active feature (implementing): the scratch-script write is refused with the dispatch route", refusedBy(result, SCRIPT_CODE, "prepare-dispatch.mjs goldfish"), summary(result));
+    const ok = guard(implementing, "node scratch/scratch-only.mjs");
+    verify("C71-G active feature (implementing): a scratch-only writer stays admitted", admitted(ok), summary(ok));
+  }
+
+  {
+    const warnDir = prepare(freshDir("c71-g-warn"));
+    writeManifest(warnDir, MANIFEST_WARN);
+    writeState(warnDir, NO_FEATURE_STATE);
+    const hit = devPlanShellRefusalHit("node scratch/append-family.mjs", warnDir);
+    verify("C71-G warn mode keeps the admission with the warning, as the Edit lane does", hit?.advisory === true && String(hit.notice).includes(NO_FEATURE_CODE), JSON.stringify(hit)?.slice(0, 200));
+    const offDir = prepare(freshDir("c71-g-off"));
+    writeManifest(offDir, MANIFEST_OFF);
+    writeState(offDir, NO_FEATURE_STATE);
+    verify("C71-G gate off admits as before", devPlanShellRefusalHit("node scratch/append-family.mjs", offDir) === null, "gate off must not scan");
+    const bareDir = prepare(freshDir("c71-g-no-state"));
+    writeManifest(bareDir, MANIFEST_BLOCKING);
+    verify("C71-G no Pipeline State (before kickoff) admits as before", devPlanShellRefusalHit("node scratch/append-family.mjs", bareDir) === null, "no State must not scan");
+    const noManifest = prepare(freshDir("c71-g-no-manifest"));
+    verify("C71-G no manifest admits as before", devPlanShellRefusalHit("node scratch/append-family.mjs", noManifest) === null, "no manifest must not scan");
+  }
+}
+
 // ---- Cleanup --------------------------------------------------------------------------
 for (const dir of ALL_DIRS) {
   try {

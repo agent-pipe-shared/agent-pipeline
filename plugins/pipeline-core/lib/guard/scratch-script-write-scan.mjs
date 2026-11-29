@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: SUL-1.0
+// C71 G (ADR-0119 addendum 2026-11-29, AC-264): the draft-phase scratch script `node scratch/<name>.mjs` (AC-207) is read before it runs.
+// The shell guard cannot see what a script does; it can read the script text. A script that holds a write API (file system write, remove,
+// rename, copy, mkdir, stream, `open` with a write flag, a `child_process` call) aimed at a path outside `scratch/` -- or at a path this scan
+// cannot resolve to `scratch/` -- is treated as a write to that path by the same dev-plan decision the Edit tool meets. The scan is static and
+// bounded: a path built at run time through another module, a computed property name or an interpreter other than node is NOT covered; the
+// real boundary for those is host sandboxing (the same stated limit as control-plane-script-scan.mjs, whose bounded read this file reuses).
+import { isAbsolute, posix, relative, resolve, sep } from "node:path";
+import { gateConfig, loadManifest } from "../manifest.mjs";
+import { noActiveFeatureProductEditAdvisory } from "../guard-devplan-policy.mjs";
+import { readState } from "../pipeline-state-core.mjs";
+import { readScriptForScan } from "./control-plane-script-scan.mjs";
+
+export const SCRATCH_SCRIPT_PRODUCT_WRITE_CODE = "GUARD-DEVPLAN-SCRATCH-SCRIPT-PRODUCT-WRITE";
+export const SCRATCH_SCRIPT_WRITE_LANE = "scratch-script-product-write";
+// A product path (not under any exempt prefix) standing for "a path the scan cannot resolve" in the shared dev-plan decision.
+export const UNRESOLVED_WRITE_PLACEHOLDER = "src/.pipeline-opaque-script-write";
+
+// API name (without the Sync suffix) -> the argument positions that name a path the call WRITES. `copyFile`/`cp`/`symlink`/`link` write only their destination.
+const WRITE_APIS = {
+  writeFile: [0], appendFile: [0], truncate: [0], mkdir: [0], mkdtemp: [0], rm: [0], rmdir: [0], unlink: [0],
+  rename: [0, 1], copyFile: [1], cp: [1], symlink: [1], link: [1], createWriteStream: [0], utimes: [0], chmod: [0], chown: [0], open: [0],
+};
+const NAMES = Object.keys(WRITE_APIS).join("|");
+const CALL = new RegExp(`(?<![\\w$])(${NAMES})(?:Sync)?\\s*\\(`, "gu");
+const BRACKET_CALL = new RegExp(`\\[\\s*['"\`](${NAMES})(?:Sync)?['"\`]\\s*\\]\\s*\\(`, "gu");
+const IDENT = "[A-Za-z_$][\\w$]*";
+const CHILD_PROCESS = /(?<![\w$])(?:node:)?child_process(?![\w$])|(?<![\w$])(?:execSync|execFileSync|spawnSync)\s*\(/u;
+const MAX_CANDIDATES = 12;
+const MAX_ARG_SPAN = 4000;
+
+// ---- a tiny lexical helper: skip quoted spans, split a call's arguments ----------------------------------------------------------------------
+function skipQuoted(text, index) {
+  const quote = text[index];
+  for (let at = index + 1; at < text.length; at += 1) {
+    if (text[at] === "\\") at += 1;
+    else if (text[at] === quote) return at;
+    else if (text[at] === "\n") return -1;
+  }
+  return -1;
+}
+function skipTemplate(text, index) {
+  for (let at = index + 1; at < text.length; at += 1) {
+    if (text[at] === "\\") at += 1;
+    else if (text[at] === "`") return at;
+    else if (text[at] === "$" && text[at + 1] === "{") {
+      let depth = 1;
+      at += 2;
+      for (; at < text.length && depth > 0; at += 1) {
+        const ch = text[at];
+        if (ch === '"' || ch === "'") { at = skipQuoted(text, at); if (at < 0) return -1; }
+        else if (ch === "`") { at = skipTemplate(text, at); if (at < 0) return -1; }
+        else if (ch === "{") depth += 1;
+        else if (ch === "}") depth -= 1;
+      }
+      if (depth > 0) return -1;
+      at -= 1;
+    }
+  }
+  return -1;
+}
+/** Splits the arguments of the call whose "(" sits at `open`: { args, end } (the first three arguments, `end` the index of the closing ")" or the cut), or null. */
+function splitCallArgs(text, open, limit = 3) {
+  const args = [];
+  let depth = 0;
+  let start = open + 1;
+  for (let at = start; at < text.length && at - open < MAX_ARG_SPAN; at += 1) {
+    const ch = text[at];
+    if (ch === '"' || ch === "'") { at = skipQuoted(text, at); if (at < 0) return null; }
+    else if (ch === "`") { at = skipTemplate(text, at); if (at < 0) return null; }
+    else if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+    else if (ch === ")" || ch === "]" || ch === "}") {
+      if (depth === 0) {
+        if (ch !== ")") return null;
+        const last = text.slice(start, at).trim();
+        if (last !== "" || args.length > 0) args.push(last);
+        return { args, end: at };
+      }
+      depth -= 1;
+    } else if (ch === "," && depth === 0) {
+      args.push(text.slice(start, at).trim());
+      start = at + 1;
+      if (args.length >= limit) return { args, end: at };
+    }
+  }
+  return null;
+}
+/** Splits an expression at its top-level `+` operators (outside quotes and brackets). */
+function splitTopLevelPlus(expression) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let at = 0; at < expression.length; at += 1) {
+    const ch = expression[at];
+    if (ch === '"' || ch === "'") { at = skipQuoted(expression, at); if (at < 0) return [expression]; }
+    else if (ch === "`") { at = skipTemplate(expression, at); if (at < 0) return [expression]; }
+    else if ("([{".includes(ch)) depth += 1;
+    else if (")]}".includes(ch)) depth -= 1;
+    else if (ch === "+" && depth === 0 && expression[at + 1] !== "+" && expression[at - 1] !== "+") { parts.push(expression.slice(start, at).trim()); start = at + 1; }
+  }
+  parts.push(expression.slice(start).trim());
+  return parts;
+}
+
+// ---- name bindings: `const NAME = <expression>` declared exactly once and never reassigned ---------------------------------------------------
+function readExpressionAt(text, start) {
+  let depth = 0;
+  for (let at = start; at < text.length && at - start < 600; at += 1) {
+    const ch = text[at];
+    if (ch === '"' || ch === "'") { at = skipQuoted(text, at); if (at < 0) return null; }
+    else if (ch === "`") { at = skipTemplate(text, at); if (at < 0) return null; }
+    else if ("([{".includes(ch)) depth += 1;
+    else if (")]}".includes(ch)) { if (depth === 0) return text.slice(start, at).trim(); depth -= 1; }
+    else if ((ch === ";" || ch === "\n") && depth === 0) return text.slice(start, at).trim();
+  }
+  return text.slice(start, start + 600).trim();
+}
+function collectBindings(text) {
+  const bindings = new Map();
+  const declared = new Map();
+  for (const match of text.matchAll(new RegExp(`(?<![\\w$.])(?:const|let|var)\\s+(${IDENT})\\s*=(?![=>])\\s*`, "gu"))) {
+    declared.set(match[1], (declared.get(match[1]) ?? 0) + 1);
+    const expression = readExpressionAt(text, match.index + match[0].length);
+    if (expression !== null && expression !== "") bindings.set(match[1], expression);
+  }
+  for (const name of [...bindings.keys()]) {
+    const assignments = [...text.matchAll(new RegExp(`(?<![\\w$.])${name.replace(/\$/gu, "\\$")}\\s*(?:\\+|-|\\*|/|\\|\\||&&|\\?\\?)?=(?![=>])`, "gu"))].length;
+    if (declared.get(name) !== 1 || assignments !== 1) bindings.delete(name);
+  }
+  return bindings;
+}
+/** Local names that stand for a write API: `import { writeFileSync as put }`, `{ rm: remove }`, `const put = fs.writeFileSync`. */
+function collectAliases(text) {
+  const aliases = new Map();
+  for (const pattern of [
+    new RegExp(`(?<![\\w$])(${NAMES})(?:Sync)?\\s+as\\s+(${IDENT})`, "gu"),
+    new RegExp(`(?<![\\w$])(${NAMES})(?:Sync)?\\s*:\\s*(${IDENT})\\s*[,}]`, "gu"),
+  ]) for (const match of text.matchAll(pattern)) aliases.set(match[2], match[1]);
+  for (const match of text.matchAll(new RegExp(`(?:const|let|var)\\s+(${IDENT})\\s*=\\s*(?:[\\w$]+\\s*\\.\\s*)*(${NAMES})(?:Sync)?\\s*(?:;|\\r?\\n|$)`, "gu"))) aliases.set(match[1], match[2]);
+  return aliases;
+}
+
+// ---- resolving an argument expression to a path -----------------------------------------------------------------------------------------------
+function unescapeLiteral(raw) {
+  return raw.replace(/\\(["'`\\/])/gu, "$1");
+}
+/** @returns {string|null} the path the expression stands for (relative to the project root, or absolute), or null when it cannot be resolved statically. */
+function resolveExpression(expression, context, depth = 0) {
+  if (depth > 6 || typeof expression !== "string") return null;
+  let text = expression.trim();
+  if (text === "") return null;
+  for (let unwrap = 0; unwrap < 3 && text.startsWith("(") && text.endsWith(")"); unwrap += 1) {
+    const inner = splitCallArgs(`(${text.slice(1)}`, 0);
+    if (inner === null || inner.end !== text.length - 1 || inner.args.length !== 1) break;
+    text = inner.args[0];
+  }
+  const parts = splitTopLevelPlus(text);
+  if (parts.length > 1) {
+    const values = parts.map((part) => resolveExpression(part, context, depth + 1));
+    return values.every((value) => value !== null) ? values.join("") : null;
+  }
+  const quoted = /^(["'])((?:\\.|(?!\1)[^\\\n])*)\1$/u.exec(text);
+  if (quoted) return unescapeLiteral(quoted[2]);
+  const template = /^`((?:\\.|[^`\\$]|\$(?!\{))*)`$/u.exec(text);
+  if (template) return unescapeLiteral(template[1]);
+  if (text === "process.cwd()") return ".";
+  if (text === "__dirname" || text === "import.meta.dirname") return context.scriptDir;
+  if (new RegExp(`^${IDENT}$`, "u").test(text)) {
+    const bound = context.bindings.get(text);
+    return bound === undefined ? null : resolveExpression(bound, context, depth + 1);
+  }
+  const call = /^(?:(?:path|posix|win32)\s*\.\s*)*(join|resolve|normalize)\s*\(/u.exec(text);
+  if (call) {
+    const open = call[0].length - 1;
+    const split = splitCallArgs(text, open, 16);
+    if (split === null || split.end !== text.length - 1) return null;
+    const values = split.args.map((arg) => resolveExpression(arg, context, depth + 1));
+    if (values.length === 0 || values.some((value) => value === null)) return null;
+    const slashed = values.map((value) => value.replace(/\\/gu, "/"));
+    // A later absolute segment restarts a `resolve`; a `join` keeps it as a plain segment. Both are folded to the last absolute one (fail-safe: it can only name a different path).
+    const lastAbsolute = call[1] === "resolve" ? slashed.map((value) => value.startsWith("/") || /^[A-Za-z]:\//u.test(value)).lastIndexOf(true) : -1;
+    return posix.join(...(lastAbsolute > 0 ? slashed.slice(lastAbsolute) : slashed));
+  }
+  return null;
+}
+
+/** @returns {{kind:"scratch"|"elsewhere"}|{kind:"product",rel:string}} where it lands: inside scratch/, outside the project root, or a product path. */
+function classifyPath(value, root) {
+  let slashed = value.replace(/\\/gu, "/");
+  if (isAbsolute(value) || slashed.startsWith("/")) {
+    const rel = relative(resolve(root), resolve(value));
+    if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return { kind: "elsewhere" };
+    slashed = rel.split(sep).join("/");
+  }
+  const normal = posix.normalize(slashed === "" ? "." : slashed);
+  return normal === "scratch" || normal.startsWith("scratch/") ? { kind: "scratch" } : { kind: "product", rel: normal };
+}
+
+function opensForWriting(flagExpression, context) {
+  if (flagExpression === undefined) return false;
+  if (/=>|(?<![\w$])function(?![\w$])/u.test(flagExpression)) return false;
+  if (/(?<![\w$])O_(?:WRONLY|RDWR|APPEND|CREAT|TRUNC|EXCL)(?![\w$])/u.test(flagExpression)) return true;
+  if (/^\d+$/u.test(flagExpression.trim())) return Number(flagExpression.trim()) !== 0;
+  const literal = resolveExpression(flagExpression, { ...context }, 0);
+  // A flag the scan cannot read is treated as a write: fail-closed.
+  return literal === null ? true : /[wa+]/u.test(literal);
+}
+
+const snippet = (text) => String(text).replace(/\s+/gu, " ").slice(0, 60);
+
+/**
+ * Scans a script text. @returns {{candidates:string[], notes:string[]}} the product paths (relative to the root) and the unresolved-path placeholder the script
+ * would write, with one short note per finding. Empty when the text holds no write API aimed outside scratch/.
+ */
+export function scanScratchScriptText(text, root, scriptRel = "scratch/x.mjs") {
+  const candidates = [];
+  const notes = [];
+  const add = (candidate, note) => {
+    if (!candidates.includes(candidate) && candidates.length < MAX_CANDIDATES) candidates.push(candidate);
+    if (notes.length < 4 && !notes.includes(note)) notes.push(note);
+  };
+  const context = { bindings: collectBindings(text), scriptDir: posix.dirname(scriptRel) };
+  const aliases = collectAliases(text);
+  const sites = [];
+  for (const match of text.matchAll(CALL)) sites.push({ api: match[1], open: match.index + match[0].length - 1 });
+  for (const match of text.matchAll(BRACKET_CALL)) sites.push({ api: match[1], open: match.index + match[0].length - 1 });
+  if (aliases.size > 0) {
+    const names = [...aliases.keys()].map((name) => name.replace(/\$/gu, "\\$")).join("|");
+    for (const match of text.matchAll(new RegExp(`(?<![\\w$.])(${names})\\s*\\(`, "gu"))) sites.push({ api: aliases.get(match[1]), open: match.index + match[0].length - 1 });
+  }
+  for (const { api, open } of sites) {
+    const split = splitCallArgs(text, open);
+    const args = split?.args ?? null;
+    if (api === "open" && args !== null && !opensForWriting(args[1], context)) continue;
+    for (const position of WRITE_APIS[api]) {
+      const expression = args?.[position];
+      const value = expression === undefined ? null : resolveExpression(expression, context);
+      if (value === null) { add(UNRESOLVED_WRITE_PLACEHOLDER, `${api}(${snippet(expression ?? text.slice(open, open + 40))}) names a path the scan cannot resolve to scratch/`); continue; }
+      const landed = classifyPath(value, root);
+      if (landed.kind === "product") add(landed.rel, `${api} writes "${landed.rel}", outside scratch/`);
+    }
+  }
+  if (CHILD_PROCESS.test(text)) add(UNRESOLVED_WRITE_PLACEHOLDER, "it runs a child_process command, whose effect the scan cannot see");
+  return { candidates, notes };
+}
+
+/** Reads the script through the bounded shared reader and scans it. @returns {null|{script:string,candidates:string[],notes:string[]}} null when nothing is to refuse. */
+export function scratchScriptProductWrite(scriptRel, root) {
+  const script = readScriptForScan(scriptRel, root);
+  // `exempt` cannot occur for scratch/; a missing script runs nothing (node itself fails on it).
+  if (script.status === "exempt" || script.status === "missing") return null;
+  if (script.status === "unreadable") {
+    return { script: scriptRel, candidates: [UNRESOLVED_WRITE_PLACEHOLDER], notes: [`the guard could not read it (${script.reason}) and so refuses it (fail-closed)`] };
+  }
+  const found = scanScratchScriptText(script.text, root, scriptRel);
+  return found.candidates.length === 0 ? null : { script: scriptRel, ...found };
+}
+
+function devPlanGateOf(root) {
+  const loaded = loadManifest(root);
+  if (loaded.status === "absent" || loaded.manifest === undefined) return null;
+  const gate = gateConfig(loaded.manifest, "dev-plan");
+  if (!gate || gate.mode === "off") return null;
+  const state = readState(root);
+  const id = state.status === "ok" ? state.state?.activeFeature?.id : undefined;
+  return { gate, feature: typeof id === "string" && id !== "" ? id : null };
+}
+
+/**
+ * The shell lane's use of the scan. With the dev-plan gate off or no manifest the lane admits as before. With no active feature (or in warn mode) the
+ * candidates go through the SAME decision the Edit tool meets (`devPlanGateVerdict`, run by the lane's own loop), so the refusal is
+ * GUARD-DEVPLAN-NO-ACTIVE-FEATURE and a path the gate exempts (docs/, specs/, ...) stays admitted. Inside an active feature in blocking mode a candidate that is
+ * not such an exempt path is refused here with its own code, naming the Goldfish dispatch route.
+ * @returns {{block:null|object, targets:object[]}}
+ */
+export function scratchScriptWriteOutcome(scriptRel, root) {
+  const none = { block: null, targets: [] };
+  const found = scratchScriptProductWrite(scriptRel, root);
+  if (found === null) return none;
+  const gateState = devPlanGateOf(root);
+  if (gateState === null) return none;
+  const note = `The admitted scratch script "${found.script}" ${found.notes.join("; ")}.`;
+  if (gateState.feature !== null && gateState.gate.mode !== "warn") {
+    const product = found.candidates.filter((candidate) => noActiveFeatureProductEditAdvisory(candidate, candidate.toLowerCase(), gateState.gate) !== null);
+    if (product.length === 0) return none;
+    return {
+      block: {
+        verdict: "block",
+        reason: [
+          `${SCRATCH_SCRIPT_PRODUCT_WRITE_CODE}: ${note}`,
+          `Feature "${gateState.feature}" is active, and \`node scratch/<name>.mjs\` is admitted for scratch/ output only (ADR-0119 addendum 2026-11-29). Product code is written by a dispatched Goldfish, not by a script the orchestrator runs.`,
+          "Route: build the briefing with `node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <repo> --package <package.json>` and dispatch it, or make the script write only literal paths under scratch/.",
+        ].join("\n"),
+        feature: gateState.feature,
+        candidate: product[0],
+        lane: SCRATCH_SCRIPT_WRITE_LANE,
+      },
+      targets: [],
+    };
+  }
+  return { block: null, targets: found.candidates.map((candidate) => ({ candidate, lane: SCRATCH_SCRIPT_WRITE_LANE, note })) };
+}

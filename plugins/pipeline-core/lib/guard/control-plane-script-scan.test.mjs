@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { evaluateLifecycleReadyGuard } from "./evaluate.mjs";
+import { MAX_SCANNED_SCRIPT_BYTES, controlPlaneScriptHit, readScriptForScan } from "./control-plane-script-scan.mjs";
 
 const CODE = "GUARD-CONTROLPLANE-SCRIPT";
 const root = realpathSync(mkdtempSync(join(tmpdir(), "cp-script-")));
@@ -235,5 +236,35 @@ test("C66 T13: the cross-repository denial names the Write tool for a file insid
   const result = run("echo hi > /etc/pipeline-probe");
   assert.ok(crossRefused(result), result.stderr);
   assert.match(result.stderr, /use the Write tool with the project-relative path/u, result.stderr);
+});
+
+// C71 G (ADR-0119 addendum 2026-11-29): the bounded script read is one function, shared with the product-write scan of an admitted scratch script.
+test("C71 G: readScriptForScan reports why a script is not scanned, with the bounds the control-plane scan always had", () => {
+  put("scratch/c71g-ok.mjs", "console.log(1);\n");
+  assert.deepEqual(readScriptForScan("scratch/c71g-ok.mjs", root), { status: "ok", rel: "scratch/c71g-ok.mjs", text: "console.log(1);\n" });
+  assert.deepEqual(readScriptForScan(join(root, "scratch", "c71g-ok.mjs"), root).status, "ok");
+  assert.deepEqual(readScriptForScan("scratch/c71g-missing.mjs", root), { status: "missing" });
+  assert.deepEqual(readScriptForScan("plugins/pipeline-core/scripts/x.mjs", root), { status: "exempt" });
+  put("scratch/c71g-big.mjs", `${"x".repeat(MAX_SCANNED_SCRIPT_BYTES + 1)}\n`);
+  assert.equal(readScriptForScan("scratch/c71g-big.mjs", root).status, "unreadable");
+  symlinkSync(join(root, "scratch", "c71g-ok.mjs"), join(root, "scratch", "c71g-link.mjs"));
+  assert.equal(readScriptForScan("scratch/c71g-link.mjs", root).status, "unreadable");
+  mkdirSync(join(root, "scratch", "c71g-dir.mjs"), { recursive: true });
+  assert.equal(readScriptForScan("scratch/c71g-dir.mjs", root).status, "unreadable");
+  assert.equal(readScriptForScan("../outside.mjs", root).status, "unreadable");
+});
+
+test("C71 G: a script the control-plane scan skips (missing, oversized, linked) is still skipped by it; only the product-write scan refuses an unreadable one", () => {
+  put("scratch/c71g-big2.mjs", `${"x".repeat(MAX_SCANNED_SCRIPT_BYTES + 1)}\n// .git/agent-pipeline\n`);
+  assert.equal(controlPlaneScriptHit("node scratch/c71g-big2.mjs", root), null);
+  assert.equal(controlPlaneScriptHit("node scratch/c71g-missing.mjs", root), null);
+  put("scratch/c71g-cp.mjs", "const p = '.git/agent-pipeline/x';\n");
+  assert.equal(controlPlaneScriptHit("node scratch/c71g-cp.mjs", root)?.script, "scratch/c71g-cp.mjs");
+});
+
+test("C71 G: with no dev-plan gate armed the whole guard admits a scratch script that writes a product path, as before", () => {
+  put("scratch/c71g-product.mjs", `appendFileSync("app/core/family.js", "x");\n`);
+  const result = run("node scratch/c71g-product.mjs");
+  assert.ok(!result.stderr.includes("GUARD-DEVPLAN"), result.stderr);
 });
 
