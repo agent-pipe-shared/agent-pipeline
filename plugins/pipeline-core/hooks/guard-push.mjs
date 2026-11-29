@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: SUL-1.0
 
 import { readFileSync } from "node:fs";
+import { err, exit, runGuardBody } from "../lib/guard-run.mjs";
 import { isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { loadManifest, gateConfig } from "../lib/manifest.mjs";
@@ -21,12 +22,18 @@ import { attestationFailureDiagnostic, attestedMainPublication, checkAnonymousPu
 import { buildScratchOrphanAdvisory, checkReleaseTagAncestry, collectTriggerPatterns, commandCarriesNamedMarker, portableCleanupBaselineFailure, resolveEvidenceProject, resolvePushedTagRef, resolvedPushSourceRef, runDeployBranch, sameRealDirectory } from "./guard-push-part-2.mjs";
 import { evaluateProtectedPushGate } from "./guard-push-part-3.mjs";
 
-// Repository admission precedes hook input hardening and all governed effects.
+// Repository admission precedes hook input hardening and all governed effects. A direct entry only: the dispatcher stands a guard down itself.
 if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
 
+// ADR-0127 D2 (design slice S4): the rule body below is `evaluatePreToolUse(input, ctx)`. It never calls `process.exit` and never touches the process
+// streams: `exit`/`err` (lib/guard-run.mjs) end it and write its stderr, `runGuardBody` turns that into `{ exitCode, stdout, stderr }`. The direct
+// entry at the end of this file reads stdin, calls it and exits exactly as before. The per-call state (`releaseTagAncestryNotice`, `emit`,
+// `allowExit`) lives inside the function. Every `emitFn` call of the part files sits outside a `try` whose `catch` would swallow an exit.
+export async function evaluatePreToolUse(input, ctx) {
+return runGuardBody(async () => {
 // NVA-B-TAGNOTICE3: deferred release-tag-ancestry skip notice, set by
 // `checkReleaseTagAncestry()` further below when refs/remotes/origin/main is absent
-// locally. Declared here (module scope, next to `emit`) rather than local to that
+// locally. Declared here (call scope, next to `emit`) rather than local to that
 // function so both `emit` and `allowExit` can read it regardless of call order --
 // `checkReleaseTagAncestry` always runs, and therefore always has a chance to set it,
 // before any exit point that reads it. Mirrors `scratchAdvisory`'s own shape (build once,
@@ -40,8 +47,8 @@ function emit(code, lines) {
   // the caller's own outcome, it only prepends one more line ahead of it in the same
   // single stderr write.
   const allLines = releaseTagAncestryNotice ? [releaseTagAncestryNotice, ...lines] : lines;
-  process.stderr.write(allLines.filter(Boolean).join("\n") + "\n");
-  process.exit(code);
+  err(allLines.filter(Boolean).join("\n") + "\n");
+  exit(code);
 }
 
 /**
@@ -59,7 +66,7 @@ function emit(code, lines) {
  */
 function allowExit() {
   if (releaseTagAncestryNotice) emit(1, []);
-  else process.exit(0);
+  else exit(0);
 }
 
 // ---- read tool input (fail-open) --------------------------------------------------
@@ -77,16 +84,15 @@ let rawCommand = "";
 let declaredCwd = null;
 
 try {
-  const input = JSON.parse(readFileSync(0, "utf8"));
   rawCommand = String(input?.tool_input?.command ?? "");
   const cwdCandidate = typeof input?.tool_input?.cwd === "string" && input.tool_input.cwd.trim() !== ""
     ? input.tool_input.cwd
     : (typeof input?.cwd === "string" && input.cwd.trim() !== "" ? input.cwd : null);
   declaredCwd = cwdCandidate;
 } catch {
-  process.exit(0); // fail-open: guard is a safety net, not a prison
+  exit(0); // fail-open: guard is a safety net, not a prison
 }
-if (!rawCommand) process.exit(0);
+if (!rawCommand) exit(0);
 
 /**
  * Resolve the directory THIS push command actually executes in. Prefers a host-
@@ -103,7 +109,7 @@ function resolveShellCwd() {
 
 const cmd = commandAfterDocumentedOverridePrefix(rawCommand);
 
-if (!cmd) process.exit(0);
+if (!cmd) exit(0);
 
 // ---- push detection (single shared source of truth, lib/git-cmd.mjs) ---------------
 // The three-branch decision (heredoc-aware whole-string regex + env-skipping
@@ -124,11 +130,11 @@ if (ghDelivery.kind === "refused") emit(2, [
 
 const isPush = commandIsGitPush(cmd);
 
-if (!isPush) process.exit(0); // fast path: not a push at all
+if (!isPush) exit(0); // fast path: not a push at all
 
-if (provenNonPushMarkerCandidate(cmd)) process.exit(0); // marker-only candidate proven to be a plain non-push read or commit
+if (provenNonPushMarkerCandidate(cmd)) exit(0); // marker-only candidate proven to be a plain non-push read or commit
 
-if (provenReadOnlySearch(cmd, process.env.CLAUDE_PROJECT_DIR || process.cwd())) process.exit(0); // C23: a read-only rg/grep search that only names git inside its pattern
+if (provenReadOnlySearch(cmd, process.env.CLAUDE_PROJECT_DIR || process.cwd())) exit(0); // C23: a read-only rg/grep search that only names git inside its pattern
 
 /**
  * `detectionTokens` below is a SEPARATE concern from push detection above:
@@ -822,7 +828,7 @@ if (allFailures.length === 0) {
     ? `[guard-push] WARN (report-only): scratch custody has ${custodyFindings.length} typed finding(s) for pushed source ${sourceCommit}.\n${JSON.stringify({ ...custodyReport, warnings: custodyFindings })}\nThis report does not change Push-Gate policy or refuse the push.`
     : null;
   if (scratchAdvisory) emit(1, [scratchAdvisory, custodyAdvisory]);
-  if (custodyAdvisory) process.stderr.write(custodyAdvisory + "\n");
+  if (custodyAdvisory) err(custodyAdvisory + "\n");
   allowExit(); // all-green -- allow (NVA-B-TAGNOTICE3: routes any pending ancestry notice through WARN=1 instead of discarding it at exit 0)
 }
 
@@ -847,3 +853,17 @@ const message = [
 if (pushBlocking || securityBlocking) emit(2, message); // some bucket demands blocking
 
 emit(1, message); // every failing bucket here is configured "warn" -- non-blocking
+}, input, ctx);
+}
+
+// ---- direct entry: the host starts this file as its own process -------------------------------------
+if (isGovernanceHookEntry(import.meta.url)) {
+  let raw = "";
+  try { raw = readFileSync(0, "utf8"); } catch { /* unreadable stdin: the evaluator sees no input and allows (fail-open, as before) */ }
+  let input = null;
+  try { input = JSON.parse(raw); } catch { input = null; }
+  const verdict = await evaluatePreToolUse(input, { raw, env: process.env, cwd: process.cwd() });
+  if (verdict.stdout) process.stdout.write(verdict.stdout);
+  if (verdict.stderr) process.stderr.write(verdict.stderr);
+  process.exit(verdict.exitCode);
+}

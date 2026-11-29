@@ -7,6 +7,8 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDirectInvocation } from "../lib/entrypoint.mjs";
+import { err, exit, runGuardBody } from "../lib/guard-run.mjs";
 import { commitMessageFindings, commitTypeFindings, markerPolicyMode, parseIntegrationTrailerBlock, finishedCommitMessageFindings, ONE_COMMAND_TRAILER_FORM } from "../lib/commit-message-policy.mjs";
 import { stripQuotedSegments, normalizeGlobalGitOptions, tokenizeArgv } from "../lib/git-cmd.mjs";
 import { commitCommandPaths, runningGoldfishCommitNotice } from "../lib/running-goldfish-scope.mjs";
@@ -19,9 +21,27 @@ import { appendGuardOverrideLedgerEntry, guardOverrideLedger, readGuardOverrideL
 import { UNION_BLOCKERS, RAW_BLOCKERS, PRENORM_BLOCKERS, dangerousGitFindings } from "./git-dangerous-policy.mjs";
 import { recursiveDeleteFinding } from "./recursive-delete-policy.mjs";
 import { msysToWindows, relativeUnderRoot } from "../lib/path-spelling.mjs";
-import { EXTRA_BLOCKERS, KNOWN_RULE_IDS, OVERRIDE_ARMING_TTL_DEFAULT_SECONDS, SIGNED_ROUTE_HINT, admitSignedPush, admitsRetry, emit, exactKeys, ledgers, matched, normalizePathspecLexically, notices, observedCandidateCommit, overrideTarget, parseInlineArming, phoenixAuthorityArming, readPhoenixOverrideReference, sha256, splitOverrideValue, warnings } from "./guard-git-support.mjs";
+import { EXTRA_BLOCKERS, KNOWN_RULE_IDS, OVERRIDE_ARMING_TTL_DEFAULT_SECONDS, SIGNED_ROUTE_HINT, admitSignedPush, admitsRetry, exactKeys, ledgers, matched, normalizePathspecLexically, notices, observedCandidateCommit, overrideTarget, parseInlineArming, phoenixAuthorityArming, readPhoenixOverrideReference, sha256, splitOverrideValue, warnings } from "./guard-git-support.mjs";
 
 const GOVERNANCE_AUTHORITY_CLI = fileURLToPath(new URL("../scripts/governance-authority.mjs", import.meta.url));
+
+// ADR-0127 D2 (design slice S4): the rule body below is `evaluatePreToolUse(input, ctx)`. It never calls `process.exit` and never touches the process
+// streams: `exit`/`err` (lib/guard-run.mjs) end it and write its stderr, `runGuardBody` turns that into `{ exitCode, stdout, stderr }`. The direct
+// entry at the end of this file reads stdin, calls it and exits exactly as before. An exit never travels through a `try` whose `catch` would swallow
+// it: the one `emit` that used to sit inside a fail-open `try` (GG-22) records its refusal there and emits it after the block.
+// The support module's call state (warnings, notices, matched, extra blockers, ledger handles) is module-level there, so each call clears it first.
+function emit(code, lines) {
+  err(lines.filter(Boolean).join("\n") + "\n");
+  exit(code);
+}
+
+export async function evaluatePreToolUse(input, ctx) {
+return runGuardBody(async () => {
+warnings.length = 0;
+notices.length = 0;
+matched.length = 0;
+EXTRA_BLOCKERS.length = 0;
+ledgers.clear();
 
 // ---- read tool input (fail-open) --------------------------------------------------
 let cmd = "";
@@ -31,15 +51,14 @@ let cmd = "";
 let toolCwd = null;
 
 try {
-  const input = JSON.parse(readFileSync(0, "utf8"));
   cmd = String(input?.tool_input?.command ?? input?.tool_input?.CommandLine ?? "");
   if (typeof input?.tool_input?.cwd === "string" && isAbsolute(input.tool_input.cwd)) toolCwd = input.tool_input.cwd;
   // A governed child's tool_input is projected onto the parent repository for policy; the adapter carries its real directory beside it.
   if (typeof input?.native_child_cwd === "string" && isAbsolute(input.native_child_cwd)) toolCwd = input.native_child_cwd;
 } catch {
-  process.exit(0); // fail-open: guard is a safety net, not a prison
+  exit(0); // fail-open: guard is a safety net, not a prison
 }
-if (!cmd) process.exit(0);
+if (!cmd) exit(0);
 
 // ---- normalize: strip quoted segments, then lowercase ------------------------------
 // Commit messages and prose live in quotes; destructive flags never do.
@@ -64,10 +83,10 @@ if (!governanceScope.requiresEnforcement) {
   // No project conventions, keys, override consumption or audit writes occur.
   const dangerous = dangerousGitFindings(cmd);
   if (dangerous.length) {
-    process.stderr.write(dangerous.map(rule => '[git-guard] BLOCKED ' + rule.id + ': ' + rule.why).join('\n') + '\n');
-    process.exit(2);
+    err(dangerous.map(rule => '[git-guard] BLOCKED ' + rule.id + ': ' + rule.why).join('\n') + '\n');
+    exit(2);
   }
-  process.exit(0);
+  exit(0);
 }
 
 const authority = resolveProjectAuthorityPaths({ rootDir: projectDir });
@@ -527,7 +546,7 @@ if (true) {
 
 // ---- GIT-01: the commit subject must start with an admitted Conventional Commit type -------
 //
-// Independent from GIT-03 above: `emit()` calls `process.exit()`, so this only runs at all
+// Independent from GIT-03 above: `emit()` ends the evaluator (it exits), so this only runs at all
 // when the GIT-03 block above did not already exit. `inspection.message === null` correctly
 // skips the check for an editor commit (CMP7's "not looked at, never clean" case) and for a
 // non-`git commit` command -- no new special-casing needed.
@@ -565,6 +584,8 @@ if (inspection.message !== null) {
 // already requires -m/-F for every agent-issued commit, so this is not a practical gap for the
 // agents this guard governs.
 if (inspection.message !== null) {
+  // The refusal is recorded inside the fail-open `try` and emitted after it (an exit must not pass through that `catch`).
+  let gg22Refusal = null;
   try {
     const root = resolve(projectDir);
     const run = (args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 5000 });
@@ -744,14 +765,14 @@ if (inspection.message !== null) {
           // fresh, unreconcilable debt -- confirmed live 2026-08-29. This mirrors the comment above:
           // "batched multi-item closures across several commits before one shared reconciliation
           // commit are an established, legitimate pattern."
-          emit(2, [
+          gg22Refusal = [
             `BLOCKED (git-guard GG-22, plugin pipeline-core): an earlier commit changed ` +
               `${debtPaths.join(", ")}'s status without a matching ledger reconciliation since ` +
               `${lastReconcile || "repository start"}.`,
             "Commit any pending backlog/items/ status edits first (batching several closures into one commit is fine),",
             "then run: node plugins/pipeline-core/scripts/reconcile-backlog-ledger.mjs --activate",
             "then commit the resulting backlog/STATUS.md / backlog/index.json / backlog/transitions.ndjson changes last.",
-          ]);
+          ];
         }
       }
     }
@@ -760,6 +781,7 @@ if (inspection.message !== null) {
     // any spawnSync error, timeout, or unexpected git output must never itself become a source
     // of an unrecoverable stuck repository.
   }
+  if (gg22Refusal !== null) emit(2, gg22Refusal);
 }
 
 // ---- C28 RGC: a commit while a Goldfish runs (AC-108, PO decision 2026-11-10) -----------------------
@@ -895,5 +917,19 @@ if (matched.length > 0) {
         `Fail-open: command NOT blocked, union rules stayed active — but project denies may be missing. Fix the guard-config.`,
     ]);
   }
-  process.exit(0);
+  exit(0);
+}
+}, input, ctx);
+}
+
+// ---- direct entry: the host starts this file as its own process -------------------------------------
+if (isDirectInvocation(import.meta.url)) {
+  let raw = "";
+  try { raw = readFileSync(0, "utf8"); } catch { /* unreadable stdin: the evaluator sees no input and allows (fail-open, as before) */ }
+  let input = null;
+  try { input = JSON.parse(raw); } catch { input = null; }
+  const verdict = await evaluatePreToolUse(input, { raw, env: process.env, cwd: process.cwd() });
+  if (verdict.stdout) process.stdout.write(verdict.stdout);
+  if (verdict.stderr) process.stderr.write(verdict.stderr);
+  process.exit(verdict.exitCode);
 }
