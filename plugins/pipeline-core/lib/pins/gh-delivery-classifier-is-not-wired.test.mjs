@@ -102,7 +102,8 @@ test("wiring: guard-push imports the classifier and consults it before the git-p
   const source = readFileSync(GUARD, "utf8");
   assert.match(source, /import \{ classifyGhCommand \} from "\.\.\/lib\/gh-cmd\.mjs";/);
   const callAt = source.indexOf("classifyGhCommand(cmd)");
-  const fastPathAt = source.indexOf("if (!isPush) process.exit(0)");
+  // C71-Y made the body an evaluator: the fast path ends through the evaluator's exit(), not process.exit().
+  const fastPathAt = source.indexOf("if (!isPush) exit(0)");
   assert.ok(callAt > 0, "classifier is called on the command");
   assert.ok(fastPathAt > callAt, "classifier runs before the not-a-push fast path");
   assert.match(source, /ghDelivery\.kind === "refused"\) emit\(2,/);

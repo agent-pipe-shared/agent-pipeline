@@ -87,20 +87,31 @@ const FREEHAND_CRITIC_DISPATCH = {
   subagent_type: "pipeline-core:critic", description: "freehand critic", prompt: "Please review everything and tell me what is wrong.",
 };
 
-// ---------------------------------------------------------------- the oracle (host semantics over hooks.json)
+// ---------------------------------------------------------------- the oracle (host semantics over the per-guard wiring)
 
-/** Guard commands the host would start for `tool`, in hooks.json order: [{ file, args, timeoutSec }]. */
+// The Claude PreToolUse array as it stood before C71-S3 wired the dispatcher families (hooks.json at C71-R3a, comments
+// dropped): one host process per guard, in this order, with these arguments and timeouts. It is frozen here on purpose:
+// the oracle must not be derived from the table it checks, and hooks.json now names the dispatcher instead of the guards.
+// A guard added to the table is added here too, as the separate-process reference it is compared against.
+const PER_GUARD_WIRING = Object.freeze([
+  ["Task|Agent|Workflow", [["guard-dispatch.mjs", [], 330]]],
+  ["advisor", [["guard-advisor-prohibition.mjs", [], 10]]],
+  ["SubagentHandback", [["native-goldfish-host.mjs", ["--runner", "claude"], 120]]],
+  ["Bash|Edit|Glob|Grep|NotebookEdit|Read|SendMessage|Task|TodoWrite|WebFetch|WebSearch|Write", [["guard-dispatch-budget.mjs", [], 10]]],
+  ["Bash|Edit|Glob|Grep|NotebookEdit|Read|Task|Agent|TodoWrite|WebFetch|WebSearch|Write|Workflow", [["guard-worktree-isolation.mjs", [], 10]]],
+  ["Bash|PowerShell|Read|Grep|Glob", [["guard-lifecycle-ready.mjs", ["--runner", "claude"], null]]],
+  ["Edit|Write|NotebookEdit", [["guard-lifecycle-ready.mjs", ["--runner", "claude"], null]]],
+  ["Edit|Write|NotebookEdit", [["guard-gate-strength.mjs", [], null]]],
+  ["Bash|PowerShell", [["guard-git.mjs", [], 10], ["guard-push.mjs", [], 30]]],
+  ["Edit|Write|NotebookEdit", [["guard-testpath.mjs", [], 20], ["guard-devplan.mjs", [], 20]]],
+  ["Edit|Write|NotebookEdit", [["guard-onboarding-consent-lock.mjs", [], 20], ["guard-el01-tripwire.mjs", [], 20]]],
+  ["Edit|Write|NotebookEdit", [["guard-handover-size.mjs", [], 10]]],
+  ["Task|Agent|Workflow|TodoWrite", [["guard-slicing.mjs", [], 10]]],
+].map(([matcher, commands]) => Object.freeze({ matcher, commands: commands.map(([file, args, timeoutSec]) => ({ file, args, timeoutSec })) })));
+
+/** Guard commands the host would start for `tool` under the per-guard wiring, in order: [{ file, args, timeoutSec }]. */
 function wiredGuardCommands(tool) {
-  const wiring = JSON.parse(readFileSync(HOOKS_JSON, "utf8")).hooks.PreToolUse;
-  const commands = [];
-  for (const entry of wiring) {
-    if (!new RegExp(`^(?:${entry.matcher})$`, "u").test(tool)) continue;
-    for (const hook of entry.hooks) {
-      const match = /\/hooks\/([A-Za-z0-9_.-]+\.mjs)"(.*)$/u.exec(hook.command);
-      commands.push({ file: match[1], args: match[2].trim() === "" ? [] : match[2].trim().split(/\s+/u), timeoutSec: hook.timeout ?? null });
-    }
-  }
-  return commands;
+  return PER_GUARD_WIRING.filter((entry) => new RegExp(`^(?:${entry.matcher})$`, "u").test(tool)).flatMap((entry) => entry.commands);
 }
 
 function childEnv(root) {
@@ -370,9 +381,9 @@ test("PTD-14 malformed and empty stdin: each guard decides as today (lifecycle r
     try {
       enroll(root);
       // No tool name can be read, so the dispatcher runs every guard of the table; the reference runs every guard of the union.
-      const union = [...new Set(JSON.parse(readFileSync(HOOKS_JSON, "utf8")).hooks.PreToolUse
+      const union = [...new Set(PER_GUARD_WIRING
         .filter((entry) => !["advisor", "SubagentHandback"].includes(entry.matcher))
-        .flatMap((entry) => entry.hooks.map((hook) => /\/hooks\/([A-Za-z0-9_.-]+\.mjs)"(.*)$/u.exec(hook.command).slice(1, 3).join(" "))))];
+        .flatMap((entry) => entry.commands.map((command) => [command.file, ...command.args].join(" "))))];
       const refused = union.map((spec) => runProcess([join(HOOKS_DIR, spec.split(" ")[0]), ...spec.split(" ").slice(1).join(" ").trim().split(/\s+/u).filter(Boolean)], raw, root).status).includes(2);
       const got = runProcess([DISPATCHER, "--runner", "claude"], raw, root);
       assert.equal(got.status === 2, refused, `${name} stdin: verdict (stderr: ${got.stderr.slice(0, 200)})`);
@@ -469,11 +480,12 @@ function runScenario(scenario) {
   return JSON.parse(run.stdout);
 }
 
-test("PTD-20 the table lists today's guards per tool in today's order, with today's timeouts (derived from hooks.json, never copied)", () => {
+test("PTD-20 the table lists the per-guard wiring's guards per tool in its order, with its timeouts and arguments, and hooks.json reaches every table tool", () => {
   const { rows, tools } = runScenario({ kind: "table" });
   const idOfFile = Object.fromEntries(Object.entries(rows).map(([id, row]) => [row.file, id]));
-  const wiring = JSON.parse(readFileSync(HOOKS_JSON, "utf8")).hooks.PreToolUse;
-  const wiredTools = new Set(wiring.flatMap((entry) => entry.matcher.split("|")));
+  const wiredTools = new Set(PER_GUARD_WIRING.flatMap((entry) => entry.matcher.split("|")));
+  const manifestTools = new Set(JSON.parse(readFileSync(HOOKS_JSON, "utf8")).hooks.PreToolUse.flatMap((entry) => entry.matcher.split("|")));
+  assert.deepEqual([...manifestTools].sort(), Object.keys(tools).sort(), "every tool a hooks.json PreToolUse matcher names is in the table and vice versa");
   assert.deepEqual([...wiredTools].sort(), Object.keys(tools).sort(), "every tool a PreToolUse matcher names is in the table and vice versa (a tool in no matcher is the NotebookEdit failure again)");
   for (const tool of wiredTools) {
     const wired = wiredGuardCommands(tool);

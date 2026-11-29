@@ -65,6 +65,7 @@ import {
 // (GATE_STRENGTH_PATHS), never restated here as a copy or a fixed count -- the same
 // single-source discipline TPSHELL-5 pins for its own protected-test-path table.
 import { GATE_STRENGTH_PATHS } from "./guard-gate-strength.mjs";
+import { guardIdsReaching } from "./pretool-guard-table.mjs";
 import { isPhysicalScratchTarget } from "../lib/physical-scratch-boundary.mjs";
 // AC-10: imported straight from the library module the guard now defers to, never
 // through the guard's own re-export, so this test cannot pass merely because both
@@ -9662,9 +9663,10 @@ test("greenfield passive PowerShell and native reads accept host-visible paths",
     ]) assert.equal(native(...input).exitCode, 2, input[0]);
 
     const manifest = JSON.parse(readFileSync(new URL("./hooks.json", import.meta.url), "utf8"));
-    assert.ok(manifest.hooks.PreToolUse.some((entry) =>
-      entry.matcher?.includes("PowerShell") && ["Read", "Grep", "Glob"].every((tool) => entry.matcher.includes(tool))
-      && entry.hooks?.some((hook) => hook.command?.includes("guard-lifecycle-ready.mjs"))));
+    // C71-S3: the guards are reached through the dispatcher families, so the wiring is read through the table.
+    for (const tool of ["PowerShell", "Read", "Grep", "Glob"]) {
+      assert.ok(guardIdsReaching(manifest.hooks.PreToolUse, tool).includes("lifecycle-ready"), `${tool} reaches guard-lifecycle-ready`);
+    }
   } finally {
     rmSync(path, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
