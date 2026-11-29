@@ -7873,3 +7873,34 @@ test("C68-D1 R14: after an expired proof the scratch mirrors of that request are
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 
+// C70-W (X11, AC-264): the PO terminal says, in one plain line, that nothing needs to be pasted back where the agent's proof wait sees the record.
+import * as approvalCli from "./po-human-approval.mjs";
+const nothingToPasteResult = (code, extra = {}) => ({ ok: true, code, intentSha256: "a".repeat(64), paths: { proof: "/repo/scratch/p.json" }, ...extra });
+test("C70-W1: the sign-intent success output ends with one English line: recorded, the agent sees it, nothing to paste", () => {
+  assert.equal(typeof approvalCli.signatureRecordedLine, "function", "the line builder is exported");
+  const line = approvalCli.signatureRecordedLine(nothingToPasteResult("PO-HUMAN-SIGN-INTENT-READY"), { humanFacing: true, language: "en" });
+  assert.match(line, /signature is recorded/iu);
+  assert.match(line, /agent sees it on its own/iu);
+  assert.match(line, /nothing needs to be pasted into the chat/iu);
+  assert.equal(line.endsWith("\n"), true);
+  assert.equal(line.trimEnd().includes("\n"), false, "exactly one line");
+});
+test("C70-W2: the critical authorization (authorize-critical, push approval) success output carries the line, in German when the ceremony language is de", () => {
+  const result = nothingToPasteResult("PO-HUMAN-CRITICAL-AUTHORIZATION-READY", { action: { kind: "push" }, externalPaths: { proof: "/keys/proof-x.json" } });
+  assert.match(approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "en" }), /nothing needs to be pasted into the chat/iu);
+  const de = approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "de" });
+  assert.match(de, /Signatur/u);
+  assert.match(de, /nichts in den Chat/u);
+  assert.equal(approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "fr" }), approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "en" }), "an unknown language falls back to English");
+});
+test("C70-W3: no line where no agent wait sees the record, nor for a refusal or a non-terminal output", () => {
+  assert.equal(typeof approvalCli.signatureRecordedLine, "function");
+  assert.equal(approvalCli.signatureRecordedLine(nothingToPasteResult("PO-HUMAN-PROOF-READY"), { humanFacing: true, language: "en" }), "", "the sign route into the key directory has no agent wait");
+  assert.equal(approvalCli.signatureRecordedLine({ ok: false, code: "PO-HUMAN-SIGN-INTENT-READY" }, { humanFacing: true, language: "en" }), "");
+  assert.equal(approvalCli.signatureRecordedLine(nothingToPasteResult("PO-HUMAN-SIGN-INTENT-READY"), { humanFacing: false, language: "en" }), "", "agent-run non-TTY output stays pure JSON");
+});
+test("C70-W4: the JSON output itself is unchanged by the line", () => {
+  const result = nothingToPasteResult("PO-HUMAN-SIGN-INTENT-READY");
+  assert.deepEqual(JSON.parse(approvalCli.formatHumanApprovalCliResult(result, { humanFacing: true })), { ok: true, code: result.code, proofPath: "/repo/scratch/p.json" });
+});
+

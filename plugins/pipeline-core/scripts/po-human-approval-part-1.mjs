@@ -494,6 +494,17 @@ export function formatHumanApprovalCliResult(result, { humanFacing = process.std
   return JSON.stringify(result, null, 2) + "\n";
 }
 
+// C70-W (X11, AC-264): one plain line after the JSON on the PO's terminal. Only the two outputs whose proof the agent's own wait
+// (lib/signed-proof-wait.mjs, scripts/proof-wait.mjs) observes carry it; PO-HUMAN-PROOF-READY (the key-directory sign route) has no agent wait and says nothing.
+const SIGNATURE_RECORDED_LINE = Object.freeze({
+  en: "Your signature is recorded. The agent sees it on its own; nothing needs to be pasted into the chat.",
+  de: "Ihre Signatur ist erfasst. Der Agent sieht sie selbst; es muss nichts in den Chat eingefügt werden.",
+});
+export function signatureRecordedLine(result, { humanFacing = process.stdout.isTTY === true, language = "en" } = {}) {
+  if (!humanFacing || result?.ok !== true || !["PO-HUMAN-SIGN-INTENT-READY", "PO-HUMAN-CRITICAL-AUTHORIZATION-READY"].includes(result.code)) return "";
+  return `${SIGNATURE_RECORDED_LINE[language] ?? SIGNATURE_RECORDED_LINE.en}\n`;
+}
+
 export function checkPortableCriticExportRequestOnHost({ repository, requestPath, packetId, intentSha256 }) {
   const checked = spawnSync(process.execPath, [PORTABLE_CRITIC_EXPORT_SCRIPT,
     "check", "--root", repository, "--packet-id", packetId], {
