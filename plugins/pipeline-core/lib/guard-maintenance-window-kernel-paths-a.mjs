@@ -492,4 +492,16 @@ export const KERNEL_PATHS_A = Object.freeze([
   "plugins/pipeline-core/scripts/security-adapters/gitleaks.mjs",
   "plugins/pipeline-core/scripts/security-readiness/probe-retry.mjs",
   // Candidate 19c (late-binding step 4): the seal plan decides what the plan approval seals; pipeline-state.mjs imports it (GMWKC01).
+  // C71 U-S1 (ADR-0127 Decision 2): the PreToolUse dispatcher, its guard table and its in-process runner decide which guards run for a
+  // tool call and with what verdict; a maintenance window may not change them. Not wired in hooks.json by this slice.
+  "plugins/pipeline-core/hooks/pretool-dispatch.mjs",
+  "plugins/pipeline-core/hooks/pretool-guard-table.mjs",
+  "plugins/pipeline-core/lib/guard-run.mjs",
+  // The table imports the three evaluators below statically (their direct entries stay as they are); GMWKC01 demands them as kernel.
+  "plugins/pipeline-core/hooks/guard-advisor-prohibition.mjs",
+  "plugins/pipeline-core/hooks/guard-handover-size.mjs",
+  "plugins/pipeline-core/hooks/guard-slicing.mjs",
+  // Pre-existing closure gaps at the base of this slice (red before it, identical in the integration clone): kernel files import both (GMWKC01).
+  "plugins/pipeline-core/lib/spec-user-guide-duty.mjs",
+  "plugins/pipeline-core/lib/argument-findings.mjs",
 ]);

@@ -5107,6 +5107,12 @@
       "file": "plugins/pipeline-core/lib/agy-host-observed-store.test.mjs",
       "invariantPinned": "The separate post-create worktree record of an Antigravity Goldfish: one claim file per operation, written only when the child is bound to exactly one armed dispatch, never touching an existing journal row or the owner baseline",
       "nonOverlapNote": "Unique unit suite for the worktree record in agy-host-observed-store.mjs; the Antigravity pretool suite pins the guard call site that writes it"
+    },
+    {
+      "name": "pretool-dispatch-parity-tests",
+      "file": "plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs",
+      "invariantPinned": "The PreToolUse dispatcher gives the same block or allow verdict, the same agent-facing stderr on a refusal where the first refuser is the same guard, and the same state written by the guards (the dispatch-budget counter and the worktree observer included, also for a refused call) as the separate-process union of hooks.json; the first refusal ends the chain while the observers still run; a throwing, warning, hung or unstartable guard degrades alone; the guard table is re-derived from hooks.json (ADR-0127 Decision 2, addendum 2026-11-29)",
+      "nonOverlapNote": "Unique parity suite for hooks/pretool-dispatch.mjs, hooks/pretool-guard-table.mjs and lib/guard-run.mjs; each guard keeps its own suite, this one proves only the union semantics and runs every guard in a child process"
     }
   ]
 }

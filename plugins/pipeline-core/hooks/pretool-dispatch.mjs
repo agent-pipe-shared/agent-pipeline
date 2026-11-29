@@ -1,0 +1,131 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: SUL-1.0
+/**
+ * pretool-dispatch.mjs -- ONE process for one PreToolUse tool call (ADR-0127 Decision 2; design
+ * specs/sprint-alfred-epic/plans/c71/designs/design-adr-0127-d2-d3-dispatcher-and-verdict-receipt.md sections 1 to 3).
+ *
+ * NOT WIRED in this slice: hooks.json still starts one process per guard. This file is proven against that union by
+ * hooks/pretool-dispatch.parity.test.mjs; a later slice registers it.
+ *
+ * It reads stdin once, looks the tool up in hooks/pretool-guard-table.mjs and runs that tool's guards in the table's order. Rules
+ * (PO decisions of the ADR-0127 addendum of 2026-11-29):
+ *   1. The FIRST REFUSAL (exit 2) ends the chain. A guard after it does not run on that call, so its own refusal-path writes are
+ *      not made. The verdict is unchanged: a call any guard would refuse is still refused.
+ *   2. The OBSERVERS (`mustRun`: the dispatch-budget guard, the worktree-isolation guard) run for every call in their table
+ *      position, also after a refusal, each in its own try/catch.
+ *   3. The agent sees only the refusal: on a refused call stderr is the refusing guards' stderr (the first refuser; an observer
+ *      that refuses later adds its own), stdout is empty, and exit-1 warnings go to the opt-in authority trace
+ *      (PIPELINE_AUTHORITY_TRACE=1 with PIPELINE_AUTHORITY_TRACE_FILE). On an admitted call warnings are emitted as today.
+ *   4. A guard that throws, or whose module cannot run, degrades alone to exit 1 with its first stack line; the others still run.
+ *      A throw is NOT turned into a refusal (that would be a rule change; recorded as an observation for the PO).
+ *   5. Stand-down stays inside each guard: the dispatcher observes the governance scope once per call and skips only the guards
+ *      the table marks `exit0-unenrolled`, which would exit 0 at module load; `own` guards always run.
+ *   6. A synchronous guard cannot be interrupted, so the deadline (the family's summed timeouts when every member declares one)
+ *      is checked BEFORE each guard; past it the remaining non-observers are skipped with a visible exit 1 naming them. Guards
+ *      that spawn children keep their own `spawnSync` timeouts.
+ * Exit semantics are the host's: 0 allow, 2 block (stderr to the agent), 1 allow with a warning (stderr to the user).
+ *
+ * The in-process evaluators are reached by static import in the table (a dynamic `import()` in a kernel file needs a declared edge
+ * in the closure test; lazy loading of the other families is a follow-up named in the slice notes). Guards without an evaluator
+ * are spawned exactly as the host spawns them.
+ */
+import { appendFileSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { isDirectInvocation } from "../lib/entrypoint.mjs";
+import { installHookAuthorityTrace } from "../lib/authority-trace-hook.mjs";
+import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+import { createCallCache, mergeStdout, runGuardBody, spawnGuardScript } from "../lib/guard-run.mjs";
+import * as PRETOOL_TABLE from "./pretool-guard-table.mjs";
+
+const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
+
+const firstLine = (error) => String(error?.stack ?? error?.message ?? error).split("\n").map((line) => line.trim()).find((line) => line !== "") ?? "unknown error";
+
+/** Opt-in: a warning that does not reach the agent (the call was refused) is appended to the authority trace file when that trace is on. */
+function traceSuppressed(env, tool, suppressed) {
+  const file = env.PIPELINE_AUTHORITY_TRACE_FILE;
+  if (env.PIPELINE_AUTHORITY_TRACE !== "1" || typeof file !== "string" || file === "" || suppressed.length === 0) return;
+  try {
+    for (const { id, stderr } of suppressed) appendFileSync(file, `${JSON.stringify({ schema: "pipeline.pretool-dispatch-suppressed-warning.v1", guard: id, tool, stderr })}\n`);
+  } catch { /* a diagnostic never changes a verdict */ }
+}
+
+/**
+ * Run one tool call's guards. `table` = `{ GUARDS, TOOLS, guardsForTool }` (the real table in production; a fixture in tests).
+ * @returns {Promise<{ exitCode: 0|1|2, stdout: string, stderr: string }>}
+ */
+export async function runPreToolUseChain({ raw, runner = null, table, env, cwd, hooksDir = HOOKS_DIR, deadlineMs = null, now = Date.now }) {
+  let input = null;
+  try { input = JSON.parse(raw); } catch { /* each guard decides unreadable input itself */ }
+  const toolName = typeof input?.tool_name === "string" ? input.tool_name : null;
+  const ids = table.guardsForTool(toolName);
+  if (ids === null) return { exitCode: 1, stdout: "", stderr: `pretool-dispatch: no PreToolUse guard is registered for tool "${toolName}"; no guard ran.\n` };
+
+  const cache = createCallCache();
+  const ctx = { raw, env, cwd, runner, cache };
+  const rootDir = env.CLAUDE_PROJECT_DIR ?? cwd;
+  const enforced = () => cache.memo("governance-scope", rootDir, () => observeGovernanceScope({ rootDir }).requiresEnforcement === true);
+  const started = now();
+  const refusals = [];
+  const warnings = [];
+  const emitters = [];
+  const skipped = [];
+
+  for (const id of ids) {
+    const row = table.GUARDS[id];
+    if (row.standDown === "exit0-unenrolled" && !enforced()) continue;
+    if (refusals.length > 0 && row.mustRun !== true) continue; // the first refusal ended the chain; only observers still run
+    if (deadlineMs !== null && now() - started > deadlineMs && row.mustRun !== true) { skipped.push(id); continue; }
+    let verdict;
+    try {
+      verdict = typeof row.evaluate === "function"
+        ? await runGuardBody(row.evaluate, input, ctx)
+        : spawnGuardScript(join(hooksDir, row.file), { id, raw, cwd, env, timeoutSec: row.timeoutSec, args: row.args ?? [] });
+    } catch (error) {
+      verdict = { exitCode: 1, stdout: "", stderr: `pretool-dispatch: guard ${id} failed (${firstLine(error)}); treated as exit 1 (allow with a warning), the other guards ran.\n` };
+    }
+    if (verdict.exitCode === 2) refusals.push({ id, stderr: verdict.stderr });
+    else {
+      if (verdict.exitCode === 1) warnings.push({ id, stderr: verdict.stderr });
+      if (verdict.stdout !== "") emitters.push({ id, stdout: verdict.stdout });
+    }
+  }
+  if (skipped.length > 0) warnings.push({ id: "pretool-dispatch", stderr: `pretool-dispatch: the family deadline of ${deadlineMs} ms passed; these guards did not run: ${skipped.join(", ")}.\n` });
+
+  if (refusals.length > 0) {
+    traceSuppressed(env, toolName, warnings);
+    return { exitCode: 2, stdout: "", stderr: refusals.map((refusal) => refusal.stderr).join("") };
+  }
+  const merged = mergeStdout(emitters);
+  if ("conflict" in merged) {
+    traceSuppressed(env, toolName, warnings);
+    return { exitCode: 2, stdout: "", stderr: `BLOCKED (pretool-dispatch): PRETOOL-DISPATCH-STDOUT-CONFLICT: ${merged.conflict}; the dispatcher fails closed rather than pick one.\n` };
+  }
+  return { exitCode: warnings.length > 0 ? 1 : 0, stdout: merged.stdout, stderr: warnings.map((warning) => warning.stderr).join("") };
+}
+
+function argValue(argv, flag) {
+  const at = argv.indexOf(flag);
+  return at === -1 ? null : (argv[at + 1] ?? null);
+}
+
+async function runFromProcess() {
+  if (process.env.PIPELINE_AUTHORITY_TRACE === "1") await installHookAuthorityTrace({ hook: "pretool-dispatch.mjs" });
+  let raw = "";
+  try { raw = readFileSync(0, "utf8"); } catch { /* an unreadable stdin is an unparsable payload: each guard decides */ }
+  let toolName = null;
+  try { toolName = JSON.parse(raw)?.tool_name ?? null; } catch { /* null: the whole table */ }
+  const familySec = PRETOOL_TABLE.familyTimeoutSec(typeof toolName === "string" ? toolName : null);
+  const result = await runPreToolUseChain({
+    raw, runner: argValue(process.argv.slice(2), "--runner"), table: PRETOOL_TABLE, env: process.env, cwd: process.cwd(),
+    deadlineMs: familySec === null ? null : familySec * 1000,
+  });
+  // Flush stdout before exiting: process.exit() can truncate a pending pipe write (as guard-dispatch-budget does).
+  const finish = () => process.stderr.write(result.stderr, () => process.exit(result.exitCode));
+  if (result.stdout !== "") process.stdout.write(result.stdout, finish);
+  else finish();
+}
+
+if (isDirectInvocation(import.meta.url)) await runFromProcess();

@@ -14,13 +14,20 @@
 // per tool. The sample tool calls only name files; a hook that refuses (exit 2) is timed the same way.
 // Writes only under <project-dir>/scratch/hook-bench/: the trace lines, and on Windows one probe file whose ACL it changes with
 // icacls to see whether an ACL change moves the file's ctime (the key question for a cross-process cache).
+//
+// --dispatch (ADR-0127 Decision 2, slice S1; for the later Windows run, never run on Windows by the slice): after the table above, time one Edit, one Write and one Read
+//   through the dispatcher (hooks/pretool-dispatch.mjs, one process) against the SEPARATE processes of the same tool (the serial sum of
+//   today's hooks), `runs` runs each, with the median and the maximum of both and the aggregated exit code of both. The dispatcher is not
+//   wired in hooks.json by that slice, so this mode starts it directly. The serial sum is an upper bound: whether the host runs a
+//   matcher's hooks concurrently is unmeasured, which is why the wall time of the dispatcher is compared with it, not assumed better.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [pluginArg, projectArg, runsArg] = process.argv.slice(2);
-if (!pluginArg || !projectArg) { console.error("usage: node scripts/hook-bench.mjs <plugin-root> <project-dir> [runs]"); process.exit(2); }
+const dispatchMode = process.argv.includes("--dispatch");
+const [pluginArg, projectArg, runsArg] = process.argv.slice(2).filter((arg) => arg !== "--dispatch");
+if (!pluginArg || !projectArg) { console.error("usage: node scripts/hook-bench.mjs <plugin-root> <project-dir> [runs] [--dispatch]"); process.exit(2); }
 const pluginRoot = resolve(pluginArg); const projectDir = resolve(projectArg);
 const runs = Number(runsArg ?? 5);
 const work = join(projectDir, "scratch", "hook-bench");
@@ -86,4 +93,25 @@ for (const [tool, input] of Object.entries(samples)) {
     }
   }
   console.log(`| ${tool} | **sum (serial)** | ${total.toFixed(0)} | | | | ${totalProbeMs.toFixed(0)} |`);
+}
+
+if (dispatchMode) {
+  const dispatcher = join(pluginRoot, "hooks", "pretool-dispatch.mjs");
+  if (!existsSync(dispatcher)) { console.error(`hook-bench: ${dispatcher} does not exist; --dispatch needs the dispatcher slice`); process.exit(2); }
+  const aggregate = (codes) => (codes.includes(2) ? 2 : codes.includes(1) ? 1 : 0);
+  console.log("\n| tool | separate processes | separate median ms (serial sum) | separate max ms | dispatcher median ms | dispatcher max ms | exit separate / dispatcher |\n|---|---|---|---|---|---|---|");
+  for (const tool of ["Edit", "Write", "Read"]) {
+    const payload = JSON.stringify({ session_id: "hook-bench", transcript_path: "", cwd: projectDir, hook_event_name: "PreToolUse", tool_name: tool, tool_input: samples[tool] });
+    const commands = hooks.filter((group) => new RegExp(`^(${group.matcher})$`, "u").test(tool)).flatMap((group) => group.hooks)
+      .map((hook) => /node\s+"\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)"(.*)$/u.exec(hook.command)).filter(Boolean)
+      .map((match) => [join(pluginRoot, match[1]), ...(match[2].trim() === "" ? [] : match[2].trim().split(/\s+/u))]);
+    const run = (args) => time(() => spawnSync(process.execPath, args, { input: payload, env: baseEnv, cwd: projectDir, encoding: "utf8" }));
+    const separate = []; const together = []; let separateExit = null; let dispatcherExit = null;
+    for (let i = 0; i < runs; i += 1) {
+      const each = commands.map((args) => run(args));
+      separate.push(each.reduce((sum, one) => sum + one.ms, 0)); separateExit = aggregate(each.map((one) => one.r.status));
+      const one = run([dispatcher, "--runner", "claude"]); together.push(one.ms); dispatcherExit = one.r.status;
+    }
+    console.log(`| ${tool} | ${commands.length} | ${median(separate).toFixed(0)} | ${Math.max(...separate).toFixed(0)} | ${median(together).toFixed(0)} | ${Math.max(...together).toFixed(0)} | ${separateExit} / ${dispatcherExit} |`);
+  }
 }
