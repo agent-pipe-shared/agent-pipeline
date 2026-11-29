@@ -30,6 +30,7 @@ import {
   resolvePendingAdvisorProhibitionBinding,
 } from "../lib/advisor-prohibition-binding.mjs";
 import { evaluateAdvisorProhibitionGuard } from "./guard-advisor-prohibition.mjs";
+import { guardIdsReaching } from "./pretool-guard-table.mjs";
 import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
 import { recordConsentGiven } from "../lib/onboarding-consent-marker.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
@@ -1239,11 +1240,17 @@ manualCheck("GD73 the admission deadline handed to the host-state preparation is
   assert.equal(sites, 2, `the queue preparation and the host-state preparation both read the constant (${sites} sites)`);
 });
 manualCheck("GD74 the shipped hooks.json timeout of the dispatch guard is at least the admission budget plus 20 s", () => {
-  const hooks = JSON.parse(readFileSync(join(dirname(GUARD), "hooks.json"), "utf8"));
-  const entries = Object.values(hooks.hooks ?? {}).flat().flatMap((matcher) => matcher.hooks ?? [])
-    .filter((hook) => typeof hook.command === "string" && hook.command.includes("hooks/guard-dispatch.mjs"));
-  assert.equal(entries.length, 1, `guard-dispatch hook entries: ${entries.length}`);
-  assert.ok(entries[0].timeout >= ADMISSION_BUDGET_MS / 1000 + 20, `hook timeout ${entries[0].timeout}s is below the admission budget plus 20 s`);
+  // C71-S3: the dispatch guard runs inside the PreToolUse dispatcher family, so the host timeout that bounds it is the timeout of every
+  // entry that reaches it (read through the table), and it is reached exactly once per subagent tool.
+  const preToolUse = JSON.parse(readFileSync(join(dirname(GUARD), "hooks.json"), "utf8")).hooks?.PreToolUse ?? [];
+  for (const tool of ["Task", "Agent", "Workflow"]) {
+    const reaching = preToolUse.filter((entry) => guardIdsReaching([entry], tool).includes("dispatch"));
+    assert.equal(reaching.length, 1, `${tool}: entries reaching guard-dispatch: ${reaching.length}`);
+    assert.equal(guardIdsReaching(preToolUse, tool).filter((id) => id === "dispatch").length, 1, `${tool}: guard-dispatch runs once`);
+    for (const hook of reaching[0].hooks) {
+      assert.ok(hook.timeout >= ADMISSION_BUDGET_MS / 1000 + 20, `${tool}: hook timeout ${hook.timeout}s is below the admission budget plus 20 s`);
+    }
+  }
 });
 
 // D183 (PO 2026-10-29, option a): a Claude Agent prompt may carry the generator marker line and ONE pointer line to the generated
