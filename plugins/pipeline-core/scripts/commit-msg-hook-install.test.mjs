@@ -501,14 +501,106 @@ test("C70-C close commit (finish-feature.mjs:764): specs, the 42-file audit bund
   assert.equal(spawnSync("git", ["log", "-1", "--format=%s"], { cwd: dir, encoding: "utf8" }).stdout.trim(), "chore(close): close feature feature-abc");
 });
 
-// DEFECT (reported, not fixed; test-only dispatch): finish-feature.mjs:766 adds `.gitleaksignore` to the close commit when the postimage stop wrote an ignore line (C29 C2).
-// `.gitleaksignore` is neither exempt (lib/stage0-commit-footprint.mjs: not in STAGE0_COMMIT_GOVERNANCE_ROOT_FILES / _PREFIXES, lines 68-70) nor a product-free path, so with no active feature (the state after a close) the commit-msg hook refuses
-// GIT-03-STAGE0-PRODUCT-PATH-NO-FEATURE ("touches the product path .gitleaksignore while no feature is active"). Fix: add ".gitleaksignore" to the exact-file set at stage0-commit-footprint.mjs:68 (and isStage0CommitExemptPath's reading of it).
-test("C70-C close commit with the .gitleaksignore line the close adds (finish-feature.mjs:766) commits with no active feature", { todo: true }, () => {
-  const { write, commitByWriterFile } = closeFormFixture("c70c-close-gitleaksignore");
-  const paths = [write("specs/feature-abc/lifecycle.json", 20), write(`${BUNDLE}/manifest.json`, 60), write(".gitleaksignore", 2)];
+// C70-D (AC-264): finish-feature.mjs:766 adds `.gitleaksignore` to the close commit when the postimage stop wrote an ignore line (C29 C2). The file is NOT exempt as a whole
+// (it suppresses secret-scanner findings); at commit time only an append of content-v1 lines naming a feature-evidence or audit-bundle path is admitted (the byte rule the
+// Critic carry already uses), and only with no other change of the file. The lines are the writer's real shape: `content-v1:<sha256>:<path>:<rule>:<line>:<column>`.
+const IGNORE_DIGEST = "a".repeat(64);
+const ignoreLine = (path, line = 300) => `content-v1:${IGNORE_DIGEST}:${path}:generic-api-key:${line}:6111`;
+const EVIDENCE_LINE = ignoreLine("specs/feature-abc/evidence/dispatch-projection.json");
+const BUNDLE_LINE = ignoreLine(`${BUNDLE}/artifacts/03.json`, 12);
+const SOURCE_LEGACY_LINE = ignoreLine("src/legacy.js", 3);
+function ignoreFixture(name, prior) {
+  const fixture = closeFormFixture(name);
+  const ignorePath = join(fixture.dir, ".gitleaksignore");
+  if (prior !== null) {
+    writeFileSync(ignorePath, prior);
+    assert.equal(fixture.git("add", "--", ".gitleaksignore").status, 0);
+    const seeded = fixture.git("commit", "-m", "chore: seed the ignore file\n\nAI-Assisted: true\nDispatch: administrative (elephant)\n", "--no-verify");
+    assert.equal(seeded.status, 0, seeded.stderr);
+  }
+  const closeWith = (text, { executable = false } = {}) => {
+    writeFileSync(ignorePath, text);
+    if (executable) chmodSync(ignorePath, 0o755);
+    return fixture.commitByWriterFile([fixture.write("specs/feature-abc/lifecycle.json", 20), ".gitleaksignore"], "chore(close): close feature feature-abc");
+  };
+  return { ...fixture, ignorePath, closeWith };
+}
+const IGNORE_REFUSAL = /GIT-03-STAGE0-PRODUCT-PATH-NO-FEATURE.*"\.gitleaksignore"/;
+
+test("C70-D close commit with the .gitleaksignore line the close adds (finish-feature.mjs:766) commits with no active feature", () => {
+  const { write, commitByWriterFile, dir } = closeFormFixture("c70c-close-gitleaksignore");
+  writeFileSync(join(dir, ".gitleaksignore"), `${EVIDENCE_LINE}\n${BUNDLE_LINE}\n`);
+  const paths = [write("specs/feature-abc/lifecycle.json", 20), write(`${BUNDLE}/manifest.json`, 60), ".gitleaksignore"];
   const admitted = commitByWriterFile(paths, "chore(close): close feature feature-abc");
   assert.equal(admitted.status, 0, admitted.stderr);
+  assert.equal(readFileSync(join(dir, ".gitleaksignore"), "utf8"), `${EVIDENCE_LINE}\n${BUNDLE_LINE}\n`);
+});
+
+test("C70-D close commit appending evidence lines to an existing .gitleaksignore (an earlier source entry stays as it was) commits with no active feature", () => {
+  const { closeWith } = ignoreFixture("c70d-append", `${SOURCE_LEGACY_LINE}\n`);
+  const admitted = closeWith(`${SOURCE_LEGACY_LINE}\n${EVIDENCE_LINE}\n${BUNDLE_LINE}\n`);
+  assert.equal(admitted.status, 0, admitted.stderr);
+});
+
+// The refusals: every other change of the file stays a product path exactly as before (the prior file: one source entry and one evidence entry).
+const IGNORE_PRIOR = `${SOURCE_LEGACY_LINE}\n${ignoreLine("specs/feature-abc/evidence/x.json")}\n`;
+for (const [title, postimage] of [
+  ["an appended entry naming src/app.js", `${IGNORE_PRIOR}${ignoreLine("src/app.js")}\n`],
+  ["an earlier entry rewritten in place", `${ignoreLine("src/legacy.js", 4)}\n${ignoreLine("specs/feature-abc/evidence/x.json")}\n${EVIDENCE_LINE}\n`],
+  ["an earlier entry removed", `${SOURCE_LEGACY_LINE}\n${EVIDENCE_LINE}\n`],
+  ["an appended comment line", `${IGNORE_PRIOR}# evidence\n`],
+]) {
+  test(`C70-D close commit is refused when the .gitleaksignore change is ${title}`, () => {
+    const { git, closeWith } = ignoreFixture("c70d-refuse", IGNORE_PRIOR);
+    const refused = closeWith(postimage);
+    assert.notEqual(refused.status, 0, "the commit must be refused");
+    assert.match(refused.stderr, IGNORE_REFUSAL);
+    assert.equal(git("reset", "-q").status, 0);
+  });
+}
+
+test("C70-D close commit: the other ways the file can change stay a product path (legacy line, Critic export path, path traversal, no final newline, executable mode, first file with a source entry)", () => {
+  const shapes = [
+    ["a legacy fingerprint line", IGNORE_PRIOR, `${IGNORE_PRIOR}specs/feature-abc/evidence/x.json:generic-api-key:300\n`, false],
+    ["an entry for a Critic export", IGNORE_PRIOR, `${IGNORE_PRIOR}${ignoreLine("specs/feature-abc/evidence/critic/r.json")}\n`, false],
+    ["an entry that climbs out of the evidence directory", IGNORE_PRIOR, `${IGNORE_PRIOR}${ignoreLine("specs/feature-abc/evidence/../../../src/app.js")}\n`, false],
+    ["an entry for a document outside the evidence", IGNORE_PRIOR, `${IGNORE_PRIOR}${ignoreLine("docs/guide.md")}\n`, false],
+    ["no final newline", IGNORE_PRIOR, `${IGNORE_PRIOR}${EVIDENCE_LINE}`, false],
+    ["the ignore file becomes executable", IGNORE_PRIOR, `${IGNORE_PRIOR}${EVIDENCE_LINE}\n`, true],
+    ["a new file that holds a source entry", null, `${SOURCE_LEGACY_LINE}\n${EVIDENCE_LINE}\n`, false],
+  ];
+  for (const [title, prior, postimage, executable] of shapes) {
+    const { git, closeWith } = ignoreFixture("c70d-shapes", prior);
+    const refused = closeWith(postimage, { executable });
+    assert.notEqual(refused.status, 0, title);
+    assert.match(refused.stderr, IGNORE_REFUSAL, title);
+    assert.equal(git("reset", "-q").status, 0);
+  }
+});
+
+test("C70-D close commit: the commit-time check reads the content Git commits for the listed paths, not the shared index", () => {
+  // `git commit -- <paths>` commits the working-tree content of the listed paths through a temporary index; the hook must judge that index.
+  const { dir, git, ignorePath, write } = ignoreFixture("c70d-index", IGNORE_PRIOR);
+  const legitimate = `${IGNORE_PRIOR}${EVIDENCE_LINE}\n`;
+  writeFileSync(ignorePath, `${IGNORE_PRIOR}${ignoreLine("src/app.js")}\n`);
+  const lifecycle = write("specs/feature-abc/lifecycle.json", 20);
+  assert.equal(git("add", "--", ".gitleaksignore", lifecycle).status, 0);
+  writeFileSync(ignorePath, legitimate);
+  const message = join(dir, "scratch", "commit-msg", "writer-output.txt");
+  mkdirSync(dirname(message), { recursive: true });
+  writeFileSync(message, "chore(close): close feature feature-abc\n\nAI-Assisted: true\nDispatch: stage-0 (elephant)\n");
+  const admitted = spawnSync("git", ["commit", "-F", message, "--", ".gitleaksignore", lifecycle], { cwd: dir, encoding: "utf8", timeout: 20_000 });
+  assert.equal(admitted.status, 0, admitted.stderr);
+  assert.equal(git("show", "HEAD:.gitleaksignore").stdout, legitimate);
+});
+
+test("C70-D the exemption is the commit-time append only: neither path rule exempts .gitleaksignore as a whole, and the Edit-time tripwire is not widened", async () => {
+  const { isStage0CommitExemptPath, isStage0ExemptPath, stage0Footprint } = await import("../lib/stage0-commit-footprint.mjs");
+  for (const rel of [".gitleaksignore", "sub/.gitleaksignore", ".gitleaksignore.pipeline-pending"]) {
+    assert.equal(isStage0CommitExemptPath(rel, { allowPlainScratch: true }), false, rel);
+    assert.equal(isStage0ExemptPath(rel, { allowPlainScratch: true }), false, rel);
+  }
+  assert.deepEqual(stage0Footprint([{ path: ".gitleaksignore", lines: 2 }]), { files: 1, lines: 2, touched: [".gitleaksignore"] });
 });
 
 test("C70-C close follow-up commit (finish-feature-close-messages.mjs:53): the proofs of the bundle commit with -m and two --trailer flags", () => {
@@ -797,7 +889,7 @@ test("--install CLI: a typed refusal thrown by the install path is reported as i
   }
 });
 
-if (completionCases.length !== 46) throw new Error("case completion count drift: expected 46, got " + completionCases.length);
+if (completionCases.length !== 54) throw new Error("case completion count drift: expected 54, got " + completionCases.length);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

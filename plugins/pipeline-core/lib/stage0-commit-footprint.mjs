@@ -16,7 +16,9 @@
  * terminal, so the commit-msg hook never runs for it; it needs no exemption and an agent cannot reach that form (the
  * guard union refuses a hook bypass for agents). A tool-hook-free writer that commits normally meets this check.
  */
+import { spawnSync } from "node:child_process";
 import { posix } from "node:path";
+import { GITLEAKS_IGNORE_PATH, isEvidenceIgnorePath, isGitleaksIgnoreAppend } from "./critic-evidence-carry.mjs";
 import { onboardingRuntimeScaffoldPaths, onboardingScaffoldPaths } from "./onboarding-scaffold-paths.mjs";
 
 export const STAGE0_MAX_FILES = 3;
@@ -112,15 +114,48 @@ export function stage0Footprint(entries) {
   return { files: touched.size, lines, touched: [...touched].sort() };
 }
 
+const IGNORE_READ_LIMITS = { timeout: 10_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true };
+
+/** One bounded git read from the project root with the hook's own environment (a partial commit hands the hook a temporary index through GIT_INDEX_FILE); the bytes, or null on any fault. */
+function gitBytes(projectDir, args) {
+  const result = spawnSync("git", args, { cwd: projectDir, ...IGNORE_READ_LIMITS });
+  return result.error || result.signal || result.status !== 0 || !Buffer.isBuffer(result.stdout) ? null : result.stdout;
+}
+
+/**
+ * C70-D (AC-264; PRD and Spec unchanged). The close commit stages `.gitleaksignore` when its postimage stop wrote an ignore line
+ * (scripts/finish-feature.mjs), and after a close no feature is active. The file suppresses secret-scanner findings, so it is NOT exempt as a
+ * whole: it is exempt at commit time only when the staged change is exactly the append the Critic carry already admits (the shared byte rule
+ * `isGitleaksIgnoreAppend`: content-v1 lines added after every earlier byte, each naming a feature-evidence or audit-bundle path of any feature,
+ * since no feature is active), a regular file before and after, added or modified. Anything else, and any unreadable state, answers no and the
+ * file stays a product path. The staged bytes come from the index Git hands the hook, the earlier bytes from HEAD.
+ */
+export function stagedGitleaksIgnoreAppendAdmitted(projectDir) {
+  try {
+    if (typeof projectDir !== "string" || projectDir === "") return false;
+    const raw = gitBytes(projectDir, ["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--", GITLEAKS_IGNORE_PATH]);
+    if (raw === null) return false;
+    const fields = raw.toString("utf8").split("\0").filter(Boolean);
+    const meta = fields.length === 2 && fields[1] === GITLEAKS_IGNORE_PATH ? /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([AM])$/u.exec(fields[0]) : null;
+    if (meta === null || meta[2] !== "100644" || !["000000", "100644"].includes(meta[1])) return false;
+    const after = gitBytes(projectDir, ["cat-file", "blob", `:${GITLEAKS_IGNORE_PATH}`]);
+    const before = meta[3] === "A" ? Buffer.alloc(0) : gitBytes(projectDir, ["cat-file", "blob", `HEAD:${GITLEAKS_IGNORE_PATH}`]);
+    return before !== null && after !== null && isGitleaksIgnoreAppend(before, after, (path) => isEvidenceIgnorePath(path));
+  } catch { return false; }
+}
+
 /**
  * @param {{numstat: string, projectDir: string, devPlanGateVerdictFn?: Function}} input `numstat` is the raw `-z` listing
  * @returns {Promise<{findings: {code: string, detail: string}[]}>} findings is empty when the commit is within stage-0
  */
 export async function stage0CommitFindings({ numstat, projectDir, devPlanGateVerdictFn } = {}) {
-  const entries = parseNumstatZ(numstat);
-  if (entries === null) {
+  const listed = parseNumstatZ(numstat);
+  if (listed === null) {
     return { findings: [{ code: STAGE0_EXCEEDS_BOUND_FINDING_CODE, detail: "the staged change listing was malformed, so the stage-0 footprint could not be measured; a commit that cannot be measured is not certifiable as stage-0" }] };
   }
+  // The exact root `.gitleaksignore` only, and only as the evidence-only append above; the Edit-time rule (isStage0ExemptPath) never sees this.
+  const entries = listed.some((entry) => entry.path === GITLEAKS_IGNORE_PATH) && stagedGitleaksIgnoreAppendAdmitted(projectDir)
+    ? listed.filter((entry) => entry.path !== GITLEAKS_IGNORE_PATH) : listed;
   const findings = [];
   const footprint = stage0Footprint(entries);
   if (footprint.files > STAGE0_MAX_FILES || footprint.lines > STAGE0_MAX_LINES) {

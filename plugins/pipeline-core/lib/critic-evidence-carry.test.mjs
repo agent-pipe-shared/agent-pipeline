@@ -10,7 +10,7 @@ import test from "node:test";
 
 import { ADMINISTRATION_DOCUMENTATION_CLASSES, administrationDocumentationClassOf, isAdministrationDocumentationPath } from "./administration-documentation-paths.mjs";
 import { createHash } from "node:crypto";
-import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds, PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST, PREPARED_CONSUMER_VERIFY_ADAPTER_LOCATION } from "./critic-evidence-carry.mjs";
+import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds, isEvidenceIgnorePath, isGitleaksIgnoreAppend, PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST, PREPARED_CONSUMER_VERIFY_ADAPTER_LOCATION } from "./critic-evidence-carry.mjs";
 import { postReviewCarryAddendumFinding } from "./critic-dispatch-carry-read.mjs";
 import { CONSUMER_VERIFY_ADAPTER, CONSUMER_VERIFY_ADAPTER_PATH } from "./consumer-verify.mjs";
 import { DISPATCH_RECORD_SCHEMA } from "./dispatch-record.mjs";
@@ -347,6 +347,45 @@ test("every other push-preparation shape stays content", (t) => {
     assert.equal(decision.carried, false, `${name}: ${JSON.stringify(decision)}`);
     assert.equal(decision.code, "CEC-CONTENT-CHANGED", name);
   }
+});
+
+// C70-D (AC-264; PRD and Spec unchanged): the byte rule of the evidence-only append is one pure function, shared with the commit-time stage-0 check
+// (lib/stage0-commit-footprint.mjs). It sees only bytes and a path predicate: no repository, no mode, no status.
+test("C70-D the shared byte rule admits exactly an append of content-v1 lines whose paths the predicate admits", () => {
+  const bytes = (text) => Buffer.from(text, "utf8");
+  const evidence = (path) => isEvidenceIgnorePath(path);
+  const base = `${ignoreLine("src/legacy.js", 3)}\n`;
+  const added = `${ignoreLine("specs/f/evidence/x.json")}\n${ignoreLine("audit-bundles/f/b/artifacts/03.json", 12)}\n`;
+  assert.equal(isGitleaksIgnoreAppend(bytes(base), bytes(`${base}${added}`), evidence), true, "an append to an existing file");
+  assert.equal(isGitleaksIgnoreAppend(Buffer.alloc(0), bytes(added), evidence), true, "a first file is an append to nothing");
+  assert.equal(isGitleaksIgnoreAppend(bytes(base.slice(0, -1)), bytes(`${base}${added}`), evidence), true, "a prior file without a final newline gains the separator");
+  for (const [name, before, after] of [
+    ["the same bytes", base, base],
+    ["a shorter file", `${base}${added}`, base],
+    ["an entry for a source file", base, `${base}${ignoreLine("src/app.js")}\n`],
+    ["an entry for a Critic export", base, `${base}${ignoreLine("specs/f/evidence/critic/r.json")}\n`],
+    ["an entry that climbs out of the evidence directory", base, `${base}${ignoreLine("specs/f/evidence/../../src/app.js")}\n`],
+    ["a legacy fingerprint line", base, `${base}specs/f/evidence/x.json:generic-api-key:300\n`],
+    ["a comment line", base, `${base}# evidence\n`],
+    ["a blank line", base, `${base}\n${ignoreLine("specs/f/evidence/x.json")}\n`],
+    ["an earlier entry rewritten", base, `${ignoreLine("src/legacy.js", 4)}\n${ignoreLine("specs/f/evidence/x.json")}\n`],
+    ["an earlier entry removed", `${base}${ignoreLine("specs/f/evidence/y.json")}\n`, `${ignoreLine("specs/f/evidence/x.json")}\n${ignoreLine("specs/f/evidence/yy.json")}\n`],
+    ["no final newline", base, `${base}${ignoreLine("specs/f/evidence/x.json")}`],
+    ["a carriage return", base, `${base}${ignoreLine("specs/f/evidence/x.json")}\r\n`],
+  ]) assert.equal(isGitleaksIgnoreAppend(bytes(before), bytes(after), evidence), false, name);
+  assert.equal(isGitleaksIgnoreAppend(Buffer.from([0xff, 0x0a]), bytes(`${base}${added}`), evidence), false, "earlier bytes that are not UTF-8");
+  assert.equal(isGitleaksIgnoreAppend(bytes(base), Buffer.concat([bytes(`${base}${added}`), Buffer.from([0xff, 0x0a])]), evidence), false, "added bytes that are not UTF-8");
+  assert.equal(isGitleaksIgnoreAppend(base, bytes(`${base}${added}`), evidence), false, "a string is not bytes");
+  assert.equal(isGitleaksIgnoreAppend(bytes(base), bytes(`${base}${added}`), () => false), false, "a predicate that admits nothing");
+  assert.equal(isGitleaksIgnoreAppend(bytes(base), bytes(`${base}${added}`), undefined), false, "no predicate");
+  assert.equal(isGitleaksIgnoreAppend(bytes(base), bytes(`${base}${added}`), () => { throw new Error("x"); }), false, "a throwing predicate fails closed");
+});
+
+test("C70-D the evidence path predicate: the evidence and audit-bundle shapes of any feature, minus the vetoed and malformed paths, bound to a feature list when one is given", () => {
+  for (const path of ["specs/f/evidence/x.json", "specs/2026-11-28-a.b/evidence/sub/dir/y.log", "audit-bundles/f/b/artifacts/03.json"]) assert.equal(isEvidenceIgnorePath(path), true, path);
+  for (const path of ["src/app.js", "docs/guide.md", "specs/f/spec.md", "specs/f/evidence/critic/r.json", "specs/f/evidence/../../src/app.js", "specs/f/evidence/", "audit-bundles/f", "/specs/f/evidence/x.json", "specs\\f\\evidence\\x.json", ".gitleaksignore"]) assert.equal(isEvidenceIgnorePath(path), false, path);
+  assert.equal(isEvidenceIgnorePath("specs/f/evidence/x.json", ["f"]), true);
+  assert.equal(isEvidenceIgnorePath("specs/g/evidence/x.json", ["f"]), false, "another feature's evidence is content");
 });
 
 test("C46: featureBoundDirectoryIds resolves bound dated spec directories for carry-forward while refusing unrelated features", (t) => {

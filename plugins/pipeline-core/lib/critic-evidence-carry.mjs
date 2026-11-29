@@ -173,22 +173,40 @@ function isPushThreatModelChange(entry, ctx) {
   return Buffer.from(text, "utf8").equals(after) && /^#{1,6}[ \t]+\S/mu.test(text);
 }
 
+/**
+ * C70-D (AC-264; PRD and Spec unchanged): the byte rule of the evidence-only append, one pure function shared with the commit-time stage-0 check
+ * (lib/stage0-commit-footprint.mjs). `afterBytes` must be `beforeBytes` plus whole added lines (every earlier byte unchanged, UTF-8 both sides, a
+ * final newline), and every added line must be a content-v1 entry whose path `isEvidencePath` admits; a comment, a legacy or blank line, a removed or
+ * rewritten entry answers no. Bytes only: the file's status and mode are the caller's checks. Never throws; any fault answers no.
+ */
+export function isGitleaksIgnoreAppend(beforeBytes, afterBytes, isEvidencePath) {
+  try {
+    if (!Buffer.isBuffer(beforeBytes) || !Buffer.isBuffer(afterBytes) || typeof isEvidencePath !== "function" || afterBytes.length <= beforeBytes.length) return false;
+    const prior = beforeBytes.toString("utf8");
+    const next = afterBytes.toString("utf8");
+    if (!Buffer.from(prior, "utf8").equals(beforeBytes) || !Buffer.from(next, "utf8").equals(afterBytes)) return false;
+    const prefix = prior === "" || prior.endsWith("\n") ? prior : `${prior}\n`;
+    if (!next.startsWith(prefix) || !next.endsWith("\n")) return false;
+    const added = next.slice(prefix.length, -1).split("\n");
+    return added.length > 0 && added.every((line) => {
+      const path = CONTENT_V1.exec(line)?.[1];
+      return path !== undefined && isEvidencePath(path) === true;
+    });
+  } catch { return false; }
+}
+
+/** The path shape an evidence-only ignore entry may name: feature evidence or audit bundle, minus the vetoed and malformed paths; `featureIds` (a list) binds it to those features. */
+export function isEvidenceIgnorePath(path, featureIds = null) {
+  return EVIDENCE_IGNORE_PATH.test(path) && administrationDocumentationClassOf(path, { featureIds }) !== null;
+}
+
 function isEvidenceIgnoreAppend(entry, ctx, featureIds) {
   if (ctx === null || entry.path !== GITLEAKS_IGNORE_PATH || !["A", "M"].includes(entry.status) || entry.newMode !== "100644"
     || !REGULAR.has(entry.oldMode)) return false;
   const before = entry.status === "A" ? Buffer.alloc(0) : blobBytes(ctx.root, ctx.from, entry.path);
   const after = blobBytes(ctx.root, ctx.to, entry.path);
-  if (before === null || after === null || after.length <= before.length) return false;
-  const prior = before.toString("utf8");
-  const next = after.toString("utf8");
-  if (!Buffer.from(prior, "utf8").equals(before) || !Buffer.from(next, "utf8").equals(after)) return false;
-  const prefix = prior === "" || prior.endsWith("\n") ? prior : `${prior}\n`;
-  if (!next.startsWith(prefix) || !next.endsWith("\n")) return false;
-  const added = next.slice(prefix.length, -1).split("\n");
-  return added.length > 0 && added.every((line) => {
-    const path = CONTENT_V1.exec(line)?.[1];
-    return path !== undefined && EVIDENCE_IGNORE_PATH.test(path) && administrationDocumentationClassOf(path, { featureIds }) !== null;
-  });
+  if (before === null || after === null) return false;
+  return isGitleaksIgnoreAppend(before, after, (path) => isEvidenceIgnorePath(path, featureIds));
 }
 
 /**
