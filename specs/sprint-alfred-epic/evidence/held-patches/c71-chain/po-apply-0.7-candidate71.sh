@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PO apply script for candidate 71: 51 held patches exported from the build clone chain ac9805cf0..559247970
+# PO apply script for candidate 71: 55 held patches exported from the build clone chain ac9805cf0..242f0f52c
 # by scripts/export-held-chain.mjs, each applied as one commit with its original subject, then the derived files in ONE follow-up commit.
 # Run from the repository root with a clean tree: bash <this script>
 # Idempotent: a patch whose exact subject is already in the history of HEAD is skipped. `git apply --index` stages exactly the
@@ -65,6 +65,10 @@ step 48-de782eb7a 'test(c71): the parity oracle keeps the frozen per-guard wirin
 step 49-3feade21a 'chore(architecture): declare the PreToolUse guard table a public contract of the hooks module'
 step 50-97d195329 'feat(hooks): five more guards read env and root from their context so the Codex and Antigravity adapters run them in-process, and every guard tail decides its launch by import.meta.main'
 step 51-559247970 'chore(c71): place the second launch-equality suite in the inventory'
+step 52-afc8adeb7 'test(guard): GD74 reads the dispatch guard'"'"'s host timeout through the dispatcher family that reaches it'
+step 53-674a2edce 'feat(windows): the DACL verdict receipt is on, because the Windows ctime bench moved on every ACL, owner and inherited-ACE change'
+step 54-48997fb2b 'chore(verify): the verdict-receipt suite row names the DACL receipt as on'
+step 55-242f0f52c 'feat(hooks): guard-push reads env and root from its context, so the Codex and Antigravity adapters run it in-process too'
 
 node scripts/refresh-derived-files.mjs || { echo "the derived-files refresh failed once (an intermittent suite; nothing was moved): running it once more"; node scripts/refresh-derived-files.mjs; }
 git add -A -- docs plugins/pipeline-core backlog harness/config
