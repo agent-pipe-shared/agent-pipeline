@@ -1,0 +1,370 @@
+diff --git a/plugins/pipeline-core/lib/usage-ledger-core.mjs b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+index 17366a296..dbfd5ec88 100644
+--- a/plugins/pipeline-core/lib/usage-ledger-core.mjs
++++ b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+@@ -296,6 +296,8 @@ function codexTimelineEvents(records) {
+   const events = [];
+   const calls = new Map(); // call_id -> group of the call that the output answers
+   const waitCalls = new Map(); // call_id of a proof-wait call -> its start ms
++  const pollSessions = new Map(); // call_id of a write_stdin poll -> the session id it polls (C72 W2-CL, C51)
++  const openSessions = new Map(); // session id of a background proof-wait -> start ms, until a poll reports it ended
+   let previousCumulativeTotal = null;
+   const provenanceForm = records.some((record) => isTimelineObject(record) && record.type === "response_item" && isTimelineObject(record.payload) && codexHumanChars(record.payload) !== null);
+   for (const record of records) {
+@@ -325,12 +327,20 @@ function codexTimelineEvents(records) {
+           const command = codexCallCommand(payload);
+           calls.set(payload.call_id, timelineToolGroup(payload.name ?? (payload.type === "local_shell_call" ? "shell" : undefined), command));
+           if (typeof command === "string" && PROOF_WAIT_RE.test(command) && ms !== null && !waitCalls.has(payload.call_id)) waitCalls.set(payload.call_id, ms);
++          if (payload.name === "write_stdin" && typeof payload.arguments === "string") { try { const id = JSON.parse(payload.arguments)?.session_id; if (id !== undefined && id !== null) pollSessions.set(payload.call_id, String(id)); } catch { /* not a poll */ } }
+         }
+       } else if (payload.type === "function_call_output" || payload.type === "custom_tool_call_output") {
+-        const waitedMs = timelineProofWaitMs(timelineResultText(payload.output));
++        const outputText = timelineResultText(payload.output);
++        const waitedMs = timelineProofWaitMs(outputText);
+         const from = waitCalls.get(payload.call_id);
+         const windowed = from !== undefined && ms !== null && ms >= from;
+-        if (windowed) events.push({ kind: "sig-window", from, to: ms });
++        // C72 W2-CL (C51): a proof-wait started in the background answers "Process running with session ID <n>"; the wait ends at the later write_stdin poll of that session that no longer says it runs.
++        const running = /Process running with session ID (\d+)/u.exec(outputText)?.[1];
++        const polled = pollSessions.get(payload.call_id);
++        if (windowed && running !== undefined) openSessions.set(running, from);
++        else if (polled !== undefined && openSessions.has(polled)) {
++          if (running === undefined) { if (ms !== null && ms >= openSessions.get(polled)) events.push({ kind: "sig-window", from: openSessions.get(polled), to: ms }); openSessions.delete(polled); }
++        } else if (windowed) events.push({ kind: "sig-window", from, to: ms });
+         else if (waitedMs !== null) events.push({ kind: "po-wait", ms: waitedMs });
+         const bytes = timelineResultBytes(payload.output);
+         events.push({ kind: "tool-result", group: calls.get(payload.call_id) ?? "tool:unknown", bytes });
+diff --git a/plugins/pipeline-core/scripts/close-path-e2e.test.mjs b/plugins/pipeline-core/scripts/close-path-e2e.test.mjs
+index 8ccdfbc3f..dd4120338 100644
+--- a/plugins/pipeline-core/scripts/close-path-e2e.test.mjs
++++ b/plugins/pipeline-core/scripts/close-path-e2e.test.mjs
+@@ -512,7 +512,7 @@ async function walkTheClosePath({ identity, criticReturn, catalogue, oneShot = f
+           const bug = "Man kann die raeder in level 2 nicht drehen. sonst gut"; // the answer the Codex greenfield human gave, in German
+           const question = oneShotCli();
+           assert.equal(question.code, "ONESHOT-ACCEPTANCE-REQUIRED", JSON.stringify(question.result).slice(0, 600));
+-          assert.match(question.result.stop.reason, /"yes, I accept"/u); assert.match(question.result.stop.repair, /--human-decline/u);
++          assert.match(question.result.stop.reason, /"yes, I accept"/u); assert.equal(question.result.stop.repairOn, "stderr", "C72 W2-CL (C36): stdout names where the repair is instead of repeating it"); assert.match(JSON.parse(readFileSync(join(fx.root, question.result.details), "utf8")).stop.repair, /--human-decline/u);
+           const boundResult = stateJson().continuity.authority.result;
+           assert.ok(boundResult !== null, "the Result is bound at the acceptance question: every decline happens with a bound Result");
+           // a non-yes answer through --human-acceptance stops and records nothing
+diff --git a/plugins/pipeline-core/scripts/finish-feature-support.mjs b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+index 7d53dfbf4..633b96d58 100644
+--- a/plugins/pipeline-core/scripts/finish-feature-support.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+@@ -328,6 +328,34 @@ export function detectOpenAdrDrafts(root) {
+   return { status: "listed", count: listed.length, drafts: listed, notice: `Open check: ${listed.length === 1 ? "an ADR draft has" : `${listed.length} ADR drafts have`} no accepted ADR record (${listed.map((entry) => entry.path).join(", ")}). Nothing is refused; materialize each (bind-adr-proposals.mjs, then the design approval and materialize-architecture) or discard it with create-adr.mjs --discard --reason.` };
+ }
+ 
++/**
++ * C72 W2-CL (B29, closest accepted criterion AC-264): the drafts the PO CHOSE an option for (a `prospective-chat-selection-<slug>.json` of schema pipeline.architecture-prospective-chat-selection.v1 with decision
++ * `selected` in a feature directory below specs/) that are still drafts (no accepted record, not discarded). The close refuses these (a chosen decision stays unrecorded otherwise); an unchosen draft stays a listing.
++ */
++export function chosenUnmaterializedAdrDrafts(root) {
++  let drafts;
++  try { drafts = inspectAdrDraftBindings({ rootDir: root }).filter((entry) => entry.state !== "materialized" && entry.state !== "discarded"); } catch { return []; }
++  if (drafts.length === 0) return [];
++  const chosen = new Set();
++  try {
++    for (const feature of readdirSync(resolve(root, "specs"))) {
++      let names; try { names = readdirSync(resolve(root, "specs", feature)); } catch { continue; }
++      for (const name of names) {
++        const slug = /^prospective-chat-selection-(.+)\.json$/u.exec(name)?.[1]; if (slug === undefined) continue;
++        let value; try { value = JSON.parse(readFileSync(resolve(root, "specs", feature, name), "utf8")); } catch { continue; }
++        if (value?.schema === "pipeline.architecture-prospective-chat-selection.v1" && value.decision === "selected" && value.id === `draft-${slug}`) chosen.add(slug);
++      }
++    }
++  } catch { return []; }
++  return drafts.filter((entry) => chosen.has(entry.slug)).map(({ slug, path, state }) => ({ slug, path, state }));
++}
++
++// C72 W2-CL (C47): the close's telemetry input is the project's telemetry ledger (telemetry/costs.md); when it is absent the digest is the marked empty one and the result says why and which command fills it.
++export function telemetryInputFacts(root) {
++  try { return { empty: false, sha256: sha256Hex(readFileSync(resolve(root, "telemetry/costs.md"))), reason: null }; } catch { /* absent */ }
++  return { empty: true, sha256: EMPTY_SHA256, reason: "telemetry/costs.md does not exist, so the close hashed no telemetry ledger: run node <plugin-root>/scripts/usage-ledger.mjs <transcripts-root> --latest --row and append the row to telemetry/costs.md, then the next close hashes it." };
++}
++
+ /**
+  * C71 A (W7): the outputs of an earlier call of the close that a reader reads (the Critic exports and released-rounds record under the feature's critic/ directory, gate-changes.json) are untracked
+  * leftovers when the call stopped after writing them. The leftover rollback keeps their bytes and puts them back once the candidate Verify has run; it never deletes what the audit request, the bundle and the one
+@@ -368,6 +396,8 @@ export function compactOneShotResult(result) {
+   if (Array.isArray(steps) && steps.length > 0 && (["commit-required", "declined"].includes(out.status) || (out.status === "stopped" && String(out.stop?.repair ?? "").includes(steps[0])))) {
+     const { steps: printed, ...rest } = out.commit; out.commit = { ...rest, stepCount: printed.length, stepsOn: "stderr" };
+   }
++  // C72 W2-CL (C36): the repair of a stop is printed on stderr by the CLI, and the whole result is in the details file: stdout carries it no third time (a path list in it was printed three times).
++  if (out.status === "stopped" && typeof out.stop?.repair === "string") { const { repair: _repair, ...stop } = out.stop; out.stop = { ...stop, repairOn: "stderr" }; }
+   return { ...out, details: ONE_SHOT_DETAILS_PATH, ...(moved.length === 0 ? {} : { detailsHold: moved }) };
+ }
+ /** The object the CLI prints: the whole result when asked (or when the details file cannot be written, so nothing is ever lost), otherwise the compact one after the full result is written to the details file. */
+@@ -412,13 +442,16 @@ export function parseOneShot(argvWithStage) {
+   const split = splitOneShotArgv(["--one-shot", ...argvWithStage.filter((entry) => entry !== "--one-shot")]);
+   const stage = split.stage;
+   const argv = split.rest;
+-  const allowed = ["--root", "--by", "--architecture-impact", "--critic-packet-id", "--resume-lifecycle-id", "--human-acceptance", "--human-decline", "--open-checks", "--sbom-override-proof", "--acceptance-proof", "--started-note"]; const value = {};
++  const allowed = ["--root", "--by", "--architecture-impact", "--critic-packet-id", "--resume-lifecycle-id", "--human-acceptance", "--human-decline", "--open-checks", "--open-check", "--sbom-override-proof", "--acceptance-proof", "--started-note"]; const value = {}; const openCheck = [];
+   for (let i = 0; i < argv.length; i += 2) {
+     const flag = argv[i]; const next = argv[i + 1];
+-    if (!allowed.includes(flag) || next === undefined || next.startsWith("--") || Object.hasOwn(value, flag)) fail("FINISH-USAGE", "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-checks \"<check; check>\"] [--human-acceptance \"<exactly the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--stage] (the first call runs the candidate Verify and, only when it passed, stops once with the acceptance question for the human; a SBOM finding that blocks the close is named with its repair, and only the PO's signed override, written by the signing command next to the request the stop prints, passes it; in signature mode, the default unless a committed gates.human_approval (or, without it, gates.push_approval) says chat, the acceptance is the PO's signature too: the stop ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED prints the request and the one signing command, and the rerun carries --acceptance-proof; --stage, last, stages exactly the paths of the commit the result asks for and never commits)");
++    if (flag === "--open-check" && typeof next === "string" && !next.startsWith("--")) { openCheck.push(next); continue; } // C72 W2-CL (C56): repeatable; a semicolon stays inside the one check
++    if (!allowed.includes(flag) || next === undefined || next.startsWith("--") || Object.hasOwn(value, flag)) fail("FINISH-USAGE", "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-check \"<check>\" ...] [--human-acceptance \"<exactly the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--stage] (the first call runs the candidate Verify and, only when it passed, stops once with the acceptance question for the human; a SBOM finding that blocks the close is named with its repair, and only the PO's signed override, written by the signing command next to the request the stop prints, passes it; in signature mode, the default unless a committed gates.human_approval (or, without it, gates.push_approval) says chat, the acceptance is the PO's signature too: the stop ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED prints the request and the one signing command, and the rerun carries --acceptance-proof; --stage, last, stages exactly the paths of the commit the result asks for and never commits)");
+     value[flag] = next;
+   }
+-  return { rootDir: value["--root"] ?? process.cwd(), by: value["--by"], architectureImpact: value["--architecture-impact"], criticPacketId: value["--critic-packet-id"] ?? null, resumeLifecycleId: value["--resume-lifecycle-id"] ?? null, humanAcceptance: value["--human-acceptance"] ?? null, humanDecline: value["--human-decline"] ?? null, openChecks: value["--open-checks"] === undefined ? null : value["--open-checks"].split(";"), sbomOverrideProof: value["--sbom-override-proof"] ?? null, acceptanceProof: value["--acceptance-proof"] ?? null, startedNote: value["--started-note"] ?? null, stage };
++  if (openCheck.length > 0 && value["--open-checks"] !== undefined) fail("FINISH-USAGE", "--open-check (repeatable, one check each) and the older --open-checks \"<check; check>\" are exclusive: use --open-check for every check.");
++  if (value["--open-checks"] !== undefined) process.stderr.write("finish-feature --one-shot: warning: --open-checks \"<check; check>\" is deprecated and splits every check at a semicolon; give each check as its own --open-check \"<check>\".\n");
++  return { rootDir: value["--root"] ?? process.cwd(), by: value["--by"], architectureImpact: value["--architecture-impact"], criticPacketId: value["--critic-packet-id"] ?? null, resumeLifecycleId: value["--resume-lifecycle-id"] ?? null, humanAcceptance: value["--human-acceptance"] ?? null, humanDecline: value["--human-decline"] ?? null, openChecks: openCheck.length > 0 ? openCheck : value["--open-checks"] === undefined ? null : value["--open-checks"].split(";"), sbomOverrideProof: value["--sbom-override-proof"] ?? null, acceptanceProof: value["--acceptance-proof"] ?? null, startedNote: value["--started-note"] ?? null, stage };
+ }
+ 
+ export function parse(argv) {
+@@ -432,4 +465,4 @@ export function parse(argv) {
+ }
+ 
+ // C32 (Codex greenfield report): a lone --help prints the usage and exits zero, like the other scripts of the close.
+-export const FINISH_HELP = "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-checks \"<check; check>\"] [--human-acceptance \"<the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--stage] [--full-output]\n       finish-feature.mjs --root <repo> --by <name> --architecture-impact <value> --audit-request <repo-relative-json> --critic-verify-lifecycle <receipt-id> [--continuity-close-request <repo-relative-json>] [--resume-lifecycle-id <id>]\nThe first form is the normal close on every runner: it collects the evidence itself and stops with the next step; the second takes every input already at hand. Each prints one JSON object on stdout; a stop prints its repair on stderr and exits 2. The first form prints a compact object (the report parts a reader of details needs are in scratch/finish-feature-details.json, named by its details key); --full-output prints the whole object.";
++export const FINISH_HELP = "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-check \"<check>\" ...] [--human-acceptance \"<the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--stage] [--full-output]\n       finish-feature.mjs --root <repo> --by <name> --architecture-impact <value> --audit-request <repo-relative-json> --critic-verify-lifecycle <receipt-id> [--continuity-close-request <repo-relative-json>] [--resume-lifecycle-id <id>]\nThe first form is the normal close on every runner: it collects the evidence itself and stops with the next step; the second takes every input already at hand. Each prints one JSON object on stdout; a stop prints its repair on stderr and exits 2. The first form prints a compact object (the report parts a reader of details needs are in scratch/finish-feature-details.json, named by its details key); --full-output prints the whole object.";
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index 6fd77c8d3..e06241124 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -32,7 +32,7 @@ import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy
+ import { loadResidualAcceptanceDepsForPacket } from "../lib/critic-verify-readiness.mjs";
+ import { gateChangeWayOutText, gateDefinitionRuleFor } from "../lib/gate-definition-changes.mjs";
+ import { diagnoseResultCloseBinding } from "./pipeline-state.mjs";
+-import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, binderEvidenceOf, buildMergedOffer, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
++import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, binderEvidenceOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
+ 
+ import { RERUN_KEEPS_VERIFY, collectCriticReports, decideVerifyReuse, lifecycleFileOf as lifecycleFileFor, packetOfAuditRequestIn, pushEvidenceStepOf, readHeldVerify, verifyStatementOf } from "../lib/finish-feature-verify-reuse.mjs";
+ import { cleanTreeRouteOf, closeFollowUpOf, commitPaths, readCloseStatus, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
+@@ -226,6 +226,12 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+   if (featureId === undefined && resumeLifecycleId === null) {
+     return stopResult("preflight", "ONESHOT-NO-ACTIVE-FEATURE", "Pipeline State has no active feature, so there is nothing to close.", `if a close was started, rerun with the lifecycle id it printed: ${rerunBase} --resume-lifecycle-id <id>`);
+   }
++  // C72 W2-CL (B29): a draft ADR the PO chose an option for (a prospective chat selection exists) that is still a draft is a decision nobody recorded: the first call of a close refuses it before anything is written.
++  if (featureId !== undefined && resumeLifecycleId === null) {
++    const chosenDrafts = chosenUnmaterializedAdrDrafts(root);
++    if (chosenDrafts.length > 0) return stopResult("adr-drafts", "ONESHOT-ADR-CHOSEN-NOT-MATERIALIZED", `${chosenDrafts.length === 1 ? "An ADR draft" : `${chosenDrafts.length} ADR drafts`} the PO chose an option for ${chosenDrafts.length === 1 ? "is" : "are"} still ${chosenDrafts.length === 1 ? "a draft" : "drafts"}: ${chosenDrafts.map((entry) => entry.path).join(", ")}.`,
++      `nothing was written; materialize the chosen decisions (the approved design package carries them: run node ${STATE_WRITER} materialize-architecture, then the design approval flow if the draft is not bound yet) or discard a draft that was dropped with create-adr.mjs --discard --reason, then rerun the identical command: ${rerun(null)}`);
++  }
+   const common = () => { const value = rawGit(["rev-parse", "--git-common-dir"]); return value === null ? null : resolve(root, value); };
+   const failedText = (out) => String(out?.stderr ?? "").trim() || String(out?.stdout ?? "").trim() || "no output";
+   const packetOfAuditRequest = (path) => packetOfAuditRequestIn(root, common, path);
+@@ -503,7 +509,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+       if (candidateHead === null) return stopResult("acceptance", "ONESHOT-HEAD-UNREADABLE", "The candidate commit (HEAD) could not be read, so the acceptance cannot be bound to it.", `diagnose the repository read-only with \`git rev-parse --verify HEAD^{tree}\` and \`git fsck --no-dangling\`, repair what they name, then rerun the identical command: ${rerun(again)}`);
+       // C28 (AC-108, PO decision 2026-11-10 'Ablehnung im Close'): one fixed yes form. An answer that is not exactly that form is never an acceptance and no keyword is searched in it; the way out is the decline.
+       const yesForm = acceptanceYesForm(state.continuity?.runtime?.humanFacingLanguage);
+-      const named = openChecks === null ? "" : ` --open-checks ${JSON.stringify(openChecks.join("; "))}`;
++      const named = openChecks === null ? "" : openChecks.map((check) => ` --open-check ${JSON.stringify(check)}`).join(""); // C72 W2-CL (C56): one flag per check, a semicolon stays inside its check
+       const bothWays = `if the human answered with one of the clear yes forms (${acceptanceYesAnswersText(yesForm)}), rerun the identical command: ${rerun(again)}${named} --human-acceptance "<the human's literal answer>". Any other answer (a bug, a change request, a doubt, a question) is a decline, not an acceptance: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design.`;
+       // C30G-E1 (PO decision 2026-11-17): the answer is checked here, a pure check of the words given (this call writes nothing for it); the QUESTION itself is asked only after the candidate Verify has passed (below).
+       // C33-ACC-S3 (ADR-0106 stage 1): in signature mode no answer in words is an acceptance, so the yes forms and this refusal do not exist there (the answer ends in the signature stop below).
+@@ -724,16 +730,16 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+         if (mergedStop) { // C70 Z: ONE signature, a product acceptance first; the test list is shown to the PO before the wait (the guard requires it on every runner)
+           const testList = describeMergedAcceptanceRequest(request, request.intentSha256).lines;
+           return stopResult("acceptance", code, `${lead}Product acceptance of the feature package ${featureId} at candidate ${candidateHead} needs the PO's signature (this project's approval mode is signature): the PO tests the result and accepts it, and the same signature allows the close's own commits to be pushed to ${request.subject.remote} ${request.subject.destination} until ${request.action.expiresAt}. The candidate Verify has passed for this candidate. ${criticDispositionSentence(criticDisposition)}${criticDisposition === null ? "" : " "}Checks still open: ${mergedChecks.join("; ")}.`,
+-            `${refused === null ? "" : `${refused} `}${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it and do not change the tree. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. Tell the human in one line how you really started or opened the delivered result and what it showed (or that you could not and why); if you want that line in the signed card, rerun this command first with --started-note "<that one line>" (and --open-checks "<check; check>" for a check you know is missing), which prints a new request. This is ONE signature and the PO's act, never the agent's: it is the PO's product acceptance first and it also allows the push. In ONE visible chat message, first print the test list (the result's testList lines, verbatim: how to start the product, the acceptance criteria and every open check) and state signaturePurpose to the PO, then hand the PO awaitSignature.poNow (containing the copy-safe sign-intent block in poCommand, never re-typed or joined into one line -- it signs the request ${requestPath} and writes the proof to ${proofPath}); the guard refuses the wait until that message shows the signing command and the test list. Then start awaitSignature.waitAction (proof-wait.mjs --proof ${proofPath}, never asking the PO to report back), and once ${proofPath} is present rerun the identical command with the proof added: ${rerun(again)}${named}${noteArg} --acceptance-proof ${proofPath}. If the human does not accept, no signature is needed: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design. The signature names this candidate commit and tree: do not commit or change the tree between the signature and the rerun.`,
++            `${refused === null ? "" : `${refused} `}${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it and do not change the tree. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. Tell the human in one line how you really started or opened the delivered result and what it showed (or that you could not and why); if you want that line in the signed card, rerun this command first with --started-note "<that one line>" (and --open-check "<check>" for a check you know is missing), which prints a new request. This is ONE signature and the PO's act, never the agent's: it is the PO's product acceptance first and it also allows the push. In ONE visible chat message, first print the test list (the result's testList lines, verbatim: how to start the product, the acceptance criteria and every open check) and state signaturePurpose to the PO, then hand the PO awaitSignature.poNow (containing the copy-safe sign-intent block in poCommand, never re-typed or joined into one line -- it signs the request ${requestPath} and writes the proof to ${proofPath}); the guard refuses the wait until that message shows the signing command and the test list. Then start awaitSignature.waitAction (proof-wait.mjs --proof ${proofPath}, never asking the PO to report back), and once ${proofPath} is present rerun the identical command with the proof added: ${rerun(again)}${named}${noteArg} --acceptance-proof ${proofPath}. If the human does not accept, no signature is needed: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design. The signature names this candidate commit and tree: do not commit or change the tree between the signature and the rerun.`,
+             { acceptanceRequest: requestPath, poCommand, signaturePurpose: acceptancePurpose, awaitSignature, verify: verifyReport, testList });
+         }
+         return stopResult("acceptance", code, `${lead}Product acceptance of the feature package ${featureId} at candidate ${candidateHead} needs the PO's signature (this project's approval mode is signature). The candidate Verify has passed for this candidate. ${criticDispositionSentence(criticDisposition)}${criticDisposition === null ? "" : " "}Checks still open: ${askedChecks.join("; ")}.`,
+-          `${refused === null ? "" : `${refused} `}${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it and do not change the tree. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. Tell the human in one line how you really started or opened the delivered result and what it showed (or that you could not and why); if you want that line in the signed card, rerun this command first with --started-note "<that one line>" (and --open-checks "<check; check>" for a check you know is missing), which prints a new request. The signature is the PO's, never the agent's: first state signaturePurpose to the PO, then hand the PO awaitSignature.poNow (containing the copy-safe sign-intent block in poCommand, never re-typed or joined into one line -- it signs the request ${requestPath}, shows the feature, the candidate, the open checks and the note, and writes the proof to ${proofPath}), start awaitSignature.waitAction (proof-wait.mjs --proof ${proofPath}, never asking the PO to report back), and once ${proofPath} is present rerun the identical command with the proof added: ${rerun(again)}${named}${noteArg} --acceptance-proof ${proofPath}. If the human does not accept, no signature is needed: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design. The signature names this candidate commit and tree: do not commit or change the tree between the signature and the rerun.`,
++          `${refused === null ? "" : `${refused} `}${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it and do not change the tree. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. Tell the human in one line how you really started or opened the delivered result and what it showed (or that you could not and why); if you want that line in the signed card, rerun this command first with --started-note "<that one line>" (and --open-check "<check>" for a check you know is missing), which prints a new request. The signature is the PO's, never the agent's: first state signaturePurpose to the PO, then hand the PO awaitSignature.poNow (containing the copy-safe sign-intent block in poCommand, never re-typed or joined into one line -- it signs the request ${requestPath}, shows the feature, the candidate, the open checks and the note, and writes the proof to ${proofPath}), start awaitSignature.waitAction (proof-wait.mjs --proof ${proofPath}, never asking the PO to report back), and once ${proofPath} is present rerun the identical command with the proof added: ${rerun(again)}${named}${noteArg} --acceptance-proof ${proofPath}. If the human does not accept, no signature is needed: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design. The signature names this candidate commit and tree: do not commit or change the tree between the signature and the rerun.`,
+           { acceptanceRequest: requestPath, poCommand, signaturePurpose: acceptancePurpose, awaitSignature, verify: verifyReport });
+       }
+       if (accepted === null) {
+         return stopResult("acceptance", "ONESHOT-ACCEPTANCE-REQUIRED", acceptanceQuestion({ featureId, candidate: candidateHead, openChecks: askedChecks, form: yesForm, verifyPassed: true, criticDisposition }),
+-          `${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. In the same message, say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why, and then also name it with --open-checks. Ask the human exactly this one sentence in the chat (reason above), then ${bothWays} If a check you know about is missing from the sentence (for example a real device check), first rerun with --open-checks "<check; check>" so the sentence names it, then ask. The answer is recorded in the feature's acceptance record as an attribution record; nothing is signed.`, { verify: verifyReport });
++          `${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. In the same message, say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why, and then also name it with --open-check. Ask the human exactly this one sentence in the chat (reason above), then ${bothWays} If a check you know about is missing from the sentence (for example a real device check), first rerun with --open-check "<check>" so the sentence names it, then ask. The answer is recorded in the feature's acceptance record as an attribution record; nothing is signed.`, { verify: verifyReport });
+       }
+       // C22 (CGR-06): after the Verify and the package moves, so the Verify ran on the tree the candidate names; the record then travels in the one close commit (specs/<feature>).
+       stages.push("acceptance-record");
+@@ -859,11 +865,12 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+     // C22 (CGR-05): hash what exists. Measured, the project-defined files are the calibrated handover and the telemetry ledger the close-feature skill names (telemetry/costs.md); a project has no defined
+     // file for backlog, history or retrospective (the backlog is a directory), so those keep the marked empty digest (PO rule 2026-11-01). Only resultSha256 and pipelineStateSha256 are compared by the coordinator.
+     const digestOf = (relative) => { try { return sha256Hex(readFileSync(resolve(root, relative))); } catch { return EMPTY_SHA256; } };
+-    const trackedDigests = { resultSha256: sha256Hex(resultBytes), backlogSha256: EMPTY_SHA256, handoverSha256: digestOf(handoverPath), historySha256: EMPTY_SHA256, telemetrySha256: digestOf("telemetry/costs.md"), retrospectiveSha256: EMPTY_SHA256, pipelineStateSha256: sha256Hex(readFileSync(resolve(root, statePath))) };
++    const telemetryFacts = telemetryInputFacts(root); // C72 W2-CL (C47): an absent telemetry ledger is said with its reason in the result (the coordinator's evidence keys are closed)
++    const trackedDigests = { resultSha256: sha256Hex(resultBytes), backlogSha256: EMPTY_SHA256, handoverSha256: digestOf(handoverPath), historySha256: EMPTY_SHA256, telemetrySha256: telemetryFacts.sha256, retrospectiveSha256: EMPTY_SHA256, pipelineStateSha256: sha256Hex(readFileSync(resolve(root, statePath))) };
+     writeRepoJson(root, trackedPath, { schema: "pipeline.close-tracked-effects.v1", ...trackedDigests, emptyInputs: Object.keys(trackedDigests).filter((key) => trackedDigests[key] === EMPTY_SHA256).sort() });
+     const tracked = step("tracked-close-finalized", () => transition("tracked-close-finalized", { evidence: trackedPath })); if (tracked.stop) return tracked.stop;
+     const commit = commitFacts();
+-    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "commit-required", featureId: closedFeatureId, lifecycleId: id, resumeLifecycleId: id, stages, commit, ...(handover === null ? {} : { handover }), ...(openMinors === null ? {} : { openMinors }),
++    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "commit-required", featureId: closedFeatureId, lifecycleId: id, resumeLifecycleId: id, stages, commit, ...(telemetryFacts.reason === null ? {} : { telemetryEmpty: telemetryFacts.reason }), ...(handover === null ? {} : { handover }), ...(openMinors === null ? {} : { openMinors }),
+       next: rerun(id), message: "Run the commit (the pre-commit hook admits exactly these bytes), then run the next command: it continues to closed-local. Nothing here signs or pushes." });
+   }
+   if (phase === "tracked-close-finalized") {
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index f235aaad1..98c59871a 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -1319,7 +1319,7 @@ test("C22 CGR-06: the one-shot stops once, after the candidate Verify (C30G-E1),
+     assert.equal(stopped.status, "stopped", JSON.stringify(stopped).slice(0, 400));
+     assert.equal(stopped.stage, "acceptance"); assert.equal(stopped.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
+     assert.match(stopped.stop.reason, /counts as the human acceptance of this feature package/u); assert.match(stopped.stop.reason, /real device check/u); assert.ok(stopped.stop.reason.includes("feature-abc"));
+-    assert.match(stopped.stop.repair, /--human-acceptance/u); assert.match(stopped.stop.repair, /--open-checks/u);
++    assert.match(stopped.stop.repair, /--human-acceptance/u); assert.match(stopped.stop.repair, /--open-check\b/u);
+     assert.match(stopped.stop.repair, /how you really started or opened the delivered result[\s\S]*or say plainly that you could not and why/u, "the human decides knowing whether the result was really run");
+     assert.deepEqual(f.calls, BEFORE_THE_QUESTION, "the Verify, its registration and the package moves ran; no close stage did"); assert.equal(existsSync(join(f.root, ACCEPTANCE_FILE)), false);
+     assert.equal(f.git("status", "--porcelain", "--untracked-files=all").trim(), `?? ${VERIFY_PATH}`, "only the Verify evidence is on disk (the fixture's package stand-ins write nothing)");
+@@ -1424,7 +1424,7 @@ test("C33-ACC-S1: the stops of the existing flow keep their code, stage and exac
+     assert.deepEqual({ status: asked.status, stage: asked.stage, code: asked.stop.code }, { status: "stopped", stage: "acceptance", code: "ONESHOT-ACCEPTANCE-REQUIRED" }, JSON.stringify(asked).slice(0, 400));
+     assert.equal(asked.stop.reason, `Do you accept the feature package feature-abc at candidate ${head}? The candidate Verify has passed for this candidate. The performed close counts as the human acceptance of this feature package. Checks still open: any manual or real-device check of the product, which this close does not run. To accept, answer with one of these forms: ${CHAT_YES_TEXT}; when one of them is the first sentence, your next request may follow it (it is recorded, not read as part of the acceptance); any other answer is not an acceptance.`);
+     // C66 WP-9 (QG-04, restated in place: the stop text is the briefed S7 correction, it no longer promises a second Verify run; the rest of the text is byte-identical): the first call says its Verify ran, and the rerun text says what it keeps.
+-    assert.equal(asked.stop.repair, `The candidate Verify ran: no-earlier-verify-evidence. The evidence is written but not committed (${VERIFY_PATH}; the feature package manifest moved to completed): do not commit it. The rerun below discards those uncommitted outputs (stage discard-own-leftovers) and keeps this passing Verify while the candidate commit, the tree, the Critic packet and the private Critic/Verify receipt are unchanged; any change runs the Verify again and names the reason (the producer may also reuse the suite receipts of the same candidate), so leave the tree as it is. In the same message, say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why, and then also name it with --open-checks. Ask the human exactly this one sentence in the chat (reason above), then ${bothWays} If a check you know about is missing from the sentence (for example a real device check), first rerun with --open-checks "<check; check>" so the sentence names it, then ask. The answer is recorded in the feature's acceptance record as an attribution record; nothing is signed.`);
++    assert.equal(asked.stop.repair, `The candidate Verify ran: no-earlier-verify-evidence. The evidence is written but not committed (${VERIFY_PATH}; the feature package manifest moved to completed): do not commit it. The rerun below discards those uncommitted outputs (stage discard-own-leftovers) and keeps this passing Verify while the candidate commit, the tree, the Critic packet and the private Critic/Verify receipt are unchanged; any change runs the Verify again and names the reason (the producer may also reuse the suite receipts of the same candidate), so leave the tree as it is. In the same message, say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why, and then also name it with --open-check. Ask the human exactly this one sentence in the chat (reason above), then ${bothWays} If a check you know about is missing from the sentence (for example a real device check), first rerun with --open-check "<check>" so the sentence names it, then ask. The answer is recorded in the feature's acceptance record as an attribution record; nothing is signed.`);
+     assert.deepEqual(f.calls, BEFORE_THE_QUESTION); assert.equal(existsSync(join(f.root, ACCEPTANCE_FILE)), false); assert.equal(f.git("status", "--porcelain", "--untracked-files=all").trim(), `?? ${VERIFY_PATH}`);
+     const callsAfterQuestion = f.calls.length;
+     const notYes = oneShotClose({ ...f.input, humanAcceptance: "no, it crashes" }, { runCommand: f.runner });
+@@ -1597,7 +1597,7 @@ test("C33-ACC-S3: signature mode: a proof for another candidate, other open chec
+     const asked = oneShotClose(f.input, { runCommand: f.runner }); const oldPath = requestPathOf(asked.stop); const old = signAcceptance(f, oldPath);
+     const otherChecks = oneShotClose({ ...f.input, openChecks: ["real device check"], acceptanceProof: old.proofPath }, { runCommand: f.runner });
+     assert.equal(otherChecks.stop.code, "ACCEPTANCE-PROOF-STALE"); assert.notEqual(requestPathOf(otherChecks.stop), oldPath, "the fresh request is another file"); nothingRecorded(f);
+-    assert.ok(otherChecks.stop.repair.includes("--open-checks \"real device check\"") && otherChecks.stop.repair.includes(`--acceptance-proof ${requestPathOf(otherChecks.stop).replace("request", "proof")}`));
++    assert.ok(otherChecks.stop.repair.includes("--open-check \"real device check\"") && otherChecks.stop.repair.includes(`--acceptance-proof ${requestPathOf(otherChecks.stop).replace("request", "proof")}`));
+     writeFileSync(join(f.root, "note.txt"), "a later commit\n"); f.git("add", "--", "note.txt"); f.git("commit", "-q", "-m", "later");
+     const moved = oneShotClose({ ...f.input, acceptanceProof: old.proofPath }, { runCommand: f.runner });
+     assert.equal(moved.stop.code, "ACCEPTANCE-PROOF-STALE"); const freshPath = requestPathOf(moved.stop); assert.notEqual(freshPath, oldPath);
+@@ -3788,7 +3788,7 @@ test("C72 W1-F1 C36: the compact object keeps the caller keys, moves the report
+   assert.equal(JSON.stringify(compact).split(paths[7]).length - 1, 1, "each path appears once");
+   assert.ok(JSON.stringify(compact).length < JSON.stringify(full).length / 2, "far smaller");
+   const stop = { schema: "pipeline.one-shot-close.v1", status: "stopped", stage: "acceptance", stop: { code: "X", reason: "r", repair: "repair text" } };
+-  assert.deepEqual(compactOneShotResult(stop), { ...stop, details: ONE_SHOT_DETAILS_PATH });
++  assert.deepEqual(compactOneShotResult(stop), { ...stop, stop: { code: "X", reason: "r", repairOn: "stderr" }, details: ONE_SHOT_DETAILS_PATH }); // C72 W2-CL (C36): the repair is on stderr and in the details file, not a third time on stdout
+   const pending = { ...stop, stop: { ...stop.stop, repair: `commit: ${steps.join(" && ")}` }, commit: { paths, steps } };
+   assert.equal(compactOneShotResult(pending).commit.steps, undefined, "a stop whose repair already prints the steps does not repeat them");
+   const kept = { ...stop, commit: { paths, steps } };
+@@ -3808,3 +3808,52 @@ test("C72 W1-F1 C36: the real CLI prints the compact object and writes the whole
+     assert.equal(whole.details, undefined); assert.equal(whole.stop.code, "ONESHOT-CRITIC-PACKET-MISSING");
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
++
++import { parseOneShot as w2clParseOneShot, telemetryInputFacts as w2clTelemetryFacts, chosenUnmaterializedAdrDrafts as w2clChosenDrafts, compactOneShotResult as w2clCompact, ONE_SHOT_DETAILS_PATH as w2clDetails } from "./finish-feature-support.mjs";
++test("C72 W2-CL B29: a draft ADR the PO chose (a prospective chat selection) and that is still a draft is named; an unchosen, a materialized and a discarded one are not", () => {
++  const root = mkdtempSync(join(tmpdir(), "w2cl-adr-"));
++  try {
++    const adr = join(root, "docs/adr"); mkdirSync(adr, { recursive: true });
++    for (const slug of ["chosen-one", "never-chosen", "chosen-and-done"]) {
++      const markdown = `# ${slug}\n`; writeFileSync(join(adr, `draft-${slug}.md`), markdown);
++      writeFileSync(join(adr, `draft-${slug}.json`), `${JSON.stringify({ schema: "pipeline.architecture-decision.v1", id: `draft-${slug}`, title: slug, status: "proposed", digest: createHash("sha256").update(markdown).digest("hex"), scope: "project", date: "2026-11-29" })}\n`);
++    }
++    writeFileSync(join(adr, "0001-chosen-and-done.md"), "# 0001\n"); writeFileSync(join(adr, "0001-chosen-and-done.json"), `${JSON.stringify({ status: "accepted" })}\n`);
++    assert.deepEqual(w2clChosenDrafts(root), [], "no selection record, nothing chosen");
++    mkdirSync(join(root, "specs/feature-abc"), { recursive: true });
++    for (const slug of ["chosen-one", "chosen-and-done"]) writeFileSync(join(root, `specs/feature-abc/prospective-chat-selection-${slug}.json`), `${JSON.stringify({ schema: "pipeline.architecture-prospective-chat-selection.v1", id: `draft-${slug}`, decision: "selected" })}\n`);
++    assert.deepEqual(w2clChosenDrafts(root).map((entry) => entry.path), ["docs/adr/draft-chosen-one.md"]);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++test("C72 W2-CL C36: a stop prints its repair once (stderr); the compact stdout names where it is and keeps the code and reason", () => {
++  const stop = { schema: "pipeline.one-shot-close.v1", status: "stopped", stage: "acceptance", stop: { code: "X", reason: "r", repair: "repair text" } };
++  assert.deepEqual(w2clCompact(stop), { schema: stop.schema, status: "stopped", stage: "acceptance", stop: { code: "X", reason: "r", repairOn: "stderr" }, details: w2clDetails });
++});
++test("C72 W2-CL C47: an absent telemetry ledger is named with its reason and the command that fills it; a present one is hashed with no reason", () => {
++  const root = mkdtempSync(join(tmpdir(), "w2cl-tel-"));
++  try {
++    const absent = w2clTelemetryFacts(root);
++    assert.equal(absent.empty, true);
++    assert.match(absent.reason, /telemetry\/costs\.md/u); assert.match(absent.reason, /usage-ledger\.mjs [^.]*--row/u);
++    mkdirSync(join(root, "telemetry")); writeFileSync(join(root, "telemetry", "costs.md"), "| row |\n");
++    const present = w2clTelemetryFacts(root);
++    assert.equal(present.empty, false); assert.equal(present.reason, null);
++    assert.equal(present.sha256, createHash("sha256").update("| row |\n").digest("hex"));
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++const W2CL_BASE = ["--by", "APS", "--architecture-impact", "none"];
++test("C72 W2-CL C56: repeated --open-check values keep a semicolon inside one check", () => {
++  const parsed = w2clParseOneShot([...W2CL_BASE, "--open-check", "run a; b on a real device", "--open-check", "second check"]);
++  assert.deepEqual(parsed.openChecks, ["run a; b on a real device", "second check"]);
++});
++test("C72 W2-CL C56: the old --open-checks list still works (still split at a semicolon) and warns on stderr", () => {
++  const written = []; const original = process.stderr.write;
++  process.stderr.write = (chunk) => { written.push(String(chunk)); return true; };
++  let parsed; let legacy; try { parsed = w2clParseOneShot([...W2CL_BASE, "--open-checks", "one check"]); legacy = w2clParseOneShot([...W2CL_BASE, "--open-checks", "a; b"]); } finally { process.stderr.write = original; }
++  assert.deepEqual(parsed.openChecks, ["one check"]);
++  assert.deepEqual(legacy.openChecks, ["a", " b"]);
++  assert.match(written.join(""), /--open-check\b/u);
++});
++test("C72 W2-CL C56: --open-check and --open-checks together are refused", () => {
++  assert.throws(() => w2clParseOneShot([...W2CL_BASE, "--open-check", "a", "--open-checks", "b"]));
++});
+diff --git a/plugins/pipeline-core/scripts/push-prepare.mjs b/plugins/pipeline-core/scripts/push-prepare.mjs
+index 0f73d0a56..713c73453 100644
+--- a/plugins/pipeline-core/scripts/push-prepare.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare.mjs
+@@ -846,6 +846,13 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
+       ],
+       approvePush: approveCommand.text.split("\n"),
+       gitPush: gitPushCommand.text,
++      // C72 W2-CL (C28): the preparation ends with the signing command and its exact wait as one pair (the same copy-safe renderings, within the 72-column bound).
++      signAndWait: awaitFields === null ? null : [
++        "Signing command and its exact wait, as one pair:",
++        ...authorizeCommand.text.split("\n"),
++        "then, in the same turn, as a background shell call:",
++        ...renderHumanCopySafeCommand({ label: "agent wait for the proof", executable: awaitFields.waitAction.executable, argv: awaitFields.waitAction.argv }).text.split("\n"),
++      ].join("\n"),
+     }),
+   };
+ }
+@@ -859,6 +866,7 @@ export function printReport(result, io = {}) {
+     if (result.lines.awaitProof) writeError(`${result.lines.awaitProof}\n\n`);
+     writeError(`${result.lines.approvePush.join("\n")}\n\n`);
+     writeError(`${result.lines.gitPush}\n`);
++    if (result.lines.signAndWait) writeError(`\n${result.lines.signAndWait}\n`);
+     if (result.lines.profileNote) writeError(`${result.lines.profileNote}\n`);
+   }
+ }
+diff --git a/plugins/pipeline-core/scripts/push-prepare.test.mjs b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+index 72351fff8..daabbc646 100644
+--- a/plugins/pipeline-core/scripts/push-prepare.test.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+@@ -1153,6 +1153,18 @@ test("printReport keeps stdout machine-readable and sends the bounded human comm
+   assert.doesNotMatch(stdout, /Step:|POSIX:|PowerShell:/u);
+ });
+ 
++test("C72 W2-CL C28: the printed push preparation ends with the signing command and the exact wait together", () => {
++  const result = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], readyDeps());
++  let stderr = "";
++  printReport(result, { write: () => {}, writeError: (text) => { stderr += text; } });
++  const pairAt = stderr.indexOf("Signing command and its exact wait, as one pair:");
++  assert.ok(pairAt > stderr.indexOf("Step: agent push"), "the pair comes last, after the approve-push and push lines");
++  const pair = stderr.slice(pairAt);
++  assert.match(pair, /Step: human authorize-critical/u, "the signing command is in the pair");
++  assert.match(pair, /then, in the same turn, as a background shell call:[\s\S]*Step: agent wait for the proof[\s\S]*proof-wait\.mjs/u);
++  assert.equal(pair.trimEnd().split(/\r?\n/u).every((line) => line.length <= 72), true, pair);
++});
++
+ test("pushPrepareReport: v1/v2 trust-on-first-use uses the registered machine key directory without exposing it in command rendering", () => {
+   const machine = machinePlaneFixture();
+   const result = pushPrepareReport(
+diff --git a/plugins/pipeline-core/scripts/usage-ledger.test.mjs b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+index 16b5121c8..5be698261 100644
+--- a/plugins/pipeline-core/scripts/usage-ledger.test.mjs
++++ b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+@@ -1177,6 +1177,30 @@ test("C68 D6 (antigravity) a refused proof-wait and a background wait that never
+   }
+ });
+ 
++test("C72 W2-CL C51 (codex) a background proof-wait (a session id) counts its interval to the poll that reports the exit, once", () => {
++  const rec = (timestamp, type, payload) => ({ timestamp, type, payload });
++  const call = (at, id, name, args) => rec(at, "response_item", { type: "function_call", name, call_id: id, arguments: JSON.stringify(args) });
++  const out = (at, id, output) => rec(at, "response_item", { type: "function_call_output", call_id: id, output });
++  const payload = JSON.stringify({ schema: "pipeline.signed-proof-wait.v1", status: "proof-present", proofPath: "scratch/p.json", waitedSeconds: 600, waitClass: "po-wait" });
++  const { dir, file } = timelineFile([
++    rec("2026-08-19T10:00:00.000Z", "event_msg", { type: "user_message", message: "go" }),
++    call("2026-08-19T10:00:10.000Z", "c1", "exec_command", { cmd: PW_CMD, yield_time_ms: 1000 }),
++    out("2026-08-19T10:00:11.000Z", "c1", "Chunk ID: a1\nWall time: 1.0 seconds\nProcess running with session ID 777\nOriginal token count: 0\nOutput:\n"),
++    rec("2026-08-19T10:00:12.000Z", "response_item", { type: "message", role: "assistant", content: [] }),
++    call("2026-08-19T10:10:12.000Z", "c2", "write_stdin", { session_id: 777, chars: "" }),
++    out("2026-08-19T10:10:12.500Z", "c2", `Chunk ID: a2\nWall time: 0.5 seconds\nProcess exited with code 0\nOutput:\n${payload}\n`),
++    rec("2026-08-19T10:10:20.000Z", "response_item", { type: "message", role: "assistant", content: [] }),
++    rec("2026-08-19T10:11:20.000Z", "event_msg", { type: "user_message", message: "thanks" }),
++    rec("2026-08-19T10:11:30.000Z", "response_item", { type: "message", role: "assistant", content: [] }),
++  ]);
++  try {
++    const data = timelineJson(file);
++    assert.equal(data.totals.signatureWaitMs, 602500, "from the start call to the poll result that reports the exit, not 1 s and not twice");
++  } finally {
++    rmSync(dir, { recursive: true, force: true });
++  }
++});
++
+ test("C66-WP1 (codex) a polled proof-wait with only the last payload counts from the first call to the last result", () => {
+   const rec = (timestamp, type, payload) => ({ timestamp, type, payload });
+   const call = (at, id) => rec(at, "response_item", { type: "function_call", name: "shell", call_id: id, arguments: JSON.stringify({ cmd: PW_CMD }) });

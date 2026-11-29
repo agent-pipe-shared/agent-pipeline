@@ -1,0 +1,22 @@
+# C72 W2-CL — the close keeps an open check whole, refuses a chosen ADR draft, prints a stop's repair once, says why telemetry is empty; the ledger counts a background Codex proof-wait; push preparation ends with the signing-and-wait pair
+
+Applies AFTER the C72 wave-1 chain plus W2-R0 (it is a delta on that state and edits the same files; it does not apply to the real checkout before that). Criterion binding: AC-264 is the closest existing accepted criterion; the PRD and the Spec are unchanged.
+
+## What it adds
+
+- C56: `finish-feature --one-shot` takes the repeatable `--open-check "<check>"` (a semicolon stays inside its check). `--open-checks "<a; b>"` still works (still split at `;`) and warns on stderr; the two together are refused. The reruns and usage texts the close prints use `--open-check`, one flag per check.
+- B29 (close part): the first call of a close refuses with `ONESHOT-ADR-CHOSEN-NOT-MATERIALIZED` when an ADR draft with a `specs/<feature>/prospective-chat-selection-<slug>.json` (schema pipeline.architecture-prospective-chat-selection.v1, decision `selected`) is still a draft (no accepted record, not discarded); the repair names `pipeline-state.mjs materialize-architecture`. An unchosen draft stays the existing listing. A resumed close (a lifecycle id) is not refused, so a close in flight is never stranded.
+- C36: the compact stdout of a stopped close no longer repeats `stop.repair` (the CLI prints it on stderr; the whole result is in `scratch/finish-feature-details.json`); stdout carries `stop.repairOn: "stderr"`. The W1 compact pin (finish-feature.test.mjs) and the close-path-e2e question pin were restated to match: the e2e pin now reads the details file.
+- C47: the close says why its telemetry input is empty (`telemetryEmpty` in the commit-required result, with the usage-ledger command that produces the row for `telemetry/costs.md`); the digest stays the marked empty one. The coordinator's tracked-effects evidence has closed keys and is read only here, so the reason is in the result, not in that evidence.
+- C51: the usage ledger counts a Codex background proof-wait (an `exec_command` answering `Process running with session ID <n>`) from its call to the `write_stdin` poll of that session that reports the end, once (no second `po-wait` from the payload). Claude (task notification) and Antigravity (finished message) were already counted by C66/C68 (pins at usage-ledger.test.mjs, C66-WP1 and C68 D6).
+- C28 (part): the printed push preparation ends with the signing command and its exact wait as one pair (`lines.signAndWait`, within the 72-column bound).
+
+## Not changed / not proven
+
+- W1-F1 dismissal follow-up (bound per close, retire a receipt whose finding left the scan): NOT delivered. The retirement would drop a dismissal whose id is not in the scan evidence, and existing W1-F1 pins (finish-feature.test.mjs B30 cases that use fabricated finding ids with scan evidence present, around the "added after the signature" and the nine-dismissal overflow cases) require exactly those dismissals to stay listed. The receipt reader that decides this lives in `lib/security-triage-receipt.mjs`, which is outside this slice's files. Needs a decision on those pins plus that file.
+- C28 remainder: promotion and the threat-model template are NOT run by push-prepare in this patch (the existing push-prepare already writes the threat-model template and prints the promotion command; promotion plus its commit and a Verify rerun/reuse by ADR-0122 stay manual). A commit from inside push-prepare needs a design decision on provenance trailers and the guard lane.
+- B20: the early lockfile warning exists only at the close (`ignoredLockfileWarningsOf`, W1-F1); a warning at implementation entry belongs to `set-phase implementation` (pipeline-state, outside this slice). Classifying a Pipeline-required lockfile addition after the Critic round as administration lives in the delta-round/Critic lane, outside `write`. Both are follow-ups.
+- The telemetry input is not filled from a transcript: the ledger tool reads transcripts and writes no file.
+- The C51 fixture follows the documented `exec_command` / `write_stdin` output wording; no real Codex rollout was at hand.
+- The first (RED) run of the new cases failed at module load (missing exports), not on an assertion; no separate RED evidence file was written.
+- No new suite: the cases are in finish-feature.test.mjs, usage-ledger.test.mjs and push-prepare.test.mjs, which are already registered.
