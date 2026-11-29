@@ -30,7 +30,7 @@ import { DESIGN_WORKFLOW_APPROVAL_REQUEST_SCHEMA } from "../lib/design-workflow-
 import { MODEL_FAMILY_APPROVAL_REQUEST_SCHEMA, describeModelFamilyApprovalRequest } from "./model-family-approval-request.mjs";
 import { canonical as canonicalProofJson } from "../lib/po-approval-proof.mjs";
 import { SBOM_OVERRIDE_REQUEST_SCHEMA, describeSbomOverrideRequest } from "../lib/sbom-override-authority.mjs";
-import { FEATURE_ACCEPTANCE_REQUEST_SCHEMA, describeFeatureAcceptanceRequest } from "../lib/close-acceptance-record.mjs";
+import { FEATURE_ACCEPTANCE_REQUEST_SCHEMA, MERGED_ACCEPTANCE_REQUEST_SCHEMA, describeFeatureAcceptanceRequest, describeMergedAcceptanceRequest } from "../lib/close-acceptance-record.mjs";
 import { CRITIC_PO_EXCEPTION_REQUEST_SCHEMA, describeCriticPoExceptionRequest } from "../lib/critic-po-exception.mjs";
 import { own, text } from "../lib/po-human-approval-read.mjs";
 import { fail, publicKeyPolicy, externalDirectory, assertUnlinkedRegularFileOrAbsent, artifactPath, RUNNER_SWITCH_REBIND_REQUEST_SCHEMA, describeRunnerSwitchRebindRequest } from "../lib/po-human-approval-core.mjs";
@@ -671,6 +671,9 @@ function executeHumanApprovalCore(args, dependencies = {}) {
       case FEATURE_ACCEPTANCE_REQUEST_SCHEMA:
         record = describeFeatureAcceptanceRequest(scratchRequestRecord, intentSha256);
         invalidRequest = "the feature-acceptance request does not bind its exact feature, candidate, Critic course, open checks and intent digest: the request file was changed after it was written; delete it and rerun the identical finish-feature.mjs command, which writes a fresh request. Nothing was signed"; break;
+      case MERGED_ACCEPTANCE_REQUEST_SCHEMA: // C70 Z: the merged acceptance-and-push request, shown whole with the purpose line first
+        record = describeMergedAcceptanceRequest(scratchRequestRecord, intentSha256);
+        invalidRequest = "the merged acceptance-and-push request does not bind its exact feature, candidate, remote, destination, open checks, criteria and intent digest: the request file was changed after it was written; delete it and rerun the identical finish-feature.mjs command, which writes a fresh request. Nothing was signed"; break;
       case CRITIC_PO_EXCEPTION_REQUEST_SCHEMA:
         record = describeCriticPoExceptionRequest(scratchRequestRecord, intentSha256);
         invalidRequest = "the Critic PO exception request does not bind its exact feature, packet, range, scope, reason, open findings and intent digest: the request file was changed after it was written; delete it and rerun session-critic-finalizer.mjs po-exception-request with the same spec, which writes a fresh request. Nothing was signed"; break;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "po-commands" (layer 4), split out of guard-lifecycle-ready.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
@@ -152,9 +152,28 @@ function searchableAssistantText(raw) {
   return vars.size === 0 ? joined : `${joined}\n${[...vars.values()].join("\n")}`;
 }
 
-function assistantTextShowsSigningCommand(text, proofPath) {
+// C70 Z (T1 S3; ADR-0056 addendum 2026-11-28): the merged acceptance-and-push signature is a product acceptance first, so a visible message must carry the TEST LIST as well as the signing command before the wait may start.
+// The tokens are language-independent facts of the signed request beside the proof (the README start path, every acceptance-criterion id) plus the purpose sentence of the request's language; the card text is pinned equal
+// to lib/critical-action-approval-card.mjs by a case. An unreadable request asks for the command alone (the request was just written beside the proof).
+const MERGED_PROOF_PREFIX = "acceptance-push-proof-";
+const MERGED_PURPOSE_PATTERN = Object.freeze({ en: /I tested this result and accept it, and it may be pushed/u, de: /Ich habe dieses Ergebnis getestet und nehme es ab, und es darf gepusht werden/u });
+function mergedTestListTokens(root, proofPath) {
+  const name = basename(proofPath);
+  if (!name.startsWith(MERGED_PROOF_PREFIX)) return null;
+  try {
+    const bytes = readFileSync(join(root, "scratch", name.replace("proof-", "request-")), "utf8");
+    const request = JSON.parse(bytes); const acceptance = request?.subject?.acceptance;
+    if (request?.schema !== "pipeline.feature-acceptance-push-request.v1" || typeof acceptance?.start?.path !== "string" || !Array.isArray(acceptance?.criteria?.ids)) return { merged: true, start: null, ids: [], purpose: null };
+    return { merged: true, start: acceptance.start.path, ids: acceptance.criteria.ids.filter((id) => typeof id === "string"), purpose: MERGED_PURPOSE_PATTERN[request.language] ?? null };
+  } catch { return { merged: true, start: null, ids: [], purpose: null }; }
+}
+const testListShown = (text, tokens) => tokens === null
+  || (text.includes(tokens.start ?? "") && tokens.ids.every((id) => text.includes(id)) && (tokens.purpose === null || tokens.purpose.test(text.replace(/\s+/gu, " "))));
+
+function assistantTextShowsSigningCommand(text, proofPath, tokens = null) {
   const haystack = searchableAssistantText(text);
   if (!haystack.includes("po-human-approval.mjs")) return false;
+  if (tokens !== null && !testListShown(haystack, tokens)) return false;
   const kind = proofReferenceKind(proofPath);
   const name = basename(proofPath);
   if (kind === "key-directory") {
@@ -195,40 +214,52 @@ function toolResultText(content) {
   return content.map((block) => (block && typeof block === "object" && typeof block.text === "string" ? block.text : "")).join("\n");
 }
 
-function transcriptShowsPendingSigningCommand(transcriptPath, proofPath) {
+// One transcript record as `{ assistant: [visible text], results: [tool result text] }`, per runner. Claude: the measured `assistant`/`user` message records. Codex: the rollout's `response_item` payloads (an assistant
+// `message` with `output_text` parts; a `function_call_output`). Antigravity: the brain transcript's `PLANNER_RESPONSE` (its `content` text) and `GENERIC` (tool result) steps. The Codex and Antigravity shapes
+// are read from the runners' documented record types and are NOT measured on a live ceremony here (named in the C70 Z notes); a record of no known shape is simply not read.
+function transcriptRecordTexts(record, runner) {
+  const none = { assistant: [], results: [], isAssistant: false };
+  if (!record || typeof record !== "object") return none;
+  if (runner === "codex") {
+    const payload = record.payload;
+    if (record.type !== "response_item" || !payload || typeof payload !== "object") return none;
+    if (payload.type === "function_call_output") return { ...none, results: [typeof payload.output === "string" ? payload.output : toolResultText(payload.output?.content ?? payload.output)] };
+    if (payload.type !== "message" || payload.role !== "assistant") return none;
+    return { assistant: (Array.isArray(payload.content) ? payload.content : []).map((part) => (part && typeof part.text === "string" ? part.text : "")).filter((text) => text !== ""), results: [], isAssistant: true };
+  }
+  if (runner === "antigravity") {
+    if (record.type === "PLANNER_RESPONSE") return { assistant: typeof record.content === "string" ? [record.content] : [], results: [], isAssistant: true };
+    if (record.type === "GENERIC") return { ...none, results: [record.error, record.content].filter((value) => typeof value === "string") };
+    return none;
+  }
+  const { message } = record;
+  if (!message || typeof message !== "object") return none;
+  if (record.type === "user" && Array.isArray(message.content)) {
+    return { ...none, results: message.content.filter((block) => block && typeof block === "object" && block.type === "tool_result").map((block) => toolResultText(block.content)) };
+  }
+  if (record.type !== "assistant" || message.model === "<synthetic>") return none;
+  if (typeof message.content === "string") return { assistant: [message.content], results: [], isAssistant: true };
+  return { assistant: Array.isArray(message.content) ? message.content.filter((block) => block && typeof block === "object" && block.type === "text" && typeof block.text === "string").map((block) => block.text) : [], results: [], isAssistant: true };
+}
+
+function transcriptShowsPendingSigningCommand(transcriptPath, proofPath, runner = "claude", tokens = null) {
   const tail = readTranscriptTailUtf8(transcriptPath);
   if (tail === null) return true;
-  let shown = false;
+  let shown = false; let sawAssistant = false;
   for (const line of tail.split(/\r?\n/u)) {
     const trimmed = line.trim();
     if (trimmed === "") continue;
     let record;
     try { record = JSON.parse(trimmed); } catch { continue; }
-    if (!record || typeof record !== "object" || !record.message || typeof record.message !== "object") continue;
-    const { message } = record;
-    if (record.type === "user" && Array.isArray(message.content)) {
-      for (const block of message.content) {
-        if (!block || typeof block !== "object" || block.type !== "tool_result") continue;
-        const text = toolResultText(block.content);
-        // C68 D8 R14: only the wait's own completed result (`"status":"proof-present"`) closes a ceremony. A readback that merely names the status in `waitAction.expected.statuses`
-        // (inspect, push-init, push-prepare) also holds the proof path and used to make a command shown earlier unseen again, so a correct flow met this refusal.
-        if (/"status"\s*:\s*"proof-present"/u.test(text) && text.includes(proofPath)) shown = false;
-      }
-      continue;
-    }
-    if (record.type !== "assistant" || message.model === "<synthetic>") continue;
-    if (typeof message.content === "string") {
-      if (assistantTextShowsSigningCommand(message.content, proofPath)) shown = true;
-    } else if (Array.isArray(message.content)) {
-      for (const block of message.content) {
-        if (block && typeof block === "object" && block.type === "text" && typeof block.text === "string"
-          && assistantTextShowsSigningCommand(block.text, proofPath)) {
-          shown = true;
-        }
-      }
-    }
+    const { assistant, results, isAssistant } = transcriptRecordTexts(record, runner);
+    // C68 D8 R14: only the wait's own completed result (`"status":"proof-present"`) closes a ceremony. A readback that merely names the status in `waitAction.expected.statuses`
+    // (inspect, push-init, push-prepare) also holds the proof path and used to make a command shown earlier unseen again, so a correct flow met this refusal.
+    if (results.some((text) => /"status"\s*:\s*"proof-present"/u.test(text) && text.includes(proofPath))) shown = false;
+    if (isAssistant) sawAssistant = true;
+    if (assistant.some((text) => assistantTextShowsSigningCommand(text, proofPath, tokens))) shown = true;
   }
-  return shown;
+  // A Codex or Antigravity transcript in which no assistant message of the known shape was found cannot be judged: the wait is not refused on a shape that was not recognised.
+  return shown || (runner !== "claude" && !sawAssistant);
 }
 
 // C66 F13: the host may not have flushed the assistant text block that holds the signing command when the wait is attempted. Only the REFUSING
@@ -236,11 +267,11 @@ function transcriptShowsPendingSigningCommand(transcriptPath, proofPath) {
 // returns on the first read.
 const PROOF_WAIT_REREAD_DELAYS_MS = [200, 200, 200];
 
-function transcriptShowsSigningCommandAfterReread(transcriptPath, proofPath) {
-  if (transcriptShowsPendingSigningCommand(transcriptPath, proofPath)) return true;
+function transcriptShowsSigningCommandAfterReread(transcriptPath, proofPath, runner, tokens) {
+  if (transcriptShowsPendingSigningCommand(transcriptPath, proofPath, runner, tokens)) return true;
   for (const delayMs of PROOF_WAIT_REREAD_DELAYS_MS) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
-    if (transcriptShowsPendingSigningCommand(transcriptPath, proofPath)) return true;
+    if (transcriptShowsPendingSigningCommand(transcriptPath, proofPath, runner, tokens)) return true;
   }
   return false;
 }
@@ -253,25 +284,28 @@ function transcriptShowsSigningCommandAfterReread(transcriptPath, proofPath) {
  * signing command for this ceremony and (2) `Bash` runs the wait with `run_in_background: true`.
  */
 export function claudeProofWaitVisibilityRefusal({ input, command, root, toolName, runner }) {
-  if (runner !== "claude" || (toolName !== "Bash" && toolName !== "PowerShell")) return null;
+  // C70 Z: Claude keeps the rule for every ceremony; Codex and Antigravity are held to it for the merged acceptance-and-push signature only (their other ceremonies are unchanged).
+  if (!["claude", "codex", "antigravity"].includes(runner) || (toolName !== "Bash" && toolName !== "PowerShell")) return null;
   const target = parseProofWaitCommandTarget(command, root, toolName);
   if (target === null) return null;
+  const tokens = mergedTestListTokens(root, target.proofPath);
+  if (runner !== "claude" && tokens === null) return null;
   if (observeProofFile(root, target.proofPath, target.subjectSha256).state === "present") return null;
   const transcriptPath = input?.transcript_path;
   if (typeof transcriptPath !== "string" || transcriptPath === "" || transcriptPath.includes("\0") || !existsSync(transcriptPath)) {
     return null;
   }
-  if (!transcriptShowsSigningCommandAfterReread(transcriptPath, target.proofPath)) {
+  if (!transcriptShowsSigningCommandAfterReread(transcriptPath, target.proofPath, runner, tokens)) {
     return verdict(
       2,
       "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: "
-        + `cannot wait for ${target.proofPath} because the PO's signing command has not been printed in your visible assistant chat text yet.\n`
-        + `Looked for (and re-read the transcript for about 600 ms): ${signingTokenLookedFor(target.proofPath)}.\n`
+        + `cannot wait for ${target.proofPath} because the PO's signing command ${tokens === null ? "" : "and the test list "}has not been printed in your visible assistant chat text yet.\n`
+        + `Looked for (and re-read the transcript for about 600 ms): ${signingTokenLookedFor(target.proofPath)}${tokens === null ? "" : `, together with the test list of this acceptance in the same message: ${tokens.start === null ? "the how-to-start path" : `the start path ${tokens.start}`}, every acceptance-criterion id (${tokens.ids.join(", ")}) and the purpose line "${tokens.purpose === null ? "Signing means ..." : tokens.purpose.source.replace(/\\/gu, "")}"`}.\n`
         + "The PO sees only your own chat message text, never tool outputs, JSON fields, thinking blocks, or background jobs.\n"
         + "Repair: print the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then start proof-wait.mjs with run_in_background: true, then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it, and end your turn (that second copy is the only permitted repeat).\n",
     );
   }
-  if (toolName === "Bash" && input?.tool_input?.run_in_background !== true) {
+  if (runner === "claude" && toolName === "Bash" && input?.tool_input?.run_in_background !== true) {
     return verdict(
       2,
       "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-FOREGROUND: "

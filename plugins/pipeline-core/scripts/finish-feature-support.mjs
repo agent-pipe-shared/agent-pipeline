@@ -13,6 +13,9 @@ import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.m
 import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
 import { readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
 import { discardConsumedUntrackedResumeHint as discardConsumedResumeHintFromLib } from "../lib/pipeline-owned-files.mjs";
+import { MERGED_EXPIRY_MS, createMergedAcceptanceRequest } from "../lib/close-acceptance-record.mjs";
+import { scanAcceptedCriterionRows } from "../lib/critic-accepted-contract-core.mjs";
+import { PUSH_THREAT_MODEL_DEFAULT_PATH } from "./pipeline-state-c34-1.mjs";
 
 const HERE = new URL(".", import.meta.url);
 
@@ -171,6 +174,53 @@ export function acceptanceBasis(root, deps = {}) {
 }
 
 export const SIGNATURE_EVIDENCE = Object.freeze({ request: "acceptance-signature-request.json", proof: "acceptance-signature-proof.json" });
+
+/**
+ * C70 Z (T1 S3; ADR-0056 addendum 2026-11-28): the facts the merged acceptance-and-push signature is built from, read at the accepted candidate A, or null when the merged signature may not be offered and today's two
+ * signatures stay. The addendum's preconditions: signature mode (the caller), the repository mode remote-tracked, the remote and destination settled (the current branch's configured upstream names a remote that exists
+ * and a branch ref: nothing else names the push target before the push driver runs, and no flag is invented for it), and the push threat model committed in A. The plan and its sibling spec.md are read from A's tree, byte
+ * for byte, the way the closed-feature projection of the push readers reads them; the README at A is the start section; the spec's acceptance rows are the test list. Any unreadable fact is "not offered", never a guess.
+ */
+const CLOSED_PLAN_PATH = /^(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.md$/u;
+export function mergedAcceptanceFacts({ root, candidate, planPath, repositoryMode, runGit, readBlob } = {}) {
+  try {
+    if (repositoryMode !== "remote-tracked" || typeof planPath !== "string" || !CLOSED_PLAN_PATH.test(planPath) || planPath.split("/").some((part) => part === "." || part === "..")) return null;
+    const blob = readBlob ?? ((path) => { const shown = spawnSync("git", ["-C", root, "show", `${candidate.commit}:${path}`], { encoding: "buffer", shell: false, timeout: 10_000, maxBuffer: 64 * 1024 * 1024 }); return shown.status === 0 && Buffer.isBuffer(shown.stdout) ? shown.stdout : null; });
+    const git = (args) => { const out = runGit(args); return out?.status === 0 ? String(out.stdout ?? "").trim() : null; };
+    const ref = git(["symbolic-ref", "-q", "HEAD"]);
+    if (ref === null || !ref.startsWith("refs/heads/")) return null;
+    const branch = ref.slice("refs/heads/".length); const remote = git(["config", "--get", `branch.${branch}.remote`]); const destination = git(["config", "--get", `branch.${branch}.merge`]);
+    if (remote === null || destination === null || !/^[A-Za-z0-9._][A-Za-z0-9._-]{0,79}$/u.test(remote) || !/^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(destination) || !(git(["remote"]) ?? "").split(/\r?\n/u).includes(remote)) return null;
+    const specPath = `${planPath.includes("/") ? planPath.slice(0, planPath.lastIndexOf("/") + 1) : ""}spec.md`;
+    const [threatModel, plan, spec, readme] = [PUSH_THREAT_MODEL_DEFAULT_PATH, planPath, specPath, "README.md"].map(blob);
+    if ([threatModel, plan, spec, readme].some((bytes) => bytes === null)) return null;
+    const seen = new Set(); const rows = [];
+    for (const row of scanAcceptedCriterionRows(spec.toString("utf8"))) {
+      if (!row.normative || row.valid === false || seen.has(row.id)) continue;
+      seen.add(row.id); rows.push({ id: row.id, text: String(row.text ?? "").replace(/\s+/gu, " ").trim().slice(0, 200).trim() || row.id });
+    }
+    if (rows.length === 0 || rows.length > 30) return null;
+    return { remote, destination, threatModel: { path: PUSH_THREAT_MODEL_DEFAULT_PATH, sha256: sha256Hex(threatModel) }, planSha256: sha256Hex(plan), specSha256: sha256Hex(spec),
+      start: { path: "README.md", sha256: sha256Hex(readme) }, criteria: { specSha256: sha256Hex(spec), ids: rows.map((row) => row.id), rows } };
+  } catch { return null; }
+}
+
+/** One summarising open check for the dispatch check files the configured verify does not run (the signed list holds at most nine entries of 200 characters); null when none. */
+export const uncoveredChecksSummary = (coverage) => (coverage === null || !Array.isArray(coverage.checks) || coverage.checks.length === 0 ? null
+  : `${coverage.checks.length} dispatch check file(s) are not run by the configured verify command (for example ${String(coverage.checks[0]).split("/").at(-1)}): run them yourself before you sign`.slice(0, 200));
+
+/**
+ * The merged request of this close, or null (the facts, the language or any input is not closed). A rerun that brings a proof reuses the expiry the earlier request carried, so the request (and its digest and proof name)
+ * is the same one the PO signed; when that no longer yields the proof's request, a fresh request with a new expiry of 12 hours is built and the proof is stale.
+ */
+export function buildMergedOffer({ facts, featureId, candidate, language, acceptance, nowIso, readRequest, acceptanceProof }) {
+  const build = (expiresAt) => createMergedAcceptanceRequest({ featureId, candidate, planSha256: facts.planSha256, specSha256: facts.specSha256, remote: facts.remote, destination: facts.destination, threatModel: facts.threatModel, expiresAt, language, acceptance });
+  const paths = (request) => { const requestPath = `scratch/acceptance-push-request-${request.intentSha256.slice(0, 16)}.json`; return { requestPath, proofPath: requestPath.replace("request", "proof") }; };
+  let request = null;
+  if (acceptanceProof !== null) { const earlier = readRequest(acceptanceProof.replace("proof", "request"))?.action?.expiresAt; if (typeof earlier === "string") request = build(earlier); }
+  if (request === null || (acceptanceProof !== null && paths(request).proofPath !== acceptanceProof)) request = build(new Date(Date.parse(nowIso) + MERGED_EXPIRY_MS).toISOString());
+  return request === null ? null : { request, ...paths(request) };
+}
 
 export const readJsonFile = (root, path) => { try { return JSON.parse(readFileSync(resolve(root, path), "utf8")); } catch { return null; } };
 

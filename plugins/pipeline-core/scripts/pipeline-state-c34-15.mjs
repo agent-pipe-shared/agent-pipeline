@@ -15,7 +15,9 @@ import { applyDesignInputRecapture, planDesignInputRecapture, readPromotionDesig
 import { applyLegacyV2RevocationRecovery, bindPlanSpecApproval, planLegacyV2RevocationRecovery, revokePlanV2, sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
 import { discoverRepository } from "../lib/worktree-lifecycle.mjs";
 import { criticalActionSubjectSha256 } from "../lib/critical-action-approval-request.mjs";
-import { criticalProofWaiverFor } from "../lib/critical-human-proof-policy.mjs";
+import { criticalProofWaiverFor, readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
+import { criticalActionAuthority } from "../lib/critical-action-authorization-read.mjs";
+import { verifyMergedPushRequest } from "../lib/close-acceptance-record.mjs";
 import { chatAttributionRecord, requireAttendedChatGateConfirmation } from "../lib/chat-gate-ceremony.mjs";
 import { criticalScratchArtifactPaths } from "./po-human-approval.mjs";
 import { SCHEMA_ID, isBlank, parseExactFlags, readState } from "../lib/pipeline-state-core.mjs";
@@ -267,9 +269,11 @@ export function handleStateVerb_17(sCtx) {
       // flag set, parse result, approval record and state write byte-for-byte unchanged.
       const decisionReferenceRequested = rest.includes("--decision-reference");
       const actionEventRequested = rest.includes("--action-event-out");
+      // C70 Z (T1 S3): `--merged-feature <id>` consumes the ONE merged acceptance-and-push proof the close committed to the feature's evidence, in place of the three proof paths; never in chat mode (the flag is then not admitted).
+      const mergedRequested = rest.includes("--merged-feature");
       const pushBaseFlags = pushWaived
         ? ["by", "remote", "destination"]
-        : ["by", "remote", "destination", "proof-request", "proof-authority", "proof"];
+        : mergedRequested ? ["by", "remote", "destination", "merged-feature"] : ["by", "remote", "destination", "proof-request", "proof-authority", "proof"];
       const expectedFlags = new Set([
         ...flagNamesWithOptionalBy(pushBaseFlags, rest), // C68 D1 (X2): without --by the name the PO recorded once for this machine stands in (never invented, EL-36)
         ...(decisionReferenceRequested ? ["decision-reference"] : []),
@@ -417,10 +421,15 @@ export function handleStateVerb_17(sCtx) {
         return 2;
       }
       const threatModelBinding = { path: threatModel.path, sha256: threatModel.sha256 };
-      const verified = verifyCriticalHumanProof({
+      // C70 Z: the merged route verifies the signed request and proof from HEAD's evidence (acceptance first), then records forCommit = the accepted candidate A and deliveryTip = HEAD, exactly what the push readers rebuild.
+      const merged = mergedRequested && !pushWaived ? verifyMergedPushRequest({ root: dir, featureId: parsed.value["merged-feature"], headCommit: head.commit, remote, destination, threatModel: threatModelBinding, now: approvedAt,
+        trustAnchors: (() => { const policy = readCriticalHumanProofPolicy(dir); return policy?.ok === true ? (policy.trustAnchors ?? (policy.trustAnchor ? [policy.trustAnchor] : [])) : []; })(),
+        authorityOf: (candidateAt) => criticalActionAuthority({ state: base, kind: "push", candidate: candidateAt, projectDir: dir }) }) : null;
+      const verified = merged !== null ? (merged.ok ? { ok: true, proof: merged.criticalProof } : { ok: false, code: merged.code }) : verifyCriticalHumanProof({
         dir, state: base, kind: "push", candidate: observed,
         subject: { sourceCommit: observed.commit, remote, destination, threatModel: threatModelBinding }, flags: parsed.value, now: approvedAt, required: true,
       });
+      const approvalForCommit = merged?.ok === true ? merged.forCommit : head.commit;
       if (!verified.ok) {
         // Candidate 29 (Codex run 3, T3): name the one in-repository form a push admits, the exact scratch mirror.
         const mirrorCommon = defaultGitCommonDir(dir);
@@ -452,7 +461,7 @@ export function handleStateVerb_17(sCtx) {
       if (verified.proof !== null && isCriticalProofConsumedPrivately(approvalCommon, verified.proof.proofSha256)) {
         // C68 D1 (X4): the same proof for the identical push request is the approval already recorded: say so, exit 0, change nothing. A burned proof or any other request stays a replay refusal.
         const already = approvalRecordedUnderProof({ common: approvalCommon, kind: "push", proof: verified.proof });
-        if (already !== null && already.approval?.remote === remote && already.approval?.destination === destination && already.approval?.forCommit === head.commit) {
+        if (already !== null && already.approval?.remote === remote && already.approval?.destination === destination && already.approval?.forCommit === approvalForCommit) {
           // C68C: the private store is only ONE of the two consumption records. With the external push ledger gate on, "already recorded" is answered only
           // when the ledger holds this proof for this repository too; a half-written state (approval stored, ledger append failed) stays a replay refusal
           // that names the missing entry. A retry never completes the append: the exclusive `wx` claim is made once, by the ceremony that stored the approval.
@@ -501,7 +510,8 @@ export function handleStateVerb_17(sCtx) {
       }
       // The record states on its face what backed it: a consumed proof, or the waiver
       // and its reason. There is no third, unlabelled state.
-      const approvalRecord = { approvedBy: by, approvedAt, forCommit: head.commit, criticalProof: verified.proof, remote, destination, threatModel: threatModelBinding };
+      const approvalRecord = { approvedBy: by, approvedAt, forCommit: approvalForCommit, criticalProof: verified.proof, remote, destination, threatModel: threatModelBinding,
+        ...(merged?.ok === true ? { deliveryTip: merged.deliveryTip, acceptance: merged.acceptance, followUp: merged.followUp } : {}) };
       if (verified.waived?.mode === "chat-attributed-unattested") {
         approvalRecord.humanApproval = chatAttributionRecord({ kind: "push", by });
       }
@@ -589,7 +599,7 @@ export function handleStateVerb_17(sCtx) {
           dir, eventOutPath: gatePlan.eventOutPath, event: gatePlan.event,
         });
       }
-      console.log(`Push approved by "${by}" for commit ${head.commit} (${approvedAt}).`);
+      console.log(merged?.ok === true ? `Push approved by "${by}" under the merged acceptance of candidate ${merged.forCommit}, for its delivery tip ${merged.deliveryTip} (${approvedAt}).` : `Push approved by "${by}" for commit ${head.commit} (${approvedAt}).`);
       return 0;
     }
 

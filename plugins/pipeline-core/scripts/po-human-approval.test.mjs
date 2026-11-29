@@ -301,7 +301,7 @@ test("AC-19 sign-intent presents the exact inherited registry before signing", {
 import { PORTABLE_AGY_AUTHORSHIP_SUBJECT_SCHEMA, portableAgyAuthorshipExportPath,
   portableAgyAuthorshipIntent, portableAgyAuthorshipRequest } from "../lib/portable-agy-authorship-export.mjs";
 import { PORTABLE_CRITIC_EXPORT_SUBJECT_SCHEMA, portableCriticExportRequest } from "../lib/portable-critic-export.mjs";
-import { CRITICAL_ACTION_KINDS, criticalActionSubjectSha256, createCriticalActionApprovalRequest, verifyCriticalActionApprovalRequest } from "../lib/critical-action-approval-request.mjs";
+import { CRITICAL_ACTION_KINDS, criticalActionSha256, criticalActionSubjectSha256, createCriticalActionApprovalRequest, verifyCriticalActionApprovalRequest } from "../lib/critical-action-approval-request.mjs";
 import {
   HGO_SIGNATURE_REASON,
   planHumanGuardOverride,
@@ -1697,6 +1697,146 @@ test("a feature-acceptance request is built only from a feature, a candidate, op
   assert.equal(faRecord.describeFeatureAcceptanceRequest(null, built.intentSha256), null);
   assert.ok(faRecord.describeFeatureAcceptanceRequest(fallback, fallback.intentSha256).lines.some((line) => /Critic course: not bound/u.test(line)));
   assert.ok(faRecord.describeFeatureAcceptanceRequest(faRecord.createFeatureAcceptanceRequest(faInput({ startedNote: null })), faRecord.createFeatureAcceptanceRequest(faInput({ startedNote: null })).intentSha256).lines.some((line) => /no note was given/u.test(line)));
+});
+
+// C70 Z (T1 S3; ADR-0056 addendum 2026-11-28, AC-264 is the closest existing accepted criterion, Spec unchanged): the merged acceptance-and-push request. ONE critical-action push intent signed at the acceptance stop over
+// the accepted candidate A: it holds every item the signer is shown, and the card is produced from the request alone. The purpose is a product acceptance first.
+const MG_PURPOSE_EN = "Signing means: I tested this result and accept it, and it may be pushed.";
+const MG_PURPOSE_DE = "Mit der Signatur erkläre ich: Ich habe dieses Ergebnis getestet und nehme es ab, und es darf gepusht werden.";
+const mgInput = (extra = {}) => ({
+  featureId: "greenfield-42", candidate: { commit: FA_COMMIT, tree: FA_TREE }, planSha256: "5".repeat(64), specSha256: "6".repeat(64), remote: "origin", destination: "refs/heads/main",
+  threatModel: { path: "project/push-threat-model.md", sha256: "7".repeat(64) }, expiresAt: "2026-11-29T20:00:00.000Z", language: "en",
+  acceptance: { openChecks: ["a manual check of the sign-in screen", faRecord.STANDING_OPEN_CHECK], startedNote: "started with npm start, the sign-in screen showed", verified: "the close ran the candidate Verify before asking and it passed",
+    criteria: { specSha256: "6".repeat(64), ids: ["AC-1", "AC-2"], rows: [{ id: "AC-1", text: "WHEN a user signs in, the system SHALL show the dashboard." }, { id: "AC-2", text: "WHEN a user signs out, the system SHALL return to the sign-in screen." }] },
+    start: { path: "README.md", sha256: "8".repeat(64) } }, ...extra });
+function mgSignedFixture(input = mgInput()) {
+  const dirs = fixtureDirs();
+  const { authority } = keyFixture(dirs.directory);
+  anchorFixtureKey(dirs.repoRoot, dirs.directory);
+  const request = faRecord.createMergedAcceptanceRequest(input);
+  mkdirSync(join(dirs.repoRoot, "scratch"), { recursive: true });
+  const name = `acceptance-push-request-${request.intentSha256.slice(0, 16)}.json`;
+  writeFileSync(join(dirs.repoRoot, "scratch", name), `${JSON.stringify(request, null, 2)}\n`);
+  const prompts = [];
+  const result = runHumanApproval(["sign-intent", "--repo-root", dirs.repoRoot, "--directory", dirs.directory, "--request", `scratch/${name}`], disclosureChannel({ readConfirmation: (prompt) => { prompts.push(prompt); return "approve"; } }));
+  const proofFile = join(dirs.repoRoot, "scratch", name.replace("request", "proof"));
+  return { dirs, authority, request, name, prompts, result, proofFile, proof: existsSync(proofFile) ? JSON.parse(readFileSync(proofFile, "utf8")) : null };
+}
+
+test("C70-Z-MG1: the merged request is ONE critical-action push intent over the accepted candidate and its signed subject v2 holds every displayed item", () => {
+  const built = faRecord.createMergedAcceptanceRequest(mgInput());
+  assert.notEqual(built, null);
+  assert.equal(built.schema, faRecord.MERGED_ACCEPTANCE_REQUEST_SCHEMA);
+  assert.equal(built.schema, "pipeline.feature-acceptance-push-request.v1");
+  assert.equal(built.intentSha256, built.approvalIntent.sha256);
+  assert.equal(built.approvalIntent.value.kind, "critical-action", "the shared critical-action intent, so the push readers rebuild it");
+  assert.deepEqual(Object.keys(built.subject).sort(), ["acceptance", "destination", "followUp", "remote", "sourceCommit", "threatModel"]);
+  assert.equal(built.subject.sourceCommit, FA_COMMIT);
+  assert.deepEqual(built.subject.followUp, { rule: "close-own-paths.v1", featureId: "greenfield-42", maxCommits: 3 });
+  assert.deepEqual(built.subject.acceptance.openChecks, mgInput().acceptance.openChecks);
+  assert.equal(built.subject.acceptance.featureId, "greenfield-42");
+  assert.equal(built.subject.acceptance.startedNote, "started with npm start, the sign-in screen showed");
+  assert.deepEqual(built.subject.acceptance.start, { path: "README.md", sha256: "8".repeat(64) });
+  assert.deepEqual(built.subject.acceptance.criteria.ids, ["AC-1", "AC-2"]);
+  assert.deepEqual(built.action, { kind: "push", subjectSha256: criticalActionSubjectSha256({ kind: "push", candidate: { commit: FA_COMMIT, tree: FA_TREE }, subject: built.subject }), expiresAt: "2026-11-29T20:00:00.000Z" });
+  assert.equal(built.approvalIntent.value.subjectSha256, criticalActionSha256(built.action));
+  assert.equal(built.approvalIntent.value.planSha256, "5".repeat(64)); assert.equal(built.approvalIntent.value.specSha256, "6".repeat(64));
+  const other = faRecord.createMergedAcceptanceRequest(mgInput({ destination: "refs/heads/other" }));
+  assert.notEqual(other.intentSha256, built.intentSha256, "the destination is signed");
+  assert.notEqual(faRecord.createMergedAcceptanceRequest(mgInput({ expiresAt: "2026-11-29T21:00:00.000Z" })).intentSha256, built.intentSha256, "the expiry is signed");
+  assert.notEqual(faRecord.createMergedAcceptanceRequest(mgInput({ acceptance: { ...mgInput().acceptance, startedNote: null } })).intentSha256, built.intentSha256, "the started note is signed");
+  assert.notEqual(faRecord.createMergedAcceptanceRequest(mgInput({ acceptance: { ...mgInput().acceptance, openChecks: [faRecord.STANDING_OPEN_CHECK] } })).intentSha256, built.intentSha256, "the open checks are signed");
+});
+
+test("C70-Z-MG2: the merged request is built only from a complete closed input; nothing else yields a request", () => {
+  const refused = {
+    "no threat model": { threatModel: null }, "bad remote": { remote: "-evil" }, "bad destination": { destination: "main" }, "expiry not an ISO instant": { expiresAt: "tomorrow" }, "no language": { language: "fr" },
+    "bad feature": { featureId: "Not A Feature" }, "equal commit and tree": { candidate: { commit: FA_COMMIT, tree: FA_COMMIT } }, "bad plan digest": { planSha256: "abc" },
+    "no open checks": { acceptance: { ...mgInput().acceptance, openChecks: [] } }, "ten open checks": { acceptance: { ...mgInput().acceptance, openChecks: Array.from({ length: 10 }, (_, index) => `check ${index}`) } },
+    "no criteria": { acceptance: { ...mgInput().acceptance, criteria: null } }, "thirty-one rows": { acceptance: { ...mgInput().acceptance, criteria: { specSha256: "6".repeat(64), ids: Array.from({ length: 31 }, (_, index) => `AC-${index + 1}`), rows: Array.from({ length: 31 }, (_, index) => ({ id: `AC-${index + 1}`, text: "row" })) } } },
+    "no start": { acceptance: { ...mgInput().acceptance, start: null } }, "a path in the note": { acceptance: { ...mgInput().acceptance, startedNote: "started from /home/someone/run.sh" } },
+    "a multi-line verify statement": { acceptance: { ...mgInput().acceptance, verified: "line one\nline two" } },
+  };
+  for (const [what, extra] of Object.entries(refused)) assert.equal(faRecord.createMergedAcceptanceRequest(mgInput(extra)), null, what);
+  assert.equal(faRecord.createMergedAcceptanceRequest(), null);
+  assert.notEqual(faRecord.createMergedAcceptanceRequest(mgInput({ language: "de" })), null);
+  assert.notEqual(faRecord.createMergedAcceptanceRequest(mgInput({ acceptance: { ...mgInput().acceptance, startedNote: null } })), null, "an absent note is null");
+});
+
+test("C70-Z-MG3: the merged card is produced from the request alone: the purpose line first, then what to test, the open checks, the acceptance criteria, the target, the expiry and the follow-up rule", () => {
+  for (const [language, purpose] of [["en", MG_PURPOSE_EN], ["de", MG_PURPOSE_DE]]) {
+    const built = faRecord.createMergedAcceptanceRequest(mgInput({ language }));
+    const described = faRecord.describeMergedAcceptanceRequest(built, built.intentSha256);
+    assert.equal(described.resolved, true);
+    assert.ok(described.lines[0].includes(purpose), `${language}: the purpose is the first line: ${described.lines[0]}`);
+    const text = described.lines.join("\n");
+    for (const shown of ["greenfield-42", FA_COMMIT, FA_TREE, "README.md", "8".repeat(64), "started with npm start, the sign-in screen showed", "a manual check of the sign-in screen", faRecord.STANDING_OPEN_CHECK, "AC-1", "AC-2", "the system SHALL show the dashboard", "origin", "refs/heads/main", "2026-11-29T20:00:00.000Z", "close-own-paths.v1", "project/push-threat-model.md", "the close ran the candidate Verify before asking and it passed"]) {
+      assert.ok(text.includes(shown), `${language}: the signer is shown: ${shown}`);
+    }
+    assert.match(text, /agent's (?:own )?(?:statement|note)|Aussage des Agenten|Notiz des Agenten/u, `${language}: the note is labelled as the agent's statement`);
+    assert.doesNotMatch(text, /approves no push/u, "the merged kind never says it approves no push");
+    assert.ok(described.displayLimit >= described.lines.length, "the signing disclosure shows the whole card");
+  }
+  const built = faRecord.createMergedAcceptanceRequest(mgInput());
+  assert.equal(faRecord.describeMergedAcceptanceRequest(built, "f".repeat(64)), null, "another digest than the one signed");
+  for (const tampered of [{ ...built, subject: { ...built.subject, remote: "elsewhere" } }, { ...built, language: "de" }, { ...built, surplus: 1 }, { ...built, action: { ...built.action, expiresAt: "2030-01-01T00:00:00.000Z" } }]) {
+    assert.equal(faRecord.describeMergedAcceptanceRequest(tampered, built.intentSha256), null, "a request changed after it was written resolves to nothing");
+  }
+});
+
+test("C70-Z-MG4: sign-intent shows the merged card whole (purpose first), mirrors a verifiable proof, and the acceptance is verified without the push expiry", { skip: REQUIRES_OPENSSL }, () => {
+  const fixture = mgSignedFixture();
+  try {
+    assert.equal(fixture.result.ok, true); assert.equal(fixture.prompts.length, 1);
+    const prompt = fixture.prompts[0];
+    for (const shown of [MG_PURPOSE_EN, "README.md", "AC-1", "AC-2", "a manual check of the sign-in screen", faRecord.STANDING_OPEN_CHECK, "refs/heads/main", "close-own-paths.v1"]) assert.ok(prompt.includes(shown), `the signer is shown: ${shown}`);
+    assert.ok(prompt.indexOf(MG_PURPOSE_EN) < prompt.indexOf("AC-1"), "the purpose comes before the criteria");
+    assert.notEqual(fixture.proof, null, "the proof is mirrored next to the request");
+    const checked = faRecord.verifyMergedAcceptanceProof({ request: fixture.request, proof: fixture.proof, trustAnchors: [fixture.authority] });
+    assert.equal(checked.verified, true);
+    assert.deepEqual({ kind: checked.authority.kind, candidateCommit: checked.authority.candidateCommit, intentSha256: checked.authority.intentSha256 }, { kind: "po-signature", candidateCommit: FA_COMMIT, intentSha256: fixture.request.intentSha256 });
+    assert.deepEqual(Object.keys(checked.criticalProof).sort(), ["action", "intentSha256", "proof", "proofSha256"], "the shape the push readers record and rebuild");
+    assert.equal(checked.criticalProof.action.expiresAt, "2026-11-29T20:00:00.000Z", "the acceptance is verified long after the 12-hour push window");
+    assert.deepEqual(faRecord.verifyMergedAcceptanceProof({ request: fixture.request, proof: fixture.proof, trustAnchors: [] }), { verified: false, code: "ACCEPTANCE-NO-TRUST-ANCHOR" });
+    assert.deepEqual(faRecord.verifyMergedAcceptanceProof({ request: fixture.request, proof: fixture.proof, trustAnchors: [{ keyReference: "another-key", publicKeySha256: fixture.authority.publicKeySha256 }] }), { verified: false, code: "ACCEPTANCE-PROOF-KEY-UNTRUSTED" });
+    assert.deepEqual(faRecord.verifyMergedAcceptanceProof({ request: { ...fixture.request, language: "de" }, proof: fixture.proof, trustAnchors: [fixture.authority] }), { verified: false, code: "ACCEPTANCE-PROOF-INVALID" }, "a request that no longer re-derives is never verified");
+    assert.deepEqual(faRecord.verifyMergedAcceptanceProof({ request: fixture.request, proof: { ...fixture.proof, signatureBase64: Buffer.from("not the signature").toString("base64") }, trustAnchors: [fixture.authority] }), { verified: false, code: "ACCEPTANCE-PROOF-INVALID" });
+  } finally {
+    cleanup(fixture.dirs);
+  }
+});
+
+test("C70-Z-MG5: a request whose bound parts no longer match its intent digest is refused by sign-intent before any passphrase prompt", () => {
+  const dirs = fixtureDirs();
+  try {
+    keyFixture(dirs.directory);
+    const request = faRecord.createMergedAcceptanceRequest(mgInput());
+    mkdirSync(join(dirs.repoRoot, "scratch"), { recursive: true });
+    for (const record of [{ ...request, subject: { ...request.subject, destination: "refs/heads/other" } }, { ...request, surplus: true }]) {
+      const name = `acceptance-push-request-${request.intentSha256.slice(0, 16)}.json`;
+      writeFileSync(join(dirs.repoRoot, "scratch", name), `${JSON.stringify(record, null, 2)}\n`);
+      let asked = 0;
+      assert.throws(() => runHumanApproval(["sign-intent", "--repo-root", dirs.repoRoot, "--directory", dirs.directory, "--request", `scratch/${name}`], { readConfirmation: () => { asked += 1; return "approve"; } }), /merged acceptance-and-push request does not bind/);
+      assert.equal(asked, 0, "refused before the signer is asked anything");
+      assert.equal(existsSync(join(dirs.repoRoot, "scratch", name.replace("request", "proof"))), false);
+    }
+  } finally {
+    cleanup(dirs);
+  }
+});
+
+test("C70-Z-MG6: the purpose kind feature-acceptance-push says I tested this result and accept it and it may be pushed, in both languages; the plain feature-acceptance purpose is unchanged", async () => {
+  const card = await import("../lib/critical-action-approval-card.mjs");
+  const en = card.signatureHandoverPurpose({ kind: "feature-acceptance-push", language: "en" }); const de = card.signatureHandoverPurpose({ kind: "feature-acceptance-push", language: "de" });
+  assert.equal(en.approves, MG_PURPOSE_EN); assert.equal(de.approves, MG_PURPOSE_DE);
+  assert.ok(en.text.startsWith(MG_PURPOSE_EN), "acceptance first, in the first words");
+  for (const purpose of [en, de]) {
+    for (const field of ["binds", "afterSigning", "withoutSigning"]) assert.ok(purpose[field].length >= 20, field);
+    assert.equal(purpose.lines.every((line) => line.length > 0 && line.length <= 72), true, "lines fit 72 columns");
+    assert.doesNotMatch(purpose.text, /approves no push|genehmigt keinen Push/iu);
+  }
+  assert.match(en.afterSigning, /accept/u); assert.match(en.withoutSigning, /stays open|no push/u);
+  assert.equal(card.signatureHandoverPurpose({ kind: "feature-acceptance", language: "en" }).approves, "Approves final product acceptance of the verified feature candidate so feature close can complete.", "the plain acceptance purpose is unchanged");
 });
 
 // The record: a chat record is byte-identical to what the close writes today; a signed record keeps Candidate, Answer and the Open checks list in the old shape, so an older plugin

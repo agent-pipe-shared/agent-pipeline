@@ -9,9 +9,11 @@
  * Every read splits on /\r?\n/ and every write keeps the line ending of the file it changes (Windows).
  */
 import { createHash } from "node:crypto";
+import { spawnSyncClosed as spawnSync } from "./sync-process.mjs"; // stdin closed (C70 Q/R)
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { canonical, createPoApprovalIntent, verifyPoApprovalProof } from "./po-approval-proof.mjs";
+import { criticalActionSha256, criticalActionSubjectSha256 } from "./critical-action-approval-request.mjs";
 import { criticDispositionLines, criticDispositionSentence, isCriticDisposition, orderedCriticDisposition } from "./close-critic-disposition.mjs";
 import { readHumanApprovalMode } from "./critical-human-proof-policy-read.mjs";
 import { readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
@@ -217,6 +219,116 @@ export function verifyFeatureAcceptanceProof({ featureId, candidate, criticCours
   return { verified: true, request, authority: { kind: "po-signature", keyReference: proof.keyReference, intentSha256: request.intentSha256, proofSha256: checked.proofSha256, candidateCommit: request.candidate.commit } };
 }
 
+/**
+ * C70 Z (T1 S3; ADR-0056 addendum 2026-11-28): the MERGED acceptance-and-push request. At the acceptance stop of a close whose push target is settled, the PO signs ONE critical-action `push` intent over the
+ * accepted candidate A: a product acceptance first, which also carries the close's own delivery push. The subject is v2 -- `{ sourceCommit: A, remote, destination, threatModel, acceptance, followUp }` -- exactly what
+ * `authorizeRecordedPush` rebuilds from the approval record (lib/critical-action-authorization.mjs). Every item the signer is shown lives in that subject or in the request itself, and the card is produced from the
+ * request alone (`describeMergedAcceptanceRequest`). The signed expiry (12 hours) bounds the PUSH only: the acceptance is verified without it (`verifyMergedAcceptanceProof`), so a close that runs on past the window keeps
+ * its acceptance. A signature cannot prove that the PO tested the result (ADR-0106); the card makes the test list unavoidable to see and its purpose line says what signing means.
+ */
+export const MERGED_ACCEPTANCE_REQUEST_SCHEMA = "pipeline.feature-acceptance-push-request.v1";
+export const MERGED_ACCEPTANCE_PURPOSE = Object.freeze({ en: "Signing means: I tested this result and accept it, and it may be pushed.", de: "Mit der Signatur erkläre ich: Ich habe dieses Ergebnis getestet und nehme es ab, und es darf gepusht werden." });
+export const MERGED_FOLLOW_UP_RULE = "close-own-paths.v1";
+export const MERGED_EXPIRY_MS = 12 * 3_600_000;
+const MERGED_KEYS = ["schema", "intentSha256", "approvalIntent", "candidate", "action", "subject", "language"];
+const REMOTE_NAME = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,79}$/u; // never a leading dash: a remote name is an argument of `git push`
+const DESTINATION_REF = /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u;
+const REPO_PATH = /^[A-Za-z0-9._/-]{1,200}$/u;
+const CRITERION_ID = /^AC-[A-Za-z0-9-]{1,60}$/u;
+const oneLine = (value, max) => typeof value === "string" && value !== "" && value.length <= max && value === value.trim() && !/[\u0000-\u001f\u007f]/u.test(value);
+const isoInstant = (value) => typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+const repoPath = (value) => typeof value === "string" && REPO_PATH.test(value) && !value.split("/").some((part) => part === "" || part === "." || part === "..");
+const boundDigest = (value) => exact(value, ["path", "sha256"]) && repoPath(value.path) && SHA.test(value.sha256);
+function builtAcceptance(featureId, language, input) {
+  if (input === null || typeof input !== "object" || Array.isArray(input)) return null;
+  const { openChecks, startedNote = null, verified, criteria, start, criticDisposition = null } = input;
+  if (!validOpenChecks(openChecks) || !validNote(startedNote) || !oneLine(verified, 240) || !boundDigest(start)) return null;
+  if (!exact(criteria, ["specSha256", "ids", "rows"]) || !SHA.test(criteria.specSha256) || !Array.isArray(criteria.ids) || criteria.ids.length < 1 || criteria.ids.length > 30
+    || new Set(criteria.ids).size !== criteria.ids.length || !criteria.ids.every((id) => typeof id === "string" && CRITERION_ID.test(id))
+    || !Array.isArray(criteria.rows) || criteria.rows.length !== criteria.ids.length || !criteria.rows.every((row, index) => exact(row, ["id", "text"]) && row.id === criteria.ids[index] && oneLine(row.text, 200))) return null;
+  if (criticDisposition !== null && !isCriticDisposition(criticDisposition)) return null;
+  // The language of the card is signed with it: a request whose display language was switched after it was written no longer re-derives.
+  return { featureId, language, openChecks: [...openChecks], startedNote, verified, criteria: { specSha256: criteria.specSha256, ids: [...criteria.ids], rows: criteria.rows.map((row) => ({ id: row.id, text: row.text })) }, start: { path: start.path, sha256: start.sha256 },
+    ...(criticDisposition === null ? {} : { criticDisposition: orderedCriticDisposition(criticDisposition) }) };
+}
+
+/** The request the PO signs at the acceptance stop; null unless every input is complete and closed. `planSha256` and `specSha256` are the closed-feature projection at A (the plan and its sibling spec.md read from A's tree). */
+export function createMergedAcceptanceRequest(input = {}) {
+  try {
+    const { featureId, candidate, planSha256, specSha256, remote, destination, threatModel, expiresAt, language, acceptance } = input ?? {};
+    if (typeof featureId !== "string" || !FEATURE.test(featureId) || !validCandidate(candidate) || !SHA.test(planSha256 ?? "") || !SHA.test(specSha256 ?? "") || typeof remote !== "string" || !REMOTE_NAME.test(remote)
+      || typeof destination !== "string" || !DESTINATION_REF.test(destination) || !boundDigest(threatModel) || !isoInstant(expiresAt) || !Object.hasOwn(MERGED_ACCEPTANCE_PURPOSE, language)) return null;
+    const accepted = builtAcceptance(featureId, language, acceptance);
+    if (accepted === null) return null;
+    const bound = { commit: candidate.commit, tree: candidate.tree };
+    const subject = { sourceCommit: bound.commit, remote, destination, threatModel: { path: threatModel.path, sha256: threatModel.sha256 }, acceptance: accepted, followUp: { rule: MERGED_FOLLOW_UP_RULE, featureId, maxCommits: 3 } };
+    const action = { kind: "push", subjectSha256: criticalActionSubjectSha256({ kind: "push", candidate: bound, subject }), expiresAt };
+    const approvalIntent = createPoApprovalIntent({ kind: "critical-action", featureId, planSha256, specSha256, candidate: bound, policyRevision: "critical-human-proof-v1", subjectSha256: criticalActionSha256(action), decision: "approved" });
+    return { schema: MERGED_ACCEPTANCE_REQUEST_SCHEMA, intentSha256: approvalIntent.sha256, approvalIntent, candidate: bound, action, subject, language };
+  } catch { return null; }
+}
+
+/** What the signer is shown, derived from the request alone and only when it re-derives byte for byte to the digest being signed; null otherwise (the signature then refuses). The purpose line comes first. */
+export function describeMergedAcceptanceRequest(record, intentSha256) {
+  if (!exact(record, MERGED_KEYS) || record.schema !== MERGED_ACCEPTANCE_REQUEST_SCHEMA || record.intentSha256 !== intentSha256 || record.subject === null || typeof record.subject !== "object" || record.subject.acceptance === null || typeof record.subject.acceptance !== "object") return null;
+  const { featureId, ...rest } = record.subject.acceptance;
+  const rebuilt = createMergedAcceptanceRequest({ featureId, candidate: record.candidate, planSha256: record.approvalIntent?.value?.planSha256, specSha256: record.approvalIntent?.value?.specSha256, remote: record.subject.remote, destination: record.subject.destination,
+    threatModel: record.subject.threatModel, expiresAt: record.action?.expiresAt, language: record.language, acceptance: rest });
+  if (rebuilt === null || canonical(rebuilt) !== canonical(record)) return null;
+  const de = record.language === "de"; const a = record.subject.acceptance; const t = (english, german) => (de ? german : english);
+  const lines = [
+    MERGED_ACCEPTANCE_PURPOSE[record.language],
+    t("This is a product acceptance first. You accept this result as the product owner; the same signature also allows the close's own delivery commits to be pushed to the target below.", "Das ist zuerst eine Produktabnahme: Sie nehmen dieses Ergebnis als Product Owner ab; dieselbe Signatur erlaubt außerdem, die eigenen Abschluss-Commits an das unten genannte Ziel zu pushen."),
+    `${t("feature", "Feature")}: ${a.featureId}`, `${t("candidate commit", "Kandidat Commit")}: ${record.candidate.commit}`, `${t("candidate tree", "Kandidat Tree")}: ${record.candidate.tree}`,
+    t(`what to test - how to start: ${a.start.path} (sha256 ${a.start.sha256}) at this candidate`, `Was zu testen ist - so starten Sie: ${a.start.path} (sha256 ${a.start.sha256}) bei diesem Kandidaten`),
+    a.startedNote === null ? t("how it was really started: no note was given (the agent's statement)", "wie es wirklich gestartet wurde: keine Notiz (Aussage des Agenten)")
+      : t(`how it was really started (the agent's statement, not verified): ${a.startedNote}`, `wie es wirklich gestartet wurde (Aussage des Agenten, nicht geprüft): ${a.startedNote}`),
+    t(`what to test - acceptance criteria (spec sha256 ${a.criteria.specSha256}):`, `Was zu testen ist - Abnahmekriterien (Spec sha256 ${a.criteria.specSha256}):`), ...a.criteria.rows.map((row) => `  ${row.id}: ${row.text}`),
+    ...a.openChecks.map((check) => t(`what to test - open check: ${check}`, `Was zu testen ist - offene Prüfung: ${check}`)),
+    ...criticDispositionLines(a.criticDisposition),
+    t(`the candidate Verify (a statement of the close; the proof does not bind the Verify result): ${a.verified}`, `Kandidaten-Verify (Aussage des Abschlusses; der Nachweis bindet das Verify-Ergebnis nicht): ${a.verified}`),
+    t(`push target: remote ${record.subject.remote}, destination ${record.subject.destination}; threat model ${record.subject.threatModel.path} (sha256 ${record.subject.threatModel.sha256})`, `Push-Ziel: Remote ${record.subject.remote}, Ziel ${record.subject.destination}; Threat-Model ${record.subject.threatModel.path} (sha256 ${record.subject.threatModel.sha256})`),
+    t(`the push permission is valid until: ${record.action.expiresAt}`, `Die Push-Freigabe gilt bis: ${record.action.expiresAt}`),
+    t(`follow-up rule ${MERGED_FOLLOW_UP_RULE}: only the close's own commits of ${a.featureId} (at most ${record.subject.followUp.maxCommits}) may follow the accepted candidate; anything else needs its own approval`, `Folgeregel ${MERGED_FOLLOW_UP_RULE}: nur die eigenen Abschluss-Commits von ${a.featureId} (höchstens ${record.subject.followUp.maxCommits}) dürfen dem abgenommenen Kandidaten folgen; alles andere braucht eine eigene Freigabe`),
+  ];
+  return { resolved: true, lines, displayLimit: Math.min(60, Math.max(15, lines.length)) };
+}
+
+/** Verifies the detached proof of a merged request against the project's trust anchors. The push expiry is NOT part of the acceptance: it is checked where the push is approved (`verifyMergedPushRequest`). */
+export function verifyMergedAcceptanceProof({ request, proof, trustAnchors } = {}) {
+  if (describeMergedAcceptanceRequest(request, request?.intentSha256) === null || !exact(proof, ["schema", "intentSha256", "keyReference", "publicKey", "signatureBase64"])) return { verified: false, code: FEATURE_ACCEPTANCE_CODES.invalid };
+  if (!Array.isArray(trustAnchors) || trustAnchors.length === 0) return { verified: false, code: FEATURE_ACCEPTANCE_CODES.noAnchor };
+  const anchor = trustAnchors.find((entry) => entry?.keyReference === proof.keyReference);
+  if (anchor === undefined) return { verified: false, code: FEATURE_ACCEPTANCE_CODES.untrusted };
+  const checked = verifyPoApprovalProof({ intent: request.approvalIntent, trustPolicy: anchor, proof });
+  if (checked.verified !== true) return { verified: false, code: FEATURE_ACCEPTANCE_CODES.invalid };
+  return { verified: true, request, authority: { kind: "po-signature", keyReference: proof.keyReference, intentSha256: request.intentSha256, proofSha256: checked.proofSha256, candidateCommit: request.candidate.commit },
+    criticalProof: { proofSha256: checked.proofSha256, intentSha256: request.approvalIntent.sha256, action: request.action, proof } };
+}
+
+/**
+ * `approve-push --merged-feature <id>` (pipeline-state): the signed merged request and proof the close committed to the feature's evidence (read at HEAD, not from the work tree) become the push approval fields.
+ * Returns `{ ok: true, forCommit: A, deliveryTip: HEAD, acceptance, followUp, criticalProof }` or `{ ok: false, code }`. Refuses: unreadable evidence, a proof that does not verify, another remote or destination, other threat-model
+ * bytes than the signed ones, a signed expiry that has passed, a candidate tree that is not A's, and an A that is not an ancestor of HEAD. `git` is injectable (args) => { status, stdout }.
+ */
+export function verifyMergedPushRequest({ root, featureId, headCommit, remote, destination, threatModel, trustAnchors, now, authorityOf = null, git = (args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 5000 }) } = {}) {
+  const show = (name) => { try { const out = git(["show", `${headCommit}:specs/${featureId}/evidence/${name}`]); return out?.status === 0 ? JSON.parse(String(out.stdout)) : null; } catch { return null; } };
+  const request = typeof featureId === "string" && FEATURE.test(featureId) && OID.test(headCommit ?? "") ? show("acceptance-signature-request.json") : null; const proof = request === null ? null : show("acceptance-signature-proof.json");
+  if (request?.schema !== MERGED_ACCEPTANCE_REQUEST_SCHEMA || proof === null || request.subject?.acceptance?.featureId !== featureId) return { ok: false, code: "MERGED-PUSH-REQUEST-UNREADABLE" };
+  const verified = verifyMergedAcceptanceProof({ request, proof, trustAnchors });
+  if (verified.verified !== true) return { ok: false, code: verified.code };
+  const { subject, candidate, action } = request;
+  if (subject.remote !== remote || subject.destination !== destination) return { ok: false, code: "MERGED-PUSH-BINDING-MISMATCH" };
+  if (threatModel?.path !== subject.threatModel.path || threatModel?.sha256 !== subject.threatModel.sha256) return { ok: false, code: "MERGED-PUSH-THREAT-MODEL" };
+  if (!(Date.parse(action.expiresAt) >= Date.parse(now))) return { ok: false, code: "MERGED-PUSH-EXPIRED" };
+  const tree = git(["rev-parse", "--verify", "--quiet", `${candidate.commit}^{tree}`]);
+  if (tree?.status !== 0 || String(tree.stdout).trim() !== candidate.tree) return { ok: false, code: "MERGED-PUSH-CANDIDATE-MISMATCH" };
+  if (git(["merge-base", "--is-ancestor", candidate.commit, headCommit])?.status !== 0) return { ok: false, code: "MERGED-PUSH-CANDIDATE-NOT-ANCESTOR" };
+  // The intent must be the one the push readers rebuild: the closed-feature projection (feature id, plan and spec digests read at A) of `authorityOf`; the caller that holds the State passes it.
+  if (authorityOf !== null) { const authority = authorityOf({ commit: candidate.commit, tree: candidate.tree }); const signed = request.approvalIntent.value; if (authority?.featureId !== signed.featureId || authority?.planSha256 !== signed.planSha256 || authority?.specSha256 !== signed.specSha256) return { ok: false, code: "CRITICAL-PROOF-AUTHORITY" }; }
+  return { ok: true, forCommit: candidate.commit, deliveryTip: headCommit, acceptance: subject.acceptance, followUp: subject.followUp, criticalProof: verified.criticalProof };
+}
+
 // The signed basis of a record (its shape, the Record type lines and the parser live in close-acceptance-record-read.mjs).
 const KEY_REFERENCE = /^[^\s(),\u0000-\u001f\u007f]{1,80}$/u;
 // `basis` is the word parseAcceptanceRecord returns ("attribution" renders as a chat record, so a parsed chat record written back stays byte-identical); "signature" needs the `authority`
@@ -254,6 +366,11 @@ export function acceptedCriticDisposition({ root, featureId, readApprovalMode = 
     if (request === null || proof === null || request.candidate === undefined) return null;
     const policy = readCriticalHumanProofPolicy(root);
     const trustAnchors = policy?.ok === true ? (policy.trustAnchors ?? (policy.trustAnchor ? [policy.trustAnchor] : [])) : [];
+    // C70 Z: a merged acceptance-and-push request is verified by its own reader (no push expiry: the acceptance stands after the window).
+    if (request.schema === MERGED_ACCEPTANCE_REQUEST_SCHEMA) {
+      const merged = verifyMergedAcceptanceProof({ request, proof, trustAnchors });
+      return merged.verified !== true || record.signature.intent !== merged.authority.intentSha256.slice(0, 16) || record.candidate !== request.candidate.commit ? null : { disposition: request.subject.acceptance.criticDisposition ?? null, source: "signature" };
+    }
     const verified = verifyFeatureAcceptanceProof({ featureId, candidate: request.candidate, criticCourseKey: request.criticCourseKey, openChecks: request.openChecks, startedNote: request.startedNote, criticDisposition: request.criticDisposition ?? null, proof, trustAnchors });
     if (verified.verified !== true || canonical(verified.request) !== canonical(request) || record.signature.intent !== verified.authority.intentSha256.slice(0, 16) || record.candidate !== request.candidate.commit) return null;
     return { disposition: verified.request.criticDisposition ?? null, source: "signature" };

@@ -669,7 +669,8 @@ export async function runAntigravityPreToolGuard(rawInput) {
         cwd: projectRoot,
         env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot },
         encoding: "utf8",
-        input: canonicalPayload,
+        // C70 Z: the lifecycle guard reads the brain transcript (the same fixed path the slicing guard above uses) to require the test list of the merged acceptance before its proof wait.
+        input: typeof input?.artifactDirectoryPath === "string" ? JSON.stringify({ ...JSON.parse(canonicalPayload), transcript_path: join(input.artifactDirectoryPath, ".system_generated", "logs", "transcript.jsonl") }) : canonicalPayload,
       }, LIFECYCLE_GUARD_BUDGET);
       const detail = String(lifecycle.stderr ?? "").trim();
       if (lifecycle.status === 2) denials.push({

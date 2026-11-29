@@ -407,7 +407,9 @@ export function compactSigningDisclosure({ intentSha256, record, materialArtifac
   const source = record?.resolved === true && Array.isArray(record.lines)
     ? record.lines.filter(line => typeof line === "string" && !/[\r\n]/u.test(line))
     : ["purpose unavailable: no recorded request resolves for this digest; this signs exactly this digest and may be a guard-lift/guard-override authorization."];
-  const facts = source.slice(0, 15).map(signingDisplayLine);
+  // C70 Z: the merged acceptance card shows its whole test list (the record names its own bound, at most 60 lines); every other record keeps 15.
+  const limit = Number.isInteger(record?.displayLimit) && record.displayLimit > 15 && record.displayLimit <= 60 ? record.displayLimit : 15;
+  const facts = source.slice(0, limit).map(signingDisplayLine);
   if (materialArtifact !== null && (typeof materialArtifact.path !== "string" || materialArtifact.path.length === 0 || materialArtifact.path.length > SIGNING_PATH_MAX_CHARS || /\p{C}/u.test(materialArtifact.path) || !SHA.test(materialArtifact.sha256 ?? ""))) fail("PO-SIGN-DISCLOSURE-MATERIAL");
   const materialLines = [];
   if (materialArtifact !== null) {

@@ -664,6 +664,24 @@ const HANDOVER_PURPOSES = Object.freeze({
 
 export const SIGNATURE_HANDOVER_KINDS = Object.freeze(Object.keys(HANDOVER_PURPOSES));
 
+// C70 Z (T1 S3; ADR-0056 addendum 2026-11-28): the purpose of the merged acceptance-and-push signature. It replaces "approves no push" for this kind only and says acceptance first: signing means "I tested this
+// result and accept it, and it may be pushed". Kept beside, not inside, HANDOVER_PURPOSES: SIGNATURE_HANDOVER_KINDS (the list the existing kinds are pinned against) is unchanged.
+export const MERGED_ACCEPTANCE_PURPOSE_KIND = "feature-acceptance-push";
+const MERGED_ACCEPTANCE_PURPOSES = Object.freeze({
+  en: {
+    approves: "Signing means: I tested this result and accept it, and it may be pushed.",
+    binds: "Binds the exact feature, the accepted candidate commit and tree, the README start section, the acceptance criteria, the open checks, the started note, the Critic disposition, remote, destination, threat model digest and the 12-hour expiry of the push permission.",
+    afterSigning: "After you sign, the close records the signed acceptance and writes the close commit; the push approval later reuses this one signature for the close's own commits only.",
+    withoutSigning: "If you do not sign, the feature stays open: nothing is accepted and nothing is pushed; you may keep testing or decline for correction.",
+  },
+  de: {
+    approves: "Mit der Signatur erkläre ich: Ich habe dieses Ergebnis getestet und nehme es ab, und es darf gepusht werden.",
+    binds: "Bindet exakt das Feature, Commit und Tree des abgenommenen Kandidaten, den README-Startabschnitt, die Abnahmekriterien, die offenen Prüfungen, die Startnotiz, die Critic-Zusicherung, Remote, Ziel, den Threat-Model-Digest sowie die 12-Stunden-Frist der Push-Freigabe.",
+    afterSigning: "Nach Ihrer Signatur verbucht der Abschluss die signierte Abnahme und erstellt den Abschluss-Commit; die Push-Freigabe nutzt später diese eine Signatur nur für die eigenen Abschluss-Commits.",
+    withoutSigning: "Wenn Sie nicht signieren, bleibt das Feature offen: nichts ist abgenommen und nichts wird gepusht; Sie können weiter testen oder Änderungen zur Korrektur anfordern.",
+  },
+});
+
 export function wrapSignaturePurposeLines(text, maxColumns = 72) {
   const words = String(text ?? "").trim().split(/\s+/u).filter(Boolean);
   if (words.length === 0) return [];
@@ -680,12 +698,14 @@ export function wrapSignaturePurposeLines(text, maxColumns = 72) {
 
 // C68 D1: the acceptance request of a close whose Critic assurance is reduced names that disposition (round, route, reason, open findings) in this text and in its signed binding.
 export function signatureHandoverPurpose({ kind, language = "en", criticDisposition = null } = {}) {
-  if (!Object.hasOwn(HANDOVER_PURPOSES, kind)) return null;
+  const merged = kind === MERGED_ACCEPTANCE_PURPOSE_KIND;
+  if (!merged && !Object.hasOwn(HANDOVER_PURPOSES, kind)) return null;
   const lang = language === "de" ? "de" : "en";
-  const entry = HANDOVER_PURPOSES[kind][lang];
-  const named = kind === "feature-acceptance" ? criticDispositionSentence(criticDisposition, lang) : "";
-  const approves = named === "" ? entry.approves : `${entry.approves} ${named}`;
-  const binds = named === "" ? entry.binds : `${entry.binds} ${lang === "de" ? "Bindet zusätzlich die genannte Critic-Zusicherung." : "Also binds the Critic disposition named above."}`;
+  const entry = merged ? MERGED_ACCEPTANCE_PURPOSES[lang] : HANDOVER_PURPOSES[kind][lang];
+  const named = kind === "feature-acceptance" || merged ? criticDispositionSentence(criticDisposition, lang) : "";
+  // The merged purpose line stays the exact sentence the PO is asked to stand behind; a named Critic disposition is added to what the signature binds.
+  const approves = named === "" || merged ? entry.approves : `${entry.approves} ${named}`;
+  const binds = named === "" ? entry.binds : `${entry.binds} ${merged ? `${named} ` : ""}${lang === "de" ? "Bindet zusätzlich die genannte Critic-Zusicherung." : "Also binds the Critic disposition named above."}`;
   const text = `${approves} ${binds} ${entry.afterSigning} ${entry.withoutSigning}`;
   return Object.freeze({
     kind,

@@ -3322,3 +3322,140 @@ test("C68-D1 SIG: chat mode names the disposition in the question and records it
     assert.equal(other.stop?.code, "ONESHOT-ACCEPTANCE-REQUIRED", "a record of another disposition is not this acceptance");
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+// ---- C70 Z (T1 S3; ADR-0056 addendum 2026-11-28; AC-264 is the closest existing accepted criterion, Spec unchanged): at the acceptance stop the close offers ONE signature that is a product acceptance first and carries the delivery push ----
+import { authorizeRecordedPush } from "../lib/critical-action-authorization.mjs";
+import * as mgLib from "../lib/close-acceptance-record.mjs";
+const describeMergedAcceptanceRequest = (...args) => mgLib.describeMergedAcceptanceRequest(...args); const verifyMergedPushRequest = (...args) => mgLib.verifyMergedPushRequest(...args);
+const MG_PURPOSE_EN = "Signing means: I tested this result and accept it, and it may be pushed.";
+const MG_NOTE = "started with npm start, the sign-in screen showed";
+const MG_NOW = "2026-11-29T08:00:00.000Z"; const MG_EXPIRES = "2026-11-29T20:00:00.000Z";
+const mergedRequestPathOf = (stop) => /(scratch\/acceptance-push-request-[a-f0-9]{16}\.json)/u.exec(stop?.repair ?? "")?.[1];
+const MG_SPEC = "# Spec\n\n## Acceptance criteria\n\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | WHEN a user signs in, the system SHALL show the dashboard. | tests/a.test.mjs |\n| AC-2 | WHEN a user signs out, the system SHALL return to the sign-in screen. | tests/a.test.mjs |\n";
+const MG_README = "# App\n\n## How to start\n\nRun `npm start` and open the sign-in screen.\n";
+// A signature-mode repository whose push target is settled: a remote, the branch's upstream, a remote-tracked calibration, the push threat model and the README and Spec committed.
+function mergedFixture({ upstream = true, threatModel = true, repositoryMode = null } = {}) {
+  const f = signatureFixture();
+  const branch = f.git("symbolic-ref", "--short", "HEAD").trim();
+  if (upstream) { f.git("remote", "add", "origin", "https://example.invalid/repo.git"); f.git("config", `branch.${branch}.remote`, "origin"); f.git("config", `branch.${branch}.merge`, "refs/heads/main"); }
+  mkdirSync(join(f.root, "project"), { recursive: true });
+  if (threatModel) writeFileSync(join(f.root, "project/push-threat-model.md"), "# Push threat model\n\nReviewed by the PO.\n");
+  if (repositoryMode !== null) writeFileSync(join(f.root, "project/pipeline.json"), `${JSON.stringify({ repositoryMode })}\n`);
+  writeFileSync(join(f.root, "README.md"), MG_README); writeFileSync(join(f.root, "specs/feature-abc/prd.md"), "# PRD\n"); writeFileSync(join(f.root, "specs/feature-abc/spec.md"), MG_SPEC);
+  const state = JSON.parse(readFileSync(join(f.root, STATE_PATH), "utf8")); state.activeFeature = { id: "feature-abc", planPath: "specs/feature-abc/prd.md" }; writeFileSync(join(f.root, STATE_PATH), `${JSON.stringify(state)}\n`);
+  f.git("add", "-A"); f.git("commit", "-q", "-m", "merged fixture: settled push target, README, Spec");
+  return f;
+}
+const mergedDeps = (f, extra = {}) => ({ runCommand: f.runner, nowFn: () => MG_NOW, ...extra });
+const mergedInput = (f, extra = {}) => ({ ...f.input, startedNote: MG_NOTE, openChecks: ["a manual check of the sign-in screen"], ...extra });
+
+test("C70-Z-F1: a feature close in merged-eligible state offers ONE signature: a merged request that is a product acceptance first, with the purpose line and the test list", () => {
+  const f = mergedFixture();
+  try {
+    const head = headOf(f); const tree = f.git("rev-parse", "HEAD^{tree}").trim();
+    const asked = oneShotClose(mergedInput(f), mergedDeps(f));
+    assert.deepEqual({ status: asked.status, stage: asked.stage, code: asked.stop.code }, { status: "stopped", stage: "acceptance", code: "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED" }, JSON.stringify(asked).slice(0, 400));
+    const requestPath = mergedRequestPathOf(asked.stop); assert.ok(requestPath, `a merged request path is printed: ${asked.stop.repair}`);
+    const request = JSON.parse(readFileSync(join(f.root, requestPath), "utf8"));
+    assert.equal(request.schema, "pipeline.feature-acceptance-push-request.v1"); assert.equal(requestPath, `scratch/acceptance-push-request-${request.intentSha256.slice(0, 16)}.json`);
+    assert.deepEqual(request.candidate, { commit: head, tree });
+    assert.deepEqual({ remote: request.subject.remote, destination: request.subject.destination, source: request.subject.sourceCommit }, { remote: "origin", destination: "refs/heads/main", source: head });
+    assert.deepEqual(request.subject.threatModel, { path: "project/push-threat-model.md", sha256: fileHash(f, "project/push-threat-model.md") });
+    assert.deepEqual(request.subject.followUp, { rule: "close-own-paths.v1", featureId: "feature-abc", maxCommits: 3 });
+    assert.equal(request.action.expiresAt, MG_EXPIRES, "12 hours from the signature");
+    const acceptance = request.subject.acceptance;
+    assert.deepEqual(acceptance.start, { path: "README.md", sha256: fileHash(f, "README.md") }); assert.equal(acceptance.startedNote, MG_NOTE);
+    assert.deepEqual(acceptance.criteria.ids, ["AC-1", "AC-2"]); assert.equal(acceptance.criteria.specSha256, fileHash(f, "specs/feature-abc/spec.md"));
+    assert.ok(acceptance.openChecks.includes("a manual check of the sign-in screen") && acceptance.openChecks.includes(STANDING_CHECK));
+    assert.equal(request.approvalIntent.value.planSha256, fileHash(f, "specs/feature-abc/prd.md"), "the plan and spec digests are the closed-feature projection at the candidate"); assert.equal(request.approvalIntent.value.specSha256, fileHash(f, "specs/feature-abc/spec.md"));
+    assert.notEqual(describeMergedAcceptanceRequest(request, request.intentSha256), null, "the signing script can describe exactly this request");
+    assert.equal(asked.signaturePurpose.kind, "feature-acceptance-push"); assert.equal(asked.signaturePurpose.approves, MG_PURPOSE_EN); assert.doesNotMatch(asked.signaturePurpose.text, /approves no push/u);
+    assert.ok(Array.isArray(asked.testList) && asked.testList.length > 0, "the test list the agent must show is part of the result");
+    const shown = asked.testList.join("\n");
+    for (const token of ["README.md", "AC-1", "AC-2", "a manual check of the sign-in screen", STANDING_CHECK, MG_NOTE]) assert.ok(shown.includes(token), `the test list shows: ${token}`);
+    assert.ok(asked.stop.reason.indexOf("accept") >= 0 && asked.stop.reason.indexOf("accept") < asked.stop.reason.indexOf("push"), `acceptance comes first: ${asked.stop.reason}`);
+    assert.match(asked.stop.repair, /test list/u, "the repair tells the agent to show the test list before the wait");
+    assert.equal(asked.awaitSignature?.proofPath, requestPath.replace("request", "proof")); assert.equal(asked.acceptanceRequest, requestPath);
+    assert.equal(asked.poCommand, poSignBlockOf(f, requestPath, "PO tests, accepts and signs"), "the one signing step, as the shared copy-safe block");
+    nothingRecorded(f);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C70-Z-F2: every missing precondition keeps today's two signatures: a local-only calibration, no settled push target and an uncommitted threat model each offer the plain feature-acceptance request", () => {
+  for (const [what, options] of [["local-only calibration", { repositoryMode: "local-only" }], ["no upstream", { upstream: false }], ["threat model not committed", { threatModel: false }]]) {
+    const f = mergedFixture(options);
+    try {
+      const asked = oneShotClose(mergedInput(f), mergedDeps(f));
+      assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", `${what}: ${JSON.stringify(asked).slice(0, 300)}`);
+      const requestPath = requestPathOf(asked.stop); assert.ok(requestPath, `${what}: the plain acceptance request path`);
+      assert.equal(JSON.parse(readFileSync(join(f.root, requestPath), "utf8")).schema, "pipeline.feature-acceptance-request.v1", what);
+      assert.equal(asked.signaturePurpose.kind, "feature-acceptance", what); assert.equal(asked.testList, undefined, what); assert.equal(mergedRequestPathOf(asked.stop), undefined, what);
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  }
+  const chat = oneShotFixture({ acceptance: false });
+  try { assert.equal(oneShotClose(chat.input, { runCommand: chat.runner }).stop.code, "ONESHOT-ACCEPTANCE-REQUIRED", "chat mode never offers the merged signature"); } finally { rmSync(chat.root, { recursive: true, force: true }); }
+});
+
+function signMerged(f, requestPath, options = {}) { return signAcceptance(f, requestPath, options); }
+test("C70-Z-F3: the merged proof is the acceptance: the close records it with the merged intent digest, keeps request and proof in evidence, and a rerun hours later keeps the signed expiry", () => {
+  const f = mergedFixture();
+  try {
+    const head = headOf(f);
+    const asked = oneShotClose(mergedInput(f), mergedDeps(f)); const requestPath = mergedRequestPathOf(asked.stop);
+    const signed = signMerged(f, requestPath);
+    const passed = oneShotClose({ ...mergedInput(f), acceptanceProof: signed.proofPath }, mergedDeps(f, { nowFn: () => "2026-11-29T21:30:00.000Z" }));
+    assert.equal(passed.status, "commit-required", `the acceptance verifies after the push window: ${JSON.stringify(passed).slice(0, 500)}`);
+    const record = readAcceptanceRecord(f.root, "feature-abc"); const intent16 = signed.request.intentSha256.slice(0, 16);
+    assert.deepEqual({ candidate: record.candidate, basis: record.basis, key: record.signature.keyReference, intent: record.signature.intent, answer: record.answer }, { candidate: head, basis: "signature", key: "po-key", intent: intent16, answer: `accepted by signature (intent ${intent16})` });
+    assert.ok(record.openChecks.includes("a manual check of the sign-in screen") && record.openChecks.includes(STANDING_CHECK), JSON.stringify(record.openChecks));
+    assert.deepEqual(JSON.parse(readFileSync(join(f.root, SIG_REQUEST_EVIDENCE), "utf8")), signed.request, "the tracked copy of the merged request");
+    assert.deepEqual(JSON.parse(readFileSync(join(f.root, SIG_PROOF_EVIDENCE), "utf8")), signed.proof);
+    for (const path of [ACCEPTANCE_FILE, SIG_REQUEST_EVIDENCE, SIG_PROOF_EVIDENCE]) assert.ok(passed.commit.paths.includes(path), `${path} travels in the one close commit`);
+    const stored = () => ({ record: fileHash(f, ACCEPTANCE_FILE), request: fileHash(f, SIG_REQUEST_EVIDENCE), proof: fileHash(f, SIG_PROOF_EVIDENCE) }); const before = stored();
+    rewindClose(f, { onlyOwn: true });
+    const again = oneShotClose(mergedInput(f), mergedDeps(f, { nowFn: () => "2026-11-30T09:00:00.000Z" }));
+    assert.equal(again.status, "commit-required", JSON.stringify(again).slice(0, 400)); assert.deepEqual(stored(), before, "a rerun without the proof finds the merged acceptance again, byte for byte");
+    assert.deepEqual(forbidden(f.calls), []);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C70-Z-F4: a merged proof for another request (changed open checks or note) is ACCEPTANCE-PROOF-STALE with a fresh merged request; an untrusted key is refused with its own code; nothing is recorded", () => {
+  const f = mergedFixture();
+  try {
+    const asked = oneShotClose(mergedInput(f), mergedDeps(f)); const requestPath = mergedRequestPathOf(asked.stop); const signed = signMerged(f, requestPath);
+    const stale = oneShotClose({ ...mergedInput(f, { openChecks: ["another check"] }), acceptanceProof: signed.proofPath }, mergedDeps(f));
+    assert.equal(stale.stop.code, "ACCEPTANCE-PROOF-STALE", JSON.stringify(stale).slice(0, 300)); assert.ok(mergedRequestPathOf(stale.stop) !== undefined && mergedRequestPathOf(stale.stop) !== requestPath, "a fresh merged request is written");
+    nothingRecorded(f);
+    const other = generateKeyPairSync("ed25519"); const wrong = signMerged(f, requestPath, { key: other.privateKey, reference: "other-key", pem: other.publicKey.export({ type: "spki", format: "pem" }) });
+    const refused = oneShotClose({ ...mergedInput(f), acceptanceProof: wrong.proofPath }, mergedDeps(f));
+    assert.equal(refused.stop.code, "ACCEPTANCE-PROOF-KEY-UNTRUSTED", JSON.stringify(refused).slice(0, 300)); nothingRecorded(f);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C70-Z-F5: round trip: the record approve-push writes from the merged evidence is accepted by the push reader (signature and rebuilt subject verify; the follow-up rule is reached), forCommit A and deliveryTip H", () => {
+  const f = mergedFixture();
+  try {
+    const A = headOf(f); const treeA = f.git("rev-parse", "HEAD^{tree}").trim();
+    const asked = oneShotClose(mergedInput(f), mergedDeps(f)); const signed = signMerged(f, mergedRequestPathOf(asked.stop));
+    assert.equal(oneShotClose({ ...mergedInput(f), acceptanceProof: signed.proofPath }, mergedDeps(f)).status, "commit-required");
+    f.git("add", "--", "specs/feature-abc"); f.git("commit", "-q", "-m", "chore(close): close feature feature-abc");
+    const H = headOf(f);
+    const trustAnchors = [{ keyReference: "po-key", publicKeySha256: createHash("sha256").update(f.pem).digest("hex") }];
+    const threatModel = { path: "project/push-threat-model.md", sha256: fileHash(f, "project/push-threat-model.md") };
+    const common = { root: f.root, featureId: "feature-abc", headCommit: H, remote: "origin", destination: "refs/heads/main", threatModel, trustAnchors };
+    const merged = verifyMergedPushRequest({ ...common, now: "2026-11-29T10:00:00.000Z" });
+    assert.equal(merged.ok, true, JSON.stringify(merged)); assert.deepEqual({ forCommit: merged.forCommit, deliveryTip: merged.deliveryTip }, { forCommit: A, deliveryTip: H });
+    assert.deepEqual(merged.followUp, { rule: "close-own-paths.v1", featureId: "feature-abc", maxCommits: 3 }); assert.equal(merged.acceptance.featureId, "feature-abc");
+    assert.equal(merged.criticalProof.intentSha256, signed.request.intentSha256);
+    for (const [what, patch, code] of [["another remote", { remote: "elsewhere" }, "MERGED-PUSH-BINDING-MISMATCH"], ["another destination", { destination: "refs/heads/other" }, "MERGED-PUSH-BINDING-MISMATCH"], ["a changed threat model", { threatModel: { ...threatModel, sha256: "9".repeat(64) } }, "MERGED-PUSH-THREAT-MODEL"], ["another feature", { featureId: "feature-xyz" }, "MERGED-PUSH-REQUEST-UNREADABLE"], ["no trust anchor", { trustAnchors: [] }, "ACCEPTANCE-NO-TRUST-ANCHOR"]]) {
+      const refused = verifyMergedPushRequest({ ...common, ...patch, now: "2026-11-29T10:00:00.000Z" }); assert.deepEqual([refused.ok, refused.code], [false, code], what);
+    }
+    assert.deepEqual(verifyMergedPushRequest({ ...common, now: "2026-11-29T21:00:00.000Z" }), { ok: false, code: "MERGED-PUSH-EXPIRED" }, "past the signed expiry no push is approved");
+    const approval = { approvedBy: "PO", approvedAt: "2026-11-29T10:00:00.000Z", forCommit: merged.forCommit, deliveryTip: merged.deliveryTip, criticalProof: merged.criticalProof, remote: "origin", destination: "refs/heads/main", threatModel, acceptance: merged.acceptance, followUp: merged.followUp };
+    const state = { schema: "pipeline.state.v0", closedFeatures: [{ id: "feature-abc", planPath: "specs/feature-abc/prd.md", forCommit: A, closedAt: "2026-11-29T09:30:00.000Z" }], pushApproval: { lastApproved: approval }, criticalProofConsumption: [{ proofSha256: merged.criticalProof.proofSha256, kind: "push", consumedAt: "2026-11-29T10:00:00.000Z" }] };
+    const read = authorizeRecordedPush({ projectDir: f.root, state, candidate: { commit: H, tree: f.git("rev-parse", "HEAD^{tree}").trim() }, remote: "origin", destination: "refs/heads/main", now: "2026-11-29T10:05:00.000Z", remoteTip: null });
+    assert.notEqual(read.code, "PUSH-PROOF-SUBJECT-MISMATCH", JSON.stringify(read)); assert.notEqual(read.code, "PUSH-PROOF-INTENT-MISMATCH", JSON.stringify(read)); assert.notEqual(read.code, "PUSH-PROOF-SIGNATURE-MISMATCH", JSON.stringify(read));
+    assert.equal(read.followUp?.code, "ACCEPTED-FOLLOWUP-FINAL-VERIFICATION", `the signature and the rebuilt subject verified, the closed rule admitted every path, only the green final verification is missing: ${JSON.stringify(read)}`);
+    assert.equal(treeA.length > 0, true);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});

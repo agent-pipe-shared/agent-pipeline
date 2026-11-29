@@ -169,6 +169,55 @@ function approvePushAttempt(root, deps, pushTarget = { remote: "origin", destina
   assert.deepEqual(state.pushApproval.lastApproved.threatModel, expectedThreatModel);
 }
 
+// C70 Z (T1 S3; ADR-0056 addendum 2026-11-28, AC-264 closest, Spec unchanged): `approve-push --merged-feature <id>` consumes the ONE merged acceptance-and-push proof the close committed to the feature's evidence and records
+// forCommit = the accepted candidate A, deliveryTip = HEAD (H), the signed acceptance and the follow-up rule: the record the push readers (authorizeRecordedPush) rebuild.
+{
+  const { createMergedAcceptanceRequest } = await import("../lib/close-acceptance-record.mjs");
+  const { authorizeRecordedPush } = await import("../lib/critical-action-authorization.mjs");
+  const root = mktempProjectDir();
+  const gitAt = (...args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
+  gitAt("config", "user.email", "po@example.invalid"); gitAt("config", "user.name", "PO");
+  const keys = generateKeyPairSync("ed25519");
+  const publicKey = keys.publicKey.export({ format: "pem", type: "spki" }).toString();
+  const authority = { keyReference: "test-key", publicKeySha256: createHash("sha256").update(publicKey).digest("hex") };
+  mkdirSync(join(root, "project"), { recursive: true }); mkdirSync(join(root, "specs/nova-merged/evidence"), { recursive: true });
+  writeFileSync(join(root, "project", "critical-human-proof.json"), JSON.stringify({ schema: "pipeline.critical-human-proof-policy.v3", requiredKinds: ["push"], waivedKinds: [], trustAnchors: [authority] }));
+  writeFileSync(join(root, "specs/nova-merged/prd.md"), "# PRD\n"); writeFileSync(join(root, "specs/nova-merged/spec.md"), "# Spec\n");
+  const setup = { dir: root, now: () => now };
+  assert.equal(run(["materialize-push-threat-model"], setup), 0);
+  gitAt("add", "-A"); gitAt("commit", "-q", "-m", "accepted candidate");
+  const A = gitAt("rev-parse", "HEAD").stdout.trim(); const treeA = gitAt("rev-parse", "HEAD^{tree}").stdout.trim();
+  const sha = (path) => createHash("sha256").update(readFileSync(join(root, path))).digest("hex");
+  const threatModel = { path: "project/push-threat-model.md", sha256: sha("project/push-threat-model.md") };
+  const request = createMergedAcceptanceRequest({ featureId: "nova-merged", candidate: { commit: A, tree: treeA }, planSha256: sha("specs/nova-merged/prd.md"), specSha256: sha("specs/nova-merged/spec.md"), remote: "origin", destination: "refs/heads/main", threatModel, expiresAt: "2026-08-08T20:00:00.000Z", language: "en",
+    acceptance: { openChecks: ["a manual check of the sign-in screen", "any manual or real-device check of the product, which this close does not run"], startedNote: null, verified: "the close ran the candidate Verify before asking and it passed",
+      criteria: { specSha256: sha("specs/nova-merged/spec.md"), ids: ["AC-1"], rows: [{ id: "AC-1", text: "WHEN a user signs in, the system SHALL show the dashboard." }] }, start: { path: "README.md", sha256: "8".repeat(64) } } });
+  const proof = { schema: "pipeline.po-approval-proof.v1", intentSha256: request.approvalIntent.sha256, keyReference: "test-key", publicKey, signatureBase64: sign(null, Buffer.from(request.approvalIntent.sha256), keys.privateKey).toString("base64") };
+  writeFileSync(join(root, "specs/nova-merged/evidence/acceptance-signature-request.json"), JSON.stringify(request)); writeFileSync(join(root, "specs/nova-merged/evidence/acceptance-signature-proof.json"), JSON.stringify(proof));
+  gitAt("add", "-A"); gitAt("commit", "-q", "-m", "chore(close): close feature nova-merged");
+  const H = gitAt("rev-parse", "HEAD").stdout.trim(); const treeH = gitAt("rev-parse", "HEAD^{tree}").stdout.trim();
+  writeFileSync(join(root, "project", "pipeline-state.json"), JSON.stringify({ schema: "pipeline.state.v0", closedFeatures: [{ id: "nova-merged", planPath: "specs/nova-merged/prd.md", forCommit: A, closedAt: "2026-08-08T17:00:00.000Z" }] }, null, 2));
+  const deps = { dir: root, now: () => now, gitHead: () => ({ ok: true, commit: H }), gitCandidate: () => ({ ok: true, commit: H, tree: treeH }) };
+  const merged = ["approve-push", "--by", "PO", "--remote", "origin", "--destination", "refs/heads/main", "--merged-feature", "nova-merged"];
+
+  const elsewhere = capturedStderr(() => run(["approve-push", "--by", "PO", "--remote", "origin", "--destination", "refs/heads/other", "--merged-feature", "nova-merged"], deps));
+  assert.equal(elsewhere.result, 2); assert.ok(elsewhere.lines.some((line) => line.includes("MERGED-PUSH-BINDING-MISMATCH")), elsewhere.lines.join(" "));
+  const unknown = capturedStderr(() => run(["approve-push", "--by", "PO", "--remote", "origin", "--destination", "refs/heads/main", "--merged-feature", "other-feature"], deps));
+  assert.equal(unknown.result, 2); assert.ok(unknown.lines.some((line) => line.includes("MERGED-PUSH-REQUEST-UNREADABLE")), unknown.lines.join(" "));
+  assert.equal(await approvalReadThroughStore(root).then((state) => state.pushApproval?.lastApproved ?? null), null, "a refused merged approval records nothing");
+
+  assert.equal(run(merged, deps), 0, "the merged proof is consumed once and approves the push");
+  const stored = (await approvalReadThroughStore(root)).pushApproval.lastApproved;
+  assert.deepEqual({ forCommit: stored.forCommit, deliveryTip: stored.deliveryTip, remote: stored.remote, destination: stored.destination, followUp: stored.followUp, threatModel: stored.threatModel }, { forCommit: A, deliveryTip: H, remote: "origin", destination: "refs/heads/main", followUp: { rule: "close-own-paths.v1", featureId: "nova-merged", maxCommits: 3 }, threatModel });
+  assert.equal(stored.acceptance.featureId, "nova-merged"); assert.equal(stored.criticalProof.intentSha256, request.approvalIntent.sha256);
+  const read = authorizeRecordedPush({ projectDir: root, state: { ...(await approvalReadThroughStore(root)) }, candidate: { commit: H, tree: treeH }, remote: "origin", destination: "refs/heads/main", now: "2026-08-08T18:45:00.000Z", remoteTip: null });
+  assert.notEqual(read.code, "PUSH-PROOF-SUBJECT-MISMATCH", JSON.stringify(read)); assert.notEqual(read.code, "PUSH-PROOF-INTENT-MISMATCH", JSON.stringify(read)); assert.notEqual(read.code, "PUSH-PROOF-NOT-CONSUMED", JSON.stringify(read));
+  assert.equal(read.authorized === true || read.followUp?.code === "ACCEPTED-FOLLOWUP-FINAL-VERIFICATION", true, `the push reader accepts what approve-push wrote: ${JSON.stringify(read)}`);
+  assert.equal(run(merged, deps), 0, "the same proof for the identical request is already recorded, nothing changes");
+  const expired = capturedStderr(() => run(merged, { ...deps, now: () => "2026-08-08T21:00:00.000Z" }));
+  assert.equal(expired.result, 2); assert.ok(expired.lines.some((line) => line.includes("MERGED-PUSH-EXPIRED")), `past the signed expiry the merged proof approves nothing: ${expired.lines.join(" ")}`);
+}
+
 // PUSHORDER-1. `gates.push_approval: chat` (ADR-0056) is the route for a human
 // without key management, and until 2026-08-09 no consumer project could take it:
 // `verifyCriticalHumanProof` consulted the policy file's `requiredKinds` BEFORE the
