@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { GIT_NULL_DEVICE } from "./git-null-device.mjs";
 import { authorizeAcceptedCandidateFollowUp } from "./accepted-candidate-follow-up.mjs";
 import { canonicalJson } from "./critic-packet-preflight-read.mjs";
+import { applyAcceptanceSection, renderAcceptanceSection } from "./close-acceptance-record.mjs";
 
 const sha = (text) => createHash("sha256").update(Buffer.from(text)).digest("hex");
 
@@ -43,7 +44,7 @@ function commit(root, { put = {}, del = [], message = "chore: step" }) {
 }
 
 /** B0, then the accepted candidate A (the repository state at the acceptance stop). */
-function withRepo(body, handover = "docs/state.md") {
+function withRepo(body, handover = "docs/state.md", extra = {}) {
   const root = mkdtempSync(join(tmpdir(), "acfu-"));
   try {
     git(root, ["init", "-q", "-b", "main"]);
@@ -52,7 +53,7 @@ function withRepo(body, handover = "docs/state.md") {
       "project/pipeline.json": `${JSON.stringify({ handover })}\n`, "project/pipeline-state.json": "{}\n", "project/push-threat-model.md": "# Threat model\n",
       "docs/state.md": "state\n", "docs/other.md": "other\n", "src/app.mjs": "export const a = 1;\n", ".gitleaksignore": IGNORE(`specs/${F}/evidence/seed.json`),
       [`specs/${F}/spec.md`]: "spec\n", [`specs/${F}/prd.md`]: "prd\n", [`specs/${F}/plan.md`]: "plan\n", [`specs/${F}/lifecycle.json`]: JSON.stringify({ feature: { id: F } }),
-      [`specs/${F}/result.md`]: "result\n", [`specs/${F}/evidence/seed.json`]: "{}\n", "specs/feat-two/evidence/other.json": "{}\n" } });
+      [`specs/${F}/result.md`]: "result\n", [`specs/${F}/evidence/seed.json`]: "{}\n", "specs/feat-two/evidence/other.json": "{}\n", ...extra } });
     return body({ root, A, B0, tree: git(root, ["rev-parse", `${A}^{tree}`]) });
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
@@ -72,12 +73,12 @@ const proofsSpec = ({ A }) => ({ message: "chore(evidence): audit proofs", put: 
 const withPut = (spec, put) => ({ ...spec, put: { ...spec.put, ...put } });
 
 /** Runs `build(ctx)` (returns the head oid, or { head, args }) and asks the predicate. */
-function ask(build, handover) {
+function ask(build, handover, extra) {
   return withRepo((ctx) => {
     const built = build({ ...ctx, commit: (spec) => commit(ctx.root, spec) });
     const { head, args = {} } = typeof built === "string" ? { head: built } : built;
     return authorizeAcceptedCandidateFollowUp({ root: ctx.root, featureId: F, acceptedCommit: ctx.A, deliveryTip: head, remoteTip: null, ...args });
-  }, handover);
+  }, handover, extra);
 }
 const refuses = (code, result, offending) => {
   assert.equal(result.ok, false, JSON.stringify(result));
@@ -148,8 +149,6 @@ const refusals = [
   ["a .gitleaksignore entry for a source path", "GITLEAKS-IGNORE-NOT-EVIDENCE", one({ ".gitleaksignore": IGNORE(`specs/${F}/evidence/seed.json`) + IGNORE("src/app.mjs") }), [".gitleaksignore"]],
   ["a .gitleaksignore entry that rewrites an earlier one", "GITLEAKS-IGNORE-NOT-EVIDENCE", one({ ".gitleaksignore": IGNORE(`specs/${F}/evidence/other.json`) }), [".gitleaksignore"]],
   ["a Critic export no consumed receipt vouches for", "CRITIC-EXPORT-UNBOUND", (c) => c.commit({ put: Object.fromEntries(["index.json", "receipt.json", "report.md"].map((name) => [`specs/${F}/evidence/critic/${"d".repeat(32)}/${name}`, "x\n"])) })],
-  ["an acceptance record (no read-only reader exists yet)", "ACCEPTANCE-RECORD-NOT-ADMITTED", one({ [`specs/${F}/acceptance.md`]: "record\n" }), [`specs/${F}/acceptance.md`]],
-  ["an acceptance record kept in the evidence folder", "ACCEPTANCE-RECORD-NOT-ADMITTED", one(ev("human-acceptance.md", "record\n")), [`specs/${F}/evidence/human-acceptance.md`]],
   ["a state file the accepted commit does not have", "PATH-NOT-CLOSE-OWN", one({ ".claude/pipeline-state.json": "{}\n" }), [".claude/pipeline-state.json"]],
   ["a calibration change", "PATH-NOT-CLOSE-OWN", one({ ".claude/pipeline.json": "{}\n" }), [".claude/pipeline.json"]],
   ["an injected git that fails", "UNREADABLE", (c) => ({ head: c.commit(closeSpec(c)), args: { git: () => ({ status: 128, stdout: Buffer.alloc(0) }) } })],
@@ -181,4 +180,57 @@ test("a Critic export is admitted only through its consumed receipt, added, and 
   refuses("CRITIC-EXPORT-UNBOUND", ask((c) => { const e = criticExport(c); return { head: c.commit({ put: { ...e.put, [`specs/${F}/evidence/critic-lineage-${"f".repeat(64)}.json`]: "{}\n" } }), args: e.args }; }));
   refuses("CRITIC-EXPORT-UNBOUND", ask((c) => { const e = criticExport(c); return { head: c.commit({ put: { ...e.put, [`specs/${F}/evidence/critic/${"e".repeat(32)}/report.md`]: "# forged\n" } }), args: e.args }; }));
   refuses("CRITIC-EXPORT-UNBOUND", ask((c) => { const e = criticExport(c); delete e.put[`specs/${F}/evidence/critic/${"e".repeat(32)}/index.json`]; return { head: c.commit({ put: e.put }), args: e.args }; }));
+});
+
+// C70 U (T1 S2a): the acceptance record is admitted only when the record the close wrote parses, names A (commit and tree) and the signed intent, and is byte-identical at H.
+const INTENT = "9".repeat(64);
+const OPEN_CHECK = "any manual or real-device check of the product, which this close does not run";
+const SEEDED = "# Acceptance\n\nPlan-time notes.\n";
+const EVIDENCE_RECORD = `specs/${F}/evidence/human-acceptance.md`;
+const FEATURE_RECORD = `specs/${F}/acceptance.md`;
+/** The bytes the close writes (renderAcceptanceSection + applyAcceptanceSection of close-acceptance-record.mjs); `before` is the file as the accepted commit holds it. */
+function acceptanceText(c, { candidate = c.A, basis = "signature", intent = INTENT, before, criticDisposition = null } = {}) {
+  const authority = basis === "signature" ? { keyReference: "po-key", intentSha256: intent, proofSha256: "8".repeat(64) } : undefined;
+  return applyAcceptanceSection(before, renderAcceptanceSection({ candidate, answer: "yes, I accept", openChecks: [OPEN_CHECK], basis, authority, criticDisposition }));
+}
+const DISPOSITION = { schema: "pipeline.close-critic-disposition.v1", packetId: "a".repeat(32), criticReceiptSha256: "b".repeat(64), route: "caller-authored", independence: "none", reason: "no-source-return", reviewPass: true, openFindings: 0 };
+const signedIntent = (c, over = {}) => ({ sha256: over.sha256 ?? INTENT, candidate: { commit: over.commit ?? c.A, tree: over.tree ?? c.tree } });
+const recordAt = (path, text, intent = {}) => (c) => ({ head: c.commit({ put: { [path]: typeof text === "function" ? text(c) : text } }), args: { signedIntent: signedIntent(c, intent) } });
+const seeded = { [FEATURE_RECORD]: SEEDED };
+
+test("an acceptance record is admitted through the evidence file, the registered file, the registered path of the lifecycle, and with CRLF line endings", () => {
+  const two = ask((c) => { c.commit(withPut(closeSpec(c), { [EVIDENCE_RECORD]: acceptanceText(c) })); return { head: c.commit(proofsSpec(c)), args: { signedIntent: signedIntent(c), remoteTip: c.B0 } }; });
+  assert.equal(two.ok, true, JSON.stringify(two));
+  assert.ok(two.commits[0].paths.includes(EVIDENCE_RECORD));
+  const modified = ask(recordAt(FEATURE_RECORD, (c) => acceptanceText(c, { before: SEEDED })), undefined, seeded);
+  assert.equal(modified.ok, true, JSON.stringify(modified));
+  const crlf = "# Acceptance\r\n\r\nPlan-time notes.\r\n";
+  assert.equal(ask(recordAt(FEATURE_RECORD, (c) => acceptanceText(c, { before: crlf })), undefined, { [FEATURE_RECORD]: crlf }).ok, true);
+  const registered = `specs/${F}/notes/accept.md`;
+  const lifecycle = { [`specs/${F}/lifecycle.json`]: JSON.stringify({ feature: { id: F }, artifacts: [{ class: "acceptance", path: registered }] }) };
+  assert.equal(ask(recordAt(registered, (c) => acceptanceText(c)), undefined, lifecycle).ok, true);
+  // a record that names a reduced Critic disposition (the line the writer adds for it) is still what the close wrote
+  assert.equal(ask(recordAt(EVIDENCE_RECORD, (c) => acceptanceText(c, { criticDisposition: DISPOSITION }))).ok, true);
+});
+
+const recordRefusals = [
+  ["a record naming another candidate", "ACCEPTANCE-RECORD-OTHER-CANDIDATE", recordAt(EVIDENCE_RECORD, (c) => acceptanceText(c, { candidate: "b".repeat(40) })), [EVIDENCE_RECORD]],
+  ["a signed intent naming another commit", "ACCEPTANCE-RECORD-OTHER-CANDIDATE", recordAt(EVIDENCE_RECORD, (c) => acceptanceText(c), { commit: "b".repeat(40) })],
+  ["a signed intent naming another tree", "ACCEPTANCE-RECORD-OTHER-TREE", recordAt(EVIDENCE_RECORD, (c) => acceptanceText(c), { tree: "c".repeat(40) })],
+  ["a record when no signed intent is supplied", "ACCEPTANCE-RECORD-INTENT-MISSING", (c) => ({ head: c.commit({ put: { [EVIDENCE_RECORD]: acceptanceText(c) } }) }), [EVIDENCE_RECORD]],
+  ["a record that names no intent (a chat attribution record)", "ACCEPTANCE-RECORD-INTENT-MISSING", recordAt(EVIDENCE_RECORD, (c) => acceptanceText(c, { basis: "attribution" })), [EVIDENCE_RECORD]],
+  ["a record naming another intent", "ACCEPTANCE-RECORD-INTENT-MISMATCH", recordAt(EVIDENCE_RECORD, (c) => acceptanceText(c, { intent: "7".repeat(64) })), [EVIDENCE_RECORD]],
+  ["a record that does not parse (evidence file)", "ACCEPTANCE-RECORD-UNPARSEABLE", recordAt(EVIDENCE_RECORD, "record\n"), [EVIDENCE_RECORD]],
+  ["a record that does not parse (acceptance file)", "ACCEPTANCE-RECORD-UNPARSEABLE", recordAt(FEATURE_RECORD, "record\n"), [FEATURE_RECORD]],
+  ["a record that a later commit rewrites", "ACCEPTANCE-RECORD-CHANGED", (c) => { c.commit({ put: { [EVIDENCE_RECORD]: acceptanceText(c) } }); return { head: c.commit({ put: { [EVIDENCE_RECORD]: `${acceptanceText(c)}more\n` } }), args: { signedIntent: signedIntent(c) } }; }, [EVIDENCE_RECORD]],
+  ["a record with a line the close does not write inside its section", "ACCEPTANCE-RECORD-CHANGED", recordAt(EVIDENCE_RECORD, (c) => acceptanceText(c).replace("- Open checks:", "- Note: x\n- Open checks:")), [EVIDENCE_RECORD]],
+  ["a record file with text outside the section that the accepted commit did not hold", "ACCEPTANCE-RECORD-CHANGED", recordAt(FEATURE_RECORD, (c) => `${acceptanceText(c, { before: SEEDED })}trailing\n`), [FEATURE_RECORD]],
+  ["a new record file with text the close does not write around the section", "ACCEPTANCE-RECORD-CHANGED", recordAt(EVIDENCE_RECORD, (c) => `hidden\n${acceptanceText(c)}`), [EVIDENCE_RECORD]],
+  ["a malformed signed intent", "INPUT-INVALID", (c) => ({ head: c.commit({ put: { [EVIDENCE_RECORD]: acceptanceText(c) } }), args: { signedIntent: { sha256: "nope", candidate: {} } } })],
+];
+for (const [name, code, build, offending] of recordRefusals) test(`refuses ${name}`, () => refuses(code, ask(build, undefined, seeded), offending));
+
+test("the registered acceptance path of the lifecycle is admitted only inside the feature", () => {
+  const lifecycle = { [`specs/${F}/lifecycle.json`]: JSON.stringify({ feature: { id: F }, artifacts: [{ class: "acceptance", path: "src/app.mjs" }] }) };
+  refuses("PATH-NOT-CLOSE-OWN", ask(recordAt("src/app.mjs", (c) => acceptanceText(c, { before: "export const a = 1;\n" })), undefined, lifecycle), ["src/app.mjs"]);
 });

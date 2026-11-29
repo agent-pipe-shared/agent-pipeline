@@ -15,9 +15,10 @@ import { canonical, createPoApprovalIntent, verifyPoApprovalProof } from "./po-a
 import { criticDispositionLines, criticDispositionSentence, isCriticDisposition, orderedCriticDisposition } from "./close-critic-disposition.mjs";
 import { readHumanApprovalMode } from "./critical-human-proof-policy-read.mjs";
 import { readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
+import { ACCEPTANCE_BEGIN, ACCEPTANCE_END, CHAT_RECORD_TYPE, SIGNED_RECORD_TYPE, parseAcceptanceRecord } from "./close-acceptance-record-read.mjs";
 
-export const ACCEPTANCE_BEGIN = "<!-- close-acceptance:begin -->";
-export const ACCEPTANCE_END = "<!-- close-acceptance:end -->";
+// C70 U: the section markers and the parser live in the read-only module (a kernel path reads the record without importing this writer); re-exported unchanged, so no caller changes.
+export { ACCEPTANCE_BEGIN, ACCEPTANCE_END, parseAcceptanceRecord };
 export const CLOSED_BLOCK_BEGIN = "<!-- pipeline:closed-state:begin -->";
 export const CLOSED_BLOCK_END = "<!-- pipeline:closed-state:end -->";
 /** The standing open check: what a close can never observe about the product. Always part of the list the human is asked about. */
@@ -216,10 +217,8 @@ export function verifyFeatureAcceptanceProof({ featureId, candidate, criticCours
   return { verified: true, request, authority: { kind: "po-signature", keyReference: proof.keyReference, intentSha256: request.intentSha256, proofSha256: checked.proofSha256, candidateCommit: request.candidate.commit } };
 }
 
-// The signed basis of a record. A chat record has none and renders byte-identically to what the close always wrote. A signed record adds ONE top-level line before the open checks and
-// states what it is in its Record type line; Candidate, Answer and the open checks list keep their old shape, so an older parseAcceptanceRecord still reads it as an acceptance.
+// The signed basis of a record (its shape, the Record type lines and the parser live in close-acceptance-record-read.mjs).
 const KEY_REFERENCE = /^[^\s(),\u0000-\u001f\u007f]{1,80}$/u;
-const BASIS_LINE = /^- Basis: signature \(key ([^\s(),]{1,80}), intent ([0-9a-f]{16}), proof ([0-9a-f]{16})\)\s*$/u;
 // `basis` is the word parseAcceptanceRecord returns ("attribution" renders as a chat record, so a parsed chat record written back stays byte-identical); "signature" needs the `authority`
 // verifyFeatureAcceptanceProof returns (key reference, intent digest, proof digest).
 function basisLineOf(basis, authority) {
@@ -229,11 +228,6 @@ function basisLineOf(basis, authority) {
   }
   return `- Basis: signature (key ${authority.keyReference}, intent ${authority.intentSha256.slice(0, 16)}, proof ${authority.proofSha256.slice(0, 16)})`;
 }
-const CHAT_RECORD_TYPE = "- Record type: an attribution record of the human's answer in the chat, not a signature and not proof; the performed close counts as the human acceptance of this feature package.";
-const SIGNED_RECORD_TYPE = "- Record type: a signed acceptance by the PO's key; the proof and its request are kept in this feature's evidence folder; the performed close counts as the human acceptance of this feature package.";
-
-// C68 D1: the Critic disposition the acceptance names, one line of its closed shape (absent for a full native Critic, so such a record stays byte-identical to what the close always wrote).
-const DISPOSITION_LINE = /^- Critic disposition: (\{.*\})\s*$/u;
 export function renderAcceptanceSection({ candidate, answer, openChecks, basis, authority, criticDisposition = null }) {
   const basisLine = basisLineOf(basis, authority);
   if (criticDisposition !== null && !isCriticDisposition(criticDisposition)) throw new TypeError("the acceptance record names a Critic disposition only in its closed shape");
@@ -242,23 +236,6 @@ export function renderAcceptanceSection({ candidate, answer, openChecks, basis, 
     ...(criticDisposition === null ? [] : [`- Critic disposition: ${JSON.stringify(orderedCriticDisposition(criticDisposition))}`]), "- Open checks:", ...openChecks.map((check) => `  - ${check}`),
     basisLine === null ? CHAT_RECORD_TYPE : SIGNED_RECORD_TYPE,
     ACCEPTANCE_END].join("\n");
-}
-
-/** The record a text carries, or null. */
-export function parseAcceptanceRecord(text) {
-  const all = lines(text); const from = all.findIndex((line) => line.trim() === ACCEPTANCE_BEGIN); const to = all.findIndex((line, index) => index > from && line.trim() === ACCEPTANCE_END);
-  if (from < 0 || to < 0) return null;
-  const block = all.slice(from, to); const candidate = /^- Candidate: `([0-9a-f]{40}|[0-9a-f]{64})`\s*$/u; const answer = /^- Answer \(literal\): (".*")\s*$/u;
-  const found = block.map((line) => candidate.exec(line)).find((match) => match !== null); let literal = null;
-  for (const line of block) { const match = answer.exec(line); if (match !== null) { try { literal = JSON.parse(match[1]); } catch { literal = null; } } }
-  if (!found || typeof literal !== "string" || literal.trim() === "") return null;
-  const checksAt = block.findIndex((line) => line.trim() === "- Open checks:");
-  const openChecks = checksAt < 0 ? [] : block.slice(checksAt + 1).filter((line) => /^ {2}- /u.test(line)).map((line) => line.slice(4).trim());
-  // `signature` only for a well-formed Basis line inside the managed section; every other record (chat, or written by an older plugin) is an attribution record.
-  const signedAt = block.map((line) => BASIS_LINE.exec(line)).find((match) => match !== null);
-  let disposition = null;
-  for (const line of block) { const match = DISPOSITION_LINE.exec(line); if (match !== null) { try { const value = JSON.parse(match[1]); if (isCriticDisposition(value)) disposition = value; } catch { disposition = null; } } }
-  return { candidate: found[1], answer: literal, openChecks, basis: signedAt ? "signature" : "attribution", signature: signedAt ? { keyReference: signedAt[1], intent: signedAt[2], proof: signedAt[3] } : null, ...(disposition === null ? {} : { criticDisposition: disposition }) };
 }
 
 /**

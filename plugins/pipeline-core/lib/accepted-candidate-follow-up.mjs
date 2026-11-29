@@ -19,7 +19,7 @@
  *   - `specs/<F>/lifecycle.json`, `specs/<F>/result.md` and `specs/<F>/evidence/**` (the "feature-package-generated" and "feature-evidence" classes of
  *     administration-documentation-paths.mjs bound to exactly F; its vetoes stay in force);
  *   - Critic exports `specs/<F>/evidence/critic/<packet>/{index,receipt}.json|report.md`, ADDED only and only through the existing receipt check
- *     (criticExportDirectoriesBound of critic-course-admission-support.mjs, the check the close commit already uses), never next to a lineage file;
+ *     (criticExportDirectoriesBound of critic-export-receipt-read.mjs, the check the close commit already uses), never next to a lineage file;
  *   - `audit-bundles/<F>/<A>/**` whose manifest names bundle F and candidate A;
  *   - `backlog/items/*-open-minor-*.md`;
  *   - the `.gitleaksignore` evidence APPEND of critic-evidence-carry.mjs (isGitleaksIgnoreAppend over isEvidenceIgnorePath, bound to F);
@@ -31,22 +31,25 @@
  * NOT checked here (the enforcement slice owns them): the green final verification naming a commit in A..H and the secret scan of A..H, returned
  * as `pendingChecks`; and the signature, the signed intent and the remote/destination, which this predicate never sees.
  *
- * KNOWN GAP (briefed stop condition for one path class, reported not guessed): the acceptance record (`specs/<F>/acceptance.md`, the evidence file
- * `human-acceptance.md`, or the path the lifecycle at A registers as the acceptance artifact) is admitted only when it names A, but its only reader
- * (parseAcceptanceRecord) lives in close-acceptance-record.mjs, which also exports a writer and so may not be imported here. Until that parser is
- * split into a read-only module, every acceptance-record path is refused with ACCEPTED-FOLLOWUP-ACCEPTANCE-RECORD-NOT-ADMITTED.
+ * THE ACCEPTANCE RECORD (C70 U): `specs/<F>/acceptance.md`, the evidence file `human-acceptance.md` and the path the lifecycle at A registers as the acceptance artifact
+ * (inside `specs/<F>/` only) are read through the read-only close-acceptance-record-read.mjs. A record is admitted only when the file in its commit is byte-identical
+ * to the file at H and is what the close wrote (its managed section is line for line the writer's rendering, the text around it is the text of the file at A), parses,
+ * names A (and the signed intent names A and the tree of A) and names the signed intent (the `- Basis: signature (..., intent <16 hex>, ...)` line equals the first 16
+ * hex characters of the signed intent digest). Each condition has its own code (ACCEPTANCE-RECORD-UNPARSEABLE, -OTHER-CANDIDATE, -OTHER-TREE, -INTENT-MISSING,
+ * -INTENT-MISMATCH, -CHANGED). Not checked: that the record's answer, open checks and disposition equal the signed subject (the record is self-consistent only).
  *
- * Inputs beyond the briefed five (both optional): `pushedCommit` is H, the commit being pushed (default: `deliveryTip`, which makes the tip rule a
- * no-op; a push reader passes the real pushed commit); `readReceipt` is the receipt reader of the Critic-export check (default: the real one).
- * `git` is `(args) => { status, stdout }` and serves this module's own reads; the reused export check reads Git through `root` itself.
+ * Inputs beyond the briefed five (all optional): `pushedCommit` is H, the commit being pushed (default: `deliveryTip`, which makes the tip rule a
+ * no-op; a push reader passes the real pushed commit); `signedIntent` is `{ sha256, candidate: { commit, tree } }`, the digest and the candidate of the
+ * verified signature (default null: every acceptance record is then refused with ACCEPTANCE-RECORD-INTENT-MISSING); `readReceipt` is the receipt reader of
+ * the Critic-export check (default: the real one). `git` is `(args) => { status, stdout }` and serves this module's own reads; the reused export check
+ * (critic-export-receipt-read.mjs) reads Git through `root` itself.
  */
 import { spawnSync } from "node:child_process";
 import { GIT_NULL_DEVICE } from "./git-null-device.mjs";
 import { ADMINISTRATION_DOCUMENTATION_CLASSES, administrationDocumentationClassOf } from "./administration-documentation-paths.mjs";
 import { GITLEAKS_IGNORE_PATH, isEvidenceIgnorePath, isGitleaksIgnoreAppend } from "./critic-evidence-carry.mjs";
-// The support module and critic-course-admission.mjs import each other; loaded first, the support module hits an uninitialised binding, so the admission module goes first (as in every other importer).
-import "./critic-course-admission.mjs";
-import { CRITIC_EXPORT_FILES, FEATURE_ID, OID, criticExportDirectoriesBound } from "./critic-course-admission-support.mjs";
+import { CRITIC_EXPORT_FILES, FEATURE_ID, OID, criticExportDirectoriesBound } from "./critic-export-receipt-read.mjs";
+import { acceptanceTextOutsideSection, isCloseWrittenAcceptanceSection, parseAcceptanceRecord } from "./close-acceptance-record-read.mjs";
 import { readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
 import { AUTHORITY_ARTIFACTS, CALIBRATION_PATHS } from "./project-authority-read.mjs";
 
@@ -84,9 +87,16 @@ function closeOwnContext(git, featureId, accepted) {
   // and never inside a feature or bundle directory, which have their own rules; a handover outside that set (the root, `project/`, `specs/<F>/spec.md`) stays refused.
   const handover = resolved.endsWith(".md") && !resolved.startsWith("specs/") && !resolved.startsWith("audit-bundles/") && administrationDocumentationClassOf(resolved, { featureIds: [featureId] }) !== null ? resolved : null;
   const registered = json(`specs/${featureId}/lifecycle.json`)?.artifacts?.find?.((entry) => entry?.class === "acceptance")?.path;
-  const acceptancePaths = new Set([`specs/${featureId}/acceptance.md`, `specs/${featureId}/evidence/human-acceptance.md`, ...(typeof registered === "string" ? [registered] : [])]);
+  // The registered path counts only inside the feature (the rule of `acceptanceTarget` in the writer): a lifecycle that registers a source file as "the acceptance record" admits nothing.
+  const insideFeature = typeof registered === "string" && registered.startsWith(`specs/${featureId}/`) && !registered.split("/").includes("..") && !registered.includes("\\");
+  const acceptancePaths = new Set([`specs/${featureId}/acceptance.md`, `specs/${featureId}/evidence/human-acceptance.md`, ...(insideFeature ? [registered] : [])]);
   return { statePaths, handover, acceptancePaths };
 }
+
+const SHA256_HEX = /^[a-f0-9]{64}$/u;
+/** The signed intent the caller read from the verified signature: its digest and the candidate (commit and tree) it binds; null when the caller has none. */
+const wellFormedIntent = (value) => value === null || (typeof value === "object" && SHA256_HEX.test(value.sha256 ?? "") && typeof value.candidate === "object" && value.candidate !== null
+  && OID.test(value.candidate.commit ?? "") && OID.test(value.candidate.tree ?? ""));
 
 /** The changed entries of one commit against its parent, or null when unreadable. */
 function changesOf(git, parent, commit) {
@@ -103,10 +113,10 @@ function changesOf(git, parent, commit) {
   return entries;
 }
 
-export function authorizeAcceptedCandidateFollowUp({ root, featureId, acceptedCommit, deliveryTip, remoteTip = null, pushedCommit = deliveryTip, git = null, readReceipt = readConsumedCandidateReceipt } = {}) {
+export function authorizeAcceptedCandidateFollowUp({ root, featureId, acceptedCommit, deliveryTip, remoteTip = null, pushedCommit = deliveryTip, signedIntent = null, git = null, readReceipt = readConsumedCandidateReceipt } = {}) {
   try {
     if (typeof root !== "string" || root === "" || !FEATURE_ID.test(featureId ?? "") || ![acceptedCommit, deliveryTip, pushedCommit].every((oid) => OID.test(oid ?? ""))
-      || !(remoteTip === null || OID.test(remoteTip ?? ""))) return refusal("INPUT-INVALID", "the follow-up needs a root, a feature id, the accepted commit, the delivery tip and a remote tip that is absent or a commit id");
+      || !(remoteTip === null || OID.test(remoteTip ?? "")) || !wellFormedIntent(signedIntent)) return refusal("INPUT-INVALID", "the follow-up needs a root, a feature id, the accepted commit, the delivery tip, a remote tip that is absent or a commit id and a signed intent that is absent or well formed");
     const run = git ?? defaultGit(root);
     const text = (result) => Buffer.from(result.stdout).toString("utf8");
     if (pushedCommit !== deliveryTip) return refusal("TIP-MISMATCH", "the pushed commit is not the recorded delivery tip");
@@ -130,6 +140,26 @@ export function authorizeAcceptedCandidateFollowUp({ root, featureId, acceptedCo
     const manifestHolds = (() => {
       try { const manifest = JSON.parse(text(run(["cat-file", "blob", `${deliveryTip}:audit-bundles/${featureId}/${acceptedCommit}/manifest.json`]))); return manifest?.bundleId === featureId && manifest?.candidate?.commit === acceptedCommit; } catch { return false; }
     })();
+    // The acceptance record (C70 U): admitted only when it is the record the close wrote and it binds A and the signed intent; null admits it, a refusal ends the decision.
+    const recordRefusal = (path, commit) => {
+      const blobAt = (rev) => { const read = run(["cat-file", "blob", `${rev}:${path}`]); return read.status === 0 ? Buffer.from(read.stdout) : null; };
+      const here = blobAt(commit); const tip = blobAt(deliveryTip);
+      if (here === null || tip === null) return refusal("UNREADABLE", "the acceptance record cannot be read", [path]);
+      if (!here.equals(tip)) return refusal("ACCEPTANCE-RECORD-CHANGED", "the acceptance record is not byte-identical at the delivery tip (a later commit changes it)", [path]);
+      const body = here.toString("utf8"); const record = parseAcceptanceRecord(body);
+      if (record === null) return refusal("ACCEPTANCE-RECORD-UNPARSEABLE", "the acceptance record does not parse as the record the close writes", [path]);
+      if (record.candidate !== acceptedCommit || (signedIntent !== null && signedIntent.candidate.commit !== acceptedCommit)) return refusal("ACCEPTANCE-RECORD-OTHER-CANDIDATE", "the acceptance record (or the signed intent) does not name the accepted commit", [path]);
+      const tree = run(["rev-parse", `${acceptedCommit}^{tree}`]);
+      if (tree.status !== 0) return refusal("UNREADABLE", "the tree of the accepted commit cannot be read", [path]);
+      if (signedIntent !== null && signedIntent.candidate.tree !== text(tree).trim()) return refusal("ACCEPTANCE-RECORD-OTHER-TREE", "the signed intent does not name the tree of the accepted commit", [path]);
+      if (signedIntent === null || record.basis !== "signature") return refusal("ACCEPTANCE-RECORD-INTENT-MISSING", "the acceptance record names no signed intent (no signed intent was supplied, or the record is not a signed one)", [path]);
+      if (record.signature.intent !== signedIntent.sha256.slice(0, 16)) return refusal("ACCEPTANCE-RECORD-INTENT-MISMATCH", "the acceptance record names another intent than the signed one", [path]);
+      // What the close wrote: the managed section is the section the writer renders for this record, and the rest of the file is what the accepted commit held (a new file holds only the writer's heading).
+      const before = blobAt(acceptedCommit);
+      const untouched = acceptanceTextOutsideSection(before === null ? "# Human acceptance" : before.toString("utf8"));
+      if (!isCloseWrittenAcceptanceSection(body) || acceptanceTextOutsideSection(body) !== untouched) return refusal("ACCEPTANCE-RECORD-CHANGED", "the acceptance record is not what the close wrote", [path]);
+      return null;
+    };
     const commits = [];
     for (const commit of chain) {
       const parent = parentOf.get(commit);
@@ -149,7 +179,8 @@ export function authorizeAcceptedCandidateFollowUp({ root, featureId, acceptedCo
           const after = Buffer.from(run(["cat-file", "blob", `${commit}:${path}`]).stdout);
           if (!isGitleaksIgnoreAppend(before, after, (candidate) => isEvidenceIgnorePath(candidate, [featureId]))) return refusal("GITLEAKS-IGNORE-NOT-EVIDENCE", "the .gitleaksignore change is not an append of entries for this feature's evidence", [path]);
         } else if (own.acceptancePaths.has(path)) {
-          return refusal("ACCEPTANCE-RECORD-NOT-ADMITTED", "no read-only reader of the acceptance record exists yet, so no acceptance-record path is admitted", [path]);
+          const refused = recordRefusal(path, commit);
+          if (refused !== null) return refused;
         } else if (own.statePaths.has(path) || path === own.handover || OPEN_MINOR_ITEM.test(path)) {
           // admitted by name
         } else if (exportMatch !== null) {

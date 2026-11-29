@@ -390,6 +390,15 @@ below assumes it holds and is written to catch a change that would break it.
   `lib/guard-devplan-policy.mjs` edge, so a maintenance window cannot rewrite
   what the stage-0 commit footprint, the onboarding scaffold set, the
   close-critic disposition or the boundary ratchet decide.
+- Candidate 70 (C70 N and U, T1 slice S2a; ADR-0056 addendum 2026-11-28) adds the
+  read-only predicate of the accepted-candidate follow-up rule,
+  `lib/accepted-candidate-follow-up.mjs`, and the two read-only modules it
+  imports: `lib/close-acceptance-record-read.mjs` (the acceptance-record parser
+  and its section rules, split out of the writer `lib/close-acceptance-record.mjs`)
+  and `lib/critic-export-receipt-read.mjs` (the Critic export receipt check, split
+  out of `lib/critic-course-admission-support.mjs`). None of the three imports a
+  module that writes, so a maintenance window cannot rewrite what decides which
+  commits may follow an accepted candidate in one signed push.
 - The 2026-09-18 Nova B candidate promotion and evidence closure adds
   `scripts/capture-evidence.mjs` and `lib/release-promotion-envelope.mjs`.
   `guard-lifecycle-ready.mjs` imports `capture-evidence.mjs` and

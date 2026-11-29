@@ -610,4 +610,9 @@ export const KERNEL_PATHS_B = Object.freeze([
   "plugins/pipeline-core/scripts/architecture-boundary-check.mjs", // pipeline-state-c34-13.mjs
   "plugins/pipeline-core/lib/architecture-contract-bypass-ratchet.mjs", // architecture-boundary-check.mjs
   "plugins/pipeline-core/lib/design-size-budget.mjs", // pipeline-state-c34-13.mjs (C68 D18)
+  // Candidate 70 (C70 N + U, T1 S2a): the read-only predicate of the accepted-candidate follow-up rule (ADR-0056 addendum 2026-11-28) that the push reader will call, and the two
+  // read-only modules it imports: the acceptance-record reader (split out of close-acceptance-record.mjs) and the Critic export receipt check (split out of critic-course-admission-support.mjs).
+  "plugins/pipeline-core/lib/accepted-candidate-follow-up.mjs",
+  "plugins/pipeline-core/lib/close-acceptance-record-read.mjs",
+  "plugins/pipeline-core/lib/critic-export-receipt-read.mjs",
 ]);
