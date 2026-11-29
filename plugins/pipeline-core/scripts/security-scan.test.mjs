@@ -2366,6 +2366,29 @@ security:
   assertEqual("C68 D6: --record-triage without a decision and a reason is a usage error (exit 1)", half.status, 1);
 }
 
+// ---- C71 H (W3/W4, ADR-0093 addendum 2026-11-29; AC-264 binding): every finding at medium or above needs a receipt; the writer reaches them and never a gitleaks finding -------
+{
+  const rootDir = makeRootDir("triage-every-medium-root");
+  const semgrep = (rule, path, line) => ({ tool: "semgrep", severity: "medium", rule, path, line, msg: "m" });
+  const findings = [semgrep("pipeline-default-dom-injection-sink", "src/view.js", 12), semgrep("pipeline-default-sql-string-build", "src/db.js", 7), semgrep("pipeline-default-weak-hash", "src/hash.js", 3),
+    semgrep("pipeline-default-open-redirect", "src/redirect.js", 21), semgrep("pipeline-default-insecure-random", "src/token.js", 9)];
+  const trivy = { tool: "trivy", severity: "medium", rule: "DS-0026", path: "Dockerfile", line: 1, msg: "no healthcheck" };
+  const osv = { tool: "osv-scanner", severity: "medium", rule: "GHSA-xxxx-yyyy-zzzz", path: "package-lock.json", line: null, msg: "advisory" };
+  const secret = { tool: "gitleaks", severity: "high", rule: "generic-api-key", path: "src/key.js", line: 2, msg: "secret" };
+  mkdirSync(join(rootDir, "evidence"), { recursive: true });
+  writeFileSync(join(rootDir, "evidence", "security-latest.json"), `${JSON.stringify({ schema: "pipeline.security-evidence.v1", findings: [...findings, trivy, osv, secret], scanners: [] })}\n`);
+  const triage = await import("../lib/security-triage-receipt.mjs");
+  const cli = (args) => spawnSync(process.execPath, [SCRIPT, "--root", rootDir, ...args], { encoding: "utf8", shell: false });
+  assertEqual("C71 H: five medium Semgrep findings, one a DOM sink, plus a Trivy and an osv-scanner medium: seven need a receipt, the gitleaks finding does not", triage.untriagedFindings(rootDir).length, 7);
+  const writtenSemgrep = cli(["--record-triage", triage.securityFindingId(findings[1]), "--decision", "accepted-with-reason", "--reason", "parameters are bound"]);
+  assertEqual("C71 H: the writer records a receipt for a medium Semgrep finding that is not a DOM sink (exit 0)", writtenSemgrep.status, 0);
+  const writtenTrivy = cli(["--record-triage", triage.securityFindingId(trivy), "--decision", "fixed", "--reason", "healthcheck added"]);
+  assertEqual("C71 H: the writer records a receipt for a medium Trivy finding (exit 0)", writtenTrivy.status, 0);
+  const refusedSecret = cli(["--record-triage", triage.securityFindingId(secret), "--decision", "accepted-with-reason", "--reason", "it is a test key"]);
+  assertEqual("C71 H: a gitleaks finding is never triaged: the writer refuses it (exit 2, TRIAGE-UNKNOWN-FINDING)", [refusedSecret.status, /TRIAGE-UNKNOWN-FINDING/u.test(refusedSecret.stderr)], [2, true]);
+  assertEqual("C71 H: after two receipts five findings are still open", triage.untriagedFindings(rootDir).length, 5);
+}
+
 // ---- Summary -------------------------------------------------------------------------------------
 try {
   rmSync(FIXTURE_ROOT, { recursive: true, force: true });

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: SUL-1.0
-// C68 D6 (A14/X7): the triage receipt of a medium semgrep finding of the DOM-injection-sink class.
+// C68 D6 (A14/X7), widened by C71 H (ADR-0093 addendum 2026-11-29): the triage receipt of a finding at medium or above that the feature introduced
+// (Semgrep after its baseline pass, Trivy, osv-scanner; never gitleaks). C68 D6 required it only for the DOM-injection-sink class.
 //
-// Such a finding stays BELOW the block threshold (`security.block_on`, default critical and high: unchanged) and used to leave no record at all. A
-// receipt is an additional record, never a verdict: it names the finding (id), the decision (`accepted-with-reason` or `fixed`) and the reason text, and
+// Such a finding may stay BELOW the block threshold (`security.block_on`, default critical and high: unchanged) and used to leave no record at all. A
+// receipt is an additional record, never a verdict (it never unblocks a blocking finding): it names the finding (id), the decision (`accepted-with-reason` or `fixed`) and the reason text, and
 // it is written only by `recordTriageReceipt` (the sanctioned writer, reached through `security-scan.mjs --record-triage`). A finding without a valid
 // receipt is an open item that the close reports (security-completeness-gate.mjs `securityTriageOpenItems`). The file is the project's own record
 // under project/, not evidence the scan overwrites; the reader accepts only the closed shape this writer produces.
@@ -13,8 +14,9 @@ import { dirname, join } from "node:path";
 export const SECURITY_TRIAGE_RECEIPTS_PATH = "project/security-triage-receipts.json";
 export const SECURITY_TRIAGE_RECEIPT_SCHEMA = "pipeline.security-triage-receipts.v1";
 export const TRIAGE_DECISIONS = Object.freeze(["accepted-with-reason", "fixed"]);
-/** The rule ids (shipped semgrep rules, `shippedRuleId` form) whose MEDIUM findings need a receipt. */
-export const TRIAGE_REQUIRED_RULES = Object.freeze(["pipeline-default-dom-injection-sink"]);
+/** C71 H: the scanners and severities whose findings need a receipt (gitleaks still blocks and is never triaged; license-check is not in the list). */
+export const TRIAGE_REQUIRED_TOOLS = Object.freeze(["semgrep", "trivy", "osv-scanner"]);
+export const TRIAGE_REQUIRED_SEVERITIES = Object.freeze(["medium", "high", "critical"]);
 const EVIDENCE_PATH = "evidence/security-latest.json";
 const ID_RE = /^sf-[0-9a-f]{16}$/u;
 const MAX_REASON = 2000;
@@ -29,17 +31,37 @@ export function securityFindingId(finding) {
   return `sf-${createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 16)}`;
 }
 
-/** The findings of `findings` that need a receipt: a medium semgrep finding of a TRIAGE_REQUIRED_RULES rule. */
-export function triageRequiredFindings(findings) {
-  return (Array.isArray(findings) ? findings : []).filter((finding) => finding?.tool === "semgrep" && finding?.severity === "medium" && TRIAGE_REQUIRED_RULES.includes(finding?.rule));
+/**
+ * The findings of `findings` that need a receipt (C71 H, ADR-0093 addendum 2026-11-29): every finding at medium or above of the scanners whose
+ * findings the verdict reads (an allow-list, so a new scanner or the license check is never silently pulled in; gitleaks never), except one that the
+ * evidence's applied baseline record (`execution`, as the scan wrote it) names as existing before the feature. Both baselines list only the
+ * blocking severities, so a medium finding is never judged existing and always needs its receipt.
+ */
+export function triageRequiredFindings(findings, execution = null) {
+  const applied = (record) => (record?.status === "applied" && Array.isArray(record.existing) ? record.existing : []);
+  const semgrepExisting = new Set(applied(execution?.semgrepBaseline).map((entry) => [entry?.rule, entry?.path, entry?.line].map((part) => String(part ?? "")).join("\0")));
+  const trivyLeft = new Map();
+  for (const entry of applied(execution?.trivyBaseline)) { const key = `${entry?.rule ?? ""}\0${entry?.path ?? ""}`; trivyLeft.set(key, (trivyLeft.get(key) ?? 0) + 1); }
+  return (Array.isArray(findings) ? findings : []).filter((finding) => {
+    if (!TRIAGE_REQUIRED_TOOLS.includes(finding?.tool) || !TRIAGE_REQUIRED_SEVERITIES.includes(finding?.severity)) return false;
+    if (finding.tool === "semgrep") return !semgrepExisting.has([finding.rule, finding.path, finding.line].map((part) => String(part ?? "")).join("\0"));
+    if (finding.tool === "trivy") {
+      const key = `${finding.rule ?? ""}\0${finding.path ?? ""}`;
+      const left = trivyLeft.get(key) ?? 0;
+      if (left > 0) { trivyLeft.set(key, left - 1); return false; }
+    }
+    return true;
+  });
 }
 
-function evidenceFindings(root) {
+function evidenceDocument(root) {
   try {
-    const findings = JSON.parse(readFileSync(join(root, EVIDENCE_PATH), "utf8"))?.findings;
-    return Array.isArray(findings) ? findings : [];
-  } catch { return []; }
+    const document = JSON.parse(readFileSync(join(root, EVIDENCE_PATH), "utf8"));
+    return { findings: Array.isArray(document?.findings) ? document.findings : [], execution: document?.execution ?? null };
+  } catch { return { findings: [], execution: null }; }
 }
+
+const requiredInEvidence = (root) => { const { findings, execution } = evidenceDocument(root); return triageRequiredFindings(findings, execution); };
 
 const validReceipt = (entry) => entry !== null && typeof entry === "object" && ID_RE.test(entry.findingId ?? "") && TRIAGE_DECISIONS.includes(entry.decision)
   && typeof entry.reason === "string" && entry.reason.trim() !== "" && entry.reason.length <= MAX_REASON;
@@ -56,7 +78,14 @@ export function readTriageReceipts(root) {
 /** The findings that need a receipt and have none. */
 export function untriagedFindings(root) {
   const triaged = new Set(readTriageReceipts(root).receipts.map((entry) => entry.findingId));
-  return triageRequiredFindings(evidenceFindings(root)).map((finding) => ({ id: securityFindingId(finding), rule: finding.rule, path: finding.path ?? null, line: finding.line ?? null })).filter((entry) => !triaged.has(entry.id));
+  return requiredInEvidence(root).map((finding) => ({ id: securityFindingId(finding), tool: finding.tool, severity: finding.severity, rule: finding.rule, path: finding.path ?? null, line: finding.line ?? null })).filter((entry) => !triaged.has(entry.id));
+}
+
+/** The receipts of the project joined with their finding (rule, path) from the evidence, for the acceptance card; a receipt whose finding is gone keeps null rule and path. */
+export function triageReceiptRows(root) {
+  const byId = new Map(requiredInEvidence(root).map((finding) => [securityFindingId(finding), finding]));
+  const rows = readTriageReceipts(root).receipts.map((entry) => ({ findingId: entry.findingId, rule: byId.get(entry.findingId)?.rule ?? null, path: byId.get(entry.findingId)?.path ?? null, decision: entry.decision, reason: entry.reason }));
+  return rows.sort((a, b) => (a.rule === null) - (b.rule === null)); // stable: the receipts of the current scan first, so a bounded card shows them before older ones
 }
 
 /**
@@ -67,7 +96,7 @@ export function recordTriageReceipt({ root, findingId, decision, reason, now = n
   if (!TRIAGE_DECISIONS.includes(decision)) throw new TriageError("TRIAGE-DECISION", `The decision must be one of ${TRIAGE_DECISIONS.join(" or ")}, got: ${String(decision)}.`);
   if (typeof reason !== "string" || reason.trim() === "" || reason.length > MAX_REASON) throw new TriageError("TRIAGE-REASON", `The reason text must be 1 to ${MAX_REASON} characters and not blank.`);
   if (!ID_RE.test(findingId ?? "")) throw new TriageError("TRIAGE-FINDING-ID", "The finding id must look like sf-<16 hex digits>, as printed by the open item.");
-  const known = triageRequiredFindings(evidenceFindings(root)).map(securityFindingId);
+  const known = requiredInEvidence(root).map(securityFindingId);
   if (!known.includes(findingId)) throw new TriageError("TRIAGE-UNKNOWN-FINDING", `${findingId} is not a finding of ${EVIDENCE_PATH} that needs a receipt (${known.length === 0 ? "none does" : `known: ${known.join(", ")}`}).`);
   const receipt = { findingId, decision, reason: reason.trim(), recordedAt: now.toISOString() };
   const path = join(root, SECURITY_TRIAGE_RECEIPTS_PATH);

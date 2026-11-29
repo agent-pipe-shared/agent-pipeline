@@ -696,16 +696,30 @@ export function wrapSignaturePurposeLines(text, maxColumns = 72) {
   return Object.freeze(out);
 }
 
+// C71 H (W3/W4, ADR-0093 addendum 2026-11-29): the acceptance card lists each triage receipt (finding id, rule, path, decision, reason), because the receipts are part of the
+// accepted candidate. The reason is free text from the writer (up to 2000 characters), so each field is flattened to one bounded line and the list is bounded like every card list.
+const receiptField = (value, max) => { const flat = String(value ?? "").replace(/[\u0000-\u001f\u007f\s]+/gu, " ").trim(); return flat.length > max ? `${flat.slice(0, max - 3)}...` : (flat === "" ? "?" : flat); };
+function triageReceiptSentence(receipts, lang) {
+  const rows = list(receipts).filter((entry) => isObject(entry) && typeof entry.findingId === "string").map((entry) =>
+    `${receiptField(entry.findingId, 24)} ${receiptField(entry.rule, 60)} ${receiptField(entry.path, 80)} ${receiptField(entry.decision, 24)}: "${receiptField(entry.reason, 120)}"`);
+  if (rows.length === 0) return "";
+  const rest = rows.length - 10;
+  const shown = `${rows.slice(0, 10).join("; ")}${rest > 0 ? ` ${lang === "de" ? "und" : "and"} ${rest} ${lang === "de" ? "weitere" : "more"}` : ""}`;
+  return lang === "de" ? `Die Triage-Belege dieses Kandidaten (${rows.length}; Befund, Regel, Pfad, Entscheidung, Begründung): ${shown}.` : `The triage receipts of this candidate (${rows.length}; finding, rule, path, decision, reason): ${shown}.`;
+}
+
 // C68 D1: the acceptance request of a close whose Critic assurance is reduced names that disposition (round, route, reason, open findings) in this text and in its signed binding.
-export function signatureHandoverPurpose({ kind, language = "en", criticDisposition = null } = {}) {
+export function signatureHandoverPurpose({ kind, language = "en", criticDisposition = null, triageReceipts = [] } = {}) {
   const merged = kind === MERGED_ACCEPTANCE_PURPOSE_KIND;
   if (!merged && !Object.hasOwn(HANDOVER_PURPOSES, kind)) return null;
   const lang = language === "de" ? "de" : "en";
   const entry = merged ? MERGED_ACCEPTANCE_PURPOSES[lang] : HANDOVER_PURPOSES[kind][lang];
   const named = kind === "feature-acceptance" || merged ? criticDispositionSentence(criticDisposition, lang) : "";
+  const receipted = kind === "feature-acceptance" || merged ? triageReceiptSentence(triageReceipts, lang) : "";
   // The merged purpose line stays the exact sentence the PO is asked to stand behind; a named Critic disposition is added to what the signature binds.
   const approves = named === "" || merged ? entry.approves : `${entry.approves} ${named}`;
-  const binds = named === "" ? entry.binds : `${entry.binds} ${merged ? `${named} ` : ""}${lang === "de" ? "Bindet zusätzlich die genannte Critic-Zusicherung." : "Also binds the Critic disposition named above."}`;
+  const bindsNamed = named === "" ? entry.binds : `${entry.binds} ${merged ? `${named} ` : ""}${lang === "de" ? "Bindet zusätzlich die genannte Critic-Zusicherung." : "Also binds the Critic disposition named above."}`;
+  const binds = receipted === "" ? bindsNamed : `${bindsNamed} ${receipted}`;
   const text = `${approves} ${binds} ${entry.afterSigning} ${entry.withoutSigning}`;
   return Object.freeze({
     kind,

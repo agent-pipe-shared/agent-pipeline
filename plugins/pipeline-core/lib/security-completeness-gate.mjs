@@ -344,5 +344,18 @@ export function checkSecurityCompleteness({
 export function securityTriageOpenItems({ projectDir }) {
   const script = fileURLToPath(new URL("../scripts/security-scan.mjs", import.meta.url));
   return untriagedFindings(projectDir).map((entry) =>
-    `Untriaged medium security finding ${entry.id} (${entry.rule} at ${entry.path ?? "?"}:${entry.line ?? "?"}) is below the block threshold but needs a triage receipt: node ${script} --root ${projectDir} --record-triage ${entry.id} --decision accepted-with-reason --reason "<why it is acceptable>" (use --decision fixed with the reason once the code is fixed), then commit project/security-triage-receipts.json`);
+    `Untriaged ${entry.severity} security finding ${entry.id} (${entry.tool} ${entry.rule} at ${entry.path ?? "?"}:${entry.line ?? "?"}) needs a triage receipt before the acceptance (a receipt never unblocks a blocking finding): node ${script} --root ${projectDir} --record-triage ${entry.id} --decision accepted-with-reason --reason "<why it is acceptable>" (use --decision fixed with the reason once the code is fixed), then commit project/security-triage-receipts.json`);
+}
+
+/**
+ * C71 H (W3/W4, ADR-0093 addendum 2026-11-29): the security verdict as the triage rule sees it. `PASS` when every finding at medium or above that the
+ * feature introduced has a receipt (or the scan found none); `PASS-PENDING-TRIAGE` while one has none, with the open count and the recording command
+ * in `message`. It never changes `checkSecurityCompleteness`, the threshold or a blocking result. The close reads it BEFORE the product-acceptance stop,
+ * so the receipts are part of the candidate the acceptance signature binds.
+ */
+export function securityTriageVerdict({ projectDir }) {
+  const items = securityTriageOpenItems({ projectDir });
+  if (items.length === 0) return Object.freeze({ verdict: "PASS", openCount: 0, items: Object.freeze([]), message: "PASS: every finding at medium or above that the feature introduced has a triage receipt, or the scan found none." });
+  const message = `PASS-PENDING-TRIAGE: ${items.length} finding${items.length === 1 ? "" : "s"} at severity medium or above ${items.length === 1 ? "has" : "have"} no triage receipt yet; record each before the acceptance.\n${items.join("\n")}`;
+  return Object.freeze({ verdict: "PASS-PENDING-TRIAGE", openCount: items.length, items: Object.freeze(items), message });
 }

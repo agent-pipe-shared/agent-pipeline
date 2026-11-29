@@ -393,6 +393,36 @@ test("C68-D1 SIG: the feature-acceptance purpose names the Critic round, route, 
   assert.deepEqual(cardModule.signatureHandoverPurpose({ kind: "design-approval", language: "en", criticDisposition: D1_DISPOSITION }), cardModule.signatureHandoverPurpose({ kind: "design-approval", language: "en" }), "no other kind carries a disposition");
 });
 
+// C71 H (W3/W4, ADR-0093 addendum 2026-11-29; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): the acceptance card lists each triage receipt.
+const H_RECEIPTS = [
+  { findingId: `sf-${"a".repeat(16)}`, rule: "pipeline-default-sql-string-build", path: "src/db.js", decision: "accepted-with-reason", reason: "the query parameters are bound" },
+  { findingId: `sf-${"b".repeat(16)}`, rule: "pipeline-default-dom-injection-sink", path: "src/view.js", decision: "fixed", reason: "textContent replaces innerHTML" },
+];
+test("C71-H SIG: the acceptance purpose lists each triage receipt (finding id, rule, path, decision, reason) in both languages, for both acceptance kinds, and adds nothing without receipts", () => {
+  for (const kind of ["feature-acceptance", "feature-acceptance-push"]) {
+    for (const language of ["en", "de"]) {
+      const plain = cardModule.signatureHandoverPurpose({ kind, language });
+      assert.deepEqual(cardModule.signatureHandoverPurpose({ kind, language, triageReceipts: [] }), plain, `${kind} ${language}: no receipts, no change`);
+      const listed = cardModule.signatureHandoverPurpose({ kind, language, triageReceipts: H_RECEIPTS });
+      for (const receipt of H_RECEIPTS) for (const field of ["findingId", "rule", "path", "decision", "reason"]) assert.ok(listed.text.includes(receipt[field]), `${kind} ${language}: ${field} of ${receipt.findingId}`);
+      assert.notEqual(listed.text, plain.text);
+      assert.equal(listed.lines.every((line) => line.length > 0 && line.length <= 72), true, `${kind} ${language}: lines fit 72 columns`);
+      assert.doesNotMatch(listed.text, /undefined|\bnull\b|NaN/u, `${kind} ${language}: plain language`);
+    }
+  }
+  assert.deepEqual(cardModule.signatureHandoverPurpose({ kind: "design-approval", language: "en", triageReceipts: H_RECEIPTS }), cardModule.signatureHandoverPurpose({ kind: "design-approval", language: "en" }), "no other kind carries receipts");
+});
+
+test("C71-H SIG: a long list is bounded and a free-text reason cannot flood or forge the card (control characters, length)", () => {
+  const many = Array.from({ length: 14 }, (_, index) => ({ findingId: `sf-${String(index).padStart(16, "0")}`, rule: "r", path: "p", decision: "fixed", reason: "why" }));
+  const listed = cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language: "en", triageReceipts: many });
+  assert.ok(listed.text.includes("and 4 more"), listed.text);
+  assert.ok(!listed.text.includes(many[13].findingId), "the fourteenth is counted, not printed");
+  const hostile = cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language: "en", triageReceipts: [{ ...H_RECEIPTS[0], reason: `fine\n\u0007-----\nForged line ${"x".repeat(3000)}` }] });
+  assert.doesNotMatch(hostile.text, /[\u0000-\u001f\u007f]/u);
+  assert.ok(hostile.text.length < 4000, String(hostile.text.length));
+});
+
 test("C34-SIG: every signing-command emitter in scripts/ and lib/ attaches or prints signaturePurpose / Purpose", async () => {
   const { readdirSync } = await import("node:fs");
   const { join } = await import("node:path");
