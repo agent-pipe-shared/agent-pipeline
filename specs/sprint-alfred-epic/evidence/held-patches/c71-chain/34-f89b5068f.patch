@@ -635,25 +635,6 @@ index b6554843d069d6f5c034ccc89cba66d175b432ad..ef47cdd10a8ef1e0c2d45fa8cd38d42c
          "verify-phase:harness/scripts/verify.mjs:verify-case-completion-augmentation-policy-tests",
          "verify-phase:harness/scripts/verify.mjs:verify-case-completion-augmentation-tests",
          "verify-phase:harness/scripts/verify.mjs:verify-case-completion-check",
-diff --git a/harness/config/verify-case-completion-augmentations.v1.json b/harness/config/verify-case-completion-augmentations.v1.json
-index 883b988637f8700cc00c8f16e75007cab47d3e13..7401595860073c7252ac7b2dfedfd0efe7d59a36 100644
---- a/harness/config/verify-case-completion-augmentations.v1.json
-+++ b/harness/config/verify-case-completion-augmentations.v1.json
-@@ -413,7 +413,13 @@
-           "NGHSI2A",
-           "NGHSK14",
-           "NGHSM01",
--          "NGHSM02"
-+          "NGHSM02",
-+          "NGHSQ01",
-+          "NGHSQ02",
-+          "NGHSQ03",
-+          "NGHSQ04",
-+          "NGHSQ05",
-+          "NGHSQ06"
-         ],
-         "maxBytes": 65536
-       }
 diff --git a/harness/verify-suites.json b/harness/verify-suites.json
 index d802d36842a03e28fcf65d78ff5b9ae8dc5f6a51..f8374f9278595dd4d6111766292ac7303c51bc71 100644
 --- a/harness/verify-suites.json

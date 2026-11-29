@@ -26,7 +26,10 @@ const DERIVED_REFRESH_SUBJECT = /^chore\(inventory\): refresh the derived files/
 // A lane's own commit can carry derived-file hunks too (a Goldfish that ran the refresh in its clone): the Reader-input mirrors and the documentation snapshot are
 // wholly derived, and in the capability inventory the sourceBaseline block is. Those hunks are bound to the build clone's exact state and fail on the human's tree
 // (the 30k rehearsal failed on one), so they are dropped from the patch; the apply script's own refresh at its end writes them. Every other hunk is kept as it is.
-const DERIVED_FILES = /^plugins\/pipeline-core\/(reader-inputs\/|lib\/doc-reader-documentation-snapshot\.mjs$)/u;
+// The case-completion augmentations are wholly derived as well: refresh-derived-files.mjs writes them with check-verify-case-completion.mjs
+// --sync-augmentations, from the suites whose test file changed since the inventory baseline. A chain whose excluded refresh commits moved them left the
+// next lane's augmentation hunk without its context (the candidate 71 rehearsal stopped on one), so they are dropped and the final refresh writes them.
+const DERIVED_FILES = /^(plugins\/pipeline-core\/(reader-inputs\/|lib\/doc-reader-documentation-snapshot\.mjs$)|harness\/config\/verify-case-completion-augmentations\.v1\.json$)/u;
 function withoutDerivedHunks(diff) {
   const sections = diff.split(/^(?=diff --git )/mu).filter((section) => section.length > 0);
   const kept = [];
