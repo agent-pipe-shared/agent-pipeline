@@ -1,8 +1,8 @@
 {
   "schema": "pipeline.product-capability-inventory.v3",
   "sourceBaseline": {
-    "commit": "4e2cdf265636496eb46bd5b818f4e44611f83331",
-    "tree": "8bf9755b6fbf6ff1edee1b75726036d208652f8e"
+    "commit": "1b4ed37313a2e8326862ecc6c184f134388d4514",
+    "tree": "6a9c2d20e9e7a34a9fc682a648597251841ae532"
   },
   "criticReview": {
     "status": "required-before-publication",
@@ -219,6 +219,7 @@
       "benefit": "Registered Verify runs declared checks with progress and candidate-bound journal evidence. Consumer projects combine pipeline baseline checks with their real configured product command; missing product verification cannot pass. The macOS-acceptance suite remains a synthetic, non-native contract check and never substitutes for Apple Silicon evidence.",
       "status": "shipped",
       "surfaceIds": [
+        "verify-phase:harness/scripts/verify.mjs:accepted-candidate-follow-up-tests",
         "verify-phase:harness/scripts/verify.mjs:administrative-commit-policy-tests",
         "verify-phase:harness/scripts/verify.mjs:advisor-capability-preflight-tests",
         "verify-phase:harness/scripts/verify.mjs:advisor-consult-v3-tests",
@@ -287,6 +288,7 @@
         "verify-phase:harness/scripts/verify.mjs:bootstrap-source-attestation-acceptance-tests",
         "verify-phase:harness/scripts/verify.mjs:bootstrap-trust-recovery-tests",
         "verify-phase:harness/scripts/verify.mjs:bound-path-status-report-tests",
+        "verify-phase:harness/scripts/verify.mjs:browser-capability-readback-tests",
         "verify-phase:harness/scripts/verify.mjs:browser-evidence-preflight-tests",
         "verify-phase:harness/scripts/verify.mjs:browser-smoke-check-tests",
         "verify-phase:harness/scripts/verify.mjs:calibration-verify-commit-transition-tests",
@@ -404,6 +406,7 @@
         "verify-phase:harness/scripts/verify.mjs:critic-packet-release-tests",
         "verify-phase:harness/scripts/verify.mjs:critic-review-scope-tests",
         "verify-phase:harness/scripts/verify.mjs:critic-round-pass-tests",
+        "verify-phase:harness/scripts/verify.mjs:critic-round-tests",
         "verify-phase:harness/scripts/verify.mjs:critic-route-activation-tests",
         "verify-phase:harness/scripts/verify.mjs:critic-route-v3-tests",
         "verify-phase:harness/scripts/verify.mjs:critic-skip-coverage-check",
@@ -565,6 +568,7 @@
         "verify-phase:harness/scripts/verify.mjs:guard-grep-max-count-read-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-handoff-offer-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-human-override-tests",
+        "verify-phase:harness/scripts/verify.mjs:guard-land-wave-catalogue-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-lifecycle-ready-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-no-route-denials-seed-no-override-request-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-onboarding-consent-lock-tests",
@@ -611,6 +615,7 @@
         "verify-phase:harness/scripts/verify.mjs:installed-bootstrap-import-closure-tests",
         "verify-phase:harness/scripts/verify.mjs:intake-material-reference-tests",
         "verify-phase:harness/scripts/verify.mjs:interruption-receipts-tests",
+        "verify-phase:harness/scripts/verify.mjs:land-wave-tests",
         "verify-phase:harness/scripts/verify.mjs:language-canon-check",
         "verify-phase:harness/scripts/verify.mjs:language-canon-tests",
         "verify-phase:harness/scripts/verify.mjs:lib-plan-spec-state-v2-tests",
@@ -742,6 +747,7 @@
         "verify-phase:harness/scripts/verify.mjs:pin-advisor-provenance-ancestor-check-fails-on-any-sibling-write-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-advisor-question-contract-and-final-source-binding-conflict-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-agent-obligations-says-no-and-and-while-the-guard-admits-six-segments-tests",
+        "verify-phase:harness/scripts/verify.mjs:pin-agent-obligations-synopses-match-the-scripts-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-agy-driver-dispatch-and-design-routes-incomplete-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-agy-el01-write-authorization-gap-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-agy-imported-plugin-snapshot-shadows-registered-plugin-tests",
@@ -1200,6 +1206,9 @@
         "verify-phase:harness/scripts/verify.mjs:subagent-start-receipt-tests",
         "verify-phase:harness/scripts/verify.mjs:suite-registration-check",
         "verify-phase:harness/scripts/verify.mjs:symlink-capability-tests",
+        "verify-phase:harness/scripts/verify.mjs:sync-process-tests",
+        "verify-phase:harness/scripts/verify.mjs:sync-spawn-stdin-check",
+        "verify-phase:harness/scripts/verify.mjs:sync-spawn-stdin-tests",
         "verify-phase:harness/scripts/verify.mjs:test-case-completion-tests",
         "verify-phase:harness/scripts/verify.mjs:test-private-tmp-tests",
         "verify-phase:harness/scripts/verify.mjs:test-tmpdir-budget-tests",
@@ -1223,6 +1232,7 @@
         "verify-phase:harness/scripts/verify.mjs:verify-case-completion-check",
         "verify-phase:harness/scripts/verify.mjs:verify-case-completion-receipt-tests",
         "verify-phase:harness/scripts/verify.mjs:verify-case-completion-registry-tests",
+        "verify-phase:harness/scripts/verify.mjs:verify-command-preflight-tests",
         "verify-phase:harness/scripts/verify.mjs:verify-evidence-producer-tests",
         "verify-phase:harness/scripts/verify.mjs:verify-evidence-root-tests",
         "verify-phase:harness/scripts/verify.mjs:verify-evidence-writer-tests",

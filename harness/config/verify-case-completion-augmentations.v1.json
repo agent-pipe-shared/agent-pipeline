@@ -2196,7 +2196,9 @@
           "SC31",
           "SC32",
           "SC33",
-          "SC34"
+          "SC34",
+          "SC35",
+          "SC36"
         ],
         "maxBytes": 65536
       },
@@ -2749,7 +2751,8 @@
           "DRW44",
           "DRW45",
           "DRW46",
-          "DRW47"
+          "DRW47",
+          "DRW48"
         ],
         "maxBytes": 65536
       },
@@ -3482,7 +3485,10 @@
           "PCR037",
           "PCR038",
           "PCR039",
-          "PCR040"
+          "PCR040",
+          "PCR041",
+          "PCR042",
+          "PCR043"
         ],
         "maxBytes": 65536
       }
@@ -3826,6 +3832,42 @@
         "maxBytes": 65536
       },
       "previousPolicySha256": "5c050f36666938880d4d6eacb94469cb477b860c97d807b4adc6eea53a219aff"
+    },
+    {
+      "name": "governance-scope-tests",
+      "file": "plugins/pipeline-core/lib/governance-scope.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "RC14C001",
+          "RC14C002",
+          "RC14C003",
+          "RC14C004",
+          "RC14C005",
+          "RC14C006",
+          "RC14C007",
+          "RC14C008",
+          "RC14C009",
+          "RC14C010",
+          "RC14C011",
+          "RC14C012",
+          "RC14C013",
+          "RC14C014",
+          "RC14C015",
+          "RC14C016",
+          "RC14C017",
+          "RC14C018",
+          "RC14C019",
+          "RC14C020",
+          "RC14C021",
+          "RC14C022",
+          "RC14C023",
+          "RC14C024",
+          "RC14C025"
+        ],
+        "maxBytes": 65536
+      },
+      "previousPolicySha256": "df8017dfdbcad6001fa691c842e40f90d63c6a8bd4ac91651c9039ccb6e58588"
     }
   ]
 }
