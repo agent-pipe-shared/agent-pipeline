@@ -178,11 +178,14 @@ import { basename, dirname, join } from "node:path";
 
 import { resolveGitCommonDir, subagentIdentity } from "./guard-dispatch-budget.mjs";
 import { extractAntigravityDispatches, extractWorkflowDispatches } from "./guard-dispatch.mjs";
-import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+// C71 R4: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
+// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
+const LAUNCHED_AS_HOOK = import.meta.main ?? isGovernanceHookEntry(import.meta.url);
+const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
 // Repository admission precedes hook input hardening and all governed effects.
-if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
+if (LAUNCHED_AS_HOOK && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
 
 
 // PSP-0's N, and the single threshold this file uses everywhere a count is
@@ -654,7 +657,7 @@ export function evaluateSlicingGuard(input, options = {}) {
   }
 }
 
-if (isDirectInvocation(import.meta.url)) {
+if (LAUNCHED_AS_HOOK) {
   let input;
   try {
     input = JSON.parse(readFileSync(0, "utf8"));
@@ -664,4 +667,7 @@ if (isDirectInvocation(import.meta.url)) {
   const result = evaluateSlicingGuard(input);
   if (result.stdout) process.stdout.write(result.stdout);
   process.exit(result.exitCode);
+} else if (LAUNCH_UNDETERMINED) {
+  process.stderr.write("BLOCKED (guard-slicing, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
+  process.exit(2);
 }

@@ -16,10 +16,12 @@
  * WHICH GUARDS RUN IN-PROCESS. Only the guards in IN_PROCESS, each proven equal to its spawned twin under the adapters' env
  * (adapter-guard-evaluate.test.mjs): the guard gets the adapter's env as `ctx.env` and the project root as `ctx.cwd` / `rootDir` /
  * `projectDir`; process.env and process.cwd() are never mutated. A guard that merely exports `evaluatePreToolUse` is NOT switched on
- * automatically: guard-git, guard-push and guard-dispatch still read process.env and process.cwd() inside their bodies (the C71-Y and
- * C71-Z notes), where the spawned twin got PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE and the project root from the adapter, so switching
- * them blind would change a verdict. Adding one is one entry in IN_PROCESS plus its equality cases. An entry whose file does not export
- * the evaluator (checked on the source text: importing a legacy script runs its body) is spawned.
+ * automatically: the body must read the process only through its context. C71 R4 moved guard-git, guard-gate-strength,
+ * guard-worktree-isolation and guard-dispatch there (the spawned twin got PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE and the project root from the
+ * adapter; in-process they come from `ctx.env` and `ctx.cwd`). guard-push is still spawned: `fallbackProjectDir()` of hooks/guard-push-part-1.mjs reads
+ * process.env and process.cwd() and is called from the three part files, so switching it would change a verdict (see the C71-R4 notes). Adding
+ * one is one entry in IN_PROCESS plus its equality cases. An entry whose file does not export the evaluator (checked on the source text:
+ * importing a legacy script runs its body) is spawned.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -44,7 +46,18 @@ export function evaluatorGuard(mod, { raw, env, projectRoot, runner }) {
   return mod.evaluatePreToolUse(parsed.value, { raw, env, cwd: projectRoot, runner });
 }
 
+/**
+ * A guard whose direct entry judges without a stand-down of its own at the top of the file (guard-git blocks the dangerous union in an unenrolled repository,
+ * guard-gate-strength protects the live plugin root there): parse, then call `evaluatePreToolUse`; the scope decisions are inside the rule body.
+ */
+export function evaluatorGuardOwnScope(mod, { raw, env, projectRoot, runner }) {
+  const parsed = parseStrict(raw);
+  if (!parsed.ok) return ALLOW;
+  return mod.evaluatePreToolUse(parsed.value, { raw, env, cwd: projectRoot, runner });
+}
+
 const exportsEvaluator = { call: evaluatorGuard, needsExport: true };
+const exportsEvaluatorOwnScope = { call: evaluatorGuardOwnScope, needsExport: true };
 
 /** guard file -> how its rule body is called (the parse rule and options of its direct entry; the root is passed, never read from the process). */
 export const IN_PROCESS = Object.freeze({
@@ -52,6 +65,10 @@ export const IN_PROCESS = Object.freeze({
   "guard-devplan.mjs": exportsEvaluator,
   "guard-el01-tripwire.mjs": exportsEvaluator,
   "guard-onboarding-consent-lock.mjs": exportsEvaluator,
+  "guard-git.mjs": exportsEvaluatorOwnScope, // reads PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE, PIPELINE_GUARD_OVERRIDE and the root from ctx (C71 R4)
+  "guard-gate-strength.mjs": exportsEvaluatorOwnScope,
+  "guard-worktree-isolation.mjs": exportsEvaluator,
+  "guard-dispatch.mjs": exportsEvaluator, // keeps its stand-down for an unenrolled repository to the caller, which is `evaluatorGuard` here
   "guard-handover-size.mjs": { // the evaluator observes the scope itself; its direct entry reads `raw || "{}"`
     call: (mod, { raw, projectRoot }) => {
       const parsed = parseStrict(raw || "{}");
@@ -108,6 +125,10 @@ export async function runAdapterGuard({ guardFile, raw, projectRoot, env, runner
 
   const started = Date.now();
   let timer;
+  // guard-dispatch collects the process streams while its body runs (hooks/guard-dispatch.mjs `withProcessStreamsCollected`) and puts them back when the body ends. An
+  // adapter writes its own verdict through those streams, so a body that outlasts the budget must not leave its collector installed: the adapter's refusal would be lost.
+  const streams = ["stdout", "stderr"].map((name) => ({ stream: process[name], own: Object.hasOwn(process[name], "write"), write: process[name].write }));
+  const restoreStreams = () => { for (const { stream, own, write } of streams) { if (own) stream.write = write; else delete stream.write; } };
   try {
     const verdict = await Promise.race([
       Promise.resolve().then(async () => entry.call(await import(pathToFileURL(guardPath).href), { raw, env, projectRoot, runner })),
@@ -121,7 +142,8 @@ export async function runAdapterGuard({ guardFile, raw, projectRoot, env, runner
       stdout: typeof verdict?.stdout === "string" ? verdict.stdout : "", stderr: typeof verdict?.stderr === "string" ? verdict.stderr : "", route: "in-process",
     };
   } catch (error) {
-    return error === BUDGET ? timedOutChild(timeoutMs) : failedChild(error);
+    if (error === BUDGET) { restoreStreams(); return timedOutChild(timeoutMs); }
+    return failedChild(error);
   } finally {
     clearTimeout(timer);
   }

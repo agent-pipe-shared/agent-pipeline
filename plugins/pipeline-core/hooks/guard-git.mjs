@@ -74,7 +74,12 @@ const normalizedC = normalizeGlobalGitOptions(c);
 
 const normalizedStripped = normalizeGlobalGitOptions(stripped);
 
-const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+// C71 R4: everything the body reads of the process comes from its context (the direct entry passes process.env and process.cwd(), so it reads what it always read);
+// the Codex and Antigravity adapters pass THEIR env (the project root, PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE) and root, which their spawned twin used to get as its own.
+const ctxEnv = ctx?.env ?? process.env;
+const ctxCwd = ctx?.cwd ?? process.cwd();
+
+const projectDir = ctxEnv.CLAUDE_PROJECT_DIR || ctxCwd;
 
 const governanceScope = observeGovernanceScope({ rootDir: projectDir });
 
@@ -156,7 +161,7 @@ const inlineArm = parseInlineArming(cmd);
 // override arming prefix excluded so an arming REASON text can never trip RAW_BLOCKERS.
 const rawForQuoteRules = ((inlineArm && inlineArm.remainder) ?? cmd).toLowerCase();
 
-const envArmRaw = process.env.PIPELINE_GUARD_OVERRIDE;
+const envArmRaw = ctxEnv.PIPELINE_GUARD_OVERRIDE;
 
 let armingRaw = null;
 
@@ -176,7 +181,7 @@ let arming = null;
 
 if (armingRaw !== null) {
   const parsed = splitOverrideValue(armingRaw);
-  if (process.env.PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE === "1") {
+  if (ctxEnv.PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE === "1") {
     arming = { malformed: true, reason: "the Codex adapter requires a digest-bound attended Human override capability" };
   } else if (!parsed || parsed.rule === "" || parsed.token === "" || parsed.reason === "") {
     arming = { malformed: true, reason: "fewer than three segments, or an empty rule/token/reason" };
@@ -219,13 +224,13 @@ function overrideArmingTtlSeconds() {
 function phoenixGovernedProject() { return existsSync(join(projectDir, "governance", "events", "registry.json")); }
 
 function currentCandidate() {
-  const invoked = spawnSync("git", ["-C", projectDir, "rev-parse", "HEAD", "HEAD^{tree}"], { encoding: "utf8", timeout: 5000 });
+  const invoked = spawnSync("git", ["-C", projectDir, "rev-parse", "HEAD", "HEAD^{tree}"], { encoding: "utf8", timeout: 5000, env: ctxEnv });
   const lines = isSuccessfulSpawn(invoked) ? invoked.stdout.trim().split("\n") : [];
   return lines.length === 2 && /^[a-f0-9]{40,64}$/u.test(lines[0]) && /^[a-f0-9]{40,64}$/u.test(lines[1]) ? { commit: lines[0], tree: lines[1] } : null;
 }
 
 function invokeGovernanceAuthority(flag, request) {
-  const invoked = spawnSync(process.execPath, [GOVERNANCE_AUTHORITY_CLI, "--repo", projectDir, flag, JSON.stringify(request)], { encoding: "utf8", timeout: 5000 });
+  const invoked = spawnSync(process.execPath, [GOVERNANCE_AUTHORITY_CLI, "--repo", projectDir, flag, JSON.stringify(request)], { encoding: "utf8", timeout: 5000, env: ctxEnv });
   if (!isSuccessfulSpawn(invoked)) return null;
   try { return JSON.parse(invoked.stdout); } catch { return null; }
 }
@@ -403,7 +408,7 @@ function gitInvocationCwd(command) {
   }
   if (!/^(?:.*[/\\])?git(?:\.exe)?$/i.test(tokens[index] ?? "")) return null;
   index += 1;
-  let cwd = toolCwd ?? process.cwd();
+  let cwd = toolCwd ?? ctxCwd;
   while (index < tokens.length) {
     const token = tokens[index];
     if (token === "-C") {
@@ -456,7 +461,7 @@ if (true) {
       if (invokingGitCwd === null) throw new Error("Git invocation context is unresolved");
       const commitCwd = invokingGitCwd;
       let commitRoot = resolve(commitCwd);
-      const toplevel = spawnSync("git", ["-C", commitCwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", shell: false, timeout: 5000 });
+      const toplevel = spawnSync("git", ["-C", commitCwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", shell: false, timeout: 5000, env: ctxEnv });
       if (isSuccessfulSpawn(toplevel)) {
         const out = String(toplevel.stdout ?? "").trim();
         if (out) commitRoot = resolve(out);
@@ -487,7 +492,7 @@ if (true) {
       // the main checkout while this command targets a linked worktree.
       let repoRoot = null;
       if (invokingGitCwd !== null) {
-        const rootResult = spawnSync("git", ["-C", invokingGitCwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", shell: false, timeout: 5000 });
+        const rootResult = spawnSync("git", ["-C", invokingGitCwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", shell: false, timeout: 5000, env: ctxEnv });
         if (isSuccessfulSpawn(rootResult)) {
           const value = String(rootResult.stdout ?? "").trim();
           if (value) repoRoot = resolve(value);
@@ -588,7 +593,7 @@ if (inspection.message !== null) {
   let gg22Refusal = null;
   try {
     const root = resolve(projectDir);
-    const run = (args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 5000 });
+    const run = (args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 5000, env: ctxEnv });
 
     const lastReconcileRun = run(["log", "-1", "--format=%H", "--", "backlog/transitions.ndjson"]);
     if (!isSuccessfulSpawn(lastReconcileRun)) throw lastReconcileRun.error ?? new Error("git log failed");
@@ -793,7 +798,7 @@ if (inspection.message !== null) {
   let running = null;
   try {
     const root = resolve(projectDir);
-    const run = (args) => { const r = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 5000 }); return isSuccessfulSpawn(r) ? String(r.stdout ?? "") : null; };
+    const run = (args) => { const r = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 5000, env: ctxEnv }); return isSuccessfulSpawn(r) ? String(r.stdout ?? "") : null; };
     const paths = commitCommandPaths(tokenizeArgv(cmd), run);
     if (paths !== null) running = runningGoldfishCommitNotice({ root, paths, message: inspection.message });
   } catch { running = null; }
@@ -811,7 +816,7 @@ for (const rule of PRENORM_BLOCKERS) if (rule.re.test(c)) matched.push(rule);
 
 for (const rule of EXTRA_BLOCKERS) if (rule.re.test(normalizedStripped)) matched.push(rule);
 
-const recursiveDelete = recursiveDeleteFinding(cmd, { root: projectDir, cwd: toolCwd ?? process.cwd(), throwawayDirs: projectConfig?.throwawayDirs, guardConfigPath: guardConfigRelPath });
+const recursiveDelete = recursiveDeleteFinding(cmd, { root: projectDir, cwd: toolCwd ?? ctxCwd, throwawayDirs: projectConfig?.throwawayDirs, guardConfigPath: guardConfigRelPath });
 
 if (recursiveDelete) matched.push(recursiveDelete);
 

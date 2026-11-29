@@ -533,6 +533,7 @@ async function dispatchBody(callInput, { env, cwd, onExit }) {
       input,
       entries: evaluated.map(({ dispatch, policy }) => ({ dispatch, role: policy.role })),
       env: env,
+      cwd,
     });
     if (fanout.active) {
       recordFanoutEvents(fanout, fanout.findingEvents);

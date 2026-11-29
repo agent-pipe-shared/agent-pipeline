@@ -12,12 +12,19 @@
  * guard that silently read the process's own cwd/env instead of the context the adapter passes would differ from its spawned twin.
  */
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { applyGovernanceScopeDecision, planGovernanceScopeDecision } from "./governance-scope.mjs";
+import { recordConsentGiven } from "./onboarding-consent-marker.mjs";
+import { parseNativeGoldfishBriefing } from "./native-goldfish-host-return.mjs";
+import { nativeContractFixtureParent, prepareApprovedItemCourseFixture } from "./test-item-approved-course-fixture.mjs";
+import { runDispatchBriefing } from "../scripts/dispatch-briefing.mjs";
 
 const HOOKS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "hooks");
 const loaded = await import("./adapter-guard-evaluate.mjs").catch((error) => ({ importError: error }));
@@ -65,6 +72,25 @@ function spawnRoute(guardFile, raw, root, env, args = []) {
 
 const edit = (file) => JSON.stringify({ tool_name: "Edit", tool_input: { file_path: file, old_string: "a", new_string: "b" } });
 const write = (file, content) => JSON.stringify({ tool_name: "Write", tool_input: { file_path: file, content } });
+const bash = (command) => JSON.stringify({ tool_name: "Bash", tool_input: { command } });
+
+/** A directory no governance decision has enrolled (guard-git still blocks the dangerous union there; guard-gate-strength still protects the live plugin root). */
+function plainProject() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "adapter-guard-eval-plain-")));
+  cleanup.push(root);
+  return root;
+}
+/** An enrolled git repository with one commit (guard-worktree-isolation and guard-dispatch read the git common directory). */
+function gitProject() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "adapter-guard-eval-git-")));
+  cleanup.push(root);
+  execFileSync("git", ["init", "--quiet", "-b", "main"], { cwd: root });
+  execFileSync("git", ["-c", "user.email=f@example.invalid", "-c", "user.name=F", "commit", "--allow-empty", "-q", "-m", "init"], { cwd: root });
+  const plan = planGovernanceScopeDecision({ rootDir: root, decision: "enroll", by: "adapter guard evaluate fixture" });
+  assert.equal(applyGovernanceScopeDecision(plan, { activate: true, planSha256: plan.planSha256 }).state, "active");
+  return root;
+}
+const PROJECTS = { enrolled: enrolledProject, plain: plainProject, git: gitProject };
 
 const ACTIVE_UNAPPROVED_STATE = { schema: "pipeline.state.v0", activeFeature: { id: "aa-feature", planPath: "docs/aa-plan.md", phase: "design" }, planApproved: false };
 /** A dev-plan gate in blocking mode plus the given state file text (devplan and the EL-01 tripwire both read them). */
@@ -106,6 +132,27 @@ const CASES = {
     ["admitted", () => JSON.stringify({ tool_name: "Bash", tool_input: { command: "git status --short" } }), 0],
     ["refusing", () => JSON.stringify({ tool_name: "Bash", tool_input: { command: "git status ; git log" } }), 2],
   ],
+  // C71 R4: the four guards that read the process only through their context. A fourth element names the fixture project (default: enrolled).
+  "guard-git.mjs": [
+    ["refusing", () => bash("git push --force origin HEAD:refs/heads/feature-test"), 2],
+    ["admitted", () => bash("git status"), 0],
+    ["refusing in an unenrolled project (the dangerous union judges anyway)", () => bash("git push --force origin HEAD:refs/heads/feature-test"), 2, "plain"],
+    ["admitted in an unenrolled project", () => bash("git status"), 0, "plain"],
+  ],
+  "guard-gate-strength.mjs": [
+    ["refusing", (root) => write(join(root, ".git", "agent-pipeline", "receipt.json"), "{}"), 2],
+    ["admitted", () => edit("src/app.mjs"), 0],
+    ["refusing in an unenrolled project (private state is protected anyway)", (root) => write(join(root, ".git", "agent-pipeline", "receipt.json"), "{}"), 2, "plain"],
+    ["admitted in an unenrolled project", () => edit("src/app.mjs"), 0, "plain"],
+  ],
+  "guard-worktree-isolation.mjs": [ // its one non-zero answer (exit 1) needs a two-call sequence: its own test below
+    ["admitted (a tool it has no opinion on)", () => JSON.stringify({ tool_name: "Read", tool_input: { file_path: "README.md" } }), 0, "git"],
+    ["unreadable", () => "not json", 0],
+  ],
+  "guard-dispatch.mjs": [ // its refused and pointer cases move state: their own tests below
+    ["admitted (a tool it has no opinion on)", () => JSON.stringify({ tool_name: "Read", tool_input: { file_path: "README.md" } }), 0, "git"],
+    ["unreadable", () => "not json", 0],
+  ],
 };
 
 test("the shared helper exists and exports runAdapterGuard", () => {
@@ -115,10 +162,10 @@ test("the shared helper exists and exports runAdapterGuard", () => {
 
 for (const [adapterName, makeEnv] of Object.entries(ADAPTERS)) {
   for (const [guardFile, cases] of Object.entries(CASES)) {
-    for (const [label, makeRaw, expectedExit] of cases) {
+    for (const [label, makeRaw, expectedExit, project = "enrolled"] of cases) {
       test(`${adapterName}: ${guardFile} (${label}) returns the same verdict in-process as through the spawn route`, async () => {
         assert.equal(typeof runAdapterGuard, "function", "the helper must exist");
-        const root = enrolledProject();
+        const root = PROJECTS[project]();
         const env = makeEnv(root);
         const runner = guardFile === "guard-lifecycle-ready.mjs" ? adapterName : null;
         const raw = makeRaw(root); // may write the fixture's gate and state files first
@@ -191,3 +238,201 @@ test("an in-process run never mutates process.env and the guard sees the context
   assert.equal(JSON.stringify(Object.entries(process.env).sort()), before, "process.env must be unchanged");
   assert.equal(process.env[marker], undefined);
 });
+
+// ---------------------------------------------------------------- C71 R4: the guards that read the process only through their context
+
+const cleanEnv = (env) => { const copy = { ...env }; for (const name of ["PIPELINE_AUTHORITY_TRACE", "PIPELINE_AUTHORITY_TRACE_FILE", "NODE_TEST_CONTEXT"]) delete copy[name]; return copy; };
+// The admission phase marks of guard-dispatch carry the seconds elapsed since its process started: the one text that differs between two runs.
+const unvolatile = (text) => text.replace(/ at \d+\.\ds\n/gu, " at <s>s\n");
+// guard-dispatch collects every write to the process streams while its body runs. Inside `node --test` the runner's own serialized events are written to the same
+// stream during that time, so the in-process route of the dispatch cases runs in a child process (as hooks/guard-evaluate-equality-s5.test.mjs does): the child's cwd and
+// CLAUDE_PROJECT_DIR are the decoy, so a read of the process instead of the context still shows.
+const RUNNER_DIR = mkdtempSync(join(tmpdir(), "adapter-guard-eval-runner-"));
+cleanup.push(RUNNER_DIR);
+const RUNNER = join(RUNNER_DIR, "run-adapter-guard.mjs");
+writeFileSync(RUNNER, `
+import { readFileSync, writeSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const spec = JSON.parse(readFileSync(0, "utf8"));
+const { runAdapterGuard } = await import(pathToFileURL(spec.helper).href);
+const result = await runAdapterGuard({ guardFile: spec.guardFile, raw: spec.raw, projectRoot: spec.root, env: spec.env, timeoutMs: 120000, spawnGuard: () => { throw new Error("the spawn route must not be used"); } });
+writeSync(1, JSON.stringify({ route: result.route, status: result.status, stdout: result.stdout, stderr: result.stderr, error: result.error?.message ?? null }));
+process.exit(0);
+`);
+async function inProcessInChild(guardFile, raw, root, env) {
+  const run = spawnSync(process.execPath, [RUNNER], { cwd: decoyProject, env: cleanEnv({ ...process.env, CLAUDE_PROJECT_DIR: decoyProject }), input: JSON.stringify({ helper: join(dirname(fileURLToPath(import.meta.url)), "adapter-guard-evaluate.mjs"), guardFile, raw, root, env }), encoding: "utf8", timeout: 180_000 });
+  assert.equal(run.status, 0, `the runner must finish: ${run.stderr}`);
+  const answer = JSON.parse(run.stdout);
+  assert.equal(answer.error, null, `the in-process route must not fail: ${answer.error}`);
+  return answer;
+}
+const sameAnswer = (label, inProcess, spawned, root) => {
+  assert.equal(inProcess.route, "in-process", `${label}: must run in-process`);
+  assert.equal(inProcess.status, spawned.status, `${label}: exit status\n${inProcess.stderr}\n--- spawn:\n${spawned.stderr}`);
+  assert.equal(unvolatile(inProcess.stderr).split(root).join("<ROOT>"), unvolatile(spawned.stderr).split(root).join("<ROOT>"), `${label}: stderr`);
+  assert.equal(inProcess.stdout, spawned.stdout, `${label}: stdout byte for byte`);
+};
+
+test("R4-GIT-ENV guard-git reads PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE and PIPELINE_GUARD_OVERRIDE from ctx.env only, never from process.env", async () => {
+  assert.equal(process.env.PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE, undefined, "the test process itself carries no flag");
+  assert.equal(process.env.PIPELINE_GUARD_OVERRIDE, undefined, "the test process itself carries no arming");
+  const mod = await import(pathToFileURL(join(HOOKS_DIR, "guard-git.mjs")).href);
+  const input = { tool_name: "Bash", tool_input: { command: "git push --force origin HEAD:refs/heads/feature-test" } };
+  const raw = JSON.stringify(input);
+  const armedEnv = (root) => ({ ...ADAPTERS.codex(root), PIPELINE_GUARD_OVERRIDE: "GG-01|token-r4|r4 fixture" });
+  const rootWith = gitProject();
+  const refused = await mod.evaluatePreToolUse(input, { raw, env: armedEnv(rootWith), cwd: rootWith });
+  assert.equal(refused.exitCode, 2, `the typed-override flag of ctx.env makes the arming malformed and the rule stands: ${refused.stderr}`);
+  const rootWithout = gitProject();
+  const noFlag = armedEnv(rootWithout);
+  delete noFlag.PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE;
+  const lifted = await mod.evaluatePreToolUse(input, { raw, env: noFlag, cwd: rootWithout });
+  assert.notEqual(lifted.exitCode, 2, `non-vacuity: without the flag in ctx.env the same arming is read as valid (${lifted.stderr})`);
+  assert.equal(process.env.PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE, undefined);
+});
+
+for (const adapterName of Object.keys(ADAPTERS)) {
+  test(`${adapterName}: R4-GIT-ENV the in-process guard-git refuses an arming under the typed-override flag exactly like its spawned twin`, async () => {
+    const root = gitProject();
+    const env = { ...ADAPTERS[adapterName](root), PIPELINE_GUARD_OVERRIDE: "GG-01|token-r4|r4 fixture" };
+    const raw = bash("git push --force origin HEAD:refs/heads/feature-test");
+    const spawned = spawnRoute("guard-git.mjs", raw, root, env);
+    assert.equal(spawned.status, 2, `non-vacuity: the spawned guard refuses: ${spawned.stderr}`);
+    const inProcess = await runAdapterGuard({ guardFile: "guard-git.mjs", raw, projectRoot: root, env, timeoutMs: 60_000, spawnGuard: noSpawn });
+    sameAnswer("guard-git typed override", inProcess, spawned, root);
+  });
+
+  test(`${adapterName}: R4-DISPATCH-REFUSED a refused freehand Critic prompt returns the same verdict in-process as through the spawn route`, async () => {
+    const root = gitProject();
+    const env = cleanEnv(ADAPTERS[adapterName](root));
+    const CLEAN_CRITIC = [
+      "Independent Critic review. Build your own input from the references below.", "DIFF RANGE: 754b32b..1568fe3", "SPEC: specs/sprint-nova-epic/spec.md",
+      "GUARDRAILS: guardrails/global.md", "EVIDENCE ARTIFACTS: evidence/verify-latest.json", "TASK FRAME: risk class high; Ruleset-SHA: 0f38b425; Model: claude-opus-5.",
+      "- **Tool budget (hard cap, first-class field):** ≤24 tool uses.",
+    ].join("\n");
+    const raw = JSON.stringify({ session_id: "r4-refused", cwd: root, tool_name: "Task", tool_use_id: "toolu_r4_refused",
+      tool_input: { subagent_type: "pipeline-core:critic", model: "sonnet", prompt: `${CLEAN_CRITIC}\n\nWHAT THE CHANGE CLAIMS (verify each):\n 1. x` } });
+    const pristine = `${root}-pristine`;
+    copyTree(root, pristine);
+    try {
+      const spawned = spawnRoute("guard-dispatch.mjs", raw, root, env);
+      assert.equal(spawned.status, 2, `non-vacuity: the spawned guard refuses: ${spawned.stderr.slice(0, 300)}`);
+      assert.ok(spawned.stderr.includes("DISPATCH-CONTAMINATION-CLAIMS-LIST"), spawned.stderr.slice(0, 300));
+      rmSync(root, { recursive: true, force: true });
+      copyTree(pristine, root);
+      const inProcess = await inProcessInChild("guard-dispatch.mjs", raw, root, env);
+      sameAnswer("guard-dispatch refused Critic", inProcess, spawned, root);
+    } finally {
+      rmSync(pristine, { recursive: true, force: true });
+    }
+  });
+
+  test(`${adapterName}: R4-DISPATCH-POINTER an admitted Goldfish pointer dispatch returns the same updatedInput, byte for byte, in-process as through the spawn route`, async () => {
+    const fixture = goldfishPointerFixture();
+    const root = fixture.root;
+    const env = cleanEnv(ADAPTERS[adapterName](root));
+    const raw = JSON.stringify({ cwd: root, session_id: "r4-pointer", tool_name: "Agent", tool_use_id: "toolu_r4_pointer",
+      tool_input: { subagent_type: "pipeline-core:goldfish-implementor", model: "sonnet", prompt: fixture.pointer } });
+    const pristine = `${root}-pristine`;
+    copyTree(root, pristine);
+    try {
+      const spawned = spawnRoute("guard-dispatch.mjs", raw, root, env);
+      assert.equal(spawned.status, 0, `non-vacuity: the spawned guard admits: ${spawned.stderr.slice(0, 400)}`);
+      const answer = JSON.parse(spawned.stdout);
+      assert.equal(answer.hookSpecificOutput.updatedInput.prompt, fixture.text, "non-vacuity: the child receives exactly the file bytes");
+      rmSync(root, { recursive: true, force: true });
+      copyTree(pristine, root);
+      const inProcess = await inProcessInChild("guard-dispatch.mjs", raw, root, env);
+      sameAnswer("guard-dispatch pointer", inProcess, spawned, root);
+      assert.deepEqual(JSON.parse(inProcess.stdout).hookSpecificOutput.updatedInput, answer.hookSpecificOutput.updatedInput, "updatedInput");
+    } finally {
+      rmSync(pristine, { recursive: true, force: true });
+    }
+  });
+
+  test(`${adapterName}: R4-WORKTREE a dispatch without isolation followed by a call returns the same warning (exit 1) in-process as through the spawn route`, async () => {
+    const TRANSCRIPT = "/transcripts/r4-orchestrator.jsonl";
+    const calls = (root) => [
+      JSON.stringify({ session_id: "r4-worktree", cwd: root, hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "goldfish-implementor", isolation: "worktree" }, tool_use_id: "toolu_r4_w1", transcript_path: TRANSCRIPT }),
+      JSON.stringify({ session_id: "r4-worktree", cwd: root, hook_event_name: "PreToolUse", tool_name: "Read", tool_input: { file_path: "README.md" }, tool_use_id: "toolu_r4_w2", transcript_path: TRANSCRIPT }),
+    ];
+    const sequence = async (route) => {
+      const root = gitProject();
+      const env = cleanEnv(ADAPTERS[adapterName](root));
+      const answers = [];
+      for (const raw of calls(root)) {
+        answers.push(route === "spawn" ? { ...spawnRoute("guard-worktree-isolation.mjs", raw, root, env), route: "spawn" }
+          : await runAdapterGuard({ guardFile: "guard-worktree-isolation.mjs", raw, projectRoot: root, env, timeoutMs: 60_000, spawnGuard: noSpawn }));
+      }
+      return { root, answers };
+    };
+    const spawned = await sequence("spawn");
+    assert.deepEqual(spawned.answers.map((answer) => answer.status), [0, 1], `non-vacuity: the spawned guard warns on the second call: ${spawned.answers[1].stderr}`);
+    const inProcess = await sequence("in-process");
+    for (const index of [0, 1]) {
+      const spawnedAnswer = { ...spawned.answers[index], stderr: spawned.answers[index].stderr.split(spawned.root).join("<ROOT>") };
+      const inProcessAnswer = { ...inProcess.answers[index], stderr: inProcess.answers[index].stderr.split(inProcess.root).join("<ROOT>") };
+      sameAnswer(`guard-worktree-isolation call ${index + 1}`, inProcessAnswer, spawnedAnswer, "<ROOT>");
+    }
+  });
+}
+
+test("R4-STREAMS an in-process guard that outlasts its budget does not leave a collected process stream behind", async () => {
+  const hooksDir = mkdtempSync(join(tmpdir(), "adapter-guard-eval-hooks-"));
+  cleanup.push(hooksDir);
+  // What guard-dispatch does while its body runs: its own collectors in place of the process streams, never put back before the body ends.
+  writeFileSync(join(hooksDir, "guard-fixture-collect.mjs"), "export function evaluatePreToolUse() { process.stdout.write = () => true; process.stderr.write = () => true; return new Promise(() => {}); }\n");
+  const root = enrolledProject();
+  const before = ["stdout", "stderr"].map((name) => [Object.hasOwn(process[name], "write"), process[name].write]);
+  let result;
+  try {
+    result = await runAdapterGuard({ guardFile: "guard-fixture-collect.mjs", raw: "{}", projectRoot: root, env: { CLAUDE_PROJECT_DIR: root }, hooksDir, timeoutMs: 40, spawnGuard: noSpawn, guards: fixtureGuards("guard-fixture-collect.mjs") });
+  } finally {
+    const after = ["stdout", "stderr"].map((name) => [Object.hasOwn(process[name], "write"), process[name].write]);
+    for (const [index, name] of ["stdout", "stderr"].entries()) { if (before[index][0]) process[name].write = before[index][1]; else delete process[name].write; }
+    assert.deepEqual(after, before, "the adapter's own streams are back after the timeout");
+  }
+  assert.equal(result.error?.code, "ETIMEDOUT");
+});
+
+// ---- helpers of the dispatch cases (the fixtures of hooks/guard-evaluate-equality-s5.test.mjs)
+
+const sha256Of = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+const markerLineOf = (text) => text.split("\n").find((line) => line.startsWith("<!-- pipeline-briefing-generator:v1 sha256="));
+
+/** An approved-course project (a real commit, a real plan approval) and a briefing from the real generator, handed over as a pointer. */
+function goldfishPointerFixture() {
+  const root = realpathSync(mkdtempSync(join(nativeContractFixtureParent(), "adapter-guard-evaluate-r4-goldfish-")));
+  cleanup.push(root);
+  prepareApprovedItemCourseFixture({ root, calibrationExtra: { handover: "docs/state.md" } });
+  recordConsentGiven({ rootDir: root });
+  mkdirSync(join(root, "scratch"), { recursive: true });
+  writeFileSync(join(root, "scratch", "pkg.json"), JSON.stringify({
+    id: "GD-ITEM-BG", item: "unit-item", criterion: "AC-1", agentType: "goldfish-implementor", modelId: "claude-sonnet-5-5", modelWhy: "role default",
+    check: "src/change.test.mjs", paths: ["src/change.mjs"], spec: "specs/unit/spec.md", title: "Fixture title", ac: "AC-1", goal: "Fixture goal text.",
+    context: ["`src/change.mjs` -- the module."], targeted: ["`node --test src/change.test.mjs` (green)"], forbidden: ["Fixture forbidden rule."], stops: ["Fixture stop rule."],
+  }));
+  const built = runDispatchBriefing(["build", "--root", root, "--package", "scratch/pkg.json"], {
+    observePreflight: () => ({ rulesetSource: { selectedPlugin: { id: "pipeline-core", version: "9.9.9+test" }, loadedIdentity: { status: "available", algorithm: "content-sha256", value: "c".repeat(64) } } }),
+    resolveBaseline: () => ({ status: "ready", entries: [] }),
+    claudeRoute: (taskRoute) => ({ taskRoute, runner: "claude", role: "worker", state: "default", selector: { kind: "alias", value: "sonnet" }, effort: "medium" }),
+  });
+  assert.equal(built.ok, true, `the generator must build the fixture briefing -- ${JSON.stringify(built).slice(0, 300)}`);
+  assert.equal(parseNativeGoldfishBriefing(built.text).ok, true, "the generated briefing must parse");
+  writeFileSync(join(root, "scratch", "briefing-r4.md"), built.text);
+  return { root, text: built.text, pointer: `${markerLineOf(built.text)}\npipeline-briefing-file: scratch/briefing-r4.md sha256=${sha256Of(built.text)}\n` };
+}
+
+// A copy that keeps the modes: the private state of the admission is accepted only as owner-only (no group or other bits).
+function copyTree(from, to) {
+  const info = lstatSync(from);
+  if (info.isSymbolicLink()) { symlinkSync(readlinkSync(from), to); return; }
+  if (info.isDirectory()) {
+    mkdirSync(to);
+    for (const name of readdirSync(from)) copyTree(join(from, name), join(to, name));
+    chmodSync(to, info.mode & 0o7777);
+    return;
+  }
+  copyFileSync(from, to);
+  chmodSync(to, info.mode & 0o7777);
+}

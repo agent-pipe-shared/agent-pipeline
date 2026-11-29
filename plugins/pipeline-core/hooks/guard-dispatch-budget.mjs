@@ -10,7 +10,7 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { normalizeDispatchRecordPath, validateDispatchRecord, isTerminalOutcome } from "../lib/dispatch-record.mjs";
 import { writeTargetPath } from "../lib/tool-write-target.mjs";
-import { isDirectInvocation, isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
 import { parallelReminderPreToolUseStdout, readParallelReminderEvery, tickParallelReminder } from "../lib/parallel-reminder.mjs";
 import { bindDispatchBudget, consumePendingDispatchBudgetBinding, persistPendingDispatchBudgetBindings, readAgentMaxTurns, resolvePendingDispatchBudgetBinding } from "../lib/dispatch-budget-binding.mjs";
 import { dispatchBudgetContractForRole } from "../lib/dispatch-policy.mjs";
@@ -28,11 +28,16 @@ export { acquireDispatchBudgetCounterLock } from "../lib/guard-dispatch-budget-p
 // The identity resolver and its fixed sentinel identity live in lib/subagent-identity-core.mjs (layer order: lib never imports hooks).
 export { INVALID_TRANSCRIPT_PATH_SENTINEL_AGENT_ID, INVALID_TRANSCRIPT_PATH_SENTINEL_AGENT_TYPE, subagentIdentity } from "../lib/subagent-identity-core.mjs";
 
+// C71 R4: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
+// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
+const LAUNCHED_AS_HOOK = import.meta.main ?? isGovernanceHookEntry(import.meta.url);
+const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
+
 // Opt-in diagnostic: nothing is imported or written unless PIPELINE_AUTHORITY_TRACE is exactly "1".
-if (process.env.PIPELINE_AUTHORITY_TRACE === "1" && isGovernanceHookEntry(import.meta.url)) await (await import("../lib/authority-trace-hook.mjs")).installHookAuthorityTrace();
+if (process.env.PIPELINE_AUTHORITY_TRACE === "1" && LAUNCHED_AS_HOOK) await (await import("../lib/authority-trace-hook.mjs")).installHookAuthorityTrace();
 
 // Repository admission precedes hook input hardening and all governed effects.
-if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
+if (LAUNCHED_AS_HOOK && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
 
 export { CLOSING_ALLOWANCE, DENIAL_CODE, INVALID_INPUT_CODE, SAFETY_MARGIN };
 
@@ -736,7 +741,7 @@ export function evaluateDispatchBudgetGuard(input, options = {}) {
   return advanceCounter({ path, counter, identity, maxTurns, baseCalls, rootDir, input, nowFn, dependencies: options, policyMaxTurns });
 }
 
-if (isDirectInvocation(import.meta.url)) {
+if (LAUNCHED_AS_HOOK) {
   let raw = "";
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", (chunk) => { raw += chunk; });
@@ -754,6 +759,9 @@ if (isDirectInvocation(import.meta.url)) {
     if (result.stdout) process.stdout.write(result.stdout, () => process.exit(result.exitCode));
     else process.exit(result.exitCode);
   });
+} else if (LAUNCH_UNDETERMINED) {
+  process.stderr.write("BLOCKED (guard-dispatch-budget, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
+  process.exit(2);
 }
 
 /** The current native host has no authenticated cross-process launch carrier. */

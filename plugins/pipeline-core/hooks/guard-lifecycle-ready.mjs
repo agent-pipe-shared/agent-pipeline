@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { consumeSourceOwnedContinuityVerificationExchange, inspectSourceOwnedContinuityVerificationGuardContext, finishSourceOwnedContinuityVerificationGuardExchange } from "../lib/session-requester-bridge.mjs";
 import { isSourceOwnedContinuityVerificationCommand } from "../lib/guard/command-catalogue.mjs";
-import { isDirectInvocation, isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
 import { machinePlaneFilePath } from "../lib/machine-plane.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { VALID_RUNNERS } from "../lib/guard/constants.mjs";
@@ -26,11 +26,16 @@ export { isSanctionedGhReadOnlyDiagnostic, isSanctionedLifecycleCommand } from "
 export { isAgentPoPublicCommand, isForbiddenCrossRepositoryMutation, isHostOnlyClaudeCaptureInvocation, isHumanPoSigningCommand } from "../lib/guard/po-commands.mjs";
 export { evaluateLifecycleReadyGuard } from "../lib/guard/evaluate.mjs";
 
+// C71 R4: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
+// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
+const LAUNCHED_AS_HOOK = import.meta.main ?? isGovernanceHookEntry(import.meta.url);
+const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
+
 // Opt-in diagnostic: nothing is imported or written unless PIPELINE_AUTHORITY_TRACE is exactly "1".
-if (process.env.PIPELINE_AUTHORITY_TRACE === "1" && isGovernanceHookEntry(import.meta.url)) await (await import("../lib/authority-trace-hook.mjs")).installHookAuthorityTrace();
+if (process.env.PIPELINE_AUTHORITY_TRACE === "1" && LAUNCHED_AS_HOOK) await (await import("../lib/authority-trace-hook.mjs")).installHookAuthorityTrace();
 
 // Repository admission precedes hook input hardening and all governed effects.
-if (isGovernanceHookEntry(import.meta.url) && !process.argv.slice(2).includes("--consume-owned-verification-guard")
+if (LAUNCHED_AS_HOOK && !process.argv.slice(2).includes("--consume-owned-verification-guard")
   && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
 
 // MACHPATH-1/AC-9: machinePlaneFilePath() is re-exported here so no existing test import
@@ -121,8 +126,11 @@ async function runSourceOwnedContinuityVerificationGuard() {
   }
 }
 
-if (isDirectInvocation(import.meta.url)) {
+if (LAUNCHED_AS_HOOK) {
   if (process.argv.slice(2).includes("--consume-owned-verification-guard")) {
     runSourceOwnedContinuityVerificationGuard().then(code => { process.exitCode = code; }, () => { process.exitCode = 2; });
   } else process.exitCode = main();
+} else if (LAUNCH_UNDETERMINED) {
+  process.stderr.write("BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
+  process.exit(2);
 }

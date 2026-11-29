@@ -450,7 +450,7 @@ export function scopeWithin(declared, queued) {
  * @returns {{active: boolean, mode: string, findings: object[], block: boolean,
  *   findingEvents: object[], launchEvents: object[], commonDir?: string, runner?: string, sessionId?: string}}
  */
-export function observeFanoutDispatches({ input, entries, env = process.env, now } = {}) {
+export function observeFanoutDispatches({ input, entries, env = process.env, cwd: callerCwd = process.cwd(), now } = {}) {
   try {
     const raw = env?.PIPELINE_FANOUT_CONFIG;
     if (typeof raw !== "string" || raw === "") return inactiveFanoutPlan();
@@ -461,7 +461,7 @@ export function observeFanoutDispatches({ input, entries, env = process.env, now
     const sessionId = input?.session_id;
     if (typeof sessionId !== "string" || sessionId === "" || !Array.isArray(entries) || entries.length === 0) return inactiveFanoutPlan();
 
-    const cwd = typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : (env.CLAUDE_PROJECT_DIR || process.cwd());
+    const cwd = typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : (env.CLAUDE_PROJECT_DIR || callerCwd);
     let commonDir;
     if (config.commonDir !== undefined) {
       if (typeof config.commonDir !== "string" || !isAbsolute(config.commonDir)) throw new Error("commonDir");

@@ -46,11 +46,14 @@ import { fileURLToPath } from "node:url";
 
 import { HANDOVER_MEASUREMENT_SCHEMA, resolveHandoverConfig } from "../lib/handover-rotation.mjs";
 import { writeTargetPath } from "../lib/tool-write-target.mjs";
-import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+// C71 R4: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
+// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
+const LAUNCHED_AS_HOOK = import.meta.main ?? isGovernanceHookEntry(import.meta.url);
+const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
 // Repository admission precedes hook input hardening and all governed effects.
-if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
+if (LAUNCHED_AS_HOOK && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
 
 
 const WRITE_TOOLS = ["Edit", "Write", "NotebookEdit"];
@@ -167,7 +170,7 @@ export function evaluateHandoverSizeGuard(input, { rootDir = process.cwd(), rota
   return verdict(0); // below cap and not a decrease: today's behaviour, unaffected
 }
 
-if (isDirectInvocation(import.meta.url)) {
+if (LAUNCHED_AS_HOOK) {
   let raw = "";
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", (chunk) => { raw += chunk; });
@@ -183,4 +186,7 @@ if (isDirectInvocation(import.meta.url)) {
     if (result.stderr) process.stderr.write(result.stderr);
     process.exit(result.exitCode);
   });
+} else if (LAUNCH_UNDETERMINED) {
+  process.stderr.write("BLOCKED (guard-handover-size, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
+  process.exit(2);
 }
