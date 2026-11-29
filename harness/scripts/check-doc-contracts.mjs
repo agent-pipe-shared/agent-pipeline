@@ -255,6 +255,8 @@ export const VENDORED_LINK_EXCLUSIONS = Object.freeze([
   vendoredLinkExclusion("docs/adr/0055-critical-human-proof-waiver.md", [
     "0054-arbitheon-authority-directory-and-precedence-chain.md",
   ]),
+  // C70 (2026-11-29): the 2026-11-28 T1 addendum of ADR-0056 links ADR-0106, which is not vendored.
+  vendoredLinkExclusion("docs/adr/0056-push-approval-mode.md", ["0106-product-acceptance-in-signature-mode-is-a-signed-proof.md"]),
   vendoredLinkExclusion("docs/adr/0061-uniform-human-approval-ceremony.md", [
     "0058-guard-maintenance-window.md",
     "0059-signed-human-guard-override.md",
