@@ -4642,6 +4642,12 @@
       "nonOverlapNote": "Unique cases: lib/sync-process.mjs; the preflight and toolchain suites keep their call-site contracts"
     },
     {
+      "name": "pin-agent-obligations-synopses-match-the-scripts-tests",
+      "file": "plugins/pipeline-core/lib/pins/agent-obligations-synopses-match-the-scripts.test.mjs",
+      "invariantPinned": "Every script synopsis line in agent-obligations names an existing script and only flags and verbs that script or its relative imports accept, so a synopsis cannot drift from its script (C70-S2, AC-264)",
+      "nonOverlapNote": "Unique cases: the Script synopses section of the generated agent-obligations canon"
+    },
+    {
       "name": "sync-spawn-stdin-check",
       "file": "harness/scripts/check-sync-spawn-stdin.mjs",
       "invariantPinned": "No production file gains a synchronous spawn with a stdin pipe, or a Node child on a stdout pipe without the helper's file output, beyond the recorded baseline, so the Codex sandbox EPERM and empty-readback classes cannot grow (C70-R, AC-264)",

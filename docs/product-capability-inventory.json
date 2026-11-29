@@ -746,6 +746,7 @@
         "verify-phase:harness/scripts/verify.mjs:pin-advisor-provenance-ancestor-check-fails-on-any-sibling-write-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-advisor-question-contract-and-final-source-binding-conflict-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-agent-obligations-says-no-and-and-while-the-guard-admits-six-segments-tests",
+        "verify-phase:harness/scripts/verify.mjs:pin-agent-obligations-synopses-match-the-scripts-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-agy-driver-dispatch-and-design-routes-incomplete-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-agy-el01-write-authorization-gap-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-agy-imported-plugin-snapshot-shadows-registered-plugin-tests",
