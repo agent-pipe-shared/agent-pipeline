@@ -288,6 +288,7 @@
         "verify-phase:harness/scripts/verify.mjs:bootstrap-source-attestation-acceptance-tests",
         "verify-phase:harness/scripts/verify.mjs:bootstrap-trust-recovery-tests",
         "verify-phase:harness/scripts/verify.mjs:bound-path-status-report-tests",
+        "verify-phase:harness/scripts/verify.mjs:browser-capability-readback-tests",
         "verify-phase:harness/scripts/verify.mjs:browser-evidence-preflight-tests",
         "verify-phase:harness/scripts/verify.mjs:browser-smoke-check-tests",
         "verify-phase:harness/scripts/verify.mjs:calibration-verify-commit-transition-tests",

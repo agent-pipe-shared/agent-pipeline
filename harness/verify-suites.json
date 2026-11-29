@@ -4648,6 +4648,12 @@
       "nonOverlapNote": "Unique cases: the Script synopses section of the generated agent-obligations canon"
     },
     {
+      "name": "browser-capability-readback-tests",
+      "file": "plugins/pipeline-core/lib/browser-capability-readback.test.mjs",
+      "invariantPinned": "The Elephant bootstrap probes the host's browser capability at most once per host key, keeps the result in a private record under the Git common directory, reads unknown with zero launches when the store is unusable, and names a not-ready host in one sentence without changing the exit code (C70-T, AC-264)",
+      "nonOverlapNote": "Unique cases: lib/browser-capability-readback.mjs; the preflight suite keeps the entry's wiring cases"
+    },
+    {
       "name": "sync-spawn-stdin-check",
       "file": "harness/scripts/check-sync-spawn-stdin.mjs",
       "invariantPinned": "No production file gains a synchronous spawn with a stdin pipe, or a Node child on a stdout pipe without the helper's file output, beyond the recorded baseline, so the Codex sandbox EPERM and empty-readback classes cannot grow (C70-R, AC-264)",
