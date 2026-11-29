@@ -67,3 +67,39 @@ Node itself starts in 26 ms and `git status` takes 72 ms, so each hook spends ab
 | E2E Goldfish (deep, high) | 48 min, of which 41.6 min tool time; 17 test runs with a median of 90 s |
 | Critic round 1 re-dispatch | five round-1 group dispatches were issued a second time (main lines 4218-4231); only six round-1 children exist, so the repeats were refused before they ran |
 | Refusals | main 137, Goldfish 61, Critic 38, browser verifier 15 |
+
+## 5. Hook bench, enrolled Windows test project (2026-11-29)
+
+Windows node 26, enrolled test project, plugin from the C70 clone, 5 runs:
+- node start 24 ms, git status 36 ms, PowerShell start 156 ms, PowerShell Get-Acl 230 ms, icacls 15 ms.
+- ctime probe: an ACL grant and an ACL removal both move the file's ctime; mtime and file id stay. A verdict receipt keyed by (path, file id, ctime) sees every DACL change at once.
+- Edit/Write: nine hooks, sum of medians 5.5-5.6 s serial (Linux 2.6 s); one native DACL observation per call (guard-lifecycle-ready, about 350 ms). Read 2.0 s, Bash 3.3 s, Grep refused 2.7 s.
+- So DACL probing is about 6 % of an Edit's hook work; the rest is nine node processes loading their module graphs (0.4-0.7 s each, lifecycle-ready 1.2 s).
+
+## 6. Hook durations recorded in the Windows run
+
+Claude Code attachment entries; only hooks with output are recorded.
+
+| hook | event | n | median | p90 | max |
+|---|---|---|---|---|---|
+| guard-dispatch.mjs | PreToolUse Agent (main) | 45 | 38.0 s | 71.0 s | 124.3 s |
+| native-goldfish-host.mjs | SubagentStop (host commit) | 42 | 27.6 s | 89.6 s | 170.7 s |
+| native-goldfish-host.mjs | PostToolUse Agent (main) | 27 | 11.6 s | 20.0 s | 25.9 s |
+| post-compact-reground.mjs | SessionStart compact | 9 | 10.1 s | 10.3 s | 10.3 s |
+| guard-lifecycle-ready.mjs | PreToolUse Bash (main) | 2 | 79.0 s | | |
+| stop-suggest + publication-readback | Stop | 62 | 0.7 + 0.6 s | | |
+
+Goldfish Edit tool spans by hour of the run: 10-28 s median (Read 1-2 s). The bench's serial 5.5 s for an isolated Edit, run as nine parallel processes while other Goldfish run tests, fits 10-28 s.
+
+## 7. Phase cuts built in C71 (Linux counts; spawns cost several times more on Windows)
+
+| Cut | Slice | Before | After |
+|---|---|---|---|
+| Liveness checks of the dispatch guard | C71-I, C71-I2 | two blocking Node processes in a row | one Node process |
+| Repository inspections per guard run | C71-I2 | 42 | 3 |
+| Item queue preparations per guard run | C71-I, C71-I2 | three (one wasted, one repeated inside the native preparation, 54 git) | one |
+| Guard spawns per Agent call | C71-I, C71-I2 | 223 (218 after C71-I) | 69 |
+| Repository inspections per unmarked stop | C71-I2 | 2 | 1 |
+| Git calls for a three-path host commit | C71-I | 17 | 13 |
+
+Not yet measured on Windows; the committing stop's 39 inspections were not re-counted. Still open from ADR-0127: one dispatcher per matcher (Decision 2) and the verdict receipt bound to file id and ctime (Decision 3); `.git/HEAD` and the branch ref are read 395 times per guard run by the library's own ref resolution.
