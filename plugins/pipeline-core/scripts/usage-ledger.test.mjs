@@ -1394,3 +1394,45 @@ test("C66-TG2 (codex) a child rollout uses the role its session_meta records, el
     for (const entry of [withRole, noRole, top]) rmSync(entry.dir, { recursive: true, force: true });
   }
 });
+
+// --- C71 D (W11): the interval of an AskUserQuestion call to its result is human wait, shown next to the signature wait. Synthetic fixtures only. ---
+test("C71-D-1 (claude) an AskUserQuestion left open overnight is human wait, not run time", () => {
+  const { dir, file } = timelineFile([
+    claudeUser("2026-08-19T10:00:00.000Z", "build it"),
+    claudeCall("2026-08-19T10:00:10.000Z", "msg_1", toolUse("toolu_q", "AskUserQuestion", { questions: [{ question: "Which one?" }] })),
+    claudeUser("2026-08-19T18:05:10.000Z", [toolResult("toolu_q", "User has answered: A")]),
+    claudeAssistant("2026-08-19T18:05:20.000Z", "msg_2", { input_tokens: 1, output_tokens: 1 }),
+  ]);
+  try {
+    const data = JSON.parse(run(["--timeline", file, "--json"]).stdout);
+    assert.equal(data.questionWaitMs, 29100000, "485 minutes from the call to the result");
+    assert.equal(data.totals.signatureWaitMs, 0, "a question is not a signature wait");
+    assert.equal(data.totals.humanWaitMs, 29100000);
+    assert.equal(data.waitClasses.netRunMs, 20000);
+    assert.match(run(["--timeline", file]).stdout, /question wait 29100\.0 s/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("C71-D-2 (claude) a question open while a proof-wait runs is not counted twice; a run without a question has none", () => {
+  const { dir, file } = timelineFile([
+    claudeUser("2026-08-19T10:00:00.000Z", "build it"),
+    claudeCall("2026-08-19T10:00:10.000Z", "msg_1", toolUse("toolu_q", "AskUserQuestion", { questions: [{ question: "Which one?" }] })),
+    claudeCall("2026-08-19T10:05:00.000Z", "msg_2", toolUse("toolu_pw", "Bash", { command: PW_CMD })),
+    claudeUser("2026-08-19T10:08:00.000Z", [toolResult("toolu_pw", "{}")]),
+    claudeUser("2026-08-19T10:10:10.000Z", [toolResult("toolu_q", "User has answered: A")]),
+    claudeAssistant("2026-08-19T10:10:20.000Z", "msg_3", { input_tokens: 1, output_tokens: 1 }),
+  ]);
+  const plain = timelineFile([claudeUser("2026-08-19T10:00:00.000Z", "hi"), claudeAssistant("2026-08-19T10:00:05.000Z", "msg_1", { input_tokens: 1, output_tokens: 1 })]);
+  try {
+    const data = JSON.parse(run(["--timeline", file, "--json"]).stdout);
+    assert.equal(data.totals.signatureWaitMs, 180000);
+    assert.equal(data.questionWaitMs, 420000, "the 600 s question interval minus the 180 s already counted as signature wait");
+    assert.equal(data.totals.humanWaitMs, 600000);
+    assert.equal(data.waitClasses.netRunMs, 20000);
+    assert.equal(JSON.parse(run(["--timeline", plain.file, "--json"]).stdout).questionWaitMs, 0);
+  } finally {
+    for (const entry of [{ dir }, plain]) rmSync(entry.dir, { recursive: true, force: true });
+  }
+});

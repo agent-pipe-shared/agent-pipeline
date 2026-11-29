@@ -205,7 +205,7 @@ function claudeTimelineEvents(records) {
         const waitCall = typeof command === "string" && PROOF_WAIT_RE.test(command);
         const background = isTimelineObject(block.input) && block.input.run_in_background === true;
         const child = !waitCall && ((block.name === "Task" || block.name === "Agent") || (block.name === "Bash" && background));
-        info.set(block.id, { ms, waitCall, background, child });
+        info.set(block.id, { ms, waitCall, background, child, question: block.name === "AskUserQuestion" });
         if (waitCall && ms !== null) {
           for (const [id, from] of openBackground) { events.push({ kind: "sig-window", from, to: ms }); openBackground.delete(id); }
           if (background) openBackground.set(block.id, ms);
@@ -234,6 +234,8 @@ function claudeTimelineEvents(records) {
         // C68 D6 (R9): a proof-wait the guard refused (an error result, or the guard's own denial text) waited on nobody: it opens no window, and a later proof-wait call
         // no longer closes a window that started at the refused call (Claude overcounted 5551 s against about 25 minutes).
         // Only the guard's own denial or a typed refusal counts: a wait that ran out its time exits non-zero too (an error result), and a human was waited on then.
+        // C71 D (W11): the interval of an AskUserQuestion call to its result is human wait (an open question can stay open overnight).
+        if (entry?.question && entry.ms !== null && ms !== null && ms >= entry.ms) events.push({ kind: "question-window", from: entry.ms, to: ms });
         const refused = entry?.waitCall && timelineRefusal(timelineResultText(block.content), true) !== null;
         if (refused) openBackground.delete(block.tool_use_id);
         else if (entry?.waitCall && !entry.background && entry.ms !== null && ms !== null && ms >= entry.ms) events.push({ kind: "sig-window", from: entry.ms, to: ms, call: block.tool_use_id });
@@ -573,10 +575,20 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
     if (last && window[0] <= last[1] + SIGNATURE_POLL_GAP_MS) last[1] = Math.max(last[1], window[1]);
     else merged.push([...window]);
   }
-  const windowMs = merged.reduce((sum, [from, to]) => sum + (humanTurns.length === 0 ? to - from
+  const inTurns = (list) => list.reduce((sum, [from, to]) => sum + (humanTurns.length === 0 ? to - from
     : turnSpans.reduce((inside, [start, end]) => inside + Math.max(0, Math.min(to, end) - Math.max(from, start)), 0)), 0);
+  const windowMs = inTurns(merged);
   const signatureWaitMs = windowMs + events.filter((event) => event.kind === "po-wait").reduce((sum, event) => sum + event.ms, 0);
-  const humanWaitMs = observed && waitKnown ? waitTotal + signatureWaitMs : null;
+  // C71 D (W11): question windows are merged with the signature windows, so a moment inside both is counted once (as signature wait);
+  // the question wait is what the union adds to the signature windows.
+  const union = [];
+  for (const window of [...merged, ...events.filter((event) => event.kind === "question-window").map((event) => [event.from, event.to])].sort((a, b) => a[0] - b[0])) {
+    const last = union.at(-1);
+    if (last && window[0] <= last[1]) last[1] = Math.max(last[1], window[1]);
+    else union.push([...window]);
+  }
+  const questionWaitMs = inTurns(union) - windowMs;
+  const humanWaitMs = observed && waitKnown ? waitTotal + signatureWaitMs + questionWaitMs : null;
   const refusals = {};
   for (const event of events) if (event.kind === "refusal") refusals[event.code] = (refusals[event.code] ?? 0) + 1;
   const refusalCount = Object.values(refusals).reduce((sum, count) => sum + count, 0);
@@ -594,7 +606,7 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
     ? {
       preFirstTurnMs: firstStamp !== null && firstHumanMs !== null && firstHumanMs >= firstStamp ? firstHumanMs - firstStamp : null,
       activeTurnMs: humanTurns.every((turn) => turn.durationMs !== null)
-        ? Math.max(0, humanTurns.reduce((sum, turn) => sum + turn.durationMs, 0) - signatureWaitMs)
+        ? Math.max(0, humanTurns.reduce((sum, turn) => sum + turn.durationMs, 0) - signatureWaitMs - questionWaitMs)
         : null,
       postLastTurnMs: lastStamp !== null && lastTurnEndMs !== null && lastStamp >= lastTurnEndMs ? lastStamp - lastTurnEndMs : null,
     }
@@ -608,6 +620,7 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
     humanTurns: observed ? humanTurns : null, responses, refusals: observed ? refusals : null,
     toolResults: observed ? summarizeToolResults(events) : null,
     turnTiming,
+    questionWaitMs: observed ? questionWaitMs : null, // C71 D (W11): an added field, so `totals` and `waitClasses` keep their closed shape
     totals: {
       grossMs, humanWaitMs, signatureWaitMs: observed ? signatureWaitMs : null,
       // netMs keeps its meaning (gross minus human wait) so earlier forensic scripts read the same figure, now also without an agent-side
@@ -660,7 +673,7 @@ export function renderTimeline(timeline) {
   const classes = timeline.waitClasses;
   if (classes) {
     const open = (timeline.humanTurns ?? []).reduce((sum, turn) => sum + (turn.openChildren ?? 0), 0);
-    lines.push(`Wait classes: signature wait ${secs(totals.signatureWaitMs ?? null)} | unattended ${secs(classes.unattendedMs)}${classes.unattendedMs ? ` (open children ${open})` : ""} | outside turns ${secs(classes.outsideTurnsMs)} | net run (turns minus signature wait) ${secs(classes.netRunMs)}`);
+    lines.push(`Wait classes: signature wait ${secs(totals.signatureWaitMs ?? null)} | question wait ${secs(timeline.questionWaitMs ?? null)} | unattended ${secs(classes.unattendedMs)}${classes.unattendedMs ? ` (open children ${open})` : ""} | outside turns ${secs(classes.outsideTurnsMs)} | net run (turns minus signature wait) ${secs(classes.netRunMs)}`);
   }
   // C31-B9 (M0): after the existing lines, so those stay as they were.
   const tool = timeline.toolResults;
