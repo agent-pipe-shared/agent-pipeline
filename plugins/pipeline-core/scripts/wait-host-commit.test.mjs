@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { hostCommitWaitCommand, writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+import { hostCommitWaitCommand, readNativeGoldfishStopOutcome, writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
 import { appendEvent, DEFAULT_STALE_AFTER_MINUTES } from "../lib/fanout-ledger.mjs";
 import { waitForHostCommit } from "./wait-host-commit.mjs";
 
@@ -56,6 +56,55 @@ test("C71 O: a committed stop without follow-ups, without a readable record, or 
       assert.doesNotMatch(result.message, /follow-up/u, label);
     }, options);
   }
+});
+
+// C71 O2 (AC-264 binding): the stop outcome carries the follow-ups of the committed return itself, so the wait answers them without the dispatch record, and the hook line names their count.
+const withFollowUps = (followUps) => ({ ...COMMITTED, followUps });
+const writeWith = (commonDir, result) => writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result, message: "ok", now: at("2026-11-10T08:00:30.000Z") });
+const waitFix = (commonDir, root = "unused") => waitForHostCommit({ root, dispatch: "fix-1", after: AFTER }, { commonDir, ...clock() });
+test("C71 O2: the stop outcome records the committed return's followUps and the wait answers them from the outcome alone", () => inside((commonDir) => {
+  writeWith(commonDir, withFollowUps(["src/a.mjs:3 pins the old text", "check X is red at the base too: case ids a, b"]));
+  assert.deepEqual(readNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", after: AFTER }).followUps, ["src/a.mjs:3 pins the old text", "check X is red at the base too: case ids a, b"]);
+  const { exitCode, result } = waitFix(commonDir);
+  assert.equal(exitCode, 0);
+  assert.equal(result.status, "committed");
+  assert.deepEqual(result.followUps, ["src/a.mjs:3 pins the old text", "check X is red at the base too: case ids a, b"]);
+  assert.match(result.message, /2 follow-ups/u);
+  assert.match(result.message, /brief/u);
+}));
+test("C71 O2: the stored list is bounded and cleaned (10 entries, 500 characters, strings only, blank dropped), and a missing, empty or malformed list reads as none", () => inside((commonDir) => {
+  writeWith(commonDir, withFollowUps(["  kept  ", "", "   ", 7, null, ...Array.from({ length: 12 }, (_, index) => `item ${index}`), "x".repeat(600)]));
+  const stored = readNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", after: AFTER }).followUps;
+  assert.equal(stored.length, 10);
+  assert.equal(stored[0], "kept");
+  assert.ok(stored.every((entry) => typeof entry === "string" && entry !== "" && entry.length <= 500));
+  assert.equal(waitFix(commonDir).result.followUps.length, 10);
+  for (const [label, followUps] of [["absent", undefined], ["empty", []], ["not a list", "text"], ["only blanks", ["", "  "]]]) {
+    writeWith(commonDir, withFollowUps(followUps));
+    const outcome = readNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", after: AFTER });
+    assert.equal(Object.hasOwn(outcome, "followUps"), false, `${label}: the stored record keeps its earlier shape`);
+    const { result } = waitFix(commonDir);
+    assert.equal(Object.hasOwn(result, "followUps"), false, label);
+    assert.doesNotMatch(result.message, /follow-up/u, label);
+  }
+}));
+test("C71 O2: a record written before this change (no followUps key) still answers from the dispatch record, and the outcome's list wins when both carry one", () => withRecord([
+  { phase: "host-follow-up", toolUseCount: 1, note: "recorded item" },
+], (commonDir, root) => {
+  committedAt(commonDir);
+  assert.deepEqual(waitFix(commonDir, root).result.followUps, ["recorded item"]);
+  writeWith(commonDir, withFollowUps(["outcome item"]));
+  assert.deepEqual(waitFix(commonDir, root).result.followUps, ["outcome item"], "the outcome is read first and the two lists are not merged");
+}));
+test("C71 O2: the SubagentStop line names the follow-up count when the committed result carries any, and is byte-identical without", async () => {
+  const { nativeGoldfishHookMessage } = await import("../hooks/native-goldfish-host.mjs");
+  const base = { status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED", commit: "a".repeat(40), record: { target: "evidence/dispatch-record-fix-1.json" } };
+  const plain = nativeGoldfishHookMessage(base);
+  assert.doesNotMatch(plain, /follow-up/u);
+  assert.equal(nativeGoldfishHookMessage({ ...base, followUps: [] }), plain, "an empty list says nothing");
+  assert.match(nativeGoldfishHookMessage({ ...base, followUps: ["one"] }), /1 follow-up\b/u);
+  assert.match(nativeGoldfishHookMessage({ ...base, followUps: ["one", "two", "three"] }), /3 follow-ups/u);
+  assert.ok(nativeGoldfishHookMessage({ ...base, followUps: ["one"] }).startsWith(plain), "the sentence is appended, the earlier text is unchanged");
 });
 
 // Candidate 33 (T28, case (i) of the background-Goldfish pin): a replayed SubagentStop finds the pending state consumed and the receipt present; it must not

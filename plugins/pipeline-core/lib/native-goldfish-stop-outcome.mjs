@@ -24,6 +24,16 @@ function replayOfCommittedStop(path, result) {
   } catch { return false; }
 }
 
+/**
+ * C71 O2: the follow-ups of a committed return (at most 10 non-blank strings of at most 500 characters, white space collapsed as the committed record's log notes are), or []. The key is
+ * additive: it is written only when the list is not empty, and a record without it reads as none.
+ */
+export const FOLLOW_UPS_MAX = 10, FOLLOW_UP_MAX_CHARS = 500;
+export function cleanFollowUps(list) {
+  if (!Array.isArray(list)) return [];
+  return list.filter((entry) => typeof entry === "string").map((entry) => entry.replace(/[\s\0]+/gu, " ").trim()).filter((entry) => entry !== "").slice(0, FOLLOW_UPS_MAX).map((entry) => entry.slice(0, FOLLOW_UP_MAX_CHARS));
+}
+
 /** Never throws: a record that cannot be written leaves the waiter on its timeout, and the stop itself is not affected. */
 export function writeNativeGoldfishStopOutcome({ commonDir, dispatchId, result, message, now = () => new Date() } = {}) {
   try {
@@ -31,7 +41,9 @@ export function writeNativeGoldfishStopOutcome({ commonDir, dispatchId, result, 
     const path = pathOf(commonDir, dispatchId), temporary = `${path}.tmp`;
     if (replayOfCommittedStop(path, result)) return true;
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    const followUps = result?.status === "authored-commit-recorded" ? cleanFollowUps(result.followUps) : [];
     writeFileSync(temporary, `${JSON.stringify({ schema: SCHEMA, dispatchId, status: result?.status ?? null, code: result?.code ?? null, commit: typeof result?.commit === "string" ? result.commit : null,
+      ...(followUps.length > 0 ? { followUps } : {}),
       integration: result?.integration?.status ?? null,
       // C29 K-38 (Glossover): a refused integration named no code, so the waiter could not say why or whether a step was needed.
       integrationCode: typeof result?.integration?.code === "string" ? result.integration.code.slice(0, 120) : null,

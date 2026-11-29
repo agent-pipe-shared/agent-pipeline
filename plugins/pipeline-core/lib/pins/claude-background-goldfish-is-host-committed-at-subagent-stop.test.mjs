@@ -618,7 +618,8 @@ test("(xiv) D31, C29 K-36: no stop is a plain-text report; a stop before any edi
   assert.doesNotMatch(paragraph, /otherwise stop and return a plain-text stop report instead of the JSON/u);
   assert.doesNotMatch(paragraph, /plain-text stop report is the one legal form/u, "Glossover K-36: the host never read that form; it failed NGHR-FINAL-JSON");
   assert.match(paragraph, /no file at all has been changed[^.]*`checkpoint` and `changedPaths` `\[\]`/u);
-  const noChange = exampleWith(text, { outcome: "checkpoint", report: "Stopped on a stop condition before any edit. CONTINUATION CARD -- done: recon; remaining: all; next step: coordinator decides.", changedPaths: [] });
+  // C71 O2 re-pin: the example now shows the optional `followUps` key, and a checkpoint is refused with it (follow-ups-not-on-success), so a checkpoint built from the example drops it, as the paragraph says.
+  const noChange = exampleWith(text, { outcome: "checkpoint", report: "Stopped on a stop condition before any edit. CONTINUATION CARD -- done: recon; remaining: all; next step: coordinator decides.", changedPaths: [], followUps: undefined });
   const stopped = validateNativeGoldfishFinal(noChange, { binding, allowCheckpoint: true });
   assert.equal(stopped.ok, true, JSON.stringify(stopped));
   assert.deepEqual(stopped.final.changedPaths, []);
@@ -637,9 +638,23 @@ test("(xv) D31: the briefing's JSON example still validates with outcome succeed
 
 test("(xvi) D31: a hand-built checkpoint final with changedPaths validates on the SubagentStop route only", () => {
   const { binding, text } = renderedReturnContract();
-  const final = exampleWith(text, { outcome: "checkpoint", report: "done: a; remaining: b; next step: c", changedPaths: ["src/a.mjs"] });
+  // C71 O2 re-pin: same reason as (xiv): the checkpoint is built from the example without its optional `followUps` key.
+  const final = exampleWith(text, { outcome: "checkpoint", report: "done: a; remaining: b; next step: c", changedPaths: ["src/a.mjs"], followUps: undefined });
   const checked = validateNativeGoldfishFinal(final, { binding, allowCheckpoint: true });
   assert.equal(checked.ok, true, checked.code);
   assert.equal(checked.final.outcome, "checkpoint");
   assert.equal(validateNativeGoldfishFinal(final, { binding }).ok, false);
+});
+
+test("(xvii) C71 O2: the paragraph lets a delivered task succeed with followUps on the SubagentStop route, and a checkpoint that keeps the key is refused as the paragraph says", () => {
+  const { binding, text, paragraph } = renderedReturnContract();
+  assert.match(paragraph, /every targeted check that is not green is either \(a\) red on the briefed base commit too[^.]*or \(b\) red only because a file outside the write scope pins the old behaviour/u);
+  assert.match(paragraph, /and without `followUps`/u);
+  const delivered = validateNativeGoldfishFinal(exampleWith(text, { report: "delivered; one check is red at the base too", changedPaths: ["src/a.mjs"], followUps: ["check X: red at the base, case ids a, b"] }), { binding, allowCheckpoint: true });
+  assert.equal(delivered.ok, true, JSON.stringify(delivered));
+  assert.equal(delivered.final.outcome, "succeeded");
+  assert.deepEqual(delivered.final.followUps, ["check X: red at the base, case ids a, b"]);
+  const kept = validateNativeGoldfishFinal(exampleWith(text, { outcome: "checkpoint", report: "done: a; remaining: b; next step: c", changedPaths: ["src/a.mjs"] }), { binding, allowCheckpoint: true });
+  assert.equal(kept.ok, false);
+  assert.equal(kept.detail?.condition, "follow-ups-not-on-success");
 });

@@ -12,7 +12,7 @@
  *
  * Status: `committed`, `checkpoint` (a budget checkpoint, nothing committed), `stop-failed` (the stop ended without a commit; it carries `code`, and `extraPaths` / `missingPaths` when the stop's
  * failure diagnostic of this attempt names them), `still-waiting`, `stalled`, `refused`. A `committed` answer carries `followUps` (C71 O) when the return named items outside the write scope: they are read from the
- * committed dispatch record's `host-follow-up` log entries; brief them separately, nothing needs a recovery.
+ * committed dispatch record's `host-follow-up` log entries; brief them separately, nothing needs a recovery. C71 O2: the stop outcome carries the same list, which is read first.
  * `stalled` (C66 WP-4, the one runner-neutral wait): the window ended and the ledger of a session knows this dispatch as launched and not finished, and neither its agent's heartbeat (the budget counter),
  * its launch, nor --after is newer than the fan-out ledger's stale threshold (DEFAULT_STALE_AFTER_MINUTES). No writer binds an agent counter to a launch today, so the basis is in practice the launch:
  * the answer names its `basis` and says so. It is a NOTICE with `repair` for the runner (inspect the child, message it, stop it and
@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { runningGoldfishDispatches } from "../lib/running-goldfish-scope.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
-import { readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+import { cleanFollowUps, readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
 import { readNativeGoldfishStopFailure } from "../lib/native-goldfish-host-finalizer.mjs";
 import { DEFAULT_STALE_AFTER_MINUTES, FANOUT_EVENT_SCHEMA } from "../lib/fanout-ledger.mjs";
 
@@ -82,7 +82,9 @@ function recordedFollowUps(root, dispatch) {
 function fromOutcome(outcome, waitedSeconds, root, difference = null) {
   const common = { schema: RESULT_SCHEMA, dispatch: outcome.dispatchId, code: outcome.code, waitedSeconds };
   if (outcome.status === "authored-commit-recorded") {
-    const followUps = recordedFollowUps(root, outcome.dispatchId);
+    // C71 O2: the stop outcome carries the committed return's list itself; a record written before that (or one that carries none) falls back to the dispatch record.
+    const fromStop = cleanFollowUps(outcome.followUps);
+    const followUps = fromStop.length > 0 ? fromStop : recordedFollowUps(root, outcome.dispatchId);
     const followUpNote = followUps.length === 0 ? "" : ` The task reported ${followUps.length} follow-up${followUps.length === 1 ? "" : "s"} outside its write scope (followUps): brief ${followUps.length === 1 ? "it" : "them"} separately; nothing needs a recovery.`;
     // C29 K-38 (Glossover): a refused Main integration names its code and reason, and what it means. The host commit is in; the commit
     // evidence (D40) counts the slice as integrated for its dependents when the commit's Dispatch trailer names the slice id. Nothing is re-run.

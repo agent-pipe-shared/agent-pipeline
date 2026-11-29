@@ -4225,3 +4225,70 @@ test("C67 TC2: a generated path that overlaps the write scope or a protected pat
   assert.throws(() => generateDispatchBinding({ ...options, generatedPaths: ["plugins/x/"] }, depsOf(fx)), { code: "DBG-GENERATED-PATH-OVERLAP" });
   assert.equal(generateDispatchBinding({ ...options, generatedPaths: ["dist/"] }, depsOf(fx)).binding.generatedPaths[0], "dist/");
 });
+
+// C71 O2 (AC-264 binding): the generated return contract says what the template and the validator already say (C71 O): a delivered task whose only non-green checks are red at the
+// base as well, or red only because a file outside the write scope pins the old behaviour, is `succeeded` with `followUps`. It was `checkpoint` here, which cost a manual recover each time.
+async function generatedReturnParagraph(over = {}) {
+  const { runDispatchBriefing } = await lib();
+  const { fx, argv } = packageFixture(over);
+  const result = runDispatchBriefing(argv, depsOf(fx));
+  assert.equal(result.ok, true, JSON.stringify(result));
+  const paragraph = result.text.split("\n").find((line) => line.startsWith("`outcome` is `succeeded`")) ?? "";
+  assert.notEqual(paragraph, "", "the return paragraph is one line that starts with the outcome rule");
+  return { text: result.text, paragraph };
+}
+
+test("C71 O2: the generated return paragraph lets a delivered task succeed with followUps and no longer says a check that is not green means checkpoint", async () => {
+  const { paragraph } = await generatedReturnParagraph();
+  assert.doesNotMatch(paragraph, /whenever a targeted check is not green/u);
+  assert.doesNotMatch(paragraph, /only when every targeted check below is green\./u, "the rule has the two further admitted cases");
+  assert.match(paragraph, /`followUps`/u);
+  assert.match(paragraph, /every targeted check that is not green is either/u);
+  assert.match(paragraph, /red on the briefed base commit too[^.]*failing case ids/u);
+  assert.match(paragraph, /file outside the write scope pins the old behaviou?r[^.]*naming that file and line/u);
+  assert.match(paragraph, /one `followUps` entry/u);
+});
+
+test("C71 O2: the generated return paragraph keeps checkpoint for the budget checkpoint, a stop before delivery and a check the change itself turned red, and bounds followUps", async () => {
+  const { paragraph } = await generatedReturnParagraph();
+  assert.match(paragraph, /`checkpoint` (?:stays|is kept) for[^.]*the budget checkpoint/u);
+  assert.match(paragraph, /a stop condition before the change is delivered/u);
+  assert.match(paragraph, /a targeted check the change itself turned red/u);
+  assert.match(paragraph, /at most 10 strings of at most 500 bytes/u);
+  assert.match(paragraph, /no private absolute path/u);
+  assert.match(paragraph, /`followUps` is only valid on `succeeded`|only on `succeeded`/u);
+  // the earlier pins on this paragraph still hold: the checkpoint card, the empty-change checkpoint and the closed outcome words
+  assert.match(paragraph, /done, remaining, next step/u);
+  assert.match(paragraph, /Never invent another `outcome` word/u);
+  assert.match(paragraph, /no file at all has been changed[^.]*`checkpoint` and `changedPaths` `\[\]`/u);
+});
+
+test("C71 O2: the example JSON shows followUps as optional, and the example still validates as a succeeded return with and without that entry", async () => {
+  const { text } = await generatedReturnParagraph();
+  const { validateNativeGoldfishFinal } = await import("../lib/native-goldfish-host-return.mjs");
+  const parsed = parseNativeGoldfishBriefing(text);
+  assert.equal(parsed.ok, true, parsed.code);
+  const example = JSON.parse(/```json\n(.*)\n```/u.exec(text)[1]);
+  assert.ok(Object.hasOwn(example, "followUps"), "the example names the key");
+  assert.ok(Array.isArray(example.followUps) && example.followUps.length === 1 && /optional/u.test(example.followUps[0]), "the placeholder says the key is optional");
+  const withEntry = validateNativeGoldfishFinal(JSON.stringify({ ...example, report: "report", changedPaths: [parsed.binding.allowedPaths[0]] }), { binding: parsed.binding });
+  assert.equal(withEntry.ok, true, JSON.stringify(withEntry));
+  assert.equal(withEntry.final.outcome, "succeeded");
+  const { followUps: _omitted, ...without } = example;
+  const withoutEntry = validateNativeGoldfishFinal(JSON.stringify({ ...without, report: "report", changedPaths: [parsed.binding.allowedPaths[0]] }), { binding: parsed.binding });
+  assert.equal(withoutEntry.ok, true, JSON.stringify(withoutEntry));
+  assert.equal(Object.hasOwn(withoutEntry.final, "followUps"), false);
+});
+
+test("C71 O2: every runner's generated briefing carries the same follow-up rule (one paragraph, no runner variant of the outcome rule)", async () => {
+  const { renderGoldfishBriefing } = await buildLib();
+  const binding = { dispatchId: "O2-RETURN", candidateCommit: "a".repeat(40), allowedPaths: ["src/a.mjs"] };
+  const generated = { binding, block: "BLOCK", skeleton: "### 2. Context files\n\n{{CONTEXT_FILES}}\n### 6. Dispatch metadata\n\n- Meta.\n" };
+  const calibration = { path: "project/pipeline.json", project: "p", handover: "docs/state.md", verify: null };
+  for (const runner of ["claude", "codex", "antigravity"]) {
+    const pkg = { title: "T", goal: "G", context: ["`x` — y."], ac: "AC-1", check: "src/a.mjs", targeted: ["`node --test src/a.mjs`"], runner };
+    const paragraph = renderGoldfishBriefing(pkg, generated, calibration).text.split("\n").find((line) => line.startsWith("`outcome` is `succeeded`")) ?? "";
+    assert.match(paragraph, /every targeted check that is not green is either/u, runner);
+    assert.match(paragraph, /`followUps`/u, runner);
+  }
+});

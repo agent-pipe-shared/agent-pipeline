@@ -241,7 +241,7 @@ export function nativeGoldfishHookMessage(result, { stopFailure = null, waitComm
 function nativeGoldfishHookBaseMessage(result, waitCommand = null, root = null) {
   if (!result || result.status === "not-applicable" || result.status === "agent-bound") return null;
   if (result.status === "authored-commit-recorded") {
-    return `Goldfish host commit verified: ${result.commit}; v4 dispatch record: ${result.record?.target ?? "written"}.${result.delivery?` Item checks ${result.delivery.checkStatus?.verdict??"unqualified"}; Main integration ${result.integration?.status??"pending"} (${result.integration?.code??"held"}).`:""}`;
+    return `Goldfish host commit verified: ${result.commit}; v4 dispatch record: ${result.record?.target ?? "written"}.${result.delivery?` Item checks ${result.delivery.checkStatus?.verdict??"unqualified"}; Main integration ${result.integration?.status??"pending"} (${result.integration?.code??"held"}).`:""}${Array.isArray(result.followUps)&&result.followUps.length>0?` The return named ${result.followUps.length} follow-up${result.followUps.length===1?"":"s"} outside its scope (wait-host-commit.mjs lists them).`:""}`;
   }
   if (result.status === "awaiting-subagent-stop") {
     // The SubagentStop completion route is registered and this launch is its pending state: nothing is committed yet.
