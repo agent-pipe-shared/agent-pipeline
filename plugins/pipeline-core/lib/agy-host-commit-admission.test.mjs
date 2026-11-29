@@ -8,6 +8,7 @@ import { join } from "node:path";
 import * as admission from "./agy-host-commit-admission.mjs";
 import { captureAgyHostCommitBaseline, assessAgyHostCommit, observeAgyHostHead } from "./agy-host-commit-admission.mjs";
 import { nativeGoldfishHookMessage } from "../hooks/native-goldfish-host.mjs";
+import { redEvidencePath } from "./dispatch-briefing-build.mjs";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
 
 const cases = [];
@@ -523,7 +524,58 @@ test("AHC29 C68 D5 R2/X5: the reservation read is an opt-in of the plain baselin
   for (const forged of [false, "true", 1, null]) assert.equal(assessAgyHostCommit({ baseline: { ...baseline, siblingReservations: forged }, ...aClaim }).code, "AGY-HOST-COMMIT-INPUT", JSON.stringify(forged));
 }));
 
-assert.equal(cases.length, 29,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
+// C71 B (W6): the Claude Code Windows greenfield run reported 13 of 26 Goldfish returns refused with AGY-HOST-COMMIT-PATH-MISMATCH around the RED evidence file.
+// AHC30 measures the premise against the REAL builder (redEvidencePath names the path in the briefing) and the REAL derivation (declaredRedEvidencePaths reads the
+// stored binding), for the package shapes the generator can produce: the path the briefing names is always one the host derives, and a return that wrote it is admitted.
+// AHC31 pins the other half: the check stays closed, so a path the package does not name (another capture file, another id, another feature) still refuses and is named.
+const briefedShapes = [
+  { id: "GF-1", spec: "specs/todo-app/spec.md", sourcePath: "specs/todo-app/spec.md" },
+  { id: "GF-2", spec: undefined, sourcePath: "specs/todo-app/spec.md" },
+  { id: "GF-3", spec: "specs/todo-app/sub/spec.md", sourcePath: "specs/todo-app/sub/spec.md" },
+  { id: "gf-4.r2", spec: "specs/todo.app/spec.md", sourcePath: "specs/todo.app/spec.md" },
+];
+test("AHC30 C71 B W6: the RED evidence path the briefing names is always a path the host derives from the binding, and a return that wrote it is admitted", () => {
+  for (const shape of briefedShapes) {
+    const named = redEvidencePath({ id: shape.id, spec: shape.spec, criterion: "AC-1", paths: ["src/one.test.mjs"], check: "src/one.test.mjs" });
+    const binding = { dispatchId: shape.id, itemDelivery: { criterionLocator: { sourcePath: shape.sourcePath } } };
+    const declared = admission.declaredRedEvidencePaths(binding);
+    assert.ok(declared.includes(named), `${shape.id}: the briefing names ${named}, the host derives ${declared.join(", ")}`);
+    fixture((context) => {
+      const baseline = capture(context);
+      writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+      mkdirSync(join(context.root, ...named.split("/").slice(0, -1)), { recursive: true });
+      writeFileSync(join(context.root, named), "RED output\n");
+      const input = { baseline, final: { changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"] };
+      assert.equal(assessAgyHostCommit(input).code, "AGY-HOST-COMMIT-PATH-MISMATCH", `${shape.id}: without the declaration the file is an extra path`);
+      const admitted = assessAgyHostCommit({ ...input, evidencePaths: declared });
+      assert.equal(admitted.code, "AGY-HOST-COMMIT-ADMITTED", shape.id);
+      assert.deepEqual(admitted.paths, ["src/one.mjs"], `${shape.id}: the evidence file is never part of the admitted set`);
+    });
+  }
+});
+
+test("AHC31 C71 B W6: a RED-looking path the package does not name still refuses and is named: another capture file, another id, another feature, another spelling", () => fixture((context) => {
+  const binding = { dispatchId: "GF-1", itemDelivery: { criterionLocator: { sourcePath: "specs/todo-app/spec.md" } } };
+  const declared = admission.declaredRedEvidencePaths(binding);
+  assert.deepEqual(declared, ["evidence/GF-1-red-evidence.txt", "specs/todo-app/evidence/GF-1-red-evidence.txt"]);
+  const baseline = capture(context);
+  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+  const input = { baseline, final: { changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"], evidencePaths: declared };
+  for (const stray of ["specs/todo-app/evidence/GF-1-green-evidence.txt", "specs/todo-app/evidence/GF-1-check-1.txt", "specs/other-app/evidence/GF-1-red-evidence.txt",
+    "specs/todo-app/evidence/GF-2-red-evidence.txt", "specs/todo-app/evidence/gf-1-red-evidence.txt", "specs/todo-app/notes/GF-1-red-evidence.txt"]) {
+    mkdirSync(join(context.root, ...stray.split("/").slice(0, -1)), { recursive: true });
+    writeFileSync(join(context.root, stray), "x\n");
+    const refused = assessAgyHostCommit(input);
+    assert.equal(refused.code, "AGY-HOST-COMMIT-PATH-MISMATCH", stray);
+    assert.deepEqual(refused.detail.extraPaths, [stray]);
+    rmSync(join(context.root, stray));
+  }
+  // The declared path itself is admitted from every spelling the derivation produces, and the derivation takes no path outside the project from the id.
+  for (const bad of ["../GF-1", "a/b", "GF-1\n", "", "..", "."]) assert.deepEqual(admission.declaredRedEvidencePaths({ ...binding, dispatchId: bad }), [], JSON.stringify(bad));
+  assert.deepEqual(admission.declaredRedEvidencePaths({ dispatchId: "GF-1", itemDelivery: { criterionLocator: { sourcePath: "specs/../x/spec.md" } } }), ["evidence/GF-1-red-evidence.txt"]);
+}));
+
+assert.equal(cases.length, 31,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
