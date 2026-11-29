@@ -2400,4 +2400,18 @@ check("C68-D1 A7: a recipient-mismatch status of the Critic return is denied wit
   assert.match(source, /export const criticReturnRecipientDenial = .*CRITIC-RETURN-RECIPIENT-MISMATCH.*observedParent/u);
 });
 
+// C71 AA (ADR-0127 addendum item 1; AC-264 is the closest existing accepted criterion): the adapter reaches every guard through the shared
+// helper, which runs an evaluator-exposing guard in this process (equality with the spawn route: lib/adapter-guard-evaluate.test.mjs) and
+// spawns the rest through this file's own boundedSpawn. The multi-subagent dispatch loop and the single call both await the async nested run.
+check("C71-AA: the nested guards and the lifecycle call go through the shared in-process helper, awaited, with the spawn route as the fallback", () => {
+  const source = readFileSync(adapter, "utf8");
+  assert.match(source, /import \{ runAdapterGuard \} from "\.\.\/lib\/adapter-guard-evaluate\.mjs";/u);
+  assert.match(source, /async function runNestedGuard\(/u);
+  assert.match(source, /await runNestedGuard\(guardName, entryPayload, entryToolInput\);/u);
+  assert.match(source, /await runNestedGuard\(guardName, canonicalPayload, toolInput\);/u);
+  assert.match(source, /await runBoundedGuard\("guard-lifecycle-ready\.mjs", \["--runner", "antigravity"\], \{[\s\S]{0,300}?runner: "antigravity"/u);
+  assert.match(source, /spawnGuard: \(\) => boundedSpawn\(process\.execPath, \[fileURLToPath\(new URL/u);
+  assert.doesNotMatch(source, /boundedSpawn\(process\.execPath, \[guard\]|boundedSpawn\(process\.execPath, \[LIFECYCLE_GUARD/u, "no per-guard child is started directly any more");
+});
+
 console.log(`\nAll ${passed} antigravity-pretool-guard tests passed.`);

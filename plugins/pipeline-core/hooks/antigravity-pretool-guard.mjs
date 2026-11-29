@@ -28,13 +28,12 @@ import { isShippedPipelineAgentType } from "../lib/dispatch-policy.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
 import { evaluateSlicingGuard } from "./guard-slicing.mjs";
+import { runAdapterGuard } from "../lib/adapter-guard-evaluate.mjs";
 import { crossRepositoryDenialReason } from "../lib/current-session-artifact-export.mjs";
 import { normalizeWin32DriveLetter } from "../lib/path-spelling.mjs";
 import { HOOK_STARTED_AT, PLUGIN_ROOT, allow, antigravityGuardPayload, bootstrapBarrierDenialReason, commandDisclosureFields, deny, diagnostic, foreignAntigravityExportReason, handOffAntigravityHostContext, humanOverrideFailureFields, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeDispatchPreparationGuidance, nativeReadTargets, normalizeAntigravityToolInput, readStdinBounded, recordAntigravityCloseConversation, timedOutSpawnResult } from "./antigravity-pretool-guard-core.mjs";
 
 export { allow, antigravityGuardPayload, bootstrapBarrierConsumeCommand, bootstrapBarrierDenialReason, deny, foreignAntigravityExportReason, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeReadTargets, normalizeAntigravityToolInput, recordAntigravityCloseConversation } from "./antigravity-pretool-guard-core.mjs";
-
-const LIFECYCLE_GUARD = join(PLUGIN_ROOT, "hooks", "guard-lifecycle-ready.mjs");
 
 // 17 / C45 (systemic Windows timeout headroom): the Antigravity manifest (hooks.json at the plugin root) gives this hook 120 s
 // so Windows invoke_subagent -> guard-dispatch.mjs (snapshotPhysicalPluginRoot + registry lock) never hits ETIMEDOUT and leaves a dead lock;
@@ -61,6 +60,21 @@ function boundedSpawn(executable, args, options, { capMs, reserveMs }) {
   return spawnSync(executable, args, {
     ...options,
     timeout: Math.max(1, Math.min(capMs, available)),
+  });
+}
+
+/**
+ * One guard through the shared helper (ADR-0127 addendum, item 1): in this process when the guard exposes an evaluator, otherwise through
+ * boundedSpawn exactly as before. Same budget either way; the result has the shape boundedSpawn returns.
+ */
+async function runBoundedGuard(guardName, extraArgs, { root, env, input, runner = null }, budget) {
+  const available = remainingBudgetMs(budget.reserveMs);
+  if (available <= 0) return timedOutSpawnResult();
+  return runAdapterGuard({
+    guardFile: guardName, raw: input, projectRoot: root, env, runner, timeoutMs: Math.max(1, Math.min(budget.capMs, available)),
+    spawnGuard: () => boundedSpawn(process.execPath, [fileURLToPath(new URL(`./${guardName}`, import.meta.url)), ...extraArgs], {
+      cwd: root, env, encoding: "utf8", input,
+    }, budget),
   });
 }
 
@@ -564,7 +578,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
   const multiSubagentDispatch = (toolName === "Task" || toolName === "Agent")
     && Array.isArray(normalized.subagents) && normalized.subagents.length > 1;
 
-  function runNestedGuard(guardName, payload, memoryToolInput) {
+  async function runNestedGuard(guardName, payload, memoryToolInput) {
     const memoryInput = {
       rootDir: projectRoot, sessionId: hookSessionId, toolName,
       toolInput: memoryToolInput ?? {}, guard: guardName,
@@ -575,12 +589,10 @@ export async function runAntigravityPreToolGuard(rawInput) {
       diagnostic("native-hook-failure-suppressed", { guard: guardName, code: remembered.code });
       return;
     }
-    const guard = fileURLToPath(new URL(`./${guardName}`, import.meta.url));
-    const result = boundedSpawn(process.execPath, [guard], {
-      cwd: projectRoot,
+    const result = await runBoundedGuard(guardName, [], {
+      root: projectRoot,
       env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot, PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE: "1",
         PIPELINE_SUBAGENT_CALL: (childWorktree.status === "governed" || Boolean(nativeChild?.attributed)) ? "1" : "0" },
-      encoding: "utf8",
       input: payload,
     }, NESTED_GUARD_BUDGETS[guardName] ?? NESTED_GUARD_BUDGETS.default);
     const detail = String(result.stderr ?? "").trim();
@@ -617,11 +629,11 @@ export async function runAntigravityPreToolGuard(rawInput) {
           cwd: projectRoot,
           tool_use_id: input?.tool_use_id ?? input?.toolUseId,
         });
-        runNestedGuard(guardName, entryPayload, entryToolInput);
+        await runNestedGuard(guardName, entryPayload, entryToolInput);
       }
       continue;
     }
-    runNestedGuard(guardName, canonicalPayload, toolInput);
+    await runNestedGuard(guardName, canonicalPayload, toolInput);
   }
   if ((toolName === "Task" || toolName === "Agent") && denials.length === 0 && childWorktree.status !== "governed" && !nativeChild?.attributed) {
     const slicing = evaluateSlicingGuard({ tool_name: input?.toolCall?.name === "invoke_subagent" ? "invoke_subagent" : toolName,
@@ -665,10 +677,10 @@ export async function runAntigravityPreToolGuard(rawInput) {
       denials.push({ guard: lifecycleGuard, reason: remembered.reason });
       diagnostic("native-hook-failure-suppressed", { guard: lifecycleGuard, code: remembered.code });
     } else {
-      const lifecycle = boundedSpawn(process.execPath, [LIFECYCLE_GUARD, "--runner", "antigravity"], {
-        cwd: projectRoot,
+      const lifecycle = await runBoundedGuard("guard-lifecycle-ready.mjs", ["--runner", "antigravity"], {
+        root: projectRoot,
         env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot },
-        encoding: "utf8",
+        runner: "antigravity",
         // C70 Z: the lifecycle guard reads the brain transcript (the same fixed path the slicing guard above uses) to require the test list of the merged acceptance before its proof wait.
         input: typeof input?.artifactDirectoryPath === "string" ? JSON.stringify({ ...JSON.parse(canonicalPayload), transcript_path: join(input.artifactDirectoryPath, ".system_generated", "logs", "transcript.jsonl") }) : canonicalPayload,
       }, LIFECYCLE_GUARD_BUDGET);

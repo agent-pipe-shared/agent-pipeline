@@ -44,6 +44,7 @@ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.m
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
 import { evaluateCodexWaitTimeout, evaluateGoldfishWaveGate, evaluateParallelWaveGate } from "../lib/parallel-wave-gate.mjs";
+import { runAdapterGuard } from "../lib/adapter-guard-evaluate.mjs";
 // Repository admission precedes hook input hardening and all governed effects.
 
 
@@ -55,7 +56,6 @@ const { commandDisclosureFields } = humanGuardOverrideInternals;
 const DEBUG_PREFIX = "[pipeline.codex-pretool.v1]";
 const PLUGIN_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const PIPELINE_START_SKILL = join(PLUGIN_ROOT, "skills", "pipeline-start", "SKILL.md");
-const LIFECYCLE_GUARD = join(PLUGIN_ROOT, "hooks", "guard-lifecycle-ready.mjs");
 const HOOK_STARTED_AT = Date.now();
 // `apply_patch` delegates its path checks to two sequential legacy guards for
 // every touched file.  The provider timeout therefore needs room for the
@@ -142,6 +142,21 @@ function boundedSpawn(executable, args, options, { capMs, reserveMs }) {
   return spawnSync(executable, args, {
     ...options,
     timeout: Math.max(1, Math.min(capMs, available)),
+  });
+}
+
+/**
+ * One guard through the shared helper (ADR-0127 addendum, item 1): in this process when the guard exposes an evaluator, otherwise through
+ * boundedSpawn exactly as before. Same budget either way; the result has the shape boundedSpawn returns.
+ */
+async function runBoundedGuard(guardName, extraArgs, { root, env, input, runner = null }, budget) {
+  const available = remainingBudgetMs(budget.reserveMs);
+  if (available <= 0) return timedOutSpawnResult();
+  return runAdapterGuard({
+    guardFile: guardName, raw: input, projectRoot: root, env, runner, timeoutMs: Math.max(1, Math.min(budget.capMs, available)),
+    spawnGuard: () => boundedSpawn(process.execPath, [fileURLToPath(new URL(`./${guardName}`, import.meta.url)), ...extraArgs], {
+      cwd: root, env, encoding: "utf8", input,
+    }, budget),
   });
 }
 
@@ -553,9 +568,8 @@ for (const guardName of guardNames) {
     diagnostic("native-hook-failure-suppressed", { guard: guardName, code: remembered.code });
     continue;
   }
-  const guard = fileURLToPath(new URL(`./${guardName}`, import.meta.url));
-  const result = boundedSpawn(process.execPath, [guard], {
-    cwd: projectRoot,
+  const result = await runBoundedGuard(guardName, [], {
+    root: projectRoot,
     // Existing provider-neutral guards still consume CLAUDE_PROJECT_DIR.
     // Bind that compatibility variable to Codex's native, physical cwd rather
     // than forwarding a possibly stale inherited value.
@@ -567,7 +581,6 @@ for (const guardName of guardNames) {
         && (hasActiveSessionAttestation(projectRoot, null, input.agent_id)
           || hasActiveCodexNativeWorkerBinding(projectRoot, input?.session_id ?? null, input.agent_id))) ? "1" : "0",
     },
-    encoding: "utf8",
     input: rawInput,
   }, NESTED_GUARD_BUDGETS[guardName] ?? NESTED_GUARD_BUDGETS.default);
   const detail = String(result.stderr ?? "").trim();
@@ -608,11 +621,11 @@ if (lifecycleShouldRun) {
   // rather than inferred. A stray CLAUDECODE=1 inherited from the
   // propagated environment below must not silently reassign the runner the
   // spawned guard admits under.
-  const lifecycle = boundedSpawn(process.execPath, [LIFECYCLE_GUARD, "--runner", "codex"], {
-    cwd: projectRoot,
+  const lifecycle = await runBoundedGuard("guard-lifecycle-ready.mjs", ["--runner", "codex"], {
+    root: projectRoot,
     env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot },
-    encoding: "utf8",
     input: rawInput,
+    runner: "codex",
   }, LIFECYCLE_GUARD_BUDGET);
   const detail = String(lifecycle.stderr ?? "").trim();
   if (lifecycle.status === 2) denials.push({

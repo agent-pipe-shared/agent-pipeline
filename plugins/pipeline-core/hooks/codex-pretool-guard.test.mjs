@@ -48,7 +48,7 @@ process.once("exit", () => rmSync(testRuntimeBin, { recursive: true, force: true
 const checkFilter = process.env.PIPELINE_CODEX_PRETOOL_TEST_FILTER ?? "";
 const shardIndex = Number.parseInt(process.env.PIPELINE_CODEX_PRETOOL_TEST_SHARD ?? "", 10);
 const shardCount = 3;
-const totalChecks = 46; // C68 D5 added the X9 check
+const totalChecks = 47; // C68 D5 added the X9 check; C71 AA added the shared-helper wiring check
 const shardResults = [];
 const readyLifecycleEnvByRoot = new Map();
 const readyLifecycleExternalParents = new Set();
@@ -1913,6 +1913,18 @@ check("C41-ORCHESTRATOR-BUSY-POLL: limits Orchestrator passive working-tree poll
       assert.equal(waveAllowed.stdout.trim(), "");
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// C71 AA (ADR-0127 addendum item 1; AC-264 is the closest existing accepted criterion): the adapter reaches every guard through the shared
+// helper, which runs an evaluator-exposing guard in this process (equality with the spawn route: lib/adapter-guard-evaluate.test.mjs) and
+// spawns the rest through this file's own boundedSpawn. Both the per-guard loop and the lifecycle call pass the same budget and env as before.
+check("C71-AA: the per-guard loop and the lifecycle call go through the shared in-process helper, with the spawn route as the fallback", () => {
+  const source = readFileSync(adapter, "utf8");
+  assert.match(source, /import \{ runAdapterGuard \} from "\.\.\/lib\/adapter-guard-evaluate\.mjs";/u);
+  assert.match(source, /await runBoundedGuard\(guardName, \[\], \{/u);
+  assert.match(source, /await runBoundedGuard\("guard-lifecycle-ready\.mjs", \["--runner", "codex"\], \{[\s\S]{0,300}?runner: "codex"/u);
+  assert.match(source, /spawnGuard: \(\) => boundedSpawn\(process\.execPath, \[fileURLToPath\(new URL/u);
+  assert.doesNotMatch(source, /boundedSpawn\(process\.execPath, \[guard\]|boundedSpawn\(process\.execPath, \[LIFECYCLE_GUARD/u, "no per-guard child is started directly any more");
 });
 
 if (Number.isInteger(shardIndex)) {
