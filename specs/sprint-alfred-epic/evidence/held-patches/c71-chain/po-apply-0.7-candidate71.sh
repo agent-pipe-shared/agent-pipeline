@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PO apply script for candidate 71: 55 held patches exported from the build clone chain ac9805cf0..242f0f52c
+# PO apply script for candidate 71: 57 held patches exported from the build clone chain ac9805cf0..f7877103e
 # by scripts/export-held-chain.mjs, each applied as one commit with its original subject, then the derived files in ONE follow-up commit.
 # Run from the repository root with a clean tree: bash <this script>
 # Idempotent: a patch whose exact subject is already in the history of HEAD is skipped. `git apply --index` stages exactly the
@@ -69,6 +69,8 @@ step 52-afc8adeb7 'test(guard): GD74 reads the dispatch guard'"'"'s host timeout
 step 53-674a2edce 'feat(windows): the DACL verdict receipt is on, because the Windows ctime bench moved on every ACL, owner and inherited-ACE change'
 step 54-48997fb2b 'chore(verify): the verdict-receipt suite row names the DACL receipt as on'
 step 55-242f0f52c 'feat(hooks): guard-push reads env and root from its context, so the Codex and Antigravity adapters run it in-process too'
+step 56-056e02e44 'fix(hooks): the guard table comments name the wire scripts without a source-only path'
+step 57-f7877103e 'docs(enforcement): regenerate after the guard table comment fix'
 
 node scripts/refresh-derived-files.mjs || { echo "the derived-files refresh failed once (an intermittent suite; nothing was moved): running it once more"; node scripts/refresh-derived-files.mjs; }
 git add -A -- docs plugins/pipeline-core backlog harness/config

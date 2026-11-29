@@ -1,0 +1,10 @@
+diff --git a/docs/enforcement.md b/docs/enforcement.md
+index e85b220827e3f5dcd50a1bccb408ac559be38d95..6df699dddf930232ef203a51d1168d1f612a839a 100644
+--- a/docs/enforcement.md
++++ b/docs/enforcement.md
+@@ -147,4 +147,4 @@ The hashes bind this generated page to the exact manifest bytes it read.
+ | Claude Code | `<plugin root>/hooks/hooks.json` | `27c38db341abddb8da0aa7b0f28674ffb85f7a894476799bd16f44c61007abe3` |
+ | Codex | `<plugin root>/hooks/codex-hooks.json` | `9ec0305e54edabc55612407426ff3cdd3e286fe353d469e402dcb7204f98b5b9` |
+ | Antigravity | `<plugin root>/hooks.json` | `38a8af5f8bacface9ad5e1e3086167098e77f95408f989ccd97d404fc9feb36f` |
+-| Claude Code (dispatcher table) | `<plugin root>/hooks/pretool-guard-table.mjs` | `e8e7bbeb2ebcb65ba557d2e658b1c7ac74edf8340eec04c7203c7867bc021f87` |
++| Claude Code (dispatcher table) | `<plugin root>/hooks/pretool-guard-table.mjs` | `5e952db0160538f615e3763eafb2c29cd74f037a25833708f4cda31cc1c1e18a` |
