@@ -10,7 +10,8 @@ import test from "node:test";
 
 import { ADMINISTRATION_DOCUMENTATION_CLASSES, administrationDocumentationClassOf, isAdministrationDocumentationPath } from "./administration-documentation-paths.mjs";
 import { createHash } from "node:crypto";
-import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds, isEvidenceIgnorePath, isGitleaksIgnoreAppend, PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST, PREPARED_CONSUMER_VERIFY_ADAPTER_LOCATION } from "./critic-evidence-carry.mjs";
+import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds, isEvidenceIgnorePath, isGitleaksIgnoreAppend, isProjectEvidenceIgnoreChange, PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST, PREPARED_CONSUMER_VERIFY_ADAPTER_LOCATION, PROJECT_EVIDENCE_IGNORE_LINE, PROJECT_GITIGNORE_PATH } from "./critic-evidence-carry.mjs";
+import { projectEvidenceIgnoreFinding } from "./project-onboarding-v3-c34-1.mjs";
 import { postReviewCarryAddendumFinding } from "./critic-dispatch-carry-read.mjs";
 import { CONSUMER_VERIFY_ADAPTER, CONSUMER_VERIFY_ADAPTER_PATH } from "./consumer-verify.mjs";
 import { DISPATCH_RECORD_SCHEMA } from "./dispatch-record.mjs";
@@ -509,6 +510,42 @@ test("C48 (V4): a PO-approved verify-replacement commit carries Critic evidence,
   r.write(".claude/pipeline.json", tamperedCal);
   const tampered = r.commit("tamper stakes");
   assert.equal(decide(r, reviewed, tampered).carried, false, "non-verify field edit stays refused");
+});
+
+test("C71c: the .gitignore commit that adds the close's own /evidence/ line carries, also replacing a sub-pattern and a comment; any other ignore change stays content", (t) => {
+  assert.equal(PROJECT_EVIDENCE_IGNORE_LINE, projectEvidenceIgnoreFinding("").line, "the carry admits exactly the line the close asks for");
+  assert.equal(PROJECT_GITIGNORE_PATH, ".gitignore");
+  const bytes = (text) => Buffer.from(text, "utf8");
+  // The field case: the comment reworded, /evidence/dispatch-route-*.json replaced by /evidence/ (CRLF too).
+  const fieldBefore = "node_modules/\n# Agent-Pipeline scratch and dispatch-route files\n/scratch/\n/evidence/dispatch-route-*.json\n";
+  const fieldAfter = "node_modules/\n# Agent-Pipeline scratch and generated evidence files\n/scratch/\n/evidence/\n";
+  assert.equal(isProjectEvidenceIgnoreChange(bytes(fieldBefore), bytes(fieldAfter)), true, "the field commit");
+  assert.equal(isProjectEvidenceIgnoreChange(bytes(fieldBefore.replaceAll("\n", "\r\n")), bytes(fieldAfter.replaceAll("\n", "\r\n"))), true, "CRLF");
+  assert.equal(isProjectEvidenceIgnoreChange(Buffer.alloc(0), bytes("/evidence/\n")), true, "a first .gitignore with only the line");
+  for (const [name, before, after] of [
+    ["the line is missing after", fieldBefore, fieldBefore.replace("/scratch/\n", "/scratch/\n# x\n")],
+    ["a source path is added", fieldBefore, `${fieldAfter}src/\n`],
+    ["a negation is added", fieldBefore, `${fieldAfter}!*.env\n`],
+    ["an unanchored evidence/ also hides specs/<id>/evidence/", fieldBefore, `${fieldAfter}evidence/\n`],
+    ["another rule is removed", fieldBefore, fieldAfter.replace("node_modules/\n", "")],
+    ["rules are reordered", fieldBefore, "/scratch/\nnode_modules/\n/evidence/\n"],
+  ]) assert.equal(isProjectEvidenceIgnoreChange(bytes(before), bytes(after)), false, name);
+  assert.equal(isProjectEvidenceIgnoreChange(bytes(fieldBefore), Buffer.concat([bytes(fieldAfter), Buffer.from([0xff, 0x0a])])), false, "bytes that are not UTF-8");
+  assert.equal(isProjectEvidenceIgnoreChange(fieldBefore, bytes(fieldAfter)), false, "a string is not bytes");
+
+  const r = repo(t);
+  r.write("src/game.cpp", "int main() { return 0; }\n");
+  r.write(".gitignore", fieldBefore);
+  const reviewed = r.commit("reviewed feature source");
+  r.write(".gitignore", fieldAfter);
+  const ignoreCommit = r.commit("chore: ignore the generated evidence directory");
+  assert.equal(administrationDocumentationOnlyCommit(r.root, ignoreCommit), true, "the ignore commit is administration only");
+  const decision = decide(r, reviewed, ignoreCommit);
+  assert.equal(decision.carried, true, JSON.stringify(decision.offendingPaths));
+  r.write(".gitignore", `${fieldAfter}src/generated/\n`);
+  const widened = r.commit("ignore more");
+  assert.equal(administrationDocumentationOnlyCommit(r.root, widened), false);
+  assert.deepEqual(decide(r, ignoreCommit, widened).offendingPaths, [".gitignore"], "any other ignore change is content");
 });
 
 // C67C-S3 (AC-108; PRD and Spec unchanged): the close-attempt commit of a consumer project (verify-evidence-producer.mjs needs a clean worktree) holds the

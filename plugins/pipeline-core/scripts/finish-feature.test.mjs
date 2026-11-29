@@ -288,7 +288,7 @@ function oneShotFixture({ continuity = false, resultBound = true, verifyRed = fa
   // C33-ACC-S1 (ADR-0106 stage 1): every acceptance case runs on the chat path, so the fixture COMMITS `gates.human_approval: chat` (what the committed-bytes reader needs to return chat); `acceptanceMode: null` commits no pipeline.user.yaml at all
   // (the reader's fail-closed default, signature), for the cases that write their own pipeline.user.yaml and for the cases of the signature route.
   // C30D-G1: `bootstrap` names what the Result bootstrap stand-ins answer (a refused plan by default, so the cases written before the close ran the bootstrap itself keep their stop); `ownerRoute` gives the repository a session-authority catalogue.
-  const independenceChecks = []; const gateChangeChecks = []; const ownerRouteCalls = []; let retired = false; let bootstrapped = false;
+  const independenceChecks = []; const gateChangeChecks = []; const ownerRouteCalls = []; const scanArgvs = []; let retired = false; let bootstrapped = false;
   const root = realpathSync(mkdtempSync(join(tmpdir(), "one-shot-close-")));
   const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
   git("init", "-q"); git("config", "user.name", "Fixture"); git("config", "user.email", "fixture@example.invalid");
@@ -342,7 +342,7 @@ function oneShotFixture({ continuity = false, resultBound = true, verifyRed = fa
       if (argv.includes("--critic-packet-id")) { mkdirSync(join(root, ".git/agent-pipeline/critic-verify-lifecycle"), { recursive: true }); writeFileSync(join(root, `.git/agent-pipeline/critic-verify-lifecycle/${lifecycleId}.json`), JSON.stringify({ critic: { packetId: flag(argv, "--critic-packet-id") } })); }
       return json({ status: "passed" });
     }
-    if (script === "security-scan.mjs") { mkdirSync(join(root, "evidence"), { recursive: true }); writeFileSync(join(root, "evidence/security-latest.v2.verdict.json"), "{\"verdict\":{\"blocking\":false}}\n"); return { status: securityBlocking ? 1 : 0, stdout: "scan", stderr: "" }; }
+    if (script === "security-scan.mjs") { scanArgvs.push(argv.slice(1)); mkdirSync(join(root, "evidence"), { recursive: true }); writeFileSync(join(root, "evidence/security-latest.v2.verdict.json"), "{\"verdict\":{\"blocking\":false}}\n"); return { status: securityBlocking ? 1 : 0, stdout: "scan", stderr: "" }; }
     if (script === "register-feature-package.mjs") return json({ status: "registered" });
     // C30D-G1: stand-ins for the Result bootstrap the close now runs itself, and for the commit that owns its outputs (it moves HEAD, as the real one does).
     if (script === "commit-pipeline-owned.mjs") {
@@ -392,7 +392,7 @@ function oneShotFixture({ continuity = false, resultBound = true, verifyRed = fa
     }
     throw new Error(`unexpected ${script} ${sub}`);
   };
-  return { root, git, calls, ownerRouteCalls, independenceChecks, gateChangeChecks, runner, resultSha, packetId, lifecycleId, setPhase: (value) => { phase = value; }, addendaCommitted: () => { addendaPending = false; }, input: { rootDir: root, by: "PO", architectureImpact: "no-architecture-impact", criticPacketId: packetId, ...(acceptance ? { humanAcceptance: "yes, I accept" } : {}) } }; // C28 (QG-04, restated in place): the acceptance is recorded only for the one fixed yes form, so the default answer is exactly that form.
+  return { root, git, calls, scanArgvs, ownerRouteCalls, independenceChecks, gateChangeChecks, runner, resultSha, packetId, lifecycleId, setPhase: (value) => { phase = value; }, addendaCommitted: () => { addendaPending = false; }, input: { rootDir: root, by: "PO", architectureImpact: "no-architecture-impact", criticPacketId: packetId, ...(acceptance ? { humanAcceptance: "yes, I accept" } : {}) } }; // C28 (QG-04, restated in place): the acceptance is recorded only for the one fixed yes form, so the default answer is exactly that form.
 }
 const forbidden = (calls) => calls.filter((call) => /approve-push|authorize|sign|push|release/u.test(call));
 
@@ -1243,6 +1243,9 @@ test("P3: after the commit the next call continues to closed-local; an uncommitt
     const done = oneShotClose({ ...f.input, resumeLifecycleId: "lc-1" }, { runCommand: f.runner });
     assert.equal(done.status, "closed-local", JSON.stringify(done).slice(0, 400));
     assert.deepEqual(f.calls.slice(f.calls.indexOf("close-coordinator inspect", 1)), ["close-coordinator inspect", "close-coordinator plan-transition", "close-coordinator apply-transition", "verify-evidence-producer.mjs", "security-scan.mjs", "close-coordinator plan-transition", "close-coordinator apply-transition", "close-coordinator drive", "close-coordinator plan-transition", "close-coordinator apply-transition"]);
+    // C71c (Antigravity existing-repository report): the frozen-candidate scan reads HEAD's committed bytes, so the evidence/verify-candidate.json the step
+    // before it just wrote cannot stop the close as an untracked path in a project whose .gitignore has no /evidence/ yet.
+    assert.deepEqual(f.scanArgvs.at(-1).slice(-2), ["--scan-mode", "snapshot"]);
     assert.deepEqual(forbidden(f.calls), []);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });

@@ -865,7 +865,9 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
     if (failedWithTransientWindowsOpen(verify)) { stages.push("verify-candidate-frozen-rerun"); verify = runner(process.execPath, frozenArgv); } // C68 D6 (A20): one bounded rerun, recorded
     if (verify?.status !== 0) return stopResult("verify-candidate-frozen", "ONESHOT-VERIFY-RED", failedText(verify), `fix what the Verify output names and commit the fix (the freeze renews), then rerun the identical command: ${rerun(id)}`, { resumeLifecycleId: id, next: rerun(id) });
     stages.push("security-scan");
-    const scan = runner(process.execPath, [SECURITY_SCAN, "--root", root]);
+    // C71c (Antigravity existing-repository report): the subject is the frozen HEAD, so the scan reads its committed bytes. In the shared tree the
+    // evidence/verify-candidate.json written one step earlier stopped the close as an untracked path wherever the project's .gitignore had no /evidence/.
+    const scan = runner(process.execPath, [SECURITY_SCAN, "--root", root, "--scan-mode", "snapshot"]);
     if (scan?.status !== 0) return stopResult("security-scan", "ONESHOT-SECURITY-BLOCKING", failedText(scan), `the frozen candidate has a blocking finding: fix it and commit, or put it on the scanner's own ignore route with a reason (see the close-feature skill), then rerun the identical command: ${rerun(id)}; the scan is node ${SECURITY_SCAN} --root ${root}`, { resumeLifecycleId: id, next: rerun(id) });
     const final = step("final-verify-green", () => {
       const head = rawGit(["rev-parse", "HEAD"]); const tree = rawGit(["rev-parse", "HEAD^{tree}"]);

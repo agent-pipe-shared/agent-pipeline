@@ -268,11 +268,48 @@ function isTriageReceiptAppend(entry, ctx) {
     && typeof row.reason === "string" && row.reason.trim() !== "" && row.reason.length <= MAX_RECEIPT_REASON);
 }
 
+/**
+ * C71c (Antigravity existing-repository report): the close names the exact line a project's own .gitignore lacks (`/evidence/`, finish-feature C68 D6), and the commit that
+ * adds it lands after the Critic course closed, so it ended the carry and no delta round could be registered any more. Admitted when the root `.gitignore` is added or
+ * modified as a regular, non-executable UTF-8 file that, after the change, holds the `/evidence/` line, and whose ignore rules are otherwise unchanged: with comment and
+ * blank lines and every rule anchored under the root `evidence/` directory (`/evidence/...`, which `/evidence/` supersedes) set aside, the rule lines before and after are
+ * the same sequence. Any other rule added, removed or reordered (a source path, a negation, an unanchored `evidence/`, which would also hide specs/<id>/evidence/) is content.
+ * The line is inlined, not imported (kernel closure, GMWKC01); critic-evidence-carry.test.mjs pins it equal to lib/project-onboarding-v3-c34-1.mjs.
+ */
+export const PROJECT_GITIGNORE_PATH = ".gitignore";
+export const PROJECT_EVIDENCE_IGNORE_LINE = "/evidence/";
+const ROOT_EVIDENCE_RULE = /^\/evidence\/.*$/u;
+
+function ignoreRuleLines(bytes) {
+  const text = bytes.toString("utf8");
+  if (!Buffer.from(text, "utf8").equals(bytes)) return null;
+  return text.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("#"));
+}
+
+export function isProjectEvidenceIgnoreChange(beforeBytes, afterBytes) {
+  try {
+    if (!Buffer.isBuffer(beforeBytes) || !Buffer.isBuffer(afterBytes)) return false;
+    const before = ignoreRuleLines(beforeBytes); const after = ignoreRuleLines(afterBytes);
+    if (before === null || after === null || !after.includes(PROJECT_EVIDENCE_IGNORE_LINE)) return false;
+    const rest = (lines) => lines.filter((line) => !ROOT_EVIDENCE_RULE.test(line));
+    const kept = rest(before); const next = rest(after);
+    return kept.length === next.length && kept.every((line, index) => line === next[index]);
+  } catch { return false; }
+}
+
+function isProjectEvidenceIgnoreEntry(entry, ctx) {
+  if (ctx === null || entry.path !== PROJECT_GITIGNORE_PATH || !["A", "M"].includes(entry.status) || entry.newMode !== "100644" || !REGULAR.has(entry.oldMode)) return false;
+  const before = entry.status === "A" ? Buffer.alloc(0) : blobBytes(ctx.root, ctx.from, entry.path);
+  const after = blobBytes(ctx.root, ctx.to, entry.path);
+  return before !== null && after !== null && isProjectEvidenceIgnoreChange(before, after);
+}
+
 function offending(entries, featureIds, ctx = null) {
   return entries.filter((entry) => !["A", "M", "D"].includes(entry.status) || !REGULAR.has(entry.oldMode) || !REGULAR.has(entry.newMode)
     || (administrationDocumentationClassOf(entry.path, { featureIds }) === null && !isRepositoryModePromotion(entry, ctx)
       && !isApprovedVerifyReplacementChange(entry, ctx) && !isTriageReceiptAppend(entry, ctx)
-      && !isPushThreatModelChange(entry, ctx) && !isEvidenceIgnoreAppend(entry, ctx, featureIds) && !isPreparedConsumerVerifyAdapter(entry, ctx))).map((entry) => entry.path);
+      && !isPushThreatModelChange(entry, ctx) && !isEvidenceIgnoreAppend(entry, ctx, featureIds) && !isPreparedConsumerVerifyAdapter(entry, ctx)
+      && !isProjectEvidenceIgnoreEntry(entry, ctx))).map((entry) => entry.path);
 }
 
 const SPEC_DIR_OF_PATH = /^specs\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\//u;
