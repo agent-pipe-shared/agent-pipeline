@@ -509,4 +509,6 @@ export const KERNEL_PATHS_A = Object.freeze([
   // Pre-existing closure gaps at the base of this slice (red before it, identical in the integration clone): kernel files import both (GMWKC01).
   "plugins/pipeline-core/lib/spec-user-guide-duty.mjs",
   "plugins/pipeline-core/lib/argument-findings.mjs",
+  // ADR-0127 Decision 3 (C71-V): the bounded verdict receipt that windows-private-state, governance-scope and installed-plugin-attestation import.
+  "plugins/pipeline-core/lib/verdict-receipt.mjs",
 ]);
