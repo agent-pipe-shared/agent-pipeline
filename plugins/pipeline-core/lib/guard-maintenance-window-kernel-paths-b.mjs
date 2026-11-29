@@ -380,6 +380,8 @@ export const KERNEL_PATHS_B = Object.freeze([
   "plugins/pipeline-core/lib/parallel-reminder.mjs",
   "plugins/pipeline-core/lib/node-sandbox-probe.mjs", "plugins/pipeline-core/lib/onboarding-driver-output.mjs",
   "plugins/pipeline-core/lib/pipeline-owned-files.mjs",
+  // C70-A3: the read-only resume receipt reader the clean-tree check of the signing ceremony uses (pipeline-owned-files <- resume-hint-receipt).
+  "plugins/pipeline-core/lib/resume-hint-receipt.mjs",
   "plugins/pipeline-core/lib/session-authority-observers.mjs",
   "plugins/pipeline-core/lib/session-authority-orphan-member-step.mjs",
   "plugins/pipeline-core/lib/session-cleanup-lost-binding.mjs",

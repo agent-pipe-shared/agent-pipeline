@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import * as nodeFs from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,8 +11,9 @@ import test from "node:test";
 import {
   RESUME_HINT_SCHEMA, buildResumeHint, resumeHintContextDetail, validateResumeHint, verbatimMaterialRejection,
   anyResumeHintConsumptionReceipt, captureResumeHint, recordResumeHintCardDigest, recordResumeHintConsumption,
-  queryResumeHintDelivery, recordResumeHintDelivery,
+  queryResumeHintDelivery, recordResumeHintDelivery, readResumeHintCardDigest,
 } from "./resume-hint.mjs";
+import * as receiptModule from "./resume-hint-receipt.mjs";
 
 const BASE = {
   intent: "Resume the bounded rollout review where it stopped.",
@@ -758,4 +760,73 @@ test("anyResumeHintConsumptionReceipt: a corrupt receipt file is skipped, not th
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// --- C70-A3: the read-only receipt reader that the never-liftable kernel imports ---------------
+
+const WRITE_FUNCTIONS = ["mkdirSync", "openSync", "writeFileSync", "closeSync", "renameSync", "unlinkSync"];
+const NO_GIT = () => ({ status: 1, stdout: "", stderr: "not a git repository" });
+
+/** A real-read fs whose every write function records its call instead of writing. */
+function recordingFs() {
+  const calls = [];
+  const fs = { existsSync, lstatSync, readFileSync };
+  for (const name of WRITE_FUNCTIONS) fs[name] = (...args) => { calls.push(name); return args; };
+  return { fs, calls };
+}
+
+test("C70-A3 read-only reader: a staged pre-git digest is returned without any write call, and equals readResumeHintCardDigest", () => {
+  const root = mkdtempSync(join(tmpdir(), "resume-hint-ro-pregit-"));
+  try {
+    const { cardDigest } = recordResumeHintCardDigest({ rootDir: root, card: BASE, spawnSyncFn: NO_GIT });
+    const staged = join(root, "scratch", ".resume-hint-card-digest.json");
+    assert.ok(existsSync(staged), "fixture: the pre-git digest must be staged");
+
+    const { fs, calls } = recordingFs();
+    const readOnly = receiptModule.readResumeHintCardDigestReadOnly({ rootDir: root, fs, spawnSyncFn: NO_GIT });
+    assert.deepEqual(calls, [], "the read-only reader must not call any write function");
+    assert.equal(readOnly.cardDigest, cardDigest);
+    assert.deepEqual(readResumeHintCardDigest({ rootDir: root, spawnSyncFn: NO_GIT }), readOnly);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("C70-A3 read-only reader: with a git directory present it returns the staged record without promoting it; readResumeHintCardDigest promotes and returns the same record", () => {
+  const root = mkdtempSync(join(tmpdir(), "resume-hint-ro-promote-"));
+  try {
+    // Captured before `git init` (staged under scratch/), read after it: the shape that makes the writer promote.
+    const { cardDigest } = recordResumeHintCardDigest({ rootDir: root, card: BASE, spawnSyncFn: NO_GIT });
+    const git = spawnSync("git", ["init", "-q"], { cwd: root, encoding: "utf8", shell: false });
+    assert.equal(git.status, 0, git.stderr);
+    const staged = join(root, "scratch", ".resume-hint-card-digest.json");
+    const privateRecord = join(root, ".git", "agent-pipeline", "resume-hint", "card-digest.json");
+    assert.ok(existsSync(staged) && !existsSync(privateRecord), "fixture: staged only, nothing promoted yet");
+
+    const { fs, calls } = recordingFs();
+    const readOnly = receiptModule.readResumeHintCardDigestReadOnly({ rootDir: root, fs });
+    assert.deepEqual(calls, [], "the read-only reader must not call any write function");
+    assert.ok(existsSync(staged) && !existsSync(privateRecord), "the read-only reader must leave the staged digest where it is");
+    assert.equal(readOnly.cardDigest, cardDigest);
+
+    const writing = { existsSync, lstatSync, readFileSync, ...Object.fromEntries(WRITE_FUNCTIONS.map((name) => [name, nodeFs[name]])) };
+    assert.deepEqual(readResumeHintCardDigest({ rootDir: root, fs: writing }), readOnly);
+    assert.ok(existsSync(privateRecord) && !existsSync(staged), "readResumeHintCardDigest keeps its promotion");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("C70-A3 read-only module: imports no write function and resume-hint.mjs re-exports every moved name unchanged", () => {
+  const source = readFileSync(new URL("./resume-hint-receipt.mjs", import.meta.url), "utf8");
+  const importLines = source.split("\n").filter((line) => /^import\b/u.test(line)).join("\n");
+  for (const name of [...WRITE_FUNCTIONS, "rmSync", "appendFileSync", "copyFileSync", "rmdirSync", "cpSync"]) {
+    assert.ok(!importLines.includes(name), `resume-hint-receipt.mjs must not import ${name}`);
+  }
+  assert.ok(!/from "\.\/resume-hint\.mjs"/u.test(source), "the read-only module must not import the writer");
+  return import("./resume-hint.mjs").then((writer) => {
+    for (const name of ["RESUME_HINT_PATH", "CONSUMPTION_RECEIPT_SCHEMA", "CARD_DIGEST_RECORD_SCHEMA", "anyResumeHintConsumptionReceipt"]) {
+      assert.equal(writer[name], receiptModule[name], `resume-hint.mjs must re-export ${name} unchanged`);
+    }
+  });
 });

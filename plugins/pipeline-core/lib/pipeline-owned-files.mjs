@@ -15,7 +15,7 @@ import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { RESUME_HINT_PATH, anyResumeHintConsumptionReceipt } from "./resume-hint.mjs";
+import { RESUME_HINT_PATH, anyResumeHintConsumptionReceipt } from "./resume-hint-receipt.mjs";
 import { LEGACY_GUARD_AUDIT, NEUTRAL_GUARD_AUDIT, resolveAuthorityArtifactPath } from "./project-authority.mjs";
 
 export const COMMIT_PIPELINE_OWNED_SCRIPT = fileURLToPath(new URL("../scripts/commit-pipeline-owned.mjs", import.meta.url));

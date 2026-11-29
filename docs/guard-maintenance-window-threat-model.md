@@ -851,6 +851,10 @@ reminder `hooks/guard-dispatch-budget.mjs` adds as context, candidate 29e),
 `scripts/pipeline-start-preflight.mjs` relies on),
 `plugins/pipeline-core/lib/pipeline-owned-files.mjs` (which files the push and
 commit writers treat as pipeline-owned),
+`plugins/pipeline-core/lib/resume-hint-receipt.mjs` (candidate 70, A3: the read-only
+resume-hint receipt reader that `lib/pipeline-owned-files.mjs` uses in the clean-tree check of the signing
+ceremony; it imports no write function and is in the kernel precisely so the writer
+`lib/resume-hint.mjs` never has to be),
 `plugins/pipeline-core/lib/session-authority-observers.mjs` (the observers
 `lib/native-goldfish-host-state.mjs` reads),
 `plugins/pipeline-core/lib/session-authority-orphan-member-step.mjs` (the

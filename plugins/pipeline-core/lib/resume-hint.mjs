@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: SUL-1.0
 /** Non-authoritative, discardable context for a brief session restart. */
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync, closeSync, readFileSync, readdirSync, mkdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync, closeSync, readFileSync, mkdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { isSuccessfulSpawn } from "./successful-spawn.mjs";
+import {
+  CARD_DIGEST_RECORD_SCHEMA, CONSUMPTION_RECEIPT_SCHEMA, RESUME_HINT_PATH, STAGED_CARD_DIGEST_DIR, STAGED_CARD_DIGEST_FILE,
+  anyResumeHintConsumptionReceipt, readJsonRecord, readResumeHintCardDigestWithSource, resolvePrivateStateDir,
+} from "./resume-hint-receipt.mjs";
 
+// C70-A3: the read-only receipt reader lives in ./resume-hint-receipt.mjs (a kernel path); every moved name stays exported here.
+export { CARD_DIGEST_RECORD_SCHEMA, CONSUMPTION_RECEIPT_SCHEMA, RESUME_HINT_PATH, anyResumeHintConsumptionReceipt };
 export const RESUME_HINT_SCHEMA = "pipeline.resume-hint.v1";
-export const RESUME_HINT_PATH = "project/resume-hint.json";
 export const RESUME_HINT_MAX_BYTES = 4_096;
 export const RESUME_HINT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -355,8 +359,6 @@ export function discardResumeHint({ rootDir, fs = { existsSync, lstatSync, unlin
  * `materialInput`) the moment it is parsed, so the digest below is computed from THAT, not
  * reconstructed later from disparate storage.
  */
-export const CARD_DIGEST_RECORD_SCHEMA = "pipeline.resume-hint-card-digest.v1";
-export const CONSUMPTION_RECEIPT_SCHEMA = "pipeline.consumption-receipt.v1";
 export const DELIVERY_RECORD_SCHEMA = "pipeline.resume-hint-delivery.v1";
 
 /**
@@ -370,43 +372,8 @@ export function computeCardDigest(card) { return digest(card); }
 
 function receiptFileName(sessionId) { return `${createHash("sha256").update(String(sessionId), "utf8").digest("hex")}.json`; }
 
-/**
- * `.git/agent-pipeline/resume-hint` -- pipeline-owned private state, never the tracked
- * project tree, never `scratch/`. Resolved via the real git common directory so a receipt
- * written from one worktree is visible from a sibling worktree sharing the same object
- * database (the same reason `.git/agent-pipeline/human-guard-overrides/` uses this
- * resolution elsewhere in this plugin). Returns null, never throws, when no usable git
- * directory can be found -- every caller below treats that as "cannot persist here" rather
- * than a fatal error, so a project with no `.git` yet does not lose its ability to capture
- * or inspect a resume hint over this.
- */
-function resolvePrivateStateDir(rootDir, { spawnSyncFn = spawnSync } = {}) {
-  let common = null;
-  try {
-    const result = spawnSyncFn("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: rootDir, encoding: "utf8", shell: false, timeout: 5000 });
-    if (isSuccessfulSpawn(result) && String(result.stdout || "").trim()) common = String(result.stdout).trim();
-  } catch { /* fall through to the plain .git fallback below */ }
-  if (!common) {
-    const fallback = join(rootDir, ".git");
-    if (existsSync(fallback)) common = fallback;
-  }
-  if (!common) return null;
-  try {
-    const real = realpathSync(common);
-    const info = lstatSync(real);
-    if (!info.isDirectory() || info.isSymbolicLink()) return null;
-    return join(real, "agent-pipeline", "resume-hint");
-  } catch { return null; }
-}
-
-function readJsonRecord(path, fs) {
-  try {
-    if (!fs.existsSync(path)) return null;
-    if (!fs.lstatSync(path).isFile()) return null;
-    return JSON.parse(fs.readFileSync(path, "utf8"));
-  } catch { return null; }
-}
-
+// resolvePrivateStateDir() and readJsonRecord() (the `.git/agent-pipeline/resume-hint` private state directory and its
+// JSON reader) moved to ./resume-hint-receipt.mjs in C70-A3; only the write side stays here.
 function writeJsonRecord(dir, filename, value, fs) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const target = join(dir, filename);
@@ -425,9 +392,6 @@ function writeJsonRecord(dir, filename, value, fs) {
  * returned `cardDigest` is always the computed value even when `persisted` is false
  * (no usable `.git` directory yet).
  */
-const STAGED_CARD_DIGEST_DIR = "scratch";
-const STAGED_CARD_DIGEST_FILE = ".resume-hint-card-digest.json";
-
 export function recordResumeHintCardDigest({
   rootDir, card, now = new Date().toISOString(),
   fs = { existsSync, lstatSync, mkdirSync, openSync, writeFileSync, closeSync, renameSync, unlinkSync },
@@ -456,34 +420,20 @@ export function recordResumeHintCardDigest({
 export function readResumeHintCardDigest({
   rootDir, fs = { existsSync, lstatSync, readFileSync }, spawnSyncFn = spawnSync,
 } = {}) {
-  const dir = resolvePrivateStateDir(rootDir, { spawnSyncFn });
-  const stagedPath = join(rootDir, STAGED_CARD_DIGEST_DIR, STAGED_CARD_DIGEST_FILE);
-  if (dir !== null) {
-    const privatePath = join(dir, "card-digest.json");
-    let hasPrivate = false;
-    try { hasPrivate = fs.existsSync(privatePath); } catch { hasPrivate = false; }
-    if (hasPrivate) {
-      const record = readJsonRecord(privatePath, fs);
-      if (!record || record.schema !== CARD_DIGEST_RECORD_SCHEMA || typeof record.cardDigest !== "string") return null;
-      return record;
-    }
-    const staged = readJsonRecord(stagedPath, fs);
-    if (!staged || staged.schema !== CARD_DIGEST_RECORD_SCHEMA || !SHA256.test(staged.cardDigest) || !validTimestamp(staged.recordedAt)) return null;
-    const normalized = { schema: CARD_DIGEST_RECORD_SCHEMA, cardDigest: staged.cardDigest, recordedAt: staged.recordedAt };
-    if (typeof fs.mkdirSync === "function" && typeof fs.openSync === "function" && typeof fs.writeFileSync === "function"
-      && typeof fs.closeSync === "function" && typeof fs.renameSync === "function") {
-      try {
-        writeJsonRecord(dir, "card-digest.json", normalized, fs);
-        if (typeof fs.unlinkSync === "function") {
-          try { fs.unlinkSync(stagedPath); } catch {}
-        }
-      } catch {}
-    }
-    return normalized;
+  const read = readResumeHintCardDigestWithSource({ rootDir, fs, spawnSyncFn });
+  if (read === null) return null;
+  const { record, source, dir } = read;
+  if (source === "staged" && dir !== null
+    && typeof fs.mkdirSync === "function" && typeof fs.openSync === "function" && typeof fs.writeFileSync === "function"
+    && typeof fs.closeSync === "function" && typeof fs.renameSync === "function") {
+    try {
+      writeJsonRecord(dir, "card-digest.json", record, fs);
+      if (typeof fs.unlinkSync === "function") {
+        try { fs.unlinkSync(join(rootDir, STAGED_CARD_DIGEST_DIR, STAGED_CARD_DIGEST_FILE)); } catch {}
+      }
+    } catch {}
   }
-  const staged = readJsonRecord(stagedPath, fs);
-  if (!staged || staged.schema !== CARD_DIGEST_RECORD_SCHEMA || !SHA256.test(staged.cardDigest) || !validTimestamp(staged.recordedAt)) return null;
-  return { schema: CARD_DIGEST_RECORD_SCHEMA, cardDigest: staged.cardDigest, recordedAt: staged.recordedAt };
+  return record;
 }
 
 /**
@@ -602,43 +552,5 @@ export function queryResumeHintConsumption({
   return { outcome: "consumed", cardDigest: cardRecord.cardDigest };
 }
 
-/**
- * NVA-CF-RESUMECHECKANYSESSION: the any-session variant of `queryResumeHintConsumption()`
- * above, for a caller (a batch `verify.mjs`-style check) that has no live session identity to
- * supply. Answers a different, still mechanical question: does ANY recorded consumption
- * receipt, from any session, match the currently recorded card digest? Reuses
- * `resolvePrivateStateDir()`/`readJsonRecord()`/`readResumeHintCardDigest()` unchanged --
- * never a second copy of their logic. Exactly three outcomes:
- *   - "no-card": no card was ever captured (or the capture-time digest record is gone).
- *   - "found": at least one receipt under `consumption-receipts/` matches the current digest.
- *     `sessionId` is the FIRST matching receipt's own `sessionId` field, for diagnostic value
- *     only -- it is never used to gate anything. `receiptCount` is the number of receipt files
- *     inspected (valid or not) up to and including the match.
- *   - "not-found": a digest is recorded but nothing under `consumption-receipts/` matches it,
- *     including when the directory does not exist at all or is empty. `receiptCount` is the
- *     total number of receipt files inspected (valid or not).
- * A corrupt or unreadable individual receipt file is skipped, never thrown -- the same
- * discipline `readJsonRecord()` already applies.
- */
-export function anyResumeHintConsumptionReceipt({
-  rootDir, fs = { existsSync, lstatSync, readFileSync, readdirSync }, spawnSyncFn = spawnSync,
-} = {}) {
-  const cardRecord = readResumeHintCardDigest({ rootDir, fs, spawnSyncFn });
-  if (cardRecord === null) return { outcome: "no-card" };
-  const dir = resolvePrivateStateDir(rootDir, { spawnSyncFn });
-  const receiptsDir = dir === null ? null : join(dir, "consumption-receipts");
-  let filenames = [];
-  if (receiptsDir !== null) {
-    try { filenames = fs.readdirSync(receiptsDir); } catch { filenames = []; }
-  }
-  let receiptCount = 0;
-  for (const filename of filenames) {
-    const receipt = readJsonRecord(join(receiptsDir, filename), fs);
-    receiptCount += 1;
-    if (receipt && receipt.schema === CONSUMPTION_RECEIPT_SCHEMA && typeof receipt.cardDigest === "string"
-      && receipt.cardDigest === cardRecord.cardDigest) {
-      return { outcome: "found", cardDigest: cardRecord.cardDigest, sessionId: receipt.sessionId, receiptCount };
-    }
-  }
-  return { outcome: "not-found", cardDigest: cardRecord.cardDigest, receiptCount };
-}
+// `anyResumeHintConsumptionReceipt()` (NVA-CF-RESUMECHECKANYSESSION, the any-session variant of
+// `queryResumeHintConsumption()`) moved to ./resume-hint-receipt.mjs in C70-A3 and is re-exported at the top of this file.
