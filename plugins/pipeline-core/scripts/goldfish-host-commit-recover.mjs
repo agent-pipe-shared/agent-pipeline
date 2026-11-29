@@ -83,7 +83,7 @@ export function normalizePath(root, value) {
 }
 
 /** Pending host-commit states carrying a binding, read tolerantly (diagnostic read; nothing is trusted beyond the binding). */
-function readPendingBindings(commonDir, directory = join(commonDir, "agent-pipeline", "run", "native-goldfish-host-commit")) {
+export function readPendingBindings(commonDir, directory = join(commonDir, "agent-pipeline", "run", "native-goldfish-host-commit")) {
   const found = [];
   let names = [];
   try { names = readdirSync(directory); } catch { return found; }
@@ -185,7 +185,7 @@ function untrackedPaths(root) {
  * C28: the newest commit that carries this dispatch's own `Dispatch: <id> (goldfish)` trailer between its candidate and HEAD (the host commit, or an earlier run of this
  * command), or null. The candidate must be an ancestor of HEAD, so an older delivery under a reused id is never mistaken for this one.
  */
-function findLandedCommit(root, dispatchId, startCommit) {
+export function findLandedCommit(root, dispatchId, startCommit) {
   if (!dispatchId || !OID.test(startCommit ?? "")) return null;
   if (!git(root, ["merge-base", "--is-ancestor", startCommit, "HEAD"]).ok) return null;
   const escaped = dispatchId.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
