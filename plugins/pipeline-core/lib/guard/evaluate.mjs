@@ -15,7 +15,7 @@ import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { observeGovernanceScope } from "../governance-scope.mjs";
 import { CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PIPELINE_STATE_SCRIPT, PROJECT_UNINSTALL_SCRIPT, READ_TOOLS, SHELL_TOOLS, WRITE_TOOLS } from "./constants.mjs";
 import { GRAMMAR_DENIAL_GUIDANCE, READ_COMMAND_UNSUPPORTED_CODE, READ_CREDENTIAL_TARGET_CODE, READ_SCOPE_DENIAL_CODE, READ_SCOPE_DENIAL_GUIDANCE } from "./grammar-denials.mjs";
-import { EXTERNAL_DIRECTORY_FILTER_HINT, filterRefusedOnExternalDirectory, firstUnadmittedFlag, firstUnadmittedGlobValue, flagSpellingHint, GLOB_FORM_HINT, clusterSpellingHint, lsListingHint, recursiveGrepHint, repeatedFlagHint } from "./read-command-diagnosis.mjs";
+import { EXTERNAL_DIRECTORY_FILTER_HINT, filterRefusedOnExternalDirectory, firstUnadmittedFlag, firstUnadmittedGlobValue, flagSpellingHint, GLOB_FORM_HINT, clusterSpellingHint, lsListingHint, recursiveGrepHint, refusedReadDiagnosis, repeatedFlagHint } from "./read-command-diagnosis.mjs";
 import { isProjectWritePath } from "./path-containment.mjs";
 import { grammarRemediation, isReaderOnlyPipeline, isReadOnlyDiagnosticCommand, isRejectedReadFamilyCommand, qp4OperandIsCredentialTarget, qp4OperandResolvesOutsideRoot, rejectedGrammarElement, retryActionsForDeniedCommand, separatedPartsRemediation, win32QuotedDrivePathCommand } from "./shell-grammar.mjs";
 import { controlPlaneScriptBlocked, controlPlaneScriptHit, controlPlaneShellWriteBlocked, controlPlaneShellWriteHit, gitHooksOrControlPlaneWriteRefusal } from "./control-plane-script-scan.mjs";
@@ -624,6 +624,7 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
       let listing = null;
       let recursiveSearch = null;
       let externalFilter = null;
+      let readDiagnosis = null; // C71 K: the tree, missing-path or pipeline-depth cause and the one admitted form of the same read
       if (!outsideRoot) {
         const readCommand = input.tool_input.command ?? input.tool_input.CommandLine;
         try { externalFilter = filterRefusedOnExternalDirectory(readCommand, root); } catch { externalFilter = null; }
@@ -633,6 +634,7 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
           try { flag = firstUnadmittedFlag(readCommand, root); } catch { flag = null; }
           // C22B: a recursive grep that the tree screen refuses has no single faulty flag; name one spelling of the same search the grammar admits.
           if (flag === null) { try { recursiveSearch = recursiveGrepHint(readCommand, root); } catch { recursiveSearch = null; } }
+          if (flag === null && recursiveSearch === null && externalFilter === null) { try { readDiagnosis = refusedReadDiagnosis(readCommand, root, sessionRoots); } catch { readDiagnosis = null; } }
           // Q2: a rejected `ls` flag on a protected directory says which listing spellings are admitted.
           if (flag !== null) {
             try { listing = clusterSpellingHint(readCommand, flag, root) ?? lsListingHint(readCommand, flag, root) ?? repeatedFlagHint(readCommand, flag, root); } catch { listing = null; }
@@ -642,12 +644,12 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
       const spelling = flag === null ? null : (flagSpellingHint(flag) ?? listing);
       const rejected = glob !== null ? `the glob value "${glob}" (${GLOB_FORM_HINT})`
         : externalFilter !== null ? `the filter "${externalFilter}" (${EXTERNAL_DIRECTORY_FILTER_HINT})`
-        : flag === null ? (recursiveSearch === null ? null : `the tree this recursive search reads (an admitted spelling of the same search: \`${recursiveSearch}\`)`)
+        : flag === null ? (recursiveSearch === null ? (readDiagnosis?.cause ?? null) : `the tree this recursive search reads (an admitted spelling of the same search: \`${recursiveSearch}\`)`)
           : `the flag "${flag}"${spelling === null ? "" : ` (${spelling})`}`;
       const readCode = outsideRoot ? READ_SCOPE_DENIAL_CODE : READ_COMMAND_UNSUPPORTED_CODE;
       // Candidate 28c (context baseline): only the read-spelling code trims; the read-scope code keeps its own full remedy.
       const firstRead = readCode === READ_COMMAND_UNSUPPORTED_CODE ? isFirstDenialThisScope(input, root, readCode, dependencies) : true;
-      return withLifts(lifts, blocked(readCode, null, [], "", rejected, null, null, false, firstRead));
+      return withLifts(lifts, blocked(readCode, null, readDiagnosis?.actions ?? [], "", rejected, null, null, false, firstRead));
     }
   }
   if (toolName === "Bash" && isNarrowRepositoryRecoveryCommand((input.tool_input.command ?? input.tool_input.CommandLine), root)) {
@@ -730,6 +732,15 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
       // (a `|`-joined pipeline) always is.
       const readScope = isOutsideRootBoundedDiagnosticRead(parsed, root)
         || isOutsideRootSingleCommandRead(parsed, root);
+      // C71 K: a pipeline of readers refused for its TREE operand, a missing path or a third stage is not refused for its `|`; it names that cause and carries the admitted form in retryActions.
+      if (!readScope) {
+        let readDiagnosis = null;
+        try { readDiagnosis = refusedReadDiagnosis((input.tool_input.command ?? input.tool_input.CommandLine), root, sessionRoots); } catch { readDiagnosis = null; }
+        if (readDiagnosis !== null) {
+          const firstRead = isFirstDenialThisScope(input, root, READ_COMMAND_UNSUPPORTED_CODE, dependencies);
+          return withLifts(lifts, blocked(READ_COMMAND_UNSUPPORTED_CODE, null, readDiagnosis.actions, "", readDiagnosis.cause, null, null, false, firstRead));
+        }
+      }
       // CGF-10 (PO tile 2026-11-09): a pipeline of readers that is not an admitted shape is a spelling question, so no signed override is offered.
       if (!readScope && isReaderOnlyPipeline(parsed, root)) {
         const firstRead = isFirstDenialThisScope(input, root, READ_COMMAND_UNSUPPORTED_CODE, dependencies);

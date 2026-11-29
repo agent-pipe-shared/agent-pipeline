@@ -81,3 +81,25 @@ test("FOR03 find admits -not, -path, -ipath and -prune as read predicates and ke
     assert.equal(admitted("find /etc -not -path \"./x/*\" -name a"), false);
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
+
+// C71 K (W-T11, T11): the four Linux shapes of the Elephant session of 2026-11-29 are plain, contained, read-only reads that the grammar parses and admits in a clean tree. What refused
+// them there was the tree screen over a `scratch` directory holding secret-named fixtures (read-command-diagnosis.test.mjs RCD28 pins that refusal and its working form), so a parser
+// regression here and a tree-screen refusal there can no longer be mistaken for each other.
+test("FOR04 the observed find, rg --files pipe, rg glob and rg alternation shapes are admitted in a clean tree, and a secret-named file below the operand is what refuses them", () => {
+  const base = mkdtempSync(join(tmpdir(), "c71k-shapes-"));
+  const root = join(base, "project");
+  try {
+    mkdirSync(join(root, "scratch", "work"), { recursive: true });
+    writeFileSync(join(root, "scratch", "work", "a.jsonl"), "needle\n");
+    writeFileSync(join(root, "scratch", "n.md"), "needle\n");
+    const shapes = [
+      "find scratch -maxdepth 3 -name \"*.jsonl\"", "find scratch -maxdepth 1 -name \"*.md\"", "rg --files scratch | rg \"jsonl\"",
+      "rg -l needle scratch --glob *.jsonl", "rg -n \"a|b\" scratch/n.md | head -20", "rg -n \"a|b\" scratch | head -20",
+    ];
+    for (const command of shapes) assert.equal(isReadOnlyDiagnosticCommand(command, root), true, command);
+    mkdirSync(join(root, "scratch", "fixtures"));
+    writeFileSync(join(root, "scratch", "fixtures", ".env"), "X=fake\n");
+    for (const command of shapes.filter((candidate) => !candidate.includes("n.md"))) assert.equal(isReadOnlyDiagnosticCommand(command, root), false, `refused by the tree screen: ${command}`);
+    assert.equal(isReadOnlyDiagnosticCommand("rg -n \"a|b\" scratch/n.md | head -20", root), true, "a file operand is not a tree");
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});

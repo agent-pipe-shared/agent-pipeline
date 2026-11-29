@@ -203,7 +203,9 @@ test("C18-8 refusal texts carry one working example per refused shape, each admi
       const result = run("PowerShell", { command });
       assert.equal(result.exitCode, 2, command);
       assert.match(result.stderr, /GUARD-POWERSHELL-GRAMMAR/u, command);
-      assert.ok(result.stderr.includes(shapes[key]), `${command}: names the ${key} example`);
+      // C71 K (W-T11): the example also rides in the typed retryActions envelope as ONE action (a refusal never ends in an empty list); folded into the existing assertion site.
+      const envelope = result.stderr.split("\n").find((line) => line.startsWith("{\"schema\":\"pipeline.guard-retry-actions.v1\""));
+      assert.ok(result.stderr.includes(shapes[key]) && JSON.parse(envelope ?? "{}").retryActions?.length === 1, `${command}: names the ${key} example and carries one typed retry action`);
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -539,3 +539,128 @@ test("C42-RG-SORT-KEYS: rg --sort/--sortr with ripgrep's closed sort keys are ad
     assert.equal(isReadOnlyDiagnosticCommand(badCmd, plain), false, badCmd);
   }
 });
+
+// C71 K (W-T11, C70 toil T11): the refusals of the Elephant session of 2026-11-29 gave no working spelling (`retryActions: []`). Measured cause of all four Linux shapes:
+// the directory operand `scratch` holds secret-named fixture files, so the recursive tree screen (passive-read-policy.mjs) refuses the WHOLE tree; the grammar parses
+// each shape fine (a clean directory admits them). The screen stays; the refusal now names the tree and prints an admitted narrower form of the same read.
+// The `.ignore` mirrors this repository, where `/scratch/` is git-ignored: the project root `.` (what a stdin-reading second `rg` stage is screened as) passes the tree screen,
+// while the explicit operand `scratch` is walked whole and fails it. Without it the second stage of every pipeline would be refused for the root itself.
+const TREE_FILES = {
+  ".ignore": "/scratch/\n", "README.md": "needle\n", "docs/a.md": "needle\n", "scratch/work/a.jsonl": "needle\n", "scratch/work/n.md": "needle\n",
+  "scratch/fixtures/.env": "X=fake\n", "scratch/fixtures/b.txt": "needle\n",
+};
+
+function governedProject(t, files) {
+  return repoFixture(t, {
+    ...files, "pipeline.user.yaml": "schema: pipeline.user.v3\n",
+    ".agent-pipeline/onboarding-consent.json": JSON.stringify({ schema: "pipeline.onboarding-consent-marker.v1", status: "consent-given-onboarding-incomplete", consentGivenAt: "2026-09-29T00:00:00.000Z" }),
+  });
+}
+
+async function guardVerdict(project, tool, command) {
+  const guard = await import("../../hooks/guard-lifecycle-ready.mjs");
+  const ready = { schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" };
+  return guard.evaluateLifecycleReadyGuard({ tool_name: tool, tool_input: { command } }, { projectDir: project, runner: "claude", requireProjectOnboardingReadyFn() { return ready; } });
+}
+
+function retryActionsOf(stderr) {
+  const line = String(stderr).split("\n").find((candidate) => candidate.startsWith("{\"schema\":\"pipeline.guard-retry-actions.v1\""));
+  assert.ok(line, `the refusal prints the retryActions envelope: ${stderr}`);
+  return JSON.parse(line).retryActions;
+}
+
+const TREE_SHAPES = [
+  ["find scratch -maxdepth 3 -name \"*.jsonl\"", "find"],
+  ["find scratch -maxdepth 1 -name \"*.md\"", "find"],
+  ["rg --files scratch | rg \"jsonl\"", "rg"],
+  ["rg -l needle scratch --glob *.jsonl", "rg"],
+  ["rg -n \"a|b\" scratch | head -20", "rg"],
+];
+
+test("RCD28 (C71 K): the refusal of a read over a tree the screen rejects prints one narrower form of the same read that the grammar admits, in retryActions", async (t) => {
+  assert.equal(typeof diagnosis.admittedReadForm, "function", "the form finder exists");
+  const project = governedProject(t, TREE_FILES);
+  for (const [command, executable] of TREE_SHAPES) {
+    assert.equal(isReadOnlyDiagnosticCommand(command, project), false, `${command}: the screen refuses the whole scratch tree`);
+    const found = diagnosis.admittedReadForm(command, project);
+    assert.ok(found, command);
+    assert.equal(isReadOnlyDiagnosticCommand(found.form, project), true, `the printed form is admitted: ${found.form}`);
+    assert.ok(found.form.includes("scratch/work") && !found.form.includes("scratch/fixtures"), found.form);
+    const result = await guardVerdict(project, "Bash", command);
+    const stderr = String(result.stderr);
+    assert.equal(result.exitCode, 2, `${command}: stays a refusal`);
+    assert.match(stderr, /GUARD-READ-COMMAND-UNSUPPORTED/u, command);
+    assert.doesNotMatch(stderr, /Rejected element: the operator/u, `${command}: a pipeline of readers is not refused for its operator`);
+    assert.match(stderr, /Rejected element: .*scratch.*whole tree.*scratch\/work/su, command);
+    const actions = retryActionsOf(stderr);
+    assert.equal(actions.length, 1, `${command}: one working form`);
+    assert.equal(actions[0].executable, executable, command);
+    assert.equal(actions[0].mutation, false);
+    assert.ok(actions[0].argv.includes("scratch/work"), command);
+    assert.equal(isReadOnlyDiagnosticCommand([actions[0].executable, ...actions[0].argv.map((word) => `'${word}'`)].join(" "), project), true, `${command}: the action is itself admitted`);
+    assert.equal((await guardVerdict(project, "Bash", found.form)).exitCode, 0, `${command}: the printed form runs`);
+  }
+});
+
+test("RCD29 (C71 K): a refused read widens nothing: no form for a secret operand, an outside path, a missing path, a write, or a tree with no admitted subdirectory", async (t) => {
+  const project = governedProject(t, TREE_FILES);
+  const onlyBad = governedProject(t, { "README.md": "x\n", "scratch/fixtures/.env": "X=fake\n", "scratch/fixtures/b.txt": "x\n" });
+  for (const [command, why] of [
+    ["rg -n needle scratch/fixtures/.env | head -5", "secret-named operand"],
+    ["find /etc -maxdepth 1", "outside the project root"],
+    ["rg --files ../ | rg x", "parent directory"],
+    ["rg -n needle docs/a.md | head -5 > out.txt", "a redirect"],
+    ["find scratch -maxdepth 2 -name '*.md' -delete", "a writer"],
+    ["find scratch -maxdepth 2 -exec rm {} ;", "a runner"],
+    ["rg --files scratch | tee out.txt", "a non-reader stage"],
+    ["rg -n needle docs | head -5", "an admitted command needs no form"],
+  ]) assert.equal(diagnosis.admittedReadForm(command, project), null, `${why}: ${command}`);
+  assert.equal(diagnosis.admittedReadForm("rg --files scratch | rg jsonl", onlyBad), null, "every subdirectory is refused too: no form is invented");
+  const refused = await guardVerdict(onlyBad, "Bash", "rg --files scratch | rg jsonl");
+  assert.equal(refused.exitCode, 2);
+  assert.deepEqual(retryActionsOf(refused.stderr), [], "nothing to offer is stated as nothing");
+});
+
+test("RCD30 (C71 K): a reader pipeline refused for a missing operand or a third stage says so instead of blaming the operator, and prints the admitted form when one exists", async (t) => {
+  const project = governedProject(t, TREE_FILES);
+  const missing = await guardVerdict(project, "Bash", "rg -n \"a|b\" docs/nope.md | head -20");
+  assert.equal(missing.exitCode, 2);
+  assert.doesNotMatch(String(missing.stderr), /Rejected element: the operator/u);
+  assert.match(String(missing.stderr), /Rejected element: .*docs\/nope\.md.*does not exist/su);
+  const [probe] = retryActionsOf(missing.stderr);
+  assert.ok(probe && probe.argv.includes("docs/nope.md"), "the existence probe of the path on its own is the form");
+  assert.equal((await guardVerdict(project, "Bash", [probe.executable, ...probe.argv.map((word) => `'${word}'`)].join(" "))).exitCode, 0, "the probe is admitted");
+  const three = "rg --files docs | rg a | head -5";
+  assert.equal(isReadOnlyDiagnosticCommand(three, project), false);
+  const found = diagnosis.admittedReadForm(three, project);
+  assert.ok(found, "the leading two stages are an admitted pipeline");
+  assert.equal(isReadOnlyDiagnosticCommand(found.form, project), true, found.form);
+  const refused = await guardVerdict(project, "Bash", three);
+  assert.equal(refused.exitCode, 2);
+  assert.equal(retryActionsOf(refused.stderr).length, 1);
+});
+
+// C71 K shape 5 (W-T11): every GUARD-POWERSHELL-GRAMMAR refusal must carry one admitted form in retryActions, not a prose example alone.
+test("RCD31 (C71 K): every PowerShell grammar refusal renders a non-empty retryActions whose one action the PowerShell tool admits", async (t) => {
+  const project = governedProject(t, TREE_FILES);
+  const refusedShapes = [
+    "Get-Content docs/a.md; Get-Content README.md", "New-Item -Path docs/x -ItemType Directory", "Set-Content -Path docs/x.txt -Value hi", "Get-Content -Foo bar baz",
+    "Remove-Item docs/a.md", "git commit -m x", "node scratch/x.mjs", "$env:FOO = 'x'; node y.mjs", "cat docs/a.md", "Get-Content ../outside.txt",
+  ];
+  for (const command of refusedShapes) {
+    const result = await guardVerdict(project, "PowerShell", command);
+    assert.equal(result.exitCode, 2, command);
+    assert.match(String(result.stderr), /GUARD-(?:POWERSHELL-GRAMMAR|READ-TARGET)/u, command);
+    const actions = retryActionsOf(result.stderr);
+    assert.equal(actions.length, 1, `${command}: one admitted form`);
+    const [action] = actions;
+    assert.equal(typeof action.executable, "string", command);
+    assert.ok(Array.isArray(action.argv), command);
+    assert.equal(action.executionBoundary, "separate-tool-call");
+    const rendered = [action.executable, ...action.argv.map((word) => (/\s/u.test(word) ? `"${word}"` : word))].join(" ");
+    if (!rendered.includes("<plugin-root>") && !/pipeline-state\.mjs|--help/u.test(rendered)) {
+      assert.equal((await guardVerdict(project, "PowerShell", rendered)).exitCode, 0, `${command}: the action ${rendered} is admitted`);
+    }
+    assert.equal(action.mutation, /^(?:new-item|set-content|add-content)$/iu.test(action.executable), `${command}: the mutation flag tells the truth`);
+  }
+});

@@ -128,12 +128,21 @@ function isReadyReadOnlyScriptRoute(command, root, dependencies) {
 }
 
 // The refusal for a shape the dialect does not admit: the sentence, the alternative for THAT shape, and the whole admitted table.
-function powerShellRefusal(sentence, shape, alternative = POWERSHELL_GRAMMAR_EXAMPLES[shape]) {
+// C71 K (W-T11): the working example also rides in the typed retryActions envelope every Bash grammar refusal prints, as ONE action (words dequoted; a write form says `mutation: true`).
+// `retry` is the single command the action carries; it differs from the printed example only where that example is a two-command `;` form.
+function powerShellRetryEnvelope(command) {
+  const [executable, ...argv] = [...command.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/gu)].map((word) => word[1] ?? word[2] ?? word[3]);
+  const mutation = /^(?:new-item|set-content|add-content)$/iu.test(executable);
+  return `${JSON.stringify({ schema: "pipeline.guard-retry-actions.v1", retryActions: [{ executable, argv, mutation, requiresConfirmation: false, executionBoundary: "separate-tool-call", expected: { exitCodes: [0] } }] })}\n`;
+}
+
+function powerShellRefusal(sentence, shape, alternative = POWERSHELL_GRAMMAR_EXAMPLES[shape], retry = alternative) {
   const render = (text) => text.replaceAll("<plugin-root>", PLUGIN_ROOT);
   return `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-POWERSHELL-GRAMMAR: ${sentence}\n`
     + `Working example: ${render(alternative)}\n`
     + "The complete admitted PowerShell forms, with exact spellings:\n"
-    + POWERSHELL_ADMITTED_SHAPES.map((entry) => `- ${render(entry.spelling)}\n  e.g. ${render(entry.example)}\n`).join("");
+    + POWERSHELL_ADMITTED_SHAPES.map((entry) => `- ${render(entry.spelling)}\n  e.g. ${render(entry.example)}\n`).join("")
+    + powerShellRetryEnvelope(render(retry));
 }
 
 export function powerShellScopeVerdict(input, root, dependencies) {
@@ -142,7 +151,8 @@ export function powerShellScopeVerdict(input, root, dependencies) {
   const command = folded ?? original;
   if (folded === null && typeof original === "string" && /^\s*\$env:/iu.test(original)) {
     return verdict(2, powerShellRefusal("an $env: assignment is admitted only as one literal PIPELINE_PLUGIN_ROOT assignment naming this plugin's root, followed by `;` and one literal command.", "literal",
-      "$env:PIPELINE_PLUGIN_ROOT = \"<plugin-root>\"; node \"$env:PIPELINE_PLUGIN_ROOT/scripts/pipeline-start-preflight.mjs\""));
+      "$env:PIPELINE_PLUGIN_ROOT = \"<plugin-root>\"; node \"$env:PIPELINE_PLUGIN_ROOT/scripts/pipeline-start-preflight.mjs\"",
+      "node \"<plugin-root>/scripts/pipeline-state.mjs\" inspect"));
   }
   if (sanctionedPowerShellNodeCall(command, root)) return verdict(0);
   // PowerShell interpolation and composition must never be interpreted as a literal path.
@@ -194,7 +204,7 @@ export function powerShellScopeVerdict(input, root, dependencies) {
       ? verdict(0)
       : verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${READ_TARGET_CODE}: use an exact passive path outside protected credential roots.\n`
         + `Name one exact file or directory path without a wildcard, for example "${POWERSHELL_GRAMMAR_EXAMPLES.read}".\n`
-        + `${readTargetProtectedRootsAdvice()}\n`);
+        + `${readTargetProtectedRootsAdvice()}\n${powerShellRetryEnvelope(POWERSHELL_GRAMMAR_EXAMPLES.read)}`);
   }
   if (["node", "node.exe"].includes(name)
     && (isSanctionedLifecycleCommand(command, root) || isReadyReadOnlyScriptRoute(command, root, dependencies))) return verdict(0);

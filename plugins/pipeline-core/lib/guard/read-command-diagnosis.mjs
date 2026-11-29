@@ -11,8 +11,10 @@
  *
  * Pure and read-only: it parses and re-asks `isReadOnlyDiagnosticCommand`, it grants nothing.
  */
-import { basename } from "node:path";
+import { lstatSync, readdirSync } from "node:fs";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
+import { missingReadOperandIsOnlyFault, missingSingleReadTargetOperand, pluginCopyOfMissingProjectPath } from "./read-scope.mjs";
 import { isReadOnlyDiagnosticCommand } from "./shell-grammar.mjs";
 
 const quote = (word) => `'${String(word).replaceAll("'", "'\\''")}'`;
@@ -289,4 +291,104 @@ export function firstUnadmittedFlag(command, root) {
     }
   }
   return null;
+}
+
+// C71 K (W-T11, C70 toil T11): a refusal of a read that offers no working spelling makes the agent retry blind. Measured on the shapes of the Elephant session of
+// 2026-11-29 (`find scratch -maxdepth 3 ...`, `rg --files scratch | rg jsonl`, `rg -l needle scratch --glob ...`, `rg -n "a|b" scratch | head -20`): the grammar parses every one of
+// them; the refusal is the recursive TREE screen (passive-read-policy.mjs) rejecting the whole directory operand, because a fixture below it carries a secret-looking name. The screen is
+// intended and stays. This asks the grammar itself, never a copy of it: a form is printed only after isReadOnlyDiagnosticCommand (or, for a missing path, the existence-probe rule) admitted
+// exactly that string, so it is never a guess, and it is never built from a path outside the project, a secret name, a writer or a redirect. Pure and read-only: it grants nothing.
+const READER_STAGES = new Set(["rg", "grep", "find", "ls", "cat", "head", "tail"]);
+const TREE_STAGES = new Set(["rg", "grep", "find"]);
+const NARROWED_TRIES = 25;
+const NARROWED_BUDGET_MS = 6000;
+const stageName = (stage) => basename(String(stage.executable)).toLowerCase();
+const renderStage = (stage) => [stage.executable, ...stage.argv].map(shellWord).join(" ");
+
+function readerStages(command, root) {
+  let parsed;
+  try { parsed = parseGuardCommand(command, root, { platform: "linux" }); } catch { return null; }
+  if (parsed?.parseStatus !== "accepted" || parsed.redirects.length !== 0 || parsed.segments.length < 1 || parsed.segments.length > 3
+    || !parsed.operators.every((entry) => entry.operator === "|") || !parsed.segments.every((stage) => READER_STAGES.has(stageName(stage)))) return null;
+  return parsed.segments;
+}
+
+const actionOf = (stage) => ({ executable: stage.executable, argv: [...stage.argv], mutation: false, requiresConfirmation: false, executionBoundary: "separate-tool-call", expected: { exitCodes: [0, 1] } });
+
+/** The subdirectories of a project-relative directory operand, most recently changed first; nothing for any other operand (a path outside the project, a link, a file, a flag). */
+function childDirectories(operand, root) {
+  if (typeof operand !== "string" || operand === "" || operand.startsWith("-") || isAbsolute(operand) || operand.split(/[\\/]/u).includes("..")) return [];
+  try {
+    const base = resolve(root, operand);
+    if (!lstatSync(base).isDirectory()) return [];
+    return readdirSync(base, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+      .map((entry) => ({ name: entry.name, changed: lstatSync(join(base, entry.name)).mtimeMs }))
+      .sort((left, right) => right.changed - left.changed || left.name.localeCompare(right.name))
+      .slice(0, NARROWED_TRIES)
+      .map((entry) => (operand === "." || operand === "./" ? entry.name : `${operand.replace(/[\\/]+$/u, "")}/${entry.name}`));
+  } catch { return []; }
+}
+
+function firstStageAction(stages, root, extraRoots) {
+  return isReadOnlyDiagnosticCommand(renderStage(stages[0]), root, extraRoots) ? [actionOf(stages[0])] : [];
+}
+
+function narrowedTreeForm(stages, root, extraRoots) {
+  const started = Date.now();
+  for (let at = 0; at < stages.length; at += 1) {
+    if (!TREE_STAGES.has(stageName(stages[at]))) continue;
+    for (let index = 0; index < stages[at].argv.length; index += 1) {
+      const operand = stages[at].argv[index];
+      for (const child of childDirectories(operand, root)) {
+        if (Date.now() - started > NARROWED_BUDGET_MS) return null;
+        const swapped = stages.map((stage, position) => (position === at
+          ? { ...stage, argv: stage.argv.map((word, place) => (place === index ? child : word)) } : stage));
+        const form = swapped.map(renderStage).join(" | ");
+        if (!isReadOnlyDiagnosticCommand(form, root, extraRoots)) continue;
+        return {
+          cause: `the directory "${operand}" is refused as a whole tree (it holds a secret-named file, a protected location or too many entries somewhere below it, and this read walks all of it); `
+            + `the same read over "${child}" is admitted: \`${form}\``
+            + `${swapped.length > 1 ? ` (run its first stage on its own, then filter the output with the rest)` : ""}`,
+          form, actions: firstStageAction(swapped, root, extraRoots),
+        };
+      }
+    }
+  }
+  return null;
+}
+
+function missingOperandForm(stages, root) {
+  let single;
+  try { single = parseGuardCommand(renderStage(stages[0]), root, { platform: "linux" }); } catch { return null; }
+  if (stages.length < 2 || !missingReadOperandIsOnlyFault(single, root)) return null;
+  const operand = missingSingleReadTargetOperand(single);
+  if (typeof operand !== "string" || pluginCopyOfMissingProjectPath(operand, root) !== null) return null;
+  const form = renderStage(stages[0]);
+  return { cause: `the path "${operand}" does not exist, and a pipeline over a missing path is not admitted; read it on its own (that is admitted, and reports the missing file): \`${form}\``, form, actions: [actionOf(stages[0])] };
+}
+
+/**
+ * C71 K: for a refused read built only from reader commands (one command or a `|` pipeline of up to three, no redirect), the cause the refusal can state truthfully and the one admitted
+ * form of the same read, as text and as the single action `retryActions` carries (the first stage for a pipeline: an action is one command). Null whenever nothing can be proven.
+ * @returns {{cause: string, form: string, actions: object[]}|null}
+ */
+export function refusedReadDiagnosis(command, root, extraRoots = []) {
+  if (typeof command !== "string" || command.trim() === "") return null;
+  const stages = readerStages(command, root);
+  if (stages === null || isReadOnlyDiagnosticCommand(command, root, extraRoots)) return null;
+  const last = stages[stages.length - 1];
+  if (stages.length === 3 && ["head", "tail"].includes(stageName(last))) {
+    const prefix = stages.slice(0, 2).map(renderStage).join(" | ");
+    if (isReadOnlyDiagnosticCommand(prefix, root, extraRoots)) {
+      return { cause: `a pipeline of three stages is not admitted (two are); the leading two stages are: \`${prefix}\``, form: prefix, actions: firstStageAction(stages, root, extraRoots) };
+    }
+  }
+  return narrowedTreeForm(stages, root, extraRoots) ?? missingOperandForm(stages, root);
+}
+
+/** @returns {{cause: string, form: string, actions: object[]}|null} the diagnosis only when it carries a form. */
+export function admittedReadForm(command, root, extraRoots = []) {
+  const found = refusedReadDiagnosis(command, root, extraRoots);
+  return found?.form ? found : null;
 }
