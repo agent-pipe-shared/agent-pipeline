@@ -1531,6 +1531,36 @@ test("drivePushInit (N27b): without an accepted delivery assessment, or with any
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+// C70 X (T1 S2; AC-264): a HEAD that the recorded merged approval (one signature over the accepted candidate) admits is ready to push with no signature to present.
+test("drivePushInit (C70 X): a HEAD admitted by the recorded merged approval reaches the typed merged-ready outcome with the push line and no signature command", () => {
+  const root = freshFixtureRoot();
+  try {
+    const merged = { acceptedCommit: "a".repeat(40), deliveryTip: HEAD, featureId: "demo-feature" };
+    const result = drivePushInit({
+      rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main",
+      satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen({ mergedFollowUpAdmission: () => merged }),
+    });
+    assert.equal(result.outcome, "merged-ready", JSON.stringify(result));
+    assert.deepEqual(result.mergedFollowUp, merged);
+    assert.match(result.gitPushLine, /Step: agent push/u);
+    assert.equal(Object.hasOwn(result, "signatureCommand"), false, "no second signature is presented");
+    assert.equal(Object.hasOwn(result, "subjectSha256"), false);
+    const other = drivePushInit({
+      rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main",
+      satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen({ mergedFollowUpAdmission: () => null }),
+    });
+    assert.equal(other.outcome, "signature-required", "a HEAD the approval does not admit keeps the signing step");
+    let stdout = "";
+    const status = main(["--root", "/fixture", "--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], { write: (value) => { stdout += value; }, writeError: () => {}, drive: () => ({ schema: "pipeline.push-init.v1", outcome: "merged-ready" }) });
+    assert.equal(status, 0, stdout);
+    const refused = drivePushInit({
+      rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main",
+      satisfiabilityDeps: staleVerifiedDeps(), prepareDeps: prepareDepsAllGreen(), assessVerifiedCandidateDelivery: () => ({ eligible: false }),
+    });
+    assert.ok(refused.recovery.retryAction.expected.outcomes.includes("merged-ready"), JSON.stringify(refused.recovery.retryAction.expected));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("push-init CLI (N27b): the delivery outcome is a ready-to-act result and exits 0; the retry action lists it among the outcomes a retry may reach", () => {
   const args = ["--root", "/fixture", "--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"];
   let stdout = "";

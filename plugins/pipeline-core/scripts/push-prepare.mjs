@@ -28,7 +28,7 @@ import { deriveRegisteredCourseBases } from "../lib/critic-course-admission.mjs"
 import { describeCriticCarry, readCarriedForwardReadback } from "../lib/critic-evidence-carry.mjs";
 import { requiresPublicationReview } from "../lib/publication-review-requirement.mjs";
 import { criticalActionAuthority } from "../lib/critical-action-authorization-read.mjs";
-import { isConsumerReleaseProject } from "../lib/critical-action-authorization.mjs";
+import { authorizeRecordedPush, isConsumerReleaseProject, isMergedFollowUpRecord, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
 import { DESTINATION_RE, REMOTE_RE, remoteCommit } from "../lib/push-prepare-core.mjs";
 import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, checkEvidenceFreshness, checkWorkingTreeClean, gitOutput, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit } from "./push-prepare-cli-support.mjs";
 
@@ -580,6 +580,24 @@ export function criticBoundVerifyRemedy(dir, headCommit) {
   return `run node \${PIPELINE_PLUGIN_ROOT}/scripts/critic-dispatch-preflight.mjs --base ${first} --candidate HEAD (a late-added review unit may use that merge base as its first base), then Verify that exact candidate.${registered} The --evidence file must be a Verify evidence of mode critic: the Verify evidence must be of mode critic (node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --out <file>); push-mode or security evidence is refused (CDP-EVIDENCE-SCHEMA, CDP-EVIDENCE-MODE). If the range contains the handover file or a retained Critic result, first run critic-correction-input-bindings.mjs derive --root <root> --base <base> --head <candidate> --out <file under scratch/> and pass that file as --correction-input-bindings <file> (admit and finalize: review.correctionInputBindings, same value). Optional: the preflight derives the same bindings itself when the flag is omitted (echoed with derived: true); a history-named file in the range is refused early with CDP-HISTORY-IN-RANGE. If the bound Critic verdict is FAIL with only minor findings, the route that lets Verify bind it is the PO's signed residual acceptance, not another Critic round: node \${PIPELINE_PLUGIN_ROOT}/scripts/pipeline-state.mjs approve-residual-acceptance --by <name> --critic-packet <packet-id> (a major finding of past authorship that no commit can correct needs --reason-class uncorrectable-past-authorship, a blocker is never accepted; see the close-feature skill).`;
 }
 
+/**
+ * C70 X (T1 S2; ADR-0056 addendum 2026-11-28, AC-264): the recorded merged approval -- ONE signature taken at the acceptance stop over the accepted candidate -- already authorizes the
+ * push of the close's own delivery commit, so a HEAD it admits needs no second signature. The decision is the shared `authorizeRecordedPush` (signature over A, then the closed follow-up
+ * predicate for HEAD); this reader adds nothing of its own and answers `{ acceptedCommit, deliveryTip, featureId }` or null. Any other record, a refusal, a fault: null (the signing steps stay).
+ */
+export function mergedFollowUpAdmission(dir, { headCommit, remote, destination } = {}, deps = {}) {
+  try {
+    if (typeof headCommit !== "string" || headCommit === "") return null;
+    const state = withPushApprovalForDestination((deps.readState ?? readState)(dir)?.state ?? {}, dir, remote, destination);
+    const approval = state?.pushApproval?.lastApproved;
+    if (!isMergedFollowUpRecord(approval) || approval.forCommit === headCommit) return null;
+    const tree = gitOutput(dir, ["rev-parse", `${headCommit}^{tree}`], deps);
+    if (tree === null || tree === "") return null;
+    const decision = (deps.authorizeRecordedPush ?? authorizeRecordedPush)({ projectDir: dir, anchorDir: dir, state, candidate: { commit: headCommit, tree }, remote, destination, now: new Date().toISOString() });
+    return decision?.authorized === true && decision.merged !== undefined ? decision.merged : null;
+  } catch { return null; }
+}
+
 export function pushPrepareReport(argv, deps = {}, options = {}) {
   const dir = deps.dir ?? projectDir();
   const parsed = parseArgs(argv);
@@ -717,6 +735,14 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
         gitPush: gitPushCommand.text,
       }),
     };
+  }
+
+  // C70 X: a HEAD that the recorded merged approval admits has its signature already; no subject is prepared and no second ceremony is shown (never for the checkpoint profile).
+  const mergedAdmitted = slim ? null : (deps.mergedFollowUpAdmission ?? mergedFollowUpAdmission)(dir, { headCommit, remote, destination }, deps);
+  if (mergedAdmitted !== null) {
+    report.mergedFollowUp = mergedAdmitted;
+    const mergedPush = renderHumanCopySafeCommand({ label: "agent push", executable: "git", argv: ["push", remote, `HEAD:${destination}`] });
+    return { ok: true, report, lines: { authorize: [], approvePush: [], gitPush: mergedPush.text } };
   }
 
   const subject = preparePushSubject({ dir, by, remote, destination }, deps);

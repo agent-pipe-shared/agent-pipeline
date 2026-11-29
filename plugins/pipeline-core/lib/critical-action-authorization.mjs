@@ -60,6 +60,8 @@ import { closeSync, existsSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, 
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { CRITICAL_HUMAN_PROOF_POLICY_PATH, CRITICAL_HUMAN_PROOF_POLICY_V3, criticalProofWaiverFor, readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
 import { fsyncDirectoryDurable } from "./fs-durability.mjs";
+import { GIT_NULL_DEVICE } from "./git-null-device.mjs";
+import { ACCEPTED_FOLLOW_UP_RULE, authorizeAcceptedCandidateFollowUp } from "./accepted-candidate-follow-up.mjs";
 import { SHA256, canonical, object, trustAnchorsFor, localOperatorAnchorFor, verifySignedAction, validCandidate, validNow } from "./critical-action-authorization-read.mjs";
 export { authorizeRecordedChatResidualAcceptance } from "./critical-action-authorization-read.mjs";
 import { authorizeRecordedResidualAcceptance as authorizeRecordedResidualAcceptanceRead, authorizeRecordedResidualAcceptanceByMode as authorizeRecordedResidualAcceptanceByModeRead } from "./critical-action-authorization-read.mjs";
@@ -415,16 +417,78 @@ export function withPushApprovalForDestination(state, projectDir, remote, destin
 }
 
 /**
+ * C70 X (T1 S2; ADR-0056 addendum 2026-11-28, AC-264): the ONE exception to "an approval never carries to the next commit". A push approval whose signed subject is v2 -- the
+ * accepted candidate A, plus `acceptance` and `followUp.rule === "close-own-paths.v1"` -- authorizes the push of the close's own delivery commit H. The recorded fields the
+ * ceremony slice writes are `forCommit` (A), `deliveryTip` (H), `acceptance` and `followUp`; they are only a SELECTOR here: the signature is verified over the subject rebuilt from
+ * them, and H is admitted only by `authorizeAcceptedCandidateFollowUp`. Chat mode (a waived push), a longer expiry than 12 hours from now, an unreadable repository, a predicate
+ * refusal or fault, a missing final verification: every one falls back to the exact-commit rule (a refusal of the predicate also names its typed code, `followUp`).
+ */
+const MERGED_EXPIRY_MS = 12 * 3_600_000;
+const MERGED_OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+const MERGED_FEATURE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+const FOLLOW_UP_BUDGET_MS = 8000; // the predicate's whole share of the guard's hook budget (24 s on the tightest runner)
+export const isMergedFollowUpRecord = (approval) => object(approval) && object(approval.followUp) && approval.followUp.rule === ACCEPTED_FOLLOW_UP_RULE;
+/** The text a reader appends to a refusal: the typed code of the predicate and the rule that applies instead. */
+export const followUpRefusalSuffix = (result) => object(result?.followUp) ? `; ${result.followUp.code}: ${result.followUp.reason} (the exact-commit rule applies: this commit needs its own approval)` : "";
+function boundedGit(projectDir, budgetMs) {
+  const end = Date.now() + budgetMs;
+  const env = { PATH: process.env.PATH ?? "", LANG: "C", LC_ALL: "C", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_SYSTEM: GIT_NULL_DEVICE, GIT_CONFIG_GLOBAL: GIT_NULL_DEVICE, GIT_CONFIG_COUNT: "0", GIT_TERMINAL_PROMPT: "0" };
+  return (args) => {
+    const left = end - Date.now();
+    if (left <= 0) return { status: null, stdout: Buffer.alloc(0) };
+    const run = spawnSync("git", ["-C", projectDir, ...args], { shell: false, encoding: "buffer", timeout: Math.min(left, 5000), maxBuffer: 8 * 1024 * 1024, env });
+    return { status: run.error || run.signal ? null : run.status, stdout: run.stdout ?? Buffer.alloc(0) };
+  };
+}
+/** The merged mode of a recorded approval as signed (the rebuilt subject), or null: then the exact-commit rule applies. Never throws. */
+function mergedShape({ projectDir, anchorDir, approval, now }) {
+  try {
+    const { followUp, acceptance, deliveryTip, forCommit } = approval;
+    if (criticalProofWaiverFor(anchorDir, "push")?.waived !== false) return null;
+    if (!exactKeys(followUp, ["rule", "featureId", "maxCommits"]) || followUp.maxCommits !== 3 || !MERGED_FEATURE.test(followUp.featureId ?? "")
+      || !object(acceptance) || acceptance.featureId !== followUp.featureId || !MERGED_OID.test(deliveryTip ?? "") || !MERGED_OID.test(forCommit ?? "")) return null;
+    const expiresAt = Date.parse(approval.criticalProof?.action?.expiresAt);
+    if (!Number.isFinite(expiresAt) || expiresAt > Date.parse(now) + MERGED_EXPIRY_MS) return null;
+    const read = spawnSync("git", ["-C", projectDir, "rev-parse", "--verify", "--quiet", `${forCommit}^{tree}`], { encoding: "utf8", timeout: 5000 });
+    const tree = String(read.stdout ?? "").trim();
+    if (read.status !== 0 || !MERGED_OID.test(tree)) return null;
+    return {
+      accepted: forCommit, featureId: followUp.featureId, deliveryTip, candidate: { commit: forCommit, tree },
+      subject: { sourceCommit: forCommit, remote: approval.remote, destination: approval.destination, threatModel: { path: approval.threatModel.path, sha256: approval.threatModel.sha256 }, acceptance, followUp },
+    };
+  } catch { return null; }
+}
+/** After the signature verified: does the closed follow-up rule admit `pushed`? null = yes. A fault falls back to the exact-commit rule. */
+function mergedFollowUpRefusal({ projectDir, merged, pushed, remote, destination, remoteTip, intentSha256 }) {
+  const refuse = (code, reason) => ({ authorized: false, code: "PUSH-PROOF-COMMIT-MISMATCH", followUp: { code, reason } });
+  try {
+    const git = boundedGit(projectDir, FOLLOW_UP_BUDGET_MS);
+    let tip = remoteTip;
+    if (tip === undefined) { // observed, never assumed: the remote-tracking ref of this push's own remote and branch
+      const read = destination.startsWith("refs/heads/") && /^[A-Za-z0-9._-]{1,64}$/u.test(remote) ? git(["rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${destination.slice("refs/heads/".length)}^{commit}`]) : null;
+      tip = read?.status === 0 ? Buffer.from(read.stdout).toString("utf8").trim() : null;
+    }
+    const result = authorizeAcceptedCandidateFollowUp({ root: projectDir, featureId: merged.featureId, acceptedCommit: merged.accepted, deliveryTip: merged.deliveryTip, remoteTip: tip, pushedCommit: pushed, signedIntent: { sha256: intentSha256, candidate: merged.candidate }, git });
+    if (result.ok !== true) return refuse(result.code, result.reason);
+    // The predicate's two pending checks: a green final verification AND security verdict (the secret scan) of the close, recorded privately, name a commit in A..H.
+    const inRange = (oid) => MERGED_OID.test(oid ?? "") && oid !== merged.accepted && git(["merge-base", "--is-ancestor", merged.accepted, oid]).status === 0 && git(["merge-base", "--is-ancestor", oid, pushed]).status === 0;
+    return recordedFinalEvidence({ common: resolveCriticalApprovalCommonDir(projectDir), inHistory: inRange }).length > 0 ? null
+      : refuse("ACCEPTED-FOLLOWUP-FINAL-VERIFICATION", "no green final verification and security verdict of the close names a commit between the accepted candidate and the pushed commit");
+  } catch { return { authorized: false, code: "PUSH-PROOF-COMMIT-MISMATCH" }; }
+}
+
+/**
  * @param {{projectDir: string, state: object, candidate: {commit: string, tree: string},
- *          remote: string, destination: string, now: string, machinePlaneDeps?: object}} input
+ *          remote: string, destination: string, now: string, machinePlaneDeps?: object, remoteTip?: string|null}} input
  *   `machinePlaneDeps` — dependency injection for the trust-on-first-use provenance gate
  *   (`localOperatorKeyAuthorizes`/`resolveLocalOperatorKeyAnchor`); production callers omit
  *   it and resolve the real machine, tests substitute `{ homedirFn }`.
- * @returns {{authorized: true, code: "PUSH-PROOF-VERIFIED", keyReference: string, publicKeySha256: string}
- *          | {authorized: false, code: string}}
+ *   `remoteTip` — only for the merged mode (see above): the observed tip of the remote branch, `null` when it has none; omitted, it is read from the remote-tracking ref.
+ * @returns {{authorized: true, code: "PUSH-PROOF-VERIFIED", keyReference: string, publicKeySha256: string, merged?: {acceptedCommit: string, deliveryTip: string, featureId: string}}
+ *          | {authorized: false, code: string, followUp?: {code: string, reason: string}}}
  */
 export function authorizeRecordedPush({
-  projectDir, anchorDir = projectDir, state, candidate, remote, destination, now, machinePlaneDeps = {},
+  projectDir, anchorDir = projectDir, state, candidate, remote, destination, now, machinePlaneDeps = {}, remoteTip = undefined,
 } = {}) {
   const prefix = "PUSH-PROOF";
   // D206: the approval and its consumption entry live in the private store; the tracked record is only the legacy fallback.
@@ -463,7 +527,9 @@ export function authorizeRecordedPush({
   // mismatch is reported as a binding failure rather than as a digest failure the
   // operator would have to decode. The signature check below re-derives the same facts,
   // which is what catches a record whose fields were rewritten to agree.
-  if (approval.forCommit !== candidate.commit) return { authorized: false, code: `${prefix}-COMMIT-MISMATCH` };
+  // C70 X: a recorded merged-mode approval is verified over A (its signed candidate and subject v2), whatever commit is pushed; no other record has a merged shape.
+  const merged = isMergedFollowUpRecord(approval) ? mergedShape({ projectDir, anchorDir, approval, now }) : null;
+  if (merged === null && approval.forCommit !== candidate.commit) return { authorized: false, code: `${prefix}-COMMIT-MISMATCH` };
   if (approval.remote !== remote || approval.destination !== destination) {
     return { authorized: false, code: `${prefix}-BINDING-MISMATCH` };
   }
@@ -476,8 +542,8 @@ export function authorizeRecordedPush({
   }
 
   const verified = verifySignedAction({
-    state, kind: "push", prefix, candidate, recorded, anchors: trust.anchors, now, projectDir,
-    subject: {
+    state, kind: "push", prefix, candidate: merged === null ? candidate : merged.candidate, recorded, anchors: trust.anchors, now, projectDir,
+    subject: merged !== null ? merged.subject : {
       sourceCommit: candidate.commit,
       remote,
       destination,
@@ -492,6 +558,12 @@ export function authorizeRecordedPush({
   if (!Array.isArray(ledger)
     || !ledger.some((entry) => object(entry) && entry.proofSha256 === recorded.proofSha256 && entry.kind === "push")) {
     return { authorized: false, code: `${prefix}-NOT-CONSUMED` };
+  }
+
+  // C70 X: the signature holds over A; the pushed commit is admitted only by the closed follow-up rule (typed refusal, never a silent pass).
+  if (merged !== null) {
+    const refusal = mergedFollowUpRefusal({ projectDir, merged, pushed: candidate.commit, remote, destination, remoteTip, intentSha256: recorded.intentSha256 });
+    if (refusal !== null) return refusal;
   }
 
   // Trust-on-first-use: only pin once every other check has already passed and this call
@@ -510,6 +582,7 @@ export function authorizeRecordedPush({
   return {
     authorized: true, code: `${prefix}-VERIFIED`,
     keyReference: verified.signer.keyReference, publicKeySha256: verified.signer.publicKeySha256,
+    ...(merged === null ? {} : { merged: { acceptedCommit: merged.accepted, deliveryTip: merged.deliveryTip, featureId: merged.featureId } }),
   };
 }
 
@@ -693,7 +766,10 @@ export function authorizeAuditProofFollowUp({ projectDir, anchorDir = projectDir
     const tag = authorizeRecordedReleaseTag({ projectDir, anchorDir, tagRef: `refs/tags/${release.tag}`, commit: parent });
     return tag.ok && text(["rev-parse", "--verify", "--quiet", `refs/tags/${release.tag}^{commit}`])?.trim() === parent;
   };
-  const pushRecord = readPrivateApprovals(common, "push").find((entry) => entry.approval?.forCommit === parent && entry.approval.remote === remote && entry.approval.destination === destination);
+  // C70 X: the approval of the accepted-candidate delivery push names the pushed delivery tip (`deliveryTip`), not only its accepted commit; the parent counts as approved when it is that tip.
+  const namesParent = (approval) => approval?.forCommit === parent
+    || (isMergedFollowUpRecord(approval) && approval.deliveryTip === parent && oid.test(approval.forCommit ?? "") && git(["merge-base", "--is-ancestor", approval.forCommit, parent]).status === 0);
+  const pushRecord = readPrivateApprovals(common, "push").find((entry) => namesParent(entry.approval) && entry.approval.remote === remote && entry.approval.destination === destination);
   const pushHolds = pushRecord !== undefined && pushApprovalProofHolds({ common, anchorDir, approval: pushRecord.approval });
   if (!pushHolds && !releaseTagHolds()) return refuse("NO-APPROVAL", "the parent commit has neither a recorded push approval for this remote and destination nor a release approval with its tag");
   if (text(["rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${destination.slice("refs/heads/".length)}`])?.trim() !== parent) return refuse("PARENT-NOT-PUBLISHED", "the approved commit is not the published tip of the destination");
@@ -746,7 +822,7 @@ export function authorizeAuditProofFollowUp({ projectDir, anchorDir = projectDir
   // remote) puts two proofs into the bundle. Each one is admitted when it is the proof of a recorded, consumed push approval of this very commit to this remote, whatever its branch; the
   // decision stays that of the store (a proof under any other key, or of another commit, is still refused).
   const pushProofDigests = new Set(readPrivateApprovals(common, "push")
-    .filter((entry) => entry.approval?.forCommit === parent && entry.approval.remote === remote && pushApprovalProofHolds({ common, anchorDir, approval: entry.approval }))
+    .filter((entry) => namesParent(entry.approval) && entry.approval.remote === remote && pushApprovalProofHolds({ common, anchorDir, approval: entry.approval }))
     .map((entry) => entry.approval.criticalProof?.proofSha256).filter((digest) => SHA256.test(digest ?? "")));
   const recordedProofSha256 = { "release-preflight": release?.mode === "signature" ? release.criticalProof?.proofSha256 : null };
   if (!attributions.every((entry) => entry.kind === "push" || entry.kind === "release-preflight")) return refuse("LIST", "the follow-up list carries an approval other than the push and the release approval");

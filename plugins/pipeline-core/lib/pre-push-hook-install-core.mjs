@@ -48,7 +48,8 @@ function writeDurableInstallArtifact(path, content, mode) {
   } finally { closeSync(fd); }
 }
 
-export const INSTALLER_VERSION = "1";
+// "2" (C70 X, T1 S2): the generated hook admits the close's own delivery push under a merged acceptance-and-push approval; an installed "1" hook is refreshed.
+export const INSTALLER_VERSION = "2";
 
 export const MARKER_SCHEMA = "pipeline.pre-push-hook-install.v1";
 
@@ -459,7 +460,7 @@ export function checkEvidenceFreshness(projectRoot, relPath, sourceCommit, optio
   return failures;
 }
 
-async function evaluateOneCommit({ projectRoot, evidenceProjectRoot, commit, remote, localRef, remoteRef }) {
+async function evaluateOneCommit({ projectRoot, evidenceProjectRoot, commit, remote, localRef, remoteRef, remoteSha }) {
   const { loadManifest, gateConfig } = await import(pathToFileURL(join(PLUGIN_LIB_DIR, "manifest.mjs")).href);
   const { VERIFY_EVIDENCE_DEFAULT_PATH } = await import(pathToFileURL(join(PLUGIN_LIB_DIR, "verify-evidence-path.mjs")).href);
   const { checkSecurityCompleteness } = await import(pathToFileURL(join(PLUGIN_LIB_DIR, "security-completeness-gate.mjs")).href);
@@ -473,7 +474,8 @@ async function evaluateOneCommit({ projectRoot, evidenceProjectRoot, commit, rem
   // D206: an approval (and its consumption entry) lives in the private store under the git common directory;
   // the tracked state record is only the legacy fallback. Reused from the shared owner, never copied.
   // PO tile 2026-11-10: the follow-up commit, the push a release includes and the release tag are decided by the same predicates the push guard uses.
-  const { withPushApprovalForDestination, authorizeAuditProofFollowUp, authorizeRecordedReleaseTag, authorizeReleaseIncludedPush, isConsumerReleaseProject } = await import(pathToFileURL(join(PLUGIN_LIB_DIR, "critical-action-authorization.mjs")).href);
+  // C70 X (T1 S2): a recorded approval that selects the accepted-candidate follow-up is decided by the SAME authorizeRecordedPush the push guard calls (signature over A, then the closed predicate).
+  const { withPushApprovalForDestination, authorizeAuditProofFollowUp, authorizeRecordedReleaseTag, authorizeReleaseIncludedPush, isConsumerReleaseProject, authorizeRecordedPush, isMergedFollowUpRecord, followUpRefusalSuffix } = await import(pathToFileURL(join(PLUGIN_LIB_DIR, "critical-action-authorization.mjs")).href);
   // N27a / D206: the ONE predicate guard-push.mjs also uses for "a tag on an already published commit". Reused, never copied.
   const { classifyPublishedTagPush, RELEASE_TAG_REF } = await import(pathToFileURL(join(PLUGIN_LIB_DIR, "published-tag-push.mjs")).href);
   // The repository-relative path of the pipeline state record: the one place a push approval is
@@ -600,8 +602,17 @@ async function evaluateOneCommit({ projectRoot, evidenceProjectRoot, commit, rem
     if (state) {
       state = withPushApprovalForDestination(state, projectRoot, remote, remoteRef);
       const approval = state?.pushApproval?.lastApproved;
-      if (!approval || approval.forCommit !== commit) {
-        failures.push(\`push approval missing or stale: expected state.pushApproval.lastApproved.forCommit=\${commit}, found \${JSON.stringify(approval?.forCommit ?? null)}.\`);
+      let followUpAdmitted = false;
+      let followUpNote = "";
+      if (approval && approval.forCommit !== commit && sourceTree !== null && isMergedFollowUpRecord(approval)) {
+        try {
+          const decision = authorizeRecordedPush({ projectDir: projectRoot, anchorDir: projectRoot, state, candidate: { commit, tree: sourceTree }, remote, destination: remoteRef, now: new Date().toISOString(), remoteTip: ZERO_OID.test(remoteSha ?? "") ? null : remoteSha });
+          followUpAdmitted = decision.authorized === true && decision.merged !== undefined;
+          followUpNote = followUpAdmitted ? "" : followUpRefusalSuffix(decision);
+        } catch { followUpAdmitted = false; }
+      }
+      if (!approval || (approval.forCommit !== commit && !followUpAdmitted)) {
+        failures.push(\`push approval missing or stale: expected state.pushApproval.lastApproved.forCommit=\${commit}, found \${JSON.stringify(approval?.forCommit ?? null)}\${followUpNote}.\`);
       } else if (approval.destination !== remoteRef) {
         failures.push(\`push approval is bound to a different destination ref (\${JSON.stringify(approval.destination)}) than this push (\${remoteRef}).\`);
       }
@@ -653,7 +664,7 @@ async function main() {
     }
     let result;
     try {
-      result = await evaluateOneCommit({ projectRoot, evidenceProjectRoot, commit: update.localSha, remote, localRef: update.localRef, remoteRef: update.remoteRef });
+      result = await evaluateOneCommit({ projectRoot, evidenceProjectRoot, commit: update.localSha, remote, localRef: update.localRef, remoteRef: update.remoteRef, remoteSha: update.remoteSha });
     } catch (error) {
       // Fault boundary: unlike guard-push.mjs, an unexpected exception here ALWAYS
       // blocks, never mode-gated (file header FAIL-CLOSED section).

@@ -335,12 +335,12 @@ function operatorKey() {
 /** The record approve-push writes: signed subject -> action -> intent -> detached proof. */
 function approvalRecord({
   key, candidate, threatModel, remote = "origin", destination = CHECKPOINT_REF,
-  expiresAt = new Date(Date.now() + 3_600_000).toISOString(), signWith = key.privateKey,
+  expiresAt = new Date(Date.now() + 3_600_000).toISOString(), signWith = key.privateKey, extraSubject = {},
 }) {
   const action = {
     kind: "push",
     subjectSha256: criticalActionSubjectSha256({
-      kind: "push", candidate, subject: { sourceCommit: candidate.commit, remote, destination, threatModel },
+      kind: "push", candidate, subject: { sourceCommit: candidate.commit, remote, destination, threatModel, ...extraSubject },
     }),
     expiresAt,
   };
@@ -725,6 +725,75 @@ test("C69-I7-1 installed hook: with approvals for destination A then B in the pr
   assert.match(toC.stderr, /different destination ref/);
   const toOtherRemote = runInstalledHook(dir, `refs/heads/feat/a ${head} refs/heads/feat/a ${ZERO40}\n`, { remote: "backup" });
   assert.equal(toOtherRemote.code, 1, toOtherRemote.stderr);
+});
+
+// C70 X (T1 S2; AC-264): the generated hook admits the close's own delivery commit H under ONE approval signed over the accepted candidate A (subject v2: acceptance + followUp), through the SAME
+// authorizeRecordedPush the push guard calls, and falls back to the exact-commit refusal (naming the typed code of the follow-up predicate) for everything else.
+function mergedHookRepo(prefix, { closePaths = { "specs/demo-feature/evidence/close.json": "{}\n" } } = {}) {
+  const { dir, git } = freshRepo(prefix);
+  const key = operatorKey();
+  const threatModel = { path: THREAT_MODEL_PATH, sha256: sha256Hex(THREAT_MODEL_BODY) };
+  const put = (path, text) => { mkdirSync(join(dir, path, ".."), { recursive: true }); writeFileSync(join(dir, path), text); };
+  writeManifest(dir, { approval: "required" });
+  put(THREAT_MODEL_PATH, THREAT_MODEL_BODY);
+  put(POLICY_PATH, `${JSON.stringify({ schema: "pipeline.critical-human-proof-policy.v3", requiredKinds: ["push", "deploy", "publication"], waivedKinds: [], trustAnchors: [{ keyReference: "po-key-1", publicKeySha256: key.publicKeySha256 }] }, null, 2)}\n`);
+  put("specs/demo-feature/spec.md", "spec\n");
+  put("specs/demo-feature/evidence/seed.json", "{}\n");
+  put("src/app.mjs", "export const a = 1;\n");
+  git("add", "--", "project", "specs", "src");
+  git("commit", "-q", "-m", "candidate");
+  const accepted = { commit: git("rev-parse", "HEAD").stdout.trim(), tree: git("rev-parse", "HEAD^{tree}").stdout.trim() };
+  const advance = (paths, message = "close") => {
+    for (const [path, text] of Object.entries(paths)) put(path, text);
+    git("add", "--", "specs", "src");
+    git("commit", "-q", "--allow-empty", "-m", message);
+    return git("rev-parse", "HEAD").stdout.trim();
+  };
+  const tip = advance(closePaths);
+  const followUp = { rule: "close-own-paths.v1", featureId: "demo-feature", maxCommits: 3 };
+  const acceptance = { featureId: "demo-feature", openChecks: ["manual check"], startedNote: "started", criticDisposition: null, criteria: { specSha256: SPEC_SHA, ids: ["AC-264"] }, start: { path: "README.md", sha256: PLAN_SHA } };
+  const record = { ...approvalRecord({ key, candidate: accepted, threatModel, destination: "refs/heads/feat/a", expiresAt: new Date(Date.now() + 10 * 3_600_000).toISOString(), extraSubject: { acceptance, followUp } }), acceptance, followUp, deliveryTip: tip };
+  writeState(dir, { schema: "pipeline.state.v0", activeFeature: { id: "demo-feature" }, planApproval: { poGateAuthority: { planSha256: PLAN_SHA, specSha256: SPEC_SHA } } });
+  const written = writeCriticalApproval({ gitCommonDir: join(dir, ".git"), kind: "push", approval: record });
+  assert.equal(written.ok, true, JSON.stringify(written));
+  const final = (oid) => writeEvidence(dir, ".git/agent-pipeline/publication-close/L1/evidence/final-verification.json", { schema: "pipeline.close-final-verification.v1", candidateOid: oid, candidateTree: accepted.tree, verifyStatus: "green", verifySha256: "1".repeat(64), securityStatus: "green", securitySha256: "2".repeat(64) });
+  final(tip);
+  const verified = (oid) => writeEvidence(dir, "evidence/verify-latest.json", { exitCode: 0, commit: oid });
+  verified(tip);
+  return { dir, git, accepted, tip, advance, final, verified, stdin: (sha = tip, remoteSha = ZERO40) => `refs/heads/feat/a ${sha} refs/heads/feat/a ${remoteSha}\n` };
+}
+
+test("C70-X-HK1 installed hook: the delivery commit under a merged approval over the accepted candidate is admitted", () => {
+  const repo = mergedHookRepo("x-merged");
+  const result = runInstalledHook(repo.dir, repo.stdin());
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(readLog(repo.dir).at(-1).verdict, "allowed");
+  const published = runInstalledHook(repo.dir, repo.stdin(repo.tip, repo.tip));
+  assert.equal(published.code, 1, "a remote that already holds the delivery commit is a second push");
+  assert.match(published.stderr, /ACCEPTED-FOLLOWUP-REMOTE-NOT-ANCESTOR/);
+});
+
+test("C70-X-HK2 installed hook: a commit outside the close's own paths falls back to the exact-commit refusal and names the typed code", () => {
+  const repo = mergedHookRepo("x-merged-source", { closePaths: { "src/app.mjs": "export const a = 2;\n" } });
+  const result = runInstalledHook(repo.dir, repo.stdin());
+  assert.equal(result.code, 1, result.stderr);
+  assert.match(result.stderr, /push approval missing or stale: expected state\.pushApproval\.lastApproved\.forCommit=[0-9a-f]{40}, found "[0-9a-f]{40}"; ACCEPTED-FOLLOWUP-PATH-NOT-CLOSE-OWN: .*\(the exact-commit rule applies: this commit needs its own approval\)\./);
+  const plain = freshRepo("x-exact");
+  writeManifest(plain.dir, { approval: "required" });
+  writeEvidence(plain.dir, "evidence/verify-latest.json", { exitCode: 0, commit: plain.head });
+  writeState(plain.dir, { schema: "pipeline.state.v0", pushApproval: { lastApproved: { forCommit: "e".repeat(40), destination: "refs/heads/main" } } });
+  const exact = runInstalledHook(plain.dir, `refs/heads/main ${plain.head} refs/heads/main ${ZERO40}\n`);
+  assert.equal(exact.code, 1);
+  assert.match(exact.stderr, /found "e{40}"\./, "any other approval keeps today's refusal byte for byte");
+});
+
+test("C70-X-HK3 installed hook: the hook version is bumped so an installed version-1 hook is refreshed", () => {
+  const repo = mergedHookRepo("x-version");
+  const installed = applyInstall({ rootDir: repo.dir, pluginLibDir: PLUGIN_LIB_DIR });
+  assert.equal(installed.status, "installed");
+  const marker = JSON.parse(readFileSync(installed.markerPath, "utf8"));
+  assert.equal(marker.installerVersion, "2");
+  assert.match(readFileSync(installed.implPath, "utf8"), /installer v2\)/);
 });
 
 // ---- delete case: fail-closed and recorded ---------------------------------------------

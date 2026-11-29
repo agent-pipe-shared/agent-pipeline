@@ -18,9 +18,10 @@ import { criticalActionAuthority } from "./critical-action-authorization-read.mj
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
-  authorizeRecordedChatPush, authorizeRecordedChatResidualAcceptance, authorizeRecordedDeploy, authorizeRecordedPush,
+  authorizeAuditProofFollowUp, authorizeRecordedChatPush, authorizeRecordedChatResidualAcceptance, authorizeRecordedDeploy, authorizeRecordedPush,
   authorizeRecordedResidualAcceptance, authorizeRecordedResidualAcceptanceByMode, writeCriticalApproval,
 } from "./critical-action-authorization.mjs";
+import { applyAcceptanceSection, renderAcceptanceSection } from "./close-acceptance-record.mjs";
 import { checkCheckpointPushApproval } from "./checkpoint-push-approval.mjs";
 import { createGovernanceScopeController } from "./governance-scope.mjs";
 import { attestedMainPublication, projectStateRelPath } from "../hooks/guard-push-part-1.mjs";
@@ -102,14 +103,14 @@ function approvalRecord({
   key, threatModel, candidate = { commit: COMMIT, tree: TREE },
   remote = REMOTE, destination = DESTINATION, expiresAt = EXPIRES,
   keyReference = "po-key-1", featureId = "demo-feature",
-  planSha256 = PLAN_SHA, specSha256 = SPEC_SHA, signWith = key.privateKey,
+  planSha256 = PLAN_SHA, specSha256 = SPEC_SHA, signWith = key.privateKey, extraSubject = {},
 }) {
   const action = {
     kind: "push",
     subjectSha256: criticalActionSubjectSha256({
       kind: "push",
       candidate,
-      subject: { sourceCommit: candidate.commit, remote, destination, threatModel },
+      subject: { sourceCommit: candidate.commit, remote, destination, threatModel, ...extraSubject },
     }),
     expiresAt,
   };
@@ -1196,6 +1197,214 @@ try {
     } finally {
       if (before === undefined) delete process.env.CLAUDE_PROJECT_DIR; else process.env.CLAUDE_PROJECT_DIR = before;
     }
+  });
+
+  // C70 X (T1 S2; AC-264, PRD and Spec unchanged): ONE signature taken at the acceptance stop over the accepted candidate A (subject v2: acceptance + followUp "close-own-paths.v1")
+  // also authorizes the push of the close's own delivery commit H. Every case builds a real repository (A, then H), a real signature over {A, tree of A} and the private final-verification record.
+  const MF = "demo-feature";
+  const MERGED_EXPIRES = "2026-08-06T22:00:00.000Z"; // NOW + 10 h
+  const mergedGit = (root, ...args) => execFileSync("git", ["-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const putFile = (root, path, text) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); };
+  const commitAll = (root, message) => { mergedGit(root, "add", "--", "."); mergedGit(root, "commit", "--quiet", "--allow-empty", "-m", message); return mergedGit(root, "rev-parse", "HEAD"); };
+  const writeFinal = (root, oid, over = {}) => {
+    const directory = join(root, ".git", "agent-pipeline", "publication-close", "L1", "evidence");
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, "final-verification.json"), JSON.stringify({ schema: "pipeline.close-final-verification.v1", candidateOid: oid, candidateTree: TREE, verifyStatus: "green", verifySha256: "1".repeat(64), securityStatus: "green", securitySha256: "2".repeat(64), ...over }));
+  };
+  function mergedRepo({ closePaths = { [`specs/${MF}/evidence/close.json`]: "{}\n" }, final = true } = {}) {
+    const key = keypair();
+    const { root, threatModel } = repoFixture({ anchor: anchorFor(key) });
+    putFile(root, `specs/${MF}/spec.md`, "spec\n");
+    putFile(root, `specs/${MF}/lifecycle.json`, JSON.stringify({ feature: { id: MF } }));
+    putFile(root, `specs/${MF}/evidence/seed.json`, "{}\n");
+    putFile(root, "src/app.mjs", "export const a = 1;\n");
+    const A = commitAll(root, "candidate");
+    const tree = mergedGit(root, "rev-parse", "HEAD^{tree}");
+    for (const [path, text] of Object.entries(closePaths)) putFile(root, path, text);
+    const H = commitAll(root, "close");
+    const treeH = mergedGit(root, "rev-parse", "HEAD^{tree}");
+    if (final) writeFinal(root, H);
+    return { root, key, threatModel, A, tree, H, treeH };
+  }
+  /** The record the ceremony slice writes: forCommit A, deliveryTip H, the signed subject fields `acceptance` and `followUp`. */
+  const mergedRecord = ({ key, threatModel, A, tree, H }, over = {}) => {
+    const followUp = over.followUp ?? { rule: "close-own-paths.v1", featureId: MF, maxCommits: 3 };
+    const acceptance = over.acceptance ?? { featureId: MF, openChecks: ["manual check"], startedNote: "started", criticDisposition: null, criteria: { specSha256: SPEC_SHA, ids: ["AC-264"] }, start: { path: "README.md", sha256: PLAN_SHA } };
+    const signed = approvalRecord({ key, threatModel, candidate: { commit: A, tree }, expiresAt: over.expiresAt ?? MERGED_EXPIRES, remote: over.remote ?? REMOTE, destination: over.destination ?? DEST_MAIN, extraSubject: { acceptance: over.signedAcceptance ?? acceptance, followUp: over.signedFollowUp ?? followUp } });
+    return { ...signed, acceptance, followUp, deliveryTip: over.deliveryTip ?? H };
+  };
+  const DEST_MAIN = "refs/heads/main";
+  const mergedCall = (ctx, record, over = {}) => authorizeRecordedPush({ projectDir: ctx.root, state: stateFor(record), candidate: { commit: ctx.H, tree: ctx.treeH }, remote: REMOTE, destination: DEST_MAIN, now: NOW, ...over });
+  const refusedWith = (result, followUpCode) => {
+    assert.equal(result.authorized, false, JSON.stringify(result));
+    assert.equal(result.code, "PUSH-PROOF-COMMIT-MISMATCH", JSON.stringify(result));
+    assert.equal(result.followUp?.code, followUpCode, JSON.stringify(result));
+    assert.equal(typeof result.followUp.reason, "string");
+  };
+
+  check("MG1 a push approval signed over the accepted candidate admits the close's own delivery commit", () => {
+    const ctx = mergedRepo();
+    const result = mergedCall(ctx, mergedRecord(ctx));
+    assert.equal(result.authorized, true, JSON.stringify(result));
+    assert.equal(result.code, "PUSH-PROOF-VERIFIED");
+    assert.deepEqual(result.merged, { acceptedCommit: ctx.A, deliveryTip: ctx.H, featureId: MF });
+  });
+
+  check("MG2 any other approval keeps the exact-commit rule unchanged (no new key in the refusal)", () => {
+    const ctx = mergedRepo();
+    const plain = approvalRecord({ key: ctx.key, threatModel: ctx.threatModel, candidate: { commit: ctx.A, tree: ctx.tree }, expiresAt: MERGED_EXPIRES, destination: DEST_MAIN });
+    assert.deepEqual(mergedCall(ctx, plain), { authorized: false, code: "PUSH-PROOF-COMMIT-MISMATCH" });
+    const exact = approvalRecord({ key: ctx.key, threatModel: ctx.threatModel, candidate: { commit: ctx.H, tree: ctx.treeH }, expiresAt: MERGED_EXPIRES, destination: DEST_MAIN });
+    const admitted = mergedCall(ctx, exact);
+    assert.deepEqual(Object.keys(admitted).sort(), ["authorized", "code", "keyReference", "publicKeySha256"]);
+  });
+
+  check("MG3 a refusal of the predicate surfaces its typed code and falls back to the exact-commit rule", () => {
+    const ctx = mergedRepo({ closePaths: { "src/app.mjs": "export const a = 2;\n" } });
+    refusedWith(mergedCall(ctx, mergedRecord(ctx)), "ACCEPTED-FOLLOWUP-PATH-NOT-CLOSE-OWN");
+    const tip = mergedRepo();
+    refusedWith(mergedCall(tip, mergedRecord(tip, { deliveryTip: tip.A })), "ACCEPTED-FOLLOWUP-TIP-MISMATCH");
+  });
+
+  check("MG4 the signed fields are rebuilt, never believed: a followUp or acceptance that the signature does not cover is refused", () => {
+    const ctx = mergedRepo();
+    const unsigned = approvalRecord({ key: ctx.key, threatModel: ctx.threatModel, candidate: { commit: ctx.A, tree: ctx.tree }, expiresAt: MERGED_EXPIRES, destination: DEST_MAIN });
+    const attached = { ...unsigned, followUp: { rule: "close-own-paths.v1", featureId: MF, maxCommits: 3 }, acceptance: { featureId: MF }, deliveryTip: ctx.H };
+    assert.equal(mergedCall(ctx, attached).code, "PUSH-PROOF-SUBJECT-MISMATCH");
+    const swapped = mergedRecord(ctx);
+    assert.equal(mergedCall(ctx, { ...swapped, acceptance: { ...swapped.acceptance, openChecks: [] } }).code, "PUSH-PROOF-SUBJECT-MISMATCH");
+    assert.equal(mergedCall(ctx, { ...swapped, followUp: { ...swapped.followUp, featureId: "other" } }).code, "PUSH-PROOF-COMMIT-MISMATCH", "a followUp feature that is not the acceptance feature is not the merged mode");
+    assert.equal(mergedCall(ctx, { ...swapped, followUp: { ...swapped.followUp, maxCommits: 9 } }).followUp, undefined);
+  });
+
+  check("MG5 the expiry is fixed: longer than 12 hours from now is not the merged mode, an expired one is refused", () => {
+    const ctx = mergedRepo();
+    const long = mergedRecord(ctx, { expiresAt: "2026-08-07T06:00:00.000Z" });
+    assert.deepEqual(mergedCall(ctx, long), { authorized: false, code: "PUSH-PROOF-COMMIT-MISMATCH" });
+    assert.equal(mergedCall(ctx, mergedRecord(ctx), { now: "2026-08-07T00:00:00.000Z" }).code, "PUSH-PROOF-EXPIRED");
+  });
+
+  check("MG6 the final verification and the secret scan of the close must name a commit in A..H, otherwise the exact-commit rule applies", () => {
+    const missing = mergedRepo({ final: false });
+    refusedWith(mergedCall(missing, mergedRecord(missing)), "ACCEPTED-FOLLOWUP-FINAL-VERIFICATION");
+    const outside = mergedRepo({ final: false });
+    writeFinal(outside.root, outside.A);
+    refusedWith(mergedCall(outside, mergedRecord(outside)), "ACCEPTED-FOLLOWUP-FINAL-VERIFICATION");
+    const red = mergedRepo({ final: false });
+    writeFinal(red.root, red.H, { securityStatus: "red" });
+    refusedWith(mergedCall(red, mergedRecord(red)), "ACCEPTED-FOLLOWUP-FINAL-VERIFICATION");
+  });
+
+  check("MG7 the remote tip is observed: a second push after the delivery, or a remote that moved ahead, is refused", () => {
+    const ctx = mergedRepo();
+    const record = mergedRecord(ctx);
+    mergedGit(ctx.root, "update-ref", "refs/remotes/upstream/main", ctx.A);
+    assert.equal(mergedCall(ctx, record).authorized, true, "a remote tip at the accepted candidate is admitted");
+    assert.equal(mergedCall(ctx, record, { remoteTip: null }).authorized, true);
+    mergedGit(ctx.root, "update-ref", "refs/remotes/upstream/main", ctx.H);
+    refusedWith(mergedCall(ctx, record), "ACCEPTED-FOLLOWUP-REMOTE-NOT-ANCESTOR");
+    mergedGit(ctx.root, "update-ref", "-d", "refs/remotes/upstream/main");
+    refusedWith(mergedCall(ctx, record, { remoteTip: ctx.H }), "ACCEPTED-FOLLOWUP-REMOTE-NOT-ANCESTOR");
+  });
+
+  check("MG8 chat mode (a waived push) stays exact-commit; an unreadable repository falls back to the exact-commit rule", () => {
+    const ctx = mergedRepo();
+    const record = mergedRecord(ctx);
+    assert.equal(mergedCall(ctx, record).authorized, true);
+    const policyPath = join(ctx.root, "project", "critical-human-proof.json");
+    const policy = JSON.parse(readFileSync(policyPath, "utf8"));
+    writeFileSync(policyPath, `${JSON.stringify({ schema: "pipeline.critical-human-proof-policy.v3", requiredKinds: ["push", "deploy", "publication"], waivedKinds: [{ kind: "push", reason: "operator decision recorded for this fixture" }], trustAnchors: policy.trustAnchor === undefined ? [] : [policy.trustAnchor] }, null, 2)}\n`);
+    assert.deepEqual(mergedCall(ctx, record), { authorized: false, code: "PUSH-PROOF-COMMIT-MISMATCH" });
+    const lost = mergedRepo();
+    const lostRecord = mergedRecord(lost);
+    rmSync(join(lost.root, ".git"), { recursive: true, force: true });
+    assert.deepEqual(mergedCall(lost, lostRecord), { authorized: false, code: "PUSH-PROOF-COMMIT-MISMATCH" });
+  });
+
+  check("MG9 the acceptance record at H is admitted only when it names A and the signed intent", () => {
+    const ctx = mergedRepo({ closePaths: {} });
+    const record = mergedRecord(ctx);
+    const intent = record.criticalProof.intentSha256;
+    const recordText = (intentSha256) => applyAcceptanceSection(undefined, renderAcceptanceSection({ candidate: ctx.A, answer: "yes, I accept", openChecks: ["manual check"], basis: "signature", authority: { keyReference: "po-key-1", intentSha256, proofSha256: "8".repeat(64) }, criticDisposition: null }));
+    const path = `specs/${MF}/evidence/human-acceptance.md`;
+    putFile(ctx.root, path, recordText(intent));
+    const H2 = commitAll(ctx.root, "close with acceptance record");
+    const tree2 = mergedGit(ctx.root, "rev-parse", "HEAD^{tree}");
+    writeFinal(ctx.root, H2);
+    const withTip = { ...record, deliveryTip: H2 };
+    const result = mergedCall(ctx, withTip, { candidate: { commit: H2, tree: tree2 } });
+    assert.equal(result.authorized, true, JSON.stringify(result));
+    const other = mergedRepo({ closePaths: {} });
+    const otherRecord = mergedRecord(other);
+    putFile(other.root, path, applyAcceptanceSection(undefined, renderAcceptanceSection({ candidate: other.A, answer: "yes, I accept", openChecks: ["manual check"], basis: "signature", authority: { keyReference: "po-key-1", intentSha256: "7".repeat(64), proofSha256: "8".repeat(64) }, criticDisposition: null })));
+    const H3 = commitAll(other.root, "close with another intent");
+    writeFinal(other.root, H3);
+    refusedWith(mergedCall(other, { ...otherRecord, deliveryTip: H3 }, { candidate: { commit: H3, tree: mergedGit(other.root, "rev-parse", "HEAD^{tree}") } }), "ACCEPTED-FOLLOWUP-ACCEPTANCE-RECORD-INTENT-MISMATCH");
+  });
+
+  check("MG10 the main-publication reader (guard-push part 1) admits the delivery commit and names the refused rule", () => {
+    const ctx = mergedRepo();
+    const expiresAt = new Date(Date.now() + 36e5).toISOString();
+    const stateRel = projectStateRelPath(ctx.root);
+    putFile(ctx.root, stateRel, JSON.stringify({ schema: "pipeline.state.v0", ...noPushState() }));
+    store(ctx.root, { ...mergedRecord(ctx, { expiresAt, remote: "upstream" }), approvedAt: stamp(0) });
+    const before = process.env.CLAUDE_PROJECT_DIR;
+    process.env.CLAUDE_PROJECT_DIR = ctx.root;
+    try {
+      const publish = () => attestedMainPublication({ ok: true, projectDir: ctx.root, remote: "upstream", destination: DEST_MAIN, source: "HEAD" });
+      assert.equal(publish().code, "PUSH-PROOF-VERIFIED", JSON.stringify(publish()));
+      putFile(ctx.root, "src/app.mjs", "export const a = 3;\n");
+      commitAll(ctx.root, "source change after the close");
+      const refused = publish();
+      assert.equal(refused.authorized, false);
+      assert.match(refused.code, /^PUSH-PROOF-COMMIT-MISMATCH; ACCEPTED-FOLLOWUP-[A-Z-]+: .*exact-commit rule applies/u, refused.code);
+    } finally {
+      if (before === undefined) delete process.env.CLAUDE_PROJECT_DIR; else process.env.CLAUDE_PROJECT_DIR = before;
+    }
+  });
+
+  check("MG12 the real push guard (part 3) admits the delivery commit under the merged approval and names the refused rule", () => {
+    const ctx = mergedRepo();
+    const { root } = ctx;
+    const governance = createGovernanceScopeController({ hostStateRoot: join(root, ".git", "fixture-hoststate") });
+    governance.observe({ rootDir: root });
+    const enrollment = governance.planDecision({ rootDir: root, decision: "enroll", by: "disposable-guard-fixture" });
+    assert.equal(governance.applyDecision(enrollment, { activate: true, planSha256: enrollment.planSha256 }).requiresEnforcement, true);
+    putFile(root, ".claude/pipeline.yaml", "schema: pipeline.manifest.v0\ngates:\n  push:\n    mode: blocking\n    type: human\n    approval: required\n");
+    putFile(root, ".claude/pipeline-state.json", JSON.stringify({ schema: "pipeline.state.v0", ...noPushState() }));
+    store(root, { ...mergedRecord(ctx, { expiresAt: new Date(Date.now() + 36e5).toISOString(), remote: "origin", destination: DEST_A }), approvedAt: stamp(0) });
+    const guard = (destination) => spawnSync(process.execPath, [fileURLToPath(new URL("../hooks/guard-push.mjs", import.meta.url))], {
+      input: JSON.stringify({ tool_name: "Bash", tool_input: { command: `git push origin HEAD:${destination}` } }),
+      encoding: "utf8", cwd: root, env: { ...process.env, CLAUDE_PROJECT_DIR: root }, timeout: 30000,
+    }).stderr ?? "";
+    const complaints = (stderr) => ["bound to a different remote or destination", "Push approval missing or stale", "not externally attested"].filter((needle) => stderr.includes(needle));
+    const admitted = guard(DEST_A);
+    assert.ok(admitted.includes("Push-Gate check failed"), "the guard is live: the missing Verify evidence is still reported");
+    assert.deepEqual(complaints(admitted), [], admitted);
+    assert.deepEqual(complaints(guard(DEST_B)), ["bound to a different remote or destination", "not externally attested"], "another destination keeps the exact-commit refusals");
+    putFile(root, "src/app.mjs", "export const a = 4;\n");
+    commitAll(root, "source change after the close");
+    const refused = guard(DEST_A);
+    assert.ok(refused.includes("not externally attested") && /ACCEPTED-FOLLOWUP-[A-Z-]+: .*exact-commit rule applies/u.test(refused), refused);
+  });
+
+  check("MG11 the evidence-only follow-up after the delivery push accepts a parent that is the recorded delivery tip", () => {
+    const ctx = mergedRepo();
+    const bundle = `audit-bundles/${MF}/${ctx.A}`;
+    // The bundle of the accepted candidate lives in the delivery commit's tree; the proofs commit adds only the list of one bundle.
+    putFile(ctx.root, `${bundle}/manifest.json`, JSON.stringify({ bundleId: MF, candidate: { commit: ctx.A, tree: ctx.tree } }));
+    const tip = commitAll(ctx.root, "delivery tip with the bundle");
+    const merged = { ...mergedRecord(ctx, { remote: "origin", deliveryTip: tip }), approvedAt: stamp(1) };
+    store(ctx.root, merged);
+    mergedGit(ctx.root, "update-ref", "refs/remotes/origin/main", tip);
+    putFile(ctx.root, `${bundle}/proofs/follow-up.json`, JSON.stringify({ schema: "pipeline.audit-bundle-followup.v1", candidate: { commit: ctx.A }, approvedCommit: tip, proofs: [], attributions: [{ kind: "push", mode: "signature", approvedAt: null }] }));
+    commitAll(ctx.root, "audit proofs");
+    const head = mergedGit(ctx.root, "rev-parse", "HEAD");
+    const result = authorizeAuditProofFollowUp({ projectDir: ctx.root, anchorDir: ctx.root, commit: head, remote: "origin", destination: DEST_MAIN });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.approvedCommit, tip);
+    mergedGit(ctx.root, "update-ref", "refs/remotes/origin/main", ctx.H);
+    assert.equal(authorizeAuditProofFollowUp({ projectDir: ctx.root, anchorDir: ctx.root, commit: head, remote: "origin", destination: DEST_MAIN }).code, "AUDIT-FOLLOWUP-PARENT-NOT-PUBLISHED");
   });
 
   process.stdout.write(`\n${checks}/${checks} critical-action authorization checks passed\n`);

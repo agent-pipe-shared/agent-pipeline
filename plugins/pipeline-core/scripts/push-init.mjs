@@ -289,7 +289,7 @@ export function buildPreconditionRecovery({ root, by, remote, destination, base,
       mutation: false,
       requiresConfirmation: false,
       executionBoundary: "local-process",
-      expected: { schema: SCHEMA, outcomes: ["precondition-unmet", "chat-ready", "signature-required", "deliver-verified-candidate"] },
+      expected: { schema: SCHEMA, outcomes: ["precondition-unmet", "chat-ready", "signature-required", "deliver-verified-candidate", "merged-ready"] },
     },
   };
 }
@@ -360,6 +360,8 @@ function calibratedHandoverPaths(root) {
 /**
  * Does the push approval name THIS commit at THIS destination? Read exactly the way the generated pre-push hook reads it
  * (the tracked state record, with the private approval store laid over it), so an offer made here is a push the gates admit.
+ * C70 X (T1 S2): deliberately the exact-commit rule only. A merged approval (one signature over the accepted candidate) admits exactly its recorded delivery tip, so a verified commit
+ * that differs from HEAD can never be admitted by it, and the verified commit that equals the tip is HEAD (no delivery branch). The merged HEAD is decided in push-prepare.mjs.
  */
 function approvalBoundTo(root, commit, remote, destination) {
   try {
@@ -700,6 +702,17 @@ function drivePushInitCore({
     };
   }
 
+  // C70 X (T1 S2): the recorded approval of the one closing signature (taken at the acceptance stop over the accepted candidate) already admits this HEAD: push-prepare decided it
+  // through the shared authorizeRecordedPush, so there is no second signature to present. The push itself is still judged by the guard and the pre-push hook.
+  if (prepare.report.mergedFollowUp !== undefined) {
+    return {
+      schema: SCHEMA, root, by, remote, destination, base,
+      outcome: "merged-ready", steps, ...noticeFields,
+      mergedFollowUp: prepare.report.mergedFollowUp,
+      gitPushLine: prepare.lines.gitPush,
+    };
+  }
+
   // Every precondition is green. Present the signature command; never execute it -- see the
   // header comment "THE SIGNATURE BOUNDARY". `executedByDriver: false` is not merely a label:
   // there is no code path above this line, or below it, that spawns or imports
@@ -747,7 +760,7 @@ export function main(args = process.argv.slice(2), {
     base: options.base ?? null, candidate: options.candidate ?? null, recordRef: options["record-ref"] ?? null, checkpoint: options.checkpoint === true,
     transport: options.transport ?? null,
   });
-  const ready = ["chat-ready", "signature-required", "checkpoint-ready", "deliver-verified-candidate"].includes(result.outcome);
+  const ready = ["chat-ready", "signature-required", "checkpoint-ready", "deliver-verified-candidate", "merged-ready"].includes(result.outcome);
   // C19-G5: the typed runbook link (push path, the driver step) is added last, once per session, and always on a refusal.
   write(`${JSON.stringify(attachRunbookLink(result, { pathId: "push", step: "driver", refused: !ready, rootDir: options.root }), null, 2)}\n`);
   return ready ? 0 : 1;

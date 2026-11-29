@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { authorizeRecordedPush, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
+import { authorizeRecordedPush, followUpRefusalSuffix, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
 import { USER_SOURCE_PATH, criticalProofWaiverFor, readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
 import { tokenizeArgv, refMatchesPattern, commandIsGitPush } from "../lib/git-cmd.mjs";
 import { parseGuardCommand } from "./guard-command-grammar.mjs";
@@ -633,6 +633,8 @@ export function attestedMainPublication(binding) {
     now: new Date().toISOString(),
   });
   if (attested.authorized === true) return { authorized: true, code: attested.code };
+  // C70 X: a refusal of the accepted-candidate follow-up predicate keeps its typed code and says the exact-commit rule applies (chat mode below stays exact-commit).
+  const refusedCode = `${attested.code}${followUpRefusalSuffix(attested)}`;
 
   // ADR-0056 §7: "every session must be able to push, on every branch and on main, when the
   // human clears it -- by signature or by chat, depending on the config." The Ed25519 lane
@@ -642,13 +644,13 @@ export function attestedMainPublication(binding) {
   // backed by this waiver. Before this, `chat` mode opened every branch except the one that
   // matters most (2026-08-06 Critic round, F4): this call was the only route into `main` and
   // it consulted no waiver at all.
-  if (!waiver.waived) return { authorized: false, code: attested.code };
+  if (!waiver.waived) return { authorized: false, code: refusedCode };
   const approval = state?.pushApproval?.lastApproved;
   const waiverBound = approval?.forCommit === candidate.commit
     && approval?.remote === binding.remote
     && approval?.destination === binding.destination
     && approval?.criticalProofWaiver?.kind === "push";
-  return waiverBound ? { authorized: true, code: "PUSH-PROOF-WAIVED" } : { authorized: false, code: attested.code };
+  return waiverBound ? { authorized: true, code: "PUSH-PROOF-WAIVED" } : { authorized: false, code: refusedCode };
 }
 
 export function fallbackProjectDir() {

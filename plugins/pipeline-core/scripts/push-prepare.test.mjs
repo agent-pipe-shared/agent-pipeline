@@ -963,6 +963,44 @@ test("pushPrepareReport: all preconditions met -> ready:true, all three commands
   assert.doesNotMatch(humanText, /render-copy-safe|available on demand/u);
 });
 
+// C70 X (T1 S2; AC-264, PRD and Spec unchanged): where the report binds the push subject, a HEAD that the recorded approval already admits (one signature taken at the acceptance
+// stop over the accepted candidate, decided by the shared authorizeRecordedPush) needs no second signature; everything else keeps the signing steps above.
+test("C70-X-PP1 pushPrepareReport: a HEAD admitted by a recorded merged approval needs no second signature and names the accepted candidate", () => {
+  const merged = { acceptedCommit: "a".repeat(40), deliveryTip: HEAD, featureId: "demo-feature" };
+  const asked = [];
+  const result = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], readyDeps({
+    mergedFollowUpAdmission: (dir, input) => { asked.push(input); return merged; },
+    pipelineStateRun: () => { throw new Error("must not prepare a push subject: no second signature is needed"); },
+  }));
+  assert.equal(result.ok, true);
+  assert.equal(result.report.ready, true);
+  assert.deepEqual(result.report.mergedFollowUp, merged);
+  assert.equal(Object.hasOwn(result.report, "subjectSha256"), false);
+  assert.equal(Object.hasOwn(result.report, "signaturePurpose"), false);
+  assert.deepEqual(result.lines.authorize, []);
+  assert.deepEqual(result.lines.approvePush, []);
+  assert.match(result.lines.gitPush, /Step: agent push/u);
+  assert.deepEqual(asked, [{ headCommit: HEAD, remote: "origin", destination: "refs/heads/main" }]);
+  const slim = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], readyDeps({ mergedFollowUpAdmission: () => { throw new Error("the checkpoint profile never asks"); } }), { profile: "feature-checkpoint" });
+  assert.equal(Object.hasOwn(slim.report, "mergedFollowUp"), false);
+});
+
+test("C70-X-PP2 mergedFollowUpAdmission: only an authorized merged decision for HEAD admits; any refusal, other record or fault keeps the signing steps", async () => {
+  const { mergedFollowUpAdmission } = await import("./push-prepare.mjs");
+  const merged = { acceptedCommit: "a".repeat(40), deliveryTip: HEAD, featureId: "demo-feature" };
+  const record = { forCommit: "a".repeat(40), deliveryTip: HEAD, remote: "origin", destination: "refs/heads/main", followUp: { rule: "close-own-paths.v1", featureId: "demo-feature", maxCommits: 3 } };
+  const input = { headCommit: HEAD, remote: "origin", destination: "refs/heads/main" };
+  const deps = (over = {}) => ({ readState: () => ({ status: "ok", state: { pushApproval: { lastApproved: record } } }), spawn: () => ({ status: 0, stdout: `${"b".repeat(40)}\n` }), authorizeRecordedPush: () => ({ authorized: true, code: "PUSH-PROOF-VERIFIED", merged }), ...over });
+  assert.deepEqual(mergedFollowUpAdmission("/fixture", input, deps()), merged);
+  assert.equal(mergedFollowUpAdmission("/fixture", input, deps({ authorizeRecordedPush: () => ({ authorized: false, code: "PUSH-PROOF-COMMIT-MISMATCH" }) })), null);
+  assert.equal(mergedFollowUpAdmission("/fixture", input, deps({ authorizeRecordedPush: () => ({ authorized: true, code: "PUSH-PROOF-VERIFIED" }) })), null, "an exact-commit authorization is not the merged mode");
+  assert.equal(mergedFollowUpAdmission("/fixture", input, deps({ readState: () => ({ status: "ok", state: { pushApproval: { lastApproved: { ...record, followUp: undefined } } } }) })), null);
+  assert.equal(mergedFollowUpAdmission("/fixture", input, deps({ readState: () => ({ status: "ok", state: { pushApproval: { lastApproved: { ...record, forCommit: HEAD } } } }) })), null, "an approval for HEAD itself is the exact-commit rule");
+  assert.equal(mergedFollowUpAdmission("/fixture", input, deps({ authorizeRecordedPush: () => { throw new Error("fault"); } })), null);
+  assert.equal(mergedFollowUpAdmission("/fixture", input, deps({ spawn: () => ({ status: 1, stdout: "" }) })), null, "an unresolvable tree admits nothing");
+  assert.equal(mergedFollowUpAdmission("/fixture", { ...input, headCommit: null }, deps()), null);
+});
+
 test("rigor one publication requires candidate-bound independent Critic and Verify", () => {
   const argv = ["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"];
   const state = { activeFeature: { id: "reviewed", planPath: "specs/reviewed/prd.md" }, planSubmission: { profile: "feature" } };

@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { gateConfig } from "../lib/manifest.mjs";
-import { authorizeRecordedPush, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
+import { authorizeRecordedPush, followUpRefusalSuffix, isMergedFollowUpRecord, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
 import { criticalProofWaiverFor } from "../lib/critical-human-proof-policy.mjs";
 import { discoverRepository } from "../lib/worktree-lifecycle.mjs";
 import { derivePoGateRepositoryFingerprint } from "../lib/po-gate-authority.mjs";
@@ -337,7 +337,12 @@ try {
       if (state !== undefined) state = withPushApprovalForDestination(state, pCtx.projDir, pCtx.pBind.remote, pCtx.pBind.destination);
       const approval = state?.pushApproval?.lastApproved;
       const forCommit = approval?.forCommit;
-      if (!forCommit || forCommit !== pCtx.srcCommit) {
+      // ADR-0055: read first (it was read below, unchanged) -- a waived push stays on the exact-commit rule.
+      const pushWaiver = criticalProofWaiverFor(fallbackProjectDir(), "push");
+      // C70 X (T1 S2): a recorded approval that selects the accepted-candidate follow-up is decided by authorizeRecordedPush below (signature over A, then the closed predicate for the
+      // pushed commit). The selector admits nothing by itself: where that call is not reached (a waived push, a gate other than "required") the exact-commit rule stands.
+      const followUpDeferred = pCtx.gate.approval === "required" && !pushWaiver.waived && isMergedFollowUpRecord(approval);
+      if (!forCommit || (forCommit !== pCtx.srcCommit && !followUpDeferred)) {
         pFailures.push(
           `Push approval missing or stale: state.pushApproval.lastApproved.forCommit=${JSON.stringify(
             forCommit ?? null,
@@ -440,7 +445,6 @@ try {
       // stand its own gate down -- a `.v2` push waiver or a committed `push_approval: chat` in
       // a nested repository would do it. Same root cause as the anchor (T6 F1); the fix
       // belongs in both places or in neither.
-      const pushWaiver = criticalProofWaiverFor(fallbackProjectDir(), "push");
       const globalChatPush = isTrustedGlobalChatWaiver(pushWaiver, "push");
       if (pCtx.gate.approval === "required" && globalChatPush
         && !globalChatPushApprovalBound(approval, { commit: pCtx.srcCommit }, pCtx.pBind)) {
@@ -471,7 +475,7 @@ try {
             now: new Date().toISOString(),
           });
         if (!attested.authorized) {
-          const attestationDiagnostic = attestationFailureDiagnostic(attested.code, fallbackProjectDir());
+          const attestationDiagnostic = `${attestationFailureDiagnostic(attested.code, fallbackProjectDir())}${followUpRefusalSuffix(attested)}`;
           pFailures.push(
             pushWaiver.code === null
               // Operand text is deliberately NOT interpolated here. `remote` is any positional
