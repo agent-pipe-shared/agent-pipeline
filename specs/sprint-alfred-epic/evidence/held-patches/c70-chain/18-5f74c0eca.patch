@@ -1,0 +1,15 @@
+diff --git a/architecture/map/pipeline-core-lib.md b/architecture/map/pipeline-core-lib.md
+index ddb624735ceda8dc6e9383589b6cbb38061ee29c..8ab3c69f92750997f323348c63898ab134cdd8c3 100644
+--- a/architecture/map/pipeline-core-lib.md
++++ b/architecture/map/pipeline-core-lib.md
+@@ -38,6 +38,10 @@ publicContracts:
+   - plugins/pipeline-core/lib/checkpoint-push-audit.mjs
+   - plugins/pipeline-core/lib/architecture-entry-readiness.mjs
+   - plugins/pipeline-core/lib/antigravity-execution-host.mjs
++  - plugins/pipeline-core/lib/critic-round.mjs
++  - plugins/pipeline-core/lib/critic-briefing-build.mjs
++  - plugins/pipeline-core/lib/critic-route-assurance.mjs
++  - plugins/pipeline-core/lib/session-critic-finalizer-read.mjs
+   - plugins/pipeline-core/lib/role-dispatch-preflight.mjs
+   - plugins/pipeline-core/lib/architecture-effective-decisions.mjs
+   - plugins/pipeline-core/lib/architecture-decision-continuity.mjs

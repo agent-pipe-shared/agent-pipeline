@@ -1,0 +1,39 @@
+diff --git a/plugins/pipeline-core/lib/critic-round.mjs b/plugins/pipeline-core/lib/critic-round.mjs
+index c9c4dc0f6e5468ebf0d15d0ea0d486414fd94052..a67bde8c2b50d48305e73f2928819af19a4d345d 100644
+--- a/plugins/pipeline-core/lib/critic-round.mjs
++++ b/plugins/pipeline-core/lib/critic-round.mjs
+@@ -4,7 +4,7 @@
+  *
+  * - `readRoundState` / `writeRoundState`: the validated state file `scratch/critic-briefing/<folder>/round.json` that makes a re-run reuse its packet id.
+  * - `collectRoundVerdict`: the one function that returns the verdict of a round. With a Source return record it reads the verdict kept beside the record
+- *   (`source-return-verdict.json`, written by the stop hook) and re-checks its digest against the record; a split round goes through the packet-form merge; with no record
++ *   (`critic-verdict-sidecar.json`, written by the stop hook) and re-checks its digest against the record; a split round goes through the packet-form merge; with no record
+  *   at all (the Codex default route) a saved runner message is parsed by the shared extractor and the result is labelled caller-authored. A verdict is never produced
+  *   as source-issued without a matching record digest.
+  * - `admitOutcome`: a repeated admission of the round's own packet is not a failure.
+diff --git a/plugins/pipeline-core/lib/critic-round.test.mjs b/plugins/pipeline-core/lib/critic-round.test.mjs
+index a9d4f48a9ab094243b7f42d67c2e01741be5aef9..1ef82e0b2edb6dd27ceea36102d6052f3087ee55 100644
+--- a/plugins/pipeline-core/lib/critic-round.test.mjs
++++ b/plugins/pipeline-core/lib/critic-round.test.mjs
+@@ -13,7 +13,7 @@ import { issueCriticSourceReturn } from "./critic-source-return.mjs";
+ 
+ const lib = () => import("./critic-round.mjs");
+ const PACKET_ID = "5".repeat(32);
+-const SIDECAR = "source-return-verdict.json";
++const SIDECAR = "critic-verdict-sidecar.json";
+ const verdict = (overrides = {}) => ({ findings: [], deliberately_not_flagged: ["scope"], trajectory_verdict: "consistent", trajectory_evidence: "candidate evidence inspected", briefing_violations: [], pass: true, ...overrides });
+ const returnText = (value = verdict()) => `Report written.\n\n\`\`\`json\n${JSON.stringify(value, null, 2)}\n\`\`\`\n`;
+ const stop = (text) => ({ hook_event_name: "SubagentStop", session_id: "33333333-aaaa-bbbb-cccc-444444444444", agent_type: "critic", last_assistant_message: text, stop_hook_active: false, cwd: "/work" });
+diff --git a/plugins/pipeline-core/lib/critic-source-return.mjs b/plugins/pipeline-core/lib/critic-source-return.mjs
+index 1d9f935e4b8b94a2cb89f2d94c919a3f2b674fd6..73579e352d6cc0888f52b5f67771e66951ebcddf 100644
+--- a/plugins/pipeline-core/lib/critic-source-return.mjs
++++ b/plugins/pipeline-core/lib/critic-source-return.mjs
+@@ -27,7 +27,7 @@ export const CRITIC_SOURCE_RETURN_SCHEMA = "pipeline.session-critic-source-retur
+ export const CRITIC_SPLIT_SOURCE_RETURN_SCHEMA = "pipeline.session-critic-source-return-split.v1";
+ export const CRITIC_SOURCE_RETURN_FILE = "source-return.json";
+ /** C70 I (X10): the verdict of a non-split Source return, kept beside the record (mode 0600, exclusive); `verdictSha256` of the record is the digest of exactly this verdict. */
+-export const CRITIC_SOURCE_RETURN_VERDICT_FILE = "source-return-verdict.json";
++export const CRITIC_SOURCE_RETURN_VERDICT_FILE = "critic-verdict-sidecar.json";
+ const VERDICT_SCHEMA = JSON.parse(readFileSync(new URL("../scripts/critic-verdict.schema.json", import.meta.url), "utf8"));
+ const MAX_PACKETS = 4096;
+ const RUNNERS = new Set(["claude", "codex"]); // the runners whose subagent STOP event issues the record

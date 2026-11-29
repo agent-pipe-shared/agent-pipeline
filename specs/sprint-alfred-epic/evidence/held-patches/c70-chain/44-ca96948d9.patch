@@ -1,0 +1,29 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index d566efcfed268d04685f460f94d167cbbcaf8ad2..5767144dd127d64484a466486e25eaa83d8b442c 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -746,6 +746,7 @@
+         "verify-phase:harness/scripts/verify.mjs:pin-advisor-provenance-ancestor-check-fails-on-any-sibling-write-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-advisor-question-contract-and-final-source-binding-conflict-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-agent-obligations-says-no-and-and-while-the-guard-admits-six-segments-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-agent-obligations-synopses-match-the-scripts-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-agy-driver-dispatch-and-design-routes-incomplete-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-agy-el01-write-authorization-gap-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-agy-imported-plugin-snapshot-shadows-registered-plugin-tests",
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index cc7db815477c67e55e14238ec9cf55e2e3bb0433..c328f5ae7db6a760c0aea2cc4500003dcdab7e58 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -4641,6 +4641,12 @@
+       "invariantPinned": "The synchronous spawn helper never gives a child a stdin pipe: stdin is closed by default, input travels through a private 0600 file that is removed after the child exits, an explicit stdio is respected, and the result keeps the spawnSync and execFileSync shapes, so the Codex sandbox's network-off profile can no longer turn a finished child into EPERM or a hang (C70-Q, AC-264)",
+       "nonOverlapNote": "Unique cases: lib/sync-process.mjs; the preflight and toolchain suites keep their call-site contracts"
+     },
++    {
++      "name": "pin-agent-obligations-synopses-match-the-scripts-tests",
++      "file": "plugins/pipeline-core/lib/pins/agent-obligations-synopses-match-the-scripts.test.mjs",
++      "invariantPinned": "Every script synopsis line in agent-obligations names an existing script and only flags and verbs that script or its relative imports accept, so a synopsis cannot drift from its script (C70-S2, AC-264)",
++      "nonOverlapNote": "Unique cases: the Script synopses section of the generated agent-obligations canon"
++    },
+     {
+       "name": "sync-spawn-stdin-check",
+       "file": "harness/scripts/check-sync-spawn-stdin.mjs",

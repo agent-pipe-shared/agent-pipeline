@@ -1,0 +1,29 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index a79532bd887c1e6e901f40f0aa4d6e0ca6cee082..d46becd43ac8de81488189084d63c49d3df5169b 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -1204,6 +1204,7 @@
+         "verify-phase:harness/scripts/verify.mjs:subagent-start-receipt-tests",
+         "verify-phase:harness/scripts/verify.mjs:suite-registration-check",
+         "verify-phase:harness/scripts/verify.mjs:symlink-capability-tests",
++        "verify-phase:harness/scripts/verify.mjs:sync-process-tests",
+         "verify-phase:harness/scripts/verify.mjs:test-case-completion-tests",
+         "verify-phase:harness/scripts/verify.mjs:test-private-tmp-tests",
+         "verify-phase:harness/scripts/verify.mjs:test-tmpdir-budget-tests",
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index 18f6a900b3050dc48788bf00f230e0855ea24129..fa53482e7c4f871230136431fdc43dfc6a2df01e 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -4635,6 +4635,12 @@
+       "invariantPinned": "The land-wave plan verb writes nothing, classifies every wave member with the existing host-commit, stop-outcome, recover and Antigravity integrate readers (host-observed only when the stop outcome says so), refuses a staged index, foreign dirt on a member path and an overlapping running scope, and binds the wave in one waveSha256 that is stable on a repeat run and changes with every bound input (C70-G, AC-264)",
+       "nonOverlapNote": "Unique cases: scripts/land-wave.mjs; the recover suite keeps findLandedCommit and readPendingBindings behaviour"
+     },
++    {
++      "name": "sync-process-tests",
++      "file": "plugins/pipeline-core/lib/sync-process.test.mjs",
++      "invariantPinned": "The synchronous spawn helper never gives a child a stdin pipe: stdin is closed by default, input travels through a private 0600 file that is removed after the child exits, an explicit stdio is respected, and the result keeps the spawnSync and execFileSync shapes, so the Codex sandbox's network-off profile can no longer turn a finished child into EPERM or a hang (C70-Q, AC-264)",
++      "nonOverlapNote": "Unique cases: lib/sync-process.mjs; the preflight and toolchain suites keep their call-site contracts"
++    },
+     {
+       "name": "accepted-candidate-follow-up-tests",
+       "file": "plugins/pipeline-core/lib/accepted-candidate-follow-up.test.mjs",

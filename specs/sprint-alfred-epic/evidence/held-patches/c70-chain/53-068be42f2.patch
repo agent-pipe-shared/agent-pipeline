@@ -1,0 +1,1084 @@
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+index 179b72ec7954f402d1d415a4501b09f45e6b4b21..91610290e7e781fca55228d2de0c3be8f2179491 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+@@ -669,7 +669,8 @@ export async function runAntigravityPreToolGuard(rawInput) {
+         cwd: projectRoot,
+         env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot },
+         encoding: "utf8",
+-        input: canonicalPayload,
++        // C70 Z: the lifecycle guard reads the brain transcript (the same fixed path the slicing guard above uses) to require the test list of the merged acceptance before its proof wait.
++        input: typeof input?.artifactDirectoryPath === "string" ? JSON.stringify({ ...JSON.parse(canonicalPayload), transcript_path: join(input.artifactDirectoryPath, ".system_generated", "logs", "transcript.jsonl") }) : canonicalPayload,
+       }, LIFECYCLE_GUARD_BUDGET);
+       const detail = String(lifecycle.stderr ?? "").trim();
+       if (lifecycle.status === 2) denials.push({
+diff --git a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+index 07971ac15188af1b32650d9abd3f091a2ec19685..4f23a57eb6e5468cf6cc7d1eaf94b0f276aaf114 100644
+--- a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+@@ -14021,3 +14021,55 @@ test("C33b S8 + S9: ls admits a simple glob under scratch/ while refusing globs
+     assert.match(notReady.stderr, /Before bootstrap-bind-plan \/ bootstrap-bind-apply can run, complete the preceding step/u);
+   } finally { rmSync(path, { recursive: true, force: true }); }
+ });
++
++// C70 Z (T1 S3; ADR-0056 addendum 2026-11-28, AC-264 closest, Spec unchanged): the merged acceptance-and-push signature is a product acceptance first. Before its proof wait may start, a visible message must show the signing
++// command AND the test list (the README start path, every acceptance-criterion id and the purpose sentence of the request's language), on Claude, Codex and Antigravity alike. The record shapes of Codex and Antigravity
++// are the documented ones (not measured on a live ceremony); the other ceremonies keep their old rule (Claude only) and the foreground rule stays Claude-only.
++test("C70-Z-G1: the merged acceptance wait is refused until a visible message shows the signing command and the test list, on all three runners", async () => {
++  const { claudeProofWaitVisibilityRefusal } = await import("../lib/guard/po-commands.mjs");
++  const { commandText, proofWaitCommand } = await import("../lib/signed-proof-wait.mjs");
++  const { signatureHandoverPurpose } = await import("../lib/critical-action-approval-card.mjs");
++  const dir = realpathSync(mkdtempSync(join(osTmpdir(), "merged-guard-")));
++  try {
++    mkdirSync(join(dir, "scratch"), { recursive: true });
++    const proof = "scratch/acceptance-push-proof-0123456789abcdef.json";
++    const wait = commandText(proofWaitCommand(dir, proof, 570));
++    const writeRequest = (language) => writeFileSync(join(dir, "scratch/acceptance-push-request-0123456789abcdef.json"), JSON.stringify({ schema: "pipeline.feature-acceptance-push-request.v1", language, subject: { acceptance: { start: { path: "README.md" }, criteria: { ids: ["AC-1", "AC-2"] } } } }));
++    const transcriptPath = join(dir, "session.jsonl");
++    const command = "node /plugin/scripts/po-human-approval.mjs sign-intent --repo-root /p --request scratch/acceptance-push-request-0123456789abcdef.json";
++    const shape = {
++      claude: (text) => ({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [{ type: "text", text }] } }),
++      codex: (text) => ({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text }] } }),
++      antigravity: (text) => ({ type: "PLANNER_RESPONSE", content: text }),
++    };
++    const attempt = (runner, records, { background = true, command: shell = wait } = {}) => {
++      writeFileSync(transcriptPath, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
++      return claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_input: { command: shell, ...(background ? { run_in_background: true } : {}) }, transcript_path: transcriptPath }, command: shell, root: dir, toolName: "Bash", runner });
++    };
++    for (const language of ["en", "de"]) {
++      writeRequest(language);
++      const purpose = signatureHandoverPurpose({ kind: "feature-acceptance-push", language }).approves;
++      const commandOnly = `Now from you: run this one command.\n${command}`;
++      const complete = `${purpose}\nHow to start: README.md\nAC-1: first criterion\nAC-2: second criterion\n${command}`;
++      for (const runner of ["claude", "codex", "antigravity"]) {
++        const refused = attempt(runner, [shape[runner](commandOnly)]);
++        assert.match(refused?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `${runner}/${language}: the command alone is not the test list`);
++        assert.match(refused.stderr, /test list/u, `${runner}/${language}: the refusal names the missing test list`);
++        assert.match(attempt(runner, [shape[runner](`${purpose}\n${command}`)])?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `${runner}/${language}: without the start path and the criterion ids`);
++        assert.equal(attempt(runner, [shape[runner](complete)]), null, `${runner}/${language}: the command and the whole test list in one visible message (the guard's purpose pattern equals the card text)`);
++        assert.match(attempt(runner, [shape[runner](complete.replace(purpose, "Please sign."))])?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `${runner}/${language}: the purpose sentence is part of the test list`);
++        assert.match(attempt(runner, [shape[runner](complete), shape[runner]("x") ].slice(0, 1).concat([{ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: JSON.stringify({ status: "proof-present", proofPath: proof }) }] } }, { type: "GENERIC", content: JSON.stringify({ status: "proof-present", proofPath: proof }) }, { type: "response_item", payload: { type: "function_call_output", output: JSON.stringify({ status: "proof-present", proofPath: proof }) } }]))?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `${runner}/${language}: a completed wait resets the shown test list`);
++      }
++    }
++    // Only the merged kind reaches Codex and Antigravity; the other ceremonies and an unrecognised transcript shape are not refused there, and the foreground rule is Claude-only.
++    const critical = "scratch/critical-push-proof-0123456789ab.json";
++    const criticalWait = commandText(proofWaitCommand(dir, critical, 570));
++    for (const runner of ["codex", "antigravity"]) {
++      assert.equal(attempt(runner, [shape[runner]("nothing shown")], { command: criticalWait }), null, `${runner}: another ceremony keeps the Claude-only rule`);
++      assert.equal(attempt(runner, [{ type: "unknown", text: "x" }]), null, `${runner}: a transcript of no known shape is not judged`);
++      assert.equal(attempt(runner, [shape[runner](`${signatureHandoverPurpose({ kind: "feature-acceptance-push", language: "de" }).approves}\nREADME.md AC-1 AC-2\n${command}`)], { background: false }), null, `${runner}: the foreground rule is Claude-only`);
++    }
++    assert.match(attempt("claude", [shape.claude(`${signatureHandoverPurpose({ kind: "feature-acceptance-push", language: "de" }).approves}\nREADME.md AC-1 AC-2\n${command}`)], { background: false })?.stderr ?? "", /GUARD-PROOF-WAIT-FOREGROUND/u);
++    assert.match(attempt("claude", [shape.claude("nothing shown")], { command: criticalWait })?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "claude keeps the rule for every other ceremony");
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/lib/close-acceptance-record.mjs b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+index 5566080fbf04866ab6a2e10831a53e78f27b14af..6f5ae71ea2302fcb3964612f8519775657ec9db4 100644
+--- a/plugins/pipeline-core/lib/close-acceptance-record.mjs
++++ b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+@@ -9,9 +9,11 @@
+  * Every read splits on /\r?\n/ and every write keeps the line ending of the file it changes (Windows).
+  */
+ import { createHash } from "node:crypto";
++import { spawnSyncClosed as spawnSync } from "./sync-process.mjs"; // stdin closed (C70 Q/R)
+ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+ import { dirname, resolve } from "node:path";
+ import { canonical, createPoApprovalIntent, verifyPoApprovalProof } from "./po-approval-proof.mjs";
++import { criticalActionSha256, criticalActionSubjectSha256 } from "./critical-action-approval-request.mjs";
+ import { criticDispositionLines, criticDispositionSentence, isCriticDisposition, orderedCriticDisposition } from "./close-critic-disposition.mjs";
+ import { readHumanApprovalMode } from "./critical-human-proof-policy-read.mjs";
+ import { readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
+@@ -217,6 +219,116 @@ export function verifyFeatureAcceptanceProof({ featureId, candidate, criticCours
+   return { verified: true, request, authority: { kind: "po-signature", keyReference: proof.keyReference, intentSha256: request.intentSha256, proofSha256: checked.proofSha256, candidateCommit: request.candidate.commit } };
+ }
+ 
++/**
++ * C70 Z (T1 S3; ADR-0056 addendum 2026-11-28): the MERGED acceptance-and-push request. At the acceptance stop of a close whose push target is settled, the PO signs ONE critical-action `push` intent over the
++ * accepted candidate A: a product acceptance first, which also carries the close's own delivery push. The subject is v2 -- `{ sourceCommit: A, remote, destination, threatModel, acceptance, followUp }` -- exactly what
++ * `authorizeRecordedPush` rebuilds from the approval record (lib/critical-action-authorization.mjs). Every item the signer is shown lives in that subject or in the request itself, and the card is produced from the
++ * request alone (`describeMergedAcceptanceRequest`). The signed expiry (12 hours) bounds the PUSH only: the acceptance is verified without it (`verifyMergedAcceptanceProof`), so a close that runs on past the window keeps
++ * its acceptance. A signature cannot prove that the PO tested the result (ADR-0106); the card makes the test list unavoidable to see and its purpose line says what signing means.
++ */
++export const MERGED_ACCEPTANCE_REQUEST_SCHEMA = "pipeline.feature-acceptance-push-request.v1";
++export const MERGED_ACCEPTANCE_PURPOSE = Object.freeze({ en: "Signing means: I tested this result and accept it, and it may be pushed.", de: "Mit der Signatur erkläre ich: Ich habe dieses Ergebnis getestet und nehme es ab, und es darf gepusht werden." });
++export const MERGED_FOLLOW_UP_RULE = "close-own-paths.v1";
++export const MERGED_EXPIRY_MS = 12 * 3_600_000;
++const MERGED_KEYS = ["schema", "intentSha256", "approvalIntent", "candidate", "action", "subject", "language"];
++const REMOTE_NAME = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,79}$/u; // never a leading dash: a remote name is an argument of `git push`
++const DESTINATION_REF = /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u;
++const REPO_PATH = /^[A-Za-z0-9._/-]{1,200}$/u;
++const CRITERION_ID = /^AC-[A-Za-z0-9-]{1,60}$/u;
++const oneLine = (value, max) => typeof value === "string" && value !== "" && value.length <= max && value === value.trim() && !/[\u0000-\u001f\u007f]/u.test(value);
++const isoInstant = (value) => typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
++const repoPath = (value) => typeof value === "string" && REPO_PATH.test(value) && !value.split("/").some((part) => part === "" || part === "." || part === "..");
++const boundDigest = (value) => exact(value, ["path", "sha256"]) && repoPath(value.path) && SHA.test(value.sha256);
++function builtAcceptance(featureId, language, input) {
++  if (input === null || typeof input !== "object" || Array.isArray(input)) return null;
++  const { openChecks, startedNote = null, verified, criteria, start, criticDisposition = null } = input;
++  if (!validOpenChecks(openChecks) || !validNote(startedNote) || !oneLine(verified, 240) || !boundDigest(start)) return null;
++  if (!exact(criteria, ["specSha256", "ids", "rows"]) || !SHA.test(criteria.specSha256) || !Array.isArray(criteria.ids) || criteria.ids.length < 1 || criteria.ids.length > 30
++    || new Set(criteria.ids).size !== criteria.ids.length || !criteria.ids.every((id) => typeof id === "string" && CRITERION_ID.test(id))
++    || !Array.isArray(criteria.rows) || criteria.rows.length !== criteria.ids.length || !criteria.rows.every((row, index) => exact(row, ["id", "text"]) && row.id === criteria.ids[index] && oneLine(row.text, 200))) return null;
++  if (criticDisposition !== null && !isCriticDisposition(criticDisposition)) return null;
++  // The language of the card is signed with it: a request whose display language was switched after it was written no longer re-derives.
++  return { featureId, language, openChecks: [...openChecks], startedNote, verified, criteria: { specSha256: criteria.specSha256, ids: [...criteria.ids], rows: criteria.rows.map((row) => ({ id: row.id, text: row.text })) }, start: { path: start.path, sha256: start.sha256 },
++    ...(criticDisposition === null ? {} : { criticDisposition: orderedCriticDisposition(criticDisposition) }) };
++}
++
++/** The request the PO signs at the acceptance stop; null unless every input is complete and closed. `planSha256` and `specSha256` are the closed-feature projection at A (the plan and its sibling spec.md read from A's tree). */
++export function createMergedAcceptanceRequest(input = {}) {
++  try {
++    const { featureId, candidate, planSha256, specSha256, remote, destination, threatModel, expiresAt, language, acceptance } = input ?? {};
++    if (typeof featureId !== "string" || !FEATURE.test(featureId) || !validCandidate(candidate) || !SHA.test(planSha256 ?? "") || !SHA.test(specSha256 ?? "") || typeof remote !== "string" || !REMOTE_NAME.test(remote)
++      || typeof destination !== "string" || !DESTINATION_REF.test(destination) || !boundDigest(threatModel) || !isoInstant(expiresAt) || !Object.hasOwn(MERGED_ACCEPTANCE_PURPOSE, language)) return null;
++    const accepted = builtAcceptance(featureId, language, acceptance);
++    if (accepted === null) return null;
++    const bound = { commit: candidate.commit, tree: candidate.tree };
++    const subject = { sourceCommit: bound.commit, remote, destination, threatModel: { path: threatModel.path, sha256: threatModel.sha256 }, acceptance: accepted, followUp: { rule: MERGED_FOLLOW_UP_RULE, featureId, maxCommits: 3 } };
++    const action = { kind: "push", subjectSha256: criticalActionSubjectSha256({ kind: "push", candidate: bound, subject }), expiresAt };
++    const approvalIntent = createPoApprovalIntent({ kind: "critical-action", featureId, planSha256, specSha256, candidate: bound, policyRevision: "critical-human-proof-v1", subjectSha256: criticalActionSha256(action), decision: "approved" });
++    return { schema: MERGED_ACCEPTANCE_REQUEST_SCHEMA, intentSha256: approvalIntent.sha256, approvalIntent, candidate: bound, action, subject, language };
++  } catch { return null; }
++}
++
++/** What the signer is shown, derived from the request alone and only when it re-derives byte for byte to the digest being signed; null otherwise (the signature then refuses). The purpose line comes first. */
++export function describeMergedAcceptanceRequest(record, intentSha256) {
++  if (!exact(record, MERGED_KEYS) || record.schema !== MERGED_ACCEPTANCE_REQUEST_SCHEMA || record.intentSha256 !== intentSha256 || record.subject === null || typeof record.subject !== "object" || record.subject.acceptance === null || typeof record.subject.acceptance !== "object") return null;
++  const { featureId, ...rest } = record.subject.acceptance;
++  const rebuilt = createMergedAcceptanceRequest({ featureId, candidate: record.candidate, planSha256: record.approvalIntent?.value?.planSha256, specSha256: record.approvalIntent?.value?.specSha256, remote: record.subject.remote, destination: record.subject.destination,
++    threatModel: record.subject.threatModel, expiresAt: record.action?.expiresAt, language: record.language, acceptance: rest });
++  if (rebuilt === null || canonical(rebuilt) !== canonical(record)) return null;
++  const de = record.language === "de"; const a = record.subject.acceptance; const t = (english, german) => (de ? german : english);
++  const lines = [
++    MERGED_ACCEPTANCE_PURPOSE[record.language],
++    t("This is a product acceptance first. You accept this result as the product owner; the same signature also allows the close's own delivery commits to be pushed to the target below.", "Das ist zuerst eine Produktabnahme: Sie nehmen dieses Ergebnis als Product Owner ab; dieselbe Signatur erlaubt außerdem, die eigenen Abschluss-Commits an das unten genannte Ziel zu pushen."),
++    `${t("feature", "Feature")}: ${a.featureId}`, `${t("candidate commit", "Kandidat Commit")}: ${record.candidate.commit}`, `${t("candidate tree", "Kandidat Tree")}: ${record.candidate.tree}`,
++    t(`what to test - how to start: ${a.start.path} (sha256 ${a.start.sha256}) at this candidate`, `Was zu testen ist - so starten Sie: ${a.start.path} (sha256 ${a.start.sha256}) bei diesem Kandidaten`),
++    a.startedNote === null ? t("how it was really started: no note was given (the agent's statement)", "wie es wirklich gestartet wurde: keine Notiz (Aussage des Agenten)")
++      : t(`how it was really started (the agent's statement, not verified): ${a.startedNote}`, `wie es wirklich gestartet wurde (Aussage des Agenten, nicht geprüft): ${a.startedNote}`),
++    t(`what to test - acceptance criteria (spec sha256 ${a.criteria.specSha256}):`, `Was zu testen ist - Abnahmekriterien (Spec sha256 ${a.criteria.specSha256}):`), ...a.criteria.rows.map((row) => `  ${row.id}: ${row.text}`),
++    ...a.openChecks.map((check) => t(`what to test - open check: ${check}`, `Was zu testen ist - offene Prüfung: ${check}`)),
++    ...criticDispositionLines(a.criticDisposition),
++    t(`the candidate Verify (a statement of the close; the proof does not bind the Verify result): ${a.verified}`, `Kandidaten-Verify (Aussage des Abschlusses; der Nachweis bindet das Verify-Ergebnis nicht): ${a.verified}`),
++    t(`push target: remote ${record.subject.remote}, destination ${record.subject.destination}; threat model ${record.subject.threatModel.path} (sha256 ${record.subject.threatModel.sha256})`, `Push-Ziel: Remote ${record.subject.remote}, Ziel ${record.subject.destination}; Threat-Model ${record.subject.threatModel.path} (sha256 ${record.subject.threatModel.sha256})`),
++    t(`the push permission is valid until: ${record.action.expiresAt}`, `Die Push-Freigabe gilt bis: ${record.action.expiresAt}`),
++    t(`follow-up rule ${MERGED_FOLLOW_UP_RULE}: only the close's own commits of ${a.featureId} (at most ${record.subject.followUp.maxCommits}) may follow the accepted candidate; anything else needs its own approval`, `Folgeregel ${MERGED_FOLLOW_UP_RULE}: nur die eigenen Abschluss-Commits von ${a.featureId} (höchstens ${record.subject.followUp.maxCommits}) dürfen dem abgenommenen Kandidaten folgen; alles andere braucht eine eigene Freigabe`),
++  ];
++  return { resolved: true, lines, displayLimit: Math.min(60, Math.max(15, lines.length)) };
++}
++
++/** Verifies the detached proof of a merged request against the project's trust anchors. The push expiry is NOT part of the acceptance: it is checked where the push is approved (`verifyMergedPushRequest`). */
++export function verifyMergedAcceptanceProof({ request, proof, trustAnchors } = {}) {
++  if (describeMergedAcceptanceRequest(request, request?.intentSha256) === null || !exact(proof, ["schema", "intentSha256", "keyReference", "publicKey", "signatureBase64"])) return { verified: false, code: FEATURE_ACCEPTANCE_CODES.invalid };
++  if (!Array.isArray(trustAnchors) || trustAnchors.length === 0) return { verified: false, code: FEATURE_ACCEPTANCE_CODES.noAnchor };
++  const anchor = trustAnchors.find((entry) => entry?.keyReference === proof.keyReference);
++  if (anchor === undefined) return { verified: false, code: FEATURE_ACCEPTANCE_CODES.untrusted };
++  const checked = verifyPoApprovalProof({ intent: request.approvalIntent, trustPolicy: anchor, proof });
++  if (checked.verified !== true) return { verified: false, code: FEATURE_ACCEPTANCE_CODES.invalid };
++  return { verified: true, request, authority: { kind: "po-signature", keyReference: proof.keyReference, intentSha256: request.intentSha256, proofSha256: checked.proofSha256, candidateCommit: request.candidate.commit },
++    criticalProof: { proofSha256: checked.proofSha256, intentSha256: request.approvalIntent.sha256, action: request.action, proof } };
++}
++
++/**
++ * `approve-push --merged-feature <id>` (pipeline-state): the signed merged request and proof the close committed to the feature's evidence (read at HEAD, not from the work tree) become the push approval fields.
++ * Returns `{ ok: true, forCommit: A, deliveryTip: HEAD, acceptance, followUp, criticalProof }` or `{ ok: false, code }`. Refuses: unreadable evidence, a proof that does not verify, another remote or destination, other threat-model
++ * bytes than the signed ones, a signed expiry that has passed, a candidate tree that is not A's, and an A that is not an ancestor of HEAD. `git` is injectable (args) => { status, stdout }.
++ */
++export function verifyMergedPushRequest({ root, featureId, headCommit, remote, destination, threatModel, trustAnchors, now, authorityOf = null, git = (args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 5000 }) } = {}) {
++  const show = (name) => { try { const out = git(["show", `${headCommit}:specs/${featureId}/evidence/${name}`]); return out?.status === 0 ? JSON.parse(String(out.stdout)) : null; } catch { return null; } };
++  const request = typeof featureId === "string" && FEATURE.test(featureId) && OID.test(headCommit ?? "") ? show("acceptance-signature-request.json") : null; const proof = request === null ? null : show("acceptance-signature-proof.json");
++  if (request?.schema !== MERGED_ACCEPTANCE_REQUEST_SCHEMA || proof === null || request.subject?.acceptance?.featureId !== featureId) return { ok: false, code: "MERGED-PUSH-REQUEST-UNREADABLE" };
++  const verified = verifyMergedAcceptanceProof({ request, proof, trustAnchors });
++  if (verified.verified !== true) return { ok: false, code: verified.code };
++  const { subject, candidate, action } = request;
++  if (subject.remote !== remote || subject.destination !== destination) return { ok: false, code: "MERGED-PUSH-BINDING-MISMATCH" };
++  if (threatModel?.path !== subject.threatModel.path || threatModel?.sha256 !== subject.threatModel.sha256) return { ok: false, code: "MERGED-PUSH-THREAT-MODEL" };
++  if (!(Date.parse(action.expiresAt) >= Date.parse(now))) return { ok: false, code: "MERGED-PUSH-EXPIRED" };
++  const tree = git(["rev-parse", "--verify", "--quiet", `${candidate.commit}^{tree}`]);
++  if (tree?.status !== 0 || String(tree.stdout).trim() !== candidate.tree) return { ok: false, code: "MERGED-PUSH-CANDIDATE-MISMATCH" };
++  if (git(["merge-base", "--is-ancestor", candidate.commit, headCommit])?.status !== 0) return { ok: false, code: "MERGED-PUSH-CANDIDATE-NOT-ANCESTOR" };
++  // The intent must be the one the push readers rebuild: the closed-feature projection (feature id, plan and spec digests read at A) of `authorityOf`; the caller that holds the State passes it.
++  if (authorityOf !== null) { const authority = authorityOf({ commit: candidate.commit, tree: candidate.tree }); const signed = request.approvalIntent.value; if (authority?.featureId !== signed.featureId || authority?.planSha256 !== signed.planSha256 || authority?.specSha256 !== signed.specSha256) return { ok: false, code: "CRITICAL-PROOF-AUTHORITY" }; }
++  return { ok: true, forCommit: candidate.commit, deliveryTip: headCommit, acceptance: subject.acceptance, followUp: subject.followUp, criticalProof: verified.criticalProof };
++}
++
+ // The signed basis of a record (its shape, the Record type lines and the parser live in close-acceptance-record-read.mjs).
+ const KEY_REFERENCE = /^[^\s(),\u0000-\u001f\u007f]{1,80}$/u;
+ // `basis` is the word parseAcceptanceRecord returns ("attribution" renders as a chat record, so a parsed chat record written back stays byte-identical); "signature" needs the `authority`
+@@ -254,6 +366,11 @@ export function acceptedCriticDisposition({ root, featureId, readApprovalMode =
+     if (request === null || proof === null || request.candidate === undefined) return null;
+     const policy = readCriticalHumanProofPolicy(root);
+     const trustAnchors = policy?.ok === true ? (policy.trustAnchors ?? (policy.trustAnchor ? [policy.trustAnchor] : [])) : [];
++    // C70 Z: a merged acceptance-and-push request is verified by its own reader (no push expiry: the acceptance stands after the window).
++    if (request.schema === MERGED_ACCEPTANCE_REQUEST_SCHEMA) {
++      const merged = verifyMergedAcceptanceProof({ request, proof, trustAnchors });
++      return merged.verified !== true || record.signature.intent !== merged.authority.intentSha256.slice(0, 16) || record.candidate !== request.candidate.commit ? null : { disposition: request.subject.acceptance.criticDisposition ?? null, source: "signature" };
++    }
+     const verified = verifyFeatureAcceptanceProof({ featureId, candidate: request.candidate, criticCourseKey: request.criticCourseKey, openChecks: request.openChecks, startedNote: request.startedNote, criticDisposition: request.criticDisposition ?? null, proof, trustAnchors });
+     if (verified.verified !== true || canonical(verified.request) !== canonical(request) || record.signature.intent !== verified.authority.intentSha256.slice(0, 16) || record.candidate !== request.candidate.commit) return null;
+     return { disposition: verified.request.criticDisposition ?? null, source: "signature" };
+diff --git a/plugins/pipeline-core/lib/critical-action-approval-card.mjs b/plugins/pipeline-core/lib/critical-action-approval-card.mjs
+index 6be89e7b15e38f088abbe6a18638b707658384d2..11ef306f687268717631d20dcf6dd87a99db1326 100644
+--- a/plugins/pipeline-core/lib/critical-action-approval-card.mjs
++++ b/plugins/pipeline-core/lib/critical-action-approval-card.mjs
+@@ -664,6 +664,24 @@ const HANDOVER_PURPOSES = Object.freeze({
+ 
+ export const SIGNATURE_HANDOVER_KINDS = Object.freeze(Object.keys(HANDOVER_PURPOSES));
+ 
++// C70 Z (T1 S3; ADR-0056 addendum 2026-11-28): the purpose of the merged acceptance-and-push signature. It replaces "approves no push" for this kind only and says acceptance first: signing means "I tested this
++// result and accept it, and it may be pushed". Kept beside, not inside, HANDOVER_PURPOSES: SIGNATURE_HANDOVER_KINDS (the list the existing kinds are pinned against) is unchanged.
++export const MERGED_ACCEPTANCE_PURPOSE_KIND = "feature-acceptance-push";
++const MERGED_ACCEPTANCE_PURPOSES = Object.freeze({
++  en: {
++    approves: "Signing means: I tested this result and accept it, and it may be pushed.",
++    binds: "Binds the exact feature, the accepted candidate commit and tree, the README start section, the acceptance criteria, the open checks, the started note, the Critic disposition, remote, destination, threat model digest and the 12-hour expiry of the push permission.",
++    afterSigning: "After you sign, the close records the signed acceptance and writes the close commit; the push approval later reuses this one signature for the close's own commits only.",
++    withoutSigning: "If you do not sign, the feature stays open: nothing is accepted and nothing is pushed; you may keep testing or decline for correction.",
++  },
++  de: {
++    approves: "Mit der Signatur erkläre ich: Ich habe dieses Ergebnis getestet und nehme es ab, und es darf gepusht werden.",
++    binds: "Bindet exakt das Feature, Commit und Tree des abgenommenen Kandidaten, den README-Startabschnitt, die Abnahmekriterien, die offenen Prüfungen, die Startnotiz, die Critic-Zusicherung, Remote, Ziel, den Threat-Model-Digest sowie die 12-Stunden-Frist der Push-Freigabe.",
++    afterSigning: "Nach Ihrer Signatur verbucht der Abschluss die signierte Abnahme und erstellt den Abschluss-Commit; die Push-Freigabe nutzt später diese eine Signatur nur für die eigenen Abschluss-Commits.",
++    withoutSigning: "Wenn Sie nicht signieren, bleibt das Feature offen: nichts ist abgenommen und nichts wird gepusht; Sie können weiter testen oder Änderungen zur Korrektur anfordern.",
++  },
++});
++
+ export function wrapSignaturePurposeLines(text, maxColumns = 72) {
+   const words = String(text ?? "").trim().split(/\s+/u).filter(Boolean);
+   if (words.length === 0) return [];
+@@ -680,12 +698,14 @@ export function wrapSignaturePurposeLines(text, maxColumns = 72) {
+ 
+ // C68 D1: the acceptance request of a close whose Critic assurance is reduced names that disposition (round, route, reason, open findings) in this text and in its signed binding.
+ export function signatureHandoverPurpose({ kind, language = "en", criticDisposition = null } = {}) {
+-  if (!Object.hasOwn(HANDOVER_PURPOSES, kind)) return null;
++  const merged = kind === MERGED_ACCEPTANCE_PURPOSE_KIND;
++  if (!merged && !Object.hasOwn(HANDOVER_PURPOSES, kind)) return null;
+   const lang = language === "de" ? "de" : "en";
+-  const entry = HANDOVER_PURPOSES[kind][lang];
+-  const named = kind === "feature-acceptance" ? criticDispositionSentence(criticDisposition, lang) : "";
+-  const approves = named === "" ? entry.approves : `${entry.approves} ${named}`;
+-  const binds = named === "" ? entry.binds : `${entry.binds} ${lang === "de" ? "Bindet zusätzlich die genannte Critic-Zusicherung." : "Also binds the Critic disposition named above."}`;
++  const entry = merged ? MERGED_ACCEPTANCE_PURPOSES[lang] : HANDOVER_PURPOSES[kind][lang];
++  const named = kind === "feature-acceptance" || merged ? criticDispositionSentence(criticDisposition, lang) : "";
++  // The merged purpose line stays the exact sentence the PO is asked to stand behind; a named Critic disposition is added to what the signature binds.
++  const approves = named === "" || merged ? entry.approves : `${entry.approves} ${named}`;
++  const binds = named === "" ? entry.binds : `${entry.binds} ${merged ? `${named} ` : ""}${lang === "de" ? "Bindet zusätzlich die genannte Critic-Zusicherung." : "Also binds the Critic disposition named above."}`;
+   const text = `${approves} ${binds} ${entry.afterSigning} ${entry.withoutSigning}`;
+   return Object.freeze({
+     kind,
+diff --git a/plugins/pipeline-core/lib/guard/po-commands.mjs b/plugins/pipeline-core/lib/guard/po-commands.mjs
+index 408333f43d8079a465cd08090fc06d69002e9ded..91324fe6424a033bab1569c74f6b0d2a8216f075 100644
+--- a/plugins/pipeline-core/lib/guard/po-commands.mjs
++++ b/plugins/pipeline-core/lib/guard/po-commands.mjs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // Guard module "po-commands" (layer 4), split out of guard-lifecycle-ready.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
+-import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
++import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
+ import { homedir } from "node:os";
+ import { basename, isAbsolute, join, resolve } from "node:path";
+ import { PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
+@@ -152,9 +152,28 @@ function searchableAssistantText(raw) {
+   return vars.size === 0 ? joined : `${joined}\n${[...vars.values()].join("\n")}`;
+ }
+ 
+-function assistantTextShowsSigningCommand(text, proofPath) {
++// C70 Z (T1 S3; ADR-0056 addendum 2026-11-28): the merged acceptance-and-push signature is a product acceptance first, so a visible message must carry the TEST LIST as well as the signing command before the wait may start.
++// The tokens are language-independent facts of the signed request beside the proof (the README start path, every acceptance-criterion id) plus the purpose sentence of the request's language; the card text is pinned equal
++// to lib/critical-action-approval-card.mjs by a case. An unreadable request asks for the command alone (the request was just written beside the proof).
++const MERGED_PROOF_PREFIX = "acceptance-push-proof-";
++const MERGED_PURPOSE_PATTERN = Object.freeze({ en: /I tested this result and accept it, and it may be pushed/u, de: /Ich habe dieses Ergebnis getestet und nehme es ab, und es darf gepusht werden/u });
++function mergedTestListTokens(root, proofPath) {
++  const name = basename(proofPath);
++  if (!name.startsWith(MERGED_PROOF_PREFIX)) return null;
++  try {
++    const bytes = readFileSync(join(root, "scratch", name.replace("proof-", "request-")), "utf8");
++    const request = JSON.parse(bytes); const acceptance = request?.subject?.acceptance;
++    if (request?.schema !== "pipeline.feature-acceptance-push-request.v1" || typeof acceptance?.start?.path !== "string" || !Array.isArray(acceptance?.criteria?.ids)) return { merged: true, start: null, ids: [], purpose: null };
++    return { merged: true, start: acceptance.start.path, ids: acceptance.criteria.ids.filter((id) => typeof id === "string"), purpose: MERGED_PURPOSE_PATTERN[request.language] ?? null };
++  } catch { return { merged: true, start: null, ids: [], purpose: null }; }
++}
++const testListShown = (text, tokens) => tokens === null
++  || (text.includes(tokens.start ?? "") && tokens.ids.every((id) => text.includes(id)) && (tokens.purpose === null || tokens.purpose.test(text.replace(/\s+/gu, " "))));
++
++function assistantTextShowsSigningCommand(text, proofPath, tokens = null) {
+   const haystack = searchableAssistantText(text);
+   if (!haystack.includes("po-human-approval.mjs")) return false;
++  if (tokens !== null && !testListShown(haystack, tokens)) return false;
+   const kind = proofReferenceKind(proofPath);
+   const name = basename(proofPath);
+   if (kind === "key-directory") {
+@@ -195,40 +214,52 @@ function toolResultText(content) {
+   return content.map((block) => (block && typeof block === "object" && typeof block.text === "string" ? block.text : "")).join("\n");
+ }
+ 
+-function transcriptShowsPendingSigningCommand(transcriptPath, proofPath) {
++// One transcript record as `{ assistant: [visible text], results: [tool result text] }`, per runner. Claude: the measured `assistant`/`user` message records. Codex: the rollout's `response_item` payloads (an assistant
++// `message` with `output_text` parts; a `function_call_output`). Antigravity: the brain transcript's `PLANNER_RESPONSE` (its `content` text) and `GENERIC` (tool result) steps. The Codex and Antigravity shapes
++// are read from the runners' documented record types and are NOT measured on a live ceremony here (named in the C70 Z notes); a record of no known shape is simply not read.
++function transcriptRecordTexts(record, runner) {
++  const none = { assistant: [], results: [], isAssistant: false };
++  if (!record || typeof record !== "object") return none;
++  if (runner === "codex") {
++    const payload = record.payload;
++    if (record.type !== "response_item" || !payload || typeof payload !== "object") return none;
++    if (payload.type === "function_call_output") return { ...none, results: [typeof payload.output === "string" ? payload.output : toolResultText(payload.output?.content ?? payload.output)] };
++    if (payload.type !== "message" || payload.role !== "assistant") return none;
++    return { assistant: (Array.isArray(payload.content) ? payload.content : []).map((part) => (part && typeof part.text === "string" ? part.text : "")).filter((text) => text !== ""), results: [], isAssistant: true };
++  }
++  if (runner === "antigravity") {
++    if (record.type === "PLANNER_RESPONSE") return { assistant: typeof record.content === "string" ? [record.content] : [], results: [], isAssistant: true };
++    if (record.type === "GENERIC") return { ...none, results: [record.error, record.content].filter((value) => typeof value === "string") };
++    return none;
++  }
++  const { message } = record;
++  if (!message || typeof message !== "object") return none;
++  if (record.type === "user" && Array.isArray(message.content)) {
++    return { ...none, results: message.content.filter((block) => block && typeof block === "object" && block.type === "tool_result").map((block) => toolResultText(block.content)) };
++  }
++  if (record.type !== "assistant" || message.model === "<synthetic>") return none;
++  if (typeof message.content === "string") return { assistant: [message.content], results: [], isAssistant: true };
++  return { assistant: Array.isArray(message.content) ? message.content.filter((block) => block && typeof block === "object" && block.type === "text" && typeof block.text === "string").map((block) => block.text) : [], results: [], isAssistant: true };
++}
++
++function transcriptShowsPendingSigningCommand(transcriptPath, proofPath, runner = "claude", tokens = null) {
+   const tail = readTranscriptTailUtf8(transcriptPath);
+   if (tail === null) return true;
+-  let shown = false;
++  let shown = false; let sawAssistant = false;
+   for (const line of tail.split(/\r?\n/u)) {
+     const trimmed = line.trim();
+     if (trimmed === "") continue;
+     let record;
+     try { record = JSON.parse(trimmed); } catch { continue; }
+-    if (!record || typeof record !== "object" || !record.message || typeof record.message !== "object") continue;
+-    const { message } = record;
+-    if (record.type === "user" && Array.isArray(message.content)) {
+-      for (const block of message.content) {
+-        if (!block || typeof block !== "object" || block.type !== "tool_result") continue;
+-        const text = toolResultText(block.content);
+-        // C68 D8 R14: only the wait's own completed result (`"status":"proof-present"`) closes a ceremony. A readback that merely names the status in `waitAction.expected.statuses`
+-        // (inspect, push-init, push-prepare) also holds the proof path and used to make a command shown earlier unseen again, so a correct flow met this refusal.
+-        if (/"status"\s*:\s*"proof-present"/u.test(text) && text.includes(proofPath)) shown = false;
+-      }
+-      continue;
+-    }
+-    if (record.type !== "assistant" || message.model === "<synthetic>") continue;
+-    if (typeof message.content === "string") {
+-      if (assistantTextShowsSigningCommand(message.content, proofPath)) shown = true;
+-    } else if (Array.isArray(message.content)) {
+-      for (const block of message.content) {
+-        if (block && typeof block === "object" && block.type === "text" && typeof block.text === "string"
+-          && assistantTextShowsSigningCommand(block.text, proofPath)) {
+-          shown = true;
+-        }
+-      }
+-    }
++    const { assistant, results, isAssistant } = transcriptRecordTexts(record, runner);
++    // C68 D8 R14: only the wait's own completed result (`"status":"proof-present"`) closes a ceremony. A readback that merely names the status in `waitAction.expected.statuses`
++    // (inspect, push-init, push-prepare) also holds the proof path and used to make a command shown earlier unseen again, so a correct flow met this refusal.
++    if (results.some((text) => /"status"\s*:\s*"proof-present"/u.test(text) && text.includes(proofPath))) shown = false;
++    if (isAssistant) sawAssistant = true;
++    if (assistant.some((text) => assistantTextShowsSigningCommand(text, proofPath, tokens))) shown = true;
+   }
+-  return shown;
++  // A Codex or Antigravity transcript in which no assistant message of the known shape was found cannot be judged: the wait is not refused on a shape that was not recognised.
++  return shown || (runner !== "claude" && !sawAssistant);
+ }
+ 
+ // C66 F13: the host may not have flushed the assistant text block that holds the signing command when the wait is attempted. Only the REFUSING
+@@ -236,11 +267,11 @@ function transcriptShowsPendingSigningCommand(transcriptPath, proofPath) {
+ // returns on the first read.
+ const PROOF_WAIT_REREAD_DELAYS_MS = [200, 200, 200];
+ 
+-function transcriptShowsSigningCommandAfterReread(transcriptPath, proofPath) {
+-  if (transcriptShowsPendingSigningCommand(transcriptPath, proofPath)) return true;
++function transcriptShowsSigningCommandAfterReread(transcriptPath, proofPath, runner, tokens) {
++  if (transcriptShowsPendingSigningCommand(transcriptPath, proofPath, runner, tokens)) return true;
+   for (const delayMs of PROOF_WAIT_REREAD_DELAYS_MS) {
+     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
+-    if (transcriptShowsPendingSigningCommand(transcriptPath, proofPath)) return true;
++    if (transcriptShowsPendingSigningCommand(transcriptPath, proofPath, runner, tokens)) return true;
+   }
+   return false;
+ }
+@@ -253,25 +284,28 @@ function transcriptShowsSigningCommandAfterReread(transcriptPath, proofPath) {
+  * signing command for this ceremony and (2) `Bash` runs the wait with `run_in_background: true`.
+  */
+ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolName, runner }) {
+-  if (runner !== "claude" || (toolName !== "Bash" && toolName !== "PowerShell")) return null;
++  // C70 Z: Claude keeps the rule for every ceremony; Codex and Antigravity are held to it for the merged acceptance-and-push signature only (their other ceremonies are unchanged).
++  if (!["claude", "codex", "antigravity"].includes(runner) || (toolName !== "Bash" && toolName !== "PowerShell")) return null;
+   const target = parseProofWaitCommandTarget(command, root, toolName);
+   if (target === null) return null;
++  const tokens = mergedTestListTokens(root, target.proofPath);
++  if (runner !== "claude" && tokens === null) return null;
+   if (observeProofFile(root, target.proofPath, target.subjectSha256).state === "present") return null;
+   const transcriptPath = input?.transcript_path;
+   if (typeof transcriptPath !== "string" || transcriptPath === "" || transcriptPath.includes("\0") || !existsSync(transcriptPath)) {
+     return null;
+   }
+-  if (!transcriptShowsSigningCommandAfterReread(transcriptPath, target.proofPath)) {
++  if (!transcriptShowsSigningCommandAfterReread(transcriptPath, target.proofPath, runner, tokens)) {
+     return verdict(
+       2,
+       "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: "
+-        + `cannot wait for ${target.proofPath} because the PO's signing command has not been printed in your visible assistant chat text yet.\n`
+-        + `Looked for (and re-read the transcript for about 600 ms): ${signingTokenLookedFor(target.proofPath)}.\n`
++        + `cannot wait for ${target.proofPath} because the PO's signing command ${tokens === null ? "" : "and the test list "}has not been printed in your visible assistant chat text yet.\n`
++        + `Looked for (and re-read the transcript for about 600 ms): ${signingTokenLookedFor(target.proofPath)}${tokens === null ? "" : `, together with the test list of this acceptance in the same message: ${tokens.start === null ? "the how-to-start path" : `the start path ${tokens.start}`}, every acceptance-criterion id (${tokens.ids.join(", ")}) and the purpose line "${tokens.purpose === null ? "Signing means ..." : tokens.purpose.source.replace(/\\/gu, "")}"`}.\n`
+         + "The PO sees only your own chat message text, never tool outputs, JSON fields, thinking blocks, or background jobs.\n"
+         + "Repair: print the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then start proof-wait.mjs with run_in_background: true, then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it, and end your turn (that second copy is the only permitted repeat).\n",
+     );
+   }
+-  if (toolName === "Bash" && input?.tool_input?.run_in_background !== true) {
++  if (runner === "claude" && toolName === "Bash" && input?.tool_input?.run_in_background !== true) {
+     return verdict(
+       2,
+       "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-FOREGROUND: "
+diff --git a/plugins/pipeline-core/scripts/finish-feature-support.mjs b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+index f8bdacdbec194317764a723b8f271b2d6f5029e9..1a4f10c75390c393df1b687cc272fc0939e560ea 100644
+--- a/plugins/pipeline-core/scripts/finish-feature-support.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+@@ -13,6 +13,9 @@ import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.m
+ import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
+ import { readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
+ import { discardConsumedUntrackedResumeHint as discardConsumedResumeHintFromLib } from "../lib/pipeline-owned-files.mjs";
++import { MERGED_EXPIRY_MS, createMergedAcceptanceRequest } from "../lib/close-acceptance-record.mjs";
++import { scanAcceptedCriterionRows } from "../lib/critic-accepted-contract-core.mjs";
++import { PUSH_THREAT_MODEL_DEFAULT_PATH } from "./pipeline-state-c34-1.mjs";
+ 
+ const HERE = new URL(".", import.meta.url);
+ 
+@@ -172,6 +175,53 @@ export function acceptanceBasis(root, deps = {}) {
+ 
+ export const SIGNATURE_EVIDENCE = Object.freeze({ request: "acceptance-signature-request.json", proof: "acceptance-signature-proof.json" });
+ 
++/**
++ * C70 Z (T1 S3; ADR-0056 addendum 2026-11-28): the facts the merged acceptance-and-push signature is built from, read at the accepted candidate A, or null when the merged signature may not be offered and today's two
++ * signatures stay. The addendum's preconditions: signature mode (the caller), the repository mode remote-tracked, the remote and destination settled (the current branch's configured upstream names a remote that exists
++ * and a branch ref: nothing else names the push target before the push driver runs, and no flag is invented for it), and the push threat model committed in A. The plan and its sibling spec.md are read from A's tree, byte
++ * for byte, the way the closed-feature projection of the push readers reads them; the README at A is the start section; the spec's acceptance rows are the test list. Any unreadable fact is "not offered", never a guess.
++ */
++const CLOSED_PLAN_PATH = /^(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.md$/u;
++export function mergedAcceptanceFacts({ root, candidate, planPath, repositoryMode, runGit, readBlob } = {}) {
++  try {
++    if (repositoryMode !== "remote-tracked" || typeof planPath !== "string" || !CLOSED_PLAN_PATH.test(planPath) || planPath.split("/").some((part) => part === "." || part === "..")) return null;
++    const blob = readBlob ?? ((path) => { const shown = spawnSync("git", ["-C", root, "show", `${candidate.commit}:${path}`], { encoding: "buffer", shell: false, timeout: 10_000, maxBuffer: 64 * 1024 * 1024 }); return shown.status === 0 && Buffer.isBuffer(shown.stdout) ? shown.stdout : null; });
++    const git = (args) => { const out = runGit(args); return out?.status === 0 ? String(out.stdout ?? "").trim() : null; };
++    const ref = git(["symbolic-ref", "-q", "HEAD"]);
++    if (ref === null || !ref.startsWith("refs/heads/")) return null;
++    const branch = ref.slice("refs/heads/".length); const remote = git(["config", "--get", `branch.${branch}.remote`]); const destination = git(["config", "--get", `branch.${branch}.merge`]);
++    if (remote === null || destination === null || !/^[A-Za-z0-9._][A-Za-z0-9._-]{0,79}$/u.test(remote) || !/^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(destination) || !(git(["remote"]) ?? "").split(/\r?\n/u).includes(remote)) return null;
++    const specPath = `${planPath.includes("/") ? planPath.slice(0, planPath.lastIndexOf("/") + 1) : ""}spec.md`;
++    const [threatModel, plan, spec, readme] = [PUSH_THREAT_MODEL_DEFAULT_PATH, planPath, specPath, "README.md"].map(blob);
++    if ([threatModel, plan, spec, readme].some((bytes) => bytes === null)) return null;
++    const seen = new Set(); const rows = [];
++    for (const row of scanAcceptedCriterionRows(spec.toString("utf8"))) {
++      if (!row.normative || row.valid === false || seen.has(row.id)) continue;
++      seen.add(row.id); rows.push({ id: row.id, text: String(row.text ?? "").replace(/\s+/gu, " ").trim().slice(0, 200).trim() || row.id });
++    }
++    if (rows.length === 0 || rows.length > 30) return null;
++    return { remote, destination, threatModel: { path: PUSH_THREAT_MODEL_DEFAULT_PATH, sha256: sha256Hex(threatModel) }, planSha256: sha256Hex(plan), specSha256: sha256Hex(spec),
++      start: { path: "README.md", sha256: sha256Hex(readme) }, criteria: { specSha256: sha256Hex(spec), ids: rows.map((row) => row.id), rows } };
++  } catch { return null; }
++}
++
++/** One summarising open check for the dispatch check files the configured verify does not run (the signed list holds at most nine entries of 200 characters); null when none. */
++export const uncoveredChecksSummary = (coverage) => (coverage === null || !Array.isArray(coverage.checks) || coverage.checks.length === 0 ? null
++  : `${coverage.checks.length} dispatch check file(s) are not run by the configured verify command (for example ${String(coverage.checks[0]).split("/").at(-1)}): run them yourself before you sign`.slice(0, 200));
++
++/**
++ * The merged request of this close, or null (the facts, the language or any input is not closed). A rerun that brings a proof reuses the expiry the earlier request carried, so the request (and its digest and proof name)
++ * is the same one the PO signed; when that no longer yields the proof's request, a fresh request with a new expiry of 12 hours is built and the proof is stale.
++ */
++export function buildMergedOffer({ facts, featureId, candidate, language, acceptance, nowIso, readRequest, acceptanceProof }) {
++  const build = (expiresAt) => createMergedAcceptanceRequest({ featureId, candidate, planSha256: facts.planSha256, specSha256: facts.specSha256, remote: facts.remote, destination: facts.destination, threatModel: facts.threatModel, expiresAt, language, acceptance });
++  const paths = (request) => { const requestPath = `scratch/acceptance-push-request-${request.intentSha256.slice(0, 16)}.json`; return { requestPath, proofPath: requestPath.replace("request", "proof") }; };
++  let request = null;
++  if (acceptanceProof !== null) { const earlier = readRequest(acceptanceProof.replace("proof", "request"))?.action?.expiresAt; if (typeof earlier === "string") request = build(earlier); }
++  if (request === null || (acceptanceProof !== null && paths(request).proofPath !== acceptanceProof)) request = build(new Date(Date.parse(nowIso) + MERGED_EXPIRY_MS).toISOString());
++  return request === null ? null : { request, ...paths(request) };
++}
++
+ export const readJsonFile = (root, path) => { try { return JSON.parse(readFileSync(resolve(root, path), "utf8")); } catch { return null; } };
+ 
+ export function trustAnchorsOf(root) { const policy = readCriticalHumanProofPolicy(root); return policy?.ok === true ? (policy.trustAnchors ?? (policy.trustAnchor ? [policy.trustAnchor] : [])) : []; }
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index a3a162ebcd3fcfa23a19832ffaa60e25ab7d0d22..7da2f60c7858f4c954035a93caf2894be2472260 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -12,6 +12,7 @@ import { armWriterCommitCapability, armWrittenSince, captureWorktree, formatWrit
+ import { ensurePrivateDirectory, writePrivateJsonAtomic } from "../lib/private-boundary.mjs";
+ import { criticDispositionForPacket } from "../lib/critic-acknowledgement.mjs";
+ import { criticDispositionSentence, sameCriticDisposition } from "../lib/close-critic-disposition.mjs";
++import { MERGED_ACCEPTANCE_REQUEST_SCHEMA, describeMergedAcceptanceRequest, verifyMergedAcceptanceProof } from "../lib/close-acceptance-record.mjs";
+ import { FEATURE_ACCEPTANCE_CODES, STANDING_OPEN_CHECK, acceptanceQuestion, acceptanceTarget, acceptanceYesAnswersText, acceptanceYesForm, createFeatureAcceptanceRequest, isAcceptanceYes, openChecksOf, readAcceptanceRecord, verifyFeatureAcceptanceProof, writeAcceptanceRecord, writeDeclineRecord } from "../lib/close-acceptance-record.mjs";
+ import { readConsumedCandidateResult } from "../lib/critic-packet-preflight-read.mjs";
+ import { residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readiness.mjs";
+@@ -30,7 +31,7 @@ import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy
+ import { loadResidualAcceptanceDepsForPacket } from "../lib/critic-verify-readiness.mjs";
+ import { gateChangeWayOutText, gateDefinitionRuleFor } from "../lib/gate-definition-changes.mjs";
+ import { diagnoseResultCloseBinding } from "./pipeline-state.mjs";
+-import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, parse, parseOneShot, poSignBlock, readFeatureState, readJsonFile, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
++import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, buildMergedOffer, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, mergedAcceptanceFacts, parse, parseOneShot, poSignBlock, readFeatureState, readJsonFile, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
+ 
+ import { RERUN_KEEPS_VERIFY, collectCriticReports, decideVerifyReuse, lifecycleFileOf as lifecycleFileFor, packetOfAuditRequestIn, pushEvidenceStepOf, readHeldVerify, verifyStatementOf } from "../lib/finish-feature-verify-reuse.mjs";
+ import { cleanTreeRouteOf, closeFollowUpOf, commitPaths, readCloseStatus, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
+@@ -185,7 +186,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+   if (sbomOverrideProof !== null && (typeof sbomOverrideProof !== "string" || !/^scratch\/sbom-override-proof-[a-f0-9]{16}\.json$/u.test(sbomOverrideProof))) fail("FINISH-SBOM-OVERRIDE", "The SBOM override proof must be the file the signing command wrote next to the printed request: scratch/sbom-override-proof-<16 hex>.json.");
+   // C33-ACC-S3 (ADR-0106 stage 1): in signature mode the PO's proof of the acceptance request this close printed (the signing command mirrors it next to the request), and the optional note of how the delivered result was really started,
+   // which is bound into the request the PO signs. The note is checked by the request builder itself (at most 500 characters, one line, no control character, no path), so the two can never disagree.
+-  if (acceptanceProof !== null && (typeof acceptanceProof !== "string" || !/^scratch\/acceptance-proof-[a-f0-9]{16}\.json$/u.test(acceptanceProof))) fail("FINISH-ACCEPTANCE-PROOF", "The acceptance proof must be the file the signing command wrote next to the printed request: scratch/acceptance-proof-<16 hex>.json.");
++  if (acceptanceProof !== null && (typeof acceptanceProof !== "string" || !/^scratch\/acceptance(?:-push)?-proof-[a-f0-9]{16}\.json$/u.test(acceptanceProof))) fail("FINISH-ACCEPTANCE-PROOF", "The acceptance proof must be the file the signing command wrote next to the printed request: scratch/acceptance-proof-<16 hex>.json (scratch/acceptance-push-proof-<16 hex>.json for the merged acceptance-and-push request).");
+   if (startedNote !== null && createFeatureAcceptanceRequest({ featureId: "feature-abc", candidate: { commit: "a".repeat(40), tree: "b".repeat(40) }, criticCourseKey: null, openChecks: ["check"], startedNote }) === null) fail("FINISH-STARTED-NOTE", "The started note must be one line of at most 500 characters, without a control character, leading or trailing space or a path: say how you really started the delivered result and what it showed.");
+   if (humanAcceptance !== null && humanDecline !== null) fail("FINISH-ACCEPTANCE", "--human-acceptance and --human-decline are exclusive: the human either accepted (exactly the fixed yes form) or did not.");
+   if (openChecks !== null && (!Array.isArray(openChecks) || openChecks.some((value) => typeof value !== "string"))) fail("FINISH-ACCEPTANCE", "The open checks must be a list of texts.");
+@@ -512,10 +513,23 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+       // C33-ACC-S3: a recorded acceptance of this candidate with basis signature counts only while its two evidence files still verify against the trust anchors and the recorded candidate (commit and tree). They are read HERE, with
+       // the record and before the rollback below deletes uncommitted own outputs, are carried inside `accepted` and written again with the record, so a rerun without --acceptance-proof still finds its acceptance.
+       const headTree = signatureMode ? rawGit(["rev-parse", "HEAD^{tree}"]) : null;
++      // C70 Z (T1 S3; ADR-0056 addendum 2026-11-28): when the push target is settled (signature mode, remote-tracked, the branch's upstream, the push threat model committed in A) ONE merged signature is offered instead of the
++      // two: a product acceptance first, which also carries the delivery push. Any missing precondition keeps today's request. The uncovered dispatch checks are an open check of this request, computed here, before the stop.
++      let mergedFacts = null; let mergedChecks = askedChecks;
++      if (signatureMode && headTree !== null && humanDecline === null) {
++        let repositoryModeNow = null; try { repositoryModeNow = (deps.declaredRepositoryModeFn ?? declaredRepositoryMode)(root)?.mode ?? null; } catch { repositoryModeNow = null; }
++        mergedFacts = mergedAcceptanceFacts({ root, candidate: { commit: candidateHead, tree: headTree }, planPath: state.activeFeature?.planPath, repositoryMode: repositoryModeNow, runGit: (args) => runner("git", args) });
++        if (mergedFacts !== null) { let coverage = null; try { coverage = detectUncoveredDispatchChecks(root, { runGit: (args) => runner("git", args) }); } catch { coverage = null; } const summary = uncoveredChecksSummary(coverage); mergedChecks = openChecksOf([...earlierAccepted, ...(openChecks ?? []), ...(summary === null ? [] : [summary])]); }
++      }
+       let recordedSigned = null;
+       if (humanDecline === null && recorded !== null && recorded.candidate === candidateHead && recorded.basis === "signature" && recorded.signature !== null && headTree !== null) {
+         const request = readJsonFile(root, `${evidenceDir}/${SIGNATURE_EVIDENCE.request}`); const proof = readJsonFile(root, `${evidenceDir}/${SIGNATURE_EVIDENCE.proof}`);
+-        if (request !== null && proof !== null) {
++        if (request?.schema === MERGED_ACCEPTANCE_REQUEST_SCHEMA && proof !== null) {
++          // C70 Z: a recorded merged acceptance counts while its request and proof still verify (no push expiry: the acceptance stands) and name this candidate, this record and the Critic disposition.
++          const verified = verifyMergedAcceptanceProof({ request, proof, trustAnchors: trustAnchorsOf(root) });
++          if (verified.verified === true && request.candidate.commit === candidateHead && request.candidate.tree === headTree && sameCriticDisposition(request.subject.acceptance.criticDisposition ?? null, criticDisposition) && recorded.signature.keyReference === verified.authority.keyReference
++            && recorded.signature.intent === verified.authority.intentSha256.slice(0, 16) && recorded.signature.proof === verified.authority.proofSha256.slice(0, 16) && JSON.stringify(recorded.openChecks) === JSON.stringify(request.subject.acceptance.openChecks)) recordedSigned = { request: verified.request, proof, authority: verified.authority };
++        } else if (request !== null && proof !== null) {
+           const verified = verifyFeatureAcceptanceProof({ featureId, candidate: { commit: candidateHead, tree: headTree }, criticCourseKey: request.criticCourseKey, openChecks: request.openChecks, startedNote: request.startedNote, criticDisposition: request.criticDisposition ?? null, proof, trustAnchors: trustAnchorsOf(root) });
+           if (verified.verified === true && sameCriticDisposition(request.criticDisposition ?? null, criticDisposition) && JSON.stringify(verified.request) === JSON.stringify(request) && recorded.signature.keyReference === verified.authority.keyReference && recorded.signature.intent === verified.authority.intentSha256.slice(0, 16)
+             && recorded.signature.proof === verified.authority.proofSha256.slice(0, 16) && JSON.stringify(recorded.openChecks) === JSON.stringify(request.openChecks)) recordedSigned = { request: verified.request, proof, authority: verified.authority };
+@@ -604,17 +618,20 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+       // registration commit and an accepted reference of the course, none of which this close holds (it holds only the packet id), so the request carries null ("not bound", the signer is told) and this never stops the close.
+       let signaturePending = null;
+       if (signatureMode && accepted === null) {
+-        const request = headTree === null ? null : createFeatureAcceptanceRequest({ featureId, candidate: { commit: candidateHead, tree: headTree }, criticCourseKey: null, openChecks: askedChecks, startedNote, criticDisposition });
++        const humanLanguage = /^de(?:[-_]|$)/iu.test(String(state.continuity?.runtime?.humanFacingLanguage ?? "")) ? "de" : "en";
++        const mergedOffer = mergedFacts === null ? null : buildMergedOffer({ facts: mergedFacts, featureId, candidate: { commit: candidateHead, tree: headTree }, language: humanLanguage, nowIso: (deps.nowFn ?? (() => new Date().toISOString()))(), acceptanceProof, readRequest: (path) => readJsonFile(root, path),
++          acceptance: { openChecks: mergedChecks, startedNote, verified: "the close ran the candidate Verify before asking and it passed", criteria: mergedFacts.criteria, start: mergedFacts.start, ...(criticDisposition === null ? {} : { criticDisposition }) } });
++        const request = mergedOffer?.request ?? (headTree === null ? null : createFeatureAcceptanceRequest({ featureId, candidate: { commit: candidateHead, tree: headTree }, criticCourseKey: null, openChecks: askedChecks, startedNote, criticDisposition }));
+         if (request !== null) {
+-          const requestPath = `scratch/acceptance-request-${request.intentSha256.slice(0, 16)}.json`; const proofPath = requestPath.replace("request", "proof");
+-          signaturePending = { request, requestPath, proofPath, code: "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", refused: null };
++          const requestPath = mergedOffer?.requestPath ?? `scratch/acceptance-request-${request.intentSha256.slice(0, 16)}.json`; const proofPath = mergedOffer?.proofPath ?? requestPath.replace("request", "proof");
++          signaturePending = { request, requestPath, proofPath, code: "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", refused: null, merged: mergedOffer !== null, language: humanLanguage };
+           if (acceptanceProof !== null && acceptanceProof !== proofPath) Object.assign(signaturePending, { code: "ACCEPTANCE-PROOF-STALE", refused: `The proof ${acceptanceProof} does not belong to the current request: the candidate, the open checks or the note changed since the request it was signed for was printed. A fresh request was written.` });
+           else if (acceptanceProof !== null) {
+             const proof = readJsonFile(root, proofPath);
+             if (proof === null) Object.assign(signaturePending, { code: FEATURE_ACCEPTANCE_CODES.unreadable, refused: `The proof file ${proofPath} could not be read as JSON.` });
+             else {
+-              const verified = verifyFeatureAcceptanceProof({ featureId, candidate: { commit: candidateHead, tree: headTree }, criticCourseKey: null, openChecks: askedChecks, startedNote, criticDisposition, proof, trustAnchors: trustAnchorsOf(root) });
+-              if (verified.verified === true) accepted = { candidate: candidateHead, answer: `accepted by signature (intent ${verified.authority.intentSha256.slice(0, 16)})`, openChecks: askedChecks, basis: "signature", authority: verified.authority, signed: { request: verified.request, proof }, ...withDisposition };
++              const verified = signaturePending.merged ? verifyMergedAcceptanceProof({ request, proof, trustAnchors: trustAnchorsOf(root) }) : verifyFeatureAcceptanceProof({ featureId, candidate: { commit: candidateHead, tree: headTree }, criticCourseKey: null, openChecks: askedChecks, startedNote, criticDisposition, proof, trustAnchors: trustAnchorsOf(root) });
++              if (verified.verified === true) accepted = { candidate: candidateHead, answer: `accepted by signature (intent ${verified.authority.intentSha256.slice(0, 16)})`, openChecks: signaturePending.merged ? mergedChecks : askedChecks, basis: "signature", authority: verified.authority, signed: { request: verified.request, proof }, ...withDisposition };
+               else Object.assign(signaturePending, { code: verified.code, refused: `The signed proof was refused (${verified.code}).${verified.code === FEATURE_ACCEPTANCE_CODES.noAnchor ? ` The project's trust anchors (project/critical-human-proof.json) hold no key, so no signature can pass yet: the PO runs the one-time key setup first: node ${PO_HUMAN_APPROVAL} setup --repo-root ${root} --directory <an external directory outside the repository>.` : verified.code === FEATURE_ACCEPTANCE_CODES.untrusted ? ` The project's trust anchors (project/critical-human-proof.json) do not name the signing key. Normal case, the proof was signed from the wrong key directory: node ${PO_HUMAN_APPROVAL} set-po-key-directory --directory <directory that holds the anchored key> [--replace <current value>], then sign the request again and rerun the identical command with the new proof. Lost key or an intended key change: rotate the trust anchor in an attended terminal with node ${PO_HUMAN_APPROVAL} rotate-trust-anchor --repo-root ${root} --new-directory <new-key-dir> --reason "<reason>" (passing --directory <current-key-dir> to sign with the retiring key, or --lost-current-key --confirm-recovery when the old key is lost), then commit project/critical-human-proof.json and evidence/trust-anchor-rotations.ndjson.` : ""}` });
+             }
+           }
+@@ -670,10 +687,17 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+         const { request, requestPath, proofPath, code, refused } = signaturePending;
+         writeRepoJson(root, requestPath, request);
+         const noteArg = startedNote === null ? "" : ` --started-note ${JSON.stringify(startedNote)}`;
+-        const poCommand = poSignBlock("PO signs the feature acceptance", root, requestPath);
+-        const acceptancePurpose = signatureHandoverPurpose({ kind: "feature-acceptance", language: state.continuity?.runtime?.humanFacingLanguage, criticDisposition });
++        const mergedStop = signaturePending.merged;
++        const poCommand = poSignBlock(mergedStop ? "PO tests, accepts and signs" : "PO signs the feature acceptance", root, requestPath);
++        const acceptancePurpose = signatureHandoverPurpose({ kind: mergedStop ? "feature-acceptance-push" : "feature-acceptance", language: mergedStop ? signaturePending.language : state.continuity?.runtime?.humanFacingLanguage, criticDisposition });
+         const awaitSignature = closeSignatureWait(root, proofPath, poCommand);
+         const lead = refused ?? (humanAcceptance === null ? "" : "The answer given with --human-acceptance was not recorded: in signature mode no sentence is an acceptance, only the PO's signature is. ");
++        if (mergedStop) { // C70 Z: ONE signature, a product acceptance first; the test list is shown to the PO before the wait (the guard requires it on every runner)
++          const testList = describeMergedAcceptanceRequest(request, request.intentSha256).lines;
++          return stopResult("acceptance", code, `${lead}Product acceptance of the feature package ${featureId} at candidate ${candidateHead} needs the PO's signature (this project's approval mode is signature): the PO tests the result and accepts it, and the same signature allows the close's own commits to be pushed to ${request.subject.remote} ${request.subject.destination} until ${request.action.expiresAt}. The candidate Verify has passed for this candidate. ${criticDispositionSentence(criticDisposition)}${criticDisposition === null ? "" : " "}Checks still open: ${mergedChecks.join("; ")}.`,
++            `${refused === null ? "" : `${refused} `}${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it and do not change the tree. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. Tell the human in one line how you really started or opened the delivered result and what it showed (or that you could not and why); if you want that line in the signed card, rerun this command first with --started-note "<that one line>" (and --open-checks "<check; check>" for a check you know is missing), which prints a new request. This is ONE signature and the PO's act, never the agent's: it is the PO's product acceptance first and it also allows the push. In ONE visible chat message, first print the test list (the result's testList lines, verbatim: how to start the product, the acceptance criteria and every open check) and state signaturePurpose to the PO, then hand the PO awaitSignature.poNow (containing the copy-safe sign-intent block in poCommand, never re-typed or joined into one line -- it signs the request ${requestPath} and writes the proof to ${proofPath}); the guard refuses the wait until that message shows the signing command and the test list. Then start awaitSignature.waitAction (proof-wait.mjs --proof ${proofPath}, never asking the PO to report back), and once ${proofPath} is present rerun the identical command with the proof added: ${rerun(again)}${named}${noteArg} --acceptance-proof ${proofPath}. If the human does not accept, no signature is needed: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design. The signature names this candidate commit and tree: do not commit or change the tree between the signature and the rerun.`,
++            { acceptanceRequest: requestPath, poCommand, signaturePurpose: acceptancePurpose, awaitSignature, verify: verifyReport, testList });
++        }
+         return stopResult("acceptance", code, `${lead}Product acceptance of the feature package ${featureId} at candidate ${candidateHead} needs the PO's signature (this project's approval mode is signature). The candidate Verify has passed for this candidate. ${criticDispositionSentence(criticDisposition)}${criticDisposition === null ? "" : " "}Checks still open: ${askedChecks.join("; ")}.`,
+           `${refused === null ? "" : `${refused} `}${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it and do not change the tree. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. Tell the human in one line how you really started or opened the delivered result and what it showed (or that you could not and why); if you want that line in the signed card, rerun this command first with --started-note "<that one line>" (and --open-checks "<check; check>" for a check you know is missing), which prints a new request. The signature is the PO's, never the agent's: first state signaturePurpose to the PO, then hand the PO awaitSignature.poNow (containing the copy-safe sign-intent block in poCommand, never re-typed or joined into one line -- it signs the request ${requestPath}, shows the feature, the candidate, the open checks and the note, and writes the proof to ${proofPath}), start awaitSignature.waitAction (proof-wait.mjs --proof ${proofPath}, never asking the PO to report back), and once ${proofPath} is present rerun the identical command with the proof added: ${rerun(again)}${named}${noteArg} --acceptance-proof ${proofPath}. If the human does not accept, no signature is needed: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design. The signature names this candidate commit and tree: do not commit or change the tree between the signature and the rerun.`,
+           { acceptanceRequest: requestPath, poCommand, signaturePurpose: acceptancePurpose, awaitSignature, verify: verifyReport });
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 87a6957a350b08f771b3be949e8af4268e9a9faf..1f5e4a986c9d9b85e1947b4503dcc94e55cfde55 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -3322,3 +3322,140 @@ test("C68-D1 SIG: chat mode names the disposition in the question and records it
+     assert.equal(other.stop?.code, "ONESHOT-ACCEPTANCE-REQUIRED", "a record of another disposition is not this acceptance");
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
++
++// ---- C70 Z (T1 S3; ADR-0056 addendum 2026-11-28; AC-264 is the closest existing accepted criterion, Spec unchanged): at the acceptance stop the close offers ONE signature that is a product acceptance first and carries the delivery push ----
++import { authorizeRecordedPush } from "../lib/critical-action-authorization.mjs";
++import * as mgLib from "../lib/close-acceptance-record.mjs";
++const describeMergedAcceptanceRequest = (...args) => mgLib.describeMergedAcceptanceRequest(...args); const verifyMergedPushRequest = (...args) => mgLib.verifyMergedPushRequest(...args);
++const MG_PURPOSE_EN = "Signing means: I tested this result and accept it, and it may be pushed.";
++const MG_NOTE = "started with npm start, the sign-in screen showed";
++const MG_NOW = "2026-11-29T08:00:00.000Z"; const MG_EXPIRES = "2026-11-29T20:00:00.000Z";
++const mergedRequestPathOf = (stop) => /(scratch\/acceptance-push-request-[a-f0-9]{16}\.json)/u.exec(stop?.repair ?? "")?.[1];
++const MG_SPEC = "# Spec\n\n## Acceptance criteria\n\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | WHEN a user signs in, the system SHALL show the dashboard. | tests/a.test.mjs |\n| AC-2 | WHEN a user signs out, the system SHALL return to the sign-in screen. | tests/a.test.mjs |\n";
++const MG_README = "# App\n\n## How to start\n\nRun `npm start` and open the sign-in screen.\n";
++// A signature-mode repository whose push target is settled: a remote, the branch's upstream, a remote-tracked calibration, the push threat model and the README and Spec committed.
++function mergedFixture({ upstream = true, threatModel = true, repositoryMode = null } = {}) {
++  const f = signatureFixture();
++  const branch = f.git("symbolic-ref", "--short", "HEAD").trim();
++  if (upstream) { f.git("remote", "add", "origin", "https://example.invalid/repo.git"); f.git("config", `branch.${branch}.remote`, "origin"); f.git("config", `branch.${branch}.merge`, "refs/heads/main"); }
++  mkdirSync(join(f.root, "project"), { recursive: true });
++  if (threatModel) writeFileSync(join(f.root, "project/push-threat-model.md"), "# Push threat model\n\nReviewed by the PO.\n");
++  if (repositoryMode !== null) writeFileSync(join(f.root, "project/pipeline.json"), `${JSON.stringify({ repositoryMode })}\n`);
++  writeFileSync(join(f.root, "README.md"), MG_README); writeFileSync(join(f.root, "specs/feature-abc/prd.md"), "# PRD\n"); writeFileSync(join(f.root, "specs/feature-abc/spec.md"), MG_SPEC);
++  const state = JSON.parse(readFileSync(join(f.root, STATE_PATH), "utf8")); state.activeFeature = { id: "feature-abc", planPath: "specs/feature-abc/prd.md" }; writeFileSync(join(f.root, STATE_PATH), `${JSON.stringify(state)}\n`);
++  f.git("add", "-A"); f.git("commit", "-q", "-m", "merged fixture: settled push target, README, Spec");
++  return f;
++}
++const mergedDeps = (f, extra = {}) => ({ runCommand: f.runner, nowFn: () => MG_NOW, ...extra });
++const mergedInput = (f, extra = {}) => ({ ...f.input, startedNote: MG_NOTE, openChecks: ["a manual check of the sign-in screen"], ...extra });
++
++test("C70-Z-F1: a feature close in merged-eligible state offers ONE signature: a merged request that is a product acceptance first, with the purpose line and the test list", () => {
++  const f = mergedFixture();
++  try {
++    const head = headOf(f); const tree = f.git("rev-parse", "HEAD^{tree}").trim();
++    const asked = oneShotClose(mergedInput(f), mergedDeps(f));
++    assert.deepEqual({ status: asked.status, stage: asked.stage, code: asked.stop.code }, { status: "stopped", stage: "acceptance", code: "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED" }, JSON.stringify(asked).slice(0, 400));
++    const requestPath = mergedRequestPathOf(asked.stop); assert.ok(requestPath, `a merged request path is printed: ${asked.stop.repair}`);
++    const request = JSON.parse(readFileSync(join(f.root, requestPath), "utf8"));
++    assert.equal(request.schema, "pipeline.feature-acceptance-push-request.v1"); assert.equal(requestPath, `scratch/acceptance-push-request-${request.intentSha256.slice(0, 16)}.json`);
++    assert.deepEqual(request.candidate, { commit: head, tree });
++    assert.deepEqual({ remote: request.subject.remote, destination: request.subject.destination, source: request.subject.sourceCommit }, { remote: "origin", destination: "refs/heads/main", source: head });
++    assert.deepEqual(request.subject.threatModel, { path: "project/push-threat-model.md", sha256: fileHash(f, "project/push-threat-model.md") });
++    assert.deepEqual(request.subject.followUp, { rule: "close-own-paths.v1", featureId: "feature-abc", maxCommits: 3 });
++    assert.equal(request.action.expiresAt, MG_EXPIRES, "12 hours from the signature");
++    const acceptance = request.subject.acceptance;
++    assert.deepEqual(acceptance.start, { path: "README.md", sha256: fileHash(f, "README.md") }); assert.equal(acceptance.startedNote, MG_NOTE);
++    assert.deepEqual(acceptance.criteria.ids, ["AC-1", "AC-2"]); assert.equal(acceptance.criteria.specSha256, fileHash(f, "specs/feature-abc/spec.md"));
++    assert.ok(acceptance.openChecks.includes("a manual check of the sign-in screen") && acceptance.openChecks.includes(STANDING_CHECK));
++    assert.equal(request.approvalIntent.value.planSha256, fileHash(f, "specs/feature-abc/prd.md"), "the plan and spec digests are the closed-feature projection at the candidate"); assert.equal(request.approvalIntent.value.specSha256, fileHash(f, "specs/feature-abc/spec.md"));
++    assert.notEqual(describeMergedAcceptanceRequest(request, request.intentSha256), null, "the signing script can describe exactly this request");
++    assert.equal(asked.signaturePurpose.kind, "feature-acceptance-push"); assert.equal(asked.signaturePurpose.approves, MG_PURPOSE_EN); assert.doesNotMatch(asked.signaturePurpose.text, /approves no push/u);
++    assert.ok(Array.isArray(asked.testList) && asked.testList.length > 0, "the test list the agent must show is part of the result");
++    const shown = asked.testList.join("\n");
++    for (const token of ["README.md", "AC-1", "AC-2", "a manual check of the sign-in screen", STANDING_CHECK, MG_NOTE]) assert.ok(shown.includes(token), `the test list shows: ${token}`);
++    assert.ok(asked.stop.reason.indexOf("accept") >= 0 && asked.stop.reason.indexOf("accept") < asked.stop.reason.indexOf("push"), `acceptance comes first: ${asked.stop.reason}`);
++    assert.match(asked.stop.repair, /test list/u, "the repair tells the agent to show the test list before the wait");
++    assert.equal(asked.awaitSignature?.proofPath, requestPath.replace("request", "proof")); assert.equal(asked.acceptanceRequest, requestPath);
++    assert.equal(asked.poCommand, poSignBlockOf(f, requestPath, "PO tests, accepts and signs"), "the one signing step, as the shared copy-safe block");
++    nothingRecorded(f);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C70-Z-F2: every missing precondition keeps today's two signatures: a local-only calibration, no settled push target and an uncommitted threat model each offer the plain feature-acceptance request", () => {
++  for (const [what, options] of [["local-only calibration", { repositoryMode: "local-only" }], ["no upstream", { upstream: false }], ["threat model not committed", { threatModel: false }]]) {
++    const f = mergedFixture(options);
++    try {
++      const asked = oneShotClose(mergedInput(f), mergedDeps(f));
++      assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", `${what}: ${JSON.stringify(asked).slice(0, 300)}`);
++      const requestPath = requestPathOf(asked.stop); assert.ok(requestPath, `${what}: the plain acceptance request path`);
++      assert.equal(JSON.parse(readFileSync(join(f.root, requestPath), "utf8")).schema, "pipeline.feature-acceptance-request.v1", what);
++      assert.equal(asked.signaturePurpose.kind, "feature-acceptance", what); assert.equal(asked.testList, undefined, what); assert.equal(mergedRequestPathOf(asked.stop), undefined, what);
++    } finally { rmSync(f.root, { recursive: true, force: true }); }
++  }
++  const chat = oneShotFixture({ acceptance: false });
++  try { assert.equal(oneShotClose(chat.input, { runCommand: chat.runner }).stop.code, "ONESHOT-ACCEPTANCE-REQUIRED", "chat mode never offers the merged signature"); } finally { rmSync(chat.root, { recursive: true, force: true }); }
++});
++
++function signMerged(f, requestPath, options = {}) { return signAcceptance(f, requestPath, options); }
++test("C70-Z-F3: the merged proof is the acceptance: the close records it with the merged intent digest, keeps request and proof in evidence, and a rerun hours later keeps the signed expiry", () => {
++  const f = mergedFixture();
++  try {
++    const head = headOf(f);
++    const asked = oneShotClose(mergedInput(f), mergedDeps(f)); const requestPath = mergedRequestPathOf(asked.stop);
++    const signed = signMerged(f, requestPath);
++    const passed = oneShotClose({ ...mergedInput(f), acceptanceProof: signed.proofPath }, mergedDeps(f, { nowFn: () => "2026-11-29T21:30:00.000Z" }));
++    assert.equal(passed.status, "commit-required", `the acceptance verifies after the push window: ${JSON.stringify(passed).slice(0, 500)}`);
++    const record = readAcceptanceRecord(f.root, "feature-abc"); const intent16 = signed.request.intentSha256.slice(0, 16);
++    assert.deepEqual({ candidate: record.candidate, basis: record.basis, key: record.signature.keyReference, intent: record.signature.intent, answer: record.answer }, { candidate: head, basis: "signature", key: "po-key", intent: intent16, answer: `accepted by signature (intent ${intent16})` });
++    assert.ok(record.openChecks.includes("a manual check of the sign-in screen") && record.openChecks.includes(STANDING_CHECK), JSON.stringify(record.openChecks));
++    assert.deepEqual(JSON.parse(readFileSync(join(f.root, SIG_REQUEST_EVIDENCE), "utf8")), signed.request, "the tracked copy of the merged request");
++    assert.deepEqual(JSON.parse(readFileSync(join(f.root, SIG_PROOF_EVIDENCE), "utf8")), signed.proof);
++    for (const path of [ACCEPTANCE_FILE, SIG_REQUEST_EVIDENCE, SIG_PROOF_EVIDENCE]) assert.ok(passed.commit.paths.includes(path), `${path} travels in the one close commit`);
++    const stored = () => ({ record: fileHash(f, ACCEPTANCE_FILE), request: fileHash(f, SIG_REQUEST_EVIDENCE), proof: fileHash(f, SIG_PROOF_EVIDENCE) }); const before = stored();
++    rewindClose(f, { onlyOwn: true });
++    const again = oneShotClose(mergedInput(f), mergedDeps(f, { nowFn: () => "2026-11-30T09:00:00.000Z" }));
++    assert.equal(again.status, "commit-required", JSON.stringify(again).slice(0, 400)); assert.deepEqual(stored(), before, "a rerun without the proof finds the merged acceptance again, byte for byte");
++    assert.deepEqual(forbidden(f.calls), []);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C70-Z-F4: a merged proof for another request (changed open checks or note) is ACCEPTANCE-PROOF-STALE with a fresh merged request; an untrusted key is refused with its own code; nothing is recorded", () => {
++  const f = mergedFixture();
++  try {
++    const asked = oneShotClose(mergedInput(f), mergedDeps(f)); const requestPath = mergedRequestPathOf(asked.stop); const signed = signMerged(f, requestPath);
++    const stale = oneShotClose({ ...mergedInput(f, { openChecks: ["another check"] }), acceptanceProof: signed.proofPath }, mergedDeps(f));
++    assert.equal(stale.stop.code, "ACCEPTANCE-PROOF-STALE", JSON.stringify(stale).slice(0, 300)); assert.ok(mergedRequestPathOf(stale.stop) !== undefined && mergedRequestPathOf(stale.stop) !== requestPath, "a fresh merged request is written");
++    nothingRecorded(f);
++    const other = generateKeyPairSync("ed25519"); const wrong = signMerged(f, requestPath, { key: other.privateKey, reference: "other-key", pem: other.publicKey.export({ type: "spki", format: "pem" }) });
++    const refused = oneShotClose({ ...mergedInput(f), acceptanceProof: wrong.proofPath }, mergedDeps(f));
++    assert.equal(refused.stop.code, "ACCEPTANCE-PROOF-KEY-UNTRUSTED", JSON.stringify(refused).slice(0, 300)); nothingRecorded(f);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C70-Z-F5: round trip: the record approve-push writes from the merged evidence is accepted by the push reader (signature and rebuilt subject verify; the follow-up rule is reached), forCommit A and deliveryTip H", () => {
++  const f = mergedFixture();
++  try {
++    const A = headOf(f); const treeA = f.git("rev-parse", "HEAD^{tree}").trim();
++    const asked = oneShotClose(mergedInput(f), mergedDeps(f)); const signed = signMerged(f, mergedRequestPathOf(asked.stop));
++    assert.equal(oneShotClose({ ...mergedInput(f), acceptanceProof: signed.proofPath }, mergedDeps(f)).status, "commit-required");
++    f.git("add", "--", "specs/feature-abc"); f.git("commit", "-q", "-m", "chore(close): close feature feature-abc");
++    const H = headOf(f);
++    const trustAnchors = [{ keyReference: "po-key", publicKeySha256: createHash("sha256").update(f.pem).digest("hex") }];
++    const threatModel = { path: "project/push-threat-model.md", sha256: fileHash(f, "project/push-threat-model.md") };
++    const common = { root: f.root, featureId: "feature-abc", headCommit: H, remote: "origin", destination: "refs/heads/main", threatModel, trustAnchors };
++    const merged = verifyMergedPushRequest({ ...common, now: "2026-11-29T10:00:00.000Z" });
++    assert.equal(merged.ok, true, JSON.stringify(merged)); assert.deepEqual({ forCommit: merged.forCommit, deliveryTip: merged.deliveryTip }, { forCommit: A, deliveryTip: H });
++    assert.deepEqual(merged.followUp, { rule: "close-own-paths.v1", featureId: "feature-abc", maxCommits: 3 }); assert.equal(merged.acceptance.featureId, "feature-abc");
++    assert.equal(merged.criticalProof.intentSha256, signed.request.intentSha256);
++    for (const [what, patch, code] of [["another remote", { remote: "elsewhere" }, "MERGED-PUSH-BINDING-MISMATCH"], ["another destination", { destination: "refs/heads/other" }, "MERGED-PUSH-BINDING-MISMATCH"], ["a changed threat model", { threatModel: { ...threatModel, sha256: "9".repeat(64) } }, "MERGED-PUSH-THREAT-MODEL"], ["another feature", { featureId: "feature-xyz" }, "MERGED-PUSH-REQUEST-UNREADABLE"], ["no trust anchor", { trustAnchors: [] }, "ACCEPTANCE-NO-TRUST-ANCHOR"]]) {
++      const refused = verifyMergedPushRequest({ ...common, ...patch, now: "2026-11-29T10:00:00.000Z" }); assert.deepEqual([refused.ok, refused.code], [false, code], what);
++    }
++    assert.deepEqual(verifyMergedPushRequest({ ...common, now: "2026-11-29T21:00:00.000Z" }), { ok: false, code: "MERGED-PUSH-EXPIRED" }, "past the signed expiry no push is approved");
++    const approval = { approvedBy: "PO", approvedAt: "2026-11-29T10:00:00.000Z", forCommit: merged.forCommit, deliveryTip: merged.deliveryTip, criticalProof: merged.criticalProof, remote: "origin", destination: "refs/heads/main", threatModel, acceptance: merged.acceptance, followUp: merged.followUp };
++    const state = { schema: "pipeline.state.v0", closedFeatures: [{ id: "feature-abc", planPath: "specs/feature-abc/prd.md", forCommit: A, closedAt: "2026-11-29T09:30:00.000Z" }], pushApproval: { lastApproved: approval }, criticalProofConsumption: [{ proofSha256: merged.criticalProof.proofSha256, kind: "push", consumedAt: "2026-11-29T10:00:00.000Z" }] };
++    const read = authorizeRecordedPush({ projectDir: f.root, state, candidate: { commit: H, tree: f.git("rev-parse", "HEAD^{tree}").trim() }, remote: "origin", destination: "refs/heads/main", now: "2026-11-29T10:05:00.000Z", remoteTip: null });
++    assert.notEqual(read.code, "PUSH-PROOF-SUBJECT-MISMATCH", JSON.stringify(read)); assert.notEqual(read.code, "PUSH-PROOF-INTENT-MISMATCH", JSON.stringify(read)); assert.notEqual(read.code, "PUSH-PROOF-SIGNATURE-MISMATCH", JSON.stringify(read));
++    assert.equal(read.followUp?.code, "ACCEPTED-FOLLOWUP-FINAL-VERIFICATION", `the signature and the rebuilt subject verified, the closed rule admitted every path, only the green final verification is missing: ${JSON.stringify(read)}`);
++    assert.equal(treeA.length > 0, true);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-15.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-15.mjs
+index d3bfda20b9d467b27150f2b705e5a82c6b609cd0..375cb91291e47e32a9f660f3839641b4f9d331d6 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-15.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-15.mjs
+@@ -15,7 +15,9 @@ import { applyDesignInputRecapture, planDesignInputRecapture, readPromotionDesig
+ import { applyLegacyV2RevocationRecovery, bindPlanSpecApproval, planLegacyV2RevocationRecovery, revokePlanV2, sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
+ import { discoverRepository } from "../lib/worktree-lifecycle.mjs";
+ import { criticalActionSubjectSha256 } from "../lib/critical-action-approval-request.mjs";
+-import { criticalProofWaiverFor } from "../lib/critical-human-proof-policy.mjs";
++import { criticalProofWaiverFor, readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
++import { criticalActionAuthority } from "../lib/critical-action-authorization-read.mjs";
++import { verifyMergedPushRequest } from "../lib/close-acceptance-record.mjs";
+ import { chatAttributionRecord, requireAttendedChatGateConfirmation } from "../lib/chat-gate-ceremony.mjs";
+ import { criticalScratchArtifactPaths } from "./po-human-approval.mjs";
+ import { SCHEMA_ID, isBlank, parseExactFlags, readState } from "../lib/pipeline-state-core.mjs";
+@@ -267,9 +269,11 @@ export function handleStateVerb_17(sCtx) {
+       // flag set, parse result, approval record and state write byte-for-byte unchanged.
+       const decisionReferenceRequested = rest.includes("--decision-reference");
+       const actionEventRequested = rest.includes("--action-event-out");
++      // C70 Z (T1 S3): `--merged-feature <id>` consumes the ONE merged acceptance-and-push proof the close committed to the feature's evidence, in place of the three proof paths; never in chat mode (the flag is then not admitted).
++      const mergedRequested = rest.includes("--merged-feature");
+       const pushBaseFlags = pushWaived
+         ? ["by", "remote", "destination"]
+-        : ["by", "remote", "destination", "proof-request", "proof-authority", "proof"];
++        : mergedRequested ? ["by", "remote", "destination", "merged-feature"] : ["by", "remote", "destination", "proof-request", "proof-authority", "proof"];
+       const expectedFlags = new Set([
+         ...flagNamesWithOptionalBy(pushBaseFlags, rest), // C68 D1 (X2): without --by the name the PO recorded once for this machine stands in (never invented, EL-36)
+         ...(decisionReferenceRequested ? ["decision-reference"] : []),
+@@ -417,10 +421,15 @@ export function handleStateVerb_17(sCtx) {
+         return 2;
+       }
+       const threatModelBinding = { path: threatModel.path, sha256: threatModel.sha256 };
+-      const verified = verifyCriticalHumanProof({
++      // C70 Z: the merged route verifies the signed request and proof from HEAD's evidence (acceptance first), then records forCommit = the accepted candidate A and deliveryTip = HEAD, exactly what the push readers rebuild.
++      const merged = mergedRequested && !pushWaived ? verifyMergedPushRequest({ root: dir, featureId: parsed.value["merged-feature"], headCommit: head.commit, remote, destination, threatModel: threatModelBinding, now: approvedAt,
++        trustAnchors: (() => { const policy = readCriticalHumanProofPolicy(dir); return policy?.ok === true ? (policy.trustAnchors ?? (policy.trustAnchor ? [policy.trustAnchor] : [])) : []; })(),
++        authorityOf: (candidateAt) => criticalActionAuthority({ state: base, kind: "push", candidate: candidateAt, projectDir: dir }) }) : null;
++      const verified = merged !== null ? (merged.ok ? { ok: true, proof: merged.criticalProof } : { ok: false, code: merged.code }) : verifyCriticalHumanProof({
+         dir, state: base, kind: "push", candidate: observed,
+         subject: { sourceCommit: observed.commit, remote, destination, threatModel: threatModelBinding }, flags: parsed.value, now: approvedAt, required: true,
+       });
++      const approvalForCommit = merged?.ok === true ? merged.forCommit : head.commit;
+       if (!verified.ok) {
+         // Candidate 29 (Codex run 3, T3): name the one in-repository form a push admits, the exact scratch mirror.
+         const mirrorCommon = defaultGitCommonDir(dir);
+@@ -452,7 +461,7 @@ export function handleStateVerb_17(sCtx) {
+       if (verified.proof !== null && isCriticalProofConsumedPrivately(approvalCommon, verified.proof.proofSha256)) {
+         // C68 D1 (X4): the same proof for the identical push request is the approval already recorded: say so, exit 0, change nothing. A burned proof or any other request stays a replay refusal.
+         const already = approvalRecordedUnderProof({ common: approvalCommon, kind: "push", proof: verified.proof });
+-        if (already !== null && already.approval?.remote === remote && already.approval?.destination === destination && already.approval?.forCommit === head.commit) {
++        if (already !== null && already.approval?.remote === remote && already.approval?.destination === destination && already.approval?.forCommit === approvalForCommit) {
+           // C68C: the private store is only ONE of the two consumption records. With the external push ledger gate on, "already recorded" is answered only
+           // when the ledger holds this proof for this repository too; a half-written state (approval stored, ledger append failed) stays a replay refusal
+           // that names the missing entry. A retry never completes the append: the exclusive `wx` claim is made once, by the ceremony that stored the approval.
+@@ -501,7 +510,8 @@ export function handleStateVerb_17(sCtx) {
+       }
+       // The record states on its face what backed it: a consumed proof, or the waiver
+       // and its reason. There is no third, unlabelled state.
+-      const approvalRecord = { approvedBy: by, approvedAt, forCommit: head.commit, criticalProof: verified.proof, remote, destination, threatModel: threatModelBinding };
++      const approvalRecord = { approvedBy: by, approvedAt, forCommit: approvalForCommit, criticalProof: verified.proof, remote, destination, threatModel: threatModelBinding,
++        ...(merged?.ok === true ? { deliveryTip: merged.deliveryTip, acceptance: merged.acceptance, followUp: merged.followUp } : {}) };
+       if (verified.waived?.mode === "chat-attributed-unattested") {
+         approvalRecord.humanApproval = chatAttributionRecord({ kind: "push", by });
+       }
+@@ -589,7 +599,7 @@ export function handleStateVerb_17(sCtx) {
+           dir, eventOutPath: gatePlan.eventOutPath, event: gatePlan.event,
+         });
+       }
+-      console.log(`Push approved by "${by}" for commit ${head.commit} (${approvedAt}).`);
++      console.log(merged?.ok === true ? `Push approved by "${by}" under the merged acceptance of candidate ${merged.forCommit}, for its delivery tip ${merged.deliveryTip} (${approvedAt}).` : `Push approved by "${by}" for commit ${head.commit} (${approvedAt}).`);
+       return 0;
+     }
+ 
+diff --git a/plugins/pipeline-core/scripts/pipeline-state.test.mjs b/plugins/pipeline-core/scripts/pipeline-state.test.mjs
+index af763fab4c0e3fcfe126ccf1d476a7e5e5d05ea5..502639defc5f281475f341db036b82753ea8aecc 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state.test.mjs
+@@ -169,6 +169,55 @@ function approvePushAttempt(root, deps, pushTarget = { remote: "origin", destina
+   assert.deepEqual(state.pushApproval.lastApproved.threatModel, expectedThreatModel);
+ }
+ 
++// C70 Z (T1 S3; ADR-0056 addendum 2026-11-28, AC-264 closest, Spec unchanged): `approve-push --merged-feature <id>` consumes the ONE merged acceptance-and-push proof the close committed to the feature's evidence and records
++// forCommit = the accepted candidate A, deliveryTip = HEAD (H), the signed acceptance and the follow-up rule: the record the push readers (authorizeRecordedPush) rebuild.
++{
++  const { createMergedAcceptanceRequest } = await import("../lib/close-acceptance-record.mjs");
++  const { authorizeRecordedPush } = await import("../lib/critical-action-authorization.mjs");
++  const root = mktempProjectDir();
++  const gitAt = (...args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
++  gitAt("config", "user.email", "po@example.invalid"); gitAt("config", "user.name", "PO");
++  const keys = generateKeyPairSync("ed25519");
++  const publicKey = keys.publicKey.export({ format: "pem", type: "spki" }).toString();
++  const authority = { keyReference: "test-key", publicKeySha256: createHash("sha256").update(publicKey).digest("hex") };
++  mkdirSync(join(root, "project"), { recursive: true }); mkdirSync(join(root, "specs/nova-merged/evidence"), { recursive: true });
++  writeFileSync(join(root, "project", "critical-human-proof.json"), JSON.stringify({ schema: "pipeline.critical-human-proof-policy.v3", requiredKinds: ["push"], waivedKinds: [], trustAnchors: [authority] }));
++  writeFileSync(join(root, "specs/nova-merged/prd.md"), "# PRD\n"); writeFileSync(join(root, "specs/nova-merged/spec.md"), "# Spec\n");
++  const setup = { dir: root, now: () => now };
++  assert.equal(run(["materialize-push-threat-model"], setup), 0);
++  gitAt("add", "-A"); gitAt("commit", "-q", "-m", "accepted candidate");
++  const A = gitAt("rev-parse", "HEAD").stdout.trim(); const treeA = gitAt("rev-parse", "HEAD^{tree}").stdout.trim();
++  const sha = (path) => createHash("sha256").update(readFileSync(join(root, path))).digest("hex");
++  const threatModel = { path: "project/push-threat-model.md", sha256: sha("project/push-threat-model.md") };
++  const request = createMergedAcceptanceRequest({ featureId: "nova-merged", candidate: { commit: A, tree: treeA }, planSha256: sha("specs/nova-merged/prd.md"), specSha256: sha("specs/nova-merged/spec.md"), remote: "origin", destination: "refs/heads/main", threatModel, expiresAt: "2026-08-08T20:00:00.000Z", language: "en",
++    acceptance: { openChecks: ["a manual check of the sign-in screen", "any manual or real-device check of the product, which this close does not run"], startedNote: null, verified: "the close ran the candidate Verify before asking and it passed",
++      criteria: { specSha256: sha("specs/nova-merged/spec.md"), ids: ["AC-1"], rows: [{ id: "AC-1", text: "WHEN a user signs in, the system SHALL show the dashboard." }] }, start: { path: "README.md", sha256: "8".repeat(64) } } });
++  const proof = { schema: "pipeline.po-approval-proof.v1", intentSha256: request.approvalIntent.sha256, keyReference: "test-key", publicKey, signatureBase64: sign(null, Buffer.from(request.approvalIntent.sha256), keys.privateKey).toString("base64") };
++  writeFileSync(join(root, "specs/nova-merged/evidence/acceptance-signature-request.json"), JSON.stringify(request)); writeFileSync(join(root, "specs/nova-merged/evidence/acceptance-signature-proof.json"), JSON.stringify(proof));
++  gitAt("add", "-A"); gitAt("commit", "-q", "-m", "chore(close): close feature nova-merged");
++  const H = gitAt("rev-parse", "HEAD").stdout.trim(); const treeH = gitAt("rev-parse", "HEAD^{tree}").stdout.trim();
++  writeFileSync(join(root, "project", "pipeline-state.json"), JSON.stringify({ schema: "pipeline.state.v0", closedFeatures: [{ id: "nova-merged", planPath: "specs/nova-merged/prd.md", forCommit: A, closedAt: "2026-08-08T17:00:00.000Z" }] }, null, 2));
++  const deps = { dir: root, now: () => now, gitHead: () => ({ ok: true, commit: H }), gitCandidate: () => ({ ok: true, commit: H, tree: treeH }) };
++  const merged = ["approve-push", "--by", "PO", "--remote", "origin", "--destination", "refs/heads/main", "--merged-feature", "nova-merged"];
++
++  const elsewhere = capturedStderr(() => run(["approve-push", "--by", "PO", "--remote", "origin", "--destination", "refs/heads/other", "--merged-feature", "nova-merged"], deps));
++  assert.equal(elsewhere.result, 2); assert.ok(elsewhere.lines.some((line) => line.includes("MERGED-PUSH-BINDING-MISMATCH")), elsewhere.lines.join(" "));
++  const unknown = capturedStderr(() => run(["approve-push", "--by", "PO", "--remote", "origin", "--destination", "refs/heads/main", "--merged-feature", "other-feature"], deps));
++  assert.equal(unknown.result, 2); assert.ok(unknown.lines.some((line) => line.includes("MERGED-PUSH-REQUEST-UNREADABLE")), unknown.lines.join(" "));
++  assert.equal(await approvalReadThroughStore(root).then((state) => state.pushApproval?.lastApproved ?? null), null, "a refused merged approval records nothing");
++
++  assert.equal(run(merged, deps), 0, "the merged proof is consumed once and approves the push");
++  const stored = (await approvalReadThroughStore(root)).pushApproval.lastApproved;
++  assert.deepEqual({ forCommit: stored.forCommit, deliveryTip: stored.deliveryTip, remote: stored.remote, destination: stored.destination, followUp: stored.followUp, threatModel: stored.threatModel }, { forCommit: A, deliveryTip: H, remote: "origin", destination: "refs/heads/main", followUp: { rule: "close-own-paths.v1", featureId: "nova-merged", maxCommits: 3 }, threatModel });
++  assert.equal(stored.acceptance.featureId, "nova-merged"); assert.equal(stored.criticalProof.intentSha256, request.approvalIntent.sha256);
++  const read = authorizeRecordedPush({ projectDir: root, state: { ...(await approvalReadThroughStore(root)) }, candidate: { commit: H, tree: treeH }, remote: "origin", destination: "refs/heads/main", now: "2026-08-08T18:45:00.000Z", remoteTip: null });
++  assert.notEqual(read.code, "PUSH-PROOF-SUBJECT-MISMATCH", JSON.stringify(read)); assert.notEqual(read.code, "PUSH-PROOF-INTENT-MISMATCH", JSON.stringify(read)); assert.notEqual(read.code, "PUSH-PROOF-NOT-CONSUMED", JSON.stringify(read));
++  assert.equal(read.authorized === true || read.followUp?.code === "ACCEPTED-FOLLOWUP-FINAL-VERIFICATION", true, `the push reader accepts what approve-push wrote: ${JSON.stringify(read)}`);
++  assert.equal(run(merged, deps), 0, "the same proof for the identical request is already recorded, nothing changes");
++  const expired = capturedStderr(() => run(merged, { ...deps, now: () => "2026-08-08T21:00:00.000Z" }));
++  assert.equal(expired.result, 2); assert.ok(expired.lines.some((line) => line.includes("MERGED-PUSH-EXPIRED")), `past the signed expiry the merged proof approves nothing: ${expired.lines.join(" ")}`);
++}
++
+ // PUSHORDER-1. `gates.push_approval: chat` (ADR-0056) is the route for a human
+ // without key management, and until 2026-08-09 no consumer project could take it:
+ // `verifyCriticalHumanProof` consulted the policy file's `requiredKinds` BEFORE the
+diff --git a/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs b/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs
+index 44bdc4b53583cc80d6c60eb50459b689f5e4977d..1b1af0a2f86ceef56b8ca285b9a3e11b83a63cb4 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs
+@@ -407,7 +407,9 @@ export function compactSigningDisclosure({ intentSha256, record, materialArtifac
+   const source = record?.resolved === true && Array.isArray(record.lines)
+     ? record.lines.filter(line => typeof line === "string" && !/[\r\n]/u.test(line))
+     : ["purpose unavailable: no recorded request resolves for this digest; this signs exactly this digest and may be a guard-lift/guard-override authorization."];
+-  const facts = source.slice(0, 15).map(signingDisplayLine);
++  // C70 Z: the merged acceptance card shows its whole test list (the record names its own bound, at most 60 lines); every other record keeps 15.
++  const limit = Number.isInteger(record?.displayLimit) && record.displayLimit > 15 && record.displayLimit <= 60 ? record.displayLimit : 15;
++  const facts = source.slice(0, limit).map(signingDisplayLine);
+   if (materialArtifact !== null && (typeof materialArtifact.path !== "string" || materialArtifact.path.length === 0 || materialArtifact.path.length > SIGNING_PATH_MAX_CHARS || /\p{C}/u.test(materialArtifact.path) || !SHA.test(materialArtifact.sha256 ?? ""))) fail("PO-SIGN-DISCLOSURE-MATERIAL");
+   const materialLines = [];
+   if (materialArtifact !== null) {
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.mjs b/plugins/pipeline-core/scripts/po-human-approval.mjs
+index 31241aede57171dffa3f35476d77e2fc203ba898..5c4226aa48c09b1a1d1bc68b741b58b9f3d252b6 100755
+--- a/plugins/pipeline-core/scripts/po-human-approval.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.mjs
+@@ -30,7 +30,7 @@ import { DESIGN_WORKFLOW_APPROVAL_REQUEST_SCHEMA } from "../lib/design-workflow-
+ import { MODEL_FAMILY_APPROVAL_REQUEST_SCHEMA, describeModelFamilyApprovalRequest } from "./model-family-approval-request.mjs";
+ import { canonical as canonicalProofJson } from "../lib/po-approval-proof.mjs";
+ import { SBOM_OVERRIDE_REQUEST_SCHEMA, describeSbomOverrideRequest } from "../lib/sbom-override-authority.mjs";
+-import { FEATURE_ACCEPTANCE_REQUEST_SCHEMA, describeFeatureAcceptanceRequest } from "../lib/close-acceptance-record.mjs";
++import { FEATURE_ACCEPTANCE_REQUEST_SCHEMA, MERGED_ACCEPTANCE_REQUEST_SCHEMA, describeFeatureAcceptanceRequest, describeMergedAcceptanceRequest } from "../lib/close-acceptance-record.mjs";
+ import { CRITIC_PO_EXCEPTION_REQUEST_SCHEMA, describeCriticPoExceptionRequest } from "../lib/critic-po-exception.mjs";
+ import { own, text } from "../lib/po-human-approval-read.mjs";
+ import { fail, publicKeyPolicy, externalDirectory, assertUnlinkedRegularFileOrAbsent, artifactPath, RUNNER_SWITCH_REBIND_REQUEST_SCHEMA, describeRunnerSwitchRebindRequest } from "../lib/po-human-approval-core.mjs";
+@@ -671,6 +671,9 @@ function executeHumanApprovalCore(args, dependencies = {}) {
+       case FEATURE_ACCEPTANCE_REQUEST_SCHEMA:
+         record = describeFeatureAcceptanceRequest(scratchRequestRecord, intentSha256);
+         invalidRequest = "the feature-acceptance request does not bind its exact feature, candidate, Critic course, open checks and intent digest: the request file was changed after it was written; delete it and rerun the identical finish-feature.mjs command, which writes a fresh request. Nothing was signed"; break;
++      case MERGED_ACCEPTANCE_REQUEST_SCHEMA: // C70 Z: the merged acceptance-and-push request, shown whole with the purpose line first
++        record = describeMergedAcceptanceRequest(scratchRequestRecord, intentSha256);
++        invalidRequest = "the merged acceptance-and-push request does not bind its exact feature, candidate, remote, destination, open checks, criteria and intent digest: the request file was changed after it was written; delete it and rerun the identical finish-feature.mjs command, which writes a fresh request. Nothing was signed"; break;
+       case CRITIC_PO_EXCEPTION_REQUEST_SCHEMA:
+         record = describeCriticPoExceptionRequest(scratchRequestRecord, intentSha256);
+         invalidRequest = "the Critic PO exception request does not bind its exact feature, packet, range, scope, reason, open findings and intent digest: the request file was changed after it was written; delete it and rerun session-critic-finalizer.mjs po-exception-request with the same spec, which writes a fresh request. Nothing was signed"; break;
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.test.mjs b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+index 9d368790be3249538ef7cdc7d27b8855170a19a4..ca54a2fc322ae5479c1e0ae8ab1a4355aaba2329 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval.test.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+@@ -301,7 +301,7 @@ test("AC-19 sign-intent presents the exact inherited registry before signing", {
+ import { PORTABLE_AGY_AUTHORSHIP_SUBJECT_SCHEMA, portableAgyAuthorshipExportPath,
+   portableAgyAuthorshipIntent, portableAgyAuthorshipRequest } from "../lib/portable-agy-authorship-export.mjs";
+ import { PORTABLE_CRITIC_EXPORT_SUBJECT_SCHEMA, portableCriticExportRequest } from "../lib/portable-critic-export.mjs";
+-import { CRITICAL_ACTION_KINDS, criticalActionSubjectSha256, createCriticalActionApprovalRequest, verifyCriticalActionApprovalRequest } from "../lib/critical-action-approval-request.mjs";
++import { CRITICAL_ACTION_KINDS, criticalActionSha256, criticalActionSubjectSha256, createCriticalActionApprovalRequest, verifyCriticalActionApprovalRequest } from "../lib/critical-action-approval-request.mjs";
+ import {
+   HGO_SIGNATURE_REASON,
+   planHumanGuardOverride,
+@@ -1699,6 +1699,146 @@ test("a feature-acceptance request is built only from a feature, a candidate, op
+   assert.ok(faRecord.describeFeatureAcceptanceRequest(faRecord.createFeatureAcceptanceRequest(faInput({ startedNote: null })), faRecord.createFeatureAcceptanceRequest(faInput({ startedNote: null })).intentSha256).lines.some((line) => /no note was given/u.test(line)));
+ });
+ 
++// C70 Z (T1 S3; ADR-0056 addendum 2026-11-28, AC-264 is the closest existing accepted criterion, Spec unchanged): the merged acceptance-and-push request. ONE critical-action push intent signed at the acceptance stop over
++// the accepted candidate A: it holds every item the signer is shown, and the card is produced from the request alone. The purpose is a product acceptance first.
++const MG_PURPOSE_EN = "Signing means: I tested this result and accept it, and it may be pushed.";
++const MG_PURPOSE_DE = "Mit der Signatur erkläre ich: Ich habe dieses Ergebnis getestet und nehme es ab, und es darf gepusht werden.";
++const mgInput = (extra = {}) => ({
++  featureId: "greenfield-42", candidate: { commit: FA_COMMIT, tree: FA_TREE }, planSha256: "5".repeat(64), specSha256: "6".repeat(64), remote: "origin", destination: "refs/heads/main",
++  threatModel: { path: "project/push-threat-model.md", sha256: "7".repeat(64) }, expiresAt: "2026-11-29T20:00:00.000Z", language: "en",
++  acceptance: { openChecks: ["a manual check of the sign-in screen", faRecord.STANDING_OPEN_CHECK], startedNote: "started with npm start, the sign-in screen showed", verified: "the close ran the candidate Verify before asking and it passed",
++    criteria: { specSha256: "6".repeat(64), ids: ["AC-1", "AC-2"], rows: [{ id: "AC-1", text: "WHEN a user signs in, the system SHALL show the dashboard." }, { id: "AC-2", text: "WHEN a user signs out, the system SHALL return to the sign-in screen." }] },
++    start: { path: "README.md", sha256: "8".repeat(64) } }, ...extra });
++function mgSignedFixture(input = mgInput()) {
++  const dirs = fixtureDirs();
++  const { authority } = keyFixture(dirs.directory);
++  anchorFixtureKey(dirs.repoRoot, dirs.directory);
++  const request = faRecord.createMergedAcceptanceRequest(input);
++  mkdirSync(join(dirs.repoRoot, "scratch"), { recursive: true });
++  const name = `acceptance-push-request-${request.intentSha256.slice(0, 16)}.json`;
++  writeFileSync(join(dirs.repoRoot, "scratch", name), `${JSON.stringify(request, null, 2)}\n`);
++  const prompts = [];
++  const result = runHumanApproval(["sign-intent", "--repo-root", dirs.repoRoot, "--directory", dirs.directory, "--request", `scratch/${name}`], disclosureChannel({ readConfirmation: (prompt) => { prompts.push(prompt); return "approve"; } }));
++  const proofFile = join(dirs.repoRoot, "scratch", name.replace("request", "proof"));
++  return { dirs, authority, request, name, prompts, result, proofFile, proof: existsSync(proofFile) ? JSON.parse(readFileSync(proofFile, "utf8")) : null };
++}
++
++test("C70-Z-MG1: the merged request is ONE critical-action push intent over the accepted candidate and its signed subject v2 holds every displayed item", () => {
++  const built = faRecord.createMergedAcceptanceRequest(mgInput());
++  assert.notEqual(built, null);
++  assert.equal(built.schema, faRecord.MERGED_ACCEPTANCE_REQUEST_SCHEMA);
++  assert.equal(built.schema, "pipeline.feature-acceptance-push-request.v1");
++  assert.equal(built.intentSha256, built.approvalIntent.sha256);
++  assert.equal(built.approvalIntent.value.kind, "critical-action", "the shared critical-action intent, so the push readers rebuild it");
++  assert.deepEqual(Object.keys(built.subject).sort(), ["acceptance", "destination", "followUp", "remote", "sourceCommit", "threatModel"]);
++  assert.equal(built.subject.sourceCommit, FA_COMMIT);
++  assert.deepEqual(built.subject.followUp, { rule: "close-own-paths.v1", featureId: "greenfield-42", maxCommits: 3 });
++  assert.deepEqual(built.subject.acceptance.openChecks, mgInput().acceptance.openChecks);
++  assert.equal(built.subject.acceptance.featureId, "greenfield-42");
++  assert.equal(built.subject.acceptance.startedNote, "started with npm start, the sign-in screen showed");
++  assert.deepEqual(built.subject.acceptance.start, { path: "README.md", sha256: "8".repeat(64) });
++  assert.deepEqual(built.subject.acceptance.criteria.ids, ["AC-1", "AC-2"]);
++  assert.deepEqual(built.action, { kind: "push", subjectSha256: criticalActionSubjectSha256({ kind: "push", candidate: { commit: FA_COMMIT, tree: FA_TREE }, subject: built.subject }), expiresAt: "2026-11-29T20:00:00.000Z" });
++  assert.equal(built.approvalIntent.value.subjectSha256, criticalActionSha256(built.action));
++  assert.equal(built.approvalIntent.value.planSha256, "5".repeat(64)); assert.equal(built.approvalIntent.value.specSha256, "6".repeat(64));
++  const other = faRecord.createMergedAcceptanceRequest(mgInput({ destination: "refs/heads/other" }));
++  assert.notEqual(other.intentSha256, built.intentSha256, "the destination is signed");
++  assert.notEqual(faRecord.createMergedAcceptanceRequest(mgInput({ expiresAt: "2026-11-29T21:00:00.000Z" })).intentSha256, built.intentSha256, "the expiry is signed");
++  assert.notEqual(faRecord.createMergedAcceptanceRequest(mgInput({ acceptance: { ...mgInput().acceptance, startedNote: null } })).intentSha256, built.intentSha256, "the started note is signed");
++  assert.notEqual(faRecord.createMergedAcceptanceRequest(mgInput({ acceptance: { ...mgInput().acceptance, openChecks: [faRecord.STANDING_OPEN_CHECK] } })).intentSha256, built.intentSha256, "the open checks are signed");
++});
++
++test("C70-Z-MG2: the merged request is built only from a complete closed input; nothing else yields a request", () => {
++  const refused = {
++    "no threat model": { threatModel: null }, "bad remote": { remote: "-evil" }, "bad destination": { destination: "main" }, "expiry not an ISO instant": { expiresAt: "tomorrow" }, "no language": { language: "fr" },
++    "bad feature": { featureId: "Not A Feature" }, "equal commit and tree": { candidate: { commit: FA_COMMIT, tree: FA_COMMIT } }, "bad plan digest": { planSha256: "abc" },
++    "no open checks": { acceptance: { ...mgInput().acceptance, openChecks: [] } }, "ten open checks": { acceptance: { ...mgInput().acceptance, openChecks: Array.from({ length: 10 }, (_, index) => `check ${index}`) } },
++    "no criteria": { acceptance: { ...mgInput().acceptance, criteria: null } }, "thirty-one rows": { acceptance: { ...mgInput().acceptance, criteria: { specSha256: "6".repeat(64), ids: Array.from({ length: 31 }, (_, index) => `AC-${index + 1}`), rows: Array.from({ length: 31 }, (_, index) => ({ id: `AC-${index + 1}`, text: "row" })) } } },
++    "no start": { acceptance: { ...mgInput().acceptance, start: null } }, "a path in the note": { acceptance: { ...mgInput().acceptance, startedNote: "started from /home/someone/run.sh" } },
++    "a multi-line verify statement": { acceptance: { ...mgInput().acceptance, verified: "line one\nline two" } },
++  };
++  for (const [what, extra] of Object.entries(refused)) assert.equal(faRecord.createMergedAcceptanceRequest(mgInput(extra)), null, what);
++  assert.equal(faRecord.createMergedAcceptanceRequest(), null);
++  assert.notEqual(faRecord.createMergedAcceptanceRequest(mgInput({ language: "de" })), null);
++  assert.notEqual(faRecord.createMergedAcceptanceRequest(mgInput({ acceptance: { ...mgInput().acceptance, startedNote: null } })), null, "an absent note is null");
++});
++
++test("C70-Z-MG3: the merged card is produced from the request alone: the purpose line first, then what to test, the open checks, the acceptance criteria, the target, the expiry and the follow-up rule", () => {
++  for (const [language, purpose] of [["en", MG_PURPOSE_EN], ["de", MG_PURPOSE_DE]]) {
++    const built = faRecord.createMergedAcceptanceRequest(mgInput({ language }));
++    const described = faRecord.describeMergedAcceptanceRequest(built, built.intentSha256);
++    assert.equal(described.resolved, true);
++    assert.ok(described.lines[0].includes(purpose), `${language}: the purpose is the first line: ${described.lines[0]}`);
++    const text = described.lines.join("\n");
++    for (const shown of ["greenfield-42", FA_COMMIT, FA_TREE, "README.md", "8".repeat(64), "started with npm start, the sign-in screen showed", "a manual check of the sign-in screen", faRecord.STANDING_OPEN_CHECK, "AC-1", "AC-2", "the system SHALL show the dashboard", "origin", "refs/heads/main", "2026-11-29T20:00:00.000Z", "close-own-paths.v1", "project/push-threat-model.md", "the close ran the candidate Verify before asking and it passed"]) {
++      assert.ok(text.includes(shown), `${language}: the signer is shown: ${shown}`);
++    }
++    assert.match(text, /agent's (?:own )?(?:statement|note)|Aussage des Agenten|Notiz des Agenten/u, `${language}: the note is labelled as the agent's statement`);
++    assert.doesNotMatch(text, /approves no push/u, "the merged kind never says it approves no push");
++    assert.ok(described.displayLimit >= described.lines.length, "the signing disclosure shows the whole card");
++  }
++  const built = faRecord.createMergedAcceptanceRequest(mgInput());
++  assert.equal(faRecord.describeMergedAcceptanceRequest(built, "f".repeat(64)), null, "another digest than the one signed");
++  for (const tampered of [{ ...built, subject: { ...built.subject, remote: "elsewhere" } }, { ...built, language: "de" }, { ...built, surplus: 1 }, { ...built, action: { ...built.action, expiresAt: "2030-01-01T00:00:00.000Z" } }]) {
++    assert.equal(faRecord.describeMergedAcceptanceRequest(tampered, built.intentSha256), null, "a request changed after it was written resolves to nothing");
++  }
++});
++
++test("C70-Z-MG4: sign-intent shows the merged card whole (purpose first), mirrors a verifiable proof, and the acceptance is verified without the push expiry", { skip: REQUIRES_OPENSSL }, () => {
++  const fixture = mgSignedFixture();
++  try {
++    assert.equal(fixture.result.ok, true); assert.equal(fixture.prompts.length, 1);
++    const prompt = fixture.prompts[0];
++    for (const shown of [MG_PURPOSE_EN, "README.md", "AC-1", "AC-2", "a manual check of the sign-in screen", faRecord.STANDING_OPEN_CHECK, "refs/heads/main", "close-own-paths.v1"]) assert.ok(prompt.includes(shown), `the signer is shown: ${shown}`);
++    assert.ok(prompt.indexOf(MG_PURPOSE_EN) < prompt.indexOf("AC-1"), "the purpose comes before the criteria");
++    assert.notEqual(fixture.proof, null, "the proof is mirrored next to the request");
++    const checked = faRecord.verifyMergedAcceptanceProof({ request: fixture.request, proof: fixture.proof, trustAnchors: [fixture.authority] });
++    assert.equal(checked.verified, true);
++    assert.deepEqual({ kind: checked.authority.kind, candidateCommit: checked.authority.candidateCommit, intentSha256: checked.authority.intentSha256 }, { kind: "po-signature", candidateCommit: FA_COMMIT, intentSha256: fixture.request.intentSha256 });
++    assert.deepEqual(Object.keys(checked.criticalProof).sort(), ["action", "intentSha256", "proof", "proofSha256"], "the shape the push readers record and rebuild");
++    assert.equal(checked.criticalProof.action.expiresAt, "2026-11-29T20:00:00.000Z", "the acceptance is verified long after the 12-hour push window");
++    assert.deepEqual(faRecord.verifyMergedAcceptanceProof({ request: fixture.request, proof: fixture.proof, trustAnchors: [] }), { verified: false, code: "ACCEPTANCE-NO-TRUST-ANCHOR" });
++    assert.deepEqual(faRecord.verifyMergedAcceptanceProof({ request: fixture.request, proof: fixture.proof, trustAnchors: [{ keyReference: "another-key", publicKeySha256: fixture.authority.publicKeySha256 }] }), { verified: false, code: "ACCEPTANCE-PROOF-KEY-UNTRUSTED" });
++    assert.deepEqual(faRecord.verifyMergedAcceptanceProof({ request: { ...fixture.request, language: "de" }, proof: fixture.proof, trustAnchors: [fixture.authority] }), { verified: false, code: "ACCEPTANCE-PROOF-INVALID" }, "a request that no longer re-derives is never verified");
++    assert.deepEqual(faRecord.verifyMergedAcceptanceProof({ request: fixture.request, proof: { ...fixture.proof, signatureBase64: Buffer.from("not the signature").toString("base64") }, trustAnchors: [fixture.authority] }), { verified: false, code: "ACCEPTANCE-PROOF-INVALID" });
++  } finally {
++    cleanup(fixture.dirs);
++  }
++});
++
++test("C70-Z-MG5: a request whose bound parts no longer match its intent digest is refused by sign-intent before any passphrase prompt", () => {
++  const dirs = fixtureDirs();
++  try {
++    keyFixture(dirs.directory);
++    const request = faRecord.createMergedAcceptanceRequest(mgInput());
++    mkdirSync(join(dirs.repoRoot, "scratch"), { recursive: true });
++    for (const record of [{ ...request, subject: { ...request.subject, destination: "refs/heads/other" } }, { ...request, surplus: true }]) {
++      const name = `acceptance-push-request-${request.intentSha256.slice(0, 16)}.json`;
++      writeFileSync(join(dirs.repoRoot, "scratch", name), `${JSON.stringify(record, null, 2)}\n`);
++      let asked = 0;
++      assert.throws(() => runHumanApproval(["sign-intent", "--repo-root", dirs.repoRoot, "--directory", dirs.directory, "--request", `scratch/${name}`], { readConfirmation: () => { asked += 1; return "approve"; } }), /merged acceptance-and-push request does not bind/);
++      assert.equal(asked, 0, "refused before the signer is asked anything");
++      assert.equal(existsSync(join(dirs.repoRoot, "scratch", name.replace("request", "proof"))), false);
++    }
++  } finally {
++    cleanup(dirs);
++  }
++});
++
++test("C70-Z-MG6: the purpose kind feature-acceptance-push says I tested this result and accept it and it may be pushed, in both languages; the plain feature-acceptance purpose is unchanged", async () => {
++  const card = await import("../lib/critical-action-approval-card.mjs");
++  const en = card.signatureHandoverPurpose({ kind: "feature-acceptance-push", language: "en" }); const de = card.signatureHandoverPurpose({ kind: "feature-acceptance-push", language: "de" });
++  assert.equal(en.approves, MG_PURPOSE_EN); assert.equal(de.approves, MG_PURPOSE_DE);
++  assert.ok(en.text.startsWith(MG_PURPOSE_EN), "acceptance first, in the first words");
++  for (const purpose of [en, de]) {
++    for (const field of ["binds", "afterSigning", "withoutSigning"]) assert.ok(purpose[field].length >= 20, field);
++    assert.equal(purpose.lines.every((line) => line.length > 0 && line.length <= 72), true, "lines fit 72 columns");
++    assert.doesNotMatch(purpose.text, /approves no push|genehmigt keinen Push/iu);
++  }
++  assert.match(en.afterSigning, /accept/u); assert.match(en.withoutSigning, /stays open|no push/u);
++  assert.equal(card.signatureHandoverPurpose({ kind: "feature-acceptance", language: "en" }).approves, "Approves final product acceptance of the verified feature candidate so feature close can complete.", "the plain acceptance purpose is unchanged");
++});
++
+ // The record: a chat record is byte-identical to what the close writes today; a signed record keeps Candidate, Answer and the Open checks list in the old shape, so an older plugin
+ // still reads it as an acceptance of that candidate (it ignores every other line), and only a well-formed Basis line makes a record signed.
+ const FA_RECORD_CHECKS = ["a manual check of the sign-in screen", faRecord.STANDING_OPEN_CHECK];

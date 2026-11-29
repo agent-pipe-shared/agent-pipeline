@@ -1,0 +1,13 @@
+diff --git a/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json b/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
+index 2b57b05918d35a47805967ebcd4c6a426214ee0b..cb1f88129abe875dd4e6922ec4d1901d4680aec3 100644
+--- a/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
++++ b/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
+@@ -32,7 +32,7 @@
+     },
+     {
+       "path": "plugins/pipeline-core/skills/critic-review/SKILL.md",
+-      "rawSha256": "533d6b1bf17b4b01d8bc42cf76219f5aacdef52a5e339d798225080b81b8faa0"
++      "rawSha256": "a0d8ecf63d232f00b2ee76b46c1b6c8370fdff9ad9171832d1ec577263027e6b"
+     },
+     {
+       "path": "roles/critic.md",

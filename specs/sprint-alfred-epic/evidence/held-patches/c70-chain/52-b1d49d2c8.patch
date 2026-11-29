@@ -1,0 +1,27 @@
+diff --git a/harness/config/sync-spawn-stdin-baseline.json b/harness/config/sync-spawn-stdin-baseline.json
+index 7ee77046229948e5d7f4545e549fc74011cdb530..647c7412710fbefb0b684469f6befeb0fdb3a320 100644
+--- a/harness/config/sync-spawn-stdin-baseline.json
++++ b/harness/config/sync-spawn-stdin-baseline.json
+@@ -74,7 +74,6 @@
+     "plugins/pipeline-core/lib/critic-required-guardrails.mjs": 2,
+     "plugins/pipeline-core/lib/critic-skip-coverage-range.mjs": 2,
+     "plugins/pipeline-core/lib/critic-split.mjs": 4,
+-    "plugins/pipeline-core/lib/critical-action-authorization.mjs": 5,
+     "plugins/pipeline-core/lib/darwin-native-process-observer.mjs": 1,
+     "plugins/pipeline-core/lib/design-advisory-final-approval.mjs": 1,
+     "plugins/pipeline-core/lib/design-review-briefing.mjs": 2,
+diff --git a/plugins/pipeline-core/lib/critical-action-authorization.mjs b/plugins/pipeline-core/lib/critical-action-authorization.mjs
+index 2648823a879a1d51779dec378fd95feda9f26645..3771f93cf23f3ce513722392b0c26197d1331446 100644
+--- a/plugins/pipeline-core/lib/critical-action-authorization.mjs
++++ b/plugins/pipeline-core/lib/critical-action-authorization.mjs
+@@ -53,7 +53,9 @@
+  * attribution rather than a proof. Publication keeps its own external-verification route
+  * through the fixed executor and is untouched here.
+  */
+-import { spawnSync } from "node:child_process";
++// C70: every synchronous git read here goes through the helper, which never gives the child a stdin pipe
++// (the Codex sandbox's network-off profile turns a finished child with a stdin pipe into EPERM).
++import { spawnSyncClosed as spawnSync } from "./sync-process.mjs";
+ import { createHash, randomBytes, verify as cryptoVerify } from "node:crypto";
+ import { fileURLToPath } from "node:url";
+ import { closeSync, existsSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";

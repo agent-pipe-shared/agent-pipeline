@@ -1,0 +1,119 @@
+diff --git a/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs b/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
+index f6c11f6a2178de0b6705fb5565a583e7ba0d85ee..c99453bfa9c96c424c7c720fd52d1e5ec70fccb2 100644
+--- a/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
++++ b/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
+@@ -20,6 +20,7 @@ import {
+   planDecline,
+   planRemoval,
+ } from "./commit-msg-hook-install.mjs";
++import { applyInstall as applyPreCommitInstall } from "./pre-commit-hook-install.mjs";
+ const completionCases = [];
+ function test(name, optionsOrRun, possibleRun) {
+   const options = typeof optionsOrRun === "function" ? {} : optionsOrRun ?? {};
+@@ -27,6 +28,7 @@ function test(name, optionsOrRun, possibleRun) {
+   if (typeof name !== "string" || typeof run !== "function") throw new TypeError("invalid callback registration");
+   const entry = { id: "CMI" + String(completionCases.length + 1).padStart(3, "0"), name, run };
+   if (options.skip === true) entry.mode = "skip";
++  if (options.todo === true) entry.mode = "todo";
+   completionCases.push(entry);
+ }
+ 
+@@ -465,6 +467,89 @@ test("stage-0 commit: the audit-bundles exemption is commit-time only and exact"
+   for (const rel of ["src/audit-bundles/x.json", "audit-bundles.js", "my-audit-bundles/x.json"]) assert.equal(isStage0CommitExemptPath(rel), false, rel);
+ });
+ 
++// C70-C (AC-264): every commit form the close and the architecture materialization write, against really installed hooks (pre-commit and commit-msg).
++// Each form: the file set of that writer, synthetic content of realistic size, the exact message shape that writer produces (code paths in the held-patch notes).
++function closeFormFixture(name) {
++  const fixture = stage0Fixture(name, { activeFeature: false });
++  const preCommit = applyPreCommitInstall({ rootDir: fixture.dir, pluginLibDir: PLUGIN_LIB_DIR });
++  assert.equal(preCommit.status, "installed", JSON.stringify(preCommit));
++  const write = (rel, lines, tag = "x") => {
++    mkdirSync(join(fixture.dir, rel, ".."), { recursive: true });
++    writeFileSync(join(fixture.dir, rel), `${Array.from({ length: lines }, (_, i) => `{"${tag}":${i}}`).join("\n")}\n`);
++    return rel;
++  };
++  // writerCommitSteps (lib/writer-commit-capability.mjs:48): `git add -- <paths>`, then `git commit -F scratch/commit-msg/writer-output.txt -- <paths>`.
++  const commitByWriterFile = (paths, subject) => {
++    assert.equal(fixture.git("add", "--", ...paths).status, 0);
++    const messageFile = join(fixture.dir, "scratch", "commit-msg", "writer-output.txt");
++    mkdirSync(dirname(messageFile), { recursive: true });
++    writeFileSync(messageFile, `${subject}\n\nAI-Assisted: true\nDispatch: stage-0 (elephant)\n`);
++    return spawnSync("git", ["commit", "-F", messageFile, "--", ...paths], { cwd: fixture.dir, encoding: "utf8", timeout: 20_000 });
++  };
++  return { ...fixture, write, commitByWriterFile };
++}
++const BUNDLE = "audit-bundles/feature-abc/0123abcd4567";
++const bundleFiles = (write) => Array.from({ length: 42 }, (_, i) => write(`${BUNDLE}/file-${i}.json`, 60, "bundle"));
++const REFUSED_PRODUCT = (write) => write("src/app.js", 100, "product");
++
++test("C70-C close commit (finish-feature.mjs:764): specs, the 42-file audit bundle, handover and open-minor backlog items commit under the writer message file", () => {
++  const { dir, write, commitByWriterFile } = closeFormFixture("c70c-close");
++  const paths = [...bundleFiles(write), write("specs/feature-abc/lifecycle.json", 20), write("specs/feature-abc/evidence/result.json", 30), write("docs/state.md", 40), write("backlog/items/2026-11-28-open-minor-x.md", 10)];
++  assert.ok(paths.length >= 40);
++  const admitted = commitByWriterFile(paths, "chore(close): close feature feature-abc");
++  assert.equal(admitted.status, 0, admitted.stderr);
++  assert.equal(spawnSync("git", ["log", "-1", "--format=%s"], { cwd: dir, encoding: "utf8" }).stdout.trim(), "chore(close): close feature feature-abc");
++});
++
++// DEFECT (reported, not fixed; test-only dispatch): finish-feature.mjs:766 adds `.gitleaksignore` to the close commit when the postimage stop wrote an ignore line (C29 C2).
++// `.gitleaksignore` is neither exempt (lib/stage0-commit-footprint.mjs: not in STAGE0_COMMIT_GOVERNANCE_ROOT_FILES / _PREFIXES, lines 68-70) nor a product-free path, so with no active feature (the state after a close) the commit-msg hook refuses
++// GIT-03-STAGE0-PRODUCT-PATH-NO-FEATURE ("touches the product path .gitleaksignore while no feature is active"). Fix: add ".gitleaksignore" to the exact-file set at stage0-commit-footprint.mjs:68 (and isStage0CommitExemptPath's reading of it).
++test("C70-C close commit with the .gitleaksignore line the close adds (finish-feature.mjs:766) commits with no active feature", { todo: true }, () => {
++  const { write, commitByWriterFile } = closeFormFixture("c70c-close-gitleaksignore");
++  const paths = [write("specs/feature-abc/lifecycle.json", 20), write(`${BUNDLE}/manifest.json`, 60), write(".gitleaksignore", 2)];
++  const admitted = commitByWriterFile(paths, "chore(close): close feature feature-abc");
++  assert.equal(admitted.status, 0, admitted.stderr);
++});
++
++test("C70-C close follow-up commit (finish-feature-close-messages.mjs:53): the proofs of the bundle commit with -m and two --trailer flags", () => {
++  const { dir, git, write } = closeFormFixture("c70c-followup");
++  const paths = [write(`${BUNDLE}/proofs/follow-up.json`, 30), write(`${BUNDLE}/proofs/001-verify.json`, 200), write(`${BUNDLE}/proofs/002-security.json`, 200)];
++  assert.equal(git("add", "--", ...paths).status, 0);
++  const made = spawnSync("git", ["commit", "-q", "-m", "chore(close): add the evidence follow-up of feature feature-abc", "--trailer", "AI-Assisted: true", "--trailer", "Dispatch: stage-0 (elephant)", "--", ...paths], { cwd: dir, encoding: "utf8", timeout: 20_000 });
++  assert.equal(made.status, 0, made.stderr);
++});
++
++test("C70-C push-proof addendum (audit-proof-followup.mjs:47-50): new proof files in an existing bundle commit under the writer message file", () => {
++  const { write, commitByWriterFile } = closeFormFixture("c70c-addendum");
++  const paths = [write(`${BUNDLE}/proofs/003-push.json`, 80), write(`${BUNDLE}/proofs/004-verify-final.json`, 300), write(`${BUNDLE}/proofs/follow-up-002.json`, 30)];
++  const admitted = commitByWriterFile(paths, "chore(pipeline): commit the audit-proof-followup output");
++  assert.equal(admitted.status, 0, admitted.stderr);
++});
++
++test("C70-C materialize-architecture commit (pipeline-state.mjs:677 withWriterCommitCapability): architecture/, accepted ADR records and the compiled decisions commit under the writer message file", () => {
++  const { write, commitByWriterFile } = closeFormFixture("c70c-materialize");
++  const paths = ["architecture/fitness-model.json", "architecture/baseline.json", "architecture/boundary-policy.json", "architecture/map/index.md", "architecture/map/inventory.json", "architecture/map/application.md"].map((rel) => write(rel, 150, "arch"));
++  paths.push(write("docs/adr/0001-record.md", 60), write("project/architecture-decisions.compiled.json", 120));
++  const admitted = commitByWriterFile(paths, "chore(pipeline): commit the materialize-architecture output");
++  assert.equal(admitted.status, 0, admitted.stderr);
++});
++
++// The one distinct trailer of all four forms is `Dispatch: stage-0 (elephant)`; one product file beside a form is still counted (100 lines > 60).
++test("C70-C negative: each form's file set plus one 100-line product file is refused with GIT-03-STAGE0-EXCEEDS-BOUND", () => {
++  for (const [name, subject, build] of [
++    ["close", "chore(close): close feature feature-abc", (write) => [...bundleFiles(write), write("specs/feature-abc/lifecycle.json", 20)]],
++    ["followup", "chore(close): add the evidence follow-up of feature feature-abc", (write) => [write(`${BUNDLE}/proofs/follow-up.json`, 30)]],
++    ["addendum", "chore(pipeline): commit the audit-proof-followup output", (write) => [write(`${BUNDLE}/proofs/003-push.json`, 80)]],
++    ["materialize", "chore(pipeline): commit the materialize-architecture output", (write) => [write("architecture/fitness-model.json", 150), write("docs/adr/0001-record.md", 60)]],
++  ]) {
++    const { git, write, commitByWriterFile } = closeFormFixture(`c70c-neg-${name}`);
++    const refused = commitByWriterFile([...build(write), REFUSED_PRODUCT(write)], subject);
++    assert.notEqual(refused.status, 0, name);
++    assert.match(refused.stderr, /GIT-03-STAGE0-EXCEEDS-BOUND/, name);
++    assert.equal(git("reset", "-q").status, 0);
++  }
++});
++
+ // C68 D12 (R1, AC-239, PO tile 2026-11-27): the fixed path set a fresh greenfield onboarding writes is exempt at commit time, read from one module.
+ // The set is spelled out here independently of the code under test (the criterion names the files, not the module).
+ const ONBOARDING_ONLY_SET = ["pipeline.user.yaml", "project/consumer-verify.mjs", "project/critical-human-proof.json", "README.md", "backlog/README.md", "VERSION", "third-party-licenses.json"];
+@@ -712,7 +797,7 @@ test("--install CLI: a typed refusal thrown by the install path is reported as i
+   }
+ });
+ 
+-if (completionCases.length !== 40) throw new Error("case completion count drift: expected 40, got " + completionCases.length);
++if (completionCases.length !== 46) throw new Error("case completion count drift: expected 46, got " + completionCases.length);
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

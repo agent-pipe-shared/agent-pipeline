@@ -1,0 +1,43 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index bb5c26703b3ff64916ba94494e82d68316c3e729..842f79434378e23cda478beff697581568189e5c 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -219,6 +219,7 @@
+       "benefit": "Registered Verify runs declared checks with progress and candidate-bound journal evidence. Consumer projects combine pipeline baseline checks with their real configured product command; missing product verification cannot pass. The macOS-acceptance suite remains a synthetic, non-native contract check and never substitutes for Apple Silicon evidence.",
+       "status": "shipped",
+       "surfaceIds": [
++        "verify-phase:harness/scripts/verify.mjs:accepted-candidate-follow-up-tests",
+         "verify-phase:harness/scripts/verify.mjs:administrative-commit-policy-tests",
+         "verify-phase:harness/scripts/verify.mjs:advisor-capability-preflight-tests",
+         "verify-phase:harness/scripts/verify.mjs:advisor-consult-v3-tests",
+@@ -1226,6 +1227,7 @@
+         "verify-phase:harness/scripts/verify.mjs:verify-case-completion-check",
+         "verify-phase:harness/scripts/verify.mjs:verify-case-completion-receipt-tests",
+         "verify-phase:harness/scripts/verify.mjs:verify-case-completion-registry-tests",
++        "verify-phase:harness/scripts/verify.mjs:verify-command-preflight-tests",
+         "verify-phase:harness/scripts/verify.mjs:verify-evidence-producer-tests",
+         "verify-phase:harness/scripts/verify.mjs:verify-evidence-root-tests",
+         "verify-phase:harness/scripts/verify.mjs:verify-evidence-writer-tests",
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index 9a2414e5ccc0f55f78b7e82b3e19cf65cf38384e..18f6a900b3050dc48788bf00f230e0855ea24129 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -4635,6 +4635,18 @@
+       "invariantPinned": "The land-wave plan verb writes nothing, classifies every wave member with the existing host-commit, stop-outcome, recover and Antigravity integrate readers (host-observed only when the stop outcome says so), refuses a staged index, foreign dirt on a member path and an overlapping running scope, and binds the wave in one waveSha256 that is stable on a repeat run and changes with every bound input (C70-G, AC-264)",
+       "nonOverlapNote": "Unique cases: scripts/land-wave.mjs; the recover suite keeps findLandedCommit and readPendingBindings behaviour"
+     },
++    {
++      "name": "accepted-candidate-follow-up-tests",
++      "file": "plugins/pipeline-core/lib/accepted-candidate-follow-up.test.mjs",
++      "invariantPinned": "The accepted-candidate follow-up predicate admits commits after an accepted candidate only under the closed rule of the ADR-0056 candidate-70 addendum (ancestor, linear, 1 to 3 commits, delivery tip, remote not ahead, add or modify of 100644 files at most 1 MiB without a private-key block, every path in the close-own set of the feature at A); each refusal is the admitted shape with one condition changed and has its own code; acceptance records stay refused until a read-only reader exists (C70-N, AC-264)",
++      "nonOverlapNote": "Unique cases: lib/accepted-candidate-follow-up.mjs, which has no caller yet; the push and close suites keep the exact-commit rule"
++    },
++    {
++      "name": "verify-command-preflight-tests",
++      "file": "plugins/pipeline-core/lib/verify-command-preflight.test.mjs",
++      "invariantPinned": "Every route that records a verify command (first configure-verify, set-phase, configure-verify --replace) refuses a `node --test` form that passes a directory, also with several paths, flags before the paths, or one package.json script level behind npm, pnpm or yarn, and names a working spelling; forms it cannot decide pass unchanged (C70-O, AC-264)",
++      "nonOverlapNote": "Unique cases: lib/verify-command-preflight.mjs; pipeline-state and the configure-verify pins keep the route contracts"
++    },
+     {
+       "name": "guard-land-wave-catalogue-tests",
+       "file": "plugins/pipeline-core/hooks/guard-land-wave-catalogue.test.mjs",

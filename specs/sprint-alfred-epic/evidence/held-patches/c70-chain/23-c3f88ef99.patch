@@ -1,0 +1,29 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index 3a8de0b718d45c4a635a87a56208f05736449bf8..d10d92d2d0211e0e71af952bedd78d32af7a981a 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -566,6 +566,7 @@
+         "verify-phase:harness/scripts/verify.mjs:guard-grep-max-count-read-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-handoff-offer-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-human-override-tests",
++        "verify-phase:harness/scripts/verify.mjs:guard-land-wave-catalogue-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-lifecycle-ready-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-no-route-denials-seed-no-override-request-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-onboarding-consent-lock-tests",
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index 6b3eafaba15b5e859f33caa2a33d25a6a2a54b19..9a2414e5ccc0f55f78b7e82b3e19cf65cf38384e 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -4635,6 +4635,12 @@
+       "invariantPinned": "The land-wave plan verb writes nothing, classifies every wave member with the existing host-commit, stop-outcome, recover and Antigravity integrate readers (host-observed only when the stop outcome says so), refuses a staged index, foreign dirt on a member path and an overlapping running scope, and binds the wave in one waveSha256 that is stable on a repeat run and changes with every bound input (C70-G, AC-264)",
+       "nonOverlapNote": "Unique cases: scripts/land-wave.mjs; the recover suite keeps findLandedCommit and readPendingBindings behaviour"
+     },
++    {
++      "name": "guard-land-wave-catalogue-tests",
++      "file": "plugins/pipeline-core/hooks/guard-land-wave-catalogue.test.mjs",
++      "invariantPinned": "The lifecycle catalogue admits land-wave.mjs only as `plan --root <root> --wave scratch/<manifest>` and `apply --root <root> --wave scratch/<manifest> --expect-sha256 <64 hex>`: apply without its digest, plan with a digest, another root, an unknown flag, a dot-segment value and a smuggled trailing command are refused at the classifier and at the guard entry (C70-L, AC-264)",
++      "nonOverlapNote": "Unique cases: the land-wave catalogue entry of lib/guard/command-catalogue.mjs; g23-read-help keeps the help-list parity"
++    },
+     {
+       "name": "continuity-drift-exits-tests",
+       "file": "plugins/pipeline-core/lib/continuity-drift-exits.test.mjs",

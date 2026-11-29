@@ -1,0 +1,606 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index f35521c0208d4a1fcd890371edc32cb6cc9575a7..e41512f84242957a99ebcefdc6691b5a370f5a84 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -390,6 +390,15 @@ below assumes it holds and is written to catch a change that would break it.
+   `lib/guard-devplan-policy.mjs` edge, so a maintenance window cannot rewrite
+   what the stage-0 commit footprint, the onboarding scaffold set, the
+   close-critic disposition or the boundary ratchet decide.
++- Candidate 70 (C70 N and U, T1 slice S2a; ADR-0056 addendum 2026-11-28) adds the
++  read-only predicate of the accepted-candidate follow-up rule,
++  `lib/accepted-candidate-follow-up.mjs`, and the two read-only modules it
++  imports: `lib/close-acceptance-record-read.mjs` (the acceptance-record parser
++  and its section rules, split out of the writer `lib/close-acceptance-record.mjs`)
++  and `lib/critic-export-receipt-read.mjs` (the Critic export receipt check, split
++  out of `lib/critic-course-admission-support.mjs`). None of the three imports a
++  module that writes, so a maintenance window cannot rewrite what decides which
++  commits may follow an accepted candidate in one signed push.
+ - The 2026-09-18 Nova B candidate promotion and evidence closure adds
+   `scripts/capture-evidence.mjs` and `lib/release-promotion-envelope.mjs`.
+   `guard-lifecycle-ready.mjs` imports `capture-evidence.mjs` and
+diff --git a/plugins/pipeline-core/lib/accepted-candidate-follow-up.mjs b/plugins/pipeline-core/lib/accepted-candidate-follow-up.mjs
+index 5adf3c84bf3cfed79e8d536ad5dda3175944246c..d494c3f8634e0bce072b04b46dc720acdd096869 100644
+--- a/plugins/pipeline-core/lib/accepted-candidate-follow-up.mjs
++++ b/plugins/pipeline-core/lib/accepted-candidate-follow-up.mjs
+@@ -19,7 +19,7 @@
+  *   - `specs/<F>/lifecycle.json`, `specs/<F>/result.md` and `specs/<F>/evidence/**` (the "feature-package-generated" and "feature-evidence" classes of
+  *     administration-documentation-paths.mjs bound to exactly F; its vetoes stay in force);
+  *   - Critic exports `specs/<F>/evidence/critic/<packet>/{index,receipt}.json|report.md`, ADDED only and only through the existing receipt check
+- *     (criticExportDirectoriesBound of critic-course-admission-support.mjs, the check the close commit already uses), never next to a lineage file;
++ *     (criticExportDirectoriesBound of critic-export-receipt-read.mjs, the check the close commit already uses), never next to a lineage file;
+  *   - `audit-bundles/<F>/<A>/**` whose manifest names bundle F and candidate A;
+  *   - `backlog/items/*-open-minor-*.md`;
+  *   - the `.gitleaksignore` evidence APPEND of critic-evidence-carry.mjs (isGitleaksIgnoreAppend over isEvidenceIgnorePath, bound to F);
+@@ -31,22 +31,25 @@
+  * NOT checked here (the enforcement slice owns them): the green final verification naming a commit in A..H and the secret scan of A..H, returned
+  * as `pendingChecks`; and the signature, the signed intent and the remote/destination, which this predicate never sees.
+  *
+- * KNOWN GAP (briefed stop condition for one path class, reported not guessed): the acceptance record (`specs/<F>/acceptance.md`, the evidence file
+- * `human-acceptance.md`, or the path the lifecycle at A registers as the acceptance artifact) is admitted only when it names A, but its only reader
+- * (parseAcceptanceRecord) lives in close-acceptance-record.mjs, which also exports a writer and so may not be imported here. Until that parser is
+- * split into a read-only module, every acceptance-record path is refused with ACCEPTED-FOLLOWUP-ACCEPTANCE-RECORD-NOT-ADMITTED.
++ * THE ACCEPTANCE RECORD (C70 U): `specs/<F>/acceptance.md`, the evidence file `human-acceptance.md` and the path the lifecycle at A registers as the acceptance artifact
++ * (inside `specs/<F>/` only) are read through the read-only close-acceptance-record-read.mjs. A record is admitted only when the file in its commit is byte-identical
++ * to the file at H and is what the close wrote (its managed section is line for line the writer's rendering, the text around it is the text of the file at A), parses,
++ * names A (and the signed intent names A and the tree of A) and names the signed intent (the `- Basis: signature (..., intent <16 hex>, ...)` line equals the first 16
++ * hex characters of the signed intent digest). Each condition has its own code (ACCEPTANCE-RECORD-UNPARSEABLE, -OTHER-CANDIDATE, -OTHER-TREE, -INTENT-MISSING,
++ * -INTENT-MISMATCH, -CHANGED). Not checked: that the record's answer, open checks and disposition equal the signed subject (the record is self-consistent only).
+  *
+- * Inputs beyond the briefed five (both optional): `pushedCommit` is H, the commit being pushed (default: `deliveryTip`, which makes the tip rule a
+- * no-op; a push reader passes the real pushed commit); `readReceipt` is the receipt reader of the Critic-export check (default: the real one).
+- * `git` is `(args) => { status, stdout }` and serves this module's own reads; the reused export check reads Git through `root` itself.
++ * Inputs beyond the briefed five (all optional): `pushedCommit` is H, the commit being pushed (default: `deliveryTip`, which makes the tip rule a
++ * no-op; a push reader passes the real pushed commit); `signedIntent` is `{ sha256, candidate: { commit, tree } }`, the digest and the candidate of the
++ * verified signature (default null: every acceptance record is then refused with ACCEPTANCE-RECORD-INTENT-MISSING); `readReceipt` is the receipt reader of
++ * the Critic-export check (default: the real one). `git` is `(args) => { status, stdout }` and serves this module's own reads; the reused export check
++ * (critic-export-receipt-read.mjs) reads Git through `root` itself.
+  */
+ import { spawnSync } from "node:child_process";
+ import { GIT_NULL_DEVICE } from "./git-null-device.mjs";
+ import { ADMINISTRATION_DOCUMENTATION_CLASSES, administrationDocumentationClassOf } from "./administration-documentation-paths.mjs";
+ import { GITLEAKS_IGNORE_PATH, isEvidenceIgnorePath, isGitleaksIgnoreAppend } from "./critic-evidence-carry.mjs";
+-// The support module and critic-course-admission.mjs import each other; loaded first, the support module hits an uninitialised binding, so the admission module goes first (as in every other importer).
+-import "./critic-course-admission.mjs";
+-import { CRITIC_EXPORT_FILES, FEATURE_ID, OID, criticExportDirectoriesBound } from "./critic-course-admission-support.mjs";
++import { CRITIC_EXPORT_FILES, FEATURE_ID, OID, criticExportDirectoriesBound } from "./critic-export-receipt-read.mjs";
++import { acceptanceTextOutsideSection, isCloseWrittenAcceptanceSection, parseAcceptanceRecord } from "./close-acceptance-record-read.mjs";
+ import { readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
+ import { AUTHORITY_ARTIFACTS, CALIBRATION_PATHS } from "./project-authority-read.mjs";
+ 
+@@ -84,10 +87,17 @@ function closeOwnContext(git, featureId, accepted) {
+   // and never inside a feature or bundle directory, which have their own rules; a handover outside that set (the root, `project/`, `specs/<F>/spec.md`) stays refused.
+   const handover = resolved.endsWith(".md") && !resolved.startsWith("specs/") && !resolved.startsWith("audit-bundles/") && administrationDocumentationClassOf(resolved, { featureIds: [featureId] }) !== null ? resolved : null;
+   const registered = json(`specs/${featureId}/lifecycle.json`)?.artifacts?.find?.((entry) => entry?.class === "acceptance")?.path;
+-  const acceptancePaths = new Set([`specs/${featureId}/acceptance.md`, `specs/${featureId}/evidence/human-acceptance.md`, ...(typeof registered === "string" ? [registered] : [])]);
++  // The registered path counts only inside the feature (the rule of `acceptanceTarget` in the writer): a lifecycle that registers a source file as "the acceptance record" admits nothing.
++  const insideFeature = typeof registered === "string" && registered.startsWith(`specs/${featureId}/`) && !registered.split("/").includes("..") && !registered.includes("\\");
++  const acceptancePaths = new Set([`specs/${featureId}/acceptance.md`, `specs/${featureId}/evidence/human-acceptance.md`, ...(insideFeature ? [registered] : [])]);
+   return { statePaths, handover, acceptancePaths };
+ }
+ 
++const SHA256_HEX = /^[a-f0-9]{64}$/u;
++/** The signed intent the caller read from the verified signature: its digest and the candidate (commit and tree) it binds; null when the caller has none. */
++const wellFormedIntent = (value) => value === null || (typeof value === "object" && SHA256_HEX.test(value.sha256 ?? "") && typeof value.candidate === "object" && value.candidate !== null
++  && OID.test(value.candidate.commit ?? "") && OID.test(value.candidate.tree ?? ""));
++
+ /** The changed entries of one commit against its parent, or null when unreadable. */
+ function changesOf(git, parent, commit) {
+   const diff = git(["diff", "--raw", "-z", "--no-renames", "--no-abbrev", parent, commit, "--"]);
+@@ -103,10 +113,10 @@ function changesOf(git, parent, commit) {
+   return entries;
+ }
+ 
+-export function authorizeAcceptedCandidateFollowUp({ root, featureId, acceptedCommit, deliveryTip, remoteTip = null, pushedCommit = deliveryTip, git = null, readReceipt = readConsumedCandidateReceipt } = {}) {
++export function authorizeAcceptedCandidateFollowUp({ root, featureId, acceptedCommit, deliveryTip, remoteTip = null, pushedCommit = deliveryTip, signedIntent = null, git = null, readReceipt = readConsumedCandidateReceipt } = {}) {
+   try {
+     if (typeof root !== "string" || root === "" || !FEATURE_ID.test(featureId ?? "") || ![acceptedCommit, deliveryTip, pushedCommit].every((oid) => OID.test(oid ?? ""))
+-      || !(remoteTip === null || OID.test(remoteTip ?? ""))) return refusal("INPUT-INVALID", "the follow-up needs a root, a feature id, the accepted commit, the delivery tip and a remote tip that is absent or a commit id");
++      || !(remoteTip === null || OID.test(remoteTip ?? "")) || !wellFormedIntent(signedIntent)) return refusal("INPUT-INVALID", "the follow-up needs a root, a feature id, the accepted commit, the delivery tip, a remote tip that is absent or a commit id and a signed intent that is absent or well formed");
+     const run = git ?? defaultGit(root);
+     const text = (result) => Buffer.from(result.stdout).toString("utf8");
+     if (pushedCommit !== deliveryTip) return refusal("TIP-MISMATCH", "the pushed commit is not the recorded delivery tip");
+@@ -130,6 +140,26 @@ export function authorizeAcceptedCandidateFollowUp({ root, featureId, acceptedCo
+     const manifestHolds = (() => {
+       try { const manifest = JSON.parse(text(run(["cat-file", "blob", `${deliveryTip}:audit-bundles/${featureId}/${acceptedCommit}/manifest.json`]))); return manifest?.bundleId === featureId && manifest?.candidate?.commit === acceptedCommit; } catch { return false; }
+     })();
++    // The acceptance record (C70 U): admitted only when it is the record the close wrote and it binds A and the signed intent; null admits it, a refusal ends the decision.
++    const recordRefusal = (path, commit) => {
++      const blobAt = (rev) => { const read = run(["cat-file", "blob", `${rev}:${path}`]); return read.status === 0 ? Buffer.from(read.stdout) : null; };
++      const here = blobAt(commit); const tip = blobAt(deliveryTip);
++      if (here === null || tip === null) return refusal("UNREADABLE", "the acceptance record cannot be read", [path]);
++      if (!here.equals(tip)) return refusal("ACCEPTANCE-RECORD-CHANGED", "the acceptance record is not byte-identical at the delivery tip (a later commit changes it)", [path]);
++      const body = here.toString("utf8"); const record = parseAcceptanceRecord(body);
++      if (record === null) return refusal("ACCEPTANCE-RECORD-UNPARSEABLE", "the acceptance record does not parse as the record the close writes", [path]);
++      if (record.candidate !== acceptedCommit || (signedIntent !== null && signedIntent.candidate.commit !== acceptedCommit)) return refusal("ACCEPTANCE-RECORD-OTHER-CANDIDATE", "the acceptance record (or the signed intent) does not name the accepted commit", [path]);
++      const tree = run(["rev-parse", `${acceptedCommit}^{tree}`]);
++      if (tree.status !== 0) return refusal("UNREADABLE", "the tree of the accepted commit cannot be read", [path]);
++      if (signedIntent !== null && signedIntent.candidate.tree !== text(tree).trim()) return refusal("ACCEPTANCE-RECORD-OTHER-TREE", "the signed intent does not name the tree of the accepted commit", [path]);
++      if (signedIntent === null || record.basis !== "signature") return refusal("ACCEPTANCE-RECORD-INTENT-MISSING", "the acceptance record names no signed intent (no signed intent was supplied, or the record is not a signed one)", [path]);
++      if (record.signature.intent !== signedIntent.sha256.slice(0, 16)) return refusal("ACCEPTANCE-RECORD-INTENT-MISMATCH", "the acceptance record names another intent than the signed one", [path]);
++      // What the close wrote: the managed section is the section the writer renders for this record, and the rest of the file is what the accepted commit held (a new file holds only the writer's heading).
++      const before = blobAt(acceptedCommit);
++      const untouched = acceptanceTextOutsideSection(before === null ? "# Human acceptance" : before.toString("utf8"));
++      if (!isCloseWrittenAcceptanceSection(body) || acceptanceTextOutsideSection(body) !== untouched) return refusal("ACCEPTANCE-RECORD-CHANGED", "the acceptance record is not what the close wrote", [path]);
++      return null;
++    };
+     const commits = [];
+     for (const commit of chain) {
+       const parent = parentOf.get(commit);
+@@ -149,7 +179,8 @@ export function authorizeAcceptedCandidateFollowUp({ root, featureId, acceptedCo
+           const after = Buffer.from(run(["cat-file", "blob", `${commit}:${path}`]).stdout);
+           if (!isGitleaksIgnoreAppend(before, after, (candidate) => isEvidenceIgnorePath(candidate, [featureId]))) return refusal("GITLEAKS-IGNORE-NOT-EVIDENCE", "the .gitleaksignore change is not an append of entries for this feature's evidence", [path]);
+         } else if (own.acceptancePaths.has(path)) {
+-          return refusal("ACCEPTANCE-RECORD-NOT-ADMITTED", "no read-only reader of the acceptance record exists yet, so no acceptance-record path is admitted", [path]);
++          const refused = recordRefusal(path, commit);
++          if (refused !== null) return refused;
+         } else if (own.statePaths.has(path) || path === own.handover || OPEN_MINOR_ITEM.test(path)) {
+           // admitted by name
+         } else if (exportMatch !== null) {
+diff --git a/plugins/pipeline-core/lib/accepted-candidate-follow-up.test.mjs b/plugins/pipeline-core/lib/accepted-candidate-follow-up.test.mjs
+index 8696ba48c76a17cda764165e7b8365fbbbba2aa2..80eb58804234f5f219f6e0f966d2afcf52005fb9 100644
+--- a/plugins/pipeline-core/lib/accepted-candidate-follow-up.test.mjs
++++ b/plugins/pipeline-core/lib/accepted-candidate-follow-up.test.mjs
+@@ -17,6 +17,7 @@ import { join } from "node:path";
+ import { GIT_NULL_DEVICE } from "./git-null-device.mjs";
+ import { authorizeAcceptedCandidateFollowUp } from "./accepted-candidate-follow-up.mjs";
+ import { canonicalJson } from "./critic-packet-preflight-read.mjs";
++import { applyAcceptanceSection, renderAcceptanceSection } from "./close-acceptance-record.mjs";
+ 
+ const sha = (text) => createHash("sha256").update(Buffer.from(text)).digest("hex");
+ 
+@@ -43,7 +44,7 @@ function commit(root, { put = {}, del = [], message = "chore: step" }) {
+ }
+ 
+ /** B0, then the accepted candidate A (the repository state at the acceptance stop). */
+-function withRepo(body, handover = "docs/state.md") {
++function withRepo(body, handover = "docs/state.md", extra = {}) {
+   const root = mkdtempSync(join(tmpdir(), "acfu-"));
+   try {
+     git(root, ["init", "-q", "-b", "main"]);
+@@ -52,7 +53,7 @@ function withRepo(body, handover = "docs/state.md") {
+       "project/pipeline.json": `${JSON.stringify({ handover })}\n`, "project/pipeline-state.json": "{}\n", "project/push-threat-model.md": "# Threat model\n",
+       "docs/state.md": "state\n", "docs/other.md": "other\n", "src/app.mjs": "export const a = 1;\n", ".gitleaksignore": IGNORE(`specs/${F}/evidence/seed.json`),
+       [`specs/${F}/spec.md`]: "spec\n", [`specs/${F}/prd.md`]: "prd\n", [`specs/${F}/plan.md`]: "plan\n", [`specs/${F}/lifecycle.json`]: JSON.stringify({ feature: { id: F } }),
+-      [`specs/${F}/result.md`]: "result\n", [`specs/${F}/evidence/seed.json`]: "{}\n", "specs/feat-two/evidence/other.json": "{}\n" } });
++      [`specs/${F}/result.md`]: "result\n", [`specs/${F}/evidence/seed.json`]: "{}\n", "specs/feat-two/evidence/other.json": "{}\n", ...extra } });
+     return body({ root, A, B0, tree: git(root, ["rev-parse", `${A}^{tree}`]) });
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ }
+@@ -72,12 +73,12 @@ const proofsSpec = ({ A }) => ({ message: "chore(evidence): audit proofs", put:
+ const withPut = (spec, put) => ({ ...spec, put: { ...spec.put, ...put } });
+ 
+ /** Runs `build(ctx)` (returns the head oid, or { head, args }) and asks the predicate. */
+-function ask(build, handover) {
++function ask(build, handover, extra) {
+   return withRepo((ctx) => {
+     const built = build({ ...ctx, commit: (spec) => commit(ctx.root, spec) });
+     const { head, args = {} } = typeof built === "string" ? { head: built } : built;
+     return authorizeAcceptedCandidateFollowUp({ root: ctx.root, featureId: F, acceptedCommit: ctx.A, deliveryTip: head, remoteTip: null, ...args });
+-  }, handover);
++  }, handover, extra);
+ }
+ const refuses = (code, result, offending) => {
+   assert.equal(result.ok, false, JSON.stringify(result));
+@@ -148,8 +149,6 @@ const refusals = [
+   ["a .gitleaksignore entry for a source path", "GITLEAKS-IGNORE-NOT-EVIDENCE", one({ ".gitleaksignore": IGNORE(`specs/${F}/evidence/seed.json`) + IGNORE("src/app.mjs") }), [".gitleaksignore"]],
+   ["a .gitleaksignore entry that rewrites an earlier one", "GITLEAKS-IGNORE-NOT-EVIDENCE", one({ ".gitleaksignore": IGNORE(`specs/${F}/evidence/other.json`) }), [".gitleaksignore"]],
+   ["a Critic export no consumed receipt vouches for", "CRITIC-EXPORT-UNBOUND", (c) => c.commit({ put: Object.fromEntries(["index.json", "receipt.json", "report.md"].map((name) => [`specs/${F}/evidence/critic/${"d".repeat(32)}/${name}`, "x\n"])) })],
+-  ["an acceptance record (no read-only reader exists yet)", "ACCEPTANCE-RECORD-NOT-ADMITTED", one({ [`specs/${F}/acceptance.md`]: "record\n" }), [`specs/${F}/acceptance.md`]],
+-  ["an acceptance record kept in the evidence folder", "ACCEPTANCE-RECORD-NOT-ADMITTED", one(ev("human-acceptance.md", "record\n")), [`specs/${F}/evidence/human-acceptance.md`]],
+   ["a state file the accepted commit does not have", "PATH-NOT-CLOSE-OWN", one({ ".claude/pipeline-state.json": "{}\n" }), [".claude/pipeline-state.json"]],
+   ["a calibration change", "PATH-NOT-CLOSE-OWN", one({ ".claude/pipeline.json": "{}\n" }), [".claude/pipeline.json"]],
+   ["an injected git that fails", "UNREADABLE", (c) => ({ head: c.commit(closeSpec(c)), args: { git: () => ({ status: 128, stdout: Buffer.alloc(0) }) } })],
+@@ -182,3 +181,56 @@ test("a Critic export is admitted only through its consumed receipt, added, and
+   refuses("CRITIC-EXPORT-UNBOUND", ask((c) => { const e = criticExport(c); return { head: c.commit({ put: { ...e.put, [`specs/${F}/evidence/critic/${"e".repeat(32)}/report.md`]: "# forged\n" } }), args: e.args }; }));
+   refuses("CRITIC-EXPORT-UNBOUND", ask((c) => { const e = criticExport(c); delete e.put[`specs/${F}/evidence/critic/${"e".repeat(32)}/index.json`]; return { head: c.commit({ put: e.put }), args: e.args }; }));
+ });
++
++// C70 U (T1 S2a): the acceptance record is admitted only when the record the close wrote parses, names A (commit and tree) and the signed intent, and is byte-identical at H.
++const INTENT = "9".repeat(64);
++const OPEN_CHECK = "any manual or real-device check of the product, which this close does not run";
++const SEEDED = "# Acceptance\n\nPlan-time notes.\n";
++const EVIDENCE_RECORD = `specs/${F}/evidence/human-acceptance.md`;
++const FEATURE_RECORD = `specs/${F}/acceptance.md`;
++/** The bytes the close writes (renderAcceptanceSection + applyAcceptanceSection of close-acceptance-record.mjs); `before` is the file as the accepted commit holds it. */
++function acceptanceText(c, { candidate = c.A, basis = "signature", intent = INTENT, before, criticDisposition = null } = {}) {
++  const authority = basis === "signature" ? { keyReference: "po-key", intentSha256: intent, proofSha256: "8".repeat(64) } : undefined;
++  return applyAcceptanceSection(before, renderAcceptanceSection({ candidate, answer: "yes, I accept", openChecks: [OPEN_CHECK], basis, authority, criticDisposition }));
++}
++const DISPOSITION = { schema: "pipeline.close-critic-disposition.v1", packetId: "a".repeat(32), criticReceiptSha256: "b".repeat(64), route: "caller-authored", independence: "none", reason: "no-source-return", reviewPass: true, openFindings: 0 };
++const signedIntent = (c, over = {}) => ({ sha256: over.sha256 ?? INTENT, candidate: { commit: over.commit ?? c.A, tree: over.tree ?? c.tree } });
++const recordAt = (path, text, intent = {}) => (c) => ({ head: c.commit({ put: { [path]: typeof text === "function" ? text(c) : text } }), args: { signedIntent: signedIntent(c, intent) } });
++const seeded = { [FEATURE_RECORD]: SEEDED };
++
++test("an acceptance record is admitted through the evidence file, the registered file, the registered path of the lifecycle, and with CRLF line endings", () => {
++  const two = ask((c) => { c.commit(withPut(closeSpec(c), { [EVIDENCE_RECORD]: acceptanceText(c) })); return { head: c.commit(proofsSpec(c)), args: { signedIntent: signedIntent(c), remoteTip: c.B0 } }; });
++  assert.equal(two.ok, true, JSON.stringify(two));
++  assert.ok(two.commits[0].paths.includes(EVIDENCE_RECORD));
++  const modified = ask(recordAt(FEATURE_RECORD, (c) => acceptanceText(c, { before: SEEDED })), undefined, seeded);
++  assert.equal(modified.ok, true, JSON.stringify(modified));
++  const crlf = "# Acceptance\r\n\r\nPlan-time notes.\r\n";
++  assert.equal(ask(recordAt(FEATURE_RECORD, (c) => acceptanceText(c, { before: crlf })), undefined, { [FEATURE_RECORD]: crlf }).ok, true);
++  const registered = `specs/${F}/notes/accept.md`;
++  const lifecycle = { [`specs/${F}/lifecycle.json`]: JSON.stringify({ feature: { id: F }, artifacts: [{ class: "acceptance", path: registered }] }) };
++  assert.equal(ask(recordAt(registered, (c) => acceptanceText(c)), undefined, lifecycle).ok, true);
++  // a record that names a reduced Critic disposition (the line the writer adds for it) is still what the close wrote
++  assert.equal(ask(recordAt(EVIDENCE_RECORD, (c) => acceptanceText(c, { criticDisposition: DISPOSITION }))).ok, true);
++});
++
++const recordRefusals = [
++  ["a record naming another candidate", "ACCEPTANCE-RECORD-OTHER-CANDIDATE", recordAt(EVIDENCE_RECORD, (c) => acceptanceText(c, { candidate: "b".repeat(40) })), [EVIDENCE_RECORD]],
++  ["a signed intent naming another commit", "ACCEPTANCE-RECORD-OTHER-CANDIDATE", recordAt(EVIDENCE_RECORD, (c) => acceptanceText(c), { commit: "b".repeat(40) })],
++  ["a signed intent naming another tree", "ACCEPTANCE-RECORD-OTHER-TREE", recordAt(EVIDENCE_RECORD, (c) => acceptanceText(c), { tree: "c".repeat(40) })],
++  ["a record when no signed intent is supplied", "ACCEPTANCE-RECORD-INTENT-MISSING", (c) => ({ head: c.commit({ put: { [EVIDENCE_RECORD]: acceptanceText(c) } }) }), [EVIDENCE_RECORD]],
++  ["a record that names no intent (a chat attribution record)", "ACCEPTANCE-RECORD-INTENT-MISSING", recordAt(EVIDENCE_RECORD, (c) => acceptanceText(c, { basis: "attribution" })), [EVIDENCE_RECORD]],
++  ["a record naming another intent", "ACCEPTANCE-RECORD-INTENT-MISMATCH", recordAt(EVIDENCE_RECORD, (c) => acceptanceText(c, { intent: "7".repeat(64) })), [EVIDENCE_RECORD]],
++  ["a record that does not parse (evidence file)", "ACCEPTANCE-RECORD-UNPARSEABLE", recordAt(EVIDENCE_RECORD, "record\n"), [EVIDENCE_RECORD]],
++  ["a record that does not parse (acceptance file)", "ACCEPTANCE-RECORD-UNPARSEABLE", recordAt(FEATURE_RECORD, "record\n"), [FEATURE_RECORD]],
++  ["a record that a later commit rewrites", "ACCEPTANCE-RECORD-CHANGED", (c) => { c.commit({ put: { [EVIDENCE_RECORD]: acceptanceText(c) } }); return { head: c.commit({ put: { [EVIDENCE_RECORD]: `${acceptanceText(c)}more\n` } }), args: { signedIntent: signedIntent(c) } }; }, [EVIDENCE_RECORD]],
++  ["a record with a line the close does not write inside its section", "ACCEPTANCE-RECORD-CHANGED", recordAt(EVIDENCE_RECORD, (c) => acceptanceText(c).replace("- Open checks:", "- Note: x\n- Open checks:")), [EVIDENCE_RECORD]],
++  ["a record file with text outside the section that the accepted commit did not hold", "ACCEPTANCE-RECORD-CHANGED", recordAt(FEATURE_RECORD, (c) => `${acceptanceText(c, { before: SEEDED })}trailing\n`), [FEATURE_RECORD]],
++  ["a new record file with text the close does not write around the section", "ACCEPTANCE-RECORD-CHANGED", recordAt(EVIDENCE_RECORD, (c) => `hidden\n${acceptanceText(c)}`), [EVIDENCE_RECORD]],
++  ["a malformed signed intent", "INPUT-INVALID", (c) => ({ head: c.commit({ put: { [EVIDENCE_RECORD]: acceptanceText(c) } }), args: { signedIntent: { sha256: "nope", candidate: {} } } })],
++];
++for (const [name, code, build, offending] of recordRefusals) test(`refuses ${name}`, () => refuses(code, ask(build, undefined, seeded), offending));
++
++test("the registered acceptance path of the lifecycle is admitted only inside the feature", () => {
++  const lifecycle = { [`specs/${F}/lifecycle.json`]: JSON.stringify({ feature: { id: F }, artifacts: [{ class: "acceptance", path: "src/app.mjs" }] }) };
++  refuses("PATH-NOT-CLOSE-OWN", ask(recordAt("src/app.mjs", (c) => acceptanceText(c, { before: "export const a = 1;\n" })), undefined, lifecycle), ["src/app.mjs"]);
++});
+diff --git a/plugins/pipeline-core/lib/close-acceptance-record-read.mjs b/plugins/pipeline-core/lib/close-acceptance-record-read.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6d127d452b6ee498ae9dde1370e61d04df7eb505
+--- /dev/null
++++ b/plugins/pipeline-core/lib/close-acceptance-record-read.mjs
+@@ -0,0 +1,66 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C70 U (T1 S2a; AC-264, PRD and Spec unchanged): the READ-ONLY half of the human acceptance record of a feature package.
++ *
++ * `close-acceptance-record.mjs` writes the record (a managed section of the feature's acceptance.md or of the evidence file `human-acceptance.md`); this module
++ * only reads one. It holds the two section markers, the parser and the shape rules the close writes by, moved out of the writer without a change of behaviour so that
++ * a kernel path (the accepted-candidate follow-up predicate) can read the record without importing a module that writes. It imports no file system, process or
++ * network module; its one first-party import (`close-critic-disposition.mjs`, pure functions) is what the parser already used.
++ * `close-acceptance-record.mjs` re-exports the markers and the parser, so no caller changes.
++ */
++import { isCriticDisposition, orderedCriticDisposition } from "./close-critic-disposition.mjs";
++
++export const ACCEPTANCE_BEGIN = "<!-- close-acceptance:begin -->";
++export const ACCEPTANCE_END = "<!-- close-acceptance:end -->";
++const lines = (text) => String(text).split(/\r?\n/u);
++
++// The signed basis of a record. A chat record has none and renders byte-identically to what the close always wrote. A signed record adds ONE top-level line before the open checks and
++// states what it is in its Record type line; Candidate, Answer and the open checks list keep their old shape, so an older parseAcceptanceRecord still reads it as an acceptance.
++export const BASIS_LINE = /^- Basis: signature \(key ([^\s(),]{1,80}), intent ([0-9a-f]{16}), proof ([0-9a-f]{16})\)\s*$/u;
++export const CHAT_RECORD_TYPE = "- Record type: an attribution record of the human's answer in the chat, not a signature and not proof; the performed close counts as the human acceptance of this feature package.";
++export const SIGNED_RECORD_TYPE = "- Record type: a signed acceptance by the PO's key; the proof and its request are kept in this feature's evidence folder; the performed close counts as the human acceptance of this feature package.";
++// C68 D1: the Critic disposition the acceptance names, one line of its closed shape (absent for a full native Critic, so such a record stays byte-identical to what the close always wrote).
++export const DISPOSITION_LINE = /^- Critic disposition: (\{.*\})\s*$/u;
++
++/** The record a text carries, or null. */
++export function parseAcceptanceRecord(text) {
++  const all = lines(text); const from = all.findIndex((line) => line.trim() === ACCEPTANCE_BEGIN); const to = all.findIndex((line, index) => index > from && line.trim() === ACCEPTANCE_END);
++  if (from < 0 || to < 0) return null;
++  const block = all.slice(from, to); const candidate = /^- Candidate: `([0-9a-f]{40}|[0-9a-f]{64})`\s*$/u; const answer = /^- Answer \(literal\): (".*")\s*$/u;
++  const found = block.map((line) => candidate.exec(line)).find((match) => match !== null); let literal = null;
++  for (const line of block) { const match = answer.exec(line); if (match !== null) { try { literal = JSON.parse(match[1]); } catch { literal = null; } } }
++  if (!found || typeof literal !== "string" || literal.trim() === "") return null;
++  const checksAt = block.findIndex((line) => line.trim() === "- Open checks:");
++  const openChecks = checksAt < 0 ? [] : block.slice(checksAt + 1).filter((line) => /^ {2}- /u.test(line)).map((line) => line.slice(4).trim());
++  // `signature` only for a well-formed Basis line inside the managed section; every other record (chat, or written by an older plugin) is an attribution record.
++  const signedAt = block.map((line) => BASIS_LINE.exec(line)).find((match) => match !== null);
++  let disposition = null;
++  for (const line of block) { const match = DISPOSITION_LINE.exec(line); if (match !== null) { try { const value = JSON.parse(match[1]); if (isCriticDisposition(value)) disposition = value; } catch { disposition = null; } } }
++  return { candidate: found[1], answer: literal, openChecks, basis: signedAt ? "signature" : "attribution", signature: signedAt ? { keyReference: signedAt[1], intent: signedAt[2], proof: signedAt[3] } : null, ...(disposition === null ? {} : { criticDisposition: disposition }) };
++}
++
++/**
++ * The text of an acceptance file with its managed section removed, in the one line ending (`\n`) and without trailing white space: what `applyAcceptanceSection` of the writer leaves
++ * untouched, so two files that differ only in their record compare equal. A text without a section is returned whole (normalised the same way).
++ */
++export function acceptanceTextOutsideSection(text) {
++  const all = lines(text); const from = all.findIndex((line) => line.trim() === ACCEPTANCE_BEGIN); const to = all.findIndex((line, index) => index > from && line.trim() === ACCEPTANCE_END);
++  const outside = from >= 0 && to >= 0 ? [...all.slice(0, from), ...all.slice(to + 1)] : all;
++  return outside.join("\n").replace(/\s+$/u, "");
++}
++
++/**
++ * True only when the managed section of the text is, line for line, what `renderAcceptanceSection` of the writer prints for the record the section parses to (a chat record or a signed one,
++ * with or without a Critic disposition). A line the close never writes, a missing or reordered line, or a Record type line that does not fit the basis makes it false.
++ */
++export function isCloseWrittenAcceptanceSection(text) {
++  const record = parseAcceptanceRecord(text);
++  if (record === null) return false;
++  const all = lines(text); const from = all.findIndex((line) => line.trim() === ACCEPTANCE_BEGIN); const to = all.findIndex((line, index) => index > from && line.trim() === ACCEPTANCE_END);
++  const expected = [ACCEPTANCE_BEGIN, "## Human acceptance of this feature package", "", `- Candidate: \`${record.candidate}\``, `- Answer (literal): ${JSON.stringify(record.answer)}`,
++    ...(record.signature === null ? [] : [`- Basis: signature (key ${record.signature.keyReference}, intent ${record.signature.intent}, proof ${record.signature.proof})`]),
++    ...(record.criticDisposition === undefined ? [] : [`- Critic disposition: ${JSON.stringify(orderedCriticDisposition(record.criticDisposition))}`]), "- Open checks:",
++    ...record.openChecks.map((check) => `  - ${check}`), record.signature === null ? CHAT_RECORD_TYPE : SIGNED_RECORD_TYPE, ACCEPTANCE_END];
++  const actual = all.slice(from, to + 1);
++  return actual.length === expected.length && expected.every((line, index) => line === actual[index]);
++}
+diff --git a/plugins/pipeline-core/lib/close-acceptance-record.mjs b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+index 4ad0f6f114e6b6e324a7536b645c02d40882c413..5566080fbf04866ab6a2e10831a53e78f27b14af 100644
+--- a/plugins/pipeline-core/lib/close-acceptance-record.mjs
++++ b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+@@ -15,9 +15,10 @@ import { canonical, createPoApprovalIntent, verifyPoApprovalProof } from "./po-a
+ import { criticDispositionLines, criticDispositionSentence, isCriticDisposition, orderedCriticDisposition } from "./close-critic-disposition.mjs";
+ import { readHumanApprovalMode } from "./critical-human-proof-policy-read.mjs";
+ import { readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
++import { ACCEPTANCE_BEGIN, ACCEPTANCE_END, CHAT_RECORD_TYPE, SIGNED_RECORD_TYPE, parseAcceptanceRecord } from "./close-acceptance-record-read.mjs";
+ 
+-export const ACCEPTANCE_BEGIN = "<!-- close-acceptance:begin -->";
+-export const ACCEPTANCE_END = "<!-- close-acceptance:end -->";
++// C70 U: the section markers and the parser live in the read-only module (a kernel path reads the record without importing this writer); re-exported unchanged, so no caller changes.
++export { ACCEPTANCE_BEGIN, ACCEPTANCE_END, parseAcceptanceRecord };
+ export const CLOSED_BLOCK_BEGIN = "<!-- pipeline:closed-state:begin -->";
+ export const CLOSED_BLOCK_END = "<!-- pipeline:closed-state:end -->";
+ /** The standing open check: what a close can never observe about the product. Always part of the list the human is asked about. */
+@@ -216,10 +217,8 @@ export function verifyFeatureAcceptanceProof({ featureId, candidate, criticCours
+   return { verified: true, request, authority: { kind: "po-signature", keyReference: proof.keyReference, intentSha256: request.intentSha256, proofSha256: checked.proofSha256, candidateCommit: request.candidate.commit } };
+ }
+ 
+-// The signed basis of a record. A chat record has none and renders byte-identically to what the close always wrote. A signed record adds ONE top-level line before the open checks and
+-// states what it is in its Record type line; Candidate, Answer and the open checks list keep their old shape, so an older parseAcceptanceRecord still reads it as an acceptance.
++// The signed basis of a record (its shape, the Record type lines and the parser live in close-acceptance-record-read.mjs).
+ const KEY_REFERENCE = /^[^\s(),\u0000-\u001f\u007f]{1,80}$/u;
+-const BASIS_LINE = /^- Basis: signature \(key ([^\s(),]{1,80}), intent ([0-9a-f]{16}), proof ([0-9a-f]{16})\)\s*$/u;
+ // `basis` is the word parseAcceptanceRecord returns ("attribution" renders as a chat record, so a parsed chat record written back stays byte-identical); "signature" needs the `authority`
+ // verifyFeatureAcceptanceProof returns (key reference, intent digest, proof digest).
+ function basisLineOf(basis, authority) {
+@@ -229,11 +228,6 @@ function basisLineOf(basis, authority) {
+   }
+   return `- Basis: signature (key ${authority.keyReference}, intent ${authority.intentSha256.slice(0, 16)}, proof ${authority.proofSha256.slice(0, 16)})`;
+ }
+-const CHAT_RECORD_TYPE = "- Record type: an attribution record of the human's answer in the chat, not a signature and not proof; the performed close counts as the human acceptance of this feature package.";
+-const SIGNED_RECORD_TYPE = "- Record type: a signed acceptance by the PO's key; the proof and its request are kept in this feature's evidence folder; the performed close counts as the human acceptance of this feature package.";
+-
+-// C68 D1: the Critic disposition the acceptance names, one line of its closed shape (absent for a full native Critic, so such a record stays byte-identical to what the close always wrote).
+-const DISPOSITION_LINE = /^- Critic disposition: (\{.*\})\s*$/u;
+ export function renderAcceptanceSection({ candidate, answer, openChecks, basis, authority, criticDisposition = null }) {
+   const basisLine = basisLineOf(basis, authority);
+   if (criticDisposition !== null && !isCriticDisposition(criticDisposition)) throw new TypeError("the acceptance record names a Critic disposition only in its closed shape");
+@@ -244,23 +238,6 @@ export function renderAcceptanceSection({ candidate, answer, openChecks, basis,
+     ACCEPTANCE_END].join("\n");
+ }
+ 
+-/** The record a text carries, or null. */
+-export function parseAcceptanceRecord(text) {
+-  const all = lines(text); const from = all.findIndex((line) => line.trim() === ACCEPTANCE_BEGIN); const to = all.findIndex((line, index) => index > from && line.trim() === ACCEPTANCE_END);
+-  if (from < 0 || to < 0) return null;
+-  const block = all.slice(from, to); const candidate = /^- Candidate: `([0-9a-f]{40}|[0-9a-f]{64})`\s*$/u; const answer = /^- Answer \(literal\): (".*")\s*$/u;
+-  const found = block.map((line) => candidate.exec(line)).find((match) => match !== null); let literal = null;
+-  for (const line of block) { const match = answer.exec(line); if (match !== null) { try { literal = JSON.parse(match[1]); } catch { literal = null; } } }
+-  if (!found || typeof literal !== "string" || literal.trim() === "") return null;
+-  const checksAt = block.findIndex((line) => line.trim() === "- Open checks:");
+-  const openChecks = checksAt < 0 ? [] : block.slice(checksAt + 1).filter((line) => /^ {2}- /u.test(line)).map((line) => line.slice(4).trim());
+-  // `signature` only for a well-formed Basis line inside the managed section; every other record (chat, or written by an older plugin) is an attribution record.
+-  const signedAt = block.map((line) => BASIS_LINE.exec(line)).find((match) => match !== null);
+-  let disposition = null;
+-  for (const line of block) { const match = DISPOSITION_LINE.exec(line); if (match !== null) { try { const value = JSON.parse(match[1]); if (isCriticDisposition(value)) disposition = value; } catch { disposition = null; } } }
+-  return { candidate: found[1], answer: literal, openChecks, basis: signedAt ? "signature" : "attribution", signature: signedAt ? { keyReference: signedAt[1], intent: signedAt[2], proof: signedAt[3] } : null, ...(disposition === null ? {} : { criticDisposition: disposition }) };
+-}
+-
+ /**
+  * C68 D1: the Critic disposition the recorded acceptance of `featureId` names, and how it is vouched for, or null when there is no usable acceptance. A signed record counts only through its own
+  * evidence: the request and the proof kept in the feature's evidence folder must verify against the project's trust anchors, and the request is what names the disposition (`{ disposition, source: "signature" }`;
+diff --git a/plugins/pipeline-core/lib/critic-course-admission-support.mjs b/plugins/pipeline-core/lib/critic-course-admission-support.mjs
+index d6b92429be2f29080d0fed3b59b938d26c78b337..ed72b4641b1f2b1b0e9e4ca7ec2f97e7f5ac9bc1 100644
+--- a/plugins/pipeline-core/lib/critic-course-admission-support.mjs
++++ b/plugins/pipeline-core/lib/critic-course-admission-support.mjs
+@@ -4,25 +4,22 @@
+ import { validateCriticReviewHistory, validateCriticReviewLineage } from "./critic-review-lineage.mjs";
+ import { canonicalJson, sha256Canonical } from "./review-economy.mjs";
+ import { execFileSync } from "node:child_process";
+-import { createHash } from "node:crypto";
+ import { lstatSync, readFileSync, realpathSync } from "node:fs";
+ import { isAbsolute, join } from "node:path";
+ import { validateCriticDispositionAddendum } from "./critic-disposition-addendum.mjs";
+-import { canonicalJson as packetCanonicalJson, readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
++import { readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
++import { CRITIC_EXPORT_FILES, CriticCourseAdmissionError, FEATURE_ID, OID, criticExportDirectoriesBound, digest, fail, gitBytes, object, regularBlobAt } from "./critic-export-receipt-read.mjs";
+ 
+-export const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
++// C70 U: these names, the Critic export receipt check and what it needs live in the read-only critic-export-receipt-read.mjs (a kernel path checks an export without loading this
++// module's import cycle); re-exported here as the same bindings, so no caller changes.
++export { CRITIC_EXPORT_FILES, CriticCourseAdmissionError, FEATURE_ID, OID, criticExportDirectoriesBound, digest, fail, gitBytes, object, regularBlobAt };
+ 
+ export const MODES = new Set(["full", "delta"]);
+ 
+-// Exported for the registration writer of `supersedes` (C30I-S3): one feature id grammar, never a second copy of it.
+-export const FEATURE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
+-
+ export const SHA256 =/^[a-f0-9]{64}$/u;
+ 
+ export const DELTA_KEYS = ["changedPaths", "changedBehaviorClaims", "priorReceipt", "pathInvariantMap", "pathInvariantMapSha256", "coordinatorImpactConfirmed", "trustBoundaryChanged", "impactAmbiguous"];
+ 
+-export const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+-
+ export const exact = (value, keys) => object(value)
+   && Object.keys(value).length === keys.length
+   && keys.every((key) => Object.hasOwn(value, key));
+@@ -33,18 +30,6 @@ export const exactOptionalTrust = (value, keys) => exact(value, keys) || exact(v
+ 
+ export const withTrust = (source) => (object(source) && Object.hasOwn(source, "trustBoundaryChanged") ? { trustBoundaryChanged: source.trustBoundaryChanged } : {});
+ 
+-export class CriticCourseAdmissionError extends Error {
+-  constructor(code, detail = null) {
+-    super("Critic course admission is invalid.");
+-    this.name = "CriticCourseAdmissionError";
+-    this.code = code;
+-    // Where an evidence read failed ({ commit, path }), so a refusal can name the gap instead of only its code.
+-    if (detail !== null) this.detail = detail;
+-  }
+-}
+-
+-export const fail = (code, detail = null) => { throw new CriticCourseAdmissionError(code, detail); };
+-
+ /**
+  * Codex greenfield, candidate 27: a manifest revision named an evidence file its own commit did not hold, and every course read
+  * failed with a bare CCA-EVIDENCE-MODE / CCA-EVIDENCE-READ. History is never rewritten and the reader stays strict (PO tile
+@@ -80,8 +65,6 @@ export const REPAIRS_EXTRA = {};
+ 
+ export const PO_DECIDES = new Set(["CCA-REVIEW-BUDGET-EXHAUSTED", "CCA-ACCEPTANCE", "CCA-ACCEPTANCE-REFERENCE", "CCA-ACCEPTANCE-BINDING", "CCA-GENESIS", "CCA-GENESIS-BINDING", "CCA-ALIAS-GENESIS", "CCA-ALIAS-GENESIS-UNAVAILABLE", "CCA-ALIAS-V1-GENESIS-UNAVAILABLE"]);
+ 
+-export const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+-
+ /**
+  * The one derivation of the base a Critic preflight accepts for a feature with registered course history: the candidate of the
+  * last registered round. Shared by the preflight's CCA-PARENT refusal and by push-init's remedy, so the two cannot disagree.
+@@ -128,14 +111,6 @@ export function criticCourseParentRepair({ detail, candidate, specPath }) {
+   });
+ }
+ 
+-export function gitBytes(root, args, code, detail = null) {
+-  try {
+-    return execFileSync("git", ["-C", root, ...args], {
+-      encoding: "buffer", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1024 * 1024,
+-    });
+-  } catch { fail(code, detail); }
+-}
+-
+ export function manifestAt(root, commit, path) {
+   const bytes = gitBytes(root, ["show", `${commit}:${path}`], "CCA-MANIFEST-READ");
+   let value;
+@@ -146,12 +121,6 @@ export function manifestAt(root, commit, path) {
+   return { value, sha256: digest(bytes) };
+ }
+ 
+-export function regularBlobAt(root, commit, path) {
+-  const row = gitBytes(root, ["ls-tree", "-z", commit, "--", path], "CCA-EVIDENCE-READ", { commit, path }).toString("utf8");
+-  if (!/^100644 blob [a-f0-9]{40,64}\t[^\0]+\0$/u.test(row)
+-    || !row.endsWith(`\t${path}\0`)) fail("CCA-EVIDENCE-MODE", { commit, path });
+-}
+-
+ /**
+  * Read a feature package's retained Critic course from Git, including old
+  * manifest revisions. A mutable current manifest cannot erase an earlier
+@@ -275,33 +244,6 @@ export function deriveRegisteredCriticCourseSource({ repoRoot, featureId, baseCo
+   });
+ }
+ 
+-// The tracked export of one consumed session Critic review (session-critic-finalizer export): exactly these files under
+-// specs/<feature>/evidence/critic/<packetId>/; the index schema mirrors SESSION_CRITIC_EVIDENCE_INDEX_SCHEMA there.
+-export const CRITIC_EXPORT_FILES = ["index.json", "receipt.json", "report.md"];
+-
+-const CRITIC_EXPORT_INDEX_SCHEMA = "pipeline.session-critic-evidence-index.v1";
+-
+-/**
+- * The receipt binding of added Critic export directories (`exports`: dir -> { packetId, files }), shared by the export-only commit and
+- * the close commit: each directory holds exactly the three export files, its index binds the receipt and report digests, and the receipt
+- * bytes are the canonical consumed receipt of that packet in this repository's private packet store. Throws on a read failure.
+- */
+-export function criticExportDirectoriesBound(root, commit, exports, readReceipt) {
+-  const commonDir = gitBytes(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"], "CCA-RANGE-READ").toString("utf8").trim();
+-  for (const [dir, { packetId, files }] of exports) {
+-    if (files.length !== CRITIC_EXPORT_FILES.length || !CRITIC_EXPORT_FILES.every((name) => files.includes(name))) return false;
+-    const blob = (name) => { regularBlobAt(root, commit, `${dir}/${name}`); return gitBytes(root, ["show", `${commit}:${dir}/${name}`], "CCA-EVIDENCE-READ"); };
+-    const receiptBytes = blob("receipt.json"), report = blob("report.md"), index = JSON.parse(blob("index.json").toString("utf8"));
+-    const { receipt } = readReceipt({ controlRoot: join(commonDir, "agent-pipeline", "critic-packets"), packetId });
+-    if (!object(index) || index.schema !== CRITIC_EXPORT_INDEX_SCHEMA || index.packetId !== packetId || report.length === 0
+-      || index.receiptSha256 !== digest(receiptBytes) || index.reportSha256 !== digest(report)
+-      || !receiptBytes.equals(Buffer.from(packetCanonicalJson(receipt), "utf8")) || receipt.packetId !== packetId
+-      || index.candidate?.commit !== receipt.candidate?.commit || index.candidate?.tree !== receipt.candidate?.tree
+-      || index.reviewPass !== receipt.reviewPass || index.findingCount !== receipt.findingCount) return false;
+-  }
+-  return true;
+-}
+-
+ /**
+  * A commit that only adds exports of consumed Critic reviews is evidence, not unreviewed content (consumer finding N23,
+  * 2026-10-30: the export commit after a passed round broke the carry-forward and the lineage transport). Every changed
+diff --git a/plugins/pipeline-core/lib/critic-export-receipt-read.mjs b/plugins/pipeline-core/lib/critic-export-receipt-read.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..1459e534d60a2c6b3b161556d8ff2abcedb7a657
+--- /dev/null
++++ b/plugins/pipeline-core/lib/critic-export-receipt-read.mjs
+@@ -0,0 +1,75 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C70 U (T1 S2a; AC-264, PRD and Spec unchanged): the READ-ONLY receipt check of tracked Critic exports, split out of critic-course-admission-support.mjs.
++ *
++ * `criticExportDirectoriesBound` is the check the close commit and the export-only commit use; the accepted-candidate follow-up predicate (a kernel path) needs the same
++ * check. The support module is in an import cycle with critic-course-admission.mjs and so loads modules that write; this module holds the check and exactly what it needs
++ * (the Git readers, the error they throw, two small grammars), imports only node builtins and the read half of the packet preflight, and is imported by no module of that
++ * cycle's writers. The support module re-exports every name below unchanged (the same bindings, so the error class keeps its identity), so no caller changes.
++ */
++import { execFileSync } from "node:child_process";
++import { createHash } from "node:crypto";
++import { join } from "node:path";
++import { canonicalJson as packetCanonicalJson } from "./critic-packet-preflight-read.mjs";
++
++export const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
++
++// Exported for the registration writer of `supersedes` (C30I-S3): one feature id grammar, never a second copy of it.
++export const FEATURE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
++
++export const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
++
++export class CriticCourseAdmissionError extends Error {
++  constructor(code, detail = null) {
++    super("Critic course admission is invalid.");
++    this.name = "CriticCourseAdmissionError";
++    this.code = code;
++    // Where an evidence read failed ({ commit, path }), so a refusal can name the gap instead of only its code.
++    if (detail !== null) this.detail = detail;
++  }
++}
++
++export const fail = (code, detail = null) => { throw new CriticCourseAdmissionError(code, detail); };
++
++export const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
++
++export function gitBytes(root, args, code, detail = null) {
++  try {
++    return execFileSync("git", ["-C", root, ...args], {
++      encoding: "buffer", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1024 * 1024,
++    });
++  } catch { fail(code, detail); }
++}
++
++export function regularBlobAt(root, commit, path) {
++  const row = gitBytes(root, ["ls-tree", "-z", commit, "--", path], "CCA-EVIDENCE-READ", { commit, path }).toString("utf8");
++  if (!/^100644 blob [a-f0-9]{40,64}\t[^\0]+\0$/u.test(row)
++    || !row.endsWith(`\t${path}\0`)) fail("CCA-EVIDENCE-MODE", { commit, path });
++}
++
++// The tracked export of one consumed session Critic review (session-critic-finalizer export): exactly these files under
++// specs/<feature>/evidence/critic/<packetId>/; the index schema mirrors SESSION_CRITIC_EVIDENCE_INDEX_SCHEMA there.
++export const CRITIC_EXPORT_FILES = ["index.json", "receipt.json", "report.md"];
++
++const CRITIC_EXPORT_INDEX_SCHEMA = "pipeline.session-critic-evidence-index.v1";
++
++/**
++ * The receipt binding of added Critic export directories (`exports`: dir -> { packetId, files }), shared by the export-only commit and
++ * the close commit: each directory holds exactly the three export files, its index binds the receipt and report digests, and the receipt
++ * bytes are the canonical consumed receipt of that packet in this repository's private packet store. Throws on a read failure.
++ */
++export function criticExportDirectoriesBound(root, commit, exports, readReceipt) {
++  const commonDir = gitBytes(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"], "CCA-RANGE-READ").toString("utf8").trim();
++  for (const [dir, { packetId, files }] of exports) {
++    if (files.length !== CRITIC_EXPORT_FILES.length || !CRITIC_EXPORT_FILES.every((name) => files.includes(name))) return false;
++    const blob = (name) => { regularBlobAt(root, commit, `${dir}/${name}`); return gitBytes(root, ["show", `${commit}:${dir}/${name}`], "CCA-EVIDENCE-READ"); };
++    const receiptBytes = blob("receipt.json"), report = blob("report.md"), index = JSON.parse(blob("index.json").toString("utf8"));
++    const { receipt } = readReceipt({ controlRoot: join(commonDir, "agent-pipeline", "critic-packets"), packetId });
++    if (!object(index) || index.schema !== CRITIC_EXPORT_INDEX_SCHEMA || index.packetId !== packetId || report.length === 0
++      || index.receiptSha256 !== digest(receiptBytes) || index.reportSha256 !== digest(report)
++      || !receiptBytes.equals(Buffer.from(packetCanonicalJson(receipt), "utf8")) || receipt.packetId !== packetId
++      || index.candidate?.commit !== receipt.candidate?.commit || index.candidate?.tree !== receipt.candidate?.tree
++      || index.reviewPass !== receipt.reviewPass || index.findingCount !== receipt.findingCount) return false;
++  }
++  return true;
++}
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
+index 00fcfa24596cfcbf5fe160dfe041ff40e03f01fa..628c4c4784142e9c37a4898310633441ed89c050 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
+@@ -610,4 +610,9 @@ export const KERNEL_PATHS_B = Object.freeze([
+   "plugins/pipeline-core/scripts/architecture-boundary-check.mjs", // pipeline-state-c34-13.mjs
+   "plugins/pipeline-core/lib/architecture-contract-bypass-ratchet.mjs", // architecture-boundary-check.mjs
+   "plugins/pipeline-core/lib/design-size-budget.mjs", // pipeline-state-c34-13.mjs (C68 D18)
++  // Candidate 70 (C70 N + U, T1 S2a): the read-only predicate of the accepted-candidate follow-up rule (ADR-0056 addendum 2026-11-28) that the push reader will call, and the two
++  // read-only modules it imports: the acceptance-record reader (split out of close-acceptance-record.mjs) and the Critic export receipt check (split out of critic-course-admission-support.mjs).
++  "plugins/pipeline-core/lib/accepted-candidate-follow-up.mjs",
++  "plugins/pipeline-core/lib/close-acceptance-record-read.mjs",
++  "plugins/pipeline-core/lib/critic-export-receipt-read.mjs",
+ ]);

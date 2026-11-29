@@ -1,0 +1,20 @@
+diff --git a/harness/config/sync-spawn-stdin-baseline.json b/harness/config/sync-spawn-stdin-baseline.json
+index c5a37e47bd89682a9f3b45ed2c58196703ac74ab..7ee77046229948e5d7f4545e549fc74011cdb530 100644
+--- a/harness/config/sync-spawn-stdin-baseline.json
++++ b/harness/config/sync-spawn-stdin-baseline.json
+@@ -196,7 +196,6 @@
+     "plugins/pipeline-core/scripts/po-approval-request.mjs": 3,
+     "plugins/pipeline-core/scripts/po-guarded-push.mjs": 2,
+     "plugins/pipeline-core/scripts/po-human-approval-part-1.mjs": 1,
+-    "plugins/pipeline-core/scripts/po-human-approval-part-2.mjs": 1,
+     "plugins/pipeline-core/scripts/prepare-dispatch.mjs": 2,
+     "plugins/pipeline-core/scripts/project-reset.mjs": 1,
+     "plugins/pipeline-core/scripts/publication-executor.mjs": 3,
+@@ -263,7 +262,6 @@
+     "plugins/pipeline-core/hooks/guard-git.mjs": 1,
+     "plugins/pipeline-core/lib/design-advisory-final-approval.mjs": 1,
+     "plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs": 1,
+-    "plugins/pipeline-core/lib/governance-scope.mjs": 1,
+     "plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs": 1,
+     "plugins/pipeline-core/lib/native-goldfish-host-state.mjs": 1,
+     "plugins/pipeline-core/lib/routine-repair.mjs": 2,

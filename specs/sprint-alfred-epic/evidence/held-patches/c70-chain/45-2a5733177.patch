@@ -1,0 +1,130 @@
+diff --git a/harness/scripts/check-verify-case-completion.mjs b/harness/scripts/check-verify-case-completion.mjs
+index e268deb211fc5f151b1ccbabaa142abed06733e6..17d137450f53accbe94b8416b5cd8ad61f9a07af 100644
+--- a/harness/scripts/check-verify-case-completion.mjs
++++ b/harness/scripts/check-verify-case-completion.mjs
+@@ -150,7 +150,7 @@ function topLevelMatches(source, pattern) {
+ }
+ 
+ function topLevelElements(source) {
+-  const masked = maskNonCode(source);
++  const masked = maskNonCode(source, true);
+   const elements = [];
+   let start = 0;
+   let round = 0;
+@@ -216,7 +216,7 @@ function hasOnboardingParentRecorder(source, suitePath, bindings) {
+   const open = masked.indexOf("{", entry.index);
+   const close = matchingClose(source, open, "{", "}", true);
+   if (close === -1) return false;
+-  const body = source.slice(open + 1, close), bodyCode = maskNonCode(body);
++  const body = source.slice(open + 1, close), bodyCode = maskNonCode(body, true);
+   const calls = topLevelMatches(bodyCode, /^\s*const recorder = createTestCaseCompletionRecorder\s*\(/gmu);
+   if (calls.length !== 1 || [...masked.matchAll(/(?<![\w$.])createTestCaseCompletionRecorder\s*\(/gu)].length !== 1) return false;
+   const beforeCall = bodyCode.slice(0, calls[0].index);
+@@ -258,7 +258,7 @@ function closedCompletionRegistration(source, start) {
+   const callTail = source.slice(start);
+   const open = callTail.indexOf("(");
+   if (open === -1) return null;
+-  const close = matchingClose(callTail, open, "(", ")");
++  const close = matchingClose(callTail, open, "(", ")", true);
+   if (close === -1) return null;
+   const argument = callTail.slice(open + 1, close).trim();
+   if (!argument.startsWith("{") || !argument.endsWith("}")) return null;
+@@ -431,7 +431,7 @@ function parseDeclarativeRegistrations(reader, findings, root, candidate) {
+  * process-only until they adopt the standard descriptor protocol.
+  */
+ export function classifyVulnerableSuite(source) {
+-  const masked = maskNonCode(source);
++  const masked = maskNonCode(source, true);
+   const assertions = (source.match(/\bassert(?:\.\w+)?\s*\(/gu) ?? []).length;
+   const wrapperDefinition = /(?:async\s+)?function\s+(check|run)\s*\([^)]*(?:fn|callback)[^)]*\)\s*\{|(?:const|let|var)\s+(check|run)\s*=\s*\([^)]*(?:fn|callback)[^)]*\)\s*=>\s*\{/gu;
+   const definition = topLevelMatches(masked, wrapperDefinition)[0] ?? null;
+diff --git a/harness/scripts/check-verify-case-completion.test.mjs b/harness/scripts/check-verify-case-completion.test.mjs
+index 5467b2f4bc23e0060e1a4d471bcc822724e49ab8..f106aea8360677c35116a728d9e1488d68791553 100644
+--- a/harness/scripts/check-verify-case-completion.test.mjs
++++ b/harness/scripts/check-verify-case-completion.test.mjs
+@@ -208,6 +208,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["critic-generic-batch-tests","plugins/pipeline-core/lib/critic-generic-batch.test.mjs","top-level-assertions",171], // C67C S2 (QG-04: extension only, measured): 163->171; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 157->163; before: cand. 20 w252 (QG-04: extension only), measured
+     // C67C S2 (QG-04): critic-packet-release-tests left this list, not a lost case: C66 CD1 (8f21027a3) added node:test cases to it, so the
+     // classifier no longer reports it vulnerable (its 21 pinned sites row is removed; the registry row and the suite stay).
++    ["critic-packet-release-tests","plugins/pipeline-core/lib/critic-packet-release.test.mjs","node-test-single",31], // C70 Y1B (2026-11-29, QG-04: measured with the corrected classifier): null -> node-test-single 31. The suite imports `test as nodeTest` and registers its cases through registerTestCaseCompletion; its regex /["':]\/[a-z]|.../u opened a string state in the unflagged mask and hid the one nodeTest call. The registry row stays `required` (it already uses the completion protocol).
+     ["current-session-artifact-cross-runner-tests","plugins/pipeline-core/lib/current-session-artifact-cross-runner.test.mjs","top-level-assertions",11],
+     ["current-session-artifact-export-tests","plugins/pipeline-core/lib/current-session-artifact-export.test.mjs","top-level-assertions",20],
+     ["darwin-native-process-observer-tests","plugins/pipeline-core/lib/darwin-native-process-observer.test.mjs","top-level-assertions",24],
+@@ -260,7 +261,10 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["phoenix-authority-revision-installed-package-tests","plugins/pipeline-core/scripts/phoenix-authority-revision-installed-package.test.mjs","top-level-assertions",21],
+     ["pin-denial-names-a-diagnosis-it-refuses-tests","plugins/pipeline-core/lib/pins/denial-names-a-diagnosis-it-refuses.test.mjs","top-level-assertions",50], // C67C S2 (QG-04: extension only, measured): 47->50 (the three assertions of DND015); before: cand. 20 G20-20 DND014 (QG-04: extension only), measured
+     ["pin-devplan-lane-admits-the-producer-materialize-step-tests","plugins/pipeline-core/lib/pins/devplan-lane-admits-the-producer-materialize-step.test.mjs","top-level-assertions",16],
+-    ["pin-installed-design-trailer-example-is-rejected-by-git-guard-tests","plugins/pipeline-core/lib/pins/installed-design-trailer-example-is-rejected-by-git-guard.test.mjs","node-test-single",60],
++    // C70 Y1B (2026-11-29, QG-04: measured with the corrected classifier): pin-installed-design-trailer-example-is-rejected-by-git-guard-tests left this list
++    // (node-test-single 60 -> null). Its regex literals with an apostrophe or backtick hid all but one node:test call from the unflagged mask; with regex literals masked it
++    // shows two or more node:test calls and is not classified vulnerable. The registry row stays legacy-process-only (the suite has not adopted the completion protocol) and the suite is
++    // already excluded from the R5 set (registered after R5), so no identity pin moves for it.
+     ["pipeline-state-approve-push-chat-catalogue-repair-tests","plugins/pipeline-core/scripts/pipeline-state-approve-push-chat-catalogue-repair.test.mjs","node-test-single",13],
+     ["pipeline-state-calibration-recovery-tests","plugins/pipeline-core/scripts/pipeline-state-calibration-recovery.test.mjs","top-level-assertions",69],
+     ["plan-reopen-current-action-tests","harness/scripts/plan-reopen-current-action.test.mjs","top-level-assertions",27],
+@@ -302,7 +306,11 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+   // antigravity-topology-refresh-host-tests, leaving the pinned 266 and its digest unchanged.
+   // cand. 20e (QG-04, extension only): onboarding-consent-mark-tests gained the G20-45 case (two node:test cases), so the classifier no longer reports it `node-test-single`
+   // (measured: re-adding exactly this row restores the pinned digest); re-added the same way, 266 and the digest stay pinned.
+-  const convertedSinceR8 = ["antigravity-topology-refresh-host-tests", "pipeline-state-approve-announce-tests", "onboarding-consent-mark-tests"];
++  // C70 Y1B (2026-11-29, QG-04: measured with the corrected classifier): codex-isolated-critic-contract-tests no longer classifies vulnerable (node-test-single 92 -> null):
++  // an apostrophe inside a regex literal opened a string state in the unflagged mask and hid its node:test calls, so it showed one call; with regex literals masked it shows
++  // two or more. It is re-added from its registry row (legacy-process-only, unchanged) exactly like the three before it, so the pinned 266 and its digest stay unchanged.
++  // Counts: 266 retained + newlyCounted (the pin-installed row leaves and the critic-packet-release row enters, so the length is unchanged) - 4 converted = 366 classified.
++  const convertedSinceR8 = ["antigravity-topology-refresh-host-tests", "pipeline-state-approve-announce-tests", "onboarding-consent-mark-tests", "codex-isolated-critic-contract-tests"];
+   const retainedIdentities = [
+     ...classified.filter((entry) => !addedNames.has(entry[0])).map(([name, path]) => [name, path]),
+     ...convertedSinceR8.map((name) => [name, registry.entries.find((entry) => entry.name === name).path]),
+@@ -416,7 +424,8 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+   // re-added from its registry row like the two before it, so the R5 set (284) and its digest stay unchanged.
+   // cand. 20 w252 (QG-04, extension only): pipeline-state-approve-announce-tests converted by the G20-32 cases, re-added like the others.
+   // cand. 20e (QG-04, extension only): onboarding-consent-mark-tests converted by the G20-45 cases (a second node:test case), re-added like the others.
+-  const convertedSinceR5 = ["antigravity-topology-refresh-host-tests","clone-hook-readiness-tests","commit-msg-hook-install-tests","onboarding-consent-mark-tests","pipeline-state-approve-announce-tests"];
++  // C70 Y1B (2026-11-29, QG-04): codex-isolated-critic-contract-tests (an R5 member) no longer classifies vulnerable (see convertedSinceR8), re-added from its registry row.
++  const convertedSinceR5 = ["antigravity-topology-refresh-host-tests","clone-hook-readiness-tests","codex-isolated-critic-contract-tests","commit-msg-hook-install-tests","onboarding-consent-mark-tests","pipeline-state-approve-announce-tests"];
+   const retainedR5Identities = [
+     ...classified.filter((entry) => entry[0] !== "design-course-command-admission-tests" && !addedAfterR5.has(entry[0])).map(([suite, path]) => [suite, path]),
+     ...convertedSinceR5.map((name) => [name, registry.entries.find((entry) => entry.name === name).path]),
+@@ -469,6 +478,15 @@ check("VCR02", "the closed classifier distinguishes vulnerable and separately re
+       false,
+       "a regex brace before a genuine top-level registration must not hide its protocol",
+     );
++    // C70 Y1B (AC-264): an apostrophe inside a regex literal in a registered case must not swallow the registration envelope.
++    const requiredWithRegexApostrophe = REQUIRED.replace(
++      "assert.equal(1, 1);",
++      "assert.match(\"it's\", /it's/u);",
++    );
++    assert.notEqual(requiredWithRegexApostrophe, REQUIRED);
++    write(regexFixture.root, "plugins/pipeline-core/lib/required.test.mjs", requiredWithRegexApostrophe);
++    const apostropheResult = checkVerifyCaseCompletion({ root: regexFixture.root });
++    assert.equal(apostropheResult.ok, true, apostropheResult.findings.join("\n"));
+   } finally {
+     rmSync(regexFixture.root, { recursive: true, force: true });
+   }
+@@ -491,6 +509,13 @@ registry.test("method one");
+ registry.test("method two");
+ `;
+   assert.equal(classifyVulnerableSuite(methods), null, "method .test calls are not node:test registrations");
++  // C70 Y1B (AC-264): an apostrophe inside a regex literal must not open a string state that swallows the second test( call.
++  const regexApostrophe = `import { test } from "node:test";
++import assert from "node:assert/strict";
++test("one", () => assert.match("must name the project's own test command", /must name the project's own test command/u));
++test("two", () => assert.equal(2, 2));
++`;
++  assert.equal(classifyVulnerableSuite(regexApostrophe), null, "a regex literal with an apostrophe must not hide the second node:test call");
+   assert.equal(
+     classifyVulnerableSuite(readFileSync(join(REPO_ROOT, "harness/scripts/print-verify-failures.test.mjs"), "utf8"))?.classification,
+     "throwing-check-wrapper",
+diff --git a/plugins/pipeline-core/lib/verify-command-preflight.test.mjs b/plugins/pipeline-core/lib/verify-command-preflight.test.mjs
+index 93310398ba9ab7636d40721a82b9fb7b888460d2..f9e6cc013fe74de0683cb4ed7530c76582514ffc 100644
+--- a/plugins/pipeline-core/lib/verify-command-preflight.test.mjs
++++ b/plugins/pipeline-core/lib/verify-command-preflight.test.mjs
+@@ -44,7 +44,7 @@ test("VCP-01 the existing single-directory refusal is unchanged byte for byte, a
+     assert.equal(verifyCommandConfigurationProblem("node --test single.test.mjs", root), null);
+     assert.equal(verifyCommandConfigurationProblem('node --test "tests/**/*.test.mjs"', root), null);
+     assert.equal(verifyCommandConfigurationProblem("node --test", root), null);
+-    assert.match(verifyCommandConfigurationProblem("node scripts/verify-evidence-producer.mjs", root), /must name the project.s own test command/u);
++    assert.match(verifyCommandConfigurationProblem("node scripts/verify-evidence-producer.mjs", root), /must name the project's own test command/u);
+     assert.equal(verifyCommandConfigurationProblem(undefined, root), null);
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });

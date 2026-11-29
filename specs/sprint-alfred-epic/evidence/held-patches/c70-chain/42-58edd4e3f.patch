@@ -1,0 +1,281 @@
+diff --git a/harness/scripts/generate-agent-obligations.mjs b/harness/scripts/generate-agent-obligations.mjs
+index f9e5f25232385dd4078d8414b05ee80defb46d23..0f53741943180d11a60a2512cf93293940987070 100644
+--- a/harness/scripts/generate-agent-obligations.mjs
++++ b/harness/scripts/generate-agent-obligations.mjs
+@@ -133,6 +133,25 @@ const PROBE_COMMANDS = Object.freeze([
+   "ls | tee out.txt",
+ ]);
+ 
++// C70-S2 (G6): the synopsis lines of section 10, each read from the script's own usage text and parser (never from memory) and
++// pinned against that script by plugins/pipeline-core/lib/pins/agent-obligations-synopses-match-the-scripts.test.mjs.
++// A line is `<script>.mjs <args>`; " | " separates the forms of one script.
++const SCRIPT_SYNOPSES = Object.freeze([
++  "pipeline-start-preflight.mjs [--role <elephant|goldfish|critic>]",
++  "onboarding-init.mjs --root <project-dir> [--runner claude|codex|antigravity] [--step-cap <n>]",
++  "prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--out scratch/<briefing>.md] | critic-round prepare --root <root> --spec <path> --base <ref> --candidate <full commit id> --model-id <id> --effort <effort> | critic-round close --root <root> --folder <folder>",
++  "dispatch-briefing.mjs build --package <package.json> [--out scratch/<briefing>.md] [--root <directory>]",
++  "wait-host-commit.mjs --root <project-root> --dispatch <dispatch id> --after <ISO time of the launch> [--timeout-seconds <1..170>]",
++  "slice-queue.mjs <verb> [<id>] --queue <path> [--root <dir>] [--session <id>] [--limit <n>] [--reason <why>] [--how <how>]; verbs: validate next wave add defer hold depend cancel pause reap finish report",
++  "land-wave.mjs plan|apply --root <repo> --wave <manifest file> [--expect-sha256 <waveSha256 that plan printed>, required for apply]",
++  "agy-native-integrate.mjs plan|apply --root <root> --branch <subagent-...> --allowed-path <p>... [--expect-sha256 <planSha256>, required for apply]",
++  "dispatch-record-write.mjs --root <path> (--request | --attested-request | --critic-addendum) <repo-relative-json>",
++  "routine-repair.mjs run heal --root <root> --reason <why> [--no-goldfish-running]",
++  "finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--stage]",
++  "push-prepare.mjs --by <name> --remote <remote> --destination refs/heads/<branch>",
++  "pipeline-state.mjs set-phase --phase <design|implementation> | approve-push [--by <name>] --remote <remote> --destination <ref> --proof-request <path> --proof-authority <path> --proof <path>",
++]);
++
+ function display(command) {
+   return command.replace(/\n/gu, "\\n");
+ }
+@@ -424,6 +443,17 @@ export function renderAgentObligations({ rootDir = REPO_ROOT } = {}) {
+   put("- Hand a printed command over unchanged. Where you must wrap a long path yourself, break");
+   put("  only at a token boundary, never inside a path.");
+   put();
++
++  put("## 10. Script synopses");
++  put();
++  put("<!-- hand-maintained: one line per script, each taken from that script's own usage text and argument");
++  put("     parser (a support file where the script keeps them). Pinned by plugins/pipeline-core/lib/pins/");
++  put("     agent-obligations-synopses-match-the-scripts.test.mjs: a flag or verb the script does not accept fails. -->");
++  put();
++  put("The argv shape and the required flags of the scripts used most. `--help` of the script lists the rest.");
++  put();
++  for (const line of SCRIPT_SYNOPSES) put(`- \`node <plugin-root>/scripts/${line}\``);
++  put();
+   return `${lines.join("\n")}\n`;
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/pins/agent-obligations-synopses-match-the-scripts.test.mjs b/plugins/pipeline-core/lib/pins/agent-obligations-synopses-match-the-scripts.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e97f771a252ab1bff1eef2c43ec8126fc9f99d9e
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pins/agent-obligations-synopses-match-the-scripts.test.mjs
+@@ -0,0 +1,86 @@
++// SPDX-License-Identifier: SUL-1.0
++// C70-S2 (G6): every line of "Script synopses" in templates/prompts/agent-obligations.md names a script that exists and
++// only flags and verbs that the script (read together with its relative imports) accepts. A line that drifts from its
++// script fails here, so the one-line synopses an agent reads cannot be a hand-written second copy that rots.
++import assert from "node:assert/strict";
++import { existsSync, readFileSync } from "node:fs";
++import { dirname, join, resolve } from "node:path";
++import test from "node:test";
++
++const ROOT = resolve(import.meta.dirname, "..", "..", "..", "..");
++const SCRIPTS = join(ROOT, "plugins", "pipeline-core", "scripts");
++const OBLIGATIONS = join(ROOT, "templates", "prompts", "agent-obligations.md");
++const SECTION = "## 10. Script synopses";
++const COVERED = ["pipeline-start-preflight", "onboarding-init", "prepare-dispatch", "dispatch-briefing", "wait-host-commit", "slice-queue", "land-wave", "agy-native-integrate",
++  "dispatch-record-write", "routine-repair", "finish-feature", "push-prepare", "pipeline-state"];
++
++/** The script's text together with the text of every relative import, transitively (a usage text or parser often sits in a support file). */
++export function sourceClosure(file, seen = new Set()) {
++  if (seen.has(file) || !existsSync(file)) return "";
++  seen.add(file);
++  const text = readFileSync(file, "utf8");
++  let all = text;
++  for (const match of text.matchAll(/(?:from|import\()\s*["'](\.{1,2}\/[^"']+\.mjs)["']/gu)) all += `\n${sourceClosure(resolve(dirname(file), match[1]), seen)}`;
++  return all;
++}
++
++/** Synopsis lines of the generated file: `- \`node <plugin-root>/scripts/NAME.mjs ARGS\`` inside the section. */
++export function synopsisLines(markdown) {
++  const start = markdown.indexOf(SECTION);
++  assert.ok(start >= 0, `${SECTION} is missing from agent-obligations.md`);
++  const rest = markdown.slice(start + SECTION.length);
++  const end = rest.search(/\n## /u);
++  const body = end < 0 ? rest : rest.slice(0, end);
++  return body.split("\n").filter((line) => line.startsWith("- `node <plugin-root>/scripts/")).map((line) => {
++    const match = /^- `node <plugin-root>\/scripts\/([a-z0-9-]+\.mjs)( [^`]*)?`/u.exec(line);
++    assert.ok(match, `unreadable synopsis line: ${line}`);
++    return { script: match[1], args: (match[2] ?? "").trim(), line };
++  });
++}
++
++/** Problems of one synopsis against the script text; an empty list means every flag and verb is accepted. */
++export function synopsisProblems({ args }, scriptText) {
++  const problems = [];
++  const accepts = (flag) => scriptText.includes(`--${flag}`) || scriptText.includes(`"${flag}"`) || scriptText.includes(`'${flag}'`);
++  for (const flag of new Set(args.match(/(?<![\w-])--[a-z][a-z0-9-]*/gu) ?? [])) if (!accepts(flag.slice(2))) problems.push(`flag ${flag} is not accepted by the script`);
++  const words = [];
++  for (const segment of args.split(" | ")) {
++    for (const token of segment.split(/\s+/u)) {
++      if (token === "" || /^[-<[(]/u.test(token)) break;
++      for (const word of token.split("|")) if (/^[a-z][a-z0-9-]*$/u.test(word)) words.push(word);
++    }
++  }
++  const verbs = /verbs: ([a-z -]+)/u.exec(args);
++  if (verbs) words.push(...verbs[1].trim().split(/\s+/u));
++  for (const word of words) if (!scriptText.includes(word)) problems.push(`verb ${word} does not occur in the script`);
++  return problems;
++}
++
++test("the obligations file carries a synopsis for every covered script", () => {
++  const lines = synopsisLines(readFileSync(OBLIGATIONS, "utf8"));
++  for (const name of COVERED) assert.ok(lines.some((entry) => entry.script === `${name}.mjs`), `no synopsis line for ${name}.mjs`);
++  assert.equal(lines.length, COVERED.length, "one line per covered script, no other script");
++  for (const entry of lines) assert.ok(entry.line.length <= 400, `synopsis stays compact: ${entry.script}`);
++});
++
++test("every synopsis names an existing script and only flags and verbs that script accepts", () => {
++  for (const entry of synopsisLines(readFileSync(OBLIGATIONS, "utf8"))) {
++    const file = join(SCRIPTS, entry.script);
++    assert.ok(existsSync(file), `${entry.script} does not exist`);
++    assert.deepEqual(synopsisProblems(entry, sourceClosure(file)), [], `${entry.script}: ${entry.line}`);
++  }
++});
++
++test("a synopsis that drifts from its script fails", () => {
++  const script = sourceClosure(join(SCRIPTS, "dispatch-record-write.mjs"));
++  assert.deepEqual(synopsisProblems({ args: "--root <path> --request <file>" }, script), []);
++  assert.deepEqual(synopsisProblems({ args: "--rooot <path> --request <file>" }, script), ["flag --rooot is not accepted by the script"]);
++  assert.deepEqual(synopsisProblems({ args: "frobnicate --root <path>" }, script), ["verb frobnicate does not occur in the script"]);
++  assert.deepEqual(synopsisProblems({ args: "--root <path> | --nope <x>" }, script), ["flag --nope is not accepted by the script"]);
++});
++
++test("a flag whose parser declares it without dashes is read from the script (slice-queue VERBS table)", () => {
++  const script = sourceClosure(join(SCRIPTS, "slice-queue.mjs"));
++  assert.deepEqual(synopsisProblems({ args: "wave --queue <path> --session <id> --limit <n>" }, script), []);
++  assert.deepEqual(synopsisProblems({ args: "wave --queue <path> --sessions <id>" }, script).length, 1);
++});
+diff --git a/plugins/pipeline-core/scripts/agy-native-integrate.mjs b/plugins/pipeline-core/scripts/agy-native-integrate.mjs
+index f2ee76e1ce9f7e48242e180397938350edfd8a5d..900522b502ea8a4a2e700d7ef71bb45f3e9cd838 100644
+--- a/plugins/pipeline-core/scripts/agy-native-integrate.mjs
++++ b/plugins/pipeline-core/scripts/agy-native-integrate.mjs
+@@ -357,7 +357,7 @@ function landWithAuthorship(planned, dispatchId) {
+   const recordWriter = fileURLToPath(new URL("./dispatch-record-write.mjs", import.meta.url));
+   const worktreeCleanup = "Once committed, call manage_subagents(Action: \"kill\", ConversationIds: [\"<childId>\"]) so Antigravity deletes the child's branched worktree (logs and artifacts are preserved).";
+   return { ...planned, status: "landed", code: "AGYI-LANDED-WITH-AUTHORSHIP", landed: { mode, commits: landedCommits, originalCommits: replay.commits, dispatchId }, worktreeCleanup,
+-    next: `the child's commits are on HEAD with their original authorship (${mode}). Write the dispatch record over exactly these commits: put {"schema":"pipeline.dispatch-attested-request.v1","briefingPath":"<generated briefing>","handbackPath":"<the child's hand-back text>","commits":${JSON.stringify(landedCommits)}} into a file under scratch/, then node ${shellWord(recordWriter)} --repo-root ${shellWord(planned.root)} --attested-request <that file>` };
++    next: `the child's commits are on HEAD with their original authorship (${mode}). Write the dispatch record over exactly these commits: put {"schema":"pipeline.dispatch-attested-request.v1","briefingPath":"<generated briefing>","handbackPath":"<the child's hand-back text>","commits":${JSON.stringify(landedCommits)}} into a file under scratch/, then node ${shellWord(recordWriter)} --root ${shellWord(planned.root)} --attested-request <that file>` };
+ }
+ 
+ /**
+diff --git a/plugins/pipeline-core/scripts/dispatch-record-write.mjs b/plugins/pipeline-core/scripts/dispatch-record-write.mjs
+index 1e11c659bbd271550e431f4fa536f96bc6a246fc..2981839b1dff679c9ea390cce9c3779324460ab6 100644
+--- a/plugins/pipeline-core/scripts/dispatch-record-write.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-record-write.mjs
+@@ -251,12 +251,17 @@ export function runCriticAddendumRequest({ repoRoot, criticAddendumPath }, depen
+   return writeCriticDispositionAddendumObject({ repoRoot: root, addendum }, { ...dependencies, verifyBinding });
+ }
+ 
+-const USAGE = "usage: dispatch-record-write.mjs --repo-root <path> (--request <repo-relative-json> | --attested-request <repo-relative-json> | --critic-addendum <repo-relative-json>)";
++const USAGE = "usage: dispatch-record-write.mjs --root <path> (--request <repo-relative-json> | --attested-request <repo-relative-json> | --critic-addendum <repo-relative-json>); --repo-root is the same flag";
+ export function parseArgs(argv) {
+-  const values = {};
++  const values = {}; const rootSpellings = new Set();
+   for (let index = 0; index < argv.length; index += 2) {
+-    const key = argv[index]; const value = argv[index + 1];
+-    if (!["--repo-root", "--request", "--attested-request", "--critic-addendum"].includes(key) || !value || Object.hasOwn(values, key)) fail("usage", USAGE);
++    // C70-S2: --root is an exact alias of --repo-root (every other Pipeline script spells it --root); both spellings together only with one value.
++    const given = argv[index]; const key = given === "--root" ? "--repo-root" : given; const value = argv[index + 1];
++    if (!["--repo-root", "--request", "--attested-request", "--critic-addendum"].includes(key) || !value) fail("usage", USAGE);
++    if (key === "--repo-root") {
++      if (rootSpellings.has(given) || (Object.hasOwn(values, key) && values[key] !== value)) fail("usage", USAGE);
++      rootSpellings.add(given);
++    } else if (Object.hasOwn(values, key)) fail("usage", USAGE);
+     values[key] = value;
+   }
+   const modes = ["--request", "--attested-request", "--critic-addendum"].filter((key) => values[key] !== undefined);
+diff --git a/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs b/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs
+index a7cff2bc2f5a7e02278d73e9214b793325a00513..359e05ce8429af1709f8598c9cfbf0540c44efd4 100644
+--- a/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs
+@@ -930,8 +930,20 @@ check("the attempt-terminal parent binding accepts the original parent and a typ
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
+-// QG-04: 46 -> 47, one new C23 case (a Claude record on a configured route); the corpus is otherwise unchanged.
+-assert.equal(cases.length, 47, "the complete dispatch-record writer corpus must be registered before execution begins");
++check("C70-S2 --root is an exact alias of --repo-root: same result, same validation, both flags only when equal", () => {
++  assert.deepEqual(writerModule.parseArgs(["--root", "r", "--request", "a.json"]), { repoRoot: "r", requestPath: "a.json" });
++  assert.deepEqual(writerModule.parseArgs(["--root", "r", "--attested-request", "b.json"]), { repoRoot: "r", attestedRequestPath: "b.json" });
++  assert.deepEqual(writerModule.parseArgs(["--root", "r", "--critic-addendum", "c.json"]), { repoRoot: "r", criticAddendumPath: "c.json" });
++  assert.deepEqual(writerModule.parseArgs(["--root", "r", "--repo-root", "r", "--request", "a.json"]), { repoRoot: "r", requestPath: "a.json" });
++  refusedWith("usage", () => writerModule.parseArgs(["--root", "r", "--repo-root", "s", "--request", "a.json"]));
++  refusedWith("usage", () => writerModule.parseArgs(["--root", "r", "--root", "r", "--request", "a.json"]));
++  refusedWith("usage", () => writerModule.parseArgs(["--root", "r"]));
++  refusedWith("usage", () => writerModule.parseArgs(["--root", "", "--request", "a.json"]));
++  refusedWith("usage", () => writerModule.parseArgs(["--root", "r", "--request", "a.json", "--attested-request", "b.json"]));
++});
++
++// QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias); the corpus is otherwise unchanged.
++assert.equal(cases.length, 48, "the complete dispatch-record writer corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
+index 48efac80723833d56079ccca861151d1b24c07be..7a7273b51a215ae531cf001a7459f42d178a2fb6 100644
+--- a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
+@@ -661,6 +661,10 @@ test("C34-AUD part 2: a parallel wave of three Antigravity branches lands with e
+       const landed = integrate.apply({ root, branch: b.branch, allowed: [b.file], expect: planned.planSha256, keepAuthorship: b.id });
+       assert.equal(landed.status, "landed", JSON.stringify(landed));
+       assert.equal(landed.landed.mode, i === 0 ? "fast-forward" : "rebased-commits");
++      // C70-S2: the printed hand-over names the writer's --root (not --repo-root); the plan-to-apply hand-over carries the digest.
++      assert.match(landed.next, /dispatch-record-write\.mjs'? --root /u);
++      assert.doesNotMatch(landed.next, /--repo-root/u);
++      assert.match(planned.fastForward.next ?? planned.replayAuthorship.next, new RegExp(`--expect-sha256 ${planned.planSha256}`, "u"));
+       assert.equal(git(root, "log", "-1", "--format=%an <%ae> @ %aI"), `${b.author} <${b.email}> @ ${b.date}`);
+       assert.doesNotMatch(git(root, "log", "-1", "--format=%B"), /Commit-Act: orchestrator/u);
+ 
+diff --git a/plugins/pipeline-core/templates/prompts/agent-obligations.md b/plugins/pipeline-core/templates/prompts/agent-obligations.md
+index 4d9c47fd6a8861c5417b329f3fb535df7149221d..9c6c1ca20986c21c7efdaf2bd85c23456bafd5e2 100644
+--- a/plugins/pipeline-core/templates/prompts/agent-obligations.md
++++ b/plugins/pipeline-core/templates/prompts/agent-obligations.md
+@@ -289,3 +289,25 @@ gate, and answer an automatic continuation in one line until the human has acted
+ - Hand a printed command over unchanged. Where you must wrap a long path yourself, break
+   only at a token boundary, never inside a path.
+ 
++## 10. Script synopses
++
++<!-- hand-maintained: one line per script, each taken from that script's own usage text and argument
++     parser (a support file where the script keeps them). Pinned by plugins/pipeline-core/lib/pins/
++     agent-obligations-synopses-match-the-scripts.test.mjs: a flag or verb the script does not accept fails. -->
++
++The argv shape and the required flags of the scripts used most. `--help` of the script lists the rest.
++
++- `node <plugin-root>/scripts/pipeline-start-preflight.mjs [--role <elephant|goldfish|critic>]`
++- `node <plugin-root>/scripts/onboarding-init.mjs --root <project-dir> [--runner claude|codex|antigravity] [--step-cap <n>]`
++- `node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--out scratch/<briefing>.md] | critic-round prepare --root <root> --spec <path> --base <ref> --candidate <full commit id> --model-id <id> --effort <effort> | critic-round close --root <root> --folder <folder>`
++- `node <plugin-root>/scripts/dispatch-briefing.mjs build --package <package.json> [--out scratch/<briefing>.md] [--root <directory>]`
++- `node <plugin-root>/scripts/wait-host-commit.mjs --root <project-root> --dispatch <dispatch id> --after <ISO time of the launch> [--timeout-seconds <1..170>]`
++- `node <plugin-root>/scripts/slice-queue.mjs <verb> [<id>] --queue <path> [--root <dir>] [--session <id>] [--limit <n>] [--reason <why>] [--how <how>]; verbs: validate next wave add defer hold depend cancel pause reap finish report`
++- `node <plugin-root>/scripts/land-wave.mjs plan|apply --root <repo> --wave <manifest file> [--expect-sha256 <waveSha256 that plan printed>, required for apply]`
++- `node <plugin-root>/scripts/agy-native-integrate.mjs plan|apply --root <root> --branch <subagent-...> --allowed-path <p>... [--expect-sha256 <planSha256>, required for apply]`
++- `node <plugin-root>/scripts/dispatch-record-write.mjs --root <path> (--request | --attested-request | --critic-addendum) <repo-relative-json>`
++- `node <plugin-root>/scripts/routine-repair.mjs run heal --root <root> --reason <why> [--no-goldfish-running]`
++- `node <plugin-root>/scripts/finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--stage]`
++- `node <plugin-root>/scripts/push-prepare.mjs --by <name> --remote <remote> --destination refs/heads/<branch>`
++- `node <plugin-root>/scripts/pipeline-state.mjs set-phase --phase <design|implementation> | approve-push [--by <name>] --remote <remote> --destination <ref> --proof-request <path> --proof-authority <path> --proof <path>`
++
+diff --git a/templates/prompts/agent-obligations.md b/templates/prompts/agent-obligations.md
+index 4d9c47fd6a8861c5417b329f3fb535df7149221d..9c6c1ca20986c21c7efdaf2bd85c23456bafd5e2 100644
+--- a/templates/prompts/agent-obligations.md
++++ b/templates/prompts/agent-obligations.md
+@@ -289,3 +289,25 @@ gate, and answer an automatic continuation in one line until the human has acted
+ - Hand a printed command over unchanged. Where you must wrap a long path yourself, break
+   only at a token boundary, never inside a path.
+ 
++## 10. Script synopses
++
++<!-- hand-maintained: one line per script, each taken from that script's own usage text and argument
++     parser (a support file where the script keeps them). Pinned by plugins/pipeline-core/lib/pins/
++     agent-obligations-synopses-match-the-scripts.test.mjs: a flag or verb the script does not accept fails. -->
++
++The argv shape and the required flags of the scripts used most. `--help` of the script lists the rest.
++
++- `node <plugin-root>/scripts/pipeline-start-preflight.mjs [--role <elephant|goldfish|critic>]`
++- `node <plugin-root>/scripts/onboarding-init.mjs --root <project-dir> [--runner claude|codex|antigravity] [--step-cap <n>]`
++- `node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--out scratch/<briefing>.md] | critic-round prepare --root <root> --spec <path> --base <ref> --candidate <full commit id> --model-id <id> --effort <effort> | critic-round close --root <root> --folder <folder>`
++- `node <plugin-root>/scripts/dispatch-briefing.mjs build --package <package.json> [--out scratch/<briefing>.md] [--root <directory>]`
++- `node <plugin-root>/scripts/wait-host-commit.mjs --root <project-root> --dispatch <dispatch id> --after <ISO time of the launch> [--timeout-seconds <1..170>]`
++- `node <plugin-root>/scripts/slice-queue.mjs <verb> [<id>] --queue <path> [--root <dir>] [--session <id>] [--limit <n>] [--reason <why>] [--how <how>]; verbs: validate next wave add defer hold depend cancel pause reap finish report`
++- `node <plugin-root>/scripts/land-wave.mjs plan|apply --root <repo> --wave <manifest file> [--expect-sha256 <waveSha256 that plan printed>, required for apply]`
++- `node <plugin-root>/scripts/agy-native-integrate.mjs plan|apply --root <root> --branch <subagent-...> --allowed-path <p>... [--expect-sha256 <planSha256>, required for apply]`
++- `node <plugin-root>/scripts/dispatch-record-write.mjs --root <path> (--request | --attested-request | --critic-addendum) <repo-relative-json>`
++- `node <plugin-root>/scripts/routine-repair.mjs run heal --root <root> --reason <why> [--no-goldfish-running]`
++- `node <plugin-root>/scripts/finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--stage]`
++- `node <plugin-root>/scripts/push-prepare.mjs --by <name> --remote <remote> --destination refs/heads/<branch>`
++- `node <plugin-root>/scripts/pipeline-state.mjs set-phase --phase <design|implementation> | approve-push [--by <name>] --remote <remote> --destination <ref> --proof-request <path> --proof-authority <path> --proof <path>`
++

@@ -1,0 +1,759 @@
+diff --git a/harness/config/sync-spawn-stdin-baseline.json b/harness/config/sync-spawn-stdin-baseline.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..c5a37e47bd89682a9f3b45ed2c58196703ac74ab
+--- /dev/null
++++ b/harness/config/sync-spawn-stdin-baseline.json
+@@ -0,0 +1,289 @@
++{
++  "schema": "pipeline.sync-spawn-stdin-baseline.v1",
++  "stdinPipe": {
++    "harness/scripts/apply-pending-protected-edits-part-1.mjs": 1,
++    "harness/scripts/apply-pending-protected-edits.mjs": 1,
++    "harness/scripts/check-consumer-safe-paths.mjs": 1,
++    "harness/scripts/check-directory-contract.mjs": 1,
++    "harness/scripts/check-dispatch-provenance.mjs": 4,
++    "harness/scripts/check-doc-contracts.mjs": 1,
++    "harness/scripts/check-doc-reader-binding.mjs": 1,
++    "harness/scripts/check-doc-reconciliation.mjs": 9,
++    "harness/scripts/check-phase26-invariants.mjs": 4,
++    "harness/scripts/check-pr-contributor-gates.mjs": 1,
++    "harness/scripts/check-reference-paths.mjs": 1,
++    "harness/scripts/check-verify-case-completion.mjs": 1,
++    "harness/scripts/codex-sandbox-preflight.mjs": 2,
++    "harness/scripts/guard-grammar-differential.mjs": 2,
++    "harness/scripts/guard-split-map.mjs": 1,
++    "harness/scripts/verify-case-completion-augmentation.mjs": 1,
++    "harness/scripts/verify.mjs": 5,
++    "harness/scripts/wire-dispatch-budget-hook.mjs": 1,
++    "harness/scripts/wire-slicing-hook.mjs": 3,
++    "plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs": 1,
++    "plugins/pipeline-core/hooks/antigravity-stop-hook.mjs": 1,
++    "plugins/pipeline-core/hooks/codex-pretool-guard.mjs": 2,
++    "plugins/pipeline-core/hooks/guard-devplan.mjs": 1,
++    "plugins/pipeline-core/hooks/guard-dispatch.mjs": 1,
++    "plugins/pipeline-core/hooks/guard-git-support.mjs": 1,
++    "plugins/pipeline-core/hooks/guard-git.mjs": 6,
++    "plugins/pipeline-core/hooks/guard-push-part-1.mjs": 12,
++    "plugins/pipeline-core/hooks/guard-push-part-2.mjs": 4,
++    "plugins/pipeline-core/hooks/guard-push-part-3.mjs": 5,
++    "plugins/pipeline-core/hooks/guard-worktree-isolation.mjs": 1,
++    "plugins/pipeline-core/lib/accepted-candidate-follow-up.mjs": 1,
++    "plugins/pipeline-core/lib/administrative-commit-policy.mjs": 2,
++    "plugins/pipeline-core/lib/afk-git-adapter.mjs": 1,
++    "plugins/pipeline-core/lib/afk-isolated-repository-custody.mjs": 1,
++    "plugins/pipeline-core/lib/afk-transaction-host.mjs": 2,
++    "plugins/pipeline-core/lib/agy-host-commit-admission.mjs": 2,
++    "plugins/pipeline-core/lib/agy-host-observed-local-readback.mjs": 1,
++    "plugins/pipeline-core/lib/agy-item-delivery.mjs": 3,
++    "plugins/pipeline-core/lib/agy-native-goldfish.mjs": 1,
++    "plugins/pipeline-core/lib/agy-session-dispatch.mjs": 4,
++    "plugins/pipeline-core/lib/antigravity-execution-host.mjs": 1,
++    "plugins/pipeline-core/lib/antigravity-topology-refresh-host.mjs": 2,
++    "plugins/pipeline-core/lib/architecture-adoption-authority.mjs": 1,
++    "plugins/pipeline-core/lib/architecture-baseline-core.mjs": 4,
++    "plugins/pipeline-core/lib/architecture-design-test-fixture.mjs": 3,
++    "plugins/pipeline-core/lib/architecture-design.mjs": 2,
++    "plugins/pipeline-core/lib/audit-proof-collection.mjs": 3,
++    "plugins/pipeline-core/lib/authority-restore.mjs": 1,
++    "plugins/pipeline-core/lib/bound-design-line-endings.mjs": 5,
++    "plugins/pipeline-core/lib/calibration-verify-commit-transition.mjs": 1,
++    "plugins/pipeline-core/lib/capture-evidence-core.mjs": 5,
++    "plugins/pipeline-core/lib/check-backlog-state-cli-support.mjs": 5,
++    "plugins/pipeline-core/lib/close-authorship-record.mjs": 1,
++    "plugins/pipeline-core/lib/close-commit-split.mjs": 2,
++    "plugins/pipeline-core/lib/commit-worktree-dependencies.mjs": 5,
++    "plugins/pipeline-core/lib/consumer-baseline-verify.mjs": 1,
++    "plugins/pipeline-core/lib/consumer-release.mjs": 2,
++    "plugins/pipeline-core/lib/controlled-continuity-method-dispatch.mjs": 1,
++    "plugins/pipeline-core/lib/critic-accepted-contract.mjs": 1,
++    "plugins/pipeline-core/lib/critic-briefing-build.mjs": 1,
++    "plugins/pipeline-core/lib/critic-correction-input-bindings.mjs": 1,
++    "plugins/pipeline-core/lib/critic-delta-targets.mjs": 1,
++    "plugins/pipeline-core/lib/critic-diagnostic-evidence.mjs": 1,
++    "plugins/pipeline-core/lib/critic-diagnostic-producer.mjs": 1,
++    "plugins/pipeline-core/lib/critic-dispatch-preflight-cli-support.mjs": 4,
++    "plugins/pipeline-core/lib/critic-evidence-carry.mjs": 2,
++    "plugins/pipeline-core/lib/critic-generic-batch.mjs": 1,
++    "plugins/pipeline-core/lib/critic-lapsed-findings.mjs": 1,
++    "plugins/pipeline-core/lib/critic-packet-checkout.mjs": 1,
++    "plugins/pipeline-core/lib/critic-preflight-observer.mjs": 1,
++    "plugins/pipeline-core/lib/critic-required-guardrails.mjs": 2,
++    "plugins/pipeline-core/lib/critic-skip-coverage-range.mjs": 2,
++    "plugins/pipeline-core/lib/critic-split.mjs": 4,
++    "plugins/pipeline-core/lib/critical-action-authorization.mjs": 5,
++    "plugins/pipeline-core/lib/darwin-native-process-observer.mjs": 1,
++    "plugins/pipeline-core/lib/design-advisory-final-approval.mjs": 1,
++    "plugins/pipeline-core/lib/design-review-briefing.mjs": 2,
++    "plugins/pipeline-core/lib/design-workflow-package-builder.mjs": 1,
++    "plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs": 4,
++    "plugins/pipeline-core/lib/doc-reader-documentation-snapshot.mjs": 1,
++    "plugins/pipeline-core/lib/durable-evidence.mjs": 1,
++    "plugins/pipeline-core/lib/external-push-ledger.mjs": 2,
++    "plugins/pipeline-core/lib/feature-close-audit-executor.mjs": 1,
++    "plugins/pipeline-core/lib/feature-close-audit-preflight.mjs": 1,
++    "plugins/pipeline-core/lib/feature-close-audit-receipt.mjs": 1,
++    "plugins/pipeline-core/lib/feature-close-audit-test-fixture.mjs": 1,
++    "plugins/pipeline-core/lib/feature-package-registration-support.mjs": 4,
++    "plugins/pipeline-core/lib/feature-package-registration.mjs": 3,
++    "plugins/pipeline-core/lib/gate-definition-changes.mjs": 1,
++    "plugins/pipeline-core/lib/git-hook-footprint.mjs": 1,
++    "plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs": 1,
++    "plugins/pipeline-core/lib/guard/dispatch-record-lane.mjs": 1,
++    "plugins/pipeline-core/lib/human-approval-trace.mjs": 1,
++    "plugins/pipeline-core/lib/installed-plugin-attestation-host-core.mjs": 2,
++    "plugins/pipeline-core/lib/maintenance-delivery.mjs": 1,
++    "plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs": 2,
++    "plugins/pipeline-core/lib/native-goldfish-host-observation.mjs": 1,
++    "plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs": 1,
++    "plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs": 8,
++    "plugins/pipeline-core/lib/native-goldfish-host-state.mjs": 6,
++    "plugins/pipeline-core/lib/onboarding-continuity-c34-12.mjs": 2,
++    "plugins/pipeline-core/lib/onboarding-continuity-support.mjs": 2,
++    "plugins/pipeline-core/lib/onboarding-init-cli-support-1.mjs": 1,
++    "plugins/pipeline-core/lib/owned-continuity-verification.mjs": 3,
++    "plugins/pipeline-core/lib/passive-read-policy.mjs": 1,
++    "plugins/pipeline-core/lib/pipeline-commit.mjs": 1,
++    "plugins/pipeline-core/lib/pipeline-owned-files.mjs": 1,
++    "plugins/pipeline-core/lib/pipeline-state-accepted-contract-core.mjs": 3,
++    "plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs": 5,
++    "plugins/pipeline-core/lib/plan-handoff-readiness.mjs": 1,
++    "plugins/pipeline-core/lib/po-key-directory.mjs": 1,
++    "plugins/pipeline-core/lib/project-authority.mjs": 3,
++    "plugins/pipeline-core/lib/provenance-local-builder.mjs": 2,
++    "plugins/pipeline-core/lib/publication-readback-core.mjs": 2,
++    "plugins/pipeline-core/lib/publication-readback-stop.mjs": 1,
++    "plugins/pipeline-core/lib/published-tag-push.mjs": 1,
++    "plugins/pipeline-core/lib/push-threat-model-materialize.mjs": 1,
++    "plugins/pipeline-core/lib/rebase-authority.mjs": 1,
++    "plugins/pipeline-core/lib/rebind-approval.mjs": 1,
++    "plugins/pipeline-core/lib/review-admission-read-support-1.mjs": 6,
++    "plugins/pipeline-core/lib/review-admission-read.mjs": 2,
++    "plugins/pipeline-core/lib/role-dispatch-preflight.mjs": 2,
++    "plugins/pipeline-core/lib/routine-repair.mjs": 4,
++    "plugins/pipeline-core/lib/runner-switch.mjs": 1,
++    "plugins/pipeline-core/lib/security-close-status.mjs": 1,
++    "plugins/pipeline-core/lib/semgrep-baseline.mjs": 1,
++    "plugins/pipeline-core/lib/signed-quality-package.mjs": 2,
++    "plugins/pipeline-core/lib/slice-queue-location.mjs": 1,
++    "plugins/pipeline-core/lib/spec-addendum-coverage.mjs": 1,
++    "plugins/pipeline-core/lib/spec-addendum.mjs": 2,
++    "plugins/pipeline-core/lib/stack-discovery.mjs": 3,
++    "plugins/pipeline-core/lib/stage0-commit-footprint.mjs": 1,
++    "plugins/pipeline-core/lib/staged-observation-doc-classification.mjs": 2,
++    "plugins/pipeline-core/lib/test-fixture-isolation.mjs": 1,
++    "plugins/pipeline-core/lib/verify-owning-controller-route.mjs": 1,
++    "plugins/pipeline-core/lib/verify-replacement.mjs": 1,
++    "plugins/pipeline-core/lib/verify-selection-fixture.mjs": 1,
++    "plugins/pipeline-core/lib/windows-native-process-observer.mjs": 1,
++    "plugins/pipeline-core/lib/windows-private-state.mjs": 1,
++    "plugins/pipeline-core/lib/windows-worktree-hardening.mjs": 1,
++    "plugins/pipeline-core/scripts/afk-activation.mjs": 1,
++    "plugins/pipeline-core/scripts/afk-claude-host.mjs": 1,
++    "plugins/pipeline-core/scripts/agy-host-observed-finalize.mjs": 1,
++    "plugins/pipeline-core/scripts/agy-native-integrate.mjs": 2,
++    "plugins/pipeline-core/scripts/ai-assisted-hardening-gate.mjs": 1,
++    "plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.mjs": 1,
++    "plugins/pipeline-core/scripts/architecture-adoption-test-fixture.mjs": 1,
++    "plugins/pipeline-core/scripts/architecture-boundary-check.mjs": 2,
++    "plugins/pipeline-core/scripts/architecture-measure.mjs": 1,
++    "plugins/pipeline-core/scripts/audit-pack.mjs": 3,
++    "plugins/pipeline-core/scripts/audit-proof-followup.mjs": 1,
++    "plugins/pipeline-core/scripts/bind-adr-proposals.mjs": 1,
++    "plugins/pipeline-core/scripts/check-backlog-done-predicate.mjs": 1,
++    "plugins/pipeline-core/scripts/check-backlog-state.mjs": 3,
++    "plugins/pipeline-core/scripts/check-close-security-completeness.mjs": 2,
++    "plugins/pipeline-core/scripts/check-epic-ac02-publication.mjs": 1,
++    "plugins/pipeline-core/scripts/check-private-identifiers.mjs": 1,
++    "plugins/pipeline-core/scripts/check-release-state-consistency.mjs": 3,
++    "plugins/pipeline-core/scripts/checkpoint-commit.mjs": 1,
++    "plugins/pipeline-core/scripts/close-coordinator-support.mjs": 1,
++    "plugins/pipeline-core/scripts/codex-critic-actual-fixture.mjs": 3,
++    "plugins/pipeline-core/scripts/codex-critic-app-server.mjs": 4,
++    "plugins/pipeline-core/scripts/codex-critic-host-part-1.mjs": 1,
++    "plugins/pipeline-core/scripts/codex-sandbox-preflight.mjs": 2,
++    "plugins/pipeline-core/scripts/critic-claude-host.mjs": 1,
++    "plugins/pipeline-core/scripts/critic-delta-round.mjs": 2,
++    "plugins/pipeline-core/scripts/critic-diagnostic-evidence.mjs": 1,
++    "plugins/pipeline-core/scripts/critic-split-merge.mjs": 1,
++    "plugins/pipeline-core/scripts/design-advisory-admission.mjs": 1,
++    "plugins/pipeline-core/scripts/dispatch-authorship-verify.mjs": 1,
++    "plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs": 2,
++    "plugins/pipeline-core/scripts/enforcement-conformance-cli.mjs": 1,
++    "plugins/pipeline-core/scripts/finish-feature-support.mjs": 2,
++    "plugins/pipeline-core/scripts/finish-feature.mjs": 2,
++    "plugins/pipeline-core/scripts/goldfish-antigravity-host.mjs": 3,
++    "plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs": 1,
++    "plugins/pipeline-core/scripts/host-advisor-workspace.mjs": 1,
++    "plugins/pipeline-core/scripts/human-approval-trace.mjs": 1,
++    "plugins/pipeline-core/scripts/human-authority-grant.mjs": 1,
++    "plugins/pipeline-core/scripts/land-wave.mjs": 1,
++    "plugins/pipeline-core/scripts/maintenance-red-check.mjs": 2,
++    "plugins/pipeline-core/scripts/measure-fresh-repo-onboarding-turns.mjs": 1,
++    "plugins/pipeline-core/scripts/measure-tofu-push-e2e.mjs": 2,
++    "plugins/pipeline-core/scripts/migrate-backlog-state.mjs": 1,
++    "plugins/pipeline-core/scripts/observation-governance-bootstrap.mjs": 1,
++    "plugins/pipeline-core/scripts/onboarding-init.mjs": 1,
++    "plugins/pipeline-core/scripts/pipeline-state-c34-1.mjs": 1,
++    "plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs": 2,
++    "plugins/pipeline-core/scripts/pipeline-state-c34-3.mjs": 2,
++    "plugins/pipeline-core/scripts/pipeline-state-c34-5.mjs": 2,
++    "plugins/pipeline-core/scripts/pipeline-state.mjs": 1,
++    "plugins/pipeline-core/scripts/pipeline-update-channel.mjs": 1,
++    "plugins/pipeline-core/scripts/po-approval-request.mjs": 3,
++    "plugins/pipeline-core/scripts/po-guarded-push.mjs": 2,
++    "plugins/pipeline-core/scripts/po-human-approval-part-1.mjs": 1,
++    "plugins/pipeline-core/scripts/po-human-approval-part-2.mjs": 1,
++    "plugins/pipeline-core/scripts/prepare-dispatch.mjs": 2,
++    "plugins/pipeline-core/scripts/project-reset.mjs": 1,
++    "plugins/pipeline-core/scripts/publication-executor.mjs": 3,
++    "plugins/pipeline-core/scripts/push-batch-executor.mjs": 1,
++    "plugins/pipeline-core/scripts/push-prepare-cli-support.mjs": 2,
++    "plugins/pipeline-core/scripts/reconcile-backlog-ledger.mjs": 2,
++    "plugins/pipeline-core/scripts/register-feature-package.mjs": 1,
++    "plugins/pipeline-core/scripts/release-preflight-cli.mjs": 6,
++    "plugins/pipeline-core/scripts/repository-freshness.mjs": 8,
++    "plugins/pipeline-core/scripts/repository-mode-promote.mjs": 2,
++    "plugins/pipeline-core/scripts/security-scan-cli-support.mjs": 3,
++    "plugins/pipeline-core/scripts/security-scan.mjs": 1,
++    "plugins/pipeline-core/scripts/selected-sandbox-launch.mjs": 1,
++    "plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs": 2,
++    "plugins/pipeline-core/scripts/session-critic-finalizer.mjs": 2,
++    "plugins/pipeline-core/scripts/slice-queue.mjs": 1,
++    "plugins/pipeline-core/scripts/verify-evidence-producer.mjs": 1,
++    "scripts/arch-measure-size.mjs": 1,
++    "scripts/clone-slice/applyin.mjs": 1,
++    "scripts/clone-slice/cc-changed.mjs": 2,
++    "scripts/clone-slice/chain-apply.mjs": 1,
++    "scripts/clone-slice/chain-commit.mjs": 1,
++    "scripts/clone-slice/clone-of.mjs": 1,
++    "scripts/clone-slice/commit-file.mjs": 1,
++    "scripts/clone-slice/commit-in.mjs": 1,
++    "scripts/clone-slice/commit-staged.mjs": 1,
++    "scripts/clone-slice/direct-importers.mjs": 1,
++    "scripts/clone-slice/mk-fv-clone.mjs": 1,
++    "scripts/clone-slice/mk-list.mjs": 1,
++    "scripts/clone-slice/mkclone.mjs": 1,
++    "scripts/clone-slice/rebase-chain.mjs": 1,
++    "scripts/clone-slice/rehearse.mjs": 1,
++    "scripts/clone-slice/rerun-reds.mjs": 2,
++    "scripts/clone-slice/restore-chain-clone.mjs": 1,
++    "scripts/clone-slice/retitle-chain.mjs": 1,
++    "scripts/clone-slice/run-in.mjs": 1,
++    "scripts/clone-slice/save-patch.mjs": 2,
++    "scripts/clone-slice/test-in.mjs": 1,
++    "scripts/delivery-remeasure-inputs.mjs": 1,
++    "scripts/export-held-chain.mjs": 1,
++    "scripts/full-verify.mjs": 3,
++    "scripts/import-held.mjs": 3,
++    "scripts/in-clone.mjs": 1,
++    "scripts/pack-held-patch.mjs": 3,
++    "scripts/post-sitting-checks.mjs": 1,
++    "scripts/probe-hook-updated-input.mjs": 2,
++    "scripts/rebaseline-inventory.mjs": 1,
++    "scripts/record-test-file-move.mjs": 1,
++    "scripts/refresh-derived-files.mjs": 2,
++    "scripts/rehearse-held.mjs": 1,
++    "scripts/run-onboarding-full.mjs": 1,
++    "scripts/run-parallel.mjs": 4,
++    "scripts/run-quiet.mjs": 1,
++    "scripts/stamp-candidate.mjs": 1,
++    "scripts/time-agent-hooks.mjs": 1
++  },
++  "nodeStdoutPipe": {
++    "harness/scripts/apply-pending-protected-edits.mjs": 1,
++    "harness/scripts/check-verify-case-completion.mjs": 1,
++    "harness/scripts/guard-grammar-differential.mjs": 1,
++    "harness/scripts/wire-slicing-hook.mjs": 2,
++    "plugins/pipeline-core/hooks/antigravity-stop-hook.mjs": 1,
++    "plugins/pipeline-core/hooks/guard-devplan.mjs": 1,
++    "plugins/pipeline-core/hooks/guard-git.mjs": 1,
++    "plugins/pipeline-core/lib/design-advisory-final-approval.mjs": 1,
++    "plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs": 1,
++    "plugins/pipeline-core/lib/governance-scope.mjs": 1,
++    "plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs": 1,
++    "plugins/pipeline-core/lib/native-goldfish-host-state.mjs": 1,
++    "plugins/pipeline-core/lib/routine-repair.mjs": 2,
++    "plugins/pipeline-core/scripts/agy-native-integrate.mjs": 1,
++    "plugins/pipeline-core/scripts/check-backlog-done-predicate.mjs": 1,
++    "plugins/pipeline-core/scripts/codex-critic-actual-fixture.mjs": 2,
++    "plugins/pipeline-core/scripts/critic-delta-round.mjs": 1,
++    "plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs": 1,
++    "plugins/pipeline-core/scripts/observation-governance-bootstrap.mjs": 1,
++    "plugins/pipeline-core/scripts/pipeline-state.mjs": 1,
++    "plugins/pipeline-core/scripts/po-human-approval-part-1.mjs": 2,
++    "plugins/pipeline-core/scripts/release-preflight-cli.mjs": 1,
++    "plugins/pipeline-core/scripts/selected-sandbox-launch.mjs": 1,
++    "plugins/pipeline-core/scripts/session-cleanup.mjs": 1,
++    "scripts/clone-slice/cc-changed.mjs": 1,
++    "scripts/clone-slice/run-in.mjs": 1,
++    "scripts/clone-slice/test-in.mjs": 1,
++    "scripts/refresh-derived-files.mjs": 1,
++    "scripts/run-onboarding-full.mjs": 1,
++    "scripts/run-quiet.mjs": 1,
++    "scripts/time-agent-hooks.mjs": 1
++  }
++}
+diff --git a/harness/scripts/check-sync-spawn-stdin.mjs b/harness/scripts/check-sync-spawn-stdin.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..be5be30714e4c4a74f594bf883f5d4a3f38764bf
+--- /dev/null
++++ b/harness/scripts/check-sync-spawn-stdin.mjs
+@@ -0,0 +1,286 @@
++#!/usr/bin/env node
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * check-sync-spawn-stdin.mjs -- the ratchet that keeps synchronous spawns with a stdin pipe from growing (C70 R, intake X3, AC-264).
++ *
++ * Why: under the default Codex sandbox profile a synchronous spawn with a stdin pipe reports EPERM or hangs, and a Node child on a stdout pipe
++ * delivers 0 bytes (specs/sprint-alfred-epic/plans/c70/codex-sandbox-measurement-2026-11-28.md). plugins/pipeline-core/lib/sync-process.mjs is the
++ * working route; the calls that still bypass it stay for now and must not grow.
++ *
++ * Two classes are counted per production file and ratcheted separately in harness/config/sync-spawn-stdin-baseline.json:
++ *   stdinPipe       calls of spawnSync / execFileSync / execSync from node:child_process whose stdin can be a pipe: no options, no `stdio`, `stdio`
++ *                   'pipe' (or 'overlapped'), `stdio[0]` 'pipe' or absent, an `input` option, or a shape that is not statically readable (an
++ *                   options variable, a spread, a non-literal stdio): the check stays conservative. stdin 'ignore', 'inherit' or a number does not count.
++ *   nodeStdoutPipe  synchronous spawns (the three above AND the sync-process helper) whose command is process.execPath or `node` and whose stdout can
++ *                   be a pipe, without the helper's `outputThroughFiles: true`.
++ * Calls through lib/sync-process.mjs never count in the first class; the helper file itself is not scanned.
++ *
++ * File rule (taken from plugins/pipeline-core/scripts/architecture-boundary-check.mjs `isTestOrSupportFile`, the production-only rule of its
++ * contract-bypass ratchet): production files under plugins/pipeline-core/{lib,scripts,hooks}, harness and scripts (.mjs, .cjs, .js), without a
++ * test file (`.test.`/`.spec.` infix, `_test` suffix, `test_` prefix, a test/tests/__tests__/spec directory), a test-support file
++ * (`*.fixture.*`, `test-*-fixture.*`) or a `fixtures` directory.
++ *
++ * Usage: node harness/scripts/check-sync-spawn-stdin.mjs [--root <dir>] [--baseline <file>] [--write-baseline]
++ *   exit 0 pass; 1 growth or a new file (or a refused write); 2 usage or an unreadable baseline.
++ *   --write-baseline records the current counts on the first run and afterwards only LOWERS recorded counts; it never raises one and never adds a file.
++ */
++import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
++import path from "node:path";
++import { fileURLToPath } from "node:url";
++
++export const BASELINE_PATH = "harness/config/sync-spawn-stdin-baseline.json";
++export const HELPER_PATH = "plugins/pipeline-core/lib/sync-process.mjs";
++const SCAN_ROOTS = ["plugins/pipeline-core/lib", "plugins/pipeline-core/scripts", "plugins/pipeline-core/hooks", "harness", "scripts"];
++const CLASSES = ["stdinPipe", "nodeStdoutPipe"];
++const SPELLING = {
++  stdinPipe: "use lib/sync-process.mjs (spawnSyncClosed / execFileSyncClosed), or pass stdin 'ignore' (stdio: ['ignore', ...])",
++  nodeStdoutPipe: "use lib/sync-process.mjs with outputThroughFiles: true, or pass stdout 'inherit'/'ignore' (a Node child on a stdout pipe delivers 0 bytes in the sandbox)",
++};
++const LABEL = { stdinPipe: "synchronous spawn with a stdin pipe", nodeStdoutPipe: "synchronous Node spawn on a stdout pipe" };
++
++// --- the file rule (copied from architecture-boundary-check.mjs) ---
++const TEST_DIRECTORIES = new Set(["test", "tests", "__tests__", "spec"]);
++const isTestFile = (file) => /\.(?:test|spec)\.[^./]+$/u.test(file) || /_test\.[^./]+$/u.test(file) || /(?:^|\/)test_[^/]+$/u.test(file)
++  || file.split("/").slice(0, -1).some((segment) => TEST_DIRECTORIES.has(segment));
++const TEST_SUPPORT_NAME = /\.fixture\.[^./]+$|(?:^|\/)test-[^/]+-fixture\.[^./]+$/u;
++const isExcluded = (file) => isTestFile(file) || TEST_SUPPORT_NAME.test(file) || file.split("/").includes("fixtures") || file === HELPER_PATH;
++
++/** `clean`: comments blanked; `code`: comments blanked and string/template contents blanked. Same length and offsets as the source. */
++function mask(text) {
++  const clean = text.split("");
++  const code = text.split("");
++  const blank = (arr, from, to) => { for (let k = from; k < to; k++) if (arr[k] !== "\n") arr[k] = " "; };
++  let i = 0;
++  while (i < text.length) {
++    const c = text[i];
++    if (c === "/" && text[i + 1] === "/") {
++      let end = text.indexOf("\n", i); if (end < 0) end = text.length;
++      blank(clean, i, end); blank(code, i, end); i = end;
++    } else if (c === "/" && text[i + 1] === "*") {
++      let end = text.indexOf("*/", i + 2); end = end < 0 ? text.length : end + 2;
++      blank(clean, i, end); blank(code, i, end); i = end;
++    } else if (c === '"' || c === "'" || c === "`") {
++      let j = i + 1;
++      while (j < text.length && text[j] !== c && (c === "`" || text[j] !== "\n")) j += text[j] === "\\" ? 2 : 1;
++      for (let k = i + 1; k < Math.min(j, text.length); k++) if (code[k] !== "\n") code[k] = "_";
++      i = j + 1;
++    } else i++;
++  }
++  return { clean: clean.join(""), code: code.join("") };
++}
++
++function splitTop(code, clean, from, to) {
++  const parts = [];
++  let depth = 0; let start = from;
++  for (let k = from; k < to; k++) {
++    const c = code[k];
++    if (c === "(" || c === "[" || c === "{") depth++;
++    else if (c === ")" || c === "]" || c === "}") depth--;
++    else if (c === "," && depth === 0) { parts.push(clean.slice(start, k).trim()); start = k + 1; }
++  }
++  const last = clean.slice(start, to).trim();
++  if (last !== "" || parts.length > 0) parts.push(last);
++  return parts;
++}
++
++function callArgs(code, clean, open) {
++  let depth = 0;
++  for (let k = open; k < code.length; k++) {
++    const c = code[k];
++    if (c === "(" || c === "[" || c === "{") depth++;
++    else if (c === ")" || c === "]" || c === "}") { depth--; if (depth === 0) return splitTop(code, clean, open + 1, k).filter((arg) => arg !== ""); }
++  }
++  return null; // unbalanced: not statically readable
++}
++
++const FUNCTIONS = new Set(["spawnSync", "execFileSync", "execSync"]);
++const CP = String.raw`["'](?:node:)?child_process["']`;
++
++function nameList(list) {
++  return list.split(",").map((part) => part.trim()).filter(Boolean).map((part) => {
++    const m = /^(\w+)\s*(?:(?:as|:)\s*(\w+))?$/u.exec(part);
++    return m ? { imported: m[1], local: m[2] ?? m[1] } : null;
++  }).filter(Boolean);
++}
++
++function bindings(clean) {
++  const named = []; const spaces = [];
++  for (const m of clean.matchAll(new RegExp(String.raw`import\s*\{([^}]*)\}\s*from\s*${CP}`, "gu"))) for (const n of nameList(m[1])) if (FUNCTIONS.has(n.imported)) named.push({ ...n, helper: false });
++  for (const m of clean.matchAll(new RegExp(String.raw`(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*${CP}\s*\)`, "gu"))) for (const n of nameList(m[1])) if (FUNCTIONS.has(n.imported)) named.push({ ...n, helper: false });
++  for (const m of clean.matchAll(new RegExp(String.raw`import\s+(?:\*\s+as\s+)?(\w+)\s+from\s*${CP}`, "gu"))) spaces.push(m[1]);
++  for (const m of clean.matchAll(new RegExp(String.raw`(?:const|let|var)\s+(\w+)\s*=\s*require\(\s*${CP}\s*\)`, "gu"))) spaces.push(m[1]);
++  for (const m of clean.matchAll(/import\s*\{([^}]*)\}\s*from\s*["'][^"']*sync-process\.mjs["']/gu)) {
++    for (const n of nameList(m[1])) if (n.imported === "spawnSyncClosed") named.push({ ...n, imported: "spawnSync", helper: true }); else if (n.imported === "execFileSyncClosed") named.push({ ...n, imported: "execFileSync", helper: true });
++  }
++  return { named, spaces };
++}
++
++const UNREADABLE = Symbol("unreadable");
++
++/** The options of a call as `{ readable, input, outputThroughFiles, stdio }` where stdio is the source text or undefined. */
++function readOptions(kind, args) {
++  if (args.some((arg) => arg.startsWith("..."))) return { readable: false };
++  let text;
++  if (kind === "execSync") text = args[1];
++  else if (args.length >= 3) text = args[2];
++  else if (args.length === 2 && args[1].startsWith("{")) text = args[1];
++  if (text === undefined) return { readable: true, input: false, outputThroughFiles: false, stdio: undefined };
++  if (!text.startsWith("{")) return { readable: false };
++  const props = new Map(); let readable = true;
++  for (const prop of splitTop(maskBrackets(text), text, 1, text.length - 1)) {
++    if (prop === "") continue;
++    if (prop.startsWith("...")) { readable = false; continue; }
++    const m = /^["']?([\w$]+)["']?\s*(?::([\s\S]*))?$/u.exec(prop);
++    if (!m) { readable = false; continue; }
++    props.set(m[1], m[2] === undefined ? UNREADABLE : m[2].trim());
++  }
++  return { readable, input: props.has("input"), outputThroughFiles: props.has("outputThroughFiles") && props.get("outputThroughFiles") !== "false", stdio: props.get("stdio") };
++}
++
++function maskBrackets(text) { return mask(text).code; }
++
++/** `pipe`, `closed` or `unknown` for stdio descriptor `index` (0 stdin, 1 stdout). */
++function descriptor(options, index) {
++  const value = options.stdio;
++  if (value === undefined) return "pipe";
++  if (value === UNREADABLE) return "unknown";
++  const word = (v) => (v === "ignore" || v === "inherit" || /^\d+$/u.test(v) ? "closed" : v === "pipe" || v === "overlapped" || v === "undefined" || v === "null" || v === "" ? "pipe" : "unknown");
++  const literal = /^["'](\w+)["']$/u.exec(value);
++  if (literal) return word(literal[1]);
++  if (value.startsWith("[") && value.endsWith("]")) {
++    const inner = value.slice(1, -1);
++    const elements = splitTop(maskBrackets(inner), inner, 0, inner.length);
++    const element = (elements[index] ?? "").trim();
++    const lit = /^["'](\w+)["']$/u.exec(element);
++    return word(lit ? lit[1] : element);
++  }
++  return "unknown";
++}
++
++const NODE_COMMAND = /^(?:process\.execPath|process\.argv\[0\])$|^["'`]node(?:\.exe)?(?:["'`]|\s)|^[`"']?\\?"?\$\{process\.execPath\}/u;
++
++/** The counted call sites of one source text: `{ stdinPipe: [{ line, name }], nodeStdoutPipe: [...] }`. */
++export function scanSource(text) {
++  const { clean, code } = mask(text);
++  const { named, spaces } = bindings(clean);
++  const sites = [];
++  const find = (re, resolve) => { for (const m of code.matchAll(re)) sites.push({ index: m.index + m[0].length - 1, ...resolve(m) }); };
++  for (const b of named) find(new RegExp(String.raw`(?<![\w$.])${b.local}\s*\(`, "gu"), () => ({ kind: b.imported, helper: b.helper, name: b.local }));
++  for (const ns of spaces) find(new RegExp(String.raw`(?<![\w$.])${ns}\s*\.\s*(spawnSync|execFileSync|execSync)\s*\(`, "gu"), (m) => ({ kind: m[1], helper: false, name: `${ns}.${m[1]}` }));
++  const result = { stdinPipe: [], nodeStdoutPipe: [] };
++  for (const site of sites.sort((a, b) => a.index - b.index)) {
++    const args = callArgs(code, clean, site.index) ?? [];
++    const options = readOptions(site.kind, args);
++    const line = clean.slice(0, site.index).split("\n").length;
++    const mark = { line, name: site.name };
++    if (!site.helper) {
++      const stdinOpen = !options.readable || options.input || descriptor(options, 0) !== "closed";
++      if (stdinOpen) result.stdinPipe.push(mark);
++    }
++    const isNode = NODE_COMMAND.test(args[0] ?? "");
++    if (isNode && (!options.readable || (!options.outputThroughFiles && descriptor(options, 1) !== "closed"))) result.nodeStdoutPipe.push(mark);
++  }
++  return result;
++}
++
++function listFiles(root, rel, found) {
++  let entries;
++  try { entries = readdirSync(path.join(root, rel), { withFileTypes: true }); } catch { return; }
++  for (const entry of entries) {
++    const next = `${rel}/${entry.name}`;
++    if (entry.isDirectory()) {
++      if (entry.name === "node_modules" || entry.name.startsWith(".") || TEST_DIRECTORIES.has(entry.name) || entry.name === "fixtures") continue;
++      listFiles(root, next, found);
++    } else if (/\.(?:mjs|cjs|js)$/u.test(entry.name) && !isExcluded(next)) found.push(next);
++  }
++}
++
++/** The counted line numbers per file and class over the production tree of `root`. Files with nothing counted are left out. */
++export function scanRoot(root) {
++  const files = [];
++  for (const rel of SCAN_ROOTS) listFiles(root, rel, files);
++  const result = { stdinPipe: {}, nodeStdoutPipe: {} };
++  for (const file of files.sort()) {
++    const found = scanSource(readFileSync(path.join(root, file), "utf8"));
++    for (const cls of CLASSES) if (found[cls].length > 0) result[cls][file] = found[cls].map((site) => site.line);
++  }
++  return result;
++}
++
++/** `{ findings: [{ class, file, count, baseline, message }], lower: [{ class, file, recorded, current }] }`. */
++export function evaluate(current, baseline) {
++  const findings = []; const lower = [];
++  for (const cls of CLASSES) {
++    const counts = baseline?.[cls] ?? {};
++    for (const file of new Set([...Object.keys(counts), ...Object.keys(current[cls] ?? {})])) {
++      const lines = current[cls]?.[file] ?? [];
++      const recorded = counts[file] ?? 0;
++      if (lines.length > recorded) {
++        findings.push({ class: cls, file, count: lines.length, baseline: recorded,
++          message: `${file}:${lines.join(",")}: ${lines.length} ${LABEL[cls]} call(s), baseline ${recorded}${recorded === 0 && !(file in counts) ? " (file not in the baseline)" : ""}; ${SPELLING[cls]}` });
++      } else if (lines.length < recorded) lower.push({ class: cls, file, recorded, current: lines.length });
++    }
++  }
++  return { findings, lower };
++}
++
++/** The baseline with every recorded count lowered to the current one; never raised, no file added. `refused` names each growth or new file left out. */
++export function lowerBaseline(current, baseline) {
++  const next = { ...baseline }; const refused = [];
++  for (const cls of CLASSES) {
++    const counts = baseline?.[cls] ?? {};
++    next[cls] = {};
++    for (const [file, recorded] of Object.entries(counts)) {
++      const now = current[cls]?.[file]?.length ?? 0;
++      if (now > recorded) refused.push({ class: cls, file, recorded, current: now });
++      if (Math.min(now, recorded) > 0) next[cls][file] = Math.min(now, recorded);
++    }
++    for (const [file, lines] of Object.entries(current[cls] ?? {})) if (!(file in counts) && lines.length > 0) refused.push({ class: cls, file, recorded: 0, current: lines.length });
++  }
++  return { baseline: next, refused };
++}
++
++const sortedCounts = (counts) => Object.fromEntries(Object.entries(counts).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
++const render = (baseline) => `${JSON.stringify({ schema: "pipeline.sync-spawn-stdin-baseline.v1", stdinPipe: sortedCounts(baseline.stdinPipe), nodeStdoutPipe: sortedCounts(baseline.nodeStdoutPipe) }, null, 2)}\n`;
++
++/** The command line; returns the exit code. */
++export function main(argv, { cwd = process.cwd(), out = (line) => console.log(line) } = {}) {
++  let rootArg = "."; let baselineArg = BASELINE_PATH; let write = false;
++  for (let i = 0; i < argv.length; i++) {
++    if (argv[i] === "--write-baseline") write = true;
++    else if (argv[i] === "--root" && argv[i + 1]) rootArg = argv[++i];
++    else if (argv[i] === "--baseline" && argv[i + 1]) baselineArg = argv[++i];
++    else { out(`usage: check-sync-spawn-stdin.mjs [--root <dir>] [--baseline <file>] [--write-baseline] (unknown: ${argv[i]})`); return 2; }
++  }
++  const root = path.resolve(cwd, rootArg);
++  const file = path.resolve(root, baselineArg);
++  const current = scanRoot(root);
++  let baseline = null;
++  if (existsSync(file)) {
++    try {
++      baseline = JSON.parse(readFileSync(file, "utf8"));
++      for (const cls of CLASSES) if (baseline[cls] === null || typeof baseline[cls] !== "object" || !Object.values(baseline[cls]).every((n) => Number.isInteger(n) && n > 0)) throw new Error(`${cls} must map files to positive whole numbers`);
++    } catch (error) { out(`${baselineArg}: unreadable baseline (${error.message})`); return 2; }
++  }
++  if (write) {
++    if (baseline === null) {
++      mkdirSync(path.dirname(file), { recursive: true });
++      writeFileSync(file, render({ stdinPipe: Object.fromEntries(Object.entries(current.stdinPipe).map(([f, l]) => [f, l.length])), nodeStdoutPipe: Object.fromEntries(Object.entries(current.nodeStdoutPipe).map(([f, l]) => [f, l.length])) }));
++      out(`${baselineArg}: baseline recorded`);
++      return 0;
++    }
++    const { baseline: lowered, refused } = lowerBaseline(current, baseline);
++    const text = render(lowered);
++    if (text !== readFileSync(file, "utf8")) { writeFileSync(file, text); out(`${baselineArg}: baseline lowered`); }
++    for (const r of refused) out(`refused: ${r.file} (${r.class}) has ${r.current}, baseline ${r.recorded}; a baseline is never raised`);
++    return refused.length > 0 ? 1 : 0;
++  }
++  if (baseline === null) { out(`${baselineArg}: no baseline; record one with --write-baseline`); return 2; }
++  const { findings, lower } = evaluate(current, baseline);
++  for (const finding of findings) out(`FAIL ${finding.message}`);
++  for (const l of lower) out(`note: ${l.file} (${l.class}) fell from ${l.recorded} to ${l.current}; lower the baseline with --write-baseline`);
++  if (findings.length === 0) out("check-sync-spawn-stdin: pass");
++  return findings.length > 0 ? 1 : 0;
++}
++
++if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2));
+diff --git a/harness/scripts/check-sync-spawn-stdin.test.mjs b/harness/scripts/check-sync-spawn-stdin.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..18d9b8cd14b7a9b2cda9b3e06d3da4eba4987a1d
+--- /dev/null
++++ b/harness/scripts/check-sync-spawn-stdin.test.mjs
+@@ -0,0 +1,166 @@
++// SPDX-License-Identifier: SUL-1.0
++// C70 R (X3, AC-264): tests of the sync-spawn-stdin ratchet (check-sync-spawn-stdin.mjs).
++import assert from "node:assert/strict";
++import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { test } from "node:test";
++import { evaluate, lowerBaseline, main, scanRoot, scanSource } from "./check-sync-spawn-stdin.mjs";
++
++const CP = 'import { spawnSync, execFileSync, execSync } from "node:child_process";\n';
++const stdinCount = (body, head = CP) => scanSource(head + body).stdinPipe.length;
++const nodeCount = (body, head = CP) => scanSource(head + body).nodeStdoutPipe.length;
++
++test("SSR-1 counted shapes: a stdin that can be a pipe", () => {
++  const counted = [
++    'spawnSync("git", ["status"]);',
++    'spawnSync("git", [], { encoding: "utf8" });',
++    'spawnSync("git", [], { stdio: "pipe" });',
++    'spawnSync("git", [], { stdio: ["pipe", "pipe", "pipe"] });',
++    'spawnSync("git", [], { stdio: [undefined, "pipe", "pipe"] });',
++    'spawnSync("git", [], { stdio: [] });',
++    'spawnSync("git", [], { input: "x", stdio: "ignore" });',
++    'spawnSync("git", [], { input: "x" });',
++    'execFileSync("git", ["status"]);',
++    'execFileSync("git", ["status"], { encoding: "utf8" });',
++    'execSync("ls");',
++    'execSync("ls", { encoding: "utf8" });',
++    "spawnSync(cmd, args, opts);",
++    'spawnSync("git", [], { ...base });',
++    'spawnSync("git", [], { stdio });',
++    'spawnSync("git", [], { stdio: modes });',
++    'spawnSync("git", [], { stdio: [process.stdin, "pipe"] });',
++    'spawnSync("git", { encoding: "utf8" });',
++  ];
++  for (const body of counted) assert.equal(stdinCount(body), 1, body);
++});
++
++test("SSR-2 counted through an alias, a namespace, a default import and require", () => {
++  assert.equal(stdinCount('run("git", []);', 'import { execFileSync as run } from "child_process";\n'), 1);
++  assert.equal(stdinCount('cp.spawnSync("git", []);', 'import * as cp from "node:child_process";\n'), 1);
++  assert.equal(stdinCount('cp.execSync("ls");', 'import cp from "node:child_process";\n'), 1);
++  assert.equal(stdinCount('spawnSync("git", []);', 'const { spawnSync } = require("node:child_process");\n'), 1);
++  assert.equal(stdinCount('spawnSync("git", []);\nspawnSync("git", []);\n'), 2);
++});
++
++test("SSR-3 uncounted shapes: ignore, inherit, a number, the helper, comments, strings, other functions", () => {
++  const uncounted = [
++    'spawnSync("git", [], { stdio: "ignore" });',
++    'spawnSync("git", [], { stdio: "inherit" });',
++    'spawnSync("git", [], { stdio: ["ignore", "pipe", "pipe"] });',
++    'spawnSync("git", [], { stdio: ["inherit", "pipe", "pipe"] });',
++    'spawnSync("git", [], { stdio: [0, 1, 2] });',
++    'execFileSync("git", [], { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" });',
++    'execSync("ls", { stdio: "ignore" });',
++    '// spawnSync("git", []);',
++    '/* execSync("ls") */',
++    'const s = "spawnSync(\\"git\\", [])";',
++    "const t = `execSync('ls')`;",
++    "function other() { return 1; }\nother();",
++  ];
++  for (const body of uncounted) assert.equal(stdinCount(body), 0, body);
++  const helper = 'import { spawnSyncClosed as spawnSync, execFileSyncClosed } from "./sync-process.mjs";\n';
++  assert.equal(stdinCount('spawnSync("git", []);\nexecFileSyncClosed("git", [], { input: "x" });', helper), 0);
++  assert.equal(stdinCount('function spawnSync() {}\nspawnSync("git", []);', ""), 0);
++});
++
++test("SSR-4 second class: a Node child on a stdout pipe", () => {
++  assert.equal(nodeCount('spawnSync(process.execPath, ["a.mjs"], { stdio: ["ignore", "pipe", "pipe"] });'), 1);
++  assert.equal(nodeCount('spawnSync("node", ["a.mjs"], { stdio: ["ignore", "pipe", "pipe"] });'), 1);
++  assert.equal(nodeCount('execFileSync(process.execPath, ["a.mjs"], { stdio: ["ignore", "pipe", "pipe"] });'), 1);
++  assert.equal(nodeCount('execSync(`node a.mjs`);'), 1);
++  assert.equal(nodeCount('spawnSync(process.execPath, ["a.mjs"]);'), 1);
++  assert.equal(stdinCount('spawnSync(process.execPath, ["a.mjs"], { stdio: ["ignore", "pipe", "pipe"] });'), 0);
++  assert.equal(nodeCount('spawnSync(process.execPath, ["a.mjs"], { stdio: ["ignore", "inherit", "pipe"] });'), 0);
++  assert.equal(nodeCount('spawnSync(process.execPath, ["a.mjs"], { stdio: "inherit" });'), 0);
++  assert.equal(nodeCount('spawnSync("git", ["status"]);'), 0);
++  const helper = 'import { spawnSyncClosed } from "./sync-process.mjs";\n';
++  assert.equal(nodeCount('spawnSyncClosed(process.execPath, ["a.mjs"]);', helper), 1);
++  assert.equal(nodeCount('spawnSyncClosed(process.execPath, ["a.mjs"], { outputThroughFiles: true });', helper), 0);
++  assert.equal(stdinCount('spawnSyncClosed(process.execPath, ["a.mjs"]);', helper), 0);
++});
++
++test("SSR-5 reports the line of each counted call", () => {
++  const found = scanSource(`${CP}\nconst x = 1;\nspawnSync("git", []);\n`);
++  assert.deepEqual(found.stdinPipe.map((site) => site.line), [4]);
++});
++
++test("SSR-6 growth fails, a new file fails, an equal or lower count passes", () => {
++  const baseline = { stdinPipe: { "a.mjs": 2 }, nodeStdoutPipe: {} };
++  const grow = evaluate({ stdinPipe: { "a.mjs": [1, 2, 3] }, nodeStdoutPipe: {} }, baseline);
++  assert.equal(grow.findings.length, 1);
++  assert.match(grow.findings[0].message, /a\.mjs/u);
++  assert.match(grow.findings[0].message, /sync-process\.mjs/u);
++  assert.match(grow.findings[0].message, /'ignore'/u);
++  const fresh = evaluate({ stdinPipe: { "b.mjs": [7] }, nodeStdoutPipe: {} }, baseline);
++  assert.equal(fresh.findings.length, 1);
++  assert.match(fresh.findings[0].message, /b\.mjs:7/u);
++  assert.equal(evaluate({ stdinPipe: { "a.mjs": [1, 2] }, nodeStdoutPipe: {} }, baseline).findings.length, 0);
++  const lower = evaluate({ stdinPipe: { "a.mjs": [1] }, nodeStdoutPipe: {} }, baseline);
++  assert.equal(lower.findings.length, 0);
++  assert.equal(lower.lower.length, 1);
++  const node = evaluate({ stdinPipe: {}, nodeStdoutPipe: { "c.mjs": [3] } }, baseline);
++  assert.equal(node.findings.length, 1);
++});
++
++test("SSR-7 lowerBaseline lowers and never raises or adds", () => {
++  const baseline = { stdinPipe: { "a.mjs": 2, "gone.mjs": 1 }, nodeStdoutPipe: { "n.mjs": 1 } };
++  const result = lowerBaseline({ stdinPipe: { "a.mjs": [1], "new.mjs": [1] }, nodeStdoutPipe: { "n.mjs": [1, 2] } }, baseline);
++  assert.deepEqual(result.baseline.stdinPipe, { "a.mjs": 1 });
++  assert.deepEqual(result.baseline.nodeStdoutPipe, { "n.mjs": 1 });
++  assert.equal(result.refused.length, 2);
++});
++
++function fixtureRoot(files) {
++  const root = mkdtempSync(join(tmpdir(), "sync-spawn-stdin-"));
++  for (const [name, text] of Object.entries(files)) {
++    mkdirSync(join(root, name, ".."), { recursive: true });
++    writeFileSync(join(root, name), text);
++  }
++  return root;
++}
++
++test("SSR-8 the file rule: production sources only, no tests, fixtures, the helper or other trees", () => {
++  const call = `${CP}spawnSync("git", []);\n`;
++  const root = fixtureRoot({
++    "plugins/pipeline-core/lib/a.mjs": call,
++    "plugins/pipeline-core/scripts/b.mjs": call,
++    "plugins/pipeline-core/hooks/c.mjs": call,
++    "harness/scripts/d.mjs": call,
++    "scripts/e.mjs": call,
++    "plugins/pipeline-core/lib/a.test.mjs": call,
++    "harness/scripts/fixtures/f.mjs": call,
++    "plugins/pipeline-core/lib/x.fixture.mjs": call,
++    "plugins/pipeline-core/lib/sync-process.mjs": call,
++    "docs/g.mjs": call,
++  });
++  try {
++    assert.deepEqual(Object.keys(scanRoot(root).stdinPipe).sort(), [
++      "harness/scripts/d.mjs", "plugins/pipeline-core/hooks/c.mjs", "plugins/pipeline-core/lib/a.mjs", "plugins/pipeline-core/scripts/b.mjs", "scripts/e.mjs",
++    ]);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("SSR-9 the command line: the fixture with one extra default-pipe call is reported, write-baseline lowers only", () => {
++  const call = `${CP}spawnSync("git", []);\n`;
++  const root = fixtureRoot({ "scripts/a.mjs": call, "harness/config/sync-spawn-stdin-baseline.json": "" });
++  const lines = [];
++  const run = (argv) => main(argv, { cwd: root, out: (line) => lines.push(line) });
++  const baselinePath = join(root, "harness/config/sync-spawn-stdin-baseline.json");
++  try {
++    rmSync(baselinePath);
++    assert.equal(run(["--write-baseline"]), 0);
++    assert.deepEqual(JSON.parse(readFileSync(baselinePath, "utf8")).stdinPipe, { "scripts/a.mjs": 1 });
++    assert.equal(run([]), 0);
++    writeFileSync(join(root, "scripts/a.mjs"), `${call}spawnSync("git", ["log"]);\n`);
++    lines.length = 0;
++    assert.equal(run([]), 1);
++    assert.match(lines.join("\n"), /scripts\/a\.mjs/u);
++    assert.equal(run(["--write-baseline"]), 1);
++    assert.deepEqual(JSON.parse(readFileSync(baselinePath, "utf8")).stdinPipe, { "scripts/a.mjs": 1 });
++    writeFileSync(join(root, "scripts/a.mjs"), `${CP}spawnSync("git", [], { stdio: "ignore" });\n`);
++    assert.equal(run([]), 0);
++    assert.equal(run(["--write-baseline"]), 0);
++    assert.deepEqual(JSON.parse(readFileSync(baselinePath, "utf8")).stdinPipe, {});
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});

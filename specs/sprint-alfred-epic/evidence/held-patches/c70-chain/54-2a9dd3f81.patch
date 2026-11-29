@@ -1,0 +1,26 @@
+diff --git a/harness/config/sync-spawn-stdin-baseline.json b/harness/config/sync-spawn-stdin-baseline.json
+index 647c7412710fbefb0b684469f6befeb0fdb3a320..a3ad12736e9aa3032dd0db7070a62f1de2d5e47c 100644
+--- a/harness/config/sync-spawn-stdin-baseline.json
++++ b/harness/config/sync-spawn-stdin-baseline.json
+@@ -172,7 +172,6 @@
+     "plugins/pipeline-core/scripts/dispatch-authorship-verify.mjs": 1,
+     "plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs": 2,
+     "plugins/pipeline-core/scripts/enforcement-conformance-cli.mjs": 1,
+-    "plugins/pipeline-core/scripts/finish-feature-support.mjs": 2,
+     "plugins/pipeline-core/scripts/finish-feature.mjs": 2,
+     "plugins/pipeline-core/scripts/goldfish-antigravity-host.mjs": 3,
+     "plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs": 1,
+diff --git a/plugins/pipeline-core/scripts/finish-feature-support.mjs b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+index 1a4f10c75390c393df1b687cc272fc0939e560ea..c41c02eac51d0e46b14b96ed9c9a04992aebf3f6 100644
+--- a/plugins/pipeline-core/scripts/finish-feature-support.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+@@ -4,7 +4,8 @@
+ import { createHash } from "node:crypto";
+ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+ import { dirname, isAbsolute, resolve } from "node:path";
+-import { spawnSync } from "node:child_process";
++// C70: the synchronous git reads and writes here go through the helper, which never gives the child a stdin pipe.
++import { spawnSyncClosed as spawnSync } from "../lib/sync-process.mjs";
+ import { fileURLToPath } from "node:url";
+ import { renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
+ import { awaitSignatureFields } from "../lib/signed-proof-wait.mjs";

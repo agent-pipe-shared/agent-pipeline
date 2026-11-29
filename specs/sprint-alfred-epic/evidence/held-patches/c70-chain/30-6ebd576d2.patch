@@ -1,0 +1,12 @@
+diff --git a/architecture/map/pipeline-core-lib.md b/architecture/map/pipeline-core-lib.md
+index 8ab3c69f92750997f323348c63898ab134cdd8c3..13b0f9cd6a0dba8cbee4e73d9c7c79c4e88ae992 100644
+--- a/architecture/map/pipeline-core-lib.md
++++ b/architecture/map/pipeline-core-lib.md
+@@ -42,6 +42,7 @@ publicContracts:
+   - plugins/pipeline-core/lib/critic-briefing-build.mjs
+   - plugins/pipeline-core/lib/critic-route-assurance.mjs
+   - plugins/pipeline-core/lib/session-critic-finalizer-read.mjs
++  - plugins/pipeline-core/lib/project-authority-read.mjs
+   - plugins/pipeline-core/lib/role-dispatch-preflight.mjs
+   - plugins/pipeline-core/lib/architecture-effective-decisions.mjs
+   - plugins/pipeline-core/lib/architecture-decision-continuity.mjs

@@ -1,0 +1,29 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index 38939721027f2766a5d2c5ecf9654cdcc64a1b38..d1566ee5cd09da851825233ee9726bc94598726e 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -288,6 +288,7 @@
+         "verify-phase:harness/scripts/verify.mjs:bootstrap-source-attestation-acceptance-tests",
+         "verify-phase:harness/scripts/verify.mjs:bootstrap-trust-recovery-tests",
+         "verify-phase:harness/scripts/verify.mjs:bound-path-status-report-tests",
++        "verify-phase:harness/scripts/verify.mjs:browser-capability-readback-tests",
+         "verify-phase:harness/scripts/verify.mjs:browser-evidence-preflight-tests",
+         "verify-phase:harness/scripts/verify.mjs:browser-smoke-check-tests",
+         "verify-phase:harness/scripts/verify.mjs:calibration-verify-commit-transition-tests",
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index c328f5ae7db6a760c0aea2cc4500003dcdab7e58..db70cf91c5677be06c776168e2bb3cb38c3424e5 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -4647,6 +4647,12 @@
+       "invariantPinned": "Every script synopsis line in agent-obligations names an existing script and only flags and verbs that script or its relative imports accept, so a synopsis cannot drift from its script (C70-S2, AC-264)",
+       "nonOverlapNote": "Unique cases: the Script synopses section of the generated agent-obligations canon"
+     },
++    {
++      "name": "browser-capability-readback-tests",
++      "file": "plugins/pipeline-core/lib/browser-capability-readback.test.mjs",
++      "invariantPinned": "The Elephant bootstrap probes the host's browser capability at most once per host key, keeps the result in a private record under the Git common directory, reads unknown with zero launches when the store is unusable, and names a not-ready host in one sentence without changing the exit code (C70-T, AC-264)",
++      "nonOverlapNote": "Unique cases: lib/browser-capability-readback.mjs; the preflight suite keeps the entry's wiring cases"
++    },
+     {
+       "name": "sync-spawn-stdin-check",
+       "file": "harness/scripts/check-sync-spawn-stdin.mjs",

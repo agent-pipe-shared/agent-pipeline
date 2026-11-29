@@ -1,0 +1,20 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index 0fae25fde262ba071468fc692206b7853acd075e..34d87e45e13a7a09d5597550110f087c572632d9 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -404,6 +404,7 @@
+         "verify-phase:harness/scripts/verify.mjs:critic-packet-release-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-review-scope-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-round-pass-tests",
++        "verify-phase:harness/scripts/verify.mjs:critic-round-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-route-activation-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-route-v3-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-skip-coverage-check",
+@@ -610,7 +611,6 @@
+         "verify-phase:harness/scripts/verify.mjs:install-agy-inline-candidate-tests",
+         "verify-phase:harness/scripts/verify.mjs:installed-bootstrap-import-closure-tests",
+         "verify-phase:harness/scripts/verify.mjs:intake-material-reference-tests",
+-        "verify-phase:harness/scripts/verify.mjs:critic-round-tests",
+         "verify-phase:harness/scripts/verify.mjs:interruption-receipts-tests",
+         "verify-phase:harness/scripts/verify.mjs:land-wave-tests",
+         "verify-phase:harness/scripts/verify.mjs:language-canon-check",

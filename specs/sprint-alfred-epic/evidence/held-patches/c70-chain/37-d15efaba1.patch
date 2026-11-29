@@ -1,0 +1,36 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index dcd9786f6ea2893ae790f40c9706f16ee46da6a4..fd3a45e0aead53a2507b47f012205a2402010a2e 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -1205,6 +1205,8 @@
+         "verify-phase:harness/scripts/verify.mjs:suite-registration-check",
+         "verify-phase:harness/scripts/verify.mjs:symlink-capability-tests",
+         "verify-phase:harness/scripts/verify.mjs:sync-process-tests",
++        "verify-phase:harness/scripts/verify.mjs:sync-spawn-stdin-check",
++        "verify-phase:harness/scripts/verify.mjs:sync-spawn-stdin-tests",
+         "verify-phase:harness/scripts/verify.mjs:test-case-completion-tests",
+         "verify-phase:harness/scripts/verify.mjs:test-private-tmp-tests",
+         "verify-phase:harness/scripts/verify.mjs:test-tmpdir-budget-tests",
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index fa53482e7c4f871230136431fdc43dfc6a2df01e..cc7db815477c67e55e14238ec9cf55e2e3bb0433 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -4641,6 +4641,18 @@
+       "invariantPinned": "The synchronous spawn helper never gives a child a stdin pipe: stdin is closed by default, input travels through a private 0600 file that is removed after the child exits, an explicit stdio is respected, and the result keeps the spawnSync and execFileSync shapes, so the Codex sandbox's network-off profile can no longer turn a finished child into EPERM or a hang (C70-Q, AC-264)",
+       "nonOverlapNote": "Unique cases: lib/sync-process.mjs; the preflight and toolchain suites keep their call-site contracts"
+     },
++    {
++      "name": "sync-spawn-stdin-check",
++      "file": "harness/scripts/check-sync-spawn-stdin.mjs",
++      "invariantPinned": "No production file gains a synchronous spawn with a stdin pipe, or a Node child on a stdout pipe without the helper's file output, beyond the recorded baseline, so the Codex sandbox EPERM and empty-readback classes cannot grow (C70-R, AC-264)",
++      "nonOverlapNote": "Repository ratchet over production sources, distinct from the sync-process helper's unit cases"
++    },
++    {
++      "name": "sync-spawn-stdin-tests",
++      "file": "harness/scripts/check-sync-spawn-stdin.test.mjs",
++      "invariantPinned": "The spawn-stdin ratchet counts both classes per file, conservatively counts unreadable stdio shapes, excludes tests, fixtures and the helper, and fails on growth over the baseline (C70-R)",
++      "nonOverlapNote": "Unique cases: harness/scripts/check-sync-spawn-stdin.mjs"
++    },
+     {
+       "name": "accepted-candidate-follow-up-tests",
+       "file": "plugins/pipeline-core/lib/accepted-candidate-follow-up.test.mjs",

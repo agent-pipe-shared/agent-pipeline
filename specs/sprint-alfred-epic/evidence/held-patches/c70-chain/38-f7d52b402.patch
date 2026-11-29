@@ -1,0 +1,163 @@
+diff --git a/plugins/pipeline-core/lib/governance-scope.mjs b/plugins/pipeline-core/lib/governance-scope.mjs
+index a9c8239d39f34b49bde50a3bd9575112e955dd9c..bd6f2723b0ad1354dfc627733075a19653d79d19 100644
+--- a/plugins/pipeline-core/lib/governance-scope.mjs
++++ b/plugins/pipeline-core/lib/governance-scope.mjs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // Source target: plugins/pipeline-core/lib/governance-scope.mjs
+ import {createHash,randomBytes} from 'node:crypto';
+-import {execFileSync} from 'node:child_process';
++import {execFileSyncClosed} from './sync-process.mjs';
+ import {fileURLToPath} from 'node:url';
+ import {constants,closeSync,fchmodSync,fstatSync,fsyncSync,ftruncateSync,lstatSync,mkdirSync,openSync,readSync,realpathSync,renameSync,unlinkSync,writeSync} from 'node:fs';
+ import {dirname,isAbsolute,join,parse,resolve,sep} from 'node:path';
+@@ -449,10 +449,10 @@ export const recordGovernanceEnrollmentAfterOnboarding=({controller=defaultContr
+ 
+ const ENROLLMENT_WRITER=fileURLToPath(new URL('../scripts/pipeline-state.mjs',import.meta.url));
+ function invokeEnrollmentRetirement(command,{root,scopeKey,barrierSha256,by}){
+- const result=JSON.parse(execFileSync(process.execPath,[ENROLLMENT_WRITER,command,'--root',root,'--scope-key',scopeKey,'--barrier-sha256',barrierSha256,'--by',by],{encoding:'utf8',maxBuffer:4194304,stdio:['ignore','pipe','pipe']}));
++ const result=JSON.parse(execFileSyncClosed(process.execPath,[ENROLLMENT_WRITER,command,'--root',root,'--scope-key',scopeKey,'--barrier-sha256',barrierSha256,'--by',by],{encoding:'utf8',maxBuffer:4194304,outputThroughFiles:true}));
+  if(result.schema!=='pipeline.enrollment-retirement-result.v1')fail('GS-RETIREMENT-RESULT');return result;
+ }
+-export function readGovernanceEnrollmentRetirement({rootDir,exec=execFileSync}){
++export function readGovernanceEnrollmentRetirement({rootDir,exec=execFileSyncClosed}){
+  const ctx=physicalContext(rootDir);
+  if(ctx.hostControlIdentity){
+   let retained;try{retained=enrollmentHistory(ctx);}catch{fail('GS-HOST-MANAGED-RETAINED-HISTORY');}
+@@ -466,7 +466,7 @@ export function readGovernanceEnrollmentRetirement({rootDir,exec=execFileSync}){
+   if(scope.state==='unverifiable-active')fail(scope.diagnostics[0]??'GS-NONGIT-RETAINED-HISTORY');
+   if(scope.state==='active')return null;if(noGitEnrollmentHistory(ctx.root))fail('GS-NONGIT-RETAINED-HISTORY');return null;
+  }
+- const output=exec(process.execPath,[ENROLLMENT_WRITER,'inspect-enrollment-retirement','--root',rootDir],{encoding:'utf8',maxBuffer:4194304,stdio:['ignore','pipe','pipe']});
++ const output=exec(process.execPath,[ENROLLMENT_WRITER,'inspect-enrollment-retirement','--root',rootDir],{encoding:'utf8',maxBuffer:4194304,outputThroughFiles:true});
+  // A successful child launch with no bytes is a host readback failure, not
+  // evidence that the retirement journal is absent or safe to bypass.
+  if(typeof output!=='string'||output.trim()===''){
+diff --git a/plugins/pipeline-core/lib/governance-scope.test.mjs b/plugins/pipeline-core/lib/governance-scope.test.mjs
+index eb62d108cf2472d9c61a18f40c93c86c37a1adc7..eec52b8b4169af75ac7a868f6c7a9fc0340f54d7 100644
+--- a/plugins/pipeline-core/lib/governance-scope.test.mjs
++++ b/plugins/pipeline-core/lib/governance-scope.test.mjs
+@@ -238,8 +238,28 @@ test('Git common-directory inode replacement invalidates enrollment without chan
+  const before=readFileSync(join(common,'config'),'utf8'),observed=f.controller.observe({rootDir:f.root});assert.equal(observed.state,'unverifiable-active');assert.equal(observed.requiresEnforcement,true);assert.ok(observed.diagnostics.includes('GS-RECORD-BINDING'));assert.throws(()=>f.controller.planDecision({rootDir:f.root,decision:'decline',by:'Fixture'}),/GS-RECORD-BINDING/);assert.equal(readFileSync(join(common,'config'),'utf8'),before);
+ });
+ 
++// C70-Q2 (X3, AC-264): under the Codex sandbox profile `:workspace` a Node child on a stdout PIPE delivers 0 bytes, so the retirement
++// readback came back empty (GS-RETIREMENT-READBACK-EMPTY) and the preflight proposed onboarding. Both spawn sites of this module
++// go through the sync-process helper with the output returned through files; a real empty output stays refused.
++test('C70-Q2-1: the retirement readback calls its exec with a closed stdin and the output through files; an injected exec is read as before',t=>{
++ const f=fixture(t,{git:true}),calls=[];
++ const exec=(command,args,options)=>{calls.push({command,args,options});return JSON.stringify({schema:'pipeline.enrollment-retirement-inspection.v1',journal:null});};
++ assert.equal(readGovernanceEnrollmentRetirement({rootDir:f.root,exec}),null);
++ assert.equal(calls.length,1);assert.equal(calls[0].command,process.execPath);assert.ok(calls[0].args.includes('inspect-enrollment-retirement'));assert.ok(calls[0].args.includes(f.root));
++ assert.equal(calls[0].options.stdio,undefined,'no explicit stdio: the helper closes stdin itself');
++ assert.equal(calls[0].options.outputThroughFiles,true);assert.equal(calls[0].options.encoding,'utf8');assert.equal(calls[0].options.maxBuffer,4194304);
++ assert.throws(()=>readGovernanceEnrollmentRetirement({rootDir:f.root,exec:()=>'  \n'}),error=>error.code==='GS-RETIREMENT-READBACK-EMPTY'&&error.nextAction.kind==='command');
++});
++test('C70-Q2-2: both Node-child spawn sites (readback default and retirement writer) run through execFileSyncClosed with outputThroughFiles',()=>{
++ const source=readFileSync(new URL('./governance-scope.mjs',import.meta.url),'utf8');
++ assert.doesNotMatch(source,/\bexecFileSync\(/);assert.doesNotMatch(source,/stdio:\[/);
++ assert.match(source,/exec=execFileSyncClosed\}/);
++ assert.equal(source.match(/execFileSyncClosed\(process\.execPath,\[ENROLLMENT_WRITER,command,[^\n]*outputThroughFiles:true\}\)/g)?.length,1);
++ assert.equal(source.match(/outputThroughFiles:true/g)?.length,2);
++});
++
+ // Each original sibling callback is registered individually; no envelope case.
+-if (completionCases.length !== 23) throw new Error("Required completion declared case count drift");
++if (completionCases.length !== 25) throw new Error("Required completion declared case count drift");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/po-human-approval-part-2.mjs b/plugins/pipeline-core/scripts/po-human-approval-part-2.mjs
+index 9f76cf0bc384a4f23ba94d9c71a5fc8ddf962cdb..391ab1f8503991ae038aa6443255b33b88f02384 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval-part-2.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval-part-2.mjs
+@@ -2,7 +2,7 @@
+ // Guard module "po-human-approval-part-2" (layer 1), split out of po-human-approval.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
+ import { createHash, generateKeyPairSync } from "node:crypto";
+-import { spawnSync } from "node:child_process";
++import { spawnSyncClosed } from "../lib/sync-process.mjs";
+ import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+ import { homedir, tmpdir } from "node:os";
+ import { dirname, isAbsolute, join } from "node:path";
+@@ -369,7 +369,9 @@ export function spawnOpenssl(args, options, dependencies) {
+   if (dependencies.spawn) return dependencies.spawn(OPENSSL, args, { ...options, env, shell: false });
+   const resolved = resolveOpensslExecutable({ platform });
+   if (resolved === null) return { status: null, error: Object.assign(new Error("openssl was not found outside every repository"), { code: "ENOENT" }) };
+-  return spawnSync(resolved, args, { ...options, env, shell: false });
++  // C70-Q2: with no stdio named the child gets a closed stdin (a default stdin pipe reports EPERM under the Codex `:workspace`
++  // sandbox and the probe said "openssl not on PATH"); an explicit stdio (the signing spawn's "inherit") is passed through as is.
++  return spawnSyncClosed(resolved, args, { ...options, env, shell: false });
+ }
+ 
+ /** The signing/setup spawn: inherits the terminal (the passphrase prompt) and runs from `cwd`,
+@@ -532,7 +534,7 @@ function probeSigningToolchain(dependencies) {
+   let cwd = null;
+   try { const value = realpathSync((dependencies.homedirFn ?? homedir)()); if (statSync(value).isDirectory() && outsideEveryRepository(value)) cwd = value; } catch { /* no admissible working directory */ }
+   if (cwd === null) return [environmentUnavailable("no working directory outside every repository was available for the probe")];
+-  const options = { cwd, stdio: "pipe", encoding: "utf8", timeout: PROBE_TIMEOUT_MS, maxBuffer: 65_536 };
++  const options = { cwd, encoding: "utf8", timeout: PROBE_TIMEOUT_MS, maxBuffer: 65_536 };
+   const resolved = spawnOpenssl(["version"], options, dependencies);
+   if (!resolved || (resolved.error && NOT_STARTED_CODES.has(resolved.error.code))) {
+     return [readinessFinding("signing-toolchain", "attended", "openssl-not-on-path: the name openssl is not found on the PATH of this terminal",
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.test.mjs b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+index 6018d93f7ea931a538c737d1bb4fe55edaa10ed6..1d9b2ee84bbab4858648e1b8a0f3f1db1783ac90 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval.test.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+@@ -57,6 +57,7 @@ import test, { after } from "node:test";
+ 
+ import { authorizeCriticalActionCommand, authorizeCriticalPushCommand, criticalScratchArtifactPaths, describeArchitectureInheritedSourcesRequest, keyDirectoryUnsetFinding, outside, parseHumanArgs as parseHumanArgsUnguarded, persistExplicitDirectoryIntoMachinePlane, poHumanApprovalSetupCommand, readPoHumanApprovalAuthority, resolvePoKeyDirectory, runForkDispositionApproval as runForkDispositionApprovalUnguarded, runHumanApproval as runHumanApprovalUnguarded } from "./po-human-approval.mjs";
+ import { organizationArchitectureConfigIntentSha256 } from "../lib/organization-architecture-source-store.mjs";
++import { spawnOpenssl } from "./po-human-approval-part-2.mjs";
+ import { run as runApprovalGate } from "./po-approval-gate.mjs";
+ import { canonical, createPoApprovalIntent, PO_APPROVAL_PROOF_SCHEMA, verifyPoApprovalProof } from "../lib/po-approval-proof.mjs";
+ import { GIT_NULL_DEVICE } from "../lib/git-null-device.mjs";
+@@ -6174,6 +6175,48 @@ test("R7-6b(i): a spawn that cannot find openssl yields the typed openssl-not-on
+   } finally { r76Release(env); }
+ });
+ 
++// C70-Q2 (X3, AC-264): under the Codex sandbox profile `:workspace` a spawnSync with the default stdin PIPE reports EPERM for a
++// child that ran, so the readiness probe reported "openssl not on PATH". The real openssl spawn goes through the sync-process
++// helper (stdin `ignore`) when the caller names no stdio; an explicit stdio is passed through unchanged, so the passphrase spawn
++// (`runOpenssl`, stdio "inherit") is untouched.
++/** A PATH directory holding a fake `openssl` that prints the kind of its standard input (shell builtins only). */
++function q2FakeOpensslDirectory() {
++  const directory = outsideRepositoryTemp("q2-fake-openssl-");
++  writeFileSync(join(directory, "openssl"), "#!/bin/sh\nif [ -c /dev/stdin ]; then echo closed; elif [ -p /dev/stdin ] || [ -S /dev/stdin ]; then echo pipe; else echo other; fi\n", { mode: 0o755 });
++  return directory;
++}
++test("C70-Q2-1: the real openssl spawn gets a closed stdin when the caller names no stdio", { skip: process.platform === "win32" }, () => {
++  const directory = q2FakeOpensslDirectory();
++  try {
++    const result = r76WithPath(directory, () => spawnOpenssl(["version"], { encoding: "utf8" }, {}));
++    assert.equal(result.status, 0, JSON.stringify({ error: result.error?.code, stderr: result.stderr }));
++    assert.equal(String(result.stdout).trim(), "closed", "the child's stdin is /dev/null (stdio ignore), not a pipe");
++  } finally { rmSync(directory, { recursive: true, force: true }); }
++});
++test("C70-Q2-2: an explicit stdio is passed through to the real openssl spawn unchanged", { skip: process.platform === "win32" }, () => {
++  const directory = q2FakeOpensslDirectory();
++  try {
++    const result = r76WithPath(directory, () => spawnOpenssl(["version"], { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }, {}));
++    assert.equal(result.status, 0, JSON.stringify({ error: result.error?.code, stderr: result.stderr }));
++    assert.equal(String(result.stdout).trim(), "pipe", "an explicit stdio is the caller's own choice and is not replaced");
++  } finally { rmSync(directory, { recursive: true, force: true }); }
++});
++test("C70-Q2-3: the readiness probe names no stdio, while the passphrase signing spawn still inherits the terminal", () => {
++  const env = r76Env();
++  const spy = r76Spy("healthy", env.events);
++  try {
++    r76KeyFixture(env);
++    const outcome = r76Sign(env, spy);
++    assert.equal(outcome.threw, false, `observed ${r76Describe(outcome)}`);
++    const probe = spy.calls.filter((call) => !call.touchesPoKey);
++    const signing = spy.calls.filter((call) => call.touchesPoKey);
++    assert.ok(probe.some((call) => call.args[0] === "version"), "the readiness probe ran its version call");
++    for (const call of probe) assert.equal(call.options.stdio, undefined, `probe call ${call.args[0]} must name no stdio so the real spawn closes stdin`);
++    assert.ok(signing.length > 0, "the signing spawn ran");
++    for (const call of signing) assert.equal(call.options.stdio, "inherit", "the passphrase spawn keeps stdio inherit");
++  } finally { r76Release(env); }
++});
++
+ /**
+  * A PATH directory that lets the ceremony wrapper start git and holds nothing else. The wrapper cannot start
+  * without git, which is why an empty PATH never reached the toolchain probe at all. On POSIX the git directory

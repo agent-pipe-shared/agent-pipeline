@@ -1,0 +1,19 @@
+diff --git a/harness/config/verify-case-completion-augmentations.v1.json b/harness/config/verify-case-completion-augmentations.v1.json
+index eb65126c47385482066ab5ae8e6ee6ba55817d1b..966472dc994316c9d35bdafcbbdf86b17fdb385d 100644
+--- a/harness/config/verify-case-completion-augmentations.v1.json
++++ b/harness/config/verify-case-completion-augmentations.v1.json
+@@ -3807,7 +3807,13 @@
+           "CMI037",
+           "CMI038",
+           "CMI039",
+-          "CMI040"
++          "CMI040",
++          "CMI041",
++          "CMI042",
++          "CMI043",
++          "CMI044",
++          "CMI045",
++          "CMI046"
+         ],
+         "maxBytes": 65536
+       },

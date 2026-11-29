@@ -1,0 +1,29 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index 47e56449ac195d778b8149df684798261108e709..16fb7300e4b0a617badcc0f062bee809b7e7e36f 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -610,6 +610,7 @@
+         "verify-phase:harness/scripts/verify.mjs:install-agy-inline-candidate-tests",
+         "verify-phase:harness/scripts/verify.mjs:installed-bootstrap-import-closure-tests",
+         "verify-phase:harness/scripts/verify.mjs:intake-material-reference-tests",
++        "verify-phase:harness/scripts/verify.mjs:critic-round-tests",
+         "verify-phase:harness/scripts/verify.mjs:interruption-receipts-tests",
+         "verify-phase:harness/scripts/verify.mjs:land-wave-tests",
+         "verify-phase:harness/scripts/verify.mjs:language-canon-check",
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index 53c7efb2f8980ff22b4955f3b8ed71ce69fceef1..6b3eafaba15b5e859f33caa2a33d25a6a2a54b19 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -4623,6 +4623,12 @@
+       "invariantPinned": "The host-commit recover command plans read-only and applies one orchestrator commit of exactly the claimed paths only when the plan digest still matches, with the guard-conformant trailers and a pointer to the stop-failure record, and refuses typed with zero effect on a moved head, a staged path, a path outside the allowed paths, no source or a digest mismatch (C18-1b, AC-164)",
+       "nonOverlapNote": "Unique cases: scripts/goldfish-host-commit-recover.mjs and its guard admission; the finalizer suite pins the diagnostics it reads"
+     },
++    {
++      "name": "critic-round-tests",
++      "file": "plugins/pipeline-core/lib/critic-round.test.mjs",
++      "invariantPinned": "A Critic round keeps its state in one round file; collect reads a non-split verdict only from the sidecar whose SHA-256 equals the record's verdictSha256 (a tampered, missing, unreadable or non-private sidecar refuses), a split round only through the packet-form merge, and a round with no record only from a saved runner message labelled caller-authored; an already-admitted refusal maps to a next step only for the round's own packet (C70-I, AC-264)",
++      "nonOverlapNote": "Unique cases: lib/critic-round.mjs and the sidecar write of lib/critic-source-return.mjs; the finalizer and split-merge suites keep the record and merge contracts"
++    },
+     {
+       "name": "land-wave-tests",
+       "file": "plugins/pipeline-core/scripts/land-wave.test.mjs",

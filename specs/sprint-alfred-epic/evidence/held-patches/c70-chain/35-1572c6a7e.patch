@@ -1,0 +1,166 @@
+diff --git a/scripts/clean-repo-scratch.mjs b/scripts/clean-repo-scratch.mjs
+index 42ebc8134d93ed9f81f1d72bbbb94f596396426d..aff334a3b7dc076810e4ab51276afa8c172d264d 100644
+--- a/scripts/clean-repo-scratch.mjs
++++ b/scripts/clean-repo-scratch.mjs
+@@ -11,7 +11,7 @@
+ //          considered; files (the helper scripts, notes, logs) and every other top-level entry of `scratch/` are never touched.
+ //          Kept whatever their age: the names in KEEP_NAMES (shared fixtures, the helper-script folder, the rehearsal folder itself).
+ //          A symbolic link is skipped, never followed. Each planned path must resolve inside `<root>/scratch/` or it is refused.
+-//          A planned directory that holds an object store a kept clone borrows (`.git/objects/info/alternates`, directly or by chain) is kept too.
++//          A planned directory that holds an object store a kept clone borrows (`.git/objects/info/alternates`, directly or by chain) is kept too; a `.git` file (linked worktree, separate git dir) is followed to its git dir and `commondir`, quoted alternates lines are decoded, and a planned directory whose `.git` file is unreadable or malformed is kept.
+ // Safety:  `apply` refuses while a Full Verify, a parallel run or a Verify run is active on this machine (checked through `/proc` on
+ //          Linux; on a machine without `/proc` it says so and relies on the person). The home folder, `.fv`, `fvc` and the PO's
+ //          project folders are outside this script's scope. A `git clone --shared` clone that is kept never loses the clone it borrows from, so it keeps working (plan and the unattended Full Verify sweep alike). No path is written into this file; the root comes from its own location.
+@@ -83,17 +83,68 @@ export function planScratch({ root, keepDays = 1, now = Date.now(), excludePaths
+   return { planned, kept };
+ }
+ 
+-/** The object directories a clone's `.git/objects/info/alternates` names (absolute, or relative to its `objects` directory); [] when unreadable. */
++const C_ESCAPES = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, "\\": 92, '"': 34 };
++
++/** One alternates line as git reads it: a plain path, or a C-style quoted one (`"..."` with `\n`-style and `\ooo` octal escapes); null when the quoted form is malformed. */
++export function decodeAlternatesLine(line) {
++  if (!line.startsWith('"')) return line;
++  if (line.length < 2 || !line.endsWith('"')) return null;
++  const bytes = [], source = Buffer.from(line.slice(1, -1), "utf8");
++  for (let index = 0; index < source.length; index += 1) {
++    const byte = source[index];
++    if (byte === 34) return null;
++    if (byte !== 92) { bytes.push(byte); continue; }
++    const next = String.fromCharCode(source[index + 1] ?? 0);
++    if (next in C_ESCAPES) { bytes.push(C_ESCAPES[next]); index += 1; continue; }
++    const octal = source.subarray(index + 1, index + 4).toString("latin1");
++    if (!/^[0-3][0-7][0-7]$/u.test(octal)) return null;
++    bytes.push(parseInt(octal, 8));
++    index += 3;
++  }
++  return Buffer.from(bytes).toString("utf8");
++}
++
++/**
++ * Where a directory's git data lives: `.git` as a directory is its own git dir; `.git` as a file (`gitdir: <path>`, relative to that directory) names the git dir of a
++ * linked worktree or a separate git dir, whose `commondir` (when present) holds the shared objects. { gitDir, commonDir } or { malformed: true }; null when there is no `.git`.
++ */
++function gitDirsOf(dir) {
++  const dotGit = join(dir, ".git");
++  let stat;
++  try { stat = lstatSync(dotGit); } catch { return null; }
++  if (stat.isDirectory()) return { gitDir: dotGit, commonDir: dotGit, indirect: false };
++  if (!stat.isFile()) return { malformed: true };
++  try {
++    const match = /^gitdir:[ \t]*(.+?)[ \t]*$/mu.exec(readFileSync(dotGit, "utf8"));
++    if (match === null) return { malformed: true };
++    const gitDir = resolve(dir, match[1]);
++    let commonDir = gitDir;
++    try { commonDir = resolve(gitDir, readFileSync(join(gitDir, "commondir"), "utf8").trim()); } catch { /* no commondir: the git dir itself holds the objects */ }
++    return { gitDir, commonDir, indirect: true };
++  } catch { return { malformed: true }; }
++}
++
++/** The object directories a directory's git data borrows or lives in: its common dir (when `.git` is a file) and the alternates of that common dir (absolute, or relative to its `objects` directory, plain or quoted); [] when unreadable. */
+ function alternatesOf(dir) {
+-  const objects = join(dir, ".git", "objects");
++  const dirs = gitDirsOf(dir);
++  if (dirs === null || dirs.malformed) return [];
++  const objects = join(dirs.commonDir, "objects");
++  const own = dirs.indirect ? [dirs.commonDir] : [];
+   let text;
+-  try { text = readFileSync(join(objects, "info", "alternates"), "utf8"); } catch { return []; }
+-  return text.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("#")).map((line) => resolve(objects, line));
++  try { text = readFileSync(join(objects, "info", "alternates"), "utf8"); } catch { return own; }
++  const listed = text.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("#")).map(decodeAlternatesLine).filter((line) => line !== null && line !== "");
++  return [...own, ...listed.map((line) => resolve(objects, line))];
+ }
+ 
+ /** Moves every planned entry whose directory holds an object store a kept entry borrows (directly or by chain) from `planned` to `kept`. */
+ function keepBorrowedObjectStores(planned, kept, keptDirs) {
+   const real = (path) => { try { return realpathSync(path); } catch { return resolve(path); } };
++  for (let index = planned.length - 1; index >= 0; index -= 1) {
++    const dirs = gitDirsOf(planned[index].path);
++    if (dirs === null || !dirs.malformed) continue;
++    const [item] = planned.splice(index, 1);
++    kept.push({ name: item.name, reason: "unreadable or malformed .git file" });
++  }
+   for (let index = 0; index < keptDirs.length; index += 1) {
+     const borrower = keptDirs[index];
+     for (const store of alternatesOf(borrower.path).map(real)) {
+diff --git a/scripts/full-verify.test.mjs b/scripts/full-verify.test.mjs
+index 48301503ec97395f1d4d2daa4b9d110d07310c06..85a204fd7cb7bda073d7bf258773df6139d242bf 100644
+--- a/scripts/full-verify.test.mjs
++++ b/scripts/full-verify.test.mjs
+@@ -267,6 +267,75 @@ test("C69-I9 scratch: a relative alternates line is resolved against the objects
+   assert.equal(existsSync(old), true);
+ });
+ 
++// ---- C70-Y2: a kept directory whose `.git` is a file (linked worktree, separate git dir) and quoted alternates lines ----
++
++test("C70-Y2 scratch: a kept linked worktree whose common dir borrows from an old clone keeps that clone", (t) => {
++  const root = fakeRoot(t);
++  const doomed = makeRepoClone(root, "clones/d-old", { ageDays: 6 });
++  const common = makeRepoClone(root, "other/m", { from: doomed, ageDays: 6 });
++  const worktree = join(root, "scratch", "clones", "w-young");
++  gitIn(common, ["worktree", "add", "-q", "--detach", worktree]);
++  const when = new Date(Date.now() - 0.1 * DAY);
++  utimesSync(worktree, when, when);
++  const lone = makeRepoClone(root, "clones/lone-old", { ageDays: 6 });
++  const { planned, kept } = planScratch({ root, keepDays: 1 });
++  assert.deepEqual(planned.map((item) => item.path), [lone]);
++  assert.equal(kept.find((item) => item.name === "clones/d-old").reason, "object store borrowed by clones/w-young");
++});
++
++test("C70-Y2 scratch: a kept linked worktree keeps the old clone that holds its common dir", (t) => {
++  const root = fakeRoot(t);
++  const common = makeRepoClone(root, "clones/m-old", { ageDays: 6 });
++  const worktree = join(root, "scratch", "clones", "w-young");
++  gitIn(common, ["worktree", "add", "-q", "--detach", worktree]);
++  const when = new Date(Date.now() - 0.1 * DAY);
++  utimesSync(worktree, when, when);
++  const { planned, kept } = planScratch({ root, keepDays: 1 });
++  assert.deepEqual(planned, []);
++  assert.equal(kept.find((item) => item.name === "clones/m-old").reason, "object store borrowed by clones/w-young");
++});
++
++test("C70-Y2 scratch: a kept directory with a separate git dir (.git file, no commondir) follows that git dir's alternates", (t) => {
++  const root = fakeRoot(t);
++  const doomed = makeRepoClone(root, "clones/d-old", { ageDays: 6 });
++  const young = join(root, "scratch", "clones", "s-young");
++  mkdirSync(join(root, "scratch", "other"), { recursive: true });
++  gitIn(root, ["clone", "-q", "--shared", "--separate-git-dir", join(root, "scratch", "other", "sep.git"), doomed, young]);
++  const when = new Date(Date.now() - 0.1 * DAY);
++  utimesSync(young, when, when);
++  const { planned, kept } = planScratch({ root, keepDays: 1 });
++  assert.deepEqual(planned, []);
++  assert.equal(kept.find((item) => item.name === "clones/d-old").reason, "object store borrowed by clones/s-young");
++});
++
++test("C70-Y2 scratch: a quoted alternates line (C-style escapes, octal bytes) is decoded as git does", (t) => {
++  const root = fakeRoot(t);
++  const old = makeRepoClone(root, "clones/b-äö old", { ageDays: 6 });
++  const young = scratchDir(root, "clones/a-young", 0.1);
++  const info = join(young, ".git", "objects", "info");
++  mkdirSync(info, { recursive: true });
++  const quoted = `${join(old, ".git", "objects")}`.replace(/[äö]/gu, (ch) => [...Buffer.from(ch)].map((byte) => `\\${byte.toString(8)}`).join(""));
++  assert.match(quoted, /\\303\\244/u);
++  writeFileSync(join(info, "alternates"), `"${quoted}"\n`);
++  const lone = makeRepoClone(root, "clones/lone-old", { ageDays: 6 });
++  const { planned, kept } = planScratch({ root, keepDays: 1 });
++  assert.deepEqual(planned.map((item) => item.path), [lone]);
++  assert.equal(kept.find((item) => item.name === "clones/b-äö old").reason, "object store borrowed by clones/a-young");
++});
++
++test("C70-Y2 scratch: a planned directory with an unreadable or malformed .git file is kept and reported; a kept .git file that points nowhere changes nothing", (t) => {
++  const root = fakeRoot(t);
++  const bad = scratchDir(root, "clones/bad-old", 6);
++  writeFileSync(join(bad, ".git"), "nonsense\n");
++  utimesSync(bad, new Date(Date.now() - 6 * DAY), new Date(Date.now() - 6 * DAY)); // writing the file refreshed the directory's mtime
++  const lone = scratchDir(root, "clones/lone-old", 6);
++  const young = scratchDir(root, "clones/a-young", 0.1);
++  writeFileSync(join(young, ".git"), "gitdir: ../../nowhere/.git\n");
++  const { planned, kept } = planScratch({ root, keepDays: 1 });
++  assert.deepEqual(planned.map((item) => item.path), [lone]);
++  assert.equal(kept.find((item) => item.name === "clones/bad-old").reason, "unreadable or malformed .git file");
++});
++
+ test("summarize states the resumed count only when resuming, and keeps the old lines otherwise", () => {
+   const record = { steps: [{ name: "a", exitCode: 0 }, { name: "b", exitCode: 1 }] };
+   const plain = summarize({ exitCode: 1, seconds: 5, outputPath: "o.txt", record });

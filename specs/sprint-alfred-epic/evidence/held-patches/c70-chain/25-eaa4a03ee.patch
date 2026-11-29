@@ -1,0 +1,436 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index b220bcc57b479bb84172239b9dbf260d98e74033..87e1c741e8b2e2db474e6a869fe7a4f029696266 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -952,6 +952,14 @@ imports is itself a kernel path. A replacement builder read loosely would let a
+ command be signed, or bind the signature to other calibration bytes than the ones written, which is
+ why it cannot be lifted by a window.
+ 
++Candidate 70 (O, intake G3) adds one more kernel import. `scripts/pipeline-state-c34-13.mjs` (the
++set-phase and first configure-verify routes) and `plugins/pipeline-core/lib/verify-replacement.mjs` (the
++ADR-0100 replacement route) import `plugins/pipeline-core/lib/verify-command-preflight.mjs`, the one
++write-free check that refuses a verify command whose `node --test` form passes a directory, directly or
++through a package.json script. It imports only Node built-ins. A preflight read loosely would admit a
++command that is red at Verify, or refuse a good one before any signature, which is why it cannot be
++lifted by a window.
++
+ Candidate 29d (K-34) adds `plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs`, which
+ `lib/native-goldfish-host-state.mjs` now imports: when HEAD carries a host commit that no lineage
+ proof covers, the concurrent commit plan reads the in-flight siblings' stop outcomes and names the
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
+index 16de653bb02f575bdb7cc17a1c0b57e42cd93315..ea73f82b02f8066b98ebc86488e91865e2d77b35 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
+@@ -487,6 +487,8 @@ export const KERNEL_PATHS_B = Object.freeze([
+   "plugins/pipeline-core/lib/maintenance-delivery.mjs", "plugins/pipeline-core/lib/close-commit-split.mjs",
+   // Candidate 29d (K-34, ADR-0100, GMWKC01): sibling stop-outcome reader and verify-command replacement.
+   "plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs", "plugins/pipeline-core/lib/verify-replacement.mjs",
++  // Candidate 70 (O, G3): the verify-command preflight both configure routes and the replacement route import.
++  "plugins/pipeline-core/lib/verify-command-preflight.mjs",
+   // Candidate 33a/33b closure repair (GMWKC01): Critic PO exception, carry-forward reader and push remote identity leaves.
+   "plugins/pipeline-core/lib/critic-po-exception.mjs", "plugins/pipeline-core/lib/critic-po-exception-host.mjs",
+   "plugins/pipeline-core/lib/critic-dispatch-carry-read.mjs", "plugins/pipeline-core/lib/security-remote-identity.mjs",
+diff --git a/plugins/pipeline-core/lib/verify-command-preflight.mjs b/plugins/pipeline-core/lib/verify-command-preflight.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6fca367b3af412652aa6132f6a48f7916fcc1293
+--- /dev/null
++++ b/plugins/pipeline-core/lib/verify-command-preflight.mjs
+@@ -0,0 +1,116 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C70 O (intake G3, AC-264): the one check every route that records a verify command runs before it records it
++ * (first configure-verify, set-phase --verify-command, and the ADR-0100 `configure-verify --replace` route).
++ *
++ * Node 24 treats a directory handed to `node --test` as a module to load and fails with "Cannot find module", so a verify command
++ * of that form is red at Verify and costs a signature round to replace. The check sees:
++ *   - `node --test <path>...`        several paths, flags before the paths skipped, every directory argument refused the same way
++ *   - `npm test`, `npm run <name>`, `pnpm test|run <name>`, `yarn test|run <name>`
++ *                                     resolved through the project's package.json `scripts` entry, one level deep, where that
++ *                                     script is itself a `node --test ...` form
++ * It decides only what it can decide: a pipeline, a redirect, a variable, an unknown tool or an unreadable package.json passes.
++ * It runs no command and writes nothing; it reads the path types under `dir` and `dir/package.json`.
++ */
++import { lstatSync, readFileSync } from "node:fs";
++import { resolve } from "node:path";
++
++const VERIFY_SELF_REFERENCE_RE = /verify-evidence-producer\.mjs|consumer-verify\.mjs|consumer-verify-check\.mjs/u;
++const NODE_TEST_SINGLE_ARG_RE = /^node(?:\.exe)?\s+--test\s+(?:["']?)([^"'\s*]+)(?:["']?)\s*$/u;
++const UNDECIDABLE_SHELL_RE = /[&|;<>$`()\\\r\n]/u;
++const GLOB_RE = /[*?[\]{}]/u;
++const PACKAGE_MANAGERS = new Set(["npm", "pnpm", "yarn"]);
++const SCRIPT_NAME_RE = /^[A-Za-z0-9:_.@-]+$/u;
++const MAX_PACKAGE_JSON_BYTES = 1024 * 1024;
++// Flags known to take no value. Every other flag written without `=` is assumed to take the NEXT word as its value (that word is then
++// skipped, never read as a path), so a flag this list does not know can only make the check pass, never refuse a good command.
++const BOOLEAN_FLAGS = new Set(["--test", "--test-only", "--watch", "--experimental-test-coverage", "--experimental-test-module-mocks",
++  "--experimental-test-snapshots", "--test-update-snapshots", "--no-warnings", "--enable-source-maps", "--experimental-strip-types",
++  "--no-experimental-strip-types", "--experimental-vm-modules", "--trace-warnings", "--expose-gc", "--force-exit"]);
++
++/** Splits a simple command line into words (single and double quotes group); null when the line holds anything a word split cannot decide. */
++function words(text) {
++  if (typeof text !== "string" || UNDECIDABLE_SHELL_RE.test(text)) return null;
++  const out = [];
++  let current = null;
++  let quote = null;
++  for (const char of text.trim()) {
++    if (quote !== null) { if (char === quote) quote = null; else current += char; continue; }
++    if (char === '"' || char === "'") { quote = char; current ??= ""; continue; }
++    if (/\s/u.test(char)) { if (current !== null) { out.push(current); current = null; } continue; }
++    current = (current ?? "") + char;
++  }
++  if (quote !== null) return null;
++  if (current !== null) out.push(current);
++  return out;
++}
++
++function isDirectoryArgument(raw, dir) {
++  if (raw === "" || GLOB_RE.test(raw)) return false;
++  if (raw.endsWith("/") || raw.endsWith("\\")) return true;
++  if (typeof dir !== "string" || dir === "") return false;
++  try { return lstatSync(resolve(dir, raw)).isDirectory(); } catch { return false; }
++}
++
++/** The first directory argument of a `node --test ...` word list, or null (not that form, or no directory argument). */
++function nodeTestDirectory(tokens, dir) {
++  if (tokens === null || tokens.length < 2 || !/^node(?:\.exe)?$/u.test(tokens[0]) || tokens[1] !== "--test") return null;
++  let onlyPaths = false;
++  for (let index = 2; index < tokens.length; index += 1) {
++    const token = tokens[index];
++    if (!onlyPaths && token === "--") { onlyPaths = true; continue; }
++    // A flag written without `=` may take the next word as its value; only a flag known to be boolean leaves that word to be read as a path.
++    if (!onlyPaths && token.startsWith("-")) { if (!token.includes("=") && !BOOLEAN_FLAGS.has(token)) index += 1; continue; }
++    if (isDirectoryArgument(token, dir)) return token;
++  }
++  return null;
++}
++
++const workingSpelling = (rawDirectory) => `node --test "${rawDirectory.replace(/[/\\]+$/u, "")}/**/*.test.mjs"`;
++const directoryRefusal = (command, rawDirectory) => `Error: --verify-command "${command}" passes a directory to \`node --test\`, which fails on Node 24 ("Cannot find module"). Use a glob or explicit test files instead, e.g. \`${workingSpelling(rawDirectory)}\`.`;
++
++/** The package.json script a `npm test` / `npm run <name>` style command runs, as `{ name, script }`, or null. */
++function packageScriptOf(tokens, dir) {
++  if (tokens === null || typeof dir !== "string" || dir === "" || !PACKAGE_MANAGERS.has(tokens[0])) return null;
++  const name = tokens.length === 2 && tokens[1] === "test" ? "test" : tokens.length === 3 && tokens[1] === "run" ? tokens[2] : null;
++  if (name === null || !SCRIPT_NAME_RE.test(name)) return null;
++  try {
++    const bytes = readFileSync(resolve(dir, "package.json"));
++    if (bytes.length > MAX_PACKAGE_JSON_BYTES) return null;
++    const scripts = JSON.parse(bytes.toString("utf8"))?.scripts;
++    if (scripts === null || typeof scripts !== "object" || Array.isArray(scripts) || !Object.hasOwn(scripts, name) || typeof scripts[name] !== "string") return null;
++    return { name, script: scripts[name] };
++  } catch { return null; }
++}
++
++/**
++ * A refusal text (`"Error: ..."`) when `command` cannot work as a verify command, or null. `dir` is the project root the command runs in.
++ */
++export function verifyCommandConfigurationProblem(command, dir) {
++  if (typeof command !== "string") return null;
++  if (VERIFY_SELF_REFERENCE_RE.test(command)) {
++    return "Error: --verify-command must name the project's own test command, not verify-evidence-producer.mjs or consumer-verify-check.mjs.";
++  }
++  // The original single-path form first and unchanged (C48), so its spellings (a trailing backslash, a Windows path, `$DIR/`) keep their verdict.
++  const singleArg = NODE_TEST_SINGLE_ARG_RE.exec(command.trim());
++  if (singleArg) {
++    const rawTarget = singleArg[1];
++    const hasTrailingSlash = rawTarget.endsWith("/") || rawTarget.endsWith("\\");
++    let isExistingDir = false;
++    if (!hasTrailingSlash && typeof dir === "string" && dir !== "") {
++      try { isExistingDir = lstatSync(resolve(dir, rawTarget)).isDirectory(); } catch { isExistingDir = false; }
++    }
++    if (hasTrailingSlash || isExistingDir) return directoryRefusal(command, rawTarget);
++  }
++  const tokens = words(command);
++  const rawDirectory = nodeTestDirectory(tokens, dir);
++  if (rawDirectory !== null) return directoryRefusal(command, rawDirectory);
++  const packageScript = packageScriptOf(tokens, dir);
++  if (packageScript !== null) {
++    const scriptDirectory = nodeTestDirectory(words(packageScript.script), dir);
++    if (scriptDirectory !== null) {
++      return `Error: --verify-command "${command}" runs the package.json script "${packageScript.name}" (\`${packageScript.script}\`), which passes a directory to \`node --test\` and fails on Node 24 ("Cannot find module"). Change that script to a glob or explicit test files, e.g. \`${workingSpelling(scriptDirectory)}\`.`;
++    }
++  }
++  return null;
++}
+diff --git a/plugins/pipeline-core/lib/verify-command-preflight.test.mjs b/plugins/pipeline-core/lib/verify-command-preflight.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f9e6cc013fe74de0683cb4ed7530c76582514ffc
+--- /dev/null
++++ b/plugins/pipeline-core/lib/verify-command-preflight.test.mjs
+@@ -0,0 +1,189 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * verify-command-preflight.test.mjs -- C70 O (intake G3, AC-264): every route that records a verify command runs one shared check, and the
++ * check sees the multi-path, flag-prefixed and package-script forms of `node --test <directory>` (Node 24: "Cannot find module").
++ *
++ * Case ids (the suite's case-completion row): VCP-01 .. VCP-10.
++ * Run: node --test plugins/pipeline-core/lib/verify-command-preflight.test.mjs
++ */
++import assert from "node:assert/strict";
++import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import test from "node:test";
++
++import { verifyCommandConfigurationProblem } from "./verify-command-preflight.mjs";
++import { runConfigureVerifyReplaceRoute } from "./verify-replacement.mjs";
++
++function fixture(scripts = null) {
++  const root = mkdtempSync(join(tmpdir(), "vcp-"));
++  mkdirSync(join(root, "tests"), { recursive: true });
++  mkdirSync(join(root, "other"), { recursive: true });
++  writeFileSync(join(root, "tests", "a.test.mjs"), "// test\n");
++  writeFileSync(join(root, "other", "b.test.mjs"), "// test\n");
++  writeFileSync(join(root, "single.test.mjs"), "// test\n");
++  if (scripts !== null) writeFileSync(join(root, "package.json"), `${JSON.stringify({ name: "fx", scripts }, null, 2)}\n`);
++  return root;
++}
++
++const snapshot = (root) => JSON.stringify(readdirSync(root, { recursive: true }).sort().map((name) => {
++  try { return [name, readFileSync(join(root, name), "utf8")]; } catch { return [name, null]; }
++}));
++
++test("VCP-01 the existing single-directory refusal is unchanged byte for byte, and files and globs still pass", () => {
++  const root = fixture();
++  try {
++    const expected = (command, dir) => `Error: --verify-command "${command}" passes a directory to \`node --test\`, which fails on Node 24 ("Cannot find module"). Use a glob or explicit test files instead, e.g. \`node --test "${dir}/**/*.test.mjs"\`.`;
++    assert.equal(verifyCommandConfigurationProblem("node --test tests/", root), expected("node --test tests/", "tests"));
++    assert.equal(verifyCommandConfigurationProblem("node --test tests", root), expected("node --test tests", "tests"));
++    assert.equal(verifyCommandConfigurationProblem('node --test "tests"', root), expected('node --test "tests"', "tests"));
++    // Added after the first draft, with the red-first discipline kept: the original single-path spellings keep their verdict.
++    assert.equal(verifyCommandConfigurationProblem("node --test tests\\", root), expected("node --test tests\\", "tests"));
++    assert.equal(verifyCommandConfigurationProblem("node --test $DIR/", root), expected("node --test $DIR/", "$DIR"));
++    assert.equal(verifyCommandConfigurationProblem("node.exe --test tests/", root), expected("node.exe --test tests/", "tests"));
++    assert.equal(verifyCommandConfigurationProblem("node --test single.test.mjs", root), null);
++    assert.equal(verifyCommandConfigurationProblem('node --test "tests/**/*.test.mjs"', root), null);
++    assert.equal(verifyCommandConfigurationProblem("node --test", root), null);
++    assert.match(verifyCommandConfigurationProblem("node scripts/verify-evidence-producer.mjs", root), /must name the project's own test command/u);
++    assert.equal(verifyCommandConfigurationProblem(undefined, root), null);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("VCP-02 several path arguments: every directory argument is refused the same way, files pass", () => {
++  const root = fixture();
++  try {
++    assert.match(verifyCommandConfigurationProblem("node --test tests other", root), /passes a directory to `node --test`.*node --test "tests\/\*\*\/\*\.test\.mjs"/u);
++    assert.match(verifyCommandConfigurationProblem("node --test single.test.mjs other", root), /node --test "other\/\*\*\/\*\.test\.mjs"/u);
++    assert.match(verifyCommandConfigurationProblem("node --test single.test.mjs other/", root), /node --test "other\/\*\*\/\*\.test\.mjs"/u);
++    assert.equal(verifyCommandConfigurationProblem("node --test single.test.mjs tests/a.test.mjs other/b.test.mjs", root), null);
++    assert.equal(verifyCommandConfigurationProblem('node --test single.test.mjs "other/**/*.test.mjs"', root), null);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("VCP-03 flags before the paths are skipped and the paths are still checked", () => {
++  const root = fixture();
++  try {
++    assert.match(verifyCommandConfigurationProblem("node --test --test-reporter=spec tests", root), /passes a directory/u);
++    assert.match(verifyCommandConfigurationProblem("node --test --test-reporter spec tests", root), /passes a directory/u);
++    assert.match(verifyCommandConfigurationProblem("node --test --test-concurrency=1 --experimental-test-coverage tests other", root), /passes a directory/u);
++    assert.match(verifyCommandConfigurationProblem("node --test -- tests", root), /passes a directory/u);
++    assert.equal(verifyCommandConfigurationProblem("node --test --test-reporter=spec single.test.mjs", root), null);
++    assert.equal(verifyCommandConfigurationProblem("node --test --test-reporter spec single.test.mjs", root), null);
++    assert.equal(verifyCommandConfigurationProblem("node --test --test-reporter=spec", root), null);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++for (const [id, command, scripts, name] of [
++  ["npm test", "npm test", { test: "node --test tests" }, "test"],
++  ["npm run <name>", "npm run unit", { unit: "node --test --test-reporter=spec tests other" }, "unit"],
++  ["pnpm test", "pnpm test", { test: "node --test tests/" }, "test"],
++  ["yarn test", "yarn test", { test: "node --test tests" }, "test"],
++  ["pnpm run <name>", "pnpm run check", { check: "node --test tests" }, "check"],
++  ["yarn run <name>", "yarn run check", { check: "node --test tests" }, "check"],
++]) {
++  test(`VCP-04 package-script indirection: ${id} naming a node --test directory script is refused with the script and the working spelling`, () => {
++    const root = fixture(scripts);
++    try {
++      const problem = verifyCommandConfigurationProblem(command, root);
++      assert.ok(problem !== null, `${command} must be refused`);
++      assert.ok(problem.includes(`package.json script "${name}"`), problem);
++      assert.ok(problem.includes(`\`${scripts[name]}\``), problem);
++      assert.ok(problem.includes('node --test "tests/**/*.test.mjs"'), problem);
++      assert.ok(problem.includes("Node 24"), problem);
++    } finally { rmSync(root, { recursive: true, force: true }); }
++  });
++}
++
++test("VCP-05 package-script forms that are fine or undecidable pass unchanged", () => {
++  const fine = fixture({ test: "node --test single.test.mjs", glob: 'node --test "tests/**/*.test.mjs"', chained: "node --test tests && echo done", nested: "npm run test", other: "vitest run", noeq: 7 });
++  try {
++    for (const command of ["npm test", "npm run glob", "npm run chained", "npm run nested", "npm run other", "npm run missing", "npm run noeq", "npm test -- --foo", "npm run", "npm install", "npm"]) {
++      assert.equal(verifyCommandConfigurationProblem(command, fine), null, command);
++    }
++  } finally { rmSync(fine, { recursive: true, force: true }); }
++  const none = fixture();
++  try { assert.equal(verifyCommandConfigurationProblem("npm test", none), null, "no package.json"); } finally { rmSync(none, { recursive: true, force: true }); }
++  const broken = fixture();
++  writeFileSync(join(broken, "package.json"), "{ not json");
++  try { assert.equal(verifyCommandConfigurationProblem("npm test", broken), null, "unparsable package.json"); } finally { rmSync(broken, { recursive: true, force: true }); }
++  const noScripts = fixture();
++  writeFileSync(join(noScripts, "package.json"), JSON.stringify({ name: "x" }));
++  try { assert.equal(verifyCommandConfigurationProblem("npm test", noScripts), null, "no scripts member"); } finally { rmSync(noScripts, { recursive: true, force: true }); }
++});
++
++test("VCP-06 every other form passes unchanged (the preflight never refuses what it cannot decide)", () => {
++  const root = fixture();
++  try {
++    for (const command of ["pytest tests", "go test ./...", "cargo test", "make test", "node --test tests && echo ok", "node --test tests | cat", "node --test $DIR",
++      "node --test `ls`", "node --test tests; true", "node --test tests > out.txt", "node scripts/run-tests.mjs tests", "node --test ghost-dir", "node --test ghost-dir other-ghost", ""]) {
++      assert.equal(verifyCommandConfigurationProblem(command, root), null, JSON.stringify(command));
++    }
++    // A flag the check does not know, written without `=`, may take the next word as its value: that word is never read as a path.
++    for (const command of ["node --test --watch-path other single.test.mjs", "node --test --cpu-prof-dir tests single.test.mjs", "node --test --report-dir other tests/a.test.mjs"]) {
++      assert.equal(verifyCommandConfigurationProblem(command, root), null, command);
++    }
++    assert.equal(verifyCommandConfigurationProblem("node --test tests", undefined), null, "no project root: only a trailing slash is decidable");
++    assert.match(verifyCommandConfigurationProblem("node --test tests/", undefined), /passes a directory/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("VCP-07 the preflight writes nothing and runs nothing", () => {
++  const root = fixture({ test: "node --test tests", marker: "node -e \"require('fs').writeFileSync('ran.txt','x')\"" });
++  try {
++    const before = snapshot(root);
++    for (const command of ["npm test", "npm run marker", "node --test tests other", "node --test --test-reporter=spec tests"]) verifyCommandConfigurationProblem(command, root);
++    assert.equal(snapshot(root), before);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++function replaceRoute(root, command) {
++  const calls = [];
++  const lines = [];
++  const original = console.error;
++  console.error = (...args) => { lines.push(args.join(" ")); };
++  let result;
++  try {
++    result = runConfigureVerifyReplaceRoute({ dir: root, rest: ["--verify-command", command, "--by", "po"], base: {}, now: () => new Date().toISOString(), deps: {} }, {
++      scriptPath: "pipeline-state.mjs",
++      criticalProofRefusalHint: () => "",
++      criticalProofWaiverFor: () => ({ waived: false, code: null }),
++      parseExactFlags: (rest) => { const value = {}; for (let i = 0; i < rest.length; i += 2) value[rest[i].slice(2)] = rest[i + 1]; return { ok: true, value }; },
++      isBlank: (value) => typeof value !== "string" || value.trim() === "",
++      classifyVerifyCommand: () => "configured",
++      derivePlanLifecycle: () => { calls.push("derivePlanLifecycle"); return { ok: false, code: "STUB-LIFECYCLE" }; },
++      isLateVerifyRecoveryLifecycle: () => false,
++    });
++  } finally { console.error = original; }
++  return { result, lines: lines.join("\n"), calls };
++}
++
++test("VCP-08 the ADR-0100 replacement route runs the check before anything else and refuses a directory form", () => {
++  const root = fixture();
++  try {
++    const refused = replaceRoute(root, "node --test tests other");
++    assert.equal(refused.result, 2);
++    assert.match(refused.lines, /passes a directory to `node --test`/u);
++    assert.deepEqual(refused.calls, [], "the refusal comes before the lifecycle and the test run");
++    const control = replaceRoute(root, "node --test single.test.mjs");
++    assert.equal(control.result, 2);
++    assert.match(control.lines, /STUB-LIFECYCLE/u, "a decidable-good command continues past the preflight");
++    assert.deepEqual(control.calls, ["derivePlanLifecycle"]);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("VCP-09 the replacement route refuses an npm test indirection whose script passes a directory", () => {
++  const root = fixture({ test: "node --test tests" });
++  try {
++    const refused = replaceRoute(root, "npm test");
++    assert.equal(refused.result, 2);
++    assert.match(refused.lines, /package\.json script "test"/u);
++    assert.deepEqual(refused.calls, []);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("VCP-10 the first-route state writer no longer carries its own copy of the check", () => {
++  const source = readFileSync(new URL("../scripts/pipeline-state-c34-13.mjs", import.meta.url), "utf8");
++  assert.ok(/from "\.\.\/lib\/verify-command-preflight\.mjs"/u.test(source), "the writer imports the shared preflight");
++  assert.ok(!/NODE_TEST_SINGLE_ARG_RE/u.test(source), "the old single-argument pattern is gone");
++  assert.equal([...source.matchAll(/verifyCommandConfigurationProblem\(/gu)].length, 2, "the set-phase route and the configure-verify route");
++});
+diff --git a/plugins/pipeline-core/lib/verify-replacement.mjs b/plugins/pipeline-core/lib/verify-replacement.mjs
+index 0992a681edf6f9c5629d51fdfc20857d96b7da03..31aa750d770aea38520fe1e0b0ca8c218f25b73c 100644
+--- a/plugins/pipeline-core/lib/verify-replacement.mjs
++++ b/plugins/pipeline-core/lib/verify-replacement.mjs
+@@ -21,6 +21,7 @@ import { calibrationVerifyReplacementImages } from "./calibration-verify-commit-
+ import { ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";
+ import { readPrivateJson, writePrivateJsonAtomic } from "./private-boundary.mjs";
+ import { resolveAuthorityArtifactPath } from "./project-authority-read.mjs";
++import { verifyCommandConfigurationProblem } from "./verify-command-preflight.mjs";
+ 
+ export { VERIFY_REPLACEMENT_KIND };
+ export const VERIFY_REPLACEMENT_TEST_RUN_SCHEMA = "pipeline.verify-replacement-test-run.v1";
+@@ -188,6 +189,9 @@ export function runConfigureVerifyReplaceRoute({ dir, rest, base, now, deps }, i
+     return 2;
+   }
+   const command = flags["verify-command"];
++  // C70 O (G3): the same check the first-configure and set-phase routes run; before the lifecycle read, the test run and the signing request.
++  const commandProblem = verifyCommandConfigurationProblem(command, dir);
++  if (commandProblem !== null) { console.error(commandProblem); return 2; }
+   const lifecycle = derivePlanLifecycle(base);
+   if (!isLateVerifyRecoveryLifecycle(lifecycle)) return refuse(lifecycle.code ?? "PS-LIFECYCLE-NOT-IMPLEMENTING", "a replacement needs an established implementing lifecycle; zero calibration write.");
+   const committedLayout = inspectCommittedCalibrationVerifyLayout({ rootDir: dir });
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
+index 9b6baf7a40a3cfa78ab8626740067967d7a48e7e..d2cfac8458febea6d82041a451dedc216c47b514 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
+@@ -42,6 +42,7 @@ import { sameJson, stateWriteSucceeded } from "./pipeline-state-c34-2.mjs";
+ import { parseAllowedOptionalFlags, readCalibrationVerifyStatus, writeCalibrationVerifyCommand } from "./pipeline-state-c34-4.mjs";
+ import { inspectSelectedPlanProfile, securityScannerEntryCheck } from "./pipeline-state-c34-5.mjs";
+ import { runApproveResidualAcceptance, runConfigureVerifyReplace } from "./pipeline-state-c34-11.mjs";
++import { verifyCommandConfigurationProblem } from "../lib/verify-command-preflight.mjs";
+ import { beforeSignatureEntryGate, enrollmentJournal, enrollmentPublishArchive, enrollmentPublishJournal, enrollmentReadArchive, enrollmentTransactionPaths, retirementReadFile } from "./pipeline-state-c34-12.mjs";
+ 
+ function enrollmentStateSnapshot(root){
+@@ -381,30 +382,6 @@ export function handleStateVerb_0(sCtx) {
+ 
+ }
+ 
+-const VERIFY_SELF_REFERENCE_RE = /verify-evidence-producer\.mjs|consumer-verify\.mjs|consumer-verify-check\.mjs/u;
+-const NODE_TEST_SINGLE_ARG_RE = /^node(?:\.exe)?\s+--test\s+(?:["']?)([^"'\s*]+)(?:["']?)\s*$/u;
+-
+-function verifyCommandConfigurationProblem(command, dir) {
+-  if (typeof command !== "string") return null;
+-  if (VERIFY_SELF_REFERENCE_RE.test(command)) {
+-    return "Error: --verify-command must name the project's own test command, not verify-evidence-producer.mjs or consumer-verify-check.mjs.";
+-  }
+-  const singleArg = NODE_TEST_SINGLE_ARG_RE.exec(command.trim());
+-  if (singleArg) {
+-    const rawTarget = singleArg[1];
+-    const hasTrailingSlash = rawTarget.endsWith("/") || rawTarget.endsWith("\\");
+-    let isExistingDir = false;
+-    if (!hasTrailingSlash && typeof dir === "string" && dir !== "") {
+-      try { isExistingDir = lstatSync(resolve(dir, rawTarget)).isDirectory(); } catch { isExistingDir = false; }
+-    }
+-    if (hasTrailingSlash || isExistingDir) {
+-      const cleanDir = rawTarget.replace(/[/\\]+$/u, "");
+-      return `Error: --verify-command "${command}" passes a directory to \`node --test\`, which fails on Node 24 ("Cannot find module"). Use a glob or explicit test files instead, e.g. \`node --test "${cleanDir}/**/*.test.mjs"\`.`;
+-    }
+-  }
+-  return null;
+-}
+-
+ export function handleStateVerb_2(sCtx) {
+   const { argv, deps, dir, now, gitHead, gitCandidate, poGateAuthority, sub, rest, flags, existing, base } = sCtx;
+   {
+diff --git a/plugins/pipeline-core/scripts/pipeline-state.test.mjs b/plugins/pipeline-core/scripts/pipeline-state.test.mjs
+index bdf3de2710361372b0022ba6870dc513322cf044..af763fab4c0e3fcfe126ccf1d476a7e5e5d05ea5 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state.test.mjs
+@@ -2642,6 +2642,17 @@ function awaitingApprovalFixture() {
+   assert.ok(trailingDir.lines.some((line) => line.includes("Node 24")), trailingDir.lines.join(" "));
+   const selfRef = capturedStderr(() => run(["configure-verify", "--verify-command", "node scripts/verify-evidence-producer.mjs"], deps));
+   assert.equal(selfRef.result, 2, "self-referential verify command is rejected");
++  // C70 O (G3, AC-264): the shared preflight also sees several paths, flags before the paths and a package.json script (added assertions only).
++  for (const form of ["node --test tests/ other/", "node --test --test-reporter=spec tests/"]) {
++    const multi = capturedStderr(() => run(["configure-verify", "--verify-command", form], deps));
++    assert.equal(multi.result, 2, `${form} is rejected`);
++    assert.ok(multi.lines.some((line) => line.includes("passes a directory") && line.includes("Node 24")), multi.lines.join(" "));
++  }
++  writeFileSync(join(root, "package.json"), `${JSON.stringify({ name: "fx", scripts: { test: "node --test tests/" } })}\n`);
++  const indirect = capturedStderr(() => run(["configure-verify", "--verify-command", "npm test"], deps));
++  rmSync(join(root, "package.json"), { force: true });
++  assert.equal(indirect.result, 2, "an npm test indirection onto a directory is rejected");
++  assert.ok(indirect.lines.some((line) => line.includes('package.json script "test"') && line.includes('node --test "tests/**/*.test.mjs"')), indirect.lines.join(" "));
+   assert.deepEqual([readFileSync(neutralPath, "utf8"), readFileSync(legacyPath, "utf8")], beforeInvalid);
+ 
+   const realVerify = `${process.execPath} --test harness/scripts/check-consumer-safe-paths.test.mjs`;
