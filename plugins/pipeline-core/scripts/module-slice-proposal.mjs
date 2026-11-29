@@ -17,6 +17,7 @@
  */
 import { resolve } from "node:path";
 
+import { argumentFindings } from "../lib/argument-findings.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { readPrdModules } from "../lib/module-dispatch-scope.mjs";
 import { DEFAULT_MAX_SERIAL_DEPTH, MAX_SERIAL_DEPTH_LIMIT, MODULE_SLICE_PROPOSAL_SCHEMA, proposeSlicesFromModules } from "../lib/module-slice-proposal.mjs";
@@ -36,9 +37,10 @@ export function run(argv, cwd = process.cwd()) {
     if (Object.hasOwn(flags, name)) return usage(`${name} given twice`);
     flags[name] = value;
   }
-  if (flags["--prd"] === undefined) return usage("--prd is required");
   const cap = flags["--max-serial-depth"] === undefined ? DEFAULT_MAX_SERIAL_DEPTH : Number(flags["--max-serial-depth"]);
-  if (!/^\d{1,2}$/u.test(flags["--max-serial-depth"] ?? "1") || cap < 1 || cap > MAX_SERIAL_DEPTH_LIMIT) return usage(`--max-serial-depth must be an integer from 1 to ${MAX_SERIAL_DEPTH_LIMIT}`);
+  // C71-P: the missing --prd and an invalid --max-serial-depth are named together.
+  const findings = argumentFindings([{ flag: "--prd", form: "<repository-relative path>" }, { flag: "--max-serial-depth", form: `<1-${MAX_SERIAL_DEPTH_LIMIT}>`, required: false, valid: (value) => /^\d{1,2}$/u.test(value) && cap >= 1 && cap <= MAX_SERIAL_DEPTH_LIMIT }], flags);
+  if (findings.length > 0) return usage(findings.join("; "));
   const root = resolve(cwd, flags["--root"] ?? ".");
   // M1.4: the briefing tool reads the modules through this same function (lib/module-dispatch-scope.mjs), so both tools see one cut.
   const read = readPrdModules(root, flags["--prd"]);

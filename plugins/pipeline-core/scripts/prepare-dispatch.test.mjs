@@ -273,7 +273,26 @@ test("the argument parser takes the check command after the separator and refuse
   assert.deepEqual(parsed.options.guardrails, ["a", "b"]);
   assert.deepEqual(parsed.options.command, ["node", "--test"]);
   assert.match(parsePrepareDispatchArgv(["goldfish", "--root", ROOT, "--nope", "x"]).error, /unknown flag/u);
-  assert.match(parsePrepareDispatchArgv(["goldfish"]).error, /--root is required/u);
+  // C71-P: the same refusal now words the missing flag as "<flag> <form> is missing" and names the verb's other required flags with it.
+  assert.match(parsePrepareDispatchArgv(["goldfish"]).error, /--root <root> is missing/u);
+});
+
+// C71-P (W-T10, AC-264): one PREP-ARGUMENT refusal names every missing or invalid flag of the called verb and carries that verb's usage line.
+test("C71-P: an argument refusal lists every missing required flag of the verb with its form, and the usage line of that verb only", () => {
+  const cases = [
+    [["goldfish"], ["--root <root> is missing", "--package <package.json> is missing"], "prepare-dispatch.mjs goldfish "],
+    [["critic-round", "prepare"], ["--root <root> is missing", "--spec <path> is missing", "--base <ref> is missing", "--candidate <full commit id> is missing"], "prepare-dispatch.mjs critic-round prepare "],
+    [["critic", "--root", ROOT], ["--spec <path> is missing", "--base <ref> is missing", "--candidate <full commit id> is missing"], "prepare-dispatch.mjs critic "],
+    [["design-review", "--root", ROOT], ["--feature <feature id> is missing", "--prd <path> is missing", "--spec <path> is missing"], "prepare-dispatch.mjs design-review "],
+    [["reader-review", "--root", ROOT, "--candidate", "abc"], ["--feature <feature id> is missing", "--candidate <40-hex commit id> is invalid (got \"abc\")"], "prepare-dispatch.mjs reader-review "],
+  ];
+  for (const [argv, findings, usage] of cases) {
+    const result = runPrepareDispatch(argv, {});
+    assert.equal(result.stop.code, "PREP-ARGUMENT", argv.join(" "));
+    for (const finding of findings) assert.ok(result.stop.reason.includes(finding), `${argv.join(" ")}: ${finding} in ${result.stop.reason}`);
+    assert.ok(result.stop.repair.includes(usage), `${argv.join(" ")}: the usage line of the called verb`);
+    assert.equal(result.stop.repair.includes("prepare-dispatch.mjs critic-fill "), false, "only the called verb's usage line");
+  }
 });
 
 // --- PO tile 2026-11-10: the Critic preparation writes the filled briefing. Two greenfield runs hand-wrote it the same day: one Critic got no

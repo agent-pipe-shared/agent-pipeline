@@ -6,6 +6,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "
 import { spawnSync } from "node:child_process";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { argumentFindings, argumentRefusalReason, argvProblems, flagValues } from "../lib/argument-findings.mjs";
 import { resolveTrustedSystemExecutable } from "../lib/trusted-tool-resolution.mjs";
 import { CORE_BASELINE_PACK_ID, resolveNamedOrganizationPolicyPack } from "../lib/organization-policy.mjs";
 import { physicalAuditPath, validateFeatureCloseAuditReceipt } from "../lib/feature-close-audit-receipt.mjs";
@@ -118,6 +119,20 @@ export function exactArgs(argv, valueNames, booleanNames = new Set()) {
     index += 1;
   }
   return { values, booleans };
+}
+
+/** C71-P (W-T10, AC-264): the usage line of ONE subcommand (read from CLI_HELP; else built from its flag rows), never the whole help. */
+export function closeUsage(command, rows = []) {
+  const line = CLI_HELP.split("\n").map((text) => text.replace(/^(?:Usage: |\s+)/u, "")).find((text) => text.startsWith(`close-coordinator.mjs ${command} `));
+  return line ?? `close-coordinator.mjs ${command} ${rows.map(({ flag, form = "" }) => `${flag} ${form}`.trim()).join(" ")}`;
+}
+
+/** exactArgs plus ONE refusal that names every missing or invalid flag (rows: lib/argument-findings.mjs) with the usage line of `command`; same code, same exit, nothing run before it. */
+export function checkedArgs(command, argv, valueNames, booleanNames, rows, code = "CLOSE-ARGS") {
+  const parsed = exactArgs(argv, valueNames, booleanNames);
+  const findings = [...(parsed === null ? argvProblems(argv, [...valueNames].map((name) => `--${name}`), [...booleanNames].map((name) => `--${name}`)) : []), ...argumentFindings(rows, parsed?.values ?? flagValues(argv))];
+  if (findings.length > 0 || parsed === null) fail(code, argumentRefusalReason(findings.length > 0 ? findings : [`${command} arguments invalid`], closeUsage(command, rows)));
+  return parsed;
 }
 
 export function physicalRoot(input) {

@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { argumentFindings } from "../lib/argument-findings.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
 import { createHash } from "node:crypto";
@@ -225,9 +226,8 @@ function commitStepFor({ root, commitPaths, step }) {
 export function prepareCriticDispatch(input, deps = {}) {
   const verb = "critic";
   const { root, spec, base, candidate, guardrails = [], evidence = [], taskId = null, priorCritic = null, deltaRequest = null, correctionInputBindings = null, registrationCommit = null, successorOf = null, label = null, modelId = null, criticModel = null, criticEffort = null, command = [] } = input;
-  for (const [flag, value] of [["--spec", spec], ["--base", base], ["--candidate", candidate]]) {
-    if (typeof value !== "string" || value === "") return stopped(verb, "arguments", { code: "PREP-ARGUMENT", reason: `${flag} is required`, repair: usageRepair(verb) }, "PREP-ARGUMENT");
-  }
+  const missing = requiredFlagFindings(verb, { "--spec": spec, "--base": base, "--candidate": candidate });
+  if (missing.length > 0) return stopped(verb, "arguments", { code: "PREP-ARGUMENT", reason: missing.join("; "), repair: usageRepair(verb) }, "PREP-ARGUMENT");
   if (!COMMIT.test(candidate)) return stopped(verb, "arguments", { code: "PREP-CANDIDATE-NOT-COMMIT", reason: `--candidate must be the full commit id, got ${candidate}`, repair: "pass the output of a rev-parse of the reviewed commit: the evidence commit moves HEAD, so a symbolic name would point at the wrong commit on the rerun" }, "PREP-CANDIDATE-NOT-COMMIT");
   if ((label === null) !== (command.length === 0)) return stopped(verb, "arguments", { code: "PREP-ARGUMENT", reason: "--label and the check command after -- come together", repair: usageRepair(verb) }, "PREP-ARGUMENT");
   if (label !== null && !LABEL.test(label)) return stopped(verb, "arguments", { code: "PREP-ARGUMENT", reason: "--label takes letters, digits, dot, underscore and hyphen", repair: usageRepair(verb) }, "PREP-ARGUMENT");
@@ -548,6 +548,13 @@ const SINGLE_FLAGS = { goldfish: { "--root": "root", "--package": "packagePath",
   "critic-round prepare": { ...CRITIC_FLAGS, "--effort": "effort", "--session-label": "sessionLabel", "--agent-type": "agentType", "--route-id": "routeId", "--adapter": "adapter", "--provider": "provider" },
   "critic-round close": { "--root": "root", "--folder": "folder", "--message-file": "messageFile" } };
 
+// C71-P (W-T10, AC-264): the flags each verb requires, with their expected form; the refusal names every missing or invalid one at once (lib/argument-findings.mjs).
+const SPEC_BASE_CANDIDATE = [{ flag: "--spec", form: "<path>" }, { flag: "--base", form: "<ref>" }, { flag: "--candidate", form: "<full commit id>" }];
+const REQUIRED_FLAGS = { goldfish: [{ flag: "--package", form: "<package.json>" }], critic: SPEC_BASE_CANDIDATE, "critic-round prepare": SPEC_BASE_CANDIDATE,
+  "design-review": [{ flag: "--feature", form: "<feature id>" }, { flag: "--prd", form: "<path>" }, { flag: "--spec", form: "<path>" }],
+  "reader-review": [{ flag: "--feature", form: "<feature id>" }, { flag: "--candidate", form: "<40-hex commit id>", valid: (value) => COMMIT.test(value) }] };
+const requiredFlagFindings = (key, values) => argumentFindings(REQUIRED_FLAGS[key] ?? [], values);
+
 function defaultDesignReviewRulesetSha(readFile = readFileSync) {
   for (const rel of ["../.claude-plugin/plugin.json", "../.codex-plugin/plugin.json", "../.agents-plugin/plugin.json"]) {
     try {
@@ -563,9 +570,8 @@ function defaultDesignReviewRulesetSha(readFile = readFileSync) {
 
 export function prepareDesignReviewDispatch(input, deps = {}) {
   const { root, featureId, prdPath, specPath } = input;
-  if (!featureId || !prdPath || !specPath) {
-    return stopped("design-review", "arguments", { code: "PREP-ARGUMENT", reason: "design-review requires --feature, --prd, and --spec", repair: usageRepair("design-review") }, "PREP-ARGUMENT");
-  }
+  const missing = requiredFlagFindings("design-review", { "--feature": featureId, "--prd": prdPath, "--spec": specPath });
+  if (missing.length > 0) return stopped("design-review", "arguments", { code: "PREP-ARGUMENT", reason: missing.join("; "), repair: usageRepair("design-review") }, "PREP-ARGUMENT");
   const built = buildDesignReviewBriefing({
     root,
     featureId,
@@ -597,9 +603,8 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
 
 export function prepareReaderReviewDispatch(input, deps = {}) {
   const { root, featureId, candidate, previousRound = null, previousCommit = null, checkerPath = null } = input;
-  if (!featureId || !candidate || !COMMIT.test(candidate)) {
-    return stopped("reader-review", "arguments", { code: "PREP-ARGUMENT", reason: "reader-review requires --feature and a 40-hex --candidate", repair: usageRepair("reader-review") }, "PREP-ARGUMENT");
-  }
+  const missing = requiredFlagFindings("reader-review", { "--feature": featureId, "--candidate": candidate });
+  if (missing.length > 0) return stopped("reader-review", "arguments", { code: "PREP-ARGUMENT", reason: missing.join("; "), repair: usageRepair("reader-review") }, "PREP-ARGUMENT");
   const runCmd = deps.runCommand ?? ((exe, argv) => spawnSync(exe, argv, { cwd: root, encoding: "utf8", maxBuffer: 1 << 22 }));
   // C66: the candidate must name a real commit of --root; a mistyped or invented 40-hex id used to pass straight into the plan.
   const known = runCmd("git", ["-C", root, "cat-file", "-e", `${candidate}^{commit}`]);
@@ -703,7 +708,8 @@ export function parsePrepareDispatchArgv(argv) {
   if (options.printTemplate === true) return { options: { ...options, ...(options.root === undefined ? {} : { root: resolve(options.root) }) } };
   if (options.packages.length === 1) options.packagePath = options.packages[0];
   if (options.packages.length > 1 && options.out !== undefined) return { error: "--out names one briefing and is refused with several --package files (each briefing defaults to scratch/<package name>.briefing.md)" };
-  if (options.root === undefined) return { error: "--root is required" };
+  // C71-P: a call without --root also names the other flags its verb requires, so one refusal lists them all (the verb's own checks stay as the library's backstop).
+  if (options.root === undefined) return { error: ["--root <root> is missing", ...requiredFlagFindings(flagKey, { ...Object.fromEntries(Object.entries(SINGLE_FLAGS[flagKey] ?? {}).map(([flag, key]) => [flag, options[key]])), "--package": options.packages[0] })].join("; ") };
   return { options: { ...options, root: resolve(options.root) } };
 }
 

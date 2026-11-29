@@ -29,23 +29,25 @@ const BOOLEAN_FLAGS = new Set(["started", "no-goldfish-running"]);
 function parseRun(argv) {
   const [kind, ...rest] = argv;
   if (typeof kind !== "string" || kind.startsWith("--")) return { error: "usage: routine-repair.mjs run <kind> --root <root> --reason \"<one line>\"" };
-  const flags = {}, positional = [];
+  // C71-P: every fault of the call is collected and refused together (RR-ARGS), with the usage line of the called kind.
+  const flags = {}, positional = [], problems = [];
   for (let index = 0; index < rest.length; index += 1) {
     const token = rest[index];
     if (!token.startsWith("--")) { positional.push(token); continue; }
     const name = token.slice(2);
-    if (BOOLEAN_FLAGS.has(name)) { if (flags[name]) return { error: `--${name} given twice` }; flags[name] = true; continue; }
-    if (!VALUE_FLAGS.has(name)) return { error: `unknown argument ${token.slice(0, 40)}` };
+    if (BOOLEAN_FLAGS.has(name)) { if (flags[name]) problems.push(`--${name} given twice`); flags[name] = true; continue; }
+    if (!VALUE_FLAGS.has(name)) { problems.push(`unknown argument ${token.slice(0, 40)}`); continue; }
     const value = rest[index + 1];
-    if (typeof value !== "string" || value.startsWith("--") || Object.hasOwn(flags, name)) return { error: `--${name} needs one value` };
+    if (typeof value !== "string" || value.startsWith("--") || Object.hasOwn(flags, name)) { problems.push(`--${name} needs one value`); if (typeof value === "string" && !value.startsWith("--")) index += 1; continue; }
     flags[name] = value; index += 1;
   }
-  if (kind === "move-aside" && flags["no-goldfish-running"] !== true) return { error: "move-aside needs --no-goldfish-running (you assert that no Goldfish or other authority operation runs)" };
-  if (kind !== "move-aside" && kind !== "heal" && kind !== "stale-record-aside" && flags["no-goldfish-running"]) return { error: "--no-goldfish-running belongs to move-aside and heal only, besides stale-record-aside" };
-  if (kind !== "stale-record-aside" && flags["older-than-days"] !== undefined) return { error: "--older-than-days belongs to stale-record-aside only" };
-  if (kind !== "slice-cancel" && (flags.started || flags.class !== undefined)) return { error: "--class and --started belong to slice-cancel only" };
-  if (kind !== "slice-cancel" && positional.length) return { error: `unexpected argument ${positional[0].slice(0, 40)}` };
-  if (kind === "slice-cancel" && positional.length !== 1) return { error: "slice-cancel needs exactly one <slice id>" };
+  if (kind === "move-aside" && flags["no-goldfish-running"] !== true) problems.push("move-aside needs --no-goldfish-running (you assert that no Goldfish or other authority operation runs)");
+  if (kind !== "move-aside" && kind !== "heal" && kind !== "stale-record-aside" && flags["no-goldfish-running"]) problems.push("--no-goldfish-running belongs to move-aside and heal only, besides stale-record-aside");
+  if (kind !== "stale-record-aside" && flags["older-than-days"] !== undefined) problems.push("--older-than-days belongs to stale-record-aside only");
+  if (kind !== "slice-cancel" && (flags.started || flags.class !== undefined)) problems.push("--class and --started belong to slice-cancel only");
+  if (kind !== "slice-cancel" && positional.length) problems.push(`unexpected argument ${positional[0].slice(0, 40)}`);
+  if (kind === "slice-cancel" && positional.length !== 1) problems.push("slice-cancel needs exactly one <slice id>");
+  if (problems.length > 0) return { error: problems.join("; ") };
   return { request: { kind, root: flags.root, reason: flags.reason, sliceId: positional[0], cancelClass: flags.class, started: flags.started === true, noGoldfishRunning: flags["no-goldfish-running"] === true, olderThanDays: flags["older-than-days"] } };
 }
 
@@ -61,10 +63,17 @@ export function runRoutineRepairCli(argv, out = (text) => process.stdout.write(t
       const { result, exit } = runRoutineRepair({ kind: rest[0] }, deps);
       return emit(result, exit);
     }
-    return emit({ schema: ROUTINE_REPAIR_RECORD_SCHEMA, status: "refused", code: "RR-ARGS", reason: parsed.error }, 2);
+    return emit(withUsage({ schema: ROUTINE_REPAIR_RECORD_SCHEMA, status: "refused", code: "RR-ARGS", reason: parsed.error }, rest[0]), 2);
   }
   const { result, exit } = runRoutineRepair(parsed.request, deps);
-  return emit(parsed.request.kind === "stale-record-aside" ? compactMoved(result) : result, exit);
+  return emit(withUsage(parsed.request.kind === "stale-record-aside" ? compactMoved(result) : result, parsed.request.kind), exit);
+}
+
+// C71-P: an argument refusal carries the usage line of the kind that was called (the ledger line of the run is unchanged).
+const ARGUMENT_CODES = new Set(["RR-ARGS", "RR-REASON-REQUIRED", "RR-NO-GOLDFISH-RUNNING", "RR-OLDER-THAN-DAYS"]);
+function withUsage(result, kind) {
+  const usage = ROUTINE_REPAIRS.find((row) => row.kind === kind)?.usage;
+  return ARGUMENT_CODES.has(result?.code) && usage !== undefined ? { ...result, usage } : result;
 }
 
 // C70-B: the per-file `moved` list of stale-record-aside (one line per record, twice with movedRecords) is printed as the aside directory and a count when every entry lies

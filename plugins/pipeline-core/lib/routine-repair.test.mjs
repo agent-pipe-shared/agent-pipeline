@@ -1011,3 +1011,34 @@ test("interim: heal on a clean project does exactly what it did before and recor
   assert.equal(result.autoMoveAside, undefined);
   assert.deepEqual(calls.map((call) => call.args[0]), ["inspect", "heal", "inspect"]);
 }));
+
+// C71-P (W-T10, AC-264): an argument refusal names every missing or invalid flag at once and carries the usage line of the subcommand that was called.
+test("C71-P CLI: a heal call with neither --reason nor --root carries the usage line of heal only", () => {
+  const out = [];
+  const code = runRoutineRepairCli(["run", "heal"], (text) => out.push(text));
+  const json = JSON.parse(out.join(""));
+  assert.equal(code, 2);
+  assert.equal(json.code, "RR-REASON-REQUIRED");
+  assert.deepEqual(json.missing.map((row) => row.flag), ["--reason", "--root"]);
+  assert.equal(json.usage, ROUTINE_REPAIRS.find((row) => row.kind === "heal").usage);
+});
+
+test("C71-P CLI: an unknown flag and a flag without a value are named together with the usage line, with the code RR-ARGS and exit 2", () => {
+  const out = [];
+  const code = runRoutineRepairCli(["run", "stop-failure-aside", "--bogus", "--root", "--reason", "r"], (text) => out.push(text));
+  const json = JSON.parse(out.join(""));
+  assert.equal(code, 2);
+  assert.equal(json.code, "RR-ARGS");
+  assert.match(json.reason, /unknown argument --bogus/u);
+  assert.match(json.reason, /--root needs one value/u);
+  assert.equal(json.usage, ROUTINE_REPAIRS.find((row) => row.kind === "stop-failure-aside").usage);
+});
+
+test("C71-P CLI: a flag that belongs to another kind is refused RR-ARGS with the usage line of slice-cancel", () => {
+  const out = [];
+  runRoutineRepairCli(["run", "slice-cancel", "S-1", "--older-than-days", "9", "--started"], (text) => out.push(text));
+  const json = JSON.parse(out.join(""));
+  assert.equal(json.code, "RR-ARGS");
+  assert.match(json.reason, /--older-than-days belongs to stale-record-aside only/u);
+  assert.equal(json.usage, ROUTINE_REPAIRS.find((row) => row.kind === "slice-cancel").usage);
+});

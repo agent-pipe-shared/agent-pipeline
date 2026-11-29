@@ -225,6 +225,14 @@ test("MSP10: the script refuses a plan deeper than the cap with MSP-SERIAL-DEPTH
     assert.equal(usage.exit, 2, JSON.stringify(bad));
     assert.equal(usage.output.code, "MSP-USAGE");
   }
+  // C71-P (W-T10, AC-264): the missing --prd and an invalid --max-serial-depth are named in one MSP-USAGE refusal; the usage line stays its own field.
+  const both = runProposal(["--max-serial-depth", "x", "--root", dir]);
+  assert.equal(both.exit, 2);
+  assert.equal(both.output.code, "MSP-USAGE");
+  assert.match(both.output.reason, /--prd <repository-relative path> is missing/u);
+  assert.match(both.output.reason, /--max-serial-depth <1-16> is invalid \(got "x"\)/u);
+  assert.match(both.output.usage, /^usage: module-slice-proposal\.mjs --prd /u);
+  assert.match(runProposal([]).output.reason, /^--prd <repository-relative path> is missing$/u);
   // bundling is the repair the refusal names: the same four modules with overlapping paths are one slice and pass the default cap
   designPrd(dir, CHAIN4.map((entry) => ({ ...entry, ownedPaths: [`src/${entry.id}/**`, "src/shared/**"] })));
   const bundled = runProposal(["--prd", "specs/prd.md", "--root", dir]);

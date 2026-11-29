@@ -29,7 +29,7 @@ import { attachRunbookLink } from "../lib/runbook-link.mjs";
 import { pushThreatModelRefusalText, pushThreatModelVerdict } from "../lib/push-threat-model-gate.mjs";
 import { advanceCloseCoordinator, coordinatorCompletion, coordinatorNextPhases, COORDINATOR_PHASES, lifecycleDigest, publicationClosePaths, readCloseCoordinator, storeCloseCoordinator } from "./publication-close-journal.mjs";
 import { PUBLICATION_EXECUTOR_RESULT_SCHEMA, validatePublicationExecutorResult } from "./publication-executor.mjs";
-import { ADDENDA_COMMIT_SUBJECT, ARCHITECTURE_IMPACTS, CLI_HELP, CLOSE_INTENTS, EMPTY_SHA256, ID, SHA256, action, activeFeature, applyStart, assertCriticIndependenceForClose, auditLifecycleReadback, auditPackageIndex, auditRequest, authorityFromState, canonical, closeAuditIndex, consumedCriticReceipts, continuityCloseRequest, criticDispositionEvidencePath, criticDispositionEvidenceText, emit, evidence, exactArgs, fail, featureCloseAction, git, gitCandidate, gitCommonDir, hasTerminalRecord, physicalRoot, planDigest, preparedAuditReadback, readJsonFile, readPushThreatModelState, readQualityRows, sha256, startPlan, stateSnapshot, writeCleanupReceipt } from "./close-coordinator-support.mjs";
+import { ADDENDA_COMMIT_SUBJECT, ARCHITECTURE_IMPACTS, CLI_HELP, CLOSE_INTENTS, EMPTY_SHA256, ID, SHA256, action, activeFeature, applyStart, assertCriticIndependenceForClose, auditLifecycleReadback, auditPackageIndex, auditRequest, authorityFromState, canonical, closeAuditIndex, consumedCriticReceipts, continuityCloseRequest, criticDispositionEvidencePath, criticDispositionEvidenceText, emit, evidence, checkedArgs, fail, featureCloseAction, git, gitCandidate, gitCommonDir, hasTerminalRecord, physicalRoot, planDigest, preparedAuditReadback, readJsonFile, readPushThreatModelState, readQualityRows, sha256, startPlan, stateSnapshot, writeCleanupReceipt } from "./close-coordinator-support.mjs";
 
 /**
  * D223 (slice 2): for each uncovered record, write the byte-bound addendum when EXACTLY ONE consumed receipt binds it. The deciding rule is
@@ -706,6 +706,15 @@ async function driveClose(values, { apply, dryRun = false }) {
     phaseAfter: after, chainAfter: describeCloseChain(after, { root, lifecycle: values.lifecycle }) };
 }
 
+// C71-P (W-T10, AC-264): the flag table of the subcommands; a refusal names every missing or invalid flag at once (checkedArgs) and ends in the usage line of the called subcommand.
+const ROOT_ROW = { flag: "--root", form: "<repository-root>" };
+const LIFECYCLE_ROW = { flag: "--lifecycle", form: "<id>" };
+const LIFECYCLE_ID_ROW = { ...LIFECYCLE_ROW, form: "<id: 1-100 letters, digits, . _ ->", valid: (value) => ID.test(value) };
+const ACTOR_ROW = { flag: "--actor", form: "<name>" };
+const PACKET_ROW = { flag: "--packet", form: "<32-hex packet id>", valid: (value) => /^[a-f0-9]{32}$/u.test(value) };
+const START_ROWS = [ROOT_ROW, LIFECYCLE_ROW, ACTOR_ROW, { flag: "--close-intent", form: "<durable-stop|runtime-transfer>", valid: (value) => CLOSE_INTENTS.has(value) }];
+const TRANSITION_VALUES = new Set(["root", "lifecycle", "actor", "phase", "evidence", "publication", "continuity-close-request", "architecture-impact", "audit-request", "critic-verify-lifecycle"]);
+
 async function runCloseCoordinatorCli() {
 const [command, ...argv] = process.argv.slice(2);
 try {
@@ -721,8 +730,7 @@ try {
       completion,
     });
   } else if (command === "inspect") {
-    const parsed = exactArgs(argv, new Set(["root", "lifecycle"]));
-    if (!parsed || !parsed.values.root || !ID.test(parsed.values.lifecycle ?? "")) fail("CLOSE-ARGS", "inspect arguments invalid");
+    const parsed = checkedArgs("inspect", argv, new Set(["root", "lifecycle"]), new Set(), [ROOT_ROW, LIFECYCLE_ID_ROW]);
     const root = physicalRoot(parsed.values.root);
     const common = gitCommonDir(root);
     const stored = readCloseCoordinator(common, parsed.values.lifecycle);
@@ -739,8 +747,7 @@ try {
     });
   } else if (command === "critic-independence") {
     // C21C: read-only, so the one-shot close can name a missing PO acknowledgement BEFORE it spends a Verify and moves the package. The close keeps its own check.
-    const parsed = exactArgs(argv, new Set(["root", "packet"]));
-    if (!parsed || !parsed.values.root || !/^[a-f0-9]{32}$/u.test(parsed.values.packet ?? "")) fail("CLOSE-ARGS", "critic-independence arguments invalid");
+    const parsed = checkedArgs("critic-independence", argv, new Set(["root", "packet"]), new Set(), [ROOT_ROW, PACKET_ROW]);
     const root = physicalRoot(parsed.values.root);
     try {
       assertCriticIndependenceForClose({ root, common: gitCommonDir(root), lifecycle: { receipt: { critic: { packetId: parsed.values.packet } } } });
@@ -751,8 +758,7 @@ try {
     }
   } else if (command === "critic-standing") {
     // C24 (Claude greenfield): read-only, so the one-shot close can say BEFORE anything is written that this round did not pass. The close keeps its own check.
-    const parsed = exactArgs(argv, new Set(["root", "packet"]));
-    if (!parsed || !parsed.values.root || !/^[a-f0-9]{32}$/u.test(parsed.values.packet ?? "")) fail("CLOSE-ARGS", "critic-standing arguments invalid");
+    const parsed = checkedArgs("critic-standing", argv, new Set(["root", "packet"]), new Set(), [ROOT_ROW, PACKET_ROW]);
     const standingRoot = physicalRoot(parsed.values.root);
     const standingCommon = gitCommonDir(standingRoot);
     const controlRoot = join(standingCommon, "agent-pipeline", "critic-packets");
@@ -778,8 +784,7 @@ try {
     } catch { emit({ schema: "pipeline.close-critic-standing.v1", status: "unknown" }); }
   } else if (command === "gate-changes") {
     // ADR-0096: read-only, so the one-shot close names an unproven gate-definition change and the acknowledgement BEFORE it spends a Verify. The close keeps its own check.
-    const parsed = exactArgs(argv, new Set(["root"]));
-    if (!parsed || !parsed.values.root) fail("CLOSE-ARGS", "gate-changes arguments invalid");
+    const parsed = checkedArgs("gate-changes", argv, new Set(["root"]), new Set(), [ROOT_ROW]);
     const gateRoot = physicalRoot(parsed.values.root);
     try {
       const state = stateSnapshot(gateRoot).state;
@@ -791,8 +796,7 @@ try {
     } catch { emit({ schema: "pipeline.close-gate-changes.v1", status: "unknown" }); }
   } else if (command === "critic-addenda") {
     // C21E: the Critic addenda a close derives anyway, written BEFORE the one-shot close spends a Verify: their commit moves HEAD, so writing them inside the close made the candidate stale.
-    const parsed = exactArgs(argv, new Set(["root"]));
-    if (!parsed || !parsed.values.root) fail("CLOSE-ARGS", "critic-addenda arguments invalid");
+    const parsed = checkedArgs("critic-addenda", argv, new Set(["root"]), new Set(), [ROOT_ROW]);
     const root = physicalRoot(parsed.values.root);
     try {
       assertCourseCriticEvidence(root, activeFeature(stateSnapshot(root).state), { audited: true, deriveAddenda: true });
@@ -802,11 +806,7 @@ try {
       else emit({ schema: "pipeline.close-critic-addenda.v1", status: "unknown" }); // the close keeps its own check and its typed refusal
     }
   } else if (command === "drive") {
-    const parsed = exactArgs(argv, new Set([
-      "root", "lifecycle", "actor", "phase", "evidence", "publication",
-      "continuity-close-request", "architecture-impact", "audit-request", "critic-verify-lifecycle",
-    ]), new Set(["apply", "dry-run"]));
-    if (!parsed || !parsed.values.root || !parsed.values.lifecycle || !parsed.values.actor) fail("CLOSE-ARGS", "drive arguments invalid");
+    const parsed = checkedArgs("drive", argv, TRANSITION_VALUES, new Set(["apply", "dry-run"]), [ROOT_ROW, LIFECYCLE_ROW, ACTOR_ROW]);
     if (parsed.booleans["dry-run"] === true && parsed.booleans.apply === true) fail("CLOSE-ARGS", "drive --dry-run is read-only and cannot be combined with --apply");
     if (parsed.values.phase !== undefined && !COORDINATOR_PHASES.includes(parsed.values.phase)) fail("CLOSE-ARGS", "drive --phase is not a coordinator phase");
     driveRoot = parsed.values.root;
@@ -824,18 +824,15 @@ try {
     }, { apply: parsed.booleans.apply === true, dryRun: parsed.booleans["dry-run"] === true });
     emit(driveRunbook(driven, driven.status === "inputs-missing" || driven.status === "human-gate"));
   } else if (command === "audit-index") {
-    const parsed = exactArgs(argv, new Set(["root", "lifecycle"]));
-    if (!parsed || !parsed.values.root || !ID.test(parsed.values.lifecycle ?? "")) fail("CLOSE-ARGS", "audit-index arguments invalid");
+    const parsed = checkedArgs("audit-index", argv, new Set(["root", "lifecycle"]), new Set(), [ROOT_ROW, LIFECYCLE_ID_ROW]);
     const root = physicalRoot(parsed.values.root);
     const stored = readCloseCoordinator(gitCommonDir(root), parsed.values.lifecycle);
     emit({ lifecycleId: parsed.values.lifecycle, ...auditPackageIndex(root, stored.coordinator) });
   } else if (command === "write-cleanup-receipt") {
-    const parsed = exactArgs(argv, new Set(["root", "lifecycle"]));
-    if (!parsed || !parsed.values.root || !ID.test(parsed.values.lifecycle ?? "")) fail("CLOSE-ARGS", "write-cleanup-receipt arguments invalid");
+    const parsed = checkedArgs("write-cleanup-receipt", argv, new Set(["root", "lifecycle"]), new Set(), [ROOT_ROW, LIFECYCLE_ID_ROW]);
     emit(writeCleanupReceipt(parsed.values));
   } else if (command === "plan-start" || command === "apply-start") {
-    const parsed = exactArgs(argv, new Set(["root", "lifecycle", "actor", "close-intent", "plan-sha256"]), new Set(["activate"]));
-    if (!parsed || !parsed.values.root || !parsed.values.lifecycle || !parsed.values.actor || !CLOSE_INTENTS.has(parsed.values["close-intent"])) fail("CLOSE-INTENT", `${command} requires --close-intent durable-stop or runtime-transfer`);
+    const parsed = checkedArgs(command, argv, new Set(["root", "lifecycle", "actor", "close-intent", "plan-sha256"]), new Set(["activate"]), START_ROWS, "CLOSE-INTENT");
     const values = { root: parsed.values.root, lifecycle: parsed.values.lifecycle, actor: parsed.values.actor, closeIntent: parsed.values["close-intent"] };
     if (command === "plan-start") {
       if (parsed.values["plan-sha256"] || parsed.booleans.activate) fail("CLOSE-ARGS", "plan-start is read-only");
@@ -845,11 +842,7 @@ try {
       emit(applyStart(values, parsed.values["plan-sha256"]));
     }
   } else if (command === "plan-transition" || command === "apply-transition") {
-    const parsed = exactArgs(argv, new Set([
-      "root", "lifecycle", "actor", "phase", "evidence", "publication",
-      "continuity-close-request", "architecture-impact", "audit-request", "critic-verify-lifecycle", "plan-sha256",
-    ]), new Set(["activate", "authorized"]));
-    if (!parsed || !parsed.values.root || !parsed.values.lifecycle || !parsed.values.actor || !parsed.values.phase) fail("CLOSE-ARGS", `${command} arguments invalid`);
+    const parsed = checkedArgs(command, argv, new Set([...TRANSITION_VALUES, "plan-sha256"]), new Set(["activate", "authorized"]), [ROOT_ROW, LIFECYCLE_ROW, ACTOR_ROW, { flag: "--phase", form: "<phase>" }]);
     const values = {
       root: parsed.values.root,
       lifecycle: parsed.values.lifecycle,

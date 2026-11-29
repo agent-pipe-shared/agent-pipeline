@@ -1297,3 +1297,25 @@ test("C54: dated-spec-folder Result split aligns future bootstraps and passes cl
   assert.match(coordSource, /options\.authoritativeResult = \{ path: continuityResult\.path, sha256: observed\.authority\.implementationResultSha256 \};/u);
   assert.ok(coordSource.indexOf("options.authoritativeResult =") < coordSource.indexOf("let auditPlan = await planFeatureCloseAudit(options);"));
 });
+
+// C71-P (W-T10, AC-264): one CLOSE-ARGS refusal names every missing or invalid flag with its form and ends in the usage line of the called subcommand only.
+test("C71-P: a close-coordinator argument refusal names every missing and invalid flag at once with the usage line of that subcommand", () => {
+  const cases = [
+    [["inspect"], "CLOSE-ARGS", ["--root <repository-root> is missing", "--lifecycle <id: 1-100 letters, digits, . _ -> is missing"], "close-coordinator.mjs inspect --root"],
+    [["inspect", "--root", "r", "--lifecycle", "not a valid id!"], "CLOSE-ARGS", ["--lifecycle <id: 1-100 letters, digits, . _ -> is invalid (got \"not a valid id!\")"], "close-coordinator.mjs inspect --root"],
+    [["drive"], "CLOSE-ARGS", ["--root <repository-root> is missing", "--lifecycle <id> is missing", "--actor <name> is missing"], "close-coordinator.mjs drive --root"],
+    [["drive", "--bogus", "x", "--apply", "--apply"], "CLOSE-ARGS", ["unknown flag --bogus", "--apply is given twice", "--root <repository-root> is missing", "--actor <name> is missing"], "close-coordinator.mjs drive --root"],
+    [["critic-standing", "--packet", "xyz"], "CLOSE-ARGS", ["--root <repository-root> is missing", "--packet <32-hex packet id> is invalid (got \"xyz\")"], "close-coordinator.mjs critic-standing --root <repository-root> --packet <32-hex packet id>"],
+    [["plan-transition"], "CLOSE-ARGS", ["--root <repository-root> is missing", "--lifecycle <id> is missing", "--actor <name> is missing", "--phase <phase> is missing"], "close-coordinator.mjs plan-transition --root"],
+    [["plan-start", "--close-intent", "forever"], "CLOSE-INTENT", ["--root <repository-root> is missing", "--actor <name> is missing", "--close-intent <durable-stop|runtime-transfer> is invalid (got \"forever\")"], "close-coordinator.mjs plan-start --root"],
+  ];
+  for (const [argv, code, findings, usage] of cases) {
+    const refused = invoke(argv, 2);
+    assert.equal(refused.code, code, argv.join(" "));
+    for (const finding of findings) assert.ok(refused.message.includes(finding), `${argv.join(" ")}: ${finding} in ${refused.message}`);
+    assert.ok(refused.message.includes(`; usage: ${usage}`), `${argv.join(" ")}: the usage line of the called subcommand`);
+    assert.equal(refused.message.includes("close-coordinator.mjs --help"), false, "only the called subcommand's usage line");
+  }
+  // a mutually exclusive pair keeps its own refusal, and a correct argument set is not refused by the argument check
+  assert.equal(invoke(["next", "candidate-frozen"]).phase, "candidate-frozen");
+});

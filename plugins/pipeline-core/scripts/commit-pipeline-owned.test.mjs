@@ -357,6 +357,27 @@ test("C33b S6: passing a file path to commit-pipeline-owned refuses CPO-ARGS and
   assert.match(res.reason, /Dispatch: stage-0 \(elephant\)/u);
 });
 
+// C71-P (W-T10, AC-264): one CPO-ARGS refusal names every missing flag and every unexpected argument, and ends in the usage line.
+test("C71-P: a call with neither --root nor --agent/--human names both and the usage line", () => {
+  const res = commitPipelineOwned([]);
+  assert.equal(res.code, "CPO-ARGS");
+  assert.match(res.reason, /--root <root> is missing/u);
+  assert.match(res.reason, /--agent \| --human is missing/u);
+  assert.match(res.reason, /; usage: commit-pipeline-owned\.mjs --root <root> \(--agent \| --human\) \[--dry-run\]/u);
+});
+
+test("C71-P: an unexpected argument and the missing --agent/--human flag are named in one refusal; --root alone is named when it is the only one missing", () => {
+  const both = commitPipelineOwned(["--root", "/tmp", "specs/feat/evidence/diag.json", "other.json"]);
+  assert.equal(both.code, "CPO-ARGS");
+  assert.match(both.reason, /unexpected argument "specs\/feat\/evidence\/diag\.json"/u);
+  assert.match(both.reason, /unexpected argument "other\.json"/u);
+  assert.match(both.reason, /--agent \| --human is missing/u);
+  const rootOnly = commitPipelineOwned(["--agent"]);
+  assert.equal(rootOnly.code, "CPO-ARGS");
+  assert.match(rootOnly.reason, /^--root <root> is missing; usage: /u);
+  assert.doesNotMatch(rootOnly.reason, /--agent \| --human is missing/u);
+});
+
 // C70 A (greenfield G2): a consumed, untracked resume hint no longer stops a signature ceremony's clean-tree check.
 function hintRepo() {
   const root = mkdtempSync(join(tmpdir(), "cpo-hint-"));

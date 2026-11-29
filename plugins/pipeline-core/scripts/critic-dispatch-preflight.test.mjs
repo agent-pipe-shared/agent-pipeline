@@ -2168,6 +2168,22 @@ test("CCA-PARENT push-init names the base the preflight accepts for a feature wi
     try { assert.match(parentPushPrepare.criticBoundVerifyRemedy(plain.root, plain.candidate), /<merge base of HEAD with the publication target>/u); } finally { rmSync(plain.root, { recursive: true, force: true }); }
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
+// C71-P (W-T10, AC-264): one refusal names every argument fault of the call and carries the usage line of the form that was called.
+test("C71-P: CDP-ARGUMENT names every argument fault at once with the usage line; CDP-INPUT names the exact-range --base with the missing --root and --candidate", () => {
+  let argumentError = null;
+  try { parseCriticDispatchPreflightArgs(["--bogus", "x", "--task-id", "A", "--task-id", "B", "--successor-of", "bad id", "--base"]); } catch (error) { argumentError = error; }
+  assert.equal(argumentError?.code, "CDP-ARGUMENT");
+  for (const text of ["Unknown argument: --bogus", "Duplicate --task-id.", "--successor-of takes the feature id of the discarded predecessor.", "--base requires a value."]) assert.ok(argumentError.message.includes(text), `${text} in ${argumentError.message}`);
+  assert.match(argumentError.details.usage, /^critic-dispatch-preflight\.mjs --root <dir> --spec <path> --base <ref> --candidate <full-oid>/u);
+  assert.equal(argumentError.details.usage.includes("--sweep-evidence"), false, "only the usage line of the called form");
+  let sweepError = null;
+  try { parseCriticDispatchPreflightArgs(["--sweep-evidence", "T-1", "--bogus", "x"]); } catch (error) { sweepError = error; }
+  assert.equal(sweepError.details.usage, "critic-dispatch-preflight.mjs --root <dir> --sweep-evidence <task-id>");
+  assert.equal(JSON.parse(criticDispatchPreflightRefusalLine(sweepError, { sweep: true })).usage, sweepError.details.usage, "the sweep refusal line carries the usage line too");
+  assert.throws(() => preflightCriticDispatch({ specPath: "specs/spec.md", guardrailPaths: [], evidencePaths: [] }), (error) => error.code === "CDP-INPUT"
+    && error.message === "--root, --candidate and --base are required" && error.details.missingFlags.join() === "--root,--candidate,--base" && /^critic-dispatch-preflight\.mjs --root <dir> --spec <path> --base <ref>/u.test(error.details.usage));
+  assert.throws(() => preflightCriticDispatch({ root: "/", candidate: "HEAD", specPath: "specs/spec.md", guardrailPaths: [], evidencePaths: [] }), (error) => error.code === "CDP-INPUT" && error.message === "base is required for an exact-range review." && typeof error.details.usage === "string");
+});
 test("CDP-INPUT names the missing flag; CDP-EVIDENCE-SCHEMA names the admitted schemas; CDP-EVIDENCE-MODE says a Verify evidence of mode critic is required and how to produce it", () => {
   assert.throws(() => preflightCriticDispatch({ candidate: "HEAD", base: "HEAD", specPath: "specs/spec.md", guardrailPaths: [], evidencePaths: [] }), (error) => error.code === "CDP-INPUT" && error.message === "--root is required" && error.details.reason === "--root is required");
   assert.throws(() => preflightCriticDispatch({ root: "/", base: "HEAD", specPath: "specs/spec.md", guardrailPaths: [], evidencePaths: [] }), (error) => error.code === "CDP-INPUT" && error.message === "--candidate is required");

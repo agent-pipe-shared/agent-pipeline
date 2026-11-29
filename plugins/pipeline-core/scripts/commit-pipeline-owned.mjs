@@ -19,6 +19,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { argumentFindings } from "../lib/argument-findings.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { courseEvidenceGapText } from "../lib/critic-course-admission.mjs";
 import { classifyDirtyTree, porcelainPaths } from "../lib/pipeline-owned-files.mjs";
@@ -60,17 +61,19 @@ export function runningGoldfishScopeNotices({ root, paths }) {
 
 function parse(argv) {
   const usage = "usage: commit-pipeline-owned.mjs --root <root> (--agent | --human) [--dry-run] [--acknowledge-goldfish <dispatch id>]...";
-  const flags = { dryRun: false, agent: undefined, acknowledge: [] };
+  const flags = { dryRun: false, agent: undefined, acknowledge: [] }, unexpected = [];
   for (let index = 0; index < argv.length; index += 1) {
     if (argv[index] === "--dry-run" && !flags.dryRun) { flags.dryRun = true; continue; }
     // C28 RGC: the acknowledgement of a running Goldfish whose write scope this commit touches (the same step the commit guard takes as a message trailer).
     if (argv[index] === "--acknowledge-goldfish" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(argv[index + 1] ?? "") && !flags.acknowledge.includes(argv[index + 1])) { flags.acknowledge.push(argv[index + 1]); index += 1; continue; }
     if ((argv[index] === "--agent" || argv[index] === "--human") && flags.agent === undefined) { flags.agent = argv[index] === "--agent"; continue; }
     if (argv[index] === "--root" && flags.root === undefined && typeof argv[index + 1] === "string" && !argv[index + 1].startsWith("--")) { flags.root = argv[index + 1]; index += 1; continue; }
-    return { error: `unexpected argument ${JSON.stringify(argv[index])}: commit-pipeline-owned.mjs takes no file paths (it commits dirty Pipeline-owned state files as a whole); to commit staged registration or specs/<feature>/evidence/* files directly, write scratch/<msg>.txt ending with trailers "AI-Assisted: true" and "Dispatch: stage-0 (elephant)" and run git commit -F scratch/<msg>.txt; ${usage}` };
+    unexpected.push(argv[index]);
   }
-  if (flags.root === undefined) return { error: "--root <root> is required" };
-  return flags.agent === undefined ? { error: `state who runs it: --agent (an agent session) or --human (a PO terminal commit); ${usage}` } : flags;
+  // C71-P: every unexpected argument and every missing flag is named in one refusal (CPO-ARGS), ending in the usage line.
+  const findings = [...unexpected.map((token) => `unexpected argument ${JSON.stringify(token)}`), ...argumentFindings([{ flag: "--root", form: "<root>" }, { flag: "--agent | --human" }], { "--root": flags.root, "--agent | --human": flags.agent === undefined ? undefined : "given" })];
+  const hint = unexpected.length === 0 ? "" : ": commit-pipeline-owned.mjs takes no file paths (it commits dirty Pipeline-owned state files as a whole); to commit staged registration or specs/<feature>/evidence/* files directly, write scratch/<msg>.txt ending with trailers \"AI-Assisted: true\" and \"Dispatch: stage-0 (elephant)\" and run git commit -F scratch/<msg>.txt";
+  return findings.length === 0 ? flags : { error: `${findings.join("; ")}${hint}; ${usage}` };
 }
 
 const FOREIGN_BASE = "other files are uncommitted; this command commits only the Pipeline's own state files";

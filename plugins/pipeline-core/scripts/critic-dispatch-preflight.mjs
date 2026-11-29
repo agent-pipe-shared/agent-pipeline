@@ -214,14 +214,15 @@ export function preflightCriticDispatch({ root, base = null, candidate, specPath
   let stage = "request", sourceCandidate = null, sourceSpecSha256 = null;
   try {
   if (typeof root !== "string" || root.length === 0 || typeof candidate !== "string") {
-    const missing = [...(typeof root !== "string" || root.length === 0 ? ["--root"] : []), ...(typeof candidate !== "string" ? ["--candidate"] : [])];
-    const reason = missing.length === 1 ? `${missing[0]} is required` : `${missing.join(" and ")} are required`;
-    fail("CDP-INPUT", reason, { reason, missingFlags: missing });
+    // C71-P: a refusal that is made anyway also names the exact-range --base when it is missing, and carries the usage line.
+    const missing = [...(typeof root !== "string" || root.length === 0 ? ["--root"] : []), ...(typeof candidate !== "string" ? ["--candidate"] : []), ...(reviewScope === null && typeof base !== "string" ? ["--base"] : [])];
+    const reason = missing.length === 1 ? `${missing[0]} is required` : `${missing.slice(0, -1).join(", ")} and ${missing.at(-1)} are required`;
+    fail("CDP-INPUT", reason, { reason, missingFlags: missing, usage: cdpUsageLine(false) });
   }
   const realRoot = realpathSync(root);
   stage = "paths";
   const scope = reviewScope === null ? null : currentArtifactScope(reviewScope);
-  if (scope === null && typeof base !== "string") fail("CDP-INPUT", "base is required for an exact-range review.", { reason: "--base is required for an exact-range review (a current-artifact review gives a review scope instead)", missingFlags: ["--base"] });
+  if (scope === null && typeof base !== "string") fail("CDP-INPUT", "base is required for an exact-range review.", { reason: "--base is required for an exact-range review (a current-artifact review gives a review scope instead)", missingFlags: ["--base"], usage: cdpUsageLine(false) });
   if (scope !== null && base !== null) fail("CDP-SCOPE-MIXED", "Current-artifact scope cannot include a review base.");
   stage = "candidate";
   const registrationCommit = typeof courseContext?.registrationCommit === "string" ? courseContext.registrationCommit : null;
@@ -845,17 +846,18 @@ export function enumerateEvidenceArtifacts({ root, taskId }) {
 export function parseCriticDispatchPreflightArgs(argv) {
   const values = { guardrailPaths: [], evidencePaths: [], priorCriticEvidencePath: null, sweepEvidenceTaskId: null };
   const selectors = {};
+  const problems = []; // C71-P: every argument fault of one call is collected and refused together, with the usage line of the form that was called
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
     const value = argv[index + 1];
-    if (["--root", "--base", "--candidate", "--spec", "--guardrail", "--evidence", "--prior-critic", "--sweep-evidence", "--registration-commit", "--accepted-contract", "--criterion-locator", "--delta-request", "--correction-input-bindings", "--task-id", "--successor-of", "--critic-model", "--critic-effort"].includes(flag) && value === undefined) fail("CDP-ARGUMENT", `${flag} requires a value.`);
+    if (["--root", "--base", "--candidate", "--spec", "--guardrail", "--evidence", "--prior-critic", "--sweep-evidence", "--registration-commit", "--accepted-contract", "--criterion-locator", "--delta-request", "--correction-input-bindings", "--task-id", "--successor-of", "--critic-model", "--critic-effort"].includes(flag) && value === undefined) { problems.push(`${flag} requires a value.`); break; }
     if (flag === "--correction-input-bindings") values.correctionInputBindings = value;
     else if (flag === "--critic-model") values.criticModel = value;
     else if (flag === "--critic-effort") values.criticEffort = value;
     else if (flag === "--task-id") {
-      if (Object.hasOwn(values, "taskId")) fail("CDP-ARGUMENT", "Duplicate --task-id.");
-      if (!isSafeTaskId(value)) fail("CDP-ARGUMENT", "--task-id is not a safe task id.");
-      values.taskId = value;
+      if (Object.hasOwn(values, "taskId")) problems.push("Duplicate --task-id.");
+      else if (!isSafeTaskId(value)) problems.push("--task-id is not a safe task id.");
+      else values.taskId = value;
     }
     else if (flag === "--root") values.root = value;
     else if (flag === "--base") values.base = value;
@@ -866,14 +868,15 @@ export function parseCriticDispatchPreflightArgs(argv) {
     else if (flag === "--prior-critic") values.priorCriticEvidencePath = value;
     else if (flag === "--sweep-evidence") values.sweepEvidenceTaskId = value;
     else if (["--registration-commit", "--accepted-contract", "--criterion-locator", "--delta-request", "--successor-of"].includes(flag)) {
-      if (Object.hasOwn(selectors, flag)) fail("CDP-ARGUMENT", "Duplicate course selector.");
+      if (Object.hasOwn(selectors, flag)) problems.push("Duplicate course selector.");
       // C30F-G4B: the discarded predecessor of a registered successor whose manifest holds supersedes:null; a safe feature id, checked against the State by the admission.
-      if (flag === "--successor-of" && !PACKAGE_FEATURE_ID.test(value)) fail("CDP-ARGUMENT", "--successor-of takes the feature id of the discarded predecessor.");
-      selectors[flag] = value;
+      else if (flag === "--successor-of" && !PACKAGE_FEATURE_ID.test(value)) problems.push("--successor-of takes the feature id of the discarded predecessor.");
+      else selectors[flag] = value;
     }
-    else fail("CDP-ARGUMENT", `Unknown argument: ${flag}; the preflight takes --root, --base, --candidate, --spec, --guardrail, --evidence, --prior-critic, --sweep-evidence, --task-id, --registration-commit, --accepted-contract, --criterion-locator, --delta-request, --successor-of, --correction-input-bindings, --critic-model and --critic-effort, each with a value${flag === "--range" ? "; there is no --range: pass the exact range as --base <base commit> --candidate <candidate commit>" : ""}.`);
+    else problems.push(`Unknown argument: ${flag}; the preflight takes --root, --base, --candidate, --spec, --guardrail, --evidence, --prior-critic, --sweep-evidence, --task-id, --registration-commit, --accepted-contract, --criterion-locator, --delta-request, --successor-of, --correction-input-bindings, --critic-model and --critic-effort, each with a value${flag === "--range" ? "; there is no --range: pass the exact range as --base <base commit> --candidate <candidate commit>" : ""}.`);
     index += 1;
   }
+  if (problems.length > 0) fail("CDP-ARGUMENT", problems.join(" "), { usage: cdpUsageLine(argv.includes("--sweep-evidence")) });
   // D223 (slice 3): no --registration-commit given. The registration commit is the ONE commit after the candidate (an evidence-only chain, as
   // the admission's own transport check requires) at which the existing course admission admits the request; derived here, at parse time, so
   // every later step (admit, finalize, the reservation) sees the same explicit commit. None qualifying keeps today's behaviour; more than one
@@ -927,6 +930,9 @@ const CRITIC_PREFLIGHT_HELP = `Usage: critic-dispatch-preflight.mjs --root <dir>
 Preflights a diff-scoped Critic review packet, derives split/delta sizing, and writes the finalization request template.
 `;
 
+/** C71-P: the usage line of the form that was called (the evidence sweep or the review), never the whole help. */
+function cdpUsageLine(sweep) { return CRITIC_PREFLIGHT_HELP.split("\n")[sweep ? 1 : 0].replace(/^Usage:\s+|^\s+/u, ""); }
+
 if (isDirectInvocation(import.meta.url)) {
   const argv = process.argv.slice(2);
   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
@@ -964,6 +970,7 @@ export function criticDispatchPreflightRefusalLine(error, { sweep = false } = {}
     // a reason a refusal already carries in its details is kept as it is.
     ...((code === "CDP-ARGUMENT" || code === "CDP-CORRECTION-INPUT-REFUSED") && typed ? { reason: error.message } : {}),
     ...(!sweep && details !== null ? details : {}),
+    ...(sweep && typeof details?.usage === "string" ? { usage: details.usage } : {}),
   })}\n`;
 }
 
