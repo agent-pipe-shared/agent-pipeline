@@ -74,7 +74,6 @@
     "plugins/pipeline-core/lib/critic-required-guardrails.mjs": 2,
     "plugins/pipeline-core/lib/critic-skip-coverage-range.mjs": 2,
     "plugins/pipeline-core/lib/critic-split.mjs": 4,
-    "plugins/pipeline-core/lib/critical-action-authorization.mjs": 5,
     "plugins/pipeline-core/lib/darwin-native-process-observer.mjs": 1,
     "plugins/pipeline-core/lib/design-advisory-final-approval.mjs": 1,
     "plugins/pipeline-core/lib/design-review-briefing.mjs": 2,

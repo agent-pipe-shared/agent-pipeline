@@ -53,7 +53,9 @@
  * attribution rather than a proof. Publication keeps its own external-verification route
  * through the fixed executor and is untouched here.
  */
-import { spawnSync } from "node:child_process";
+// C70: every synchronous git read here goes through the helper, which never gives the child a stdin pipe
+// (the Codex sandbox's network-off profile turns a finished child with a stdin pipe into EPERM).
+import { spawnSyncClosed as spawnSync } from "./sync-process.mjs";
 import { createHash, randomBytes, verify as cryptoVerify } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { closeSync, existsSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
