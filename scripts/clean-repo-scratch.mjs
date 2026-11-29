@@ -11,7 +11,7 @@
 //          considered; files (the helper scripts, notes, logs) and every other top-level entry of `scratch/` are never touched.
 //          Kept whatever their age: the names in KEEP_NAMES (shared fixtures, the helper-script folder, the rehearsal folder itself).
 //          A symbolic link is skipped, never followed. Each planned path must resolve inside `<root>/scratch/` or it is refused.
-//          A planned directory that holds an object store a kept clone borrows (`.git/objects/info/alternates`, directly or by chain) is kept too.
+//          A planned directory that holds an object store a kept clone borrows (`.git/objects/info/alternates`, directly or by chain) is kept too; a `.git` file (linked worktree, separate git dir) is followed to its git dir and `commondir`, quoted alternates lines are decoded, and a planned directory whose `.git` file is unreadable or malformed is kept.
 // Safety:  `apply` refuses while a Full Verify, a parallel run or a Verify run is active on this machine (checked through `/proc` on
 //          Linux; on a machine without `/proc` it says so and relies on the person). The home folder, `.fv`, `fvc` and the PO's
 //          project folders are outside this script's scope. A `git clone --shared` clone that is kept never loses the clone it borrows from, so it keeps working (plan and the unattended Full Verify sweep alike). No path is written into this file; the root comes from its own location.
@@ -83,17 +83,68 @@ export function planScratch({ root, keepDays = 1, now = Date.now(), excludePaths
   return { planned, kept };
 }
 
-/** The object directories a clone's `.git/objects/info/alternates` names (absolute, or relative to its `objects` directory); [] when unreadable. */
+const C_ESCAPES = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, "\\": 92, '"': 34 };
+
+/** One alternates line as git reads it: a plain path, or a C-style quoted one (`"..."` with `\n`-style and `\ooo` octal escapes); null when the quoted form is malformed. */
+export function decodeAlternatesLine(line) {
+  if (!line.startsWith('"')) return line;
+  if (line.length < 2 || !line.endsWith('"')) return null;
+  const bytes = [], source = Buffer.from(line.slice(1, -1), "utf8");
+  for (let index = 0; index < source.length; index += 1) {
+    const byte = source[index];
+    if (byte === 34) return null;
+    if (byte !== 92) { bytes.push(byte); continue; }
+    const next = String.fromCharCode(source[index + 1] ?? 0);
+    if (next in C_ESCAPES) { bytes.push(C_ESCAPES[next]); index += 1; continue; }
+    const octal = source.subarray(index + 1, index + 4).toString("latin1");
+    if (!/^[0-3][0-7][0-7]$/u.test(octal)) return null;
+    bytes.push(parseInt(octal, 8));
+    index += 3;
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
+/**
+ * Where a directory's git data lives: `.git` as a directory is its own git dir; `.git` as a file (`gitdir: <path>`, relative to that directory) names the git dir of a
+ * linked worktree or a separate git dir, whose `commondir` (when present) holds the shared objects. { gitDir, commonDir } or { malformed: true }; null when there is no `.git`.
+ */
+function gitDirsOf(dir) {
+  const dotGit = join(dir, ".git");
+  let stat;
+  try { stat = lstatSync(dotGit); } catch { return null; }
+  if (stat.isDirectory()) return { gitDir: dotGit, commonDir: dotGit, indirect: false };
+  if (!stat.isFile()) return { malformed: true };
+  try {
+    const match = /^gitdir:[ \t]*(.+?)[ \t]*$/mu.exec(readFileSync(dotGit, "utf8"));
+    if (match === null) return { malformed: true };
+    const gitDir = resolve(dir, match[1]);
+    let commonDir = gitDir;
+    try { commonDir = resolve(gitDir, readFileSync(join(gitDir, "commondir"), "utf8").trim()); } catch { /* no commondir: the git dir itself holds the objects */ }
+    return { gitDir, commonDir, indirect: true };
+  } catch { return { malformed: true }; }
+}
+
+/** The object directories a directory's git data borrows or lives in: its common dir (when `.git` is a file) and the alternates of that common dir (absolute, or relative to its `objects` directory, plain or quoted); [] when unreadable. */
 function alternatesOf(dir) {
-  const objects = join(dir, ".git", "objects");
+  const dirs = gitDirsOf(dir);
+  if (dirs === null || dirs.malformed) return [];
+  const objects = join(dirs.commonDir, "objects");
+  const own = dirs.indirect ? [dirs.commonDir] : [];
   let text;
-  try { text = readFileSync(join(objects, "info", "alternates"), "utf8"); } catch { return []; }
-  return text.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("#")).map((line) => resolve(objects, line));
+  try { text = readFileSync(join(objects, "info", "alternates"), "utf8"); } catch { return own; }
+  const listed = text.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("#")).map(decodeAlternatesLine).filter((line) => line !== null && line !== "");
+  return [...own, ...listed.map((line) => resolve(objects, line))];
 }
 
 /** Moves every planned entry whose directory holds an object store a kept entry borrows (directly or by chain) from `planned` to `kept`. */
 function keepBorrowedObjectStores(planned, kept, keptDirs) {
   const real = (path) => { try { return realpathSync(path); } catch { return resolve(path); } };
+  for (let index = planned.length - 1; index >= 0; index -= 1) {
+    const dirs = gitDirsOf(planned[index].path);
+    if (dirs === null || !dirs.malformed) continue;
+    const [item] = planned.splice(index, 1);
+    kept.push({ name: item.name, reason: "unreadable or malformed .git file" });
+  }
   for (let index = 0; index < keptDirs.length; index += 1) {
     const borrower = keptDirs[index];
     for (const store of alternatesOf(borrower.path).map(real)) {

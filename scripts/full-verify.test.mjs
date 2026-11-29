@@ -267,6 +267,75 @@ test("C69-I9 scratch: a relative alternates line is resolved against the objects
   assert.equal(existsSync(old), true);
 });
 
+// ---- C70-Y2: a kept directory whose `.git` is a file (linked worktree, separate git dir) and quoted alternates lines ----
+
+test("C70-Y2 scratch: a kept linked worktree whose common dir borrows from an old clone keeps that clone", (t) => {
+  const root = fakeRoot(t);
+  const doomed = makeRepoClone(root, "clones/d-old", { ageDays: 6 });
+  const common = makeRepoClone(root, "other/m", { from: doomed, ageDays: 6 });
+  const worktree = join(root, "scratch", "clones", "w-young");
+  gitIn(common, ["worktree", "add", "-q", "--detach", worktree]);
+  const when = new Date(Date.now() - 0.1 * DAY);
+  utimesSync(worktree, when, when);
+  const lone = makeRepoClone(root, "clones/lone-old", { ageDays: 6 });
+  const { planned, kept } = planScratch({ root, keepDays: 1 });
+  assert.deepEqual(planned.map((item) => item.path), [lone]);
+  assert.equal(kept.find((item) => item.name === "clones/d-old").reason, "object store borrowed by clones/w-young");
+});
+
+test("C70-Y2 scratch: a kept linked worktree keeps the old clone that holds its common dir", (t) => {
+  const root = fakeRoot(t);
+  const common = makeRepoClone(root, "clones/m-old", { ageDays: 6 });
+  const worktree = join(root, "scratch", "clones", "w-young");
+  gitIn(common, ["worktree", "add", "-q", "--detach", worktree]);
+  const when = new Date(Date.now() - 0.1 * DAY);
+  utimesSync(worktree, when, when);
+  const { planned, kept } = planScratch({ root, keepDays: 1 });
+  assert.deepEqual(planned, []);
+  assert.equal(kept.find((item) => item.name === "clones/m-old").reason, "object store borrowed by clones/w-young");
+});
+
+test("C70-Y2 scratch: a kept directory with a separate git dir (.git file, no commondir) follows that git dir's alternates", (t) => {
+  const root = fakeRoot(t);
+  const doomed = makeRepoClone(root, "clones/d-old", { ageDays: 6 });
+  const young = join(root, "scratch", "clones", "s-young");
+  mkdirSync(join(root, "scratch", "other"), { recursive: true });
+  gitIn(root, ["clone", "-q", "--shared", "--separate-git-dir", join(root, "scratch", "other", "sep.git"), doomed, young]);
+  const when = new Date(Date.now() - 0.1 * DAY);
+  utimesSync(young, when, when);
+  const { planned, kept } = planScratch({ root, keepDays: 1 });
+  assert.deepEqual(planned, []);
+  assert.equal(kept.find((item) => item.name === "clones/d-old").reason, "object store borrowed by clones/s-young");
+});
+
+test("C70-Y2 scratch: a quoted alternates line (C-style escapes, octal bytes) is decoded as git does", (t) => {
+  const root = fakeRoot(t);
+  const old = makeRepoClone(root, "clones/b-äö old", { ageDays: 6 });
+  const young = scratchDir(root, "clones/a-young", 0.1);
+  const info = join(young, ".git", "objects", "info");
+  mkdirSync(info, { recursive: true });
+  const quoted = `${join(old, ".git", "objects")}`.replace(/[äö]/gu, (ch) => [...Buffer.from(ch)].map((byte) => `\\${byte.toString(8)}`).join(""));
+  assert.match(quoted, /\\303\\244/u);
+  writeFileSync(join(info, "alternates"), `"${quoted}"\n`);
+  const lone = makeRepoClone(root, "clones/lone-old", { ageDays: 6 });
+  const { planned, kept } = planScratch({ root, keepDays: 1 });
+  assert.deepEqual(planned.map((item) => item.path), [lone]);
+  assert.equal(kept.find((item) => item.name === "clones/b-äö old").reason, "object store borrowed by clones/a-young");
+});
+
+test("C70-Y2 scratch: a planned directory with an unreadable or malformed .git file is kept and reported; a kept .git file that points nowhere changes nothing", (t) => {
+  const root = fakeRoot(t);
+  const bad = scratchDir(root, "clones/bad-old", 6);
+  writeFileSync(join(bad, ".git"), "nonsense\n");
+  utimesSync(bad, new Date(Date.now() - 6 * DAY), new Date(Date.now() - 6 * DAY)); // writing the file refreshed the directory's mtime
+  const lone = scratchDir(root, "clones/lone-old", 6);
+  const young = scratchDir(root, "clones/a-young", 0.1);
+  writeFileSync(join(young, ".git"), "gitdir: ../../nowhere/.git\n");
+  const { planned, kept } = planScratch({ root, keepDays: 1 });
+  assert.deepEqual(planned.map((item) => item.path), [lone]);
+  assert.equal(kept.find((item) => item.name === "clones/bad-old").reason, "unreadable or malformed .git file");
+});
+
 test("summarize states the resumed count only when resuming, and keeps the old lines otherwise", () => {
   const record = { steps: [{ name: "a", exitCode: 0 }, { name: "b", exitCode: 1 }] };
   const plain = summarize({ exitCode: 1, seconds: 5, outputPath: "o.txt", record });
