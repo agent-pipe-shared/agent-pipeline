@@ -611,6 +611,7 @@
         "verify-phase:harness/scripts/verify.mjs:installed-bootstrap-import-closure-tests",
         "verify-phase:harness/scripts/verify.mjs:intake-material-reference-tests",
         "verify-phase:harness/scripts/verify.mjs:interruption-receipts-tests",
+        "verify-phase:harness/scripts/verify.mjs:land-wave-tests",
         "verify-phase:harness/scripts/verify.mjs:language-canon-check",
         "verify-phase:harness/scripts/verify.mjs:language-canon-tests",
         "verify-phase:harness/scripts/verify.mjs:lib-plan-spec-state-v2-tests",

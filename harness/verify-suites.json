@@ -4624,6 +4624,12 @@
       "nonOverlapNote": "Unique cases: scripts/goldfish-host-commit-recover.mjs and its guard admission; the finalizer suite pins the diagnostics it reads"
     },
     {
+      "name": "land-wave-tests",
+      "file": "plugins/pipeline-core/scripts/land-wave.test.mjs",
+      "invariantPinned": "The land-wave plan verb writes nothing, classifies every wave member with the existing host-commit, stop-outcome, recover and Antigravity integrate readers (host-observed only when the stop outcome says so), refuses a staged index, foreign dirt on a member path and an overlapping running scope, and binds the wave in one waveSha256 that is stable on a repeat run and changes with every bound input (C70-G, AC-264)",
+      "nonOverlapNote": "Unique cases: scripts/land-wave.mjs; the recover suite keeps findLandedCommit and readPendingBindings behaviour"
+    },
+    {
       "name": "continuity-drift-exits-tests",
       "file": "plugins/pipeline-core/lib/continuity-drift-exits.test.mjs",
       "invariantPinned": "A bound-document drift is worded as a state a typed command lifts: the cause code is carried to the onboarding diagnostic, the text says it is not terminal and names both typed exits (submit-plan and authority-restore restore), and the design-lock denial names the same exits (C19-G3, AC-115)",
