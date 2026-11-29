@@ -18,36 +18,54 @@ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
 // Opt-in diagnostic: nothing is imported or written unless PIPELINE_AUTHORITY_TRACE is exactly "1".
 if (process.env.PIPELINE_AUTHORITY_TRACE === "1" && isGovernanceHookEntry(import.meta.url)) await (await import("../lib/authority-trace-hook.mjs")).installHookAuthorityTrace();
-// Repository admission precedes hook input hardening and all governed effects.
-if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
 
+/**
+ * The rule body as an in-process evaluator (ADR-0127 D2, design slice S2b): returns `{ exitCode, stdout, stderr }` and never
+ * exits or touches a process stream. `input` is the parsed event, null when it was unparseable; `ctx.raw` (the stdin text) tells
+ * an unparseable event (no opinion) from the literal JSON `null`; `ctx.cwd` is where `git` runs.
+ */
+export async function evaluatePreToolUse(input, ctx = {}) {
+  if (input === null) {
+    try { JSON.parse(String(ctx.raw)); } catch { return { exitCode: 0, stdout: "", stderr: "" }; } // unreadable input -> no opinion
+  }
 
-let input;
-try {
-  input = JSON.parse(readFileSync(0, "utf8"));
-} catch {
-  process.exit(0); // unreadable input -> no opinion
+  const startPath = ctx.cwd ?? process.cwd();
+  const commonDirResult = spawnSync(
+    "git",
+    ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    { cwd: startPath, encoding: "utf8", ...(ctx.env ? { env: ctx.env } : {}) },
+  );
+  if (!commonDirResult || commonDirResult.status !== 0) return { exitCode: 0, stdout: "", stderr: "" }; // not a repo -> no opinion
+  const commonDir = commonDirResult.stdout.trim();
+
+  const { resolved } = evaluateWorktreeCountCheckEvent({
+    toolInput: input?.tool_input,
+    transcriptPath: input?.transcript_path,
+    commonDir,
+    startPath,
+  });
+
+  const message = formatWorktreeIsolationMismatch(resolved);
+  if (message) return { exitCode: 1, stdout: "", stderr: `${message}\n` };
+  return { exitCode: 0, stdout: "", stderr: "" };
 }
 
-const startPath = process.cwd();
-const commonDirResult = spawnSync(
-  "git",
-  ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-  { cwd: startPath, encoding: "utf8" },
-);
-if (!commonDirResult || commonDirResult.status !== 0) process.exit(0); // not a repo -> no opinion
-const commonDir = commonDirResult.stdout.trim();
+// Direct invocation (the host starts this file as a process): the stand-down, stdin, then the evaluator, exactly as before.
+if (isGovernanceHookEntry(import.meta.url)) {
+  // Repository admission precedes hook input hardening and all governed effects.
+  if (!observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
 
-const { resolved } = evaluateWorktreeCountCheckEvent({
-  toolInput: input?.tool_input,
-  transcriptPath: input?.transcript_path,
-  commonDir,
-  startPath,
-});
+  let raw;
+  let input;
+  try {
+    raw = readFileSync(0, "utf8");
+    input = JSON.parse(raw);
+  } catch {
+    process.exit(0); // unreadable input -> no opinion
+  }
 
-const message = formatWorktreeIsolationMismatch(resolved);
-if (message) {
-  process.stderr.write(`${message}\n`);
-  process.exit(1);
+  const verdict = await evaluatePreToolUse(input, { raw, env: process.env, cwd: process.cwd() });
+  if (verdict.stdout) process.stdout.write(verdict.stdout);
+  if (verdict.stderr) process.stderr.write(verdict.stderr);
+  process.exit(verdict.exitCode);
 }
-process.exit(0);

@@ -89,6 +89,7 @@ import {
   appendHumanGovernanceDecision,
   queryHumanGovernanceDecisions,
 } from "../lib/human-governance-ledger.mjs";
+import { err, exit, runGuardBody } from "../lib/guard-run.mjs";
 import { buildAppendIntent, buildOverrideDecisions, requestDecisionId } from "../lib/guard-authority-ledger-intake.mjs";
 // NVA-CF-BL19-COPYSAFEADOPT: ceremony command lines built through the shared
 // renderer instead of hand-assembled `${JSON.stringify(...)}` templates,
@@ -323,7 +324,17 @@ export async function appendOverrideConsumedLedgerEvent({ rootDir, pluginRoot, r
   return { appended: true, receipt };
 }
 
-if (process.argv[1] && resolve(process.argv[1]).endsWith("guard-gate-strength.mjs")) {
+/**
+ * The rule body as an in-process evaluator (ADR-0127 D2, design slice S2b): returns `{ exitCode, stdout, stderr }`, never exits
+ * and never touches a process stream (`exit`/`err` are lib/guard-run.mjs's buffered stand-ins). `input` is the parsed event (null
+ * when unparseable: fail open, like a malformed stdin today); `ctx.env`/`ctx.cwd` stand in for `process.env`/`process.cwd()`.
+ * Every rule, message, code and side effect (the two ledger appends included) is the body that used to be the direct-run block.
+ */
+export async function evaluatePreToolUse(input, ctx = {}) {
+  return runGuardBody(gateStrengthBody, input, ctx);
+}
+
+async function gateStrengthBody(input, ctx) {
   // Governance stand-down applies only after GS-6 has classified the requested
   // target. Installed live plugin code remains protected even when this
   // repository has not enrolled; ordinary gate-strength filenames still pass
@@ -332,16 +343,15 @@ if (process.argv[1] && resolve(process.argv[1]).endsWith("guard-gate-strength.mj
   let toolName = "";
   let toolInput = {};
   try {
-    const input = JSON.parse(readFileSync(0, "utf8"));
     toolName = String(input?.tool_name ?? "");
     toolInput = input?.tool_input ?? {};
     filePath = writeTargetPath(toolInput, toolName);
   } catch {
-    process.exit(0); // fail-open: malformed input is not this guard's business
+    exit(0); // fail-open: malformed input is not this guard's business
   }
-  if (!filePath) process.exit(0);
+  if (!filePath) exit(0);
 
-  const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  const projectDir = (ctx.env ?? process.env).CLAUDE_PROJECT_DIR || ctx.cwd || process.cwd();
   let matched = null;
   let absolute = null;
   let matchedLivePluginRoot = null;
@@ -360,6 +370,8 @@ if (process.argv[1] && resolve(process.argv[1]).endsWith("guard-gate-strength.mj
   // D247 follow-up: an agent's own write never lands in the pipeline-owned private state (.git/agent-pipeline/**), where the
   // host records what it observed (a design review's model, readiness receipts). Judged on the lexical target and on the real
   // location of its deepest existing ancestor, so a symlink from an ordinary folder into .git does not hide it. No override.
+  // (The refusal is decided inside the try and acted on after it: `exit` here is a throw, which the fail-open catch would swallow.)
+  let privateStateRefusal = null;
   try {
     const target = absolute ?? resolve(projectDir, filePath);
     let realTarget = null;
@@ -369,24 +381,25 @@ if (process.argv[1] && resolve(process.argv[1]).endsWith("guard-gate-strength.mj
       while (!existsSync(probe) && dirname(probe) !== probe) { rest.unshift(relative(dirname(probe), probe)); probe = dirname(probe); }
       realTarget = join(realpathSync(probe), ...rest);
     } catch { realTarget = null; }
-    const refusal = privateStateWriteRefusal({ target, realTarget });
-    if (refusal) { process.stderr.write(`BLOCKED (guard-gate-strength): ${refusal.code}: ${refusal.message}\n`); process.exit(2); }
+    privateStateRefusal = privateStateWriteRefusal({ target, realTarget });
   } catch { /* fail open, as the receipt check below */ }
+  if (privateStateRefusal) { err(`BLOCKED (guard-gate-strength): ${privateStateRefusal.code}: ${privateStateRefusal.message}\n`); exit(2); }
 
   // ALF-G4C: a design review receipt is produced by scripts/design-review-receipt.mjs and never written by hand. Decided on the
   // RESULTING content (lib/design-review-receipt-write-guard.mjs), so it holds for any target path or extension. It sits before
   // the `matched === null` early exit, which otherwise ends the run for every ordinary path. Fails open; no human-override
   // tail, because the only route is the producer command.
+  let receiptRefusal = null;
   try {
     const target = absolute ?? resolve(projectDir, filePath);
     const currentContent = existsSync(target) ? readFileSync(target, "utf8") : "";
-    const refusal = designReviewReceiptWriteRefusal({ resultingContent: simulateGateStrengthWriteContent({ toolName, toolInput, currentContent }) });
-    if (refusal) { process.stderr.write(`BLOCKED (guard-gate-strength): ${refusal.code}: ${refusal.message}\n`); process.exit(2); }
+    receiptRefusal = designReviewReceiptWriteRefusal({ resultingContent: simulateGateStrengthWriteContent({ toolName, toolInput, currentContent }) });
   } catch { /* fail open */ }
+  if (receiptRefusal) { err(`BLOCKED (guard-gate-strength): ${receiptRefusal.code}: ${receiptRefusal.message}\n`); exit(2); }
 
   if (matched === null) {
-    try { matched = gateStrengthRuleFor(filePath, projectDir); } catch { process.exit(0); }
-    if (matched === null) process.exit(0);
+    try { matched = gateStrengthRuleFor(filePath, projectDir); } catch { exit(0); }
+    if (matched === null) exit(0);
 
     // Only defend a repository canonically enrolled by Pipeline; legacy marker
     // filenames alone are ordinary files. This read-only observation happens
@@ -394,7 +407,7 @@ if (process.argv[1] && resolve(process.argv[1]).endsWith("guard-gate-strength.mj
     // enrollment can never stand down installed live-plugin protection.
     let enrollment = null;
     try { enrollment = observeGovernanceScope({ rootDir: projectDir }); } catch { /* retain the existing refusal on uncertainty */ }
-    if (enrollment?.state === "inactive" && enrollment.requiresEnforcement === false) process.exit(0);
+    if (enrollment?.state === "inactive" && enrollment.requiresEnforcement === false) exit(0);
 
     // NVA-GS15-1: GS-15 (project/.onboarding-staging/*) stands down, and only GS-15,
     // for the one narrow Edit/Write a real session performs to author/review the
@@ -415,7 +428,7 @@ if (process.argv[1] && resolve(process.argv[1]).endsWith("guard-gate-strength.mj
           input: { tool_name: toolName, tool_input: toolInput }, root: projectDir,
         });
       } catch { admitted = false; }
-      if (admitted) process.exit(0);
+      if (admitted) exit(0);
     }
 
     // NVA-W13-GATESTRENGTH: GS-1 stands down, and only GS-1, for an Edit/Write to
@@ -434,12 +447,12 @@ if (process.argv[1] && resolve(process.argv[1]).endsWith("guard-gate-strength.mj
         result = evaluateGateStrengthFieldExemption({ toolName, toolInput, currentContent, exemptPaths });
       } catch { result = { exempt: false, changedPaths: null }; }
       if (result.exempt) {
-        process.stderr.write(
+        err(
           `[pipeline-field-scope] guard-gate-strength ${GATE_STRENGTH_FIELD_SCOPE_SCHEMA}: GS-1 stands down -- ` +
             `changed field(s) [${(result.changedPaths ?? []).join(", ") || "none"}] are on the explicit ` +
             "non-protected allowlist; gates.push_approval is untouched.\n",
         );
-        process.exit(0);
+        exit(0);
       }
     }
   }
@@ -458,19 +471,19 @@ if (process.argv[1] && resolve(process.argv[1]).endsWith("guard-gate-strength.mj
   // -- prepare/install one. No control-flow change from the prior version: the same
   // `isNeverLiftableKernelPath` call, gating the same window lookup, in the same order.
   let liveKernelPath = false;
+  let windowLiftNotice = null; // decided inside the try, acted on after it (see the private-state check above)
   if (matched === LIVE_PLUGIN_RULE) {
     try {
       liveKernelPath = isNeverLiftableKernelPath(filePath, { rootDir: projectDir, livePluginRoot: matchedLivePluginRoot });
       if (!liveKernelPath) {
         const { covered, window } = windowCoversRule({ rootDir: projectDir, ruleId: "GS-6" });
         if (covered) {
-          process.stderr.write(
-            `[pipeline-guard-maintenance-window] GS-6 lifted: expires ${new Date(window.expiresAtMs).toISOString()}, reason: ${window.reason}\n`,
-          );
-          process.exit(0);
+          windowLiftNotice =
+            `[pipeline-guard-maintenance-window] GS-6 lifted: expires ${new Date(window.expiresAtMs).toISOString()}, reason: ${window.reason}\n`;
         }
       }
     } catch { /* an unusable window is not a lift; the refusal below still stands */ }
+    if (windowLiftNotice !== null) { err(windowLiftNotice); exit(0); }
   }
 
   // ADR-0059 Decision 3, and the corrected follow-up decision on this guard specifically
@@ -497,10 +510,10 @@ if (process.argv[1] && resolve(process.argv[1]).endsWith("guard-gate-strength.mj
       try {
         await appendOverrideConsumedLedgerEvent({ rootDir: projectDir, pluginRoot: PLUGIN_ROOT, requestSha256: consumed.requestSha256 });
       } catch { /* fail-open (§8.1 narrowing): never changes this already-decided consumption */ }
-      process.stderr.write(
+      err(
         `[pipeline-human-override] guard-gate-strength ${matched.id}: exact one-time capability consumed; plan=${consumed.planSha256}.\n`,
       );
-      process.exit(0);
+      exit(0);
     }
 
     // C68 D2 (A11): a denial that declares no override is not followed by an override footer.
@@ -583,7 +596,7 @@ if (process.argv[1] && resolve(process.argv[1]).endsWith("guard-gate-strength.mj
     ].join("\n");
   }
 
-  process.stderr.write([
+  err([
     `BLOCKED (guard-gate-strength, plugin pipeline-core): ${matched.reason}`,
     `Rule ID: ${matched.id}`,
     `File: ${filePath}`,
@@ -609,5 +622,21 @@ if (process.argv[1] && resolve(process.argv[1]).endsWith("guard-gate-strength.mj
           "(ADR-0059) -- see below."),
     matched.id === "GS-6" ? gmwGuidance : overrideGuidance,
   ].join("\n") + "\n");
-  process.exit(2);
+  exit(2);
+}
+
+// Direct invocation (the host starts this file as a process): stdin, the evaluator, then the same exit code and bytes as before.
+if (process.argv[1] && resolve(process.argv[1]).endsWith("guard-gate-strength.mjs")) {
+  let raw = "";
+  let input = null;
+  try {
+    raw = readFileSync(0, "utf8");
+    input = JSON.parse(raw);
+  } catch {
+    process.exit(0); // fail-open: malformed input is not this guard's business
+  }
+  const verdict = await evaluatePreToolUse(input, { raw, env: process.env, cwd: process.cwd() });
+  if (verdict.stdout) process.stdout.write(verdict.stdout);
+  if (verdict.stderr) process.stderr.write(verdict.stderr);
+  process.exit(verdict.exitCode);
 }
