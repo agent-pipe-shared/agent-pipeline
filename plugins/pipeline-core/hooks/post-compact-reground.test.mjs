@@ -567,6 +567,59 @@ check("C33-FR4: an Elephant session (no agent identity keys) keeps the Coordinat
   }
 });
 
+// C70-V (X8): design head consumed, implementation running, then the compact. The real hook on a real state file must label the planning head and must not offer it as the next action.
+check("X8: the real compact CLI after the design head was consumed and implementation runs labels the stale head and offers no continuation from it", () => {
+  const root = freshRoot("cli-x8");
+  const path = join(root, ".claude", "pipeline-state.json");
+  const stale = { packageId: "kickoff-promotion", actionId: "promote-kickoff", nextAction: "dispatch" };
+  const raw = `${JSON.stringify(outer({ queueHead: queueHead(stale) }), null, 2)}\n`;
+  writeFileSync(path, raw);
+  const result = runCli(root, JSON.stringify({ source: "compact" }));
+  assert.equal(result.status, 0, result.stderr);
+  const message = JSON.parse(result.stdout).systemMessage;
+  assert.match(message, /QUEUE-HEAD-LAGGING feature="phase26-test" phase="implementation" head="kickoff-promotion\/promote-kickoff"/);
+  assert.doesNotMatch(message, /CONTINUATION feature=/);
+  assert.equal(readFileSync(path, "utf8"), raw, "the hook never rewrites the state");
+});
+
+// The fixture the reported symptom needs: the design head is consumed and an implementation slice is dispatched and running (a slice queue with an in-progress dispatch record).
+// The message used to label the head and print only fan-out counts, so the work in progress was not named anywhere in it.
+check("X8: with a lagging planning head and an implementation slice running, the re-grounding names the live slice", () => {
+  const root = freshRoot("x8-live");
+  const common = join(root, "common");
+  mkdirSync(common);
+  mkdirSync(join(root, "evidence"));
+  const slice = (id) => ({ id, title: `title of ${id}`, state: "ready", dependsOn: [], writeScope: [`lib/${id.toLowerCase()}.mjs`], tier: "implementor", commitMode: "diff-only", loadClass: "light", briefing: { ref: `specs/unit/briefings/${id}.md` } });
+  writeFileSync(join(root, "queue.json"), JSON.stringify({ schema: "pipeline.slice-queue.v1", feature: "unit", defaults: { commitMode: "diff-only", tier: "implementor" }, monoliths: [], slices: [slice("IMPL1"), slice("IMPL2")] }));
+  writeFileSync(join(root, "evidence", "dispatch-record-IMPL1.json"), JSON.stringify({ taskId: "IMPL1", outcome: "in-progress" }));
+  const env = { PIPELINE_FANOUT_CONFIG: JSON.stringify({ queuePath: "queue.json", commonDir: common }) };
+  const stale = { packageId: "initial-planning", actionId: "review-goal", nextAction: "review" };
+  const input = { source: "compact", session_id: "x8-session" };
+  const output = decideOutput(input, outer({ queueHead: queueHead(stale) }), { rootDir: root, env });
+  const lines = output.payload.systemMessage.split("\n");
+  assert.ok(lines.some((line) => line.startsWith("QUEUE-HEAD-LAGGING ")), "the stale head is labelled");
+  assert.ok(lines.some((line) => /^Fan-out: 1 ready, 1 live,/u.test(line)), "the fan-out counts stay as they were");
+  const named = lines.filter((line) => line.startsWith("Live slices: "));
+  assert.equal(named.length, 1, "exactly one line names the running work");
+  assert.match(named[0], /^Live slices: IMPL1 \(/u);
+  assert.doesNotMatch(named[0], /IMPL2/u, "a ready slice is not live work");
+  // A current head keeps the unchanged output: no extra line.
+  const current = decideOutput(input, outer(), { rootDir: root, env });
+  assert.equal(current.payload.systemMessage.split("\n").some((line) => line.startsWith("Live slices: ")), false);
+  // No live slice: no extra line, the label alone stays.
+  rmSync(join(root, "evidence", "dispatch-record-IMPL1.json"));
+  const idle = decideOutput(input, outer({ queueHead: queueHead(stale) }), { rootDir: root, env });
+  assert.equal(idle.payload.systemMessage.split("\n").some((line) => line.startsWith("Live slices: ")), false);
+});
+
+check("X8: a planning head that carries a live dispatch is that dispatch's own head and stays current (the label is for heads nothing runs under)", () => {
+  const live = identity({ packageId: "initial-planning", actionId: "review-goal", queueRevision: 4 });
+  const projection = resolveRegroundProjection(outer({ queueHead: queueHead({ packageId: "initial-planning", actionId: "review-goal", nextAction: "poll", dispatch: live }) }));
+  assert.equal(projection.code, "PCR-READY");
+  assert.deepEqual(projection.queueHeadStatus, { status: "current" });
+  assert.equal(projection.queueHead.dispatch.dispatchId, "dispatch-p1-04", "the projection names the live dispatch");
+});
+
 afterTests(() => {
 for (const root of ROOTS) rmSync(root, { recursive: true, force: true });
 process.stdout.write(`${passed} post-compact reground tests passed\n`);

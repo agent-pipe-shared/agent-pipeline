@@ -8,7 +8,7 @@
  * `pipeline-state.mjs` remains the only writer for the enclosing state and
  * `validateContinuityState` remains the only continuity-shape authority.
  */
-import { validateContinuityState } from "./continuity-state.mjs";
+import { queueHeadLag, validateContinuityState } from "./continuity-state.mjs";
 import { projectGateEstimate } from "./gate-estimate.mjs";
 
 const HOST_NO_BACKGROUND_RESUME = Object.freeze({
@@ -182,7 +182,10 @@ export function projectContinuityStatus(state, { hostSupportsBackground = false,
   const nextAction = continuity.blocker === null
     ? { state: "known", value: continuity.queueHead.nextAction }
     : { state: "blocked", value: null };
-  return status({
+  // C70-V (X8): the same lag rule the post-compact hook applies (C28). A planning-entry head left behind after design is NAMED here, beside the
+  // unchanged `nextAction` shape (its consumers read only the known and blocked states); the key is absent for a current head, so no other projection changes.
+  const lag = continuity.blocker === null ? queueHeadLag(continuity, active.value.phase) : null;
+  const result = status({
     stateStatus: "ok",
     lifecycle: "active",
     code: "CS-STATUS-ACTIVE",
@@ -193,6 +196,7 @@ export function projectContinuityStatus(state, { hostSupportsBackground = false,
     resume: projectedResume(continuity, hostSupportsBackground),
     eta,
   });
+  return lag === null ? result : { ...result, queueHeadStatus: { status: "lagging", head: `${lag.packageId}/${lag.actionId}`, phase: lag.phase } };
 }
 
 /** Project a `readState()` result while preserving an absent/malformed source distinction. */

@@ -614,7 +614,49 @@ check("wave: the receipt carries serialDepth (longest dependsOn chain over non-t
   assert.ok(codes(over.json.warnings).includes("SQ-SERIAL-DEPTH"));
 });
 
-assert.equal(cases.length, 34, "the complete CLI corpus must be registered before execution begins");
+// C70-V (X9): a dispatch step that lacks the slice id was answered with a bare positional count; the missing field, the verb and the working next command must be named.
+check("usage: a verb that needs a slice id and gets none names the missing id, the verb and the working command; nothing is written (X9)", () => {
+  const dir = sandbox();
+  const path = writeQueue(dir, [slice("A", ["a.mjs"])]);
+  const before = readFileSync(path);
+  const flagsOf = { defer: ["--reason", "later"], hold: ["--po-question", "q"], cancel: ["--reason", "x", "--class", "budget"], reap: ["--reason", "x"], finish: [], depend: [] };
+  for (const [verb, flags] of Object.entries(flagsOf)) {
+    const result = cli(dir, [verb, "--queue", REL, ...flags]);
+    assert.equal(result.status, 2, verb);
+    assert.equal(result.json.code, "SQ-USAGE", verb);
+    assert.equal(result.json.verb, verb, `${verb}: the refusal names the verb it refused`);
+    assert.match(result.json.message, /slice id/u, `${verb}: the missing field is named`);
+    assert.match(result.json.message, /<id>/u, `${verb}: the missing field is named as the placeholder`);
+    assert.match(result.json.repair, new RegExp(`slice-queue\\.mjs ${verb} <id>`, "u"), `${verb}: the repair is the working command`);
+  }
+  const depend = cli(dir, ["depend", "A", "--queue", REL]);
+  assert.equal(depend.status, 2);
+  assert.match(depend.json.message, /<depends-on-id>/u, "the second missing positional is named too");
+  assert.match(depend.json.repair, /slice-queue\.mjs depend <id> <depends-on-id>/u);
+  const extra = cli(dir, ["defer", "A", "B", "--queue", REL, "--reason", "x"]);
+  assert.equal(extra.status, 2);
+  assert.match(extra.json.message, /1 slice id/u, "a surplus positional says how many were expected");
+  assert.ok(readFileSync(path).equals(before), "a usage refusal never touches the queue");
+});
+
+check("an absent queue and an unknown slice id each carry the working next command (X9: not a bare missing source)", () => {
+  const dir = sandbox();
+  for (const args of [["next"], ["validate"], ["defer", "A", "--reason", "x"], ["report"]]) {
+    const absent = cli(dir, [args[0], ...args.slice(1), "--queue", REL]);
+    assert.equal(absent.status, 4, args[0]);
+    assert.equal(absent.json.code, "SQ-NOT-FOUND", args[0]);
+    assert.match(absent.json.repair, /slice-queue\.mjs add --init-feature/u, `${args[0]}: the repair creates the queue`);
+    assert.match(absent.json.repair, /--queue <path>/u, `${args[0]}: the repair also names an existing queue`);
+  }
+  writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"])]);
+  const unknown = cli(dir, ["defer", "ZZ", "--queue", REL, "--reason", "x"]);
+  assert.equal(unknown.status, 4);
+  assert.equal(unknown.json.code, "SQ-NOT-FOUND");
+  assert.deepEqual(unknown.json.knownSliceIds, ["A", "B"], "the lookup lists the ids it does know");
+  assert.match(unknown.json.repair, /slice-queue\.mjs next/u, "the repair names the command that lists the slices");
+});
+
+assert.equal(cases.length, 36, "the complete CLI corpus must be registered before execution begins");
 process.on("exit", () => {
   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
 });

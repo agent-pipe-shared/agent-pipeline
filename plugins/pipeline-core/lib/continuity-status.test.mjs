@@ -112,6 +112,30 @@ check("valid continuity projects revision and next action but host-without-backg
   assert.equal(JSON.stringify(input), before, "projection must leave continuity byte-equivalent");
 });
 
+// C70-V (X8): the post-compact hook already labels a planning-entry head that was never advanced after design as lagging (C28); the status projection
+// printed the same head with no label at all, so one stale queue head read as the next action in one surface and as a label in the other.
+// The `nextAction` shape stays (its consumer reads only the known and blocked states); the label rides beside it and is absent for a current head.
+check("a planning-entry head after design is labelled lagging in the status projection (X8); design and a working package carry no label", () => {
+  const planning = { packageId: "initial-planning", actionId: "review-goal", nextAction: "review", productRetryCount: 0, environmentRerouteCount: 0, dispatch: null };
+  const lagging = projectContinuityStatus(state({ continuity: continuity({ queueHead: planning }) }));
+  assert.equal(lagging.code, "CS-STATUS-ACTIVE");
+  assert.deepEqual(lagging.queueHeadStatus, { status: "lagging", head: "initial-planning/review-goal", phase: "implementation" });
+  assert.deepEqual(lagging.nextAction, { state: "known", value: "review" }, "the nextAction shape its consumers read is unchanged");
+  const design = projectContinuityStatus(state({
+    activeFeature: { id: FEATURE, planPath: "specs/plan.md", phase: "design" },
+    continuity: continuity({ queueHead: planning }),
+  }));
+  assert.equal(Object.hasOwn(design, "queueHeadStatus"), false);
+  const working = projectContinuityStatus(state({ continuity: continuity({ queueHead: { ...planning, packageId: "P1", actionId: "implement" } }) }));
+  assert.equal(Object.hasOwn(working, "queueHeadStatus"), false, "a working package head is the next action");
+  const kickoff = projectContinuityStatus(state({ continuity: continuity({ queueHead: { ...planning, packageId: "kickoff-promotion", actionId: "promote", nextAction: "dispatch" } }) }));
+  assert.deepEqual(kickoff.queueHeadStatus, { status: "lagging", head: "kickoff-promotion/promote", phase: "implementation" });
+  const before = JSON.stringify(state({ continuity: continuity({ queueHead: planning }) }));
+  const input = state({ continuity: continuity({ queueHead: planning }) });
+  projectContinuityStatus(input);
+  assert.equal(JSON.stringify(input), before, "the label never rewrites the persisted state");
+});
+
 check("an evidenced background-capable host retains the sanctioned resume mode", () => {
   const result = projectContinuityStatus(state({ continuity: continuity() }), { hostSupportsBackground: true });
   assert.deepEqual(result.resume, { mode: "immediate", reasonCode: "active-turn" });

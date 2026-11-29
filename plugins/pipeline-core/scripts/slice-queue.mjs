@@ -105,6 +105,28 @@ const VERBS = {
   report: { positional: 0, flags: [...COMMON, ...LEDGER, "evidence-dir", "stale-after-minutes"], repeatable: [] },
 };
 
+// C70-V (X9): a dispatch step that lacked the slice id was answered with a bare positional count. Every verb that takes slice ids names the missing one
+// by its placeholder and prints the working command; the usage line is the one the help text already teaches.
+const POSITIONAL_NAMES = {
+  defer: ["<id>"], hold: ["<id>"], cancel: ["<id>"], reap: ["<id>"], finish: ["<id>"], depend: ["<id>", "<depends-on-id>"],
+};
+const VERB_USAGE = {
+  defer: 'defer <id> --reason "<why>"',
+  hold: 'hold <id> (--po-question "<question>" | --external-reason "<why>")',
+  depend: "depend <id> <depends-on-id>",
+  cancel: 'cancel <id> --reason "<why>" --class <class> [--started]',
+  reap: 'reap <id> --session <session> --reason "<why>"',
+  finish: "finish <id> --session <session> [--how <how>]",
+};
+function positionalUsage(verb, spec, got) {
+  const names = POSITIONAL_NAMES[verb];
+  if (names === undefined) return usage(`${verb}: expected ${spec.positional} positional argument(s), got ${got}`);
+  const message = got < names.length
+    ? `${verb}: the slice id ${names[got]} is missing (expected ${names.length} slice id(s): ${names.join(" ")}; got ${got})`
+    : `${verb}: expected ${names.length} slice id(s) (${names.join(" ")}), got ${got}`;
+  return new CliError("SQ-USAGE", EXIT.USAGE, message, { repair: `node <plugin-root>/scripts/slice-queue.mjs ${VERB_USAGE[verb]} --queue <path>` });
+}
+
 export function parseArguments(argv) {
   const [verb, ...rest] = argv;
   if (typeof verb !== "string" || !Object.hasOwn(VERBS, verb)) throw usage(`verb must be one of ${Object.keys(VERBS).join("|")}`);
@@ -149,7 +171,7 @@ export function parseArguments(argv) {
     invocationRoot = requested;
     if (flags.queue !== undefined) flags.queue = resolve(requested, flags.queue);
   }
-  if (positional.length !== spec.positional) throw usage(`${verb}: expected ${spec.positional} positional argument(s), got ${positional.length}`);
+  if (positional.length !== spec.positional) throw positionalUsage(verb, spec, positional.length);
   if(verb!=="pause"&&flags.queue===undefined){const governed=resolveGovernedItemQueue({root:queueRoot()});if(governed.status==='required')flags.queue=governed.workingPath;else if(governed.status==='refused'&&governed.code==='SQ-AUTHORITY-UNAVAILABLE')throw usage(`${verb}: --queue <path> is required: no governed course is resolvable from this directory (${governed.code}); repair: pass --queue <path>, or run from the repository root`);else if(governed.status==='refused')throw new CliError(governed.code,EXIT.INVALID,governed.repair??'Governed queue unavailable.');else throw usage(`${verb}: --queue <path> is required without an approved governed course`);}
   return { verb, positional, flags };
 }
@@ -183,13 +205,14 @@ function readGovernedSource(target) {
   catch (error) { if (error?.code === "ENOENT") return null; throw error; }
 }
 const CONFLICT_REPAIR = "the handover copy and the working copy both changed and the working copy wins: run push-prepare to export the working copy, or node <plugin-root>/scripts/slice-queue.mjs import --take-handover to take the handover copy instead";
+const ABSENT_QUEUE_REPAIR = "name an existing queue with --queue <path>, or create one with: node <plugin-root>/scripts/slice-queue.mjs add --init-feature <feature> --id <id> --title \"<title>\" --write-scope <path> --queue <path>";
 function loadRaw(path, { allowAbsent = false } = {}) {
   const target = governedTargetOf(path);
   const read = target === null ? null : readGovernedSource(target);
   const loaded = loadSliceQueue(path, { platform: process.platform, ...(target === null ? {} : { readFile: () => { if (read === null) throw Object.assign(new Error("absent"), { code: "ENOENT" }); return read.bytes.toString("utf8"); } }) });
   if (loaded.status === "absent") {
     if (allowAbsent){queuePreimages.set(resolve(path),null);return null;}
-    throw new CliError("SQ-NOT-FOUND", EXIT.NOT_FOUND, "slice queue file does not exist", { path: displayPath(path) });
+    throw new CliError("SQ-NOT-FOUND", EXIT.NOT_FOUND, "slice queue file does not exist", { path: displayPath(path), ...(target === null ? { repair: ABSENT_QUEUE_REPAIR } : {}) });
   }
   queuePreimages.set(resolve(path), target === null ? createHash("sha256").update(readFileSync(path)).digest("hex") : read.sha256);
   if (target !== null && read !== null) loaded.queueSource = { source: read.source, handoverConflict: read.handoverConflict };
@@ -243,7 +266,11 @@ function commit(path, mutated, extra, beforeWrite = undefined) {
 
 function findSlice(queue, id) {
   const found = queue.slices.find((item) => item?.id === id);
-  if (found === undefined) throw new CliError("SQ-NOT-FOUND", EXIT.NOT_FOUND, `no slice ${String(id).slice(0, 60)} in the queue`, { sliceId: id });
+  if (found === undefined) throw new CliError("SQ-NOT-FOUND", EXIT.NOT_FOUND, `no slice ${String(id).slice(0, 60)} in the queue`, {
+    sliceId: id,
+    knownSliceIds: queue.slices.map((item) => item?.id).filter((known) => typeof known === "string").slice(0, 20),
+    repair: "list the slices with: node <plugin-root>/scripts/slice-queue.mjs next --queue <path>",
+  });
   return found;
 }
 
@@ -689,7 +716,7 @@ const HANDLERS = { validate: verbValidate, import: verbImport, next: verbNext, w
 
 /** Runs the CLI; returns `{ exit, output }` (never throws, never writes). */
 export function runCli(argv) {
-  let verb = null;
+  let verb = Object.hasOwn(VERBS, argv?.[0]) ? argv[0] : null;
   try {
     const parsed = parseArguments(argv);
     verb = parsed.verb;

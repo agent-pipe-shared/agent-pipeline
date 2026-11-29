@@ -52,7 +52,7 @@ const FANOUT_SLICE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
  * resolution of hooks/stop-fanout.mjs (its helpers are not exported): env `PIPELINE_FANOUT_CONFIG`
  * JSON with `queuePath` (relative to rootDir). Never writes; any fault yields null (fail open).
  */
-function buildFanoutSummaryLine(input, rootDir, env) {
+function buildFanoutSummary(input, rootDir, env) {
   try {
     const rawConfig = env?.PIPELINE_FANOUT_CONFIG;
     if (typeof rawConfig !== "string" || rawConfig === "" || !rootDir) return null;
@@ -90,7 +90,8 @@ function buildFanoutSummaryLine(input, rootDir, env) {
     const target = resolveFanoutConfig(governorConfig).effectiveTarget;
     const free = Math.max(0, target - derived.live.length);
     if (![derived.ready.length, derived.live.length, target].every(Number.isSafeInteger)) return null;
-    return `Fan-out: ${derived.ready.length} ready, ${derived.live.length} live, ${free} free of target ${target}.`;
+    const liveIds = derived.live.map((entry) => entry?.sliceId).filter((id) => typeof id === "string" && FANOUT_SLICE_ID.test(id));
+    return { line: `Fan-out: ${derived.ready.length} ready, ${derived.live.length} live, ${free} free of target ${target}.`, liveIds };
   } catch {
     return null;
   }
@@ -410,8 +411,13 @@ export function decideOutput(input, state, { rootDir = null, env = process.env }
   const baseMessage = buildRegroundMessage(bounded.value, {
     stateNarrative, handoverStale: stateNarrative ? publicHandoverIsStale(state, rootDir) : false,
   });
-  const fanoutLine = projection.runtime === null ? null : buildFanoutSummaryLine(input, rootDir, env);
-  let message = fanoutLine === null ? baseMessage : `${baseMessage}\n${fanoutLine}`;
+  const fanout = projection.runtime === null ? null : buildFanoutSummary(input, rootDir, env);
+  let message = fanout === null ? baseMessage : `${baseMessage}\n${fanout.line}`;
+  // C70-V (X8): beside a stale planning head the running slices are named; counts alone left the work in progress nowhere in the message.
+  if (fanout !== null && fanout.liveIds.length > 0 && projection.queueHeadStatus?.status === "lagging") {
+    const shown = fanout.liveIds.slice(0, 10).join(", ");
+    message += `\nLive slices: ${shown}${fanout.liveIds.length > 10 ? ", ..." : ""} (running implementation work; the queue head above is a stale planning entry, not the next action).`;
+  }
   if(rootDir){
     const governed=resolveGovernedItemQueue({root:rootDir});
     if(governed.status==='refused')message+=`\nItem delivery: ${governed.code}; productive admission remains refused until governed recovery.`;
