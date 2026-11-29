@@ -104,11 +104,20 @@ publicContracts:
   - plugins/pipeline-core/lib/design-size-budget.mjs
   - plugins/pipeline-core/lib/critic-zone.mjs
   - plugins/pipeline-core/lib/argument-findings.mjs
+  - plugins/pipeline-core/lib/entrypoint.mjs
+  - plugins/pipeline-core/lib/authority-trace-hook.mjs
+  - plugins/pipeline-core/lib/guard-run.mjs
+  - plugins/pipeline-core/lib/manifest.mjs
+  - plugins/pipeline-core/lib/pipeline-state-core.mjs
+  - plugins/pipeline-core/lib/guard-devplan-policy.mjs
+  - plugins/pipeline-core/lib/critic-route-v3.mjs
 allowedDependencies: []
 authorityEffects:
   - read-write-workspace
   - execute-node-scripts
 verificationEntryPoints:
+  - plugins/pipeline-core/lib/verdict-receipt.test.mjs
+  - plugins/pipeline-core/lib/spec-user-guide-duty.test.mjs
   - plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
   - plugins/pipeline-core/lib/passive-read-policy.test.mjs
   - plugins/pipeline-core/lib/intake-material-reference.test.mjs

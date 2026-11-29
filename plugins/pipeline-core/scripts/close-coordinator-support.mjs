@@ -775,7 +775,8 @@ export function readQualityRows(root, coordinator) {
   } catch { /* the conventional spec path applies */ }
   // AC-112 (candidate 31 L4 stage 1): what became of each ADR draft, read from the files alone (the same reader and feature folders submit-plan uses); report-only.
   const adrDraftStates = () => inspectAdrDraftBindings({ rootDir: resolve(root), featureDirs: [...new Set([planPath, specPath].filter((value) => typeof value === "string").map((value) => dirname(value.replace(/\\/gu, "/"))))] });
-  return closeQualityReadback({ featureId: coordinator.featureId, handoverPath, specPath, readers: { ...readers, architectureImpact: () => impact, promisedAdrPaths, adrDraftStates } });
+  // C71 S: the readback reads the PRD the plan was submitted as (an undefined path falls back to the conventional specs/<feature>/prd.md).
+  return closeQualityReadback({ featureId: coordinator.featureId, handoverPath, specPath, prdPath: planPath, readers: { ...readers, architectureImpact: () => impact, promisedAdrPaths, adrDraftStates } });
 }
 
 export function auditPackageIndex(root, coordinator) {

@@ -5113,6 +5113,18 @@
       "file": "plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs",
       "invariantPinned": "The PreToolUse dispatcher gives the same block or allow verdict, the same agent-facing stderr on a refusal where the first refuser is the same guard, and the same state written by the guards (the dispatch-budget counter and the worktree observer included, also for a refused call) as the separate-process union of hooks.json; the first refusal ends the chain while the observers still run; a throwing, warning, hung or unstartable guard degrades alone; the guard table is re-derived from hooks.json (ADR-0127 Decision 2, addendum 2026-11-29)",
       "nonOverlapNote": "Unique parity suite for hooks/pretool-dispatch.mjs, hooks/pretool-guard-table.mjs and lib/guard-run.mjs; each guard keeps its own suite, this one proves only the union semantics and runs every guard in a child process"
+    },
+    {
+      "name": "spec-user-guide-duty-tests",
+      "file": "plugins/pipeline-core/lib/spec-user-guide-duty.test.mjs",
+      "invariantPinned": "A Spec that carries the user-guide marker must hold an accepted criterion in the marker's language: the pure reader returns not-applicable, missing (with a one-line repair) or covered; a missing criterion is a named readiness advisory and a close-readback open item, never a block",
+      "nonOverlapNote": "Unique cases: lib/spec-user-guide-duty.mjs; the close-quality-readback suite pins the readback output, this one the reader and its two advisories"
+    },
+    {
+      "name": "verdict-receipt-tests",
+      "file": "plugins/pipeline-core/lib/verdict-receipt.test.mjs",
+      "invariantPinned": "The verdict receipt is bound to path, file id and ctime (content: size and mtime), is plain JSON in the private tree, lives at most four hours and is refused to an agent's Edit, Write and shell (ADR-0127 Decision 3, addendum 2026-11-29); the DACL variant stays off until measured",
+      "nonOverlapNote": "Unique cases: lib/verdict-receipt.mjs; the gate-strength and private-state-write suites pin their own guards, this one the receipt record, lookup and purge"
     }
   ]
 }

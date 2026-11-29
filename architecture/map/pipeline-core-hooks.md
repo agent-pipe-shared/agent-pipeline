@@ -27,9 +27,11 @@ verificationEntryPoints:
   - plugins/pipeline-core/hooks/codex-compact-session-output.test.mjs
   - plugins/pipeline-core/hooks/hook-governance-scope.test.mjs
   - plugins/pipeline-core/hooks/lifecycle-denial-loop-guard.test.mjs
+  - plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs
 adrReferences:
   - ADR-0107
   - ADR-0113
+  - ADR-0127
 ---
 
 # Module: pipeline-core-hooks
