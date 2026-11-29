@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 
 import { CRITIC_SPLIT_SCHEMA } from "../lib/critic-split.mjs";
@@ -234,5 +235,17 @@ test("C67-TF1C the refusal that offers --partial also says the finalize request 
     const plain = refusal(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `core=${core}`]));
     assert.equal(plain.code, "CSM-CHILD-MISSING");
     assert.match(plain.message, /--partial[^]*acceptPartial: true/u);
+  });
+});
+
+test("C70-I the packet form refuses a packet without any return with the typed one-line result lib/critic-round.mjs collect passes on (code and message, exit 1, nothing on stdout)", () => {
+  withRoot((root) => {
+    assert.equal(spawnSync("git", ["-C", root, "init", "-q"]).status, 0);
+    const result = runCriticSplitMergeCli(["--root", root, "--packet", "9".repeat(32)]);
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.stdout, "");
+    const body = JSON.parse(result.stderr);
+    assert.deepEqual([body.schema, body.status, body.code], ["pipeline.critic-split-merge-result.v1", "rejected", "CSM-PACKET-NO-RECORDS"]);
+    assert.equal(typeof body.message, "string");
   });
 });

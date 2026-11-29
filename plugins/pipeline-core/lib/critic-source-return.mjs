@@ -26,6 +26,8 @@ export const CRITIC_SOURCE_RETURN_SCHEMA = "pipeline.session-critic-source-retur
 /** G20-72: the record of one child of a split round: the nine keys of the single record plus the split digest, the entry and the child's verdict itself. */
 export const CRITIC_SPLIT_SOURCE_RETURN_SCHEMA = "pipeline.session-critic-source-return-split.v1";
 export const CRITIC_SOURCE_RETURN_FILE = "source-return.json";
+/** C70 I (X10): the verdict of a non-split Source return, kept beside the record (mode 0600, exclusive); `verdictSha256` of the record is the digest of exactly this verdict. */
+export const CRITIC_SOURCE_RETURN_VERDICT_FILE = "source-return-verdict.json";
 const VERDICT_SCHEMA = JSON.parse(readFileSync(new URL("../scripts/critic-verdict.schema.json", import.meta.url), "utf8"));
 const MAX_PACKETS = 4096;
 const RUNNERS = new Set(["claude", "codex"]); // the runners whose subagent STOP event issues the record
@@ -367,6 +369,11 @@ function issueForVerdict({ commonDir, runner, verdict, nowMs, child = null }) {
     sessionId: target.sessionId, verdictSha256: sha256(canonicalJson(verdict)), issuedAtMs: target.issuedAtMs, expiresAtMs: target.expiresAtMs };
   const fd = openSync(join(target.packetDir, CRITIC_SOURCE_RETURN_FILE), "wx", 0o600);
   try { writeSync(fd, canonicalJson(record)); } finally { closeSync(fd); }
+  // C70 I (X10): the verdict whose digest the record binds is kept beside it, so a round collects it instead of the coordinator copying it by hand. The record is already issued; a sidecar that cannot be written changes nothing about it.
+  try {
+    const sidecarFd = openSync(join(target.packetDir, CRITIC_SOURCE_RETURN_VERDICT_FILE), "wx", 0o600);
+    try { writeSync(sidecarFd, canonicalJson(verdict)); } finally { closeSync(sidecarFd); }
+  } catch { /* collect refuses typed when the sidecar is missing */ }
   return { status: "issued", packetId: target.packetId };
 }
 
