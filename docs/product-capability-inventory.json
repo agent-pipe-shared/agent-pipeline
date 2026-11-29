@@ -550,6 +550,7 @@
         "verify-phase:harness/scripts/verify.mjs:guard-dispatch-native-worker-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-dispatch-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-el01-tripwire-tests",
+        "verify-phase:harness/scripts/verify.mjs:guard-evaluate-equality-launch-b-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-evaluate-equality-launch-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-evaluate-equality-s2b-tests",
         "verify-phase:harness/scripts/verify.mjs:guard-evaluate-equality-s4-tests",
