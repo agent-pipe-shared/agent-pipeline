@@ -410,9 +410,16 @@
           "NGHS75",
           "NGHS76",
           "NGHS77",
+          "NGHSI2A",
           "NGHSK14",
           "NGHSM01",
-          "NGHSM02"
+          "NGHSM02",
+          "NGHSQ01",
+          "NGHSQ02",
+          "NGHSQ03",
+          "NGHSQ04",
+          "NGHSQ05",
+          "NGHSQ06"
         ],
         "maxBytes": 65536
       }
@@ -688,7 +695,16 @@
           "CDPF136",
           "CDPF137",
           "CDPF138",
-          "CDPF139"
+          "CDPF139",
+          "CDPF140",
+          "CDPF141",
+          "CDPF142",
+          "CDPF143",
+          "CDPF144",
+          "CDPF145",
+          "CDPF146",
+          "CDPF147",
+          "CDPF148"
         ],
         "maxBytes": 65536
       }
@@ -797,7 +813,11 @@
           "NGHF65",
           "NGHF66",
           "NGHF67",
-          "NGHF68"
+          "NGHF68",
+          "NGHF69",
+          "NGHF70",
+          "NGHF71",
+          "NGHF72"
         ],
         "maxBytes": 65536
       }
@@ -1423,7 +1443,9 @@
           "GDM10",
           "GDM11",
           "GDM12",
-          "GDM13"
+          "GDM13",
+          "GDM14",
+          "GDM15"
         ],
         "maxBytes": 65536
       }
@@ -2087,7 +2109,12 @@
           "AHC26",
           "AHC27",
           "AHC28",
-          "AHC29"
+          "AHC29",
+          "AHC30",
+          "AHC31",
+          "AHC32",
+          "AHC33",
+          "AHC34"
         ],
         "maxBytes": 65536
       },
@@ -2198,7 +2225,9 @@
           "SC33",
           "SC34",
           "SC35",
-          "SC36"
+          "SC36",
+          "SC37",
+          "SC38"
         ],
         "maxBytes": 65536
       },
@@ -2445,7 +2474,9 @@
           "DPT48",
           "DPT49",
           "DPT50",
-          "DPT51"
+          "DPT51",
+          "DPT52",
+          "DPT53"
         ],
         "maxBytes": 65536
       },
@@ -2580,7 +2611,8 @@
           "GD92",
           "GD93",
           "GD94",
-          "GD95"
+          "GD95",
+          "GD96"
         ],
         "maxBytes": 65536
       },
@@ -2825,7 +2857,8 @@
           "NGHR13",
           "NGHR14",
           "NGHR15",
-          "NGHR16"
+          "NGHR16",
+          "NGHR17"
         ],
         "maxBytes": 65536
       },
@@ -3868,6 +3901,46 @@
         "maxBytes": 65536
       },
       "previousPolicySha256": "df8017dfdbcad6001fa691c842e40f90d63c6a8bd4ac91651c9039ccb6e58588"
+    },
+    {
+      "name": "browser-evidence-preflight-tests",
+      "file": "plugins/pipeline-core/scripts/browser-evidence-preflight.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "RC20C001",
+          "RC20C002",
+          "RC20C003",
+          "RC20C004",
+          "RC20C005",
+          "RC20C006",
+          "RC20C007",
+          "RC20C008",
+          "RC20C009"
+        ],
+        "maxBytes": 65536
+      },
+      "previousPolicySha256": "3a4d5fe21f4852fb5655e3b50f74e04f4004a17cad0d412bfa1e6e8cfc66d560"
+    },
+    {
+      "name": "critic-route-v3-tests",
+      "file": "plugins/pipeline-core/lib/critic-route-v3.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "RC07C001",
+          "RC07C002",
+          "RC07C003",
+          "RC07C004",
+          "RC07C005",
+          "RC07C006",
+          "RC07C007",
+          "RC07C008",
+          "RC07C009"
+        ],
+        "maxBytes": 65536
+      },
+      "previousPolicySha256": "2d4710b8a305b9583e3f58754f57837e07092f1be3fd6195f815e8a8d2532144"
     }
   ]
 }

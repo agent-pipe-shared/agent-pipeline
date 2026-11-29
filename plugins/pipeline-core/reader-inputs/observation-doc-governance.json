@@ -333,6 +333,8 @@
           "docs/adr/0123-the-critic-fallback-acknowledgement-rides-on-the-design-signature.md",
           "docs/adr/0124-declared-generated-output-is-not-a-dirty-baseline.md",
           "docs/adr/0125-codex-onboarding-allows-read-only-pipeline-scripts.md",
+          "docs/adr/0126-the-first-implementation-wave-of-a-feature-is-one-end-to-end-slice.md",
+          "docs/adr/0127-hook-cost-on-windows-one-process-per-tool-call-and-a-bounded-verdict-receipt.md",
           "docs/adr/README.md"
         ]
       },
