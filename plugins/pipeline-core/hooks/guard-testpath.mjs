@@ -138,7 +138,11 @@ import { scratchLivePluginRoots } from "../lib/physical-scratch-boundary.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
 // Repository admission precedes hook input hardening and all governed effects.
-if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
+// C71 R3a: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
+// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
+const LAUNCHED_AS_HOOK = import.meta.main ?? isGovernanceHookEntry(import.meta.url);
+const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
+if (LAUNCHED_AS_HOOK && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
 
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -419,7 +423,7 @@ export function evaluatePreToolUse(input, ctx = {}) {
 }
 
 // ---- direct entry: the host starts this file as its own process (Codex and Antigravity too) -----------------------------
-if (isGovernanceHookEntry(import.meta.url)) {
+if (LAUNCHED_AS_HOOK) {
   let input;
   try {
     input = JSON.parse(readFileSync(0, "utf8"));
@@ -430,4 +434,7 @@ if (isGovernanceHookEntry(import.meta.url)) {
   if (verdict.stdout !== "") process.stdout.write(verdict.stdout);
   if (verdict.stderr !== "") process.stderr.write(verdict.stderr);
   process.exit(verdict.exitCode);
+} else if (LAUNCH_UNDETERMINED) {
+  process.stderr.write("BLOCKED (guard-testpath, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
+  process.exit(2);
 }

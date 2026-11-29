@@ -2509,6 +2509,12 @@
       "nonOverlapNote": "Evaluate-versus-spawn equality of guard-dispatch only; its rules are pinned by the guard-dispatch suites"
     },
     {
+      "name": "guard-evaluate-equality-launch-tests",
+      "file": "plugins/pipeline-core/hooks/guard-evaluate-equality-launch.test.mjs",
+      "invariantPinned": "The nine extracted PreToolUse guards (testpath, devplan, consent-lock, el01-tripwire, gate-strength, worktree-isolation, git, push, dispatch) decide whether they were started as a hook with import.meta.main and never exit 0 without judging: a symlink under another name and an argv[1] that names no file give the verdict of the guard's own path, the stand-down is spelling-independent, and a launch nothing can tell is refused GUARD-LAUNCH-UNDETERMINED (ADR-0127 Decision 2, C71 R3a)",
+      "nonOverlapNote": "Launch-spelling equality only; each guard's rules are pinned by its own suite and the evaluator equality suites"
+    },
+    {
       "name": "dispatch-briefing-route-record-tests",
       "file": "plugins/pipeline-core/lib/dispatch-briefing-route-record.test.mjs",
       "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/dispatch-briefing-route-record.test.mjs",

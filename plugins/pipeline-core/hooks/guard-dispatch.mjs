@@ -9,8 +9,8 @@ import { persistPendingDispatchBudgetBindings } from "../lib/dispatch-budget-bin
 import { designReviewRoundFinding, dispatchBudgetBinding, dispatchFindings, parseDispatchSlice } from "../lib/dispatch-policy.mjs";
 import { listUnreceiptedDesignReviewRounds } from "../lib/design-review-observation.mjs";
 import { recordDispatchBriefingRoute } from "../lib/dispatch-briefing-route-record.mjs";
-import { isDirectInvocation, isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
-import { exit, err, out, runGuardBody } from "../lib/guard-run.mjs";
+import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+import { exit, err as collectStderr, out, runGuardBody } from "../lib/guard-run.mjs";
 import { prepareNativeGoldfishHostState, recordNativeGoldfishPrepareFailure, resolveGovernedItemQueue, prepareGovernedItemQueue, rollbackGovernedItemQueue } from "../lib/native-goldfish-host-state.mjs";
 import { parseNativeGoldfishBriefing } from "../lib/native-goldfish-host-return.mjs";
 import { generatedBriefingAdmission } from "../lib/dispatch-briefing-build.mjs";
@@ -40,15 +40,25 @@ export {
 // GD73: the one admission budget of this hook (the queue preparation and the host-state preparation share it).
 const ADMISSION_BUDGET_MS = 300000;
 
+// C71 R3a (Z note a): on the direct entry (`ctx.liveStreams`) everything the body writes to stderr goes to the process as it is written, as before C71 Z, so a host that
+// ends the hook at its timeout has seen the phase marks and the warnings so far. In-process (the dispatcher) it is collected in the verdict.
+let liveStderr = false;
+const err = (text) => (liveStderr ? process.stderr.write(String(text)) : collectStderr(text));
+
+// C71 R3a: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
+// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
+const LAUNCHED_AS_HOOK = import.meta.main ?? isGovernanceHookEntry(import.meta.url);
+const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
+
 // Opt-in diagnostic: nothing is imported or written unless PIPELINE_AUTHORITY_TRACE is exactly "1".
-if (process.env.PIPELINE_AUTHORITY_TRACE === "1" && isGovernanceHookEntry(import.meta.url)) await (await import("../lib/authority-trace-hook.mjs")).installHookAuthorityTrace();
+if (process.env.PIPELINE_AUTHORITY_TRACE === "1" && LAUNCHED_AS_HOOK) await (await import("../lib/authority-trace-hook.mjs")).installHookAuthorityTrace();
 
 admissionProgress("hook-entry");
 
 const LIVENESS_SCRIPT = fileURLToPath(new URL("../scripts/dispatch-record-liveness.mjs", import.meta.url));
 
 // Repository admission precedes hook input hardening and all governed effects.
-if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
+if (LAUNCHED_AS_HOOK && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
 
 // ---------------------------------------------------------------------------------------------
 // Completion-route registration fact for a background Claude Goldfish launch (ALF-G2C2A-BACKGROUND-PENDING-GATE).
@@ -735,15 +745,25 @@ export async function evaluatePreToolUse(input, ctx = {}) {
   // What one process remembered for its single call is the state of this call.
   commonDirMemo.clear();
   modelExceptionIdCache = undefined;
+  liveStderr = ctx.liveStreams === true;
   const exitHooks = [];
   const frame = { env: ctx.env ?? process.env, cwd: ctx.cwd ?? process.cwd(), onExit: (hook) => { exitHooks.push(hook); } };
   const runExitHooks = (code) => runGuardBody(() => { for (const hook of exitHooks) hook(code); }, input, ctx);
+  // The direct entry (`ctx.liveStreams`) lets the admission libraries write their phase marks to the process streams as they happen, as before C71 Z; the
+  // in-process route (the dispatcher) keeps collecting them.
+  const collected = ctx.liveStreams === true ? (run) => run() : withProcessStreamsCollected;
   let verdict;
   try {
-    verdict = await runGuardBody((callInput, bodyCtx) => withProcessStreamsCollected(() => dispatchBody(callInput, bodyCtx)), input, frame);
+    verdict = await runGuardBody((callInput, bodyCtx) => collected(() => dispatchBody(callInput, bodyCtx)), input, frame);
   } catch (error) {
     await runExitHooks(1);
     throw error;
+  }
+  // Called by the dispatcher (`ctx.onCallExit`), the listeners belong to the WHOLE call: a guard after this one may still refuse it, and what this
+  // guard admitted is then put back. The direct entry has no registrar and runs them here, with this guard's own exit code.
+  if (typeof ctx.onCallExit === "function") {
+    ctx.onCallExit((code) => runExitHooks(code));
+    return verdict;
   }
   const after = await runExitHooks(verdict.exitCode);
   return { exitCode: verdict.exitCode, stdout: verdict.stdout, stderr: verdict.stderr + after.stderr };
@@ -752,7 +772,7 @@ export async function evaluatePreToolUse(input, ctx = {}) {
 // The admission libraries write their own lines to the process streams (the phase marks of the host-state preparation: "guard-dispatch: phase ... at 0.7s").
 // While the body runs, such a write is collected in order with the body's own, so the evaluator prints nothing and the direct entry prints exactly what it printed.
 async function withProcessStreamsCollected(run) {
-  const saved = [["stderr", err], ["stdout", out]].map(([name, collect]) => {
+  const saved = [["stderr", collectStderr], ["stdout", out]].map(([name, collect]) => {
     const stream = process[name];
     const own = Object.hasOwn(stream, "write");
     const previous = stream.write;
@@ -771,7 +791,7 @@ async function withProcessStreamsCollected(run) {
 // must never itself read stdin, parse it, or call `process.exit` -- see `../lib/entrypoint.mjs`'s
 // header for the 2026-08-06 incident (a naive entrypoint check left six hooks dead through a
 // symlinked marketplace root) this gate must not reproduce.
-if (isDirectInvocation(import.meta.url)) {
+if (LAUNCHED_AS_HOOK) {
   let raw;
   let parsed;
   try {
@@ -780,8 +800,11 @@ if (isDirectInvocation(import.meta.url)) {
   } catch {
     process.exit(0); // unreadable input -> no opinion; a broken hook must not stop work
   }
-  const verdict = await evaluatePreToolUse(parsed, { raw, env: process.env, cwd: process.cwd() });
+  const verdict = await evaluatePreToolUse(parsed, { raw, env: process.env, cwd: process.cwd(), liveStreams: true });
   if (verdict.stderr !== "") process.stderr.write(verdict.stderr);
   if (verdict.stdout !== "") writeSync(1, verdict.stdout);
   process.exit(verdict.exitCode);
+} else if (LAUNCH_UNDETERMINED) {
+  process.stderr.write("BLOCKED (guard-dispatch, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
+  process.exit(2);
 }

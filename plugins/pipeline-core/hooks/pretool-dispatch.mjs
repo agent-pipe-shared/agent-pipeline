@@ -79,7 +79,18 @@ export async function runPreToolUseChain({ raw, runner = null, table, env, cwd, 
   if (ids === null) return { exitCode: 1, stdout: "", stderr: `pretool-dispatch: no PreToolUse guard is registered for tool "${toolName}"; no guard ran.\n` };
 
   const cache = createCallCache();
-  const ctx = { raw, env, cwd, runner, cache };
+  // C71 R3a: a guard whose rule undoes its own effects when the call is refused (guard-dispatch: queue row, route records, model exception) registers
+  // that undo here instead of at process exit. It runs once, with the exit code of the WHOLE call, after every guard and the stdout merge have spoken:
+  // a guard after it may still refuse the call.
+  const exitHooks = [];
+  const ctx = { raw, env, cwd, runner, cache, onCallExit: (hook) => { exitHooks.push(hook); } };
+  const settle = async (result) => {
+    let extra = "";
+    for (const hook of exitHooks) {
+      try { const outcome = await hook(result.exitCode); if (typeof outcome?.stderr === "string") extra += outcome.stderr; } catch (error) { extra += `pretool-dispatch: an exit listener failed (${firstLine(error)}).\n`; }
+    }
+    return extra === "" ? result : { ...result, stderr: result.stderr + extra };
+  };
   const rootDir = env.CLAUDE_PROJECT_DIR ?? cwd;
   const enforced = () => cache.memo("governance-scope", rootDir, () => observeGovernanceScope({ rootDir }).requiresEnforcement === true);
   const started = now();
@@ -113,14 +124,14 @@ export async function runPreToolUseChain({ raw, runner = null, table, env, cwd, 
 
   if (refusals.length > 0) {
     traceSuppressed(env, toolName, warnings);
-    return { exitCode: 2, stdout: "", stderr: refusals.map((refusal) => refusal.stderr).join("") };
+    return settle({ exitCode: 2, stdout: "", stderr: refusals.map((refusal) => refusal.stderr).join("") });
   }
   const merged = mergeStdout(emitters);
   if ("conflict" in merged) {
     traceSuppressed(env, toolName, warnings);
-    return { exitCode: 2, stdout: "", stderr: `BLOCKED (pretool-dispatch): PRETOOL-DISPATCH-STDOUT-CONFLICT: ${merged.conflict}; the dispatcher fails closed rather than pick one.\n` };
+    return settle({ exitCode: 2, stdout: "", stderr: `BLOCKED (pretool-dispatch): PRETOOL-DISPATCH-STDOUT-CONFLICT: ${merged.conflict}; the dispatcher fails closed rather than pick one.\n` });
   }
-  return { exitCode: warnings.length > 0 ? 1 : 0, stdout: merged.stdout, stderr: warnings.map((warning) => warning.stderr).join("") };
+  return settle({ exitCode: warnings.length > 0 ? 1 : 0, stdout: merged.stdout, stderr: warnings.map((warning) => warning.stderr).join("") });
 }
 
 function argValue(argv, flag) {
@@ -147,4 +158,11 @@ async function runFromProcess() {
   else finish();
 }
 
-if (isDirectInvocation(import.meta.url)) await runFromProcess();
+// C71 R3a: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
+// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
+const LAUNCHED_AS_HOOK = import.meta.main ?? isDirectInvocation(import.meta.url);
+const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
+if (LAUNCHED_AS_HOOK) await runFromProcess(); else if (LAUNCH_UNDETERMINED) {
+  process.stderr.write("BLOCKED (pretool-dispatch, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
+  process.exit(2);
+}

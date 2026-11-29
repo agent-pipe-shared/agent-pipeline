@@ -202,11 +202,20 @@ const DYNAMIC_IMPORT_EDGES = {
     alternatives: ["./worktree-lifecycle.mjs", "./windows-private-state.mjs", "./windows-owned-authority-backend.mjs"],
   }],
   // C71 W-S2a (ADR-0127 Decision 2): the PreToolUse dispatcher imports the in-process evaluator of a guard row that names a `module` only
-  // when that row runs, through ONE computed site; it resolves to one of the four write-family guard files the table names.
+  // when that row runs, through ONE computed site; it resolves to one of the guard files the table names (C71 W: the four write-family guards; C71 R3a: gate-strength,
+  // worktree-isolation, git, push and dispatch).
   "plugins/pipeline-core/hooks/pretool-dispatch.mjs": [{
     computed: "pathToFileURL(join(hooksDir, moduleFile)).href",
-    alternatives: ["./guard-testpath.mjs", "./guard-devplan.mjs", "./guard-onboarding-consent-lock.mjs", "./guard-el01-tripwire.mjs"],
+    alternatives: [
+      "./guard-testpath.mjs", "./guard-devplan.mjs", "./guard-onboarding-consent-lock.mjs", "./guard-el01-tripwire.mjs",
+      "./guard-gate-strength.mjs", "./guard-worktree-isolation.mjs", "./guard-git.mjs", "./guard-push.mjs", "./guard-dispatch.mjs",
+    ],
   }],
+  // C71 R3a: three guards the dispatcher now loads have one literal dynamic import each: the opt-in authority trace (worktree-isolation), the held-author step of the
+  // git guard, and the signed-push authorization its support module loads on demand.
+  "plugins/pipeline-core/hooks/guard-worktree-isolation.mjs": ["../lib/authority-trace-hook.mjs"],
+  "plugins/pipeline-core/hooks/guard-git.mjs": ["../lib/held-git-author.mjs"],
+  "plugins/pipeline-core/hooks/guard-git-support.mjs": ["../lib/critical-action-authorization.mjs"],
   // The generated Git hook admission contains four dynamic calls. Builtins count
   // toward call-site parity but only the snapshot observer is a first-party edge.
   "plugins/pipeline-core/lib/git-hook-snapshot-admission.mjs": [

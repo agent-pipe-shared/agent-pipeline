@@ -506,6 +506,22 @@ export const KERNEL_PATHS_A = Object.freeze([
   "plugins/pipeline-core/hooks/guard-devplan.mjs",
   "plugins/pipeline-core/hooks/guard-onboarding-consent-lock.mjs",
   "plugins/pipeline-core/hooks/guard-el01-tripwire.mjs",
+  // C71 R3a: the dispatcher now also loads gate-strength, worktree-isolation, git, push and dispatch lazily (guard-gate-strength.mjs and guard-dispatch.mjs are kernel
+  // above); the modules those reach that were not kernel yet are listed here: the git guard's support and its recursive-delete policy, the three parts of the push guard,
+  // and the libraries the git, push and worktree guards import.
+  "plugins/pipeline-core/hooks/guard-worktree-isolation.mjs",
+  "plugins/pipeline-core/hooks/guard-git.mjs",
+  "plugins/pipeline-core/hooks/guard-git-support.mjs",
+  "plugins/pipeline-core/hooks/recursive-delete-policy.mjs",
+  "plugins/pipeline-core/hooks/guard-push.mjs",
+  "plugins/pipeline-core/hooks/guard-push-part-1.mjs",
+  "plugins/pipeline-core/hooks/guard-push-part-2.mjs",
+  "plugins/pipeline-core/hooks/guard-push-part-3.mjs",
+  "plugins/pipeline-core/lib/worktree-count-check.mjs",
+  "plugins/pipeline-core/lib/guard-override-ledger.mjs",
+  "plugins/pipeline-core/lib/gh-cmd.mjs",
+  "plugins/pipeline-core/lib/scratch-custody-report.mjs",
+  "plugins/pipeline-core/lib/held-git-author.mjs",
   // Pre-existing closure gaps at the base of this slice (red before it, identical in the integration clone): kernel files import both (GMWKC01).
   "plugins/pipeline-core/lib/spec-user-guide-duty.mjs",
   "plugins/pipeline-core/lib/argument-findings.mjs",

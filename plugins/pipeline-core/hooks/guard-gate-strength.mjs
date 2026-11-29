@@ -90,6 +90,7 @@ import {
   queryHumanGovernanceDecisions,
 } from "../lib/human-governance-ledger.mjs";
 import { err, exit, runGuardBody } from "../lib/guard-run.mjs";
+import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { buildAppendIntent, buildOverrideDecisions, requestDecisionId } from "../lib/guard-authority-ledger-intake.mjs";
 // NVA-CF-BL19-COPYSAFEADOPT: ceremony command lines built through the shared
 // renderer instead of hand-assembled `${JSON.stringify(...)}` templates,
@@ -625,8 +626,13 @@ async function gateStrengthBody(input, ctx) {
   exit(2);
 }
 
+// C71 R3a: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
+// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
+const LAUNCHED_AS_HOOK = import.meta.main ?? isDirectInvocation(import.meta.url);
+const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
+
 // Direct invocation (the host starts this file as a process): stdin, the evaluator, then the same exit code and bytes as before.
-if (process.argv[1] && resolve(process.argv[1]).endsWith("guard-gate-strength.mjs")) {
+if (LAUNCHED_AS_HOOK) {
   let raw = "";
   let input = null;
   try {
@@ -639,4 +645,7 @@ if (process.argv[1] && resolve(process.argv[1]).endsWith("guard-gate-strength.mj
   if (verdict.stdout) process.stdout.write(verdict.stdout);
   if (verdict.stderr) process.stderr.write(verdict.stderr);
   process.exit(verdict.exitCode);
+} else if (LAUNCH_UNDETERMINED) {
+  process.stderr.write("BLOCKED (guard-gate-strength, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
+  process.exit(2);
 }

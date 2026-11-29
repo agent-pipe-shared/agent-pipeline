@@ -17,7 +17,11 @@ import {
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
 // Opt-in diagnostic: nothing is imported or written unless PIPELINE_AUTHORITY_TRACE is exactly "1".
-if (process.env.PIPELINE_AUTHORITY_TRACE === "1" && isGovernanceHookEntry(import.meta.url)) await (await import("../lib/authority-trace-hook.mjs")).installHookAuthorityTrace();
+// C71 R3a: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
+// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
+const LAUNCHED_AS_HOOK = import.meta.main ?? isGovernanceHookEntry(import.meta.url);
+const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
+if (process.env.PIPELINE_AUTHORITY_TRACE === "1" && LAUNCHED_AS_HOOK) await (await import("../lib/authority-trace-hook.mjs")).installHookAuthorityTrace();
 
 /**
  * The rule body as an in-process evaluator (ADR-0127 D2, design slice S2b): returns `{ exitCode, stdout, stderr }` and never
@@ -51,7 +55,7 @@ export async function evaluatePreToolUse(input, ctx = {}) {
 }
 
 // Direct invocation (the host starts this file as a process): the stand-down, stdin, then the evaluator, exactly as before.
-if (isGovernanceHookEntry(import.meta.url)) {
+if (LAUNCHED_AS_HOOK) {
   // Repository admission precedes hook input hardening and all governed effects.
   if (!observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
 
@@ -68,4 +72,7 @@ if (isGovernanceHookEntry(import.meta.url)) {
   if (verdict.stdout) process.stdout.write(verdict.stdout);
   if (verdict.stderr) process.stderr.write(verdict.stderr);
   process.exit(verdict.exitCode);
+} else if (LAUNCH_UNDETERMINED) {
+  process.stderr.write("BLOCKED (guard-worktree-isolation, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
+  process.exit(2);
 }

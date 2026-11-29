@@ -22,13 +22,17 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { createHash } from "node:crypto";
 import { applyGovernanceScopeDecision, planGovernanceScopeDecision } from "../lib/governance-scope.mjs";
+import { parseNativeGoldfishBriefing } from "../lib/native-goldfish-host-return.mjs";
 import { recordConsentGiven } from "../lib/onboarding-consent-marker.mjs";
+import { nativeContractFixtureParent, prepareApprovedItemCourseFixture } from "../lib/test-item-approved-course-fixture.mjs";
+import { runDispatchBriefing } from "../scripts/dispatch-briefing.mjs";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(HOOKS_DIR, "..", "..", "..");
@@ -39,6 +43,15 @@ const TABLE_MODULE = join(HOOKS_DIR, "pretool-guard-table.mjs");
 const HOOKS_JSON = join(HOOKS_DIR, "hooks.json");
 const GUARD_RUN_MODULE = join(HOOKS_DIR, "..", "lib", "guard-run.mjs");
 const DEBUG = process.env.PARITY_DEBUG === "1";
+
+// C71 R3a: a preload that logs the script of every node process started under it. The dispatcher run of a cell carries it, so a guard that is still
+// STARTED AS ITS OWN PROCESS (a spawned row) is visible; with every row in-process the dispatcher starts no guard script at all.
+const PRELOAD_DIR = mkdtempSync(join(SCRATCH_ROOT, "pretool-parity-preload-"));
+const START_LOG_PRELOAD = join(PRELOAD_DIR, "log-starts.cjs");
+writeFileSync(START_LOG_PRELOAD, "require('node:fs').appendFileSync(process.env.PTD_START_LOG, `${process.argv[1]}\\n`);\n");
+let startLogCounter = 0;
+const startedGuardScripts = (log) => (existsSync(log) ? readFileSync(log, "utf8").split("\n") : []).filter((line) => /[\\/]hooks[\\/](?:guard-|native-goldfish-host)[^\\/]*\.mjs$/u.test(line)).map((line) => relative(HOOKS_DIR, line));
+let extraNormalize = (text) => text; // set per cell: the admission state names members by random ids and file identities
 
 // ---------------------------------------------------------------- fixtures
 
@@ -99,8 +112,8 @@ function childEnv(root) {
 }
 
 /** `projectDir` is CLAUDE_PROJECT_DIR; it differs from the cwd only in the cell that pins the two root rules apart. */
-function runProcess(args, raw, root, projectDir = root) {
-  const run = spawnSync(process.execPath, args, { cwd: root, env: childEnv(projectDir), input: raw, encoding: "utf8", timeout: 120000 });
+function runProcess(args, raw, root, projectDir = root, extraEnv = {}) {
+  const run = spawnSync(process.execPath, args, { cwd: root, env: { ...childEnv(projectDir), ...extraEnv }, input: raw, encoding: "utf8", timeout: 120000 });
   return { status: run.status, stdout: run.stdout ?? "", stderr: run.stderr ?? "", error: run.error?.code ?? null };
 }
 
@@ -140,7 +153,7 @@ function snapshot(root) {
       if (rel === ".git/agent-pipeline/verdict-receipt") continue;
       if (statSync(path).isDirectory()) { walk(path); continue; }
       if (rel.endsWith(".key")) { out[rel] = "<random key material>"; continue; } // generated per run (the override audit key)
-      out[unvolatile(rel)] = unvolatile(readFileSync(path, "utf8"))
+      out[extraNormalize(unvolatile(rel))] = extraNormalize(unvolatile(readFileSync(path, "utf8")))
         .replace(/"identity":\{[^}]*\}/gu, "\"identity\":\"<directory identity>\"") // an override request records the project directory's device, inode and mode; the fixture is rebuilt between the two runs
         .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/gu, "<time>")
         .replace(/"(?:pid|atMs|at_ms|updatedAtMs|startedAtMs|observedAtMs)":\s*\d+/gu, "\"<n>\":0");
@@ -152,27 +165,50 @@ function snapshot(root) {
 
 // ---------------------------------------------------------------- one parity cell
 
+// A copy that keeps the modes: the private state of an admission is accepted only as owner-only (no group or other bits), which fs.cpSync does not keep.
+function cpSync(from, to) {
+  const info = lstatSync(from);
+  if (info.isSymbolicLink()) { symlinkSync(readlinkSync(from), to); return; }
+  if (info.isDirectory()) {
+    mkdirSync(to);
+    for (const name of readdirSync(from)) cpSync(join(from, name), join(to, name));
+    chmodSync(to, info.mode & 0o7777);
+    return;
+  }
+  copyFileSync(from, to);
+  chmodSync(to, info.mode & 0o7777);
+}
+
+// The guard script of a table id (the in-process subset cells): S2a names four by hand, every other guard is hooks/guard-<id>.mjs.
+const subsetFile = (id) => S2A[id]?.file ?? `guard-${id}.mjs`;
+
 function runCell(cell) {
-  const root = newRepo(cell.name.replace(/[^a-z0-9]+/giu, "-").slice(0, 24));
+  const root = cell.makeRoot ? cell.makeRoot() : newRepo(cell.name.replace(/[^a-z0-9]+/giu, "-").slice(0, 24));
   const pristine = `${root}-pristine`;
   // `otherProjectDir`: CLAUDE_PROJECT_DIR names a second, never enrolled repository while the cwd is the enrolled one.
   const projectDir = cell.otherProjectDir === true ? newRepo("other-project") : root;
+  const startLog = join(PRELOAD_DIR, `starts-${startLogCounter += 1}.log`);
+  const spawnWatch = { NODE_OPTIONS: `--require ${START_LOG_PRELOAD}`, PTD_START_LOG: startLog };
+  extraNormalize = cell.normalize ?? ((text) => text);
   try {
-    if (cell.enrolled !== false) enroll(root);
+    if (cell.enrolled !== false && !cell.makeRoot) enroll(root);
     const extra = cell.setup?.(root) ?? {};
-    const payload = { session_id: "pretool-parity", cwd: root, hook_event_name: "PreToolUse", tool_name: cell.tool, tool_input: cell.toolInput, tool_use_id: "toolu_parity", ...extra };
+    const toolInput = typeof cell.toolInput === "function" ? cell.toolInput(root) : cell.toolInput;
+    const payload = { session_id: "pretool-parity", cwd: root, hook_event_name: "PreToolUse", tool_name: cell.tool, tool_input: toolInput, tool_use_id: "toolu_parity", ...extra };
     const raw = cell.raw ?? JSON.stringify(payload);
-    cpSync(root, pristine, { recursive: true });
+    cpSync(root, pristine, { recursive: true, verbatimSymlinks: true });
     const before = snapshot(root);
-    const reference = runOracle(cell.tool, raw, root, projectDir, cell.subset ? cell.subset.map((id) => S2A[id].file) : null);
+    const reference = runOracle(cell.tool, raw, root, projectDir, cell.subset ? cell.subset.map(subsetFile) : null);
     const referenceState = snapshot(root);
     rmSync(root, { recursive: true, force: true });
-    cpSync(pristine, root, { recursive: true });
-    const got = cell.subset ? runSubsetChain(cell.subset, raw, root, projectDir) : runProcess([DISPATCHER, "--runner", "claude"], raw, root, projectDir);
+    cpSync(pristine, root, { recursive: true, verbatimSymlinks: true });
+    const got = cell.subset ? runSubsetChain(cell.subset, raw, root, projectDir, spawnWatch) : runProcess([DISPATCHER, "--runner", "claude"], raw, root, projectDir, spawnWatch);
+    got.spawnedGuards = startedGuardScripts(startLog);
     const gotState = snapshot(root);
     if (DEBUG) console.error(JSON.stringify({ cell: cell.name, reference: reference.runs.map((run) => ({ file: run.file, status: run.status, stderr: run.stderr.slice(0, 160), stdout: run.stdout.slice(0, 80) })), got: { status: got.status, stderr: got.stderr.slice(0, 200), error: got.error } }, null, 1));
     return { reference, got, before, referenceState, gotState };
   } finally {
+    extraNormalize = (text) => text;
     rmSync(root, { recursive: true, force: true });
     rmSync(pristine, { recursive: true, force: true });
     if (projectDir !== root) rmSync(projectDir, { recursive: true, force: true });
@@ -181,6 +217,8 @@ function runCell(cell) {
 
 function assertParity(cell) {
   const { reference, got, before, referenceState, gotState } = runCell(cell);
+  // C71 R3a: every row runs in-process, so the dispatcher starts no guard script of its own (a spawned row would show here).
+  if (cell.allowSpawn !== true) assert.deepEqual(got.spawnedGuards, [], `${cell.name}: the dispatcher started guard scripts as processes instead of running them in-process`);
   // Non-vacuity: the reference side must show what the cell is about.
   if (cell.expectRefusers !== undefined) assert.deepEqual(reference.refusers.map((run) => run.file), cell.expectRefusers, `${cell.name}: reference refusers`);
   if (cell.expectExit !== undefined) assert.equal(reference.exitCode, cell.expectExit, `${cell.name}: reference exit code`);
@@ -402,6 +440,7 @@ if (scenario.kind === "table") {
     if (spec.mode !== "spawn") {
       row.evaluate = async (input, ctx) => {
         log.push(spec.id);
+        if (spec.registers) ctx.onCallExit?.((code) => { log.push("exit:" + spec.id + ":" + code); });
         if (spec.sleepMs) { const end = Date.now() + spec.sleepMs; while (Date.now() < end) { /* busy */ } }
         if (spec.mode === "throw") throw new Error(spec.message ?? "boom");
         return { exitCode: spec.exitCode ?? 0, stderr: spec.stderr ?? "", stdout: spec.stdout ?? "" };
@@ -452,10 +491,22 @@ test("PTD-21 the observers are marked mustRun in the table (the dispatch-budget 
   assert.deepEqual(Object.keys(rows).filter((id) => rows[id].mustRun).sort(), ["dispatch-budget", "worktree-isolation"]);
 });
 
-test("PTD-22 the nine guards that expose an evaluator run in-process (S1: five; S2a: testpath, devplan, consent-lock, el01-tripwire); every other guard of a family is spawned", () => {
+test("PTD-22 the fourteen guards that expose an evaluator run in-process (S1: five; S2a: four; R3a: gate-strength, worktree-isolation, git, push, dispatch); only the native-goldfish-host entry is still started as a process", () => {
   const { rows } = runScenario({ kind: "table" });
   const inProcess = Object.keys(rows).filter((id) => rows[id].inProcess).sort();
-  assert.deepEqual(inProcess, ["advisor-prohibition", "consent-lock", "devplan", "dispatch-budget", "el01-tripwire", "handover-size", "lifecycle-ready", "slicing", "testpath"]);
+  assert.deepEqual(inProcess, ["advisor-prohibition", "consent-lock", "devplan", "dispatch", "dispatch-budget", "el01-tripwire", "gate-strength", "git", "handover-size", "lifecycle-ready", "push", "slicing", "testpath", "worktree-isolation"]);
+  assert.deepEqual(Object.keys(rows).filter((id) => !rows[id].inProcess), ["native-goldfish-host"]);
+});
+
+test("PTD-48 the five R3a rows name their own file as `module` (lazily loaded) with the stand-down flag their slice notes name", () => {
+  const { rows } = runScenario({ kind: "table" });
+  const expected = { "gate-strength": ["guard-gate-strength.mjs", "own"], "worktree-isolation": ["guard-worktree-isolation.mjs", "exit0-unenrolled"], git: ["guard-git.mjs", "own"], push: ["guard-push.mjs", "exit0-unenrolled"], dispatch: ["guard-dispatch.mjs", "exit0-unenrolled"] };
+  for (const [id, [file, standDown]] of Object.entries(expected)) {
+    assert.equal(rows[id].module, file, `${id}: module`);
+    assert.equal(rows[id].standDown, standDown, `${id}: stand-down`);
+    for (const source of [DISPATCHER, TABLE_MODULE].map((path) => readFileSync(path, "utf8"))) assert.ok(!new RegExp(`from\\s+["']\\./${file.replace(".", "\\.")}["']`, "u").test(source), `${file} is never imported statically`);
+  }
+  assert.equal(rows["worktree-isolation"].mustRun, true, "the observer stays an observer");
 });
 
 test("PTD-23 guardsForTool: null (no readable tool name) is every family guard once, an unknown tool is null; familyTimeoutSec sums declared timeouts only", () => {
@@ -632,9 +683,9 @@ function s2aPayload(root, tool, rel) {
   return JSON.stringify({ session_id: "s2a", cwd: root, hook_event_name: "PreToolUse", tool_name: tool, tool_input: toolInput, tool_use_id: "toolu_s2a" });
 }
 
-function runSubsetChain(ids, raw, root, projectDir = root) {
+function runSubsetChain(ids, raw, root, projectDir = root, extraEnv = {}) {
   const scenario = Buffer.from(JSON.stringify({ kind: "subset", ids, raw, dispatcher: DISPATCHER, table: TABLE_MODULE })).toString("base64");
-  const run = spawnSync(process.execPath, [RUNNER_FILE, scenario], { cwd: root, env: childEnv(projectDir), encoding: "utf8", timeout: 120000 });
+  const run = spawnSync(process.execPath, [RUNNER_FILE, scenario], { cwd: root, env: { ...childEnv(projectDir), ...extraEnv }, encoding: "utf8", timeout: 120000 });
   if (run.status !== 0) return { status: null, stdout: "", stderr: run.stderr ?? "", error: "RUNNER" };
   const result = JSON.parse(run.stdout);
   return { status: result.exitCode, stdout: result.stdout, stderr: result.stderr, error: null };
@@ -759,4 +810,145 @@ test("PTD-47 the verdict receipt is a cache: a cold and a warm receipt give the 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------- C71 R3a: the shell and dispatch families run every guard in-process (ADR-0127 D2)
+//
+// Every cell below (and every cell above, by assertParity) also asserts that the dispatcher STARTED NO GUARD SCRIPT as a process. Bash and PowerShell cells that
+// must reach the git and push guards use the in-process subset of those two rows: in an enrolled, not-ready repository the lifecycle guard in front of them
+// refuses first, so the full chain would never run them. Task, Agent and Workflow have no lifecycle guard and run the whole real chain.
+
+const FORCE_PUSH = "git push --force origin HEAD:refs/heads/feature-test";
+const PLAIN_PUSH = "git push origin HEAD:refs/heads/feature-test";
+const PUSH_MANIFEST = "schema: pipeline.manifest.v0\ngates:\n  push:\n    mode: blocking\n    type: human\n    approval: required\n";
+const withCommit = (root) => execFileSync("git", ["-c", "user.email=f@example.invalid", "-c", "user.name=F", "commit", "--allow-empty", "-q", "-m", "init"], { cwd: root });
+
+for (const tool of ["Bash", "PowerShell"]) {
+  test(`PTD-50 ${tool}: a force push is refused by the git guard in-process; the push guard's later text does not reach the agent`, () => {
+    assertParity({ name: `r3a ${tool} force push`, tool, subset: ["git", "push"], setup: (root) => { withCommit(root); writeAt(root, ".claude/pipeline.yaml", PUSH_MANIFEST); }, toolInput: { command: FORCE_PUSH }, expectExit: 2, expectRefusers: ["guard-git.mjs", "guard-push.mjs"] });
+  });
+  test(`PTD-51 ${tool}: a push without a recorded approval is refused by the push guard in-process (the git guard admits the shape)`, () => {
+    assertParity({ name: `r3a ${tool} push no approval`, tool, subset: ["git", "push"], setup: (root) => { withCommit(root); writeAt(root, ".claude/pipeline.yaml", PUSH_MANIFEST); }, toolInput: { command: PLAIN_PUSH }, expectExit: 2, expectRefusers: ["guard-push.mjs"] });
+  });
+  test(`PTD-52 ${tool}: an admitted command is silent in-process`, () => {
+    assertParity({ name: `r3a ${tool} admitted`, tool, subset: ["git", "push"], setup: withCommit, toolInput: { command: "git status --short" }, expectExit: 0 });
+  });
+}
+
+test("PTD-53 Bash, unenrolled repository WITH a push manifest: the push guard stands down (the table flag replaces its entry gate), the git guard still blocks the dangerous union", () => {
+  assertParity({ name: "r3a unenrolled manifest push", tool: "Bash", enrolled: false, subset: ["git", "push"], setup: (root) => { withCommit(root); writeAt(root, ".claude/pipeline.yaml", PUSH_MANIFEST); }, toolInput: { command: PLAIN_PUSH }, expectExit: 0 });
+  assertParity({ name: "r3a unenrolled union", tool: "Bash", enrolled: false, subset: ["git", "push"], setup: (root) => { withCommit(root); writeAt(root, ".claude/pipeline.yaml", PUSH_MANIFEST); }, toolInput: { command: "git reset --hard HEAD~1 && git push --force origin main" }, expectExit: 2, expectRefusers: ["guard-git.mjs"] });
+});
+
+// An approved-course project and a briefing from the real generator, handed over as a pointer (the shape of the S5 equality fixture).
+let goldfish = null;
+function goldfishPointerFixture() {
+  const root = realpathSync(mkdtempSync(join(nativeContractFixtureParent(), "pretool-parity-goldfish-")));
+  prepareApprovedItemCourseFixture({ root, calibrationExtra: { handover: "docs/state.md" } });
+  recordConsentGiven({ rootDir: root });
+  mkdirSync(join(root, "scratch"), { recursive: true });
+  writeFileSync(join(root, "scratch", "pkg.json"), JSON.stringify({
+    id: "GD-ITEM-BG", item: "unit-item", criterion: "AC-1", agentType: "goldfish-implementor", modelId: "claude-sonnet-5-5", modelWhy: "role default",
+    check: "src/change.test.mjs", paths: ["src/change.mjs"], spec: "specs/unit/spec.md", title: "Fixture title", ac: "AC-1", goal: "Fixture goal text.",
+    context: ["`src/change.mjs` -- the module."], targeted: ["`node --test src/change.test.mjs` (green)"], forbidden: ["Fixture forbidden rule."], stops: ["Fixture stop rule."],
+  }));
+  const built = runDispatchBriefing(["build", "--root", root, "--package", "scratch/pkg.json"], {
+    observePreflight: () => ({ rulesetSource: { selectedPlugin: { id: "pipeline-core", version: "9.9.9+test" }, loadedIdentity: { status: "available", algorithm: "content-sha256", value: "c".repeat(64) } } }),
+    resolveBaseline: () => ({ status: "ready", entries: [] }),
+    claudeRoute: (taskRoute) => ({ taskRoute, runner: "claude", role: "worker", state: "default", selector: { kind: "alias", value: "sonnet" }, effort: "medium" }),
+  });
+  assert.equal(built.ok, true, `the generator must build the fixture briefing -- ${JSON.stringify(built).slice(0, 300)}`);
+  assert.equal(parseNativeGoldfishBriefing(built.text).ok, true);
+  writeFileSync(join(root, "scratch", "briefing-parity.md"), built.text);
+  const marker = built.text.split("\n").find((line) => line.startsWith("<!-- pipeline-briefing-generator:v1 sha256="));
+  goldfish = { root, text: built.text, pointer: `${marker}\npipeline-briefing-file: scratch/briefing-parity.md sha256=${createHash("sha256").update(built.text, "utf8").digest("hex")}\n` };
+  return root;
+}
+// The admission names its members by random ids and its files by identity: both are masked on both sides (the same masks as the S5 equality suite).
+// A producer lists its source facts in the order of their file identities, which differ between two runs.
+const sourceFactsSorted = (text) => {
+  try {
+    const sorted = (value) => {
+      if (Array.isArray(value)) return value.map(sorted);
+      if (value === null || typeof value !== "object") return value;
+      return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, key === "sourceFacts" && Array.isArray(inner) ? inner.map(sorted).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) : sorted(inner)]));
+    };
+    return JSON.stringify(sorted(JSON.parse(text)));
+  } catch { return text; }
+};
+const admissionNormalize = (text) => sourceFactsSorted(text.replace(/member-[0-9a-f]{32}/gu, "member-<id>").replace(/"(?:dev|ino)":\s*"\d+"/gu, "\"<n>\":\"0\"")
+  .replace(/"ownerNonce":\s*"[A-Za-z0-9_-]+"/gu, "\"ownerNonce\":\"<nonce>\"").replace(/"(?:mtimeMs|createdAtMs|expiresAtMs)":\s*\d+/gu, "\"<n>\":0"));
+const goldfishInput = () => ({ subagent_type: "pipeline-core:goldfish-implementor", model: "sonnet", prompt: goldfish.pointer });
+
+for (const tool of ["Task", "Agent"]) {
+  test(`PTD-54 ${tool}: an admitted Goldfish pointer dispatch, in-process: the same exit code, state and updatedInput byte for byte (the briefing text)`, () => {
+    try {
+      const { reference, got } = assertParity({ name: `r3a ${tool} goldfish`, tool, makeRoot: goldfishPointerFixture, toolInput: goldfishInput, normalize: admissionNormalize, expectExit: 0, stateMoves: true });
+      assert.equal(reference.stdoutEmitters.length, 1, "non-vacuity: only guard-dispatch prints");
+      assert.equal(JSON.parse(got.stdout).hookSpecificOutput.updatedInput.prompt, goldfish.text, "the child receives exactly the file bytes");
+    } finally { rmSync(goldfish?.root ?? "", { recursive: true, force: true }); }
+  });
+}
+
+test("PTD-55 Agent: guard-dispatch (updatedInput) and guard-slicing (additionalContext) both print; the dispatcher merges them, updatedInput stays byte-identical", () => {
+  try {
+    const rows = ["m1", "m2", "m3"].map((id) => ({ message: { id, content: [{ type: "tool_use", name: "Task", id: `tu-${id}`, input: { agentType: "goldfish-implementor" } }] }, timestamp: "t" }));
+    const setup = (root) => { writeAt(root, "session/orchestrator.jsonl", `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`); return { transcript_path: join(root, "session", "orchestrator.jsonl") }; };
+    const { reference, got } = assertParity({ name: "r3a agent merged stdout", tool: "Agent", makeRoot: goldfishPointerFixture, setup, toolInput: goldfishInput, normalize: admissionNormalize, expectExit: 0 });
+    assert.equal(reference.stdoutEmitters.length, 2, "non-vacuity: two guards print");
+    const [dispatchOut, slicingOut] = reference.stdoutEmitters.map((run) => JSON.parse(run.stdout));
+    assert.deepEqual(reference.stdoutEmitters.map((run) => run.file), ["guard-dispatch.mjs", "guard-slicing.mjs"]);
+    const merged = JSON.parse(got.stdout).hookSpecificOutput;
+    assert.deepEqual(merged, { ...dispatchOut.hookSpecificOutput, additionalContext: slicingOut.hookSpecificOutput.additionalContext }, "design 3.2 step 5: additionalContext joined, the other keys carried");
+    assert.equal(JSON.stringify(merged.updatedInput), JSON.stringify(dispatchOut.hookSpecificOutput.updatedInput), "updatedInput is byte-identical to guard-dispatch's own");
+  } finally { rmSync(goldfish?.root ?? "", { recursive: true, force: true }); }
+});
+
+test("PTD-56 Task and Agent: a refused freehand Critic prompt and a Workflow call with an agent() dispatch, in-process (the verdict and the files written equal the union)", () => {
+  for (const tool of ["Task", "Agent"]) assertParity({ name: `r3a ${tool} refused critic`, tool, toolInput: FREEHAND_CRITIC_DISPATCH, expectExit: 2, expectRefusers: ["guard-dispatch.mjs"] });
+  assertParity({ name: "r3a workflow agent dispatch", tool: "Workflow", toolInput: { script: "async function main() {\n  return await agent({ agentType: 'pipeline-core:critic', prompt: 'x', isolation: 'worktree' });\n}\n" } });
+});
+
+// -- the exit listeners of a guard belong to the whole call: they run once the dispatcher knows the final verdict
+
+test("PTD-57 a guard's exit listeners (ctx.onCallExit) run ONCE with the exit code of the WHOLE call, also when a later guard refuses and when the stdout merge refuses", () => {
+  const code = (result, id) => result.log.filter((entry) => entry.startsWith(`exit:${id}:`));
+  const refusedLater = runScenario({ kind: "chain", guards: [guard("reg", { registers: true }), guard("late", { exitCode: 2, stderr: "NO\n" })] });
+  assert.deepEqual([refusedLater.exitCode, code(refusedLater, "reg")], [2, ["exit:reg:2"]], "a later refusal puts the earlier guard's admission back");
+  const admitted = runScenario({ kind: "chain", guards: [guard("reg", { registers: true }), guard("ok")] });
+  assert.deepEqual([admitted.exitCode, code(admitted, "reg")], [0, ["exit:reg:0"]]);
+  const warned = runScenario({ kind: "chain", guards: [guard("reg", { registers: true }), guard("w", { exitCode: 1, stderr: "w\n" })] });
+  assert.deepEqual([warned.exitCode, code(warned, "reg")], [1, ["exit:reg:1"]]);
+  const conflict = runScenario({ kind: "chain", guards: [guard("reg", { registers: true }), guard("a", { stdout: JSON.stringify({ decision: "x" }) }), guard("b", { stdout: JSON.stringify({ decision: "y" }) })] });
+  assert.deepEqual([conflict.exitCode, code(conflict, "reg")], [2, ["exit:reg:2"]], "the stdout conflict is a refusal of the whole call");
+  const degraded = runScenario({ kind: "chain", guards: [guard("reg", { registers: true }), guard("boom", { mode: "throw" })] });
+  assert.deepEqual([degraded.exitCode, code(degraded, "reg")], [1, ["exit:reg:1"]]);
+});
+
+// -- the stderr timing of guard-dispatch (Z note a): live on the direct entry, collected in-process
+
+const WRITE_LOG_PRELOAD = join(PRELOAD_DIR, "log-stderr-writes.cjs");
+writeFileSync(WRITE_LOG_PRELOAD, "const fs = require('node:fs'); const write = process.stderr.write.bind(process.stderr);\nprocess.stderr.write = (chunk, ...rest) => { fs.appendFileSync(process.env.PTD_WRITE_LOG, `${JSON.stringify(String(chunk))}\\n`); return write(chunk, ...rest); };\n");
+
+test("PTD-58 guard-dispatch's direct entry writes each admission phase mark to stderr as it happens (one write per mark); the in-process route never prints them", () => {
+  try {
+    const root = goldfishPointerFixture();
+    const raw = JSON.stringify({ cwd: root, session_id: "pretool-parity", tool_name: "Agent", tool_use_id: "toolu_parity", tool_input: goldfishInput() });
+    const writesOf = (args, name) => {
+      const log = join(PRELOAD_DIR, `stderr-${name}.log`);
+      const run = spawnSync(process.execPath, ["--require", WRITE_LOG_PRELOAD, ...args], { cwd: root, env: { ...childEnv(root), PTD_WRITE_LOG: log }, input: raw, encoding: "utf8", timeout: 120000 });
+      assert.equal(run.status, 0, `${name}: ${run.stderr.slice(0, 300)}`);
+      return (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
+    };
+    cpSync(root, `${root}-twin`);
+    const direct = writesOf([join(HOOKS_DIR, "guard-dispatch.mjs")], "direct");
+    const marks = direct.filter((chunk) => chunk.startsWith("guard-dispatch: phase "));
+    assert.ok(marks.length >= 5, `each phase mark is its own write on the direct entry (got ${direct.length} writes, ${marks.length} marks)`);
+    assert.ok(marks.every((chunk) => chunk.split("\n").filter(Boolean).length === 1), "one mark per write, not one blob at the end");
+    rmSync(root, { recursive: true, force: true }); // the direct run admitted the dispatch: the in-process run starts from the pristine copy
+    cpSync(`${root}-twin`, root);
+    rmSync(`${root}-twin`, { recursive: true, force: true });
+    const inProcess = writesOf([DISPATCHER, "--runner", "claude"], "in-process");
+    assert.deepEqual(inProcess.filter((chunk) => chunk.includes("phase ")), [], "the dispatcher collects the marks and prints nothing of them on an admitted call");
+  } finally { rmSync(goldfish?.root ?? "", { recursive: true, force: true }); }
 });

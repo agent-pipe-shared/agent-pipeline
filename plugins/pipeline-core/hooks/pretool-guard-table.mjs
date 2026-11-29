@@ -24,8 +24,9 @@
  * overlap and differ (PowerShell has no budget or worktree guard, Agent has no budget guard, SendMessage only the budget guard):
  * those gaps are kept bit for bit.
  *
- * The four write-family guards of S2a (testpath, devplan, consent-lock, el01-tripwire) are named by `module` and loaded lazily by the
- * dispatcher; they take the parsed input and `ctx` directly, no wrapper. The five guards that already export an evaluator run in-process through the wrappers below. Each wrapper reproduces the
+ * The nine guards of S2a (testpath, devplan, consent-lock, el01-tripwire) and C71 R3a (gate-strength, worktree-isolation, git, push, dispatch) are named by
+ * `module` and loaded lazily by the dispatcher; they take the parsed input and `ctx` directly, no wrapper. Only `native-goldfish-host` (a single-entry
+ * hook of the SubagentHandback matcher, never a dispatcher member) is still started as a process. The five guards that already export an evaluator run in-process through the wrappers below. Each wrapper reproduces the
  * parse rule and the options of that guard's own direct entry, line for line, so the verdict cannot differ:
  *   budget, handover-size  `JSON.parse(raw || "{}")`; unparsable input exits 0.   slicing, advisor-prohibition  strict parse; unparsable exits 0.
  *   lifecycle-ready        its own `main(raw, { runner })`; unparsable input is a refusal.
@@ -63,17 +64,17 @@ const lifecycleReady = (_input, ctx) => {
 
 export const GUARDS = Object.freeze({
   "dispatch-budget": { file: "guard-dispatch-budget.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: true, evaluate: budget },
-  "worktree-isolation": { file: "guard-worktree-isolation.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: true },
+  "worktree-isolation": { file: "guard-worktree-isolation.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: true, module: "guard-worktree-isolation.mjs" },
   "lifecycle-ready": { file: "guard-lifecycle-ready.mjs", args: ["--runner", "claude"], timeoutSec: null, standDown: "own", mustRun: false, evaluate: lifecycleReady },
-  "gate-strength": { file: "guard-gate-strength.mjs", timeoutSec: null, standDown: "own", mustRun: false },
-  git: { file: "guard-git.mjs", timeoutSec: 10, standDown: "own", mustRun: false },
-  push: { file: "guard-push.mjs", timeoutSec: 30, standDown: "exit0-unenrolled", mustRun: false },
+  "gate-strength": { file: "guard-gate-strength.mjs", timeoutSec: null, standDown: "own", mustRun: false, module: "guard-gate-strength.mjs" },
+  git: { file: "guard-git.mjs", timeoutSec: 10, standDown: "own", mustRun: false, module: "guard-git.mjs" },
+  push: { file: "guard-push.mjs", timeoutSec: 30, standDown: "exit0-unenrolled", mustRun: false, module: "guard-push.mjs" },
   testpath: { file: "guard-testpath.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-testpath.mjs" },
   devplan: { file: "guard-devplan.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-devplan.mjs" },
   "consent-lock": { file: "guard-onboarding-consent-lock.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-onboarding-consent-lock.mjs" },
   "el01-tripwire": { file: "guard-el01-tripwire.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-el01-tripwire.mjs" },
   "handover-size": { file: "guard-handover-size.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: handoverSize },
-  dispatch: { file: "guard-dispatch.mjs", timeoutSec: 330, standDown: "exit0-unenrolled", mustRun: false },
+  dispatch: { file: "guard-dispatch.mjs", timeoutSec: 330, standDown: "exit0-unenrolled", mustRun: false, module: "guard-dispatch.mjs" },
   slicing: { file: "guard-slicing.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: slicing },
   "advisor-prohibition": { file: "guard-advisor-prohibition.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: advisorProhibition },
   "native-goldfish-host": { file: "native-goldfish-host.mjs", args: ["--runner", "claude"], timeoutSec: 120, standDown: "exit0-unenrolled", mustRun: false },

@@ -922,8 +922,13 @@ if (matched.length > 0) {
 }, input, ctx);
 }
 
+// C71 R3a: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
+// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
+const LAUNCHED_AS_HOOK = import.meta.main ?? isDirectInvocation(import.meta.url);
+const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
+
 // ---- direct entry: the host starts this file as its own process -------------------------------------
-if (isDirectInvocation(import.meta.url)) {
+if (LAUNCHED_AS_HOOK) {
   let raw = "";
   try { raw = readFileSync(0, "utf8"); } catch { /* unreadable stdin: the evaluator sees no input and allows (fail-open, as before) */ }
   let input = null;
@@ -932,4 +937,7 @@ if (isDirectInvocation(import.meta.url)) {
   if (verdict.stdout) process.stdout.write(verdict.stdout);
   if (verdict.stderr) process.stderr.write(verdict.stderr);
   process.exit(verdict.exitCode);
+} else if (LAUNCH_UNDETERMINED) {
+  process.stderr.write("BLOCKED (guard-git, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
+  process.exit(2);
 }

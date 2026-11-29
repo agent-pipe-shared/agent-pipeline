@@ -23,7 +23,11 @@ import { buildScratchOrphanAdvisory, checkReleaseTagAncestry, collectTriggerPatt
 import { evaluateProtectedPushGate } from "./guard-push-part-3.mjs";
 
 // Repository admission precedes hook input hardening and all governed effects. A direct entry only: the dispatcher stands a guard down itself.
-if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
+// C71 R3a: is this file the process entry? Node 24 answers it itself (import.meta.main); the path comparison of lib/entrypoint.mjs is the fallback only where that is
+// undefined. Where neither can tell (no script path at all, or one that names no file) the hook must not exit 0 as if it had judged: the tail refuses.
+const LAUNCHED_AS_HOOK = import.meta.main ?? isGovernanceHookEntry(import.meta.url);
+const LAUNCH_UNDETERMINED = import.meta.main === undefined && !LAUNCHED_AS_HOOK && !(typeof process.argv[1] === "string" && process.getBuiltinModule("node:fs").existsSync(process.argv[1]));
+if (LAUNCHED_AS_HOOK && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
 
 // ADR-0127 D2 (design slice S4): the rule body below is `evaluatePreToolUse(input, ctx)`. It never calls `process.exit` and never touches the process
 // streams: `exit`/`err` (lib/guard-run.mjs) end it and write its stderr, `runGuardBody` turns that into `{ exitCode, stdout, stderr }`. The direct
@@ -857,7 +861,7 @@ emit(1, message); // every failing bucket here is configured "warn" -- non-block
 }
 
 // ---- direct entry: the host starts this file as its own process -------------------------------------
-if (isGovernanceHookEntry(import.meta.url)) {
+if (LAUNCHED_AS_HOOK) {
   let raw = "";
   try { raw = readFileSync(0, "utf8"); } catch { /* unreadable stdin: the evaluator sees no input and allows (fail-open, as before) */ }
   let input = null;
@@ -866,4 +870,7 @@ if (isGovernanceHookEntry(import.meta.url)) {
   if (verdict.stdout) process.stdout.write(verdict.stdout);
   if (verdict.stderr) process.stderr.write(verdict.stderr);
   process.exit(verdict.exitCode);
+} else if (LAUNCH_UNDETERMINED) {
+  process.stderr.write("BLOCKED (guard-push, plugin pipeline-core): GUARD-LAUNCH-UNDETERMINED: neither import.meta.main nor the script path says whether this file was started as a hook; it refuses instead of exiting 0 without judging.\n");
+  process.exit(2);
 }
