@@ -1,0 +1,729 @@
+diff --git a/plugins/pipeline-core/lib/argument-findings.mjs b/plugins/pipeline-core/lib/argument-findings.mjs
+new file mode 100644
+index 000000000..3c6c2ea39
+--- /dev/null
++++ b/plugins/pipeline-core/lib/argument-findings.mjs
+@@ -0,0 +1,61 @@
++// SPDX-License-Identifier: SUL-1.0
++//
++// C71-P (toil W-T10 / C70 T11): one argument refusal of a Pipeline script names EVERY missing or invalid flag it can determine without running anything,
++// each with the expected form, and carries the usage line of the subcommand that was called. A script keeps only its own flag table (rows); this file
++// collects the findings and words the refusal. It reads nothing, runs nothing and never decides a code or an exit code: the caller keeps its own.
++//
++//   argumentFindings(rows, values)       rows: [{ flag: "--lifecycle", form: "<32-hex id>", valid?: (value) => boolean, required?: false }]
++//                                        values: the parsed flags keyed with or without the leading dashes. A required flag that is absent, not a string or blank
++//                                        is "missing"; a present value the row's `valid` rejects is "invalid" (the value is shown, bounded, never a long text).
++//   argvProblems(argv, valueFlags, booleanFlags)
++//                                        every token-level fault of an argv at once: a positional token, an unknown flag, a repeated flag, a value flag without value.
++//   argumentRefusalReason(findings, usage)   `<finding>; <finding>; usage: <usage line>` (a usage that already starts with `usage:` is not doubled).
++
++const SHOWN = 40;
++const shown = (value) => JSON.stringify(String(value).slice(0, SHOWN));
++const keyOf = (flag) => flag.replace(/^--/u, "");
++
++export function argumentFindings(rows, values = {}) {
++  const findings = [];
++  for (const { flag, form = "", valid, required = true } of rows) {
++    const value = values[flag] ?? values[keyOf(flag)];
++    const absent = value === undefined || value === null || (typeof value === "string" && value.trim() === "");
++    const named = form === "" ? flag : `${flag} ${form}`;
++    if (absent) { if (required) findings.push(`${named} is missing`); continue; }
++    if (valid !== undefined && !valid(value)) findings.push(`${named} is invalid (got ${shown(value)})`);
++  }
++  return findings;
++}
++
++export function argvProblems(argv, valueFlags, booleanFlags = []) {
++  const values = new Set(valueFlags), booleans = new Set(booleanFlags), seen = new Set(), problems = [];
++  for (let index = 0; index < argv.length; index += 1) {
++    const token = argv[index];
++    if (typeof token !== "string" || !token.startsWith("--")) { problems.push(`unexpected argument ${shown(token)}`); continue; }
++    if (!values.has(token) && !booleans.has(token)) {
++      problems.push(`unknown flag ${token.slice(0, SHOWN)}`);
++      if (typeof argv[index + 1] === "string" && !argv[index + 1].startsWith("--")) index += 1;
++      continue;
++    }
++    if (seen.has(token)) problems.push(`${token} is given twice`);
++    seen.add(token);
++    if (booleans.has(token)) continue;
++    const next = argv[index + 1];
++    if (typeof next !== "string" || next.startsWith("--")) problems.push(`${token} needs one value`); else index += 1;
++  }
++  return problems;
++}
++
++/** The values an argv gives its flags, read leniently (a flag followed by a non-flag token has that value; the first one wins), so a malformed argv can still be checked for missing and invalid values. */
++export function flagValues(argv) {
++  const values = {};
++  for (let index = 0; index < argv.length; index += 1) {
++    const token = argv[index], next = argv[index + 1];
++    if (typeof token !== "string" || !token.startsWith("--") || typeof next !== "string" || next.startsWith("--")) continue;
++    if (!Object.hasOwn(values, token)) values[token] = next;
++    index += 1;
++  }
++  return values;
++}
++
++export const argumentRefusalReason = (findings, usage) => `${findings.join("; ")}; ${/^usage:/u.test(usage) ? usage : `usage: ${usage}`}`;
+diff --git a/plugins/pipeline-core/lib/argument-findings.test.mjs b/plugins/pipeline-core/lib/argument-findings.test.mjs
+new file mode 100644
+index 000000000..ec43bfe04
+--- /dev/null
++++ b/plugins/pipeline-core/lib/argument-findings.test.mjs
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: SUL-1.0
++// C71-P (W-T10, AC-264): the shared collector of argument findings.
++import assert from "node:assert/strict";
++import test from "node:test";
++import { argumentFindings, argumentRefusalReason, argvProblems, flagValues } from "./argument-findings.mjs";
++
++const ROWS = [{ flag: "--lifecycle", form: "<32-hex id>", valid: (value) => /^[a-f0-9]{32}$/u.test(value) }, { flag: "--actor", form: "<label>" }, { flag: "--phase", form: "<phase>", required: false, valid: (value) => value === "ok" }];
++
++test("argumentFindings names every missing required flag with its form, in table order", () => {
++  assert.deepEqual(argumentFindings(ROWS, {}), ["--lifecycle <32-hex id> is missing", "--actor <label> is missing"]);
++  assert.deepEqual(argumentFindings(ROWS, { "--lifecycle": "  ", actor: "" }), ["--lifecycle <32-hex id> is missing", "--actor <label> is missing"]);
++});
++
++test("argumentFindings names an invalid value with a bounded excerpt and skips an absent optional flag", () => {
++  assert.deepEqual(argumentFindings(ROWS, { lifecycle: "xyz", actor: "A" }), ['--lifecycle <32-hex id> is invalid (got "xyz")']);
++  assert.deepEqual(argumentFindings(ROWS, { lifecycle: "a".repeat(32), actor: "A", phase: "no" }), ['--phase <phase> is invalid (got "no")']);
++  assert.match(argumentFindings(ROWS, { lifecycle: "x".repeat(500), actor: "A" })[0], /^--lifecycle <32-hex id> is invalid \(got "x{40}"\)$/u);
++  assert.deepEqual(argumentFindings(ROWS, { lifecycle: "a".repeat(32), actor: "A" }), []);
++});
++
++test("argumentFindings reads values keyed with or without the dashes and a flag without a form is named alone", () => {
++  assert.deepEqual(argumentFindings([{ flag: "--agent | --human" }], {}), ["--agent | --human is missing"]);
++  assert.deepEqual(argumentFindings([{ flag: "--root", form: "<root>" }], { "--root": "r" }), []);
++});
++
++test("argvProblems names every token-level fault of one argv", () => {
++  assert.deepEqual(argvProblems(["x", "--bogus", "v", "--root", "--root", "r", "--apply", "--apply", "--actor"], ["--root", "--actor"], ["--apply"]),
++    ['unexpected argument "x"', "unknown flag --bogus", "--root needs one value", "--root is given twice", "--apply is given twice", "--actor needs one value"]);
++  assert.deepEqual(argvProblems(["--root", "r", "--apply"], ["--root"], ["--apply"]), []);
++});
++
++test("flagValues reads a malformed argv leniently, the first value of a flag winning", () => {
++  assert.deepEqual(flagValues(["--root", "a", "--bogus", "--root", "b", "--actor"]), { "--root": "a" });
++});
++
++test("argumentRefusalReason joins the findings and ends in the usage line without doubling the prefix", () => {
++  assert.equal(argumentRefusalReason(["a is missing", "b is invalid"], "tool.mjs --a <x> --b <y>"), "a is missing; b is invalid; usage: tool.mjs --a <x> --b <y>");
++  assert.equal(argumentRefusalReason(["a is missing"], "usage: tool.mjs --a <x>"), "a is missing; usage: tool.mjs --a <x>");
++});
+diff --git a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+index cfcb3fee7..f5a54c5c4 100644
+--- a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
++++ b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+@@ -225,6 +225,14 @@ test("MSP10: the script refuses a plan deeper than the cap with MSP-SERIAL-DEPTH
+     assert.equal(usage.exit, 2, JSON.stringify(bad));
+     assert.equal(usage.output.code, "MSP-USAGE");
+   }
++  // C71-P (W-T10, AC-264): the missing --prd and an invalid --max-serial-depth are named in one MSP-USAGE refusal; the usage line stays its own field.
++  const both = runProposal(["--max-serial-depth", "x", "--root", dir]);
++  assert.equal(both.exit, 2);
++  assert.equal(both.output.code, "MSP-USAGE");
++  assert.match(both.output.reason, /--prd <repository-relative path> is missing/u);
++  assert.match(both.output.reason, /--max-serial-depth <1-16> is invalid \(got "x"\)/u);
++  assert.match(both.output.usage, /^usage: module-slice-proposal\.mjs --prd /u);
++  assert.match(runProposal([]).output.reason, /^--prd <repository-relative path> is missing$/u);
+   // bundling is the repair the refusal names: the same four modules with overlapping paths are one slice and pass the default cap
+   designPrd(dir, CHAIN4.map((entry) => ({ ...entry, ownedPaths: [`src/${entry.id}/**`, "src/shared/**"] })));
+   const bundled = runProposal(["--prd", "specs/prd.md", "--root", dir]);
+diff --git a/plugins/pipeline-core/lib/routine-repair.test.mjs b/plugins/pipeline-core/lib/routine-repair.test.mjs
+index 700a36e90..88044e09d 100644
+--- a/plugins/pipeline-core/lib/routine-repair.test.mjs
++++ b/plugins/pipeline-core/lib/routine-repair.test.mjs
+@@ -1011,3 +1011,34 @@ test("interim: heal on a clean project does exactly what it did before and recor
+   assert.equal(result.autoMoveAside, undefined);
+   assert.deepEqual(calls.map((call) => call.args[0]), ["inspect", "heal", "inspect"]);
+ }));
++
++// C71-P (W-T10, AC-264): an argument refusal names every missing or invalid flag at once and carries the usage line of the subcommand that was called.
++test("C71-P CLI: a heal call with neither --reason nor --root carries the usage line of heal only", () => {
++  const out = [];
++  const code = runRoutineRepairCli(["run", "heal"], (text) => out.push(text));
++  const json = JSON.parse(out.join(""));
++  assert.equal(code, 2);
++  assert.equal(json.code, "RR-REASON-REQUIRED");
++  assert.deepEqual(json.missing.map((row) => row.flag), ["--reason", "--root"]);
++  assert.equal(json.usage, ROUTINE_REPAIRS.find((row) => row.kind === "heal").usage);
++});
++
++test("C71-P CLI: an unknown flag and a flag without a value are named together with the usage line, with the code RR-ARGS and exit 2", () => {
++  const out = [];
++  const code = runRoutineRepairCli(["run", "stop-failure-aside", "--bogus", "--root", "--reason", "r"], (text) => out.push(text));
++  const json = JSON.parse(out.join(""));
++  assert.equal(code, 2);
++  assert.equal(json.code, "RR-ARGS");
++  assert.match(json.reason, /unknown argument --bogus/u);
++  assert.match(json.reason, /--root needs one value/u);
++  assert.equal(json.usage, ROUTINE_REPAIRS.find((row) => row.kind === "stop-failure-aside").usage);
++});
++
++test("C71-P CLI: a flag that belongs to another kind is refused RR-ARGS with the usage line of slice-cancel", () => {
++  const out = [];
++  runRoutineRepairCli(["run", "slice-cancel", "S-1", "--older-than-days", "9", "--started"], (text) => out.push(text));
++  const json = JSON.parse(out.join(""));
++  assert.equal(json.code, "RR-ARGS");
++  assert.match(json.reason, /--older-than-days belongs to stale-record-aside only/u);
++  assert.equal(json.usage, ROUTINE_REPAIRS.find((row) => row.kind === "slice-cancel").usage);
++});
+diff --git a/plugins/pipeline-core/scripts/close-coordinator-support.mjs b/plugins/pipeline-core/scripts/close-coordinator-support.mjs
+index c5d589c30..2baf773c0 100644
+--- a/plugins/pipeline-core/scripts/close-coordinator-support.mjs
++++ b/plugins/pipeline-core/scripts/close-coordinator-support.mjs
+@@ -6,6 +6,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "
+ import { spawnSync } from "node:child_process";
+ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
++import { argumentFindings, argumentRefusalReason, argvProblems, flagValues } from "../lib/argument-findings.mjs";
+ import { resolveTrustedSystemExecutable } from "../lib/trusted-tool-resolution.mjs";
+ import { CORE_BASELINE_PACK_ID, resolveNamedOrganizationPolicyPack } from "../lib/organization-policy.mjs";
+ import { physicalAuditPath, validateFeatureCloseAuditReceipt } from "../lib/feature-close-audit-receipt.mjs";
+@@ -120,6 +121,20 @@ export function exactArgs(argv, valueNames, booleanNames = new Set()) {
+   return { values, booleans };
+ }
+ 
++/** C71-P (W-T10, AC-264): the usage line of ONE subcommand (read from CLI_HELP; else built from its flag rows), never the whole help. */
++export function closeUsage(command, rows = []) {
++  const line = CLI_HELP.split("\n").map((text) => text.replace(/^(?:Usage: |\s+)/u, "")).find((text) => text.startsWith(`close-coordinator.mjs ${command} `));
++  return line ?? `close-coordinator.mjs ${command} ${rows.map(({ flag, form = "" }) => `${flag} ${form}`.trim()).join(" ")}`;
++}
++
++/** exactArgs plus ONE refusal that names every missing or invalid flag (rows: lib/argument-findings.mjs) with the usage line of `command`; same code, same exit, nothing run before it. */
++export function checkedArgs(command, argv, valueNames, booleanNames, rows, code = "CLOSE-ARGS") {
++  const parsed = exactArgs(argv, valueNames, booleanNames);
++  const findings = [...(parsed === null ? argvProblems(argv, [...valueNames].map((name) => `--${name}`), [...booleanNames].map((name) => `--${name}`)) : []), ...argumentFindings(rows, parsed?.values ?? flagValues(argv))];
++  if (findings.length > 0 || parsed === null) fail(code, argumentRefusalReason(findings.length > 0 ? findings : [`${command} arguments invalid`], closeUsage(command, rows)));
++  return parsed;
++}
++
+ export function physicalRoot(input) {
+   const root = resolve(input);
+   const info = lstatSync(root);
+diff --git a/plugins/pipeline-core/scripts/close-coordinator.mjs b/plugins/pipeline-core/scripts/close-coordinator.mjs
+index c7f86d6aa..68d98b73e 100644
+--- a/plugins/pipeline-core/scripts/close-coordinator.mjs
++++ b/plugins/pipeline-core/scripts/close-coordinator.mjs
+@@ -29,7 +29,7 @@ import { attachRunbookLink } from "../lib/runbook-link.mjs";
+ import { pushThreatModelRefusalText, pushThreatModelVerdict } from "../lib/push-threat-model-gate.mjs";
+ import { advanceCloseCoordinator, coordinatorCompletion, coordinatorNextPhases, COORDINATOR_PHASES, lifecycleDigest, publicationClosePaths, readCloseCoordinator, storeCloseCoordinator } from "./publication-close-journal.mjs";
+ import { PUBLICATION_EXECUTOR_RESULT_SCHEMA, validatePublicationExecutorResult } from "./publication-executor.mjs";
+-import { ADDENDA_COMMIT_SUBJECT, ARCHITECTURE_IMPACTS, CLI_HELP, CLOSE_INTENTS, EMPTY_SHA256, ID, SHA256, action, activeFeature, applyStart, assertCriticIndependenceForClose, auditLifecycleReadback, auditPackageIndex, auditRequest, authorityFromState, canonical, closeAuditIndex, consumedCriticReceipts, continuityCloseRequest, criticDispositionEvidencePath, criticDispositionEvidenceText, emit, evidence, exactArgs, fail, featureCloseAction, git, gitCandidate, gitCommonDir, hasTerminalRecord, physicalRoot, planDigest, preparedAuditReadback, readJsonFile, readPushThreatModelState, readQualityRows, sha256, startPlan, stateSnapshot, writeCleanupReceipt } from "./close-coordinator-support.mjs";
++import { ADDENDA_COMMIT_SUBJECT, ARCHITECTURE_IMPACTS, CLI_HELP, CLOSE_INTENTS, EMPTY_SHA256, ID, SHA256, action, activeFeature, applyStart, assertCriticIndependenceForClose, auditLifecycleReadback, auditPackageIndex, auditRequest, authorityFromState, canonical, closeAuditIndex, consumedCriticReceipts, continuityCloseRequest, criticDispositionEvidencePath, criticDispositionEvidenceText, emit, evidence, checkedArgs, fail, featureCloseAction, git, gitCandidate, gitCommonDir, hasTerminalRecord, physicalRoot, planDigest, preparedAuditReadback, readJsonFile, readPushThreatModelState, readQualityRows, sha256, startPlan, stateSnapshot, writeCleanupReceipt } from "./close-coordinator-support.mjs";
+ 
+ /**
+  * D223 (slice 2): for each uncovered record, write the byte-bound addendum when EXACTLY ONE consumed receipt binds it. The deciding rule is
+@@ -706,6 +706,15 @@ async function driveClose(values, { apply, dryRun = false }) {
+     phaseAfter: after, chainAfter: describeCloseChain(after, { root, lifecycle: values.lifecycle }) };
+ }
+ 
++// C71-P (W-T10, AC-264): the flag table of the subcommands; a refusal names every missing or invalid flag at once (checkedArgs) and ends in the usage line of the called subcommand.
++const ROOT_ROW = { flag: "--root", form: "<repository-root>" };
++const LIFECYCLE_ROW = { flag: "--lifecycle", form: "<id>" };
++const LIFECYCLE_ID_ROW = { ...LIFECYCLE_ROW, form: "<id: 1-100 letters, digits, . _ ->", valid: (value) => ID.test(value) };
++const ACTOR_ROW = { flag: "--actor", form: "<name>" };
++const PACKET_ROW = { flag: "--packet", form: "<32-hex packet id>", valid: (value) => /^[a-f0-9]{32}$/u.test(value) };
++const START_ROWS = [ROOT_ROW, LIFECYCLE_ROW, ACTOR_ROW, { flag: "--close-intent", form: "<durable-stop|runtime-transfer>", valid: (value) => CLOSE_INTENTS.has(value) }];
++const TRANSITION_VALUES = new Set(["root", "lifecycle", "actor", "phase", "evidence", "publication", "continuity-close-request", "architecture-impact", "audit-request", "critic-verify-lifecycle"]);
++
+ async function runCloseCoordinatorCli() {
+ const [command, ...argv] = process.argv.slice(2);
+ try {
+@@ -721,8 +730,7 @@ try {
+       completion,
+     });
+   } else if (command === "inspect") {
+-    const parsed = exactArgs(argv, new Set(["root", "lifecycle"]));
+-    if (!parsed || !parsed.values.root || !ID.test(parsed.values.lifecycle ?? "")) fail("CLOSE-ARGS", "inspect arguments invalid");
++    const parsed = checkedArgs("inspect", argv, new Set(["root", "lifecycle"]), new Set(), [ROOT_ROW, LIFECYCLE_ID_ROW]);
+     const root = physicalRoot(parsed.values.root);
+     const common = gitCommonDir(root);
+     const stored = readCloseCoordinator(common, parsed.values.lifecycle);
+@@ -739,8 +747,7 @@ try {
+     });
+   } else if (command === "critic-independence") {
+     // C21C: read-only, so the one-shot close can name a missing PO acknowledgement BEFORE it spends a Verify and moves the package. The close keeps its own check.
+-    const parsed = exactArgs(argv, new Set(["root", "packet"]));
+-    if (!parsed || !parsed.values.root || !/^[a-f0-9]{32}$/u.test(parsed.values.packet ?? "")) fail("CLOSE-ARGS", "critic-independence arguments invalid");
++    const parsed = checkedArgs("critic-independence", argv, new Set(["root", "packet"]), new Set(), [ROOT_ROW, PACKET_ROW]);
+     const root = physicalRoot(parsed.values.root);
+     try {
+       assertCriticIndependenceForClose({ root, common: gitCommonDir(root), lifecycle: { receipt: { critic: { packetId: parsed.values.packet } } } });
+@@ -751,8 +758,7 @@ try {
+     }
+   } else if (command === "critic-standing") {
+     // C24 (Claude greenfield): read-only, so the one-shot close can say BEFORE anything is written that this round did not pass. The close keeps its own check.
+-    const parsed = exactArgs(argv, new Set(["root", "packet"]));
+-    if (!parsed || !parsed.values.root || !/^[a-f0-9]{32}$/u.test(parsed.values.packet ?? "")) fail("CLOSE-ARGS", "critic-standing arguments invalid");
++    const parsed = checkedArgs("critic-standing", argv, new Set(["root", "packet"]), new Set(), [ROOT_ROW, PACKET_ROW]);
+     const standingRoot = physicalRoot(parsed.values.root);
+     const standingCommon = gitCommonDir(standingRoot);
+     const controlRoot = join(standingCommon, "agent-pipeline", "critic-packets");
+@@ -778,8 +784,7 @@ try {
+     } catch { emit({ schema: "pipeline.close-critic-standing.v1", status: "unknown" }); }
+   } else if (command === "gate-changes") {
+     // ADR-0096: read-only, so the one-shot close names an unproven gate-definition change and the acknowledgement BEFORE it spends a Verify. The close keeps its own check.
+-    const parsed = exactArgs(argv, new Set(["root"]));
+-    if (!parsed || !parsed.values.root) fail("CLOSE-ARGS", "gate-changes arguments invalid");
++    const parsed = checkedArgs("gate-changes", argv, new Set(["root"]), new Set(), [ROOT_ROW]);
+     const gateRoot = physicalRoot(parsed.values.root);
+     try {
+       const state = stateSnapshot(gateRoot).state;
+@@ -791,8 +796,7 @@ try {
+     } catch { emit({ schema: "pipeline.close-gate-changes.v1", status: "unknown" }); }
+   } else if (command === "critic-addenda") {
+     // C21E: the Critic addenda a close derives anyway, written BEFORE the one-shot close spends a Verify: their commit moves HEAD, so writing them inside the close made the candidate stale.
+-    const parsed = exactArgs(argv, new Set(["root"]));
+-    if (!parsed || !parsed.values.root) fail("CLOSE-ARGS", "critic-addenda arguments invalid");
++    const parsed = checkedArgs("critic-addenda", argv, new Set(["root"]), new Set(), [ROOT_ROW]);
+     const root = physicalRoot(parsed.values.root);
+     try {
+       assertCourseCriticEvidence(root, activeFeature(stateSnapshot(root).state), { audited: true, deriveAddenda: true });
+@@ -802,11 +806,7 @@ try {
+       else emit({ schema: "pipeline.close-critic-addenda.v1", status: "unknown" }); // the close keeps its own check and its typed refusal
+     }
+   } else if (command === "drive") {
+-    const parsed = exactArgs(argv, new Set([
+-      "root", "lifecycle", "actor", "phase", "evidence", "publication",
+-      "continuity-close-request", "architecture-impact", "audit-request", "critic-verify-lifecycle",
+-    ]), new Set(["apply", "dry-run"]));
+-    if (!parsed || !parsed.values.root || !parsed.values.lifecycle || !parsed.values.actor) fail("CLOSE-ARGS", "drive arguments invalid");
++    const parsed = checkedArgs("drive", argv, TRANSITION_VALUES, new Set(["apply", "dry-run"]), [ROOT_ROW, LIFECYCLE_ROW, ACTOR_ROW]);
+     if (parsed.booleans["dry-run"] === true && parsed.booleans.apply === true) fail("CLOSE-ARGS", "drive --dry-run is read-only and cannot be combined with --apply");
+     if (parsed.values.phase !== undefined && !COORDINATOR_PHASES.includes(parsed.values.phase)) fail("CLOSE-ARGS", "drive --phase is not a coordinator phase");
+     driveRoot = parsed.values.root;
+@@ -824,18 +824,15 @@ try {
+     }, { apply: parsed.booleans.apply === true, dryRun: parsed.booleans["dry-run"] === true });
+     emit(driveRunbook(driven, driven.status === "inputs-missing" || driven.status === "human-gate"));
+   } else if (command === "audit-index") {
+-    const parsed = exactArgs(argv, new Set(["root", "lifecycle"]));
+-    if (!parsed || !parsed.values.root || !ID.test(parsed.values.lifecycle ?? "")) fail("CLOSE-ARGS", "audit-index arguments invalid");
++    const parsed = checkedArgs("audit-index", argv, new Set(["root", "lifecycle"]), new Set(), [ROOT_ROW, LIFECYCLE_ID_ROW]);
+     const root = physicalRoot(parsed.values.root);
+     const stored = readCloseCoordinator(gitCommonDir(root), parsed.values.lifecycle);
+     emit({ lifecycleId: parsed.values.lifecycle, ...auditPackageIndex(root, stored.coordinator) });
+   } else if (command === "write-cleanup-receipt") {
+-    const parsed = exactArgs(argv, new Set(["root", "lifecycle"]));
+-    if (!parsed || !parsed.values.root || !ID.test(parsed.values.lifecycle ?? "")) fail("CLOSE-ARGS", "write-cleanup-receipt arguments invalid");
++    const parsed = checkedArgs("write-cleanup-receipt", argv, new Set(["root", "lifecycle"]), new Set(), [ROOT_ROW, LIFECYCLE_ID_ROW]);
+     emit(writeCleanupReceipt(parsed.values));
+   } else if (command === "plan-start" || command === "apply-start") {
+-    const parsed = exactArgs(argv, new Set(["root", "lifecycle", "actor", "close-intent", "plan-sha256"]), new Set(["activate"]));
+-    if (!parsed || !parsed.values.root || !parsed.values.lifecycle || !parsed.values.actor || !CLOSE_INTENTS.has(parsed.values["close-intent"])) fail("CLOSE-INTENT", `${command} requires --close-intent durable-stop or runtime-transfer`);
++    const parsed = checkedArgs(command, argv, new Set(["root", "lifecycle", "actor", "close-intent", "plan-sha256"]), new Set(["activate"]), START_ROWS, "CLOSE-INTENT");
+     const values = { root: parsed.values.root, lifecycle: parsed.values.lifecycle, actor: parsed.values.actor, closeIntent: parsed.values["close-intent"] };
+     if (command === "plan-start") {
+       if (parsed.values["plan-sha256"] || parsed.booleans.activate) fail("CLOSE-ARGS", "plan-start is read-only");
+@@ -845,11 +842,7 @@ try {
+       emit(applyStart(values, parsed.values["plan-sha256"]));
+     }
+   } else if (command === "plan-transition" || command === "apply-transition") {
+-    const parsed = exactArgs(argv, new Set([
+-      "root", "lifecycle", "actor", "phase", "evidence", "publication",
+-      "continuity-close-request", "architecture-impact", "audit-request", "critic-verify-lifecycle", "plan-sha256",
+-    ]), new Set(["activate", "authorized"]));
+-    if (!parsed || !parsed.values.root || !parsed.values.lifecycle || !parsed.values.actor || !parsed.values.phase) fail("CLOSE-ARGS", `${command} arguments invalid`);
++    const parsed = checkedArgs(command, argv, new Set([...TRANSITION_VALUES, "plan-sha256"]), new Set(["activate", "authorized"]), [ROOT_ROW, LIFECYCLE_ROW, ACTOR_ROW, { flag: "--phase", form: "<phase>" }]);
+     const values = {
+       root: parsed.values.root,
+       lifecycle: parsed.values.lifecycle,
+diff --git a/plugins/pipeline-core/scripts/close-coordinator.test.mjs b/plugins/pipeline-core/scripts/close-coordinator.test.mjs
+index 52b13883c..468c6eb50 100644
+--- a/plugins/pipeline-core/scripts/close-coordinator.test.mjs
++++ b/plugins/pipeline-core/scripts/close-coordinator.test.mjs
+@@ -1297,3 +1297,25 @@ test("C54: dated-spec-folder Result split aligns future bootstraps and passes cl
+   assert.match(coordSource, /options\.authoritativeResult = \{ path: continuityResult\.path, sha256: observed\.authority\.implementationResultSha256 \};/u);
+   assert.ok(coordSource.indexOf("options.authoritativeResult =") < coordSource.indexOf("let auditPlan = await planFeatureCloseAudit(options);"));
+ });
++
++// C71-P (W-T10, AC-264): one CLOSE-ARGS refusal names every missing or invalid flag with its form and ends in the usage line of the called subcommand only.
++test("C71-P: a close-coordinator argument refusal names every missing and invalid flag at once with the usage line of that subcommand", () => {
++  const cases = [
++    [["inspect"], "CLOSE-ARGS", ["--root <repository-root> is missing", "--lifecycle <id: 1-100 letters, digits, . _ -> is missing"], "close-coordinator.mjs inspect --root"],
++    [["inspect", "--root", "r", "--lifecycle", "not a valid id!"], "CLOSE-ARGS", ["--lifecycle <id: 1-100 letters, digits, . _ -> is invalid (got \"not a valid id!\")"], "close-coordinator.mjs inspect --root"],
++    [["drive"], "CLOSE-ARGS", ["--root <repository-root> is missing", "--lifecycle <id> is missing", "--actor <name> is missing"], "close-coordinator.mjs drive --root"],
++    [["drive", "--bogus", "x", "--apply", "--apply"], "CLOSE-ARGS", ["unknown flag --bogus", "--apply is given twice", "--root <repository-root> is missing", "--actor <name> is missing"], "close-coordinator.mjs drive --root"],
++    [["critic-standing", "--packet", "xyz"], "CLOSE-ARGS", ["--root <repository-root> is missing", "--packet <32-hex packet id> is invalid (got \"xyz\")"], "close-coordinator.mjs critic-standing --root <repository-root> --packet <32-hex packet id>"],
++    [["plan-transition"], "CLOSE-ARGS", ["--root <repository-root> is missing", "--lifecycle <id> is missing", "--actor <name> is missing", "--phase <phase> is missing"], "close-coordinator.mjs plan-transition --root"],
++    [["plan-start", "--close-intent", "forever"], "CLOSE-INTENT", ["--root <repository-root> is missing", "--actor <name> is missing", "--close-intent <durable-stop|runtime-transfer> is invalid (got \"forever\")"], "close-coordinator.mjs plan-start --root"],
++  ];
++  for (const [argv, code, findings, usage] of cases) {
++    const refused = invoke(argv, 2);
++    assert.equal(refused.code, code, argv.join(" "));
++    for (const finding of findings) assert.ok(refused.message.includes(finding), `${argv.join(" ")}: ${finding} in ${refused.message}`);
++    assert.ok(refused.message.includes(`; usage: ${usage}`), `${argv.join(" ")}: the usage line of the called subcommand`);
++    assert.equal(refused.message.includes("close-coordinator.mjs --help"), false, "only the called subcommand's usage line");
++  }
++  // a mutually exclusive pair keeps its own refusal, and a correct argument set is not refused by the argument check
++  assert.equal(invoke(["next", "candidate-frozen"]).phase, "candidate-frozen");
++});
+diff --git a/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs b/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
+index 3ca04e5cb..b1df75aa4 100644
+--- a/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
++++ b/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
+@@ -19,6 +19,7 @@ import { createHash } from "node:crypto";
+ import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+ import { dirname, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
++import { argumentFindings } from "../lib/argument-findings.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { courseEvidenceGapText } from "../lib/critic-course-admission.mjs";
+ import { classifyDirtyTree, porcelainPaths } from "../lib/pipeline-owned-files.mjs";
+@@ -60,17 +61,19 @@ export function runningGoldfishScopeNotices({ root, paths }) {
+ 
+ function parse(argv) {
+   const usage = "usage: commit-pipeline-owned.mjs --root <root> (--agent | --human) [--dry-run] [--acknowledge-goldfish <dispatch id>]...";
+-  const flags = { dryRun: false, agent: undefined, acknowledge: [] };
++  const flags = { dryRun: false, agent: undefined, acknowledge: [] }, unexpected = [];
+   for (let index = 0; index < argv.length; index += 1) {
+     if (argv[index] === "--dry-run" && !flags.dryRun) { flags.dryRun = true; continue; }
+     // C28 RGC: the acknowledgement of a running Goldfish whose write scope this commit touches (the same step the commit guard takes as a message trailer).
+     if (argv[index] === "--acknowledge-goldfish" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(argv[index + 1] ?? "") && !flags.acknowledge.includes(argv[index + 1])) { flags.acknowledge.push(argv[index + 1]); index += 1; continue; }
+     if ((argv[index] === "--agent" || argv[index] === "--human") && flags.agent === undefined) { flags.agent = argv[index] === "--agent"; continue; }
+     if (argv[index] === "--root" && flags.root === undefined && typeof argv[index + 1] === "string" && !argv[index + 1].startsWith("--")) { flags.root = argv[index + 1]; index += 1; continue; }
+-    return { error: `unexpected argument ${JSON.stringify(argv[index])}: commit-pipeline-owned.mjs takes no file paths (it commits dirty Pipeline-owned state files as a whole); to commit staged registration or specs/<feature>/evidence/* files directly, write scratch/<msg>.txt ending with trailers "AI-Assisted: true" and "Dispatch: stage-0 (elephant)" and run git commit -F scratch/<msg>.txt; ${usage}` };
++    unexpected.push(argv[index]);
+   }
+-  if (flags.root === undefined) return { error: "--root <root> is required" };
+-  return flags.agent === undefined ? { error: `state who runs it: --agent (an agent session) or --human (a PO terminal commit); ${usage}` } : flags;
++  // C71-P: every unexpected argument and every missing flag is named in one refusal (CPO-ARGS), ending in the usage line.
++  const findings = [...unexpected.map((token) => `unexpected argument ${JSON.stringify(token)}`), ...argumentFindings([{ flag: "--root", form: "<root>" }, { flag: "--agent | --human" }], { "--root": flags.root, "--agent | --human": flags.agent === undefined ? undefined : "given" })];
++  const hint = unexpected.length === 0 ? "" : ": commit-pipeline-owned.mjs takes no file paths (it commits dirty Pipeline-owned state files as a whole); to commit staged registration or specs/<feature>/evidence/* files directly, write scratch/<msg>.txt ending with trailers \"AI-Assisted: true\" and \"Dispatch: stage-0 (elephant)\" and run git commit -F scratch/<msg>.txt";
++  return findings.length === 0 ? flags : { error: `${findings.join("; ")}${hint}; ${usage}` };
+ }
+ 
+ const FOREIGN_BASE = "other files are uncommitted; this command commits only the Pipeline's own state files";
+diff --git a/plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs b/plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs
+index 88380c8f8..4bba437de 100644
+--- a/plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs
++++ b/plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs
+@@ -357,6 +357,27 @@ test("C33b S6: passing a file path to commit-pipeline-owned refuses CPO-ARGS and
+   assert.match(res.reason, /Dispatch: stage-0 \(elephant\)/u);
+ });
+ 
++// C71-P (W-T10, AC-264): one CPO-ARGS refusal names every missing flag and every unexpected argument, and ends in the usage line.
++test("C71-P: a call with neither --root nor --agent/--human names both and the usage line", () => {
++  const res = commitPipelineOwned([]);
++  assert.equal(res.code, "CPO-ARGS");
++  assert.match(res.reason, /--root <root> is missing/u);
++  assert.match(res.reason, /--agent \| --human is missing/u);
++  assert.match(res.reason, /; usage: commit-pipeline-owned\.mjs --root <root> \(--agent \| --human\) \[--dry-run\]/u);
++});
++
++test("C71-P: an unexpected argument and the missing --agent/--human flag are named in one refusal; --root alone is named when it is the only one missing", () => {
++  const both = commitPipelineOwned(["--root", "/tmp", "specs/feat/evidence/diag.json", "other.json"]);
++  assert.equal(both.code, "CPO-ARGS");
++  assert.match(both.reason, /unexpected argument "specs\/feat\/evidence\/diag\.json"/u);
++  assert.match(both.reason, /unexpected argument "other\.json"/u);
++  assert.match(both.reason, /--agent \| --human is missing/u);
++  const rootOnly = commitPipelineOwned(["--agent"]);
++  assert.equal(rootOnly.code, "CPO-ARGS");
++  assert.match(rootOnly.reason, /^--root <root> is missing; usage: /u);
++  assert.doesNotMatch(rootOnly.reason, /--agent \| --human is missing/u);
++});
++
+ // C70 A (greenfield G2): a consumed, untracked resume hint no longer stops a signature ceremony's clean-tree check.
+ function hintRepo() {
+   const root = mkdtempSync(join(tmpdir(), "cpo-hint-"));
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
+index 17889a23d..b6856c47b 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
+@@ -214,14 +214,15 @@ export function preflightCriticDispatch({ root, base = null, candidate, specPath
+   let stage = "request", sourceCandidate = null, sourceSpecSha256 = null;
+   try {
+   if (typeof root !== "string" || root.length === 0 || typeof candidate !== "string") {
+-    const missing = [...(typeof root !== "string" || root.length === 0 ? ["--root"] : []), ...(typeof candidate !== "string" ? ["--candidate"] : [])];
+-    const reason = missing.length === 1 ? `${missing[0]} is required` : `${missing.join(" and ")} are required`;
+-    fail("CDP-INPUT", reason, { reason, missingFlags: missing });
++    // C71-P: a refusal that is made anyway also names the exact-range --base when it is missing, and carries the usage line.
++    const missing = [...(typeof root !== "string" || root.length === 0 ? ["--root"] : []), ...(typeof candidate !== "string" ? ["--candidate"] : []), ...(reviewScope === null && typeof base !== "string" ? ["--base"] : [])];
++    const reason = missing.length === 1 ? `${missing[0]} is required` : `${missing.slice(0, -1).join(", ")} and ${missing.at(-1)} are required`;
++    fail("CDP-INPUT", reason, { reason, missingFlags: missing, usage: cdpUsageLine(false) });
+   }
+   const realRoot = realpathSync(root);
+   stage = "paths";
+   const scope = reviewScope === null ? null : currentArtifactScope(reviewScope);
+-  if (scope === null && typeof base !== "string") fail("CDP-INPUT", "base is required for an exact-range review.", { reason: "--base is required for an exact-range review (a current-artifact review gives a review scope instead)", missingFlags: ["--base"] });
++  if (scope === null && typeof base !== "string") fail("CDP-INPUT", "base is required for an exact-range review.", { reason: "--base is required for an exact-range review (a current-artifact review gives a review scope instead)", missingFlags: ["--base"], usage: cdpUsageLine(false) });
+   if (scope !== null && base !== null) fail("CDP-SCOPE-MIXED", "Current-artifact scope cannot include a review base.");
+   stage = "candidate";
+   const registrationCommit = typeof courseContext?.registrationCommit === "string" ? courseContext.registrationCommit : null;
+@@ -845,17 +846,18 @@ export function enumerateEvidenceArtifacts({ root, taskId }) {
+ export function parseCriticDispatchPreflightArgs(argv) {
+   const values = { guardrailPaths: [], evidencePaths: [], priorCriticEvidencePath: null, sweepEvidenceTaskId: null };
+   const selectors = {};
++  const problems = []; // C71-P: every argument fault of one call is collected and refused together, with the usage line of the form that was called
+   for (let index = 0; index < argv.length; index += 1) {
+     const flag = argv[index];
+     const value = argv[index + 1];
+-    if (["--root", "--base", "--candidate", "--spec", "--guardrail", "--evidence", "--prior-critic", "--sweep-evidence", "--registration-commit", "--accepted-contract", "--criterion-locator", "--delta-request", "--correction-input-bindings", "--task-id", "--successor-of", "--critic-model", "--critic-effort"].includes(flag) && value === undefined) fail("CDP-ARGUMENT", `${flag} requires a value.`);
++    if (["--root", "--base", "--candidate", "--spec", "--guardrail", "--evidence", "--prior-critic", "--sweep-evidence", "--registration-commit", "--accepted-contract", "--criterion-locator", "--delta-request", "--correction-input-bindings", "--task-id", "--successor-of", "--critic-model", "--critic-effort"].includes(flag) && value === undefined) { problems.push(`${flag} requires a value.`); break; }
+     if (flag === "--correction-input-bindings") values.correctionInputBindings = value;
+     else if (flag === "--critic-model") values.criticModel = value;
+     else if (flag === "--critic-effort") values.criticEffort = value;
+     else if (flag === "--task-id") {
+-      if (Object.hasOwn(values, "taskId")) fail("CDP-ARGUMENT", "Duplicate --task-id.");
+-      if (!isSafeTaskId(value)) fail("CDP-ARGUMENT", "--task-id is not a safe task id.");
+-      values.taskId = value;
++      if (Object.hasOwn(values, "taskId")) problems.push("Duplicate --task-id.");
++      else if (!isSafeTaskId(value)) problems.push("--task-id is not a safe task id.");
++      else values.taskId = value;
+     }
+     else if (flag === "--root") values.root = value;
+     else if (flag === "--base") values.base = value;
+@@ -866,14 +868,15 @@ export function parseCriticDispatchPreflightArgs(argv) {
+     else if (flag === "--prior-critic") values.priorCriticEvidencePath = value;
+     else if (flag === "--sweep-evidence") values.sweepEvidenceTaskId = value;
+     else if (["--registration-commit", "--accepted-contract", "--criterion-locator", "--delta-request", "--successor-of"].includes(flag)) {
+-      if (Object.hasOwn(selectors, flag)) fail("CDP-ARGUMENT", "Duplicate course selector.");
++      if (Object.hasOwn(selectors, flag)) problems.push("Duplicate course selector.");
+       // C30F-G4B: the discarded predecessor of a registered successor whose manifest holds supersedes:null; a safe feature id, checked against the State by the admission.
+-      if (flag === "--successor-of" && !PACKAGE_FEATURE_ID.test(value)) fail("CDP-ARGUMENT", "--successor-of takes the feature id of the discarded predecessor.");
+-      selectors[flag] = value;
++      else if (flag === "--successor-of" && !PACKAGE_FEATURE_ID.test(value)) problems.push("--successor-of takes the feature id of the discarded predecessor.");
++      else selectors[flag] = value;
+     }
+-    else fail("CDP-ARGUMENT", `Unknown argument: ${flag}; the preflight takes --root, --base, --candidate, --spec, --guardrail, --evidence, --prior-critic, --sweep-evidence, --task-id, --registration-commit, --accepted-contract, --criterion-locator, --delta-request, --successor-of, --correction-input-bindings, --critic-model and --critic-effort, each with a value${flag === "--range" ? "; there is no --range: pass the exact range as --base <base commit> --candidate <candidate commit>" : ""}.`);
++    else problems.push(`Unknown argument: ${flag}; the preflight takes --root, --base, --candidate, --spec, --guardrail, --evidence, --prior-critic, --sweep-evidence, --task-id, --registration-commit, --accepted-contract, --criterion-locator, --delta-request, --successor-of, --correction-input-bindings, --critic-model and --critic-effort, each with a value${flag === "--range" ? "; there is no --range: pass the exact range as --base <base commit> --candidate <candidate commit>" : ""}.`);
+     index += 1;
+   }
++  if (problems.length > 0) fail("CDP-ARGUMENT", problems.join(" "), { usage: cdpUsageLine(argv.includes("--sweep-evidence")) });
+   // D223 (slice 3): no --registration-commit given. The registration commit is the ONE commit after the candidate (an evidence-only chain, as
+   // the admission's own transport check requires) at which the existing course admission admits the request; derived here, at parse time, so
+   // every later step (admit, finalize, the reservation) sees the same explicit commit. None qualifying keeps today's behaviour; more than one
+@@ -927,6 +930,9 @@ const CRITIC_PREFLIGHT_HELP = `Usage: critic-dispatch-preflight.mjs --root <dir>
+ Preflights a diff-scoped Critic review packet, derives split/delta sizing, and writes the finalization request template.
+ `;
+ 
++/** C71-P: the usage line of the form that was called (the evidence sweep or the review), never the whole help. */
++function cdpUsageLine(sweep) { return CRITIC_PREFLIGHT_HELP.split("\n")[sweep ? 1 : 0].replace(/^Usage:\s+|^\s+/u, ""); }
++
+ if (isDirectInvocation(import.meta.url)) {
+   const argv = process.argv.slice(2);
+   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+@@ -964,6 +970,7 @@ export function criticDispatchPreflightRefusalLine(error, { sweep = false } = {}
+     // a reason a refusal already carries in its details is kept as it is.
+     ...((code === "CDP-ARGUMENT" || code === "CDP-CORRECTION-INPUT-REFUSED") && typed ? { reason: error.message } : {}),
+     ...(!sweep && details !== null ? details : {}),
++    ...(sweep && typeof details?.usage === "string" ? { usage: details.usage } : {}),
+   })}\n`;
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+index 00a34951d..dc671d4e0 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+@@ -2168,6 +2168,22 @@ test("CCA-PARENT push-init names the base the preflight accepts for a feature wi
+     try { assert.match(parentPushPrepare.criticBoundVerifyRemedy(plain.root, plain.candidate), /<merge base of HEAD with the publication target>/u); } finally { rmSync(plain.root, { recursive: true, force: true }); }
+   } finally { rmSync(fx.root, { recursive: true, force: true }); }
+ });
++// C71-P (W-T10, AC-264): one refusal names every argument fault of the call and carries the usage line of the form that was called.
++test("C71-P: CDP-ARGUMENT names every argument fault at once with the usage line; CDP-INPUT names the exact-range --base with the missing --root and --candidate", () => {
++  let argumentError = null;
++  try { parseCriticDispatchPreflightArgs(["--bogus", "x", "--task-id", "A", "--task-id", "B", "--successor-of", "bad id", "--base"]); } catch (error) { argumentError = error; }
++  assert.equal(argumentError?.code, "CDP-ARGUMENT");
++  for (const text of ["Unknown argument: --bogus", "Duplicate --task-id.", "--successor-of takes the feature id of the discarded predecessor.", "--base requires a value."]) assert.ok(argumentError.message.includes(text), `${text} in ${argumentError.message}`);
++  assert.match(argumentError.details.usage, /^critic-dispatch-preflight\.mjs --root <dir> --spec <path> --base <ref> --candidate <full-oid>/u);
++  assert.equal(argumentError.details.usage.includes("--sweep-evidence"), false, "only the usage line of the called form");
++  let sweepError = null;
++  try { parseCriticDispatchPreflightArgs(["--sweep-evidence", "T-1", "--bogus", "x"]); } catch (error) { sweepError = error; }
++  assert.equal(sweepError.details.usage, "critic-dispatch-preflight.mjs --root <dir> --sweep-evidence <task-id>");
++  assert.equal(JSON.parse(criticDispatchPreflightRefusalLine(sweepError, { sweep: true })).usage, sweepError.details.usage, "the sweep refusal line carries the usage line too");
++  assert.throws(() => preflightCriticDispatch({ specPath: "specs/spec.md", guardrailPaths: [], evidencePaths: [] }), (error) => error.code === "CDP-INPUT"
++    && error.message === "--root, --candidate and --base are required" && error.details.missingFlags.join() === "--root,--candidate,--base" && /^critic-dispatch-preflight\.mjs --root <dir> --spec <path> --base <ref>/u.test(error.details.usage));
++  assert.throws(() => preflightCriticDispatch({ root: "/", candidate: "HEAD", specPath: "specs/spec.md", guardrailPaths: [], evidencePaths: [] }), (error) => error.code === "CDP-INPUT" && error.message === "base is required for an exact-range review." && typeof error.details.usage === "string");
++});
+ test("CDP-INPUT names the missing flag; CDP-EVIDENCE-SCHEMA names the admitted schemas; CDP-EVIDENCE-MODE says a Verify evidence of mode critic is required and how to produce it", () => {
+   assert.throws(() => preflightCriticDispatch({ candidate: "HEAD", base: "HEAD", specPath: "specs/spec.md", guardrailPaths: [], evidencePaths: [] }), (error) => error.code === "CDP-INPUT" && error.message === "--root is required" && error.details.reason === "--root is required");
+   assert.throws(() => preflightCriticDispatch({ root: "/", base: "HEAD", specPath: "specs/spec.md", guardrailPaths: [], evidencePaths: [] }), (error) => error.code === "CDP-INPUT" && error.message === "--candidate is required");
+diff --git a/plugins/pipeline-core/scripts/module-slice-proposal.mjs b/plugins/pipeline-core/scripts/module-slice-proposal.mjs
+index de62451b4..fd798cba8 100644
+--- a/plugins/pipeline-core/scripts/module-slice-proposal.mjs
++++ b/plugins/pipeline-core/scripts/module-slice-proposal.mjs
+@@ -17,6 +17,7 @@
+  */
+ import { resolve } from "node:path";
+ 
++import { argumentFindings } from "../lib/argument-findings.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { readPrdModules } from "../lib/module-dispatch-scope.mjs";
+ import { DEFAULT_MAX_SERIAL_DEPTH, MAX_SERIAL_DEPTH_LIMIT, MODULE_SLICE_PROPOSAL_SCHEMA, proposeSlicesFromModules } from "../lib/module-slice-proposal.mjs";
+@@ -36,9 +37,10 @@ export function run(argv, cwd = process.cwd()) {
+     if (Object.hasOwn(flags, name)) return usage(`${name} given twice`);
+     flags[name] = value;
+   }
+-  if (flags["--prd"] === undefined) return usage("--prd is required");
+   const cap = flags["--max-serial-depth"] === undefined ? DEFAULT_MAX_SERIAL_DEPTH : Number(flags["--max-serial-depth"]);
+-  if (!/^\d{1,2}$/u.test(flags["--max-serial-depth"] ?? "1") || cap < 1 || cap > MAX_SERIAL_DEPTH_LIMIT) return usage(`--max-serial-depth must be an integer from 1 to ${MAX_SERIAL_DEPTH_LIMIT}`);
++  // C71-P: the missing --prd and an invalid --max-serial-depth are named together.
++  const findings = argumentFindings([{ flag: "--prd", form: "<repository-relative path>" }, { flag: "--max-serial-depth", form: `<1-${MAX_SERIAL_DEPTH_LIMIT}>`, required: false, valid: (value) => /^\d{1,2}$/u.test(value) && cap >= 1 && cap <= MAX_SERIAL_DEPTH_LIMIT }], flags);
++  if (findings.length > 0) return usage(findings.join("; "));
+   const root = resolve(cwd, flags["--root"] ?? ".");
+   // M1.4: the briefing tool reads the modules through this same function (lib/module-dispatch-scope.mjs), so both tools see one cut.
+   const read = readPrdModules(root, flags["--prd"]);
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index d6892713c..5c637e343 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
+ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+ import { basename, dirname, join, posix, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
++import { argumentFindings } from "../lib/argument-findings.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
+ import { createHash } from "node:crypto";
+@@ -225,9 +226,8 @@ function commitStepFor({ root, commitPaths, step }) {
+ export function prepareCriticDispatch(input, deps = {}) {
+   const verb = "critic";
+   const { root, spec, base, candidate, guardrails = [], evidence = [], taskId = null, priorCritic = null, deltaRequest = null, correctionInputBindings = null, registrationCommit = null, successorOf = null, label = null, modelId = null, criticModel = null, criticEffort = null, command = [] } = input;
+-  for (const [flag, value] of [["--spec", spec], ["--base", base], ["--candidate", candidate]]) {
+-    if (typeof value !== "string" || value === "") return stopped(verb, "arguments", { code: "PREP-ARGUMENT", reason: `${flag} is required`, repair: usageRepair(verb) }, "PREP-ARGUMENT");
+-  }
++  const missing = requiredFlagFindings(verb, { "--spec": spec, "--base": base, "--candidate": candidate });
++  if (missing.length > 0) return stopped(verb, "arguments", { code: "PREP-ARGUMENT", reason: missing.join("; "), repair: usageRepair(verb) }, "PREP-ARGUMENT");
+   if (!COMMIT.test(candidate)) return stopped(verb, "arguments", { code: "PREP-CANDIDATE-NOT-COMMIT", reason: `--candidate must be the full commit id, got ${candidate}`, repair: "pass the output of a rev-parse of the reviewed commit: the evidence commit moves HEAD, so a symbolic name would point at the wrong commit on the rerun" }, "PREP-CANDIDATE-NOT-COMMIT");
+   if ((label === null) !== (command.length === 0)) return stopped(verb, "arguments", { code: "PREP-ARGUMENT", reason: "--label and the check command after -- come together", repair: usageRepair(verb) }, "PREP-ARGUMENT");
+   if (label !== null && !LABEL.test(label)) return stopped(verb, "arguments", { code: "PREP-ARGUMENT", reason: "--label takes letters, digits, dot, underscore and hyphen", repair: usageRepair(verb) }, "PREP-ARGUMENT");
+@@ -548,6 +548,13 @@ const SINGLE_FLAGS = { goldfish: { "--root": "root", "--package": "packagePath",
+   "critic-round prepare": { ...CRITIC_FLAGS, "--effort": "effort", "--session-label": "sessionLabel", "--agent-type": "agentType", "--route-id": "routeId", "--adapter": "adapter", "--provider": "provider" },
+   "critic-round close": { "--root": "root", "--folder": "folder", "--message-file": "messageFile" } };
+ 
++// C71-P (W-T10, AC-264): the flags each verb requires, with their expected form; the refusal names every missing or invalid one at once (lib/argument-findings.mjs).
++const SPEC_BASE_CANDIDATE = [{ flag: "--spec", form: "<path>" }, { flag: "--base", form: "<ref>" }, { flag: "--candidate", form: "<full commit id>" }];
++const REQUIRED_FLAGS = { goldfish: [{ flag: "--package", form: "<package.json>" }], critic: SPEC_BASE_CANDIDATE, "critic-round prepare": SPEC_BASE_CANDIDATE,
++  "design-review": [{ flag: "--feature", form: "<feature id>" }, { flag: "--prd", form: "<path>" }, { flag: "--spec", form: "<path>" }],
++  "reader-review": [{ flag: "--feature", form: "<feature id>" }, { flag: "--candidate", form: "<40-hex commit id>", valid: (value) => COMMIT.test(value) }] };
++const requiredFlagFindings = (key, values) => argumentFindings(REQUIRED_FLAGS[key] ?? [], values);
++
+ function defaultDesignReviewRulesetSha(readFile = readFileSync) {
+   for (const rel of ["../.claude-plugin/plugin.json", "../.codex-plugin/plugin.json", "../.agents-plugin/plugin.json"]) {
+     try {
+@@ -563,9 +570,8 @@ function defaultDesignReviewRulesetSha(readFile = readFileSync) {
+ 
+ export function prepareDesignReviewDispatch(input, deps = {}) {
+   const { root, featureId, prdPath, specPath } = input;
+-  if (!featureId || !prdPath || !specPath) {
+-    return stopped("design-review", "arguments", { code: "PREP-ARGUMENT", reason: "design-review requires --feature, --prd, and --spec", repair: usageRepair("design-review") }, "PREP-ARGUMENT");
+-  }
++  const missing = requiredFlagFindings("design-review", { "--feature": featureId, "--prd": prdPath, "--spec": specPath });
++  if (missing.length > 0) return stopped("design-review", "arguments", { code: "PREP-ARGUMENT", reason: missing.join("; "), repair: usageRepair("design-review") }, "PREP-ARGUMENT");
+   const built = buildDesignReviewBriefing({
+     root,
+     featureId,
+@@ -597,9 +603,8 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
+ 
+ export function prepareReaderReviewDispatch(input, deps = {}) {
+   const { root, featureId, candidate, previousRound = null, previousCommit = null, checkerPath = null } = input;
+-  if (!featureId || !candidate || !COMMIT.test(candidate)) {
+-    return stopped("reader-review", "arguments", { code: "PREP-ARGUMENT", reason: "reader-review requires --feature and a 40-hex --candidate", repair: usageRepair("reader-review") }, "PREP-ARGUMENT");
+-  }
++  const missing = requiredFlagFindings("reader-review", { "--feature": featureId, "--candidate": candidate });
++  if (missing.length > 0) return stopped("reader-review", "arguments", { code: "PREP-ARGUMENT", reason: missing.join("; "), repair: usageRepair("reader-review") }, "PREP-ARGUMENT");
+   const runCmd = deps.runCommand ?? ((exe, argv) => spawnSync(exe, argv, { cwd: root, encoding: "utf8", maxBuffer: 1 << 22 }));
+   // C66: the candidate must name a real commit of --root; a mistyped or invented 40-hex id used to pass straight into the plan.
+   const known = runCmd("git", ["-C", root, "cat-file", "-e", `${candidate}^{commit}`]);
+@@ -703,7 +708,8 @@ export function parsePrepareDispatchArgv(argv) {
+   if (options.printTemplate === true) return { options: { ...options, ...(options.root === undefined ? {} : { root: resolve(options.root) }) } };
+   if (options.packages.length === 1) options.packagePath = options.packages[0];
+   if (options.packages.length > 1 && options.out !== undefined) return { error: "--out names one briefing and is refused with several --package files (each briefing defaults to scratch/<package name>.briefing.md)" };
+-  if (options.root === undefined) return { error: "--root is required" };
++  // C71-P: a call without --root also names the other flags its verb requires, so one refusal lists them all (the verb's own checks stay as the library's backstop).
++  if (options.root === undefined) return { error: ["--root <root> is missing", ...requiredFlagFindings(flagKey, { ...Object.fromEntries(Object.entries(SINGLE_FLAGS[flagKey] ?? {}).map(([flag, key]) => [flag, options[key]])), "--package": options.packages[0] })].join("; ") };
+   return { options: { ...options, root: resolve(options.root) } };
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index de146c124..3d8f5dfbf 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -273,7 +273,26 @@ test("the argument parser takes the check command after the separator and refuse
+   assert.deepEqual(parsed.options.guardrails, ["a", "b"]);
+   assert.deepEqual(parsed.options.command, ["node", "--test"]);
+   assert.match(parsePrepareDispatchArgv(["goldfish", "--root", ROOT, "--nope", "x"]).error, /unknown flag/u);
+-  assert.match(parsePrepareDispatchArgv(["goldfish"]).error, /--root is required/u);
++  // C71-P: the same refusal now words the missing flag as "<flag> <form> is missing" and names the verb's other required flags with it.
++  assert.match(parsePrepareDispatchArgv(["goldfish"]).error, /--root <root> is missing/u);
++});
++
++// C71-P (W-T10, AC-264): one PREP-ARGUMENT refusal names every missing or invalid flag of the called verb and carries that verb's usage line.
++test("C71-P: an argument refusal lists every missing required flag of the verb with its form, and the usage line of that verb only", () => {
++  const cases = [
++    [["goldfish"], ["--root <root> is missing", "--package <package.json> is missing"], "prepare-dispatch.mjs goldfish "],
++    [["critic-round", "prepare"], ["--root <root> is missing", "--spec <path> is missing", "--base <ref> is missing", "--candidate <full commit id> is missing"], "prepare-dispatch.mjs critic-round prepare "],
++    [["critic", "--root", ROOT], ["--spec <path> is missing", "--base <ref> is missing", "--candidate <full commit id> is missing"], "prepare-dispatch.mjs critic "],
++    [["design-review", "--root", ROOT], ["--feature <feature id> is missing", "--prd <path> is missing", "--spec <path> is missing"], "prepare-dispatch.mjs design-review "],
++    [["reader-review", "--root", ROOT, "--candidate", "abc"], ["--feature <feature id> is missing", "--candidate <40-hex commit id> is invalid (got \"abc\")"], "prepare-dispatch.mjs reader-review "],
++  ];
++  for (const [argv, findings, usage] of cases) {
++    const result = runPrepareDispatch(argv, {});
++    assert.equal(result.stop.code, "PREP-ARGUMENT", argv.join(" "));
++    for (const finding of findings) assert.ok(result.stop.reason.includes(finding), `${argv.join(" ")}: ${finding} in ${result.stop.reason}`);
++    assert.ok(result.stop.repair.includes(usage), `${argv.join(" ")}: the usage line of the called verb`);
++    assert.equal(result.stop.repair.includes("prepare-dispatch.mjs critic-fill "), false, "only the called verb's usage line");
++  }
+ });
+ 
+ // --- PO tile 2026-11-10: the Critic preparation writes the filled briefing. Two greenfield runs hand-wrote it the same day: one Critic got no
+diff --git a/plugins/pipeline-core/scripts/routine-repair.mjs b/plugins/pipeline-core/scripts/routine-repair.mjs
+index 93d43b4f7..418421ac8 100644
+--- a/plugins/pipeline-core/scripts/routine-repair.mjs
++++ b/plugins/pipeline-core/scripts/routine-repair.mjs
+@@ -29,23 +29,25 @@ const BOOLEAN_FLAGS = new Set(["started", "no-goldfish-running"]);
+ function parseRun(argv) {
+   const [kind, ...rest] = argv;
+   if (typeof kind !== "string" || kind.startsWith("--")) return { error: "usage: routine-repair.mjs run <kind> --root <root> --reason \"<one line>\"" };
+-  const flags = {}, positional = [];
++  // C71-P: every fault of the call is collected and refused together (RR-ARGS), with the usage line of the called kind.
++  const flags = {}, positional = [], problems = [];
+   for (let index = 0; index < rest.length; index += 1) {
+     const token = rest[index];
+     if (!token.startsWith("--")) { positional.push(token); continue; }
+     const name = token.slice(2);
+-    if (BOOLEAN_FLAGS.has(name)) { if (flags[name]) return { error: `--${name} given twice` }; flags[name] = true; continue; }
+-    if (!VALUE_FLAGS.has(name)) return { error: `unknown argument ${token.slice(0, 40)}` };
++    if (BOOLEAN_FLAGS.has(name)) { if (flags[name]) problems.push(`--${name} given twice`); flags[name] = true; continue; }
++    if (!VALUE_FLAGS.has(name)) { problems.push(`unknown argument ${token.slice(0, 40)}`); continue; }
+     const value = rest[index + 1];
+-    if (typeof value !== "string" || value.startsWith("--") || Object.hasOwn(flags, name)) return { error: `--${name} needs one value` };
++    if (typeof value !== "string" || value.startsWith("--") || Object.hasOwn(flags, name)) { problems.push(`--${name} needs one value`); if (typeof value === "string" && !value.startsWith("--")) index += 1; continue; }
+     flags[name] = value; index += 1;
+   }
+-  if (kind === "move-aside" && flags["no-goldfish-running"] !== true) return { error: "move-aside needs --no-goldfish-running (you assert that no Goldfish or other authority operation runs)" };
+-  if (kind !== "move-aside" && kind !== "heal" && kind !== "stale-record-aside" && flags["no-goldfish-running"]) return { error: "--no-goldfish-running belongs to move-aside and heal only, besides stale-record-aside" };
+-  if (kind !== "stale-record-aside" && flags["older-than-days"] !== undefined) return { error: "--older-than-days belongs to stale-record-aside only" };
+-  if (kind !== "slice-cancel" && (flags.started || flags.class !== undefined)) return { error: "--class and --started belong to slice-cancel only" };
+-  if (kind !== "slice-cancel" && positional.length) return { error: `unexpected argument ${positional[0].slice(0, 40)}` };
+-  if (kind === "slice-cancel" && positional.length !== 1) return { error: "slice-cancel needs exactly one <slice id>" };
++  if (kind === "move-aside" && flags["no-goldfish-running"] !== true) problems.push("move-aside needs --no-goldfish-running (you assert that no Goldfish or other authority operation runs)");
++  if (kind !== "move-aside" && kind !== "heal" && kind !== "stale-record-aside" && flags["no-goldfish-running"]) problems.push("--no-goldfish-running belongs to move-aside and heal only, besides stale-record-aside");
++  if (kind !== "stale-record-aside" && flags["older-than-days"] !== undefined) problems.push("--older-than-days belongs to stale-record-aside only");
++  if (kind !== "slice-cancel" && (flags.started || flags.class !== undefined)) problems.push("--class and --started belong to slice-cancel only");
++  if (kind !== "slice-cancel" && positional.length) problems.push(`unexpected argument ${positional[0].slice(0, 40)}`);
++  if (kind === "slice-cancel" && positional.length !== 1) problems.push("slice-cancel needs exactly one <slice id>");
++  if (problems.length > 0) return { error: problems.join("; ") };
+   return { request: { kind, root: flags.root, reason: flags.reason, sliceId: positional[0], cancelClass: flags.class, started: flags.started === true, noGoldfishRunning: flags["no-goldfish-running"] === true, olderThanDays: flags["older-than-days"] } };
+ }
+ 
+@@ -61,10 +63,17 @@ export function runRoutineRepairCli(argv, out = (text) => process.stdout.write(t
+       const { result, exit } = runRoutineRepair({ kind: rest[0] }, deps);
+       return emit(result, exit);
+     }
+-    return emit({ schema: ROUTINE_REPAIR_RECORD_SCHEMA, status: "refused", code: "RR-ARGS", reason: parsed.error }, 2);
++    return emit(withUsage({ schema: ROUTINE_REPAIR_RECORD_SCHEMA, status: "refused", code: "RR-ARGS", reason: parsed.error }, rest[0]), 2);
+   }
+   const { result, exit } = runRoutineRepair(parsed.request, deps);
+-  return emit(parsed.request.kind === "stale-record-aside" ? compactMoved(result) : result, exit);
++  return emit(withUsage(parsed.request.kind === "stale-record-aside" ? compactMoved(result) : result, parsed.request.kind), exit);
++}
++
++// C71-P: an argument refusal carries the usage line of the kind that was called (the ledger line of the run is unchanged).
++const ARGUMENT_CODES = new Set(["RR-ARGS", "RR-REASON-REQUIRED", "RR-NO-GOLDFISH-RUNNING", "RR-OLDER-THAN-DAYS"]);
++function withUsage(result, kind) {
++  const usage = ROUTINE_REPAIRS.find((row) => row.kind === kind)?.usage;
++  return ARGUMENT_CODES.has(result?.code) && usage !== undefined ? { ...result, usage } : result;
+ }
+ 
+ // C70-B: the per-file `moved` list of stale-record-aside (one line per record, twice with movedRecords) is printed as the aside directory and a count when every entry lies
