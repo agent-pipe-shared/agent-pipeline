@@ -1,0 +1,280 @@
+diff --git a/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs b/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs
+index 2481a89bc..a3a41e5e9 100644
+--- a/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs
+@@ -328,6 +328,16 @@ try {
+     assert.match(stderr, /use the Edit or Write tool instead/u, "must name the route that actually exists");
+   });
+ 
++  check("GST15b (C72 W1-E2, B7 message part; AC-264 closest existing criterion) the refusal for architecture/boundary-policy.json names the sanctioned override route next to the Edit/Write hint, and another gate-strength file keeps its text", () => {
++    const root = governed();
++    const { stderr } = shell(root, "touch architecture/boundary-policy.json");
++    assert.match(stderr, /GUARD-GATE-STRENGTH-SHELL/u);
++    assert.match(stderr, /use the Edit or Write tool instead/u, "the Edit/Write hint stays");
++    assert.match(stderr, /guard-human-override\.mjs plan --repo [^\n]*--request-sha256/u, "the sanctioned override route is named for the boundary policy");
++    assert.match(stderr, /deliberately no in-session override for this shell-lane refusal/u, "the shell lane itself still offers none");
++    assert.doesNotMatch(shell(root, "touch pipeline.user.yaml").stderr, /guard-human-override\.mjs plan/u, "only the boundary-policy refusal carries the route line");
++  });
++
+   check("GST16 an unrelated command in the same repository is untouched", () => {
+     const root = governed();
+     assert.doesNotMatch(shell(root, "touch README.md").stderr, /GUARD-GATE-STRENGTH-SHELL/u);
+diff --git a/plugins/pipeline-core/lib/guard/gate-strength-lane.mjs b/plugins/pipeline-core/lib/guard/gate-strength-lane.mjs
+index c3cd4cea7..f988a8895 100644
+--- a/plugins/pipeline-core/lib/guard/gate-strength-lane.mjs
++++ b/plugins/pipeline-core/lib/guard/gate-strength-lane.mjs
+@@ -203,6 +203,10 @@ export function gateStrengthShellRefusal(command, root, dependencies = {}) {
+       + "guard-gate-strength.mjs enforces the identical rule there and offers the audited "
+       + "human-guard-override ceremony (chat- or signature-mode, matching whatever "
+       + "gates.push_approval is actually committed) -- never a hand-edit outside a session. "
++      + (hit.toLowerCase().endsWith("boundary-policy.json")
++        ? "For the boundary policy the sanctioned route is that ceremony: attempt the change with the Edit or Write tool (the denial records the request), then run "
++          + "`node <plugin-root>/scripts/guard-human-override.mjs plan --repo <project root> --request-sha256 <the digest that denial printed>` and hand the PO the one signing command it leads to.\n"
++        : "")
+       + "There is deliberately no in-session override for this shell-lane refusal itself -- "
+       + "not even the audited one.\n",
+   );
+diff --git a/plugins/pipeline-core/lib/human-guard-override-c34-3-core.mjs b/plugins/pipeline-core/lib/human-guard-override-c34-3-core.mjs
+index 85d8d48f6..f4102a2e8 100644
+--- a/plugins/pipeline-core/lib/human-guard-override-c34-3-core.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override-c34-3-core.mjs
+@@ -878,15 +878,20 @@ export function planPath(paths, requestSha256, authorSourceRoot) {
+ }
+ 
+ /** The identical check `request` expiry gets at plan first-creation (design doc §1.4 step 1, :1520) and at refreeze (step 6). */
+-export function assertRequestNotExpired(request, repo, nowMs) {
++export function assertRequestNotExpired(request, repo, nowMs, refreeze = null) {
+   if (request.root !== repo.root) {
+     fail("HGO-REQUEST-ROOT-MISMATCH", "override request belongs to a different repository");
+   }
+   if (new Date(request.expiresAt).getTime() <= nowMs) {
+-    fail("HGO-EXPIRED", "override request expired");
++    fail("HGO-EXPIRED", `override request expired${refreeze === null ? "" : refreezeInstruction(refreeze)}`);
+   }
+ }
+ 
++/** C72 W1-E2 (B8): the exact refreeze command an expired window is recovered with; the expired signed window itself is never reused, a fresh signature is still required. */
++export function refreezeInstruction({ scriptPath, root, requestSha256 }) {
++  return `; refreeze it with this exact command (a new 30-minute window; a fresh signature is still required): ${process.execPath} ${scriptPath} refreeze-plan --repo ${root} --request-sha256 ${requestSha256}`;
++}
++
+ export function procStart(pid) {
+   const text = readFileSync(`/proc/${pid}/stat`, "utf8");
+   const close = text.lastIndexOf(")");
+diff --git a/plugins/pipeline-core/lib/human-guard-override-c34-6-core.mjs b/plugins/pipeline-core/lib/human-guard-override-c34-6-core.mjs
+index e204f1615..82add3b9e 100644
+--- a/plugins/pipeline-core/lib/human-guard-override-c34-6-core.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override-c34-6-core.mjs
+@@ -15,7 +15,7 @@ import * as sessionAuthorityRegistry from "./session-authority-registry.mjs";
+ import { fail } from "./human-guard-override-patch-core.mjs";
+ import { CAPABILITY_SCHEMA, DEFAULT_TTL_MS, HGO_DISCLOSURE_INDEX_SCHEMA, HGO_SIGNATURE_INTENT_DECISION, HGO_SIGNATURE_INTENT_FEATURE_ID, HGO_SIGNATURE_INTENT_PLAN_SHA256, HGO_SIGNATURE_INTENT_SPEC_SHA256, HGO_SIGNATURE_REASON, HGO_SIG_INTENT_KIND_INTERNAL, MAX_REASON_BYTES, NATIVE_CAPABILITY_SCHEMA, NATIVE_PLAN_SCHEMA, PLAN_SCHEMA, SHA256, boundPluginProvider, canonical, controlPathTopology, exactKeys, isNativeRequestSchema, key, localPluginInstallSourceObservation, safePrivateFile, secureDirectory, sha, storage, topology, writeAtomic, writeExclusive } from "./human-guard-override-c34-1-core.mjs";
+ import { assertNativeTargets, authorEligiblePaths, authorSourceRoot, pluginIdentity, policyIdentity, readHgoBoundedRegularBytes, repositoryObservation, signatureIntentCandidate, signatureIntentPolicyRevision } from "./human-guard-override-c34-2-core.mjs";
+-import { assertRequestNotExpired, planPath, requestPath } from "./human-guard-override-c34-3-core.mjs";
++import { assertRequestNotExpired, planPath, refreezeInstruction, requestPath } from "./human-guard-override-c34-3-core.mjs";
+ import { appendAudit, assertNoRequestDrift, assertPlanNotExpired, auditState, hgoAuthorityPortByCommon, readPersistedPlan } from "./human-guard-override-c34-4-core.mjs";
+ import { capabilityMac, disclosureIndexPath, hasAuthorizedAuditEntry, hgoAuthorityFailure, hgoAuthorityInventory, hgoAuthorityPaths, hgoAuthorityPhysical, hgoAuthorityRepository, hgoLegacyControlOperation, hgoPlanningPublication, hgoPortCallbacks, preflightPatchBeforeSignature, validatedCapability, validatedRequest } from "./human-guard-override-c34-5-core.mjs";
+ 
+@@ -122,7 +122,7 @@ export function planHumanGuardOverride({
+   }
+   const isLocalPluginInstall = request.mode === "global-plugin-install";
+   if (topologyError !== null && !isLocalPluginInstall) throw topologyError;
+-  assertRequestNotExpired(request, repo, nowMs);
++  assertRequestNotExpired(request, repo, nowMs, { scriptPath, root: repo.root, requestSha256 });
+   const plugin = pluginIdentity(pluginRoot, boundPluginProvider(request.plugin));
+   const repository = isLocalPluginInstall
+     ? localPluginInstallSourceObservation(repo, { spawn: codexSpawn })
+@@ -431,6 +431,9 @@ export function prepareHumanGuardOverrideForSignature({
+     reasonSha256: prepared.reasonSha256,
+     intentSha256: intent.sha256,
+     expiresAt: planned.expiresAt,
++    // C72 W1-E2 (B8): one plain line before the signing command; the signed disclosure and every digest are untouched.
++    windowNotice: `Sign within the window: it is ${Math.max(0, Math.ceil((Date.parse(planned.expiresAt) - nowMs) / 60_000))} minutes from now and ends at ${planned.expiresAt}. `
++      + `If it runs out first the agent refreezes the request (${process.execPath} ${scriptPath} refreeze-plan --repo ${planned.root} --request-sha256 ${requestSha256}), which opens a new window; a fresh signature is still required.`,
+     signIntentCommand: {
+       executable: process.execPath,
+       argv: [
+@@ -561,7 +564,9 @@ export function indexHumanGuardOverrideSelection({rootDir,pluginRoot,requestSha2
+   const repo = topology(rootDir,spawn), paths = storage(repo.common);
+   const persisted = readPersistedPlan(paths,requestSha256,authorSourceRoot);
+   if (persisted === null || persisted.planSha256 !== planSha256) fail("HGO-PLAN", "disclosure requires the exact persisted plan");
+-  const request = validatedRequest(paths,requestSha256); assertRequestNotExpired(request,repo,nowMs); assertPlanNotExpired(persisted,nowMs);
++  const request = validatedRequest(paths,requestSha256); const refreeze = {scriptPath,root:repo.root,requestSha256};
++  assertRequestNotExpired(request,repo,nowMs,refreeze);
++  try { assertPlanNotExpired(persisted,nowMs); } catch (error) { if (error?.code === "HGO-EXPIRED") fail("HGO-EXPIRED", `${error.message}${refreezeInstruction(refreeze)}`); throw error; }
+   const planned = buildPlanResult(persisted,scriptPath);
+   const prepared = prepareHumanGuardOverrideAuthorization({rootDir,pluginRoot,requestSha256,planSha256,reason:HGO_SIGNATURE_REASON,nowMs,spawn,scriptPath,authorSourceRoot});
+   const intent = buildHumanGuardOverrideSignatureIntent({prepared,planned});
+diff --git a/plugins/pipeline-core/lib/human-guard-override.test.mjs b/plugins/pipeline-core/lib/human-guard-override.test.mjs
+index b74eea389..282a110c8 100644
+--- a/plugins/pipeline-core/lib/human-guard-override.test.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override.test.mjs
+@@ -1037,6 +1037,53 @@ test("ADR-0059 Decision 1: re-authorizing with an identical proof is an idempote
+   }
+ });
+ 
++// C72 W1-E2 (B8 message part; AC-264 is the closest existing accepted criterion, Spec unchanged): the window is said BEFORE the PO signs, and an
++// expired request refuses with the exact refreeze command. No TTL change, no signed byte changes.
++test("C72-W1E2 B8: prepare-for-signature says the 30-minute window and its end before the signing command, and the signed text is unchanged", () => {
++  const root = fixtureSignature();
++  try {
++    const armed = prepareSignedArming(root, { toolName: "Write", toolInput: { file_path: "window.md", content: "window\n" }, denials: denial, nowMs: Date.now() });
++    const signing = prepareHumanGuardOverrideForSignature({
++      rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: armed.recorded.requestSha256, scriptPath: armed.scriptPath,
++      humanApprovalScriptPath: join(PLUGIN_ROOT, "scripts", "po-human-approval.mjs"),
++    });
++    assert.equal(typeof signing.windowNotice, "string", "a plain line about the window is printed");
++    assert.match(signing.windowNotice, /30 minutes from now/u);
++    assert.ok(signing.windowNotice.includes(signing.expiresAt), "the line names when the window ends");
++    assert.match(signing.windowNotice, /refreeze-plan --repo \S+ --request-sha256 [a-f0-9]{64}/u, "and the route when it ran out");
++    const keys = Object.keys(signing);
++    assert.ok(keys.indexOf("windowNotice") < keys.indexOf("signIntentCommand"), "the line precedes the signing command");
++    // The signed disclosure is the byte-identical four lines it was.
++    const resolved = describeHumanGuardOverrideSelection({ rootDir: root, pluginRoot: PLUGIN_ROOT, intentSha256: signing.intentSha256, scriptPath: armed.scriptPath });
++    assert.equal(resolved.lines.length, 4);
++    assert.ok(resolved.lines[3].startsWith("window expires at (signed, absolute): "));
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
++test("C72-W1E2 B8: HGO-EXPIRED on an expired request prints the exact refreeze command, and that command is the existing route", () => {
++  const root = fixtureSignature();
++  try {
++    const base = Date.now();
++    const armed = prepareSignedArming(root, { toolName: "Write", toolInput: { file_path: "expired-hint.md", content: "expired\n" }, denials: denial, nowMs: base, ttlMs: 2000 });
++    assert.throws(
++      () => prepareHumanGuardOverrideForSignature({
++        rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: armed.recorded.requestSha256, scriptPath: armed.scriptPath,
++        humanApprovalScriptPath: join(PLUGIN_ROOT, "scripts", "po-human-approval.mjs"), nowMs: base + 60_000,
++      }),
++      (error) => error instanceof HumanGuardOverrideError && error.code === "HGO-EXPIRED"
++        && error.message.includes(`${armed.scriptPath} refreeze-plan --repo ${root} --request-sha256 ${armed.recorded.requestSha256}`)
++        && /fresh signature/u.test(error.message),
++    );
++    // The printed route works: refreeze grants a new window, and a fresh signature stays mandatory.
++    const refrozen = refreezeHumanGuardOverridePlan({ rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: armed.recorded.requestSha256, nowMs: base + 60_000 });
++    assert.equal(refrozen.status, "refrozen");
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
+ // Regression for backlog/items/2026-08-28-an-expired-override-is-armed-instead-of-refused.md:
+ // the plan's own `expiresAt` freezes at plan first-creation, but the arm call can land much
+ // later (an external signature ceremony takes real wall-clock time) -- previously
+diff --git a/plugins/pipeline-core/scripts/critical-action-signature-round-trip.test.mjs b/plugins/pipeline-core/scripts/critical-action-signature-round-trip.test.mjs
+index 398240ff9..64fa88ebe 100644
+--- a/plugins/pipeline-core/scripts/critical-action-signature-round-trip.test.mjs
++++ b/plugins/pipeline-core/scripts/critical-action-signature-round-trip.test.mjs
+@@ -723,6 +723,49 @@ test("C68-D1 X4: a re-call with a proof already consumed by the identical reques
+   assert.notEqual(burned.code, 0, describeRun(burned)); assert.match(burned.stderr, /CRITICAL-PROOF-REPLAY/u);
+ });
+ 
++// ---- C72 W1-E2 (C18; AC-264 is the closest existing accepted criterion, Spec unchanged) ----
++const ADDENDUM_BANNER = /PO APPROVAL OF A SPEC ADDENDUM/gu;
++test("C72-W1E2 C18: the record command run before the proof exists refuses with SPEC-ADDENDUM-PROOF-MISSING and its repair, never the signing banner, and the summary prints once after the checks", () => {
++  const fixture = specAddendumRepository();
++  const keys = keyDirectory();
++  const home = fixtureDir("home");
++  const first = runPipelineStateVerb(["approve-spec-addendum", "--by", "PO", "--addendum", SPEC_ADDENDUM_PATH], { dir: fixture.root, home, keys, dependencies: fixture.readers });
++  assert.equal(first.code, 2, describeRun(first));
++  assert.equal(first.stderr.match(ADDENDUM_BANNER)?.length, 1, "the first call (signature required) shows the summary once");
++  const printed = JSON.parse(first.lines.at(-1));
++  const follow = printed.recordCommand.argv.slice(1);
++  const early = runPipelineStateVerb(follow, { dir: fixture.root, home, keys, dependencies: fixture.readers });
++  assert.equal(early.code, 2, describeRun(early));
++  assert.match(early.stderr, /SPEC-ADDENDUM-PROOF-MISSING/u);
++  assert.match(early.stderr, /not (?:on disk|written) yet/u, "names what is missing");
++  assert.match(early.stderr, /run this exact command again, unchanged/u, "names the repair");
++  assert.doesNotMatch(early.stderr, /CRITICAL-PROOF-FLAGS-PROOF-REQUIRED/u, "not the pre-signature code");
++  assert.equal(early.stderr.match(ADDENDUM_BANNER)?.length ?? 0, 0, "no summary banner for a refusal that is only about the missing proof");
++  assert.doesNotMatch(early.stdout, /signature-required/u, "no second signing request");
++  assert.equal(readPrivateApprovals(join(fixture.root, ".git"), "spec-addendum").length, 0, "nothing recorded");
++  // After the PO signed, the identical command passes and the summary prints exactly once (after the checks).
++  assert.equal(runPrintedArgv({ argv: printed.signatureCommand.argv.slice(1), keys, home, dependencies: { observeCandidate: () => fixture.head, ...fixture.readers } }).code, "PO-HUMAN-CRITICAL-AUTHORIZATION-READY");
++  const later = runPipelineStateVerb(follow, { dir: fixture.root, home, keys, dependencies: fixture.readers });
++  assert.equal(later.code, 0, describeRun(later));
++  assert.equal(later.stderr.match(ADDENDUM_BANNER)?.length, 1, "the summary prints once on the success path");
++});
++test("C72-W1E2 C18: an incomplete set of proof flags refuses with SPEC-ADDENDUM-PROOF-INCOMPLETE, names the flags still missing and prints no signing request", () => {
++  const fixture = specAddendumRepository();
++  const keys = keyDirectory();
++  const home = fixtureDir("home");
++  const first = runPipelineStateVerb(["approve-spec-addendum", "--by", "PO", "--addendum", SPEC_ADDENDUM_PATH], { dir: fixture.root, home, keys, dependencies: fixture.readers });
++  const printed = JSON.parse(first.lines.at(-1));
++  const argv = printed.recordCommand.argv;
++  const partial = ["approve-spec-addendum", "--by", "PO", "--addendum", SPEC_ADDENDUM_PATH, "--proof-request", argv[argv.indexOf("--proof-request") + 1]];
++  const refused = runPipelineStateVerb(partial, { dir: fixture.root, home, keys, dependencies: fixture.readers });
++  assert.equal(refused.code, 2, describeRun(refused));
++  assert.match(refused.stderr, /SPEC-ADDENDUM-PROOF-INCOMPLETE/u);
++  assert.match(refused.stderr, /--proof-authority/u); assert.match(refused.stderr, /--proof\b(?!-)/u);
++  assert.match(refused.stderr, /all three together/u, "names the repair");
++  assert.doesNotMatch(refused.stderr, /CRITICAL-PROOF-FLAGS-PROOF-REQUIRED/u);
++  assert.doesNotMatch(refused.stdout, /signature-required/u);
++});
++
+ /** An approved, implementing consumer (the production plan writers) whose two calibration tiers carry the same configured command, committed. */
+ // The fixture's plan is approved in the committed chat mode (a signed plan approval has no affordable fixture, and switching the mode
+ // afterwards makes the PO-gate authority stale, CVCT-AUTHORITY-STALE, by design). The signature leg therefore selects the strict proof
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs
+index cd5210b03..33a957abc 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs
+@@ -867,6 +867,9 @@ function criticalProofRefusalBase(code, renewal, mirror) {
+       + `or all three of this repository's scratch mirror, exactly: --proof-request ${mirror.request} --proof-authority ${mirror.authority} --proof ${mirror.proof}.`;
+   }
+   if (code === "CRITICAL-PROOF-EXTERNAL-PATH") return " The three proof paths must be absolute, must exist and must lie outside this repository: pass the requestPath, authorityPath (<key-directory>/trust-policy.json, never authority.json) and proofPath the signing step printed, never a copy under scratch/ or anywhere else in the project.";
++  // C72 W1-E2 (C18): the Spec addendum record command run before the PO's signature is on disk, or with only some of the proof flags.
++  if (code === "SPEC-ADDENDUM-PROOF-MISSING") return " The PO's signature is not on disk yet: the three proof files are written when the signing command finishes. Wait for the signing step to report the proof written (or for the agent's own wait to return), then run this exact command again, unchanged; nothing was recorded.";
++  if (code === "SPEC-ADDENDUM-PROOF-INCOMPLETE") return " The proof flags are one set: pass --proof-request, --proof-authority and --proof all three together (the paths the signing step printed), or none of them to get a fresh signing command; nothing was recorded.";
+   if (code === "CRITICAL-ACTION-REQUEST-MISMATCH") return ` The signed request is not the one this action expects: sign the printed signatureCommand unchanged, because any edited value, --expires-at included, makes a different request.${renewal}`;
+   // Candidate 29 (AGY run 3, R12): a push signed in the evening and approved the next morning failed here without naming the way on.
+   if (code === "CRITICAL-ACTION-PROOF-EXPIRED") {
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs
+index 3fce9b386..5b4fd6750 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs
+@@ -128,8 +128,9 @@ export function runApproveSpecAddendum({ dir, rest, base, now, deps }) {
+   const configured = criticalProofWaiverFor(dir, kind);
+   if (configured.code !== null && configured.code !== undefined) return refuse(configured.code);
+   const waived = configured.waived === true;
+-  const proofOmitted = !["--proof-request", "--proof-authority", "--proof"].some((flag) => rest.includes(flag));
+-  const parsed = parseExactFlags(rest, new Set(flagNamesWithOptionalBy(waived || proofOmitted ? ["by", "addendum"] : ["by", "addendum", "proof-request", "proof-authority", "proof"], rest)));
++  // C72 W1-E2 (C18): a partial proof set is parsed with the flags actually given, so it reaches its own SPEC-ADDENDUM-PROOF-INCOMPLETE refusal instead of the generic usage line.
++  const proofGiven = ["proof-request", "proof-authority", "proof"].filter((name) => rest.includes(`--${name}`));
++  const parsed = parseExactFlags(rest, new Set(flagNamesWithOptionalBy(waived ? ["by", "addendum"] : ["by", "addendum", ...proofGiven], rest)));
+   const flags = parsed.value ?? {};
+   const by = approverLabel(flags.by, deps); // C68 D1 (X2)
+   if (!parsed.ok || by === null || isBlank(flags.addendum)) {
+@@ -147,12 +148,18 @@ export function runApproveSpecAddendum({ dir, rest, base, now, deps }) {
+   if (!built.ok) return refuse(built.code, built.detail);
+   const { subject, candidate } = built;
+   const subjectSha256 = criticalActionSubjectSha256({ kind, candidate, subject });
+-  console.error(["PO APPROVAL OF A SPEC ADDENDUM -- the approved Spec stays byte-identical; this addendum corrects it inside its existing criteria:",
++  // C72 W1-E2 (C18): the summary prints once per call, after the checks -- never again as the opening of a refusal that is only about the proof.
++  const summary = () => console.error(["PO APPROVAL OF A SPEC ADDENDUM -- the approved Spec stays byte-identical; this addendum corrects it inside its existing criteria:",
+     `  addendum: ${subject.addendumPath} (sha256 ${subject.addendumSha256})`, `  base Spec: ${subject.specPath} (sha256 ${subject.specSha256})`,
+     `  Critic packet: ${subject.packetId}`, `  findings: ${subject.findingIds.join(", ")}`, `  commit: ${candidate.commit}`,
+     "  the next Critic round reviews this correction as a delta round; the design approval is not reopened."].join("\n"));
+   const approvedAt = now();
+-  if (!waived && (isBlank(flags["proof-request"]) || isBlank(flags["proof-authority"]) || isBlank(flags.proof))) {
++  const proofFlagsGiven = ["proof-request", "proof-authority", "proof"].filter((name) => !isBlank(flags[name]));
++  if (!waived && proofFlagsGiven.length > 0 && proofFlagsGiven.length < 3) {
++    return refuse("SPEC-ADDENDUM-PROOF-INCOMPLETE", `Given: ${proofFlagsGiven.map((name) => `--${name}`).join(", ")}; still missing: ${["proof-request", "proof-authority", "proof"].filter((name) => !proofFlagsGiven.includes(name)).map((name) => `--${name}`).join(", ")}.`);
++  }
++  if (!waived && proofFlagsGiven.length === 0) {
++    summary();
+     // Signature mode without a proof: the signing command for exactly this subject is rendered (never run); the PO's terminal signs it.
+     try {
+       const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3_600_000).toISOString();
+@@ -169,7 +176,10 @@ export function runApproveSpecAddendum({ dir, rest, base, now, deps }) {
+     return refuse("CRITICAL-PROOF-FLAGS-PROOF-REQUIRED");
+   }
+   const verified = verifyCriticalHumanProof({ dir, state: base, kind, candidate, subject, flags, now: approvedAt, required: true });
++  // C72 W1-E2 (C18): the mirror files the signing step writes are absent or unreadable -> its own code, not the pre-signature banner.
++  if (!verified.ok && verified.code === "CRITICAL-PROOF-SCRATCH-FILE") return refuse("SPEC-ADDENDUM-PROOF-MISSING", "The request, authority and proof files the signing step writes were not found or could not be read.");
+   if (!verified.ok) return refuse(verified.code, expiredMirrorNote({ dir, kind, code: verified.code }), verified.cause);
++  summary();
+   const priorConsumption = base.criticalProofConsumption;
+   if (priorConsumption !== undefined && (!Array.isArray(priorConsumption) || priorConsumption.some((entry) => !entry || typeof entry !== "object" || typeof entry.proofSha256 !== "string"))) return refuse("CRITICAL-PROOF-CONSUMPTION-INVALID");
+   if (verified.proof !== null && ((Array.isArray(priorConsumption) ? priorConsumption : []).some((entry) => entry.proofSha256 === verified.proof.proofSha256)
