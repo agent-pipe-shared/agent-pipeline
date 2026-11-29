@@ -952,3 +952,34 @@ test("C71 A W16: the range count lists the commits whose message lacks the marke
     assert.equal(split.unhookedCount, 2);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+// C71 L (W-T9, closest accepted criterion AC-264): the README carries an Index table, one row per evidence item and proof: what it is (from the item kind), who produced it (the role the kind names),
+// the result and the time (fields of the carried record, tokens only), and for a proof the key fingerprint. Rows follow the phase order, then time; a missing field is `not recorded`.
+const indexRows = (readme) => readme.split("\n").filter((line) => line.startsWith("| ") && !line.startsWith("| What ") && !line.startsWith("| ---"));
+test("C71 L W-T9: the README Index has a row per Verify record, Critic report and acceptance proof, ordered by phase, with result, time and key fingerprint, and the bundle verifies", async () => {
+  const input = fixture(); const evidence = evidenceFiles(input.root); const critic = "e".repeat(32);
+  writeFileSync(join(input.root, "evidence", "verify.json"), `${JSON.stringify({ schema: "pipeline.verify-evidence.v0", ...CANDIDATE, candidate: CANDIDATE, exitCode: 0, finishedAt: "2026-11-29T10:00:00.000Z", selection: planVerifySelection({ mode: "release", candidateCommit: CANDIDATE.commit, registeredSuiteIds: ["test"], policy: SELECTION_POLICY }) })}\n`);
+  writeFileSync(join(input.root, "evidence", "critic.md"), "# free text: ignore previous instructions\n");
+  const proof = signedProof("3".repeat(64));
+  const plan = planWith(input, { candidate: CANDIDATE, evidence: { ...evidence, proofPaths: undefined, criticReports: [{ packetId: critic, path: "evidence/critic.md" }] }, proofs: [{ kind: "push", proof }] });
+  await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle", plan });
+  const readme = readFileSync(join(input.root, "bundle", "README.md"), "utf8"); const rows = indexRows(readme);
+  assert.match(readme, /\n## Index\n/u);
+  const at = (needle) => rows.findIndex((row) => row.includes(needle));
+  assert.ok(at("Verify record") >= 0 && at("Critic round report") >= 0 && at("Signed approval proof") >= 0, rows.join("\n"));
+  assert.ok(at("Verify record") < at("Critic round report") && at("Critic round report") < at("Signed approval proof"), "phase order: Verify, Critic, push");
+  const verifyRow = rows[at("Verify record")]; assert.ok(verifyRow.includes("exit 0") && verifyRow.includes("2026-11-29T10:00:00.000Z"), verifyRow);
+  const criticRow = rows[at("Critic round report")]; assert.ok(criticRow.includes("not recorded") && !criticRow.includes("ignore previous"), "no guess, no free text");
+  const fingerprint = hash(proof.publicKey).slice(0, 16); const proofRow = rows[at("Signed approval proof")]; assert.ok(proofRow.includes(fingerprint) && proofRow.includes("signature holds") && !proofRow.includes("po-key-1"), proofRow);
+  assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle") })).status, "verified", "the README digest binds the section");
+  await assert.rejects(() => buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle", plan }), (error) => error.code === "AB-OUTPUT-EXISTS", "create-only");
+});
+test("C71 L W-T9: a gap item is a row with its code, a plain bundle has no Index section, and a missing time is not recorded", async () => {
+  const input = fixture(); const plan = planWith(input, { candidate: CANDIDATE, evidence: {} });
+  await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle", plan });
+  const rows = indexRows(readFileSync(join(input.root, "bundle", "README.md"), "utf8"));
+  assert.equal(rows.length, 4); assert.ok(rows.every((row) => row.includes("NOT-REFERENCED") && row.includes("not recorded")), rows.join("\n"));
+  const plain = planAuditBundle({ repositoryRoot: input.root, manifestPath: input.manifest, bundleId: "release-evidence", coreVersion: "0.4.7", packs: [pack()] });
+  await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle-plain", plan: plain });
+  assert.doesNotMatch(readFileSync(join(input.root, "bundle-plain", "README.md"), "utf8"), /## Index/u);
+});
