@@ -2066,6 +2066,42 @@ test("C28-ONBOARDING-QUESTIONS: the repository-mode notice offers the switch as 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+// C71-N (W-T12; AC-264 closest accepted criterion): the push reader names the declared mode and the observed remote when they disagree, both ways.
+test("C71-N-5: remote-tracked declared with no remote is named with both values; local-only with a remote carries the same two fields; nothing is written or refused", () => {
+  const root = mkdtempSync(join(tmpdir(), "c71n-mode-"));
+  try {
+    assert.equal(spawnSync("git", ["-C", root, "init", "-q", "-b", "main"], { encoding: "utf8" }).status, 0);
+    mkdirSync(join(root, "project"), { recursive: true });
+    const calibrationPath = join(root, "project", "pipeline.json");
+    const prepare = () => pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], readyDeps({ dir: root }), { foldPendingApprovalWrite: false });
+    writeFileSync(calibrationPath, JSON.stringify({ project: "p", repositoryMode: "remote-tracked" }));
+    const bytesBefore = readFileSync(calibrationPath);
+    const noRemote = prepare();
+    assert.equal(noRemote.report.ready, true, "a notice is never a refusal");
+    const [notice] = noRemote.report.notices;
+    assert.equal(notice.id, "repository-mode");
+    assert.equal(notice.code, "PUSH-REPOSITORY-MODE-REMOTE-TRACKED-WITHOUT-REMOTE");
+    assert.equal(notice.declaredRepositoryMode, "remote-tracked");
+    assert.equal(notice.observedRemote, "none");
+    assert.match(notice.message, /"remote-tracked"/u);
+    assert.match(notice.message, /none/u);
+    assert.match(notice.message, /repository-mode-promote\.mjs/u);
+    assert.match(notice.message, /unavailable/u, "the promote command has no direction to local-only");
+    assert.deepEqual(readFileSync(calibrationPath), bytesBefore, "the calibration is untouched");
+    assert.equal(spawnSync("git", ["-C", root, "remote"], { encoding: "utf8" }).stdout.trim(), "", "no remote was added");
+
+    writeFileSync(calibrationPath, JSON.stringify({ project: "p", repositoryMode: "local-only" }));
+    assert.equal(Object.hasOwn(prepare().report, "notices"), false, "local-only with no remote agrees");
+    assert.equal(spawnSync("git", ["-C", root, "remote", "add", "origin", "https://example.invalid/project.git"], { encoding: "utf8" }).status, 0);
+    const [withRemote] = prepare().report.notices;
+    assert.equal(withRemote.code, "PUSH-REPOSITORY-MODE-MISMATCH", "the existing refusal-free notice keeps its code");
+    assert.equal(withRemote.declaredRepositoryMode, "local-only");
+    assert.equal(withRemote.observedRemote, "origin");
+    writeFileSync(calibrationPath, JSON.stringify({ project: "p", repositoryMode: "remote-tracked" }));
+    assert.equal(Object.hasOwn(prepare().report, "notices"), false, "remote-tracked with a remote agrees");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 // AC-108 (closest accepted criterion), CGR-18 / CGF-19: the unchanged shipped template passed the push threat-model gate; it is now named
 // template-unchanged everywhere the gate result is shown, and blocks only in the critical profile (as a scanner that did not execute does).
 test("CGF-19: an unchanged threat-model template is named template-unchanged in the check and the notices; it blocks only in the critical profile", () => {

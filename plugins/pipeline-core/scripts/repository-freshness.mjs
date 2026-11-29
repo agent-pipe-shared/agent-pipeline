@@ -95,6 +95,54 @@ export function declaredRepositoryMode(repo) {
   return { mode: null, reason: "invalid-repository-mode" };
 }
 
+/**
+ * C71-N (W-T12): the remote git actually has for the checked-out branch: its push remote, else the configured default push remote, else its
+ * upstream remote, else `origin` or the first configured remote; `none` when no remote is configured; null when git cannot answer.
+ * Read-only: nothing is fetched, written or contacted.
+ */
+export function observedPushRemote(repo, run = git) {
+  const listed = run(repo, ["remote"]);
+  if (listed.status !== 0 || typeof listed.stdout !== "string") return null;
+  const remotes = listed.stdout.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+  if (remotes.length === 0) return "none";
+  const branch = run(repo, ["symbolic-ref", "-q", "--short", "HEAD"]).stdout?.trim();
+  const keys = [...(branch ? [`branch.${branch}.pushRemote`] : []), "remote.pushDefault", ...(branch ? [`branch.${branch}.remote`] : [])];
+  for (const key of keys) {
+    const value = run(repo, ["config", "--get", key]).stdout?.trim();
+    if (value && remotes.includes(value)) return value;
+  }
+  return remotes.includes("origin") ? "origin" : remotes[0];
+}
+
+/**
+ * C71-N (W-T12): names the disagreement between the declared repository mode and the observed remote, null when they agree (or the mode is
+ * host-managed or unreadable). Advice only: it never writes the calibration and never adds or removes a remote. repository-mode-promote.mjs offers
+ * local-only -> remote-tracked only, so the opposite direction names that command as unavailable and the signed guard-override route.
+ */
+export function repositoryModeDisagreement(declaredMode, observedRemote) {
+  if (typeof observedRemote !== "string") return null;
+  if (declaredMode === "remote-tracked" && observedRemote === "none") {
+    return {
+      declaredRepositoryMode: declaredMode,
+      observedRemote,
+      code: "REPOSITORY-MODE-REMOTE-TRACKED-WITHOUT-REMOTE",
+      message: `the calibration declares repositoryMode "remote-tracked", but this repository has no remote (observed remote: none). `
+        + "node <plugin-root>/scripts/repository-mode-promote.mjs offers only local-only -> remote-tracked, so the correction to \"local-only\" is unavailable there; "
+        + "it stays on the signed guard-override route (node <plugin-root>/scripts/guard-human-override.mjs plan), or add the remote you meant. Nothing was written and no remote was changed.",
+    };
+  }
+  if (declaredMode === "local-only" && observedRemote !== "none") {
+    return {
+      declaredRepositoryMode: declaredMode,
+      observedRemote,
+      code: "REPOSITORY-MODE-LOCAL-ONLY-WITH-REMOTE",
+      message: `the calibration declares repositoryMode "local-only", but this repository has the configured remote "${observedRemote}". `
+        + "Correct the calibration with the one narrow command node <plugin-root>/scripts/repository-mode-promote.mjs --root <project-root> --to remote-tracked. Nothing was written and no remote was changed.",
+    };
+  }
+  return null;
+}
+
 function fullOid(value) {
   return /^[0-9a-f]{40,64}$/i.test(value ?? "");
 }
@@ -122,7 +170,7 @@ function freshUnmergedRemoteBranches(temp, env, upstreamBranch) {
   return { names: names.slice(0, 20), truncated: Math.max(0, names.length - 20) };
 }
 
-export function inspectRepositoryFreshness(
+function inspectCore(
   repoPath,
   {
     fetchTimeoutMs = FETCH_TIMEOUT_MS,
@@ -312,6 +360,18 @@ export function inspectRepositoryFreshness(
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
+}
+
+export function inspectRepositoryFreshness(repoPath, options) {
+  const inspected = inspectCore(repoPath, options);
+  if (!inspected.result) return inspected;
+  const mode = inspected.result.repositoryMode;
+  if (inspected.result.status === "unknown" && inspected.result.reason === "invalid-repository-mode") return inspected;
+  if (mode !== "remote-tracked" && mode !== "local-only") return inspected;
+  const disagreement = repositoryModeDisagreement(mode, observedPushRemote(resolve(repoPath)));
+  if (!disagreement) return inspected;
+  const { declaredRepositoryMode, observedRemote, code, message } = disagreement;
+  return { ...inspected, result: { ...inspected.result, declaredRepositoryMode, observedRemote, repositoryModeCode: code, repositoryModeMessage: message } };
 }
 
 function parseArgs(argv) {

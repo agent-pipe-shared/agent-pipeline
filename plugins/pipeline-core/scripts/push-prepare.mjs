@@ -15,7 +15,7 @@ import { readMachinePlane, resolveLocalOperatorKeyAnchor } from "../lib/machine-
 import { gateConfig, loadManifestSafe } from "../lib/manifest.mjs";
 import { CHECKPOINT_LANE, PUSH_DESTINATION_POLICY_SCHEMA, classifyPushDestination } from "../lib/push-destination-policy.mjs";
 import { PUSH_THREAT_MODEL_TEMPLATE_NOTICE, PUSH_THREAT_MODEL_TEMPLATE_STATE, pushThreatModelFileUnchanged, pushThreatModelVerdict } from "../lib/push-threat-model-gate.mjs";
-import { declaredRepositoryMode } from "./repository-freshness.mjs";
+import { declaredRepositoryMode, repositoryModeDisagreement } from "./repository-freshness.mjs";
 import { CALIBRATION_PATHS } from "../lib/project-authority.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { exportHandoverQueue, sliceQueueLocation } from "../lib/slice-queue-location.mjs";
@@ -110,8 +110,14 @@ export function checkPushThreatModel(dir, deps = {}) {
 export function repositoryModeNotice(dir, { remote, destination }, deps = {}) {
   let declared;
   try { declared = (deps.declaredRepositoryMode ?? declaredRepositoryMode)(dir); } catch { return null; }
+  const listed = gitOutput(dir, ["remote"], deps);
+  const remotes = (listed ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+  // C71-N (W-T12): a repository that declares remote-tracked but has no remote at all is named with both values (null when git cannot answer).
+  if (declared?.mode === "remote-tracked" && listed === "") {
+    const found = repositoryModeDisagreement("remote-tracked", "none");
+    return { id: "repository-mode", code: "PUSH-REPOSITORY-MODE-REMOTE-TRACKED-WITHOUT-REMOTE", declaredRepositoryMode: found.declaredRepositoryMode, observedRemote: found.observedRemote, message: `${found.message} This push targets "${remote}" (${destination}).` };
+  }
   if (declared?.mode !== "local-only") return null;
-  const remotes = (gitOutput(dir, ["remote"], deps) ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
   if (!remotes.includes(remote)) return null;
   const [neutralCalibration, legacyCalibration] = CALIBRATION_PATHS;
   const file = existsSync(join(dir, neutralCalibration)) ? neutralCalibration : legacyCalibration;
@@ -119,6 +125,8 @@ export function repositoryModeNotice(dir, { remote, destination }, deps = {}) {
   return {
     id: "repository-mode",
     code: "PUSH-REPOSITORY-MODE-MISMATCH",
+    declaredRepositoryMode: "local-only",
+    observedRemote: remote,
     message: `the calibration (${file}) declares repositoryMode "local-only" (written once at onboarding), but this push targets the configured remote "${remote}" (${destination}). `
       + `Correct the calibration: set "repositoryMode" to "remote-tracked" in ${file}${mirror} with the one narrow command node <plugin-root>/scripts/repository-mode-promote.mjs --root <project-root> --to remote-tracked `
       + "(it changes only that one value, needs a configured remote and prints the paths to commit; the pre-commit hook admits exactly that change without a signature). "

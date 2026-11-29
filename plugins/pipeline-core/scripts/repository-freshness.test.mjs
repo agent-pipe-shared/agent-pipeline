@@ -441,6 +441,58 @@ check("CLI emits one schema-valid JSON object", () => {
   expect(bad.status === 2 && !bad.stderr.includes(checkout), "invalid repo error must be sanitized");
 });
 
+// C71-N (W-T12; AC-264 closest accepted criterion): the reader names the declared mode and the observed remote when they disagree.
+check("C71-N-1: remote-tracked declared with no remote names both values and the unavailable direction; nothing is written", () => {
+  const { checkout } = fixture("c71n-no-remote");
+  setRepositoryMode(checkout, "remote-tracked");
+  git(checkout, "remote", "remove", "origin");
+  const before = snapshot(checkout);
+  const result = inspectRepositoryFreshness(checkout).result;
+  expect(result.declaredRepositoryMode === "remote-tracked", `declared=${result.declaredRepositoryMode}`);
+  expect(result.observedRemote === "none", `observed=${result.observedRemote}`);
+  expect(result.repositoryModeCode === "REPOSITORY-MODE-REMOTE-TRACKED-WITHOUT-REMOTE", `code=${result.repositoryModeCode}`);
+  expect(/"remote-tracked"/u.test(result.repositoryModeMessage) && /none/u.test(result.repositoryModeMessage), "message must name both values");
+  expect(/repository-mode-promote\.mjs/u.test(result.repositoryModeMessage) && /unavailable/u.test(result.repositoryModeMessage), "message must name the promote command as unavailable in this direction");
+  expect(JSON.stringify(snapshot(checkout)) === JSON.stringify(before), "checkout changed");
+  expect(readFileSync(join(checkout, ".claude", "pipeline.json"), "utf8") === `${JSON.stringify({ repositoryMode: "remote-tracked" })}\n`, "calibration rewritten");
+});
+
+check("C71-N-2: local-only declared with a configured remote names both values and the sanctioned promote command", () => {
+  const { checkout } = fixture("c71n-local-with-remote");
+  setRepositoryMode(checkout, "local-only");
+  const result = inspectRepositoryFreshness(checkout).result;
+  expect(result.status === "local-only", `status=${result.status}`);
+  expect(result.declaredRepositoryMode === "local-only" && result.observedRemote === "origin", `declared/observed=${result.declaredRepositoryMode}/${result.observedRemote}`);
+  expect(result.repositoryModeCode === "REPOSITORY-MODE-LOCAL-ONLY-WITH-REMOTE", `code=${result.repositoryModeCode}`);
+  expect(/"local-only"/u.test(result.repositoryModeMessage) && /"origin"/u.test(result.repositoryModeMessage), "message must name both values");
+  expect(/repository-mode-promote\.mjs --root <project-root> --to remote-tracked/u.test(result.repositoryModeMessage), "message must name the one sanctioned command");
+});
+
+check("C71-N-3: an agreeing declaration adds none of the new keys (output unchanged)", () => {
+  const tracked = fixture("c71n-agree-tracked").checkout;
+  setRepositoryMode(tracked, "remote-tracked");
+  const a = inspectRepositoryFreshness(tracked).result;
+  const localOnly = fixture("c71n-agree-local").checkout;
+  git(localOnly, "remote", "remove", "origin");
+  setRepositoryMode(localOnly, "local-only");
+  const b = inspectRepositoryFreshness(localOnly).result;
+  for (const result of [a, b]) {
+    for (const key of ["declaredRepositoryMode", "observedRemote", "repositoryModeCode", "repositoryModeMessage"]) {
+      expect(!Object.hasOwn(result, key), `${key} must be absent when the mode and the remote agree`);
+    }
+  }
+  expect(a.status === "equal" && b.status === "local-only", `status=${a.status}/${b.status}`);
+});
+
+check("C71-N-4: the push remote of the current branch is the observed remote", () => {
+  const { checkout } = fixture("c71n-push-remote");
+  setRepositoryMode(checkout, "local-only");
+  git(checkout, "remote", "add", "mirror", "https://example.invalid/mirror.git");
+  git(checkout, "config", "branch.main.pushRemote", "mirror");
+  const result = inspectRepositoryFreshness(checkout).result;
+  expect(result.observedRemote === "mirror", `observed=${result.observedRemote}`);
+});
+
 for (const root of roots) rmSync(root, { recursive: true, force: true });
 
 const total = passed + failures.length;
