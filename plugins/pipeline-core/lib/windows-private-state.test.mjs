@@ -15,6 +15,7 @@ import {
   sanitizeChildEnvironment,
   WINDOWS_POWERSHELL_PATHS,
 } from "./windows-private-state.mjs";
+import * as windowsPrivateState from "./windows-private-state.mjs";
 import { hasExpectedSpawnStatus, isSuccessfulSpawn } from "./successful-spawn.mjs";
 import { PrivateBoundaryError, assureWindowsPrivateDirectories } from "./private-boundary.mjs";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
@@ -284,6 +285,29 @@ check("D165-S7A observation without the inherited flag fails closed as not-inher
   assert.equal(assessFake({ [ROOT]: hardenedRoot(), [FILE]: obs([ME, "BUILTIN\\Users"], [true]) }).status === "secure", false);
   assert.equal(assessFake({ [ROOT]: hardenedRoot(), [FILE]: obs([ME, "BUILTIN\\Users"], ["yes", "no"]) }).status === "secure", false);
 });
+// C72 W2-AW (C59, PO decision): the folder project/ holds tracked project files and no writer gives it an owner-only ACL, so it is not a
+// private-state root. The state file project/pipeline-state.json is judged as the file itself, strictly, and its writer hardens it.
+const STATE_FILE = "C:/repo/project/pipeline-state.json";
+const PROJECT_DIR = "C:/repo/project";
+const assessState = (table, calls = []) => assessWindowsPrivatePath(STATE_FILE, { observe: fakeObserver(table, calls), identity: () => "id-" + Math.random() });
+check("C59 the state file is judged as the file itself; the project folder that holds tracked files is never assessed", () => {
+  const calls = [];
+  const verdict = assessState({ [STATE_FILE]: obs([ME], [false]), [PROJECT_DIR]: obs([ME, "BUILTIN\\Users"], [true, true]) }, calls);
+  assert.equal(verdict.status, "secure", JSON.stringify(verdict));
+  assert.deepEqual(calls, [STATE_FILE]);
+});
+check("C59 the state file itself still demands an owner-only ACL, inherited foreign entries included", () => {
+  for (const flags of [[false, false], [false, true], [true, true]]) assert.equal(assessState({ [STATE_FILE]: obs([ME, "BUILTIN\\Users"], flags) }).status, "insecure", JSON.stringify(flags));
+  assert.equal(assessState({ [STATE_FILE]: { ...obs([ME], [false]), owner: "BUILTIN\\Administrators" } }).status, "insecure");
+  assert.equal(assessState({}).status, "unavailable", "an unreadable state file fails closed");
+});
+check("C59 the state writer has a file hardener that builds a protected single-entry FILE DACL", () => {
+  assert.equal(typeof windowsPrivateState.hardenWindowsPrivateFile, "function");
+  const script = windowsPrivateState.HARDEN_FILE_SCRIPT;
+  assert.equal(typeof script, "string");
+  for (const part of ["FileSecurity]::new()", "[System.IO.File]::SetAccessControl($p,$a)", "SetAccessRuleProtection($true,$false)", "InheritanceFlags]::None"]) assert.ok(script.includes(part), part);
+  assert.ok(!script.includes("Directory"), "no directory API in the file script");
+});
 check("D165-S7A malformed, missing or throwing observation fails closed", () => {
   for (const table of [
     {},
@@ -358,7 +382,7 @@ check("invoke() hardening replaces a non-canonical DACL with the private one (C7
   }
 });
 
-if (completionCases.length !== 26) throw new Error("case completion count drift: expected 26, got " + completionCases.length);
+if (completionCases.length !== 29) throw new Error("case completion count drift: expected 29, got " + completionCases.length);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

@@ -160,6 +160,13 @@ const HARDEN_DIRECTORY_SCRIPT = [
   ].join(";") + "}catch{$e=$_.Exception;while($e.InnerException){$e=$e.InnerException};[Console]::Error.WriteLine('" + CHILD_ERROR_TYPE_MARKER + "'+$e.GetType().Name);exit 1}",
 ].join(";");
 
+// C72 W2-AW (C59): the same BUILT private DACL for one FILE (the state file project/pipeline-state.json lives in a tracked folder it cannot rely on):
+// a fresh FileSecurity with inheritance cut and one explicit current-user entry, persisted through File.SetAccessControl.
+export const HARDEN_FILE_SCRIPT = HARDEN_DIRECTORY_SCRIPT
+  .replaceAll("[System.IO.Directory]", "[System.IO.File]")
+  .replace("DirectorySecurity", "FileSecurity")
+  .replace("[System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'", "[System.Security.AccessControl.InheritanceFlags]::None");
+
 const OBSERVE_BATCH_SCRIPT = [
   "$ErrorActionPreference='Stop'",
   "$utf8=[Text.UTF8Encoding]::new($false);[Console]::OutputEncoding=$utf8;$OutputEncoding=$utf8",
@@ -485,12 +492,13 @@ export function assessWindowsPrivatePath(path, options = {}) {
 
 function normalizedPath(path) { return String(path).replace(/[\\/]+$/u, "").replace(/\\/gu, "/").toLocaleLowerCase("en-US"); }
 
-/** The private-state root (`.git/agent-pipeline` or `project`) that contains `path`, else null. */
+/**
+ * The private-state root (`.git/agent-pipeline`) that contains `path`, else null. C72 W2-AW (C59, PO decision): the folder `project/` is NOT a root.
+ * It holds tracked project files and no writer gives it an owner-only ACL, so demanding that of the folder refused the state file for a cause the
+ * writer cannot repair; `project/pipeline-state.json` is judged as the file itself (strict: every effective ACE) and its writer hardens it.
+ */
 function privateStateRootOf(path) {
-  const git = privateTreeRoot(path);
-  if (git !== null) return git;
-  const match = /^(.*[\\/]project)[\\/]/iu.exec(path);
-  return match === null ? null : match[1];
+  return privateTreeRoot(path);
 }
 
 // A throwing or malformed observer fails closed as unavailable; `options.observe` is the fixture seam of the pure policy.
@@ -616,6 +624,18 @@ export function hardenWindowsPrivateDirectory(path, options = {}) {
   if (treeRoot !== null) purge(treeRoot);
   const result = invoke(path, HARDEN_DIRECTORY_SCRIPT, options, "hardening");
   if (treeRoot !== null) purge(treeRoot);
+  if (result?.status) return result;
+  return assessWindowsPrivatePath(path, options);
+}
+
+/**
+ * Harden one private FILE (C59: the State writer calls this after it writes `project/pipeline-state.json`; an atomic rename keeps the temp file's
+ * inherited ACL, so the write itself cannot do it), then re-observe it under the strict own-file rule. Only ever resets the DACL to the concrete
+ * current principal; never loosens access or touches contents. Repeatable.
+ */
+export function hardenWindowsPrivateFile(path, options = {}) {
+  OBSERVATION_MEMO.delete(path);
+  const result = invoke(path, HARDEN_FILE_SCRIPT, options, "hardening");
   if (result?.status) return result;
   return assessWindowsPrivatePath(path, options);
 }

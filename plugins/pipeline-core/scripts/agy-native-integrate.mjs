@@ -138,19 +138,28 @@ export function plan(options) {
     return refused("AGYI-PATH-DIRTY");
   }
   const patch = git(root, ["diff", "--binary", "--full-index", "--no-renames", base.out.trim(), tip.out.trim()]);
-  const check = patch.ok ? git(root, ["apply", "--check", "-"], patch.out) : { ok: false, err: patch.err };
-  if (!check.ok) {
-    refusals.push(refuse("AGYI-APPLY-CONFLICT", `the child's change does not apply to this working tree: ${String(check.err).trim().split("\n").slice(-2).join(" | ")}`,
-      "HEAD moved on in a path the child changed; dispatch the work again from the current HEAD (Workspace: \"branch\") or integrate it by hand"));
+  if (!patch.ok) {
+    refusals.push(refuse("AGYI-APPLY-CONFLICT", `the child's change cannot be read: ${String(patch.err).trim().split("\n").slice(-2).join(" | ")}`, "plan again; if it persists integrate it by hand"));
     return refused("AGYI-APPLY-CONFLICT");
   }
   const planSha256 = sha(JSON.stringify({ head: head.out.trim(), tip: tip.out.trim(), base: base.out.trim(), paths, patchSha256: sha(patch.out) }));
   const applyArgv = ["node", SELF, "apply", "--root", root, "--branch", options.branch, ...allowed.flatMap((p) => ["--allowed-path", p]), "--expect-sha256", planSha256];
+  // C58: the fast-forward and replay facts come FIRST. An eligible fast-forward needs no `git apply` at all, and an eligible replay is already checked
+  // against HEAD's own tree in a temporary index. The LF patch built from the blobs is never checked against the working tree: on Windows (autocrlf=false,
+  // index LF, working tree CRLF) that check refuses a clean child branch. The fallback route checks against the index, which holds the blob form.
   const authored = validateBranchAuthoredCommits(root, base.out.trim(), tip.out.trim(), allowed);
   const fastForward = fastForwardFacts(head.out.trim(), base.out.trim(), authored);
   if (fastForward.eligible) fastForward.next = [...applyArgv, "--keep-authorship", fastForward.dispatchId].map(shellWord).join(" ");
   const replayAuthorship = replayAuthorshipFacts(root, head.out.trim(), base.out.trim(), authored);
   if (replayAuthorship.eligible) replayAuthorship.next = [...applyArgv, "--keep-authorship", replayAuthorship.dispatchId].map(shellWord).join(" ");
+  if (!fastForward.eligible && !replayAuthorship.eligible) {
+    const check = git(root, ["apply", "--check", "--cached", "-"], patch.out);
+    if (!check.ok) {
+      refusals.push(refuse("AGYI-APPLY-CONFLICT", `the child's change does not apply to this working tree: ${String(check.err).trim().split("\n").slice(-2).join(" | ")}`,
+        "HEAD moved on in a path the child changed; dispatch the work again from the current HEAD (Workspace: \"branch\") or integrate it by hand"));
+      return refused("AGYI-APPLY-CONFLICT");
+    }
+  }
   return { schema: PLAN_SCHEMA, status: "ready", code: "AGYI-READY", root, branch: options.branch, head: head.out.trim(), tip: tip.out.trim(),
     base: base.out.trim(), commits: Number(commits.out.trim()), paths, planSha256, refusals: [], fastForward, replayAuthorship,
     // C30d: the one-call fallback route when a branch cannot keep its metadata: take-over, dispatch-trailer commit and the typed attested record. `applyOnly` is the

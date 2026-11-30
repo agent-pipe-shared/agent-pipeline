@@ -113,6 +113,19 @@ export function expectedNativeModel(type, routeSource = registeredFunctionalTask
 const deny = (code, reason) => ({ ok: false, code, reason: `${code}: ${reason}` });
 
 /**
+ * C72 W2-AW (C54): the recorded comparison of the model a native Goldfish child resolved to against the registry cell. A host that exposes no
+ * modelName leaves the model `declared-unobserved` (the declared route, never a wrong default and never a mismatch notice); an exposed one is carried.
+ * C23 / C34 (Antigravity greenfield F4a): the host names the configured family with its own alias (e.g. gemini-4-hydrogen-tiered-high for
+ * gemini-4-hydrogen-high); neon/hydrogen map to the flash worker tier and carbon/argon to the pro frontier tier.
+ */
+export function nativeModelCheck(modelName, expected) {
+  if (typeof modelName !== "string" || modelName.trim() === "") return { status: "declared-unobserved", resolved: null, expected };
+  const status = normalizeModel(modelName) === normalizeModel(expected.value) ? "match"
+    : tierOfModel(modelName) !== null && tierOfModel(modelName) === tierOfModel(expected.value) ? "tier-match" : "mismatch";
+  return { status, resolved: modelName, expected };
+}
+
+/**
  * A hook call from a native child: attribute it to its parent, enforce review-tier parity on a Critic child (`AGY-CRITIC-TIER-DOWNGRADE`
  * when a Critic child runs on Flash/Hydrogen while the review route selects Pro/Carbon/Argon), and RECORD the model a Goldfish child
  * actually resolved to next to the registry cell (G20-43: a Goldfish model mismatch is reported in `modelCheck` and one `notice` line).
@@ -144,11 +157,8 @@ export function evaluateNativeChildCall(input, { routeSource } = {}) {
   if (expected === null) return { ok: true, attributed, modelCheck: "no-opinion" };
   // G20-43: the resolved model is RECORDED next to the expected registry cell and never refused. The host's Model alias does not select a
   // model (measured), so a refusal here only blocked every happy-path child with a repair nobody could run.
-  const resolved = input?.modelName ?? null;
-  // C23 / C34 (Antigravity greenfield F4a): the host names the configured model family with its own alias (e.g. gemini-4-hydrogen-tiered-high for gemini-4-hydrogen-high), so a notice
-  // on every child call said nothing the reader could act on. Gemini 4 neon/hydrogen map to the flash worker tier and carbon/argon to the pro frontier tier.
-  const status = normalizeModel(resolved) === normalizeModel(expected.value) ? "match" : tierOfModel(resolved) !== null && tierOfModel(resolved) === tierOfModel(expected.value) ? "tier-match" : "mismatch";
-  const modelCheck = { status, resolved, expected };
+  const modelCheck = nativeModelCheck(input?.modelName, expected);
+  const { status, resolved } = modelCheck;
   if (status !== "mismatch") return { ok: true, attributed, modelCheck };
   return {
     ok: true, attributed, modelCheck,
@@ -162,6 +172,12 @@ function uncommittedTrackedPaths(root) {
   if (res.error || res.status !== 0) return [];
   return String(res.stdout).split("\n").filter((line) => line.length > 3).map((line) => line.slice(3));
 }
+
+/**
+ * C11 (PO decision): the push-approval record is the one Pipeline-owned path a branch start ignores. push-prepare folds it into a commit by itself and
+ * commit-pipeline-owned refuses (CPO-FOREIGN-CHANGES) to commit it by hand, so demanding a commit of it here contradicted that route. Exact path only.
+ */
+const PIPELINE_OWNED_STATE_FILE = "project/pipeline-state.json";
 
 /**
  * The parent's invoke_subagent call that names a code-writing Goldfish (M4b): every code writer runs in its own branch worktree, in parallel.
@@ -178,9 +194,9 @@ export function evaluateNativeGoldfishParentCall(input, nativeSubagents) {
     }
   }
   const root = Array.isArray(input?.workspacePaths) && typeof input.workspacePaths[0] === "string" ? input.workspacePaths[0] : null;
-  const dirty = root === null ? [] : uncommittedTrackedPaths(root);
+  const dirty = root === null ? [] : uncommittedTrackedPaths(root).filter((path) => path !== PIPELINE_OWNED_STATE_FILE);
   if (dirty.length > 0) {
-    return deny("AGY-NATIVE-WORKTREE-UNCOMMITTED", `a branch worktree starts at the committed HEAD, so the uncommitted changes of this working tree (${dirty.slice(0, 5).join(", ")}${dirty.length > 5 ? `, and ${dirty.length - 5} more` : ""}) would not be visible to the child. Repair: commit first (the ordinary commit route), then dispatch again; files that are only untracked are not part of this check, but a child sees none of them either.`);
+    return deny("AGY-NATIVE-WORKTREE-UNCOMMITTED", `a branch worktree starts at the committed HEAD, so the uncommitted changes of this working tree (${dirty.slice(0, 5).join(", ")}${dirty.length > 5 ? `, and ${dirty.length - 5} more` : ""}) would not be visible to the child. Repair: commit first (the ordinary commit route), then dispatch again; files that are only untracked are not part of this check, but a child sees none of them either. ${PIPELINE_OWNED_STATE_FILE} (the push-approval record) never blocks this start and is not committed by hand: commit-pipeline-owned.mjs refuses it as CPO-FOREIGN-CHANGES while other files are uncommitted, and push-prepare folds it into a commit by itself.`);
   }
   return { ok: true, codeWriter: true, parentConversationId: brainContext(input)?.conversationId ?? null };
 }
