@@ -19,7 +19,8 @@ import { ABANDONED_V3_OBSERVATION_SCHEMA, ABANDONED_V3_RECOVERY_INDEX_SCHEMA, AB
 import { verifyQualityPackageIntegrationPostCommit } from "./review-admission-read-support-2.mjs";
 
 export { ABANDONED_V3_RECOVERY_INDEX_SCHEMA, CVL_OID, DEFAULT_ABANDONED_V3_RECOVERY_INDEX_PATH, DEFAULT_LEGACY_RECONCILE_INDEX_PATH, DEFAULT_ROOT, HISTORICAL_FRESH_REVIEW_REQUEST_SCHEMA, LEGACY_RECONCILE_SCHEMA, OID, PACKET, QUALITY_PACKAGE_COMMIT_AUTHORIZATION_SCHEMA, QUALITY_PACKAGE_POLICY_PATH, RESIDUAL_ACCEPTANCE_BASIS, RESIDUAL_ACCEPTANCE_CLASS_BASIS, ROUTE_NO_OBSERVATION, SCOPE, SHA256, SIGNED_QUALITY_PACKAGE_SCHEMA, abandonedV3RecordFinding, authorizationDirectory, bytesSha256, candidate, context, cvlFail, digest, exact, fail, gitReportedPathIsSamePhysicalPath, hfrDigest, historicalAdmission, isCanonicalPhysicalQualityPackagePath, legacySchema, live, makeHandle, observe, own, physicalQualityPackageFile, qualityPackageIntentSha256, readBoundConsumedCriticReceipt, readCommitChangedPaths, readGit, readHistoricalFreshReviewAdmission, readHistoricalFreshReviewApproval, readSnapshot, receiptModeBitsRefused, reconciledNoCommitFinding, requestFor, residualFindingId, runGit, serialized, sha, sqpFail, sqpOwn, terminalAuthoredDelivery, unavailable } from "./review-admission-read-support-1.mjs";
-export { committedTrustPolicy, directoryHasNoSymlinkAncestors, readExactAuthorization, targetModeFromPatch, validatePackage, verifyQualityPackageIntegrationPostCommit } from "./review-admission-read-support-2.mjs";
+export { preferOwnRangeCover } from "./review-admission-read-support-1.mjs";
+export { committedTrustPolicy,directoryHasNoSymlinkAncestors, readExactAuthorization, targetModeFromPatch, validatePackage, verifyQualityPackageIntegrationPostCommit } from "./review-admission-read-support-2.mjs";
 
 function physicalRegularFile(root, path, label) {
   let absolute;

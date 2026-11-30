@@ -7,7 +7,7 @@ import { spawnSyncClosed } from "../lib/sync-process.mjs";
 import { createAcceptedDeliveryContractEnvelope, prepareAcceptedContractCapture } from "../lib/critic-accepted-contract.mjs";
 import { runbookLine } from "../lib/runbook-link.mjs";
 import { dirname, join, posix as posixPath } from "node:path";
-import { TECHNICAL_SPEC_MARKER } from "../lib/po-gate-authority-read-support.mjs";
+import { TECHNICAL_SPEC_MARKER } from "../lib/po-gate-authority-read.mjs";
 import { inspectApprovedDesignDecisionBindings, inspectDesignDecisionBindingsDraft, readApprovedDesignDecisionBindingsHandle, retainApprovedDesignModelPolicyReference } from "../lib/design-decision-bindings.mjs";
 import { entryGateRepair } from "../lib/implementation-entry-gate.mjs";
 import { pushThreatModelRefusalText, pushThreatModelVerdict } from "../lib/push-threat-model-gate.mjs";

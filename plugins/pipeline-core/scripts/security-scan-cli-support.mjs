@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { formatRuleSetLine } from "../lib/security-close-status.mjs";
 import { loadManifestSafe } from "../lib/manifest.mjs";
-import { resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
+import { resolveProjectAuthorityPaths } from "../lib/project-authority-read.mjs";
 import { resolveSecurityGateMode } from "../lib/security-completeness-gate.mjs";
 import { buildCapabilityPlan } from "../lib/security-capability-plan-builder.mjs";
 import { resolveApplicableControls } from "../lib/security-policy-resolver.mjs";

@@ -11,7 +11,7 @@ import { SLICE_QUEUE_MAX_BYTES, validateSliceQueue } from "../lib/slice-queue.mj
 import { readSliceQueueSource, sliceQueueLocation } from "../lib/slice-queue-location.mjs";
 import { criticAddendumBindingFinding, evaluateRepositoryCriticSkipCoverage, walkDispatchRecords } from "./check-critic-skip-coverage.mjs";
 import { writeCriticDispositionAddendumObject } from "./dispatch-record-write.mjs";
-import { preferOwnRangeCover } from "../lib/review-admission-read-support-1.mjs";
+import { preferOwnRangeCover } from "../lib/review-admission-read.mjs";
 import { CRITIC_EVIDENCE_SCHEMA } from "../lib/critic-skip-decision.mjs";
 import { CRITIC_DISPOSITION_ADDENDUM_SCHEMA, criticDispositionAddendumPath } from "../lib/critic-disposition-addendum.mjs";
 import { readConsumedCandidateReceipt, readConsumedCandidateResult } from "../lib/critic-packet-preflight-read.mjs";

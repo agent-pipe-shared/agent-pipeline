@@ -117,6 +117,23 @@ publicContracts:
   - plugins/pipeline-core/lib/close-own-output.mjs
   - plugins/pipeline-core/lib/sync-process.mjs
   - plugins/pipeline-core/lib/signed-proof-wait.mjs
+  - plugins/pipeline-core/lib/feature-package-registration.mjs
+  - plugins/pipeline-core/lib/po-gate-authority-read.mjs
+  - plugins/pipeline-core/lib/review-admission-read.mjs
+  - plugins/pipeline-core/lib/stage0-commit-footprint.mjs
+  - plugins/pipeline-core/lib/native-hook-failure-memory.mjs
+  - plugins/pipeline-core/lib/dispatch-budget-notice.mjs
+  - plugins/pipeline-core/lib/critic-source-return.mjs
+  - plugins/pipeline-core/lib/critic-split.mjs
+  - plugins/pipeline-core/lib/writer-commit-capability.mjs
+  - plugins/pipeline-core/lib/consumer-verify.mjs
+  - plugins/pipeline-core/lib/routine-repair.mjs
+  - plugins/pipeline-core/lib/windows-private-state.mjs
+  - plugins/pipeline-core/lib/security-completeness-gate.mjs
+  - plugins/pipeline-core/lib/sbom-close.mjs
+  - plugins/pipeline-core/lib/agy-native-goldfish.mjs
+  - plugins/pipeline-core/lib/evidence-carry-forward-reader.mjs
+  - plugins/pipeline-core/lib/critic-packet-checkout.mjs
 allowedDependencies: []
 authorityEffects:
   - read-write-workspace
@@ -211,6 +228,22 @@ The files directly in `plugins/pipeline-core/lib` and the plugin's own data fold
 
 ## Public Contracts
 The contract files are listed in the front matter above; their descriptions are kept in the Public Contracts section of [pipeline-core](pipeline-core.md), which was not changed.
+
+Entry points declared by C72 W6-CB2 (each is imported by hooks, scripts or harness code in other modules; the reason is one line per file):
+- `feature-package-registration.mjs`, `po-gate-authority-read.mjs`, `review-admission-read.mjs`: the stable facades of split parts (ADR-0107); callers import the facade, never a `*-support*` or `*-read-support-1` part.
+- `stage0-commit-footprint.mjs`: the closed Stage-0 path lists that the provenance check and the tripwire hook share.
+- `native-hook-failure-memory.mjs`: the native hook session identity read by three runner hooks.
+- `dispatch-budget-notice.mjs`: the budget and Critic stop texts that hooks and scripts print.
+- `critic-source-return.mjs`, `critic-split.mjs`: the Critic verdict extraction and the split-verdict contradiction rule used by hooks and finalizer scripts.
+- `writer-commit-capability.mjs`: the writer-owned commit capability used by seven scripts.
+- `consumer-verify.mjs`: the consumer Verify configuration read by seven scripts and the harness.
+- `routine-repair.mjs`: the routine repair runner used by six scripts.
+- `windows-private-state.mjs`: the private file and directory hardening shared by over twenty callers.
+- `security-completeness-gate.mjs`: the one security gate mode resolver used by close, push and scan scripts.
+- `sbom-close.mjs`: the close-time lockfile warnings used by three scripts.
+- `agy-native-goldfish.mjs`: the native Goldfish model check used by the Antigravity hooks and the record writer.
+- `evidence-carry-forward-reader.mjs`: the carried-forward evidence read used by the push gate and its prepare script.
+- `critic-packet-checkout.mjs`: the one place that writes the ruleset identity order; the briefing script imports it directly because the `critic-briefing-build.mjs` facade loads the governance scope at import, which the briefing `--help` run may not do.
 
 ## Verification
 - `node --test plugins/pipeline-core/scripts/module-inventory.test.mjs` (module ownership of the map)

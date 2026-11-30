@@ -28,7 +28,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
 import { classifyEvidenceOnlyFollowers } from "../lib/critic-course-admission.mjs";
 import { criticDeltaCandidate, criticDeltaTail } from "../lib/feature-package-registration.mjs";
-import { DELTA_INPUT_SHAPE } from "../lib/feature-package-registration-support.mjs";
+import { DELTA_INPUT_SHAPE } from "../lib/feature-package-registration.mjs";
 import { commitEvidencePaths } from "../lib/critic-diagnostic-producer.mjs";
 import { findReusableProductReceipt } from "./verify-evidence-producer.mjs";
 
