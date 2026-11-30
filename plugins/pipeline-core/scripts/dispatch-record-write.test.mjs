@@ -942,8 +942,35 @@ check("C70-S2 --root is an exact alias of --repo-root: same result, same validat
   refusedWith("usage", () => writerModule.parseArgs(["--root", "r", "--request", "a.json", "--attested-request", "b.json"]));
 });
 
-// QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias); the corpus is otherwise unchanged.
-assert.equal(cases.length, 48, "the complete dispatch-record writer corpus must be registered before execution begins");
+// C72 W6-OM (C54; AC-264 closest criterion): `observed` only when exactly one host child-worktree record of THIS dispatch carries the model the host observed.
+const omRecord = (model, sliceId = "NVA-ATT-1") => ({ sliceId, ...(model === null ? {} : { observedModel: { model, observedAt: "2026-11-30T00:00:00.000Z" } }) });
+const omRun = (records, { model = "flash", runner = "antigravity" } = {}) => { const root = cliFixture({ briefing: briefingBody({ runner, model, effort: "medium" }) }); let reads = 0;
+  try { const target = runCli(root, { ...gitReaders(), readChildWorktreeRecords: () => { reads += 1; if (records instanceof Error) throw records; return records; } }).target; return { persisted: JSON.parse(readFileSync(join(root, target))), reads }; } finally { rmSync(root, { recursive: true, force: true }); } };
+check("W6-OM attested CLI: exactly one host record of this dispatch with an observed model makes the record say observed; a mismatch is recorded as-is with a typed note", () => {
+  const same = omRun([omRecord("gemini-4-neon-tiered-high")]).persisted;
+  assert.deepEqual([same.attestation.modelAssurance, same.attestation.observedModel, same.model, same.log.length], ["observed", "gemini-4-neon-tiered-high", "flash", 1]);
+  assert.doesNotMatch(same.log[0].note, /not an observation/u);
+  const other = omRun([omRecord("gemini-4-carbon-high")]).persisted;
+  assert.deepEqual([other.attestation.modelAssurance, other.model], ["observed", "flash"], "recorded as-is: nothing corrected, nothing refused");
+  assert.deepEqual(other.log[1], { phase: "model-observation", toolUseCount: 0, note: "model-mismatch;declared:flash;observed:gemini-4-carbon-high" });
+});
+check("W6-OM attested CLI: no record, an unobserved record, two records, another dispatch's record, an unreadable store and a non-antigravity runner all stay declared-unobserved", () => {
+  for (const records of [[], [omRecord(null)], [omRecord("gemini-4-neon-high"), omRecord(null)], [omRecord("gemini-4-neon-high", "OTHER-1")], new Error("unreadable")]) {
+    const { persisted } = omRun(records);
+    assert.deepEqual([persisted.attestation.modelAssurance, Object.hasOwn(persisted.attestation, "observedModel"), /not an observation/u.test(persisted.log[0].note)], ["declared-unobserved", false, true], JSON.stringify(records));
+  }
+  const codex = omRun([omRecord("gemini-4-neon-high")], { runner: "codex", model: "gpt-5.5" });
+  assert.deepEqual([codex.persisted.attestation.modelAssurance, codex.reads], ["declared-unobserved", 0], "a runner whose host exposes no observation never reads the store");
+});
+check("W6-OM writer: a claimed observed is accepted only when exactly one host record of the task carries that very model", () => {
+  const claim = attestedRecord({ runner: "antigravity", model: "flash", attestation: { ...attestedRecord().attestation, modelAssurance: "observed", observedModel: "gemini-4-neon-high" } });
+  const write = (records) => { const root = attestedRoot(); try { return writeOrchestratorAttestedDispatchRecord({ repoRoot: root, target: "evidence/dispatch-record-NVA-ATT-1.json", record: claim }, { ...gitReaders(), readChildWorktreeRecords: () => records }); } finally { rmSync(root, { recursive: true, force: true }); } };
+  assert.equal(write([omRecord("gemini-4-neon-high")]).taskId, "NVA-ATT-1");
+  for (const records of [[], [omRecord(null)], [omRecord("gemini-4-neon-low")], [omRecord("gemini-4-neon-high"), omRecord("gemini-4-neon-high")], [omRecord("gemini-4-neon-high", "OTHER-1")]]) refusedWith("record-observed-model", () => write(records));
+});
+
+// QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias), 48 -> 51 (C72 W6-OM: three cases); the corpus is otherwise unchanged.
+assert.equal(cases.length, 51,"the complete dispatch-record writer corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

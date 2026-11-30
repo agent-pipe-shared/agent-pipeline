@@ -454,6 +454,27 @@ check("D13 F2: the real hook, called by a governed goldfish child, leaves its de
     assert.ok(unbound.ms < 8000 && bound.ms < 8000, `the hook stayed inside its wall-clock budget (unrecorded ${unbound.ms} ms, recording ${bound.ms} ms, baseline ${baseline.ms} ms)`);
   } finally { for (const path of [root, base, brain]) rmSync(path, { recursive: true, force: true }); }
 });
+// C72 W6-OM (C54; AC-264 closest criterion): the model the host exposes for a governed goldfish child is kept in its worktree record, from the host's own call field only.
+for (const [label, extra, expected] of [["a host-exposed modelName is observed", { modelName: "gemini-4-neon-tiered-high" }, "gemini-4-neon-tiered-high"], ["a host-exposed mismatch is observed as-is", { modelName: "gemini-4-carbon-high" }, "gemini-4-carbon-high"], ["no modelName stays unobserved", {}, null]]) {
+  check(`C72 W6-OM: the real hook records the worktree and ${label}`, () => {
+    const root = nativeFixture();
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "agy-om-wt-")));
+    const worktree = join(base, "child-worktree");
+    execFileSync("git", ["worktree", "add", "-q", "-b", "om-child-branch", worktree], { cwd: root });
+    const { brain, child, input: childInput } = d13Child({ typeName: "goldfish-deep", transcript: false });
+    try {
+      const commonDir = realpathSync(join(root, ".git")), journal = join(commonDir, "agent-pipeline", "run", "agy-authority-contexts");
+      for (const dir of [join(commonDir, "agent-pipeline"), join(commonDir, "agent-pipeline", "run")]) mkdirSync(dir, { recursive: true });
+      mkdirSync(journal, { mode: 0o700, recursive: true });
+      writeFileSync(join(journal, `op.${"a".repeat(32)}.1.1.json`), JSON.stringify({ operationId: "a".repeat(32), phase: "armed", revision: 1, bindingSha256: "a".repeat(64), basis: { purpose: "family-dispatch", association: { state: "bound", target: { sessionId: "d13-parent", descriptorSha256: "d".repeat(64), ownerNonceSha256: "e".repeat(64) } }, itemDelivery: { sliceId: "slice-1" } } }) + "\n", { mode: 0o600 });
+      const result = run({ ...childInput, ...extra, workspacePaths: [worktree, root], toolCall: { name: "read_file", args: { Path: join(worktree, "input.txt") } } }, root);
+      assert.match(result.stderr, /code=agy-child-worktree status="recorded"/u, result.stderr);
+      const recorded = JSON.parse(readFileSync(join(commonDir, "agent-pipeline", "run", "agy-child-worktrees", `${child}.json`), "utf8"));
+      if (expected === null) assert.equal(Object.hasOwn(recorded, "observedModel"), false);
+      else { assert.deepEqual(Object.keys(recorded.observedModel).sort(), ["model", "observedAt"]); assert.equal(recorded.observedModel.model, expected); }
+    } finally { for (const path of [root, base, brain]) rmSync(path, { recursive: true, force: true }); }
+  });
+}
 check("D13: the real hook refuses a browser-verifier child's Write outside its report path with the typed code, and does not for the report path", () => {
   const root = nativeFixture();
   const setup = d13Child();

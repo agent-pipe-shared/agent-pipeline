@@ -269,7 +269,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
   // C68 D13 (F2 a): a governed code-writing child's worktree is recorded against the one armed dispatch of its parent, then offered to the Windows hardening predicate. Observation only: never a refusal.
   if (childWorktree.status === "governed" && nativeChild.attributed) {
     try {
-      const recorded = await recordNativeChildWorktree({ attributed: nativeChild.attributed, governed: childWorktree });
+      const recorded = await recordNativeChildWorktree({ attributed: nativeChild.attributed, governed: childWorktree, modelCheck: nativeChild.modelCheck });
       if (!["not-applicable", "already-recorded"].includes(recorded.status)) diagnostic("agy-child-worktree", { status: recorded.status, reason: recorded.reason, operationIds: recorded.operationIds, hardening: recorded.hardening?.status, failed: recorded.hardening?.failed, effect: "evidence only, this refuses nothing" });
     } catch (error) { diagnostic("agy-child-worktree-failed", { name: error?.name, code: error?.code, effect: "evidence only, this refuses nothing" }); }
   }

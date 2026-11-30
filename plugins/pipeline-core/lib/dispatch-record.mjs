@@ -14,6 +14,8 @@ export const ORCHESTRATOR_ATTESTATION_SCHEMA = "pipeline.dispatch-orchestrator-a
 export const ORCHESTRATOR_ATTESTED_ASSURANCE = "orchestrator-attested";
 /** 17: the label of an orchestrator-attested record whose runner has no model authority here; the declared model is the briefing's, unobserved. */
 export const MODEL_ASSURANCE_DECLARED_UNOBSERVED = "declared-unobserved";
+/** C72 W6-OM (C54): the second label: the Antigravity host observed the model the child resolved to, and `attestation.observedModel` carries that id. */
+export const MODEL_ASSURANCE_OBSERVED = "observed";
 const RESERVED_NON_AUTHORING_OUTCOMES = Object.freeze({ "read-only-completed": "read-only", "stopped-without-commit": "stopped-without-commit" });
 export const NON_TERMINAL_OUTCOMES = Object.freeze(["in-progress", "in progress", "started", "pending", "running"]);
 export const NO_DELIVERY_OUTCOME = "completed-no-delivery";
@@ -75,6 +77,8 @@ export function denyPrivateAbsolutePaths(value, label, seen = new WeakSet()) {
 const PRIVATE_ABSOLUTE_PATH_EVERYWHERE = new RegExp(PRIVATE_ABSOLUTE_PATH.source, "giu");
 export function maskPrivateAbsolutePaths(text) { return String(text).replace(PRIVATE_ABSOLUTE_PATH_EVERYWHERE, "<host-path>"); }
 export function isSafeTaskId(value) { return typeof value === "string" && SAFE_TASK_ID.test(value); }
+/** The one pattern of a host-observed model id, shared by the child worktree record (agy-host-observed-store.mjs) and the attestation below. */
+export function isObservedModelId(value) { return typeof value === "string" && SAFE_TOKEN.test(value) && !PRIVATE_ABSOLUTE_PATH.test(value); }
 export function isTerminalOutcome(outcome) {
   if (typeof outcome !== "string") return false;
   const normalized = outcome.trim().toLowerCase();
@@ -219,9 +223,13 @@ function validateRecord(record, { legacy, v3 = false }) {
       if (!Object.hasOwn(record, "attestation")) fail("record-outcome-classification", "orchestrator-attested classification requires an attestation");
       // 17: `modelAssurance` is optional and exists only for a runner whose model nothing here can observe; it is a label, never a
       // claim: a Claude record (whose model the agent frontmatter attests) must not carry it, and no other value is accepted.
+      // C72 W6-OM: a second value, `observed`, only for an Antigravity record and only with the observed model id beside it; `declared-unobserved` carries none.
       const modelAssurance = Object.hasOwn(record.attestation ?? {}, "modelAssurance");
-      exactKeys(record.attestation, modelAssurance ? ["schema", "assurance", "briefingSha256", "handbackSha256", "modelAssurance"] : ["schema", "assurance", "briefingSha256", "handbackSha256"], "attestation");
-      if (modelAssurance && (record.attestation.modelAssurance !== MODEL_ASSURANCE_DECLARED_UNOBSERVED || record.runner === "claude" || typeof record.runner !== "string")) fail("record-attestation", `attestation modelAssurance is only ${MODEL_ASSURANCE_DECLARED_UNOBSERVED} and only for a runner other than claude`);
+      const observedModel = Object.hasOwn(record.attestation ?? {}, "observedModel");
+      exactKeys(record.attestation, ["schema", "assurance", "briefingSha256", "handbackSha256", ...(modelAssurance ? ["modelAssurance"] : []), ...(observedModel ? ["observedModel"] : [])], "attestation");
+      if (modelAssurance && (![MODEL_ASSURANCE_DECLARED_UNOBSERVED, MODEL_ASSURANCE_OBSERVED].includes(record.attestation.modelAssurance) || record.runner === "claude" || typeof record.runner !== "string")) fail("record-attestation", `attestation modelAssurance is only ${MODEL_ASSURANCE_DECLARED_UNOBSERVED} or ${MODEL_ASSURANCE_OBSERVED} and only for a runner other than claude`);
+      if (observedModel !== (modelAssurance && record.attestation.modelAssurance === MODEL_ASSURANCE_OBSERVED)) fail("record-attestation", `attestation observedModel exists exactly when modelAssurance is ${MODEL_ASSURANCE_OBSERVED}`);
+      if (observedModel && (record.runner !== "antigravity" || !isObservedModelId(record.attestation.observedModel))) fail("record-attestation", "attestation observedModel is a model id and only for an antigravity record");
       if (record.attestation.schema !== ORCHESTRATOR_ATTESTATION_SCHEMA || record.attestation.assurance !== ORCHESTRATOR_ATTESTED_ASSURANCE) fail("record-attestation", "attestation schema or assurance is invalid");
       if (![record.attestation.briefingSha256, record.attestation.handbackSha256].every((value) => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value))) fail("record-attestation", "attestation digests must be lowercase SHA-256");
       if (!terminal) fail("record-outcome-classification", "orchestrator-attested record must be terminal");

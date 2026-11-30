@@ -294,7 +294,7 @@ function armedFamilyDispatchIds(commonDir, parentConversationId, descriptor) {
  * predicate. Refuses nothing. The descriptor names no operation and the journal keeps the packet as a digest, so several armed dispatches cannot be told apart: nothing is written.
  * Never bound by branch name or HEAD. `deps` (tests): `inspectRepository`, `store`, `harden`.
  */
-export async function recordNativeChildWorktree({ attributed, governed, platform = process.platform, deps = {} } = {}) {
+export async function recordNativeChildWorktree({ attributed, governed, platform = process.platform, deps = {}, modelCheck } = {}) {
   if (attributed === null || typeof attributed !== "object" || governed?.status !== "governed" || !isNativeCodeWriterType(attributed.typeName)) return { status: "not-applicable" };
   const commonDir = dirname(dirname(governed.adminDir));
   if (existsSync(join(commonDir, "agent-pipeline", "run", "agy-child-worktrees", `${attributed.childConversationId}.json`))) return { status: "already-recorded" };
@@ -310,12 +310,16 @@ export async function recordNativeChildWorktree({ attributed, governed, platform
   if (bound.status !== "bound") return { status: "not-bound", reason: bound.status, ...(bound.operationIds === undefined ? {} : { operationIds: bound.operationIds }) };
   let branch = null;
   try { branch = /^ref:\s*refs\/heads\/(\S+)\s*$/u.exec(readFileSync(join(governed.adminDir, "HEAD"), "utf8"))?.[1] ?? null; } catch { branch = null; }
+  const recordedAt = new Date().toISOString();
+  // C72 W6-OM (C54): the model the host exposed for this child, kept only from the host's own nativeModelCheck result (never from an agent-written field); absent unless observed.
+  const observedModel = store.childObservedModel(modelCheck, recordedAt);
   const record = {
     schema: store.AGY_CHILD_WORKTREE_SCHEMA, operationId: bound.operationId, operationBindingSha256: bound.bindingSha256,
     parentConversationId: attributed.parentConversationId, childConversationId: attributed.childConversationId, typeName: attributed.typeName,
     role: typeof attributed.role === "string" && attributed.role !== "" ? attributed.role : null,
     spawnStepIndex: Number.isSafeInteger(attributed.spawnStepIndex) ? attributed.spawnStepIndex : null,
-    worktreePath: governed.worktreeRoot, branch, adminDir: governed.adminDir, sliceId: bound.sliceId, recordedAt: new Date().toISOString(),
+    worktreePath: governed.worktreeRoot, branch, adminDir: governed.adminDir, sliceId: bound.sliceId, recordedAt,
+    ...(observedModel === null ? {} : { observedModel }),
   };
   store.publishAgyChildWorktreeRecord({ repository, record });
   const harden = deps.harden ?? (await import("./windows-worktree-hardening.mjs")).hardenGoldfishWorktree;

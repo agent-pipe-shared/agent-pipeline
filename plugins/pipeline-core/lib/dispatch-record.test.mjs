@@ -281,7 +281,27 @@ check("DRC-A5 existing kinds are unchanged: authored-commit v4 without attestati
   assert.deepEqual(validateDispatchRecord(value), value);
 });
 
-assert.equal(cases.length, 18, "the complete dispatch-record corpus must be registered before execution begins");
+// C72 W6-OM (C54; AC-264 closest criterion): a second attestation value, `observed`, for an Antigravity record whose host observed the child's model.
+const agyAttested = (attestation) => ({ ...attested(), runner: "antigravity", model: "flash", log: [{ phase: "orchestrator-attested", toolUseCount: 0, note: "tool-use count not observed" }], attestation: { ...ATTESTATION(), ...attestation } });
+check("DRC-A6 an Antigravity attestation may say observed and then carries exactly the observed model id; declared-unobserved stays admitted and carries none", () => {
+  const observed = agyAttested({ modelAssurance: "observed", observedModel: "gemini-4-neon-tiered-high" });
+  assert.deepEqual(validateDispatchRecord(observed), observed);
+  const declared = agyAttested({ modelAssurance: "declared-unobserved" });
+  assert.deepEqual(validateDispatchRecord(declared), declared);
+  const codexDeclared = { ...declared, runner: "codex" };
+  assert.deepEqual(validateDispatchRecord(codexDeclared), codexDeclared, "the existing codex label is unchanged");
+});
+check("DRC-A7 observed is refused without the model id, with a malformed one, for any runner but antigravity, and declared-unobserved refuses a model id", () => {
+  const refused = (value, label) => assert.throws(() => validateDispatchRecord(value), (error) => ["record-attestation", "record-shape", "record-private-path"].includes(error?.code), label);
+  refused(agyAttested({ modelAssurance: "observed" }), "no id");
+  for (const bad of ["", "has space", 7, null, "x".repeat(300), "/home/someone/m"]) refused(agyAttested({ modelAssurance: "observed", observedModel: bad }), JSON.stringify(bad));
+  for (const runner of ["claude", "codex"]) refused({ ...agyAttested({ modelAssurance: "observed", observedModel: "gemini-4-neon-high" }), runner }, runner);
+  refused(agyAttested({ modelAssurance: "declared-unobserved", observedModel: "gemini-4-neon-high" }), "label says unobserved but names a model");
+  refused(agyAttested({ modelAssurance: "host-observed", observedModel: "gemini-4-neon-high" }), "another value");
+  refused(agyAttested({ observedModel: "gemini-4-neon-high" }), "a model id with no label");
+});
+
+assert.equal(cases.length, 20,"the complete dispatch-record corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

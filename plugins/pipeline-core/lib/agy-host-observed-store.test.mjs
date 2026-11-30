@@ -221,3 +221,45 @@ test("D13-S6: the existing dispatch owner reads its baseline unchanged after a c
     assert.equal(after.legacyOperations.length, before.legacyOperations.length);
   } finally { f.cleanup(); }
 });
+
+// ---- C72 W6-OM (C54; AC-264 closest criterion): the child worktree record keeps the model the HOST observed for the child (the resolved id and the time), and only that ----
+const OBSERVED = { model: "gemini-4-neon-high", observedAt: "2026-11-30T00:00:00.000Z" };
+const expectedCell = { duty: "deep", value: "gemini-4-neon-high" };
+
+test("OM-S1: the record takes an optional observedModel {model, observedAt} and nothing else; a record without it reads exactly as before", () => {
+  const f = fixture();
+  try {
+    publishAgyChildWorktreeRecord({ repository: f.repository, record: { ...recordOf(f, "child-1"), observedModel: OBSERVED } });
+    publishAgyChildWorktreeRecord({ repository: f.repository, record: recordOf(f, "child-2", OP_B) });
+    const [withModel, without] = plain(readAgyChildWorktreeRecords({ repository: f.repository })).sort((left, right) => left.childConversationId.localeCompare(right.childConversationId));
+    assert.deepEqual(withModel.observedModel, OBSERVED);
+    assert.equal(Object.hasOwn(without, "observedModel"), false, "an unobserved record has no key at all");
+    for (const bad of [{ model: "m" }, { ...OBSERVED, extra: 1 }, { ...OBSERVED, model: "" }, { ...OBSERVED, model: 7 }, { ...OBSERVED, model: "has space" }, { ...OBSERVED, observedAt: "not a time" }, null, "gemini", []]) {
+      assert.throws(() => publishAgyChildWorktreeRecord({ repository: f.repository, record: { ...recordOf(f, "child-9", OP_C), observedModel: bad } }), { code: "AGY-CHILD-WORKTREE-RECORD" }, JSON.stringify(bad));
+    }
+    assert.equal(readAgyChildWorktreeRecords({ repository: f.repository }).length, 2, "no refused record left a file behind");
+  } finally { f.cleanup(); }
+});
+
+test("OM-S2: the hook's recorder keeps the observation only from a host-observed modelCheck (match, tier-match, mismatch) and never from an unobserved one", async () => {
+  const run = async (modelCheck) => {
+    const f = fixture();
+    try {
+      f.seed(OP_A);
+      const recorded = await recordNativeChildWorktree({ attributed: attributed(), governed: governedOf(f), platform: "linux", deps: { harden: () => ({ status: "not-in-class", failed: [] }) }, modelCheck });
+      assert.equal(recorded.status, "recorded", JSON.stringify(recorded));
+      return plain(readAgyChildWorktreeRecords({ repository: f.repository }))[0];
+    } finally { f.cleanup(); }
+  };
+  for (const status of ["match", "tier-match", "mismatch"]) {
+    const record = await run({ status, resolved: "gemini-4-neon-tiered-high", expected: expectedCell });
+    assert.deepEqual(Object.keys(record.observedModel).sort(), ["model", "observedAt"], status);
+    assert.equal(record.observedModel.model, "gemini-4-neon-tiered-high", `${status}: the host's own string, not the expected cell`);
+    assert.ok(Number.isFinite(Date.parse(record.observedModel.observedAt)));
+  }
+  for (const unobserved of [{ status: "declared-unobserved", resolved: null, expected: expectedCell }, { status: "unobserved", resolved: "gemini-4-neon-high", expected: expectedCell }, "no-opinion", undefined, null,
+    { status: "match", resolved: null, expected: expectedCell }, { status: "match", resolved: "bad model id", expected: expectedCell }]) {
+    const record = await run(unobserved);
+    assert.equal(Object.hasOwn(record, "observedModel"), false, `still published, but with no observation: ${JSON.stringify(unobserved)}`);
+  }
+});

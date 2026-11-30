@@ -6,13 +6,14 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { ROLE_TO_AGENT } from "../lib/native-goldfish-host-return.mjs";
-import { MODEL_ASSURANCE_DECLARED_UNOBSERVED, DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, maskPrivateAbsolutePaths, reportSha256, validateDispatchRecord, validatePreviousDispatchRecord } from "../lib/dispatch-record.mjs";
+import { nativeModelCheck } from "../lib/agy-native-goldfish.mjs";
+import { MODEL_ASSURANCE_DECLARED_UNOBSERVED, MODEL_ASSURANCE_OBSERVED, DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, maskPrivateAbsolutePaths, reportSha256, validateDispatchRecord, validatePreviousDispatchRecord } from "../lib/dispatch-record.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { criticDispositionAddendumPath, validateCriticDispositionAddendum } from "../lib/critic-disposition-addendum.mjs";
 import { parseStrictJson } from "../lib/governance-event.mjs";
 import { criticAddendumBindingFinding, evaluateRepositoryCriticSkipCoverage, walkDispatchRecords } from "./check-critic-skip-coverage.mjs";
 import { CRITIC_REQUIRED_SCHEMA, criticDisposition } from "../lib/critic-skip-decision.mjs";
-import { writeDispatchRecord, writeOrchestratorAttestedDispatchRecord, fail, exactKeys, physicalRoot, readPhysicalRequest, decodeJson, gitText, publishExclusiveBytes } from "../lib/dispatch-record-write-core.mjs";
+import { writeDispatchRecord, writeOrchestratorAttestedDispatchRecord, hostObservedModelOfDispatch, fail, exactKeys, physicalRoot, readPhysicalRequest, decodeJson, gitText, publishExclusiveBytes } from "../lib/dispatch-record-write-core.mjs";
 export {
   writeDispatchRecord,
   writeDispatchRecordObject,
@@ -149,6 +150,11 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
   if (outside.length !== 0) fail("attested-scope", `commit paths outside the briefed allowedPaths: ${outside.join(", ")}. allowedPaths holds exact files (a directory is resolved to the files it held when the briefing was generated, so a file created later is outside). repair: generate a new briefing whose --path list names every one of these files (node <plugin-root>/scripts/dispatch-briefing.mjs binding ... --path <file>), then pass that briefing in the attested request`);
   const report = { text, changedFiles: [...changed].sort() };
   const branchLog = block.runner === "antigravity" ? readAgyBranchIntegrationLog(root, block.dispatchId, request.commits) : null;
+  // C72 W6-OM (C54): only an Antigravity record can say `observed`, and only from the host-owned child worktree record of THIS dispatch (never read for another runner); a mismatch with the
+  // declared model is recorded as-is with a typed note, never corrected and never refused. Any read problem leaves the declared-unobserved label.
+  const seen = block.runner === "antigravity" ? hostObservedModelOfDispatch(root, block.dispatchId, dependencies) : { status: "none" };
+  const observedModel = seen.status === "observed" ? seen.model : null;
+  const mismatch = observedModel !== null && nativeModelCheck(observedModel, { value: block.model }).status === "mismatch";
   const record = {
     schema: DISPATCH_RECORD_SCHEMA, runner: block.runner, taskId: block.dispatchId, agentType: block.agentType, model: block.model, effort: block.effort,
     rulesetSha: block.rulesetSha, dispatcher: "Elephant", candidateCommit: request.commits[request.commits.length - 1], resultSha256: reportSha256(text),
@@ -156,7 +162,10 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
     log: [
       { phase: "orchestrator-attested", toolUseCount: 0, note: block.runner === "claude"
         ? "tool-use count and worker model not observed"
-        : "tool-use count and worker model not observed; model and effort are the briefing's declaration, not an observation" },
+        : observedModel !== null
+          ? "tool-use count not observed; the worker model is the one the Antigravity host observed for the child (attestation.observedModel); model and effort in the record are the briefing's declaration"
+          : "tool-use count and worker model not observed; model and effort are the briefing's declaration, not an observation" },
+      ...(mismatch ? [{ phase: "model-observation", toolUseCount: 0, note: `model-mismatch;declared:${block.model};observed:${observedModel}` }] : []),
       ...(branchLog === null ? [] : [branchLog]),
     ], report,
     criticRequired: block.criticDecision,
@@ -165,7 +174,7 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
     // model), the record says so in its own attestation instead of being refused; it never claims a host observation.
     attestation: { schema: "pipeline.dispatch-orchestrator-attestation.v1", assurance: "orchestrator-attested",
       briefingSha256: createHash("sha256").update(briefingBytes).digest("hex"), handbackSha256: createHash("sha256").update(handbackBytes).digest("hex"),
-      ...(block.runner === "claude" ? {} : { modelAssurance: MODEL_ASSURANCE_DECLARED_UNOBSERVED }) },
+      ...(block.runner === "claude" ? {} : observedModel !== null ? { modelAssurance: MODEL_ASSURANCE_OBSERVED, observedModel } : { modelAssurance: MODEL_ASSURANCE_DECLARED_UNOBSERVED }) },
   };
   const receipt = writeOrchestratorAttestedDispatchRecord({ repoRoot: root, target: `evidence/dispatch-record-${record.taskId}.json`, record }, dependencies);
   // D212 (N33 D) early detection, AFTER the write and never instead of it: every attested record is Critic-required, so name the

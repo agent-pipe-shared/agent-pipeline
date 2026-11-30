@@ -7,7 +7,9 @@ import { execFileSync } from "node:child_process";
 import { randomBytes, createHash } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
-import { MODEL_ASSURANCE_DECLARED_UNOBSERVED, DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, assertTerminalLogForWrite, isTerminalOutcome, normalizeDispatchRecordPath, validateDispatchRecord } from "./dispatch-record.mjs";
+import { readAgyChildWorktreeRecords } from "./agy-host-observed-store.mjs";
+import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
+import { MODEL_ASSURANCE_DECLARED_UNOBSERVED, MODEL_ASSURANCE_OBSERVED, DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, assertTerminalLogForWrite, isTerminalOutcome, normalizeDispatchRecordPath, validateDispatchRecord } from "./dispatch-record.mjs";
 import { compareRecordedModel } from "./agent-model-registry.mjs";
 import { configuredRecordRoute } from "./dispatch-model-enforcement.mjs";
 import { agyAuthoredRecordBytes } from "./agy-host-observed-receipt.mjs";
@@ -213,6 +215,21 @@ function verifyOrchestratorAttestedDelivery(root, record, dependencies) {
 const MODEL_BOUND = new Set(["model-matches", "model-route-configured"]);
 const compareForProject = (root, record) => compareRecordedModel(record, { configuredRoute: configuredRecordRoute(root) });
 
+/**
+ * C72 W6-OM (C54): the model the Antigravity host observed for THIS dispatch, read from the host-owned child worktree records (agy-host-observed-store.mjs): exactly one record whose
+ * sliceId is the task id, and that record carries an observedModel. Anything else (no record, several, an unobserved one, an unreadable store) is not an observation and the caller keeps
+ * `declared-unobserved`. Never throws. `dependencies.readChildWorktreeRecords(root)` is the test seam.
+ */
+export function hostObservedModelOfDispatch(root, taskId, dependencies = {}) {
+  let records;
+  try { records = (dependencies.readChildWorktreeRecords ?? ((physical) => readAgyChildWorktreeRecords({ repository: inspectSignedDescriptorCustodyRepository(physical) })))(root); }
+  catch { return { status: "unreadable" }; }
+  const mine = (Array.isArray(records) ? records : []).filter((entry) => entry?.sliceId === taskId);
+  if (mine.length !== 1) return { status: mine.length === 0 ? "none" : "ambiguous" };
+  const model = mine[0].observedModel?.model;
+  return typeof model === "string" ? { status: "observed", model } : { status: "unobserved" };
+}
+
 function publishDispatchRecord(root, targetPath, inputRecord, dependencies,
   { hostObservedAgy = false, hostObservedNativeGoldfish = false, orchestratorAttestedRoute = false } = {}) {
   const record = validateDispatchRecord(inputRecord);
@@ -221,6 +238,11 @@ function publishDispatchRecord(root, targetPath, inputRecord, dependencies,
   const orchestratorAttested = record.schema === "pipeline.dispatch-record.v4" && record.outcomeClassification.kind === "orchestrator-attested";
   if (orchestratorAttested !== orchestratorAttestedRoute) fail("record-attestation-route", "the orchestrator-attested kind is written only by the attested writer, and that writer accepts nothing else");
   if (orchestratorAttested) verifyOrchestratorAttestedDelivery(root, record, dependencies);
+  if (orchestratorAttested && record.attestation.modelAssurance === MODEL_ASSURANCE_OBSERVED) {
+    // C72 W6-OM: `observed` is a claim about the host's own record of THIS dispatch; a claim the store does not carry is refused, never taken on the caller's word.
+    const seen = hostObservedModelOfDispatch(root, record.taskId, dependencies);
+    if (seen.status !== "observed" || seen.model !== record.attestation.observedModel) fail("record-observed-model", `attestation says observed, but the host-owned child worktree records do not carry exactly one observation of this dispatch with that model (${seen.status})`);
+  }
   const modelCheck = compareForProject(root, record);
   if (record.schema === DISPATCH_RECORD_SCHEMA && !isTerminalOutcome(record.outcome)) {
     if (hostObservedAgy || hostObservedNativeGoldfish) fail("attempt-host-route", "terminal host route cannot publish an opening");
@@ -261,7 +283,7 @@ function publishDispatchRecord(root, targetPath, inputRecord, dependencies,
       record, recordBytes: agyAuthoredRecordBytes(record) });
     if (!checked.ok) fail("record-host-observation", `Agy host observation is not independently readable: ${checked.code}`);
   } else if (!hostObservedNativeGoldfish && !agyUndelivered && !agyInterrupted
-    && !(orchestratorAttested && record.attestation.modelAssurance === MODEL_ASSURANCE_DECLARED_UNOBSERVED
+    && !(orchestratorAttested && [MODEL_ASSURANCE_DECLARED_UNOBSERVED, MODEL_ASSURANCE_OBSERVED].includes(record.attestation.modelAssurance)
       && modelCheck.classification === "runner-model-authority-required")
     && !MODEL_BOUND.has(modelCheck.classification)
     && !(record.schema === PREVIOUS_DISPATCH_RECORD_SCHEMA

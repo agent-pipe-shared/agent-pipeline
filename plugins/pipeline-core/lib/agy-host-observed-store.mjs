@@ -9,7 +9,7 @@ import { randomBytes, createHash } from "node:crypto";
 import { basename, join, resolve, isAbsolute } from "node:path";
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, lstatSync,
   mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeSync } from "node:fs";
-import { isSafeTaskId } from "./dispatch-record.mjs";
+import { isObservedModelId, isSafeTaskId } from "./dispatch-record.mjs";
 import { parseStrictJson } from "./governance-event.mjs";
 import { validateAgyHostObservedReceiptShape } from "./agy-host-observed-receipt.mjs";
 import { canonical } from "./po-approval-proof.mjs";
@@ -430,9 +430,22 @@ const CHILD_WORKTREE_NAMESPACE = "agy-child-worktrees";
 const CHILD_WORKTREE_KEYS = ["schema", "operationId", "operationBindingSha256", "parentConversationId", "childConversationId", "typeName", "role", "spawnStepIndex", "worktreePath", "branch", "adminDir", "sliceId", "recordedAt"];
 const CHILD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const nullableString = (value) => value === null || (typeof value === "string" && value !== "");
+// C72 W6-OM (C54): the optional observation of the model the HOST reported for the child: the resolved id and the time, nothing else. A record without the key reads exactly as before.
+const validObservedModel = (value) => value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).sort().join("\0") === "model\0observedAt"
+  && isObservedModelId(value.model) && typeof value.observedAt === "string" && Number.isFinite(Date.parse(value.observedAt));
+/**
+ * The observation the child worktree record may carry, read ONLY from the host's own `nativeModelCheck` result (agy-native-goldfish.mjs): a status that names a resolved model
+ * (match, tier-match, mismatch). The unobserved results, a missing result and a model string that is no model id yield null: the record is then published without the key.
+ */
+export function childObservedModel(modelCheck, observedAt) {
+  if (modelCheck === null || typeof modelCheck !== "object" || !["match", "tier-match", "mismatch"].includes(modelCheck.status) || !isObservedModelId(modelCheck.resolved)) return null;
+  return { model: modelCheck.resolved, observedAt };
+}
 function validChildWorktreeRecord(record) {
+  const keys = Object.hasOwn(record ?? {}, "observedModel") ? [...CHILD_WORKTREE_KEYS, "observedModel"] : CHILD_WORKTREE_KEYS;
   return record !== null && typeof record === "object" && !Array.isArray(record)
-    && Object.keys(record).sort().join("\0") === [...CHILD_WORKTREE_KEYS].sort().join("\0")
+    && Object.keys(record).sort().join("\0") === [...keys].sort().join("\0")
+    && (keys === CHILD_WORKTREE_KEYS || validObservedModel(record.observedModel))
     && record.schema === AGY_CHILD_WORKTREE_SCHEMA
     && /^[a-f0-9]{32}$/u.test(record.operationId) && /^[a-f0-9]{64}$/u.test(record.operationBindingSha256)
     && CHILD_ID.test(record.parentConversationId) && CHILD_ID.test(record.childConversationId)
