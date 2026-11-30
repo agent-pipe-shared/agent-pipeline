@@ -1,0 +1,452 @@
+diff --git a/plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs b/plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs
+index 6f756c8d9..cc1913ff4 100644
+--- a/plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs
++++ b/plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs
+@@ -164,6 +164,10 @@ function moduleDeclaringSurface(path, inventory) {
+   return declaring.length === 1 ? declaring[0] : null;
+ }
+ 
++// C73 G6 AG8: the Pipeline's own configuration files (the user and manifest settings at the root, the calibration and policy files directly under project/) are
++// no product source, so a project that declares no module for them gets no unowned finding. Only these names: product source under project/ is still reported.
++const PIPELINE_CONFIG_PATH = /^(?:pipeline(?:\.user)?\.ya?ml|project\/[^/]+\.(?:json|ya?ml))$/u;
++
+ /**
+  * Class 1: Module Identity & Ownership
+  */
+@@ -172,7 +176,7 @@ export function evaluateModuleIdentityOwnership({ rootDir, inventory, candidateP
+   const checked = [];
+ 
+   for (const p of candidatePaths) {
+-    if (p.startsWith("scratch/") || p.startsWith(".git/") || p.endsWith(".md")) continue;
++    if (p.startsWith("scratch/") || p.startsWith(".git/") || p.endsWith(".md") || PIPELINE_CONFIG_PATH.test(p)) continue;
+     // Candidate 30e (first Antigravity greenfield report, class 1 `finding` on Pipeline metadata): the Pipeline's own records (evidence, lifecycle
+     // and result files, the pipeline state files, audit bundles) are no module's source; they are never a governed-module path.
+     if (isRecordOnlyPath(p) || isAuthorityCarryExtensionPath(p)) continue;
+diff --git a/plugins/pipeline-core/lib/audit-bundle.mjs b/plugins/pipeline-core/lib/audit-bundle.mjs
+index 68378cde0..a50b0087a 100644
+--- a/plugins/pipeline-core/lib/audit-bundle.mjs
++++ b/plugins/pipeline-core/lib/audit-bundle.mjs
+@@ -133,7 +133,7 @@ The command exits 0 only for \`verified\` and nonzero for \`invalid\` or a comma
+ 
+ This bundle is not a claim that requirements are satisfied, that a review or PO approval occurred, that deployment or a push happened, or that the candidate is suitable for release. The unsigned manifest and its hashes are not independently trusted: an actor who can replace both an artifact and the manifest can preserve internal consistency. A separate optional signature, when present and independently verified through its provider, adds cryptographic binding only; signatures are not implied by this bundle. Supporting reports and state files are evidence supplied by the producer, not intrinsically tamper-proof proof.
+ 
+-\`verified\` means consistent, not complete. The verifier checks only what its manifest names, so an approval or gate that the manifest does not list is not shown to be absent, out of scope or skipped. Push approvals, release approvals and the final Verify and Security records reach a bundle only through the follow-up lists under \`proofs/\`, which are written after the bundle: the close adds the final Verify and Security records at its end, and a push or release approval adds its proofs. A close that no push or release approval follows carries no such approval. When the close that built this bundle found a chat-mode plan approval or a human-guard override, it names each as a typed gap item (\`CHAT-ATTRIBUTION-ONLY\`, or \`PROOF-NOT-RETAINED-IN-CAPABILITY\` for an override capability that keeps no proof); only the name of the absence is carried, never the private record. A bundle built another way names none of them, so the lack of such an item does not show that no such approval or override exists. A model exception and the onboarding consent are neither carried nor named.
++\`verified\` means consistent, not complete. The verifier checks only what its manifest names, so an approval or gate that the manifest does not list is not shown to be absent, out of scope or skipped. Push approvals, release approvals and the final Verify and Security records reach a bundle only through the follow-up lists under \`proofs/\`, which are written after the bundle: the close adds the final Verify and Security records at its end, and a push or release approval adds its proofs. A close that no push or release approval follows carries no such approval. A signed human-guard override that kept its verified public proof is carried under \`proofs/\` like a plan or push approval. When the close that built this bundle found a chat-mode plan approval or a human-guard override without such a proof, it names each as a typed gap item (\`CHAT-ATTRIBUTION-ONLY\`, or \`PROOF-NOT-RETAINED-IN-CAPABILITY\` for an override capability that keeps no proof); only the name of the absence is carried, never the private record. A bundle built another way names none of them, so the lack of such an item does not show that no such approval or override exists. A model exception and the onboarding consent are neither carried nor named.
+ 
+ The bundle states no independence of its own for any Critic round. Whether a round ran in a fresh context, without inherited history, is what the \`receipt.json\` exported beside that round's report records (\`freshContext\`, \`historyInherited\`, \`independence\`): a round recorded as \`caller-authored-fallback\` (freshContext false, historyInherited true) was authored by the calling agent and is not an independent review, and the report next to it must be read that way.
+ `;
+diff --git a/plugins/pipeline-core/lib/audit-bundle.test.mjs b/plugins/pipeline-core/lib/audit-bundle.test.mjs
+index d539e012f..9380230b9 100644
+--- a/plugins/pipeline-core/lib/audit-bundle.test.mjs
++++ b/plugins/pipeline-core/lib/audit-bundle.test.mjs
+@@ -762,6 +762,47 @@ test("C30K-K15 stage 2: the README of a new bundle says verified means consisten
+   assert.match(readme, /model exception/u); assert.match(readme, /onboarding consent/u); assert.match(readme, /typed gap/u);
+   assert.match(readme, /`CHAT-ATTRIBUTION-ONLY`/u); assert.match(readme, /`PROOF-NOT-RETAINED-IN-CAPABILITY`/u);
+ });
++// C73 G6 AG2 (AC-264): a signed override's verified public proof, kept in the override ledger, is carried like a plan-approval proof; a capability without one is still the typed gap.
++function overrideStore({ retained = 0, unretained = 0, chat = 0 } = {}) {
++  const common = mkdtempSync(join(tmpdir(), "audit-override-")); const base = join(common, "agent-pipeline", "human-guard-overrides"); mkdirSync(join(base, "capabilities"), { recursive: true });
++  const lines = []; const proofs = []; let index = 0;
++  const arm = (mode, keepProof) => {
++    index += 1; const planSha256 = String(index).padStart(64, "0"); const proof = signedProof(String(index).padStart(64, "e"));
++    writeFileSync(join(base, "capabilities", `${planSha256}.json`), JSON.stringify({ planSha256, humanApproval: { mode }, authorizedAt: "2026-11-18T10:00:00Z", signedCandidate: { commit: CANDIDATE.commit } }));
++    lines.push(JSON.stringify({ schema: "s", sequence: index, previousMac: "0".repeat(64), event: { type: "authorized", planSha256, ...(keepProof ? { signatureProof: proof } : {}) }, mac: "1".repeat(64) }));
++    if (keepProof) proofs.push(proof);
++  };
++  for (let count = 0; count < retained; count += 1) arm("signature-verified", true);
++  for (let count = 0; count < unretained; count += 1) arm("signature-verified", false);
++  for (let count = 0; count < chat; count += 1) arm("chat-attributed-unattested", false);
++  writeFileSync(join(base, "audit.jsonl"), `${lines.join("\n")}\n`);
++  return { common, proofs };
++}
++test("C73-G6 AG2: the collector carries a retained override proof, names a missing one as the typed gap, and the bundle with it verifies offline", async () => {
++  const { collectAuditProofs, auditApprovalGaps } = await import("./audit-proof-collection.mjs"); const input = fixture(); const kept = overrideStore({ retained: 1 }); const mixed = overrideStore({ retained: 1, unretained: 1 }); const chatOnly = overrideStore({ chat: 1 });
++  try {
++    const one = collectAuditProofs({ common: kept.common, candidate: CANDIDATE, state: {} });
++    assert.deepEqual(one.proofs.map((entry) => `${entry.kind}:${entry.proof.intentSha256}`), [`human-guard-override:${kept.proofs[0].intentSha256}`]); assert.deepEqual(one.gaps, [], "a retained proof leaves no gap");
++    const two = collectAuditProofs({ common: mixed.common, candidate: CANDIDATE, state: {} });
++    assert.equal(two.proofs.length, 1, "the retained one is still carried"); assert.deepEqual(two.gaps, [{ kind: "human-guard-override", code: "PROOF-NOT-RETAINED-IN-CAPABILITY" }]);
++    assert.deepEqual(collectAuditProofs({ common: chatOnly.common, candidate: CANDIDATE, state: {} }).gaps, [{ kind: "human-guard-override", code: "CHAT-ATTRIBUTION-ONLY" }]);
++    const plan = planWith(input, { candidate: CANDIDATE, proofs: one.proofs, evidence: { approvalGaps: auditApprovalGaps(one) } });
++    assert.deepEqual(plan.proofs.map((entry) => entry.bundlePath), ["proofs/001-human-guard-override.json"]);
++    await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle", plan }); const bundle = join(input.root, "bundle");
++    assert.equal((await verifyAuditBundle({ bundleRoot: bundle })).status, "verified");
++    assert.doesNotMatch(readFileSync(join(bundle, "proofs", "001-human-guard-override.json"), "utf8"), /PRIVATE KEY/u);
++    assert.match(readFileSync(join(bundle, "README.md"), "utf8"), /signed human-guard override that kept its verified public proof is carried under `proofs\/`/u, "the README says where a signed override's public proof is carried");
++  } finally { for (const entry of [kept, mixed, chatOnly]) rmSync(entry.common, { recursive: true, force: true }); }
++});
++test("C73-G6 AG2: at most 8 override proofs are carried so the plan-approval and push proofs keep their place in the 16, and the overflow is named", async () => {
++  const { collectAuditProofs } = await import("./audit-proof-collection.mjs"); const many = overrideStore({ retained: 12 });
++  try {
++    const result = collectAuditProofs({ common: many.common, candidate: CANDIDATE, state: { planApproval: { designApproval: { mode: "signature", proof: signedProof("1".repeat(64)) } } } });
++    assert.equal(result.proofs.filter((entry) => entry.kind === "human-guard-override").length, 8); assert.equal(result.proofs.filter((entry) => entry.kind === "plan-approval").length, 1);
++    assert.deepEqual(result.proofs.filter((entry) => entry.kind === "human-guard-override").map((entry) => entry.proof.intentSha256).sort(), many.proofs.slice(4).map((proof) => proof.intentSha256).sort(), "the latest 8 of the ledger");
++    assert.deepEqual(result.gaps, [{ kind: "human-guard-override", code: "PROOF-NOT-CARRIABLE:override-limit" }]);
++  } finally { rmSync(many.common, { recursive: true, force: true }); }
++});
+ test("C30K-K15 stage 2: the maintainer reference names the close's evidence keys, not the dead approval keys, and cites functions instead of line numbers", () => {
+   const read = (name) => readFileSync(new URL(`../../../docs/${name}`, import.meta.url), "utf8");
+   const technical = read("audit-bundles-technical.md");
+diff --git a/plugins/pipeline-core/lib/audit-proof-collection.mjs b/plugins/pipeline-core/lib/audit-proof-collection.mjs
+index b664dba71..dc13c41e9 100644
+--- a/plugins/pipeline-core/lib/audit-proof-collection.mjs
++++ b/plugins/pipeline-core/lib/audit-proof-collection.mjs
+@@ -8,7 +8,7 @@
+  *   - the plan approval's signed design approval, kept in the State;
+  *   - the private critical approval store (push and feature-package-reconcile envelopes) for exactly this candidate commit;
+  *   - the PO's acknowledgement of gate-definition changes (ADR-0096) of the active feature.
+- * A human guard override capability keeps no proof (the trace reports it as PROOF-NOT-RETAINED-IN-CAPABILITY); it is named as a typed gap, as is a chat-mode plan approval
++ * A signed human guard override keeps its verified public proof in the override ledger (lib/human-approval-trace.mjs `readRetainedOverrideProofs`) and is carried; a capability without one (the trace reports it as PROOF-NOT-RETAINED-IN-CAPABILITY) is named as a typed gap, as is a chat-mode plan approval
+  * (CHAT-ATTRIBUTION-ONLY) and an envelope whose proof is not a verifiable public proof object. A gap never blocks the close; `auditApprovalGaps` hands the gaps to the bundle.
+  *
+  * C20E-AP (AC-108): `writeAuditProofFollowUp` / `prepareAuditProofFollowUp` below are the ONE writer of this module: after the push and release
+@@ -21,8 +21,10 @@ import { join } from "node:path";
+ import { AUDIT_BUNDLE_FOLLOWUP_NUMBERED, AUDIT_BUNDLE_FOLLOWUP_PATH, AUDIT_BUNDLE_FOLLOWUP_SCHEMA, auditBundleProofBytes, followUpAttributionShape, isCarriableProof } from "./audit-bundle.mjs";
+ import { CRITICAL_APPROVAL_STORE_SCHEMA, FOLLOWUP_EVIDENCE, FOLLOWUP_EVIDENCE_MAX_BYTES, criticalApprovalStoreRoot, readLastPrivateApproval, recordedFinalEvidence } from "./critical-action-authorization.mjs";
+ import { canonicalizeJson, parseStrictJson } from "./governance-event.mjs";
++import { readRetainedOverrideProofs } from "./human-approval-trace.mjs";
+ 
+ const STORE_KINDS = Object.freeze(["push", "feature-package-reconcile"]);
++const MAX_OVERRIDE_PROOFS = 8;
+ const CRITIC_ACKNOWLEDGEMENT_KIND = "acknowledge-caller-authored-critic"; // spelled here: importing lib/critic-acknowledgement.mjs closes an import cycle through the State writer
+ const GATE_CHANGE_ACKNOWLEDGEMENT_KIND = "acknowledge-gate-definition-changes"; // spelled here for the same reason (lib/gate-definition-changes.mjs)
+ const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+@@ -41,9 +43,18 @@ export function collectAuditProofs({ common, candidate, state, criticPacketId =
+   else if (object(design) && design.mode === "chat") gaps.push({ kind: "plan-approval", code: "CHAT-ATTRIBUTION-ONLY" }); // C30K-K15: a chat approval is an attribution record, never a proof; only the absence is named
+   if (typeof common === "string" && common !== "") {
+     // C30K-K15: a human-guard override capability retains no proof (the trace reports it PROOF-NOT-RETAINED-IN-CAPABILITY, or attribution-only for a chat one). Only the NAME of the absence is carried, one gap for the kind; nothing of the capability is read beyond its approval mode.
+-    const modes = []; const directory = join(common, "agent-pipeline", "human-guard-overrides", "capabilities");
+-    try { for (const name of readdirSync(directory).filter((entry) => entry.endsWith(".json")).sort().slice(0, 256)) { const mode = readJson(join(directory, name))?.humanApproval?.mode; if (typeof mode === "string") modes.push(mode); } } catch { /* no capability store: nothing to name */ }
+-    if (modes.length > 0) gaps.push({ kind: "human-guard-override", code: modes.every((mode) => mode === "chat-attributed-unattested") ? "CHAT-ATTRIBUTION-ONLY" : "PROOF-NOT-RETAINED-IN-CAPABILITY" });
++    // C73 G6 AG2: a signed override whose verified PUBLIC proof the override ledger retained is carried like a plan-approval proof (the latest MAX_OVERRIDE_PROOFS of the ledger, so the
++    // 16-proof bound never evicts a plan or push proof; the overflow is named). A signed capability with no retained proof stays the typed gap, which outranks a chat attribution.
++    const modes = []; const signedPlans = []; const directory = join(common, "agent-pipeline", "human-guard-overrides", "capabilities");
++    try { for (const name of readdirSync(directory).filter((entry) => entry.endsWith(".json")).sort().slice(0, 256)) { const capability = readJson(join(directory, name)); const mode = capability?.humanApproval?.mode; if (typeof mode === "string") { modes.push(mode); if (mode !== "chat-attributed-unattested") signedPlans.push(capability.planSha256); } } } catch { /* no capability store: nothing to name */ }
++    const retained = readRetainedOverrideProofs(common); const retainedPlans = signedPlans.filter((plan) => retained.has(plan));
++    if (modes.length > 0) {
++      if (retainedPlans.length < signedPlans.length) gaps.push({ kind: "human-guard-override", code: "PROOF-NOT-RETAINED-IN-CAPABILITY" });
++      else if (signedPlans.length < modes.length) gaps.push({ kind: "human-guard-override", code: "CHAT-ATTRIBUTION-ONLY" });
++      const latest = [...retained.keys()].filter((plan) => retainedPlans.includes(plan)).slice(-MAX_OVERRIDE_PROOFS);
++      for (const plan of latest) take("human-guard-override", retained.get(plan), `override:${plan.slice(0, 12)}`);
++      if (retainedPlans.length > latest.length) gaps.push({ kind: "human-guard-override", code: "PROOF-NOT-CARRIABLE:override-limit" });
++    }
+   }
+   if (typeof common === "string" && common !== "" && object(candidate)) {
+     // C21E: the PO acknowledgement of a caller-authored Critic signs the REVIEWED candidate, which the close candidate has moved past, so it is found by its packet.
+diff --git a/plugins/pipeline-core/lib/copy-safe-command.mjs b/plugins/pipeline-core/lib/copy-safe-command.mjs
+index 9330b0b9d..fd372de9b 100644
+--- a/plugins/pipeline-core/lib/copy-safe-command.mjs
++++ b/plugins/pipeline-core/lib/copy-safe-command.mjs
+@@ -304,6 +304,16 @@ export function boundedCopySafeCommand({ executable, argv, forceCopyCommand = fa
+   return { executable, argv: resolvedArgv, command, copyCommand };
+ }
+ 
++/**
++ * C73 G6 AG1b: the `platform` an IN-SESSION footer is rendered for (the same tool that produced a denial runs the step): "powershell" for a PowerShell tool on any host and
++ * for any other shell tool on a Windows host (Antigravity `run_command`, Codex shell), "posix" for a Bash tool (Git Bash on Windows included) and for a POSIX host. A Windows host
++ * whose tool is not named "PowerShell" used to be given the POSIX `eval "$CMD"` block, which its shell cannot run.
++ */
++export function inSessionShellPlatform({ toolName, hostPlatform = process.platform } = {}) {
++  if (toolName === "PowerShell") return "powershell";
++  return toolName !== "Bash" && hostPlatform === "win32" ? "powershell" : "posix";
++}
++
+ /**
+  * C20 (greenfield G20-16, all three runners): the PO's own terminal step was rendered as one 260-361 character line (agy, Codex) or as
+  * mixed POSIX and PowerShell blocks (Claude on Windows). Pasted into PowerShell, the agy line ran Linux paths and opened the Node REPL;
+diff --git a/plugins/pipeline-core/lib/copy-safe-command.test.mjs b/plugins/pipeline-core/lib/copy-safe-command.test.mjs
+index a73cbdd8c..c193aeebf 100644
+--- a/plugins/pipeline-core/lib/copy-safe-command.test.mjs
++++ b/plugins/pipeline-core/lib/copy-safe-command.test.mjs
+@@ -26,6 +26,7 @@ import {
+   boundedCopySafeCommand,
+   boundedOpaqueCopyCommand,
+   forcedQuote,
++  inSessionShellPlatform,
+   placeholder,
+   renderHumanCopySafeCommand,
+   renderPoTerminalCommand,
+@@ -825,3 +826,19 @@ test("NVA-B-COPYSAFE-FIX (AC-2/AC-3): the script filename stays contiguous in EA
+   }
+   assert.deepEqual(failures, [], `script filename split or bound exceeded, per renderer, at: ${failures.join(", ")}`);
+ });
++
++// C73 G6 AG1b (AC-264): the shell an in-session footer is printed for follows the tool that ran the denied command and the host it runs on.
++// A Windows host's own shell tool (Antigravity run_command, Codex shell, a PowerShell tool) is PowerShell; only a Bash tool, or a POSIX host, is POSIX.
++test("C73-G6 AG1b: inSessionShellPlatform names PowerShell for a Windows host's shell tool and POSIX for a Bash tool or a POSIX host", () => {
++  for (const toolName of ["PowerShell", "run_command", "shell", "exec_command", "Terminal"]) {
++    assert.equal(inSessionShellPlatform({ toolName, hostPlatform: "win32" }), "powershell", `${toolName} on win32`);
++  }
++  assert.equal(inSessionShellPlatform({ toolName: "PowerShell", hostPlatform: "linux" }), "powershell", "a PowerShell tool is PowerShell on any host");
++  assert.equal(inSessionShellPlatform({ toolName: "Bash", hostPlatform: "win32" }), "posix", "a Bash tool on Windows is a POSIX shell (Git Bash)");
++  for (const hostPlatform of ["linux", "darwin"]) assert.equal(inSessionShellPlatform({ toolName: "run_command", hostPlatform }), "posix", hostPlatform);
++  assert.equal(inSessionShellPlatform({ hostPlatform: "win32" }), "powershell", "an unnamed tool on a Windows host");
++  assert.equal(inSessionShellPlatform({ toolName: "Bash" }), "posix", "a Bash tool is POSIX whatever the default host is");
++  const argv = ["C:\\plugin\\scripts\\guard-human-override.mjs", "plan", "--request-sha256", "a".repeat(64)];
++  const footer = renderHumanCopySafeCommand({ label: "plan", executable: "node", argv, platform: inSessionShellPlatform({ toolName: "run_command", hostPlatform: "win32" }) }).text;
++  assert.match(footer, /PowerShell:/u); assert.doesNotMatch(footer, /eval "\$CMD"|POSIX:/u, "a Windows PowerShell host never gets the POSIX eval form");
++});
+diff --git a/plugins/pipeline-core/lib/human-approval-trace.mjs b/plugins/pipeline-core/lib/human-approval-trace.mjs
+index f3a2d2023..e1010775b 100644
+--- a/plugins/pipeline-core/lib/human-approval-trace.mjs
++++ b/plugins/pipeline-core/lib/human-approval-trace.mjs
+@@ -24,6 +24,8 @@ import { canonical, criticalActionAuthority, object, SHA256, trustAnchorsFor, va
+ import { verifyAgainstTrustAnchors } from "./critical-human-proof-policy-read.mjs";
+ import { createPoApprovalIntent } from "./po-approval-proof.mjs";
+ import { resolveLocalOperatorKeyAnchor } from "./po-human-approval-read.mjs";
++import { HGO_SIGNATURE_INTENT_DECISION, HGO_SIGNATURE_INTENT_FEATURE_ID, HGO_SIGNATURE_INTENT_PLAN_SHA256, HGO_SIGNATURE_INTENT_SPEC_SHA256, HGO_SIG_INTENT_KIND_INTERNAL } from "./human-guard-override-c34-1-core.mjs";
++import { signatureIntentCandidate, signatureIntentPolicyRevision } from "./human-guard-override-c34-2-core.mjs";
+ 
+ export const HUMAN_APPROVAL_TRACE_SCHEMA = "pipeline.human-approval-trace.v1";
+ export const TRACE_VERDICTS = Object.freeze(["traced", "attribution-only", "untraceable"]);
+@@ -39,6 +41,35 @@ const isChat = (record) => (object(record?.criticalProofWaiver) && /chat/u.test(
+ 
+ const isAgentResultOnly = (record) => object(record?.criticalProofWaiver) && record.criticalProofWaiver.mode === AGENT_RESULT_ONLY_RECONCILE_BASIS;
+ 
++const OVERRIDE_PROOF_KEYS = ["intentSha256", "keyReference", "publicKey", "schema", "signatureBase64"];
++const MAX_OVERRIDE_LEDGER_BYTES = 8 * 1024 * 1024;
++
++/**
++ * C73 G6 AG2: the PUBLIC proofs `authorizeHumanGuardOverrideBySignature` keeps in the `authorized` events of the override ledger, by plan digest, oldest first (a later event of the
++ * same plan replaces the earlier one). Read-only and unauthenticated on purpose: the MAC key is a private-store secret, and a proof is checked against the committed trust anchors
++ * by whoever uses it. A line that is not JSON, an event that is no authorization, and a proof that is not exactly the five public fields (or holds key material) retain nothing.
++ * @returns {Map<string, object>}
++ */
++export function readRetainedOverrideProofs(common) {
++  const found = new Map();
++  let text;
++  try {
++    const path = join(common, "agent-pipeline", "human-guard-overrides", "audit.jsonl");
++    if (lstatSync(path).size > MAX_OVERRIDE_LEDGER_BYTES) return found;
++    text = readFileSync(path, "utf8");
++  } catch { return found; }
++  for (const line of text.split("\n")) {
++    let event; try { event = JSON.parse(line)?.event; } catch { continue; }
++    const proof = event?.signatureProof;
++    if (!object(event) || event.type !== "authorized" || !SHA256.test(event.planSha256 ?? "") || !object(proof)
++      || Object.keys(proof).sort().join() !== OVERRIDE_PROOF_KEYS.join() || !SHA256.test(proof.intentSha256 ?? "")
++      || proof.schema !== "pipeline.po-approval-proof.v1" || ![proof.keyReference, proof.publicKey, proof.signatureBase64].every((value) => typeof value === "string" && value !== "")
++      || /PRIVATE KEY/u.test(proof.publicKey)) continue;
++    found.delete(event.planSha256); found.set(event.planSha256, proof);
++  }
++  return found;
++}
++
+ function readTraceState(root) {
+   for (const path of ["project/pipeline-state.json", ".claude/pipeline-state.json"]) {
+     const value = readJson(join(root, path));
+@@ -179,12 +210,25 @@ export function traceHumanApprovals({ repositoryRoot, candidate, state, machineP
+   if (common) {
+     const directory = join(common, "agent-pipeline", "human-guard-overrides", "capabilities"); let names = [];
+     try { names = readdirSync(directory).filter((name) => name.endsWith(".json")).sort().slice(0, MAX_RECORDS); } catch { names = []; }
++    const retained = readRetainedOverrideProofs(common);
+     for (const name of names) {
+       const capability = readJson(join(directory, name)); const mode = capability?.humanApproval?.mode;
+       if (!object(capability) || typeof mode !== "string") continue;
+       const row = { ...baseRow({ kind: "human-guard-override", source: `override-capability:${name}`, approval: { approvedAt: capability.authorizedAt }, mode }), forCommit: capability.signedCandidate?.commit ?? null };
++      const proof = retained.get(capability.planSha256);
+       if (mode === "chat-attributed-unattested") rows.push({ ...row, verdict: "attribution-only" });
+-      else rows.push({ ...row, break: "PROOF-NOT-RETAINED-IN-CAPABILITY" });
++      else if (proof === undefined) rows.push({ ...row, break: "PROOF-NOT-RETAINED-IN-CAPABILITY" });
++      else {
++        // C73 G6 AG2: the guard-override intent is rebuilt from the capability's own planned repository and selection digest (the recipe `buildHumanGuardOverrideSignatureIntent` signs), so the proof is bound to THIS capability.
++        let intent = null;
++        try {
++          intent = createPoApprovalIntent({ kind: HGO_SIG_INTENT_KIND_INTERNAL, featureId: HGO_SIGNATURE_INTENT_FEATURE_ID, planSha256: HGO_SIGNATURE_INTENT_PLAN_SHA256, specSha256: HGO_SIGNATURE_INTENT_SPEC_SHA256,
++            candidate: signatureIntentCandidate(capability.repository), policyRevision: signatureIntentPolicyRevision(capability.repository), subjectSha256: capability.selectionSha256, decision: HGO_SIGNATURE_INTENT_DECISION });
++        } catch { intent = null; }
++        const outcome = !trust.ok ? { code: trust.code } : intent === null ? { code: "RECORD-INCOMPLETE" } : intent.sha256 !== proof.intentSha256 ? { code: "INTENT-MISMATCH" }
++          : verifyProofAndKey({ intent, proof, proofSha256: proofDigest(proof), trust, localAnchor });
++        rows.push({ ...row, mode: "signature", intentSha256: proof.intentSha256, proofSha256: proofDigest(proof), proof, keyReference: outcome.signer?.keyReference ?? null, publicKeySha256: outcome.signer?.publicKeySha256 ?? null, verdict: outcome.code === null ? "traced" : "untraceable", break: outcome.code });
++      }
+     }
+   }
+ 
+diff --git a/plugins/pipeline-core/lib/human-approval-trace.test.mjs b/plugins/pipeline-core/lib/human-approval-trace.test.mjs
+index d53a0567c..f22514b6f 100644
+--- a/plugins/pipeline-core/lib/human-approval-trace.test.mjs
++++ b/plugins/pipeline-core/lib/human-approval-trace.test.mjs
+@@ -12,10 +12,13 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import test from "node:test";
++import { fileURLToPath } from "node:url";
+ import { criticalActionSha256, criticalActionSubjectSha256 } from "./critical-action-approval-request.mjs";
+ import { writeCriticalApproval } from "./critical-action-authorization.mjs";
+ import { createPoApprovalIntent } from "./po-approval-proof.mjs";
+-import { HUMAN_APPROVAL_TRACE_SCHEMA, traceHumanApprovals } from "./human-approval-trace.mjs";
++import { HUMAN_APPROVAL_TRACE_SCHEMA, readRetainedOverrideProofs, traceHumanApprovals } from "./human-approval-trace.mjs";
++import { HGO_SIGNATURE_INTENT_DECISION, HGO_SIGNATURE_INTENT_FEATURE_ID, HGO_SIGNATURE_INTENT_PLAN_SHA256, HGO_SIGNATURE_INTENT_SPEC_SHA256, HGO_SIG_INTENT_KIND_INTERNAL } from "./human-guard-override-c34-1-core.mjs";
++import { signatureIntentCandidate, signatureIntentPolicyRevision } from "./human-guard-override-c34-2-core.mjs";
+ 
+ const roots = [];
+ const NOW = "2026-11-04T10:00:00.000Z";
+@@ -143,6 +146,73 @@ test("a candidate with no approval record at all is untraceable, not silently cl
+   assert.equal(result.status, "untraceable"); assert.equal(result.rows[0].break, "NO-APPROVAL-RECORD");
+ });
+ 
++// C73 G6 AG2 (AC-264): authorize-by-signature keeps the verified PUBLIC proof in the override ledger's `authorized` event; the trace binds it to the capability
++// (rebuilt guard-override intent: planned repository, selection digest) exactly like a push or plan-approval proof, and a capability without one stays the typed break.
++const OVERRIDE_PLAN = "7".repeat(64); const OVERRIDE_SELECTION = "5".repeat(64);
++/** One armed signed override: its capability file and, when `retained`, the ledger line `authorizeHumanGuardOverrideBySignature` writes. `signedSelection` lets a case sign another selection than the capability records. */
++function seedOverride(repo, { key, planSha256 = OVERRIDE_PLAN, signedSelection = OVERRIDE_SELECTION, retained = true, mode = "signature-verified" }) {
++  const observed = { head: repo.candidate.commit, tree: repo.candidate.tree };
++  const intent = createPoApprovalIntent({ kind: HGO_SIG_INTENT_KIND_INTERNAL, featureId: HGO_SIGNATURE_INTENT_FEATURE_ID, planSha256: HGO_SIGNATURE_INTENT_PLAN_SHA256, specSha256: HGO_SIGNATURE_INTENT_SPEC_SHA256,
++    candidate: signatureIntentCandidate(observed), policyRevision: signatureIntentPolicyRevision(observed), subjectSha256: signedSelection, decision: HGO_SIGNATURE_INTENT_DECISION });
++  const proof = { schema: "pipeline.po-approval-proof.v1", intentSha256: intent.sha256, keyReference: "po-key-1", publicKey: key.publicPem, signatureBase64: sign(null, Buffer.from(intent.sha256, "utf8"), key.privateKey).toString("base64") };
++  const base = join(repo.common, "agent-pipeline", "human-guard-overrides"); mkdirSync(join(base, "capabilities"), { recursive: true });
++  writeFileSync(join(base, "capabilities", `${planSha256}.json`), JSON.stringify({ planSha256, selectionSha256: OVERRIDE_SELECTION, humanApproval: { mode }, repository: observed, signedCandidate: signatureIntentCandidate(observed), authorizedAt: NOW }));
++  if (retained) writeFileSync(join(base, "audit.jsonl"), `${JSON.stringify({ schema: "pipeline.human-guard-override-audit.v1", sequence: 1, previousMac: "0".repeat(64), event: { type: "authorized", at: NOW, planSha256, humanApproval: { mode }, signatureProof: proof }, mac: "1".repeat(64) })}\n`);
++  return { proof, proofSha256: createHash("sha256").update(canonical(proof)).digest("hex") };
++}
++
++test("C73-G6 AG2: a signed override whose public proof the ledger retained is traced to the registered human key", () => {
++  const key = keypair(); const repo = repository({ anchors: [{ keyReference: "po-key-1", publicKeySha256: key.publicKeySha256 }] });
++  const seeded = seedOverride(repo, { key });
++  const found = row(trace(repo), "human-guard-override");
++  assert.equal(found.verdict, "traced"); assert.equal(found.break, null); assert.equal(found.mode, "signature");
++  assert.equal(found.proofSha256, seeded.proofSha256); assert.equal(found.intentSha256, seeded.proof.intentSha256); assert.equal(found.publicKeySha256, key.publicKeySha256);
++  assert.deepEqual(found.proof, seeded.proof, "the row carries the public proof object");
++  assert.doesNotMatch(JSON.stringify(found), /PRIVATE KEY/u);
++  assert.deepEqual([...readRetainedOverrideProofs(repo.common).keys()], [OVERRIDE_PLAN]);
++});
++
++test("C73-G6 AG2 end to end: the real signed authorization keeps the public proof in its ledger event and the trace traces it", async () => {
++  const hgo = await import("./human-guard-override.mjs"); const key = keypair(); const repo = repository({ anchors: [{ keyReference: "po-key-1", publicKeySha256: key.publicKeySha256 }] });
++  const pluginRoot = fileURLToPath(new URL("..", import.meta.url)); const shared = { rootDir: repo.root, pluginRoot, scriptPath: join(pluginRoot, "scripts", "guard-human-override.mjs") };
++  const denied = hgo.recordHumanGuardDenial({ ...shared, toolName: "Write", toolInput: { file_path: "target.md", content: "x\n" }, denials: [{ guard: "guard-lifecycle-ready.mjs", reason: "GUARD-DEVPLAN-SHELL" }], nowMs: Date.now(), ttlMs: 86400000 });
++  assert.equal(denied.status, "planned");
++  const planned = hgo.planHumanGuardOverride({ ...shared, requestSha256: denied.requestSha256, nowMs: Date.now() });
++  const prepared = hgo.prepareHumanGuardOverrideAuthorization({ ...shared, requestSha256: denied.requestSha256, planSha256: planned.planSha256, reason: hgo.HGO_SIGNATURE_REASON, nowMs: Date.now() });
++  const intent = hgo.buildHumanGuardOverrideSignatureIntent({ prepared, planned });
++  const proof = { schema: "pipeline.po-approval-proof.v1", intentSha256: intent.sha256, keyReference: "po-key-1", publicKey: key.publicPem, signatureBase64: sign(null, Buffer.from(intent.sha256), key.privateKey).toString("base64") };
++  assert.equal(hgo.authorizeHumanGuardOverrideBySignature({ ...shared, requestSha256: denied.requestSha256, planSha256: planned.planSha256, proof, nowMs: Date.now() }).status, "armed");
++  assert.deepEqual(readRetainedOverrideProofs(repo.common).get(planned.planSha256), proof, "the verified public proof, exactly its five fields");
++  const found = row(trace(repo), "human-guard-override");
++  assert.equal(found.verdict, "traced", found.break ?? ""); assert.equal(found.proofSha256, createHash("sha256").update(canonical(proof)).digest("hex"));
++  assert.doesNotMatch(readFileSync(join(repo.common, "agent-pipeline", "human-guard-overrides", "audit.jsonl"), "utf8"), /PRIVATE KEY/u);
++});
++
++test("C73-G6 AG2: a signed override capability with no retained proof keeps the typed break, and a legacy ledger changes nothing", () => {
++  const key = keypair(); const repo = repository({ anchors: [{ keyReference: "po-key-1", publicKeySha256: key.publicKeySha256 }] });
++  seedOverride(repo, { key, retained: false });
++  const found = row(trace(repo), "human-guard-override");
++  assert.equal(found.verdict, "untraceable"); assert.equal(found.break, "PROOF-NOT-RETAINED-IN-CAPABILITY");
++  assert.equal(readRetainedOverrideProofs(repo.common).size, 0);
++});
++
++test("C73-G6 AG2: a retained override proof signed for another selection, or by an unregistered key, does not trace", () => {
++  const key = keypair(); const stranger = keypair(); const anchors = [{ keyReference: "po-key-1", publicKeySha256: key.publicKeySha256 }];
++  const other = repository({ anchors }); seedOverride(other, { key, signedSelection: "6".repeat(64) });
++  assert.equal(row(trace(other), "human-guard-override").break, "INTENT-MISMATCH", "the signed selection is not the capability's selection");
++  const unregistered = repository({ anchors }); seedOverride(unregistered, { key: stranger });
++  assert.equal(row(trace(unregistered), "human-guard-override").break, "TRUST-MISMATCH");
++});
++
++test("C73-G6 AG2: a chat-attributed override stays attribution-only, and the reader skips a line it cannot read", () => {
++  const key = keypair(); const repo = repository({ anchors: [] });
++  seedOverride(repo, { key, mode: "chat-attributed-unattested", retained: false });
++  assert.equal(row(trace(repo), "human-guard-override").verdict, "attribution-only");
++  const base = join(repo.common, "agent-pipeline", "human-guard-overrides");
++  writeFileSync(join(base, "audit.jsonl"), `not json\n${JSON.stringify({ event: { type: "authorized", planSha256: OVERRIDE_PLAN, signatureProof: { publicKey: "PRIVATE KEY" } } })}\n${JSON.stringify({ event: { type: "denied", planSha256: OVERRIDE_PLAN } })}\n`);
++  assert.equal(readRetainedOverrideProofs(repo.common).size, 0, "a malformed line, a denial or a proof that is no public proof object retains nothing");
++});
++
+ test("the trace only reads: the private store is byte-identical afterwards", () => {
+   const key = keypair(); const repo = repository({ anchors: [{ keyReference: "po-key-1", publicKeySha256: key.publicKeySha256 }] });
+   writeCriticalApproval({ gitCommonDir: repo.common, kind: "push", approval: pushApproval({ key, candidate: repo.candidate }) });
+diff --git a/plugins/pipeline-core/lib/human-guard-override-c34-7-core.mjs b/plugins/pipeline-core/lib/human-guard-override-c34-7-core.mjs
+index acfabf4f5..f60ab315d 100644
+--- a/plugins/pipeline-core/lib/human-guard-override-c34-7-core.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override-c34-7-core.mjs
+@@ -452,6 +452,9 @@ export function authorizeHumanGuardOverrideBySignature({
+     expiresAt: planned.expiresAt,
+     consumedAt: null,
+   };
++  // C73 G6 AG2: the verified PUBLIC proof (its five fields; a verified one holds no key) rides in the MAC-chained `authorized` ledger event, not in the capability
++  // (whose exact key set is pinned), so the audit bundle and the approval trace can carry and re-verify what authorized this override.
++  const signatureProof = { schema: proof.schema, intentSha256: proof.intentSha256, keyReference: proof.keyReference, publicKey: proof.publicKey, signatureBase64: proof.signatureBase64 };
+   return hgoPublishAuthorizedAuthority({repo, paths, capabilityCore, pluginRoot}, () => {
+   const capability = {
+     ...capabilityCore,
+@@ -470,6 +473,7 @@ export function authorizeHumanGuardOverrideBySignature({
+           reasonSha256: capability.reasonSha256,
+           selectionSha256: capability.selectionSha256,
+           humanApproval: capability.humanApproval,
++          signatureProof,
+           mode: capability.mode,
+           authorSourceRoot: capability.authorSourceRoot,
+         });
+@@ -489,6 +493,7 @@ export function authorizeHumanGuardOverrideBySignature({
+       reasonSha256: capability.reasonSha256,
+       selectionSha256: capability.selectionSha256,
+       humanApproval: capability.humanApproval,
++      signatureProof,
+       mode: capability.mode,
+       authorSourceRoot: capability.authorSourceRoot,
+     });
+diff --git a/plugins/pipeline-core/scripts/architecture-fitness.test.mjs b/plugins/pipeline-core/scripts/architecture-fitness.test.mjs
+index 60c5b19a2..38e2bf8f1 100644
+--- a/plugins/pipeline-core/scripts/architecture-fitness.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-fitness.test.mjs
+@@ -352,6 +352,18 @@ describe("architecture-fitness evaluator & ratchet store (WP-D3, Issue #106, AC-
+       assert.deepEqual(mixed.violations.map((v) => v.target), ["unregistered-root/mystery.js", "specs/f/plan.json"]);
+     });
+ 
++    it("Class 1: the Pipeline's own configuration files (pipeline.user.yaml, pipeline.yaml, project/<file>.json|yaml) are no unowned finding; product source beside them still is (C73 G6 AG8)", () => {
++      const declared = [{ id: "app", ownedPaths: ["src/**"], verificationEntryPoints: [], publicContracts: [] }];
++      const owned = ["pipeline.user.yaml", "pipeline.yaml", "project/pipeline.json", "project/critical-human-proof.json", "project/guard-config.json", "project/pipeline.user.yml"];
++      const passed = evaluateModuleIdentityOwnership({ rootDir: REPO_ROOT, inventory: declared, candidatePaths: [...owned, "src/a.js"] });
++      assert.equal(passed.outcome, OUTCOME_PASS, JSON.stringify(passed.violations));
++      assert.deepEqual(passed.evidence.candidatePaths, ["src/a.js"]);
++      const notOwned = ["project/src/app.js", "project/nested/settings.json", "projects/config.json", "docs-site/pipeline.user.yaml", "project/run.mjs"];
++      const mixed = evaluateModuleIdentityOwnership({ rootDir: REPO_ROOT, inventory: declared, candidatePaths: [...owned, ...notOwned] });
++      assert.equal(mixed.outcome, OUTCOME_FINDING);
++      assert.deepEqual(mixed.violations.map((v) => v.target), notOwned, "a path that only resembles a Pipeline file is still reported");
++    });
++
+     it("Class 1: a module's own declared entry point or contract resolves to it outside its ownedPaths; several declarers do not (Glossover K-23)", () => {
+       const declared = [
+         { id: "assistant", ownedPaths: ["tests/unit/assistant/**"], verificationEntryPoints: ["tests/integration/assistant-routes.test.ts", "./tests/e2e-browser/assistant.spec.ts"], publicContracts: [] },
+diff --git a/plugins/pipeline-core/templates/prompts/critic-review.md b/plugins/pipeline-core/templates/prompts/critic-review.md
+index d20477a54..5fc242291 100644
+--- a/plugins/pipeline-core/templates/prompts/critic-review.md
++++ b/plugins/pipeline-core/templates/prompts/critic-review.md
+@@ -673,6 +673,16 @@ budget does not license it.
+ 6. **One part of a split review:** when your input names a scope marker (a
+    `scope-marker:` row, or a batch scope saying to begin trajectory_evidence
+    with one), begin `trajectory_evidence` with that marker and a space.
++7. **Verdict block (closing checklist):** end the final message with one fenced
++   `json` block holding exactly the keys `findings`, `deliberately_not_flagged`,
++   `trajectory_verdict`, `trajectory_evidence`, `briefing_violations` and `pass`
++   (each finding: `gap`, `risk`, `severity` blocker|major|minor, `evidence`,
++   `spec_ref`; `trajectory_verdict`: consistent|inconsistent|not verifiable).
++   `pass` is no overall score: it is true only when no finding is a blocker or
++   major, `briefing_violations` is empty and `trajectory_verdict` is
++   `consistent`. A partial review sets it false and begins `trajectory_evidence`
++   with `pass/fail withheld — partial review`. A runner that checks the return
++   for this block (Antigravity) refuses a message without it.
+ 
+ <!-- T1 runner-native isolation or standing functional-equivalent lane only:
+ request this JSON-shaped verdict through the selected runner's native mechanism
+diff --git a/templates/prompts/critic-review.md b/templates/prompts/critic-review.md
+index d20477a54..5fc242291 100644
+--- a/templates/prompts/critic-review.md
++++ b/templates/prompts/critic-review.md
+@@ -673,6 +673,16 @@ budget does not license it.
+ 6. **One part of a split review:** when your input names a scope marker (a
+    `scope-marker:` row, or a batch scope saying to begin trajectory_evidence
+    with one), begin `trajectory_evidence` with that marker and a space.
++7. **Verdict block (closing checklist):** end the final message with one fenced
++   `json` block holding exactly the keys `findings`, `deliberately_not_flagged`,
++   `trajectory_verdict`, `trajectory_evidence`, `briefing_violations` and `pass`
++   (each finding: `gap`, `risk`, `severity` blocker|major|minor, `evidence`,
++   `spec_ref`; `trajectory_verdict`: consistent|inconsistent|not verifiable).
++   `pass` is no overall score: it is true only when no finding is a blocker or
++   major, `briefing_violations` is empty and `trajectory_verdict` is
++   `consistent`. A partial review sets it false and begins `trajectory_evidence`
++   with `pass/fail withheld — partial review`. A runner that checks the return
++   for this block (Antigravity) refuses a message without it.
+ 
+ <!-- T1 runner-native isolation or standing functional-equivalent lane only:
+ request this JSON-shaped verdict through the selected runner's native mechanism
