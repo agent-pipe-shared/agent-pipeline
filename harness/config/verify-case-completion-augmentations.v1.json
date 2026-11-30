@@ -346,6 +346,8 @@
           "NGHS15",
           "NGHS16",
           "NGHS17",
+          "NGHS17B",
+          "NGHS17C",
           "NGHS18",
           "NGHS19",
           "NGHS20",
@@ -1474,7 +1476,8 @@
           "NGFO07",
           "NGFO08",
           "NGFO09",
-          "NGFO10"
+          "NGFO10",
+          "NGFO11"
         ],
         "maxBytes": 65536
       }
@@ -2125,7 +2128,8 @@
           "AHC33",
           "AHC34",
           "AHC35",
-          "AHC36"
+          "AHC36",
+          "AHC37"
         ],
         "maxBytes": 65536
       },
@@ -3419,7 +3423,8 @@
           "GDW10",
           "GDW11",
           "GDW12",
-          "GDW13"
+          "GDW13",
+          "GDW14"
         ],
         "maxBytes": 65536
       }
@@ -3804,7 +3809,8 @@
           "MRB17",
           "MRB18",
           "MRB19",
-          "MRB20"
+          "MRB20",
+          "MRB21"
         ],
         "maxBytes": 131072
       },
@@ -4007,6 +4013,23 @@
         "maxBytes": 65536
       },
       "previousPolicySha256": "bd00ca0ddca564433acd6b0b24a806b0fa76ef1f0b5feaa8b28bb8c5b08da6c1"
+    },
+    {
+      "name": "model-role-host-identity-tests",
+      "file": "plugins/pipeline-core/lib/model-role-host-identity.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "MRI01",
+          "MRI02",
+          "MRI03",
+          "MRI04",
+          "MRI05",
+          "MRI06"
+        ],
+        "maxBytes": 65536
+      },
+      "previousPolicySha256": "de24964105292268f19fde5b74ae5edbd33f5f5629c4468a8be347a6fdc6edc2"
     }
   ]
 }
