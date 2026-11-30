@@ -2,6 +2,7 @@
 // Pin for backlog item pipeline.pipeline-hooks-act-in-repositories-that-never-opted-in (AC-226).
 // Every case drives the real hook entrypoints / governance-scope module; nothing under test is mocked.
 import { test } from "node:test";
+import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -259,7 +260,7 @@ test("AC-226 item 7: governed enrollment keeps enforcing; record drift fails tow
   assert.equal(JSON.parse(call(dir, "codex-pretool-guard.mjs", "malformed").stdout).hookSpecificOutput.permissionDecision, "deny");
 });
 
-test("AC-226 docs: SETUP.md and runner-support.md state that a global install is inert outside opted-in repositories except destructive-git protection", () => {
+test("AC-226 docs: SETUP.md and runner-support.md state that a global install is inert outside opted-in repositories except destructive-git protection", { skip: sourceCheckoutGate(repoRoot, ["SETUP.md", "docs/runner-support.md"]).skip }, () => {
   for (const rel of ["SETUP.md", "docs/runner-support.md"]) {
     const text = readFileSync(join(repoRoot, rel), "utf8").replace(/\s+/g, " ");
     assert.match(text, /inert outside opted-in repositories/i, rel);

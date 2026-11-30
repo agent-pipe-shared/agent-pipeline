@@ -17,7 +17,8 @@
  * same checker against a mutated scratch mirror and require it to fail; production is never edited.
  */
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test as rawTest } from "node:test";
+import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -45,7 +46,9 @@ const HOST_LIMITATION = process.platform === "win32"
   : false;
 
 const MAX_TURNS = readAgentMaxTurns("critic", PLUGIN_ROOT);
-const TEMPLATE = readFileSync(TEMPLATE_PATH, "utf8");
+const gate = sourceCheckoutGate(REPO_ROOT, ["templates/prompts/critic-review.md"]);
+const test = gatedTestFunction(gate, rawTest);
+const TEMPLATE = gate.ok ? readFileSync(TEMPLATE_PATH, "utf8") : "";
 const AGENT = readFileSync(AGENT_PATH, "utf8");
 
 // ------------------------------------------------------------------ fixtures

@@ -21,6 +21,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, lstatSync, linkSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { sourceCheckoutGate } from './source-checkout-gate.mjs';
 import { symlinkCapability, symlinkSkip } from '../symlink-capability.mjs';
 
 const repository = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -417,11 +418,14 @@ test('A7 a throwing reporter prints unknown and never throws or changes the exit
 });
 
 const verifyTarget = process.env.HEADROOM_PIN_VERIFY ?? join(repository, 'harness', 'scripts', 'verify.mjs');
-const verifySource = readFileSync(verifyTarget, 'utf8');
+const verifyGate = process.env.HEADROOM_PIN_VERIFY
+  ? { ok: true, skip: false }
+  : sourceCheckoutGate(repository, ['harness/scripts/verify.mjs']);
+const verifySource = verifyGate.ok ? readFileSync(verifyTarget, 'utf8') : '';
 const WIRING_PENDING = 'signature-bound patch: harness/scripts/verify.mjs is TP-3 protected; the Verify wiring ships as '
   + 'scratch/patches/ALF-C-P5-04B.patch and this case activates once it is applied (or HEADROOM_PIN_VERIFY points at a patched mirror)';
 test('A8 Verify prints the run-time headroom line after the result, guarded, without touching the exit code',
-  { skip: verifySource.includes('runHeadroomInfoLine') ? false : WIRING_PENDING }, () => {
+  { skip: verifyGate.skip || (verifySource.includes('runHeadroomInfoLine') ? false : WIRING_PENDING) }, () => {
     const overall = verifySource.indexOf('console.log(`Overall:');
     const call = verifySource.indexOf('runHeadroomInfoLine');
     const exit = verifySource.indexOf('process.exit(finalExitCode)');

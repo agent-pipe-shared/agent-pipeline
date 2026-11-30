@@ -18,7 +18,8 @@
  * Everything runs through the real modules / the real rendered hook against real git repositories
  * under the repository's scratch/ directory. Nothing under test is mocked.
  */
-import { after, test } from "node:test";
+import { after, test as rawTest } from "node:test";
+import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -41,7 +42,9 @@ const { createGovernanceScopeController } = await import(pathToFileURL(join(PLUG
 const { renderImpl, applyInstall } = await import(pathToFileURL(join(PLUGIN_ROOT, "scripts", "pre-commit-hook-install.mjs")).href);
 
 // The real repository policy is the template, so the exact-keys contract is the real one.
-const REAL_POLICY = JSON.parse(readFileSync(join(REPO_ROOT, POLICY), "utf8"));
+const gate = sourceCheckoutGate(REPO_ROOT, [POLICY]);
+const test = gatedTestFunction(gate, rawTest);
+const REAL_POLICY = gate.ok ? JSON.parse(readFileSync(join(REPO_ROOT, POLICY), "utf8")) : null;
 function policyWith(paths) {
   const policy = structuredClone(REAL_POLICY);
   policy.documentation.inventory = paths.length

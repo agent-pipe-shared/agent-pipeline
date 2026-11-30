@@ -16,7 +16,8 @@
  *  J5 the close readback reports journey coverage PER criterion as covered / not covered, never a bare count; unreadable is unknown.
  * Reads the real files; the Spec fixtures are written to a temporary project directory.
  */
-import test from "node:test";
+import rawTest from "node:test";
+import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -25,6 +26,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
+// Only the cases that read the repository-root templates need the checkout.
+const gatedTest = gatedTestFunction(sourceCheckoutGate(root, ["templates/spec.md", "templates/prompts/critic-review.md", "templates/prompts/goldfish-task.md"]), rawTest);
+const NEEDS_CHECKOUT = /^(P6 templates|J4 |J6 )/u;
+const test = (name, ...rest) => (NEEDS_CHECKOUT.test(name) ? gatedTest : rawTest)(name, ...rest);
 const read = (rel) => readFileSync(join(root, rel), "utf8").replace(/\r\n/g, "\n");
 const flat = (text) => text.replace(/\s+/g, " ");
 const has = (text, pattern, message) => assert.ok(pattern.test(text), message);

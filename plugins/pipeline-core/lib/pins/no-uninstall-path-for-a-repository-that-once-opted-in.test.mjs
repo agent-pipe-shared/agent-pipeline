@@ -4,6 +4,9 @@
 // Every case drives the real project-uninstall controller, the real hook
 // installers and real Git. Fixtures live under the repository scratch/.
 import test from 'node:test';
+import { sourceCheckoutGate } from './source-checkout-gate.mjs';
+import { dirname as gateDirname, join as gateJoin } from 'node:path';
+import { fileURLToPath as gateFileUrlToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -291,7 +294,7 @@ test('alias and private-directory mode refusals (PU-ALIAS, PU-PRIVATE-MODE) need
  assert.equal(g.scope.observe({rootDir:g.root}).state,'active');
 });
 
-test('SETUP.md documents the uninstall path with exactly the verbs, flags and refusal codes the CLI really has',()=>{
+test('SETUP.md documents the uninstall path with exactly the verbs, flags and refusal codes the CLI really has',{ skip: sourceCheckoutGate(gateJoin(gateDirname(gateFileUrlToPath(import.meta.url)), '..', '..', '..', '..'), ['SETUP.md']).skip },()=>{
  const setup=readFileSync(new URL('../../../../SETUP.md',import.meta.url),'utf8').replaceAll('\r\n','\n');
  const heading='### Uninstalling from a repository',at=setup.indexOf(heading);
  assert(at>=0,'SETUP.md has no uninstall section');assert.equal(setup.indexOf(heading,at+1),-1,'the heading is unique');

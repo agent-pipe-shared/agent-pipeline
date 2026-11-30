@@ -23,8 +23,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import test, { after } from "node:test";
+import rawTest, { after } from "node:test";
 import { fileURLToPath } from "node:url";
+import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
 
 import { commitMessageFindings, finishedCommitMessageFindings } from "../commit-message-policy.mjs";
 import { GIT_NULL_DEVICE } from "../git-null-device.mjs";
@@ -34,7 +35,9 @@ import { verifyCommit, VERDICT, ELEPHANT_STAGE0_MAX_PATHS } from "../../scripts/
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../../../..", import.meta.url)));
 const OBLIGATIONS = readFileSync(join(REPO_ROOT, "plugins/pipeline-core/templates/prompts/agent-obligations.md"), "utf8");
-const GENERATOR = readFileSync(join(REPO_ROOT, "harness/scripts/generate-agent-obligations.mjs"), "utf8");
+const gate = sourceCheckoutGate(REPO_ROOT, ["harness/scripts/generate-agent-obligations.mjs"]);
+const test = rawTest;
+const GENERATOR = gate.ok ? readFileSync(join(REPO_ROOT, "harness/scripts/generate-agent-obligations.mjs"), "utf8") : "";
 
 const SCRATCH_PARENT = join(REPO_ROOT, "scratch");
 mkdirSync(SCRATCH_PARENT, { recursive: true });
@@ -70,7 +73,7 @@ const printedDispatchExamples = () => {
     .map((value) => value.replace(/<(?:TASK_ID|ID)>/gu, "ALF-C-P1-13"));
 };
 
-test("the installed obligations and generator print both the stage-0 and the admitted design (elephant) form", () => {
+test("the installed obligations and generator print both the stage-0 and the admitted design (elephant) form", { skip: gate.skip }, () => {
   assert.match(OBLIGATIONS, /`Dispatch: stage-0 \(elephant\)`/u);
   assert.match(OBLIGATIONS, /Dispatch:\s*design \(elephant\)/u);
   assert.match(GENERATOR, /Dispatch: stage-0 \(elephant\)/u);
@@ -285,7 +288,8 @@ function compareDebtList(noteIds, historyHashes) {
   };
 }
 
-test("AC4 (D129): the evidence note records the existing stage-0-labelled design commits as accepted provenance debt, and its list is exactly what the stated rule draws from history", () => {
+const debtGate = sourceCheckoutGate(REPO_ROOT, [DEBT_NOTE, ".git"]);
+test("AC4 (D129): the evidence note records the existing stage-0-labelled design commits as accepted provenance debt, and its list is exactly what the stated rule draws from history", { skip: debtGate.skip }, () => {
   const note = readFileSync(join(REPO_ROOT, DEBT_NOTE), "utf8");
   assert.match(note, /D129/u, "the note cites the PO decision");
   assert.match(note, /accepted provenance debt/u);
@@ -303,7 +307,7 @@ test("AC4 (D129): the evidence note records the existing stage-0-labelled design
   assert.deepEqual(compareDebtList(ids, fromHistory), { missing: [], foreign: [] }, "the listed commits are exactly the rule's set in git history");
 });
 
-test("AC4 (D129) RED proof: the comparison reports a commit missing from the note and a foreign commit listed in it", () => {
+test("AC4 (D129) RED proof: the comparison reports a commit missing from the note and a foreign commit listed in it", { skip: debtGate.skip }, () => {
   const history = ["a".repeat(40), "b".repeat(40)];
   assert.deepEqual(compareDebtList(["a".repeat(12), "b".repeat(12)], history), { missing: [], foreign: [] });
   assert.deepEqual(compareDebtList(["a".repeat(12)], history), { missing: ["b".repeat(12)], foreign: [] });

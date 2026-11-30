@@ -11,7 +11,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import test from "node:test";
+import rawTest from "node:test";
+import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
 import {
   advisoryEvidenceBundleSha256,
   buildAdvisoryEvidenceBundle,
@@ -30,14 +31,17 @@ import {
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..", "..", "..");
+// The cases bundle repository evidence (LICENSE) and run git against the enclosing checkout; an installed plugin copy has neither.
+const gate = sourceCheckoutGate(repoRoot, ["LICENSE", ".git"]);
+const test = gatedTestFunction(gate, rawTest);
 const routeScript = join(repoRoot, "plugins", "pipeline-core", "scripts", "codex-host-advisor-route.mjs");
 const scratchBase = join(repoRoot, "scratch");
 const WSL_RELEASE = { platform: "linux", release: "5.15.153.1-microsoft-standard-WSL2", wslDistroName: null };
 const WSL_DISTRO = { platform: "linux", release: "6.8.0-generic", wslDistroName: "Ubuntu" };
 const NON_WSL = Object.freeze({ platform: "linux", release: "6.8.0-generic", wslDistroName: null });
 const git = (...args) => execFileSync("git", args, { cwd: repoRoot, encoding: "utf8" }).trim();
-const candidateCommit = git("rev-parse", "HEAD");
-const candidateTree = git("rev-parse", "HEAD^{tree}");
+const candidateCommit = gate.ok ? git("rev-parse", "HEAD") : "";
+const candidateTree = gate.ok ? git("rev-parse", "HEAD^{tree}") : "";
 const dispatch = { dispatchId: "wsl-pin-01", queueRevision: 1, candidateCommit, candidateTree };
 
 function scratchDir(label) {

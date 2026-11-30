@@ -8,8 +8,9 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { devNull } from "node:os";
 import { dirname, join } from "node:path";
-import test from "node:test";
+import rawTest from "node:test";
 import { fileURLToPath } from "node:url";
+import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
 import {
   checkDispatchRecordCollision, claimDispatchRecordOwnership, createControlledDispatchRecordCreationFixture,
   createSourceOwnedDispatchRecord, LANDED_DISPATCH_RECORD_OWNER_SCHEMA,
@@ -22,7 +23,10 @@ const git = (cwd, ...args) => {
   assert.equal(r.status, 0, r.stderr);
   return r.stdout.trim();
 };
-const repoRoot = realpathSync(git(here, "rev-parse", "--show-toplevel"));
+// The pin asks git for the enclosing checkout; an installed plugin copy has none, so it skips there.
+const gate = sourceCheckoutGate(join(here, "..", "..", "..", ".."), [".git"]);
+const test = gatedTestFunction(gate, rawTest);
+const repoRoot = gate.ok ? realpathSync(git(here, "rev-parse", "--show-toplevel")) : "";
 const OWNER = "ownership-agent-owner", OTHER = "ownership-agent-other", TYPE = "pipeline-core:goldfish-deep";
 const input = agentId => ({ tool_name: "Write", tool_input: {}, transcript_path: "/parent/session.jsonl", ...(agentId === null ? {} : { agent_id: agentId, agent_type: TYPE }) });
 const rel = id => `evidence/dispatch-record-${id}.json`;

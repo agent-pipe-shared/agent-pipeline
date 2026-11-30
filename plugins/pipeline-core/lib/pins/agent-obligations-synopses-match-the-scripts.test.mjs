@@ -5,9 +5,13 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import test from "node:test";
+import rawTest from "node:test";
+import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..", "..", "..", "..");
+const gatedTest = gatedTestFunction(sourceCheckoutGate(ROOT, ["templates/prompts/agent-obligations.md"]), rawTest);
+const NEEDS_CHECKOUT = /^(the obligations file carries|every synopsis names)/u;
+const test = (name, ...rest) => (NEEDS_CHECKOUT.test(name) ? gatedTest : rawTest)(name, ...rest);
 const SCRIPTS = join(ROOT, "plugins", "pipeline-core", "scripts");
 const OBLIGATIONS = join(ROOT, "templates", "prompts", "agent-obligations.md");
 const SECTION = "## 10. Script synopses";

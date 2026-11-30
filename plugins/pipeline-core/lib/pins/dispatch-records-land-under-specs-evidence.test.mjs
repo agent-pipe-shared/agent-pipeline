@@ -9,17 +9,24 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
-import test from "node:test";
+import rawTest from "node:test";
 import { fileURLToPath } from "node:url";
+import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
 import {
   DISPATCH_RECORD_PATH_DENIAL_CODE, blockedDispatchRecordCollision, checkDispatchRecordCollision,
 } from "../guard/dispatch-record-lane.mjs";
 import { evaluateLifecycleReadyGuard } from "../guard/evaluate.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const top = spawnSync("git", ["-C", here, "rev-parse", "--show-toplevel"], { encoding: "utf8" });
-assert.equal(top.status, 0, top.stderr);
-const repoRoot = realpathSync(top.stdout.trim());
+// The pin asks git for the enclosing checkout and reads its templates/; an installed plugin copy has neither, so it skips there.
+const gate = sourceCheckoutGate(join(here, "..", "..", "..", ".."), [".git", "templates/prompts/goldfish-task.md"]);
+const test = gatedTestFunction(gate, rawTest);
+let repoRoot = "";
+if (gate.ok) {
+  const top = spawnSync("git", ["-C", here, "rev-parse", "--show-toplevel"], { encoding: "utf8" });
+  assert.equal(top.status, 0, top.stderr);
+  repoRoot = realpathSync(top.stdout.trim());
+}
 const deps = { gitCommitForTaskIdFn: () => null, readFileSyncFn: readFileSync };
 const open = id => JSON.stringify({ taskId: id, outcome: "in-progress", commits: [], log: [] });
 const collide = (fn, relPath, id = "PIN-165") => fn({

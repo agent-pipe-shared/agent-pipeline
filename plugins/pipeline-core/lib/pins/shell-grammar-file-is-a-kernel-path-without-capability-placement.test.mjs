@@ -22,7 +22,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import test from "node:test";
+import rawTest from "node:test";
+import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
 import { NEVER_LIFTABLE_KERNEL_PATHS, isNeverLiftableKernelPath } from "../guard-maintenance-window.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
@@ -33,6 +34,7 @@ const CLOSURE_TEST = "plugins/pipeline-core/lib/guard-maintenance-window-kernel-
 const SUITE = "shell-grammar-capability-placement-tests";
 const CASE_IDS = ["RGCP001", "RGCP002", "RGCP003", "RGCP004"];
 
+const test = gatedTestFunction(sourceCheckoutGate(ROOT, ["docs/product-capability-inventory.json", "harness/verify-suites.json"]), rawTest);
 const readText = (rel) => readFileSync(join(ROOT, rel), "utf8");
 const readJson = (rel) => JSON.parse(readText(rel));
 const live = () => ({

@@ -3,15 +3,18 @@
 // Proposal clauses: (A) the dispatch template adds a fixed closing allowance on top of the work budget;
 // (B) long suites run in the foreground with a long timeout, never background plus poll;
 // (C) the commit producer retries `index.lock` once internally.
-import test from "node:test";
+import rawTest from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createGoldfishCommitCommandFlow } from "../goldfish-commit-command-flow.mjs";
+import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
-const template = readFileSync(join(root, "templates", "prompts", "goldfish-task.md"), "utf8");
+const gate = sourceCheckoutGate(root, ["templates/prompts/goldfish-task.md"]);
+const test = gatedTestFunction(gate, rawTest);
+const template = gate.ok ? readFileSync(join(root, "templates", "prompts", "goldfish-task.md"), "utf8") : "";
 
 // Predicates over template text, so each can be shown to fail on a mutated in-memory copy (no production edit).
 const hasClosingAllowance = (text) =>

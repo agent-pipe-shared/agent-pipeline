@@ -59,7 +59,8 @@ test("P2 default-root run imports without ENOENT and creates nothing above the r
   if (!existedBefore) assert.equal(existsSync(escaped), false, "nothing created above the repository root");
 });
 
-test("P3 five pinned case IDs are kept in the suite and in harness/verify-suites.json", () => {
+import { sourceCheckoutGate, sourceRootOf } from "./source-checkout-gate.mjs";
+test("P3 five pinned case IDs are kept in the suite and in harness/verify-suites.json", { skip: sourceCheckoutGate(sourceRootOf(import.meta.url), ["harness/verify-suites.json"]).skip }, () => {
   assert.match(suiteSource, /completionCases\.length !== 5/);
   const suites = JSON.parse(readFileSync(join(repoRoot, "harness", "verify-suites.json"), "utf8"));
   const walk = (v, acc) => { if (Array.isArray(v)) v.forEach((x) => walk(x, acc)); else if (v && typeof v === "object") { acc.push(v); Object.values(v).forEach((x) => walk(x, acc)); } return acc; };

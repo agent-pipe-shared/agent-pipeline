@@ -19,7 +19,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { test as rawTest } from "node:test";
+import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -33,7 +34,9 @@ import { checkpointNoticeText } from "../dispatch-budget-notice.mjs";
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const REPO_ROOT = join(PLUGIN_ROOT, "..", "..");
-const TEMPLATE = readFileSync(join(REPO_ROOT, "templates", "prompts", "goldfish-task.md"), "utf8");
+const gate = sourceCheckoutGate(REPO_ROOT, ["templates/prompts/goldfish-task.md", "roles/goldfish.md"]);
+const test = gatedTestFunction(gate, rawTest);
+const TEMPLATE = gate.ok ? readFileSync(join(REPO_ROOT, "templates", "prompts", "goldfish-task.md"), "utf8") : "";
 
 const briefing = (n) => `## Briefing\n- Tool budget (TB-09): ≤${n} tool uses base cap\n`;
 

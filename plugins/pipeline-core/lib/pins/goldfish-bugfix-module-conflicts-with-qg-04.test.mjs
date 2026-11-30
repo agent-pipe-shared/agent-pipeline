@@ -14,13 +14,15 @@
  *  P5 no document still demands that an implementing Goldfish may NOT create tests.
  * Reads real repository files; the only mirror is the RED mirror of the checker input.
  */
-import test from "node:test";
+import rawTest from "node:test";
+import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
+const test = gatedTestFunction(sourceCheckoutGate(root, ["templates/prompts/goldfish-task.md", "guardrails/quality-gates.md", "roles/goldfish.md"]), rawTest);
 const read = (rel) => readFileSync(join(root, rel), "utf8").replace(/\r\n/g, "\n");
 const flat = (s) => s.replace(/\s+/g, " ");
 

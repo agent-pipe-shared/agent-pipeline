@@ -11,13 +11,19 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import test from "node:test";
+import rawTest from "node:test";
 
-import { OBLIGATIONS_PATH, renderAgentObligations } from "../../../../harness/scripts/generate-agent-obligations.mjs";
 import { ADMITTED_GRAMMAR_SHAPES, MAX_AND_CHAIN_SEGMENTS } from "../guard/grammar-denials.mjs";
 import { isReadOnlyDiagnosticCommand } from "../guard/shell-grammar.mjs";
+import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
+const gate = sourceCheckoutGate(REPO_ROOT, ["harness/scripts/generate-agent-obligations.mjs", "templates/prompts/agent-obligations.md"]);
+const test = gatedTestFunction(gate, rawTest);
+// The generator lives in the source checkout only; load it lazily so an installed copy can skip instead of failing at import.
+const { OBLIGATIONS_PATH, renderAgentObligations } = gate.ok
+  ? await import("../../../../harness/scripts/generate-agent-obligations.mjs")
+  : {};
 const PROBE = "rg -n needle CLAUDE.md";
 const chain = (n, segment = PROBE) => Array.from({ length: n }, () => segment).join(" && ");
 const admitted = (command) => isReadOnlyDiagnosticCommand(command, REPO_ROOT) === true;

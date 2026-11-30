@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { dirname, join, resolve } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..", "..", "..");
@@ -22,8 +23,9 @@ const work = realpathSync(mkdtempSync(join(scratchBase, "alf-c-p20-01-")));
 after(() => rmSync(work, { recursive: true, force: true }));
 
 const ITEM = "backlog/items/2026-10-07-desktop-app-support-is-unverified.md";
-const runnerSupport = readFileSync(join(repoRoot, "docs", "runner-support.md"), "utf8");
-const adminInventory = readFileSync(join(repoRoot, "docs", "admin-steps-inventory.md"), "utf8");
+const gate = sourceCheckoutGate(repoRoot, ["docs/runner-support.md", "docs/admin-steps-inventory.md", ITEM]);
+const runnerSupport = gate.ok ? readFileSync(join(repoRoot, "docs", "runner-support.md"), "utf8") : "";
+const adminInventory = gate.ok ? readFileSync(join(repoRoot, "docs", "admin-steps-inventory.md"), "utf8") : "";
 
 // Examiner: the "Claude Desktop app" section of runner-support.md.
 function desktopSection(text) {
@@ -49,7 +51,7 @@ function examineDesktop(text) {
 }
 const GREEN = examineDesktop(runnerSupport);
 
-describe("AC-159 desktop-app-support-is-unverified", () => {
+describe("AC-159 desktop-app-support-is-unverified", { skip: gate.skip }, () => {
   test("the Desktop section exists in the maintained runner-support doc", () => {
     assert.equal(GREEN.section, true);
   });

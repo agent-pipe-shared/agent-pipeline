@@ -228,7 +228,8 @@ test("AC2: a budget-counted subagent runs Read, Write and Bash through the real 
 });
 
 // ---- (3) briefing templates state the bootstrap-entry step -----------------------------------------
-test("AC3: the Goldfish template states the entry step before the opening record/first write, and the Critic template names its bootstrap entry", () => {
+import { sourceCheckoutGate, sourceRootOf } from "./source-checkout-gate.mjs";
+test("AC3: the Goldfish template states the entry step before the opening record/first write, and the Critic template names its bootstrap entry", { skip: sourceCheckoutGate(sourceRootOf(import.meta.url), ["templates/prompts/goldfish-task.md", "templates/prompts/critic-review.md"]).skip }, () => {
   const goldfish = readFileSync(join(REPO_ROOT, "templates", "prompts", "goldfish-task.md"), "utf8");
   const step0 = goldfish.indexOf("**Step 0");
   assert.ok(step0 >= 0, "goldfish-task.md has no Step 0 entry paragraph");

@@ -13,7 +13,8 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import test from "node:test";
+import rawTest from "node:test";
+import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { ADMITTED_GRAMMAR_SHAPES, GRAMMAR_DENIAL_REMEDY } from "../guard/grammar-denials.mjs";
@@ -26,6 +27,10 @@ const { isReadOnlyDiagnosticCommand } = await import(process.env.PIN_GRAMMAR_MOD
   : "../guard/shell-grammar.mjs");
 const guardDir = resolve(here, "..", "guard");
 const repoRoot = resolve(here, "..", "..", "..", "..");
+// Only the cases that name real repository files or history need the checkout; the "stays refused" cases run in an installed copy too.
+const gatedTest = gatedTestFunction(sourceCheckoutGate(repoRoot, [".git", "docs/state.md", "README.md"]), rawTest);
+const NEEDS_CHECKOUT = /^(P1 admitted|P5 addendum shape|D114 tail admitted: |K97 admitted: |P4 RED)/u;
+const test = Object.assign((name, ...rest) => (NEEDS_CHECKOUT.test(name) ? gatedTest : rawTest)(name, ...rest), rawTest);
 const scratchBase = join(repoRoot, "scratch");
 mkdirSync(scratchBase, { recursive: true });
 const fixture = mkdtempSync(join(scratchBase, "p905-"));

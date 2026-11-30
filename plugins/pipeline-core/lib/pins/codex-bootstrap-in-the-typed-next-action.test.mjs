@@ -14,6 +14,7 @@
 // last group going RED means someone folded the script into the bootstrap action: that contradicts both
 // grounds, so re-open the item with a new premise (and bind a toil record) rather than deleting this pin.
 import { test } from "node:test";
+import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
@@ -39,7 +40,7 @@ function sourcesMentioning(dir, needle, base = dir, out = []) {
   return out.sort();
 }
 
-test("premise is recorded as refuted: the item names the two grounds and the inventory names no recurring-toil evidence", () => {
+test("premise is recorded as refuted: the item names the two grounds and the inventory names no recurring-toil evidence", { skip: sourceCheckoutGate(REPO_ROOT, ["backlog/items/2026-10-08-codex-bootstrap-in-the-typed-next-action.md", "docs"]).skip }, () => {
   const item = read("backlog/items/2026-10-08-codex-bootstrap-in-the-typed-next-action.md");
   assert.match(item, /After verifying the premise, include the design-readiness\s+bootstrap in the fresh-host typed action/u);
   assert.match(item, /None measured: no toil row exists/u);
@@ -55,7 +56,7 @@ test("premise is recorded as refuted: the item names the two grounds and the inv
   assert.match(row, /no toil row; cited as existing script only/u);
 });
 
-test("no toil record in docs binds the Codex design-readiness bootstrap as recurring toil", () => {
+test("no toil record in docs binds the Codex design-readiness bootstrap as recurring toil", { skip: sourceCheckoutGate(REPO_ROOT, ["docs"]).skip }, () => {
   const docs = join(REPO_ROOT, "docs");
   const toilFiles = readdirSync(docs).filter((name) => /toil/iu.test(name) && name.endsWith(".md"));
   for (const name of toilFiles) {

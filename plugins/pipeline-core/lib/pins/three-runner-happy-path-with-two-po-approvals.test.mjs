@@ -187,7 +187,8 @@ test("AC-264: inventory anchors resolve in product source (verbs from live --hel
   for (const v of OFF_HAPPY_PATH_VERBS) assert.ok(verbs.includes(v), `off-path verb ${v} no longer exists; remove it from the pin`);
 });
 
-test("AC-264: the governing spec text still states the two-decision counting rule this pin encodes", () => {
+import { sourceCheckoutGate, sourceRootOf } from "./source-checkout-gate.mjs";
+test("AC-264: the governing spec text still states the two-decision counting rule this pin encodes", { skip: sourceCheckoutGate(sourceRootOf(import.meta.url), ["specs/sprint-alfred-epic/spec.md"]).skip }, () => {
   const text = readFileSync(SPEC, "utf8");
   assert.match(text, /exactly two decisions:\s+the final plan approval and the approval of that push/);
   assert.match(text, /`per-feature` or `one-time-onboarding`\. Any other class fails the test/);

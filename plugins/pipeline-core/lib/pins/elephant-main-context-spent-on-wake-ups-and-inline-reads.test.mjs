@@ -14,13 +14,16 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import rawTest from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { CAUSES, classifyTranscript, compareMeasurements } from "../../scripts/elephant-context-measure.mjs";
+import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
 
 const read = (relative) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
-const ROLE_COPIES = { root: read("../../../../roles/elephant.md"), plugin: read("../../roles/elephant.md") };
+const gate = sourceCheckoutGate(fileURLToPath(new URL("../../../../", import.meta.url)), ["roles/elephant.md"]);
+const test = gatedTestFunction(gate, rawTest);
+const ROLE_COPIES = gate.ok ? { root: read("../../../../roles/elephant.md"), plugin: read("../../roles/elephant.md") } : {};
 const HEADING = "### Main-context economy — one measure per administration cause";
 
 function sectionOf(text) {

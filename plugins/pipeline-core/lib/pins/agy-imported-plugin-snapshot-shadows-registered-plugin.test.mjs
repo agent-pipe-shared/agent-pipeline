@@ -14,6 +14,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symli
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test, { after } from "node:test";
+import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
 import { observeAntigravityPluginTopology, observeAntigravityLoadedTopology, planAntigravityTopologyRefresh } from "../antigravity-plugin-topology.mjs";
 import { createAntigravityRefreshHost } from "../antigravity-topology-refresh-host.mjs";
 import { createGovernanceScopeController } from "../governance-scope.mjs";
@@ -345,7 +346,7 @@ test("P6 every refused verdict carries a typed ATR-* reason, never the untyped f
 // AC-110 (2) text pin: the reader documents describe the managed directory, the refresh command and the proof boundary.
 // Restated 2026-11-27 (reader course t7-release-070, finding 8, PO tile): GEMINI.md no longer repeats the procedure; it links
 // the one SETUP paragraph, so the full text pin covers the three documents that carry it and GEMINI.md is pinned to the link.
-test("P7 docs describe the managed plugin directory, the refresh command, the restart-plus-lock proof and the non-proof surfaces", () => {
+test("P7 docs describe the managed plugin directory, the refresh command, the restart-plus-lock proof and the non-proof surfaces", { skip: sourceCheckoutGate(repoRoot, ["SETUP.md"]).skip }, () => {
   const gemini = readFileSync(join(repoRoot, "GEMINI.md"), "utf8");
   assert.match(gemini, /\]\(SETUP\.md#agy-managed-plugin-directory\)/, "GEMINI.md links the SETUP managed-directory paragraph");
   assert.match(readFileSync(join(repoRoot, "SETUP.md"), "utf8"), /<a id="agy-managed-plugin-directory"><\/a>\n\*\*Agy's managed plugin directory and import manifest\.\*\*/, "SETUP.md anchors the paragraph GEMINI.md links");

@@ -13,15 +13,19 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import test from "node:test";
+import rawTest from "node:test";
 import { fileURLToPath } from "node:url";
-import { committedSource, validateInventory } from "../../../../harness/scripts/check-product-capability-inventory.mjs";
+import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const CLI = join(ROOT, "harness", "scripts", "check-product-capability-inventory.mjs");
-const INVENTORY = JSON.parse(readFileSync(join(ROOT, "docs", "product-capability-inventory.json"), "utf8"));
+const gate = sourceCheckoutGate(ROOT, ["harness/scripts/check-product-capability-inventory.mjs", "docs/product-capability-inventory.json"]);
+const test = gatedTestFunction(gate, rawTest);
+// Source-checkout-only inputs: load lazily so an installed copy skips instead of failing at import/read.
+const { committedSource, validateInventory } = gate.ok ? await import("../../../../harness/scripts/check-product-capability-inventory.mjs") : {};
+const INVENTORY = gate.ok ? JSON.parse(readFileSync(join(ROOT, "docs", "product-capability-inventory.json"), "utf8")) : null;
 
-const live = validateInventory({ root: ROOT });
+const live = gate.ok ? validateInventory({ root: ROOT }) : null;
 const clone = () => structuredClone(INVENTORY);
 const matching = (result, re) => result.findings.filter((f) => re.test(f));
 
@@ -32,7 +36,7 @@ const matching = (result, re) => result.findings.filter((f) => re.test(f));
 // is dropped from the inventory. Cases tagged "[needs protected patch ALF-C-AC121-REG]" are RED
 // until that patch is committed and the inventory sourceBaseline is re-bound to it.
 const GROUP2 = /references missing surface verify-phase:harness\/scripts\/verify\.mjs:/;
-const nonGroup2 = live.findings.filter((f) => !GROUP2.test(f));
+const nonGroup2 = (live?.findings ?? []).filter((f) => !GROUP2.test(f));
 
 test("AC-121 apart from the PO-pending verify-suite references, the checker reports no findings", () => {
   assert.deepEqual(nonGroup2, [], `non-Group-2 findings: ${nonGroup2.length}`);

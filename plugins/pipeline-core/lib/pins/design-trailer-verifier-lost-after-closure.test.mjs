@@ -83,7 +83,9 @@ test("AC-A3: the same verdicts hold through the --trailer commit lane", () => {
   }
 });
 
-test("AC-A4: no non-test source, generator or printed template emits or requires the lost symbol or a malformed design-form variant", () => {
+import { sourceCheckoutGate, sourceRootOf } from "./source-checkout-gate.mjs";
+const needsCheckout = sourceCheckoutGate(sourceRootOf(import.meta.url), ["templates/prompts/agent-obligations.md", "harness/scripts/generate-agent-obligations.mjs", "backlog/items"]);
+test("AC-A4: no non-test source, generator or printed template emits or requires the lost symbol or a malformed design-form variant", { skip: needsCheckout.skip }, () => {
   // The exact admitted form is allowed anywhere; any other design-flavoured `(elephant)` variant is not.
   const variant = new RegExp("[\\w-]*[Dd]esign[\\w-]* \\(elephant\\)", "gu");
   const malformedVariants = (text) => (text.match(variant) ?? []).filter((m) => m !== REJECTED_FORM);
@@ -105,7 +107,7 @@ test("AC-A4: no non-test source, generator or printed template emits or requires
   assert.deepEqual(offenders, []);
 });
 
-test("AC-A5: the printed agent obligations document the stage-0 form and the design (elephant) form with its bounds", () => {
+test("AC-A5: the printed agent obligations document the stage-0 form and the design (elephant) form with its bounds", { skip: needsCheckout.skip }, () => {
   const text = readFileSync(join(ROOT, "templates/prompts/agent-obligations.md"), "utf8");
   assert.ok(text.includes("Dispatch: stage-0 (elephant)"));
   assert.ok(text.includes(`Dispatch: ${REJECTED_FORM}`));
@@ -174,7 +176,7 @@ const KNOWN_LOST_AT_FIRST_SWEEP = new Set([
   "backlog/items/2026-08-29-approve-announce-test-fixture-missing-present-plan-step.md",
 ]);
 
-test("AC-B3: the sweep over the real backlog at HEAD evaluates closed items and no closed item loses a needle beyond the recorded set", () => {
+test("AC-B3: the sweep over the real backlog at HEAD evaluates closed items and no closed item loses a needle beyond the recorded set", { skip: needsCheckout.skip }, () => {
   const result = checkBacklogDonePredicate(ROOT);
   assert.notEqual(result.usageError, true);
   assert.ok(result.total > 100, `sweep must enumerate the real backlog (total ${result.total})`);

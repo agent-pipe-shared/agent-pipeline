@@ -19,15 +19,19 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { after, test } from "node:test";
-import {
-  READER_REVIEW_INPUT_PATHS, READER_REVIEW_PATHS, checkReaderBinding,
-  snapshotHistoricalReaderDocumentation, snapshotReaderDocumentation,
-} from "../../../../harness/scripts/check-doc-reader-binding.mjs";
-import { TERMINAL_READER_SCHEMA } from "../../../../harness/scripts/doc-reader-terminal-binding.mjs";
+import { after, test as rawTest } from "node:test";
+import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, "..", "..", "..", "..");
+const gate = sourceCheckoutGate(REPO, ["harness/scripts/check-doc-reader-binding.mjs", "harness/scripts/doc-reader-terminal-binding.mjs"]);
+const test = gatedTestFunction(gate, rawTest);
+// The harness checkers exist in the source checkout only; load them lazily so an installed copy skips instead of failing at import.
+const {
+  READER_REVIEW_INPUT_PATHS, READER_REVIEW_PATHS, checkReaderBinding,
+  snapshotHistoricalReaderDocumentation, snapshotReaderDocumentation,
+} = gate.ok ? await import("../../../../harness/scripts/check-doc-reader-binding.mjs") : {};
+const { TERMINAL_READER_SCHEMA } = gate.ok ? await import("../../../../harness/scripts/doc-reader-terminal-binding.mjs") : {};
 // Host fact: fixtures live under the repository scratch/, never the OS temp dir.
 const BASE = join(REPO, "scratch", "bounded-reader-terminal-pin");
 const CHECKER_SRC = join(REPO, "harness", "scripts", "check-doc-reader-binding.mjs");

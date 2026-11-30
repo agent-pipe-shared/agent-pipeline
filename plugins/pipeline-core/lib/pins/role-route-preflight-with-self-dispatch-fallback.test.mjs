@@ -43,7 +43,8 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import test from "node:test";
+import rawTest from "node:test";
+import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
 
 import { evaluateRoleRoutePreflight } from "../role-route-preflight.mjs";
 import { registeredFunctionalTaskRoutes } from "../model-role-route-source.mjs";
@@ -62,6 +63,9 @@ import { createReceiptFromDisk, main as receiptProducerMain } from "../../script
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const pluginRoot = resolve(repoRoot, "plugins", "pipeline-core");
+// The fallback cases build prompts from the repository-root templates and compare the enclosing checkout's HEAD; an installed plugin copy has neither.
+const fileGate = sourceCheckoutGate(repoRoot, [".git", "templates/prompts/critic-review.md", "templates/prompts/goldfish-task.md"]);
+const test = gatedTestFunction(fileGate, rawTest);
 const digest = (char) => char.repeat(64);
 const observed = (kind, evidenceSha256 = digest("a")) => ({ kind, evidenceSha256, hookRecordedStart: true, hookRecordedTerminal: true });
 const ROLES = ["advisor", "critic", "goldfish.implement", "goldfish.mechanic", "goldfish.deep", "readiness", "plan-verifier"];
@@ -113,10 +117,12 @@ writeFileSync(join(fixture, "input.txt"), "input\n");
 git("add", "input.txt");
 git("commit", "-q", "-m", "fixture");
 const candidate = { commit: git("rev-parse", "HEAD"), tree: git("rev-parse", "HEAD^{tree}") };
-const projectHeadBefore = headOf(repoRoot);
+// An installed plugin copy has no enclosing project checkout to compare HEAD against; that check is source-checkout-only.
+const headGate = sourceCheckoutGate(repoRoot, [".git"]);
+const projectHeadBefore = headGate.ok ? headOf(repoRoot) : null;
 test.after(() => {
   rmSync(fixture, { recursive: true, force: true });
-  assert.equal(headOf(repoRoot), projectHeadBefore, "project HEAD must be unchanged by the pin");
+  if (headGate.ok) assert.equal(headOf(repoRoot), projectHeadBefore, "project HEAD must be unchanged by the pin");
 });
 
 function templateBody(relativePath) {
@@ -132,8 +138,8 @@ function templateBody(relativePath) {
 }
 const PROMPTS = {
   "consult-advisor": "Inspect input.txt with model codex; Ruleset-SHA: 0f38b425.",
-  critic: templateBody("templates/prompts/critic-review.md"),
-  "goldfish-implementor": templateBody("templates/prompts/goldfish-task.md"),
+  critic: fileGate.ok ? templateBody("templates/prompts/critic-review.md") : "",
+  "goldfish-implementor": fileGate.ok ? templateBody("templates/prompts/goldfish-task.md") : "",
 };
 const packetFor = (role, index) => ({
   schema: ROLE_DISPATCH_REQUEST_SCHEMA, dispatchId: `fallback-${index}`, transport: "direct",
@@ -493,7 +499,8 @@ test("point 6: the declaration string the briefing names is exactly the one the 
   assert.ok(source.includes(`"${ROUTE_DECLARATION}"`), "preflight declares the route string");
 });
 
-test("point 6: the obligations document (canonical and vendored) states the host-boundary-from-first-call rule", () => {
+const rootDocsGate = sourceCheckoutGate(repoRoot, [...OBLIGATION_FILES, ...TASK_TEMPLATES]);
+test("point 6: the obligations document (canonical and vendored) states the host-boundary-from-first-call rule", { skip: rootDocsGate.skip }, () => {
   for (const rel of OBLIGATION_FILES) {
     const text = flatten(readUnix(rel));
     assert.ok(text.includes("roleScope.testCommands.route"), `${rel}: names the preflight field`);
@@ -506,7 +513,7 @@ test("point 6: the obligations document (canonical and vendored) states the host
   }
 });
 
-test("point 6: the Goldfish task template (canonical and vendored) carries the matching line inside the targeted-checks field", () => {
+test("point 6: the Goldfish task template (canonical and vendored) carries the matching line inside the targeted-checks field", { skip: rootDocsGate.skip }, () => {
   for (const rel of TASK_TEMPLATES) {
     const text = readUnix(rel);
     const start = text.indexOf("- Targeted checks");

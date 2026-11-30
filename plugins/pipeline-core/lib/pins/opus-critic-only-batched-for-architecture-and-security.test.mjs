@@ -12,7 +12,8 @@
 // not read, only hex SHAs; (3) SHAs compare as text (an abbreviated and a full spelling of one commit differ), and a
 // caret range `X^..Y` is judged only by its tip and by a start AT the previous candidate, because X's parent cannot
 // be resolved without git, so a caret range starting further back than the previous candidate passes.
-import test from "node:test";
+import rawTest from "node:test";
+import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -20,6 +21,10 @@ import { fileURLToPath } from "node:url";
 import { dispatchFindings } from "../dispatch-policy.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
+// Only the cases that read the repository-root policy, template or role files need the checkout.
+const gatedTest = gatedTestFunction(sourceCheckoutGate(root, ["policies/model-policy.md", "templates/prompts/critic-review.md", "roles/critic.md"]), rawTest);
+const NEEDS_CHECKOUT = /^(rule 1:|rules 2 and 3|work item 2:|rule 3 \(mechanical, D2\)|MP-07 German|item \(e\)|CCI canon)/u;
+const test = (name, ...rest) => (NEEDS_CHECKOUT.test(name) ? gatedTest : rawTest)(name, ...rest);
 const read = (p) => readFileSync(resolve(root, p), "utf8");
 
 function mp07() {

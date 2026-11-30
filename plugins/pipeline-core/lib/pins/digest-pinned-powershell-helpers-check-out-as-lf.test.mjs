@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { sourceCheckoutGate } from './source-checkout-gate.mjs';
 
 // Pin: a PowerShell helper whose bytes are digest-pinned in a production module must
 // check out as LF on every host. `*.ps1 text eol=crlf` would otherwise rewrite it to
@@ -33,7 +34,8 @@ for (const { module, helper } of HELPERS) {
   test(`${helper} working copy hashes to the pinned digest`, () => {
     assert.equal(sha256(readFileSync(file)), pinned(module));
   });
-  test(`${helper} is attributed eol=lf`, () => {
+  // git check-attr needs the enclosing checkout and its .gitattributes; an installed plugin copy has neither.
+  test(`${helper} is attributed eol=lf`, { skip: sourceCheckoutGate(repoRoot, ['.gitattributes', '.git']).skip }, () => {
     const out = execFileSync('git', ['check-attr', 'eol', '--', rel], { cwd: repoRoot, encoding: 'utf8' });
     assert.match(out, /: eol: lf\s*$/u);
   });

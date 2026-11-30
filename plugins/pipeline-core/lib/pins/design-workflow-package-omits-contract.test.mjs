@@ -18,7 +18,8 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
-import test from "node:test";
+import rawTest from "node:test";
+import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
 
 import { designWorkflowAdvisorExceptionRationale, designWorkflowAdvisorQuestionSha256, validateDesignWorkflowPackage } from "../design-workflow-package.mjs";
 import { SOURCE_NAMES } from "../design-advisor-course.mjs";
@@ -26,6 +27,10 @@ import { createAdvisoryAttemptTrail } from "../advisory-attempt-trail.mjs";
 import { designReadinessReportSha256 } from "../design-readiness-host-evidence.mjs";
 
 const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
+// Only the cases that read the committed PRD and Spec need the checkout.
+const gatedTest = gatedTestFunction(sourceCheckoutGate(ROOT, ["specs/sprint-alfred-epic/prd_sprint-alfred-epic.md", "specs/sprint-alfred-epic/spec.md"]), rawTest);
+const NEEDS_CHECKOUT = /^AC[1-7] /u;
+const test = (name, ...rest) => (NEEDS_CHECKOUT.test(name) ? gatedTest : rawTest)(name, ...rest);
 const read = (rel) => readFileSync(`${ROOT}${rel}`, "utf8");
 const flat = (text) => text.replace(/\s+/gu, " ");
 const sha = (value) => createHash("sha256").update(value).digest("hex");
