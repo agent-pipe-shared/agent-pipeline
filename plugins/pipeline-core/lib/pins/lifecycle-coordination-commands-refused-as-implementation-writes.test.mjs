@@ -221,15 +221,23 @@ test('D64 control: every git form that can change working-tree bytes stays refus
     'git restore --stag src/generated.ts',
     'git restore --staged --patch src/generated.ts',
     'git restore --source=HEAD src/generated.ts',
-    'git checkout -- src/generated.ts',
-    'git checkout HEAD -- src/generated.ts',
     'git reset --hard -- src/generated.ts',
     'git reset --merge src/generated.ts',
     'git rm src/generated.ts',
     'git rm --force src/generated.ts',
     'git clean -f src/generated.ts',
     'git stash push src/generated.ts',
+    // C73 S1 item 3 moved `git checkout -- <path>` and `git checkout HEAD -- <path>` to the admitted list below; every `git restore` form here carries no `--`, a patch or a source and stays refused.
   ]) assert.equal(draftLaneHit(command)?.lane, 'git-working-tree-write', command);
+});
+
+// C73 S1 item 3 (Claude greenfield 2026-11-30, P1 G-1; AC-264): restoring COMMITTED bytes of a plain path inside the project writes nothing the repository does not already hold, so it needs no feature
+// and crosses the draft shell lane. Before C73 S1 these two forms were pinned refused above; the pin follows the admitted restore.
+test('D64 control: a restore of committed bytes (git checkout -- <path>, git checkout HEAD -- <path>) is admitted, not a working-tree write', () => {
+  for (const command of [
+    'git checkout -- src/generated.ts',
+    'git checkout HEAD -- src/generated.ts',
+  ]) assert.equal(draftLaneHit(command), null, command);
 });
 
 // State machine (D64): run the proposed action, retry the original, show progress. A recovery whose retry meets the same

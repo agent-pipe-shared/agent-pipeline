@@ -129,14 +129,14 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
     // argument is a draft-phase scratch script, not an opaque implementation write.
     // G20-21: the Pipeline itself prints absolute interpreter and script paths, so the same scratch script spelled with an absolute
     // `node` and/or an absolute path inside <root>/scratch/ is the same draft-phase shape, not an opaque implementation write.
-    const draftScratchScript = words !== null && words.length === 2 && sameNodeInterpreter(words[0], "node", root, dependencies)
-      && scratchScriptRelative(words[1], root) !== null;
+    const draftScratchScript = words !== null && isDraftScratchShape(words, root, dependencies);
     // C71 G (ADR-0119 addendum 2026-11-29): the admitted scratch script is read before it runs; one that writes outside scratch/ meets the product-write decision.
     // C71 G2: the scan reaches every `node scratch/<path>.mjs` (nested directories and extra arguments included, which take the opaque-script route below); it never admits one.
-    const scratchScript = draftScratchScript ? scratchScriptRelative(words[1], root)
-      : (toolName === "PowerShell" ? powerShellScratchScript(command, root)
-        : (words !== null && words.length >= 2 && sameNodeInterpreter(words[0], "node", root, dependencies) ? scratchScriptRelative(words[1], root, true) : null));
-    if (scratchScript !== null) {
+    // C73 S1b: the command itself and every command it runs through a wrapper (`timeout`, `nice`, `env`, `xargs`, ...) or an inline shell program (`bash -c '...'`) are read the same way.
+    const runs = words === null ? [] : [words, ...innerCommandRuns(words)];
+    const scratchScripts = toolName === "PowerShell" ? [powerShellScratchScript(command, root)].filter((script) => script !== null)
+      : runs.flatMap((run) => nodeScratchScripts(run, root, dependencies));
+    for (const scratchScript of scratchScripts) {
       // C72 W1-G (B31): a script that reads a literal path outside the project root is refused as a READ (no override), whatever the dev-plan gate says; it narrows admission only.
       const scratchRead = scratchScriptReadRefusal(scratchScript, root);
       if (scratchRead !== null) return { ...scratchRead, planPath: null, lifecycleStatus: null };
@@ -144,19 +144,20 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
       if (scratchWrite.block !== null) return { ...scratchWrite.block, planPath: null, lifecycleStatus: null };
       targets.push(...scratchWrite.targets);
     }
-    const opaqueScript = words === null || draftScratchScript ? null : opaqueScriptExecutionCandidate(words, root);
-    if (opaqueScript !== null
+    if (words !== null && !draftScratchScript
       && !ownedVerification
       && !(invocation !== null && isSanctionedLifecycleCommand(command, root, lifecycleOptions))
       && artifactPublication === null
       && !observedReadOnlyOnboardingPlanner
       && !canonicalSettingsWriter && !canonicalSettingsPlanner) {
-      const interpreterNote = opaqueScript === OPAQUE_EXECUTION_MARKER ? otherInterpreterScratchNote(words, root) : null;
-      targets.push({ candidate: opaqueScript, lane: "opaque-script-execution", forceLifecycleGate: true, ...(interpreterNote === null ? {} : { note: interpreterNote }) });
-      // The forced lifecycle decision admits an opaque run with no active feature (ADR-0119 Decision 4), which is the measured hole: with no feature the unreadable scratch script is
-      // treated as a write to an unresolved product path, the placeholder the node scan uses, so it meets the same refusal (GUARD-DEVPLAN-NO-ACTIVE-FEATURE) the Edit tool meets.
-      if (interpreterNote !== null) targets.push({ candidate: UNRESOLVED_WRITE_PLACEHOLDER, lane: "opaque-script-execution", note: interpreterNote });
+      targets.push(...opaqueRunTargets(words, root));
     }
+    // C73 S1b: a script an interpreter runs behind a wrapper or inside an inline program is unread too; it goes first, so its refusal names the scanned route.
+    // A wrapped node scratch script that is not the direct draft shape meets the opaque-run decision of the direct form too (a clean script is read, never admitted through a wrapper).
+    targets.unshift(...runs.slice(1).flatMap((run) => {
+      const found = opaqueRunTargets(run, root);
+      return found.some((target) => target.note !== undefined) || (!isDraftScratchShape(run, root, dependencies) && nodeScratchScripts(run, root, dependencies).length > 0) ? found : [];
+    }));
     const npmInit = words !== null
       && ["npm", "npm.cmd", "npm.exe"].includes(basename(words[0]).toLowerCase())
       && words[1] === "init";
@@ -176,7 +177,12 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
       });
     }
     let advisory = null;
-    for (const { candidate, lane, forceLifecycleGate = false, note = null } of targets) {
+    for (const { candidate, lane, forceLifecycleGate = false, note = null, whenPathAdmitted = null } of targets) {
+      // C73 S1b: a script at a product path is project code an agent cannot plant without a feature (ADR-0119 Decision 4, pinned by F23-g); the second look only reaches a script at a path the gate admits.
+      if (whenPathAdmitted !== null) {
+        const own = verdictFn({ filePath: whenPathAdmitted, projectDir: root });
+        if (own.verdict === "block" || typeof own.advisory === "string") continue; // a product path blocks, or (warn mode) is admitted with the warning
+      }
       if ((lane === "opaque-interpreter-code" && ["-e", "-D", ".", ".."].includes(candidate))
         || (lane === "powershell-write-cmdlet" && ["-Path", "-D"].includes(candidate))) {
         continue;
@@ -283,7 +289,8 @@ function scratchScriptRelative(word, root, nested = false) {
   if (nested) {
     // The spelling must not decide whether the scan runs: `./scratch/a.mjs`, `scratch/./a/x.mjs` and `scratch/a/../a/x.mjs` name the scripts they resolve to; a path that leaves scratch/ is not one.
     const resolved = relative(resolve(root), resolve(root, rel)).split(sep).join("/");
-    return /^scratch(?:\/[A-Za-z0-9._-]+)+\.mjs$/u.test(resolved) && !resolved.split("/").some((segment) => segment === "." || segment === "..") ? resolved : null;
+    // C73 S1b: whatever node is given inside scratch/ is read, the file name (`x.cjs`, `x.js`, no extension, `a+b.mjs`) never decides whether the scan runs.
+    return /^scratch(?:\/[^/]+)+$/u.test(resolved) && !resolved.split("/").some((segment) => segment === "." || segment === "..") ? resolved : null;
   }
   return /^scratch\/[A-Za-z0-9._-]+\.mjs$/u.test(rel) ? rel : null;
 }
@@ -361,11 +368,111 @@ function scratchScriptRun(words, root) {
   const script = module ?? rest.find((word) => !word.startsWith("-") && isInsideScratch(word, root));
   return script === undefined ? null : { runner, script };
 }
+const ADMITTED_SCRIPT_ROUTE = "A scratch script is admitted only as `node scratch/<name>.mjs` (read before it runs, for writes outside scratch/); otherwise write the file with the Edit or Write tools inside an active feature.";
 // The refusal text for such a run: the candidate rule below turned it into the opaque marker, and the text says which route is admitted.
 function otherInterpreterScratchNote(words, root) {
   const run = scratchScriptRun(words, root);
-  return run === null ? null : `The scratch script "${run.script}" is run by ${run.runner}, whose script this gate cannot read, so it is refused like any opaque implementation write. `
-    + "A scratch script is admitted only as `node scratch/<name>.mjs` (read before it runs, for writes outside scratch/); otherwise write the file with the Edit or Write tools inside an active feature.";
+  return run === null ? null : `The scratch script "${run.script}" is run by ${run.runner}, whose script this gate cannot read, so it is refused like any opaque implementation write. ${ADMITTED_SCRIPT_ROUTE}`;
+}
+// C73 S1b (P1 G-1, sibling spellings): an interpreter that runs a script inside the project but outside scratch/ (docs/x.py, tools/x.sh, docs/x.mjs) reads it no more than a scratch script;
+// the path of such a script is exempt (docs/, specs/, ...) or a product path the no-feature decision lets an opaque run through. `--test` runs and inline code name no such file.
+function outsideScriptNote(run, script, root) {
+  if (String(script).startsWith("-") || run[1] === "--test" || !run.includes(script) || isInsideScratch(script, root)) return null;
+  return projectScriptNote(run, script);
+}
+function projectScriptNote(run, script) {
+  return `The script "${script}" is run by ${basename(String(run[0]))}, whose script this gate cannot read, so it is refused like any opaque implementation write. ${ADMITTED_SCRIPT_ROUTE}`;
+}
+// The other spellings of S1's scratch forms for a script inside the project and outside scratch/: direct execution (`./docs/x.sh`, `docs/x.sh`), the shell's `.` and `source`, `python -m docs.x`.
+function projectScriptRun(words, root) {
+  const exe = String(words[0] ?? "");
+  let script = null;
+  if (exe === "." || exe === "source") script = words[1];
+  else if (/[\\/]/u.test(exe)) script = exe;
+  else if (otherInterpreterName(exe) === "python" && words[1] === "-m" && /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$/u.test(words[2] ?? "")) script = `${words[2].replaceAll(".", "/")}.py`;
+  if (typeof script !== "string" || script === "" || script.startsWith("-") || isInsideScratch(script, root)) return null;
+  const rel = relative(resolve(root), resolve(root, script));
+  return rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) ? null : script;
+}
+// The targets one command (the command itself or one it runs) hands to the lifecycle gate when an interpreter runs a script this gate cannot read. The forced lifecycle decision ADMITS an
+// opaque run with no active feature (ADR-0119 Decision 4), the measured hole: with no feature the unreadable script is treated as a write to an unresolved product path, the placeholder the
+// node scan uses, so it meets the refusal (GUARD-DEVPLAN-NO-ACTIVE-FEATURE) the Edit tool meets; in draft the forced marker refuses first. A note marks a run that gets the second target.
+// A script inside the project but outside scratch/ gets both only where the gate admits the script's own path (`whenPathAdmitted`): a product path keeps what it had.
+function opaqueRunTargets(run, root) {
+  const opaqueScript = opaqueScriptExecutionCandidate(run, root);
+  const lane = "opaque-script-execution";
+  let note = null, atPath = null;
+  if (opaqueScript === OPAQUE_EXECUTION_MARKER) note = otherInterpreterScratchNote(run, root);
+  else if (opaqueScript !== null) { note = outsideScriptNote(run, opaqueScript, root); atPath = note === null ? null : opaqueScript; }
+  if (note === null && (opaqueScript === null || opaqueScript === OPAQUE_EXECUTION_MARKER)) {
+    atPath = projectScriptRun(run, root);
+    note = atPath === null ? null : projectScriptNote(run, atPath);
+  }
+  const own = opaqueScript === null ? [] : [{ candidate: opaqueScript, lane, forceLifecycleGate: true, ...(note === null || atPath !== null ? {} : { note }) }];
+  if (note === null) return own;
+  // At a project path the two noted targets come first (their refusal names the route) and stand aside where the path is a product path, whose own refusal then applies as it always did.
+  if (atPath !== null) return [{ candidate: OPAQUE_EXECUTION_MARKER, lane, forceLifecycleGate: true, note, whenPathAdmitted: atPath }, { candidate: UNRESOLVED_WRITE_PLACEHOLDER, lane, note, whenPathAdmitted: atPath }, ...own];
+  return [...own, { candidate: UNRESOLVED_WRITE_PLACEHOLDER, lane, note }];
+}
+
+// C73 S1b: command wrappers that run the command after their own options (each value option is skipped with its value), and the shells whose `-c` program is run too. A word the table does not know
+// ends the walk: the wrapped command is then not seen (an unknown wrapper is outside what this lane reads).
+const COMMAND_WRAPPERS = {
+  env: ["-u", "-C", "-S", "--unset", "--chdir"], nice: ["-n", "--adjustment"], ionice: ["-c", "-n", "-p", "-P"], timeout: ["-s", "-k", "--signal", "--kill-after"], stdbuf: ["-i", "-o", "-e"],
+  xargs: ["-I", "-n", "-L", "-P", "-s", "-d", "-E", "-a"], nohup: [], time: ["-f", "-o"], command: [], exec: ["-a"], setsid: [], sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T"], doas: ["-u", "-C"],
+};
+function unwrapCommandWords(words) {
+  let current = words;
+  for (let depth = 0; depth < 6 && current.length > 0; depth += 1) {
+    const name = basename(String(current[0])).toLowerCase();
+    if (!Object.hasOwn(COMMAND_WRAPPERS, name)) return current;
+    let at = 1;
+    while (at < current.length) {
+      const word = String(current[at]);
+      if (word === "--") { at += 1; break; }
+      if (word.startsWith("-") && word !== "-") at += COMMAND_WRAPPERS[name].includes(word) ? 2 : 1;
+      else if (name === "env" && /^[A-Za-z_]\w*=/u.test(word)) at += 1;
+      else break;
+    }
+    if (name === "timeout") at += 1; // the duration
+    current = current.slice(at);
+  }
+  return current;
+}
+// The words after `-c` of `bash|sh|dash|zsh [-lc ...] -c <program> [args]`: split at every shell operator and quote-stripped, the same way for every runner (a nested program stays one run per level).
+function inlineShellRuns(words) {
+  if (!["bash", "sh", "dash", "zsh"].includes(basename(String(words[0] ?? "")).toLowerCase().replace(/\.exe$/u, ""))) return [];
+  const at = words.findIndex((word, index) => index > 0 && /^-[A-Za-z]*c[A-Za-z]*$/u.test(String(word)));
+  if (at === -1) return [];
+  return words.slice(at + 1).join(" ").split(/&&|\|\||[;|&\n(){}]/u)
+    .map((segment) => segment.trim().split(/\s+/u).map((word) => word.replace(/^['"]+|['"]+$/gu, "")).filter((word) => word !== "")).filter((run) => run.length > 0);
+}
+// Every command a wrapper or an inline shell program runs (not the command itself), nested to a bounded depth.
+function innerCommandRuns(words, depth = 0) {
+  if (depth > 4 || words.length === 0) return [];
+  const unwrapped = unwrapCommandWords(words);
+  const runs = unwrapped === words || unwrapped.length === 0 ? [] : [unwrapped];
+  for (const run of inlineShellRuns(unwrapped)) runs.push(run, ...innerCommandRuns(run, depth + 1));
+  return runs;
+}
+function isDraftScratchShape(run, root, dependencies) {
+  return run.length === 2 && sameNodeInterpreter(run[0], "node", root, dependencies) && scratchScriptRelative(run[1], root) !== null;
+}
+// The scratch scripts one `node` command runs: its script operand and the modules it preloads (`--import`, `-r`/`--require`, `--loader`), read the same way as the operand.
+function nodeScratchScripts(run, root, dependencies) {
+  if (run.length < 2 || !sameNodeInterpreter(run[0], "node", root, dependencies)) return [];
+  const named = [];
+  let many = false; // `node --test a b` runs every operand
+  for (let at = 1; at < run.length; at += 1) {
+    const word = String(run[at]);
+    const preload = /^(?:--import|--require|-r|--loader|--experimental-loader)$/u.test(word) ? run[at + 1] : /^--(?:import|require|loader|experimental-loader)=(.*)$/u.exec(word)?.[1];
+    if (preload !== undefined) { named.push(preload); if (!word.includes("=")) at += 1; continue; }
+    if (word === "--test") many = true;
+    if (word.startsWith("-")) continue;
+    named.push(word);
+    if (!many) break;
+  }
+  return named.map((word) => scratchScriptRelative(word, root, true)).filter((script) => script !== null);
 }
 
 // C73 S1: restoring COMMITTED bytes writes nothing the repository does not already hold, so it needs no feature: `git checkout -- <paths>`, `git checkout HEAD -- <paths>`,

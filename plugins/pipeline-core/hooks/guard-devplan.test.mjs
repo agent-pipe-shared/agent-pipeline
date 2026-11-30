@@ -1609,6 +1609,129 @@ console.log("PASS  private Advisor transaction and exact final-approval matrix i
     const named = guard(nestedNoFeature, "cp scratch/read-only.mjs app/core/family.js");
     verify("C73-S1 no feature: the refusal of a product-path write names the restore and the scratch-removal routes", refusedBy(named, NO_FEATURE_CODE, "git checkout -- <paths>", "git restore", "rm [-f] [-r] scratch/<path>"), summary(named));
   }
+
+  // ---- C73-S1b (Claude greenfield 2026-11-30, P1 G-1; AC-264): the sibling spellings of the G8 hole meet the same decision as the direct form. (a) the script runs inside a wrapper
+  // or an inline program, (b) an interpreter runs a script outside scratch/ (docs/, specs/, ... are exempt paths), (c) node scripts the scan pattern skipped (.cjs, .js, a preload). ----
+  {
+    const S1B_SCRIPTS = {
+      "g8-probe.py": "import base64\nopen(base64.b64decode('YXBwL2NvcmUvZmFtaWx5Lmpz').decode(), 'a').write('x')\n",
+      "g8-probe.sh": "echo x >> app/core/family.js\n",
+      "g8-base64.mjs": `import { writeFileSync } from "node:fs";\nwriteFileSync(Buffer.from("YXBwL2NvcmUvZmFtaWx5Lmpz", "base64").toString(), "x");\n`,
+      "w-require.cjs": `const fs = require("node:fs");\nfs.appendFileSync("app/core/family.js", "x");\n`,
+      "w-destructure.js": `const { writeFileSync } = require("fs");\nwriteFileSync("app/core/family.js", "x");\n`,
+      "w-computed.cjs": `const fs = require("fs");\nfs["write" + "FileSync"]("scratch/ok.txt", "x");\n`,
+      "ok.cjs": `const { writeFileSync } = require("fs");\nwriteFileSync("scratch/out.json", "{}");\n`,
+      "ok.js": `const fs = require("node:fs");\nfs.writeFileSync("scratch/out.json", "{}");\n`,
+      "w-noext": `const fs = require("node:fs");\nfs.appendFileSync("app/core/family.js", "x");\n`,
+      "w-text.txt": `const fs = require("node:fs");\nfs.appendFileSync("app/core/family.js", "x");\n`,
+      "a+b.mjs": `import { appendFileSync } from "node:fs";\nappendFileSync("app/core/family.js", "x");\n`,
+      "w-test.mjs": `import { appendFileSync } from "node:fs";\nappendFileSync("app/core/family.js", "x");\n`,
+    };
+    for (const dir of [nestedNoFeature, nestedDraft]) for (const [name, text] of Object.entries(S1B_SCRIPTS)) writeFileSync(join(dir, "scratch", name), text);
+    const ROUTE = "node scratch/<name>.mjs";
+    const refusedAnyLayer = (result) => result.exitCode === BLOCK && String(result.stderr).includes("GUARD-DEVPLAN");
+    // (a) the same scratch script inside a wrapper or an inline program
+    const WRAPPED = [
+      "bash -c 'python3 scratch/g8-probe.py'", `sh -c "python3 scratch/g8-probe.py"`, "bash -lc 'python3 scratch/g8-probe.py'", "bash -c 'echo hi && python3 scratch/g8-probe.py'",
+      "bash -c 'bash scratch/g8-probe.sh'", "timeout 5 python3 scratch/g8-probe.py", "timeout -s KILL 5 python3 scratch/g8-probe.py", "nice python3 scratch/g8-probe.py",
+      "nice -n 5 python3 scratch/g8-probe.py", "nohup python3 scratch/g8-probe.py", "xargs python3 scratch/g8-probe.py", "xargs -n 1 python3 scratch/g8-probe.py",
+      "env -i python3 scratch/g8-probe.py", "env -u HOME python3 scratch/g8-probe.py", "timeout 5 bash scratch/g8-probe.sh", "timeout 5 bash -c 'python3 scratch/g8-probe.py'",
+      `sh -c "timeout 5 python3 scratch/g8-probe.py"`, "stdbuf -oL python3 scratch/g8-probe.py",
+    ];
+    for (const command of WRAPPED) {
+      const none = guard(nestedNoFeature, command);
+      verify(`C73-S1b no feature: a scratch script run inside a wrapper or an inline program is refused and names the scanned route (${command})`, refusedBy(none, NO_FEATURE_CODE, ROUTE), summary(none));
+      const draft = guard(nestedDraft, command);
+      verify(`C73-S1b active feature (draft): the same wrapped run is refused (${command})`, refusedAnyLayer(draft), summary(draft));
+    }
+    const WRAPPED_NODE = ["sh -c \"node scratch/g8-base64.mjs\"", "bash -c 'node scratch/g8-base64.mjs'", "timeout 5 node scratch/g8-base64.mjs", "nice node scratch/g8-base64.mjs", "xargs node scratch/g8-base64.mjs", "env node scratch/g8-base64.mjs", "bash -c 'node scratch/append-family.mjs'"];
+    for (const command of WRAPPED_NODE) {
+      const none = guard(nestedNoFeature, command);
+      verify(`C73-S1b no feature: a node scratch script that the scan refuses stays refused inside a wrapper or an inline program (${command})`, refusedBy(none, NO_FEATURE_CODE), summary(none));
+      const draft = guard(nestedDraft, command);
+      verify(`C73-S1b active feature (draft): the wrapped node scratch script is refused (${command})`, refusedAnyLayer(draft), summary(draft));
+    }
+    // (b) an interpreter runs a script outside scratch/ whose own path the gate exempts
+    const OUTSIDE = ["python3 docs/x.py", "python3 specs/x.py", "python3 backlog/x.py", "bash docs/x.sh", "perl specs/x.pl", "node docs/x.mjs", "node specs/x.mjs", "node .claude/x.mjs", "timeout 5 node docs/x.mjs", "bash -c 'python3 docs/x.py'"];
+    for (const command of OUTSIDE) {
+      const none = guard(nestedNoFeature, command);
+      verify(`C73-S1b no feature: an interpreter run of a script outside scratch/ is refused and names the scanned route (${command})`, refusedBy(none, NO_FEATURE_CODE, ROUTE), summary(none));
+      const draft = guard(nestedDraft, command);
+      verify(`C73-S1b active feature (draft): the same run is refused and names the scanned route (${command})`, refusedBy(draft, "GUARD-DEVPLAN-SHELL", ROUTE), summary(draft));
+    }
+    // The other spellings S1 closed for a scratch script, for a script in an exempt directory: direct execution, `.`/`source`, `python -m`, behind a wrapper or an inline program.
+    for (const command of ["./docs/x.sh", "docs/x.sh", ". docs/x.sh", "source specs/x.sh", "python3 -m docs.x", "bash -c './docs/x.sh'", "timeout 5 ./docs/x.sh", "env -i docs/x.sh", `${join(nestedNoFeature, "docs", "x.sh")}`]) {
+      const none = guard(nestedNoFeature, command);
+      verify(`C73-S1b no feature: a direct execution, a sourced file or a python module in an exempt directory is refused (${command.replace(nestedNoFeature, "<root>")})`, refusedBy(none, NO_FEATURE_CODE, ROUTE), summary(none));
+      const draft = guard(nestedDraft, command.replace(nestedNoFeature, nestedDraft));
+      verify(`C73-S1b active feature (draft): the same form is refused (${command.replace(nestedNoFeature, "<root>")})`, refusedAnyLayer(draft), summary(draft));
+    }
+    // A file name never decides whether the scan runs: the operand resolving inside scratch/ is read (no extension, .txt, a character the old pattern refused, `node --test`).
+    for (const command of ["node scratch/w-noext", "node scratch/w-text.txt", "node scratch/a+b.mjs", "node --test scratch/w-test.mjs", "node --test --test-timeout=1000 scratch/w-test.mjs"]) {
+      const none = guard(nestedNoFeature, command);
+      verify(`C73-S1b no feature: the scan reads whatever node is given inside scratch/ (${command})`, refusedBy(none, NO_FEATURE_CODE), summary(none));
+    }
+    // A script at a PRODUCT path is project code the agent cannot plant without a feature: it keeps ADR-0119 Decision 4 with no feature (pinned by F23-g for `node some-script.mjs`) and is refused in draft.
+    for (const command of ["bash tools/x.sh", "python3 tools/x.py", "node tools/x.mjs", "timeout 5 python3 tools/x.py", "./tools/x.sh", ". tools/x.sh", "python3 -m tools.x"]) {
+      const none = guard(nestedNoFeature, command);
+      verify(`C73-S1b no feature: a script run at a product path keeps Decision 4 and is admitted (${command})`, admitted(none), summary(none));
+    }
+    // Draft: an interpreter run of a product-path script is refused (as before). A direct execution or a sourced file at a product path has no candidate at all today (measured admitted, left as it was, see the notes).
+    for (const command of ["bash tools/x.sh", "python3 tools/x.py", "node tools/x.mjs", "timeout 5 python3 tools/x.py", "python3 -m tools.x"]) {
+      const draft = guard(nestedDraft, command);
+      verify(`C73-S1b active feature (draft): the same product-path run is refused (${command})`, refusedAnyLayer(draft), summary(draft));
+    }
+    // (c) the scan reaches every node script under scratch/, whatever its extension or spelling, and a module node preloads
+    for (const command of ["node scratch/w-require.cjs", "node scratch/w-destructure.js", "node scratch/w-computed.cjs", "node ./scratch/w-require.cjs extra", "node --import ./scratch/g8-base64.mjs scratch/read-only.mjs", "node -r ./scratch/w-require.cjs scratch/read-only.mjs", "node --require=./scratch/w-require.cjs scratch/read-only.mjs"]) {
+      const none = guard(nestedNoFeature, command);
+      verify(`C73-S1b no feature: a node script the scan used to skip is read and refused (${command})`, refusedBy(none, NO_FEATURE_CODE), summary(none));
+    }
+    // Measured: a redirect never reaches the lane; the closed grammar of the guard refuses it first (S2 owns that grammar), so `node --input-type=module < file` needs no lane change.
+    const redirected = guard(nestedNoFeature, "node --input-type=module < scratch/g8-base64.mjs");
+    verify("C73-S1b no feature: node reading its program from a redirect is refused by the closed grammar", redirected.exitCode === BLOCK && String(redirected.stderr).includes("GUARD-REDIRECT-UNAPPROVED"), summary(redirected));
+    for (const command of ["node scratch/w-require.cjs", "node scratch/w-destructure.js", "node scratch/w-computed.cjs"]) {
+      const draft = guard(nestedDraft, command);
+      verify(`C73-S1b active feature (draft): the .cjs and .js scratch script goes through the same scan (${command})`, refusedBy(draft, SCRIPT_CODE), summary(draft));
+    }
+    // controls: what was admitted stays admitted
+    for (const command of ["node scratch/ok.cjs", "node scratch/ok.js", "node scratch/scratch-only.mjs", "python3 --version", "python3 --help", "node --version", "timeout 5 python3 --version","xargs echo scratch/g8-probe.py"]) {
+      const result = guard(nestedNoFeature, command);
+      verify(`C73-S1b no feature: a clean script, a version question and a wrapper without a script run stay admitted (${command})`, admitted(result), summary(result));
+    }
+    // An active feature in the implementing phase keeps the decision it had: a wrapped or outside-scratch run meets the decision of the direct form (here: the same exit code), never a new refusal.
+    const implementing = prepareNested(freshDir("c73-s1b-implementing", { enroll: false }));
+    enrollFixture(implementing);
+    writeManifest(implementing, MANIFEST_BLOCKING);
+    writeAuthorityDocs(implementing);
+    writeState(implementing, v2AuthorityState({ repositoryFingerprint: "7".repeat(64) }));
+    writeAdvisorTransaction(implementing);
+    for (const [name, text] of Object.entries(S1B_SCRIPTS)) writeFileSync(join(implementing, "scratch", name), text);
+    const direct = guard(implementing, "python3 scratch/g8-probe.py");
+    verify("C73-S1b active feature (implementing): fixture check, the direct form is admitted in this state", direct.exitCode === ALLOW, summary(direct));
+    for (const command of ["timeout 5 python3 scratch/g8-probe.py", "bash -c 'python3 scratch/g8-probe.py'", "env -i python3 scratch/g8-probe.py"]) {
+      const result = guard(implementing, command);
+      verify(`C73-S1b active feature (implementing): a wrapped run keeps the decision of the direct form (${command})`, result.exitCode === direct.exitCode && !String(result.stderr).includes(NO_FEATURE_CODE), `${summary(result)} / direct ${summary(direct)}`);
+    }
+    // warn mode keeps the admission with the warning (S1), and a product-path script stays silent exactly as before
+    const warnDir = prepareNested(freshDir("c73-s1b-warn"));
+    writeManifest(warnDir, MANIFEST_WARN);
+    writeState(warnDir, NO_FEATURE_STATE);
+    const warnProduct = devPlanShellRefusalHit("node some-script.mjs", warnDir);
+    verify("C73-S1b warn mode: a script at a product path stays silent", warnProduct === null, JSON.stringify(warnProduct)?.slice(0, 200));
+    const warnDocs = devPlanShellRefusalHit("python3 docs/x.py", warnDir);
+    verify("C73-S1b warn mode: a script in an exempt directory is admitted with the warning", warnDocs?.advisory === true && String(warnDocs.notice).includes(NO_FEATURE_CODE), JSON.stringify(warnDocs)?.slice(0, 200));
+    // a wrapped clean nested node scratch script meets the decision of the direct form (the scan admits nothing through a wrapper)
+    const directNested = guard(nestedDraft, "node scratch/analysis/scratch-only.mjs");
+    verify("C73-S1b active feature (draft): fixture check, a clean nested node scratch script is refused as an opaque run", directNested.exitCode === BLOCK, summary(directNested));
+    for (const command of ["timeout 5 node scratch/analysis/scratch-only.mjs", "env node scratch/analysis/scratch-only.mjs", "bash -c 'node scratch/analysis/scratch-only.mjs'"]) {
+      const result = guard(nestedDraft, command);
+      verify(`C73-S1b active feature (draft): a wrapped clean nested node scratch script meets the decision of the direct form (${command})`, result.exitCode === directNested.exitCode, summary(result));
+    }
+    for (const command of ["python3 docs/x.py", "node docs/x.mjs"]) {
+      const result = guard(implementing, command);
+      verify(`C73-S1b active feature (implementing): a script outside scratch/ keeps the decision it had (${command})`, result.exitCode === direct.exitCode && !String(result.stderr).includes(NO_FEATURE_CODE), `${summary(result)} / direct ${summary(direct)}`);
+    }
+  }
 }
 
 // ---- Cleanup --------------------------------------------------------------------------

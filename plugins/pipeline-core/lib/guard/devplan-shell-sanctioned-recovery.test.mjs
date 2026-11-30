@@ -315,4 +315,54 @@ check('removal outside scratch/ stays as before', () => {
   ]) assert.ok(refused(devPlanShellRefusalHit(command, root, dependencies())), command);
 });
 
+// C73 S1b (Claude greenfield 2026-11-30, P1 G-1; AC-264): the sibling spellings of the same hole. With no feature the forced lifecycle decision ADMITS an opaque run and the
+// unresolved-product-path placeholder is what refuses it; in draft the marker refuses first. Each case blocks ONE of the two candidates and asserts the lane hands it over.
+const { UNRESOLVED_WRITE_PLACEHOLDER } = await import(new URL('./scratch-script-write-scan.mjs', import.meta.url));
+const blocking = (...candidates) => ({ ...dependencies(), devPlanGateVerdictFn: input => candidates.includes(input.filePath)
+  ? { verdict: 'block', reason: 'fixture lifecycle decision', lifecycleStatus: 'draft' } : { verdict: 'allow' } });
+const SCANNED_ROUTE = /node scratch\/<name>\.mjs/u;
+const bothDecisions = (command, route = true) => {
+  const noFeature = devPlanShellRefusalHit(command, root, blocking(UNRESOLVED_WRITE_PLACEHOLDER));
+  assert.equal(noFeature?.candidate, UNRESOLVED_WRITE_PLACEHOLDER, `${command}: with no feature the placeholder is what refuses`);
+  if (route) assert.match(noFeature.reason, SCANNED_ROUTE, `${command}: the refusal names the scanned route`);
+  const draft = devPlanShellRefusalHit(command, root, blocking(OPAQUE_MARKER));
+  assert.equal(draft?.candidate, OPAQUE_MARKER, `${command}: in draft the opaque-execution marker refuses`);
+};
+check('a scratch script run inside a wrapper or an inline program meets the same decision as the direct form', () => {
+  for (const command of [
+    "bash -c 'python3 scratch/p.py'", 'sh -c "python3 scratch/p.py"', "bash -lc 'python3 scratch/p.py'", "bash -c 'echo hi && python3 scratch/p.py'", "bash -c 'bash scratch/p.sh'",
+    "sh -c 'cd src; python3 scratch/p.py | head'", 'timeout 5 python3 scratch/p.py', 'timeout -s KILL 5 python3 scratch/p.py', 'timeout --preserve-status 5s python3 scratch/p.py', 'nice python3 scratch/p.py',
+    'nice -n 5 python3 scratch/p.py', 'nohup python3 scratch/p.py', 'xargs python3 scratch/p.py', 'xargs -n 1 python3 scratch/p.py', 'env -i python3 scratch/p.py', 'env -u HOME python3 scratch/p.py',
+    'timeout 5 bash scratch/p.sh', "timeout 5 bash -c 'python3 scratch/p.py'", 'sh -c "timeout 5 python3 scratch/p.py"', 'stdbuf -oL python3 scratch/p.py', 'nice -n 5 timeout 5 python3 scratch/p.py',
+    'sudo -u nobody python3 scratch/p.py', 'timeout 5 ./scratch/p.sh', "bash -c 'python3 -m scratch.g8'",
+  ]) bothDecisions(command);
+});
+check('an interpreter run of a script outside scratch/ whose own path the gate exempts meets the same decision', () => {
+  for (const command of [
+    'python3 docs/x.py', 'python3 specs/x.py', 'python3 backlog/x.py', 'bash docs/x.sh', 'sh specs/x.sh', 'perl specs/x.pl', 'ruby docs/x.rb', 'node docs/x.mjs', 'node specs/x.mjs', 'node .claude/x.mjs',
+    'timeout 5 node docs/x.mjs', "bash -c 'python3 docs/x.py'", `python3 ${join(root, 'docs/x.py')}`, 'pwsh -File docs/x.ps1',
+    // the other spellings S1 closed for a scratch script: direct execution, `.`/`source`, `python -m`
+    './docs/x.sh', 'docs/x.sh', `${join(root, 'docs/x.sh')}`, '. docs/x.sh', 'source specs/x.sh', 'python3 -m docs.x', 'timeout 5 ./docs/x.sh', "bash -c './docs/x.sh'",
+  ]) bothDecisions(command);
+});
+check('a script at a PRODUCT path keeps its own refusal and gains no second look (Decision 4, F23-g)', () => {
+  const productOnly = blocking('tools/x.sh', './tools/x.sh', 'tools/x.py', OPAQUE_MARKER, UNRESOLVED_WRITE_PLACEHOLDER);
+  assert.equal(devPlanShellRefusalHit('./tools/x.sh', root, productOnly), null);
+  assert.equal(devPlanShellRefusalHit('. tools/x.sh', root, productOnly), null);
+  assert.equal(devPlanShellRefusalHit('python3 -m tools.x', root, productOnly)?.candidate, OPAQUE_MARKER, 'a module run has the marker it always had');
+  assert.equal(devPlanShellRefusalHit('python3 tools/x.py', root, productOnly)?.candidate, 'tools/x.py');
+  assert.doesNotMatch(devPlanShellRefusalHit('python3 tools/x.py', root, productOnly).reason, SCANNED_ROUTE);
+});
+check('in warn mode a product-path script is not given the exempt-path advisory', () => {
+  const warn = { ...dependencies(), devPlanGateVerdictFn: input => input.filePath === 'tools/x.py' ? { verdict: 'allow', advisory: 'warning: product path' } : { verdict: 'allow', advisory: 'warning: placeholder' } };
+  assert.equal(devPlanShellRefusalHit('python3 tools/x.py', root, warn)?.candidate, 'tools/x.py', 'only its own path (and its own advisory) is seen');
+  assert.equal(devPlanShellRefusalHit('python3 docs/x.py', root, { ...dependencies(), devPlanGateVerdictFn: () => ({ verdict: 'allow' }) }), null);
+});
+check('a wrapper or inline program that runs no script, a version question and a registered test run stay as before', () => {
+  for (const command of ['timeout 5 git status', 'nice true', "bash -c 'echo hi'", "bash -c 'cat scratch/data.txt'", 'timeout 5 python3 --version', 'bash -c "python3 --version"', 'xargs echo scratch/a.txt',
+    'node --version', 'node --test docs/x.test.mjs', 'python3 --version']) {
+    assert.equal(devPlanShellRefusalHit(command, root, blocking(UNRESOLVED_WRITE_PLACEHOLDER)), null, command);
+  }
+});
+
 registerTestCaseCompletion({ cases, fd: 3, maxBytes: 16384 });
