@@ -1,0 +1,34 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-g9b plugins/pipeline-core/hooks/pretool-dispatch-latency.test.mjs
+label: red-latency-and-parity
+exitCode: 0
+head: 1ba67f9a5b1eb47798e4908c5e347936697d4dab
+tree: a865d4ee70852aefc54f7c27a075c44e80b88afb
+dirty: false
+--- stdout ---
+✖ LAT-1 a call loads no guard file of a row its tool does not name (the five in-process evaluators included) (282.354891ms)
+✖ LAT-2 the dispatcher reports its own latency per runner in an opt-in file, and writes nothing without it (837.113987ms)
+✖ failing tests:
+✖ LAT-1 a call loads no guard file of a row its tool does not name (the five in-process evaluators included) (282.354891ms)
+✖ LAT-2 the dispatcher reports its own latency per runner in an opt-in file, and writes nothing without it (837.113987ms)
+  AssertionError [ERR_ASSERTION]: SendMessage: guard files loaded although the tool's table row does not name them
+  + actual - expected
+  + [
+  +   'guard-lifecycle-ready.mjs',
+  +   'guard-handover-size.mjs',
+  +   'guard-dispatch.mjs',
+  +   'guard-slicing.mjs',
+  +   'guard-advisor-prohibition.mjs'
+  + ]
+  - []
+    actual: [ 'guard-lifecycle-ready.mjs', 'guard-handover-size.mjs', 'guard-dispatch.mjs', 'guard-slicing.mjs', 'guard-advisor-prohibition.mjs' ],
+    expected: [],
+  AssertionError [ERR_ASSERTION]: the latency file is written when asked for
+    actual: false,
+    expected: true,
+ℹ tests 3
+ℹ pass 1
+ℹ fail 2
+ℹ skipped 0
+exit 1
+
+--- stderr ---
