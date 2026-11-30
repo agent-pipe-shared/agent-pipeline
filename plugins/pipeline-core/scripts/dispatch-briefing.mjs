@@ -15,7 +15,7 @@ if (cliHelp) {
   if (cliArguments.length === 1) process.stdout.write(USAGE);
   else {
     process.stdout.write(`${JSON.stringify({ schema: "pipeline.dispatch-briefing.refusal.v1", ok: false,
-      code: "DBG-HELP-ARGUMENTS", message: "--help or -h must be the only argument; run help separately from binding/build." }, null, 2)}\n`);
+      code: "DBG-HELP-ARGUMENTS", message: "--help or -h must be the only argument; repair: run `node <plugin-root>/scripts/dispatch-briefing.mjs --help` on its own (it prints the usage of binding, build and probe and exits 0), then run the verb without --help." }, null, 2)}\n`);
     process.exitCode = 2;
   }
 }
@@ -43,7 +43,7 @@ export function parseBuildArgv(argv) {
   const values = {};
   for (let index = 1; index < argv.length; index++) {
     const token = argv[index];
-    if (typeof token !== "string" || !Object.hasOwn(BUILD_FLAGS, token)) refuse("DBG-FLAG-UNKNOWN", `unknown build argument ${JSON.stringify(token)}; build takes --package, --out and --root`);
+    if (typeof token !== "string" || !Object.hasOwn(BUILD_FLAGS, token)) refuse("DBG-FLAG-UNKNOWN", `unknown build argument ${JSON.stringify(token)}; ${String(token)} is not a flag of build; build takes --package <file> (required), --out <scratch/name.md> and --root <directory>; anything else (the runner, the model, the paths) is a field of the package JSON`);
     const value = argv[index + 1];
     if (typeof value !== "string" || value === "" || value.startsWith("--")) refuse("DBG-FLAG-VALUE", `flag ${token} needs a value`);
     index++;
@@ -209,13 +209,15 @@ export function verticalSliceFirstWarning({ moduleId, moduleCount, planSliceIds,
     return { code: "DBG-VERTICAL-SLICE-FIRST", moduleId, journeyCriteria: named, refused: true,
       message: `module ${moduleId} is a module dispatch under profile ${profile}, the design has ${moduleCount} modules, and no integrated dispatch outside the module cut exists yet whose criterion is a journey criterion of the Spec (${named.join(", ")}${journeys.length > named.length ? ", ..." : ""}; ${outside.length} such dispatch(es) integrated without one). `
         + `The first implementation wave of a ${profile} is one end-to-end slice (ADR-0126): a module dispatch is refused until it is integrated. `
-        + `Next step: brief the thin path first as its own package without "module", with paths through the modules it needs and the criterion of that journey, and integrate it; a foundation module is not an exception, and the next module dispatch is admitted once that package is integrated.` };
+        + `Next step: brief the thin path first as its own package without "module", with paths through the modules it needs and the criterion of that journey, and integrate it; a foundation module is not an exception, and the next module dispatch is admitted once that package is integrated. `
+        + `What releases module ${moduleId}: an integrated package whose id is none of the plan's slice ids (${slices.join(", ")}) and whose criterion is one of ${named.join(", ")}; \`node <plugin-root>/scripts/slice-queue.mjs wave --queue <queue file>\` shows the order and which slices are held.` };
   }
   return { code: "DBG-VERTICAL-SLICE-FIRST", moduleId, journeyCriteria: named,
     message: `module ${moduleId} is a module dispatch, the design has ${moduleCount} modules, and no integrated dispatch outside the module cut exists yet (${done.length} module slice(s) integrated so far), although the Spec names a user journey (${named.join(", ")}${journeys.length > named.length ? ", ..." : ""}). `
       + `The plan is sliced vertical first: one thin end-to-end path for the most important journey, then widened, never all of one layer before the next. This is a warning, nothing is refused. `
       + `Next step: if the plan's first slice is that thin path, brief it first as its own package without "module" (paths that run through the modules it needs, the criterion of that journey) and integrate it before the next module; `
-      + `if the design deliberately builds this module first (a foundation the path cannot run without), ignore this warning.` };
+      + `if the design deliberately builds this module first (a foundation the path cannot run without), ignore this warning. `
+      + `The thin path is a package whose id is none of the plan's slice ids (${slices.join(", ")}); \`node <plugin-root>/scripts/slice-queue.mjs wave --queue <queue file>\` shows the order.` };
 }
 
 /** The binding options one closed package yields for an agent type (shared by build and probe). */
@@ -356,7 +358,7 @@ export function parseProbeArgv(argv) {
   const values = {};
   for (let index = 1; index < argv.length; index++) {
     const token = argv[index];
-    if (typeof token !== "string" || !Object.hasOwn(PROBE_FLAGS, token)) refuse("DBG-FLAG-UNKNOWN", `unknown probe argument ${JSON.stringify(token)}; probe takes --package and --root`);
+    if (typeof token !== "string" || !Object.hasOwn(PROBE_FLAGS, token)) refuse("DBG-FLAG-UNKNOWN", `unknown probe argument ${JSON.stringify(token)}; ${String(token)} is not a flag of probe; probe takes --package <file> (required) and --root <directory>; anything else is a field of the package JSON`);
     const value = argv[index + 1];
     if (typeof value !== "string" || value === "" || value.startsWith("--")) refuse("DBG-FLAG-VALUE", `flag ${token} needs a value`);
     index++;

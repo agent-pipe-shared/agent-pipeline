@@ -3620,7 +3620,7 @@ test("C33-FR2 T17 (3): a not-yet-existing test file named in targeted is accepte
   const built = runDispatchBriefing(declared.argv, depsOf(declared.fx));
   assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
   // QG-04 restated (C66 TC1, T25, AC-175): the command is listed with the generator's appended --test-timeout flag.
-  assert.ok(built.text.includes(`node --test --test-timeout=600000 ${NEW_TEST}`));
+  assert.ok(built.text.includes(`node --test --test-timeout=120000 ${NEW_TEST}`));
   assert.ok(parseNativeGoldfishBriefing(built.text).binding.allowedPaths.includes(NEW_TEST), "the new test file is also in the write scope");
   const undeclared = packageFixture({ targeted });
   const refused = runDispatchBriefing(undeclared.argv, depsOf(undeclared.fx));
@@ -4075,19 +4075,19 @@ test("C66 TC1 T16 (a): the generated binding's cap follows options.estimatedTool
   assert.equal(budgetOf(small.skeleton), capOf("goldfish-implementor"), "an estimate under the tier default leaves it");
 });
 
-test("C66 TC1 T25 (c): a briefed node --test command without --test-timeout is rendered with --test-timeout=600000; one that sets it, and any other command, stays verbatim", async () => {
+test("C66 TC1 T25 (c): a briefed node --test command without --test-timeout is rendered with --test-timeout=120000; one that sets it, and any other command, stays verbatim", async () => {
   const { runDispatchBriefing } = await lib();
   const { withTestTimeout } = await buildLib();
-  assert.equal(withTestTimeout("node --test plugins/x/y.test.mjs"), "node --test --test-timeout=600000 plugins/x/y.test.mjs");
-  assert.equal(withTestTimeout("`node --test plugins/x/y.test.mjs` (green)"), "`node --test --test-timeout=600000 plugins/x/y.test.mjs` (green)");
+  assert.equal(withTestTimeout("node --test plugins/x/y.test.mjs"), "node --test --test-timeout=120000 plugins/x/y.test.mjs");
+  assert.equal(withTestTimeout("`node --test plugins/x/y.test.mjs` (green)"), "`node --test --test-timeout=120000 plugins/x/y.test.mjs` (green)");
   assert.equal(withTestTimeout("node --test --test-timeout=5000 plugins/x/y.test.mjs"), "node --test --test-timeout=5000 plugins/x/y.test.mjs");
-  assert.equal(withTestTimeout("node scratch/agent-out/test-in.mjs scratch/agent-out/c1 plugins/x/y.test.mjs"), "node scratch/agent-out/test-in.mjs scratch/agent-out/c1 --test-timeout=600000 plugins/x/y.test.mjs", "test-in.mjs passes the flag through, placed before the test file");
+  assert.equal(withTestTimeout("node scratch/agent-out/test-in.mjs scratch/agent-out/c1 plugins/x/y.test.mjs"), "node scratch/agent-out/test-in.mjs scratch/agent-out/c1 --test-timeout=120000 plugins/x/y.test.mjs", "test-in.mjs passes the flag through, placed before the test file");
   for (const same of ["node harness/scripts/verify.mjs", "rg -n needle plugins/x/y.mjs", "node scripts/x.mjs --test"]) assert.equal(withTestTimeout(same), same);
   const { fx, pkg, argv } = packageFixture();
   const built = runDispatchBriefing(argv, depsOf(fx));
   assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
   const block = built.text.slice(built.text.indexOf("- Targeted checks — Goldfish owner:"), built.text.indexOf("- Quick check: "));
-  assert.match(block, /`node --test --test-timeout=600000 plugins\/x\/y\.test\.mjs` \(green\)/u);
+  assert.match(block, /`node --test --test-timeout=120000 plugins\/x\/y\.test\.mjs` \(green\)/u);
   assert.equal(pkg.targeted[0].includes("--test-timeout"), false, "the package itself is not rewritten");
   const own = packageFixture({ targeted: [`\`node --test --test-timeout=5000 ${CHECK}\` (green)`] });
   const ownBuilt = runDispatchBriefing(own.argv, depsOf(own.fx));
@@ -4098,6 +4098,125 @@ test("C66 TC1 T25 (c): the Antigravity paragraph tells the agent to set a run_co
   const { antigravityPathRuleParagraph } = await buildLib();
   assert.match(antigravityPathRuleParagraph("antigravity"), /run_command` notification timeout so a hung test cannot hold the session/u);
   assert.equal(antigravityPathRuleParagraph("claude"), "");
+});
+
+// --- C72 W1-A (AC-264): the refusals of the dispatch tooling name the way forward ---
+
+test("C72 B32: a greenfield first slice names newFiles with the exact JSON, and a missing field names an example", async () => {
+  const { collectBriefingPackageProblems } = await buildLib();
+  const base = packageFixture().pkg;
+  const created = ["app/core/a.js", "app/core/a.test.mjs"];
+  const exists = (rel) => !created.includes(rel);
+  const refused = collectBriefingPackageProblems({ ...base, paths: [PATH_A, ...created] }, { exists }).problems.find((problem) => problem.code === "DBG-PACKAGE-PATH-MISSING");
+  assert.ok(refused, "the missing files are reported");
+  assert.ok(refused.message.includes(`"newFiles": ${JSON.stringify(created)}`), refused.message);
+  const admitted = collectBriefingPackageProblems({ ...base, paths: [PATH_A, ...created], newFiles: created }, { exists });
+  assert.deepEqual(admitted.problems, [], "declared to-be-created files are admitted");
+  const missing = collectBriefingPackageProblems({ ...base, goal: undefined, paths: undefined }, { exists }).problems.filter((problem) => problem.code === "DBG-PACKAGE-FIELD-MISSING");
+  assert.ok(missing.some((problem) => problem.message.includes('"goal": "')), JSON.stringify(missing));
+  assert.ok(missing.some((problem) => problem.message.includes('"paths": ["')), JSON.stringify(missing));
+});
+
+test("C72 C1: the node --test directory check reads the command tokens, never prose after the test paths", async () => {
+  const { validateBriefingPackage } = await buildLib();
+  const base = packageFixture().pkg;
+  const probe = { exists: () => true, isDirectory: (rel) => rel === "tests" };
+  const refuses = (command) => { try { validateBriefingPackage({ ...base, targeted: [command] }, probe); return null; } catch (error) { return error; } };
+  for (const command of ["node --test tests/a.test.mjs (the tests that cover the retry)", "node --test tests/a.test.mjs # all tests green", "node --test tests/a.test.mjs; tests are green", "node --test tests/a.test.mjs — tests pass"]) {
+    assert.equal(refuses(command), null, command);
+  }
+  assert.equal(refuses("node --test tests")?.code, "DBG-CHECK-NODE-TEST-DIRECTORY", "a real directory argument is still refused");
+  assert.equal(refuses("node --test tests/a.test.mjs tests (green)")?.code, "DBG-CHECK-NODE-TEST-DIRECTORY", "a directory before the prose is still refused");
+});
+
+test("C72 B25: a lock holder that was live and is gone is named once, with one consolidated repair", async () => {
+  const { runDispatchBriefing } = await lib();
+  const fx = makeFixture(); let clock = 0;
+  const result = runDispatchBriefing(argvOf(fx), depsOf(fx, { observePreflight: unavailableObserver, snapshotPluginRoot: () => ({ contentSha256: "e".repeat(64) }),
+    registryLock: () => heldLock({ owner: clock < 20_000 ? "live" : "dead", pid: 4242, ageSeconds: 30 }), retireRegistryLock: () => ({ status: "kept" }),
+    now: () => clock, pause: (ms) => { clock += ms; } }));
+  assert.equal(result.code, "DBG-RULESET-LOCK-HELD", result.message);
+  assert.equal(result.message.split("pid 4242").length, 2, `one pid is named once: ${result.message}`);
+  assert.match(result.message, /first seen live/u, "the change of verdict is one stated fact, not two verdicts");
+  assert.equal(result.message.split("session-authority-repair.mjs").length, 2, "one repair command");
+  assert.match(result.message, /session-authority-repair\.mjs heal --root /u);
+  assert.doesNotMatch(result.message, /session-authority-repair\.mjs wait/u);
+});
+
+test("C72 B6: the vertical-slice and not-runnable refusals name the slice that releases the module and the command that shows the order", async () => {
+  const { verticalSliceFirstWarning } = await lib();
+  const specText = `## Acceptance criteria\n\n| # | Criterion | Evidence |\n| --- | --- | --- |\n| AC-4 | The user reloads the page and sees the saved game. Journeys: entry from the menu; reload in the middle of a save. Asserts: the stored save slot holds the game state. | x |\n`;
+  const input = { moduleId: "api", moduleCount: 2, planSliceIds: ["slice-core", "slice-api"], integrated: [], specText };
+  for (const profile of ["feature", "mini"]) {
+    const message = verticalSliceFirstWarning({ ...input, profile })?.message ?? "";
+    assert.match(message, /slice-core, slice-api/u, `${profile}: the plan's slice ids are named, a releasing package uses none of them`);
+    assert.match(message, /slice-queue\.mjs wave/u, `${profile}: the command that shows the order`);
+  }
+  const { moduleDispatchScope } = await import("../lib/module-dispatch-scope.mjs");
+  const modules = [{ id: "core", ownedPaths: ["src/core/**"], allowedDependencies: [], publicContracts: ["src/core/index.mjs"], verificationEntryPoints: ["src/core/a.test.mjs"] },
+    { id: "api", ownedPaths: ["src/api/**"], allowedDependencies: ["core"], publicContracts: ["src/api/index.mjs"], verificationEntryPoints: ["src/api/a.test.mjs"] }];
+  const blocked = moduleDispatchScope({ modules, moduleId: "api", integratedSliceIds: [] });
+  assert.equal(blocked.code, "DBG-MODULE-NOT-RUNNABLE", JSON.stringify(blocked));
+  assert.match(blocked.message, /slice-queue\.mjs wave/u);
+});
+
+test("C72 C20: the settled-pending warning says the build did not heal and prints the exact heal command", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { fx, argv } = packageFixture();
+  const result = runDispatchBriefing(argv, depsOf(fx, { settledPending: () => ({ settledCount: 2, leavingDispatchIds: [] }) }));
+  assert.equal(result.ok, true, JSON.stringify(result).slice(0, 300));
+  const warning = result.warnings.find((entry) => entry.code === "DBG-SETTLED-PENDING-HEAL");
+  assert.match(warning.message, /this build is read-only and did not heal them/u);
+  assert.match(warning.message, /routine-repair\.mjs run heal --root /u);
+});
+
+test("C72 C26: the default per-test timeout of a generated briefing is 120000 ms", async () => {
+  const { withTestTimeout } = await buildLib();
+  assert.equal(withTestTimeout("node --test plugins/x/y.test.mjs"), "node --test --test-timeout=120000 plugins/x/y.test.mjs");
+  assert.equal(withTestTimeout("node scratch/agent-out/test-in.mjs scratch/agent-out/c1 plugins/x/y.test.mjs"), "node scratch/agent-out/test-in.mjs scratch/agent-out/c1 --test-timeout=120000 plugins/x/y.test.mjs");
+});
+
+test("C72 C43: usage refusals name the admitted flags and say how a docs slice declares module and modulePlan", async () => {
+  const { runDispatchBriefing } = await lib();
+  for (const [verb, flags] of [["build", ["--package", "--out", "--root"]], ["probe", ["--package", "--root"]]]) {
+    const refused = runDispatchBriefing([verb, "--runner", "claude"]);
+    assert.equal(refused.code, "DBG-FLAG-UNKNOWN");
+    for (const flag of flags) assert.ok(refused.message.includes(flag), `${verb}: ${refused.message}`);
+    assert.match(refused.message, /--runner is not a flag of /u);
+  }
+  const binding = runDispatchBriefing(["binding", "--frobnicate", "1"]);
+  assert.equal(binding.code, "DBG-FLAG-UNKNOWN");
+  assert.match(binding.message, /--dispatch-id/u);
+  assert.match(binding.message, /--check/u);
+  const bare = packageFixture({ check: "document:docs/guide.md", paths: ["docs/guide.md"], newFiles: ["docs/guide.md"], targeted: ["`the guide is written`"] });
+  const built = runDispatchBriefing(bare.argv, depsOf(bare.fx));
+  assert.equal(built.code, "DBG-CHECK-DOCUMENT-MODULE");
+  assert.ok(built.message.includes('"module": "'), built.message);
+  assert.ok(built.message.includes('"modulePlan": "'), built.message);
+});
+
+test("C72 B-help: --help mixed with another argument is refused and names the way forward", () => {
+  const result = spawnSync(process.execPath, [SCRIPT, "build", "--help"], { encoding: "utf8" });
+  assert.equal(result.status, 2);
+  const out = JSON.parse(result.stdout);
+  assert.equal(out.code, "DBG-HELP-ARGUMENTS");
+  assert.match(out.message, /dispatch-briefing\.mjs --help/u);
+  const alone = spawnSync(process.execPath, [SCRIPT, "--help"], { encoding: "utf8" });
+  assert.equal(alone.status, 0);
+  assert.match(alone.stdout, /Usage:/u);
+});
+
+test("C72 C21: DBG-BINDING-INVALID of an invalid item delivery names the offending field", async () => {
+  const { assertBindingInvariants } = await lib();
+  const fx = makeFixture();
+  const { generateDispatchBinding } = await lib();
+  const generated = generateDispatchBinding({ root: fx.root, dispatchId: "ALF-T1", item: "sample-slug", agentType: "goldfish-implementor", modelId: "claude-sonnet-5-5", check: CHECK, paths: [PATH_A], spec: fx.specRel }, depsOf(fx));
+  const broken = JSON.parse(JSON.stringify(generated.binding));
+  broken.itemDelivery.criterionLocator.sourceSha256 = "not-a-digest";
+  let refusal = null;
+  try { assertBindingInvariants(broken); } catch (error) { refusal = error; }
+  assert.equal(refusal?.code, "DBG-BINDING-INVALID");
+  assert.match(refusal.message, /criterionLocator\.sourceSha256/u);
 });
 
 // C67 TO1W (AC-175): the package build path hands the estimate floor to the start budget.

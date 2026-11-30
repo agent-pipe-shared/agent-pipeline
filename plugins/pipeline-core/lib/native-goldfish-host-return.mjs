@@ -111,7 +111,12 @@ export function parseNativeGoldfishBriefing(prompt, { runners = ["claude", "code
     || new Set(binding.allowedPaths).size !== binding.allowedPaths.length) return fail("NGHR-BRIEFING-SHAPE");
   // The one directive line must be the generic rule, or the branch rule when (and only when) the binding names the Antigravity runner.
   if (!prompt.includes(NATIVE_GOLDFISH_HOST_DIRECTIVE) && !(binding.runner === "antigravity" && prompt.includes(NATIVE_GOLDFISH_BRANCH_DIRECTIVE))) return fail("NGHR-BRIEFING-DIRECTIVE");
-  if(version === 3 && (!validateItemDeliveryBriefing(binding.itemDelivery).ok || !binding.allowedPaths.every(path=>binding.itemDelivery.checks.some(check=>check.dependencies.includes(path)))))return fail("NGHR-ITEM-DELIVERY-SHAPE");
+  if(version === 3){
+    const delivery = validateItemDeliveryBriefing(binding.itemDelivery);
+    if(!delivery.ok)return {...fail("NGHR-ITEM-DELIVERY-SHAPE"),detail:delivery.detail};
+    const unbound = binding.allowedPaths.find(path=>!binding.itemDelivery.checks.some(check=>check.dependencies.includes(path)));
+    if(unbound!==undefined)return {...fail("NGHR-ITEM-DELIVERY-SHAPE"),detail:{field:"allowedPaths",condition:`allowedPaths: ${JSON.stringify(String(unbound).slice(0,120))} is not a dependency of any itemDelivery.checks[] entry`}};
+  }
   try {
     const required = binding.criticDecision?.schema === CRITIC_REQUIRED_SCHEMA;
     if (!required && binding.criticDecision?.schema !== CRITIC_SKIP_SCHEMA) return fail("NGHR-BRIEFING-CRITIC-DISPOSITION");
@@ -348,6 +353,49 @@ export function itemDeliveryBindingKey(value){
   }
   return value?.criterionLocator?.criterionId??(Array.isArray(value?.criteria)?value.criteria[0]:undefined);
 }
+/** C72 C21: diagnostic only, run after the shape rules below refused: the first offending field and the rule it breaks. It never decides validity. */
+function itemDeliveryShapeDetail(value){
+  const maintenance=isMaintenanceDelivery(value);
+  const locator=value?.criterionLocator;
+  const at=(field,condition)=>({field,condition:`${field}: ${condition}`});
+  const checks=value?.checks;
+  if(value===null||typeof value!=='object')return at('itemDelivery','must be an object');
+  const hasContinuation=Object.hasOwn(value,'continuationOf');
+  if(!exact(value,hasContinuation?['schema','sliceId','itemId',maintenance?'maintenance':'criterionLocator','checks','continuationOf']:['schema','sliceId','itemId',maintenance?'maintenance':'criterionLocator','checks']))
+    return at('itemDelivery',`the keys must be exactly schema, sliceId, itemId, ${maintenance?'maintenance':'criterionLocator'}, checks${hasContinuation?', continuationOf':''}`);
+  if(hasContinuation&&(typeof value.continuationOf!=='string'||!ID.test(value.continuationOf)))return at('continuationOf','must be a slice id');
+  if(value.schema!=='pipeline.item-delivery-briefing.v1')return at('schema','must be pipeline.item-delivery-briefing.v1');
+  if(!ID.test(value.sliceId??''))return at('sliceId','must be a slice id (1 to 128 characters: letters, digits, . _ : -)');
+  if(!ID.test(value.itemId??''))return at('itemId','must be an item id (1 to 128 characters: letters, digits, . _ : -)');
+  if(maintenance){
+    if(!exact(value.maintenance,['schema'])||value.maintenance.schema!==MAINTENANCE_BINDING_SCHEMA)return at('maintenance',`must be exactly { schema: ${MAINTENANCE_BINDING_SCHEMA} }`);
+    if(!Array.isArray(checks)||checks.length!==1)return at('checks','a maintenance delivery has exactly one check');
+  }else{
+    if(!exact(locator,['schema','sourcePath','sourceSha256','criterionId','startByte','endByte','excerptSha256']))return at('criterionLocator','the keys must be exactly schema, sourcePath, sourceSha256, criterionId, startByte, endByte, excerptSha256');
+    if(locator.schema!=='pipeline.critic-criterion-locator.v1')return at('criterionLocator.schema','must be pipeline.critic-criterion-locator.v1');
+    if(!normalizedPath(locator.sourcePath))return at('criterionLocator.sourcePath','must be a normalized repository-relative path');
+    if(!SHA.test(locator.sourceSha256??''))return at('criterionLocator.sourceSha256','must be 64 lowercase hex characters');
+    if(!isCriterionId(locator.criterionId))return at('criterionLocator.criterionId','must be a criterion id such as AC-1');
+    if(!SHA.test(locator.excerptSha256??''))return at('criterionLocator.excerptSha256','must be 64 lowercase hex characters');
+    if(!Number.isSafeInteger(locator.startByte)||!Number.isSafeInteger(locator.endByte)||locator.startByte<0||locator.endByte<=locator.startByte||locator.endByte-locator.startByte>4096)return at('criterionLocator.startByte','startByte and endByte must be safe integers with 0 <= startByte < endByte and an excerpt of at most 4096 bytes');
+  }
+  if(!Array.isArray(checks)||checks.length<1||checks.length>16)return at('checks','must be a list of 1 to 16 checks');
+  if(new Set(checks.map(check=>check?.id)).size!==checks.length)return at('checks','the check ids must be distinct');
+  for(const [index,check] of checks.entries()){
+    const name=`checks[${index}]`;
+    if(!validCheckForm(check,{maintenance})){
+      if(check!==null&&typeof check==='object'&&exact(check,['id','path','dependencies']))return at(`${name}.path`,'a check without command, document or verify must name a .test.mjs, .test.cjs or .test.js file');
+      if(check!==null&&typeof check==='object'&&Object.hasOwn(check,'command')&&exact(check,['id','path','command','dependencies'])&&!COMMAND_ID.test(String(check.command)))return at(`${name}.command`,'must be a command id (1 to 128 characters: letters, digits, . _ : -)');
+      return at(name,'its keys must be exactly id, path, dependencies (a check form may add command, document or verify and must then match that form)');
+    }
+    if(!ID.test(check.id??''))return at(`${name}.id`,'must be a check id (1 to 128 characters: letters, digits, . _ : -)');
+    if(!normalizedPath(check.path))return at(`${name}.path`,'must be a normalized repository-relative path');
+    if(!Array.isArray(check.dependencies)||check.dependencies.length<1||check.dependencies.length>64)return at(`${name}.dependencies`,'must be a list of 1 to 64 paths');
+    if(!check.dependencies.every(normalizedPath))return at(`${name}.dependencies`,'every entry must be a normalized repository-relative path');
+    if(new Set(check.dependencies).size!==check.dependencies.length)return at(`${name}.dependencies`,'the entries must be distinct');
+  }
+  return at('itemDelivery','the shape is not valid');
+}
 export function validateItemDeliveryBriefing(value) {
   const maintenance=isMaintenanceDelivery(value);
   const locator=value?.criterionLocator;
@@ -366,6 +414,6 @@ export function validateItemDeliveryBriefing(value) {
     ||new Set(value.checks.map(check=>check.id)).size!==value.checks.length
     ||value.checks.some(check=>!validCheckForm(check,{maintenance})||!ID.test(check.id??'')||!normalizedPath(check.path)
       ||!Array.isArray(check.dependencies)||check.dependencies.length<1||check.dependencies.length>64
-      ||!check.dependencies.every(normalizedPath)||new Set(check.dependencies).size!==check.dependencies.length))return fail('NGHR-ITEM-DELIVERY-SHAPE');
+      ||!check.dependencies.every(normalizedPath)||new Set(check.dependencies).size!==check.dependencies.length))return {...fail('NGHR-ITEM-DELIVERY-SHAPE'),detail:itemDeliveryShapeDetail(value)};
   return {ok:true,code:'NGHR-ITEM-DELIVERY-VALID'};
 }

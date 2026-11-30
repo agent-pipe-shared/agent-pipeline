@@ -38,6 +38,9 @@ const OPTIONAL_STRINGS = Object.freeze(["schema", "modelWhy", "broader", "spec",
 export const RECON_NOTE_PREFIXES = Object.freeze(["scratch/", "specs/"]);
 const REQUIRED_LISTS = Object.freeze(["paths", "context", "targeted"]);
 const OPTIONAL_LISTS = Object.freeze(["newFiles", "forbidden", "stops", "facts"]);
+// C72 B32: an example value per field, printed by DBG-PACKAGE-FIELD-MISSING so a package written from memory needs no second read.
+const FIELD_EXAMPLES = Object.freeze({ id: "ALF-T1", item: "sample-slug", agentType: "goldfish-implementor", modelId: "claude-sonnet-5-5", check: "app/core/a.test.mjs", title: "Add the core module", ac: "AC-1", goal: "One sentence: the outcome of this slice." });
+const LIST_EXAMPLES = Object.freeze({ paths: ["app/core/a.mjs", "app/core/a.test.mjs"], context: ["`app/core/a.mjs` — the module."], targeted: ["`node --test app/core/a.test.mjs` (green)"], newFiles: ["app/core/a.mjs", "app/core/a.test.mjs"] });
 const KNOWN_KEYS = new Set([...REQUIRED_STRINGS, ...OPTIONAL_STRINGS, ...REQUIRED_LISTS, ...OPTIONAL_LISTS, "estimatedToolCalls", "visualCheck", "parallelCorrection", "checkTimeoutSeconds", "generatedPaths", "buildLast"]);
 // C67 TC2 (ADR-0124): `buildLast` is exactly one of { goldfish: <argv string> } (the Goldfish runs it as its last step) or { command: <argv string> } (the coordinator runs it after integration).
 const BUILD_LAST_KEYS = Object.freeze(["command", "goldfish"]);
@@ -118,7 +121,7 @@ function missingPackagePaths(pkg, exists) {
   const declaredNew = new Set(pkg.newFiles ?? []);
   return namedPackagePaths(pkg).filter((rel) => !declaredNew.has(rel) && !exists(rel));
 }
-const pathMissingMessage = (missing) => `the package names paths that do not exist: ${missing.join(", ")}; repair: correct each path, or list it in both "paths" and "newFiles" when the dispatch creates it ("paths" declares the non-empty write scope; "newFiles" exempts created files from this existence check and merges any extra created file into the write scope)`;
+const pathMissingMessage = (missing) => `the package names paths that do not exist: ${missing.join(", ")}; repair: correct each path, or list it in both "paths" and "newFiles" when the dispatch creates it ("paths" declares the non-empty write scope; "newFiles" exempts created files from this existence check and merges any extra created file into the write scope); for a greenfield slice whose files are all to be created, add exactly this to the package: "newFiles": ${JSON.stringify(missing)} (and the same files in "paths")`;
 const pathsUsable = (pkg) => nonEmpty(pkg.check) && [pkg.paths, pkg.targeted].every((list) => Array.isArray(list) && list.every(nonEmpty))
   && (pkg.newFiles === undefined || (Array.isArray(pkg.newFiles) && pkg.newFiles.every(nonEmpty))) && (pkg.reconNote === undefined || typeof pkg.reconNote === "string");
 
@@ -132,7 +135,15 @@ const NODE_TEST_COMMAND = /^node(?:\.exe)?\s+--test(?:\s+(.*))?$/u;
 function nodeTestDirectoryArgument(command, isDirectory) {
   const match = NODE_TEST_COMMAND.exec(String(command).trim());
   if (match === null) return null;
+  // C72 C1: only the command tokens count; a parenthesis, `#`, `;`, `|`, `&`, or a dash/em dash standing alone starts prose or another command.
+  const tokens = [];
   for (const raw of (match[1] ?? "").split(/\s+/u).filter(Boolean)) {
+    if (/^(?:[(#;|&]|[—–]$|-{2}$)/u.test(raw)) break;
+    const ended = /[;|&]+$/u.test(raw);
+    tokens.push(ended ? raw.replace(/[;|&]+$/u, "") : raw);
+    if (ended) break;
+  }
+  for (const raw of tokens) {
     const argument = raw.replace(/^["']|["']$/gu, "");
     if (argument === "" || argument.startsWith("-") || /[*?{}[\]]/u.test(argument)) continue;
     if (/[/\\]$/u.test(argument) || isDirectory(argument)) return argument;
@@ -154,7 +165,7 @@ export function collectBriefingPackageProblems(pkg, { exists, isDirectory: isDir
     note("DBG-PACKAGE-SCHEMA", `package schema ${JSON.stringify(pkg.schema)} is not ${BRIEFING_PACKAGE_SCHEMA}; repair: set "schema" to ${BRIEFING_PACKAGE_SCHEMA} or omit it`);
   }
   for (const key of REQUIRED_STRINGS) {
-    if (!nonEmpty(pkg[key])) note("DBG-PACKAGE-FIELD-MISSING", `package field "${key}" must be a non-empty string; repair: fill it in the package`);
+    if (!nonEmpty(pkg[key])) note("DBG-PACKAGE-FIELD-MISSING", `package field "${key}" must be a non-empty string; repair: fill it in the package, for example "${key}": ${JSON.stringify(FIELD_EXAMPLES[key] ?? "<text>")}`);
   }
   for (const key of OPTIONAL_STRINGS) {
     if (pkg[key] !== undefined && !nonEmpty(pkg[key])) note("DBG-PACKAGE-FIELD-TYPE", `package field "${key}" must be a non-empty string when present; repair: fill it or remove it`);
@@ -180,7 +191,7 @@ export function collectBriefingPackageProblems(pkg, { exists, isDirectory: isDir
     if (key === "paths" && value === undefined && hasModule && pkg.modulePlan !== undefined) continue;
     if (!Array.isArray(value) || value.length === 0 && REQUIRED_LISTS.includes(key) || !value.every(nonEmpty)) {
       note(REQUIRED_LISTS.includes(key) && value === undefined ? "DBG-PACKAGE-FIELD-MISSING" : "DBG-PACKAGE-FIELD-TYPE",
-        `package field "${key}" must be ${REQUIRED_LISTS.includes(key) ? "a non-empty" : "an"} array of non-empty strings; repair: fill it in the package`);
+        `package field "${key}" must be ${REQUIRED_LISTS.includes(key) ? "a non-empty" : "an"} array of non-empty strings; repair: fill it in the package, for example "${key}": ${JSON.stringify(LIST_EXAMPLES[key] ?? ["<text>"])}${key === "paths" ? " (a file the dispatch creates goes into \"paths\" and \"newFiles\" both)" : ""}`);
     }
   }
   // C68 D5 (R13): set-phase --verify-command refuses `node --test <directory>` (Node 24: "Cannot find module"); a targeted check of that form is the same defect.
@@ -729,7 +740,7 @@ export function antigravityPathRuleParagraph(runner) {
 // C66 TC1 (T25): a briefed node test command that sets no timeout is rendered with one, so a hung case fails instead of holding the run.
 // `node --test` takes the flag right after --test; the clone-slice tool test-in.mjs passes extra flags through to node --test, so it takes the
 // flag after its clone argument (before the test files). A command that already names --test-timeout and any other command stay verbatim.
-const DEFAULT_TEST_TIMEOUT_FLAG = "--test-timeout=600000";
+const DEFAULT_TEST_TIMEOUT_FLAG = "--test-timeout=120000"; // C72 C26: a hung test ends after 2 minutes, not 10
 export function withTestTimeout(command) {
   if (typeof command !== "string" || command.includes("--test-timeout")) return command;
   const nodeTest = /(^|`)(node(?:\.exe)?[ \t]+--test)(?=[ \t`]|$)/u;

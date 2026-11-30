@@ -352,7 +352,7 @@ export function parseBindingArgv(argv) {
       continue;
     }
     const single = Object.hasOwn(SINGLE_FLAGS, flag);
-    if (!single && !Object.hasOwn(REPEATED_FLAGS, flag)) refuse("DBG-FLAG-UNKNOWN", `unknown flag ${flag}`);
+    if (!single && !Object.hasOwn(REPEATED_FLAGS, flag)) refuse("DBG-FLAG-UNKNOWN", `unknown flag ${flag}; binding takes ${[...Object.keys(SINGLE_FLAGS), ...Object.keys(REPEATED_FLAGS), ...Object.keys(BOOLEAN_FLAGS)].join(", ")}`);
     let value;
     if (equals !== -1) value = token.slice(equals + 1);
     else {

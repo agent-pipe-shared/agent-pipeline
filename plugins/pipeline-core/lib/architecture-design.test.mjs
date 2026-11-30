@@ -935,3 +935,20 @@ test("C60: follow-up mini feature without a design block inherits an intact clos
   writeFileSync(statePath, JSON.stringify({ ...st, closedFeatures: [] }, null, 2));
   assert.equal(mod.inspectArchitectureDesign(base.root, miniPlanPath, {}).code, "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED");
 });
+
+// C72 C43 (R5 greenfield): a PRD path the inspector refuses named no field and no rule.
+test("C72 C43: ARCHITECTURE-DESIGN-PATH-INVALID of the draft inspector names the field and the expected path form", async () => {
+  const mod = await import("./architecture-design.mjs");
+  const root = mkdtempSync(join(tmpdir(), "arch-path-"));
+  try {
+    for (const planPath of ["../outside/prd.md", "specs\\x\\prd.md", "/abs/prd.md"]) {
+      const refused = mod.inspectArchitectureDesignDraft({ rootDir: root, planPath, expectedPlanSha256: "0".repeat(64) });
+      assert.equal(refused.ok, false);
+      assert.equal(refused.code, "ARCHITECTURE-DESIGN-PATH-INVALID", planPath);
+      assert.equal(refused.field, "planPath", planPath);
+      assert.match(refused.expected, /repository-relative/u);
+      assert.match(refused.expected, /specs\/[a-z-]+\/prd\.md/u, "an example of the form");
+    }
+    assert.match(mod.architectureDraftRepairGuidance({ ok: false, code: "ARCHITECTURE-DESIGN-PATH-INVALID", field: "planPath", expected: "x", rejectedValue: "../a" }), /planPath/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

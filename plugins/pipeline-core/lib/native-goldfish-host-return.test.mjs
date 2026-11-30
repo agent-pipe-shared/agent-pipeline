@@ -346,6 +346,22 @@ const cases = [
     // a second unknown key is still refused as before
     assert.equal(validateNativeGoldfishFinal(JSON.stringify({ ...final, followUps: good, extra: true }), { binding }).detail?.condition, "fields");
   }],
+  ["NGHR18 C72 C21: NGHR-ITEM-DELIVERY-SHAPE names the offending field, the shape rules are unchanged", () => {
+    const locator = { schema: "pipeline.critic-criterion-locator.v1", sourcePath: "specs/unit/spec.md", sourceSha256: "a".repeat(64),
+      criterionId: "AC-1", startByte: 10, endByte: 20, excerptSha256: "b".repeat(64) };
+    const briefing = (over = {}, check = { id: "check-one", path: "src/change.test.mjs", dependencies: ["src/change.test.mjs"] }) => ({ schema: "pipeline.item-delivery-briefing.v1",
+      sliceId: "ITEM-AC-1", itemId: "AC-1", criterionLocator: locator, checks: [check], ...over });
+    assert.equal(validateItemDeliveryBriefing(briefing()).ok, true);
+    const fieldOf = (value) => { const result = validateItemDeliveryBriefing(value); assert.equal(result.code, "NGHR-ITEM-DELIVERY-SHAPE"); return result.detail?.field; };
+    assert.equal(fieldOf(briefing({ criterionLocator: { ...locator, sourceSha256: "zz" } })), "criterionLocator.sourceSha256");
+    assert.equal(fieldOf(briefing({ criterionLocator: { ...locator, sourcePath: "/abs/spec.md" } })), "criterionLocator.sourcePath");
+    assert.equal(fieldOf(briefing({ sliceId: "bad id" })), "sliceId");
+    assert.equal(fieldOf(briefing({ checks: [] })), "checks");
+    assert.equal(fieldOf(briefing({}, { id: "check-one", path: "src/change.js", dependencies: ["src/change.js"] })), "checks[0].path");
+    assert.equal(fieldOf(briefing({}, { id: "check-one", path: "src/change.test.mjs", dependencies: ["/abs/x.js"] })), "checks[0].dependencies");
+    assert.equal(fieldOf(briefing({}, { id: "check-one", path: "src/change.test.mjs", dependencies: ["src/change.test.mjs"], extra: true })), "checks[0]");
+    assert.match(validateItemDeliveryBriefing(briefing({ sliceId: "bad id" })).detail.condition, /sliceId/u);
+  }],
 ];
 
 const temp = mkdtempSync(join(tmpdir(), "native-goldfish-host-return-"));

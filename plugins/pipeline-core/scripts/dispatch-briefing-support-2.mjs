@@ -32,7 +32,7 @@ export function assertBindingInvariants(binding) {
   }
   if (!binding.allowedPaths.every((path) => check.dependencies.includes(path))) refuse("DBG-BINDING-INVALID", "every allowed path must be a dependency of the check");
   const delivery = validateItemDeliveryBriefing(binding.itemDelivery);
-  if (!delivery.ok) refuse("DBG-BINDING-INVALID", `item delivery is invalid: ${delivery.code}`);
+  if (!delivery.ok) refuse("DBG-BINDING-INVALID", `item delivery is invalid: ${delivery.code}${delivery.detail?.condition === undefined ? "" : ` at ${delivery.detail.condition}`}; repair: fix that field of the package or its check, then build again`);
 }
 
 function dependencyInterfaceViews(touchedModules, allModules) {
@@ -182,7 +182,7 @@ export function generateDispatchBinding(options, deps = {}) {
   }
   if (documentPath !== null) {
     if (!DOCUMENT_CHECK_FILE.test(documentPath)) soft("DBG-CHECK-DOCUMENT-KIND", `check ${check} must name a document file (a path ending in .md, .mdx, .txt, .rst or .adoc); repair: name one of the documents of the documentation-only module, or use a .test file or command:<id>`);
-    else if (options.documentationModule === undefined) soft("DBG-CHECK-DOCUMENT-MODULE", `check ${check} is the check of a documentation-only module (every owned path a document), and this dispatch names no such module; repair: dispatch through a briefing package that names "module" and "modulePlan" of a documentation-only module, or use a .test.mjs, .test.cjs or .test.js file or command:<id> of a command the project calibration registers under verifyImpact`);
+    else if (options.documentationModule === undefined) soft("DBG-CHECK-DOCUMENT-MODULE", `check ${check} is the check of a documentation-only module (every owned path a document), and this dispatch names no such module; repair: dispatch through a briefing package that names "module" and "modulePlan" of a documentation-only module (for example "module": "docs", "modulePlan": "specs/<feature>/prd.md", "check": "document:docs/guide.md"; the module's ownedPaths in the PRD's architecture design are documents only), or use a .test.mjs, .test.cjs or .test.js file or command:<id> of a command the project calibration registers under verifyImpact`);
   } else if (!calibrationBound && !/\.test\.(?:mjs|cjs|js)$/u.test(check)) {
     // G20-65: the module is documentation-only (it owns only documents), so the repair names the document form.
     const documentRepair = options.documentationModule !== undefined && DOCUMENT_CHECK_FILE.test(check)
@@ -420,7 +420,7 @@ export function generateDispatchBinding(options, deps = {}) {
     // C29 (Glossover K-26): the printed command is copied into a shell, so every argument that is not a plain word is single-quoted
     // (the reason has spaces; a bare join split it and routine-repair refused with RR-ARGS).
     const shellWord = (value) => (/^[A-Za-z0-9_./:=@%+,-]+$/u.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`);
-    warnings.push({ code: "DBG-SETTLED-PENDING-HEAL", message: `${settledPreview.settledCount} settled pending states and ${leavingEntries.length} stop-failure record(s) of settled dispatches remain; run before dispatching: ${argv.map(shellWord).join(" ")}` });
+    warnings.push({ code: "DBG-SETTLED-PENDING-HEAL", message: `${settledPreview.settledCount} settled pending states and ${leavingEntries.length} stop-failure record(s) of settled dispatches remain; this build is read-only and did not heal them; run before dispatching: ${argv.map(shellWord).join(" ")}` });
   }
   for (const entry of stopEntries.filter((row) => !leavingIds.has(row.dispatchId) || preDispatch === null)) {
     const name = typeof entry.file === "string" && entry.file !== "" ? entry.file : `stop-failure-${entry.dispatchId}.json`;
@@ -558,7 +558,7 @@ export function generateDispatchBinding(options, deps = {}) {
     if (paused && lock?.status !== "held" && firstHeld) warnings.push({ code: "DBG-REGISTRY-LOCK-WAITED", message: `waited ${waitedSeconds}s for the session-authority registry lock held by ${holderOf(firstHeld)} (${firstHeld.owner}) before the ruleset identity was read; it was released and the build went on` });
     if (lock?.status === "held") {
       const holder = holderOf(lock);
-      refuse("DBG-RULESET-LOCK-HELD", `the session-authority registry lock is held by ${holder} (${lock.owner}, for ${lock.ageSeconds}s${paused ? `; this build waited ${waitedSeconds}s for it` : ""}) and no fallback ruleset identity is taken while it is (preflight status: ${identityStatus}); repair: ${lock.owner === "dead"
+      refuse("DBG-RULESET-LOCK-HELD", `the session-authority registry lock is held by ${holder} (${lock.owner}${firstHeld !== null && firstHeld.owner !== lock.owner ? `, first seen ${firstHeld.owner} and gone while this build waited` : ""}, for ${lock.ageSeconds}s${paused ? `; this build waited ${waitedSeconds}s for it` : ""}) and no fallback ruleset identity is taken while it is (preflight status: ${identityStatus}); repair: ${lock.owner === "dead"
         ? `the owner is gone, so no wait will clear this and this build could not retire the lock itself: run \`node ${fileURLToPath(new URL("./session-authority-repair.mjs", import.meta.url))} heal --root ${root}\` (it retires a lock whose owner is provably gone), then retry this command`
         : "this start was not consumed: dispatch starts go one after another, so retry this command (send the same prompt again) after the running start has settled; to wait longer run `node <plugin-root>/scripts/session-authority-repair.mjs wait --root <repo> --timeout 120`; if the owner cannot be judged run `... release-lock --root <repo> --no-pipeline-running --reason \"<why>\"`"}`);
     }

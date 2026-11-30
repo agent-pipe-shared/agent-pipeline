@@ -41,8 +41,9 @@ function bounded(value) {
   return typeof value === "string" && value.length > 0 && !/[\\:\x00-\x1f*?]/u.test(value)
     && !value.startsWith("/") && value.split("/").every(part => part && part !== "." && part !== "..");
 }
-function physical(root, name) {
-  requireValue(bounded(name), "ARCHITECTURE-DESIGN-PATH-INVALID");
+function physical(root, name, field = "planPath") {
+  requireField(bounded(name), "ARCHITECTURE-DESIGN-PATH-INVALID", field,
+    "a repository-relative file path with no `\\`, `:`, `*`, `?`, control character, leading `/`, empty or `.` or `..` segment (for example specs/my-feature/prd.md)", name);
   let current = root;
   requireValue(!lstatSync(root).isSymbolicLink(), "ARCHITECTURE-DESIGN-SYMLINK");
   for (const part of name.split("/")) {
@@ -346,7 +347,9 @@ export function inspectArchitectureDesignDraft({ rootDir, planPath, expectedPlan
     }
   } catch (error) {
     // Same closed code contract as inspectArchitectureDesign (AC-174): no exception text in `code`.
-    return { ok: false, code: error ? architectureDesignFailureCode(error) : "ARCHITECTURE-DESIGN-PRD-UNAVAILABLE", prdPath: planPath };
+    const code = error ? architectureDesignFailureCode(error) : "ARCHITECTURE-DESIGN-PRD-UNAVAILABLE";
+    return { ok: false, code, prdPath: planPath,
+      ...(error?.field && code === error.message ? { field: error.field, expected: error.expected, rejectedValue: error.rejectedValue } : {}) };
   }
 }
 
