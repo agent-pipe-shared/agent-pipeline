@@ -1,0 +1,39 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-g12a --test-timeout=180000 plugins/pipeline-core/scripts/wait-host-commit.test.mjs
+label: red-wait-host-commit
+exitCode: 0
+head: 04959599518ca7b739a205ec494215cffa20002d
+tree: cd9d985ac780cb1f6fd0ad9901c6cc482c337a01
+dirty: false
+--- stdout ---
+✖ C73 G12a (4): no stop outcome but the host commit of this dispatch on HEAD after --after answers committed with that commit, never still-waiting (26.536062ms)
+✖ C73 G12a (4): the dispatch record of the committed work supplies the follow-ups (22.412989ms)
+✖ C73 G12a (4): a trailer of another dispatch (a prefix or a longer id), a commit before --after, or a trailer that is not a Dispatch (goldfish) line never answers for this one (57.624171ms)
+✖ failing tests:
+✖ C73 G12a (4): no stop outcome but the host commit of this dispatch on HEAD after --after answers committed with that commit, never still-waiting (26.536062ms)
+✖ C73 G12a (4): the dispatch record of the committed work supplies the follow-ups (22.412989ms)
+✖ C73 G12a (4): a trailer of another dispatch (a prefix or a longer id), a commit before --after, or a trailer that is not a Dispatch (goldfish) line never answers for this one (57.624171ms)
+  AssertionError [ERR_ASSERTION]: {"schema":"pipeline.wait-host-commit-result.v1","status":"still-waiting","code":"WHC-NO-STOP-OUTCOME-YET","dispatch":"fix-1","waitedSeconds":3,"message":"The stop has not finished yet. Run this identical command once more in this same turn. If it answers still-waiting again, check whether the child is still running; if it has ended, inspect the working tree and recover with scripts/goldfish-host-commit-recover.mjs. The host's pending state records no running dispatch under this id (this reading is read-only and fails open), so if the child has ended without a host commit, the plan below is a read-only look at what would be landed. Recovery, in this order: (1) node '<repo-root>/scratch/agent-out/c73-g12a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs' plan --root '/tmp/tin-c73-g12a-QL6K0Y/whc-git-hurE2R' --dispatch-id fix-1; (2) node '<repo-root>/scratch/agent-out/c73-g12a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs' apply --root '/tmp/tin-c73-g12a-QL6K0Y/whc-git-hurE2R' --dispatch-id fix-1 --expect-sha256 <planSha256 printed by plan>; (3) node '<repo-root>/scratch/agent-out/c73-g12a/plugins/pipeline-core/scripts/routine-repair.mjs' run heal --no-goldfish-running --root '/tmp/tin-c73-g12a-QL6K0Y/whc-git-hurE2R' --reason \"<why>\" (only when no Goldfish runs; the registry is retained aside, nothing is deleted)."}
+  + actual - expected
+  + 'still-waiting'
+  - 'committed'
+    actual: 'still-waiting',
+    expected: 'committed',
+  AssertionError [ERR_ASSERTION]: {"schema":"pipeline.wait-host-commit-result.v1","status":"still-waiting","code":"WHC-NO-STOP-OUTCOME-YET","dispatch":"fix-1","waitedSeconds":3,"message":"The stop has not finished yet. Run this identical command once more in this same turn. If it answers still-waiting again, check whether the child is still running; if it has ended, inspect the working tree and recover with scripts/goldfish-host-commit-recover.mjs. The host's pending state records no running dispatch under this id (this reading is read-only and fails open), so if the child has ended without a host commit, the plan below is a read-only look at what would be landed. Recovery, in this order: (1) node '<repo-root>/scratch/agent-out/c73-g12a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs' plan --root '/tmp/tin-c73-g12a-QL6K0Y/whc-git-KU3l7H' --dispatch-id fix-1; (2) node '<repo-root>/scratch/agent-out/c73-g12a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs' apply --root '/tmp/tin-c73-g12a-QL6K0Y/whc-git-KU3l7H' --dispatch-id fix-1 --expect-sha256 <planSha256 printed by plan>; (3) node '<repo-root>/scratch/agent-out/c73-g12a/plugins/pipeline-core/scripts/routine-repair.mjs' run heal --no-goldfish-running --root '/tmp/tin-c73-g12a-QL6K0Y/whc-git-KU3l7H' --reason \"<why>\" (only when no Goldfish runs; the registry is retained aside, nothing is deleted)."}
+  + actual - expected
+  + 'still-waiting'
+  - 'committed'
+    actual: 'still-waiting',
+    expected: 'committed',
+  AssertionError [ERR_ASSERTION]: the exact trailer after --after answers
+  + actual - expected
+  + 'still-waiting'
+  - 'committed'
+    actual: 'still-waiting',
+    expected: 'committed',
+ℹ tests 39
+ℹ pass 36
+ℹ fail 3
+ℹ skipped 0
+exit 1
+
+--- stderr ---

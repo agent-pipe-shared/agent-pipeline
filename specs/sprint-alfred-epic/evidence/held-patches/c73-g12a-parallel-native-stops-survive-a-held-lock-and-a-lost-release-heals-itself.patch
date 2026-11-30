@@ -1,0 +1,870 @@
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+index d0df7dd2f..957c15530 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+@@ -3,7 +3,7 @@ import { withSourceOwnedNativeConcurrentCommit, NATIVE_GOLDFISH_SUBAGENT_STOP_CO
+ import { validateNativeGoldfishFinal, NATIVE_GOLDFISH_RETURN_SCHEMA } from "./native-goldfish-host-return.mjs";
+ import { nativeManagedDigest, nativeManagedFault, nativeManagedRepository, nativeManagedCurrentOwner, nativeManagedSourceRef, readNativeManagedSource, readNativeManagedInventory, nativeManagedRegistryPresent, nativeManagedAssociation } from './native-managed-authority-support.mjs';
+ import { inspectSignedDescriptorCustodyRepository } from './worktree-lifecycle.mjs';
+-import { HOST_STOP_RESERVE_MS, declaredStopTimeoutMs, completeNativeGoldfishAuthority, prepareNativeGoldfishAuthorityTerminal, retryWhileSessionAuthorityLockHeld, nativeStopWaitBudgetMs, sessionAuthorityLockFacts, withNativeStopReadMemo } from './native-goldfish-host-state.mjs';
++import { HOST_STOP_RESERVE_MS, declaredStopTimeoutMs, hostCommitLanded, completeNativeGoldfishAuthority, prepareNativeGoldfishAuthorityTerminal, retryWhileSessionAuthorityLockHeld, nativeStopWaitBudgetMs, sessionAuthorityLockFacts, withNativeStopReadMemo } from './native-goldfish-host-state.mjs';
+ import { admissionProgress } from './admission-progress.mjs';
+ import { readNativeGoldfishHostObservation } from './native-goldfish-host-observation.mjs';
+ import { constants, lstatSync, openSync, fstatSync, readFileSync, closeSync, writeSync, fsyncSync, readdirSync } from 'node:fs';
+@@ -25,13 +25,14 @@ import { bindNativeCodexStart, readNativeCodexPending, readNativeGoldfishPending
+ import { draftNativeGoldfishHostObservation, nativeAuthoredRecordBytes,
+   persistNativeGoldfishHostObservation } from "./native-goldfish-host-observation.mjs";
+ import { observeClaudeGoldfishReturn, observeCodexGoldfishReturn } from "./native-goldfish-host-return.mjs";
+-import { readNativeGoldfishStopOutcome } from "./native-goldfish-stop-outcome.mjs";
++import { clearNativeGoldfishReleasePending, listNativeGoldfishReleasePending, lostReleaseHooks, readNativeGoldfishStopOutcome, releasePendingIsFinishable, writeNativeGoldfishReleasePending } from "./native-goldfish-stop-outcome.mjs";
+ import { resolveGitCommonDir } from "./po-key-directory.mjs";
+ import { inspectNativeGoldfishDispatchAttempt, bindNativeGoldfishDispatchAttempt, writeNativeGoldfishAttemptTerminalAssociation, writeHostObservedNativeGoldfishDispatchRecord } from "./dispatch-record-write-core.mjs";
+ 
+ function fail(code, status = "recovery-required") { return { status, code, commit: null, record: null }; }
+ // PF-70: a thrown refusal carries its slug reason (e.g. selected-state-invalid-json); only that bounded slug travels, never a message or path.
+-function causeReason(error) { return typeof error?.reason === "string" && /^[a-z0-9][a-z0-9.-]{0,95}$/u.test(error.reason) ? error.reason : null; }
++// C73 G12a (3): the registry's own reason is `<producer>:namespace-drift`, so the colon belongs to the slug alphabet (the record readers, `detailSlug`, already admit it).
++function causeReason(error) { return typeof error?.reason === "string" && /^[a-z0-9][a-z0-9.:-]{0,95}$/u.test(error.reason) ? error.reason : null; }
+ // E5: when the cause is a held registry lock, the bounded holder facts travel with the failure (and into the stop-failure record).
+ function failAt(stage, error, fallback, waitedMs = null) {
+   const lock = sessionAuthorityLockFacts(error, { waitedMs: waitedMs ?? error?.lock?.waitedMs ?? null });
+@@ -857,7 +858,15 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+     postCommitStage = "attempt-terminal-association";
+     const terminalAssociation = writeNativeGoldfishAttemptTerminalAssociation({ repoRoot: physical, record: drafted.record, attempt });
+     postCommitStage = "authority-terminal-release";
+-    const delivery=publishNativeAuthorityTerminal({physical,commonDir,pending,state,stored,published,terminalAssociation,record:drafted.record,lockWait:postCommitLockWait()});
++    // C73 G12a (1): the host commit has landed; whatever stops the registry writes below (a lock held past the wait, the time budget, a hook ended by the host) must not leave the
++    // namespace drifted for every sibling. The marker names what a later process needs to finish them; it is removed once they completed.
++    const releaseMarker = { pendingSha256: pending.sha256, observationSha256: stored.sha256, dispatchId: state.binding.dispatchId, commit: committed.commit, runner: state.runner, sessionId: state.sessionId, toolUseId: state.toolUseId,
++      published: { target: published.target, sha256: published.sha256 }, terminalAssociation: { target: terminalAssociation.target, sha256: terminalAssociation.sha256 } };
++    writeNativeGoldfishReleasePending({ commonDir, marker: { ...releaseMarker, state: "releasing", pid: process.pid } });
++    let delivery;
++    try { delivery=publishNativeAuthorityTerminal({physical,commonDir,pending,state,stored,published,terminalAssociation,record:drafted.record,lockWait:postCommitLockWait()}); }
++    catch (error) { writeNativeGoldfishReleasePending({ commonDir, marker: { ...releaseMarker, state: "lost", pid: process.pid } }); throw error; }
++    clearNativeGoldfishReleasePending({ commonDir, pendingSha256: pending.sha256 });
+     // C29 K-38: the briefed slice id rides along, so the stop outcome states which slice the commit evidence releases instead of assuming it.
+     const deliveryResult = state.delivery?{...delivery,pendingSha256:pending.sha256,...(typeof state.delivery.sliceId==='string'?{sliceId:state.delivery.sliceId}:{})}:null;
+     let checks = null;
+@@ -931,3 +940,28 @@ export function inspectNativeGoldfishAuthorityTerminal({repository,terminalHandl
+   return Object.freeze({pendingSha256:entry.pendingSha256,terminalAssociationSha256:entry.terminalAssociation.sha256,observationSha256:observed.sha256,recordSha256:entry.published.sha256,
+     commit:Array.isArray(record.commits)&&record.commits.length===1&&typeof record.commits[0]==='string'?record.commits[0]:null});
+ }
++
++// C73 G12a (1)/(2): finishes the post-commit registry writes of a stop that landed its host commit and lost them (see writeNativeGoldfishReleasePending). Called by the next stop's terminal prepare
++// and by a commit that meets the drift this leaves; never throws, and a marker it cannot finish stays for the next reader. The same inspection and the same writes as the stop's own release run, on a
++// terminal handle rebuilt from the marker's public references (re-read and re-verified there); only a dispatch whose host commit is on HEAD is finished, and the item checks are left to their owner.
++export function finishLostNativeAuthorityReleases({repository,lockWait=null,exceptPendingSha256=null}){
++  const finished=[];
++  for(const marker of listNativeGoldfishReleasePending({commonDir:repository.commonDir})){
++    if(marker.pendingSha256===exceptPendingSha256)continue;
++    try{
++      if(!releasePendingIsFinishable(marker)||!hostCommitLanded(repository.primaryRoot,marker.dispatchId,marker.commit))continue;
++      const internals=nativeGoldfishHostStateInternals;
++      let pending=null;try{pending=internals.readPrivate(repository.commonDir,internals.key('pending',marker.runner,`${marker.sessionId}\0${marker.toolUseId}`));}catch{pending=null;}
++      const [inventory]=readNativeManagedInventory(repository,'native-goldfish');
++      if(pending===null||pending.sha256!==marker.pendingSha256||inventory.entries.some(row=>row.relativePath===`authority-terminal-${marker.pendingSha256}.json`)){clearNativeGoldfishReleasePending({commonDir:repository.commonDir,pendingSha256:marker.pendingSha256});continue;}
++      const terminalHandle=Object.freeze({});
++      nativeAuthorityTerminals.set(terminalHandle,{repository,pendingSha256:marker.pendingSha256,state:pending.value,stored:{sha256:marker.observationSha256},published:marker.published,terminalAssociation:marker.terminalAssociation});
++      prepareNativeGoldfishAuthorityTerminal({repository,pendingSha256:marker.pendingSha256,lockWait,finishLost:false});
++      completeNativeGoldfishAuthority({repository,terminalHandle,lockWait,skipChecks:true});
++      clearNativeGoldfishReleasePending({commonDir:repository.commonDir,pendingSha256:marker.pendingSha256});
++      finished.push(marker.dispatchId);
++    }catch{/* the marker stays for the next reader */}
++  }
++  return finished;
++}
++lostReleaseHooks.finish=finishLostNativeAuthorityReleases;
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+index 7399b666c..ade80c6cf 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+@@ -1635,6 +1635,23 @@ const cases = [
+     const hook = readFileSync(hookScript, "utf8"), branch = hook.slice(hook.indexOf("if (changedBriefing)"), hook.indexOf("else try {"));
+     assert.match(branch, /recordUnresolvedNativeGoldfishStop\(/u, "the hook's changed-briefing branch records the stop");
+   }, "codex", 2) },
++  // NGHF81 -- C73 G12a (AC-264 closest accepted criterion; G3): the registry's own reason `<producer>:namespace-drift` carries a colon, and the slug filter cut it to null,
++  // so the stop-failure record of a drifted namespace named no cause. A colon is part of the slug alphabet; a path, a space or an upper-case message still is not.
++  { id: "NGHF81", name: "C73 G12a (3): a refusal whose reason is `native-goldfish:namespace-drift` keeps its reason in the stop result and in the stop-failure record; a message-shaped reason is still dropped", run: () => fixture(({ root, commonDir, binding, dependencies, facts, writeMeta, stopInput }) => {
++    writeMeta("agent-bg", { spawnDepth: 1, agentType: "goldfish-implementor", toolUseId: "tool-claude" });
++    const drifted = { ...dependencies, prepareTerminal: () => { throw Object.assign(new Error("native-goldfish:namespace-drift"), { code: "SDC-AUTHORITY-CAS", reason: "native-goldfish:namespace-drift" }); } };
++    const failed = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, finalText(binding)) }, drifted);
++    assert.equal(failed.code, "SDC-AUTHORITY-CAS", JSON.stringify(failed));
++    assert.equal(failed.stage, "authority-terminal-prepare");
++    assert.equal(failed.causeReason, "native-goldfish:namespace-drift", "the colon stays in the reason");
++    assert.equal(facts.commits, 0);
++    const recorded = JSON.parse(readFileSync(join(diagDir(commonDir), diagEntries(commonDir).find((name) => name.startsWith("stop-failure-"))), "utf8"));
++    assert.equal(recorded.reason, "native-goldfish:namespace-drift", "the stop-failure record names the cause");
++    const messy = { ...dependencies, prepareTerminal: () => { throw Object.assign(new Error("x"), { code: "SDC-AUTHORITY-CAS", reason: "Not A Slug: a message with spaces" }); } };
++    const dropped = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, finalText(binding)) }, messy);
++    assert.equal(dropped.code, "SDC-AUTHORITY-CAS", JSON.stringify(dropped));
++    assert.equal(dropped.causeReason, null, "a message-shaped reason is still dropped");
++  }, "claude", 1, "goldfish-implementor", { background: true }) },
+ ];
+ 
+ const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs
+new file mode 100644
+index 000000000..1d1fef6db
+--- /dev/null
++++ b/plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs
+@@ -0,0 +1,261 @@
++// SPDX-License-Identifier: SUL-1.0
++// C73 G12a (AC-264 closest accepted criterion; PO 2026-11-30 "parallelization was partly broken in the runners"): parallel native Goldfish stops survive a registry lock that stays held
++// past one stop's wait budget. Measured live: 8 stops in parallel, one terminal release ran out of its lock wait AFTER its host commit had landed
++// (NGHF-AUTHORITY-TERMINAL-RELEASE-EXCEPTION, registry-lock-held), the native namespace then drifted (its post-commit observation file is outside the registry baseline while the
++// member is still armed) and every later stop and every new dispatch failed SDC-AUTHORITY-CAS (native-goldfish:namespace-drift) until each dispatch was recovered by hand.
++// The journeys below run REAL stops in their own processes; the cases pin: a lost release is finished by the next reader (no drift, no hand recovery), a CAS miss of the terminal
++// prepare is looked at again on a fresh read, and the heal texts name the targeted repair before the registry-wide heal.
++import assert from "node:assert/strict";
++import { spawn, spawnSync } from "node:child_process";
++import { existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { devNull } from "node:os";
++import { join } from "node:path";
++import { registerTestCaseCompletion } from "./test-case-completion.mjs";
++import { NATIVE_GOLDFISH_HOST_DIRECTIVE } from "./native-goldfish-host-return.mjs";
++import { createGovernanceScopeController } from "./governance-scope.mjs";
++import { prepareApprovedItemCourseFixture, nativeContractFixtureParent } from "./test-item-approved-course-fixture.mjs";
++import { initializeSessionAuthorityRegistry } from "./session-authority-registry.mjs";
++import { createSessionAuthorityParticipantPorts } from "./session-authority-observers.mjs";
++import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
++import { createControlledMethodRuntimeFixture } from "./session-requester-bridge.mjs";
++import { releasePendingIsFinishable } from "./native-goldfish-stop-outcome.mjs";
++import * as registry from "./session-authority-registry.mjs";
++import * as nativeState from "./native-goldfish-host-state.mjs";
++
++const prepareNativeGoldfishAuthorityTerminal = (...args) => nativeState.prepareNativeGoldfishAuthorityTerminal(...args);
++
++const FILES = ["change", "second", "third", "fourth", "fifth"];
++const CRITERIA = [["AC-2", "second"], ["AC-3", "third"], ["AC-4", "fourth"], ["AC-5", "fifth"]];
++const criticDecision = { schema: "pipeline.critic-required-decision.v1", trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 1, riskClass: "medium", riskFlag: false,
++  diff: { mechanical: false, architecture: true, guardrails: false, security: false } }, appliedRow: "T1" };
++const SAR = new URL("../scripts/session-authority-repair.mjs", import.meta.url).pathname;
++const git = (root, ...args) => { const run = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" }); assert.equal(run.status, 0, run.stderr); return run.stdout.trim(); };
++
++function fixture(run) {
++  const parent = nativeContractFixtureParent();
++  mkdirSync(parent, { recursive: true, mode: 0o700 });
++  const root = mkdtempSync(join(parent, "native-goldfish-parallel-stops-"));
++  const cleanup = () => rmSync(root, { recursive: true, force: true });
++  let out;
++  try {
++    mkdirSync(join(root, "evidence"), { mode: 0o700 });
++    assert.equal(spawnSync("git", ["init", "-q", root]).status, 0, "actual Git topology required by the Source authority observer");
++    for (const [name, value] of [["user.name", "Fixture"], ["user.email", "fixture@example.invalid"], ["commit.gpgsign", "false"], ["core.hooksPath", devNull]]) assert.equal(spawnSync("git", ["-C", root, "config", name, value]).status, 0);
++    assert.equal(spawnSync("git", ["-C", root, "commit", "--allow-empty", "-q", "-m", "fixture"]).status, 0);
++    out = run({ root });
++  } catch (error) { cleanup(); throw error; }
++  if (typeof out?.then === "function") return out.finally(cleanup);
++  cleanup();
++  return out;
++}
++
++/** An enrolled approved item course with five disjoint original criteria and an initialized registry; every stop runs in its own process (no in-process runtime). */
++function setup(root) {
++  const controller = createGovernanceScopeController({ hostStateRoot: join(root, "fixture-host") }), plan = controller.planDecision({ rootDir: root, decision: "enroll", by: "fixture explicit original course" });
++  assert.equal(controller.applyDecision(plan, { activate: true, planSha256: plan.planSha256 }).state, "active");
++  mkdirSync(join(root, "src"), { recursive: true });
++  for (const name of FILES.slice(1)) {
++    writeFileSync(join(root, `src/${name}.mjs`), "export const value='expected';\n");
++    writeFileSync(join(root, `src/${name}.test.mjs`), `import test from 'node:test';import assert from 'node:assert/strict';import {value} from './${name}.mjs';test('${name} original criterion',()=>assert.equal(value,'expected'));\n`);
++  }
++  const original = prepareApprovedItemCourseFixture({ root, additionalCriteria: CRITERIA.map(([id]) => ({ id, text: `The independent ${id} dependency returns expected bytes.` })) });
++  const repository = inspectSignedDescriptorCustodyRepository(root);
++  initializeSessionAuthorityRegistry({ repository }, createSessionAuthorityParticipantPorts({ repository }));
++  const launch = (index, { id = `SLICE-${index}` } = {}) => {
++    const file = FILES[index], locator = index === 0 ? original.criterionLocator : original.criterionLocators[CRITERIA[index - 1][0]];
++    const itemDelivery = { schema: "pipeline.item-delivery-briefing.v1", sliceId: id, itemId: id, criterionLocator: locator, checks: [{ id: "original-criterion", path: `src/${file}.test.mjs`, dependencies: [`src/${file}.mjs`, `src/${file}.test.mjs`] }] };
++    const binding = { schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: id, candidateCommit: original.candidate.commit, candidateTree: original.candidate.tree, runner: "claude",
++      role: "pipeline-core:goldfish-implementor", agentType: "goldfish-implementor", model: "sonnet", effort: "medium", rulesetSha: "c".repeat(64), allowedPaths: [`src/${file}.mjs`], criticDecision, itemDelivery };
++    const prompt = `Goldfish briefing\n<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify(binding)}\n-->\n${NATIVE_GOLDFISH_HOST_DIRECTIVE}\nReturn contract follows.\nSlice: ${id}\nWrite scope: src/${file}.mjs\n`;
++    const input = { cwd: root, session_id: `session-${id}`, tool_name: "Task", tool_use_id: `tool-${id}`, tool_input: { subagent_type: "pipeline-core:goldfish-implementor", prompt, run_in_background: false } };
++    const returned = { ...input, hook_event_name: "PostToolUse", tool_response: { status: "completed", resolvedModel: binding.model, content: [{ type: "text", text: JSON.stringify({
++      schema: "pipeline.native-goldfish-host-return.v1", dispatchId: id, candidateCommit: binding.candidateCommit, outcome: "succeeded", report: "Delivered.", changedPaths: [`src/${file}.mjs`] }) }] } };
++    return { id, file: `src/${file}.mjs`, content: `export const value='expected'; // ${id} delivered\n`, binding, input, returned };
++  };
++  return { original, repository, launch };
++}
++
++const runCli = (script, args) => { const r = spawnSync(process.execPath, [script, ...args], { encoding: "utf8" }); let json = null; try { json = JSON.parse(r.stdout); } catch { /* reported with the stderr below */ } return { status: r.status, json, text: `${r.stdout.slice(0, 1500)} ${r.stderr.slice(0, 600)}` }; };
++const inspectRegistry = (root) => runCli(SAR, ["inspect", "--root", root]);
++const registryProblems = (inspect) => (inspect.json?.registry?.producers ?? []).filter((row) => row.status !== "ok");
++function armedDispatches(root) {
++  const inspected = inspectRegistry(root).json;
++  const members = (inspected?.registry?.producers ?? []).filter((row) => row.producerId === "native-goldfish").flatMap((row) => row.inFlightMembers ?? []);
++  return members.map((member) => (inspected.reservations ?? []).find((row) => row.bindingSha256 === member.bindingSha256)?.dispatchId ?? `unmapped:${member.memberId}`).sort();
++}
++
++/** One real stop in its own process: own controlled-method runtime, admits its own launch, waits for the start gate, then stops. All stops of a round wait for each other after the
++ * terminal preparation and reach the commit lock together. With `lose` the registry lock is held (by this very process, judged live) from the terminal release on, for as long
++ * as the release waits (a short explicit budget), exactly as a busy sibling held it live: the host commit has landed, the release gives up. The lock is dropped when the stop returns. */
++function stopChild({ root, tag, others, dir, launchPath, returnedPath, lose = false, waitForLoss = false }) {
++  const url = (name) => JSON.stringify(new URL(name, import.meta.url).href);
++  const waitOthers = others.map((other) => `wait(join(dir,'prepared-${other}'),60000);`).join("");
++  const script = `import {existsSync,readFileSync,writeFileSync,unlinkSync} from 'node:fs';import {join} from 'node:path';import {createHash} from 'node:crypto';import {hostname} from 'node:os';`
++    + `import {inspectSignedDescriptorCustodyRepository} from ${url("./worktree-lifecycle.mjs")};`
++    + `import {createControlledMethodRuntimeFixture} from ${url("./session-requester-bridge.mjs")};`
++    + `import {prepareNativeGoldfishHostState,prepareNativeGoldfishAuthorityTerminal} from ${url("./native-goldfish-host-state.mjs")};`
++    + `import {finalizeNativeGoldfishHostReturn} from ${url("./native-goldfish-host-finalizer.mjs")};`
++    + `import {commitAdmittedNativeGoldfishReturn} from ${url("./agy-host-commit-execution.mjs")};`
++    + `import {writeHostObservedNativeGoldfishDispatchRecord} from ${url("./dispatch-record-write-core.mjs")};`
++    + `import {observeLinuxProcess} from ${url("./native-platform-process-observer.mjs")};`
++    + `const root=${JSON.stringify(root)},dir=${JSON.stringify(dir)},tag=${JSON.stringify(tag)},lose=${JSON.stringify(lose)};`
++    + `const wait=(path,ms)=>{const until=Date.now()+ms;while(!existsSync(path)&&Date.now()<until)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5);};`
++    + `const lead=tag.slice(0,-1)+'0';` // the first stop of a round creates its runtime (the shared requester directories) before the others do
++    + `const repository=inspectSignedDescriptorCustodyRepository(root);if(tag!==lead)wait(join(dir,'runtime-'+lead),60000);`
++    + `const runtime=createControlledMethodRuntimeFixture({repository,fixtureRoot:join(repository.commonDir,'agent-pipeline/controlled-method-fixtures/parallel-'+tag),sessionId:'parallel-'+tag+'-owner'});if(tag===lead)writeFileSync(join(dir,'runtime-'+lead),'1');`
++    + `const launch=JSON.parse(readFileSync(${JSON.stringify(launchPath)},'utf8')),returned=JSON.parse(readFileSync(${JSON.stringify(returnedPath)},'utf8'));`
++    + `const lockPath=join(repository.commonDir,'agent-pipeline/session-authority/registry.lock');let recorded=false,planted=false;`
++    + `const plant=()=>{const own=observeLinuxProcess(process.pid);writeFileSync(lockPath,JSON.stringify({schema:'pipeline.session-authority-lock.v2',repositorySha256:'a'.repeat(64),nonce:'d'.repeat(64),owner:{pid:process.pid,hostSha256:createHash('sha256').update(hostname()).digest('hex'),process:{start:own.start,bootSha256:own.bootSha256},acquiredAt:new Date().toISOString()}}),{mode:0o600,flag:'wx'});};`
++    + `let result;try{`
++    + `const admitted=runtime.run(()=>prepareNativeGoldfishHostState({root,runner:'claude',input:launch}));if(admitted.ok!==true)throw new Error('admission '+JSON.stringify(admitted));`
++    + `writeFileSync(join(dir,'admitted-'+tag),'1');wait(join(dir,'go'),120000);`
++    // The stop's own waits keep a long budget; only the wait of the terminal release (read after the record is written) is the short one a busy sibling outlasts.
++    + `const lockWait=lose?{get budgetMs(){return recorded?2500:60000;},get plantHolderAtTerminalRelease(){if(recorded&&!planted){planted=true;plant();}return undefined;}}:undefined;`
++    + `result=runtime.run(()=>finalizeNativeGoldfishHostReturn({root,runner:'claude',input:returned},{`
++    + `prepareTerminal:args=>{const done=prepareNativeGoldfishAuthorityTerminal(args);writeFileSync(join(dir,'prepared-'+tag),'1');${waitOthers}${waitForLoss ? "wait(join(dir,'lost-done'),60000);" : ""}return done;},`
++    // With a lost release in the round the siblings commit only after the loss happened: that is what the live run did (the siblings met the drifted namespace afterwards).
++    + `commit:request=>{Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,300);return commitAdmittedNativeGoldfishReturn(request);},`
++    + `writeRecord:request=>{const written=writeHostObservedNativeGoldfishDispatchRecord(request);recorded=true;return written;}`
++    + `${lose ? ",lockWait" : ""}}));`
++    + `}catch(error){result={thrown:String(error?.code??error?.message),reason:error?.reason??null};}`
++    + `try{if(planted)unlinkSync(lockPath);}catch{}`
++    + `if(lose)writeFileSync(join(dir,'lost-done'),'1');`
++    + `writeFileSync(join(dir,'out-'+tag+'.json'),JSON.stringify(result));`;
++  return spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "ignore", openSync(join(dir, `stderr-${tag}.log`), "w")] });
++}
++
++/** Every launch stops for real, each in its own process; returns the results in launch order. `lost` names the launch indexes whose terminal release meets a held lock. */
++async function parallelStops(root, launches, round, lost = []) {
++  const dir = mkdtempSync(join(nativeContractFixtureParent(), "native-goldfish-parallel-markers-")), tags = launches.map((_, index) => `${round}t${index}`);
++  const children = launches.map((one, index) => {
++    writeFileSync(join(dir, `launch-${index}.json`), JSON.stringify(one.input)); writeFileSync(join(dir, `returned-${index}.json`), JSON.stringify(one.returned));
++    return stopChild({ root, tag: tags[index], others: tags.filter((_, other) => other !== index), dir, launchPath: join(dir, `launch-${index}.json`), returnedPath: join(dir, `returned-${index}.json`), lose: lost.includes(index), waitForLoss: lost.length > 0 && !lost.includes(index) });
++  });
++  const exits = children.map((child) => new Promise((resolve) => child.once("exit", resolve)));
++  try {
++    const until = Date.now() + 120000;
++    while (!tags.every((tag) => existsSync(join(dir, `admitted-${tag}`)) || existsSync(join(dir, `out-${tag}.json`))) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
++    const refused = tags.filter((tag) => !existsSync(join(dir, `admitted-${tag}`)));
++    assert.deepEqual(refused, [], `every launch was admitted: ${tags.map((tag) => existsSync(join(dir, `out-${tag}.json`)) ? readFileSync(join(dir, `out-${tag}.json`), "utf8") : "no result").join(" | ")} stderr: ${tags.map((tag) => readFileSync(join(dir, `stderr-${tag}.log`), "utf8").slice(0, 600)).join(" | ")}`);
++    for (const one of launches) writeFileSync(join(root, one.file), one.content);
++    writeFileSync(join(dir, "go"), "go");
++    await Promise.all(exits);
++  } finally { for (const child of children) child.kill(); }
++  const results = tags.map((tag) => existsSync(join(dir, `out-${tag}.json`)) ? JSON.parse(readFileSync(join(dir, `out-${tag}.json`), "utf8")) : { thrown: "no result written" });
++  rmSync(dir, { recursive: true, force: true });
++  return results;
++}
++const listing = (path) => { try { return readdirSync(path); } catch { return []; } };
++/** The release-pending markers still on disk. */
++const pendingMarkers = (root) => listing(join(root, ".git/agent-pipeline/run/native-goldfish-release-pending")).filter((name) => name.startsWith("release-pending-"));
++const landed = (root, id) => git(root, "log", "--format=%H", "--fixed-strings", `--grep=Dispatch: ${id} (goldfish)`).split("\n").filter(Boolean);
++
++const cases = [
++  { id: "NGPS0", name: "C73 G12a control: three stops in parallel processes whose releases all succeed commit once each and leave a healthy registry (the journey below differs only by the held lock)", run: () => fixture(async ({ root }) => {
++    const { launch } = setup(root);
++    const group = [launch(0), launch(1), launch(2)];
++    const results = await parallelStops(root, group, "c0");
++    results.forEach((result, index) => assert.equal(result.status, "authored-commit-recorded", `${group[index].id}: ${JSON.stringify(result)}`));
++    group.forEach((one) => assert.equal(landed(root, one.id).length, 1));
++    assert.deepEqual(registryProblems(inspectRegistry(root)), []);
++    assert.deepEqual(pendingMarkers(root), [], "every completed release removed its marker (a healthy sibling between its commit and its release is never taken for a lost one)");
++  }) },
++  { id: "NGPS1", name: "C73 G12a journey: three stops in parallel processes where one terminal release meets a held registry lock leave a registry that admits a fourth launch and lets a fifth stop commit, with no drift and no hand recovery", run: () => fixture(async ({ root }) => {
++    const { launch } = setup(root);
++    const first = [launch(0), launch(1), launch(2)];
++    const results = await parallelStops(root, first, "r1", [2]);
++    const summary = JSON.stringify(results.map((result) => ({ status: result.status, code: result.code, commit: result.commit, stage: result.stage, causeCode: result.causeCode, causeReason: result.causeReason, detail: result.detail, thrown: result.thrown })));
++    first.forEach((one, index) => assert.equal(landed(root, one.id).length, 1, `${one.id}: its host commit landed once: ${summary}`));
++    assert.equal(results[2].commit, landed(root, first[2].id)[0], `the stop whose release met the held lock names its landed commit: ${JSON.stringify(results[2])}`);
++    for (const index of [0, 1]) assert.equal(results[index].status, "authored-commit-recorded", `a sibling of the lost release still commits: ${JSON.stringify(results[index])}`);
++    // A reader that meets the lost release finishes it: nothing refuses with namespace drift, nothing needs plan/apply recovery.
++    const second = [launch(3), launch(4)];
++    const again = await parallelStops(root, second, "r2");
++    again.forEach((result, index) => assert.equal(result.status, "authored-commit-recorded", `${second[index].id}: ${JSON.stringify(result)}`));
++    second.forEach((one) => assert.equal(landed(root, one.id).length, 1));
++    const inspected = inspectRegistry(root);
++    assert.deepEqual(registryProblems(inspected), [], inspected.text);
++    assert.deepEqual(armedDispatches(root), [], "no member of a landed dispatch stays armed");
++    assert.deepEqual(pendingMarkers(root), [], "the lost release was finished and its marker removed");
++    assert.equal(results[2].causeCode, "SDC-LOCK-HELD", `the release of the third stop really met the held lock: ${summary}`);
++  }) },
++
++  { id: "NGPS1B", name: "C73 G12a journey: ONE stop whose release met a held lock, then nothing else running: a new round admits two launches at once (no drift refusal at admission) and both stops commit", run: () => fixture(async ({ root }) => {
++    const { launch } = setup(root);
++    const lone = [launch(0)];
++    const [lost] = await parallelStops(root, lone, "s1", [0]);
++    assert.equal(lost.code, "NGHF-AUTHORITY-TERMINAL-RELEASE-EXCEPTION", JSON.stringify(lost));
++    assert.equal(lost.causeCode, "SDC-LOCK-HELD", "the loss is the held lock of the live run");
++    assert.equal(landed(root, lone[0].id).length, 1, "its host commit landed");
++    assert.equal(pendingMarkers(root).length, 1, "the lost release left its durable marker");
++    const next = [launch(1), launch(2)];
++    const results = await parallelStops(root, next, "s2");
++    results.forEach((result, index) => assert.equal(result.status, "authored-commit-recorded", `${next[index].id}: ${JSON.stringify(result)}`));
++    next.forEach((one) => assert.equal(landed(root, one.id).length, 1));
++    const inspected = inspectRegistry(root);
++    assert.deepEqual(registryProblems(inspected), [], inspected.text);
++    assert.deepEqual(armedDispatches(root), [], "the lost dispatch's member is not armed any more");
++    assert.deepEqual(pendingMarkers(root), [], "the marker was removed when the next stop finished the release");
++  }) },
++
++  { id: "NGPS2", name: "C73 G12a (2): the terminal prepare looks a CAS miss at again on a fresh read, bounded; any other refusal, and a CAS that never clears, are raised", run: () => {
++    const cas = () => Object.assign(new Error("native-goldfish:namespace-drift"), { code: "SDC-AUTHORITY-CAS", reason: "native-goldfish:namespace-drift" });
++    const repository = { primaryRoot: "/unused" };
++    let calls = 0;
++    const flaky = { repository, pendingSha256: "a".repeat(64), attemptOnce: () => { calls += 1; if (calls <= 2) throw cas(); return { status: "held" }; }, freshRepository: () => repository, casRetry: { sleep: () => {}, budgetMs: 60_000 } };
++    assert.deepEqual(prepareNativeGoldfishAuthorityTerminal(flaky), { status: "held" });
++    assert.equal(calls, 3, "two CAS misses were repeated on a fresh read");
++    calls = 0;
++    assert.throws(() => prepareNativeGoldfishAuthorityTerminal({ ...flaky, attemptOnce: () => { calls += 1; throw cas(); }, casRetry: { sleep: () => {}, budgetMs: 60_000 } }), (error) => error.code === "SDC-AUTHORITY-CAS" && error.reason === "native-goldfish:namespace-drift");
++    assert.ok(calls > 1 && calls <= 65,`a CAS that never clears is repeated a bounded number of times, then raised: ${calls}`);
++    calls = 0;
++    assert.throws(() => prepareNativeGoldfishAuthorityTerminal({ ...flaky, attemptOnce: () => { calls += 1; throw Object.assign(new Error("x"), { code: "SDC-AUTHORITY-CAS", reason: "producer-source-binding" }); } }), (error) => error.reason === "producer-source-binding");
++    assert.equal(calls, 1, "an integrity fault (not a namespace or read race) is never repeated");
++    calls = 0;
++    assert.throws(() => prepareNativeGoldfishAuthorityTerminal({ ...flaky, attemptOnce: () => { calls += 1; throw Object.assign(new Error("x"), { code: "SDC-AUTHORITY-UNAVAILABLE", reason: "other" }); } }), (error) => error.reason === "other");
++    assert.equal(calls, 1);
++    // The marker of a release that is still being made by a LIVE process is not finishable (it would race the stop's own writes); a lost one, and one whose process is gone, are.
++    assert.equal(releasePendingIsFinishable({ state: "releasing", pid: process.pid }), false);
++    assert.equal(releasePendingIsFinishable({ state: "releasing", pid: 2 ** 22 + 12345 }, { alive: () => false }), true);
++    assert.equal(releasePendingIsFinishable({ state: "lost", pid: process.pid }), true);
++    assert.equal(releasePendingIsFinishable({ state: "other", pid: 1 }), false);
++  } },
++
++  { id: "NGPS3", name: "C73 G12a (5): a check file that differs from the commit inside the write scope of a dispatch that is still running names that sibling and says to wait for it, and reads as a changed checker only when no running sibling owns it", run: () => fixture(({ root }) => {
++    const { launch, repository } = setup(root);
++    const runtime = createControlledMethodRuntimeFixture({ repository, fixtureRoot: join(repository.commonDir, "agent-pipeline/controlled-method-fixtures/parallel-owner"), sessionId: "parallel-owner" });
++    const one = launch(1);
++    assert.equal(runtime.run(() => nativeState.prepareNativeGoldfishHostState({ root, runner: "claude", input: one.input })).ok, true, "the sibling is admitted and runs");
++    assert.deepEqual(nativeState.inFlightSiblingOwningPath(root, "src/second.mjs"), { sliceId: "SLICE-1", dispatchId: "SLICE-1" }, "its own scope names it");
++    assert.equal(nativeState.inFlightSiblingOwningPath(root, "src/third.mjs"), null, "a path no running sibling owns names nobody");
++    const refused = { status: "refused", code: "SDC-AUTHORITY-CAS", reason: "item-check-source-not-candidate" };
++    const named = nativeState.integrationReadinessRefusal({ ...refused, sibling: { sliceId: "SLICE-1", dispatchId: "SLICE-1" } });
++    assert.equal(named.code, "NGHS-ITEM-INTEGRATION-SIBLING-IN-FLIGHT");
++    assert.match(named.reason, /SLICE-1/u);
++    assert.match(named.repair, /wait-host-commit\.mjs --root <root> --dispatch SLICE-1/u);
++    assert.doesNotMatch(named.repair, /move-aside|heal|git status/u, "no registry repair and no checker accusation");
++    assert.equal(nativeState.integrationReadinessRefusal(refused).code, "NGHS-ITEM-INTEGRATION-CHECKER-CHANGED", "no running sibling owns the file: still a changed checker");
++    assert.equal(nativeState.integrationReadinessCliRefusal({ ...refused, sibling: { sliceId: "SLICE-1", dispatchId: "SLICE-1" } }).code, "NGHS-ITEM-INTEGRATION-SIBLING-IN-FLIGHT", "the slice-queue CLI names it too");
++  }) },
++
++  { id: "NGPS4", name: "C73 G12a (6): the lock and the drift repair texts name the targeted repair (the settled member, the recovery plan of a landed commit) before the registry-wide heal", run: () => {
++    const lock = registry.registryLockRepairText({ owner: "live", pid: 7, ageSeconds: 141, waitedMs: 0 }, "/repo");
++    const cas = registry.sessionAuthorityRefusalRepair("SDC-AUTHORITY-CAS", "windows-native-identity-drift", "/repo");
++    for (const [label, text] of [["lock", lock], ["cas", cas]]) {
++      const targeted = text.indexOf("retire-settled-members"), plan = text.indexOf("goldfish-host-commit-recover.mjs"), heal = text.search(/routine-repair\.mjs run heal|session-authority-repair\.mjs heal/u);
++      assert.ok(targeted > -1 && plan > -1 && heal > -1, `${label} names the member retire, the recovery plan and the heal: ${text}`);
++      assert.ok(targeted < heal && plan < heal, `${label}: the targeted repairs come before the registry-wide heal: ${text}`);
++      assert.match(text, /--dispatch-id/u, label);
++    }
++    assert.ok(lock.indexOf("inspect") < lock.indexOf("heal") && lock.indexOf("heal") < lock.indexOf("move-aside"), "the existing inspect, heal, move-aside order of the lock text is kept");
++  } },
++];
++
++const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
++  ? openSync(devNull, "w")
++  : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
++registerTestCaseCompletion({ cases, fd,
++  maxBytes: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_MAX_BYTES ?? "65536") });
++
++for (const item of cases) await item.run();
++process.stdout.write(`${cases.length} native Goldfish parallel-stop cases passed\n`);
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
+index 1e735caa9..f98098379 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
+@@ -4,6 +4,7 @@
+ import { nativeManagedDigest, nativeManagedFault, nativeManagedRepository, readNativeManagedInventory, nativeManagedRegistryPresent, nativeManagedAssociation } from "./native-managed-authority-support.mjs";
+ import { setAdmissionDeadline, clearAdmissionDeadline } from "./admission-deadline.mjs";
+ import { admissionProgress } from "./admission-progress.mjs";
++import { listNativeGoldfishReleasePending, releasePendingIsFinishable } from "./native-goldfish-stop-outcome.mjs";
+ import { withSessionAuthorityBoundary, withSessionAuthorityReadScope, readSessionAuthorityGeneration, advanceSessionAuthorityMember, recoverSessionAuthorityMember, inspectSourceOwnedSessionAuthorityProducerRecord, inspectSourceOwnedSessionAuthorityMemberRecords, inspectSourceOwnedNativeDispatchPendingRecord, inspectSessionAuthorityLock } from "./session-authority-registry.mjs";
+ import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
+ import { inspectNativeGoldfishAuthorityTerminal } from "./native-goldfish-host-finalizer.mjs";
+@@ -479,7 +480,14 @@ export function nativePendingBindingSha256({repository,state,retainedOwner=null}
+ }
+ 
+ export function nativeAuthorityScan(owner) {
+-  const [read] = readNativeManagedInventory(owner.repository,'native-goldfish');
++  // C73 G12a: a sibling stop's exclusive-create temp file (`.name.tmp`, written then linked) is visible in the namespace directory for a moment: a read that lists it is refused as an unknown
++  // entry, and one that listed it and meets the rename is refused ENOENT. With three or more stops in parallel that surfaced in the commit of an innocent stop (NGHF-COMMIT-EXCEPTION,
++  // native-managed-unknown-native-entry / ENOENT). The read changes nothing, so it is read again a few times (about 0.2 s in all) before the refusal is reported.
++  let read;
++  for(let attempt=1;;attempt+=1){
++    try{[read]=readNativeManagedInventory(owner.repository,'native-goldfish');break;}
++    catch(error){if(!(error?.code==='ENOENT'||error?.reason==='native-managed-unknown-native-entry')||attempt>=6)throw error;Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,15*attempt);}
++  }
+   const byName = new Map(read.entries.map(entry=>[entry.relativePath,entry]));
+   const pending = read.entries.filter(entry=>entry.relativePath.startsWith('pending-'));
+   for (const entry of pending) {
+@@ -730,9 +738,45 @@ export function createNativeGoldfishAuthorityProducerPort({repository}={}){
+           ||nativeManagedDigest(member.sourceFacts)!==nativeManagedDigest(observed.sourceFacts))throw nativeManagedFault('native-authority-member-drift');
+       }return [read.membership];},
+     readAssurance:()=>owner.assurance,
++    // C73 G12a (2): the registry's drift heal asks whether a namespace that grew is explained ONLY by the post-commit files of dispatches whose host commit has landed (see nativeDriftSettledOnly).
++    driftExplainedBySettledDispatches:({baseline,current})=>nativeDriftSettledOnly(owner,baseline,current),
+   });nativeAuthorityPorts.set(port,owner);owner.port=port;return port;
+ }
+ 
++/** True when a host commit of exactly this dispatch (the whole `Dispatch: <id> (goldfish)` trailer line, and `commit` when given) is on HEAD's first-parent history. Read-only; any fault reads as false. */
++export function hostCommitLanded(root,dispatchId,commit=null){
++  try{
++    if(typeof dispatchId!=='string'||dispatchId==='')return false;
++    const wanted=`Dispatch: ${dispatchId} (goldfish)`;
++    // Git narrows the log to the commits that carry the line (a plain substring match), so a long history never overflows the bounded read; the exact-line match below decides.
++    const log=git(root,['log','HEAD','--first-parent','--fixed-strings',`--grep=${wanted}`,'--max-count=50','--format=%H%x1f%B%x1e']);
++    if(typeof log!=='string')return false;
++    return log.split('\x1e').some(record=>{const [hash,...body]=record.replace(/^\s+/u,'').split('\x1f');return OID.test(hash??'')&&(commit===null||hash===commit)&&body.join('\x1f').split('\n').some(line=>line.trimEnd()===wanted);});
++  }catch{return false;}
++}
++
++/** C73 G12a (2): the drift of a producer namespace is explained by settled dispatches only when nothing left it and every entry that joined it is the post-commit receipt (or terminal) of a
++ * dispatch whose host commit has landed. Any doubt (a removed entry, an entry of another kind, a dispatch without its commit, a scan that refuses) is false: the strict refusal stays. */
++function nativeDriftSettledOnly(owner,baseline,current){
++  try{
++    const facts=list=>new Map((Array.isArray(list)?list:[]).flatMap(row=>Array.isArray(row?.sourceFacts)?row.sourceFacts:[]).map(fact=>[`${fact.pathSha256}:${fact.sha256}`,fact]));
++    const before=facts(baseline),after=facts(current);
++    if([...before.keys()].some(id=>!after.has(id)))return false;
++    const added=[...after.keys()].filter(id=>!before.has(id));
++    if(!added.length)return false;
++    const read=nativeAuthorityScan(owner),root=owner.repository.primaryRoot;
++    // A healthy sibling between its host commit and its release also has a landed commit and a new receipt; only a stop that LOST its release (a finishable marker) explains a drift.
++    const markers=listNativeGoldfishReleasePending({commonDir:owner.repository.commonDir}).filter(marker=>releasePendingIsFinishable(marker));
++    return added.every(id=>{
++      const entry=read.entries.find(row=>`${row.sourceFact.pathSha256}:${row.sourceFact.sha256}`===id);
++      if(!entry)return false;
++      if(entry.relativePath.startsWith('observation-')){const marker=markers.find(row=>row.observationSha256===entry.sourceFact.sha256&&row.dispatchId===entry.value.dispatchId);return marker!==undefined&&hostCommitLanded(root,marker.dispatchId,marker.commit);}
++      if(entry.relativePath.startsWith('authority-terminal-')){const marker=markers.find(row=>row.pendingSha256===entry.value.pendingSha256);return marker!==undefined&&hostCommitLanded(root,marker.dispatchId,marker.commit);}
++      return false;
++    });
++  }catch{return false;}
++}
++
+ export function configuredNativeCodexRoute(state) {
+   const duties={"pipeline-core:goldfish-implementor":"implement","pipeline-core:goldfish-deep":"deep","pipeline-core:goldfish-mechanic":"mechanic"};
+   const dutyId=duties[state.binding.role];
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
+index 6ce4fefa8..be300ff15 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
+@@ -2,6 +2,7 @@
+ // Guard module "native-goldfish-host-state-part-2" (layer 1), split out of native-goldfish-host-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
+ import { nativeManagedDigest, nativeManagedFault, nativeManagedCurrentOwner, readNativeManagedInventory, nativeManagedRegistryPresent } from "./native-managed-authority-support.mjs";
++import { lostReleaseHooks } from "./native-goldfish-stop-outcome.mjs";
+ import { admissionProgress } from "./admission-progress.mjs";
+ import { withSessionAuthorityBoundary, inspectSourceOwnedSessionAuthorityProducerRecord, inspectSourceOwnedSessionAuthorityMemberRecord, inspectSourceOwnedSessionAuthorityMemberRecords, inspectSourceOwnedNativeDispatchPendingRecord } from "./session-authority-registry.mjs";
+ import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
+@@ -302,8 +303,11 @@ export function withSourceOwnedNativeConcurrentCommit({root,pendingSha256,settle
+       try{return callback(authority);}finally{nativeConcurrentAuthorities.delete(authority);}
+     });}catch(error){
+       // Only a refusal raised before the callback ran is looked at again; once it ran, Git may have changed and nothing is repeated.
+-      const settling=!entered&&(error?.reason==='native-concurrent-unowned-head'&&siblingInFlight||error?.code==='SDC-AUTHORITY-CAS'&&/:namespace-drift$/u.test(String(error?.reason??'')));
++      const settling=!entered&&(error?.reason==='native-concurrent-unowned-head'&&siblingInFlight||error?.code==='SDC-AUTHORITY-CAS'&&/:namespace-drift$/u.test(String(error?.reason??''))
++        ||error?.code==='SDC-AUTHORITY-UNAVAILABLE'&&error?.reason==='domain-membership-race');
+       if(!settling||settleNow()+settleDelay>settleDeadline)throw error;
++      // C73 G12a (1): a sibling that landed its host commit and lost its registry release is the one cause no wait clears; it is finished here, then the commit looks again.
++      if(typeof lostReleaseHooks.finish==='function')try{lostReleaseHooks.finish({repository:inspectSignedDescriptorCustodyRepository(root),lockWait:null,exceptPendingSha256:pendingSha256});}catch{/* the settle loop goes on */}
+       settleSleep(settleDelay);settleDelay=Math.min(settleDelay*2,1000);
+     }
+   }
+@@ -398,11 +402,29 @@ export function queueMovedBySiblingOnly(governed,state,admittedSlices){
+ // C19K-W246: a sibling stop's host commit can move HEAD between the repository this call was handed and its first read of it (the second stop of a pair starts
+ // while its sibling is inside the commit). Nothing has been written then, so it is looked at again on a fresh inspection, unless the advance touches this
+ // slice's write scope, check or dependency paths: that is refused by name, as at the commit.
++//
++// C73 G12a (2): a CAS miss is looked at again on a fresh read as well (a sibling's write moved the catalogue generation or the producer namespace between this stop's read and its recovery),
++// bounded by the stop's wait budget and by NATIVE_CAS_RETRY_LIMIT rounds; before each repeat, and once before the first attempt, a post-commit release a sibling lost is finished
++// (lostReleaseHooks), because that lost release is the one cause of a namespace drift that no wait clears. Only a namespace or read-generation CAS reason is repeated: an integrity
++// fault (producer-source-binding, a record preimage) is never looked at again. `attemptOnce`, `freshRepository` and `casRetry` ({sleep, now, budgetMs}) are test seams.
++export const NATIVE_CAS_RETRY_LIMIT=64;
++const nativeCasMiss=error=>error?.code==='SDC-AUTHORITY-CAS'&&(/:namespace-drift$/u.test(String(error.reason??''))||['read-generation-drift','recovery-namespace-drift'].includes(error.reason));
+ export function prepareNativeGoldfishAuthorityTerminal(input){
+   let {repository}=input;
++  const once=typeof input.attemptOnce==='function'?input.attemptOnce:prepareNativeGoldfishAuthorityTerminalOnce;
++  const retry=input.casRetry??{},now=typeof retry.now==='function'?retry.now:()=>Date.now(),sleep=typeof retry.sleep==='function'?retry.sleep:ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);
++  const deadline=now()+(Number.isSafeInteger(retry.budgetMs)?retry.budgetMs:nativeStopWaitBudgetMs());let casRounds=0,delay=25;
++  const finishLost=()=>{if(input.finishLost===false||typeof lostReleaseHooks.finish!=='function')return;try{lostReleaseHooks.finish({repository,lockWait:input.lockWait??null,exceptPendingSha256:input.pendingSha256});}catch{/* a refused finish leaves the original refusal */}};
++  finishLost();
+   for(let attempt=1;;attempt+=1){
+-    try{return prepareNativeGoldfishAuthorityTerminalOnce({...input,repository});}
++    try{return once({...input,repository});}
+     catch(error){
++      if(nativeCasMiss(error)&&casRounds<NATIVE_CAS_RETRY_LIMIT&&now()+delay<=deadline){
++        casRounds+=1;attempt-=1;
++        finishLost();sleep(delay);delay=Math.min(delay*2,1000);
++        try{repository=(input.freshRepository??(()=>inspectSignedDescriptorCustodyRepository(repository.primaryRoot)))(repository);}catch{/* the next attempt reports what is wrong */}
++        continue;
++      }
+       if(error?.reason!=='native-managed-repository-drift'||attempt>=NATIVE_BOUNDARY_REBIND_LIMIT)throw error;
+       const root=repository.primaryRoot,fresh=inspectSignedDescriptorCustodyRepository(root),read=nativeAuthorityScan(nativeAuthorityOwner(fresh));
+       const entry=read.entries.find(row=>row.sourceFact.sha256===input.pendingSha256&&row.relativePath.startsWith('pending-'));
+@@ -678,7 +700,7 @@ export function itemCheckSnapshot(root,itemDelivery,candidate) {
+       const opened=fstatSync(fd),bytes=readFileSync(fd),after=fstatSync(fd),now=lstatSync(absolute);
+       for(const key of ['dev','ino','mode','size','mtimeMs','ctimeMs'])if(opened[key]!==before[key]||after[key]!==opened[key]||now[key]!==opened[key])throw nativeManagedFault('item-check-source-cas');
+       const committed=spawnSync('git',['-C',physical,'show',`${candidate.commit}:${path}`],{env:agyHostGitEnvironment(),shell:false,timeout:10000,maxBuffer:4*1024*1024});
+-      if(committed.error||committed.status!==0||!Buffer.from(committed.stdout).equals(bytes))throw nativeManagedFault('item-check-source-not-candidate');
++      if(committed.error||committed.status!==0||!Buffer.from(committed.stdout).equals(bytes))throw Object.assign(nativeManagedFault('item-check-source-not-candidate'),{checkPath:path});
+       return {path,sha256:digest(bytes),size:bytes.length};
+     }finally{closeSync(fd);}
+   });
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs
+index 314337992..567ddf659 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs
+@@ -18,7 +18,7 @@ import { SLICE_QUEUE_MAX_BYTES, checkCancelClass, validateSliceQueue, normalizeS
+ import { isSafeTaskId } from "./dispatch-record.mjs";
+ import { fileURLToPath } from "node:url";
+ import { ID, INTEGRATED_ASIDE_SUFFIX, NATIVE_TERMINAL_SIBLING_RACES, SHA, SLICE_QUEUE_SCRIPT, cancelClassArg, cancelClassTeaching, createNativeGoldfishAuthorityProducerPort, deliveryBinding, digest, effectiveNativePendingState, exact, integratedAsideDirectory, nativeAuthorityOwner, nativeAuthorityScan, nativeScopeAmendments, orphanReservationRepair, recoverNativeAuthorityOperation, resolveGovernedItemQueue, retryWhileSessionAuthorityLockHeld, writeExclusive } from "./native-goldfish-host-state-part-1.mjs";
+-import { agyReservationNamesSlice, governedCheckHandles, itemCheckSnapshot, ownerFault, readNativeReservedItemScopes, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, reservationFault, sessionAuthorityRegistryAbsent, writeGovernedQueue } from "./native-goldfish-host-state-part-2.mjs";
++import { agyReservationNamesSlice, governedCheckHandles, itemCheckSnapshot, nativeAuthorityScanCurrent, ownerFault, readNativeReservedItemScopes, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, reservationFault, sessionAuthorityRegistryAbsent, writeGovernedQueue } from "./native-goldfish-host-state-part-2.mjs";
+ 
+ /** PF-45: cancels a never-started slice of the governed item queue and releases the slices that wait on it.
+  * Never started means no native dispatch state and no unreleased AGY reservation names the slice, and no
+@@ -190,6 +190,21 @@ export function integrationRefusalRetryClass(result){
+   return result.code==='SDC-AUTHORITY-CAS'?'unclassified-cas':null;
+ }
+ 
++/** C73 G12a (5): the in-flight sibling dispatch (a pending state with an item delivery and no terminal record yet) whose write scope holds `path`, or null. The dependency-readiness read compares
++ * an integrated item's check files in the working tree with the commit; a difference inside the scope of a dispatch that is still running is that dispatch's own uncommitted edit, not a weakened checker.
++ * A lock-free read of the private files; any fault, and a path no running sibling owns, answer null (the checker-changed refusal then stays as it was). */
++export function inFlightSiblingOwningPath(root,path){
++  try{
++    const {read}=nativeAuthorityScanCurrent(root);
++    for(const entry of read.entries.filter(row=>row.relativePath.startsWith('pending-')&&row.value.delivery)){
++      if(read.entries.some(row=>row.relativePath===`authority-terminal-${entry.sourceFact.sha256}.json`))continue;
++      const scope=effectiveNativePendingState(read,entry).delivery.writeScope;
++      if(Array.isArray(scope)&&scopesOverlap(scope,[path]))return {sliceId:entry.value.delivery.sliceId,dispatchId:entry.value.binding.dispatchId};
++    }
++  }catch{/* unknown: no sibling is named */}
++  return null;
++}
++
+ /** Retires the integrated pending state with its authority records and agent association (moved aside and retained, never deleted) and moves the
+  * registry baseline in the same boundary. Kept, with the reason and the repair, whenever a sibling could still need the files or a reader would lose a fact. */
+ export function retireIntegratedNativePending({repository,owner,boundary,operation,pendingSha256}){
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
+index 351d01523..7514ea91b 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
+@@ -27,11 +27,12 @@ import { ITEM_QUEUE_SCHEMA, SLICE_QUEUE_MAX_BYTES, validateSliceQueue, normalize
+ import { fileURLToPath } from "node:url";
+ import { ID, MAINTENANCE_RED_CHECK_SCRIPT, NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_ITEM_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_SUBAGENT_STOP_COMPLETION_ROUTE, QUEUE_ROW_RETAINED_NOTICE, SHA, SLICE_QUEUE_SCRIPT, admissionDeadlineWindows, admissionMemos, cancelClassArg, cancelClassTeaching, changedItemDependencies, codexBindWindowMs, configuredNativeCodexRoute, continuationPredecessorRefusal, createNativeGoldfishAuthorityProducerPort, deliveryBinding, digest, effectiveNativePendingState, exact, fail, findUnclaimedCodexPending, git, heldDependencyReason, itemNotReadyReason, key, nativeAuthorityOperations, nativeAuthorityOwner, nativeAuthorityScan, nativeConcurrentAuthorities, nativeItemTerminals, nativeStopTimeBudgetFault, nativeStopWaitBudgetMs, recoverNativeAuthorityOperation, resolveGovernedItemQueue, restoreWrittenQueueRows, retainedIntegratedAside, retryWhileSessionAuthorityLockHeld, safeCorrelation, safeRunner, toolFields, validItemCheckpoint, writeExclusive } from "./native-goldfish-host-state-part-1.mjs";
+ import { NATIVE_BOUNDARY_REBIND_LIMIT, NATIVE_INTEGRATION_RETRY_BUDGET_MS, REPAIR_SCRIPT, candidateAdvancedDisjointly, createAdmissionCheckpoint, governedCheckHandles, itemCheckSnapshot, lockHeldStartRepair, memoPerAdmission, mintNativeConcurrentAuthority, nativeAuthorityScanCurrent, nativeBoundaryRounds, nativeItemQualifications, orderAndCoverAdmittedSlice, ownerFault, queueMovedBySiblingOnly, readNativeIntegratedSlices, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, reservationFault, rollbackOwnQueueRow, scanOrchestratorCommitIntegration, sessionAuthorityRegistryAbsent, staleApprovalRepair, withCurrentRepositoryBoundary, writeGovernedQueue } from "./native-goldfish-host-state-part-2.mjs";
+-import { inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass, retireIntegratedNativePending } from "./native-goldfish-host-state-part-3.mjs";
++import { lostReleaseHooks } from "./native-goldfish-stop-outcome.mjs";
++import { inFlightSiblingOwningPath, inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass, retireIntegratedNativePending } from "./native-goldfish-host-state-part-3.mjs";
+ 
+-export { HOST_STOP_RESERVE_MS, NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS, NATIVE_GOLDFISH_CODEX_START_BINDING_TTL_MS, NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_ITEM_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_PREPARE_FAILURE_SCHEMA, NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS, NATIVE_GOLDFISH_STOP_WAIT_CEILING_MS, NATIVE_GOLDFISH_SUBAGENT_STOP_COMPLETION_ROUTE, NATIVE_TERMINAL_SIBLING_RACES, admissionDeadlineWindows, bindNativeCodexStart, continuationPredecessorRefusal, declaredStopTimeoutMs, createNativeGoldfishAuthorityProducerPort, findUnclaimedCodexPending, heldDependencyReason, nativeGoldfishHostStateInternals, nativePendingBindingSha256, nativeStopWaitBudgetMs, readNativeGoldfishPrepareFailure, recordNativeGoldfishPrepareFailure, resolveGovernedItemQueue, restoreWrittenQueueRows, retryWhileSessionAuthorityLockHeld, sessionAuthorityLockFacts, withNativeStopReadMemo } from "./native-goldfish-host-state-part-1.mjs";
++export { HOST_STOP_RESERVE_MS, NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS, NATIVE_GOLDFISH_CODEX_START_BINDING_TTL_MS, NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_ITEM_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_PREPARE_FAILURE_SCHEMA, NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS, NATIVE_GOLDFISH_STOP_WAIT_CEILING_MS, NATIVE_GOLDFISH_SUBAGENT_STOP_COMPLETION_ROUTE, NATIVE_TERMINAL_SIBLING_RACES, admissionDeadlineWindows, bindNativeCodexStart, continuationPredecessorRefusal, declaredStopTimeoutMs, createNativeGoldfishAuthorityProducerPort, findUnclaimedCodexPending, heldDependencyReason, hostCommitLanded, nativeGoldfishHostStateInternals, nativePendingBindingSha256, nativeStopWaitBudgetMs, readNativeGoldfishPrepareFailure, recordNativeGoldfishPrepareFailure, resolveGovernedItemQueue, restoreWrittenQueueRows, retryWhileSessionAuthorityLockHeld, sessionAuthorityLockFacts, withNativeStopReadMemo } from "./native-goldfish-host-state-part-1.mjs";
+ export { NATIVE_INTEGRATION_RETRY_BUDGET_MS, candidateAdvancedDisjointly, createAdmissionCheckpoint, importGovernedHandoverQueue, inspectNativeGoldfishItemDelivery, inspectNativeMemberRecords, inspectSourceOwnedNativeConcurrentAuthority, inspectSourceOwnedNativeConfiguredObservation, inspectSourceOwnedNativeConfiguredRoute, isOwnedNativeGoldfishAuthorityProducerPort, itemDeliveryUnobservedLine, itemReservationRepair, memoPerAdmission, nativeBoundaryRounds, orderAndCoverAdmittedSlice, prepareNativeGoldfishAuthorityTerminal, readNativeCodexPending, readNativeGoldfishPending, readNativeIntegratedSlices, readNativeReleasedItemReservations, readNativeReservedItemScopes, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, sessionAuthorityRegistryAbsent, settledItemSlices, staleApprovalRepair, withSourceOwnedNativeConcurrentCommit } from "./native-goldfish-host-state-part-2.mjs";
+-export { NATIVE_INTEGRATION_RACE_REFUSALS, amendNativeGoldfishItemWriteScope, cancelUnstartedGovernedItemSlice, inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass } from "./native-goldfish-host-state-part-3.mjs";
++export { NATIVE_INTEGRATION_RACE_REFUSALS, amendNativeGoldfishItemWriteScope, cancelUnstartedGovernedItemSlice, inFlightSiblingOwningPath, inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass } from "./native-goldfish-host-state-part-3.mjs";
+ 
+ // Names each held dependency with the cause that actually holds it (Critic F1): only a deliverable,
+ // non-cancelled slice can be released by a "Dispatch: <slice> (goldfish)" commit.
+@@ -133,6 +134,10 @@ export function inspectGovernedItemAdmission({ root, itemDelivery, candidate, wr
+ export function integrationReadinessRefusal(readiness) {
+   // C29 K-37 follow-up: the readiness read compares an integrated dependency's check sources in the working tree with the commit. A change there
+   // (an in-flight edit, or a weakened checker) is no registry fault, so it never gets the inspect/heal/move-aside route.
++  // C73 G12a (5): the differing file is inside the write scope of a dispatch that is still running: name it and wait for it (it is not a changed checker, and nothing needs repair).
++  if (readiness.reason === "item-check-source-not-candidate" && typeof readiness.sibling?.dispatchId === "string") return { ...fail("NGHS-ITEM-INTEGRATION-SIBLING-IN-FLIGHT"),
++    reason: `integration readiness waits for the dispatch ${readiness.sibling.dispatchId} (slice ${readiness.sibling.sliceId}): a check file of an integrated dependency differs from the commit inside that dispatch's write scope, which is its own uncommitted edit`,
++    repair: `wait for ${readiness.sibling.dispatchId} to land its host commit (node <plugin-root>/scripts/wait-host-commit.mjs --root <root> --dispatch ${readiness.sibling.dispatchId} --after <launch time>), then dispatch this one again; no checker was changed and the session registry needs no repair` };
+   if (readiness.reason === "item-check-source-not-candidate") return { ...fail("NGHS-ITEM-INTEGRATION-CHECKER-CHANGED"),
+     reason: "integration readiness refused: a check source of an integrated dependency differs between the working tree and the commit",
+     repair: "a dependency's check file was edited and not committed (git status names it). Wait for the dispatch that edits it to land its host commit, or commit or restore that change, then dispatch this one again; the session registry needs no repair" };
+@@ -330,6 +335,9 @@ function publishNativeAuthorityState(commonDir,name,state,admissionDeadline=null
+     if(initialized.status==='unavailable'&&initialized.reason==='SDC-LOCK-HELD: registry-lock-held')throw Object.assign(new Error('registry-lock-held'),{code:'SDC-LOCK-HELD',reason:'registry-lock-held'});
+     if(!['initialized','already-initialized'].includes(initialized.status)||!nativeManagedRegistryPresent(repository))throw nativeManagedFault(`item-delivery-registry-initialization-failed (${initialized.reason??initialized.status})`);
+   }
++  // C73 G12a (1): a stop that landed its host commit and lost its registry release leaves HEAD with no owner and the namespace drifted, so every new admission was refused; it is finished here, before this admission
++  // looks at HEAD (a no-op unless a release-pending marker exists; never throws, and a refusal it cannot clear is reported by the admission as before).
++  if(typeof lostReleaseHooks.finish==='function')try{lostReleaseHooks.finish({repository,lockWait:null,exceptPendingSha256:null});}catch{/* the admission reports what is still wrong */}
+   checkpoint('owner');
+   const owner=nativeAuthorityOwner(repository),current=nativeManagedCurrentOwner(repository),port=createNativeGoldfishAuthorityProducerPort({repository});
+   const handle=Object.freeze({}),operation={handle,name,association:current.association,
+@@ -419,7 +427,8 @@ function publishNativeAuthorityState(commonDir,name,state,admissionDeadline=null
+   });
+ }
+ 
+-export function completeNativeGoldfishAuthority({repository:given,terminalHandle,lockWait=null}){
++// C73 G12a (1): `skipChecks` is the finisher of a lost release (another stop's prepare, which must not run this slice's item checks for it): it stops after the registry writes.
++export function completeNativeGoldfishAuthority({repository:given,terminalHandle,lockWait=null,skipChecks=false}){
+   // C19J-W242: a sibling stop of the same reply may commit while this one waits for a lock or runs its checks, so the repository this call was handed is not
+   // the one it can use for long. Every boundary below is opened on a freshly inspected repository (withCurrentRepositoryBoundary), and the item checks run against
+   // this stop's own delivery commit, which stays an ancestor of HEAD after the sibling's commit lands on top of it.
+@@ -456,7 +465,7 @@ export function completeNativeGoldfishAuthority({repository:given,terminalHandle
+       return {status:'integration-pending',code:'NGHS-ITEM-RESERVATION-HELD',memberRef:operation.memberRef};
+     return reread(()=>releaseSessionAuthorityMember({boundary,producerPort:port,memberHandle:operation.memberHandle,expectedMemberRef:operation.memberRef,terminalHandle}));
+   }),()=>nativeAuthorityScan(owner),{budgetMs:waitBudgetMs()});
+-  if(completed.status!=='integration-pending')return completed;
++  if(completed.status!=='integration-pending'||skipChecks)return completed;
+   const inventory=nativeAuthorityScanCurrent(repository.primaryRoot).read,pending=inventory.entries.find(row=>row.sourceFact.sha256===terminal.pendingSha256)?.value;
+   if(!pending?.binding.itemDelivery)return completed;
+   const deliveryTree=terminal.commit?git(repository.primaryRoot,['rev-parse','--verify',`${terminal.commit}^{tree}`]):null;
+@@ -836,7 +845,10 @@ export function observeGovernedItemIntegrationReadiness({root,admissionDeadline=
+     const integrated=[...new Set([...native,...readOrchestratorCommitIntegratedSlices({root:repository.primaryRoot,candidateCommit:repository.candidate.commit,slices:governed.normalized.slices})])];
+     const handle=Object.freeze({});itemReadinessHandles.set(handle,{queueSha256:nativeManagedDigest(governed.queue),integrated,observedAt:Date.now()});
+     return {status:'observed',code:'SQ-ITEM-INTEGRATION-READBACK',handle,integrated:[...integrated],nativeRegistry};
+-  }catch(error){return {status:'refused',code:error.code??'SQ-ITEM-INTEGRATION-READBACK-UNAVAILABLE',reason:error.reason??error.message,...(typeof error.repair==='string'?{repair:error.repair}:{})};}
++  }catch(error){
++    // C73 G12a (5): a check file that differs from the commit inside the write scope of a dispatch that is still running is that dispatch's own edit, not a weakened checker: name the sibling.
++    const sibling=error?.reason==='item-check-source-not-candidate'&&typeof error.checkPath==='string'?inFlightSiblingOwningPath(root,error.checkPath):null;
++    return {status:'refused',code:error.code??'SQ-ITEM-INTEGRATION-READBACK-UNAVAILABLE',reason:error.reason??error.message,...(sibling!==null?{sibling}:{}),...(typeof error.repair==='string'?{repair:error.repair}:{})};}
+ }
+ 
+ /** The integrating commit per slice that the same scan found by direct evidence (a superseded stopped attempt has none). */
+diff --git a/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs b/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs
+index 7c29f81f4..b45342f1b 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs
+@@ -5,7 +5,7 @@
+  * is written after the host commit, the dispatch record and the integration, so a reader that sees it can start the next step without meeting the stop hook.
+  */
+ import { createHash } from "node:crypto";
+-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
++import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+ import { dirname, join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { parseStrictJson } from "./governance-event.mjs";
+@@ -86,6 +86,57 @@ export function readNativeGoldfishStopOutcomeHandback({ commonDir, dispatchId, a
+   } catch { return null; }
+ }
+ 
++/**
++ * C73 G12a (1): the durable release-pending marker. The host commit of a stop has landed, but its terminal release (the registry writes after it) can still be lost: a lock held past the
++ * stop's wait budget, the hook's time spent, a hook ended by the host. Until that release is written the stop's own post-commit receipt sits in the native namespace while its registry
++ * member is armed, so the registry reports namespace drift to every sibling stop and every new dispatch. The marker names exactly what a later process needs to finish that release (the
++ * public references the terminal inspection re-reads and verifies); it lives BESIDE the native namespace (a file inside it would itself be drift), is written before the release is
++ * attempted and removed when it completed. It proves nothing by itself: the finisher still requires the landed commit and re-verifies every reference.
++ */
++/** The finisher of a lost release, registered by the finalizer (which owns the terminal handles) and called by the terminal prepare and the concurrent commit; null until that module is loaded. This module is a leaf, so every user may import it. */
++export const lostReleaseHooks = { finish: null };
++const RELEASE_PENDING_SCHEMA = "pipeline.native-goldfish-release-pending.v1";
++const SHA_HEX = /^[0-9a-f]{64}$/u, TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u, PUBLIC_TARGET = /^evidence\/[A-Za-z0-9._:-]+\.json$/u;
++const releasePendingDirectory = (commonDir) => join(commonDir, "agent-pipeline", "run", "native-goldfish-release-pending");
++const publicRef = (ref) => ref !== null && typeof ref === "object" && PUBLIC_TARGET.test(ref.target ?? "") && SHA_HEX.test(ref.sha256 ?? "");
++function validReleasePending(value) {
++  return value?.schema === RELEASE_PENDING_SCHEMA && SHA_HEX.test(value.pendingSha256 ?? "") && SHA_HEX.test(value.observationSha256 ?? "") && TOKEN.test(value.dispatchId ?? "")
++    && typeof value.commit === "string" && /^[0-9a-f]{40,64}$/u.test(value.commit) && ["claude", "codex"].includes(value.runner) && TOKEN.test(value.sessionId ?? "") && TOKEN.test(value.toolUseId ?? "")
++    && publicRef(value.published) && publicRef(value.terminalAssociation) && ["releasing", "lost"].includes(value.state) && Number.isSafeInteger(value.pid) && value.pid > 0;
++}
++/**
++ * A marker is `releasing` while the stop that wrote it is still making its release (written before the first registry write, so a hook ended by the host leaves it) and `lost` once that
++ * release raised. A finisher may act on `lost`, and on `releasing` only when its stop process is gone: acting on a live release would race it for the same terminal record.
++ */
++export function releasePendingIsFinishable(marker, { alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error?.code === "EPERM"; } } } = {}) {
++  return marker?.state === "lost" || (marker?.state === "releasing" && !alive(marker.pid));
++}
++/** Never throws; false when the marker could not be written (the stop then behaves as before this marker existed). */
++export function writeNativeGoldfishReleasePending({ commonDir, marker, now = () => new Date() } = {}) {
++  try {
++    const value = { schema: RELEASE_PENDING_SCHEMA, ...marker, recordedAt: now().toISOString() };
++    if (typeof commonDir !== "string" || !validReleasePending(value)) return false;
++    const directory = releasePendingDirectory(commonDir), path = join(directory, `release-pending-${value.pendingSha256}.json`), temporary = `${path}.tmp`;
++    mkdirSync(directory, { recursive: true, mode: 0o700 });
++    writeFileSync(temporary, `${JSON.stringify(value)}\n`, { mode: 0o600 });
++    renameSync(temporary, path);
++    return true;
++  } catch { return false; }
++}
++/** The valid markers (at most 16, oldest first); a damaged or foreign file is skipped. Never throws. */
++export function listNativeGoldfishReleasePending({ commonDir } = {}) {
++  try {
++    const directory = releasePendingDirectory(commonDir), rows = [];
++    for (const name of readdirSync(directory).filter((entry) => /^release-pending-[0-9a-f]{64}\.json$/u.test(entry)).sort().slice(0, 16)) {
++      try { const value = JSON.parse(readFileSync(join(directory, name), "utf8")); if (validReleasePending(value) && name === `release-pending-${value.pendingSha256}.json`) rows.push(value); } catch { /* skipped */ }
++    }
++    return rows.sort((a, b) => String(a.recordedAt).localeCompare(String(b.recordedAt)));
++  } catch { return []; }
++}
++export function clearNativeGoldfishReleasePending({ commonDir, pendingSha256 } = {}) {
++  try { if (SHA_HEX.test(pendingSha256 ?? "")) rmSync(join(releasePendingDirectory(commonDir), `release-pending-${pendingSha256}.json`), { force: true }); return true; } catch { return false; }
++}
++
+ /** The exact command for the launch notice, or null when a path cannot be quoted the one way both Bash and PowerShell read alike. */
+ export function hostCommitWaitCommand({ root, dispatchId, after, pluginRoot = dirname(dirname(fileURLToPath(import.meta.url))) } = {}) {
+   const script = join(pluginRoot, "scripts", "wait-host-commit.mjs");
+diff --git a/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs b/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs
+index 685cf8ba7..734e23ebb 100644
+--- a/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs
++++ b/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs
+@@ -419,7 +419,14 @@ export function registryLockRepairText(observed,root){
+   const head=observed.owner==='live'
+     ?`the registry lock is held by a running Pipeline process (${who}, for ${observed.ageSeconds}s)${waitedMs>0?` and did not clear within the ${waitedMs}ms bounded wait; retry the operation, or wait longer`:''}. Wait for it: node ${REPAIR_SCRIPT} wait --root ${root} --timeout 120`
+     :`the registry lock is held by ${who} for ${observed.ageSeconds}s, and that owner cannot be confirmed alive or gone. If no Pipeline process runs for this repository: node ${REPAIR_SCRIPT} release-lock --root ${root} --no-pipeline-running --reason "<why>"`;
+-  return `${head}. If it stays held although its owner has finished (for example the repair run that was just started): node ${REPAIR_SCRIPT} inspect --root ${root}, then node ${routine} run heal --root ${root} --reason "<why>", and as the last resort when no Goldfish runs node ${REPAIR_SCRIPT} move-aside --no-goldfish-running --root ${root} --reason "<why>"`;
++  return `${head}. If it stays held although its owner has finished (for example the repair run that was just started): node ${REPAIR_SCRIPT} inspect --root ${root}, then ${targetedRepairText(root)}; only then the registry-wide repair node ${routine} run heal --root ${root} --reason "<why>", and as the last resort when no Goldfish runs node ${REPAIR_SCRIPT} move-aside --no-goldfish-running --root ${root} --reason "<why>"`;
++}
++
++/** C73 G12a (6) (B11): a stop whose host commit landed but whose registry release was lost is the usual cause of a refusal that a wait does not clear; the repair that touches only that dispatch comes
++ * before any registry-wide repair: release just its member (`retire-settled-members`, which refuses a dispatch that is not settled) or land its lost record (the recovery plan). */
++function targetedRepairText(root){
++  const recover=fileURLToPath(new URL('../scripts/goldfish-host-commit-recover.mjs',import.meta.url));
++  return `when the refusal follows a stop whose host commit already landed (its registry release was lost), repair just that dispatch first: node ${REPAIR_SCRIPT} retire-settled-members --root ${root} --reason "<why>" --dispatch-id <dispatch id> (only members of settled dispatches; the next stop also finishes such a release by itself), or for a commit whose record is missing node ${recover} plan --root ${root} --dispatch-id <dispatch id> --briefing <briefing file>`;
+ }
+ 
+ /** C30G-D3: the one recovery a registry refusal names, so a reload never leaves a dead end. Covered: the two reasons heal repairs
+@@ -432,7 +439,7 @@ export function sessionAuthorityRefusalRepair(code,reason,root){
+   const at=typeof root==='string'&&root!==''?root:'<repository root>';
+   const verb=name=>`node ${REPAIR_SCRIPT} ${name} --root ${at}`;
+   if(code==='SDC-AUTHORITY-CAS'&&reason==='windows-native-identity-drift')
+-    return `a registry record changed while this operation was reading it (another process, or the previous plugin version still running after a reload, replaced it). Once no Goldfish or other authority operation runs, run ${verb('heal')}: it re-enters the registry once with fresh readings and heals only a producer that has no armed or running member; then repeat the refused command. If it refuses again, ${verb('inspect')} names the exact next command`;
++    return `a registry record changed while this operation was reading it (another process, or the previous plugin version still running after a reload, replaced it). First the targeted repair, ${targetedRepairText(at)}. Then, once no Goldfish or other authority operation runs, run ${verb('heal')}: it re-enters the registry once with fresh readings and heals only a producer that has no armed or running member; then repeat the refused command. If it refuses again, ${verb('inspect')} names the exact next command`;
+   if(code==='SDC-AUTHORITY-UNAVAILABLE'&&reason==='catalogue-source-closure')
+     return `the registry catalogue was written by another plugin version (typical right after a plugin reload or update). Once no Goldfish or other authority operation runs, run ${verb('heal')}: it migrates the catalogue and retains the previous registry aside; then repeat the refused command. If it refuses again, ${verb('inspect')} names the exact next command`;
+   if(code!=='SDC-AUTHORITY-HELD')return null;
+@@ -649,7 +656,13 @@ export function healDrift(repo,state,cause='a producer namespace changed outside
+     let current;
+     try{current=memberships(row.port.reconcile({producerRecord:freeze(structuredClone(row.record.value)),memberRecords:freeze(row.members.map(m=>m.value)),releaseRecords:freeze(row.members.filter(m=>m.release).map(m=>m.release.value))}),row.participant);}catch{return;}
+     if(equal(current,row.record.value.baseline))return;
+-    if(row.members.some(m=>m.value.association.state==='bound'&&HEAL_IN_FLIGHT.has(m.value.phase)))return;
++    // C73 G12a (2): a bound armed or running member keeps the strict refusal, EXCEPT when the producer itself proves that the drift is explained only by dispatches that have landed their commit (the
++    // port answers from the live namespace and Git; its in-flight siblings are still verified member by member by the reconcile above). Without that method, or on any doubt, nothing changes.
++    if(row.members.some(m=>m.value.association.state==='bound'&&HEAL_IN_FLIGHT.has(m.value.phase))){
++      let explained=false;
++      try{explained=typeof row.port.driftExplainedBySettledDispatches==='function'&&row.port.driftExplainedBySettledDispatches({baseline:row.record.value.baseline,current})===true;}catch{explained=false;}
++      if(!explained)return;
++    }
+     const namespaces=[...new Set(current.filter(n=>!row.record.value.baseline.some(b=>equal(b,n))).map(n=>n.namespaceId))];
+     plans.push({index:i,current,namespaces,prior:row.record.value});
+   });
+@@ -675,7 +688,7 @@ function driftRepair(repo,producerId,members,refusal=null){
+   const held=inFlight.length?` while ${inFlight.join(', ')} ${inFlight.length===1?'is':'are'} in flight`:'';
+   const cause=refusal!==null?`${producerId}'s reconcile refuses its records (${refusal})${held}`
+     :`${producerId}'s namespace changed outside the registry${held?`${held}, so it is not healed`:', and no heal took it (a heal that cannot retain its marker heals nothing; heal reports why)'}`;
+-  return `${cause}. Run node ${REPAIR_SCRIPT} inspect --root ${repo.primaryRoot}: it names the slice that holds each reservation and the command that releases it (cancel --started once its Goldfish no longer runs), then heal`;
++  return `${cause}. Run node ${REPAIR_SCRIPT} inspect --root ${repo.primaryRoot}: it names the slice that holds each reservation and the command that releases it (cancel --started once its Goldfish no longer runs); ${targetedRepairText(repo.primaryRoot)}; then the registry-wide heal`;
+ }
+ 
+ /** C19I-W238 O8: the heal every boundary entry used to run (a full stateRead and closure walk, then the callback's own) runs once per process for a
+diff --git a/plugins/pipeline-core/scripts/wait-host-commit.mjs b/plugins/pipeline-core/scripts/wait-host-commit.mjs
+index 218076841..46b464bca 100644
+--- a/plugins/pipeline-core/scripts/wait-host-commit.mjs
++++ b/plugins/pipeline-core/scripts/wait-host-commit.mjs
+@@ -20,6 +20,7 @@
+  * dispatch again only if it is hung), never a kill: a child in a legitimate long foreground run is silent too. A dispatch the ledger does not know cannot be called stalled and answers `still-waiting`.
+  * Output: ONE JSON line. Exit 0 committed, checkpoint, still-waiting or stalled; 1 stop-failed or refused; 2 usage. It reads private records and changes nothing.
+  */
++import { spawnSync } from "node:child_process";
+ import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+ import { join } from "node:path";
+ import { fileURLToPath } from "node:url";
+@@ -97,6 +98,36 @@ function recordedFollowUps(root, dispatch) {
+   } catch { return []; }
+ }
+ 
++/**
++ * C73 G12a (4) (F-W1, seen three times: G3, G10a and a third): the stop outcome is the LAST thing a stop writes, so a stop whose host commit landed but that never wrote it (a lost post-commit
++ * release, a hook ended at its timeout) answered still-waiting although the commit was on HEAD. The commit itself is the evidence the stop outcome only reports: a commit on HEAD's first-parent
++ * history, committed at or after --after, whose message carries the exact line `Dispatch: <id> (goldfish)` (the whole value, so `C73-G1` never answers for `C73-G12A`). Read-only; any fault reads as none.
++ */
++function hostCommitOnHead(root, dispatch, after) {
++  try {
++    const afterSeconds = Math.floor(Date.parse(after) / 1_000);
++    if (typeof root !== "string" || root === "" || !DISPATCH.test(dispatch ?? "") || !Number.isFinite(afterSeconds)) return null;
++    const wanted = `Dispatch: ${dispatch} (goldfish)`;
++    // Git narrows the log to the commits that carry the line (a plain substring match), so a long history never overflows the bounded read; the exact-line match below decides.
++    const run = spawnSync("git", ["-C", root, "log", "HEAD", "--first-parent", "--fixed-strings", `--grep=${wanted}`, "--max-count=100", "--format=%H%x1f%ct%x1f%B%x1e"], { encoding: "utf8", timeout: 10_000, maxBuffer: 8 * 1024 * 1024 });
++    if (run.error || run.status !== 0) return null;
++    for (const entry of run.stdout.split("\x1e")) {
++      const [commit, seconds, ...body] = entry.replace(/^\s+/u, "").split("\x1f");
++      if (!/^[0-9a-f]{40,64}$/u.test(commit ?? "") || !(Number(seconds) >= afterSeconds)) continue;
++      if (body.join("\x1f").split("\n").some((line) => line.trimEnd() === wanted)) return commit;
++    }
++    return null;
++  } catch { return null; }
++}
++
++/** The `committed` answer of a host commit that Git proves and no stop outcome reports (see hostCommitOnHead); the dispatch record, when readable, supplies the follow-ups. */
++function committedFromGit(commit, root, dispatch, waitedSeconds) {
++  const followUps = recordedFollowUps(root, dispatch);
++  const followUpNote = followUps.length === 0 ? "" : ` The task reported ${followUps.length} follow-up${followUps.length === 1 ? "" : "s"} outside its write scope (followUps): brief ${followUps.length === 1 ? "it" : "them"} separately; nothing needs a recovery.`;
++  return { exitCode: 0, result: { schema: RESULT_SCHEMA, status: "committed", code: "WHC-COMMITTED-FROM-GIT", dispatch, waitedSeconds, commit, integration: null, ...(followUps.length > 0 ? { followUps } : {}),
++    message: `The host commit is in (read from Git: ${commit.slice(0, 12)} carries "Dispatch: ${dispatch} (goldfish)" on HEAD after --after). The stop wrote no stop outcome, so its post-commit steps (the dispatch record, the registry release, the integration) are not confirmed here: read slice-queue next, and if the registry or a dependent refuses, the targeted repair is goldfish-host-commit-recover.mjs plan, then session-authority-repair.mjs retire-settled-members --dispatch-id ${dispatch}.${followUpNote} ${CONTINUE}` } };
++}
++
+ function fromOutcome(outcome, waitedSeconds, root, record = null) {
+   const common = { schema: RESULT_SCHEMA, dispatch: outcome.dispatchId, code: outcome.code, waitedSeconds };
+   if (outcome.status === "authored-commit-recorded") {
+@@ -213,6 +244,9 @@ export function waitForHostCommit({ root, dispatch, after, timeoutSeconds = DEFA
+       // C73 G1 (CX14a): the stop that left a failure record of this attempt but no outcome is "not committed", never "still waiting".
+       const record = failureOf(commonDir, dispatch, after);
+       if (record !== null) return fromFailureRecord(record, root, dispatch, Math.round(elapsed / 1_000));
++      // C73 G12a (4): the stop outcome is written last; a host commit of this dispatch on HEAD after --after is the evidence it would have reported.
++      const onHead = hostCommitOnHead(root, dispatch, after);
++      if (onHead !== null) return committedFromGit(onHead, root, dispatch, Math.round(elapsed / 1_000));
+       const stalled = stalledAnswer({ commonDir, root, dispatch, after, nowMs: (deps.wallNow ?? Date.now)(), waitedSeconds: Math.round(elapsed / 1_000) });
+       if (stalled !== null) return stalled;
+       // C33-FR1 (T17 (5)): the host's own reading (the commit guard's reader) says whether the child is still recorded as running; either way the recovery is printed.
+diff --git a/plugins/pipeline-core/scripts/wait-host-commit.test.mjs b/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
+index d474d3554..0da0e798d 100644
+--- a/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
++++ b/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
+@@ -506,3 +506,65 @@ test("C73 G1 CX14a: the stop-failed answer of a recorded stop outcome carries th
+   assert.equal(result.status, "stop-failed");
+   assert.match(result.recovery, /goldfish-host-commit-recover\.mjs' plan --root .* --dispatch-id fix-1/u);
+ }));
++
++// C73 G12a (4) (AC-264 closest accepted criterion; F-W1, seen three times: G3, G10a and another): the stop outcome is the LAST thing a stop writes, so a stop whose host commit landed but whose
++// outcome was never written (or not yet) answered still-waiting although `Dispatch: <id> (goldfish)` was on HEAD. At the end of the window, and only after the failure-record check,
++// the wait reads Git: a host commit of exactly this dispatch id on HEAD's first-parent history after --after is answered committed (the dispatch record supplies the follow-ups).
++function inRepo(body) {
++  const root = mkdtempSync(join(tmpdir(), "whc-git-")), commonDir = join(root, ".git");
++  const run = (args, env = {}) => { const out = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", env: { ...process.env, ...env } }); assert.equal(out.status, 0, out.stderr); return out.stdout.trim(); };
++  try {
++    run(["init", "-q"]); for (const [k, v] of [["user.name", "Fixture"], ["user.email", "fixture@example.invalid"], ["commit.gpgsign", "false"]]) run(["config", k, v]);
++    run(["commit", "--allow-empty", "-q", "-m", "fixture base"], { GIT_COMMITTER_DATE: "2026-11-01T00:00:00Z", GIT_AUTHOR_DATE: "2026-11-01T00:00:00Z" });
++    const land = (id, { date = "2026-11-10T08:05:00Z", trailer = `Dispatch: ${id} (goldfish)`, subject = `feat: ${id}` } = {}) => {
++      run(["commit", "--allow-empty", "-q", "-m", subject, "-m", "AI-Assisted: true", "-m", trailer], { GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date });
++      return run(["rev-parse", "HEAD"]);
++    };
++    return body({ root, commonDir, run, land });
++  } finally { rmSync(root, { recursive: true, force: true }); }
++}
++const waitGit = (root, commonDir, over = {}) => waitForHostCommit({ root, dispatch: "fix-1", after: AFTER, timeoutSeconds: 2, ...over }, { commonDir, ...clock() });
++test("C73 G12a (4): no stop outcome but the host commit of this dispatch on HEAD after --after answers committed with that commit, never still-waiting", () => inRepo(({ root, commonDir, land }) => {
++  const commit = land("fix-1");
++  const { exitCode, result } = waitGit(root, commonDir);
++  assert.equal(exitCode, 0, JSON.stringify(result));
++  assert.equal(result.status, "committed", JSON.stringify(result));
++  assert.equal(result.commit, commit);
++  assert.equal(result.dispatch, "fix-1");
++  assert.match(result.message, /host commit is in/iu);
++  assert.match(result.message, /read from Git/u, "the answer says its source: no stop outcome was written");
++}));
++test("C73 G12a (4): the dispatch record of the committed work supplies the follow-ups", () => inRepo(({ root, commonDir, land }) => {
++  land("fix-1");
++  mkdirSync(join(root, "evidence"), { recursive: true });
++  writeFileSync(join(root, "evidence", "dispatch-record-fix-1.json"), JSON.stringify({ taskId: "fix-1", log: [{ phase: "host-follow-up", note: "brief the docs separately" }] }));
++  const { result } = waitGit(root, commonDir);
++  assert.equal(result.status, "committed", JSON.stringify(result));
++  assert.deepEqual(result.followUps, ["brief the docs separately"]);
++}));
++test("C73 G12a (4): a trailer of another dispatch (a prefix or a longer id), a commit before --after, or a trailer that is not a Dispatch (goldfish) line never answers for this one", () => inRepo(({ root, commonDir, land }) => {
++  land("fix-12"); land("fix-1-extra"); land("fix-10");
++  land("fix-1", { trailer: "Dispatch: fix-1 (critic)" });
++  land("fix-1", { subject: "docs: mentions Dispatch: fix-1 (goldfish) in the subject only", trailer: "Reviewed-by: nobody" });
++  land("fix-1", { date: "2026-11-09T08:05:00Z" });
++  assert.equal(waitGit(root, commonDir).result.status, "still-waiting");
++  land("fix-1");
++  assert.equal(waitGit(root, commonDir).result.status, "committed", "the exact trailer after --after answers");
++}));
++test("C73 G12a (4): the stop outcome and the stop-failure record keep answering first; the Git fallback reads only what HEAD contains", ()=> inRepo(({ root, commonDir, run, land }) => {
++  land("fix-1");
++  stopFailureRecord(commonDir, { observedAt: "2026-11-10T08:06:00.000Z" });
++  assert.equal(waitGit(root, commonDir).result.status, "stop-failed", "a recorded failure of this attempt is answered before Git is read");
++  rmSync(join(commonDir, "agent-pipeline"), { recursive: true, force: true });
++  writeWith(commonDir, { status: "recovery-required", code: "NATIVE-HOST-COMMIT-PATH-MISMATCH", commit: null });
++  assert.equal(waitGit(root, commonDir).result.status, "stop-failed", "an outcome is answered as recorded");
++  rmSync(join(commonDir, "agent-pipeline"), { recursive: true, force: true });
++  // A commit that HEAD does not contain (another branch) does not count.
++  const base = run(["rev-parse", "HEAD~1"]);
++  run(["checkout", "-q", "--detach", base]);
++  const side = land("fix-1", { date: "2026-11-10T09:00:00Z" });
++  run(["checkout", "-q", "-B", "main2", "HEAD"]);
++  assert.equal(run(["rev-parse", "HEAD"]), side);
++  run(["checkout", "-q", "--detach", base]);
++  assert.equal(waitGit(root, commonDir).result.status, "still-waiting", "a commit that HEAD does not contain never answers");
++}));
