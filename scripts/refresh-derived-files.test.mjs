@@ -336,3 +336,39 @@ test("RDF16 a sourceBaseline commit that does not resolve names the runnable com
   assert.match(r.stderr, /node harness\/scripts\/check-verify-case-completion\.mjs --sync-augmentations --since <ref>/u);
   assert.match(r.stdout, /^inventory-baseline: refreshed$/mu, "an unresolvable baseline is moved anyway: that is the way out of the state, not a deadlock");
 });
+
+// C72 (PO 2026-11-30): an exported chain carries its measured rows in one commit; the sync then runs only the suites changed after that commit.
+const alphaRow = { name: "alpha-tests", file: "harness/scripts/alpha.test.mjs", caseCompletion: policyOf(["A01", "A02"]), previousPolicySha256: sha(policyOf(["A01"])) };
+function carryRows(root, subject) {
+  // alpha changed before the carry and would throw if it ran; the carried row already records what it declares.
+  writeFileSync(join(root, "harness/scripts/alpha.test.mjs"), `throw new Error("a suite measured before the carry commit must not run again");\n`);
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "alpha changes in the chain");
+  const rows = readJson(root, AUG);
+  rows.augmentations.push(alphaRow);
+  writeJson(root, AUG, rows);
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", subject);
+}
+
+test("RDF19 after a carry commit only the suites changed after it run: an earlier changed suite is not run, a later one is", () => {
+  const root = mkCcFixture();
+  carryRows(root, "chore(case-completion): carry the measured augmentation rows of candidate 99");
+  growSuite(root, "beta", ["B01", "B02", "B03"]);
+  const r = run(root);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /the rows were carried in [0-9a-f]{9}; only suites changed after it are run/u);
+  assert.match(r.stdout, /^case-completion-augmentations: refreshed$/mu);
+  const rows = readJson(root, AUG).augmentations;
+  assert.deepEqual(rows.find((row) => row.name === "alpha-tests"), alphaRow, "the carried row is kept as it was");
+  assert.deepEqual(rows.find((row) => row.name === "beta-tests").caseCompletion.caseIds, ["B01", "B02", "B03"]);
+});
+
+test("RDF20 a commit that writes the rows under any other subject never narrows the base: the earlier changed suite still runs", () => {
+  const root = mkCcFixture();
+  carryRows(root, "chore(lane): add one augmentation row by hand");
+  const r = run(root);
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /the rows were carried/u);
+  assert.match(r.stdout, /^case-completion-augmentations: FAILED$/mu);
+});
