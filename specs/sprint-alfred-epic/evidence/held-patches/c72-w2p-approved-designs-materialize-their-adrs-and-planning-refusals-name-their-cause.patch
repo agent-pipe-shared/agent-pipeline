@@ -1,0 +1,711 @@
+diff --git a/docs/adr/0096-a-gate-definition-change-needs-a-bound-proof-at-commit-and-at-close.md b/docs/adr/0096-a-gate-definition-change-needs-a-bound-proof-at-commit-and-at-close.md
+index 4e018c9c3..322bc716c 100644
+--- a/docs/adr/0096-a-gate-definition-change-needs-a-bound-proof-at-commit-and-at-close.md
++++ b/docs/adr/0096-a-gate-definition-change-needs-a-bound-proof-at-commit-and-at-close.md
+@@ -100,3 +100,10 @@ Known limits:
+ ## Amendment 2026-11-14: a signed verify-command replacement is its own proof kind (ADR-0100, D252)
+ 
+ Decision 3 gains one proof kind for `GS-10`/`GS-11`: a configure-verify transition record of this device that carries a `replacement` member counts only when the approval of kind `replace-verify-command` with that subject digest is in this device's store, and then as `verify-replacement` -- no label when signed, "chat-attributed, not signed" otherwise. Such a record never falls back to the first-configuration kind `configure-verify`. Device-local as before; on another machine the change needs the acknowledgement of Decision 4.
++
++## Addendum 2026-11-30: a dependency the signed design declares is planned, an unplanned later exception keeps the signed override (C72 W2-P, B7)
++
++PO decision of 2026-11-29: the dependency graph is judged where it is designed, not first at Verify. A module dependency the signed design declares (the design block's `allowedDependencies`) enters `architecture/boundary-policy.json` as an exception at plan approval, with the design as its reason; the design signature covers it, so it needs no override of its own. A dependency the design does NOT declare and the code later needs is an unplanned exception: it keeps the signed override of Decision 3 (`architecture/boundary-policy.json` is a gate definition). The dependency graph is checked while it is designed, in the design review and at `architecture-boundary-check.mjs --write-policy`; the read-only check of a proposed graph before the PO signs is `architecture-boundary-check.mjs --preview-prd <prd>`.
++
++Status: the decision above is recorded; the `--write-policy` wording (the reason of every proposed `forbidden-dependency` exception names the design route and the signed override) is delivered. The design-time ENTRY into the policy file is not built, and the open question is its keying: a policy exception is keyed by the importing file (`rule`, `path`, `target`), while a design declares dependencies per module, so the entry needs either a module-level matching rule in the gate definition or the file list of a materialized tree. Until that is settled the map's `allowedDependencies`, derived from the same signed design, is what the check reads.
++Related and open (outside this slice's files): declaring `architecture/boundary-policy.json` in the Spec scope by declaration, so a Critic does not fail the file the Pipeline itself requires as out of scope.
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch.mjs b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+index 29702e9fd..cb64ddd48 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+@@ -361,11 +361,12 @@ async function dispatchBody(callInput, { env, cwd, onExit }) {
+       if (finding !== null) entry.policy.findings.push(finding);
+     }
+     const priorReceipt = hasPriorDesignReviewReceipt(reviewRoot);
+-    if (priorReceipt !== null && !verifyDesignReviewBriefing(entry.dispatch.prompt).ok
++    const stampCheck = verifyDesignReviewBriefing(entry.dispatch.prompt);
++    if (priorReceipt !== null && !stampCheck.ok
+       && !entry.policy.findings.some((f) => f.code === "DBG-DESIGN-REVIEW-NOT-GENERATED")) {
+       entry.policy.findings.push({
+         code: "DBG-DESIGN-REVIEW-NOT-GENERATED",
+-        why: `prior receipt ${priorReceipt} already exists for the active feature, so the next readiness-reviewer round is a delta and MUST use a generator-stamped diff briefing; repair: run \`node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec> --previous ${priorReceipt}\` and dispatch the generated briefing intact`,
++        why: `prior receipt ${priorReceipt} already exists for the active feature, so the next readiness-reviewer round is a delta and MUST use a generator-stamped diff briefing (cause: ${stampCheck.reason}); repair: run \`node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec> --previous ${priorReceipt}\` and dispatch the generated briefing intact`,
+       });
+     }
+   }
+@@ -702,10 +703,16 @@ async function dispatchBody(callInput, { env, cwd, onExit }) {
+   }
+ 
+   const { role, findings } = blocked[0];
+-  const template = role === "critic" ? "templates/prompts/critic-review.md"
+-    : role === "goldfish" ? "templates/prompts/goldfish-task.md"
+-      : "the shipped role registry";
+-  const guidance = role === "critic" || role === "goldfish"
++  // C72 C2: a readiness-reviewer is checked with the critic rules but is a design-review readiness dispatch: say so, and name its own generator instead of the Critic template.
++  const readiness = blocked[0].family === "readiness-reviewer";
++  const label = readiness ? "readiness-reviewer" : role;
++  const template = readiness ? "the generated design-review briefing (node <plugin-root>/scripts/prepare-dispatch.mjs design-review)"
++    : role === "critic" ? "templates/prompts/critic-review.md"
++      : role === "goldfish" ? "templates/prompts/goldfish-task.md"
++        : "the shipped role registry";
++  const guidance = readiness
++    ? ["Build the briefing with prepare-dispatch.mjs design-review and dispatch its stamped text intact; the first line of that text is the generator stamp the guard checks."]
++    : role === "critic" || role === "goldfish"
+     ? [
+         `Correct the packet using ${template} and dispatch that. The template already forbids`,
+         "every pattern listed above, in those words. A review steered by the dispatcher's own",
+@@ -724,7 +731,7 @@ async function dispatchBody(callInput, { env, cwd, onExit }) {
+     modelCalls: 0,
+   };
+   err([
+-    `BLOCKED (guard-dispatch, plugin pipeline-core): this ${role} dispatch failed before launch against ${template}.`,
++    `BLOCKED (guard-dispatch, plugin pipeline-core): this ${label} dispatch failed before launch against ${template}.`,
+     JSON.stringify(receipt),
+     "",
+     ...findings.map((f, i) => `  ${i + 1}. ${f.code}\n     ${f.why}`),
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch.test.mjs b/plugins/pipeline-core/hooks/guard-dispatch.test.mjs
+index fb0e171f6..3a16c76e0 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch.test.mjs
+@@ -264,6 +264,13 @@ for (const builtIn of ["Explore", "Plan", "general-purpose"]) {
+     tool_input: { subagent_type: builtIn, model: "sonnet", description: "read-only research", prompt: "Read the repository and report where X is defined." },
+   }, admitted ? ALLOW : BLOCK, admitted ? {} : { stderrIncludes: ["DISPATCH-WRITE-CARRIER-REQUIRED", `"${builtIn}" is not a shipped Pipeline role`, "pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor"] });
+ }
++// C72 W2-P (C2): a hand-written delta readiness-reviewer briefing is a readiness dispatch, not a critic dispatch, and the refusal names its cause and its generator.
++check("GD2j block a hand-written delta readiness-reviewer briefing, name it a readiness-reviewer dispatch and name the missing stamp", {
++  tool_use_id: "gd2j-readiness",
++  tool_name: "Agent",
++  tool_input: { subagent_type: "pipeline-core:readiness-reviewer", model: "sonnet", description: "delta readiness review",
++    prompt: "Delta readiness review after specs/x/review/design-review-1.receipt.json.\nRuleset-SHA: 0f38b425; Model: claude-sonnet-5; effort high." },
++}, BLOCK, { stderrIncludes: ["this readiness-reviewer dispatch failed before launch", "prepare-dispatch.mjs design-review", "DBG-DESIGN-REVIEW-NOT-GENERATED", "no generator stamp line"] });
+ check("GD2i-prepare block a Plan dispatch and print the Antigravity prepare command in the repair", {
+   tool_use_id: "gd2i-prepare",
+   tool_name: "Agent",
+@@ -1554,12 +1561,13 @@ manualCheck("GD86 allow/block  C71-F4/R: a Critic pointer is admitted for critic
+   assert.ok(lookalike.stderr.includes("DBG-REF-AMBIGUOUS"), lookalike.stderr.slice(0, 300));
+ });
+ 
++// C72 W2-P (QG-04, restated in place): 96 -> 97, the one GD2j case for a hand-written delta readiness-reviewer briefing (C2).
+ // C71 F4 (QG-04, restated in place): 95 -> 96, the one GD86 case for the high-risk Critic pointer.
+ // QG-04 restatement (candidate 20b, G20-47/G20-48): the corpus grew by the Antigravity bare-name and generated-briefing cases.
+ // C23 (QG-04, restated in place): 85 -> 88, the three GD2-C23 cases for a call that carries an effort.
+ // C30D-G3 (QG-04, restated in place): 88 -> 93, the five GD81-GD85 cases for a Critic briefing handed over as a pointer.
+ // C31-M10 (QG-04, restated in place): 93 -> 95, the two GD80b/GD80c cases for the digest-mismatch refusal that names the first differing line.
+-assert.equal(cases.length, 96,"the complete dispatch guard corpus must register before execution");
++assert.equal(cases.length, 97,"the complete dispatch guard corpus must register before execution");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/lib/antigravity-native-dispatch-coordinator.mjs b/plugins/pipeline-core/lib/antigravity-native-dispatch-coordinator.mjs
+index 020707efd..3604b710b 100644
+--- a/plugins/pipeline-core/lib/antigravity-native-dispatch-coordinator.mjs
++++ b/plugins/pipeline-core/lib/antigravity-native-dispatch-coordinator.mjs
+@@ -199,10 +199,11 @@ function criticEnvelopeRefusal(nativeSubagents, { state, requireCriticEnvelopeSt
+   for (const entry of nativeSubagents) {
+     const role = bareRole(entry.TypeName);
+     const prompt = String(entry.Prompt ?? "");
+-    if (role === "readiness-reviewer" && (priorDesignReceipt !== null || prompt.includes("pipeline-design-review-briefing:")) && !verifyDesignReviewBriefing(prompt).ok) {
++    const stamp = role === "readiness-reviewer" ? verifyDesignReviewBriefing(prompt) : { ok: true };
++    if (role === "readiness-reviewer" && (priorDesignReceipt !== null || prompt.includes("pipeline-design-review-briefing:")) && !stamp.ok) {
+       return {
+         ...rejected("DBG-DESIGN-REVIEW-NOT-GENERATED", "nativeSubagents.Prompt"),
+-        repair: `build the delta readiness-reviewer briefing with \`node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>${priorDesignReceipt ? ` --previous ${priorDesignReceipt}` : ""}\` and pass its stamped text intact`,
++        repair: `cause: ${stamp.reason}; build the delta readiness-reviewer briefing with \`node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>${priorDesignReceipt ? ` --previous ${priorDesignReceipt}` : ""}\` and pass its stamped text intact`,
+       };
+     }
+     if (role !== "critic") continue;
+diff --git a/plugins/pipeline-core/lib/architecture-decision-continuity.mjs b/plugins/pipeline-core/lib/architecture-decision-continuity.mjs
+index c138827e4..519be4e9b 100644
+--- a/plugins/pipeline-core/lib/architecture-decision-continuity.mjs
++++ b/plugins/pipeline-core/lib/architecture-decision-continuity.mjs
+@@ -35,8 +35,16 @@ export function composeArchitectureDecisionContinuity({ local, inherited, area,
+         .sort((left, right) => Number(CONTINUITY_ADVISORY_CODES.has(left.code)) - Number(CONTINUITY_ADVISORY_CODES.has(right.code)))
+         .slice(0, 6)
+       : [];
++    // C72 C50: name the failing condition; the code alone sent child runs reading sources for a cause the composition already knew.
++    const condition = typeof area !== "string" ? "no architecture area was passed (the area is not a string)"
++      : !local ? "no local decision source was supplied" : !inherited ? "no inherited decision source was supplied"
++        : local.area !== area ? `the local source answers for area ${JSON.stringify(local.area)}, not ${JSON.stringify(area)}`
++          : local.status === "blocked" ? "the local decision source is blocked (its findings stand before this one)"
++            : inherited.status === "blocked" ? "the inherited organization source is blocked"
++              : waivers.status === "blocked" ? "the waiver source is blocked"
++                : "a source is malformed (a decisions, exceptions, findings, bindings or waivers list is missing, or the local projection digest is absent)";
+     return fail("ARCH-CONTINUITY-SOURCE-UNRESOLVED", area ?? null,
+-      [...kept, { code: "source-unresolved" }]);
++      [...kept, { code: "source-unresolved", condition }]);
+   }
+   const inheritedForArea = inherited.decisions.filter((decision) => Array.isArray(decision.moduleIds)
+     && decision.moduleIds.includes(area));
+diff --git a/plugins/pipeline-core/lib/design-review-briefing.mjs b/plugins/pipeline-core/lib/design-review-briefing.mjs
+index 1bd73ec4f..8bf8abab5 100644
+--- a/plugins/pipeline-core/lib/design-review-briefing.mjs
++++ b/plugins/pipeline-core/lib/design-review-briefing.mjs
+@@ -43,16 +43,17 @@ export function verifyDesignReviewBriefing(promptText) {
+   const normalized = String(promptText ?? "").replace(/\r\n/gu, "\n");
+   const match = MARKER_LINE.exec(normalized);
+   if (match === null) {
+-    return { ok: false, code: "DBG-DESIGN-REVIEW-NOT-GENERATED", reason: "missing generator stamp" };
++    // C72 C2: the cause in words, so a refusal needs no source reading: the generator's own first line is what is absent.
++    return { ok: false, code: "DBG-DESIGN-REVIEW-NOT-GENERATED", reason: `no generator stamp line: the prompt has no \`<!-- ${DESIGN_REVIEW_BRIEFING_MARKER} ... -->\` first line, so it was written by hand or the stamp line was dropped` };
+   }
+   let meta;
+   try { meta = JSON.parse(match[1]); } catch {
+-    return { ok: false, code: "DBG-DESIGN-REVIEW-NOT-GENERATED", reason: "malformed generator stamp JSON" };
++    return { ok: false, code: "DBG-DESIGN-REVIEW-NOT-GENERATED", reason: "the generator stamp line is not valid JSON, so it was edited" };
+   }
+   const rest = normalized.slice(match[0].length);
+   const expected = sha256(normalizeSlotBody(rest));
+   if (typeof meta?.bodySha256 !== "string" || meta.bodySha256 !== expected) {
+-    return { ok: false, code: "DBG-DESIGN-REVIEW-NOT-GENERATED", reason: "tampered briefing body after stamp" };
++    return { ok: false, code: "DBG-DESIGN-REVIEW-NOT-GENERATED", reason: "the briefing body differs from the digest in its stamp line, so it was edited after it was generated; pass the generated text intact" };
+   }
+   return { ok: true, meta };
+ }
+diff --git a/plugins/pipeline-core/lib/dispatch-policy.mjs b/plugins/pipeline-core/lib/dispatch-policy.mjs
+index f466f38a4..85e7ee9d5 100644
+--- a/plugins/pipeline-core/lib/dispatch-policy.mjs
++++ b/plugins/pipeline-core/lib/dispatch-policy.mjs
+@@ -380,7 +380,8 @@ export function dispatchFindings({ subagentType, prompt, transport = "direct" }
+         });
+       }
+     }
+-    return { role: "critic", findings };
++    // C72 C2: a readiness-reviewer shares the critic checks but is not a Critic dispatch; the guard's refusal names it as what it is.
++    return { role: "critic", ...(bareType === "readiness-reviewer" ? { family: "readiness-reviewer" } : {}), findings };
+   }
+ 
+   if (GOLDFISH_ROLES.test(bareType)) {
+diff --git a/plugins/pipeline-core/lib/pins/approve-plan-materializes-the-chosen-adrs.test.mjs b/plugins/pipeline-core/lib/pins/approve-plan-materializes-the-chosen-adrs.test.mjs
+new file mode 100644
+index 000000000..20b77ba62
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pins/approve-plan-materializes-the-chosen-adrs.test.mjs
+@@ -0,0 +1,210 @@
++// SPDX-License-Identifier: SUL-1.0
++// C72 W2-P pins (AC-264 binding): approve-plan publishes the chosen ADR drafts inside its own bound transaction (B29), and the planning refusals name their cause
++// and the admitted route (B11 rest, C2, C48, C50, C5). Cases come from the intake rows, never from the implementation.
++import assert from "node:assert/strict";
++import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
++import { join } from "node:path";
++import { test } from "node:test";
++import * as fxt from "../architecture-prospective-materialization.fixture.mjs";
++import * as ps from "../../scripts/pipeline-state.mjs";
++import * as c14 from "../../scripts/pipeline-state-c34-14.mjs";
++import { psFacadeOps } from "../../scripts/pipeline-state-c34-1.mjs";
++import * as policy from "../dispatch-policy.mjs";
++import * as briefing from "../design-review-briefing.mjs";
++import * as continuity from "../architecture-decision-continuity.mjs";
++import { inspectArchitectureDesign } from "../architecture-design.mjs";
++import { validatePoGateAuthorityForRepository } from "../po-gate-authority.mjs";
++
++const approveArgv = (f) => ["approve-plan", "--by", "synthetic-po", "--design-approval-request", f.requestPath];
++const refuse = (f, argv, deps = {}) => {
++  const logs = [], old = { log: console.log, error: console.error };
++  console.log = console.error = (...args) => logs.push(args.map(String).join(" "));
++  let status;
++  try { status = ps.run(argv, { dir: f.dir, now: () => fxt.AT, ...deps }); } finally { Object.assign(console, old); }
++  return { status, text: logs.join("\n") };
++};
++const row = (f) => f.prospectiveManifest.decisions[0];
++
++test("B29: approve-plan publishes the chosen ADR drafts in the approval transaction", () => {
++  const f = fxt.makeAggregateFixture({ stage: "presented" });
++  assert(f.outputPaths.every((path) => !existsSync(join(f.dir, path))), "SETUP no output exists before the approval");
++  fxt.must(f, approveArgv(f));
++  assert.equal(fxt.state(f).planApproved, true);
++  for (const path of f.outputPaths) assert(existsSync(join(f.dir, path)), `${path} is published by approve-plan`);
++  const outputs = row(f).outputs;
++  assert.equal(fxt.hash(fxt.bytes(f, outputs.markdown.path)), outputs.markdown.sha256);
++  assert.equal(fxt.hash(fxt.bytes(f, outputs.sidecar.path)), outputs.sidecar.sha256);
++  assert.equal(fxt.hash(fxt.bytes(f, outputs.chatSelection.path)), outputs.chatSelection.sha256);
++  // The remaining materialization (map, receipt, retained approval reference) is unchanged and still succeeds on top of the published records.
++  fxt.must(f, ["materialize-architecture"]);
++  assert.equal(inspectArchitectureDesign(f.dir).status, "materialized");
++});
++
++test("B29: a failure later in the same transaction leaves no chosen ADR behind (all or nothing)", () => {
++  const f = fxt.makeAggregateFixture({ stage: "presented" });
++  const result = refuse(f, approveArgv(f), { persistAcceptedContractEnvelope: () => ({ ok: false, code: "TEST-INJECTED" }) });
++  assert.notEqual(result.status, 0, result.text);
++  assert.notEqual(fxt.state(f).planApproved, true);
++  for (const path of f.outputPaths) assert(!existsSync(join(f.dir, path)), `${path} must not survive a refused approval`);
++});
++
++test("B29: a drifted target refuses the approval and publishes nothing", () => {
++  const f = fxt.makeAggregateFixture({ stage: "presented" });
++  writeFileSync(join(f.dir, row(f).outputs.sidecar.path), "{}\n");
++  const result = refuse(f, approveArgv(f));
++  assert.notEqual(result.status, 0, result.text);
++  assert.notEqual(fxt.state(f).planApproved, true);
++  for (const path of f.outputPaths.filter((entry) => entry !== row(f).outputs.sidecar.path)) assert(!existsSync(join(f.dir, path)), path);
++});
++
++test("B29: the companion check declares exactly the chosen ADR targets as effects of approve-plan", () => {
++  const f = fxt.makeAggregateFixture({ stage: "presented" });
++  const state = fxt.state(f), binding = state.planPresentation.designApprovalBinding;
++  const planned = c14.chosenAdrTargets(f.dir, binding.sources);
++  assert.equal(planned.ok, true, JSON.stringify(planned));
++  assert.deepEqual(planned.targets.map((target) => target.path).sort(), [...f.outputPaths].sort());
++  const frame = { sub: "approve-plan", repository: { primaryRoot: f.dir } };
++  const next = { ...state, planApproval: { designApprovalBinding: binding } };
++  const effects = psFacadeOps.planValidatedStateCompanionEffects(frame, f.dir, next, { sourceCompanionMaterialization: () => planned }).sourceEffects;
++  for (const path of f.outputPaths) assert(effects.some((effect) => effect.scope === "repository" && effect.path === path), `${path} is a declared effect`);
++  const without = psFacadeOps.planValidatedStateCompanionEffects(frame, f.dir, next, {}).sourceEffects;
++  assert(without.every((effect) => !f.outputPaths.includes(effect.path)), "no target is declared when none is planned");
++});
++
++test("B29 follow-up predicate: a chosen draft that is still a draft is named with the command", () => {
++  const f = fxt.makeAggregateFixture({ stage: "presented" });
++  fxt.must(f, approveArgv(f));
++  const settled = c14.pendingChosenAdrMaterialization(f.dir);
++  assert.deepEqual({ ok: settled.ok, pending: settled.pending }, { ok: true, pending: [] });
++  rmSync(join(f.dir, row(f).outputs.markdown.path));
++  const pending = c14.pendingChosenAdrMaterialization(f.dir);
++  assert.equal(pending.ok, true, JSON.stringify(pending));
++  assert(pending.pending.includes(row(f).outputs.markdown.path), JSON.stringify(pending));
++  assert.match(pending.command, /pipeline-state\.mjs materialize-architecture/u);
++});
++
++// The live catalogue route (the route the earlier attempt failed on): the actual Source-owned companion bridge, controlled METHOD only (as architecture-prospective-companion.test.mjs).
++test("B29: under a live session-authority catalogue approve-plan publishes the chosen ADRs as sealed effects of its one companion write", async () => {
++  const { inspectSignedDescriptorCustodyRepository } = await import("../worktree-lifecycle.mjs");
++  const { createControlledMethodRuntimeFixture } = await import("../session-requester-bridge.mjs");
++  const { createSessionAuthorityParticipantPorts } = await import("../session-authority-observers.mjs");
++  const { observeSessionCleanupState } = await import("../onboarding-continuity.mjs");
++  const reg = await import("../session-authority-registry.mjs");
++  const f = fxt.makeAggregateFixture({ stage: "presented" });
++  f.repository = inspectSignedDescriptorCustodyRepository(f.dir);
++  f.runtime = createControlledMethodRuntimeFixture({ repository: f.repository, fixtureRoot: join(f.repository.commonDir, "agent-pipeline/controlled-method-fixtures/approve-plan-adrs"), sessionId: "approve-plan-adrs" });
++  const ports = createSessionAuthorityParticipantPorts({ repository: f.repository });
++  assert.equal(reg.initializeSessionAuthorityRegistry({ repository: f.repository }, ports).status, "initialized");
++  f.port = ports.find((row) => row.producerId === "onboarding-continuity").port;
++  const member = () => { const bytes = readFileSync(join(f.repository.commonDir, f.memberPath.slice(5))); return { path: f.memberPath, sha256: fxt.hash(bytes), size: bytes.length }; };
++  await f.runtime.run(async () => {
++    const state = observeSessionCleanupState(f.dir);
++    const prepared = f.port.prepareOperation({ requesterHandle: f.runtime.requesterHandle, entry: "bind", input: { expectedStateSha256: state.stateSha256, expectedRevision: state.revision } });
++    assert.equal(prepared.status, "prepared", JSON.stringify(prepared));
++    const observed = f.port.observeOperation(prepared.operationHandle);
++    const reserved = reg.withSessionAuthorityBoundary({ repository: f.repository }, (boundary) => reg.reserveSessionAuthorityMember({ boundary, producerPort: f.port, association: observed.association, operationHandle: prepared.operationHandle }));
++    const executed = await f.port.executeOperation({ operationHandle: prepared.operationHandle, memberHandle: reserved.memberHandle, expectedMemberRef: reserved.memberRef });
++    assert.equal(executed.status, "executed", JSON.stringify(executed));
++    Object.assign(f, { operationHandle: prepared.operationHandle, executionHandle: executed.executionHandle, memberHandle: reserved.memberHandle, memberPath: reserved.memberRef.path });
++  });
++  const argv = approveArgv(f);
++  const result = await f.runtime.run(() => f.port.executeCompanionOperation({ operationHandle: f.operationHandle, executionHandle: f.executionHandle, expectedMemberRef: member(), expectedStateSha256: fxt.hash(fxt.rawState(f)), entry: "approve-plan", argv }));
++  assert.equal(result.status, "completed", JSON.stringify(result));
++  assert.equal(result.exitCode, 0);
++  assert.equal(fxt.state(f).planApproved, true);
++  for (const path of f.outputPaths) assert(existsSync(join(f.dir, path)), `${path} is published by the companion approve-plan`);
++  await f.runtime.dispose();
++});
++
++const authorityError = (reason) => Object.assign(new Error("authority"), { code: "SDC-AUTHORITY-UNAVAILABLE", reason });
++test("B11: repair commands are quoted for the shell and the heal hint is dropped when inspect finds nothing", () => {
++  const dir = "/tmp/a project";
++  const empty = () => ({ ok: true, next: [] });
++  for (const reason of ["WIN-AUTH-OPEN", "other-reason"]) {
++    const text = ps.describeStateAuthorityRefusal(authorityError(reason), { dir, sub: "submit-plan", inspect: empty });
++    assert.doesNotMatch(text, /routine-repair/u, `no heal hint for ${reason} when inspect finds nothing`);
++    assert.match(text, /repeat the same command once/u);
++    assert.match(text, /--root '\/tmp\/a project'/u);
++  }
++  const found = ps.describeStateAuthorityRefusal(authorityError("other-reason"), { dir, sub: "submit-plan", inspect: () => ({ ok: true, next: [{ why: "x", command: "y" }] }) });
++  assert.match(found, /routine-repair\.mjs run heal/u);
++  const unknown = ps.describeStateAuthorityRefusal(authorityError("other-reason"), { dir, sub: "submit-plan", inspect: () => null });
++  assert.match(unknown, /routine-repair\.mjs run heal/u, "an inspect that cannot be read keeps the hint");
++});
++
++test("C2: a readiness dispatch is not called a critic dispatch and its refusal names the cause", () => {
++  const found = policy.dispatchFindings({ subagentType: "pipeline-core:readiness-reviewer", prompt: "Delta readiness review after specs/x/review/design-review-1.receipt.json." });
++  const finding = found.findings.find((entry) => entry.code === "DBG-DESIGN-REVIEW-NOT-GENERATED");
++  assert(finding);
++  assert.match(finding.why, /no generator stamp line/u);
++  assert.match(briefing.verifyDesignReviewBriefing("hand written").reason, /pipeline-design-review-briefing/u);
++  assert.equal(policy.dispatchFindings({ subagentType: "pipeline-core:readiness-reviewer", prompt: "Delta readiness review after specs/x/review/design-review-1.receipt.json." }).family, "readiness-reviewer");
++});
++
++test("C50: ARCH-CONTINUITY-SOURCE-UNRESOLVED names the failing condition", () => {
++  const blocked = continuity.composeArchitectureDecisionContinuity({ area: "project", local: { area: "project", status: "blocked", findings: [] }, inherited: { status: "ready", decisions: [], sourceBindings: [], findings: [] } });
++  assert.equal(blocked.code, "ARCH-CONTINUITY-SOURCE-UNRESOLVED");
++  const unresolved = blocked.findings.find((entry) => entry.code === "source-unresolved");
++  assert.match(unresolved.condition, /local decision source is blocked/u);
++  const noArea = continuity.composeArchitectureDecisionContinuity({ local: { status: "ready" }, inherited: { status: "ready" } });
++  assert.match(noArea.findings.find((entry) => entry.code === "source-unresolved").condition, /area/u);
++});
++
++test("C48: the PRD language refusal names the expected and the found language with their sources", () => {
++  const f = fxt.makeFixture("signature", { stage: "initialized" });
++  writeFileSync(join(f.dir, fxt.PLAN), fxt.bytes(f, fxt.PLAN).toString().replace("po-language: de", "po-language: en"));
++  const result = validatePoGateAuthorityForRepository({ repoRoot: f.dir });
++  assert.equal(result.code, "PO-GATE-PRD-LANGUAGE-MISMATCH");
++  assert.match(result.reason, /expected "de"/u);
++  assert.match(result.reason, /found "en"/u);
++  assert.match(result.reason, /language\.human_facing/u);
++});
++
++const SUBMIT = ["submit-plan", "--by", "synthetic-author", "--profile", "feature"];
++const touchSpec = (f) => fxt.write(f, fxt.SPEC, `${fxt.bytes(f, fxt.SPEC)}\nAC-2 is a second synthetic criterion.\n`);
++test("C5: submit-plan of a DRAFT package seals the Spec digest into the PRD, and after the commit the refusal is gone", () => {
++  const f = fxt.makeFixture("signature", { stage: "initialized" });
++  const stateFile = join(f.dir, fxt.stateRelative(f)), recorded = JSON.parse(readFileSync(stateFile));
++  recorded.continuity.authority = { sealed: false, prd: { path: fxt.PLAN }, spec: { path: fxt.SPEC }, result: null };
++  writeFileSync(stateFile, `${JSON.stringify(recorded, null, 2)}\n`);
++  touchSpec(f);
++  const stale = fxt.bytes(f, fxt.PLAN).toString();
++  const first = refuse(f, SUBMIT);
++  const text = fxt.bytes(f, fxt.PLAN).toString();
++  assert.notEqual(text, stale, "the PRD marker was rewritten");
++  assert(text.includes(`<!-- technical-spec-sha256: ${fxt.hash(fxt.bytes(f, fxt.SPEC))} -->`), first.text);
++  assert.equal(text.replace(/<!-- technical-spec-sha256: [a-f0-9]{64} -->/u, ""), stale.replace(/<!-- technical-spec-sha256: [a-f0-9]{64} -->/u, ""), "no other byte of the PRD changed");
++  assert.match(first.text, /sealed the Spec digest/u);
++  fxt.git(f, "add", "--", fxt.PLAN, fxt.SPEC);
++  fxt.git(f, "commit", "-q", "-m", "test: seal the spec digest\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true");
++  assert.doesNotMatch(refuse(f, SUBMIT).text, /PO-GATE-PRD-SPEC-MISMATCH/u);
++});
++
++test("C5: a bound (non-draft) PRD is never rewritten; its documented repair stays", () => {
++  const f = fxt.makeFixture("signature", { stage: "initialized" });
++  touchSpec(f);
++  const before = fxt.bytes(f, fxt.PLAN);
++  const result = refuse(f, SUBMIT);
++  assert.deepEqual(fxt.bytes(f, fxt.PLAN), before);
++  assert.notEqual(result.status, 0);
++  assert.doesNotMatch(result.text, /sealed the Spec digest/u);
++});
++
++const assertRefusedWithoutOutputs = (f, label) => {
++  const result = refuse(f, approveArgv(f));
++  assert.notEqual(result.status, 0, `${label}: ${result.text}`);
++  assert.notEqual(fxt.state(f).planApproved, true, label);
++  for (const path of f.outputPaths) assert(!existsSync(join(f.dir, path)), `${label}: ${path} must not be published`);
++};
++test("B29 trust boundary: a corrupted proof, a drifted PRD and a drifted manifest each refuse the approval before any ADR is published", () => {
++  const corrupted = fxt.makeAggregateFixture({ stage: "presented" });
++  const proofFile = join(corrupted.dir, corrupted.requestPath.replace("request-", "proof-")), proof = JSON.parse(readFileSync(proofFile));
++  writeFileSync(proofFile, JSON.stringify({ ...proof, signatureBase64: Buffer.alloc(64, 7).toString("base64") }));
++  assertRefusedWithoutOutputs(corrupted, "corrupted proof");
++  const prd = fxt.makeAggregateFixture({ stage: "presented" });
++  writeFileSync(join(prd.dir, fxt.PLAN), `${fxt.bytes(prd, fxt.PLAN)}\nDrift.\n`);
++  assertRefusedWithoutOutputs(prd, "drifted PRD");
++  const manifest = fxt.makeAggregateFixture({ stage: "presented" });
++  writeFileSync(join(manifest.dir, "specs/e2e/prospective-architecture.json"), `${fxt.bytes(manifest, "specs/e2e/prospective-architecture.json")}\n`);
++  assertRefusedWithoutOutputs(manifest, "drifted manifest");
++});
+diff --git a/plugins/pipeline-core/lib/po-gate-authority-read.mjs b/plugins/pipeline-core/lib/po-gate-authority-read.mjs
+index cd8654729..3a1d41a68 100644
+--- a/plugins/pipeline-core/lib/po-gate-authority-read.mjs
++++ b/plugins/pipeline-core/lib/po-gate-authority-read.mjs
+@@ -590,9 +590,12 @@ function prdAuthority(repoRoot, active, expectedLanguage, requireAcknowledgement
+   }
+   const markers = [...text.matchAll(PRD_LANGUAGE_MARKER)].map((match) => match[1]);
+   if (markers.length !== 1 || markers[0] !== expectedLanguage) {
++    // C72 C48: name the expected and the found language with where each comes from, so the repair is one edit.
++    const expectedFrom = active.documentLanguage != null ? "the feature's documentLanguage (continuity.runtime.documentLanguage)" : "language.human_facing of the PO profile (pipeline.user.yaml)";
++    const found = markers.length === 0 ? "no po-language marker" : `${markers.map((marker) => `"${marker}"`).join(", ")} (${markers.length === 1 ? "the one marker" : `${markers.length} markers`} in ${boundPlanPath})`;
+     return fail(
+       "PO-GATE-PRD-LANGUAGE-MISMATCH",
+-      "The active PRD must declare the repository-scoped PO language exactly once.",
++      `The active PRD must declare the repository-scoped PO language exactly once: expected "${expectedLanguage}" from ${expectedFrom}; found ${found}.`,
+       LANGUAGE_REPAIR(expectedLanguage, active.documentLanguage != null),
+     );
+   }
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
+index efe5f2ca8..6c601cee5 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
+@@ -873,7 +873,7 @@ export function proposeBoundaryPolicy(result, { lineBound = DEFAULT_LINE_BOUND,
+       path: violation.file,
+       ...(violation.rule === "forbidden-dependency" ? { target: violation.target } : {}),
+       ...(violation.rule === "over-line-bound" ? { maxLines: violation.lines } : {}),
+-      reason: why,
++      reason: violation.rule === "forbidden-dependency" ? `${why}; a dependency the design intends is declared in the signed design's allowedDependencies, a later unplanned one needs the signed override (ADR-0096)` : why, // C72 B7
+     })),
+   };
+ }
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+index dfe5dfff9..309b7015e 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+@@ -19,6 +19,7 @@ import {
+   measureArchitecture,
+   owningModules,
+   previewArchitectureBoundaries,
++  proposeBoundaryPolicy,
+ } from "./architecture-boundary-check.mjs";
+ import { extractJsImports } from "./architecture-fitness.mjs";
+ import { loadMapBundle } from "./module-inventory.mjs";
+@@ -63,6 +64,14 @@ test("T2-01 the live tree has no forbidden-dependency finding: the declared laye
+   assert.deepEqual(forbidden, [], `upward or undeclared import(s); move the shared code down into the plugin library instead of declaring a dependency: ${forbidden.join(", ")}`);
+ });
+ 
++test("C72-B7 --write-policy names the design route and the signed override on a forbidden-dependency exception, and leaves every other reason as it was", () => {
++  const proposed = proposeBoundaryPolicy({ _observed: [{ rule: "forbidden-dependency", file: "pwa/a.js", target: "core/b.js" }, { rule: "unowned-path", file: "c.js" }] });
++  const [dependency, unowned] = proposed.exceptions;
++  assert.match(dependency.reason, /declared in the signed design's allowedDependencies/u);
++  assert.match(dependency.reason, /signed override \(ADR-0096\)/u);
++  assert.equal(unowned.reason, "accepted when the boundary check was adopted; fix it and remove this entry");
++});
++
+ test("ABC01 a project without an architecture map is not-applicable, never failed", () => {
+   const result = checkArchitectureBoundaries({ rootDir: fixture({ map: false, files: { "src/x.mjs": "export {};\n" } }) });
+   assert.equal(result.status, "not-applicable");
+diff --git a/plugins/pipeline-core/scripts/design-review-receipt.mjs b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+index b68698bb9..49d922061 100644
+--- a/plugins/pipeline-core/scripts/design-review-receipt.mjs
++++ b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+@@ -402,6 +402,10 @@ export function createReceiptFromDisk(input, deps = {}) {
+     if (created.code === "DRR-SOURCES") {
+       const why = describeDesignReviewSourcesRefusal({ prdPath: request.prdPath, specPath: request.specPath, companionPaths });
+       if (why !== null) return refuse(created.code, `design review receipt refused: DRR-SOURCES: ${why}`);
++      // C72 C48: no rule of the list named the fault, so name every source and the ones that are not files in the repository.
++      const sourcesNamed = [["PRD", request.prdPath], ["Spec", request.specPath], ...companionPaths.map((path) => ["companion", path])];
++      const absent = sourcesNamed.filter(([, path]) => { try { return !statSync(join(repoReal, path)).isFile(); } catch { return true; } }).map(([role, path]) => `${role} ${path}`);
++      return refuse(created.code, `design review receipt refused: DRR-SOURCES: the review sources must be distinct files (PRD ${request.prdPath}, Spec ${request.specPath}, ${companionPaths.length} companion(s)${companionPaths.length ? `: ${companionPaths.join(", ")}` : ""})${absent.length ? `; not a file in the repository: ${absent.join("; ")}` : ""}.`);
+     }
+     // C30-6: one full round and two delta rounds. A fourth is never created; the open findings of round 3 go to the PO, who signs them knowingly.
+     if (created.code === "DRR-ROUND-CAP") {
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs
+index 7a710d92e..f64f1f5ba 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs
+@@ -1,11 +1,14 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // Guard module "pipeline-state-c34-14" (layer 13), split out of pipeline-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
+-import { readFileSync } from "node:fs";
++import { createHash } from "node:crypto";
++import { existsSync, lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
++import { spawnSync } from "node:child_process";
+ import { createAcceptedDeliveryContractEnvelope, prepareAcceptedContractCapture } from "../lib/critic-accepted-contract.mjs";
+ import { runbookLine } from "../lib/runbook-link.mjs";
+-import { posix as posixPath } from "node:path";
+-import { inspectApprovedDesignDecisionBindings, readApprovedDesignDecisionBindingsHandle, retainApprovedDesignModelPolicyReference } from "../lib/design-decision-bindings.mjs";
++import { dirname, join, posix as posixPath } from "node:path";
++import { TECHNICAL_SPEC_MARKER } from "../lib/po-gate-authority-read-support.mjs";
++import { inspectApprovedDesignDecisionBindings, inspectDesignDecisionBindingsDraft, readApprovedDesignDecisionBindingsHandle, retainApprovedDesignModelPolicyReference } from "../lib/design-decision-bindings.mjs";
+ import { entryGateRepair } from "../lib/implementation-entry-gate.mjs";
+ import { pushThreatModelRefusalText, pushThreatModelVerdict } from "../lib/push-threat-model-gate.mjs";
+ import { fileURLToPath } from "node:url";
+@@ -16,7 +19,7 @@ import { checkSealPlanForApply, sealPlanNotPresentedRefusal, sealedAuthorityFrom
+ import { inspectArchitectureEntryReadiness } from "../lib/architecture-entry-readiness.mjs";
+ import { adrDraftHintText, inspectAdrDraftBindings, inspectArchitectureDecisionAuthoringSources } from "../lib/architecture-effective-decisions.mjs";
+ import { adrDraftReferenceSlug } from "./module-inventory.mjs";
+-import { inspectArchitectureDesign, inspectArchitectureDesignDraft } from "../lib/architecture-design.mjs";
++import { inspectArchitectureDesign, inspectArchitectureDesignDraft, publishArchitectureDesignTargets } from "../lib/architecture-design.mjs";
+ import { derivePlanLifecycle, reopenPlanDesign, sealCurrentPlanApproval, sha256CanonicalJson, submitPlan } from "../lib/plan-spec-state-v2.mjs";
+ import { prepareGateEstimateMutation } from "../lib/gate-estimate.mjs";
+ import { collectRigorJournalEntry } from "../lib/rigor-lifecycle.mjs";
+@@ -24,7 +27,7 @@ import { readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
+ import { chatAttributionRecord } from "../lib/chat-gate-ceremony.mjs";
+ import { observeOnboardingBootstrapPlanApproval } from "../lib/onboarding-continuity.mjs";
+ import { refusePlanAuthorityStagingPath } from "../lib/plan-authority-staging-guard.mjs";
+-import { isBlank, parseExactFlags, readState } from "../lib/pipeline-state-core.mjs";
++import { isBlank, parseExactFlags, readState, statePath } from "../lib/pipeline-state-core.mjs";
+ import { physicalRebindFile } from "../lib/pipeline-state-accepted-contract-core.mjs";
+ import { PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, observeDesignApprovalRequest, observeMiniPlanApproval, readPhysicalScratchJson, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
+ import { SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES, psFacadeOps } from "./pipeline-state-c34-1.mjs";
+@@ -35,6 +38,70 @@ import { isDraftAuthority } from "./pipeline-state-c34-6.mjs";
+ import { checkPreparedSealPlan, currentSealDocuments, printSealRefusal, removeSealPlanFile } from "./pipeline-state-c34-9.mjs";
+ import { acceptedContractPolicyBinding, approveDesignSubmittedPlan, checkPrdFramingPrecondition, derivePlanApprovalBriefing, inspectSubmissionSources, runApproveCriticAcknowledgement, runApproveSpecAddendum, summarizePlanApprovalBriefing, uncommittedSubmissionSources, validPlanApprovalBriefing } from "./pipeline-state-c34-12.mjs";
+ 
++// C72 W2-P B11: a plain word stays as it is; anything else is quoted for the runner's shell (PowerShell doubles an inner quote, a POSIX shell closes and reopens it).
++const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./<>-]+$/u;
++const shellWord = (value, platform = process.platform) => PLAIN_WORD.test(value) ? value : platform === "win32" ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\\''")}'`;
++function readRepairInspect(dir, script) {
++  const ran = spawnSync(process.execPath, [script, "inspect", "--root", dir], { encoding: "utf8", shell: false, timeout: 15000, maxBuffer: 4 * 1024 * 1024 });
++  try { return JSON.parse(String(ran.stdout ?? "").trim().split("\n").pop()); } catch { return null; }
++}
++/** The repair commands of a State authority refusal, quoted; `nothingFound` is true only when `inspect` was read and its `next` list is empty (then no heal hint is printed). */
++export function authorityRepairCommands(dir, { inspect = readRepairInspect } = {}) {
++  const script = fileURLToPath(new URL("./session-authority-repair.mjs", import.meta.url));
++  const routine = fileURLToPath(new URL("./routine-repair.mjs", import.meta.url));
++  let nothingFound = null; // read lazily and once: only the branch that would print the heal hint pays for the child process
++  return { inspect: `node ${shellWord(script)} inspect --root ${shellWord(dir)}`,
++    heal: `node ${shellWord(routine)} run heal --no-goldfish-running --root ${shellWord(dir)} --reason "<why>"`,
++    get nothingFound() {
++      if (nothingFound === null) { let read = null; try { read = inspect(dir, script); } catch { read = null; } nothingFound = Array.isArray(read?.next) && read.next.length === 0; }
++      return nothingFound;
++    } };
++}
++
++/** C72 W2-P B29: the chosen ADR drafts a signed design binds, as the exact create targets (bytes included) of the approval transaction; `sources` is the signed SourceSet. */
++export function chosenAdrTargets(dir, sources) {
++  const draft = inspectDesignDecisionBindingsDraft({ rootDir: dir, sources });
++  if (!draft.ok) return { ok: false, code: draft.code ?? "DDB-SOURCE-UNAVAILABLE" };
++  const targets = (draft.prospective?.targets ?? []).filter((target) => !target.present)
++    .map(({ path, bytes, preimageSha256 }) => ({ path, bytes, ...(preimageSha256 ? { preimageSha256 } : {}) }));
++  return { ok: true, targets };
++}
++/** Publishes the targets under the State lock the writer holds, seals each one as an effect of the companion write, and answers a rollback for a later failure of the same transaction. */
++function publishChosenAdrs({ dir, lock, targets, seal }) {
++  const stateBefore = readFileSync(statePath(dir));
++  const before = targets.map(({ path }) => ({ path, bytes: existsSync(join(dir, path)) ? readFileSync(join(dir, path)) : null }));
++  const published = publishArchitectureDesignTargets({ rootDir: dir, lock, targets, validateAuthority: () => readFileSync(statePath(dir)).equals(stateBefore) });
++  if (!published.ok) return { ok: false, code: published.code ?? "ARCHITECTURE-DESIGN-ADR-PUBLISH" };
++  const rollback = () => { for (const { path, bytes } of before) { try { if (bytes === null) unlinkSync(join(dir, path)); else writeFileSync(join(dir, path), bytes); } catch { /* an absent file is already restored */ } } };
++  try { for (const target of targets) seal(target.path, Buffer.from(target.bytes)); } catch (error) { rollback(); throw error; }
++  return { ok: true, rollback };
++}
++/** The close-side predicate (follow-up for finish-feature.mjs): the chosen ADR drafts of the approved design that are still drafts, with the command that publishes them. */
++export function pendingChosenAdrMaterialization(dir) {
++  const aggregate = inspectApprovedDesignDecisionBindings({ rootDir: dir, area: "architecture" });
++  if (!aggregate.ok) return { ok: false, code: aggregate.code, pending: [] };
++  if (!aggregate.required) return { ok: true, pending: [] };
++  const current = readApprovedDesignDecisionBindingsHandle(aggregate.handle);
++  if (!current.ok) return { ok: false, code: current.code, pending: [] };
++  const pending = (current.prospective?.targets ?? []).filter((target) => !target.present).map((target) => target.path);
++  return { ok: true, pending, command: pending.length === 0 ? null : `node ${shellWord(fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)))} materialize-architecture` };
++}
++
++/** C72 W2-P C5: rewrites the one technical-spec-sha256 marker of the PRD to the digest of the neighbouring spec.md; no other byte changes. */
++export function sealSpecDigestIntoPrd(dir, planPath) {
++  try {
++    const root = realpathSync(dir), prdFile = join(root, planPath), specFile = join(dirname(prdFile), "spec.md");
++    for (const file of [prdFile, specFile]) if (!lstatSync(file).isFile() || realpathSync(file) !== file) return { ok: false };
++    const text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(prdFile));
++    const markers = [...text.matchAll(TECHNICAL_SPEC_MARKER)];
++    const specSha256 = createHash("sha256").update(readFileSync(specFile)).digest("hex");
++    if (markers.length !== 1 || markers[0][1] === specSha256) return { ok: false };
++    const [marker] = markers;
++    writeFileSync(prdFile, `${text.slice(0, marker.index)}<!-- technical-spec-sha256: ${specSha256} -->${text.slice(marker.index + marker[0].length)}`);
++    return { ok: true, path: planPath, specSha256 };
++  } catch { return { ok: false }; }
++}
++
+ export function handleStateVerb_5(sCtx) {
+   const { argv, deps, dir, now, gitHead, gitCandidate, poGateAuthority, sub, rest, flags, existing, base } = sCtx;
+   {
+@@ -55,7 +122,16 @@ export function handleStateVerb_5(sCtx) {
+         console.error(`Error: submit-plan refused (PROFILE-CHANGE-REQUIRES-PO); the selected profile is ${selection.profile}, requested ${profileName}. Use the existing po-authority-acknowledge-plan/apply with --profile and --reason, and confirm its apply in the PO's external attended terminal. A plan approval/signature or --by label does not establish that change.`);
+         return 2;
+       }
+-      const authority = poGateAuthority({ repoRoot: dir });
++      let authority = poGateAuthority({ repoRoot: dir });
++      // C72 W2-P C5: a stale Spec digest marker of a DRAFT package (the one state whose documented repair is a hand edit of that marker) is sealed into the PRD here, once; the PRD is then
++      // an uncommitted change that the commit step below names. A bound PRD (kickoff promotion, approved plan) is never rewritten: its repair is reopen-design or the sanctioned rebind (SPEC_REPAIR).
++      if (authority?.ok === false && authority.code === "PO-GATE-PRD-SPEC-MISMATCH" && base.planApproved !== true && isDraftAuthority(base.continuity) && typeof base.activeFeature?.planPath === "string") {
++        const sealed = sealSpecDigestIntoPrd(dir, base.activeFeature.planPath);
++        if (sealed.ok) {
++          console.error(`Notice: submit-plan sealed the Spec digest ${sealed.specSha256.slice(0, 12)}... into ${sealed.path} (the technical-spec-sha256 line); commit the PRD, then run submit-plan again.`);
++          authority = poGateAuthority({ repoRoot: dir });
++        }
++      }
+       const profile = (deps.poGateProfile ?? ((request) => validatePoGateProfileForRepository(request)))({ repoRoot: dir });
+       if (!authority?.ok || authority.value?.planPath !== base.activeFeature?.planPath || !profile?.ok) {
+         // A code alone cost a Codex run about 30 source reads: the reader already states the fault and its one repair.
+@@ -707,9 +783,14 @@ export function handleStateVerb_12(sCtx) {
+       const globalChat = committedGlobalChatHumanApproval(dir, deps);
+       let approvedAt;
+       let acceptedCapture = null;
++      let adrPlan = null, adrPublished = null; // C72 W2-P B29: the chosen ADR drafts the signed design binds are published inside this one transaction
+       const written = psFacadeOps.writeState(dir, undefined, base, {
+         transition: (observed) => {
+           approvedAt = now();
++          if (advisorRequired) {
++            adrPlan = chosenAdrTargets(dir, designRead.request.binding.sources);
++            if (!adrPlan.ok) return { ok: false, code: adrPlan.code };
++          }
+           // The apply step: under the State writer lock, re-read the PRD, Spec and design input and refuse on any byte that differs from the plan.
+           let sealedContinuity = null;
+           if (sealGate.draft) {
+@@ -777,12 +858,19 @@ export function handleStateVerb_12(sCtx) {
+         // The seal moves `continuity.authority` from the draft to the bound shape in this one transaction (revision + 1).
+         ...(sealGate.draft ? { allowContinuityAdvance: true } : {}),
+         sourceCompanionCapture: () => acceptedCapture,
+-        afterValidation: () => {
+-          if (!acceptedCapture) return {ok:true};
++        sourceCompanionMaterialization: () => adrPlan,
++        afterValidation: ({ lock } = {}) => {
++          if (adrPlan?.targets?.length) {
++            const out = publishChosenAdrs({ dir, lock, targets: adrPlan.targets, seal: sCtx.sealRetainedCompanion });
++            if (!out.ok) return { ok: false, code: out.code };
++            adrPublished = out;
++          }
++          // `rollback` is run by the State writer itself when its own write is refused before commit, inside the companion write (a catalogue reads the effects back before this call returns).
++          if (!acceptedCapture) return {ok:true,rollback:adrPublished?.rollback};
+           const stored = (deps.persistAcceptedContractEnvelope ?? psFacadeOps.persistAcceptedContractEnvelope)({dir,path:acceptedCapture.path,sha256:acceptedCapture.sha256,envelope:acceptedCapture.envelope});
+-          return stored?.ok && stored.path === acceptedCapture.path && stored.sha256 === acceptedCapture.sha256
+-            ? {ok:true,externalMutation:stored.externalMutation === true}
+-            : {ok:false,code:stored?.code ?? "CAC-CAPTURE-READBACK",externalMutation:stored?.externalMutation === true};
++          if (stored?.ok && stored.path === acceptedCapture.path && stored.sha256 === acceptedCapture.sha256) return {ok:true,externalMutation:stored.externalMutation === true,rollback:adrPublished?.rollback};
++          adrPublished?.rollback(); adrPublished = null;
++          return {ok:false,code:stored?.code ?? "CAC-CAPTURE-READBACK",externalMutation:stored?.externalMutation === true};
+         },
+         requirePhysicalReadback: true,
+       });
+diff --git a/plugins/pipeline-core/scripts/pipeline-state.mjs b/plugins/pipeline-core/scripts/pipeline-state.mjs
+index d5fa549ea..2821d2bd3 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state.mjs
+@@ -42,7 +42,7 @@ import { FEATURE_PACKAGE_REBIND_MUTABLE_SUBCOMMAND, runFeaturePackageRebindMutab
+ import { FEATURE_PACKAGE_WRITE_SUBCOMMANDS, runFeaturePackageReadCommand, runFeaturePackageWriteCommand } from "./pipeline-state-c34-11.mjs";
+ import { designApprovalRequestIsSuperseded, enrollmentJournal, runClosedEvidenceRepinCommand, runClosedEvidenceRestoreCommand } from "./pipeline-state-c34-12.mjs";
+ import { STATE_AUTHORITY_OWNER_CLAIM_WHY, WRITER_COMMIT_COMMANDS, authorityRefusalFrames, criticFallbackAckForPresentation, handleStateVerb_0, handleStateVerb_2, handleStateVerb_24, handleStateVerb_3, handleStateVerb_4, handleStateVerb_6, handleStateVerb_7, handleStateVerb_8, runEnrollmentRetirement, writeAuthorityTrace } from "./pipeline-state-c34-13.mjs";
+-import { handleStateVerb_10, handleStateVerb_11, handleStateVerb_12, handleStateVerb_25, handleStateVerb_26, handleStateVerb_5, handleStateVerb_9 } from "./pipeline-state-c34-14.mjs";
++import { authorityRepairCommands, handleStateVerb_10, handleStateVerb_11, handleStateVerb_12, handleStateVerb_25, handleStateVerb_26, handleStateVerb_5, handleStateVerb_9 } from "./pipeline-state-c34-14.mjs";
+ import { handleStateVerb_13, handleStateVerb_14, handleStateVerb_15, handleStateVerb_16, handleStateVerb_17, handleStateVerb_18, handleStateVerb_19, handleStateVerb_20, handleStateVerb_21, handleStateVerb_27, handleStateVerb_28, handleStateVerb_30, handleStateVerb_32 } from "./pipeline-state-c34-15.mjs";
+ import { handleStateVerb_22, handleStateVerb_23, handleStateVerb_29, handleStateVerb_31, handleStateVerb_33, handleStateVerb_34, handleStateVerb_37, handleStateVerb_38 } from "./pipeline-state-c34-16.mjs";
+ export { ARCHITECTURE_IMPACT_VALUES, RECOVERY_BRIDGE_DECISION_SCHEMA, RECOVERY_BRIDGE_ISSUANCE_CUTOFF, recoveryBridgeDecisionDigest, validateRecoveryBridgeDecision } from "./pipeline-state-c34-1.mjs";
+@@ -165,6 +165,7 @@ function writeState(dir, state, expectedState, options = {}) {
+         return { ok: false, committed: false, code: "PS-STATE-CONTINUITY" };
+       }
+     }
++    let afterValidationRollback = null;
+     const publishValidated = () => {
+       if (options.afterValidation) {
+         const sourceWitness = Object.freeze({});
+@@ -178,7 +179,7 @@ function writeState(dir, state, expectedState, options = {}) {
+         }
+         let gate;
+         try {
+-          gate = options.afterValidation({ state: clearGateEstimateForMutation(nextState), sourceWitness });
++          gate = options.afterValidation({ state: clearGateEstimateForMutation(nextState), sourceWitness, lock });
+         } catch {
+           return { ok: false, committed: false, code: "PS-AFTER-VALIDATION" };
+         } finally { stateAuthorityPort().dropCalibrationWitness(sourceWitness); }
+@@ -189,6 +190,7 @@ function writeState(dir, state, expectedState, options = {}) {
+           externalMutation: gate?.externalMutation === true,
+         };
+         externalMutation = gate.externalMutation === true;
++        afterValidationRollback = typeof gate.rollback === "function" ? gate.rollback : null;
+       }
+       if (transition?.replay) {
+         const replayed = stateAuthorityPort().current()?.executingWrite;
+@@ -203,6 +205,7 @@ function writeState(dir, state, expectedState, options = {}) {
+       const written = atomicWriteContinuityState(dir, nextState, lock, {
+         preserveGateEstimate: options.preserveGateEstimate === true,
+       });
++      if (!written.ok && written.committed !== true) afterValidationRollback?.(); // all or nothing: what afterValidation published goes when the State write is refused before commit
+       if (written.ok && options.requirePhysicalReadback === true) {
+         const expectedPostimage = options.preserveGateEstimate === true
+           ? nextState
+@@ -624,8 +627,9 @@ const isDirectRun = (() => {
+   }
+ })();
+ const stateOwnedCompanionFailureFrames = new WeakSet();
+-export function describeStateAuthorityRefusal(error, { elapsedMs = 0, dir = ".", sub } = {}) {
+-  const repairInspect = `node ${fileURLToPath(new URL("./session-authority-repair.mjs", import.meta.url))} inspect --root ${dir}`;
++export function describeStateAuthorityRefusal(error, { elapsedMs = 0, dir = ".", sub, inspect } = {}) {
++  const repairCommands = authorityRepairCommands(dir, { inspect }); // C72 B11: quoted for the runner's shell, heal hint only when inspect names something
++  const repairInspect = repairCommands.inspect;
+   const code = typeof error?.code === "string" ? error.code : "SDC-AUTHORITY-UNAVAILABLE";
+   const elapsedText = ` Elapsed: ${Math.max(0, Math.trunc(Number(elapsedMs) || 0))} ms.`;
+   let reasonText = "";
+@@ -656,7 +660,8 @@ export function describeStateAuthorityRefusal(error, { elapsedMs = 0, dir = ".",
+     return `Error: State authority route unavailable (${code}${reasonText}); no success is reported, nothing was written. ${stateAuthorityOwnerRefusalCauseAndRepair(error)}${elapsedText}`;
+   }
+   // C66 T24a: a member left armed by a cut-off dispatch holds the route for ever; the routine heal clears it and is an agent step once no Goldfish runs.
+-  const healNoGoldfish = `node ${fileURLToPath(new URL("./routine-repair.mjs", import.meta.url))} run heal --no-goldfish-running --root ${dir} --reason "<why>"`;
++  const healNoGoldfish = repairCommands.heal;
++  if (repairCommands.nothingFound) return `Error: State authority route unavailable (${code}${reasonText})${causeText}; no success is reported. Repair: ${repairInspect} finds nothing that blocks this route, so it was a short file-access conflict: repeat the same command once. If it is refused again, run that inspect again and report its output.${elapsedText}`;
+   return `Error: State authority route unavailable (${code}${reasonText})${causeText}; no success is reported. Repair: ${repairInspect} names the cause and the command that clears it. When no Goldfish runs (an agent step, no human needed): ${healNoGoldfish} (only when no Goldfish runs; the registry is retained aside, nothing is deleted).${elapsedText}`;
+ }
+ function stateAuthorityOwnerRefusalCauseAndRepair(error) {
+@@ -901,6 +906,8 @@ function planValidatedStateCompanionEffects(frame,dir,nextState,options) {
+       || sha256Bytes(bytes)!==capture.sha256) stateAuthorityFailure("SDC-AUTHORITY-CAS","companion-original-capture-binding");
+     paths.push({scope:"repository",path:capture.path});
+   }
++  // C72 W2-P B29: the chosen ADR drafts the signed design binds are effects of this one approval, declared here and sealed where they are published.
++  for(const target of options.sourceCompanionMaterialization?.()?.targets ?? []) paths.push({scope:"repository",path:target.path});
+   if(frame.sub === "approve-plan" && nextState.planApproval?.designApprovalBinding) {
+     const designBinding=nextState.planApproval.designApprovalBinding;
+     const decisionDraft=inspectDesignDecisionBindingsDraft({rootDir:frame.repository.primaryRoot,sources:designBinding.sources});
