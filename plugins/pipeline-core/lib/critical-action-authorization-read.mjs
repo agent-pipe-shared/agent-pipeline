@@ -113,18 +113,19 @@ const NO_AUTHORITY = Object.freeze({ source: "none", featureId: undefined, planS
  * work). Anything missing, ambiguous, unsafe or not an ancestor yields no authority and the caller refuses exactly as before.
  */
 export function criticalActionAuthority({ state, kind, candidate, projectDir, gitFn = spawnSync }) {
-  if (object(state?.activeFeature)) {
-    const gate = state?.planApproval?.poGateAuthority;
-    return { source: "active", featureId: state.activeFeature.id, planSha256: gate?.planSha256, specSha256: gate?.specSha256 };
-  }
-  if ((kind !== "push" && kind !== RESIDUAL_KIND) || typeof projectDir !== "string" || !validCandidate(candidate) || !Array.isArray(state?.closedFeatures)) return NO_AUTHORITY;
+  const hasActive = object(state?.activeFeature);
+  const gate = state?.planApproval?.poGateAuthority;
+  const active = hasActive ? { source: "active", featureId: state.activeFeature.id, planSha256: gate?.planSha256, specSha256: gate?.specSha256 } : NO_AUTHORITY;
+  // C72B-X2: only a residual acceptance consults the closed features while a feature is active (the fallback is the active feature, as before).
+  if (hasActive && kind !== RESIDUAL_KIND) return active;
+  if ((kind !== "push" && kind !== RESIDUAL_KIND) || typeof projectDir !== "string" || !validCandidate(candidate) || !Array.isArray(state?.closedFeatures)) return active;
   try {
     const rows = state.closedFeatures
       .filter((entry) => object(entry) && CLOSED_FEATURE_ID.test(entry.id ?? "") && CLOSED_PLAN_PATH.test(entry.planPath ?? "")
         && !entry.planPath.split("/").some((part) => part === "." || part === "..") && COMMIT_OID.test(entry.forCommit ?? "")
         && Number.isFinite(Date.parse(entry.closedAt)))
       .map((entry) => ({ entry, at: Date.parse(entry.closedAt) }));
-    if (rows.length === 0) return NO_AUTHORITY;
+    if (rows.length === 0) return active;
     const git = (args) => gitFn("git", ["-C", projectDir, ...args], { encoding: "buffer", maxBuffer: 64 * 1024 * 1024, shell: false });
     const sha = (path) => {
       const shown = git(["show", `${candidate.commit}:${path}`]);
@@ -134,19 +135,22 @@ export function criticalActionAuthority({ state, kind, candidate, projectDir, gi
     if (kind === RESIDUAL_KIND) {
       // C34-RES: re-verifying a recorded residual acceptance after close-feature cleared activeFeature. `candidate` is the reviewed commit (before or at close),
       // so it must be an ancestor of `forCommit` and carry that feature's PRD + sibling spec.md; among qualifying closed features the earliest close is the feature that owned it.
+      // C72B-X2: this holds EVEN WHILE a follow-up feature is active (its closed feature's acceptance is re-verified against that feature). A candidate equal to
+      // `forCommit` with a feature active is also that feature's own review candidate (no commit since the close): the active feature wins there, as before.
       const qualifying = [];
       for (const row of rows) {
         const { id, planPath, forCommit } = row.entry;
+        if (hasActive && forCommit === candidate.commit) continue;
         if (git(["merge-base", "--is-ancestor", candidate.commit, forCommit]).status !== 0) continue;
         const specPath = specPathOf(planPath);
         const planSha256 = sha(planPath);
         const specSha256 = planSha256 ? sha(specPath) : undefined;
         if (planSha256 && specSha256) qualifying.push({ at: row.at, value: { source: "closed", featureId: id, planPath, specPath, planSha256, specSha256 } });
       }
-      if (qualifying.length === 0) return NO_AUTHORITY;
+      if (qualifying.length === 0) return active;
       const earliest = Math.min(...qualifying.map((row) => row.at));
       const chosen = qualifying.filter((row) => row.at === earliest);
-      return chosen.length === 1 ? chosen[0].value : NO_AUTHORITY;
+      return chosen.length === 1 ? chosen[0].value : active;
     }
     const latest = Math.max(...rows.map((row) => row.at));
     const chosen = rows.filter((row) => row.at === latest);
@@ -157,7 +161,15 @@ export function criticalActionAuthority({ state, kind, candidate, projectDir, gi
     const planSha256 = sha(planPath);
     const specSha256 = sha(specPath);
     return planSha256 && specSha256 ? { source: "closed", featureId: id, planPath, specPath, planSha256, specSha256 } : NO_AUTHORITY;
-  } catch { return NO_AUTHORITY; }
+  } catch { return active; }
+}
+
+// The earliest parsable `consumedAt` (ms) the consumption ledger holds for exactly this proof and kind, or undefined.
+function consumedAtMs(state, kind, recorded) {
+  const ledger = Array.isArray(state?.criticalProofConsumption) ? state.criticalProofConsumption : [];
+  const times = ledger.filter((entry) => object(entry) && entry.proofSha256 === recorded.proofSha256 && entry.kind === kind
+    && typeof entry.consumedAt === "string" && Number.isFinite(Date.parse(entry.consumedAt))).map((entry) => Date.parse(entry.consumedAt));
+  return times.length === 0 ? undefined : Math.min(...times);
 }
 
 /**
@@ -185,7 +197,17 @@ export function verifySignedAction({ state, kind, prefix, candidate, subject, re
   if (typeof expiresAt !== "string" || !Number.isFinite(Date.parse(expiresAt))) {
     return { ok: false, code: `${prefix}-RECORD-INCOMPLETE` };
   }
-  if (Date.parse(expiresAt) < Date.parse(now)) return { ok: false, code: `${prefix}-EXPIRED` };
+  // The authority is resolved at most once per call (it costs git work), and the expiry needs it only for a residual acceptance.
+  let resolved;
+  const authorityOf = () => resolved ??= criticalActionAuthority({ state, kind, candidate, projectDir });
+  let expired = Date.parse(expiresAt) < Date.parse(now);
+  if (kind === RESIDUAL_KIND) {
+    // C72B-X2: a residual acceptance of a CLOSED feature is judged at its consumption (consumedAt <= expiresAt), not at now, so a correct historical
+    // record does not expire later. An active or carried acceptance, and one with no usable consumedAt, keeps the now-based check above.
+    const consumedMs = consumedAtMs(state, kind, recorded);
+    if (consumedMs !== undefined && authorityOf().source === "closed") expired = consumedMs > Date.parse(expiresAt);
+  }
+  if (expired) return { ok: false, code: `${prefix}-EXPIRED` };
 
   // The subject, rebuilt from what is observably happening. Everything the guard can see
   // about this action has to reproduce the digest inside the signed action.
@@ -204,7 +226,7 @@ export function verifySignedAction({ state, kind, prefix, candidate, subject, re
   // The intent, rebuilt around that action. This is where the plan/spec authority and the
   // candidate tree enter: an approval signed under a different plan, or for a different
   // tree at the same commit, cannot be replayed here.
-  const authority = criticalActionAuthority({ state, kind, candidate, projectDir });
+  const authority = authorityOf();
   let intent;
   try {
     intent = createPoApprovalIntent({
