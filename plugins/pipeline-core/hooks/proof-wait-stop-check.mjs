@@ -16,7 +16,7 @@
  * and its `function_call_output`), registered on the Stop event in hooks/codex-hooks.json; `--runner antigravity` reads the brain transcript (`PLANNER_RESPONSE` text, `GENERIC` results, and any other step through the
  * strings it carries), called by hooks/antigravity-stop-hook.mjs, whose Stop event is not established to hold a turn: it relays the reason to stderr and keeps stdout `{}`. The non-Claude records are translated into the
  * Claude record shape in memory (a private temporary file for the one shared reader, removed at once), so "shown to the PO" and "a wait started" mean exactly what they mean for Claude. The Codex and Antigravity shapes are read
- * from the runners' documented record types and are not measured on a live ceremony here. Their once-per-proof marker lives in `.agent-pipeline/` (the Claude one stays in `.claude/`).
+ * from the runners' documented record types and are not measured on a live ceremony here. Their once-per-proof marker lives in `scratch/` (C73 R2: the onboarding seed ignores it; `.agent-pipeline/` was not ignored and the marker dirtied the tree); the Claude one stays in `.claude/`. Both are removed once no proof is pending.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,7 +35,7 @@ const RUNNERS = new Set(["claude", "codex", "antigravity"]);
 
 export const markerPath = (root, sessionId, runner = "claude") => (runner === "claude"
   ? join(root, ".claude", `.proof-wait-stop-${sessionId}.json`)
-  : join(root, ".agent-pipeline", `.proof-wait-stop-${runner}-${sessionId}.json`));
+  : join(root, "scratch", `.proof-wait-stop-${runner}-${sessionId}.json`));
 
 const assistantRecord = (blocks) => ({ type: "assistant", message: { role: "assistant", content: blocks } });
 const toolResultRecord = (id, content) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: typeof content === "string" ? content : JSON.stringify(content ?? "") }] } });
@@ -118,11 +118,16 @@ export function blockReason(entry, root) {
   return `Pipeline: you showed the PO the signing command for ${entry.proofName} but started no wait for it after that, so the PO would have to come back and say "done" before anything continues. Ending the turn now is wrong: start the wait now, in this same turn, as a background shell call (run_in_background): ${wait}. Then end the turn. This is said once for this proof.`;
 }
 
+/** The proofs whose signing command was shown and for which no wait was started after it. */
+function pendingProofs({ input, root, runner }) {
+  const transcriptPath = input?.transcript_path ?? (typeof input?.artifactDirectoryPath === "string" ? join(input.artifactDirectoryPath, ".system_generated", "logs", "transcript.jsonl") : undefined);
+  return runner === "claude" ? pendingSigningWithoutWait(transcriptPath, root) : pendingForRunner(runner, transcriptPath, root);
+}
+
 /** Pure decision: the block output for the first pending proof not yet blocked, or null. */
 export function decideStop({ input, root, blocked = [], runner = "claude" }) {
   if (input?.stop_hook_active === true) return null;
-  const transcriptPath = input?.transcript_path ?? (typeof input?.artifactDirectoryPath === "string" ? join(input.artifactDirectoryPath, ".system_generated", "logs", "transcript.jsonl") : undefined);
-  const pending = runner === "claude" ? pendingSigningWithoutWait(transcriptPath, root) : pendingForRunner(runner, transcriptPath, root);
+  const pending = pendingProofs({ input, root, runner });
   const entry = pending.find((candidate) => !blocked.includes(candidate.proofName));
   return entry === undefined ? null : { entry, reason: blockReason(entry, root) };
 }
@@ -155,6 +160,9 @@ if (isDirectInvocation(import.meta.url)) {
         process.stdout.write(`${JSON.stringify({ decision: "block", reason: decided.reason })}\n`);
         process.exit(0);
       }
+      // C73 R2: the marker only serves a proof that is still pending. Once nothing is pending (the wait started or the proof landed) it is removed, so no file is left in the project to dirty the tree.
+      // The host's own continuation (`stop_hook_active`) never spends it, and a fault in the check reads as "pending unknown" only through an empty list, which at worst lets one more block happen.
+      if (decided === null && blocked.length > 0 && input?.stop_hook_active !== true && pendingProofs({ input, root, runner }).length === 0) rmSync(marker, { force: true });
     }
   } catch {
     // A faulty check never holds a turn.

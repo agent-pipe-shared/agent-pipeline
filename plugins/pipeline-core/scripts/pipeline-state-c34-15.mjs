@@ -5,7 +5,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, wr
 import { randomBytes } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { DESIGN_REVIEW_MAX_ROUNDS, summarizeDesignReviewReceipt } from "../lib/design-review-receipt.mjs";
-import { PUSH_THREAT_MODEL_ANSWER_MAX, collectPushThreatModelFacts, completePushThreatModelAnswers, normalizePushThreatModelAnswers, renderPushThreatModel } from "../lib/push-threat-model-materialize.mjs";
+import { PUSH_THREAT_MODEL_ANSWER_MAX, PUSH_THREAT_MODEL_PRIVATE_IDENTIFIER_RULE, collectPushThreatModelFacts, completePushThreatModelAnswers, normalizePushThreatModelAnswers, pushThreatModelAnswerPrivateIdentifier, renderPushThreatModel, rewritePushThreatModelAnswers } from "../lib/push-threat-model-materialize.mjs";
 import { derivePoGateRepositoryFingerprint } from "../lib/po-gate-authority.mjs";
 import { appendExternalPushLedgerConsumption, checkExternalPushLedgerConsumption, externalPushLedgerGate } from "../lib/external-push-ledger.mjs";
 import { isCriticalProofConsumedPrivately, readLastPrivateApproval, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
@@ -717,25 +717,42 @@ export function handleStateVerb_20(sCtx) {
       // is refused by the shell guard inline). The answers replace only the generated, still unanswered judgement block of an existing file; a file that carries answers or was
       // edited around that block is never overwritten.
       const answerFlags = new Set(["answer-1", "answer-2", "answer-3", "answer-4"]);
-      const fromFile = rest[0] === "--answers-file";
-      const parsed = rest.length === 0 ? { ok: true, value: {} } : parseExactFlags(rest, fromFile ? new Set(["answers-file"]) : answerFlags);
+      // C73 R2: `--rewrite-answers --answers-file scratch/<name>.json` replaces only the writer's own earlier ANSWERED block of an existing file (lib rewritePushThreatModelAnswers); nothing else takes that flag.
+      const rewrite = rest[0] === "--rewrite-answers";
+      const argsRest = rewrite ? rest.slice(1) : rest;
+      const fromFile = argsRest[0] === "--answers-file";
+      const parsed = argsRest.length === 0 && !rewrite ? { ok: true, value: {} } : parseExactFlags(argsRest, fromFile ? new Set(["answers-file"]) : answerFlags);
       const fileAnswers = fromFile && parsed.ok ? readPhysicalScratchJson(dir, parsed.value["answers-file"]) : null;
-      if (!parsed.ok || (fromFile && !Array.isArray(fileAnswers))) {
+      if (!parsed.ok || (fromFile && !Array.isArray(fileAnswers)) || (rewrite && !fromFile)) {
         // This used to name a `--dir` flag. There is no such flag anywhere in this
         // script -- the project directory comes from CLAUDE_PROJECT_DIR or the cwd
         // (`projectDir()`) -- and `parseExactFlags` is closed, so a consumer who
         // followed the message got this same refusal back for obeying it.
-        console.error("Error: materialize-push-threat-model takes no flags, or exactly the four answers together (--answer-1 .. --answer-4, each a non-empty text that does not start with --), or --answers-file scratch/<name>.json (a JSON array of the four texts); run it from the project directory (or with CLAUDE_PROJECT_DIR set).");
+        console.error("Error: materialize-push-threat-model takes no flags, or exactly the four answers together (--answer-1 .. --answer-4, each a non-empty text that does not start with --), or --answers-file scratch/<name>.json (a JSON array of the four texts), or --rewrite-answers --answers-file scratch/<name>.json to replace the answers this writer recorded earlier; run it from the project directory (or with CLAUDE_PROJECT_DIR set).");
         return 2;
       }
-      const answers = rest.length === 0 ? null : fromFile ? fileAnswers : [...answerFlags].map((name) => parsed.value[name]);
+      const answers = argsRest.length === 0 ? null : fromFile ? fileAnswers : [...answerFlags].map((name) => parsed.value[name]);
       if (answers !== null && normalizePushThreatModelAnswers(answers) === null) {
-        console.error(`Error: materialize-push-threat-model refused -- every answer must be a non-blank text of at most ${PUSH_THREAT_MODEL_ANSWER_MAX} characters; nothing was written.`);
+        // C73 R2: name the rule when it is the private-identifier rule that refused (an email address, a home path), not the generic length text.
+        const category = pushThreatModelAnswerPrivateIdentifier(answers);
+        console.error(category !== null
+          ? `Error: materialize-push-threat-model refused -- an answer holds a private identifier (${category}); answers are held to ${PUSH_THREAT_MODEL_PRIVATE_IDENTIFIER_RULE}. Rewrite that answer without it; nothing was written.`
+          : `Error: materialize-push-threat-model refused -- every answer must be a non-blank text of at most ${PUSH_THREAT_MODEL_ANSWER_MAX} characters; nothing was written.`);
         return 2;
       }
       const target = resolve(dir, PUSH_THREAT_MODEL_DEFAULT_PATH);
       let completed = null;
-      if (answers !== null && existsSync(target)) { try { completed = completePushThreatModelAnswers(readFileSync(target, "utf8"), answers); } catch { completed = null; } }
+      if (rewrite) {
+        if (!existsSync(target)) {
+          console.error(`Error: materialize-push-threat-model refused -- ${PUSH_THREAT_MODEL_DEFAULT_PATH} does not exist, so there is no earlier answered block to rewrite (run it without --rewrite-answers to create it); nothing was written.`);
+          return 2;
+        }
+        try { completed = rewritePushThreatModelAnswers(readFileSync(target, "utf8"), answers); } catch { completed = null; }
+        if (completed === null) {
+          console.error(`Error: materialize-push-threat-model refused -- ${PUSH_THREAT_MODEL_DEFAULT_PATH} is unanswered or was edited, so it is not this writer's own answered output: an unanswered file takes the same answers without --rewrite-answers, an edited one is never rewritten; nothing was written.`);
+          return 2;
+        }
+      } else if (answers !== null && existsSync(target)) { try { completed = completePushThreatModelAnswers(readFileSync(target, "utf8"), answers); } catch { completed = null; } }
       if (existsSync(target) && completed === null) {
         console.error(
           `Error: materialize-push-threat-model refused -- ${PUSH_THREAT_MODEL_DEFAULT_PATH} already exists. ` +

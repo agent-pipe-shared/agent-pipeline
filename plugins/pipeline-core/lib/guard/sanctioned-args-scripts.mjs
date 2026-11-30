@@ -475,7 +475,11 @@ export function sanctionedPipelineStateArgs(args, root) {
   }
   // D64: the next action `inspect` renders once a plan is approved. The verb takes no flags and writes one governed template
   // file (it refuses when that file exists), the same class as materialize-architecture just above.
-  if (args[0] === "materialize-push-threat-model") return args.length === 1;
+  // C73 R2: plus the one typed rewrite of the writer's own answered block, `--rewrite-answers --answers-file scratch/<file>` (the answers come from a physical scratch file, never inline text).
+  if (args[0] === "materialize-push-threat-model") {
+    return args.length === 1 || (args.length === 4 && args[1] === "--rewrite-answers" && args[2] === "--answers-file"
+      && typeof args[3] === "string" && args[3].startsWith("scratch/") && isPhysicalScratchTarget(args[3], { rootDir: root }) && existsSync(resolve(root, args[3])));
+  }
   const validBy = (value) => typeof value === "string"
     && value.trim() !== "" && Buffer.byteLength(value, "utf8") <= 500;
   if (args[0] === "plan-legacy-v2-revocation-recovery") {

@@ -3,12 +3,13 @@
 // signing command shown to the PO and no wait started after it. It blocks once per pending proof and never traps the session.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { boundedCopySafeCommand } from "../lib/copy-safe-command.mjs";
+import { PROJECT_IGNORE_SEED } from "../lib/project-onboarding-v3-c34-1.mjs";
 import { poNowSentence, PROOF_WAIT_SCRIPT } from "../lib/signed-proof-wait.mjs";
 
 const PO_HUMAN_APPROVAL_SCRIPT = fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url));
@@ -245,4 +246,36 @@ test("C72 W6-RC: a sign-intent command shown with --proof-request is pending exa
   const quoted = freshRoot();
   const shown = `node ${join(quoted, "po-human-approval.mjs")} sign-intent --repo-root ${quoted} '--proof-request' '${REQUEST}'`;
   assert.equal(stop(quoted, [text(shown)], { sessionId: "alias-6" }).decision, "block", "the quoted (PowerShell) rendering of the alias is read too");
+});
+
+// C73 R2 (AGY 070_15, passes 20 and 25; AC-264 is the closest existing accepted criterion, Spec unchanged): the once-per-pending-proof marker of a non-Claude runner sat untracked in
+// `.agent-pipeline/`, and the security scan and the close clean-tree check then refused a dirty tree. It now lives in `scratch/` (ignored by the onboarding seed) and is removed once no
+// proof is pending any more (the wait started or the proof landed); the once-per-pending-proof guarantee is unchanged.
+const untrackedMarkers = (root) => spawnSync("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: root, encoding: "utf8" }).stdout.split("\n").filter((line) => line.includes("proof-wait-stop"));
+const markerFiles = (root) => ["", ".claude", ".agent-pipeline", "scratch"].flatMap((dir) => (existsSync(join(root, dir)) ? readdirSync(join(root, dir)) : []).filter((name) => name.startsWith(".proof-wait-stop-")));
+
+test("C73 R2: a pending non-Claude marker is not in git status of a freshly onboarded project, and the marker is gone after the wait started; the block is still once per pending proof", () => {
+  const root = freshRoot();
+  writeFileSync(join(root, ".gitignore"), PROJECT_IGNORE_SEED);
+  assert.equal(stopCodex(root, [codexText(signingText(root))]).decision, "block");
+  assert.deepEqual(untrackedMarkers(root), [], "the pending marker is ignored by the seed .gitignore");
+  assert.equal(markerFiles(root).length, 1, "a pending proof keeps its once-marker");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root))]), {}, "still blocked once only while pending");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCall(waitFor(root))]), {}, "the wait started");
+  assert.deepEqual(markerFiles(root), [], "no marker file is left after the wait started");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root))], { active: true }), {}, "the host's continuation flag still never blocks");
+});
+
+test("C73 R2: the Claude marker is removed too once the wait started, and a stop_hook_active continuation keeps the pending marker", () => {
+  const root = freshRoot();
+  assert.equal(stop(root, [text(signingText(root))]).decision, "block");
+  assert.equal(markerFiles(root).length, 1);
+  assert.deepEqual(stop(root, [text(signingText(root))], { active: true }), {});
+  assert.equal(markerFiles(root).length, 1, "the continuation of the same stop does not spend the marker");
+  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root))]), {});
+  assert.deepEqual(markerFiles(root), [], "no marker file after the wait started");
+  const agy = freshRoot();
+  assert.match(stopAntigravity(agy, [agyText(signingText(agy))]).stderr, /start the wait now/u);
+  stopAntigravity(agy, [agyText(signingText(agy)), agyStep(waitFor(agy))]);
+  assert.deepEqual(markerFiles(agy), [], "Antigravity: no marker file after the wait started");
 });

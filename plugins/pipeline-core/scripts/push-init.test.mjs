@@ -683,6 +683,69 @@ test("C73 S3-A (8): a typed rewrite replaces the writer's own earlier answered b
   assert.equal(lib.rewritePushThreatModelAnswers(written, second.slice(0, 3)), null, "all four answers together");
 });
 
+// C73 R2 (follow-up of C73 S3-A; AC-264 is the closest existing accepted criterion, Spec unchanged): the typed flag `--rewrite-answers --answers-file scratch/<name>.json` of the writer, and the refusal that names its rule.
+test("C73 R2 (1): materialize-push-threat-model --rewrite-answers replaces only the writer's own answered block; an unanswered, edited, missing or invalid file is refused with its reason and nothing is written", async () => {
+  const { PUSH_THREAT_MODEL_UNCHANGED_MARKER, PUSH_THREAT_MODEL_PRIVATE_IDENTIFIER_RULE } = await import("../lib/push-threat-model-materialize.mjs");
+  const root = freshFixtureRoot();
+  try {
+    mkdirSync(join(root, "project"), { recursive: true }); mkdirSync(join(root, "scratch"), { recursive: true });
+    const target = join(root, "project", "push-threat-model.md");
+    const run = (argv) => {
+      const logs = []; const old = { log: console.log, error: console.error };
+      console.log = (...args) => { logs.push(args.map(String).join(" ")); }; console.error = console.log;
+      let status; try { status = pipelineStateRun(argv, { dir: root, now: () => LIFECYCLE_AT }); } finally { Object.assign(console, old); }
+      return { status, text: logs.join("\n") };
+    };
+    const first = ["Releases the site to origin/main", "Only the owner depends on it", "Revert the commit", "None beyond the table"];
+    const second = ["Releases the site to the staging remote", "The owner and one tester", "Revert and push again", "A stale cache for a minute"];
+    writeFileSync(join(root, "scratch", "first.json"), JSON.stringify(first)); writeFileSync(join(root, "scratch", "second.json"), JSON.stringify(second));
+    writeFileSync(join(root, "scratch", "mail.json"), JSON.stringify([first[0], "Contact owner@example.com", first[2], first[3]]));
+    const rewrite = (file) => run(["materialize-push-threat-model", "--rewrite-answers", "--answers-file", file]);
+    const refusedUntouched = (file, pattern, label) => { const before = existsSync(target) ? readFileSync(target, "utf8") : null; const result = rewrite(file); assert.equal(result.status, 2, `${label}: ${result.text}`); assert.match(result.text, pattern, label); assert.equal(existsSync(target) ? readFileSync(target, "utf8") : null, before, `${label}: nothing written`); };
+    refusedUntouched("scratch/second.json", /does not exist|no .*push-threat-model/iu, "no file yet");
+    assert.equal(run(["materialize-push-threat-model"]).status, 0);
+    refusedUntouched("scratch/second.json", /unanswered|without --rewrite-answers/iu, "an unanswered file");
+    assert.equal(run(["materialize-push-threat-model", "--answers-file", "scratch/first.json"]).status, 0);
+    const answered = readFileSync(target, "utf8");
+    assert.ok(!answered.includes(PUSH_THREAT_MODEL_UNCHANGED_MARKER));
+    const done = rewrite("scratch/second.json");
+    assert.equal(done.status, 0, done.text);
+    const rewritten = readFileSync(target, "utf8");
+    for (const answer of second) assert.ok(rewritten.includes(answer), answer);
+    for (const answer of first) assert.ok(!rewritten.includes(answer), `${answer} is gone`);
+    refusedUntouched("scratch/mail.json", /private-identifier/u, "an answer holding an email address");
+    assert.match(rewrite("scratch/mail.json").text, /email/u, "the category is named");
+    // Hand edit around the block: refused, untouched.
+    const hand = rewritten.replace("   Answer: Revert and push again", "   Answer: Revert and push again\n   An extra line");
+    assert.notEqual(hand, rewritten, "fixture edit applied");
+    writeFileSync(target, hand); refusedUntouched("scratch/first.json", /edited|not the writer/iu, "an answer block with a hand-added line");
+    // The flag takes the answers file and nothing else.
+    for (const argv of [["--rewrite-answers"], ["--rewrite-answers", "--answer-1", "a", "--answer-2", "b", "--answer-3", "c", "--answer-4", "d"], ["--rewrite-answers", "--answers-file", "project/x.json"]]) {
+      const bad = run(["materialize-push-threat-model", ...argv]); assert.equal(bad.status, 2, argv.join(" ")); assert.equal(readFileSync(target, "utf8"), hand);
+    }
+    // A first-time write with an email names the rule too, not the generic length text.
+    rmSync(target);
+    const first_time = run(["materialize-push-threat-model", "--answers-file", "scratch/mail.json"]);
+    assert.equal(first_time.status, 2, first_time.text);
+    assert.ok(first_time.text.includes(PUSH_THREAT_MODEL_PRIVATE_IDENTIFIER_RULE), "the refusal names the rule that refused");
+    assert.ok(!existsSync(target), "nothing written");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C73 R2 (2): the shell guard admits materialize-push-threat-model --rewrite-answers --answers-file scratch/<file> exactly, and no other form beyond the verb alone", async () => {
+  const { sanctionedPipelineStateArgs } = await import("../lib/guard/sanctioned-args-scripts.mjs");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "push-init-admission-")));
+  try {
+    mkdirSync(join(root, "scratch"), { recursive: true }); writeFileSync(join(root, "scratch", "answers.json"), "[]");
+    const verb = "materialize-push-threat-model";
+    assert.equal(sanctionedPipelineStateArgs([verb], root), true, "the verb alone stays admitted");
+    assert.equal(sanctionedPipelineStateArgs([verb, "--rewrite-answers", "--answers-file", "scratch/answers.json"], root), true);
+    for (const args of [[verb, "--rewrite-answers"], [verb, "--rewrite-answers", "--answers-file"], [verb, "--rewrite-answers", "--answers-file", "project/answers.json"], [verb, "--rewrite-answers", "--answers-file", "scratch/missing.json"], [verb, "--rewrite-answers", "--answers-file", "scratch/answers.json", "--extra"], [verb, "--answers-file", "scratch/answers.json", "--rewrite-answers"], [verb, "--rewrite-answers", "--answer-1", "a", "--answer-2", "b", "--answer-3", "c", "--answer-4", "d"], [verb, "--force"]]) {
+      assert.equal(sanctionedPipelineStateArgs(args, root), false, args.join(" "));
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 // C68 D8 R14 (b), second producer: the guard forgets a shown signing command whenever a later tool result holds `proof-present` and the proof path. The awaitSignature readback of
 // inspect, push-init and push-prepare holds both (`waitAction.expected.statuses: ["proof-present"]` and `proofPath`), so a readback taken AFTER the command was shown, before the
 // wait, made a correct flow meet GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN. Only the wait's own completed result (`"status":"proof-present"`) is a finished ceremony.
