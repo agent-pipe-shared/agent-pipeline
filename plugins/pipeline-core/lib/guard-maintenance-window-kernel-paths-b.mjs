@@ -418,6 +418,7 @@ export const KERNEL_PATHS_B = Object.freeze([
   "plugins/pipeline-core/scripts/dispatch-record-write.mjs",
   "plugins/pipeline-core/lib/pipeline-actor-assignment.mjs",
   "plugins/pipeline-core/scripts/onboarding-init.mjs",
+  "plugins/pipeline-core/scripts/onboarding-consent-mark.mjs",
   "plugins/pipeline-core/scripts/owning-verification-controller.mjs",
   "plugins/pipeline-core/scripts/report-interruptions.mjs",
   "plugins/pipeline-core/scripts/session-power-controller.mjs",
