@@ -41,6 +41,17 @@ export function deliversModuleSlice(id, sliceId, planSliceIds = []) {
   return id.startsWith(sliceId) && FURTHER_ATTEMPT_SUFFIX.test(id.slice(sliceId.length)) && !planSliceIds.includes(id);
 }
 
+/**
+ * C73 S4a: the next dispatch id a module's slice can be built under: the plain slice id while nothing took it, else the first numbered further
+ * attempt (`-r2`, `-r3`, ...) that neither a delivered slice (`takenIds`: accepted results and the ids the governed queue already holds) nor the plan uses.
+ */
+export function nextModuleSliceId(sliceId, takenIds = [], planSliceIds = []) {
+  const taken = new Set([...takenIds, ...planSliceIds.filter((id) => id !== sliceId)]);
+  if (!taken.has(sliceId)) return sliceId;
+  for (let attempt = 2; attempt < 1000; attempt += 1) if (!taken.has(`${sliceId}-r${attempt}`)) return `${sliceId}-r${attempt}`;
+  return `${sliceId}-r1000`;
+}
+
 /** The modules of an approved architecture design in a PRD under `root` (repository-relative path); never throws. */
 export function readPrdModules(root, prd) {
   if (typeof prd !== "string" || prd === "" || isAbsolute(prd)) return refuse("DBG-MODULE-PLAN-UNREADABLE", "the module plan must be a repository-relative PRD path; repair: name the PRD that holds the approved architecture design");
@@ -66,7 +77,7 @@ export function readPrdModules(root, prd) {
  */
 export function moduleDispatchScope(input) {
   try {
-    const { modules, moduleId, paths, integratedSliceIds, check } = input ?? {};
+    const { modules, moduleId, paths, integratedSliceIds, check, id, usedSliceIds } = input ?? {};
     const proposal = proposeSlicesFromModules(modules);
     if (!proposal.ok) return refuse("DBG-MODULE-CUT-INVALID", `the module cut cannot be proposed (${proposal.code}: ${proposal.reason}); repair: fix the architecture design of the plan`);
     // C68 D17: modules whose owned paths overlap are proposed as one bundled slice; any member names that slice, and the members are one write scope.
@@ -96,7 +107,12 @@ export function moduleDispatchScope(input) {
     const planSliceIds = proposal.slices.map((entry) => entry.id);
     const waiting = slice.dependsOn.filter((sliceId) => !accepted.some((id) => deliversModuleSlice(id, sliceId, planSliceIds)));
     if (waiting.length > 0) {
-      return refuse("DBG-MODULE-NOT-RUNNABLE", `module ${moduleId} is in wave ${slice.wave} and waits for ${waiting.join(", ")}, which ${waiting.length === 1 ? "has" : "have"} no accepted result yet; repair: deliver and integrate ${waiting.join(", ")} first (wave order: ${proposal.waves.map((wave, index) => `${index}: ${wave.join(", ")}`).join("; ")}), then build this briefing again; \`node <plugin-root>/scripts/slice-queue.mjs wave --queue <queue file>\` prints the order and the slice ${waiting.length === 1 ? "that releases" : "ids that release"} this module (${waiting.join(", ")})`, { moduleId, wave: slice.wave, waitingFor: waiting });
+      return refuse("DBG-MODULE-NOT-RUNNABLE", `module ${moduleId} is in wave ${slice.wave} and waits for ${waiting.join(", ")}, which ${waiting.length === 1 ? "has" : "have"} no accepted result yet; repair: deliver and integrate ${waiting.join(", ")} first (wave order: ${proposal.waves.map((wave, index) => `${index}: ${wave.join(", ")}`).join("; ")}), then build this briefing again; \`node <plugin-root>/scripts/slice-queue.mjs wave --queue <queue file>\` prints the order and the slice ${waiting.length === 1 ? "that releases" : "ids that release"} this module (${waiting.join(", ")}); if ${waiting.join(", ")} ${waiting.length === 1 ? "was" : "were"} already delivered and integrated and the result is still missing (for example right after a plugin update, when the accepted results cannot be read), run \`node <plugin-root>/scripts/routine-repair.mjs run heal --root <root> --reason "<why>"\` once (add --no-goldfish-running only when no Goldfish runs), then build again`, { moduleId, wave: slice.wave, waitingFor: waiting });
+    }
+    // C73 S4a: a delivery under another id never releases the modules that wait for it, so a call that names its id is judged here, with the id it could use instead.
+    if (id !== undefined && !deliversModuleSlice(id, slice.id, planSliceIds)) {
+      const nextSliceId = nextModuleSliceId(slice.id, [...accepted, ...(Array.isArray(usedSliceIds) ? usedSliceIds : [])], planSliceIds);
+      return refuse("DBG-MODULE-SLICE-ID", `dispatch id ${JSON.stringify(String(id).slice(0, 64))} does not name the slice of module ${moduleId}; the wave order tracks this module as ${slice.id}, so a delivery under another id never releases the modules that wait for it; the rule: the slice id, or a numbered further attempt on the same module (${slice.id}-r2, ${slice.id}-r3, ...), nothing else; repair: set "id" to ${nextSliceId}, then build again`, { moduleId, sliceId: slice.id, nextSliceId });
     }
     return { ok: true, schema: MODULE_DISPATCH_SCOPE_SCHEMA, moduleId, sliceId: slice.id, planSliceIds, wave: slice.wave, documentationOnly, writeScope: paths === undefined ? [...slice.writeScope] : [...paths] };
   } catch (error) {

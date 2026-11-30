@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { deliversModuleSlice, moduleDispatchScope, readPrdModules } from "./module-dispatch-scope.mjs";
+import { deliversModuleSlice, moduleDispatchScope, nextModuleSliceId, readPrdModules } from "./module-dispatch-scope.mjs";
 import { MODULE_SLICE_PROPOSAL_SCHEMA, proposeSlicesFromModules } from "./module-slice-proposal.mjs";
 import { run as runProposal } from "../scripts/module-slice-proposal.mjs";
 import { runCli } from "../scripts/slice-queue.mjs";
@@ -393,6 +393,42 @@ test("G20-59: a numbered further attempt delivers its module's slice; another mo
     "a module whose own id looks like an attempt keeps its own slice");
   assert.equal(moduleDispatchScope({ modules: SCOPE_MODULES, moduleId: "api", integratedSliceIds: ["slice-core-r2"] }).ok, true);
   assert.equal(moduleDispatchScope({ modules: SCOPE_MODULES, moduleId: "api", integratedSliceIds: ["slice-1a-core"] }).code, "DBG-MODULE-NOT-RUNNABLE");
+});
+
+// C73 S4a (AC-264 closest accepted criterion; greenfield 2026-11-30, 6x per runner): agents guessed `slice-<module>-fix1` and were refused until they found the rule.
+test("C73 S4a: a dispatch id that does not name the module's slice is refused with the rule and the next valid id; a valid id and no id at all are admitted", () => {
+  const modules = SCOPE_MODULES;
+  assert.equal(nextModuleSliceId("slice-core", []), "slice-core", "no earlier attempt: the plain slice id");
+  assert.equal(nextModuleSliceId("slice-core", ["slice-core"]), "slice-core-r2");
+  assert.equal(nextModuleSliceId("slice-core", ["slice-core", "slice-core-r2", "slice-core-r3"]), "slice-core-r4");
+  assert.equal(nextModuleSliceId("slice-core", ["slice-core-r2"]), "slice-core", "a free plain id comes first");
+  const first = moduleDispatchScope({ modules, moduleId: "core", id: "slice-core-fix1", integratedSliceIds: [] });
+  assert.equal(first.ok, false);
+  assert.equal(first.code, "DBG-MODULE-SLICE-ID");
+  assert.match(first.message, /repair: set "id" to slice-core\b/u, "names one concrete id");
+  assert.match(first.message, /slice-core-r2, slice-core-r3/u, "names the rule of a further attempt");
+  assert.equal(first.nextSliceId, "slice-core");
+  const again = moduleDispatchScope({ modules, moduleId: "core", id: "slice-core-fix1", integratedSliceIds: [], usedSliceIds: ["slice-core"] });
+  assert.equal(again.nextSliceId, "slice-core-r2", "an id the queue already holds is not offered again");
+  assert.match(again.message, /repair: set "id" to slice-core-r2\b/u);
+  const delivered = moduleDispatchScope({ modules, moduleId: "core", id: "slice-1a-core", integratedSliceIds: ["slice-core"] });
+  assert.equal(delivered.nextSliceId, "slice-core-r2", "a delivered slice id is not offered again");
+  const foreign = moduleDispatchScope({ modules, moduleId: "core", id: "slice-api", integratedSliceIds: [] });
+  assert.equal(foreign.code, "DBG-MODULE-SLICE-ID", "another module's slice id is not this module's");
+  for (const id of ["slice-core", "slice-core-r2", "slice-core-r17"]) assert.equal(moduleDispatchScope({ modules, moduleId: "core", id, integratedSliceIds: [] }).ok, true, id);
+  assert.equal(moduleDispatchScope({ modules, moduleId: "core", integratedSliceIds: [] }).ok, true, "a call that names no id keeps its result");
+  const waiting = moduleDispatchScope({ modules, moduleId: "api", id: "slice-api-fix1", integratedSliceIds: [] });
+  assert.equal(waiting.code, "DBG-MODULE-NOT-RUNNABLE", "the wave order is judged before the id, as it always was");
+});
+
+// C73 S4a (Codex greenfield after a plugin update): the accepted results were unreadable, the refusal named only the slices to deliver.
+test("C73 S4a: DBG-MODULE-NOT-RUNNABLE names the one repair for slices that were delivered but whose accepted result is unreadable", () => {
+  const blocked = moduleDispatchScope({ modules: SCOPE_MODULES, moduleId: "api", integratedSliceIds: [] });
+  assert.equal(blocked.code, "DBG-MODULE-NOT-RUNNABLE");
+  assert.match(blocked.message, /routine-repair\.mjs run heal --root <root> --reason "<why>"/u);
+  assert.match(blocked.message, /--no-goldfish-running only when no Goldfish runs/u);
+  assert.match(blocked.message, /plugin update/u);
+  assert.deepEqual(blocked.waitingFor, ["slice-core"], "the typed field the caller reads is unchanged");
 });
 
 test("MDS4: an unknown module, an invalid cut and a malformed call are typed refusals that never throw", () => {

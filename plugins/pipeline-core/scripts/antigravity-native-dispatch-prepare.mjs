@@ -8,6 +8,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { prepareAntigravityNativeDispatch } from "../lib/antigravity-native-dispatch-coordinator.mjs";
+import { ANTIGRAVITY_NATIVE_MODELS, evaluateDispatchModel } from "../lib/dispatch-model-enforcement.mjs";
 
 const UNTRACKED_LISTED = 5;
 
@@ -74,6 +75,25 @@ function applyPromptFile(value, root) {
   };
 }
 
+/**
+ * C73 S4a (Antigravity greenfield 2026-11-30, ~8 minutes): prepare accepted the model "inherit" and the dispatch was refused only at bind, without the valid ids.
+ * MEASURED at base (evaluateDispatchModel): a governed role of a route that selects a table id already refuses "inherit" with the list (DISPATCH-MODEL-MISSING), but the
+ * Critic (route `inherit`: its Model must be omitted) and a role the Pipeline does not govern pass `Model: "inherit"` or "" as "omitted", and the host's own bind then refuses it.
+ * An entry that names a `Model` names one id of the routing table (ANTIGRAVITY_NATIVE_MODELS) or is refused here with that list; an entry the role tier check already judges, and an
+ * entry without a `Model`, keep the answer they had.
+ */
+function unknownNativeModel(nativeSubagents) {
+  if (!Array.isArray(nativeSubagents)) return null;
+  for (const entry of nativeSubagents) {
+    if (entry === null || typeof entry !== "object" || typeof entry.Model !== "string" || ANTIGRAVITY_NATIVE_MODELS.includes(entry.Model)) continue;
+    const role = typeof entry.TypeName === "string" && entry.TypeName.startsWith("pipeline-core:") ? entry.TypeName.slice("pipeline-core:".length) : entry.TypeName;
+    if (!evaluateDispatchModel({ runner: "antigravity", subagentType: role, model: entry.Model }).ok) continue;
+    return rejection("AGY-NATIVE-MODEL-UNKNOWN", { field: "nativeSubagents.Model", validModels: [...ANTIGRAVITY_NATIVE_MODELS],
+      repair: `Model ${JSON.stringify(entry.Model.slice(0, 64))} is not an Antigravity routing-table id; set "Model" to one of ${ANTIGRAVITY_NATIVE_MODELS.join(", ")} (the alias the route of the role selects, never "inherit"), or leave "Model" out, then prepare again` });
+  }
+  return null;
+}
+
 export function prepareFromRequest(requested, root = requested?.root, { requestPath = null } = {}) {
   if (requested === null || typeof requested !== "object" || Array.isArray(requested)) {
     return { status: "rejected", code: "AGY-NATIVE-REQUEST-SHAPE", modelCalls: 0, launcherCalls: 0 };
@@ -111,6 +131,8 @@ function prepareFromShape(value, root, requestPath) {
   } else {
     return { status: "rejected", code: hasBatch && hasFlat ? "AGY-NATIVE-SHAPE-MIXED" : "AGY-NATIVE-REQUEST-SHAPE", modelCalls: 0, launcherCalls: 0 };
   }
+  const unknownModel = unknownNativeModel(nativeSubagents);
+  if (unknownModel !== null) return unknownModel;
   const prepared = prepareAntigravityNativeDispatch({ root, packets: value.packets, nativeSubagents, callShape, requireCriticEnvelopeStamp: true });
   if (prepared.status !== "prepared" || !Array.isArray(nativeSubagents)) return prepared;
   const exceptRelativePath = requestPath === null ? null : relative(root, requestPath).split(sep).join("/");

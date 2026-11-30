@@ -138,6 +138,28 @@ function packageRunner(root, packagePath, deps) {
   try { return JSON.parse((deps.readFile ?? readFileSync)(resolve(root, packagePath), "utf8")).runner ?? "claude"; } catch { return "claude"; }
 }
 
+const NOT_RUNNABLE_CODE = "DBG-MODULE-NOT-RUNNABLE";
+const UNREADABLE_HEAL_REASON = "re-read the accepted results of delivered slices after a plugin update or a stale registry";
+const WAITS_FOR = /\bwaits for (.+?), which (?:has|have) no accepted result yet/u;
+const isAttemptOf = (entry, id) => entry === id || (entry.startsWith(`${id}-r`) && /^\d+$/u.test(entry.slice(id.length + 2)));
+
+/** C73 S4a: do ALL slices a module waits for appear in the history under a `Dispatch: <id> (goldfish)` trailer? Only the trailer read of the queue's commit evidence (it also checks base and scope); a git fault proves nothing: false. */
+function acceptedResultUnreadable(run, finding) {
+  const ids = (WAITS_FOR.exec(String(finding?.message ?? ""))?.[1] ?? "").split(", ").filter(Boolean);
+  if (ids.length === 0) return false;
+  const logged = run("git", ["log", "--no-merges", "--fixed-strings", "--grep=(goldfish)", "--format=%(trailers:key=Dispatch,valueonly,separator=%x0a)"]);
+  if (logged.status !== 0) return false;
+  const delivered = String(logged.stdout ?? "").split("\n").map((line) => /^(\S+) \(goldfish\)$/u.exec(line.trim())?.[1]).filter((entry) => typeof entry === "string");
+  return ids.every((id) => delivered.some((entry) => isAttemptOf(entry, id)));
+}
+
+function unreadableRepair(repair, root, healRan) {
+  const note = `the slices it waits for carry host commits with the Dispatch: <id> (goldfish) trailer (a read of the history by trailer: it does not check the slice's base commit or write scope, which the queue's own evidence does)`;
+  if (healRan) return `${repair ?? ""}; ${note}, and the heal (routine-repair run heal) was run by this command and released nothing: the accepted results are still missing, so the repair above stands (the commits may belong to an earlier feature or an attempt the queue does not count)`;
+  const heal = `node ${shellWord(scriptPath("routine-repair.mjs"))} run heal --root ${shellWord(root)} --reason "${UNREADABLE_HEAL_REASON}"`;
+  return `${repair ?? ""}; ${note}, so the missing result is probably unreadable (a plugin update or a stale registry) rather than undelivered; if they were delivered, the repair is: ${heal} (--no-goldfish-running only when no Goldfish runs: adding it to this command heals once itself), then run this command again`;
+}
+
 function healCommand(warning) { return /\bnode\s+\S*routine-repair\.mjs\b.*$/u.exec(String(warning?.message ?? ""))?.[0] ?? null; }
 
 export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldfishRunning = false }, deps = {}) {
@@ -156,9 +178,28 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
     beforeDispatch = null;
     probe = step("dispatch-briefing.mjs", probeArgv);
   }
+  // C73 S4a: DBG-MODULE-NOT-RUNNABLE for slices that carry integrated host commits means the accepted results cannot be read (a plugin update, a stale registry); the queue's own heal is the one repair.
+  const findingsOf = () => (Array.isArray(probe.value?.findings) ? probe.value.findings : []);
+  const notRunnable = () => findingsOf().find((entry) => entry?.code === NOT_RUNNABLE_CODE);
+  let unreadable = false;
+  let healRan = false;
+  if (probe.value?.ready !== true && notRunnable() !== undefined) {
+    unreadable = acceptedResultUnreadable(run, notRunnable());
+    if (unreadable && noGoldfishRunning === true) {
+      const repaired = step("routine-repair.mjs", ["run", "heal", "--root", root, "--reason", UNREADABLE_HEAL_REASON]);
+      if (repaired.exit !== 0) return stopped(verb, "heal", asReason(repaired), "PREP-HEAL-FAILED");
+      healRan = true;
+      probe = step("dispatch-briefing.mjs", probeArgv);
+    }
+  }
   if (probe.value?.ready !== true) {
-    const findings = Array.isArray(probe.value?.findings) ? probe.value.findings : [];
-    return stopped(verb, "probe", findings[0] ?? asReason(probe), "PREP-PROBE-FAILED", { findings });
+    const stillUnreadable = unreadable && notRunnable() !== undefined;
+    const findings = findingsOf().map((entry) => (stillUnreadable && entry === notRunnable() ? { ...entry, repair: unreadableRepair(entry.repair, root, healRan) } : entry));
+    const answer = stopped(verb, "probe", findings[0] ?? asReason(probe), "PREP-PROBE-FAILED", { findings });
+    // C73 S4a: every finding of the probe in one refusal: the count and each repair in order (the stop keeps the first finding's code, reason and repair).
+    const stopExtra = { ...(stillUnreadable ? { cause: "accepted-result-unreadable", ...(healRan ? { healRan: true } : {}) } : {}),
+      ...(findings.length > 1 ? { findingCount: findings.length, repairSteps: findings.map((entry, index) => `(${index + 1}) ${entry?.code ?? "finding"}: ${entry?.repair ?? entry?.message ?? ""}`) } : {}) };
+    return Object.keys(stopExtra).length === 0 ? answer : { ...answer, stop: { ...answer.stop, ...stopExtra } };
   }
   const briefing = out ?? `scratch/${basename(packagePath).replace(/\.json$/u, "").replace(/\.package$/u, "")}.briefing.md`;
   const built = step("dispatch-briefing.mjs", ["build", "--package", packagePath, "--out", briefing, "--root", root]);
@@ -169,7 +210,7 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
   if (runner === "codex") {
     const prepared = step("codex-native-dispatch-prepare.mjs", ["prepare", "--root", root, "--briefing", briefing]);
     if (prepared.exit !== 0 || !["prepared", "not-applicable"].includes(prepared.value?.status)) return stopped(verb, "codex-prepare", asReason(prepared), "PREP-CODEX-PREPARE-FAILED");
-    return outcome(verb, "ready", { ...common, recommendedWaitTimeoutMs: 240000, next: { tool: "spawn_agent", ...prepared.value.spawn_agent, ...(prepared.value.bindWindowSeconds === undefined ? {} : { bindWindowSeconds: prepared.value.bindWindowSeconds }), ...(typeof prepared.value.briefingDeliveryNote === "string" ? { briefingDeliveryNote: prepared.value.briefingDeliveryNote } : {}), note: prepared.value.next ?? null } });
+    return outcome(verb, "ready", { ...common, recommendedWaitTimeoutMs: 240000, next: { tool: "spawn_agent", ...prepared.value.spawn_agent, ...(prepared.value.bindWindowSeconds === undefined ? {} : { bindWindowSeconds: prepared.value.bindWindowSeconds }), ...(typeof prepared.value.briefingDeliveryNote === "string" ? { briefingDeliveryNote: prepared.value.briefingDeliveryNote } : {}), ...(typeof prepared.value.spawnCall === "string" ? { spawnCall: prepared.value.spawnCall } : {}), note: prepared.value.next ?? null } });
   }
   if (runner === "antigravity") {
     return outcome(verb, "ready", { ...common, next: { tool: "invoke_subagent", arguments: "flat, one child per call: TypeName is the bare role name, Model is \"flash\", Prompt is the briefing file verbatim including its final newline, Workspace is \"branch\" (a code-writing child runs in its own worktree; AGY-NATIVE-WORKSPACE-NOT-ISOLATED refuses any other)", briefing, watchdogHint: "After invoking the subagent, set a one-shot schedule timer (e.g. DurationSeconds: 420, TimerCondition: 'any') so a silent child stall wakes the coordinator automatically.", cleanupHint: "After agy-native-integrate.mjs lands and commits the child's work (or the child is discarded), call manage_subagents(Action: \"kill\", ConversationIds: [\"<childId>\"]) so Antigravity deletes its branched worktree immediately (logs and artifacts are preserved).", reference: "skills/pipeline-start/references/antigravity-native-dispatch.md" } });
@@ -589,6 +630,11 @@ const SINGLE_FLAGS = { goldfish: { "--root": "root", "--package": "packagePath",
   "critic-round prepare": { ...CRITIC_FLAGS, "--effort": "effort", "--session-label": "sessionLabel", "--agent-type": "agentType", "--route-id": "routeId", "--adapter": "adapter", "--provider": "provider" },
   "critic-round close": { "--root": "root", "--folder": "folder", "--message-file": "messageFile" } };
 
+// C73 S4a: the flags a verb takes besides its SINGLE_FLAGS entries (repeated or switch flags); the parser and its unknown-flag refusal read this one table.
+const CRITIC_EXTRA_FLAGS = ["--guardrail", "--evidence"];
+const EXTRA_FLAGS = { goldfish: ["--no-goldfish-running"], critic: CRITIC_EXTRA_FLAGS, "critic-round prepare": CRITIC_EXTRA_FLAGS, "critic-fill": ["--fill"], "design-review": ["--companion"],
+  "critic-round close": ["--allow-caller-authored-fallback", "--stage", "--release"] };
+
 // C71-P (W-T10, AC-264): the flags each verb requires, with their expected form; the refusal names every missing or invalid one at once (lib/argument-findings.mjs).
 const SPEC_BASE_CANDIDATE = [{ flag: "--spec", form: "<path>" }, { flag: "--base", form: "<ref>" }, { flag: "--candidate", form: "<full commit id>" }];
 const REQUIRED_FLAGS = { goldfish: [{ flag: "--package", form: "<package.json>" }], critic: SPEC_BASE_CANDIDATE, "critic-round prepare": SPEC_BASE_CANDIDATE,
@@ -733,6 +779,8 @@ export function parsePrepareDispatchArgv(argv) {
     if (flagKey === "critic-round close" && flag === "--stage") { options.stage = true; continue; }
     if (flagKey === "critic-round close" && flag === "--release") { options.release = true; continue; }
     if (flag === "--print-template") { options.printTemplate = true; continue; }
+    // C73 S4a: an unknown flag is refused before its value is read, and the refusal lists what the verb does accept (a guessed --runner cost a run per runner).
+    if (!Object.hasOwn(SINGLE_FLAGS[flagKey] ?? {}, flag) && !(EXTRA_FLAGS[flagKey] ?? []).includes(flag)) return { error: `unknown flag ${flag}; accepted flags: ${[...Object.keys(SINGLE_FLAGS[flagKey] ?? {}), ...(EXTRA_FLAGS[flagKey] ?? []), "--print-template"].join(" ")}` };
     const value = flags[index + 1];
     if (value === undefined || value.startsWith("--")) return { error: `${flag} needs a value` };
     index += 1;

@@ -1576,6 +1576,20 @@ test("D75 A a re-dispatch of a slice whose earlier attempt was cancelled wrong-p
   assert.equal(result.skeleton, undefined);
 });
 
+// C73 S4a (AC-264 closest accepted criterion; greenfield 2026-11-30): DBG-RECON-REQUIRED did not say which recon artifact, nor how it is produced.
+test("C73 S4a: DBG-RECON-REQUIRED names the exact recon artifact path, the package field and flag that carry it, and that no script writes it", async () => {
+  const { runDispatchBriefing } = await lib();
+  const fx = makeFixture();
+  const result = runDispatchBriefing(argvOf(fx), withRows(fx, [cancelledRow("wrong-premise")]));
+  assert.equal(result.code, "DBG-RECON-REQUIRED", result.message);
+  assert.ok(result.message.includes(`"reconNote": "${RECON_REL}"`), `the exact package line for ${RECON_REL}: ${result.message}`);
+  assert.ok(result.message.includes(`--recon-note ${RECON_REL}`), "the exact flag of the binding command");
+  assert.match(result.message, /no script writes the recon note: create the file with your file-write tool/u);
+  const named = runDispatchBriefing(argvOf(fx, {}, ["--recon-note", "scratch/mine.md"]), withRows(fx, [cancelledRow("wrong-premise")]));
+  assert.ok(named.message.includes("scratch/mine.md is not a non-empty regular file"), "a path the caller gave stays the path the refusal names");
+  assert.ok(named.message.includes(`"reconNote": "${RECON_REL}"`), "the suggested path is still printed");
+});
+
 test("D75 A an existing, non-empty recon note admits the re-dispatch and changes nothing else in the binding", async () => {
   const { runDispatchBriefing } = await lib();
   const fx = makeFixture();

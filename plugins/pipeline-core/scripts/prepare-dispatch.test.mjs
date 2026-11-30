@@ -1384,3 +1384,103 @@ test("C72 W5-A: --feature-id is read as --feature by design-review and reader-re
   assert.match(parsePrepareDispatchArgv(["critic", "--root", ROOT, "--feature-id", "x"]).error, /unknown flag --feature-id/u, "no other verb takes it");
   assert.match(parsePrepareDispatchArgv(["goldfish", "--root", ROOT, "--feature-id", "x"]).error, /unknown flag --feature-id/u);
 });
+
+// --- C73 S4a (AC-264 closest accepted criterion; greenfield 2026-11-30, 070_15 on three runners): dispatch preparation names every gap at once and the exact spawn. ---
+
+test("C73 S4a: an unknown flag names every flag the verb accepts, whether or not it came with a value", () => {
+  const cases = [
+    [["goldfish"], ["--root", "--package", "--out", "--no-goldfish-running", "--print-template"]],
+    [["critic"], ["--root", "--spec", "--base", "--candidate", "--guardrail", "--evidence", "--label", "--print-template"]],
+    [["critic-fill"], ["--root", "--briefing", "--fill"]],
+    [["design-review"], ["--feature", "--prd", "--spec", "--companion", "--out"]],
+    [["critic-round", "close"], ["--folder", "--message-file", "--release", "--stage", "--allow-caller-authored-fallback"]],
+  ];
+  for (const [verb, accepted] of cases) {
+    for (const tail of [["--runner", "claude"], ["--runner"]]) {
+      const where = `${verb.join(" ")} ${tail.join(" ")}`;
+      const error = parsePrepareDispatchArgv([...verb, "--root", ROOT, ...tail]).error;
+      assert.match(error, /^unknown flag --runner; accepted flags: /u, where);
+      for (const flag of accepted) assert.ok(error.includes(flag), `${where}: names ${flag} in ${error}`);
+      const refused = runPrepareDispatch([...verb, "--root", ROOT, ...tail], {});
+      assert.equal(refused.stop.code, "PREP-ARGUMENT", where);
+      assert.ok(refused.stop.reason.includes(accepted[1]), `${where}: the answer carries the list`);
+    }
+  }
+  assert.match(parsePrepareDispatchArgv(["goldfish", "--root", ROOT, "--package", "p.json", "--runner", "claude"]).error, /unknown flag --runner/u, "a known flag before it changes nothing");
+});
+
+test("C73 S4a: a probe with several findings stops once with all of them, ordered, each with its own repair; one finding keeps the old shape", () => {
+  const last = `${"y".repeat(1800)} END-OF-LAST-REPAIR`;
+  const findings = [{ code: "A", message: "first", repair: "fix a" }, { code: "B", message: "second", repair: "fix b" }, { code: "C", message: "third", repair: last }];
+  const steps = stub({ "dispatch-briefing.mjs probe": no({ ready: false, findings, warnings: [] }) });
+  const result = prepareGoldfishDispatch(input, { ...withRunner("claude"), runCommand: steps.runCommand });
+  assert.equal(result.stop.code, "A", "the first finding's code stays the stop code (lock handling and callers key on it)");
+  assert.equal(result.stop.repair, "fix a");
+  assert.equal(result.stop.findingCount, 3);
+  assert.deepEqual(result.stop.repairSteps.slice(0, 2), ["(1) A: fix a", "(2) B: fix b"]);
+  assert.ok(result.stop.repairSteps[2].startsWith("(3) C: ") && result.stop.repairSteps[2].endsWith("END-OF-LAST-REPAIR"), "the last repair is whole, not cut");
+  assert.deepEqual(result.findings, findings);
+  const single = prepareGoldfishDispatch(input, { ...withRunner("claude"), runCommand: stub({ "dispatch-briefing.mjs probe": no({ ready: false, findings: [findings[0]], warnings: [] }) }).runCommand });
+  assert.equal(Object.hasOwn(single.stop, "findingCount"), false);
+  assert.equal(Object.hasOwn(single.stop, "repairSteps"), false);
+});
+
+const NOT_RUNNABLE_TEXT = "module api is in wave 1 and waits for slice-core, slice-ui, which have no accepted result yet; repair: deliver and integrate slice-core, slice-ui first";
+const NOT_RUNNABLE = { code: "DBG-MODULE-NOT-RUNNABLE", check: "module-scope", message: NOT_RUNNABLE_TEXT, repair: "repair: deliver and integrate slice-core, slice-ui first" };
+const BLOCKED = no({ ready: false, findings: [NOT_RUNNABLE], warnings: [] });
+const trailers = (...ids) => ({ status: 0, stdout: `${ids.map((id) => `${id} (goldfish)`).join("\n")}\n`, stderr: "" });
+
+test("C73 S4a: DBG-MODULE-NOT-RUNNABLE for slices that carry integrated host commits names the one repair, with the root; slices without such commits keep the plain refusal", () => {
+  const evidence = stub({ "dispatch-briefing.mjs probe": BLOCKED, "git log": trailers("slice-core", "slice-ui-r2", "unrelated") });
+  const result = prepareGoldfishDispatch(input, { ...withRunner("claude"), runCommand: evidence.runCommand });
+  assert.equal(result.status, "stopped");
+  assert.equal(result.stop.code, "DBG-MODULE-NOT-RUNNABLE");
+  assert.equal(result.stop.cause, "accepted-result-unreadable");
+  assert.match(result.stop.repair, /routine-repair\.mjs run heal --root \S+ --reason "[^"]+"/u);
+  assert.ok(result.stop.repair.includes(ROOT), "the exact root, not a placeholder");
+  assert.match(result.stop.repair, /--no-goldfish-running only when no Goldfish runs/u);
+  assert.match(result.stop.repair, /plugin update/u);
+  assert.match(result.stop.repair, /probably unreadable[^;]*rather than undelivered; if they were delivered, the repair is/u, "hedged: a trailer in the history is not the queue's full evidence");
+  assert.equal(result.findings[0].repair, result.stop.repair, "the finding list says the same");
+  assert.equal(evidence.keys().includes("routine-repair.mjs run"), false, "without --no-goldfish-running nothing is healed by this command");
+  const partial = stub({ "dispatch-briefing.mjs probe": BLOCKED, "git log": trailers("slice-core") });
+  const plain = prepareGoldfishDispatch(input, { ...withRunner("claude"), runCommand: partial.runCommand });
+  assert.deepEqual(plain.stop, { step: "probe", code: NOT_RUNNABLE.code, reason: NOT_RUNNABLE.message, repair: NOT_RUNNABLE.repair }, "one waited-for slice without a commit: the slice really is not delivered");
+  const none = stub({ "dispatch-briefing.mjs probe": BLOCKED, "git log": { status: 0, stdout: "", stderr: "" } });
+  assert.equal(prepareGoldfishDispatch(input, { ...withRunner("claude"), runCommand: none.runCommand }).stop.repair, NOT_RUNNABLE.repair);
+  const fault = stub({ "dispatch-briefing.mjs probe": BLOCKED, "git log": { status: 128, stdout: "", stderr: "fatal" } });
+  assert.equal(prepareGoldfishDispatch(input, { ...withRunner("claude"), runCommand: fault.runCommand }).stop.repair, NOT_RUNNABLE.repair, "a git fault proves nothing, so the refusal stays plain");
+});
+
+test("C73 S4a: with --no-goldfish-running the unreadable accepted results are healed once, the probe runs again, and a still blocked module stops naming that the heal ran", () => {
+  const healed = stub({ "dispatch-briefing.mjs probe": (count) => (count === 1 ? BLOCKED : ok(READY)), "git log": trailers("slice-core", "slice-ui"), "routine-repair.mjs run": ok({ status: "ok" }), "dispatch-briefing.mjs build": ok(BUILT) });
+  const ready = prepareGoldfishDispatch({ ...input, noGoldfishRunning: true }, { ...withRunner("claude"), runCommand: healed.runCommand });
+  assert.equal(ready.status, "ready");
+  assert.deepEqual(healed.keys(), ["dispatch-briefing.mjs probe", "git log", "routine-repair.mjs run", "dispatch-briefing.mjs probe", "dispatch-briefing.mjs build"]);
+  const heal = healed.calls.find((call) => call.key === "routine-repair.mjs run").argv;
+  assert.deepEqual(heal.slice(1, 4), ["run", "heal", "--root"]);
+  assert.ok(heal.includes("--reason") && !heal.includes("--no-goldfish-running"), "the heal is the registry's own and nothing else is passed");
+  const still = stub({ "dispatch-briefing.mjs probe": BLOCKED, "git log": trailers("slice-core", "slice-ui"), "routine-repair.mjs run": ok({ status: "ok" }) });
+  const stuck = prepareGoldfishDispatch({ ...input, noGoldfishRunning: true }, { ...withRunner("claude"), runCommand: still.runCommand });
+  assert.equal(stuck.status, "stopped");
+  assert.equal(stuck.stop.cause, "accepted-result-unreadable");
+  assert.equal(stuck.stop.healRan, true);
+  assert.match(stuck.stop.repair, /released nothing/u, "says the heal ran and did not help");
+  assert.ok(stuck.stop.repair.startsWith(NOT_RUNNABLE.repair), "the plain repair stands");
+  assert.doesNotMatch(stuck.stop.repair, /run heal --root/u, "the heal is not prescribed again after it ran");
+  assert.match(stuck.stop.repair, /does not check the slice's base commit or write scope/u, "the trailer read is not oversold");
+  assert.deepEqual(still.keys(), ["dispatch-briefing.mjs probe", "git log", "routine-repair.mjs run", "dispatch-briefing.mjs probe"], "one heal, one more probe, never a loop");
+  const failed = stub({ "dispatch-briefing.mjs probe": BLOCKED, "git log": trailers("slice-core", "slice-ui"), "routine-repair.mjs run": no({ code: "RR-X", reason: "heal refused" }) });
+  const refused = prepareGoldfishDispatch({ ...input, noGoldfishRunning: true }, { ...withRunner("claude"), runCommand: failed.runCommand });
+  assert.equal(refused.stop.step, "heal");
+  assert.equal(refused.stop.code, "RR-X");
+});
+
+test("C73 S4a: the Codex preparation's copyable spawn call (agent type, model, reasoning effort) reaches the ready answer", () => {
+  const spawnCall = "spawn_agent(agent_type=\"worker\", model=\"gpt-5.9\", reasoning_effort=\"high\", fork_turns=\"none\", message=<the briefing>)";
+  const steps = stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok({ ...BUILT, dispatchCall: { tool: "spawn_agent" } }),
+    "codex-native-dispatch-prepare.mjs prepare": ok({ status: "prepared", spawn_agent: { agent_type: "worker", message: "text", fork_turns: "none" }, spawnCall, next: "call it" }) });
+  const result = prepareGoldfishDispatch(input, { ...withRunner("codex"), runCommand: steps.runCommand });
+  assert.equal(result.next.spawnCall, spawnCall);
+  assert.equal(result.next.agent_type, "worker", "the existing fields are unchanged");
+});

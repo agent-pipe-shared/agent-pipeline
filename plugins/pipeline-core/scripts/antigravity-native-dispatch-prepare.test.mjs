@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -162,6 +162,48 @@ test("WP-12: a promptFile that is absolute, outside the root, missing, a directo
   const { TypeName, Role, Model, promptFile } = flat;
   const batch = { packets: flat.packets, Subagents: [{ TypeName, Role, Prompt: PROMPT_TEXT, Model }], promptFile };
   assert.equal(prepareFromRequest(batch, root).code, "AGY-NATIVE-REQUEST-SHAPE");
+}));
+
+// C73 S4a (AC-264 closest accepted criterion; Antigravity greenfield 2026-11-30, ~8 min): prepare accepted the model "inherit" and the dispatch was refused only at bind.
+test("C73 S4a: prepare refuses a model that is not in the routing table, \"inherit\" included, with the valid ids, for the roles the tier check lets it through (the Critic, an ungoverned role)", () => withRepository((root) => {
+  // MEASURED at base: the Critic route inherits the session model, so evaluateDispatchModel read `Model: "inherit"` and "" as "omitted" and passed them; an ungoverned role passes any string.
+  for (const TypeName of ["critic", "plain-helper"]) {
+    for (const Model of ["inherit", "gemini-3.7", "Flash", ""]) {
+      if (TypeName === "critic" && !["inherit", ""].includes(Model)) continue; // another value is the Critic route's own DISPATCH-MODEL-DUTY-MISMATCH (omit Model)
+      const refused = prepareFromRequest(flatRequest(root, { TypeName, Role: "Helper", Model }), root);
+      const where = `${TypeName} Model ${JSON.stringify(Model)}`;
+      assert.equal(refused.status, "rejected", where);
+      assert.equal(refused.code, "AGY-NATIVE-MODEL-UNKNOWN", where);
+      assert.equal(refused.field, "nativeSubagents.Model");
+      assert.deepEqual(refused.validModels, ["flash_lite", "flash", "pro"]);
+      assert.ok(refused.repair.includes("flash_lite, flash, pro") && refused.repair.includes("leave \"Model\" out"), refused.repair);
+      assert.equal(refused.launcherCalls, 0);
+    }
+  }
+  // A governed role keeps the refusal it always had, which already names the table: this check does not replace it.
+  for (const Model of ["inherit", "gemini-3.7"]) {
+    const kept = prepareFromRequest(flatRequest(root, { Model }), root);
+    assert.equal(kept.code, Model === "inherit" ? "DISPATCH-MODEL-MISSING" : "DISPATCH-MODEL-UNROUTED");
+    assert.ok(kept.repair.includes("flash_lite"), "the role tier check's own repair lists the ids");
+  }
+  assert.equal(prepareFromRequest(flatRequest(root, { Model: "pro" }), root).status, "prepared", "the table id the advisor route selects");
+  // flash_lite and flash are table ids too: this check passes them on, and the role's own tier check (DISPATCH-MODEL-*) then judges them for the advisor.
+  for (const Model of ["flash_lite", "flash"]) assert.notEqual(prepareFromRequest(flatRequest(root, { Model }), root).code, "AGY-NATIVE-MODEL-UNKNOWN", Model);
+  const bare = flatRequest(root);
+  delete bare.Model;
+  assert.equal(prepareFromRequest(bare, root).code, "DISPATCH-MODEL-MISSING", "a call that names no model keeps the role tier check's own answer, not this one");
+}));
+
+test("C73 S4a: the same refusal holds for a batch, naming the offending entry's value, and publishes nothing", () => withRepository((root) => {
+  const flat = flatRequest(root);
+  const { TypeName, Role, Prompt } = flat;
+  const batch = { packets: flat.packets, Subagents: [{ TypeName, Role, Prompt, Model: "pro" }, { TypeName: "critic", Role, Prompt: `${Prompt} second`, Model: "inherit" }] };
+  const refused = prepareFromRequest(batch, root);
+  assert.equal(refused.code, "AGY-NATIVE-MODEL-UNKNOWN");
+  assert.match(refused.repair, /Model "inherit" is not/u, "names the value it refused");
+  assert.equal(refused.launcherCalls, 0);
+  assert.equal(Object.hasOwn(refused, "invocation"), false, "nothing was prepared");
+  assert.equal(existsSync(join(git(root, "rev-parse", "--git-common-dir") === ".git" ? join(root, ".git") : git(root, "rev-parse", "--git-common-dir"), "agent-pipeline", "run", "antigravity-native-dispatch-batches")), false, "no prepared artifact was published");
 }));
 
 test("WP-12: the CLI prepares a promptFile request and prints the file digest", () => withRepository((root) => {

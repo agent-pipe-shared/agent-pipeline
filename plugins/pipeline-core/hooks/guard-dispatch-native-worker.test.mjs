@@ -284,6 +284,19 @@ manualCheck("GDW05 G20-63 the Codex prepare command admits a generated item brie
   assert.equal(pending.sessionId, CODEX_SESSION, "the pending state is bound to the Codex session");
   assert.equal(pending.binding.nativeAgentType, "worker");
 });
+// C73 S4a (AC-264 closest accepted criterion; Codex greenfield 2026-11-30): the prepare answer did not print the exact spawn arguments, so the run guessed model and effort.
+manualCheck("GDW05b C73 S4a prepare prints the exact spawn call as one copyable block: agent type, model id, reasoning effort and the briefing, equal to the briefing's own binding", () => {
+  const { root, text } = preparedFixture("prepare-spawn-call");
+  const prepared = runPrepare(root, "scratch/briefing-prep.md");
+  assert.equal(prepared.code, 0, `${prepared.stdout} ${prepared.stderr}`);
+  const call = prepared.json.spawnCall;
+  assert.equal(typeof call, "string", "one block");
+  assert.equal(call.split("\n").length, 1, "a single line, copyable as it stands");
+  for (const part of ['agent_type="worker"', 'model="gpt-6-luna"', 'reasoning_effort="high"', 'fork_turns="none"']) assert.ok(call.includes(part), `${part} in ${call}`);
+  assert.ok(call.includes("scratch/briefing-prep.md"), "names the briefing file");
+  assert.equal(prepared.json.spawn_agent.message, text, "the existing fields are unchanged");
+  assert.equal(prepared.json.spawn_agent.model, undefined, "the existing spawn_agent object is not widened");
+});
 manualCheck("GDW06 G20-63 prepare refuses an unmarked briefing, a non-Goldfish carrier and a tampered generated briefing with the guard's codes and leaves no state", () => {
   const { root, text } = preparedFixture("prepare-refuse");
   writeFileSync(join(root, "scratch", "handwritten.md"), "### 1. Goal\nA hand-written Goldfish briefing without the generator binding.\n");
@@ -464,7 +477,7 @@ manualCheck("GDW14 C72B-X1-A prepare run from a shell with a root session id tha
   assert.equal(queueRows(root).length, 0, "a refusal leaves no queue row");
 });
 
-assert.equal(cases.length, 14, "the native-worker dispatch regression corpus must register fourteen cases (G20-63 adds five, C66 WP-6 adds four, C72B-X1-A adds one)");
+assert.equal(cases.length, 15, "the native-worker dispatch regression corpus must register fifteen cases (G20-63 adds five, C66 WP-6 adds four, C72B-X1-A adds one, C73 S4a adds one)");
 
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
