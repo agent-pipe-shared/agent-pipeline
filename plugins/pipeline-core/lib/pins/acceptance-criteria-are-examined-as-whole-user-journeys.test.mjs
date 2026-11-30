@@ -233,3 +233,135 @@ test("J5 the close readback reports journey coverage per criterion as covered / 
   assert.equal(rowFor({}).status, "unknown", "no reader, no claim");
   assert.equal(rowFor({ readBytes: () => { throw new Error("x"); } }).status, "unknown");
 });
+
+// --- C73 G4a (Codex greenfield 070_15 CX3/CX10, Claude greenfield 070_15 S5c; AC-264 is the closest accepted criterion, PRD and Spec unchanged) ---
+// CX3: the vertical-slice gate released on a journey criterion id alone, so a storage slice briefed against a journey criterion passed as "vertical".
+// A first slice is user-reachable when its write scope runs through more than one module of the design (entry, route, view and storage never live in one layer).
+const MODULES = [{ id: "core", ownedPaths: ["src/core/**"] }, { id: "api", ownedPaths: ["src/api/**"] }, { id: "ui", ownedPaths: ["src/ui/**"] }];
+const SPEC_J = spec(JOURNEYED);
+const gateInput = (over = {}) => ({ moduleId: "api", moduleCount: 3, planSliceIds: ["slice-core", "slice-api", "slice-ui"], integrated: ["thin"], specText: SPEC_J,
+  profile: "feature", modules: MODULES, criteriaOf: () => ["AC-1"], ...over });
+
+test("J10 CX3 a slice that carries the journey criterion but stays inside one module is a technical base: the refusal stays and names it", async () => {
+  const { verticalSliceFirstWarning } = await load("scripts/dispatch-briefing.mjs");
+  const base = verticalSliceFirstWarning(gateInput({ scopeOf: () => ["src/core/store.mjs", "src/core/store.test.mjs"] }));
+  assert.equal(base?.refused, true, "the storage slice does not release the module cut");
+  assert.equal(base.code, "DBG-VERTICAL-SLICE-FIRST");
+  assert.match(base.message, /thin/u, "the confined slice is named");
+  assert.match(base.message, /module core/u, "and the one module its write scope stays inside");
+  assert.match(base.message, /user-reachable/u);
+  for (const part of ["entry", "route", "view", "storage", "failure case"]) assert.ok(base.message.includes(part), `the message states the reach element "${part}"`);
+  assert.match(base.message, /as its own package without "module"/u, "the existing next step is kept");
+});
+
+test("J10 CX3 a slice whose write scope runs through more than one module releases; an unreadable scope keeps today's release; a mix releases", async () => {
+  const { verticalSliceFirstWarning } = await load("scripts/dispatch-briefing.mjs");
+  assert.equal(verticalSliceFirstWarning(gateInput({ scopeOf: () => ["src/core/store.mjs", "src/api/route.mjs", "src/ui/view.mjs"] })), null, "entry to storage across the modules");
+  assert.equal(verticalSliceFirstWarning(gateInput({ scopeOf: () => ["src/core/store.mjs", "src/ui/view.mjs"] })), null, "two modules are enough");
+  for (const unreadable of [() => null, () => [], () => { throw new Error("queue unreadable"); }, undefined]) {
+    assert.equal(verticalSliceFirstWarning(gateInput({ scopeOf: unreadable })), null, "no readable scope, no new refusal");
+  }
+  assert.equal(verticalSliceFirstWarning(gateInput({ scopeOf: () => ["tests/e2e/flow.test.mjs"] })), null, "a scope no module owns is not judged confined");
+  assert.equal(verticalSliceFirstWarning(gateInput({ modules: undefined, scopeOf: () => ["src/core/store.mjs"] })), null, "no module list, no judgement");
+  const mixed = verticalSliceFirstWarning(gateInput({ integrated: ["storage", "thin"], scopeOf: (id) => (id === "storage" ? ["src/core/store.mjs"] : ["src/core/a.mjs", "src/ui/b.mjs"]) }));
+  assert.equal(mixed, null, "one user-reachable journey slice is enough");
+});
+
+test("J10 CX3 the tightening touches only the refusal: mini keeps its silence, a non-journey criterion still does not release", async () => {
+  const { verticalSliceFirstWarning } = await load("scripts/dispatch-briefing.mjs");
+  const confined = () => ["src/core/store.mjs"];
+  assert.equal(verticalSliceFirstWarning(gateInput({ profile: "mini", scopeOf: confined })), null, "under mini a slice outside the cut still silences the warning");
+  assert.equal(verticalSliceFirstWarning(gateInput({ criteriaOf: () => ["AC-9"], scopeOf: () => ["src/core/a.mjs", "src/ui/b.mjs"] }))?.refused, true, "a slice with another criterion releases nothing");
+  assert.equal(verticalSliceFirstWarning(gateInput({ integrated: [], scopeOf: confined }))?.refused, true);
+});
+
+test("J10 CX3 the wave gate reads the same reach: the storage slice keeps the module cut held, the slice through the modules lifts it", async () => {
+  const { verticalSliceWaveGate } = await load("scripts/dispatch-briefing.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "g4a-"));
+  try {
+    const design = { schema: "pipeline.architecture-design.v1", repositoryKind: "greenfield", disposition: { decision: "approved-scoped", scope: ["specs/", "src/", "tests/", "architecture/"], rationale: "fixture" },
+      modules: ["core", "api"].map((id) => ({ id, responsibility: `the ${id} module`, nonResponsibilities: [], ownedPaths: [`src/${id}/**`], publicContracts: [`src/${id}/index.mjs`], allowedDependencies: id === "api" ? ["core"] : [], authorityEffects: [], verificationEntryPoints: [`tests/${id}.test.mjs`], adrReferences: [] })),
+      implementationSurface: ["src/core/index.mjs", "src/api/index.mjs"], fitnessModel: { schema: "pipeline.fitness-model.v1", profileId: "fixture", revision: 1, allowedBoundaryCrossings: [], antiFragmentationPolicy: { minimumModuleFiles: 1 } } };
+    mkdirSync(join(dir, "specs", "feat"), { recursive: true });
+    writeFileSync(join(dir, "specs", "prd.md"), `# PRD\n\n\`\`\`pipeline-architecture-design\n${JSON.stringify(design, null, 2)}\n\`\`\`\n`);
+    writeFileSync(join(dir, "specs", "feat", "spec.md"), SPEC_J);
+    const row = (writeScope) => ({ id: "thin", state: "ready", writeScope, delivery: { itemId: "item-1", criteria: ["AC-1"], criterionLocator: { criterionId: "AC-1" } } });
+    const deps = (rows) => ({ planProfile: () => "feature", projectState: () => ({ activeFeature: { planPath: "specs/prd.md" }, planSubmission: { specPath: "specs/feat/spec.md" } }), integratedSliceIds: () => ["thin"], queueRows: () => rows });
+    const held = verticalSliceWaveGate(dir, deps([row(["src/core/store.mjs"])]));
+    assert.equal(held?.code, "DBG-VERTICAL-SLICE-FIRST", "storage only: still held");
+    assert.match(held.message, /module core/u);
+    assert.equal(verticalSliceWaveGate(dir, deps([row(["src/core/store.mjs", "src/api/route.mjs"])])), null, "through both modules: released");
+    assert.equal(verticalSliceWaveGate(dir, deps([{ ...row(["src/core/store.mjs"]), writeScope: undefined }])), null, "a row with no readable scope keeps today's release");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// CX10: the PRD promised four editable display names, no criterion covered it, no form shipped and neither the Critic nor the acceptance caught it.
+// The readiness hand-off lists the PRD scope lines no criterion maps to: an advisory on a READY verdict (never a refusal, never a PO gate).
+const SHARE = "| AC-1 | WHEN a player opens a shared link, THE SYSTEM SHALL load the shared game. Journeys: open the link from the menu and from a message; reload in the middle of the load; a second open after an error; two opens at once. Asserts: the stored game equals the shared game. | named suite |";
+const prdWith = (...lines) => ["# PRD", "", "## What", "A game.", "", "## Scope", ...lines, "", "## Non-goals", "- nothing else", ""].join("\n");
+async function handoffWithPrd(prdText, specText, deps = {}) {
+  const { inspectPlanDeliveryHandoff } = await load("lib/plan-handoff-readiness.mjs");
+  return withProject(specText, (dir) => {
+    if (prdText !== null) writeFileSync(join(dir, "specs", "feat", "prd.md"), prdText);
+    return inspectPlanDeliveryHandoff(
+      { rootDir: dir, specPath: "specs/feat/spec.md", expectedSpecSha256: createHash("sha256").update(readFileSync(join(dir, "specs", "feat", "spec.md"))).digest("hex") },
+      { observeScope: () => ({ requiresEnforcement: true }), ...deps });
+  });
+}
+
+test("J11 CX10 a PRD scope promise no criterion maps to is an advisory on the ready verdict, named with its line; mapped, out-of-scope and path-only lines are not", async () => {
+  const prd = prdWith("- Players open a shared game link", "- Four editable display names for the teams", "- Offline play [out of scope: next release]", "- `src/app/index.mjs`", "- Team colours stay editable (AC-1)", "- Reset a match (AC-77)");
+  const verdict = await handoffWithPrd(prd, spec(SHARE));
+  assert.equal(verdict.ok, true, JSON.stringify(verdict));
+  assert.equal(verdict.code, "PLR-HANDOFF-READY");
+  const advisory = verdict.advisories.find((entry) => entry.code === "PLR-HANDOFF-SCOPE-UNMAPPED");
+  assert.ok(advisory, JSON.stringify(verdict.advisories));
+  assert.match(advisory.message, /Four editable display names for the teams/u, "the promise is named");
+  assert.match(advisory.message, /Reset a match \(AC-77\)/u, "a reference to a criterion the Spec does not have maps nothing");
+  assert.doesNotMatch(advisory.message, /shared game link/u, "a line a criterion covers is not accused");
+  assert.doesNotMatch(advisory.message, /Offline play/u, "an explicit out-of-scope line is not accused");
+  assert.doesNotMatch(advisory.message, /src\/app/u, "a file-path-only line is no promise");
+  assert.doesNotMatch(advisory.message, /Team colours/u, "an explicit criterion id of the Spec maps the line");
+  assert.match(advisory.message, /never a block/u);
+  assert.match(advisory.message, /\[out of scope: <reason>\]/u, "the repair names the explicit way out");
+});
+
+test("J11 CX10 no PRD, no Scope section, a fully mapped scope and an unreadable PRD give no advisory and never block", async () => {
+  for (const prd of [null, "# PRD\n\n## What\nA game.\n", prdWith("- Players open a shared game link"), prdWith(), "\u0000￿ not utf8 \u0000"]) {
+    const verdict = await handoffWithPrd(prd, spec(SHARE));
+    assert.equal(verdict.ok, true, JSON.stringify(verdict));
+    assert.equal(verdict.advisories, undefined, JSON.stringify(prd));
+  }
+  const { inspectScopePromises } = await load("lib/spec-journey-coverage.mjs");
+  assert.deepEqual(inspectScopePromises(undefined, spec(SHARE)), { status: "not-applicable", unmapped: [] });
+  const many = inspectScopePromises(prdWith(...Array.from({ length: 30 }, (_, index) => `- Quarterly ${["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"][index % 6]} export ${index}`)), spec(SHARE));
+  assert.equal(many.status, "unmapped");
+  assert.ok(many.unmapped.length >= 30, "the pure reading lists every unmapped line; the advisory text bounds its own length");
+  const advisory = (await handoffWithPrd(prdWith(...Array.from({ length: 30 }, (_, index) => `- Quarterly export number ${["alpha", "bravo", "charlie", "delta"][index % 4]} ${index}`)), spec(SHARE))).advisories[0];
+  assert.ok(advisory.message.length < 2500, `bounded text: ${advisory.message.length}`);
+});
+
+// S5c / F:49 (Claude greenfield 070_15): the design required browser-e2e while Playwright was unavailable and nothing flagged it before Verify.
+const BROWSER_SPEC = (extra = "") => spec(`${SHARE.slice(0, -"| named suite |".length)}| command:browser-smoke ${extra}|`);
+test("J12 S5c a Spec that requires browser-e2e on a host that cannot produce it gets an advisory naming the cause and the fallback route; ready, declared fallback and unreadable capability do not", async () => {
+  const unavailable = { schema: "pipeline.browser-capability-readback.v1", state: "host-dependency-missing", code: "BEP-BROWSER-HOST-DEPENDENCY-UNAVAILABLE", notice: "Browser evidence is unavailable here" };
+  const consumer = { readConsumerVerify: () => ({ baseline: [{ id: "browser-smoke" }], areas: [] }) };
+  const withCapability = (readback) => ({ ...consumer, browserCapability: () => readback });
+  const verdict = await handoffWithPrd(null, BROWSER_SPEC(), withCapability(unavailable));
+  assert.equal(verdict.ok, true, JSON.stringify(verdict));
+  const advisory = verdict.advisories?.find((entry) => entry.code === "PLR-HANDOFF-EVIDENCE-UNATTAINABLE");
+  assert.ok(advisory, JSON.stringify(verdict));
+  assert.match(advisory.message, /browser-e2e/u);
+  assert.match(advisory.message, /BEP-BROWSER-HOST-DEPENDENCY-UNAVAILABLE/u, "the capability code is named");
+  assert.match(advisory.message, /--fallback-evidence/u, "the declared fallback route is named");
+  assert.match(advisory.message, /never a block/u);
+  for (const readback of [{ ...unavailable, state: "ready", code: "BEP-BROWSER-E2E-READY" }, { ...unavailable, state: "unknown", code: "BCR-NO-PROBE" }, undefined, null]) {
+    assert.equal((await handoffWithPrd(null, BROWSER_SPEC(), withCapability(readback))).advisories, undefined, JSON.stringify(readback));
+  }
+  assert.equal((await handoffWithPrd(null, BROWSER_SPEC("fallback: static evidence, browser-e2e recorded UNAVAILABLE "), withCapability(unavailable))).advisories, undefined, "a Spec that declares its fallback is not flagged");
+  assert.equal((await handoffWithPrd(null, BROWSER_SPEC(), { ...consumer, browserCapability: () => { throw new Error("probe fault"); } })).ok, true, "a capability fault never blocks");
+  let asked = 0;
+  const plain = await handoffWithPrd(null, spec(SHARE), { browserCapability: () => { asked += 1; return unavailable; } });
+  assert.equal(plain.advisories, undefined);
+  assert.equal(asked, 0, "a Spec that requires no browser evidence never asks for the capability");
+});

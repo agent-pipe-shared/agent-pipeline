@@ -106,7 +106,7 @@ function resolveModulePackage(root, pkg, deps) {
   const withDocumentation = (value) => (checked.documentationOnly === true ? { ...value, documentationModule: pkg.module } : value);
   const specBytes = (() => { try { return readRepoFile(root, pkg.spec); } catch { return null; } })();
   const vertical = verticalSliceFirstWarning({ moduleId: pkg.module, moduleCount: read.modules.length, planSliceIds: checked.planSliceIds, integrated,
-    specText: specBytes === null ? null : specBytes.toString("utf8"), ...verticalGateInputs(root, deps) });
+    specText: specBytes === null ? null : specBytes.toString("utf8"), modules: read.modules, ...verticalGateInputs(root, deps) });
   // C71 J (ADR-0126): under feature or epic the same condition is a refusal; under mini or with no readable profile it stays the warning.
   if (vertical?.refused === true) throw new BriefingPackageRefusal(vertical.code, vertical.message);
   const verticalWarnings = vertical === null ? [] : [vertical];
@@ -149,7 +149,23 @@ function verticalGateInputs(root, deps) {
     const delivery = rows.find((row) => row?.id === id)?.delivery;
     return [...(Array.isArray(delivery?.criteria) ? delivery.criteria : []), delivery?.criterionLocator?.criterionId].filter((value) => typeof value === "string");
   };
-  return { profile, criteriaOf };
+  // C73 G4a (CX3): the write scope an integrated slice's queue row holds, or null when the row or its scope is not readable.
+  const scopeOf = (id) => {
+    const scope = rows.find((row) => row?.id === id)?.writeScope;
+    return Array.isArray(scope) && scope.length > 0 ? scope.filter((entry) => typeof entry === "string") : null;
+  };
+  return { profile, criteriaOf, scopeOf };
+}
+
+/**
+ * C73 G4a (CX3): the id of the one module a write scope stays inside, or null when it runs through more than one module, reaches none, or is not
+ * readable. A first slice is user-reachable when its scope runs through the modules of the design (entry, route, one real view, storage, one failure
+ * case never live in one layer); a scope confined to one module is a technical base, whatever criterion its dispatch names. Anything unreadable judges nothing.
+ */
+function confinedToModule(scope, modules) {
+  if (!Array.isArray(scope) || scope.length === 0 || !Array.isArray(modules)) return null;
+  const touched = modules.filter((module) => Array.isArray(module?.ownedPaths) && scopesOverlap(scope, module.ownedPaths));
+  return touched.length === 1 ? String(touched[0].id) : null;
 }
 
 /**
@@ -173,7 +189,7 @@ export function verticalSliceWaveGate(root, deps = {}) {
     const first = read.modules.map((module) => moduleDispatchScope({ modules: read.modules, moduleId: module.id, integratedSliceIds: integrated })).find((checked) => checked.ok);
     if (first === undefined) return null;
     const refusal = verticalSliceFirstWarning({ moduleId: first.moduleId, moduleCount: read.modules.length, planSliceIds: first.planSliceIds, integrated,
-      specText: specBytes.toString("utf8"), ...verticalGateInputs(root, deps) });
+      specText: specBytes.toString("utf8"), modules: read.modules, ...verticalGateInputs(root, deps) });
     if (refusal?.refused !== true) return null;
     return { code: refusal.code, message: refusal.message, held: (id) => first.planSliceIds.some((slice) => deliversModuleSlice(id, slice, first.planSliceIds)) };
   } catch { return null; }
@@ -192,7 +208,7 @@ export function verticalSliceWaveGate(root, deps = {}) {
  * readable profile it is the warning of today. The green targeted-check record at the host commit is not part of the `integrated` input
  * (ids only); integration is the release evidence read here (see the held-patch notes).
  */
-export function verticalSliceFirstWarning({ moduleId, moduleCount, planSliceIds, integrated, specText, profile, criteriaOf } = {}) {
+export function verticalSliceFirstWarning({ moduleId, moduleCount, planSliceIds, integrated, specText, profile, criteriaOf, modules, scopeOf } = {}) {
   if (!(moduleCount >= 2) || typeof specText !== "string") return null;
   const slices = Array.isArray(planSliceIds) ? planSliceIds : [];
   const done = Array.isArray(integrated) ? integrated : [];
@@ -201,14 +217,29 @@ export function verticalSliceFirstWarning({ moduleId, moduleCount, planSliceIds,
   const refused = profile === "feature" || profile === "epic";
   if (!refused && outside.length > 0) return null;
   if (journeys.length === 0) return null;
-  if (refused && outside.some((id) => { try { return (criteriaOf?.(id) ?? []).some((criterion) => journeys.includes(criterion)); } catch { return false; } })) return null;
+  // C73 G4a (CX3): a slice that carries a journey criterion releases the cut only when it is user-reachable, i.e. its write scope runs through more than one module; one confined to a single module is a technical base.
+  const confined = [];
+  if (refused) {
+    const releases = (id) => {
+      try {
+        if (!(criteriaOf?.(id) ?? []).some((criterion) => journeys.includes(criterion))) return false;
+        let only = null;
+        try { only = confinedToModule(scopeOf?.(id), modules); } catch { only = null; }
+        if (only === null) return true;
+        confined.push({ id, moduleId: only });
+        return false;
+      } catch { return false; }
+    };
+    if (outside.some(releases)) return null;
+  }
   const named = journeys.slice(0, 5);
   if (refused) {
-    return { code: "DBG-VERTICAL-SLICE-FIRST", moduleId, journeyCriteria: named, refused: true,
-      message: `module ${moduleId} is a module dispatch under profile ${profile}, the design has ${moduleCount} modules, and no integrated dispatch outside the module cut exists yet whose criterion is a journey criterion of the Spec (${named.join(", ")}${journeys.length > named.length ? ", ..." : ""}; ${outside.length} such dispatch(es) integrated without one). `
+    const reach = confined.length === 0 ? "" : `${confined.length === 1 ? "The slice" : "The slices"} ${confined.map((entry) => `${entry.id} (write scope inside module ${entry.moduleId} only)`).join(", ")} carr${confined.length === 1 ? "ies" : "y"} a journey criterion but ${confined.length === 1 ? "is" : "are"} a technical base, not a user-reachable path: the first slice reaches the user through the modules of the Spec journey (entry, route, one real view, storage, one failure case), so its write scope runs through more than one module. `;
+    return { code: "DBG-VERTICAL-SLICE-FIRST", moduleId, journeyCriteria: named, refused: true, ...(confined.length === 0 ? {} : { confinedSlices: confined }),
+      message: `module ${moduleId} is a module dispatch under profile ${profile}, the design has ${moduleCount} modules, and no integrated dispatch outside the module cut exists yet whose criterion is a journey criterion of the Spec (${named.join(", ")}${journeys.length > named.length ? ", ..." : ""}; ${outside.length} such dispatch(es) integrated without one). ${reach}`
         + `The first implementation wave of a ${profile} is one end-to-end slice (ADR-0126): a module dispatch is refused until it is integrated. `
         + `Next step: brief the thin path first as its own package without "module", with paths through the modules it needs and the criterion of that journey, and integrate it; a foundation module is not an exception, and the next module dispatch is admitted once that package is integrated. `
-        + `What releases module ${moduleId}: an integrated package whose id is none of the plan's slice ids (${slices.join(", ")}) and whose criterion is one of ${named.join(", ")}; \`node <plugin-root>/scripts/slice-queue.mjs wave --queue <queue file>\` shows the order and which slices are held.` };
+        + `What releases module ${moduleId}: an integrated package whose id is none of the plan's slice ids (${slices.join(", ")}) and whose criterion is one of ${named.join(", ")}, with a write scope that runs through more than one module; \`node <plugin-root>/scripts/slice-queue.mjs wave --queue <queue file>\` shows the order and which slices are held.` };
   }
   return { code: "DBG-VERTICAL-SLICE-FIRST", moduleId, journeyCriteria: named,
     message: `module ${moduleId} is a module dispatch, the design has ${moduleCount} modules, and no integrated dispatch outside the module cut exists yet (${done.length} module slice(s) integrated so far), although the Spec names a user journey (${named.join(", ")}${journeys.length > named.length ? ", ..." : ""}). `

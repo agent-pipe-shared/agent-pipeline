@@ -207,7 +207,7 @@ const fallbackGuidance = (rootDir) => {
     commands: acceptedFallbackClasses.map((evidenceClass) => `node ${fileURLToPath(import.meta.url)} --root ${rootDir} --fallback-evidence ${evidenceClass}`),
     unavailableNote: UNAVAILABLE_NOTE,
     record: "record the evidence class as static (offline-behaviour when scripted without a browser) and that browser-e2e was unavailable; it is not a browser-e2e claim",
-    localServer: "startStaticEvidenceServer({ dir }) serves the static app on 127.0.0.1 with a free port and stop() releases it; a Chrome extension refuses file://, so open the printed url instead",
+    localServer: "startStaticEvidenceServer({ dir }) serves the static app (its index.html at the root) on 127.0.0.1 with a free port and stop() releases it; call it from a scratch/*.mjs file that imports this script, never from inline node; a Chrome extension refuses file://, so open the printed url instead",
   });
 };
 
@@ -217,7 +217,10 @@ export async function startStaticEvidenceServer({ dir } = {}) {
   const server = createServer((request, response) => {
     let target = null;
     try { target = resolve(base, `.${decodeURIComponent(new URL(request.url, "http://localhost").pathname)}`); } catch { /* malformed url stays null */ }
-    if (target === null || (target !== base && !target.startsWith(`${base}${sep}`))) { response.writeHead(404).end(); return; }
+    // a NUL byte in the path would make readFile throw inside the request handler and leave the request unanswered
+    if (target === null || target.includes("\0") || (target !== base && !target.startsWith(`${base}${sep}`))) { response.writeHead(404).end(); return; }
+    // C73 G4a (C19): the root of the served app is its index.html; any other directory is not listed.
+    if (target === base) target = resolve(base, "index.html");
     readFile(target, (error, bytes) => {
       if (error) { response.writeHead(404).end(); return; }
       response.writeHead(200, { "content-type": CONTENT_TYPES[extname(target)] ?? "application/octet-stream" }).end(bytes);

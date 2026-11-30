@@ -11,7 +11,7 @@ function test(name, run) {
   if (arguments.length !== 2 || typeof run !== "function") throw new TypeError("Required completion expects the preserved two-argument test registration");
   completionCases.push({ id: "RC20C" + String(completionCases.length + 1).padStart(3, "0"), name, run });
 }
-import { preflightBrowserEvidence } from "./browser-evidence-preflight.mjs";
+import { preflightBrowserEvidence, startStaticEvidenceServer } from "./browser-evidence-preflight.mjs";
 
 function fixture(launchBody) {
   const root = mkdtempSync(join(tmpdir(), "browser-host-probe-"));
@@ -153,8 +153,51 @@ test("C73 S5c (2): every unavailable answer without a fallback names the rerun c
   } finally { for (const [, root] of cases) rmSync(root, { recursive: true, force: true }); }
 });
 
+// C73 G4a (C19: a stale or orphaned throwaway server held the port, about 1 min and 7 calls; AC-264 is the closest accepted criterion, PRD and Spec unchanged):
+// the helper starts and stops its own static server, serves a directory's index.html at its root, serves nothing outside the directory, and releases its port.
+async function fetchOf(url, path) {
+  const response = await fetch(`${url}${path}`);
+  return { status: response.status, type: response.headers.get("content-type"), text: await response.text() };
+}
+test("C73 G4a: the static evidence server serves the app root and its files, refuses anything outside the directory, and stop() releases the port", async () => {
+  const root = mkdtempSync(join(tmpdir(), "browser-serve-"));
+  const app = join(root, "app");
+  mkdirSync(join(app, "assets"), { recursive: true });
+  writeFileSync(join(app, "index.html"), "<h1>app</h1>");
+  writeFileSync(join(app, "assets", "main.js"), "export const x = 1;");
+  writeFileSync(join(root, "secret.txt"), "outside the served directory");
+  let server = null;
+  try {
+    server = await startStaticEvidenceServer({ dir: app });
+    assert.match(server.url, /^http:\/\/127\.0\.0\.1:\d+$/u, "loopback only, a free port chosen by the system");
+    const index = await fetchOf(server.url, "/");
+    assert.equal(index.status, 200, "the root of the app is its index.html");
+    assert.equal(index.text, "<h1>app</h1>");
+    assert.match(index.type, /^text\/html/u);
+    assert.equal((await fetchOf(server.url, "/index.html")).text, "<h1>app</h1>");
+    const script = await fetchOf(server.url, "/assets/main.js");
+    assert.equal(script.status, 200);
+    assert.match(script.type, /^text\/javascript/u);
+    assert.equal((await fetchOf(server.url, "/assets/")).status, 404, "a directory without an index is not listed");
+    for (const outside of ["/../secret.txt", "/%2e%2e/secret.txt", "/assets/%2e%2e/%2e%2e/secret.txt", "/%00", "/%zz"]) {
+      const answer = await fetchOf(server.url, outside);
+      assert.notEqual(answer.status, 200, outside);
+      assert.doesNotMatch(answer.text, /outside the served directory/u, outside);
+    }
+    await server.stop();
+    await assert.rejects(fetchOf(server.url, "/"), "after stop() nothing answers on the port");
+    await server.stop();
+    const second = await startStaticEvidenceServer({ dir: app });
+    try { assert.notEqual(second.url, server.url, "a second server takes its own free port, never a fixed one"); } finally { await second.stop(); }
+    server = null;
+  } finally {
+    if (server !== null) await server.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // Each original sibling callback is registered individually; no envelope case.
-if (completionCases.length !== 10) throw new Error("Required completion declared case count drift");
+if (completionCases.length !== 11) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

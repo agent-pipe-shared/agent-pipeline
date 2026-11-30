@@ -32,7 +32,9 @@ import { observeGovernanceScope } from './governance-scope.mjs';
 import { inspectSpecCriterionRows, parseAcceptedCriticCriterion, scanAcceptedCriterionRows } from './critic-accepted-contract.mjs';
 import { validateItemDeliveryBriefing } from './native-goldfish-host-return.mjs';
 import { readConsumerVerifyConfiguration } from './consumer-verify.mjs';
-import { inspectSpecJourneys, JOURNEY_REPAIR } from './spec-journey-coverage.mjs';
+import { inspectScopePromises, inspectSpecJourneys, JOURNEY_REPAIR } from './spec-journey-coverage.mjs';
+import { observeBrowserCapability } from './browser-capability-readback.mjs';
+import { resolveActiveRunner } from './pipeline-start-preflight-plugin-core.mjs';
 import { inspectUserGuideDuty, userGuideOpenItem } from './spec-user-guide-duty.mjs';
 
 export const PLAN_HANDOFF_CODES = Object.freeze([
@@ -81,19 +83,62 @@ function readSpec(root, specPath, expectedSha256) {
  * `[user-guide: <language>]` criterion. An advisory only: the readiness review never blocks on user documentation, and any fault reading the
  * PRD (absent, symlink, oversized, not UTF-8) yields no advisory.
  */
-function userGuideAdvisories(root, specPath, specSource) {
+function readSiblingPrd(root, specPath) {
   try {
     const parts = [...specPath.split('/').slice(0, -1), 'prd.md'];
     let target = root;
     for (const part of parts) {
       target = join(target, part);
-      if (lstatSync(target).isSymbolicLink()) return [];
+      if (lstatSync(target).isSymbolicLink()) return null;
     }
     const seen = lstatSync(target);
-    if (!seen.isFile() || seen.size < 1 || seen.size > MAX_SPEC_BYTES) return [];
-    const prd = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(target));
+    if (!seen.isFile() || seen.size < 1 || seen.size > MAX_SPEC_BYTES) return null;
+    return new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(target));
+  } catch { return null; }
+}
+
+function userGuideAdvisories(prd, specSource) {
+  try {
+    if (prd === null) return [];
     const duty = inspectUserGuideDuty(prd, specSource);
     return duty.status === 'missing' ? [{ code: 'PLR-HANDOFF-USER-GUIDE-MISSING', message: `${userGuideOpenItem(duty.language)} (advisory, never a block): ${duty.repair}` }] : [];
+  } catch { return []; }
+}
+
+const SCOPE_ADVISORY_LINES = 10;
+/**
+ * C73 G4a (CX10): the PRD scope lines no acceptance criterion maps to (the "four editable display names" promise that shipped no form). An advisory on a ready
+ * hand-off, never a refusal and never a PO gate; any fault reading the PRD yields none.
+ */
+function scopePromiseAdvisories(prd, specSource) {
+  try {
+    if (prd === null) return [];
+    const { unmapped } = inspectScopePromises(prd, specSource);
+    if (unmapped.length === 0) return [];
+    const named = unmapped.slice(0, SCOPE_ADVISORY_LINES).map((entry) => `"${entry.text.slice(0, 120)}" (PRD line ${entry.line})`).join('; ');
+    return [{ code: 'PLR-HANDOFF-SCOPE-UNMAPPED', message: `${unmapped.length} line${unmapped.length === 1 ? '' : 's'} of the PRD scope ${unmapped.length === 1 ? 'has' : 'have'} no acceptance criterion of the Spec mapped to ${unmapped.length === 1 ? 'it' : 'them'} (advisory, never a block): ${named}${unmapped.length > SCOPE_ADVISORY_LINES ? `; and ${unmapped.length - SCOPE_ADVISORY_LINES} more` : ''}. Repair: add a criterion for each promise, name its id on the scope line (for example "(AC-3)"), or mark a line that is deliberately not delivered as [out of scope: <reason>]; a line that is only a file path is no promise` }];
+  } catch { return []; }
+}
+
+const BROWSER_EVIDENCE_REQUIRED = /\bbrowser-e2e\b/u;
+const BROWSER_SMOKE_COMMAND = /(?<![A-Za-z0-9_./:-])command:browser-smoke(?![A-Za-z0-9_-])/u;
+const FALLBACK_DECLARED = /\bfallback\b/iu;
+const UNATTAINABLE_STATES = Object.freeze(['package-missing', 'browser-missing', 'host-dependency-missing', 'browser-launch-failed']);
+// The cached readback only (no browser is launched from a plan hand-off): the probe is run once per host at bootstrap and this reads its record.
+const cachedBrowserCapability = ({ rootDir }) => observeBrowserCapability({ rootDir, runner: resolveActiveRunner({ env: process.env, rootDir, read: readFileSync }) });
+
+/**
+ * C73 G4a (S5c, Claude greenfield 070_15): the Spec requires browser-e2e evidence (it names the class, or the reserved `command:browser-smoke` check) while this
+ * host cannot produce it and the Spec names no fallback. An advisory only: the declared route is chosen now, not at Verify. A capability that is ready, unknown or
+ * unreadable, and a Spec that requires no browser evidence (the capability is then never asked for), yield none.
+ */
+function evidenceAdvisories(root, specSource, deps) {
+  try {
+    if (!BROWSER_EVIDENCE_REQUIRED.test(specSource) && !BROWSER_SMOKE_COMMAND.test(specSource)) return [];
+    if (FALLBACK_DECLARED.test(specSource)) return [];
+    const readback = (deps?.browserCapability ?? cachedBrowserCapability)({ rootDir: root });
+    if (!UNATTAINABLE_STATES.includes(readback?.state)) return [];
+    return [{ code: 'PLR-HANDOFF-EVIDENCE-UNATTAINABLE', message: `the Spec requires browser-e2e evidence, but this host cannot produce it (${readback.state}, ${String(readback.code ?? '').slice(0, 64)}) and the Spec names no fallback (advisory, never a block). Declare the route now, not at Verify: name a fallback class in the Spec (static or offline-behaviour) and record browser-e2e as UNAVAILABLE, never passed, or install the browser runner; \`browser-evidence-preflight.mjs --required-evidence browser-e2e --fallback-evidence static\` prints the commands${typeof readback.installCommand === 'string' ? ` (install command: ${readback.installCommand.slice(0, 200)}, shown, never run)` : ''}` }];
   } catch { return []; }
 }
 
@@ -254,7 +299,8 @@ export function inspectPlanDeliveryHandoff(input, deps = {}) {
       }
       for (const id of commandIds) checks.push({ command: id, state: 'registered' });
     }
-    const advisories = userGuideAdvisories(root, specPath, source);
+    const prd = readSiblingPrd(root, specPath);
+    const advisories = [...userGuideAdvisories(prd, source), ...scopePromiseAdvisories(prd, source), ...evidenceAdvisories(root, source, deps)];
     return { ok: true, code: 'PLR-HANDOFF-READY', admittedCriteria: admitted.map((entry) => entry.id), checks, ...(advisories.length === 0 ? {} : { advisories }) };
   } catch { return unavailable('unexpected fault'); }
 }

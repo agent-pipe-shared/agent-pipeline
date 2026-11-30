@@ -55,6 +55,62 @@ const isUserFacing = (text) => {
   return USER_FACING_TAG.test(text) || USER_FACING_VOCABULARY.test(text.replace(/\[not user-facing\]/giu, ''));
 };
 
+// --- C73 G4a (Codex greenfield 070_15, CX10): a PRD scope promise (four editable display names) that no acceptance criterion maps to ---
+// The PRD `## Scope` list is read against the normative criterion rows of the Spec. A line is MAPPED when it names a criterion id of the Spec, carries a
+// reasoned `[out of scope: <reason>]` tag, or shares at least half of its content words with the text of some criterion (a heuristic, named: it decides only what
+// the readiness advisory lists, never a refusal). A line that is only a code span (a file path) is no promise.
+const SCOPE_HEADING = /^(#{2,4})\s+Scope\s*$/iu;
+const OUT_OF_SCOPE_TAG = /\[out of scope:\s*(?!\{\{|<)\S[^\]]*\]/iu;
+const SCOPE_BULLET = /^(\s*)(?:[-*+]|\d+[.)])\s+(\S.*)$/u;
+const SCOPE_STOPWORDS = new Set(['with', 'that', 'this', 'from', 'into', 'will', 'shall', 'have', 'each', 'when', 'then', 'also', 'their', 'them', 'they', 'than', 'only', 'more', 'such', 'both', 'other', 'using', 'used', 'uses', 'able', 'allow', 'allows', 'should', 'must', 'which', 'where', 'there', 'these', 'those', 'after', 'before', 'while', 'about', 'over', 'under', 'stay', 'stays']);
+const stemWord = (word) => (word.length > 4 && word.endsWith('s') && !word.endsWith('ss') ? word.slice(0, -1) : word);
+const contentWords = (text) => [...new Set((text.toLowerCase().match(/\p{L}{4,}/gu) ?? []).filter((word) => !SCOPE_STOPWORDS.has(word)).map(stemWord))];
+
+/** The bullet items of the PRD `## Scope` section as `{text, line}` (a continuation line is joined to its item), or null when the PRD has no such section. */
+function scopeItems(prdText) {
+  const lines = prdText.split(/\r?\n/u);
+  const start = lines.findIndex((line) => SCOPE_HEADING.test(line));
+  if (start === -1) return null;
+  const level = SCOPE_HEADING.exec(lines[start])[1].length;
+  const items = [];
+  let fence = null;
+  for (let index = start + 1; index < lines.length; index += 1) {
+    const line = lines[index];
+    const opening = /^ {0,3}(`{3,}|~{3,})/u.exec(line);
+    if (fence !== null) { if (opening && opening[1][0] === fence[0] && opening[1].length >= fence.length) fence = null; continue; }
+    if (opening) { fence = opening[1]; continue; }
+    const heading = /^(#{1,6})\s/u.exec(line);
+    if (heading && heading[1].length <= level) break;
+    const bullet = SCOPE_BULLET.exec(line);
+    if (bullet) { items.push({ text: bullet[2].trim(), line: index + 1 }); continue; }
+    if (/^\s+\S/u.test(line) && items.length > 0) items[items.length - 1].text += ` ${line.trim()}`;
+  }
+  return items;
+}
+
+/**
+ * @param {string} prdText the PRD next to the Spec
+ * @param {string} specText the Spec text
+ * @returns {{status: 'not-applicable'|'mapped'|'unmapped', unmapped: {text: string, line: number}[]}} `not-applicable` when either text is missing or the PRD has no scope list
+ */
+export function inspectScopePromises(prdText, specText) {
+  if (typeof prdText !== 'string' || typeof specText !== 'string') return { status: 'not-applicable', unmapped: [] };
+  const items = scopeItems(prdText);
+  if (items === null || items.length === 0) return { status: 'not-applicable', unmapped: [] };
+  const rows = scanAcceptedCriterionRows(specText).filter((row) => row.normative === true && row.valid !== false && typeof row.text === 'string');
+  const ids = [...new Set(rows.map((row) => String(row.id)).filter((id) => /\p{L}/u.test(id)))];
+  const corpus = new Set(rows.flatMap((row) => contentWords(row.text)));
+  const unmapped = items.filter(({ text }) => {
+    const prose = text.replace(/`[^`]*`/gu, ' ');
+    if (OUT_OF_SCOPE_TAG.test(prose)) return false;
+    const words = contentWords(prose);
+    if (words.length === 0) return false;
+    if (ids.some((id) => new RegExp(`(?<![\\p{L}\\p{N}-])${id.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}(?![\\p{L}\\p{N}-])`, 'u').test(prose))) return false;
+    return words.filter((word) => corpus.has(word)).length < Math.ceil(words.length / 2);
+  });
+  return { status: unmapped.length === 0 ? 'mapped' : 'unmapped', unmapped };
+}
+
 /**
  * @param {string} source the Spec text
  * @returns {{criteria: {id: string, status: 'covered'|'not-covered'|'not-user-facing', missing: ('journeys'|'effect')[]}[], covered: string[], notCovered: string[]}}
