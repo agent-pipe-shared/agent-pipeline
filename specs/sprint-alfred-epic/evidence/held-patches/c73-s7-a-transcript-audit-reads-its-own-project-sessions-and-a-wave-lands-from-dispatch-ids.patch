@@ -1,0 +1,835 @@
+diff --git a/plugins/pipeline-core/lib/runner-transcript-recovery-cli-support.mjs b/plugins/pipeline-core/lib/runner-transcript-recovery-cli-support.mjs
+index 95588bca6..751706dae 100644
+--- a/plugins/pipeline-core/lib/runner-transcript-recovery-cli-support.mjs
++++ b/plugins/pipeline-core/lib/runner-transcript-recovery-cli-support.mjs
+@@ -221,9 +221,11 @@ export function claimedSessionConflict({ runner, excludeSession, env = process.e
+   return null;
+ }
+ 
+-export function priorProjectMatchingCandidates({ rootDir, runner, excludeSession, env = process.env, homedirFn = homedir, limits, allowEmpty = false } = {}) {
++// `includeCurrent` (C73 S7) is set by the audit route alone: that route claims no session, so nothing is excluded and the current session is listed too. Its default keeps every other caller
++// on the claimed-session proof; no argv of export, list or read can set it.
++export function priorProjectMatchingCandidates({ rootDir, runner, excludeSession, env = process.env, homedirFn = homedir, limits, allowEmpty = false, includeCurrent = false } = {}) {
+   if (runner !== CODEX_RUNNER) return { unavailable: unavailable(runner ?? "unknown", "runner-transcript-source-unavailable") };
+-  if (typeof excludeSession !== "string" || excludeSession.trim() === "") {
++  if (!includeCurrent && (typeof excludeSession !== "string" || excludeSession.trim() === "")) {
+     return { unavailable: unavailable(runner, "current-session-identity-unavailable") };
+   }
+   const root = realDirectory(rootDir);
+@@ -234,7 +236,7 @@ export function priorProjectMatchingCandidates({ rootDir, runner, excludeSession
+   const enumeration = {};
+   const candidates = regularJsonlFiles(sessionsDirectory, limits?.maxCandidates ?? MAX_CANDIDATES, enumeration)
+     .map((filePath) => candidateMetadata(filePath, projectIdentity))
+-    .filter((candidate) => candidate !== null && candidate.sessionId !== excludeSession)
++    .filter((candidate) => candidate !== null && (includeCurrent || candidate.sessionId !== excludeSession))
+     // Recency, then session id and path: a total order, so a pagination cursor stays stable across equal mtimes.
+     .sort((left, right) => right.mtimeMs - left.mtimeMs
+       || (left.sessionId < right.sessionId ? -1 : left.sessionId > right.sessionId ? 1 : 0)
+@@ -578,3 +580,113 @@ export function codexUsage(records) {
+   }
+   return last === null ? noUsage() : { status: "available", source: "codex-token-count-total", observations: 1, counters: last };
+ }
++
++// ---------------------------------------------------------------------------------------------
++// audit (C73 S7): the read-only digest of a project's own session transcripts. Measured first: what the claimed-session check protects. `--exclude-session` is a CLAIM that names the
++// live transcript so that recovery, list, read and export treat every OTHER session as prior and never read the file being written; none of those verbs writes or binds state, the claim
++// only decides which session is left out. The audit leaves nothing out, so it takes no claim, calls claimedSessionConflict nowhere and has no identity to conflict with; the host's own
++// identity is read only to mark `current`. Output is bounded fields only: a record number, kind label, role label, time, tool names and refusal codes.
++// ---------------------------------------------------------------------------------------------
++export const AUDIT_DEFAULT_LINES = 200;
++
++export const AUDIT_MAX_LINES = 500;
++
++export const AUDIT_LIST_CAP = 100;
++
++const AUDIT_LABEL = /^[a-z][a-z0-9_.-]{0,47}$/u;
++
++const AUDIT_TOOL = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/u;
++
++// The same two exact forms usage-ledger-core counts as a refusal (the guard's "BLOCKED (<hook>): <CODE>" and a script's typed {"status": refused|blocked|unavailable, "code"|"reason": <CODE>}).
++// A code anywhere else in a result (prose, a loaded document, a success note) is never counted, so a code-shaped word of a message cannot reach the digest.
++const AUDIT_HOOK_DENIAL = /BLOCKED \([^)\n]*\):\s*([A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)+)/u;
++
++const AUDIT_TYPED_REFUSAL = /\\?"status\\?"\s*:\s*\\?"(?:refused|blocked|unavailable)\\?"[\s\S]{0,400}?\\?"(?:code|reason)\\?"\s*:\s*\\?"([A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)+)\\?"/u;
++
++const auditIsObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
++
++const auditLabel = (value) => (typeof value === "string" && AUDIT_LABEL.test(value) ? value : "other");
++
++function auditResultText(content) {
++  if (typeof content === "string") return content;
++  if (Array.isArray(content)) return content.map((block) => (typeof block === "string" ? block : auditIsObject(block) && typeof block.text === "string" ? block.text : "")).join("\n");
++  return auditIsObject(content) && typeof content.output === "string" ? content.output : "";
++}
++
++function auditRefusalCode(text) {
++  const found = AUDIT_HOOK_DENIAL.exec(text) ?? AUDIT_TYPED_REFUSAL.exec(text);
++  return found === null || found[1].length > 80 ? null : found[1];
++}
++
++function auditTime(row) {
++  for (const candidate of [row?.timestamp, row?.payload?.timestamp]) {
++    if (typeof candidate !== "string" || !ISO_TIMESTAMP.test(candidate)) continue;
++    const ms = Date.parse(candidate);
++    if (Number.isFinite(ms)) return new Date(ms).toISOString();
++  }
++  return null;
++}
++
++/** One record as bounded fields. `tools` and `refusals` are the full lists (the caller counts them); only labels and codes, never a text. */
++function auditRow(runner, row, record) {
++  const entry = { record, kind: "other", role: null, at: auditTime(row), tools: [], refusals: [], sidechain: false };
++  if (!auditIsObject(row)) return entry;
++  if (runner === CLAUDE_RUNNER) {
++    entry.kind = auditLabel(row.type);
++    entry.role = auditIsObject(row.message) && typeof row.message.role === "string" ? auditLabel(row.message.role) : null;
++    entry.sidechain = row.isSidechain === true;
++    for (const block of auditIsObject(row.message) && Array.isArray(row.message.content) ? row.message.content : []) {
++      if (!auditIsObject(block)) continue;
++      if (block.type === "tool_use") entry.tools.push(typeof block.name === "string" && AUDIT_TOOL.test(block.name) ? block.name : "other");
++      if (block.type === "tool_result" && block.is_error === true) {
++        const code = auditRefusalCode(auditResultText(block.content));
++        if (code !== null) entry.refusals.push(code);
++      }
++    }
++    return entry;
++  }
++  const payload = auditIsObject(row.payload) ? row.payload : null;
++  entry.kind = auditLabel(payload?.type ?? row.type);
++  entry.role = typeof payload?.role === "string" ? auditLabel(payload.role) : null;
++  if (payload !== null && (payload.type === "function_call" || payload.type === "custom_tool_call")) entry.tools.push(typeof payload.name === "string" && AUDIT_TOOL.test(payload.name) ? payload.name : "other");
++  if (payload !== null && (payload.type === "function_call_output" || payload.type === "custom_tool_call_output")) {
++    const code = auditRefusalCode(auditResultText(payload.output));
++    if (code !== null) entry.refusals.push(code);
++  }
++  return entry;
++}
++
++const AUDIT_TOP = 50;
++
++const auditCounts = (map) => Object.fromEntries([...map.entries()].sort((left, right) => right[1] - left[1] || (left[0] < right[0] ? -1 : 1)).slice(0, AUDIT_TOP));
++
++/** The digest of merged session records: whole-session counts plus one window of `maxLines` records from record number `fromLine` (1-based). */
++export function auditDigest(runner, records, { fromLine = 1, maxLines = AUDIT_DEFAULT_LINES } = {}) {
++  const rows = records.map((row, index) => auditRow(runner, row, index + 1));
++  const tools = new Map(), refusals = new Map();
++  let toolCallCount = 0;
++  for (const row of rows) {
++    for (const name of row.tools) { tools.set(name, (tools.get(name) ?? 0) + 1); toolCallCount += 1; }
++    for (const code of row.refusals) refusals.set(code, (refusals.get(code) ?? 0) + 1);
++  }
++  const slice = rows.slice(fromLine - 1, fromLine - 1 + maxLines);
++  const toLine = fromLine - 1 + slice.length;
++  return {
++    summary: { recordCount: rows.length, toolCallCount, toolsByName: auditCounts(tools), refusalsByCode: auditCounts(refusals), sidechainRecordCount: rows.filter((row) => row.sidechain).length },
++    window: { fromLine, toLine, returned: slice.length, total: rows.length, nextFromLine: toLine < rows.length ? toLine + 1 : null },
++    records: slice.map(({ record, kind, role, at, tools: calls, refusals: codes, sidechain }) => ({ record, kind, role, at, ...(calls.length > 0 ? { tools: calls.slice(0, 16) } : {}),
++      ...(codes.length > 0 ? { refusals: codes.slice(0, 16) } : {}), ...(sidechain ? { sidechain: true } : {}) })),
++  };
++}
++
++/** The runner of the current session as the host environment names it: exactly one of Claude and Codex, else null (never guessed). */
++export function auditRunnerFromEnvironment(env = process.env) {
++  const claude = resolveModelRoleHostSessionIdentity({ runner: CLAUDE_RUNNER, env }).ok, codex = resolveModelRoleHostSessionIdentity({ runner: CODEX_RUNNER, env }).ok;
++  return claude === codex ? null : claude ? CLAUDE_RUNNER : CODEX_RUNNER;
++}
++
++/** The host's own session id for `runner`, or null when the host does not supply one. Used only to mark `current`; it is never compared with a claim. */
++export function auditCurrentSessionId(runner, env = process.env) {
++  const host = resolveModelRoleHostSessionIdentity({ runner, env });
++  return host.ok ? host.sessionId : null;
++}
+diff --git a/plugins/pipeline-core/scripts/land-wave.mjs b/plugins/pipeline-core/scripts/land-wave.mjs
+index 11765b82a..29025f87b 100644
+--- a/plugins/pipeline-core/scripts/land-wave.mjs
++++ b/plugins/pipeline-core/scripts/land-wave.mjs
+@@ -16,6 +16,9 @@
+  * stop-failed or unknown member in the tree is its own), and a running dispatch outside the wave whose scope overlaps a member that still has to land (LW-RUNNING-SCOPE-OVERLAP).
+  * `waveSha256` binds HEAD and, in order, each member's dispatch id, branch tip, briefing digest, hand-back digest and allowed paths.
+  * Output: one JSON document `pipeline.land-wave-plan.v1`, one line per member. Exit 0 ready, 2 refused or usage.
++ * C73 S7: `--dispatch <id>` (repeatable, landing order = argument order, 1..50) stands in for `--wave <manifest file>`, for plan and apply alike: each member's briefing is the one file under
++ * scratch/ (briefing-<id>.md or <name>.briefing.md) whose own block names the id and agrees with a pending binding that still exists; a member names no hand-back path (its hand-back is the one its stop or checkpoint recorded).
++ * `plan` prints the derived manifest as a `manifest` field; a member that does not resolve is refused per member (LW-BRIEFING-UNRESOLVED / LW-BRIEFING-AMBIGUOUS) with `--wave` as the repair. The digest rules are unchanged.
+  *
+  * `apply` (C70-J) recomputes the plan and refuses LW-WAVE-DRIFT (nothing written) when its digest differs; HEAD moves with every landing, so a repeat run plans
+  * again and passes the new digest. It then walks the members in order in this one process, each on the HEAD the previous landing made: host-committed and
+@@ -29,7 +32,7 @@
+  */
+ import { createHash } from "node:crypto";
+ import { spawnSync } from "node:child_process";
+-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+ import { join, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+@@ -47,6 +50,7 @@ export const RECEIPT_SCHEMA = "pipeline.land-wave.v1";
+ export const MANIFEST_SCHEMA = "pipeline.land-wave-manifest.v1";
+ const USAGE = "Usage: land-wave.mjs plan --root <repo> --wave <manifest file>\n"
+   + "       land-wave.mjs apply --root <repo> --wave <manifest file> --expect-sha256 <waveSha256 that plan printed>\n"
++  + "       land-wave.mjs plan|apply --root <repo> --dispatch <dispatch id> [--dispatch <dispatch id> ...] [--expect-sha256 <waveSha256>]  (instead of --wave: landing order = argument order, 1..50 ids; plan prints the derived manifest)\n"
+   + "plan classifies every member of a finished wave and prints the receipt, writing nothing; apply lands every finished member serially and prints the receipt. The manifest is a JSON file under scratch/:\n"
+   + `{"schema":"${MANIFEST_SCHEMA}","members":[{"dispatchId":"<id>","briefing":"<path>","handback":"<path, optional>","branch":"<subagent-..., optional>"}]} in landing order.`;
+ const DISPATCH = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u;
+@@ -83,14 +87,23 @@ export function waveDigest({ head, members }) {
+     handbackSha256: m.handbackSha256 ?? null, allowedPaths: m.allowedPaths ?? [] })) }));
+ }
+ 
+-/** Strict argv: the verb `plan` or `apply`, then --root and --wave once each (apply also --expect-sha256). Every defect is collected, so one call names them all. */
++/** Strict argv: the verb `plan` or `apply`, then --root once and ONE of --wave (once) or --dispatch (once per id, landing order = argument order); apply also --expect-sha256. Every defect is collected, so one call names them all. */
+ export function parseArgs(argv) {
+-  const errors = [], out = { verb: null, root: null, wave: null, expect: null };
++  const errors = [], out = { verb: null, root: null, wave: null, dispatch: null, expect: null };
+   const [verb, ...flags] = argv;
+   if (verb !== "plan" && verb !== "apply") errors.push(`${verb === undefined ? "missing verb" : `unknown verb ${verb}`}: only plan and apply are available`); else out.verb = verb;
+   const keys = { "--root": "root", "--wave": "wave", ...(verb === "apply" ? { "--expect-sha256": "expect" } : {}) };
+   for (let i = 0; i < flags.length; i += 1) {
+     const flag = flags[i], key = keys[flag] ?? null;
++    // C73 S7: --dispatch <id> is repeatable; the manifest is derived from the ids (see resolveDispatchMembers).
++    if (flag === "--dispatch") {
++      const id = flags[i + 1];
++      if (id === undefined || id === "" || id.startsWith("--") || /[\u0000-\u001f\u007f]/u.test(id)) errors.push("flag --dispatch needs one value");
++      else if (!DISPATCH.test(id)) { errors.push(`--dispatch needs a dispatch id (letters, digits, . _ -), not ${JSON.stringify(id.slice(0, 40))}`); i += 1; }
++      else if (out.dispatch?.includes(id)) { errors.push(`dispatch id ${id} appears twice`); i += 1; }
++      else { out.dispatch = [...(out.dispatch ?? []), id]; i += 1; }
++      continue;
++    }
+     // C72 W1-B (C43): the help calls the file a manifest, so --manifest is the natural wrong guess; name the flag that takes it, and skip its value.
+     if (flag === "--manifest") { errors.push("unknown flag --manifest: the manifest file is passed as --wave <manifest file>"); if (flags[i + 1] !== undefined && !flags[i + 1].startsWith("--")) i += 1; continue; }
+     if (key === null) { errors.push(flag.startsWith("-") ? `unknown flag ${flag}` : `unexpected argument ${flag}`); continue; }
+@@ -98,7 +111,10 @@ export function parseArgs(argv) {
+     if (value === undefined || value === "" || value.startsWith("--") || /[\u0000-\u001f\u007f]/u.test(value)) errors.push(`flag ${flag} needs one value`);
+     else if (out[key] !== null) { errors.push(`repeated flag ${flag}`); i += 1; } else { out[key] = value; i += 1; }
+   }
+-  for (const [key, flag] of [["root", "--root"], ["wave", "--wave"], ...(verb === "apply" ? [["expect", "--expect-sha256"]] : [])]) if (out[key] === null && !errors.some((e) => e.includes(flag))) errors.push(`${flag} is required`);
++  for (const [key, flag] of [["root", "--root"], ...(verb === "apply" ? [["expect", "--expect-sha256"]] : [])]) if (out[key] === null && !errors.some((e) => e.includes(flag))) errors.push(`${flag} is required`);
++  if (out.wave !== null && out.dispatch !== null) errors.push("--wave and --dispatch are alternatives: pass the manifest file or the dispatch ids, not both");
++  else if (out.wave === null && out.dispatch === null && !errors.some((e) => e.includes("--wave") || e.includes("--dispatch"))) errors.push("--wave <manifest file> or --dispatch <id> is required");
++  if (out.dispatch !== null && out.dispatch.length > MAX_MEMBERS) errors.push(`--dispatch takes 1..${MAX_MEMBERS} dispatch ids`);
+   if (out.expect !== null && !HEX64.test(out.expect)) errors.push("--expect-sha256 needs the 64-hex waveSha256 that plan printed");
+   return errors.length > 0 ? { errors } : out;
+ }
+@@ -130,6 +146,39 @@ function parseManifest(bytes) {
+   return { members: value.members };
+ }
+ 
++// C73 S7: no path to the briefing of a Claude or Antigravity dispatch is recorded anywhere (the pending state keeps only the binding: id, candidate, allowed paths; the Codex by-reference
++// record is the one stored path and covers Codex only), so a briefing is IDENTIFIED by its own host-commit block. A candidate is a file directly under scratch/ named briefing-<id>.md
++// (the name the recovery sentences use) or <name>.briefing.md (the default of prepare-dispatch), at most MAX_BRIEFING_SCAN of them, whose block names the id and, where a pending state
++// still binds the id, carries that binding's candidate commit and allowed paths (a leftover of an earlier attempt of a reused id does not). Exactly one must remain.
++const BRIEFING_NAME = /^(?:briefing-.+|.+\.briefing)\.md$/u;
++const MAX_BRIEFING_SCAN = 500;
++const REPAIR_WITH_WAVE = "name this member in a manifest file under scratch/ and use --wave <manifest file>";
++
++function resolveDispatchMembers(root, commonDir, ids) {
++  let names = [];
++  try { names = readdirSync(join(root, "scratch")).filter((name) => BRIEFING_NAME.test(name)).sort(); } catch { /* no scratch/ folder: nothing resolves */ }
++  const capped = names.length > MAX_BRIEFING_SCAN;
++  const blocks = [];
++  for (const name of names.slice(0, MAX_BRIEFING_SCAN)) {
++    const file = readInside(root, `scratch/${name}`, "briefing");
++    if (file.error) continue;
++    try { blocks.push({ rel: file.rel, block: readAttestedBriefingBlock(file.bytes) }); } catch { /* not a generated Goldfish briefing */ }
++  }
++  const bindings = readPendingBindings(commonDir);
++  const same = (left, right) => JSON.stringify([...left].sort()) === JSON.stringify([...right].sort());
++  return ids.map((dispatchId) => {
++    const bound = bindings.filter((p) => p.dispatchId === dispatchId).sort((a, b) => b.createdAtMs - a.createdAtMs)[0] ?? null;
++    const found = blocks.filter(({ block }) => block.dispatchId === dispatchId && (bound === null || (block.candidateCommit === bound.candidateCommit && same(block.allowedPaths, bound.allowedPaths))));
++    if (found.length !== 1) {
++      const why = found.length === 0 ? `no briefing under scratch/ names ${dispatchId}${bound === null ? "" : " with the candidate and allowed paths its pending state binds"}${capped ? ` (only the first ${MAX_BRIEFING_SCAN} briefing files were read)` : ""}`
++        : `${found.length} briefings under scratch/ name ${dispatchId} (${found.map((entry) => entry.rel).slice(0, 4).join(", ")})`;
++      return { dispatchId, unresolved: { code: found.length === 0 ? "LW-BRIEFING-UNRESOLVED" : "LW-BRIEFING-AMBIGUOUS", message: `${why}; ${REPAIR_WITH_WAVE}` } };
++    }
++    // No hand-back path: exactly the member of a manifest that names none. Its hand-back is the one its stop or checkpoint recorded (classify), so a leftover file of an earlier attempt can never replace it.
++    return { dispatchId, briefing: found[0].rel };
++  });
++}
++
+ const attestedRecord = (root, id) => {
+   const path = join(root, "evidence", `dispatch-record-${id}.json`);
+   if (!existsSync(path)) return { present: false, attested: false };
+@@ -150,6 +199,7 @@ function stopOutcome(root, commonDir, id, candidate) {
+ function classify({ root, commonDir, member, running }) {
+   const id = member.dispatchId, common = { dispatchId: id, evidence: "none" };
+   const bad = (code, message) => ({ ...common, class: "unknown", next: "repair the input named in the refusal, then plan again", refusals: [refusal(code, id, message)], facts: { dispatchId: id } });
++  if (member.unresolved) return bad(member.unresolved.code, member.unresolved.message);
+   const briefing = readInside(root, member.briefing, "briefing");
+   if (briefing.error) return bad("LW-INPUT-UNREADABLE", briefing.error);
+   let block;
+@@ -190,7 +240,7 @@ function classify({ root, commonDir, member, running }) {
+   return done("unknown", `no stop outcome, no running dispatch and no branch: inspect the tree, then ${recover("plan")}`);
+ }
+ 
+-export function plan({ root: rootInput, wave }) {
++export function plan({ root: rootInput, wave, dispatch = null }) {
+   // `root` and `details` (each member's classification and facts) are for `apply`; the printed plan (render) names neither.
+   const result = (status, extra = {}) => ({ schema: PLAN_SCHEMA, status, waveSha256: null, head: null, members: [], refusals: [], root: null, details: [], ...extra });
+   let root;
+@@ -198,8 +248,10 @@ export function plan({ root: rootInput, wave }) {
+   const commonDir = resolveGitCommonDir(root), head = git(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
+   if (!commonDir || !head.ok) return result("refused", { refusals: [refusal("LW-NOT-A-REPOSITORY", null, "the root is not a git repository with a HEAD")] });
+   const headSha = head.out.trim();
+-  const file = readInside(root, wave, "manifest", "scratch/");
+-  const manifest = file.error ? { error: file.error } : parseManifest(file.bytes);
++  // C73 S7: `--dispatch` derives the members from the ids instead of reading a manifest file; nothing is written for it.
++  const derived = Array.isArray(dispatch) && dispatch.length > 0;
++  const file = derived ? null : readInside(root, wave, "manifest", "scratch/");
++  const manifest = derived ? { members: resolveDispatchMembers(root, commonDir, dispatch) } : file.error ? { error: file.error } : parseManifest(file.bytes);
+   if (manifest.error) return result("refused", { head: headSha, refusals: [refusal("LW-MANIFEST-INVALID", null, manifest.error)] });
+ 
+   const ids = new Set(manifest.members.map((m) => m.dispatchId));
+@@ -222,7 +274,8 @@ export function plan({ root: rootInput, wave }) {
+     if (clash.length > 0) refusals.push(refusal("LW-RUNNING-SCOPE-OVERLAP", m.dispatchId, `running dispatch ${clash.join(", ")} reserves a path of ${m.dispatchId}; a landing moves HEAD under it`));
+   }
+   return result(refusals.length > 0 ? "refused" : "ready", { head: headSha, waveSha256: waveDigest({ head: headSha, members: analysed.map((m) => m.facts) }),
+-    members: analysed.map(({ dispatchId, class: cls, evidence, next }) => ({ dispatchId, class: cls, evidence, next })), refusals, root, details: analysed });
++    members: analysed.map(({ dispatchId, class: cls, evidence, next }) => ({ dispatchId, class: cls, evidence, next })), refusals, root, details: analysed,
++    ...(derived ? { manifest: { schema: MANIFEST_SCHEMA, members: manifest.members.filter((m) => !m.unresolved) } } : {}) });
+ }
+ 
+ /** The member's paths as the plan reads them (repository-relative; an unusable one is dropped). */
+@@ -306,8 +359,8 @@ function landByIntegrate(root, d) {
+  * no host-observed record. A member the plan refused is reported and skipped (scopes are disjoint); changes outside the member's paths and the scratch/ and
+  * evidence/ output folders that appear after a landing stop the loop.
+  */
+-export function apply({ root: rootInput, wave, expect }) {
+-  const planned = plan({ root: rootInput, wave });
++export function apply({ root: rootInput, wave, dispatch = null, expect }) {
++  const planned = plan({ root: rootInput, wave, dispatch });
+   const receipt = (status, extra = {}) => ({ schema: RECEIPT_SCHEMA, status, waveSha256: planned.waveSha256, head: planned.head, headAfter: planned.head, members: [], stop: null, refusals: [], next: [], kill: [], ...extra });
+   if (!HEX64.test(expect ?? "")) return receipt("refused", { refusals: [refusal("LW-EXPECT-SHA256-REQUIRED", null, "apply lands only what plan showed: pass its waveSha256 as --expect-sha256")] });
+   if (planned.waveSha256 === null) return receipt("refused", { refusals: planned.refusals });
+@@ -368,7 +421,7 @@ export function apply({ root: rootInput, wave, expect }) {
+ 
+ /** Valid JSON with one line per member (no per-file lists). */
+ function render(r) {
+-  const lead = JSON.stringify({ schema: r.schema, status: r.status, waveSha256: r.waveSha256, head: r.head }).slice(0, -1);
++  const lead = JSON.stringify({ schema: r.schema, status: r.status, waveSha256: r.waveSha256, head: r.head, ...(r.manifest ? { manifest: r.manifest } : {}) }).slice(0, -1);
+   return `${lead},"members":[\n${r.members.map((m) => `  ${JSON.stringify(m)}`).join(",\n")}\n],"refusals":${JSON.stringify(r.refusals)}}\n`;
+ }
+ 
+@@ -385,11 +438,11 @@ if (isDirectInvocation(import.meta.url)) {
+   const parsed = parseArgs(argv);
+   if (parsed.errors) { process.stdout.write(`${JSON.stringify({ schema: PLAN_SCHEMA, status: "usage", errors: parsed.errors, usage: USAGE })}\n`); process.exit(2); }
+   if (parsed.verb === "apply") {
+-    const landed = apply({ root: parsed.root, wave: parsed.wave, expect: parsed.expect });
++    const landed = apply({ root: parsed.root, wave: parsed.wave, dispatch: parsed.dispatch, expect: parsed.expect });
+     process.stdout.write(renderReceipt(landed));
+     process.exit(landed.status === "landed" ? 0 : 2);
+   }
+-  const result = plan({ root: parsed.root, wave: parsed.wave });
++  const result = plan({ root: parsed.root, wave: parsed.wave, dispatch: parsed.dispatch });
+   process.stdout.write(render(result));
+   process.exit(result.status === "ready" ? 0 : 2);
+ }
+diff --git a/plugins/pipeline-core/scripts/land-wave.test.mjs b/plugins/pipeline-core/scripts/land-wave.test.mjs
+index c96843b61..7eefe1ba4 100644
+--- a/plugins/pipeline-core/scripts/land-wave.test.mjs
++++ b/plugins/pipeline-core/scripts/land-wave.test.mjs
+@@ -646,3 +646,140 @@ test("C72 W5-B 7a: apply lands a checkpoint member through the record route from
+     assert.equal(readFileSync(join(other.root, "scratch/handback-CH.txt"), "utf8"), "some other text\n", "the file is never overwritten");
+   } finally { cleanup(other.root); }
+ });
++
++// C73 S7 item 2 (AC-264 closest accepted criterion, Spec unchanged): `--dispatch <id>` (repeatable, landing order = argument order) is the alternative to `--wave <file>`. The briefing of a
++// member is IDENTIFIED by its own host-commit block (no path is recorded for a Claude or Antigravity dispatch): a file under scratch/ named briefing-<id>.md or <name>.briefing.md whose block
++// names the id and, where a pending state still binds the id, agrees with that binding's candidate and allowed paths. The wave digest is unchanged.
++const dispatchRun = (root, verb, ids, extra = []) => {
++  const r = spawnSync(process.execPath, [script, verb, "--root", root, ...ids.flatMap((id) => ["--dispatch", id]), ...extra], { cwd: root, encoding: "utf8" });
++  let json = null;
++  try { json = JSON.parse(r.stdout); } catch { /* asserted by callers */ }
++  return { status: r.status, json, stdout: r.stdout, stderr: r.stderr };
++};
++const dispatchPlan = (root, ...ids) => dispatchRun(root, "plan", ids);
++const dispatchApply = (root, ids, digest = dispatchPlan(root, ...ids).json.waveSha256) => dispatchRun(root, "apply", ids, ["--expect-sha256", digest]);
++/** A checkpoint member (its result sits in the tree; its hand-back is the one its checkpoint recorded, as the derived members name no path) and an already-landed one, each with the conventional briefing file. */
++function dispatchWave() {
++  const f = fixture(["CP", "LD"]);
++  for (const id of ["CP", "LD"]) { briefing(f.root, f.base, id); rmSync(join(f.root, `scratch/handback-${id}.txt`)); }
++  checkpointOutcome(f.root, "CP", contract("CP"));
++  write(f.root, "allowed/CP.txt", "result of CP\n");
++  landCommit(f.root, "LD");
++  return f;
++}
++
++test("C73 S7: parseArgs takes --dispatch once per id in order, never together with --wave, bounded, and the usage names both routes", async () => {
++  const { parseArgs } = await import("./land-wave.mjs");
++  const ok = parseArgs(["plan", "--root", "r", "--dispatch", "B", "--dispatch", "A"]);
++  assert.deepEqual(ok.dispatch, ["B", "A"], "argument order is landing order");
++  assert.equal(ok.wave, null);
++  assert.deepEqual(parseArgs(["apply", "--root", "r", "--dispatch", "A", "--expect-sha256", "a".repeat(64)]).dispatch, ["A"]);
++  assert.match(parseArgs(["plan", "--root", "r", "--wave", "scratch/w.json", "--dispatch", "A"]).errors.join("; "), /--wave and --dispatch/u);
++  assert.match(parseArgs(["plan", "--root", "r"]).errors.join("; "), /--wave <manifest file> or --dispatch <id> is required/u);
++  assert.match(parseArgs(["plan", "--root", "r", "--dispatch", "A", "--dispatch", "A"]).errors.join("; "), /dispatch id A appears twice/u);
++  assert.match(parseArgs(["plan", "--root", "r", "--dispatch", "../x"]).errors.join("; "), /--dispatch needs a dispatch id/u);
++  assert.match(parseArgs(["plan", "--root", "r", ...Array.from({ length: 51 }, (_, i) => ["--dispatch", `D${i}`]).flat()]).errors.join("; "), /1\.\.50/u);
++  assert.equal(parseArgs(["plan", "--root", "r", "--wave", "scratch/w.json"]).dispatch, null, "the --wave route is unchanged");
++  const help = spawnSync(process.execPath, [script, "--help"], { encoding: "utf8" });
++  assert.match(help.stdout, /^Usage: land-wave\.mjs plan --root <repo> --wave <manifest file>/u, "the first usage line is unchanged");
++  assert.match(help.stdout, /--dispatch <dispatch id>/u);
++});
++
++test("C73 S7: plan --dispatch derives the manifest from the ids, prints it, writes nothing, and gives the digest the --wave route gives for the same members", () => {
++  const { root } = dispatchWave();
++  try {
++    manifest(root, [{ dispatchId: "CP", briefing: "scratch/briefing-CP.md" }, { dispatchId: "LD", briefing: "scratch/briefing-LD.md" }]);
++    const viaWave = plan(root);
++    assert.match(byId(viaWave.json, "CP").next, /--handback scratch\/handback-CP\.txt/u, "the recorded hand-back of the checkpoint is in play, as for a manifest member without a path");
++    const before = snapshot(root);
++    const viaIds = dispatchPlan(root, "CP", "LD");
++    assert.equal(snapshot(root), before, "plan writes nothing, not even a manifest file");
++    assert.equal(viaIds.status, 0, viaIds.stdout);
++    assert.equal(viaIds.json.waveSha256, viaWave.json.waveSha256, "the digest rules are the same");
++    assert.deepEqual(viaIds.json.members, viaWave.json.members);
++    assert.deepEqual(viaIds.json.manifest.members, [{ dispatchId: "CP", briefing: "scratch/briefing-CP.md" }, { dispatchId: "LD", briefing: "scratch/briefing-LD.md" }], "no hand-back path is ever derived");
++    assert.equal(viaIds.json.manifest.schema, "pipeline.land-wave-manifest.v1");
++    assert.ok(!("manifest" in viaWave.json), "the --wave plan prints no derived manifest");
++    const reversed = dispatchPlan(root, "LD", "CP");
++    assert.notEqual(reversed.json.waveSha256, viaIds.json.waveSha256, "argument order is landing order and is bound by the digest");
++    assert.deepEqual(reversed.json.members.map((m) => m.dispatchId), ["LD", "CP"]);
++  } finally { cleanup(root); }
++});
++
++test("C73 S7: apply --dispatch lands in argument order with the same flags plus --expect-sha256; a changed briefing is drift; a repeat lands nothing", () => {
++  const { root, base } = dispatchWave();
++  try {
++    const noDigest = dispatchRun(root, "apply", ["CP", "LD"]);
++    assert.equal(noDigest.status, 2);
++    assert.match(noDigest.json.errors.join(" "), /--expect-sha256 is required/u);
++    const digest = dispatchPlan(root, "CP", "LD").json.waveSha256;
++    const original = readFileSync(join(root, "scratch/briefing-CP.md"), "utf8");
++    write(root, "scratch/briefing-CP.md", `${original}changed after plan\n`);
++    assert.deepEqual(dispatchApply(root, ["CP", "LD"], digest).json.refusals.map((x) => x.code), ["LW-WAVE-DRIFT"], "the briefing bytes are bound by the digest");
++    assert.equal(commitsSince(root, base), 1, "only the fixture's own landed commit");
++    write(root, "scratch/briefing-CP.md", original);
++    const applied = dispatchApply(root, ["CP", "LD"]);
++    assert.equal(applied.status, 0, applied.stdout + applied.stderr);
++    assert.deepEqual(applied.json.members.map((m) => [m.dispatchId, m.class, m.result]), [["CP", "checkpoint", "landed"], ["LD", "already-landed", "already-landed"]], applied.stdout);
++    assert.match(subjects(root, base), /Dispatch: CP \(goldfish\)/u);
++    assert.equal(record(root, "CP").attestation.assurance, "orchestrator-attested");
++    const again = dispatchApply(root, ["CP", "LD"]);
++    assert.equal(again.status, 0, again.stdout);
++    assert.deepEqual(again.json.members.map((m) => m.result), ["already-landed", "already-landed"]);
++  } finally { cleanup(root); }
++});
++
++test("C73 S7: a member whose briefing cannot be resolved is refused by name with the --wave route as repair, and the other members still land", () => {
++  const { root, base } = dispatchWave();
++  try {
++    const planned = dispatchPlan(root, "CP", "GHOST");
++    assert.equal(planned.status, 2);
++    const refusal = planned.json.refusals.find((x) => x.dispatchId === "GHOST");
++    assert.equal(refusal.code, "LW-BRIEFING-UNRESOLVED");
++    assert.match(refusal.message, /--wave <manifest file>/u);
++    assert.equal(planned.json.members.find((m) => m.dispatchId === "GHOST").class, "unknown");
++    const applied = dispatchApply(root, ["CP", "GHOST"]);
++    assert.equal(applied.json.members.find((m) => m.dispatchId === "GHOST").result, "refused");
++    assert.equal(applied.json.members.find((m) => m.dispatchId === "CP").result, "landed");
++    assert.equal(commitsSince(root, base), 2, "the fixture's landed commit and the one landing");
++  } finally { cleanup(root); }
++});
++
++test("C73 S7: a briefing is identified by its own block: a file of another dispatch, a second file of the same id, and a leftover that disagrees with the pending binding never resolve", () => {
++  const { root, base } = dispatchWave();
++  try {
++    // A file named for CP that holds the block of LD names no CP briefing; LD is found through its own file only.
++    write(root, "scratch/briefing-CP.md", readFileSync(join(root, "scratch/briefing-LD.md"), "utf8"));
++    assert.equal(dispatchPlan(root, "CP").json.refusals[0].code, "LW-BRIEFING-UNRESOLVED", "the name is a hint, the block decides");
++    briefing(root, base, "CP");
++    // A second briefing of the same id (another file name) is ambiguous.
++    write(root, "scratch/CP-second.briefing.md", readFileSync(join(root, "scratch/briefing-CP.md"), "utf8"));
++    const ambiguous = dispatchPlan(root, "CP").json.refusals[0];
++    assert.equal(ambiguous.code, "LW-BRIEFING-AMBIGUOUS");
++    assert.match(ambiguous.message, /--wave <manifest file>/u);
++    rmSync(join(root, "scratch/CP-second.briefing.md"));
++    // A pending state binds CP to the candidate and paths of the real briefing: a leftover of an earlier attempt (another candidate) is not that briefing.
++    pending(root, base, "CP");
++    write(root, "scratch/CP-earlier.briefing.md", readFileSync(join(root, "scratch/briefing-CP.md"), "utf8").replace(base, "e".repeat(40)));
++    const resolved = dispatchPlan(root, "CP");
++    assert.equal(resolved.json.manifest.members[0].briefing, "scratch/briefing-CP.md", "only the file that agrees with the binding resolves");
++    assert.ok(!resolved.json.refusals.some((x) => x.code === "LW-BRIEFING-AMBIGUOUS"), JSON.stringify(resolved.json.refusals));
++    // When no file agrees with the binding, nothing resolves.
++    rmSync(join(root, "scratch/briefing-CP.md"));
++    assert.equal(dispatchPlan(root, "CP").json.refusals[0].code, "LW-BRIEFING-UNRESOLVED", "the leftover alone does not stand in for the binding");
++  } finally { cleanup(root); }
++});
++
++test("C73 S7: a derived member names no hand-back path, so a leftover hand-back file of an earlier attempt never replaces the recorded one (the existing file-differs refusal holds)", () => {
++  const { root, base } = dispatchWave();
++  try {
++    write(root, "scratch/handback-CP.txt", "a leftover of an earlier attempt\n");
++    const planned = dispatchPlan(root, "CP", "LD");
++    assert.deepEqual(planned.json.manifest.members.map((m) => Object.keys(m).sort()), [["briefing", "dispatchId"], ["briefing", "dispatchId"]]);
++    const applied = dispatchApply(root, ["CP", "LD"]);
++    assert.equal(applied.status, 2, applied.stdout);
++    assert.equal(applied.json.members.find((m) => m.dispatchId === "CP").code, "LW-HANDBACK-FILE-DIFFERS");
++    assert.equal(commitsSince(root, base), 1, "nothing landed for CP");
++    assert.equal(readFileSync(join(root, "scratch/handback-CP.txt"), "utf8"), "a leftover of an earlier attempt\n", "the file is never overwritten");
++  } finally { cleanup(root); }
++});
+diff --git a/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs b/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs
+index ad4118cc5..cecc2ef48 100644
+--- a/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs
++++ b/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs
+@@ -10,7 +10,7 @@ import { antigravityArtifactLayoutIsValid, artifactPathIsPhysical, consumeAntigr
+ import { isCredentialReadTarget } from "../lib/passive-read-policy.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { repositoryPathIdentityOrSelf } from "../lib/repository-path-identity.mjs";
+-import { ANTIGRAVITY_RUNNER, ANTIGRAVITY_USAGE_KEYS, CLAUDE_RUNNER, CLAUDE_USAGE_KEYS, CODEX_RUNNER, CODEX_USAGE_KEYS, EXPORT_SEGMENT_ORDER, ISO_TIMESTAMP, MAX_CANDIDATES, MAX_METADATA_LINES, MAX_NAME_INDEX_FILES, SAFE_ID, SAFE_LABEL, SCHEMA, candidateMetadata, claimedSessionConflict, codexUsage, isCounter, listRunnerTranscripts, metadataIdentity, noUsage, observedCounters, parseJsonLines, pathInside, priorProjectMatchingCandidates, readRunnerTranscript, readRunnerTranscriptWindow, readTranscriptBytes, readTranscriptMetadataBytes, realDirectory, recoverRunnerTranscript, regularJsonlFiles, resolveCodexSessionsDirectory, summedUsage, unavailable } from "../lib/runner-transcript-recovery-cli-support.mjs";
++import { AUDIT_DEFAULT_LINES, AUDIT_LIST_CAP, AUDIT_MAX_LINES, auditCurrentSessionId, auditDigest, auditRunnerFromEnvironment, ANTIGRAVITY_RUNNER, ANTIGRAVITY_USAGE_KEYS, CLAUDE_RUNNER, CLAUDE_USAGE_KEYS, CODEX_RUNNER, CODEX_USAGE_KEYS, EXPORT_SEGMENT_ORDER, ISO_TIMESTAMP, MAX_CANDIDATES, MAX_METADATA_LINES, MAX_NAME_INDEX_FILES, SAFE_ID, SAFE_LABEL, SCHEMA, candidateMetadata, claimedSessionConflict, codexUsage, isCounter, listRunnerTranscripts, metadataIdentity, noUsage, observedCounters, parseJsonLines, pathInside, priorProjectMatchingCandidates, readRunnerTranscript, readRunnerTranscriptWindow, readTranscriptBytes, readTranscriptMetadataBytes, realDirectory, recoverRunnerTranscript, regularJsonlFiles, resolveCodexSessionsDirectory, summedUsage, unavailable } from "../lib/runner-transcript-recovery-cli-support.mjs";
+ 
+ export { listRunnerTranscripts, readRunnerTranscript, readRunnerTranscriptWindow, recoverRunnerTranscript } from "../lib/runner-transcript-recovery-cli-support.mjs";
+ 
+@@ -190,10 +190,10 @@ function claudeCandidateMetadata(filePath, projectIdentity) {
+   try { return { filePath, sessionId: uniqueSessionIds[0], mtimeMs: statSync(filePath).mtimeMs }; } catch { return null; }
+ }
+ 
+-function claudeProjectCandidates({ rootDir, excludeSession, env = process.env, homedirFn = homedir, limits } = {}) {
++function claudeProjectCandidates({ rootDir, excludeSession, env = process.env, homedirFn = homedir, limits, includeCurrent = false } = {}) {
+   const maxCandidates = limits?.maxCandidates ?? MAX_CANDIDATES;
+   let boundReached = false;
+-  if (typeof excludeSession !== "string" || excludeSession.trim() === "") {
++  if (!includeCurrent && (typeof excludeSession !== "string" || excludeSession.trim() === "")) {
+     return { unavailable: unavailable(CLAUDE_RUNNER, "current-session-identity-unavailable") };
+   }
+   const root = realDirectory(rootDir);
+@@ -214,7 +214,7 @@ function claudeProjectCandidates({ rootDir, excludeSession, env = process.env, h
+       const real = realpathSync(join(projectDirectory, entry.name));
+       if (!pathInside(projectDirectory, real) || !lstatSync(real).isFile()) continue;
+       const candidate = claudeCandidateMetadata(real, projectIdentity);
+-      if (candidate !== null && candidate.sessionId !== excludeSession) candidates.push(candidate);
++      if (candidate !== null && (includeCurrent || candidate.sessionId !== excludeSession)) candidates.push(candidate);
+     } catch { /* An unreadable candidate is not evidence. */ }
+   }
+   if (candidates.length === 0) return { unavailable: unavailable(CLAUDE_RUNNER, "no-prior-project-matching-transcript") };
+@@ -687,9 +687,16 @@ export function exportRunnerTranscript({ sessionId, ...options } = {}) {
+   if (runner === ANTIGRAVITY_RUNNER) return exportAntigravityTranscript(sessionId, options);
+   const conflict = claimedSessionConflict(options);
+   if (conflict !== null) return conflict;
+-  const failed = () => unavailable(runner, "requested-session-unavailable");
++  const taken = snapshotSession(runner, sessionId, options);
++  if (taken.unavailable) return taken.unavailable;
++  return describeExport({ runner, sessionId, snapshots: taken.snapshots, options, found: taken.found });
++}
++
++/** The authenticated, physically checked snapshots of every project segment of one session (shared by `export` and `audit`), or `{ unavailable }`. */
++function snapshotSession(runner, sessionId, options) {
++  const failed = () => ({ unavailable: unavailable(runner, "requested-session-unavailable") });
+   const found = exportCandidates(options, typeof sessionId === "string" && sessionId.trim() !== "" ? sessionId : null);
+-  if (found.unavailable) return found.unavailable;
++  if (found.unavailable) return { unavailable: found.unavailable };
+   if (typeof sessionId !== "string" || sessionId.trim() === "") return failed();
+   const matches = found.candidates.filter((candidate) => candidate.sessionId === sessionId);
+   const currentRoot = realDirectory(options.rootDir);
+@@ -706,7 +713,55 @@ export function exportRunnerTranscript({ sessionId, ...options } = {}) {
+         .filter((candidate) => candidate.sessionId === sessionId).map((candidate) => candidate.filePath),
+     });
+   } catch { return failed(); }
+-  return describeExport({ runner, sessionId, snapshots, options, found });
++  return { snapshots, found };
++}
++
++/**
++ * C73 S7: the one read-only audit route over the transcripts of THIS project on the current runner (Claude: the per-project directory of the config dir; Codex: the sessions whose
++ * session_meta names this working directory). No claimed session, no identity bound, nothing written, no handoff consumed; the current session is listed and marked. Without `sessionId`
++ * it lists the project's sessions (newest first, bounded); with one it returns a bounded digest of that session (whole-session counts plus one window of records). Antigravity has no
++ * listable store: its brain is reached only through the single-use host handoff of `export`, which consumes and sweeps state, so the audit types it unavailable.
++ */
++export function auditRunnerTranscripts({ sessionId, fromLine = 1, maxLines = AUDIT_DEFAULT_LINES, ...options } = {}) {
++  const env = options.env ?? process.env;
++  const runner = typeof options.runner === "string" && options.runner !== "" ? options.runner : auditRunnerFromEnvironment(env);
++  if (runner === null) return unavailable("unknown", "runner-not-resolvable");
++  if (runner === ANTIGRAVITY_RUNNER) return unavailable(runner, "antigravity-brain-not-listable");
++  if (runner !== CLAUDE_RUNNER && runner !== CODEX_RUNNER) return unavailable(runner, "runner-transcript-source-unavailable");
++  const scoped = { ...options, runner, env, includeCurrent: true, excludeSession: undefined };
++  const current = auditCurrentSessionId(runner, env);
++  const markCurrent = (id) => (current === null ? null : id === current);
++  if (sessionId === undefined) {
++    const found = exportCandidates(scoped);
++    if (found.unavailable) return found.unavailable.reason === "no-prior-project-matching-transcript" ? unavailable(runner, "no-project-matching-transcript") : found.unavailable;
++    const bySession = new Map();
++    for (const candidate of found.candidates) {
++      const seen = bySession.get(candidate.sessionId) ?? { sessionId: candidate.sessionId, segmentCount: 0, lastMs: 0 };
++      bySession.set(candidate.sessionId, { ...seen, segmentCount: seen.segmentCount + 1, lastMs: Math.max(seen.lastMs, candidate.mtimeMs) });
++    }
++    const sessions = [...bySession.values()].sort((left, right) => right.lastMs - left.lastMs || (left.sessionId < right.sessionId ? -1 : 1));
++    return {
++      schema: SCHEMA, status: "available", runner, metadataComplete: found.boundReached !== true, total: sessions.length, truncated: sessions.length > AUDIT_LIST_CAP,
++      sessions: sessions.slice(0, AUDIT_LIST_CAP).map(({ sessionId: id, segmentCount, lastMs }) => ({ sessionId: id, current: markCurrent(id), segmentCount, lastModified: isoOrNull(lastMs) })),
++    };
++  }
++  const taken = snapshotSession(runner, sessionId, scoped);
++  if (taken.unavailable) return taken.unavailable;
++  const described = describeExport({ runner, sessionId, snapshots: taken.snapshots, options: scoped, found: taken.found });
++  const segments = taken.snapshots.map((snapshot) => {
++    const { records } = parseJsonLinesCounted(snapshot.bytes);
++    const stamps = records.map(recordTimestampMs).filter((ms) => ms !== null);
++    return { records, firstMs: stamps.length > 0 ? stamps[0] : null, mtimeMs: snapshot.identity.mtimeMs, filePath: snapshot.segment.filePath };
++  }).sort(compareSegments);
++  const digest = auditDigest(runner, segments.flatMap((segment) => segment.records), { fromLine, maxLines });
++  const children = Array.isArray(described.childSessions) ? described.childSessions.slice(0, AUDIT_LIST_CAP)
++    .map((child) => ({ childId: child.childId, agentType: child.agentType, recordCount: child.transcript.recordCount, firstTimestamp: child.transcript.firstTimestamp, lastTimestamp: child.transcript.lastTimestamp })) : described.childSessions;
++  return {
++    schema: SCHEMA, status: "available", runner, sessionId, current: markCurrent(sessionId),
++    summary: { ...digest.summary, segmentCount: described.segmentCount, turnCount: described.turns.count, firstTimestamp: described.firstTimestamp, lastTimestamp: described.lastTimestamp,
++      completeness: described.completeness, incompleteReasons: described.incompleteReasons, unparsedLineCount: described.unparsedLineCount, usage: described.usage, childSessions: children },
++    window: digest.window, records: digest.records,
++  };
+ }
+ 
+ /** The data-minimised description of one authenticated session: merged-segment counts, turns, child provenance and usage. */
+@@ -783,7 +838,28 @@ function describeExport({ runner, sessionId, snapshots, options, found }) {
+   };
+ }
+ 
++/** `audit --root <root> [--runner claude|codex|antigravity] [--session <id> [--from-line N] [--max-lines M]]`: no `--exclude-session` (the audit binds no identity). Null for anything else. */
++function parseAuditArgs(values) {
++  if (values.length % 2 !== 0) return null;
++  const fields = new Map();
++  for (let index = 0; index < values.length; index += 2) {
++    const flag = values[index], value = values[index + 1];
++    if (!["--root", "--runner", "--session", "--from-line", "--max-lines"].includes(flag) || typeof value !== "string" || !value || value.startsWith("-") || fields.has(flag)) return null;
++    fields.set(flag, value);
++  }
++  const bounded = (flag, fallback, max) => {
++    if (!fields.has(flag)) return fallback;
++    const value = fields.get(flag);
++    return /^\d{1,9}$/u.test(value) && Number(value) >= 1 && Number(value) <= max ? Number(value) : null;
++  };
++  const fromLine = bounded("--from-line", 1, 999_999_999), maxLines = bounded("--max-lines", AUDIT_DEFAULT_LINES, AUDIT_MAX_LINES);
++  if (!fields.has("--root") || fromLine === null || maxLines === null || ((fields.has("--from-line") || fields.has("--max-lines")) && !fields.has("--session"))
++    || (fields.has("--runner") && ![CLAUDE_RUNNER, CODEX_RUNNER, ANTIGRAVITY_RUNNER].includes(fields.get("--runner")))) return null;
++  return { operation: "audit", rootDir: fields.get("--root"), fromLine, maxLines, ...(fields.has("--runner") ? { runner: fields.get("--runner") } : {}), ...(fields.has("--session") ? { sessionId: fields.get("--session") } : {}) };
++}
++
+ function parseArgs(argv) {
++  if (argv[0] === "audit") return parseAuditArgs(argv.slice(1));
+   if (argv[0] === "audit-current") {
+     if (argv.length !== 7) return null;
+     const fields = new Map();
+@@ -854,6 +930,7 @@ export function main(argv = process.argv.slice(2), seams = {}) {
+   const args = parseArgs(argv);
+   const result = args === null ? unavailable("unknown", "invalid-invocation") : (() => {
+     if (args.operation === "audit-current") return auditCurrentRunnerSession(args);
++    if (args.operation === "audit") return auditRunnerTranscripts(args);
+     if (args.operation === "list") return listRunnerTranscripts(args);
+     if (args.operation === "read") return args.windowBytes === undefined ? readRunnerTranscript(args) : readRunnerTranscriptWindow(args);
+     if (args.operation === "export") return exportFromCommandLine(args, argv, seams);
+diff --git a/plugins/pipeline-core/scripts/runner-transcript-recovery.test.mjs b/plugins/pipeline-core/scripts/runner-transcript-recovery.test.mjs
+index 40f00f478..05a3a43e6 100644
+--- a/plugins/pipeline-core/scripts/runner-transcript-recovery.test.mjs
++++ b/plugins/pipeline-core/scripts/runner-transcript-recovery.test.mjs
+@@ -1489,3 +1489,177 @@ test("CGF-14 the export carries the effort record beside the turns, from the sam
+     assert.ok(codexHome);
+   });
+ });
++
++// ---------------------------------------------------------------------------------------------
++// C73 S7 item 1 (AC-264 closest accepted criterion, Spec unchanged; Claude greenfield 070_15 P-A "transcript forensics is not possible from a governed session"):
++// `audit --root <root> [--runner claude|codex] [--session <id> [--from-line N] [--max-lines M]]` is the ONE read-only route to the transcripts of THIS project on the current runner.
++// It takes no `--exclude-session` and so binds no identity (claimedSessionConflict stays on every other verb), writes nothing, lists the current session too and marks it,
++// and prints only bounded fields (record number, kind, role, time, tool names, refusal codes): never a path, a message, a tool input or a tool result's text.
++// ---------------------------------------------------------------------------------------------
++const AUDIT_TOOL_INPUT = "SECRET-TOOL-INPUT-never-printed";
++const guardDenial = (code) => `PreToolUse:Bash hook error: [command hook 1]: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${code}: refused ${SECRET}`;
++const auditToolUse = (sessionId, cwd, timestamp, id, name, toolUseId) => ({
++  type: "assistant", sessionId, cwd, timestamp,
++  message: { id, role: "assistant", model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: toolUseId, name, input: { command: AUDIT_TOOL_INPUT } }] },
++});
++const auditResult = (sessionId, cwd, timestamp, toolUseId, text, isError) => ({
++  type: "user", sessionId, cwd, timestamp,
++  message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolUseId, content: text, ...(isError ? { is_error: true } : {}) }] },
++});
++const NO_RUNNER_ENV = { CLAUDE_CODE_SESSION_ID: "", CODEX_SESSION_ID: "", CODEX_THREAD_ID: "" };
++function treeDigest(directory) {
++  const rows = [];
++  const walk = (current) => {
++    for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
++      const path = join(current, entry.name);
++      if (entry.isDirectory()) walk(path); else rows.push(`${path}:${sha256Of(readFileSync(path))}`);
++    }
++  };
++  walk(directory);
++  return rows.join("\n");
++}
++const auditRun = (argv, env) => JSON.parse(runMain(["audit", ...argv], { ...NO_RUNNER_ENV, ...env }));
++
++test("C73 S7 audit (Claude): lists the sessions of THIS project including the current one, marks it, reads no other project and writes nothing", () => {
++  withExportFixture(({ fixture, project, foreign, claudeHome }) => {
++    claudeSegment(claudeHome, project, "prior.jsonl", [claudeUser("claude-prior", project, stamp("04:00:00"))]);
++    claudeSegment(claudeHome, project, "current.jsonl", [claudeUser("claude-current", project, stamp("05:00:00"))]);
++    claudeSegment(claudeHome, project, "stray.jsonl", [claudeUser("claude-stray", foreign, stamp("06:00:00"))]);
++    claudeSegment(claudeHome, foreign, "other.jsonl", [claudeUser("claude-foreign", foreign, stamp("07:00:00"))]);
++    const env = { CLAUDE_CONFIG_DIR: claudeHome, CLAUDE_CODE_SESSION_ID: "claude-current" };
++    const before = treeDigest(fixture);
++    const printed = runMain(["audit", "--root", project], { ...NO_RUNNER_ENV, ...env });
++    assert.equal(treeDigest(fixture), before, "the audit writes nothing, in the project, the runner store or anywhere else in the fixture");
++    const listed = JSON.parse(printed);
++    assert.equal(listed.status, "available", printed);
++    assert.equal(listed.schema, SCHEMA);
++    assert.equal(listed.runner, "claude", "the runner is the one the environment names");
++    assert.deepEqual(listed.sessions.map((entry) => [entry.sessionId, entry.current]).sort(), [["claude-current", true], ["claude-prior", false]]);
++    for (const needle of [SECRET, fixture, "claude-foreign", "claude-stray"]) assert.equal(printed.includes(needle), false, `not printed: ${needle.slice(0, 20)}`);
++    assert.equal(auditRun(["--root", project, "--runner", "claude"], { CLAUDE_CONFIG_DIR: claudeHome }).sessions.every((entry) => entry.current === null), true, "no host identity: current is unknown, never guessed");
++  });
++});
++
++test("C73 S7 audit (Claude): one session prints a bounded digest, pairs a refusal code with its result, and never prints a message, an input or a result text", () => {
++  withExportFixture(({ project, claudeHome }) => {
++    const S = "claude-audited";
++    claudeSegment(claudeHome, project, "audited.jsonl", [
++      claudeUser(S, project, stamp("09:00:00")),
++      auditToolUse(S, project, stamp("09:00:01"), "m1", "Bash", "tu1"),
++      auditResult(S, project, stamp("09:00:02"), "tu1", guardDenial("GUARD-READ-COMMAND-UNSUPPORTED"), true),
++      auditToolUse(S, project, stamp("09:00:03"), "m2", "Read", "tu2"),
++      auditResult(S, project, stamp("09:00:04"), "tu2", `Error: boom ${SECRET} SOME-UPPER-CASE-WORDS`, true),
++      auditResult(S, project, stamp("09:00:05"), "tu2", "a document that merely mentions GUARD-NOT-A-REFUSAL", false),
++    ]);
++    const env = { CLAUDE_CONFIG_DIR: claudeHome, CLAUDE_CODE_SESSION_ID: "another-session" };
++    const printed = runMain(["audit", "--root", project, "--session", S], { ...NO_RUNNER_ENV, ...env });
++    const digest = JSON.parse(printed);
++    assert.equal(digest.status, "available", printed);
++    assert.equal(digest.sessionId, S);
++    assert.equal(digest.summary.recordCount, 6);
++    assert.equal(digest.summary.toolCallCount, 2);
++    assert.deepEqual(digest.summary.toolsByName, { Bash: 1, Read: 1 });
++    assert.deepEqual(digest.summary.refusalsByCode, { "GUARD-READ-COMMAND-UNSUPPORTED": 1 }, "only the guard's exact denial form of an error result counts; a code in prose or in a non-error result does not");
++    assert.equal(digest.summary.firstTimestamp, stamp("09:00:00"));
++    assert.equal(digest.summary.lastTimestamp, stamp("09:00:05"));
++    assert.deepEqual(digest.window, { fromLine: 1, toLine: 6, returned: 6, total: 6, nextFromLine: null });
++    assert.deepEqual(digest.records[1], { record: 2, kind: "assistant", role: "assistant", at: stamp("09:00:01"), tools: ["Bash"] });
++    assert.deepEqual(digest.records[2].refusals, ["GUARD-READ-COMMAND-UNSUPPORTED"]);
++    for (const needle of [SECRET, "SECRET-BODY", AUDIT_TOOL_INPUT, "SOME-UPPER-CASE", "GUARD-NOT-A-REFUSAL", claudeHome]) assert.equal(printed.includes(needle), false, `not printed: ${needle.slice(0, 20)}`);
++    const windowed = auditRun(["--root", project, "--runner", "claude", "--session", S, "--from-line", "3", "--max-lines", "2"], { CLAUDE_CONFIG_DIR: claudeHome });
++    assert.deepEqual(windowed.window, { fromLine: 3, toLine: 4, returned: 2, total: 6, nextFromLine: 5 });
++    assert.deepEqual(windowed.records.map((entry) => entry.record), [3, 4]);
++    assert.equal(windowed.summary.recordCount, 6, "the summary covers the whole session whatever the window");
++    assert.equal(auditRun(["--root", project, "--runner", "claude", "--session", S, "--from-line", "5"], { CLAUDE_CONFIG_DIR: claudeHome }).window.nextFromLine, null);
++    assert.equal(auditRun(["--root", project, "--runner", "claude", "--session", "claude-nobody"], { CLAUDE_CONFIG_DIR: claudeHome }).reason, "requested-session-unavailable");
++  });
++});
++
++test("C73 S7 audit (Claude): the session the audit itself runs in can be digested (current: true), where `export` would have excluded it", () => {
++  withExportFixture(({ project, claudeHome }) => {
++    const S = "claude-current";
++    claudeSegment(claudeHome, project, "current.jsonl", [claudeUser(S, project, stamp("09:00:00")), auditToolUse(S, project, stamp("09:00:01"), "m1", "Bash", "tu1")]);
++    const env = { CLAUDE_CONFIG_DIR: claudeHome, CLAUDE_CODE_SESSION_ID: S };
++    const digest = auditRun(["--root", project, "--session", S], env);
++    assert.equal(digest.status, "available", JSON.stringify(digest));
++    assert.equal(digest.current, true);
++    assert.equal(digest.summary.toolCallCount, 1);
++    assert.equal(JSON.parse(runMain(["export", "--root", project, "--runner", "claude", "--exclude-session", S, "--session-id", S], { ...NO_RUNNER_ENV, ...env })).status, "unavailable", "export still leaves the claimed current session out");
++  });
++});
++
++test("C73 S7 audit: it binds no identity, so a claim is refused as an invocation and the claim check stays on export, list and read", () => {
++  withExportFixture(({ project, codexHome, claudeHome }) => {
++    claudeSegment(claudeHome, project, "prior.jsonl", [claudeUser("claude-prior", project, stamp("04:00:00"))]);
++    codexSegment(codexHome, "prior.jsonl", { cwd: project, sessionId: "prior", metaTimestamp: stamp("05:00:00"), records: [tokenCount(stamp("05:01:00"), 7)] });
++    const env = { CLAUDE_CONFIG_DIR: claudeHome, CLAUDE_CODE_SESSION_ID: "host-session" };
++    assert.equal(auditRun(["--root", project], env).status, "available", "a host identity that differs from nothing claimed is no conflict");
++    for (const argv of [["--root", project, "--exclude-session", "claimed-session"], ["--root", project, "--from-line", "2"], ["--root", project, "--session", "claude-prior", "--max-lines", "501"],
++      ["--root", project, "--session", "claude-prior", "--max-lines", "0"], ["--root", project, "--runner", "gemini"], ["--root", project, "--session", "claude-prior", "--session", "x"], []]) {
++      assert.deepEqual(auditRun(argv, env), { schema: SCHEMA, status: "unavailable", runner: "unknown", reason: "invalid-invocation" }, JSON.stringify(argv));
++    }
++    // The claim route is unchanged: a conflicting claim is still refused, and neither verb is reachable without a claimed session.
++    const conflict = JSON.parse(runMain(["export", "--root", project, "--runner", "claude", "--exclude-session", "claimed-session", "--session-id", "claude-prior"], { ...NO_RUNNER_ENV, ...env }));
++    assert.equal(conflict.reason, IDENTITY_CONFLICT);
++    for (const argv of [["export", "--root", project, "--runner", "claude", "--session-id", "claude-prior"], ["list", "--root", project, "--runner", "codex"], ["read", "--root", project, "--runner", "codex", "--session-id", "prior"]]) {
++      assert.equal(JSON.parse(runMain(argv, { ...NO_RUNNER_ENV, ...env })).reason, "invalid-invocation", argv[0]);
++    }
++    assert.equal(recovery.exportRunnerTranscript({ rootDir: project, runner: "claude", env: { CLAUDE_CONFIG_DIR: claudeHome }, sessionId: "claude-prior" }).reason, "current-session-identity-unavailable", "the library default still demands the excluded session");
++    assert.equal(recovery.listRunnerTranscripts({ rootDir: project, runner: "codex", env: { CODEX_HOME: codexHome } }).reason, "current-session-identity-unavailable");
++  });
++});
++
++test("C73 S7 audit (Codex): lists the sessions of this working directory including the current one and digests one session without a rollout line or a call text", () => {
++  withExportFixture(({ fixture, project, foreign, codexHome }) => {
++    const call = (call_id) => ({ timestamp: stamp("10:00:02"), type: "response_item", payload: { type: "function_call", name: "exec_command", call_id, arguments: AUDIT_TOOL_INPUT } });
++    const output = (call_id, text) => ({ timestamp: stamp("10:00:03"), type: "response_item", payload: { type: "function_call_output", call_id, output: text } });
++    codexSegment(codexHome, "rollout-2026-09-01T10-00-00-aaaa.jsonl", { cwd: project, sessionId: "codex-audited", metaTimestamp: stamp("10:00:00"), records: [
++      { timestamp: stamp("10:00:01"), type: "event_msg", payload: { type: "user_message", message: SECRET } },
++      call("c1"), output("c1", guardDenial("GUARD-OPERATOR-UNAPPROVED")), call("c2"), output("c2", "exit 0 GUARD-SUCCESS-NOTE"),
++    ] });
++    codexSegment(codexHome, "rollout-2026-09-01T11-00-00-bbbb.jsonl", { cwd: project, sessionId: "codex-current", metaTimestamp: stamp("11:00:00"), records: [] });
++    codexSegment(codexHome, "rollout-2026-09-01T12-00-00-cccc.jsonl", { cwd: foreign, sessionId: "codex-foreign", metaTimestamp: stamp("12:00:00"), records: [] });
++    const env = { CODEX_HOME: codexHome, CODEX_SESSION_ID: "codex-current", CODEX_THREAD_ID: "codex-current" };
++    const before = treeDigest(fixture);
++    const listedText = runMain(["audit", "--root", project], { ...NO_RUNNER_ENV, ...env });
++    const listed = JSON.parse(listedText);
++    assert.equal(listed.runner, "codex");
++    assert.deepEqual(listed.sessions.map((entry) => [entry.sessionId, entry.current]).sort(), [["codex-audited", false], ["codex-current", true]]);
++    assert.equal(listedText.includes("codex-foreign") || listedText.includes(fixture), false);
++    const printed = runMain(["audit", "--root", project, "--session", "codex-audited"], { ...NO_RUNNER_ENV, ...env });
++    assert.equal(treeDigest(fixture), before, "writes nothing");
++    const digest = JSON.parse(printed);
++    assert.equal(digest.status, "available", printed);
++    assert.equal(digest.summary.toolCallCount, 2);
++    assert.deepEqual(digest.summary.toolsByName, { exec_command: 2 });
++    assert.deepEqual(digest.summary.refusalsByCode, { "GUARD-OPERATOR-UNAPPROVED": 1 }, "a success note carrying a code is not a refusal");
++    for (const needle of [SECRET, AUDIT_TOOL_INPUT, "GUARD-SUCCESS-NOTE", fixture]) assert.equal(printed.includes(needle), false, `not printed: ${needle.slice(0, 20)}`);
++  });
++});
++
++test("C73 S7 audit: the digest is bounded per field (a code over 80 characters, an odd kind, role or tool name, a window past the end) and never throws on a malformed record", async () => {
++  const { auditDigest } = await import("../lib/runner-transcript-recovery-cli-support.mjs");
++  const denied = (code) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", is_error: true, content: `BLOCKED (hook): ${code}` }] } });
++  const digest = auditDigest("claude", [
++    denied(`${"A".repeat(81)}-B`), denied("GUARD-OK-CODE"), null, "text", 7,
++    { type: "Odd Type!", message: { role: "ROLE X", content: [{ type: "tool_use", name: "bad name with spaces" }, null, "x"] }, isSidechain: true },
++  ], { fromLine: 1, maxLines: 500 });
++  assert.deepEqual(digest.summary.refusalsByCode, { "GUARD-OK-CODE": 1 });
++  assert.equal(digest.summary.recordCount, 6);
++  assert.equal(digest.summary.sidechainRecordCount, 1);
++  assert.deepEqual(digest.records[5], { record: 6, kind: "other", role: "other", at: null, tools: ["other"], sidechain: true });
++  assert.deepEqual(digest.records[2], { record: 3, kind: "other", role: null, at: null });
++  const past = auditDigest("claude", [denied("GUARD-OK-CODE")], { fromLine: 9, maxLines: 5 });
++  assert.deepEqual(past.window, { fromLine: 9, toLine: 8, returned: 0, total: 1, nextFromLine: null });
++  assert.deepEqual(past.records, []);
++});
++
++test("C73 S7 audit: Antigravity and an unresolvable or ambiguous runner are typed, never guessed", () => {
++  withExportFixture(({ project, claudeHome, codexHome }) => {
++    assert.deepEqual(auditRun(["--root", project, "--runner", "antigravity"], {}), { schema: SCHEMA, status: "unavailable", runner: "antigravity", reason: "antigravity-brain-not-listable" });
++    assert.deepEqual(auditRun(["--root", project], {}), { schema: SCHEMA, status: "unavailable", runner: "unknown", reason: "runner-not-resolvable" });
++    assert.deepEqual(auditRun(["--root", project], { CLAUDE_CODE_SESSION_ID: "a-session", CODEX_SESSION_ID: "b-session", CODEX_THREAD_ID: "b-session", CLAUDE_CONFIG_DIR: claudeHome, CODEX_HOME: codexHome }),
++      { schema: SCHEMA, status: "unavailable", runner: "unknown", reason: "runner-not-resolvable" });
++    assert.equal(auditRun(["--root", project, "--runner", "claude"], { CLAUDE_CONFIG_DIR: claudeHome }).reason, "runner-session-storage-unavailable");
++  });
++});
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/transcript-forensics.md b/plugins/pipeline-core/skills/pipeline-start/references/transcript-forensics.md
+index 77803b593..c87878474 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/transcript-forensics.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/transcript-forensics.md
+@@ -53,6 +53,31 @@ from memory is not evidence; a quoted line from the transcript is.
+   over a claim. Let the coordinator capture the source and hand the child the
+   captured file.
+ 
++## Reading this project's own transcripts from a governed session: `audit`
++
++The one sanctioned read-only route (C73 S7), for the current runner and THIS project only:
++
++`node <plugin-root>/scripts/runner-transcript-recovery.mjs audit --root <root> [--runner claude|codex] [--session <id> [--from-line N] [--max-lines M]]`
++
++- Without `--session` it lists the sessions of this project (newest first, at most 100) and marks the current one (`current`: true, false, or null when the host supplies no identity). With
++  `--session <id>` it prints a digest of that session: whole-session counts (`recordCount`, `toolCallCount`, `toolsByName`, `refusalsByCode`, first and last time, turn count, child
++  sessions with their record counts) and one window of records, `--max-lines` of them (default 200, at most 500) from record number `--from-line` (1-based, over the merged segments in
++  their stored order); `window.nextFromLine` says where the next call starts. A record carries only its number, kind, role, time, tool names and refusal codes.
++- The runner is the one the environment names (exactly one of Claude and Codex); `--runner` names it when the environment does not. Antigravity is typed `antigravity-brain-not-listable`:
++  its brain is reached only through `export`, which consumes a single-use host handoff.
++- A refusal code is counted only in its exact form, paired with its result: the guard's `BLOCKED (<hook>): <CODE>` or a script's typed `refused`/`blocked`/`unavailable` object, in an error
++  result (Claude) or a function-call output (Codex). A code in prose, in a document the session loaded, or in a success note is never counted.
++- It takes no `--exclude-session`, binds no identity, writes nothing, returns no content of any other project's session and reads no credentials. (Codex keeps one store for every
++  project: to find this project's sessions the audit opens the metadata head of each rollout file and drops those whose recorded working directory is another project; Claude's store is
++  already one directory per project.) That is the difference from `list`, `read` and `export`: those exclude the live session by a CLAIM, which the host's own identity must confirm
++  (`MODEL-ROLE-SESSION-IDENTITY-CONFLICT` otherwise, by design, and unchanged); the audit leaves nothing out, so there is nothing to claim. The text of a message, a tool input or a tool
++  result is not part of the digest: it locates a record by number; the text of that record is reached by `read` (Codex) or, for a transcript file you can name, the native Read tool where
++  the guard admits that path. `usage-ledger.mjs --timeline` is a different digest and prints no text either.
++- The audit reads each segment as a snapshot and refuses a segment that changes while it is read (`requested-session-unavailable`): digesting the session that is still running can hit
++  that when the transcript grows during the read, so repeat the call, and run it on its own rather than beside other tool calls of the same session.
++- The guard admits a script's argv shape by an exact list (`lib/guard/sanctioned-args-scripts.mjs`, `sanctionedTranscriptRecoveryArgs`). A guard refusal of `audit` itself, not of its
++  result, means that list has not been extended for this verb yet; it is not a reason to read the runner's session directory by another route.
++
+ ## Standard categories to check every time
+ 
+ State each as a concrete question against the actual transcript, not as a

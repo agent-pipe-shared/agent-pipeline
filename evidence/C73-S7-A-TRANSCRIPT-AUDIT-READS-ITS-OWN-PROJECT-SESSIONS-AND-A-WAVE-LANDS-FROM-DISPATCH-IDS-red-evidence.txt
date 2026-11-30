@@ -1,0 +1,40 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-s7 plugins/pipeline-core/scripts/land-wave.test.mjs --name "C73 S7"
+label: red-land-wave
+exitCode: 0
+head: a54df389827b582495f3443cda1cca30665623fe
+tree: 9578f20a21832738f1752a37bc3f355cee577f9b
+dirty: true
+--- stdout ---
+✖ C73 S7: parseArgs takes --dispatch once per id in order, never together with --wave, bounded, and the usage names both routes (197.920875ms)
+✖ C73 S7: plan --dispatch derives the manifest from the ids, prints it, writes nothing, and gives the digest the --wave route gives for the same members (503.723614ms)
+✖ C73 S7: apply --dispatch lands in argument order with the same flags plus --expect-sha256; a changed briefing is drift; a repeat lands nothing (889.558973ms)
+✖ C73 S7: a member whose briefing cannot be resolved is refused by name with the --wave route as repair, and the other members still land (237.733577ms)
+✖ C73 S7: a briefing is identified by its own block: a file of another dispatch, a second file of the same id, and a leftover that disagrees with the pending binding never resolve (244.792854ms)
+✖ failing tests:
+✖ C73 S7: parseArgs takes --dispatch once per id in order, never together with --wave, bounded, and the usage names both routes (197.920875ms)
+✖ C73 S7: plan --dispatch derives the manifest from the ids, prints it, writes nothing, and gives the digest the --wave route gives for the same members (503.723614ms)
+✖ C73 S7: apply --dispatch lands in argument order with the same flags plus --expect-sha256; a changed briefing is drift; a repeat lands nothing (889.558973ms)
+✖ C73 S7: a member whose briefing cannot be resolved is refused by name with the --wave route as repair, and the other members still land (237.733577ms)
+✖ C73 S7: a briefing is identified by its own block: a file of another dispatch, a second file of the same id, and a leftover that disagrees with the pending binding never resolve (244.792854ms)
+  AssertionError [ERR_ASSERTION]: argument order is landing order
+  + actual - expected
+  + undefined
+  - [
+  -   'B',
+  -   'A'
+  - ]
+    actual: undefined,
+    expected: [ 'B', 'A' ],
+  AssertionError [ERR_ASSERTION]: {"schema":"pipeline.land-wave-plan.v1","status":"usage","errors":["unknown flag --dispatch","unexpected argument CP","unknown flag --dispatch","unexpected argument LD","--wave is required"],"usage":"Usage: land-wave.mjs plan --root <repo> --wave <manifest file>\n       land-wave.mjs apply --root <repo> --wave <manifest file> --expect-sha256 <waveSha256 that plan printed>\nplan classifies every member of a finished wave and prints the receipt, writing nothing; apply lands every finished member serially and prints the receipt. The manifest is a JSON file under scratch/:\n{\"schema\":\"pipeline.land-wave-manifest.v1\",\"members\":[{\"dispatchId\":\"<id>\",\"briefing\":\"<path>\",\"handback\":\"<path, optional>\",\"branch\":\"<subagent-..., optional>\"}]} in landing order."}
+    actual: 2,
+    expected: 0,
+  TypeError: Cannot read properties of undefined (reading 'map')
+  TypeError: Cannot read properties of undefined (reading 'find')
+  TypeError: Cannot read properties of undefined (reading '0')
+ℹ tests 5
+ℹ pass 0
+ℹ fail 5
+ℹ skipped 0
+exit 1
+
+--- stderr ---
