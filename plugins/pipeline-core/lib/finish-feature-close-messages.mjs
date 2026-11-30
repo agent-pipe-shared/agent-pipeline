@@ -20,19 +20,23 @@ export const isPipelineTransientRunFile = (path) => typeof path === "string" && 
 
 // C30G-D2 (AC-108): ONE ordered route for every stop whose repair needs a CLEAN tree (a PO signature, an owned commit, a Verify of the committed candidate).
 // A person who followed the old text ("commit them or move them") was sent into a hand edit of evidence. Null on a clean tree, so the plain repair stays as it was.
+// C73 G3 (item 4, F:125): every dirty path is named WITH its kind, so the one file that makes the tree dirty is found without a `git status`: `untracked docs/draft.md`, `modified src/a.js`, `deleted src/b.js`.
+const dirtyEntriesRead = (runner) => { const porcelain = runner("git", ["status", "--porcelain=v1", "--untracked-files=all"]); return porcelain?.status === 0 ? String(porcelain.stdout ?? "").split("\n").filter((line) => line !== "").map((line) => ({ untracked: line.startsWith("??"), kind: line.startsWith("??") ? "untracked" : line.slice(0, 2).includes("D") ? "deleted" : "modified", path: line.slice(3) })) : []; };
+const named = (entries) => entries.slice(0, 8).map(({ kind, path }) => `${kind} ${path}`).join(", ") + (entries.length > 8 ? ", ..." : "");
+/** The dirty paths with their kinds (at most 8), or null on a clean tree: the file a "status dirty" Verify stop names in its reason. */
+export const dirtyNamesOf = (runner) => { const entries = dirtyEntriesRead(runner); return entries.length === 0 ? null : named(entries); };
 export function cleanTreeRouteOf({ runner, root, stateWriter, refuses, sign = null, then }) {
-  const porcelain = runner("git", ["status", "--porcelain=v1", "--untracked-files=all"]);
-  const entries = porcelain?.status === 0 ? String(porcelain.stdout ?? "").split("\n").filter((line) => line !== "").map((line) => ({ untracked: line.startsWith("??"), path: line.slice(3) })) : [];
-  const transient = entries.filter(({ untracked, path }) => untracked && isPipelineTransientRunFile(path)).map(({ path }) => path);
-  const dirty = entries.map(({ path }) => path).filter((path) => !transient.includes(path));
+  const entries = dirtyEntriesRead(runner);
+  const transientEntries = entries.filter(({ untracked, path }) => untracked && isPipelineTransientRunFile(path)); const transient = transientEntries.map(({ path }) => path);
+  const dirtyEntries = entries.filter(({ path }) => !transient.includes(path)); const dirty = dirtyEntries.map(({ path }) => path);
   if (dirty.length === 0 && transient.length === 0) return null;
   const steps = [];
   if (transient.length > 0) steps.push(`(${steps.length + 1}) the Pipeline's own run files ${transient.join(", ")} are untracked records it writes itself and writes again (a proof-wait stop marker, an earlier Verify result): move exactly these out of the work tree (into scratch/, for example), never commit them`);
   if (dirty.length > 0) steps.push(`(${steps.length + 1}) the Pipeline's own outputs go in with node ${join(dirname(stateWriter), "commit-pipeline-owned.mjs")} --root ${root} --agent (when it refuses with CPO-MANIFEST-EVIDENCE or CPO-FOREIGN-CHANGES, its result carries the repair to follow, git restore for a deleted or modified tracked file), everything else is moved out of the work tree, never deleted`);
   if (sign !== null) steps.push(`(${steps.length + 1}) ${sign} (the signature is made on the clean tree at the current HEAD: commit nothing between the signature and its command)`);
   steps.push(`(${steps.length + 1}) ${then}`);
-  const all = [...transient, ...dirty];
-  return `the work tree has ${all.length} uncommitted path(s) (${all.slice(0, 8).join(", ")}${all.length > 8 ? ", ..." : ""}) and ${refuses} refuses a dirty tree, so in this order: ${steps.join("; ")}`;
+  const all = [...transientEntries, ...dirtyEntries];
+  return `the work tree has ${all.length} uncommitted path(s) (${named(all)}) and ${refuses} refuses a dirty tree, so in this order: ${steps.join("; ")}`;
 }
 
 // The uncommitted paths under `pathspecs`, and the one commit that publishes them (armed for the protected ones). Not rawGit: its trim() would eat the leading space of the first " M" status entry.
@@ -86,7 +90,7 @@ export function readRepositoryModeFacts({ root, rawGit, declaredRepositoryModeFn
   const remotes = declaredMode === "local-only" ? String(rawGit(["remote"]) ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean) : [];
   const repositoryMode = remotes.length === 0 ? null : { declared: "local-only", remotes, status: "calibration-behind-the-remote", next: "Correct it before the push, in this same feature, as its own commit with repository-mode-promote.mjs --root <repo> --to remote-tracked (push-init names the step; no signature): the Critic carry admits exactly that one-token change, and Verify runs again on the new HEAD." };
   // C66-CM F17: a local-only project with no remote at all is not an error; the close says so and names the way to a remote.
-  const remoteSetup = declaredMode === "local-only" && remotes.length === 0 ? { declared: "local-only", status: "no-remote-yet", next: "add a remote (git remote add <name> <url>), then promote the calibration in its own commit with repository-mode-promote.mjs --root <repo> --to remote-tracked (no signature), then run the security scan with the remote present before the push." } : null;
+  const remoteSetup = declaredMode === "local-only" && remotes.length === 0 ? { declared: "local-only", status: "no-remote-yet", next: "in this order: (1) add a remote (git remote add <name> <url>); (2) promote the calibration with repository-mode-promote.mjs --root <repo> --to remote-tracked (no signature) and commit that one-token change in its own commit; (3) run the security scan with the remote present (security-scan.mjs); (4) run push-init, which prepares the push approval (it asks for the transport, so know whether you push over SSH or a credential helper first). The whole flow with the exact commands is docs/push-release-flow.md (the plugin's skills/pipeline-start/references/push-approval.md for the approval step); nothing here is signed or pushed." } : null; // C73 G3 (item 8): the chain in the order an agent otherwise assembled from five reads (AGY 1277-1319)
   return { remotes, repositoryMode, remoteSetup };
 }
 

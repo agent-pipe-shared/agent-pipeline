@@ -7,7 +7,8 @@ import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSyncClosed } from "./sync-process.mjs";
-import { minorsFromVerdictFindings, recordOpenMinors, writeMinorBacklogItems } from "./open-minors.mjs";
+import { minorsFromVerdictFindings, reconcileMinors, recordOpenMinors, resolvedMinorIdsOf, writeMinorBacklogItems } from "./open-minors.mjs";
+import { resolveRetainedCriticCourseRecords } from "./critic-course-admission.mjs";
 import { securityTriageVerdict } from "./security-completeness-gate.mjs";
 
 const HEX32 = /^[a-f0-9]{32}$/u;
@@ -56,7 +57,10 @@ export function dirtyEntriesOf(runner) {
 export function closeOwnOutputPaths({ featureId, atStart, now }) {
   const before = new Set(atStart.map(({ path }) => path));
   const isOwnClass = (path) => path.startsWith("evidence/") || path.startsWith("project/") || path === `specs/${featureId}/result.md`;
-  const paths = now.filter(({ path }) => !before.has(path) && isOwnClass(path)).map(({ path }) => path).sort();
+  // C73 G3 (item 6): review evidence an EARLIER step left untracked under the feature's own evidence directory is exactly what the close commit's `specs/<feature>` pathspec carries; it is held out of the Verify's tree
+  // like the close's own output (bytes kept, given back after the Verify) instead of reading as foreign dirt and sending a person into a hand batch commit. A modified TRACKED file is a person's work and stays foreign.
+  const isEarlierReviewEvidence = ({ tracked, path }) => !tracked && path.startsWith(`specs/${featureId}/evidence/`);
+  const paths = now.filter((entry) => (!before.has(entry.path) && isOwnClass(entry.path)) || isEarlierReviewEvidence(entry)).map(({ path }) => path).sort();
   return { paths, allOwn: now.every(({ path }) => paths.includes(path)) };
 }
 /** Holds exactly the close's own output out of the tree for the Verify (bytes kept, the tracked ones restored to HEAD); `[]` when anything else is dirty. Give them back with putBackOutputs. */
@@ -131,6 +135,14 @@ export function openMinorEntriesOfEveryRound({ root, evidenceDir, featureId, bou
       return minorsFromVerdictFindings({ featureId, packetId, findings: consumed.result.verdict.findings }).map((entry) => ({ ...entry, reportPath: `${evidenceDir}/critic/${packetId}/report.md` }));
     } catch { return []; }
   });
+}
+/**
+ * C73 G3 (AG3): the minors of every round, split by the retained Critic course (the validated lineage of the feature at the candidate): a minor a later REVIEWED round marked fixed is `resolved` and never exported as open
+ * (a later passing delta Critic fixed it; C70's "every round" over-reached). A course that cannot be read, a minor no passing round resolved or a missing candidate keeps every entry open: nothing is dropped on a guess.
+ */
+export function reconciledMinorsOfEveryRound({ candidateCommit, resolveFn = resolveRetainedCriticCourseRecords, ...round }) {
+  let history = []; try { history = resolveFn({ repoRoot: round.root, featureId: round.featureId, candidateCommit }).history; } catch { history = []; }
+  return reconcileMinors(openMinorEntriesOfEveryRound(round), resolvedMinorIdsOf(history));
 }
 /** The handover entries and one backlog item per finding id (idempotent: an existing item is skipped by writeMinorBacklogItems). */
 export function recordEveryRoundMinors({ root, handoverPath, entries }) {

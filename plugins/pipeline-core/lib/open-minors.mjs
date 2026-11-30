@@ -51,6 +51,24 @@ export function minorsFromOpenChecks({ featureId, checks }) {
   return [...seen.values()];
 }
 
+/**
+ * C73 G3 (AG3): the finding ids a REVIEWED round of the retained Critic course (oldest first; verdict `no-findings` or `findings`) marked `fixed`. The lineage marks a carried finding fixed only on a later round that passed,
+ * so this is the Critic's own resolution, not a guess; a failed or pending round, `withdrawn`, `open` and anything unreadable resolve nothing. A docs-only passing delta also marks findings fixed (the lineage does not tell).
+ */
+export function resolvedMinorIdsOf(history) {
+  const ids = new Set();
+  for (const record of Array.isArray(history) ? history : []) {
+    if (!["no-findings", "findings"].includes(record?.verdict?.status) || !Array.isArray(record?.findings)) continue;
+    for (const finding of record.findings) if (finding?.status === "fixed" && typeof finding.id === "string") ids.add(finding.id);
+  }
+  return ids;
+}
+/** Splits entries into those a passing later round resolved and the ones still open; an entry no passing round resolved is never dropped. */
+export function reconcileMinors(entries, resolvedIds) {
+  const resolved = entries.filter((entry) => resolvedIds.has(entry.id));
+  return { open: entries.filter((entry) => !resolvedIds.has(entry.id)), resolved };
+}
+
 function parseBlock(text) {
   const begin = text.indexOf(OPEN_MINORS_BEGIN);
   const end = begin < 0 ? -1 : text.indexOf(OPEN_MINORS_END, begin);
@@ -95,10 +113,11 @@ export function upsertOpenMinors(handoverText, entries) {
 }
 
 /** The close-summary line: how many minors are open, how many accepted, and where they are. */
-export function openMinorsCloseLine({ open, accepted }, handoverPath) {
-  return open === 0 && accepted === 0
+export function openMinorsCloseLine({ open, accepted }, handoverPath, resolved = 0) {
+  const line = open === 0 && accepted === 0
     ? "Open minor findings: none recorded."
     : `Open minor findings: ${open} open, ${accepted} accepted; listed in ${handoverPath} under "${OPEN_MINORS_HEADING.slice(3)}".`;
+  return resolved > 0 ? `${line} ${resolved} resolved by a later passing Critic round, not listed.` : line; // C73 G3 (AG3): said, so a reader knows why a round's minor is absent
 }
 
 function handoverFile(root, handoverPath) {

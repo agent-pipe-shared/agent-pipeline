@@ -38,6 +38,20 @@ export function openChecksOf(named) {
 }
 
 /**
+ * C73 G3 (CX9; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): a check the caller named that says nothing but "the Verify is still pending" (`--open-check "Full Verify pending"`) goes stale the moment the close's own
+ * candidate Verify has passed: every acceptance is asked or signed after that Verify, so the line is dropped from the list the human sees and signs, and named in the result. ONLY a whole check of that one shape; a mixed check
+ * ("Full Verify pending and a real-device check") and every other text stay, so no manual check is ever lost.
+ */
+const VERIFY_QUALIFIER = "(?:(?:final|full|candidate|whole[- ]project|product)\\s+)*verify(?:\\s+(?:run|suite))?";
+const VERIFY_STATE = "(?:(?:is|still)\\s+)*(?:pending|outstanding|open|not\\s+(?:yet\\s+)?run|to\\s+be\\s+run)";
+const STALE_VERIFY_CHECK = new RegExp(`^(?:the\\s+)?${VERIFY_QUALIFIER}\\s*[:,-]?\\s*${VERIFY_STATE}\\.?$|^(?:pending|open|outstanding)\\s*[:,-]?\\s*(?:the\\s+)?${VERIFY_QUALIFIER}\\.?$`, "iu");
+export function refreshOpenChecks(named) {
+  if (!Array.isArray(named)) return { checks: named, dropped: [] };
+  const stale = (value) => STALE_VERIFY_CHECK.test(String(value).replace(/\s+/gu, " ").trim());
+  return { checks: named.filter((value) => !stale(value)), dropped: named.filter(stale) };
+}
+
+/**
  * C28 (AC-108): the printed answer form of a yes (C29 widens what counts to the closed list below). The words come from the project's human-facing language as Continuity records it
  * (`continuity.runtime.humanFacingLanguage`), so a German-speaking human answers in German; every other language, and a project without a
  * Continuity binding, falls back to the English form. Only the form of the project's own language is a yes.

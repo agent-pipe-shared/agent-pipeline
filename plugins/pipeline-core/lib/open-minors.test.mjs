@@ -127,3 +127,19 @@ test("C66-CM F28: every minor becomes one backlog item in the item shape; a proj
     assert.deepEqual(writeMinorBacklogItems({ root, entries: [], reportPath, created: "2026-11-25" }), []);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+// C73 G3 (AG3; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): only a minor that a passing later round marked fixed leaves the open list.
+test("resolvedMinorIdsOf reads only 'fixed' findings of reviewed rounds; reconcileMinors keeps every entry no passing round resolved", async () => {
+  const lib = await import("./open-minors.mjs");
+  assert.equal(typeof lib.resolvedMinorIdsOf, "function"); assert.equal(typeof lib.reconcileMinors, "function");
+  const row = (id, status) => ({ id, priorFindingId: null, severity: "low", status });
+  const history = [{ verdict: { status: "findings" }, findings: [row("CRF-a-1", "open"), row("CRF-a-2", "open"), row("CRF-a-3", "open")] },
+    { verdict: { status: "no-findings" }, findings: [row("CRF-a-1", "fixed"), row("CRF-a-2", "withdrawn"), row("CRF-a-3", "open")] },
+    { verdict: { status: "failed" }, findings: [row("CRF-a-3", "fixed")] }];
+  assert.deepEqual([...lib.resolvedMinorIdsOf(history)], ["CRF-a-1"], "a failed or pending round resolves nothing; withdrawn and open are no resolution");
+  for (const bad of [null, undefined, "x", [null], [{ verdict: { status: "no-findings" }, findings: "x" }]]) assert.equal(lib.resolvedMinorIdsOf(bad).size, 0);
+  const entries = ["CRF-a-1", "CRF-a-2", "CRF-b-1"].map((id) => ({ id, status: "open", scope: "s", summary: "t" }));
+  const { open, resolved } = lib.reconcileMinors(entries, new Set(["CRF-a-1", "CRF-zz-9"]));
+  assert.deepEqual({ open: open.map((entry) => entry.id), resolved: resolved.map((entry) => entry.id) }, { open: ["CRF-a-2", "CRF-b-1"], resolved: ["CRF-a-1"] });
+  assert.deepEqual(lib.reconcileMinors(entries, new Set()).open, entries, "no resolution known: everything stays open");
+});

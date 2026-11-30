@@ -13,13 +13,13 @@ import { ensurePrivateDirectory, writePrivateJsonAtomic } from "../lib/private-b
 import { criticDispositionForPacket } from "../lib/critic-acknowledgement.mjs";
 import { criticDispositionSentence, sameCriticDisposition } from "../lib/close-critic-disposition.mjs";
 import { MERGED_ACCEPTANCE_REQUEST_SCHEMA, describeMergedAcceptanceRequest, verifyMergedAcceptanceProof } from "../lib/close-acceptance-record.mjs";
-import { FEATURE_ACCEPTANCE_CODES, STANDING_OPEN_CHECK, acceptanceQuestion, acceptanceTarget, acceptanceYesAnswersText, acceptanceYesForm, createFeatureAcceptanceRequest, isAcceptanceYes, openChecksOf, readAcceptanceRecord, verifyFeatureAcceptanceProof, writeAcceptanceRecord, writeDeclineRecord } from "../lib/close-acceptance-record.mjs";
+import { FEATURE_ACCEPTANCE_CODES, STANDING_OPEN_CHECK, acceptanceQuestion, acceptanceTarget, acceptanceYesAnswersText, acceptanceYesForm, createFeatureAcceptanceRequest, isAcceptanceYes, openChecksOf, readAcceptanceRecord, refreshOpenChecks, verifyFeatureAcceptanceProof, writeAcceptanceRecord, writeDeclineRecord } from "../lib/close-acceptance-record.mjs";
 import { readConsumedCandidateResult } from "../lib/critic-packet-preflight-read.mjs";
 import { residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readiness.mjs";
 import { UNREVIEWED_ENTRY_STATE, describeLapsedFinding } from "../lib/critic-lapsed-findings.mjs";
 import { CLOSE_COMMIT_SPLIT_SCHEMA, describeCommitSplit, featureRangeCommitSplit } from "../lib/close-commit-split.mjs";
 import { minorsFromOpenChecks, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
-import { adrMaterializationStop, commitWithRebind, dirtyEntriesOf, earlyCloseStop, holdCloseOwnOutputs, openMinorEntriesOfEveryRound, recordEveryRoundMinors, withIdentityDriftHeal } from "../lib/close-own-output.mjs";
+import { adrMaterializationStop, commitWithRebind, dirtyEntriesOf, earlyCloseStop, holdCloseOwnOutputs, reconciledMinorsOfEveryRound, recordEveryRoundMinors, withIdentityDriftHeal } from "../lib/close-own-output.mjs";
 import { pendingChosenAdrMaterialization } from "./pipeline-state-c34-14.mjs";
 import { securityCapabilityPlanFacts } from "./security-scan.mjs";
 import { closeSecurityScope, closeSecurityCoverage, describeCloseSecurityScope, closeFollowUpSentence } from "../lib/security-close-status.mjs";
@@ -38,7 +38,7 @@ import { diagnoseResultCloseBinding } from "./pipeline-state.mjs";
 import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, binderEvidenceOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, unmetPrerequisitesAfterTriage, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
 
 import { RERUN_KEEPS_VERIFY, collectCriticReports, decideVerifyReuse, lifecycleFileOf as lifecycleFileFor, packetOfAuditRequestIn, pushEvidenceStepOf, readHeldVerify, verifyStatementOf } from "../lib/finish-feature-verify-reuse.mjs";
-import { cleanTreeRouteOf, closeFollowUpOf, closeQualityGaps, commitPaths, fixCodeInsteadLine, qualityGapsOf, readCloseStatus, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
+import { cleanTreeRouteOf, closeFollowUpOf, closeQualityGaps, commitPaths, dirtyNamesOf, fixCodeInsteadLine, qualityGapsOf, readCloseStatus, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
 export { closePostimageScanStop, closePostimageScanText, splitOneShotArgv, stageOneShotCommit } from "./finish-feature-support.mjs";
 
 export function finishFeature({ rootDir = process.cwd(), by, architectureImpact, auditRequest, criticVerifyLifecycle, continuityCloseRequest = null, lifecycleId = null, resumeLifecycleId = null } = {}, deps = {}) {
@@ -517,6 +517,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
       if (candidateHead === null) return stopResult("acceptance", "ONESHOT-HEAD-UNREADABLE", "The candidate commit (HEAD) could not be read, so the acceptance cannot be bound to it.", `diagnose the repository read-only with \`git rev-parse --verify HEAD^{tree}\` and \`git fsck --no-dangling\`, repair what they name, then rerun the identical command: ${rerun(again)}`);
       // C28 (AC-108, PO decision 2026-11-10 'Ablehnung im Close'): one fixed yes form. An answer that is not exactly that form is never an acceptance and no keyword is searched in it; the way out is the decline.
       const yesForm = acceptanceYesForm(state.continuity?.runtime?.humanFacingLanguage);
+      const refreshedChecks = refreshOpenChecks(openChecks); openChecks = refreshedChecks.checks; if (refreshedChecks.dropped.length > 0) stages.push("open-checks-refreshed"); // C73 G3 (CX9): every acceptance is asked or signed after the passed candidate Verify, so a named "Verify pending" is stale
       const named = openChecks === null ? "" : openChecks.map((check) => ` --open-check ${JSON.stringify(check)}`).join(""); // C72 W2-CL (C56): one flag per check, a semicolon stays inside its check
       const bothWays = `if the human answered with one of the clear yes forms (${acceptanceYesAnswersText(yesForm)}), rerun the identical command: ${rerun(again)}${named} --human-acceptance "<the human's literal answer>". Any other answer (a bug, a change request, a doubt, a question) is a decline, not an acceptance: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design.`;
       // C30G-E1 (PO decision 2026-11-17): the answer is checked here, a pure check of the words given (this call writes nothing for it); the QUESTION itself is asked only after the candidate Verify has passed (below).
@@ -682,7 +683,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
       const lifecycleFileOf = () => lifecycleFileFor({ common, packet });
       const verifyReuse = decideVerifyReuse({ heldVerify, stages, rawGit, candidateHead, verifyPath, packet, root, common, readLifecycleFn: deps.readCriticVerifyLifecycleFn });
       const verifyStatement = verifyStatementOf(verifyReuse);
-      const verifyReport = { reused: verifyReuse.reused, reason: verifyReuse.reason, detail: verifyReuse.detail };
+      const verifyReport = { reused: verifyReuse.reused, reason: verifyReuse.reason, detail: verifyReuse.detail, ...(refreshedChecks.dropped.length === 0 ? {} : { staleOpenChecksDropped: refreshedChecks.dropped }) };
       stages.push(verifyReuse.reused ? "verify-candidate-reused" : "verify-candidate"); if (verifyReuse.reused) writeFileSync(resolve(root, verifyPath), heldVerify.bytes);
       const verifyArgv = [VERIFY_PRODUCER, "--root", root, "--mode", "candidate", "--critic-packet-id", packet, "--critic-evidence-feature-id", featureId, "--out", verifyPath, "--reuse-product"];
       let verify = verifyReuse.reused ? { status: 0 } : runner(process.execPath, verifyArgv);
@@ -694,7 +695,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
         let reportedDirty = false;
         try { reportedDirty = JSON.parse(String(verify?.stdout ?? "")).status === "dirty"; } catch { reportedDirty = false; }
         const route = reportedDirty ? cleanTreeRoute({ refuses: "the candidate Verify", then: `rerun the identical command: ${rerun(again)}` }) : null;
-        if (route !== null) return stopResult("verify-candidate", "ONESHOT-VERIFY-RED", "The candidate Verify reported status dirty: it judges only a committed candidate, and the work tree holds uncommitted paths (no suite ran).", route);
+        if (route !== null) return stopResult("verify-candidate", "ONESHOT-VERIFY-RED", `The candidate Verify reported status dirty: it judges only a committed candidate, and the work tree holds uncommitted paths (${dirtyNamesOf(runner)}; no suite ran).`, route);
         return stopResult("verify-candidate", "ONESHOT-VERIFY-RED", failedText(verify), `fix what the Verify output names without committing, then rerun the identical command: ${rerun(again)}`, verifyReport.rerun === undefined ? {} : { verify: verifyReport }); // C68 D6: a stop after the one bounded rerun says so
       }
       stages.push("register-verify-evidence");
@@ -854,12 +855,14 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
     }
     // C22 (CGR-22): the minors of the Critic round this close is bound to are what the close leaves open (a later round supersedes an earlier one: the lineage marks carried findings fixed on a pass).
     // They go into the calibrated handover before its digest, so they travel in the one close commit. Never blocks: a packet that cannot be read adds nothing, and the line still reports what is listed.
-    let openMinors = null;
+    let openMinors = null; let resolvedMinors = 0;
     if (existsSync(resolve(root, handoverPath))) {
       try {
         const bound = criticPacketId ?? packetOfAuditRequest(`specs/${closedFeatureId}/evidence/audit-request.json`);
         // C72 W3-CL2 (C70): the minors of EVERY Critic round of the feature, not only the bound one; each also becomes one backlog item (C66-CM F28), written before the close commit is read (the pathspec below carries them).
-        const entries = openMinorEntriesOfEveryRound({ root, evidenceDir: `specs/${closedFeatureId}/evidence`, featureId: closedFeatureId, bound, readResult: deps.readConsumedCandidateResultFn ?? readConsumedCandidateResult, controlRoot: join(common() ?? root, "agent-pipeline", "critic-packets") });
+        // C73 G3 (AG3): those a later REVIEWED round of the retained Critic course marked fixed are reconciled away (named in the line below); a minor no passing round resolved stays open.
+        const { open: entries, resolved } = reconciledMinorsOfEveryRound({ root, evidenceDir: `specs/${closedFeatureId}/evidence`, featureId: closedFeatureId, bound, readResult: deps.readConsumedCandidateResultFn ?? readConsumedCandidateResult, controlRoot: join(common() ?? root, "agent-pipeline", "critic-packets"), candidateCommit: rawGit(["rev-parse", "HEAD"]), ...(deps.resolveCriticCourseFn === undefined ? {} : { resolveFn: deps.resolveCriticCourseFn }) });
+        resolvedMinors = resolved.length;
         if (entries.length > 0) recordEveryRoundMinors({ root, handoverPath, entries });
       } catch { /* the close line below reports only what the handover really lists */ }
       // C67-TD T29: the pending manual checks of the recorded acceptance (the standing check every close names is left out) are tracked the same way, so they survive the close as items.
@@ -867,7 +870,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
         const checkEntries = minorsFromOpenChecks({ featureId: closedFeatureId, checks: (readAcceptanceRecord(root, closedFeatureId)?.openChecks ?? []).filter((check) => check !== STANDING_OPEN_CHECK && !check.startsWith(TRIAGE_DISMISSAL_PREFIX)) }); // C72 W1-F1: a dismissal line is signed content of the acceptance, not a pending manual check
         if (checkEntries.length > 0) { recordOpenMinors({ root, handoverPath, entries: checkEntries }); writeMinorBacklogItems({ root, entries: checkEntries, reportPath: null }); }
       } catch { /* the close line below reports only what the handover really lists */ }
-      openMinors = openMinorsCloseLine(summarizeOpenMinors({ root, handoverPath }), handoverPath);
+      openMinors = openMinorsCloseLine(summarizeOpenMinors({ root, handoverPath }), handoverPath, resolvedMinors);
     }
     // C22 (CGR-05): hash what exists. Measured, the project-defined files are the calibrated handover and the telemetry ledger the close-feature skill names (telemetry/costs.md); a project has no defined
     // file for backlog, history or retrospective (the backlog is a directory), so those keep the marked empty digest (PO rule 2026-11-01). Only resultSha256 and pipelineStateSha256 are compared by the coordinator.
@@ -893,7 +896,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
     if (failedWithTransientWindowsOpen(verify)) { stages.push("verify-candidate-frozen-rerun"); verify = runner(process.execPath, frozenArgv); } // C68 D6 (A20): one bounded rerun, recorded
     let frozenDirty = false; try { frozenDirty = verify?.status !== 0 && JSON.parse(String(verify?.stdout ?? "")).status === "dirty"; } catch { frozenDirty = false; } // C73 S5a: a dirty tree (a run file the Pipeline wrote itself) is not a red suite: the clean-tree route, never "commit the fix"
     const frozenRoute = frozenDirty ? cleanTreeRoute({ refuses: "the candidate Verify", then: `rerun the identical command: ${rerun(id)}` }) : null;
-    if (frozenRoute !== null) return stopResult("verify-candidate-frozen", "ONESHOT-VERIFY-RED", "The candidate Verify reported status dirty: it judges only a committed candidate, and the work tree holds uncommitted paths (no suite ran).", frozenRoute, { resumeLifecycleId: id, next: rerun(id) });
+    if (frozenRoute !== null) return stopResult("verify-candidate-frozen", "ONESHOT-VERIFY-RED", `The candidate Verify reported status dirty: it judges only a committed candidate, and the work tree holds uncommitted paths (${dirtyNamesOf(runner)}; no suite ran).`, frozenRoute, { resumeLifecycleId: id, next: rerun(id) });
     if (verify?.status !== 0) return stopResult("verify-candidate-frozen", "ONESHOT-VERIFY-RED", failedText(verify), `fix what the Verify output names and commit the fix (the freeze renews), then rerun the identical command: ${rerun(id)}`, { resumeLifecycleId: id, next: rerun(id) });
     stages.push("security-scan");
     // C71c (Antigravity existing-repository report): the subject is the frozen HEAD, so the scan reads its committed bytes. In the shared tree the

@@ -4296,3 +4296,81 @@ test("C73 S5c (1): the file-length bound holds and the new line lives in the mes
   assert.ok(source.split("\n").length <= 1000, "finish-feature.mjs stays within its file-length bound");
   assert.doesNotMatch(source, /to fix code instead:/u, "the sentence is built in lib/finish-feature-close-messages.mjs");
 });
+
+// ---- C73 G3 (AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): the close and the acceptance re-derive their open lists from current evidence ----------------------
+test("C73 G3 (CX9): a caller-named 'Verify pending' check is dropped once the close's own candidate Verify passed, named in the result; any other check, a mixed one included, stays", async () => {
+  const { refreshOpenChecks } = await import("../lib/close-acceptance-record.mjs");
+  assert.equal(typeof refreshOpenChecks, "function", "the refresh exists");
+  assert.deepEqual(refreshOpenChecks(["Full Verify pending", "real device check", "Full Verify pending and a real-device check", "final verify: not yet run"]),
+    { checks: ["real device check", "Full Verify pending and a real-device check"], dropped: ["Full Verify pending", "final verify: not yet run"] });
+  assert.deepEqual(refreshOpenChecks(null), { checks: null, dropped: [] });
+  const f = oneShotFixture({ acceptance: false });
+  try {
+    const stopped = oneShotClose({ ...f.input, openChecks: ["Full Verify pending", "real device check"] }, { runCommand: f.runner });
+    assert.equal(stopped.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED", JSON.stringify(stopped).slice(0, 300));
+    assert.match(stopped.stop.reason, /real device check/u); assert.doesNotMatch(stopped.stop.reason, /Full Verify pending/u);
+    assert.doesNotMatch(stopped.stop.repair, /Full Verify pending/u, "the rerun command does not carry the stale check");
+    assert.deepEqual(stopped.verify.staleOpenChecksDropped, ["Full Verify pending"]);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+const G3_HISTORY = (round) => [{ verdict: { status: "findings" }, findings: [{ id: `CRF-${round}-1`, priorFindingId: null, severity: "low", status: "open" }] },
+  { verdict: { status: "no-findings" }, findings: [{ id: `CRF-${round}-1`, priorFindingId: `CRF-${round}-1`, severity: "low", status: "fixed" }] }];
+test("C73 G3 (AG3): a minor that a later passing round marked fixed is not exported as open; one no passing round resolved is; an unreadable course exports everything", () => {
+  const round2 = "b".repeat(32);
+  const run = (deps) => {
+    const f = oneShotFixture({ handover: true });
+    try {
+      mkdirSync(join(f.root, "specs/feature-abc/evidence"), { recursive: true });
+      writeFileSync(join(f.root, "specs/feature-abc/evidence", `critic-lineage-${"1".repeat(64)}.json`), `${JSON.stringify({ rounds: [{ packetId: round2 }, { packetId: f.packetId }] })}\n`);
+      const verdicts = { [round2]: [{ severity: "minor", gap: "fixed in a later round" }], [f.packetId]: [{ severity: "minor", gap: "still open" }] };
+      const result = oneShotClose(f.input, { runCommand: f.runner, readConsumedCandidateResultFn: ({ packetId }) => ({ result: { verdict: { findings: verdicts[packetId] } } }), ...deps });
+      assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 300));
+      return { result, items: readdirSync(join(f.root, "backlog/items")).filter((name) => name.includes("-open-minor-")), handover: readFileSync(join(f.root, "docs/state.md"), "utf8"), packetId: f.packetId };
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  };
+  const reconciled = run({ resolveCriticCourseFn: () => ({ history: G3_HISTORY(round2) }) });
+  assert.deepEqual(reconciled.items.map((name) => name.includes(`crf-${reconciled.packetId}-1`)), [true], reconciled.items.join());
+  assert.ok(!reconciled.handover.includes(`CRF-${round2}-1`) && reconciled.handover.includes(`CRF-${reconciled.packetId}-1`));
+  assert.match(reconciled.result.openMinors, /1 open/u); assert.match(reconciled.result.openMinors, /1 resolved by a later passing Critic round/u);
+  for (const resolveCriticCourseFn of [() => { throw new Error("unreadable"); }, () => ({ history: [] }), () => ({ history: [{ verdict: { status: "failed" }, findings: G3_HISTORY(round2)[1].findings }] })]) {
+    assert.equal(run({ resolveCriticCourseFn }).items.length, 2, "nothing a passing round resolved is dropped");
+  }
+});
+
+test("C73 G3 (item 6): review evidence an earlier step left untracked under the feature's evidence directory is held out of the Verify's tree (the close commit carries it); foreign dirt and modified tracked files are not touched", async () => {
+  const { holdCloseOwnOutputs } = await import("../lib/close-own-output.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "g3-hold-"));
+  try {
+    const review = "specs/feature-abc/evidence/critic/0123456789abcdef0123456789abcdef/report.md";
+    mkdirSync(dirname(join(dir, review)), { recursive: true }); writeFileSync(join(dir, review), "review\n");
+    const at = (...lines) => ({ runner: () => ({ status: 0, stdout: `${lines.join("\n")}\n` }), atStart: lines.map((line) => ({ tracked: !line.startsWith("??"), path: line.slice(3) })) });
+    const run = (...lines) => holdCloseOwnOutputs({ ...at(...lines), root: dir, featureId: "feature-abc" });
+    assert.deepEqual(run(`?? ${review}`).map(({ path }) => path), [review]);
+    assert.equal(existsSync(join(dir, review)), false, "held out of the tree for the Verify");
+    writeFileSync(join(dir, review), "review\n");
+    assert.deepEqual(run(`?? ${review}`, "?? src/new.js"), [], "foreign dirt beside it: nothing is touched");
+    assert.deepEqual(run(` M ${review}`), [], "a modified tracked file is a person's work");
+    assert.equal(existsSync(join(dir, review)), true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("C73 G3 (item 4): the clean-tree route and the Verify-dirty stop name each dirty file with its kind (untracked, modified, deleted)", async () => {
+  const { cleanTreeRouteOf } = await import("../lib/finish-feature-close-messages.mjs");
+  const route = cleanTreeRouteOf({ runner: () => ({ status: 0, stdout: "?? docs/draft.md\n M src/a.js\n D src/b.js\n" }), root: "/work", stateWriter: "/plugin/scripts/pipeline-state.mjs", refuses: "the candidate Verify", then: "rerun" });
+  assert.match(route, /the work tree has 3 uncommitted path\(s\) \(untracked docs\/draft\.md, modified src\/a\.js, deleted src\/b\.js\)/u);
+  const f = oneShotFixture({ closed: true, startPhase: "tracked-close-finalized" });
+  try {
+    mkdirSync(join(f.root, "docs"), { recursive: true }); writeFileSync(join(f.root, "docs/draft.md"), "x\n");
+    const dirty = oneShotClose({ ...f.input, resumeLifecycleId: "lc-1" }, { runCommand: (executable, argv) => (argv[0].split("/").at(-1) === "verify-evidence-producer.mjs" ? { status: 1, stdout: JSON.stringify({ status: "dirty" }), stderr: "" } : f.runner(executable, argv)) });
+    assert.equal(dirty.stop.code, "ONESHOT-VERIFY-RED", JSON.stringify(dirty).slice(0, 300));
+    assert.match(dirty.stop.reason, /untracked docs\/draft\.md/u, "the REASON (the compact stdout keeps it, the repair moves to stderr) names the file");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C73 G3 (item 8): the remoteSetup line names the whole push set-up chain in order: remote, promote (own commit), security scan, push-init, and the flow document", async () => {
+  const { readRepositoryModeFacts } = await import("../lib/finish-feature-close-messages.mjs");
+  const { remoteSetup } = readRepositoryModeFacts({ root: "/work", rawGit: () => "", declaredRepositoryModeFn: () => ({ mode: "local-only" }) });
+  assert.match(remoteSetup.next, /git remote add[\s\S]*repository-mode-promote\.mjs[\s\S]*own commit[\s\S]*security-scan[\s\S]*push-init[\s\S]*docs\/push-release-flow\.md/u, remoteSetup.next);
+});
+
