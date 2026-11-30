@@ -20,6 +20,7 @@ import {
   registerFromRequirementTraceability,
   reviewChainInconsistencies,
 } from "./design-consistency-check.mjs";
+import { entryGateRepair } from "./implementation-entry-gate.mjs";
 import { canonical } from "./po-approval-proof.mjs";
 import { TECHNICAL_SPEC_MARKER } from "./po-gate-authority.mjs";
 import {
@@ -1164,4 +1165,20 @@ test("U1-22: (vii) a delta chain with only one receipt moved yields DCC-REVIEW-D
   });
   const [initial, delta] = input.reviewReceipts;
   assert.deepEqual(directChain(input), [entry("DCC-REVIEW-DELTA-CHAIN", { path: delta.path, expected: initial.sha256, observed: initial.sha256 })]);
+});
+
+// C73 S5b (AC-264; greenfield 2026-11-29/30: about four steps per spec edit to recompute and hand-edit the PRD marker): a stale pin is re-pinned by the
+// verb that is admitted in the state the entry gate runs in (a submitted draft plan): submit-plan seals the Spec digest into the PRD itself. Never a hand edit.
+test("C73 S5b: the stale-pin repairs name the re-pin that is admitted in a submitted draft plan, never a hand edit of the marker", () => {
+  for (const code of ["DCC-SPEC-DIGEST-DRIFT", "DCC-PRD-MARKER-STALE"]) {
+    const repair = entryGateRepair(code);
+    assert.match(repair, /submit-plan --by <name> --profile <epic\|feature\|mini>/u, code);
+    assert.match(repair, /writes (?:that|the expected|the Spec's current) digest into the PRD itself/u, code);
+    assert.match(repair, /cancel-submitted-plan --by <name> --submission-sha256 <SUBMISSION_SHA256>/u, `${code}: the sanctioned way back when the commit is refused`);
+    assert.doesNotMatch(repair, /Update the marker line in the PRD|Set the <!-- technical-spec-sha256: \.\.\. --> line in the PRD/u, `${code}: the hand edit is gone`);
+    assert.match(repair, /no reopen-design and no PO step/u, `${code}: a draft needs no PO step`);
+  }
+  // A missing or duplicate marker has no re-pin verb: those two texts stay the hand edit of a draft PRD, unchanged.
+  assert.match(entryGateRepair("DCC-PRD-MARKER-MISSING"), /^Add one line <!-- technical-spec-sha256: <sha256 of spec\.md> --> to the PRD, commit/u);
+  assert.match(entryGateRepair("DCC-PRD-MARKER-DUPLICATE"), /^Keep exactly one <!-- technical-spec-sha256: \.\.\. --> line/u);
 });

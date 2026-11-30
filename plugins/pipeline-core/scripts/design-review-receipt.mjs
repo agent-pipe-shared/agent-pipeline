@@ -153,13 +153,17 @@ const outputDirectory = (outPath) => {
   return cut >= 0 ? outPath.slice(0, cut) : ".";
 };
 
-function missingParentMessage(outPath) {
+// C73 S5b: when the request names a Spec, the folder that holds it exists and is where a bound receipt belongs in every state (evidence/ is git-ignored, and a bound file cannot live in an ignored folder), so the refusal prints that folder as a ready --out value.
+function missingParentMessage(outPath, specPath = null) {
   const directory = outputDirectory(outPath);
-  return `the output directory does not exist: ${directory} (this command never creates one; create it by writing any file into it with the Write tool, or choose an existing directory such as the feature's own specs folder, then run the command again with --out ${outPath}; during draft place design review receipts inside specs/<feature>/ rather than evidence/)`;
+  const featureDirectory = typeof specPath === "string" ? outputDirectory(specPath) : ".";
+  const known = featureDirectory !== ".";
+  const ready = known && featureDirectory !== directory ? `; or run it again now with --out ${featureDirectory}/${outPath.slice(directory === "." ? 0 : directory.length + 1)}` : "";
+  return `the output directory does not exist: ${directory} (this command never creates one; create it by writing any file into it with the Write tool, or choose an existing directory such as the feature's own specs folder, then run the command again with --out ${outPath}${ready}; during draft place design review receipts inside ${known ? featureDirectory : "specs/<feature>"}/ rather than evidence/)`;
 }
 
 /** Resolve the output location: a new file in an existing directory inside the repository. */
-function resolveOutput(repoReal, outPath) {
+function resolveOutput(repoReal, outPath, specPath = null) {
   const absolute = join(repoReal, ...outPath.split("/"));
   try {
     lstatSync(absolute);
@@ -172,7 +176,7 @@ function resolveOutput(repoReal, outPath) {
   try {
     if (!isInside(repoReal, realpathSync(dirname(absolute)))) return refuse("DRC-PATH-UNSAFE", `the output directory resolves outside the repository: ${outPath}`);
   } catch {
-    return refuse("DRC-OUT-PARENT-MISSING", missingParentMessage(outPath));
+    return refuse("DRC-OUT-PARENT-MISSING", missingParentMessage(outPath, specPath));
   }
   return { ok: true, absolute };
 }
@@ -270,7 +274,7 @@ export function createReceiptFromDisk(input, deps = {}) {
     return refuse("DRC-REPO-INVALID", "the repository root is not an existing directory");
   }
 
-  const output = resolveOutput(repoReal, request.outPath);
+  const output = resolveOutput(repoReal, request.outPath, request.specPath);
   if (!output.ok) return output;
 
   // C31a: the PRD, Spec and companion bytes come from the working tree, or from the named commit when --sources-at is given.
@@ -438,7 +442,7 @@ export function createReceiptFromDisk(input, deps = {}) {
     writeFileSync(output.absolute, created.bytes, { flag: "wx" });
   } catch (error) {
     if (error?.code === "EEXIST") return refuse("DRC-OUT-EXISTS", `the output already exists and is never overwritten: ${request.outPath}; choose a new --out path (for example the same name with a -2 suffix) and run the command again`);
-    if (error?.code === "ENOENT") return refuse("DRC-OUT-PARENT-MISSING", missingParentMessage(request.outPath));
+    if (error?.code === "ENOENT") return refuse("DRC-OUT-PARENT-MISSING", missingParentMessage(request.outPath, request.specPath));
     return refuse("DRC-WRITE-FAILED", `the receipt could not be written: ${request.outPath}`);
   }
   return {

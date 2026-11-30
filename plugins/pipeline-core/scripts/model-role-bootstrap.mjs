@@ -25,11 +25,22 @@ const OID = /^[a-f0-9]{40}$/u;
 const AGY_SESSION = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const AGY_HOOK_WINDOW_MS = 30 * 60 * 1000;
 const fail = (code) => ({ ok: false, code, status: "unavailable" });
-/** Optional model-role admission cannot turn an otherwise-ready V3 lifecycle partial. */
+// C73 S5b: a repository whose first commit does not exist yet is not "git is missing"; it needs its own sentence.
+const NO_COMMIT_CODE = "MODEL-ROLE-BOOTSTRAP-NO-COMMIT-YET";
+const NO_COMMIT_NOTICE = "This repository has no commit yet: run this again after the first commit; nothing is degraded meanwhile (the existing V3 routing stays authoritative).";
+const NO_COMMIT_FAMILY_NOTICE = "This repository has no commit yet: run this again after the first commit; the model-family bootstrap cannot be prepared before it.";
+const gitStateFailure = (error, { family }) => (error?.code === NO_COMMIT_CODE
+  ? { ...fail(NO_COMMIT_CODE), notice: family ? NO_COMMIT_FAMILY_NOTICE : NO_COMMIT_NOTICE }
+  : fail("MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE"));
+/** Optional model-role admission cannot turn an otherwise-ready V3 lifecycle partial. A missing signed policy is expected where routes live in pipeline.user.yaml: it is information, and still exits 0. */
 export function modelRoleBootstrapCliResult(result) {
   if (result?.ok) return result;
   if (result?.fallbackForbidden === true) return result;
-  return { ...result, fallback: "legacy-v3", lifecycleImpact: "none" };
+  const shown = { ...result, fallback: "legacy-v3", lifecycleImpact: "none" };
+  return result?.code === "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED"
+    ? { ...shown, status: "informational", informational: true,
+      notice: "expected where the model route is configured in pipeline.user.yaml and each dispatch names its model; it blocks nothing and needs no action unless a role has no route there" }
+    : shown;
 }
 
 export function modelRoleBootstrapExitCode(result) {
@@ -102,7 +113,9 @@ export async function runModelRoleBootstrapTransport({ rootDir, runner, env = pr
     if (attendedAction) {
       diagnostic.attendedAction = attendedAction;
       diagnostic.retryGuidance = "Run the attended command again; READY means recorded, REUSED means already recorded. Only the current displayed digest can confirm a pending mapping.";
-      write(`Human mapping confirmation requires an attended terminal for session ${identity.sessionId}.\n${diagnostic.retryGuidance}\n${attendedAction.text}\n`);
+      // C73 S5b: a stop that names its own repair also says who runs it.
+      diagnostic.confirmedBy = "human";
+      write(`Human mapping confirmation requires an attended terminal for session ${identity.sessionId}.\nWho runs it: the human, once, in their own terminal; an agent cannot answer the digest prompt, and nothing is recorded until the human does.\n${diagnostic.retryGuidance}\n${attendedAction.text}\n`);
     }
   } else if (result.ok && result.status === "ready") {
     write(`Model mapping result: ${result.code}. If the terminal closes before you can read this result, rerun the same attended command; MODEL-ROLE-BOOTSTRAP-REUSED confirms the recorded mapping.\n`);
@@ -141,9 +154,25 @@ export function observeAgyModelRoleHookSession({ rootDir, sessionId,
   } catch { return fail("MODEL-ROLE-AGY-HOOK-UNAVAILABLE"); }
 }
 
+/** HEAD names a branch that has no commit yet (git ran, the repository exists): a first-commit-pending repository. */
+function headIsUnborn(rootDir) {
+  try {
+    for (const args of [["rev-parse", "--git-dir"], ["symbolic-ref", "--quiet", "HEAD"]]) {
+      execFileSync("git", args, { cwd: rootDir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    }
+    return true;
+  } catch { return false; }
+}
+
 function realGitState(rootDir) {
-  const commit = execFileSync("git", ["rev-parse", "--verify", "HEAD^{commit}"],
-    { cwd: rootDir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  let commit;
+  try {
+    commit = execFileSync("git", ["rev-parse", "--verify", "HEAD^{commit}"],
+      { cwd: rootDir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch (error) {
+    if (error?.code !== "ENOENT" && headIsUnborn(rootDir)) throw Object.assign(new Error(NO_COMMIT_CODE), { code: NO_COMMIT_CODE });
+    throw error;
+  }
   const common = execFileSync("git", ["rev-parse", "--git-common-dir"],
     { cwd: rootDir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   const tree = execFileSync("git", ["rev-parse", "--verify", "HEAD^{tree}"],
@@ -202,7 +231,7 @@ export async function runModelRoleBootstrap({ rootDir, runner, env = process.env
     if (!identity.ok) return { ...fail(identity.code), fallbackForbidden: true };
     let gitState;
     try { gitState = readGitState(rootDir); }
-    catch { return { ...fail("MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE"), fallbackForbidden: true }; }
+    catch (error) { return { ...gitStateFailure(error, { family: true }), fallbackForbidden: true }; }
     if (!OID.test(gitState?.candidateCommit ?? "") || !OID.test(gitState?.candidateTree ?? "")) {
       return { ...fail("MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE"), fallbackForbidden: true };
     }
@@ -219,7 +248,7 @@ export async function runModelRoleBootstrap({ rootDir, runner, env = process.env
   if (!runnerSource.ok) return fail(runnerSource.code);
   let gitState;
   try { gitState = readGitState(rootDir); }
-  catch { return fail("MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE"); }
+  catch (error) { return gitStateFailure(error, { family: false }); }
   if (!OID.test(gitState?.candidateCommit ?? "")
     || typeof gitState?.commonDir !== "string" || !isAbsolute(gitState.commonDir)) {
     return fail("MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE");
@@ -309,7 +338,7 @@ async function main() {
     && ["codex", "claude", "antigravity"].includes(args[3]) && args[4] === "--host-session-id";
   const agy = transferred && args[3] === "antigravity";
   if (!basic && !transferred) {
-    throw new Error("Usage: model-role-bootstrap.mjs --repo-root <absolute-repo> --runner codex|claude|antigravity [--host-session-id <observed-session-id>; Codex/Claude transfer requires an attended terminal, Antigravity requires its native hook]");
+    throw new Error("Usage: model-role-bootstrap.mjs --repo-root <absolute-repo> --runner codex|claude|antigravity [--host-session-id <observed-session-id>; Codex/Claude transfer requires an attended terminal, Antigravity requires its native hook]. Exit codes: exit 0 = ready, already recorded, or informational (a stop that leaves the V3 routing authoritative: policy required, confirmation pending, no commit yet, an unavailable catalogue); exit 1 = a stop that forbids the legacy fallback (an active model-family bootstrap that failed), or this usage error");
   }
   if (agy) {
     let source;

@@ -363,6 +363,18 @@ test("an output whose directory does not exist is refused, never created", withR
   assert.match(result.message, /create it by writing any file into it with the Write tool, or choose an existing directory/u);
 }));
 
+// C73 S5b (AC-264; Claude greenfield 2026-11-29, about nine steps): in draft evidence/ does not exist yet and a bound receipt must not live in an ignored folder, so the refusal names the folder of the request's own Spec as the admitted place, as the ready --out value.
+test("C73 S5b: a missing evidence/ parent names the feature's own folder and the ready --out value, and still creates nothing", withRepo((repo) => {
+  const result = createReceiptFromDisk(request(repo, { outPath: "evidence/design-review-1.receipt.json" }), { env: CLAUDE, now });
+  assert.equal(result.code, "DRC-OUT-PARENT-MISSING");
+  assert.equal(existsSync(join(repo, "evidence")), false, "the folder is not created");
+  assert.match(result.message, /run it again now with --out specs\/feat-x\/design-review-1\.receipt\.json/u);
+  assert.match(result.message, /during draft place design review receipts inside specs\/feat-x\/ rather than evidence\//u);
+  // The ready value works as printed.
+  const again = createReceiptFromDisk(request(repo, { outPath: "specs/feat-x/design-review-1.receipt.json" }), { env: CLAUDE, now });
+  assert.equal(again.ok, true, JSON.stringify(again));
+}));
+
 // C66 T24c: a non-ENOENT stat error used to print only "not usable" with the FILE path; it names the directory and the way out like the missing-directory refusal.
 test("an output whose parent is a file is refused naming the directory and the repair, not only 'not usable'", withRepo((repo) => {
   const result = createReceiptFromDisk(request(repo, { outPath: `${SPEC}/receipt.json` }), { env: CLAUDE, now });

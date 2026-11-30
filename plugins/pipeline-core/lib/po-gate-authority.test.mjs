@@ -1626,6 +1626,24 @@ check("a Spec-binding mismatch is signposted to spec.md and its marker, not to p
   }
 });
 
+// C73 S5b (AC-264): the not-yet-bound branch of the mismatch repair names the re-pin verbs that exist for that state; the bound and approved branches
+// keep their sanctioned routes and never tell an agent to hand-edit an approved or bound PRD.
+check("a Spec-digest mismatch names the re-pin verb of each state, not a hand edit of the marker", () => {
+  withFixture({}, (value) => {
+    write(join(value.primary, "specs", "feature", "spec.md"), spec("# Technical Spec\ndrifted\n"));
+    const result = value.validate();
+    assert.equal(result.code, "PO-GATE-PRD-SPEC-MISMATCH", JSON.stringify(result));
+    assert.match(result.repair, /project-onboarding-v3\.mjs intake-spec-marker-plan --root <project-dir>/u, JSON.stringify(result));
+    assert.match(result.repair, /intake-spec-marker-apply action it prints/u, JSON.stringify(result));
+    assert.match(result.repair, /pipeline-state\.mjs submit-plan --by <name> --profile <epic\|feature\|mini>/u, JSON.stringify(result));
+    assert.equal(result.repair.includes("edit the marker in the PRD"), false, JSON.stringify(result));
+    // The two bound states keep their sanctioned routes unchanged.
+    assert.match(result.repair, /pipeline-state\.mjs reopen-design --by <attribution>/u, JSON.stringify(result));
+    assert.match(result.repair, /po-authority-rebind-plan/u, JSON.stringify(result));
+    assert.match(result.repair, /do not change activeFeature\.planPath/u, JSON.stringify(result));
+  });
+});
+
 // A1-PROMOGATE AC-13: the missing-marker remedy is honest that no automated
 // route exists once a promotion has already bound the PRD -- it must not
 // invent one and must not name the rebind, because the rebind refuses that

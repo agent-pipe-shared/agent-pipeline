@@ -22,6 +22,7 @@ import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
 import { persistRestartBarrier, prepareRuntimeRestartBinding } from "../lib/codex-onboarding-runtime.mjs";
 import { loadRuntimeProjectionV3OwnedKeys } from "../lib/runtime-projection-v3.mjs";
 import { restartAction } from "../lib/project-onboarding-v3-c34-4.mjs";
+import { cleanTreeRemedy } from "../lib/pipeline-owned-files.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, "resume-hint.mjs");
@@ -351,6 +352,28 @@ test("C33b S1: usage leads consume and query with the required --session-id <id>
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr, /consume --session-id <id> --root <project>/u);
   assert.match(missing.stderr, /query --session-id <id> --root <project>/u);
+});
+
+// C73 S5b (AC-264; AGY greenfield 2026-11-29): an agent cannot know a session id the caller must choose, so every place that asks for one prints a concrete value to use.
+test("C73 S5b: the usage, the refusal and the clean-tree pointer name a concrete session id and say consume and query reuse it", () => {
+  const usage = run([]).stderr;
+  assert.match(usage, /for example --session-id onboarding/u);
+  assert.match(usage, /consume and query must use the same id/u);
+  const root = freshRoot("suggested-session-id");
+  for (const verb of ["consume", "query"]) {
+    const refused = run([verb, "--root", root]).stderr;
+    assert.match(refused, /for example --session-id onboarding/u, verb);
+    assert.match(refused, /consume and query must use the same id/u, verb);
+  }
+  const pointer = cleanTreeRemedy("?? project/resume-hint.json\n", "/project");
+  assert.match(pointer, /resume-hint\.mjs consume --session-id onboarding --root \/project/u);
+  assert.match(pointer, /query with the same --session-id onboarding/u);
+  // The suggested id is accepted: consume with it records, and query with the same id reads that record.
+  const cardFile = join(root, "card.json");
+  writeFileSync(cardFile, JSON.stringify(VALID_CARD), "utf8");
+  run(["capture", "--root", root, "--card-file", cardFile]);
+  assert.equal(JSON.parse(run(["consume", "--root", root, "--session-id", "onboarding"]).stdout).status, "recorded");
+  assert.equal(JSON.parse(run(["query", "--root", root, "--session-id", "onboarding"]).stdout).outcome, "consumed");
 });
 
 // C66 TA1 (T9, Codex greenfield): after an ordinary resume the context was restored but the restart barrier stayed open. inspect is admitted

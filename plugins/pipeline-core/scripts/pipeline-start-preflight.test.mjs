@@ -3181,6 +3181,28 @@ test("C72-W1I C13: a policy-required bootstrap status is an expected information
   assert.equal(Object.hasOwn(preflightCoreW1i.modelRoleBootstrapField({ status: "ready", code: "X" }), "informational"), false);
 });
 
+// C73 S5b (AC-264; Codex greenfield 2026-11-30: workers read the refusal-style code inside a READY envelope as a stop): a pending human confirmation is reported as
+// `pending-confirmation` with who confirms and the one command; the machine code stays, last. A human's rejection keeps its old closed shape.
+test("C73 S5b: a pending human confirmation reads as pending-confirmation, informational, with who confirms and the command, the machine code last", () => {
+  const code = "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED";
+  const field = preflightCoreW1i.modelRoleBootstrapField({ ok: false, status: "confirmation-required", code });
+  assert.equal(field.status, "pending-confirmation");
+  assert.equal(field.informational, true);
+  assert.equal(field.confirmedBy, "human");
+  assert.match(field.notice, /blocks nothing/u);
+  assert.match(field.notice, /an agent cannot answer/u);
+  assert.match(field.command, /^node <plugin-root>\/scripts\/model-role-bootstrap\.mjs --repo-root <project-root> --runner <codex\|claude>$/u);
+  assert.equal(field.code, code, "the machine code stays in its own subfield");
+  assert.equal(Object.keys(field).at(-1), "code", "and is not the first thing a reader meets");
+  assert.equal(JSON.stringify(field).indexOf(code), JSON.stringify(field).lastIndexOf(code), "the code appears once");
+  assert.deepEqual(preflightCoreW1i.modelRoleBootstrapField({ ok: false, status: "confirmation-required", code: "MODEL-ROLE-BOOTSTRAP-NOT-CONFIRMED" }),
+    { status: "confirmation-required", code: "MODEL-ROLE-BOOTSTRAP-NOT-CONFIRMED" });
+  assert.equal(preflightCoreW1i.modelRoleBootstrapField({ ok: false, status: "admission-pending", code: "MODEL-ROLE-BOOTSTRAP-ADMISSION-PENDING" }).status, "admission-pending");
+  const noCommit = preflightCoreW1i.modelRoleBootstrapField({ ok: false, status: "unavailable", code: "MODEL-ROLE-BOOTSTRAP-NO-COMMIT-YET", notice: "run this again after the first commit" });
+  assert.deepEqual(noCommit, { status: "unavailable", code: "MODEL-ROLE-BOOTSTRAP-NO-COMMIT-YET", informational: true, notice: "run this again after the first commit" });
+  assert.deepEqual(preflightCoreW1i.modelRoleBootstrapField({ ok: false, status: "unavailable", code: "MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE" }), { status: "unavailable", code: "MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE" });
+});
+
 test("C72-W1I C13: MODEL-ROLE-SELECT-ROUTE-UNAVAILABLE names the route that is available", () => {
   const selected = selectModelRoleForTaskW1i({ rootDir: "/repo", runner: "codex", taskRoute: "duty.unknown", env: { CODEX_SESSION_ID: "session-w1i" },
     routeSource: { ok: false, code: "MODEL-ROLE-ROUTE-SOURCE-INCOMPLETE" },

@@ -217,10 +217,18 @@ const MODEL_ROLE_BOOTSTRAP_PASSTHROUGH_STATUSES = new Set(["ready", "confirmatio
 /** The readback field: only the bootstrap's own `status` and `code`, folded to a closed shape. */
 export function modelRoleBootstrapField(value) {
   const code = typeof value?.code === "string" ? value.code : MODEL_ROLE_BOOTSTRAP_UNAVAILABLE_CODE;
+  // C73 S5b: a pending human confirmation is not a refusal. It leads with its status, says who confirms and which command shows the one attended command, and keeps the machine code last.
+  if (code === "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED" && value?.status === "confirmation-required") {
+    return { status: "pending-confirmation", informational: true, confirmedBy: "human",
+      notice: "the human confirms the model mapping once per session in an attended terminal; this blocks nothing in a ready preflight and an agent cannot answer it. Run the command: it prints the one attended command, with this session's id, for the human to run",
+      command: "node <plugin-root>/scripts/model-role-bootstrap.mjs --repo-root <project-root> --runner <codex|claude>", code };
+  }
   return {
     status: MODEL_ROLE_BOOTSTRAP_PASSTHROUGH_STATUSES.has(value?.status) ? value.status : "unavailable",
     code,
     // W2: a policy-required refusal states how to fix it instead of leaving the session to guess.
+    // C73 S5b: a repository without its first commit is not a missing git; the bootstrap's own sentence travels with the code.
+    ...(code === "MODEL-ROLE-BOOTSTRAP-NO-COMMIT-YET" && typeof value?.notice === "string" ? { informational: true, notice: value.notice } : {}),
     ...(code === "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED"
       ? { nextAction: "Set the model and effort for this role in pipeline.user.yaml (model routing), or run node scripts/model-role-bootstrap.mjs in the plugin root to see the policy it requires, then rerun the preflight.",
         // C72 W1-I (C13): an expected status where the route is configured in pipeline.user.yaml and the dispatch names its model: read it as information, not as a failure.

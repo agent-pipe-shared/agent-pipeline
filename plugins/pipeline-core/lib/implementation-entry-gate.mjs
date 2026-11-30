@@ -53,6 +53,9 @@ export function runImplementationEntryGate({ stage, checks } = {}) {
 const COMMIT_THEN_REPEAT = "Commit it, then run this command again. If the commit is refused because the plan is already submitted, run cancel-submitted-plan --by <name> --submission-sha256 <SUBMISSION_SHA256>, commit, and run submit-plan again (agent work, no reopen-design and no PO step). A reviewed file that changed needs a new review receipt for the committed bytes.";
 const REPEAT_REVIEW = "Run the design review for the current committed bytes (a delta round passes --previous <receipt>), then pass the new receipt with --review-receipt. Never re-stamp an old report over changed files.";
 
+// C73 S5b: the re-pin of a stale Spec digest in a submitted draft plan. submit-plan seals it (a draft only; an approved or promotion-bound PRD is never rewritten), so no digest is computed or typed.
+const RE_PIN = "Do not compute or hand-edit the digest: run submit-plan --by <name> --profile <epic|feature|mini> again; for a draft plan it writes the Spec's current digest into the PRD itself and tells you to commit the PRD, then run submit-plan once more. If the commit of the PRD or Spec is refused because the plan is already submitted, run cancel-submitted-plan --by <name> --submission-sha256 <SUBMISSION_SHA256> first (agent work, no reopen-design and no PO step).";
+
 /** The repair for a known code. Agent work, repository-relative, and never a reopen-design for something a draft can still fix. */
 const REPAIRS = new Map([
   ["DCC-REVIEW-RECEIPT-MISSING", "Pass every receipt of the review chain, initial first: present-plan --by <name> --review-receipt <repo-relative-json-path> (repeat the flag per receipt). A receipt comes from design-review-receipt.mjs create, never by hand."],
@@ -67,10 +70,10 @@ const REPAIRS = new Map([
   ["DCC-PATH-UNTRACKED", `Stage this file. ${COMMIT_THEN_REPEAT}`],
   ["DCC-PATH-MODIFIED", COMMIT_THEN_REPEAT],
   ["DCC-PRD-DIGEST-DRIFT", "The PRD changed after submit-plan. Commit it and run submit-plan again."],
-  ["DCC-SPEC-DIGEST-DRIFT", "The Spec changed after submit-plan. Update the marker line in the PRD, commit both, and run submit-plan again."],
+  ["DCC-SPEC-DIGEST-DRIFT", `The Spec changed after submit-plan. ${RE_PIN}`],
   ["DCC-PRD-MARKER-MISSING", "Add one line <!-- technical-spec-sha256: <sha256 of spec.md> --> to the PRD, commit, and run submit-plan again."],
   ["DCC-PRD-MARKER-DUPLICATE", "Keep exactly one <!-- technical-spec-sha256: ... --> line in the PRD, commit, and run submit-plan again."],
-  ["DCC-PRD-MARKER-STALE", "Set the <!-- technical-spec-sha256: ... --> line in the PRD to the expected digest, commit, and run submit-plan again."],
+  ["DCC-PRD-MARKER-STALE", `The technical-spec-sha256 line in the PRD is not the Spec's digest. ${RE_PIN}`],
   ["DCC-COMPANION-UNBOUND", "Create the review receipt again with --companion <this path>."],
   ["DCC-REGISTER-INVALID", "Repair the requirement map or traceability file named here, commit it, and review the result."],
   ["DCC-ID-DUPLICATE", "Give each requirement id one row, commit, and review the result."],

@@ -111,7 +111,7 @@ export function cleanTreeRemedy(status, root) {
   const { owned: own, others } = classifyDirtyTree(status, root);
   if (!others.length) return null;
   if (others.length === 1 && !own.length && String(status).split("\n").some((line) => line.trim() === `?? ${RESUME_HINT_PATH}`)) {
-    return `the only uncommitted file is ${RESUME_HINT_PATH}, a resume hint that has not been consumed yet: read it with \`node ${RESUME_HINT_SCRIPT} inspect --root ${root}\`, then consume it with \`node ${RESUME_HINT_SCRIPT} consume --session-id <id> --root ${root}\` (a consumed, untracked hint is removed by the check itself) or discard it with \`node ${RESUME_HINT_SCRIPT} discard --root ${root}\``;
+    return `the only uncommitted file is ${RESUME_HINT_PATH}, a resume hint that has not been consumed yet: read it with \`node ${RESUME_HINT_SCRIPT} inspect --root ${root}\`, then consume it with \`node ${RESUME_HINT_SCRIPT} consume --session-id onboarding --root ${root}\` (any fixed id works; a later query with the same --session-id onboarding reads the receipt; a consumed, untracked hint is removed by the check itself) or discard it with \`node ${RESUME_HINT_SCRIPT} discard --root ${root}\``;
   }
   return `these uncommitted files are not the Pipeline's own (${others.join(", ")}): list them with \`git status --short\`, then commit or stash them`
     + (own.length ? `; afterwards commit the Pipeline's own files (${own.join(", ")}) with: node ${COMMIT_PIPELINE_OWNED_SCRIPT} --root ${root} --agent` : "");

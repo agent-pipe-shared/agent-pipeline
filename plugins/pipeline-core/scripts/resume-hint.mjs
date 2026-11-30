@@ -71,7 +71,7 @@ function validValues(values) {
 function main() {
   const [command, ...args] = process.argv.slice(2); const root = value(args, "--root");
   if (!root || !["inspect", "capture", "discard", "consume", "query"].includes(command)) {
-    throw new Error("usage: resume-hint.mjs consume --session-id <id> --root <project> | query --session-id <id> --root <project> | <inspect|capture|discard> --root <project> [--card-file <json>] [--feature-id <id> --plan-sha256 <sha256> --spec-sha256 <sha256>]");
+    throw new Error("usage: resume-hint.mjs consume --session-id <id> --root <project> | query --session-id <id> --root <project> | <inspect|capture|discard> --root <project> [--card-file <json>] [--feature-id <id> --plan-sha256 <sha256> --spec-sha256 <sha256>] (the session id is any id you choose, for example --session-id onboarding; consume and query must use the same id)");
   }
   const rootDir = resolve(root); const observedBasis = basis(args);
   // NVA-R4-RESUMERECEIPT: `consume`/`query` are the mechanical consumption-observability
@@ -82,7 +82,7 @@ function main() {
   if (command === "consume" || command === "query") {
     const sessionId = value(args, "--session-id");
     // C32 (Antigravity greenfield 2026-11-19, F19): the refusal named the flag and not where its value comes from. The id is the caller's own opaque identity (see recordResumeHintConsumption).
-    if (!sessionId) throw new Error(`${command} requires --session-id <id>: any non-empty id of this session that you choose once and reuse, the same value for consume and query (the receipt is keyed by its hash); use the session id your runner shows when it shows one`);
+    if (!sessionId) throw new Error(`${command} requires --session-id <id>: any non-empty id of this session that you choose once and reuse, the same value for consume and query (the receipt is keyed by its hash); use the session id your runner shows when it shows one, otherwise any fixed word, for example --session-id onboarding; consume and query must use the same id`);
     return command === "consume"
       ? recordResumeHintConsumption({ rootDir, sessionId })
       : queryResumeHintConsumption({ rootDir, sessionId });

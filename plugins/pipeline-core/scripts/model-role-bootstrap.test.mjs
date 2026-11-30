@@ -446,7 +446,91 @@ test("a Codex child role with a root session id and its own thread id binds the 
   }
 });
 
-assert.equal(cases.length, 21);
+// C73 S5b (AC-264, greenfield 2026-11-29/30): a repository whose first commit does not exist yet is not "git is missing".
+test("an unborn HEAD is its own stop with its own repair, while a git read failure keeps the git-unavailable code", async () => {
+  const base = mkdtempSync(join(tmpdir(), "mrb-unborn-"));
+  try {
+    const repo = join(base, "repo");
+    mkdirSync(repo);
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    // The default git reader (no stub) runs against a real repository that has no commit.
+    const f = fixture({ rootDir: repo, readGitState: undefined });
+    const unborn = await runModelRoleBootstrap(f.input);
+    assert.equal(unborn.code, "MODEL-ROLE-BOOTSTRAP-NO-COMMIT-YET");
+    assert.equal(unborn.ok, false);
+    assert.match(unborn.notice, /after the first commit/u);
+    assert.match(unborn.notice, /nothing is degraded/u);
+    assert.equal(f.modelCalls, 0, "no catalogue observation before the first commit");
+    const cli = modelRoleBootstrapCliResult(unborn);
+    assert.equal(modelRoleBootstrapExitCode(cli), 0, "the exit code of the legacy-routing path is unchanged");
+    // The family-active path keeps its hard stop (fallbackForbidden, exit 1) and does not claim that nothing is degraded.
+    const active = fixture({ rootDir: repo, readGitState: undefined,
+      familyInvocationEntry: { observeActivation: () => ({ ok: true, status: "active" }) } });
+    const family = await runModelRoleBootstrap(active.input);
+    assert.equal(family.code, "MODEL-ROLE-BOOTSTRAP-NO-COMMIT-YET");
+    assert.equal(family.fallbackForbidden, true);
+    assert.match(family.notice, /after the first commit/u);
+    assert.doesNotMatch(family.notice, /nothing is degraded/u);
+    assert.equal(modelRoleBootstrapExitCode(modelRoleBootstrapCliResult(family)), 1);
+    // A reader that cannot run git at all, and one whose answer is no commit id, keep the old code.
+    for (const readGitState of [() => { throw Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT" }); },
+      () => ({ candidateCommit: "x", commonDir: "/repo/.git" })]) {
+      const missing = fixture({ readGitState });
+      const result = await runModelRoleBootstrap(missing.input);
+      assert.equal(result.code, "MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE");
+      assert.equal(result.notice, undefined);
+    }
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test("a policy-required readback is informational at the process boundary, and no other stop becomes informational", async () => {
+  const f = fixture({ readApprovedPolicy: () => ({ ok: false, code: "unsigned" }) });
+  const missingPolicy = await runModelRoleBootstrap(f.input);
+  assert.equal(missingPolicy.code, "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED");
+  const cli = modelRoleBootstrapCliResult(missingPolicy);
+  assert.equal(cli.status, "informational");
+  assert.equal(cli.informational, true);
+  assert.equal(cli.code, "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED", "the machine code stays");
+  assert.match(cli.notice, /pipeline\.user\.yaml/u);
+  assert.equal(modelRoleBootstrapExitCode(cli), 0);
+  for (const other of [{ ok: false, code: "MODEL-ROLE-BOOTSTRAP-SOURCE", status: "unavailable" },
+    { ok: false, code: "MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE", status: "unavailable", fallbackForbidden: true },
+    { ok: false, code: "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED", status: "confirmation-required" }]) {
+    const shown = modelRoleBootstrapCliResult(other);
+    assert.equal(shown.status, other.status, other.code);
+    assert.equal(shown.informational, undefined, other.code);
+  }
+  assert.equal(modelRoleBootstrapExitCode(modelRoleBootstrapCliResult({ ok: false, code: "MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE",
+    status: "unavailable", fallbackForbidden: true })), 1, "a forbidden fallback still exits 1");
+});
+
+test("a pending human confirmation in a non-attended run stays a stop and names who runs the one attended command", async () => {
+  const f = fixture({ rootDir: "/repo", env: { CODEX_THREAD_ID: "observed-session-42" } });
+  const output = [];
+  const result = await runModelRoleBootstrapTransport({ ...f.input, bootstrapOptions: f.input,
+    interactive: false, write: (text) => output.push(text), question: async () => { throw Error("must not ask"); } });
+  assert.equal(result.code, "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED");
+  assert.equal(result.ok, false);
+  assert.equal(result.status, "confirmation-required");
+  assert.equal(f.rows.size, 0, "nothing is recorded without the human");
+  assert.equal(result.confirmedBy, "human");
+  const text = output.join("");
+  assert.match(text, /who runs it: the human, once, in their own terminal/iu);
+  assert.match(text, /an agent cannot (?:answer|confirm)/iu);
+  assert.ok(text.includes(result.attendedAction.text), "the one attended command is printed with it");
+});
+
+test("the usage text states what each exit code of the bootstrap means", () => {
+  const scriptPath = fileURLToPath(new URL("./model-role-bootstrap.mjs", import.meta.url));
+  let stderr = "";
+  try { execFileSync(process.execPath, [scriptPath], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); }
+  catch (error) { stderr = String(error.stderr); assert.equal(error.status, 1); }
+  assert.match(stderr, /Usage: model-role-bootstrap\.mjs/u);
+  assert.match(stderr, /exit 0[^.]*ready[^.]*informational/iu);
+  assert.match(stderr, /exit 1[^.]*stop/iu);
+});
+
+assert.equal(cases.length, 25);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
