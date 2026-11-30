@@ -26,6 +26,7 @@ import { observeGovernanceScope, governanceScopeFailureDiagnostic, governanceSco
 import { deps as onboardingDeps, observeUninstalledState } from "./project-onboarding-v3-core.mjs";
 import { observeAntigravityLoadedTopologyWithWiring as observeAntigravityLoadedTopology } from "./antigravity-topology-refresh-host.mjs";
 import { assessWindowsAuthorityReadiness } from "./windows-authority-readiness.mjs";
+import { observeAddressRootBound } from "./session-power-address-repair.mjs";
 import { evaluateSelfApplicationAttestation, pluginRootHasSelfApplicationGit } from "./self-application-attestation-gate.mjs";
 import { discoverRepository } from "./worktree-lifecycle.mjs";
 import { applyMandatoryHookGate, assessMandatoryHookReadiness, checkCloneProvisioning } from "./check-clone-provisioning-core.mjs";
@@ -111,6 +112,13 @@ function onboardingConsentFields({ rootDir, scriptUrl }) {
   };
 }
 
+/** C72 W2-RT2 (B2): the status line names the repair itself when the installed plugin is newer than the hook snapshot. */
+export function staleHookStatusLine(stale) {
+  if (!Array.isArray(stale) || stale.length === 0) return null;
+  // No command here: staleHookSnapshots carries it for the coordinator and scopePreflightToRole withholds it from a Goldfish or Critic.
+  return `refresh hooks / initialize runtime: the installed plugin is newer than the hook snapshot (${stale.map((entry) => entry.id).join(", ")}); the coordinator runs the one refresh command named in staleHookSnapshots, then repeats the refused step`;
+}
+
 export function observePipelineStartPreflight(rawOptions = {}) {
   const {
     env = process.env,
@@ -124,6 +132,7 @@ export function observePipelineStartPreflight(rawOptions = {}) {
     observeAntigravityLoadedTopologyFn = observeAntigravityLoadedTopology,
     antigravityConfigRoot = resolve(homedir(), ".gemini"),
     observePrePushHookInstallationFn = observePrePushHookInstallation,
+    observeAddressRootBoundFn = observeAddressRootBound,
     observeUnseenPushToRemoteFn = observeUnseenPushToRemote,
     requireProjectOnboardingReadyFn = requireProjectOnboardingReady,
     observeArchitectureAdoptionOrientationFn = observeArchitectureAdoptionOrientation,
@@ -809,6 +818,8 @@ export function observePipelineStartPreflight(rawOptions = {}) {
   }
   const windowsAuthorityBlocked = windowsAuthorityReadiness?.status === "unavailable";
   const staleHookSnapshots = staleMandatoryHookSnapshots(cloneProvisioning);
+  let addressRoot = null; // C72 W2-RT2 (B15): the address-root bound is named here, before a Goldfish stop meets it
+  try { addressRoot = observeAddressRootBoundFn({ home: homedir() }); } catch { /* an unreadable root stays unreported */ }
   const result = {
     schema: SCHEMA,
     status: windowsAuthorityBlocked ? "windows-authority-unavailable" : resultStatus,
@@ -831,7 +842,8 @@ export function observePipelineStartPreflight(rawOptions = {}) {
     runnerCapabilities: { schema: "pipeline.runner-capabilities.v1", read: "scripts/runner-capabilities.mjs" },
     ...(continuityAuthorityDrift !== null ? { continuityAuthorityDrift } : {}),
     ...(dutyNotRuntimeLive.status !== "not-applicable" ? { dutyNotRuntimeLive } : {}),
-    ...(staleHookSnapshots.length > 0 ? { staleHookSnapshots } : {}),
+    ...(staleHookSnapshots.length > 0 ? { staleHookSnapshots, statusLine: staleHookStatusLine(staleHookSnapshots) } : {}),
+    ...(addressRoot && addressRoot.status !== "ok" ? { addressRoot } : {}),
     ...(sessionReadiness ? { sessionReadiness } : {}),
     ...(windowsAuthorityReadiness ? { windowsAuthorityReadiness } : {}),
     nextAction: windowsAuthorityBlocked

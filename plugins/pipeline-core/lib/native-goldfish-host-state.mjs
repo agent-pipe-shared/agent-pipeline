@@ -35,6 +35,12 @@ export { NATIVE_INTEGRATION_RACE_REFUSALS, amendNativeGoldfishItemWriteScope, ca
 
 // Names each held dependency with the cause that actually holds it (Critic F1): only a deliverable,
 // non-cancelled slice can be released by a "Dispatch: <slice> (goldfish)" commit.
+/** C72 W2-RT2 (B16): the refusal keeps its `reason` and names the evidence it needs and the command that shows its state, so an agent does not move on after the last slice. */
+export function targetedEvidenceRequiredFault() {
+  const error = nativeManagedFault('native-item-targeted-evidence-required');
+  error.repair = 'main integration needs an authority-check record for this delivery with verdict passed and every briefed targeted check at status 0, taken at the delivery commit and tree that the terminal receipt names. The host writes that record when the item\'s Goldfish stops and its briefed targeted checks have run; run `node <plugin-root>/scripts/slice-queue.mjs report --queue <queue path>` to see which slice lacks it, and do not integrate main until every slice shows it (a missing or failed record means that slice needs a correction dispatch or a requalification, not a skipped step)';
+  return error;
+}
 export function heldDependencyRepair() {
   return `a never-started dependency is released with: node ${SLICE_QUEUE_SCRIPT} cancel <slice id> --reason "<why>" ${cancelClassArg()}. ${cancelClassTeaching()}. A started one needs its "Dispatch: <slice id> (goldfish)" commit; when its Goldfish no longer runs and the work landed another way, add --started and use --class integrated-elsewhere`;
 }
@@ -683,7 +689,7 @@ function nativeItemRecheckPlan({repository,boundary,pendingSha256}) {
     ||nativeManagedDigest(deliveryBinding(item.delivery))!==nativeManagedDigest(deliveryBinding(pending.value.binding.itemDelivery))
     ||nativeManagedDigest(item.delivery.checks)!==nativeManagedDigest(pending.value.binding.itemDelivery.checks))throw nativeManagedFault('native-item-recheck-approved-course-unavailable');
   const {original,amendments,latest}=nativeItemQualifications(read,pendingSha256);
-  if(!original||!latest)throw nativeManagedFault('native-item-targeted-evidence-required');
+  if(!original||!latest)throw targetedEvidenceRequiredFault();
   const itemDelivery=pending.value.binding.itemDelivery,snapshot=itemCheckSnapshot(repository.primaryRoot,itemDelivery,repository.candidate);
   if(snapshot.contractSha256!==original.value.evidence.contractSha256)throw nativeManagedFault('native-item-check-contract-amendment-required');
   const changedPaths=changedItemDependencies(latest.value.evidence,snapshot);
@@ -770,7 +776,7 @@ function integrateNativeGoldfishItemDeliveryOnce({root,pendingSha256}={}) {
       const receipt=read.entries.find(row=>row.sourceFact.sha256===terminal?.value.observationSha256);
       const evidence=check?.value.evidence;
       if(!terminal||!check||!receipt||evidence?.verdict!=='passed'||evidence.results.some(row=>row.status!==0||row.signal||row.error)
-        ||originalCheck?.value.evidence.candidate.commit!==receipt.value.commit||originalCheck?.value.evidence.candidate.tree!==receipt.value.tree)throw nativeManagedFault('native-item-targeted-evidence-required');
+        ||originalCheck?.value.evidence.candidate.commit!==receipt.value.commit||originalCheck?.value.evidence.candidate.tree!==receipt.value.tree)throw targetedEvidenceRequiredFault();
       const ancestor=spawnSync('git',['-C',repository.primaryRoot,'merge-base','--is-ancestor',receipt.value.commit,repository.candidate.commit],{env:agyHostGitEnvironment(),shell:false,timeout:10000,maxBuffer:1024*1024});
       if(ancestor.error||ancestor.status!==0)throw nativeManagedFault('native-item-not-integrated-into-main');
       const snapshot=itemCheckSnapshot(repository.primaryRoot,entry.value.binding.itemDelivery,repository.candidate);

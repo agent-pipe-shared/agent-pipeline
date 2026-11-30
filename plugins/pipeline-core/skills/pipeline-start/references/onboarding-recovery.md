@@ -112,6 +112,17 @@ pre-rendered field — for example `launch.copyCommand` in
 same tool result. Never hand-reconstruct the command from memory of a
 prior turn, even for an identical earlier restart action: re-read it.
 
+For Codex, ask for ONE covered-actions grant for the
+host-owned Pipeline scripts (the `node <plugin-root>/scripts/...` commands
+the preflight and the briefing name) instead of escalating each call: a run
+with one escalation per script call has needed more than 100 escalated calls.
+The grant is a way to ask once for actions the briefing already authorizes;
+it grants no new authority, widens no write scope and never covers a command
+the briefing or a guard does not already admit. A sandbox EPERM or EACCES on a
+spawn is the sandbox boundary (`lib/sandbox-failure.mjs`
+`describeSandboxFailure`), not a home-directory or checkout problem:
+repeat the same command once at the host-authorized boundary.
+
 ## Advisory and restart
 
 Preflight status `plugin-refresh-required` is advisory-only: no recovery

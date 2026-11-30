@@ -12,6 +12,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync } from "node:fs";
 import { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** Same bound as `prepareAddressRoot` in session-power.mjs (pinned by the test file). */
 export const ADDRESS_ROOT_BOUND = 4096;
@@ -261,6 +262,40 @@ export function applyAddressRootRepair({ home, expectedPlanSha256, hooks = {} } 
     counts: { before, after: rootNames.size, moved: moved.length },
     readback,
   };
+}
+
+const FIRST_ENTRIES = 5;
+
+/** C72 W2-RT2 (B15): the printed form of a plan: counts, the first entries and the digest; the full plan lives in `planFile`. */
+export function summarizeAddressPlan(plan, { planFile = null, first = FIRST_ENTRIES } = {}) {
+  return {
+    schema: plan.schema, rootPath: plan.rootPath, bound: plan.bound, counts: plan.counts, overBound: plan.overBound,
+    withinBoundAfterRepair: plan.withinBoundAfterRepair, planSha256: plan.planSha256,
+    firstCandidates: plan.candidates.slice(0, first),
+    firstForeign: plan.entries.filter((entry) => entry.class === "foreign").slice(0, first),
+    planFile,
+    note: "counts and the first entries only; the full plan (every candidate and entry) is in planFile",
+  };
+}
+
+/** The printed form of an apply result; the full result lives in `resultFile`. */
+export function summarizeAddressResult(result, { resultFile = null, first = FIRST_ENTRIES } = {}) {
+  const { moved, skipped, ...rest } = result;
+  return { ...rest, movedCount: moved.length, skippedCount: skipped.length, firstMoved: moved.slice(0, first), firstSkipped: skipped.slice(0, first), resultFile };
+}
+
+/**
+ * C72 W2-RT2 (B15): a cheap, read-only look at the address root for the start preflight, before the first Goldfish stop
+ * meets the bound. Linux only; null when there is no root or it cannot be listed. It prunes nothing: past 90 % of the
+ * bound it names the repair, whose plan decides what moves.
+ */
+export function observeAddressRootBound({ home, platform = process.platform, bound = ADDRESS_ROOT_BOUND } = {}) {
+  if (platform !== "linux" || typeof home !== "string") return null;
+  let count;
+  try { count = readdirSync(join(home, ".apsp")).length; } catch { return null; }
+  const status = count > bound ? "over-bound" : count >= bound * 0.9 ? "near-bound" : "ok";
+  const cli = fileURLToPath(new URL("../scripts/session-power-address-repair.mjs", import.meta.url));
+  return { status, count, bound, ...(status === "ok" ? {} : { repairCommand: `node ${cli} plan` }) };
 }
 
 /**

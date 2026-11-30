@@ -13,7 +13,9 @@
  * into a successful browser-E2E claim.
  */
 import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
+import { readFile } from "node:fs";
+import { createServer } from "node:http";
+import { extname, resolve, sep } from "node:path";
 
 import { playwrightInstallCommand } from "../lib/browser-capability-readback.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
@@ -184,9 +186,36 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
   return Object.freeze({
     ...unavailable(code, `Browser E2E is unavailable before any test ran (${observed.state}).${installSentence}`, { requiredEvidence, fallbackEvidence }),
     ...installFields,
+    fallbackGuidance: FALLBACK_GUIDANCE,
     exitCode: 1,
   });
 }
+
+// C72 W2-RT2 (C12/C19): the sanctioned substitute for a static app is named instead of leaving `fallbackEvidence: null`
+// with nothing to do. It is guidance: the caller still declares the fallback, and the result stays degraded and non-zero.
+const FALLBACK_GUIDANCE = Object.freeze({
+  evidenceClass: "static",
+  declare: "rerun this preflight with --fallback-evidence static (or offline-behaviour for a local-only behaviour run)",
+  record: "record the evidence class as static (offline-behaviour when scripted without a browser) and that browser-e2e was unavailable; it is not a browser-e2e claim",
+  localServer: "startStaticEvidenceServer({ dir }) serves the static app on 127.0.0.1 with a free port and stop() releases it; a Chrome extension refuses file://, so open the printed url instead",
+});
+
+/** Starts a throwaway static file server on a free 127.0.0.1 port (never a fixed one: a stale server held the port in the field). Serves only files below `dir`. */
+export async function startStaticEvidenceServer({ dir } = {}) {
+  const base = resolve(dir);
+  const server = createServer((request, response) => {
+    let target = null;
+    try { target = resolve(base, `.${decodeURIComponent(new URL(request.url, "http://localhost").pathname)}`); } catch { /* malformed url stays null */ }
+    if (target === null || (target !== base && !target.startsWith(`${base}${sep}`))) { response.writeHead(404).end(); return; }
+    readFile(target, (error, bytes) => {
+      if (error) { response.writeHead(404).end(); return; }
+      response.writeHead(200, { "content-type": CONTENT_TYPES[extname(target)] ?? "application/octet-stream" }).end(bytes);
+    });
+  });
+  await new Promise((done, fail) => { server.once("error", fail); server.listen(0, "127.0.0.1", done); });
+  return { url: `http://127.0.0.1:${server.address().port}`, stop: () => new Promise((done) => { server.close(() => done()); server.closeAllConnections?.(); }) };
+}
+const CONTENT_TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png" };
 
 export function parseBrowserEvidencePreflightArgs(argv) {
   const values = { rootDir: process.cwd(), requiredEvidence: "browser-e2e", fallbackEvidence: null };
