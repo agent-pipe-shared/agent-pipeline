@@ -199,7 +199,7 @@ function createProposal(root, values) {
   }
   return { ok: true, id, schema: record.schema, status: "proposed", digest: record.digest, markdown: `docs/adr/${id}.md`, sidecar: `docs/adr/${id}.json`,
     nextFreeNumber: free, acceptedIdAfterApproval: `${free}-${slug}`,
-    next: "Finish the bootstrap binding first: while readiness is bootstrap-binding-required an edit of this draft is refused (GUARD-LIFECYCLE-NOT-READY). Then replace each REPLACE: line in the Markdown, run this script again with --refresh (without --slug it updates every draft) to recompute the digest once after the last edit, then bind the proposal in the design package; it becomes `accepted` only through the PO's design approval and `pipeline-state.mjs materialize-architecture`. The number is a preview: bind-adr-proposals.mjs assigns the final numbers in --draft order." };
+    next: "Step 1, before any edit of this draft: finish the bootstrap binding (node plugins/pipeline-core/scripts/project-onboarding-v3.mjs bootstrap-bind-plan --root <project-dir>, then the bootstrap-bind-apply action it prints; skip when the project is already bound). While readiness is bootstrap-binding-required an edit of this draft is refused (GUARD-LIFECYCLE-NOT-READY). Step 2: replace each REPLACE: line in the Markdown, run this script again with --refresh (without --slug it updates every draft) to recompute the digest once after the last edit, then bind the proposal in the design package; it becomes `accepted` only through the PO's design approval and `pipeline-state.mjs materialize-architecture`. The number is a preview: bind-adr-proposals.mjs assigns the final numbers in --draft order." };
 }
 
 /** The file at a repository-relative path inside the root, never a link; null when it is absent. */

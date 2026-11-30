@@ -31,6 +31,7 @@
 // with the registry's fake dependency set: never the real repository State, home or git state.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { after, before } from "node:test";
@@ -49,6 +50,7 @@ import { dispose, fakeDeps, fakeGit, root } from "./project-onboarding-v3.test.m
 import { main as onboardingCli } from "../scripts/project-onboarding-v3.mjs";
 
 const ONBOARDING_SCRIPT = fileURLToPath(new URL("../scripts/project-onboarding-v3.mjs", import.meta.url));
+const CREATE_ADR_SCRIPT = fileURLToPath(new URL("../scripts/create-adr.mjs", import.meta.url));
 const RUNNER = "claude";
 const CONSENT_LANGUAGE = "de";
 const ANSWERS_PLACEHOLDER = "<PO_INTAKE_DESIGN_ANSWERS_JSON>";
@@ -130,6 +132,8 @@ function buildIntakeLifecycle() {
     const prdPath = generated.targets.prd.path;
     return {
       path,
+      cli,
+      specPath: generated.targets.spec.path,
       collecting,
       pending,
       ready,
@@ -229,4 +233,30 @@ test("R5-15 once consent holds a language, no intake-path nextAction asks for on
     assert.deepEqual(surface.inputs, [], `${state}: no input named "language" may be asked after consent`);
     assert.deepEqual(surface.argvs, [], `${state}: no returned argv may ask for a language (a --language value other than the confirmed one) after consent`);
   }
+});
+
+// C72b O2 (AC-264): the verbs hash their own input file; the printed next step must not make the agent run sha256sum.
+test("C72B-O2-1 the Claude text-file capture action and its guidance need no hand-computed digest", () => {
+  const action = fixture.collecting.nextAction;
+  assert.ok(action.textFileApplyAction, "the text-file apply action is offered");
+  assert.equal(action.textFileApplyAction.argv.includes("--text-file-sha256"), false, "no digest flag in the printed text-file action");
+  assert.equal(action.textFileApplyAction.argv.some((part) => /sha256/u.test(part)), false, "no digest placeholder either");
+  assert.doesNotMatch(action.guidance, /sha256sum/u, "the guidance does not send the agent to sha256sum");
+});
+
+test("C72B-O2-2 a stale technical-spec-sha256 pin makes bootstrap-bind-plan name the re-pin verb", () => {
+  writeFileSync(join(fixture.path, fixture.specPath), `${readFileSync(join(fixture.path, fixture.specPath), "utf8")}\nA later design elaboration.\n`);
+  const planned = fixture.cli(["bootstrap-bind-plan", "--root", fixture.path, "--runner", RUNNER]);
+  assert.notEqual(planned.code, 0, "the stale pin is refused");
+  assert.match(planned.stderr, /technical-spec-sha256/u, planned.stderr);
+  assert.match(planned.stderr, /intake-spec-marker-plan/u, `the refusal names the re-pin verb: ${planned.stderr}`);
+});
+
+test("C72B-O2-3 create-adr prints the bind step before the draft edit step", () => {
+  const run = spawnSync(process.execPath, [CREATE_ADR_SCRIPT, "--root", fixture.path, "--slug", "o2-order", "--title", "Order check"], { encoding: "utf8", shell: false });
+  assert.equal(run.status, 0, run.stderr);
+  const { next } = JSON.parse(run.stdout);
+  const bind = next.indexOf("bootstrap-bind-plan"), edit = next.indexOf("replace each REPLACE");
+  assert.ok(bind !== -1, "the next text names the bind verb");
+  assert.ok(edit !== -1 && bind < edit, "the bind step comes before the edit step");
 });

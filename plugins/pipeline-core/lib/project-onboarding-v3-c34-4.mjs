@@ -332,11 +332,9 @@ const INTAKE_MATERIAL_TEXT_MAX_BYTES = 1_000_000;
 // multi-line prose (a PO message), so singleLine is false here -- no
 // consumer in this file validates that flag; it is descriptive metadata for
 // the caller collecting the value.
-const INTAKE_TEXT_FILE_SHA256_PLACEHOLDER = "<sha256-of-scratch-text-file>";
-
 // The working way out when the native turn reference is unusable: the PO's first material message,
 // verbatim, in a scratch file plus its digest. Shared by the Claude capture guidance and the refusal text.
-const INTAKE_WORKING_TEXT_FILE_POINTER = `If the native reference is unusable, write the PO's first material message verbatim, once, to ${INTAKE_TEXT_FILE}, compute its digest with the command sha256sum ${INTAKE_TEXT_FILE}, and run textFileApplyAction (--text-file ${INTAKE_TEXT_FILE} --text-file-sha256 <digest>); the PO does not give the material twice.`;
+const INTAKE_WORKING_TEXT_FILE_POINTER = `If the native reference is unusable, write the PO's first material message verbatim, once, to ${INTAKE_TEXT_FILE} and run textFileApplyAction (--text-file ${INTAKE_TEXT_FILE}; the command computes the digest itself, and an explicit --text-file-sha256 <digest> is still checked when given); the PO does not give the material twice.`;
 
 export function intakeCaptureAction(root, runner) {
   if (runner === "claude") return {
@@ -351,8 +349,7 @@ export function intakeCaptureAction(root, runner) {
       true, true, INTAKE_CAPTURE_APPLY_SCHEMA, ["applied"],
     ),
     textFileApplyAction: commandAction(
-      [ONBOARDING_SCRIPT, "intake-capture-apply", "--root", root, "--text-file", INTAKE_TEXT_FILE,
-        "--text-file-sha256", INTAKE_TEXT_FILE_SHA256_PLACEHOLDER, "--activate", "--runner", runner],
+      [ONBOARDING_SCRIPT, "intake-capture-apply", "--root", root, "--text-file", INTAKE_TEXT_FILE, "--activate", "--runner", runner],
       true, true, INTAKE_CAPTURE_APPLY_SCHEMA, ["applied"],
     ),
     existingFileApplyAction: commandAction(

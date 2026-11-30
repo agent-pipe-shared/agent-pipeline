@@ -760,7 +760,11 @@ export function main(args = process.argv.slice(2), {
     if (postPromotionAction !== null) output = { ...output, postPromotionAction };
   } catch (error) {
     const code = typeof error?.code === "string" ? error.code : "ONBOARDING-ERROR";
-    const message = String(error?.message ?? "onboarding command failed").replace(/[\r\n]+/gu, " ");
+    let message = String(error?.message ?? "onboarding command failed").replace(/[\r\n]+/gu, " ");
+    // C72b O2: a spec edit leaves the PRD's technical-spec-sha256 pin stale; one existing verb pair re-pins it mechanically.
+    if (code === "KICKOFF-PROMOTION-PRD-SPEC-MARKER-MISMATCH" && ["bootstrap-bind-plan", "bootstrap-bind-apply"].includes(options.command)) {
+      message += ` After a spec edit, re-pin it mechanically: node plugins/pipeline-core/scripts/project-onboarding-v3.mjs intake-spec-marker-plan --root <project-dir>, then run the intake-spec-marker-apply action it prints.`;
+    }
     writeError(`${code}: ${message}\n`);
     return 2;
   }
