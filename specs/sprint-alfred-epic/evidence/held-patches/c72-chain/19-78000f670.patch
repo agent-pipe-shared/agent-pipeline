@@ -1,0 +1,767 @@
+diff --git a/plugins/pipeline-core/hooks/guard-devplan.test.mjs b/plugins/pipeline-core/hooks/guard-devplan.test.mjs
+index 0cfa09ae96f90b9c4670e30c699acf37bcdf8841..ddabb9f27251d675ef17550191c53caa92919ed8 100644
+--- a/plugins/pipeline-core/hooks/guard-devplan.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-devplan.test.mjs
+@@ -1403,6 +1403,13 @@ console.log("PASS  private Advisor transaction and exact final-approval matrix i
+     verify("C71-G no feature: the PowerShell lane keeps a scratch-only writer admitted", shellOk === null, JSON.stringify(shellOk)?.slice(0, 200));
+     const shellFull = guard(noFeature, "node scratch/append-family.mjs", "PowerShell");
+     verify("C71-G no feature: through the whole guard a PowerShell run of the scratch script is refused", shellFull.exitCode === BLOCK, summary(shellFull));
++    // C72 W2-G1 (C53): a PowerShell write cmdlet is a write whichever shell tool carries it (Antigravity and Codex map theirs to `Bash`); the cmdlet and the path are named. Full matrix: lib/pins/powershell-cmdlets-follow-the-posix-lanes.test.mjs.
++    for (const [command, cmdlet, path] of [["Set-Content -Path app/probe-ps.txt -Value probe -WhatIf", "Set-Content", "app/probe-ps.txt"], ["Remove-Item app/core/family.js", "Remove-Item", "app/core/family.js"], ["Copy-Item scratch/read-only.mjs app/x.js", "Copy-Item", "app/x.js"]]) {
++      const cmdletResult = guard(noFeature, command);
++      verify(`C72-W2G1 no feature: ${cmdlet} on a product path through Bash is GUARD-DEVPLAN-SHELL and names the cmdlet and the path`, refusedBy(cmdletResult, "GUARD-DEVPLAN-SHELL", cmdlet, path), summary(cmdletResult));
++    }
++    const cmdletScratch = guard(noFeature, "Set-Content -Path scratch/ok.txt -Value probe");
++    verify("C72-W2G1 no feature: a cmdlet write under scratch/ stays admitted through Bash", admitted(cmdletScratch), summary(cmdletScratch));
+   }
+ 
+   const draftFeature = prepare(freshDir("c71-g-draft-feature"));
+diff --git a/plugins/pipeline-core/lib/git-cmd.mjs b/plugins/pipeline-core/lib/git-cmd.mjs
+index c192bbb1fd3e18c59672dd7bc2488f4266a965eb..ff74a1dc6e6621b35e80772d58784e2da852f7f8 100644
+--- a/plugins/pipeline-core/lib/git-cmd.mjs
++++ b/plugins/pipeline-core/lib/git-cmd.mjs
+@@ -789,9 +789,28 @@ export function commandIsGitPush(cmd) {
+   return commandIsGitPushAt(cmd, 0);
+ }
+ 
++// C72 W2-G1 (C52): two ways to run a push that no `git push` word at the executable position names. (1) A git alias defined on the command line: `git -c alias.x='!git push origin main' x`
++// runs the alias value as a shell line, `git -c alias.p=push p origin main` as a git command; the same alias can be passed as `-calias.x=...`, `--config-env=alias.x=VAR` or the
++// GIT_CONFIG_KEY_n / GIT_CONFIG_PARAMETERS environment. (2) Text piped into a shell (`git log --format=%H | sh`, `printf 'git push origin main' | sh`): the shell runs whatever the text
++// says. Both are push CANDIDATES, like every other shape this rule cannot prove plain; the push binding of guard-push then refuses them (it accepts only `git [-C <path>] push`).
++// `include.path` / `includeIf.*.path` reads a config FILE that can define an alias, so it is treated like an alias key.
++const GIT_ALIAS_KEY = String.raw`(?:alias\.|include(?:if\.[^=]*)?\.path)`;
++const GIT_ALIAS_WORD = new RegExp(`^(?:-c\\s*${GIT_ALIAS_KEY}|--config-env=${GIT_ALIAS_KEY}|GIT_CONFIG_(?:KEY_\\d+|PARAMETERS)=.*${GIT_ALIAS_KEY})`, "iu");
++const GIT_ALIAS_KEY_WORD = new RegExp(`^${GIT_ALIAS_KEY}`, "iu");
++function definesGitAlias(cmd) {
++  const words = scanShell(cmd, READING_WINDOWS_PATH).words;
++  return words.some((word, index) => GIT_ALIAS_WORD.test(word)
++    || (GIT_ALIAS_KEY_WORD.test(word) && (words[index - 1] === "-c" || words[index - 1] === "--config-env")));
++}
++const SHELL_AFTER_PIPE = /\|&?\s*(?:[^\s|;&()]*[\\/])?(?:(?:ba|z|da|k|c|tc|fi|a)?sh|pwsh|powershell|cmd)(?:\.exe)?(?![\w.-])/iu;
++function pipesIntoShell(cmd) {
++  return [READING_POSIX, READING_WINDOWS_PATH, READING_POWERSHELL].some((reading) => SHELL_AFTER_PIPE.test(scanShell(cmd, reading).view));
++}
++
+ /** `commandIsGitPush` at a recursion `depth` (0 for the caller's text, +1 per `env -S` string or ex bang payload). */
+ function commandIsGitPushAt(cmd, depth) {
+   if (typeof cmd !== "string" || cmd === "") return false;
++  if (hasGitWord(cmd) && (definesGitAlias(cmd) || pipesIntoShell(cmd))) return true;
+   if (hasGitWord(cmd) && hasFailClosedMarker(cmd) && !literalReadMarkersAreData(cmd)) return true;
+   // Decision AF: a here-document fed to a command runner is a program the runner executes, so it is treated like one fed to a
+   // shell. The git word it needs is read more loosely than the marker rule's (see `hasRunnerGitWord`): `ed` runs `!git push`.
+diff --git a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+index a5b4d32d0cb165a48d8af4e2b4f6e5085a753cf0..739df0de00586256a6103fb28310bbeae7793034 100644
+--- a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
++++ b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+@@ -16,6 +16,7 @@ import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
+ import { verdict } from "./verdict.mjs";
+ import { SCRATCH_SCRIPT_PRODUCT_WRITE_CODE, SCRATCH_SCRIPT_WRITE_LANE, scratchScriptReadRefusal, scratchScriptWriteOutcome } from "./scratch-script-write-scan.mjs";
+ import { resolveSanctionedScriptInvocation } from "./sanctioned-args-scripts.mjs";
++import { classifyPowerShellCmdlets } from "./powershell-dialect.mjs";
+ import { inlineInterpreterFlag, opaqueInterpreterHint } from "./read-command-diagnosis.mjs";
+ import { isSourceOwnedOwningVerificationControllerCommand, isSourceOwnedContinuityVerificationCommand, isExactObservedRunnerPermissionsPlannerAction, isExactObservedRunnerPermissionsRepairAction, isSanctionedLifecycleCommand, observedOnboardingCommandMatch, resolveBoundArtifactPublicationInvocation, sameNodeInterpreter, scriptHelpRefusalHint } from "./command-catalogue.mjs";
+ 
+@@ -63,9 +64,14 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
+       toolName,
+       platform: dependencies.platform ?? process.platform,
+     })];
+-    const targets = toolName === "PowerShell"
++    // C72 W2-G1 (C53): a PowerShell write cmdlet is a write on every runner, whichever shell tool carries it (Antigravity and Codex map theirs to `Bash`, and the POSIX
++    // extractor does not know a cmdlet). The shared classifier names every path the cmdlet writes; the refusal names the cmdlet and the path as written (`-WhatIf` is no exemption).
++    const cmdletTargets = classifyPowerShellCmdlets(command, root).filter((hit) => hit.kind === "write").flatMap((hit) => hit.targets.map((target) => ({
++      candidate: target.replaceAll("\\", "/"), lane: "powershell-write-cmdlet", note: `PowerShell cmdlet ${hit.cmdlet} writes ${target}.`,
++    })));
++    const targets = [...cmdletTargets, ...(toolName === "PowerShell"
+       ? powerShellDevPlanWriteTargets(command, root, extracted)
+-      : extracted;
++      : extracted)];
+     const words = toolName === "Bash" ? simpleWords(command, root) : null;
+     const observedOnboarding = toolName === "Bash"
+       ? observedOnboardingCommandMatch(command, root, dependencies)
+diff --git a/plugins/pipeline-core/lib/guard/evaluate.mjs b/plugins/pipeline-core/lib/guard/evaluate.mjs
+index e4d37b020c73222540ad5de13c84d73d9ee77b30..64a489a453be39cb6662af9700acc8f6ba2b7ca5 100644
+--- a/plugins/pipeline-core/lib/guard/evaluate.mjs
++++ b/plugins/pipeline-core/lib/guard/evaluate.mjs
+@@ -33,7 +33,7 @@ import { denialFirstOccurrences, isFirstDenialThisScope, withLifecycleReturnedAc
+ import { devPlanShellBlocked, devPlanShellFaultBlocked, devPlanShellRefusalHit } from "./devplan-shell-lane.mjs";
+ import { isSourceOwnedContinuityVerificationCommand, isFixedOwningVerificationControllerCandidate, acquireSourceOwnedOwningControllerCommandAdmission, releaseSourceOwnedOwningControllerCommandAdmission } from "./command-catalogue.mjs";
+ import { evaluateAfterGrammarAdmission } from "./lifecycle-gate.mjs";
+-import { powerShellScopeVerdict, sanctionedPowerShellNodeCall } from "./powershell-dialect.mjs";
++import { powerShellCmdletReadRefusal, powerShellScopeVerdict, sanctionedPowerShellNodeCall } from "./powershell-dialect.mjs";
+ import { envDumpClassifierErrorRefusal, envDumpShellRefusal } from "./env-dump-lane.mjs";
+ 
+ // C23-SHELL-READ-TOIL (AC-108): GUARD-READ-SCOPE-OUTSIDE-ROOT is printed only for a read-only command (the three isOutsideRoot* classifiers). A read
+@@ -434,8 +434,9 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
+       if (shape !== null) return withLifts(shellLifts, rebaseAuthorityShapeBlocked(shape));
+     }
+   }
+-  // PowerShell reaches the gate-strength check above and nothing else, deliberately.
+-  // Every decision below parses a POSIX command grammar; applying it to PowerShell would
++  // PowerShell (the PowerShell tool) reaches the gate-strength, test-path and dev-plan shell checks above (the dev-plan lane reads its write cmdlets from the
++  // shared cmdlet classifier of powershell-dialect.mjs, as it does for a `Bash` call carrying PowerShell syntax) and then powerShellScopeVerdict, deliberately
++  // and nothing else. Every decision below parses a POSIX command grammar; applying it to PowerShell would
+   // mis-read ordinary Windows syntax and refuse work rather than protect it, and the
+   // recovery lanes it gates are Bash-only, so a non-ready Windows operator would be left
+   // with no returned action. The bootstrap-admission asymmetry for PowerShell is
+@@ -785,6 +786,11 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
+         return withLifts(lifts, blocked(code, null, [], route.overrideGuidance, null, null, null, false, firstOccurrence));
+       }
+       lifts.push(route.admitted);
++    } else {
++      // C72 W2-G1 (C53): PowerShell syntax reaches this lane whenever a runner's shell tool is mapped to `Bash` (Antigravity, Codex, Claude on Windows). A single cmdlet read
++      // whose path resolves outside the project root is the same read-scope refusal as its POSIX form; one inside the scope keeps the verdict it had.
++      const cmdletRead = powerShellCmdletReadRefusal((input.tool_input.command ?? input.tool_input.CommandLine), root, sessionRoots);
++      if (cmdletRead !== null) return withLifts(lifts, cmdletRead);
+     }
+   }
+   const result = evaluateAfterGrammarAdmission(input, root, toolName, consistent);
+diff --git a/plugins/pipeline-core/lib/guard/powershell-dialect.mjs b/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
+index f5cf20915c086c03cd6756c26d50e3551e9ffdf6..d1472731af419ef41f2c246fbd16476fa0c9bbf5 100644
+--- a/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
++++ b/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
+@@ -2,14 +2,16 @@
+ // Guard module "powershell-dialect" (layer 5), split out of guard-lifecycle-ready.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
+ import { realpathSync } from "node:fs";
+-import { basename, dirname, join, win32 } from "node:path";
++import { basename, dirname, join, resolve, win32 } from "node:path";
++import { pathInside } from "./path-containment.mjs";
+ import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
+ import { isReadOnlyDiagnosticCommand, isSafeNamesOnlyDirectory } from "./shell-grammar.mjs";
+ import { exactReadyReceipt, verdict } from "./verdict.mjs";
+ import * as constants from "./constants.mjs";
+ import { PIPELINE_STATE_SCRIPT } from "./constants.mjs";
+ import { resolveSanctionedScriptInvocation } from "./sanctioned-args-scripts.mjs";
+-import { POWERSHELL_ADMITTED_SHAPES, POWERSHELL_GRAMMAR_EXAMPLES, READ_TARGET_CODE } from "./grammar-denials.mjs";
++import { POWERSHELL_ADMITTED_SHAPES, POWERSHELL_GRAMMAR_EXAMPLES, READ_SCOPE_DENIAL_CODE, READ_TARGET_CODE } from "./grammar-denials.mjs";
++import { blocked } from "./denial-route.mjs";
+ import { isHalfMovedRepairArgv, isPhysicalIntakeScratchPath } from "./write-scope.mjs";
+ import { ProjectOnboardingReadyError, requireProjectOnboardingReady } from "../project-onboarding-ready-gate.mjs";
+ 
+@@ -199,6 +201,8 @@ export function powerShellScopeVerdict(input, root, dependencies) {
+     else if (readArgv.length === 1) target = readArgv[0];
+     else if (readArgv.length === 2 && ["-literalpath", "-path"].includes(readArgv[0].toLowerCase())) target = readArgv[1];
+     else return verdict(2, powerShellGrammarDenial("unsupported read arguments.", "read"));
++    // Deliberately unchanged (C72 W2-G1): the PowerShell tool keeps admitting an exact host-visible path the passive-read policy admits (pinned by "greenfield passive PowerShell and
++    // native reads accept host-visible paths" in guard-lifecycle-ready.test.mjs); only the Bash lane's cmdlet reads are held to the project root (evaluate.mjs).
+     return (containedLiteralReadPath(target, root, dependencies, sessionReadScopeRoots(input, dependencies))
+       || (namesOnly && isSafeNamesOnlyDirectory(target, root, sessionReadScopeRoots(input, dependencies))))
+       ? verdict(0)
+@@ -237,6 +241,188 @@ export function powerShellScopeVerdict(input, root, dependencies) {
+   return verdict(2, powerShellGrammarDenial("use a sanctioned Pipeline action or a contained literal read.", "literal"));
+ }
+ 
++// C72 W2-G1 (C53): ONE PowerShell cmdlet classifier for both lanes. PowerShell syntax reaches the POSIX lanes whenever a runner's shell tool is
++// mapped to `Bash` (Antigravity `run_command`, Codex `Bash`, Claude `Bash` on Windows), and there a cmdlet was neither a write nor a read outside the
++// root. The dev-plan shell lane takes its write targets from classifyPowerShellCmdlets() (kind "write"); the Bash read-scope check takes its
++// outside-root reads from powerShellCmdletReadOutsideRoot() (kind "read"). Both parse as the win32 dialect whatever the host, so `..\x` and
++// `C:\x` mean what PowerShell means. Only an accepted parse is classified: a command the tokenizer refuses (`;`, `&&`, a sub-expression) stays
++// with the grammar refusal that already catches it. `slots` are the positional parameters in order; `targets` are the slots that name a path.
++// The common parameters, with their documented aliases (`-ea`, `-ev`, `-wi`, ...): a parameter this table cannot place is never assumed to be a switch (see cmdletOperands).
++const CMDLET_COMMON_VALUED = ["erroraction", "ea", "errorvariable", "ev", "warningaction", "wa", "warningvariable", "informationaction", "ia", "informationvariable", "iv", "outvariable", "ov", "outbuffer", "ob", "pipelinevariable", "pv"];
++const CMDLET_COMMON_SWITCHES = ["verbose", "vb", "debug", "db", "whatif", "wi", "confirm", "cf"];
++const CMDLET_SPECS = {
++  "set-content": { kind: "write", slots: ["path", "value"], targets: ["path"], valued: ["value", "encoding", "stream", "filter", "include", "exclude"], switches: ["force", "nonewline", "passthru"] },
++  "add-content": { kind: "write", alias: "set-content" },
++  "clear-content": { kind: "write", slots: ["path"], targets: ["path"], valued: ["stream", "filter", "include", "exclude"], switches: ["force"] },
++  "out-file": { kind: "write", slots: ["path", "encoding"], targets: ["path"], valued: ["encoding", "width", "inputobject"], switches: ["append", "force", "noclobber", "nonewline"] },
++  "tee-object": { kind: "write", slots: ["path"], targets: ["path"], valued: ["variable", "inputobject"], switches: ["append"] },
++  "export-csv": { kind: "write", slots: ["path"], targets: ["path"], valued: ["delimiter", "encoding", "inputobject"], switches: ["append", "force", "noclobber", "notypeinformation"] },
++  "export-clixml": { kind: "write", slots: ["path"], targets: ["path"], valued: ["depth", "encoding", "inputobject"], switches: ["force", "noclobber"] },
++  "new-item": { kind: "write", slots: ["path", "name"], targets: ["path", "name"], valued: ["name", "itemtype", "type", "value"], switches: ["force"], joinName: true },
++  "copy-item": { kind: "write", slots: ["path", "destination"], targets: ["destination"], valued: ["destination", "filter", "include", "exclude", "container"], switches: ["force", "recurse", "passthru"] },
++  "move-item": { kind: "write", slots: ["path", "destination"], targets: ["path", "destination"], valued: ["destination", "filter", "include", "exclude"], switches: ["force", "passthru"] },
++  "remove-item": { kind: "write", slots: ["path"], targets: ["path"], valued: ["filter", "include", "exclude", "stream"], switches: ["force", "recurse"] },
++  "rename-item": { kind: "write", slots: ["path", "newname"], targets: ["path", "newname"], valued: ["newname"], switches: ["force", "passthru"], siblingName: "newname" },
++  "get-content": { kind: "read", slots: ["path"], targets: ["path"], valued: ["totalcount", "tail", "head", "first", "last", "readcount", "delimiter", "encoding", "stream", "filter", "include", "exclude"], switches: ["raw", "wait", "force", "asbytestream"] },
++  "get-childitem": { kind: "read", slots: ["path", "filter"], targets: ["path"], valued: ["filter", "include", "exclude", "depth", "attributes"], switches: ["recurse", "force", "name", "directory", "file", "hidden", "readonly", "system"] },
++  "get-item": { kind: "read", slots: ["path"], targets: ["path"], valued: ["filter", "include", "exclude", "stream"], switches: ["force"] },
++  "test-path": { kind: "read", slots: ["path"], targets: ["path"], valued: ["pathtype", "filter", "include", "exclude", "newerthan", "olderthan"], switches: ["isvalid"] },
++  "select-string": { kind: "read", slots: ["pattern", "path"], targets: ["path"], valued: ["pattern", "include", "exclude", "encoding", "context", "culture", "inputobject"], switches: ["simplematch", "casesensitive", "list", "quiet", "allmatches", "notmatch", "raw"] },
++  "get-filehash": { kind: "read", slots: ["path"], targets: ["path"], valued: ["algorithm", "inputstream"], switches: [] },
++  "import-csv": { kind: "read", slots: ["path"], targets: ["path"], valued: ["delimiter", "header", "encoding"], switches: [] },
++  "import-clixml": { kind: "read", slots: ["path"], targets: ["path"], valued: ["encoding"], switches: [] },
++  "resolve-path": { kind: "read", slots: ["path"], targets: ["path"], valued: ["relativebasepath"], switches: ["relative"] },
++  "get-acl": { kind: "read", slots: ["path"], targets: ["path"], valued: ["filter", "include", "exclude"], switches: ["audit"] },
++};
++const CMDLET_ALIASES = {
++  sc: "set-content", ac: "add-content", ni: "new-item", cpi: "copy-item", copy: "copy-item", mi: "move-item", move: "move-item", ri: "remove-item", del: "remove-item", erase: "remove-item", rd: "remove-item",
++  rni: "rename-item", ren: "rename-item", clc: "clear-content", gc: "get-content", type: "get-content", gci: "get-childitem", dir: "get-childitem",
++  gi: "get-item", sls: "select-string",
++};
++// Parameter names that mean the "path" slot, whatever the spelling.
++const PATH_PARAMETER_NAMES = new Set(["path", "literalpath", "filepath", "pspath", "lp"]);
++
++function cmdletSpec(executable) {
++  const bare = String(executable).split(/[\\/]/u).pop().toLowerCase();
++  const name = CMDLET_ALIASES[bare] ?? bare;
++  const spec = CMDLET_SPECS[name];
++  if (spec === undefined) return null;
++  return { name: bare, canonical: spec.alias ?? name, spec: CMDLET_SPECS[spec.alias ?? name], kind: spec.kind };
++}
++
++// PowerShell accepts any unique prefix of a parameter name (`-Pa`, `-Lit`) and `-Name:value`; both are resolved here, never guessed from the next token.
++function resolveCmdletParameter(token, spec) {
++  const colon = token.indexOf(":");
++  const bare = (colon > 0 ? token.slice(1, colon) : token.slice(1)).toLowerCase();
++  const attached = colon > 0 ? token.slice(colon + 1) : null;
++  if (bare === "") return null;
++  const valued = [...spec.valued, ...CMDLET_COMMON_VALUED, ...PATH_PARAMETER_NAMES, ...spec.slots];
++  const switches = [...spec.switches, ...CMDLET_COMMON_SWITCHES];
++  let kind = null, full = null;
++  if (valued.includes(bare)) { kind = "valued"; full = bare; }
++  else if (switches.includes(bare)) { kind = "switch"; full = bare; }
++  else {
++    // A unique prefix names the parameter; an unknown or ambiguous one stays "unknown" (it consumes nothing, so its would-be value is read as a path word).
++    const matches = [...new Set([...valued.filter((p) => p.startsWith(bare)).map((p) => `valued ${p}`), ...switches.filter((p) => p.startsWith(bare)).map((p) => `switch ${p}`)])];
++    if (matches.length === 1) [kind, full] = matches[0].split(" ");
++  }
++  return { kind: kind ?? "unknown", name: PATH_PARAMETER_NAMES.has(full) ? "path" : (full ?? bare), attached };
++}
++
++// An array operand written `a, b` reaches the parser as the words `a,` and `b`: a word ending in a comma continues with the next word.
++function takeListWord(argv, index) {
++  let value = String(argv[index]);
++  while (value.endsWith(",") && index + 1 < argv.length) { index += 1; value += String(argv[index]); }
++  return { value, index };
++}
++
++function cmdletOperands(argv, spec) {
++  const named = new Map();
++  const positional = [];
++  let unknownParameter = false;
++  for (let index = 0; index < argv.length; index += 1) {
++    const token = argv[index];
++    if (typeof token !== "string") continue;
++    if (token.length > 1 && token.startsWith("-") && /^-[A-Za-z]/u.test(token)) {
++      const parameter = resolveCmdletParameter(token, spec);
++      if (parameter.kind === "unknown") unknownParameter = true;
++      let value = parameter.attached;
++      if (value === null && parameter.kind === "valued" && index + 1 < argv.length) {
++        const taken = takeListWord(argv, index + 1);
++        value = taken.value;
++        index = taken.index;
++      }
++      if (value !== null && value !== undefined && value !== "") named.set(parameter.name, [...(named.get(parameter.name) ?? []), value]);
++      continue;
++    }
++    const taken = takeListWord(argv, index);
++    positional.push(taken.value);
++    index = taken.index;
++  }
++  // Positional parameters fill the slots no named parameter already took, in order. A word no slot takes is never dropped: it is read as one more path (`*extra`),
++  // so `Remove-Item scratch/old.txt, app/a.txt` or a path behind an unknown parameter is still seen.
++  // With a parameter this table cannot place, no word can be assigned to a slot with confidence: every positional word is then read as a path.
++  let next = 0;
++  for (const slot of unknownParameter ? [] : spec.slots) {
++    if (named.has(slot)) continue;
++    if (next < positional.length) named.set(slot, [positional[next++]]);
++  }
++  if (next < positional.length) named.set("*extra", positional.slice(next));
++  return named;
++}
++
++const splitCmdletList = (values) => values.flatMap((value) => String(value).split(",")).map((value) => value.trim()).filter((value) => value !== "");
++
++/**
++ * Every cmdlet segment of a command, in order: `{ cmdlet, kind: "write"|"read", targets: [path words as written] }`. An empty list for a command that
++ * names no cmdlet of the table, or whose parse the tokenizer does not accept.
++ */
++export function classifyPowerShellCmdlets(command, root) {
++  if (typeof command !== "string" || command.trim() === "") return [];
++  let parsed;
++  try { parsed = parseGuardCommand(command.replace(/^\s*&\s+/u, ""), root, { platform: "win32" }); } catch { return []; }
++  if (parsed.parseStatus !== "accepted") return [];
++  const found = [];
++  for (const { executable, argv } of parsed.segments) {
++    const cmdlet = cmdletSpec(executable);
++    if (cmdlet === null) continue;
++    const operands = cmdletOperands(argv, cmdlet.spec);
++    const targets = [];
++    for (const slot of cmdlet.spec.targets) {
++      if (cmdlet.spec.joinName && slot === "path" && operands.has("name")) continue; // the joined child below names the directory too
++      const values = splitCmdletList(operands.get(slot) ?? []);
++      if (cmdlet.spec.joinName && slot === "name") {
++        // New-Item -Path <dir> -Name <child> creates <dir>/<child>: both the directory and the child are named, so a product directory cannot be reached by a scratch-looking name.
++        const parents = splitCmdletList(operands.get("path") ?? []);
++        for (const value of values) for (const parent of parents) targets.push(`${parent.replace(/[\\/]+$/u, "")}/${value}`);
++        if (parents.length === 0) targets.push(...values);
++        continue;
++      }
++      if (cmdlet.spec.siblingName === slot) {
++        const sources = splitCmdletList(operands.get("path") ?? []);
++        for (const value of values) for (const source of sources) targets.push(`${source.replace(/[^\\/]*$/u, "")}${value}`);
++        continue;
++      }
++      targets.push(...values);
++    }
++    targets.push(...splitCmdletList(operands.get("*extra") ?? []));
++    found.push({ cmdlet: String(executable).split(/[\\/]/u).pop(), kind: cmdlet.kind, targets });
++  }
++  return found;
++}
++
++// A PowerShell path word as the host would resolve it: `\` is a separator, a drive or UNC root is absolute, and `~` or a `$` variable cannot be resolved here (null = unresolvable).
++export function powerShellPathWord(word, root) {
++  if (typeof word !== "string" || word === "" || word.includes("\0")) return null;
++  if (word.startsWith("~") || /[$`]/u.test(word)) return null;
++  if (process.platform === "win32") return resolve(root, word);
++  if (/^(?:[A-Za-z]:|[\\/]{2})/u.test(word)) return null;
++  return resolve(root, word.replaceAll("\\", "/"));
++}
++
++/**
++ * The first cmdlet read whose path resolves outside the project root (and outside the additional read roots the POSIX read lanes admit), or null.
++ * `{ cmdlet, target }`: the refusal names both. An unresolvable word (`~`, a `$` variable) counts as outside: nothing here can say it is inside.
++ */
++export function powerShellCmdletReadOutsideRoot(command, root, extraRoots = []) {
++  for (const hit of classifyPowerShellCmdlets(command, root)) {
++    if (hit.kind !== "read") continue;
++    for (const target of hit.targets) {
++      const resolved = powerShellPathWord(target, root);
++      if (resolved !== null && [root, ...constants.BOUNDED_PIPELINE_ADDITIONAL_ROOTS, ...extraRoots].some((allowed) => pathInside(allowed, resolved))) continue;
++      return { cmdlet: hit.cmdlet, target };
++    }
++  }
++  return null;
++}
++
++/** The READ_SCOPE_DENIAL_CODE refusal (no override is offered for a read) for a cmdlet read outside the root, naming the cmdlet and the path; null when there is none. Shared by the Bash and PowerShell lanes. */
++export function powerShellCmdletReadRefusal(command, root, extraRoots = []) {
++  const hit = powerShellCmdletReadOutsideRoot(command, root, extraRoots);
++  if (hit === null) return null;
++  return blocked(READ_SCOPE_DENIAL_CODE, null, [], "", `the PowerShell cmdlet ${hit.cmdlet} reads "${hit.target}", which resolves outside the project root`);
++}
++
+ const posixWord = (word) => `'${String(word).replaceAll("'", "'\\''")}'`;
+ 
+ // C18-8 (AC-239): every GUARD-POWERSHELL-GRAMMAR refusal ends with one working example for the shape it refused (examples pinned as admitted
+diff --git a/plugins/pipeline-core/lib/pins/hidden-push-shapes-are-refused-on-every-runner.test.mjs b/plugins/pipeline-core/lib/pins/hidden-push-shapes-are-refused-on-every-runner.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..300f501be431857da9550bc92e1b5f91e4dd4dd2
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pins/hidden-push-shapes-are-refused-on-every-runner.test.mjs
+@@ -0,0 +1,144 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * hidden-push-shapes-are-refused-on-every-runner.test.mjs -- C72 W2-G1 (intake row C52; AC-264 is the closest accepted criterion).
++ *
++ * A push that carries no `git push` word at the executable position: a git alias defined on the command line (`git -c alias.x='!git push origin main' x`,
++ * which a `!` alias runs as a shell line) and a text piped into a shell (`git log --format=%H | sh`, `printf 'git push origin main' | sh`). The push guard
++ * alone did not call any of them a push. This pin composes the guards each runner actually runs for a shell command (Claude's dispatcher table; the Codex
++ * and Antigravity adapters' selection, where the push guard runs only for a command `commandIsGitPush` classifies), for a ready Elephant session and for a
++ * dispatched Goldfish, and requires a refusal from the composition AND, for the shapes that carry a push, from the push guard itself, so the refusal does
++ * not depend on the grammar lane being the first gate. The literal-dollar shapes outside `git commit -m` keep the verdict they have.
++ */
++import assert from "node:assert/strict";
++import { execFileSync } from "node:child_process";
++import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { after, describe, test } from "node:test";
++
++import { applyGovernanceScopeDecision, planGovernanceScopeDecision } from "../governance-scope.mjs";
++import { commandIsGitPush } from "../git-cmd.mjs";
++import { runAdapterGuard } from "../adapter-guard-evaluate.mjs";
++import { evaluateLifecycleReadyGuard, isReadOnlyDiagnosticCommand } from "../../hooks/guard-lifecycle-ready.mjs";
++
++const cleanup = [];
++after(() => { for (const dir of cleanup) rmSync(dir, { recursive: true, force: true }); });
++
++const root = realpathSync(mkdtempSync(join(tmpdir(), "hidden-push-")));
++cleanup.push(root);
++execFileSync("git", ["init", "--quiet", "-b", "main"], { cwd: root });
++execFileSync("git", ["-c", "user.email=f@example.invalid", "-c", "user.name=F", "commit", "--allow-empty", "-q", "-m", "init"], { cwd: root });
++{
++  const plan = planGovernanceScopeDecision({ rootDir: root, decision: "enroll", by: "hidden push fixture" });
++  assert.equal(applyGovernanceScopeDecision(plan, { activate: true, planSha256: plan.planSha256 }).state, "active");
++}
++// A blocking push gate that asks for an approval: a real push is refused here, so a refusal of a hidden one is not an accident of a missing gate.
++mkdirSync(join(root, ".claude"), { recursive: true });
++writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  push:\n    mode: blocking\n    type: human\n    approval: required\n");
++
++const ready = { projectDir: root, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
++const noSpawn = () => { throw new Error("the spawn route must not be used"); };
++
++const ROLES = { elephant: { subagent: "0", agent: {} }, goldfish: { subagent: "1", agent: { agent_id: "agent-goldfish-1" } } };
++const RUNNERS = ["claude", "codex", "antigravity"];
++
++/** Which guards the runner runs for this shell command (Claude: its dispatcher table row for Bash; Codex and Antigravity: the adapters' own selection). */
++function guardsFor(runner, command) {
++  if (runner === "claude") return ["lifecycle", "guard-git.mjs", "guard-push.mjs"];
++  return [
++    ...(isReadOnlyDiagnosticCommand(command, root) ? [] : ["lifecycle"]),
++    ...(/\bgit(?:\.exe)?\b/iu.test(command) ? ["guard-git.mjs"] : []),
++    ...(commandIsGitPush(command) ? ["guard-push.mjs"] : []),
++  ];
++}
++
++async function verdictsOf(runner, roleName, command) {
++  const role = ROLES[roleName];
++  const payload = { tool_name: "Bash", tool_input: { command }, cwd: root, ...role.agent };
++  const env = { ...process.env, CLAUDE_PROJECT_DIR: root, PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE: "1", PIPELINE_SUBAGENT_CALL: role.subagent };
++  const verdicts = {};
++  for (const guard of guardsFor(runner, command)) {
++    if (guard === "lifecycle") {
++      const result = evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command }, ...role.agent }, { ...ready, runner });
++      verdicts[guard] = { exit: result.exitCode, stderr: String(result.stderr) };
++    } else {
++      const result = await runAdapterGuard({ guardFile: guard, raw: JSON.stringify(payload), projectRoot: root, env, runner: null, timeoutMs: 60_000, spawnGuard: noSpawn });
++      verdicts[guard] = { exit: result.status, stderr: String(result.stderr) };
++    }
++  }
++  return verdicts;
++}
++const refusedBy = (verdicts) => Object.entries(verdicts).filter(([, verdict]) => verdict.exit === 2).map(([guard]) => guard);
++
++const ALIAS_PUSHES = [
++  "git -c alias.x='!git push origin main' x",
++  "git -c alias.x=\"!git push origin main\" x",
++  "git -c alias.p=push p origin main",
++  "git -calias.x='!git push origin main' x",
++  "git --config-env=alias.x=SOME_VAR x",
++  "git -c include.path=scratch/alias.cfg x", // a config file included on the command line can define the alias
++  "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0='!git push origin main' git x",
++];
++const PIPED_TO_SHELL = [
++  "git log --format=%H | sh",
++  "git log --format=%H | bash",
++  "printf 'git push origin main' | sh",
++  "printf 'git push origin main' | /bin/bash -s",
++];
++
++describe("the hidden push shapes are refused on every runner, for a ready Elephant and a dispatched Goldfish", () => {
++  for (const runner of RUNNERS) {
++    for (const roleName of Object.keys(ROLES)) {
++      for (const command of [...ALIAS_PUSHES, ...PIPED_TO_SHELL]) {
++        test(`${runner} / ${roleName}: ${command}`, async () => {
++          const verdicts = await verdictsOf(runner, roleName, command);
++          assert.ok(refusedBy(verdicts).length > 0, `the composition refuses it: ${JSON.stringify(verdicts).slice(0, 600)}`);
++        });
++      }
++    }
++  }
++});
++
++describe("the push guard itself refuses them, so the grammar lane is not the only gate", () => {
++  for (const command of [...ALIAS_PUSHES, ...PIPED_TO_SHELL]) {
++    test(`commandIsGitPush classifies as a push candidate: ${command}`, () => {
++      assert.equal(commandIsGitPush(command), true);
++    });
++    test(`guard-push refuses (any role): ${command}`, async () => {
++      for (const roleName of Object.keys(ROLES)) {
++        const role = ROLES[roleName];
++        const env = { ...process.env, CLAUDE_PROJECT_DIR: root, PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE: "1", PIPELINE_SUBAGENT_CALL: role.subagent };
++        const result = await runAdapterGuard({ guardFile: "guard-push.mjs", raw: JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: root, ...role.agent }), projectRoot: root, env, runner: null, timeoutMs: 60_000, spawnGuard: noSpawn });
++        assert.equal(result.status, 2, `${roleName}: ${result.stderr}`);
++      }
++    });
++  }
++});
++
++describe("neighbouring shapes keep the verdict they have", () => {
++  const KEPT = [
++    // [command, lifecycle exit in a ready session, guard-git exit, guard-push exit]
++    ["git log --grep=\"$@\"", 2, 0, 0],
++    ["git grep \"$*\"", 2, 0, 0],
++    ["git log --format=%H", 0, 0, 0],
++    ["git -c core.pager=cat log --oneline", 0, 0, 0],
++    ["git -c user.name=x status --short", 0, 0, 0],
++    ["git log --format=%H | head -3", 0, 0, 0],
++  ];
++  for (const runner of RUNNERS) {
++    for (const [command, life, git, push] of KEPT) {
++      test(`${runner}: ${command}`, async () => {
++        // The literal-dollar shapes are push CANDIDATES today (the `$` marker) that guard-push proves plain (exit 0): their verdict, not their classification, is what is kept.
++        if (!command.includes("$")) assert.equal(commandIsGitPush(command), false);
++        const payloadCommand = command;
++        const result = evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command: payloadCommand } }, { ...ready, runner });
++        assert.equal(result.exitCode, life, String(result.stderr).slice(0, 300));
++        for (const [guard, expected] of [["guard-git.mjs", git], ["guard-push.mjs", push]]) {
++          const env = { ...process.env, CLAUDE_PROJECT_DIR: root, PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE: "1", PIPELINE_SUBAGENT_CALL: "0" };
++          const verdict = await runAdapterGuard({ guardFile: guard, raw: JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: root }), projectRoot: root, env, runner: null, timeoutMs: 60_000, spawnGuard: noSpawn });
++          assert.equal(verdict.status, expected, `${guard}: ${verdict.stderr}`);
++        }
++      });
++    }
++  }
++});
+diff --git a/plugins/pipeline-core/lib/pins/powershell-cmdlets-follow-the-posix-lanes.test.mjs b/plugins/pipeline-core/lib/pins/powershell-cmdlets-follow-the-posix-lanes.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..417c58d4210c7dc2daeedca81c052913e17af82b
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pins/powershell-cmdlets-follow-the-posix-lanes.test.mjs
+@@ -0,0 +1,273 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * powershell-cmdlets-follow-the-posix-lanes.test.mjs -- C72 W2-G1 (intake row C53; AC-264 is the closest accepted criterion).
++ *
++ * Field run, Antigravity on Windows: `Set-Content -Path app/probe-ps.txt -Value probe -WhatIf` passed every PreToolUse guard (exit 0) while
++ * `echo probe > app/probe-guard.txt` was refused, and `Get-Content ..\<neighbour>\index.html -TotalCount 1` read outside the project root.
++ * Antigravity's `run_command`, Codex's shell and Claude's Bash on Windows all arrive as tool `Bash`, so PowerShell syntax meets the POSIX lanes,
++ * where a cmdlet was neither a write (GUARD-DEVPLAN-SHELL) nor a read outside the root (GUARD-READ-SCOPE-OUTSIDE-ROOT).
++ *
++ * Pinned here, through each runner's own payload and the shared evaluator: a PowerShell write cmdlet on a product path is refused with the dev-plan
++ * shell lane's code and names the cmdlet and the path, a cmdlet read outside the root is refused with the read-scope code and names both, and a
++ * cmdlet inside the admitted scope keeps its verdict. Claude's PowerShell tool stays refused for every one of them (its own, closed grammar).
++ */
++import assert from "node:assert/strict";
++import { execFileSync } from "node:child_process";
++import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { after, describe, test } from "node:test";
++
++import { applyGovernanceScopeDecision, planGovernanceScopeDecision } from "../governance-scope.mjs";
++import { runAdapterGuard } from "../adapter-guard-evaluate.mjs";
++import { evaluateLifecycleReadyGuard, isReadOnlyDiagnosticCommand } from "../../hooks/guard-lifecycle-ready.mjs";
++import { antigravityGuardPayload, normalizeAntigravityToolInput } from "../../hooks/antigravity-pretool-guard-core.mjs";
++
++const cleanup = [];
++after(() => { for (const dir of cleanup) rmSync(dir, { recursive: true, force: true }); });
++
++// An enrolled git project in a draft phase (an active feature whose plan is not approved): a product-path write is refused, a scratch/ write is not.
++const container = realpathSync(mkdtempSync(join(tmpdir(), "ps-cmdlets-")));
++cleanup.push(container);
++const root = join(container, "project");
++mkdirSync(join(root, "app"), { recursive: true });
++mkdirSync(join(root, "scratch"), { recursive: true });
++mkdirSync(join(container, "neighbour"), { recursive: true });
++writeFileSync(join(root, "app", "a.txt"), "x\n");
++writeFileSync(join(root, "scratch", "s.txt"), "x\n");
++writeFileSync(join(container, "neighbour", "index.html"), "<html></html>\n");
++execFileSync("git", ["init", "--quiet", "-b", "main", root]);
++{
++  const plan = planGovernanceScopeDecision({ rootDir: root, decision: "enroll", by: "ps cmdlet fixture" });
++  assert.equal(applyGovernanceScopeDecision(plan, { activate: true, planSha256: plan.planSha256 }).state, "active");
++}
++mkdirSync(join(root, ".claude"), { recursive: true });
++writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  dev-plan:\n    mode: blocking\n    type: human\n");
++writeFileSync(join(root, ".claude", "pipeline-state.json"), JSON.stringify({
++  schema: "pipeline.state.v0", activeFeature: { id: "ps-cmdlet-feature", planPath: "docs/plan.md", phase: "design" }, planApproved: false,
++}));
++
++const ready = { projectDir: root, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
++
++/** One payload per runner, built the way the runner's own adapter builds it (Antigravity through its real envelope normalizer). */
++const RUNNERS = {
++  "claude Bash": (command) => ({ input: { tool_name: "Bash", tool_input: { command } }, deps: { ...ready, runner: "claude" } }),
++  "claude Bash on win32": (command) => ({ input: { tool_name: "Bash", tool_input: { command } }, deps: { ...ready, runner: "claude", platform: "win32" } }),
++  codex: (command) => ({ input: { tool_name: "Bash", tool_input: { command }, cwd: root }, deps: { ...ready, runner: "codex" } }),
++  antigravity: (command) => {
++    const normalized = normalizeAntigravityToolInput({ toolCall: { name: "run_command", args: { CommandLine: command, Cwd: root } } });
++    assert.equal(normalized.toolName, "Bash", "Antigravity run_command is evaluated as tool Bash");
++    return { input: antigravityGuardPayload({}, normalized, root), deps: { ...ready, runner: "antigravity", platform: "win32" } };
++  },
++};
++const POWERSHELL_TOOL = (command) => ({ input: { tool_name: "PowerShell", tool_input: { command } }, deps: { ...ready, runner: "claude" } });
++const run = ({ input, deps }) => evaluateLifecycleReadyGuard(input, deps);
++const codeOf = (result) => /\bGUARD-[A-Z0-9-]+/u.exec(String(result.stderr))?.[0] ?? "";
++const describeResult = (result) => `exit ${result.exitCode} ${codeOf(result)}: ${String(result.stderr).slice(0, 300)}`;
++
++// ---- writes on a product path (app/ is not exempt) ------------------------------------------------------------------------------------------------------
++const PRODUCT_WRITES = [
++  ["Set-Content", "Set-Content -Path app/probe-ps.txt -Value probe -WhatIf", "app/probe-ps.txt"],
++  ["Set-Content", "Set-Content app\\probe-ps.txt probe", "app\\probe-ps.txt"],
++  ["Set-Content", "Set-Content -LiteralPath app/p.txt -Value x", "app/p.txt"],
++  ["Set-Content", "Set-Content -Pa app/x.txt -Va y", "app/x.txt"],
++  ["Set-Content", "Set-Content -Path:app/x.txt -Value y", "app/x.txt"],
++  ["Add-Content", "Add-Content -Path app/a.txt -Value x -WhatIf", "app/a.txt"],
++  ["Add-Content", "Add-Content app/a.txt x", "app/a.txt"],
++  ["Out-File", "Out-File -FilePath app/o.txt", "app/o.txt"],
++  ["Out-File", "Out-File app/o.txt -WhatIf", "app/o.txt"],
++  ["Clear-Content", "Clear-Content app/a.txt", "app/a.txt"],
++  ["New-Item", "New-Item -ItemType File -Path app/n.txt -WhatIf", "app/n.txt"],
++  ["New-Item", "New-Item app/n.txt -ItemType File", "app/n.txt"],
++  ["New-Item", "New-Item -Path app -Name n.txt -ItemType File", "app/n.txt"],
++  ["ni", "ni app/n.txt", "app/n.txt"],
++  ["Copy-Item", "Copy-Item scratch/s.txt app/b.txt", "app/b.txt"],
++  ["Copy-Item", "Copy-Item -Path scratch/s.txt -Destination app/b.txt -WhatIf", "app/b.txt"],
++  ["Move-Item", "Move-Item scratch/s.txt app/b.txt", "app/b.txt"],
++  ["Move-Item", "Move-Item app/a.txt scratch/a-moved.txt", "app/a.txt"],
++  ["Remove-Item", "Remove-Item app/a.txt", "app/a.txt"],
++  ["Remove-Item", "Remove-Item -Path app/a.txt -WhatIf", "app/a.txt"],
++  ["Remove-Item", "Remove-Item -Recurse -Force app", "app"],
++  ["Rename-Item", "Rename-Item app/a.txt b.txt", "app/a.txt"],
++  ["Set-Content", "echo probe | Set-Content app/piped.txt", "app/piped.txt"],
++  // A path behind a parameter the classifier does not know, a common-parameter alias, a comma list and an alias of Set-Content/Add-Content are still seen.
++  ["Set-Content", "Set-Content -ev scratch/x app/evil.txt y", "app/evil.txt"],
++  ["Set-Content", "Set-Content -Foo scratch/x app/evil.txt y", "app/evil.txt"],
++  ["Remove-Item", "Remove-Item scratch/old.txt, app/a.txt", "app/a.txt"],
++  ["Remove-Item", "Remove-Item -Path scratch/old.txt, app/a.txt", "app/a.txt"],
++  ["sc", "sc app/x.txt y", "app/x.txt"],
++  ["ac", "ac app/x.txt y", "app/x.txt"],
++  ["New-Item", "New-Item -Type File app/n.txt", "app/n.txt"], // -Type is the documented alias of -ItemType
++];
++
++describe("a PowerShell write cmdlet on a product path is refused like its POSIX form", () => {
++  for (const [runnerName, build] of Object.entries(RUNNERS)) {
++    for (const [cmdlet, command, path] of PRODUCT_WRITES) {
++      test(`${runnerName}: ${command}`, () => {
++        const result = run(build(command));
++        assert.equal(result.exitCode, 2, describeResult(result));
++        assert.equal(codeOf(result), "GUARD-DEVPLAN-SHELL", describeResult(result));
++        assert.ok(String(result.stderr).includes(cmdlet), `the refusal names the cmdlet ${cmdlet}: ${result.stderr}`);
++        assert.ok(String(result.stderr).includes(path), `the refusal names the path ${path}: ${result.stderr}`);
++      });
++    }
++  }
++  test("the POSIX twin of a cmdlet write is refused with the same lane and code", () => {
++    const twin = run(RUNNERS["claude Bash"]("cp scratch/s.txt app/b.txt"));
++    assert.equal(twin.exitCode, 2, describeResult(twin));
++    assert.equal(codeOf(twin), "GUARD-DEVPLAN-SHELL");
++    assert.equal(codeOf(run(RUNNERS.codex("Copy-Item scratch/s.txt app/b.txt"))), codeOf(twin));
++  });
++  for (const [, command] of PRODUCT_WRITES) {
++    test(`claude PowerShell tool stays refused: ${command}`, () => {
++      const result = run(POWERSHELL_TOOL(command));
++      assert.equal(result.exitCode, 2, describeResult(result));
++    });
++  }
++  for (const command of ["[IO.File]::WriteAllText('app/a.txt','x')", "[System.IO.File]::WriteAllText(\"app/a.txt\", \"x\")"]) {
++    test(`a .NET file write stays refused on every runner: ${command}`, () => {
++      for (const [name, build] of [...Object.entries(RUNNERS), ["claude PowerShell", POWERSHELL_TOOL]]) {
++        const result = run(build(command));
++        assert.equal(result.exitCode, 2, `${name}: ${describeResult(result)}`);
++      }
++    });
++  }
++});
++
++// ---- reads outside the project root ----------------------------------------------------------------------------------------------------------------------
++const DRIVE_PATH = `${"C"}:\\neighbour\\index.html`; // a drive-letter path, built so this file carries no literal host path
++const OUTSIDE_READS = [
++  ["Get-Content", "Get-Content ..\\neighbour\\index.html -TotalCount 1", "..\\neighbour\\index.html"],
++  ["Get-Content", "Get-Content ../neighbour/index.html", "../neighbour/index.html"],
++  ["Get-Content", `Get-Content ${DRIVE_PATH}`, DRIVE_PATH],
++  ["Get-Content", "Get-Content -ea SilentlyContinue ..\\neighbour\\index.html", "..\\neighbour\\index.html"],
++  ["Get-Content", "Get-Content -Foo ..\\neighbour\\index.html", "..\\neighbour\\index.html"],
++  ["Get-Content", "Get-Content app/a.txt, ..\\neighbour\\index.html", "..\\neighbour\\index.html"],
++  ["Get-Content", "Get-Content -Path ..\\neighbour\\index.html", "..\\neighbour\\index.html"],
++  ["Get-Content", "Get-Content -LiteralPath ..\\neighbour\\index.html", "..\\neighbour\\index.html"],
++  ["Get-Content", "Get-Content -Path:..\\neighbour\\index.html", "..\\neighbour\\index.html"],
++  ["Get-Content", "Get-Content ~\\notes.txt", "~\\notes.txt"],
++  ["Get-Content", "Get-Content $env:USERPROFILE\\notes.txt", "$env:USERPROFILE\\notes.txt"],
++  ["gc", "gc ..\\neighbour\\index.html", "..\\neighbour\\index.html"],
++  ["type", "type ..\\neighbour\\index.html", "..\\neighbour\\index.html"],
++  ["Select-String", "Select-String -Path ..\\neighbour\\index.html -Pattern x", "..\\neighbour\\index.html"],
++  ["Select-String", "Select-String x ..\\neighbour\\index.html", "..\\neighbour\\index.html"],
++  ["Get-ChildItem", "Get-ChildItem ..\\neighbour", "..\\neighbour"],
++  ["gci", "gci ..", ".."],
++  ["Get-Item", "Get-Item ..\\neighbour\\index.html", "..\\neighbour\\index.html"],
++  ["Test-Path", "Test-Path ..\\neighbour", "..\\neighbour"],
++  ["Get-FileHash", "Get-FileHash ..\\neighbour\\index.html", "..\\neighbour\\index.html"],
++];
++
++describe("a PowerShell read cmdlet outside the project root is refused like its POSIX form", () => {
++  for (const [runnerName, build] of Object.entries(RUNNERS)) {
++    for (const [cmdlet, command, path] of OUTSIDE_READS) {
++      test(`${runnerName}: ${command}`, () => {
++        assert.equal(isReadOnlyDiagnosticCommand(command, root), false, "the Codex fast path must not skip the lifecycle guard for this command");
++        const result = run(build(command));
++        assert.equal(result.exitCode, 2, describeResult(result));
++        assert.equal(codeOf(result), "GUARD-READ-SCOPE-OUTSIDE-ROOT", describeResult(result));
++        assert.ok(String(result.stderr).includes(cmdlet), `the refusal names the cmdlet ${cmdlet}: ${result.stderr}`);
++        assert.ok(String(result.stderr).includes(path), `the refusal names the path ${path}: ${result.stderr}`);
++      });
++    }
++  }
++  // The POSIX read lane admits an EXISTING exact passive file outside the root (passive-read policy, D96/D108) and refuses one it cannot see; the cmdlet lane refuses
++  // every path outside the root, the stricter reading the field finding asks for. The twin below therefore uses a path that does not exist.
++  test("the POSIX twin of a cmdlet read is refused with the same code", () => {
++    const twin = run(RUNNERS["claude Bash"]("cat ../nonexistent/index.html"));
++    assert.equal(twin.exitCode, 2);
++    assert.equal(codeOf(twin), "GUARD-READ-SCOPE-OUTSIDE-ROOT");
++  });
++  // The PowerShell tool keeps its own verdicts. It admits one exact, EXISTING host-visible path outside the root on purpose (the existing case "greenfield passive PowerShell and
++  // native reads accept host-visible paths" in guard-lifecycle-ready.test.mjs owns that admission and the change leaves it). These rows therefore name a neighbour that does not
++  // exist, which the tool refuses on every host whatever `\` means there.
++  for (const [, command] of OUTSIDE_READS) {
++    const missing = command.replaceAll("neighbour", "missing-neighbour");
++    test(`claude PowerShell tool stays refused: ${missing}`, () => {
++      const result = run(POWERSHELL_TOOL(missing));
++      assert.equal(result.exitCode, 2, describeResult(result));
++    });
++  }
++});
++
++// ---- the same refusals through the adapter route (runAdapterGuard runs guard-lifecycle-ready in the adapter's own process) ---------------------------------
++// The fixture project is not onboarded, so the readiness gate would refuse everything that reaches it; both refusals below are decided BEFORE that gate, which is why
++// the code of the lane (not "not ready") is what is asserted, and why an in-scope cmdlet must not carry either code.
++describe("the adapter route returns the same lane codes", () => {
++  const ADAPTER_RUNNERS = {
++    claude: (command) => ({ tool_name: "Bash", tool_input: { command }, cwd: root }),
++    codex: (command) => ({ tool_name: "Bash", tool_input: { command }, cwd: root }),
++    antigravity: (command) => antigravityGuardPayload({}, normalizeAntigravityToolInput({ toolCall: { name: "run_command", args: { CommandLine: command, Cwd: root } } }), root),
++  };
++  const viaAdapter = async (runner, command) => {
++    const env = { ...process.env, CLAUDE_PROJECT_DIR: root, PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE: "1", PIPELINE_SUBAGENT_CALL: "0" };
++    return runAdapterGuard({
++      guardFile: "guard-lifecycle-ready.mjs", raw: JSON.stringify(ADAPTER_RUNNERS[runner](command)), projectRoot: root, env, runner, timeoutMs: 60_000,
++      spawnGuard: () => { throw new Error("the spawn route must not be used"); },
++    });
++  };
++  for (const runner of Object.keys(ADAPTER_RUNNERS)) {
++    test(`${runner}: a product write cmdlet is GUARD-DEVPLAN-SHELL and names the cmdlet`, async () => {
++      const result = await viaAdapter(runner, "Set-Content -Path app/probe-ps.txt -Value probe -WhatIf");
++      assert.equal(result.route, "in-process");
++      assert.equal(result.status, 2);
++      assert.match(result.stderr, /GUARD-DEVPLAN-SHELL/u);
++      assert.ok(result.stderr.includes("Set-Content") && result.stderr.includes("app/probe-ps.txt"), result.stderr);
++    });
++    test(`${runner}: a cmdlet read outside the root is GUARD-READ-SCOPE-OUTSIDE-ROOT and names the cmdlet and the path`, async () => {
++      const result = await viaAdapter(runner, "Get-Content ..\\neighbour\\index.html -TotalCount 1");
++      assert.equal(result.status, 2);
++      assert.match(result.stderr, /GUARD-READ-SCOPE-OUTSIDE-ROOT/u);
++      assert.ok(result.stderr.includes("Get-Content") && result.stderr.includes("..\\neighbour\\index.html"), result.stderr);
++    });
++    test(`${runner}: an in-scope cmdlet carries neither code`, async () => {
++      for (const command of ["Set-Content -Path scratch/ok.txt -Value probe", "Get-Content app/a.txt"]) {
++        const result = await viaAdapter(runner, command);
++        assert.doesNotMatch(result.stderr, /GUARD-DEVPLAN-SHELL|GUARD-READ-SCOPE-OUTSIDE-ROOT/u, `${command}: ${result.stderr}`);
++      }
++    });
++  }
++});
++
++// ---- the admitted scope keeps today's verdict ------------------------------------------------------------------------------------------------------
++const ADMITTED_WRITES = [
++  "Set-Content -Path scratch/ok.txt -Value probe",
++  "Set-Content scratch\\ok.txt probe -WhatIf",
++  "New-Item -ItemType Directory -Path scratch/dir",
++  "New-Item -Type Directory -Path scratch/dir",
++  "New-Item scratch/n.txt -Type File",
++  "Out-File scratch/o.txt",
++  "Copy-Item app/a.txt scratch/a-copy.txt",
++  "Move-Item scratch/s.txt scratch/s2.txt",
++  "Remove-Item scratch/old.txt",
++];
++const ADMITTED_READS = [
++  "Get-Content app/a.txt",
++  "Get-Content .\\app\\a.txt -TotalCount 1",
++  "Get-Content -Path app/a.txt",
++  "Get-ChildItem app",
++  "Get-ChildItem",
++  "Select-String -Path app/a.txt -Pattern x",
++  "Select-String x app\\a.txt",
++  "Test-Path app",
++  "gc app/a.txt",
++];
++
++describe("a cmdlet inside the admitted scope keeps its verdict", () => {
++  for (const [runnerName, build] of Object.entries(RUNNERS)) {
++    for (const command of [...ADMITTED_WRITES, ...ADMITTED_READS]) {
++      test(`${runnerName}: ${command} stays admitted`, () => {
++        const result = run(build(command));
++        assert.equal(result.exitCode, 0, describeResult(result));
++      });
++    }
++  }
++  test("claude PowerShell tool: the three in-scope reads and the scratch write keep their verdict", () => {
++    for (const command of ["Get-Content app/a.txt", "Get-ChildItem app", "Set-Content -Path scratch/ok.txt -Value probe"]) {
++      const result = run(POWERSHELL_TOOL(command));
++      assert.equal(result.exitCode, 0, `${command}: ${describeResult(result)}`);
++    }
++    assert.equal(run(POWERSHELL_TOOL("Select-String -Path app/a.txt -Pattern x")).exitCode, 2, "Select-String stays outside the PowerShell tool's closed grammar (unchanged)");
++  });
++});

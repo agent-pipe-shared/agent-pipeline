@@ -1,0 +1,324 @@
+diff --git a/plugins/pipeline-core/hooks/pretool-dispatch.mjs b/plugins/pipeline-core/hooks/pretool-dispatch.mjs
+index f77bfd3eebcdcf176603ce5bdc49758ca63da73a..3834e3f77a291ebcb1181508c324e4f7fc08c633 100644
+--- a/plugins/pipeline-core/hooks/pretool-dispatch.mjs
++++ b/plugins/pipeline-core/hooks/pretool-dispatch.mjs
+@@ -37,8 +37,6 @@ import { dirname, join } from "node:path";
+ import { fileURLToPath, pathToFileURL } from "node:url";
+ 
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+-import { installHookAuthorityTrace } from "../lib/authority-trace-hook.mjs";
+-import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { createCallCache, mergeStdout, runGuardBody, spawnGuardScript } from "../lib/guard-run.mjs";
+ import { enableVerdictReceiptRecording } from "../lib/verdict-receipt-record.mjs";
+ import * as PRETOOL_TABLE from "./pretool-guard-table.mjs";
+@@ -92,7 +90,11 @@ export async function runPreToolUseChain({ raw, runner = null, table, env, cwd,
+     return extra === "" ? result : { ...result, stderr: result.stderr + extra };
+   };
+   const rootDir = env.CLAUDE_PROJECT_DIR ?? cwd;
+-  const enforced = () => cache.memo("governance-scope", rootDir, () => observeGovernanceScope({ rootDir }).requiresEnforcement === true);
++  // C72 W2-RT1 (B13): the governance-scope module is loaded only by a call whose table has a row that can stand down; once, then memoised for the call.
++  const enforced = async () => {
++    const { observeGovernanceScope } = await import("../lib/governance-scope.mjs");
++    return cache.memo("governance-scope", rootDir, () => observeGovernanceScope({ rootDir }).requiresEnforcement === true);
++  };
+   const started = now();
+   const refusals = [];
+   const warnings = [];
+@@ -101,7 +103,7 @@ export async function runPreToolUseChain({ raw, runner = null, table, env, cwd,
+ 
+   for (const id of ids) {
+     const row = table.GUARDS[id];
+-    if (row.standDown === "exit0-unenrolled" && !enforced()) continue;
++    if (row.standDown === "exit0-unenrolled" && !(await enforced())) continue;
+     if (refusals.length > 0 && row.mustRun !== true) continue; // the first refusal ended the chain; only observers still run
+     if (deadlineMs !== null && now() - started > deadlineMs && row.mustRun !== true) { skipped.push(id); continue; }
+     let verdict;
+@@ -142,7 +144,7 @@ function argValue(argv, flag) {
+ async function runFromProcess() {
+   // ADR-0127 Decision 3 (C71 AB): this hook process, and only a hook process, records verdict receipts; every observer reads them.
+   enableVerdictReceiptRecording();
+-  if (process.env.PIPELINE_AUTHORITY_TRACE === "1") await installHookAuthorityTrace({ hook: "pretool-dispatch.mjs" });
++  if (process.env.PIPELINE_AUTHORITY_TRACE === "1") await (await import("../lib/authority-trace-hook.mjs")).installHookAuthorityTrace({ hook: "pretool-dispatch.mjs" });
+   let raw = "";
+   try { raw = readFileSync(0, "utf8"); } catch { /* an unreadable stdin is an unparsable payload: each guard decides */ }
+   let toolName = null;
+diff --git a/plugins/pipeline-core/lib/pins/batch-dispatch-preparation-prepares-every-package.test.mjs b/plugins/pipeline-core/lib/pins/batch-dispatch-preparation-prepares-every-package.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..72937e1ff8dc7eac1e3d993357194ff0b843a539
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pins/batch-dispatch-preparation-prepares-every-package.test.mjs
+@@ -0,0 +1,92 @@
++// SPDX-License-Identifier: SUL-1.0
++// C72 W2-RT1 (intake rows B25, B13, C20, C29, C13; criterion AC-264): a batch of packages is prepared whole even when the registry lock of a
++// dead owner is met on the way, the child preflight withholds an orientation block a child cannot act on, the dispatcher loads the
++// observer modules only when a call needs them, and the model-role documentation names the route the selector admits.
++import test from "node:test";
++import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
++import { basename } from "node:path";
++import { fileURLToPath } from "node:url";
++import { prepareGoldfishBatch } from "../../scripts/prepare-dispatch.mjs";
++import { scopePreflightToRole } from "../pipeline-start-preflight-core.mjs";
++
++const HERE = fileURLToPath(new URL(".", import.meta.url));
++const PLUGIN = (rel) => readFileSync(new URL(`../../${rel}`, import.meta.url), "utf8");
++const ok = (value) => ({ status: 0, stdout: JSON.stringify(value), stderr: "" });
++const no = (value) => ({ status: 2, stdout: JSON.stringify(value), stderr: "" });
++const BUILT = { ok: true, sha256: "b".repeat(64), warnings: [], dispatchCall: { tool: "Agent", promptPointer: "pointer" } };
++const PACKAGES = [1, 2, 3, 4, 5].map((n) => `scratch/p${n}.package.json`);
++const held = (owner, repair) => no({ ready: false, warnings: [], findings: [{ code: "DBG-PROBE-REGISTRY-LOCK-HELD", message: `the session-authority registry lock is held by pid 4242 (${owner})`, repair }] });
++
++/** A step runner: the first probe of every package after the first meets the lock until a heal step ran. */
++function lockedBatch({ healClears = true, owners = () => "dead" } = {}) {
++  const calls = [];
++  let healed = false;
++  let probes = 0;
++  const runCommand = (executable, argv) => {
++    const name = basename(argv[0]);
++    const verb = argv[1];
++    calls.push(`${name} ${verb}`);
++    if (name === "session-authority-repair.mjs") { if (healClears) healed = true; return ok({ status: "retired" }); }
++    if (name === "dispatch-briefing.mjs" && verb === "probe") {
++      probes += 1;
++      return !healed && probes > 1 ? held(owners(probes), `repair: run heal number ${probes}`) : ok({ ready: true, findings: [], warnings: [] });
++    }
++    if (name === "dispatch-briefing.mjs" && verb === "build") return ok(BUILT);
++    assert.fail(`unexpected step ${name} ${verb}`);
++  };
++  return { runCommand, calls };
++}
++
++test("B25: a batch of five packages prepares all five when a dead owner's registry lock is met, and prints a progress line per package", () => {
++  const steps = lockedBatch();
++  const lines = [];
++  const result = prepareGoldfishBatch({ root: "/r", packages: PACKAGES }, { readFile: () => JSON.stringify({ runner: "claude" }), runCommand: steps.runCommand, progress: (line) => lines.push(line), pause: () => {} });
++  assert.equal(result.status, "ready", JSON.stringify(result).slice(0, 600));
++  assert.equal(result.batch.length, 5);
++  assert.ok(result.batch.every((entry) => entry.status === "ready"));
++  assert.ok(steps.calls.some((call) => call.startsWith("session-authority-repair.mjs")), "the dead owner's lock was retired inside the batch");
++  for (const packagePath of PACKAGES) assert.ok(lines.some((line) => line.includes(packagePath)), `a progress line names ${packagePath}`);
++});
++
++test("B25: a lock that does not clear stops the packages with ONE consolidated repair, and every package retries a bounded number of times", () => {
++  const steps = lockedBatch({ healClears: false, owners: (n) => (n % 2 === 0 ? "dead" : "live") });
++  const result = prepareGoldfishBatch({ root: "/r", packages: PACKAGES }, { readFile: () => JSON.stringify({ runner: "claude" }), runCommand: steps.runCommand, progress: () => {}, pause: () => {} });
++  assert.equal(result.status, "stopped");
++  const lockStops = result.batch.filter((entry) => entry.status === "stopped" && entry.stop.code === "DBG-PROBE-REGISTRY-LOCK-HELD");
++  assert.ok(lockStops.length >= 1);
++  assert.equal(new Set(lockStops.map((entry) => entry.stop.repair)).size, 1, "one repair for the one lock, never two different ones");
++  assert.ok(steps.calls.filter((call) => call.startsWith("dispatch-briefing.mjs probe")).length <= PACKAGES.length * 3, "retries are bounded");
++});
++
++test("C29: a Goldfish or Critic child envelope withholds an orientation block that is blocked or unresolved, and keeps a recorded decision", () => {
++  const blocked = { status: "unavailable", guidance: "x".repeat(400), findings: [{ code: "ARCH-CONTINUITY-SOURCE-UNRESOLVED" }], nextAction: null };
++  const recorded = { status: "decision-recorded", adoption: { decisionRef: "po-1" }, physicalMap: { status: "ready" }, nextAction: null };
++  for (const role of ["goldfish", "critic"]) {
++    const scoped = scopePreflightToRole({ status: "ready", executionBoundary: "default", architectureOrientation: blocked }, { role });
++    assert.equal(scoped.architectureOrientation.withheldForRole, role);
++    assert.equal(JSON.stringify(scoped.architectureOrientation).includes("ARCH-CONTINUITY-SOURCE-UNRESOLVED"), false);
++    assert.ok(scoped.roleScope.coordinatorActionsWithheld.includes("architectureOrientation"));
++    const kept = scopePreflightToRole({ status: "ready", executionBoundary: "default", architectureOrientation: recorded }, { role });
++    assert.deepEqual(kept.architectureOrientation, recorded);
++  }
++});
++
++test("B13: the dispatcher imports the trace and the governance-scope modules lazily, not for every tool call", () => {
++  const text = PLUGIN("hooks/pretool-dispatch.mjs");
++  assert.doesNotMatch(text, /^import .*authority-trace-hook\.mjs/mu);
++  assert.doesNotMatch(text, /^import .*governance-scope\.mjs/mu);
++  assert.match(text, /import\("\.\.\/lib\/governance-scope\.mjs"\)/u);
++  assert.match(text, /import\("\.\.\/lib\/authority-trace-hook\.mjs"\)/u);
++});
++
++test("C13: both model-role references name the route form the selector admits and where a refusal lists the others", () => {
++  for (const file of ["model-role-codex-claude.md", "model-role-antigravity.md"]) {
++    const text = PLUGIN(`skills/pipeline-start/references/${file}`);
++    assert.match(text, /model-role-dispatch-select\.mjs/u, file);
++    assert.match(text, /--task-route duty\.implement/u, file);
++    assert.match(text, /availableTaskRoutes/u, file);
++  }
++});
++
++test("pin location", () => { assert.ok(HERE.length > 0); });
+diff --git a/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs b/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs
+index 47bc8314ebe152747e169ca4c77ab4f7e839875d..018ac432b0685932492339507ed73bea7c64f10a 100644
+--- a/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs
++++ b/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs
+@@ -167,6 +167,13 @@ export function scopePreflightToRole(envelope, { role }) {
+     scoped.architectureOrientation = { ...orientation, nextAction: null };
+     withheld.add("architectureOrientation.nextAction");
+   }
++  // C72 W2-RT1 (C29): a child has no authority to act on an orientation block that is unavailable or names an unresolved continuity source; printing it cost every child
++  // tokens and read as a problem of its own. The status stays, the detail is withheld (a recorded or adopting orientation is kept whole).
++  const current = scoped.architectureOrientation;
++  if (current !== null && typeof current === "object" && (current.status === "unavailable" || current.status === "blocked" || JSON.stringify(current).includes("ARCH-CONTINUITY-SOURCE-UNRESOLVED"))) {
++    scoped.architectureOrientation = { status: current.status, withheldForRole: role };
++    withheld.add("architectureOrientation");
++  }
+   if (scoped.cloneProvisioning !== null && typeof scoped.cloneProvisioning === "object") {
+     const checks = withoutRepairActions(scoped.cloneProvisioning.checks);
+     if (checks.removed) {
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+index 7530f5cb5ba749ef8903e8f07a2083bb08c15ba0..ec8cb7b56a3490350c9fd1e3cecc8a30023f4a9a 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+@@ -2,6 +2,7 @@
+ // Guard module "dispatch-briefing-support-2" (layer 1), split out of dispatch-briefing.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
+ import { existsSync, readFileSync, realpathSync } from "node:fs";
++import { spawnSync } from "node:child_process";
+ import { resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { readSettledPendingPreview } from "../lib/routine-repair.mjs";
+@@ -414,15 +415,24 @@ export function generateDispatchBinding(options, deps = {}) {
+   const leavingIds = new Set(settledPreview?.leavingDispatchIds ?? []);
+   const leavingEntries = stopEntries.filter((entry) => leavingIds.has(entry.dispatchId));
+   let preDispatch = null;
++  let settledHealed = false;
+   if (settledPreview !== null && (settledPreview.settledCount > 0 || leavingEntries.length > 0)) {
+     const argv = ["node", fileURLToPath(new URL("./routine-repair.mjs", import.meta.url)), "run", "heal", "--root", root, "--reason", "retire settled pending states before dispatch"];
+-    preDispatch = [{ kind: "routine-repair", argv, why: `${settledPreview.settledCount} settled pending states, ${leavingEntries.length} stop-failure records` }];
+-    // C29 (Glossover K-26): the printed command is copied into a shell, so every argument that is not a plain word is single-quoted
+-    // (the reason has spaces; a bare join split it and routine-repair refused with RR-ARGS).
+-    const shellWord = (value) => (/^[A-Za-z0-9_./:=@%+,-]+$/u.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`);
+-    warnings.push({ code: "DBG-SETTLED-PENDING-HEAL", message: `${settledPreview.settledCount} settled pending states and ${leavingEntries.length} stop-failure record(s) of settled dispatches remain; this build is read-only and did not heal them; run before dispatching: ${argv.map(shellWord).join(" ")}` });
++    // C72 W2-RT1 (C20): a build (never the read-only probe) retires settled pending states itself when no other dispatch runs; it was a manual pre-step before every worker.
++    const healer = deps.softRefusals === undefined && others.length === 0 ? (deps.healSettled ?? (deps.settledPending === undefined ? (command) => spawnSync(command[0] === "node" ? process.execPath : command[0], command.slice(1), { encoding: "utf8", shell: false, timeout: 170000 }) : null)) : null;
++    let healed = false;
++    if (healer !== null) { try { healed = healer(argv)?.status === 0; } catch { healed = false; } }
++    if (healed) warnings.push({ code: "DBG-SETTLED-PENDING-HEALED", message: `${settledPreview.settledCount} settled pending states and ${leavingEntries.length} stop-failure record(s) of settled dispatches were retired by this build (routine-repair run heal); nothing is left to run before dispatching` });
++    else {
++      preDispatch = [{ kind: "routine-repair", argv, why: `${settledPreview.settledCount} settled pending states, ${leavingEntries.length} stop-failure records` }];
++      // C29 (Glossover K-26): the printed command is copied into a shell, so every argument that is not a plain word is single-quoted
++      // (the reason has spaces; a bare join split it and routine-repair refused with RR-ARGS).
++      const shellWord = (value) => (/^[A-Za-z0-9_./:=@%+,-]+$/u.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`);
++      warnings.push({ code: "DBG-SETTLED-PENDING-HEAL", message: `${settledPreview.settledCount} settled pending states and ${leavingEntries.length} stop-failure record(s) of settled dispatches remain; this build is read-only and did not heal them; run before dispatching: ${argv.map(shellWord).join(" ")}` });
++    }
++    settledHealed = healed;
+   }
+-  for (const entry of stopEntries.filter((row) => !leavingIds.has(row.dispatchId) || preDispatch === null)) {
++  for (const entry of stopEntries.filter((row) => !leavingIds.has(row.dispatchId) || (preDispatch === null && !settledHealed))) {
+     const name = typeof entry.file === "string" && entry.file !== "" ? entry.file : `stop-failure-${entry.dispatchId}.json`;
+     warnings.push({ code: "DBG-HOST-COMMIT-STOP-FAILURE", dispatchId: entry.dispatchId, path: `${[STOP_FAILURE_DIR, STOP_FAILURE_LEGACY_DIR].map((parts) => parts.join("/")).find((rel) => rel === entry.directory) ?? STOP_FAILURE_DIR.join("/")}/${name}`, message: `background Goldfish ${entry.dispatchId} ended without a host commit (${entry.code}, status ${entry.status}, candidate ${entry.commit}, observed ${entry.observedAt}, ${stopFailureCauseText(entry)}); verify its diff, run the recovery plan command, apply with --expect-sha256, then rebuild (a hand commit draws a Critic warning); the diagnostic is removed by the next successful completion`, recovery: ["node", fileURLToPath(new URL("./goldfish-host-commit-recover.mjs", import.meta.url)), "plan", "--root", root, "--dispatch-id", entry.dispatchId] });
+   }
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index 2c4a5f116da27a57f87596a0c1d2b371affd6c74..b7d330aa32e2276e2e9f7ed26f022d0621671513 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -4170,6 +4170,28 @@ test("C72 C20: the settled-pending warning says the build did not heal and print
+   assert.match(warning.message, /routine-repair\.mjs run heal --root /u);
+ });
+ 
++test("C72 W2-RT1 C20: a build retires settled pending states itself when no other dispatch runs, and keeps the printed command when the heal fails or a dispatch runs", async () => {
++  const { runDispatchBriefing } = await lib();
++  const settled = () => ({ settledCount: 2, leavingDispatchIds: [] });
++  const { fx, argv } = packageFixture();
++  const commands = [];
++  const healed = runDispatchBriefing(argv, depsOf(fx, { settledPending: settled, healSettled: (command) => { commands.push(command); return { status: 0 }; } }));
++  assert.equal(healed.ok, true, JSON.stringify(healed).slice(0, 300));
++  assert.equal(commands.length, 1);
++  assert.match(commands[0][1], /routine-repair\.mjs$/u);
++  assert.deepEqual(commands[0].slice(2, 5), ["run", "heal", "--root"]);
++  assert.ok(healed.warnings.some((entry) => entry.code === "DBG-SETTLED-PENDING-HEALED"));
++  assert.ok(!healed.warnings.some((entry) => entry.code === "DBG-SETTLED-PENDING-HEAL"));
++  assert.equal("preDispatch" in healed, false);
++  const failed = runDispatchBriefing(argv, depsOf(fx, { settledPending: settled, healSettled: () => ({ status: 1 }) }));
++  assert.ok(failed.warnings.some((entry) => entry.code === "DBG-SETTLED-PENDING-HEAL"), "a failed heal keeps the printed command");
++  assert.equal(failed.preDispatch?.length, 1);
++  const running = [];
++  const busy = runDispatchBriefing(argv, depsOf(fx, { settledPending: settled, healSettled: (command) => { running.push(command); return { status: 0 }; }, runningDispatches: () => [{ dispatchId: "OTHER-1", writeScope: ["docs/other.md"] }] }));
++  assert.equal(running.length, 0, "no heal while another dispatch runs");
++  assert.ok(busy.warnings.some((entry) => entry.code === "DBG-SETTLED-PENDING-HEAL"));
++});
++
+ test("C72 C26: the default per-test timeout of a generated briefing is 120000 ms", async () => {
+   const { withTestTimeout } = await buildLib();
+   assert.equal(withTestTimeout("node --test plugins/x/y.test.mjs"), "node --test --test-timeout=120000 plugins/x/y.test.mjs");
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index 82adda4037ee10607f72cf2d946402f2c22bca07..5eef4ea2e63288ddaad32b87728349fce38ae96c 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -182,16 +182,48 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
+  * of them at once and is "ready" only when every one is.
+  */
+ export function prepareGoldfishBatch({ root, packages, noGoldfishRunning = false }, deps = {}) {
+-  const batch = packages.map((packagePath) => {
++  // C72 W2-RT1 (B25): the registry lock is only ever read by a step. A stop that names it is met inside the batch: the lock of an owner that is provably gone is
++  // retired by the registry's own heal (a live owner is kept, never touched), and the package is tried again, a bounded number of times. One consolidated repair
++  // is printed for the one lock, and a progress line per package goes to stderr.
++  const progress = deps.progress ?? ((line) => process.stderr.write(`${line}\n`));
++  const pause = deps.pause ?? ((ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms));
++  const step = stepOf(deps.runCommand ?? defaultRunner(root));
++  let lockSeen = false;
++  const retireLock = () => step("session-authority-repair.mjs", ["heal", "--root", root]);
++  const prepareOne = (packagePath) => {
+     const { schema: _schema, verb: _verb, ...entry } = prepareGoldfishDispatch({ root, packagePath, noGoldfishRunning }, deps);
+     return { package: packagePath, ...entry };
+-  });
++  };
++  const batch = [];
++  try {
++    for (const [index, packagePath] of packages.entries()) {
++      progress(`prepare-dispatch: package ${index + 1} of ${packages.length}: ${packagePath}`);
++      let entry = prepareOne(packagePath);
++      for (let attempt = 0; attempt < BATCH_LOCK_RETRIES && isLockStop(entry); attempt += 1) {
++        lockSeen = true;
++        progress(`prepare-dispatch: ${packagePath} met the registry lock (${entry.stop.code}); retiring a dead owner's lock and trying again (${attempt + 1} of ${BATCH_LOCK_RETRIES})`);
++        retireLock();
++        pause(500 * (attempt + 1));
++        entry = prepareOne(packagePath);
++      }
++      progress(`prepare-dispatch: ${packagePath}: ${entry.status}`);
++      batch.push(entry);
++    }
++  } finally {
++    if (lockSeen) retireLock();
++  }
+   const refused = batch.filter((entry) => entry.status !== "ready");
+   if (refused.length === 0) return outcome("goldfish", "ready", { batch });
++  const lockRepair = refused.find(isLockStop)?.stop.repair;
++  if (lockRepair !== undefined) for (const entry of refused) if (isLockStop(entry)) entry.stop.repair = lockRepair;
+   return outcome("goldfish", "stopped", { stop: { step: "batch", code: "PREP-BATCH-PARTIAL", reason: `${refused.length} of ${batch.length} packages stopped (${refused.map((entry) => entry.package).join(", ")}); the others are prepared`,
+-    repair: "fix the stopped packages named in batch[].stop and run the identical command again; a prepared briefing is rebuilt from its package and never edited" }, batch });
++    repair: `${lockRepair === undefined ? "" : `registry lock (one repair for every package that names it): ${lockRepair}; then `}fix the stopped packages named in batch[].stop and run the identical command again; a prepared briefing is rebuilt from its package and never edited` }, batch });
+ }
+ 
++const BATCH_LOCK_RETRIES = 2;
++const LOCK_STOP_CODES = new Set(["DBG-PROBE-REGISTRY-LOCK-HELD", "DBG-RULESET-LOCK-HELD", "SDC-LOCK-HELD"]);
++const isLockStop = (entry) => entry.status === "stopped" && LOCK_STOP_CODES.has(entry.stop?.code);
++
+ const gitOutput = (run, argv) => { const result = run("git", argv); return result.status === 0 ? String(result.stdout ?? "").trim() : ""; };
+ const recordedDiagnosticCandidate = (path, read) => { try { return JSON.parse(read(path, "utf8"))?.candidate?.commit ?? null; } catch { return null; } };
+ 
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/model-role-antigravity.md b/plugins/pipeline-core/skills/pipeline-start/references/model-role-antigravity.md
+index 1f5b769af4c53f2cf7447296fce6236b3c97f3c0..87332e3a0c4d66a55621d5351ccdcd1fc8df6465 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/model-role-antigravity.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/model-role-antigravity.md
+@@ -12,3 +12,11 @@ A missing or defective optional model-role source, approval, host observation,
+ identity, or receipt is reported as such. Retain the existing independently
+ governed V3 route for that session, never silently promote a new model or
+ turn the entire ready bootstrap into a partial lifecycle.
++
++`MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED` is an expected status where the model route is configured in
++`pipeline.user.yaml` and each dispatch names its model; it blocks nothing.
++
++To select the route of a dispatch run
++`node <plugin-root>/scripts/model-role-dispatch-select.mjs --repo-root <absolute-repo> --runner antigravity --task-route duty.implement`
++(`duty.deep` for deep work). A `MODEL-ROLE-SELECT-ROUTE-UNAVAILABLE` refusal lists
++`availableTaskRoutes` for this runner; `profile.<name>.<effort>` routes of the registry are admitted too.
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/model-role-codex-claude.md b/plugins/pipeline-core/skills/pipeline-start/references/model-role-codex-claude.md
+index 43390f6435a1f5e22f2cfea0040312e1be922b91..2a46f2719ab7a3ae78cf1b68cf9a327a461e1b30 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/model-role-codex-claude.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/model-role-codex-claude.md
+@@ -10,3 +10,11 @@ A missing or defective optional model-role source, approval, host observation,
+ identity, or receipt is reported as such. Retain the existing independently
+ governed V3 route for that session, never silently promote a new model or
+ turn the entire ready bootstrap into a partial lifecycle.
++
++`MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED` is an expected status where the model route is configured in
++`pipeline.user.yaml` and each dispatch names its model; it blocks nothing.
++
++To select the route of a dispatch run
++`scripts/model-role-dispatch-select.mjs --repo-root <absolute-repo> --runner <current-runner> --task-route duty.implement`
++(`duty.deep` for deep work). A `MODEL-ROLE-SELECT-ROUTE-UNAVAILABLE` refusal lists
++`availableTaskRoutes` for this runner; `profile.<name>.<effort>` routes of the registry are admitted too.

@@ -1,0 +1,528 @@
+diff --git a/docs/adr/0096-a-gate-definition-change-needs-a-bound-proof-at-commit-and-at-close.md b/docs/adr/0096-a-gate-definition-change-needs-a-bound-proof-at-commit-and-at-close.md
+index 544ce588b768aec623560a08569c979bfa6ab4c7..aa6181a48d054d6feae774d70f9845e94be3aca5 100644
+--- a/docs/adr/0096-a-gate-definition-change-needs-a-bound-proof-at-commit-and-at-close.md
++++ b/docs/adr/0096-a-gate-definition-change-needs-a-bound-proof-at-commit-and-at-close.md
+@@ -106,5 +106,7 @@ Decision 3 gains one proof kind for `GS-10`/`GS-11`: a configure-verify transiti
+ PO decision of 2026-11-29: the dependency graph is judged where it is designed, not first at Verify. A module dependency the signed design declares (the design block's `allowedDependencies`) enters `architecture/boundary-policy.json` as an exception at plan approval, with the design as its reason; the design signature covers it, so it needs no override of its own. A dependency the design does NOT declare and the code later needs is an unplanned exception: it keeps the signed override of Decision 3 (`architecture/boundary-policy.json` is a gate definition). The dependency graph is checked while it is designed, in the design review and at `architecture-boundary-check.mjs --write-policy`; the read-only check of a proposed graph before the PO signs is `architecture-boundary-check.mjs --preview-prd <prd>`.
+ 
+ Status: the decision above is recorded; the `--write-policy` wording (the reason of every proposed `forbidden-dependency` exception names the design route and the signed override) is delivered. The design-time ENTRY into the policy file is not built, and the open question is its keying: a policy exception is keyed by the importing file (`rule`, `path`, `target`), while a design declares dependencies per module, so the entry needs either a module-level matching rule in the gate definition or the file list of a materialized tree. Until that is settled the map's `allowedDependencies`, derived from the same signed design, is what the check reads.
+-Module-pair rule (C72 W3-P2, supersedes the keying question above): the keying is by MODULE. At plan approval every dependency the approved design declares between two modules is written into `architecture/boundary-policy.json` as a `modulePairs` entry `{from, to, origin: "design-approval", designDigest}` in the same bound State transaction (a declared companion effect, sealed, rolled back with the State write); the boundary check admits a file import whose importing file and imported file are owned by exactly those two modules. An entry counts only while its `designDigest` is the digest of the ACTIVE approved design (the approval still binds the PRD bytes on disk) and that design still declares the pair; a stale entry, a hand-added pair or an unreadable State admit nothing, and the file-keyed exceptions keep working unchanged. No policy is created ahead of the first greenfield materialization (the map it writes carries the design's dependencies). Still open: a rewritten EXISTING policy is a GS-16 change at commit, and `gate-definition-changes.mjs` has a non-override proof kind for GS-17 only, so until a design-approval proof kind exists that commit still needs the human-guard override of Decision 3.
++Module-pair rule (C72 W3-P2, supersedes the keying question above): the keying is by MODULE. At plan approval every dependency the approved design declares between two modules is written into `architecture/boundary-policy.json` as a `modulePairs` entry `{from, to, origin: "design-approval", designDigest}` in the same bound State transaction (a declared companion effect, sealed, rolled back with the State write); the boundary check admits a file import whose importing file and imported file are owned by exactly those two modules. An entry counts only while its `designDigest` is the digest of the ACTIVE approved design (the approval still binds the PRD bytes on disk) and that design still declares the pair; a stale entry, a hand-added pair or an unreadable State admit nothing, and the file-keyed exceptions keep working unchanged. No policy is created ahead of the first greenfield materialization (the map it writes carries the design's dependencies). A rewritten EXISTING policy is a GS-16 change; the proof kind that admits it is the one named in the next paragraph.
++
++Design-approval proof kind (C72 W4-P3): `gate-definition-changes.mjs` gains a sixth non-override proof, `design-approval`, for `GS-16` only. A change of an existing `architecture/boundary-policy.json` is proven when, against its first parent, every member of the policy other than `modulePairs` is unchanged and the resulting `modulePairs` are exactly the entries `approve-plan` derives from the CURRENT approved design (the earlier entries not written by a design approval, then one `{from, to, origin: "design-approval", designDigest}` per pair the design declares), the digest being that of the design whose approval is still current for the PRD and Spec bytes on disk. The proof carries that digest as its reference and no label. A hand-added pair, a removed rule or exception, any other edit in the same commit, a stale digest, a digest of a revoked approval, an unreadable State or a reader fault is not admitted and keeps the human-guard override of Decision 3; a deletion or a re-creation is not a change this proof covers. Scope of the proof: it is derived by the close walk (Decision 3) and shown by `close-coordinator.mjs gate-changes`. The pre-commit hook admits a staged protected path through its own closed union (writer capability map `WRITER_GATE_STRENGTH_IDS`, `lib/protected-test-paths-core.mjs`), which does not name `approve-plan` for `GS-16`; the commit side of this rewrite therefore still passes through its existing routes until that map is extended.
+ Related and open (outside this slice's files): declaring `architecture/boundary-policy.json` in the Spec scope by declaration, so a Critic does not fail the file the Pipeline itself requires as out of scope.
+diff --git a/plugins/pipeline-core/lib/architecture-close-disposition.test.mjs b/plugins/pipeline-core/lib/architecture-close-disposition.test.mjs
+index 99dedfdc08dbcea563fd0a0dc34b21ff53a0b2ab..0c530cb6297d372b19fc8c10ca0862d06669b42c 100644
+--- a/plugins/pipeline-core/lib/architecture-close-disposition.test.mjs
++++ b/plugins/pipeline-core/lib/architecture-close-disposition.test.mjs
+@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
+ import { registerTestCaseCompletion } from "./test-case-completion.mjs";
+ const cases = [];
+ function test(name, run) { cases.push({ id: `ACD${String(cases.length + 1).padStart(3, "0")}`, name, run }); }
+-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
++import { createHash } from "node:crypto";
++import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+ import { join } from "node:path";
+ import { run, statePath } from "../scripts/pipeline-state.mjs";
+ import { PROPERTY_CLASSES } from "../scripts/architecture-fitness.mjs";
+@@ -79,5 +80,89 @@ test("actual State close producer persists the nonblocking unavailable fitness d
+   } finally { rmSync(fixture, { recursive: true, force: true }); }
+ });
+ 
+-if (cases.length !== 3) throw new Error("architecture-close-disposition-tests case count drift");
++// C72 W4-P3 (C68): the module the feature close uses to retire the ADR drafts its approved design promoted. The accepted records are written by the real
++// deriveAcceptedRecords (the writer approve-plan uses), so "the same decision" is checked against the real shape, not a hand-built copy.
++async function promotedFixture() {
++  const { deriveAcceptedRecords } = await import("./architecture-prospective-materialization.mjs");
++  const { tmpdir } = await import("node:os");
++  const dir = mkdtempSync(join(tmpdir(), "c68-"));
++  const sha = (value) => createHash("sha256").update(value).digest("hex");
++  const put = (relative, text) => { mkdirSync(join(dir, relative, ".."), { recursive: true }); writeFileSync(join(dir, relative), text); return { path: relative, sha256: sha(text) }; };
++  const rows = ["9998-first-choice", "9999-second-choice"].map((id) => {
++    const name = `draft-${id.slice(5)}`;
++    const markdownText = `# Draft: ${id}\n\n## Decision\nOne owner.\n`;
++    const proposed = { schema: "pipeline.architecture-decision.v1", id: name, title: id, status: "proposed", digest: sha(markdownText), scope: "project", date: "2026-11-30" };
++    const proposedMarkdown = put(`docs/adr/${name}.md`, markdownText); const proposedSidecar = put(`docs/adr/${name}.json`, `${JSON.stringify(proposed, null, 2)}\n`);
++    const { acceptedMarkdown, acceptedSidecar } = deriveAcceptedRecords({ id, proposed, markdownText, choice: { schema: "x", origin: null, selections: [] } });
++    const markdown = put(`docs/adr/${id}.md`, acceptedMarkdown); const sidecar = put(`docs/adr/${id}.json`, `${JSON.stringify(acceptedSidecar, null, 2)}\n`);
++    return { id, proposedMarkdown, proposedSidecar, outputs: { markdown, sidecar } };
++  });
++  return { dir, rows, readRows: () => ({ ok: true, rows }), exists: (relative) => existsSync(join(dir, relative)) };
++}
++
++test("C68: the plan lists exactly the promoted drafts of the manifest rows, the close removes them, and a repeated close finds nothing to do", async () => {
++  const { planPromotedDraftRetirement, retirePromotedDrafts } = await import("./close-retires-promoted-drafts.mjs");
++  const f = await promotedFixture();
++  try {
++    writeFileSync(join(f.dir, "docs/adr/draft-unrelated.md"), "a draft the design did not promote\n");
++    const plan = planPromotedDraftRetirement({ rootDir: f.dir, readRows: f.readRows });
++    assert.equal(plan.ok, true, JSON.stringify(plan));
++    assert.deepEqual(plan.remove, ["docs/adr/draft-first-choice.json", "docs/adr/draft-first-choice.md", "docs/adr/draft-second-choice.json", "docs/adr/draft-second-choice.md"]);
++    assert.deepEqual(retirePromotedDrafts({ rootDir: f.dir, plan }), plan.remove);
++    for (const path of plan.remove) assert.equal(f.exists(path), false, path);
++    for (const row of f.rows) for (const ref of Object.values(row.outputs)) assert.equal(f.exists(ref.path), true, `${ref.path}: the accepted ADR stays`);
++    assert.equal(f.exists("docs/adr/draft-unrelated.md"), true, "no draft-* glob: a draft the manifest does not name stays");
++    const again = planPromotedDraftRetirement({ rootDir: f.dir, readRows: f.readRows });
++    assert.deepEqual([again.ok, again.remove], [true, []]);
++    assert.deepEqual(planPromotedDraftRetirement({ rootDir: f.dir, readRows: () => ({ ok: true, rows: [] }) }).remove, [], "a design that promotes nothing retires nothing");
++  } finally { rmSync(f.dir, { recursive: true, force: true }); }
++});
++
++test("C68: a draft whose accepted ADR is missing stops the whole retirement with a typed refusal naming it, and nothing is removed", async () => {
++  const { planPromotedDraftRetirement } = await import("./close-retires-promoted-drafts.mjs");
++  const f = await promotedFixture();
++  try {
++    rmSync(join(f.dir, "docs/adr/9999-second-choice.md"));
++    const plan = planPromotedDraftRetirement({ rootDir: f.dir, readRows: f.readRows });
++    assert.deepEqual([plan.ok, plan.code], [false, "CLOSE-DRAFT-ACCEPTED-ADR-MISSING"]);
++    assert.equal(plan.path, "docs/adr/draft-second-choice.md");
++    assert.equal(plan.accepted, "docs/adr/9999-second-choice.md");
++    assert.match(plan.detail, /draft-second-choice\.md is not retired: its accepted ADR docs\/adr\/9999-second-choice\.md does not exist; nothing was removed/u);
++    for (const name of ["first-choice", "second-choice"]) for (const ext of ["md", "json"]) assert.equal(f.exists(`docs/adr/draft-${name}.${ext}`), true, "all or nothing: the good row's draft stays too");
++  } finally { rmSync(f.dir, { recursive: true, force: true }); }
++});
++
++test("C68: an accepted ADR that is not the one the design bound, an edited draft and an unreadable design each refuse typed and remove nothing", async () => {
++  const { planPromotedDraftRetirement } = await import("./close-retires-promoted-drafts.mjs");
++  const mutations = [
++    ["CLOSE-DRAFT-ACCEPTED-ADR-DIFFERS", (f) => writeFileSync(join(f.dir, "docs/adr/9998-first-choice.md"), "# ADR-9998: changed\n")],
++    ["CLOSE-DRAFT-ACCEPTED-ADR-DIFFERS", (f) => { const path = join(f.dir, "docs/adr/9998-first-choice.json"); const value = JSON.parse(readFileSync(path, "utf8")); value.status = "proposed"; writeFileSync(path, JSON.stringify(value, null, 2)); f.rows[0].outputs.sidecar.sha256 = createHash("sha256").update(readFileSync(path)).digest("hex"); }],
++    ["CLOSE-DRAFT-CHANGED", (f) => writeFileSync(join(f.dir, "docs/adr/draft-first-choice.md"), "an edit the signed bytes do not hold\n")],
++    ["CLOSE-DRAFT-ROW-INVALID", (f) => { f.rows[0].proposedMarkdown.path = "docs/adr/../../outside.md"; }],
++    ["CLOSE-DRAFT-DESIGN-UNREADABLE", (f) => { f.readRows = () => ({ ok: false, code: "CLOSE-DRAFT-DESIGN-UNREADABLE", detail: "unreadable" }); }],
++  ];
++  for (const [code, mutate] of mutations) {
++    const f = await promotedFixture();
++    try {
++      mutate(f);
++      const plan = planPromotedDraftRetirement({ rootDir: f.dir, readRows: f.readRows });
++      assert.deepEqual([plan.ok, plan.code], [false, code], JSON.stringify(plan));
++      if (code === "CLOSE-DRAFT-ACCEPTED-ADR-DIFFERS") assert.match(plan.detail, /nothing was removed/u);
++      assert.equal(f.exists("docs/adr/draft-second-choice.md"), true);
++    } finally { rmSync(f.dir, { recursive: true, force: true }); }
++  }
++});
++
++test("C68: the removal step deletes only promoted draft paths inside the project and needs an ok plan", async () => {
++  const { retirePromotedDrafts } = await import("./close-retires-promoted-drafts.mjs");
++  const f = await promotedFixture();
++  try {
++    for (const plan of [null, { ok: false, remove: [] }, { ok: true, remove: ["docs/adr/9998-first-choice.md"] }, { ok: true, remove: ["docs/adr/../draft-x.md"] }, { ok: true, remove: ["README.md"] }]) {
++      assert.throws(() => retirePromotedDrafts({ rootDir: f.dir, plan }), /needs an ok plan|refusing to remove/u, JSON.stringify(plan));
++    }
++    assert.equal(f.exists("docs/adr/9998-first-choice.md"), true);
++  } finally { rmSync(f.dir, { recursive: true, force: true }); }
++});
++
++if (cases.length !== 7) throw new Error("architecture-close-disposition-tests case count drift");
+ registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });
+diff --git a/plugins/pipeline-core/lib/architecture-prospective-materialization.fixture.mjs b/plugins/pipeline-core/lib/architecture-prospective-materialization.fixture.mjs
+index d5baa3730b8b4674f49719f72208fb30295efd5b..06cbc7117c98a64944eb7ad8713b38d9e91e8f44 100644
+--- a/plugins/pipeline-core/lib/architecture-prospective-materialization.fixture.mjs
++++ b/plugins/pipeline-core/lib/architecture-prospective-materialization.fixture.mjs
+@@ -152,7 +152,9 @@ export function makeFixture(mode='signature',{trackedState=false,stage='implemen
+   must(f,['approve-plan','--by','synthetic-po','--design-approval-request',f.requestPath]);
+   assert.equal(state(f).planApproval.schema,'pipeline.plan-approval.v9');f.retained=structuredClone(state(f).planApproval.acceptedContract);
+   if(stage==='approved-unmaterialized')return finishStage(f,stage);
+-  must(f,['materialize-architecture']);const compiled=compileDecisionSummary(f.dir,{now:AT});assert.equal(compiled.count,0);assert.equal(compiled.authorityStatus,'source-validated');
++  must(f,['materialize-architecture']);const compiled=compileDecisionSummary(f.dir,{now:AT});
++  // C72 W4-P3: approve-plan now publishes the chosen ADR outputs (W2-P), and the draft pair stays as a signed source (C68), so the summary counts every sidecar of docs/adr, not zero.
++  assert.equal(compiled.count,readdirSync(join(f.dir,'docs/adr')).filter(name=>name.endsWith('.json')).length);assert.equal(compiled.authorityStatus,'source-validated');
+   const artifact=(kind,path,authority,mutability,retention)=>({class:kind,path,sha256:hash(bytes(f,path)),authority,mutability,retention});
+   // Synthetic project input, then the actual topology validator registers its real envelope.
+   writeJson(f,'specs/e2e/lifecycle.json',{schema:'pipeline.feature-package.v1',feature:{id:'e2e',rigor:2},state:'approved',artifacts:[artifact('prd',PLAN,true,'mutable','active'),artifact('spec',SPEC,true,'mutable','active'),artifact('acceptance','specs/e2e/acceptance.md',true,'mutable','active'),artifact('result','specs/e2e/result.md',true,'mutable','active'),artifact('candidate-evidence',f.retained.path,false,'immutable','retain')],candidate:structuredClone(f.request.approvalIntent.value.candidate),supersedes:null});
+diff --git a/plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs b/plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs
+index a7fed1a5d9a89eb99d7129fa838021b0c7268d6f..f51a1a8daa1672e61391337d434fbb3668e10478 100644
+--- a/plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs
++++ b/plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs
+@@ -11,6 +11,8 @@ import {acquireContinuityLock, releaseContinuityLock} from '../scripts/pipeline-
+ import {createDesignApprovalRequest} from './design-approval-binding.mjs';
+ import {inspectEffectiveArchitectureDecisions} from './architecture-effective-decisions.mjs';
+ import {canonical} from './po-approval-proof.mjs';
++import {compileDecisionSummary} from './architecture-baseline-core.mjs';
++import {derivePlanLifecycle} from './plan-spec-state-v2.mjs';
+ const cases=[];
+ const test=(id,name,run)=>cases.push({id,name,run});
+ const json=value=>`${JSON.stringify(value,null,2)}\n`;
+@@ -206,4 +208,16 @@ test('APM020','a design approved after the longest review chain (one full round
+   assert.equal(refused.status,'blocked');
+   assert.deepEqual(refused.findings.find(entry=>entry.code==='aggregate-design-authority-unverified')?.cause,'DDB-RETENTION-SHAPE',JSON.stringify(refused.findings));
+ });
++test('APM021','C72 W4-P3: the shared fixture builds its approved and implementing stages on the current materialization (the ADR outputs approve-plan published and the drafts that stay are in the compiled summary)',()=>{
++  for(const stage of ['approved','implementing']){
++    const f=fxt.makeFixture('signature',{stage});
++    assert(published(f),`${stage}: the chosen ADR outputs are published`);
++    assert(existsSync(join(f.dir,'architecture/design-materialization.json')),`${stage}: materialization wrote its receipt`);
++    const status=derivePlanLifecycle(fxt.state(f)).status;
++    assert.equal(status,stage,`${stage}: the lifecycle the fixture claims`);
++    const sidecars=readdirSync(join(f.dir,'docs/adr')).filter(name=>name.endsWith('.json')).length;
++    assert(sidecars>=3,`${stage}: the accepted ADR, its superseded predecessor and the kept draft sidecars`);
++    assert.equal(compileDecisionSummary(f.dir,{now:fxt.AT}).count,sidecars,`${stage}: the compiled summary counts every sidecar of docs/adr`);
++  }
++});
+ registerTestCaseCompletion({cases,fd:3,maxBytes:8192});
+diff --git a/plugins/pipeline-core/lib/close-retires-promoted-drafts.mjs b/plugins/pipeline-core/lib/close-retires-promoted-drafts.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d41d1d0837e7c4edbc06375262816a5a417bc3bf
+--- /dev/null
++++ b/plugins/pipeline-core/lib/close-retires-promoted-drafts.mjs
+@@ -0,0 +1,110 @@
++// SPDX-License-Identifier: SUL-1.0
++// C72 W4-P3 (C68, Coordinator decision 2026-11-30): the feature close retires the ADR drafts its approved design promoted.
++// A promoted draft pair (docs/adr/draft-<name>.md/.json) is a SIGNED SOURCE of the approved design while the design is active
++// (lib/architecture-prospective-materialization.mjs binds its path and digest; a missing or changed draft is INPUT-DRIFT), so approve-plan keeps it.
++// At the close the design ends, and the pair is removed, but only after the accepted ADR that replaced it exists with the same decision:
++//   - the drafts come from the signed manifest rows of the approved design, never from a `draft-*` glob;
++//   - "the same decision" is: the accepted Markdown and sidecar hash to the digests the row's `outputs` bind, the accepted Markdown carries the
++//     draft Markdown verbatim (the shape deriveAcceptedRecords writes) and the accepted sidecar is `accepted` and binds those Markdown bytes;
++//   - a draft whose accepted ADR is missing or different stops the whole retirement with a typed refusal naming it, and nothing is removed;
++//   - a draft that is not the signed bytes any more is never deleted (its content would be lost): typed refusal as well.
++// planPromotedDraftRetirement reads only; retirePromotedDrafts removes exactly the paths of a plan. The close writer calls the plan before its State
++// write (refusing the close on a refusal), and the removal after that write succeeded, then records `retired` in the closed-feature entry.
++import { createHash } from "node:crypto";
++import { existsSync, readFileSync, unlinkSync } from "node:fs";
++import path from "node:path";
++import { inspectApprovedDesignDecisionBindings, readApprovedDesignDecisionBindingsHandle } from "./design-decision-bindings.mjs";
++
++export const CLOSE_DRAFT_REFUSALS = Object.freeze({
++  designUnreadable: "CLOSE-DRAFT-DESIGN-UNREADABLE",
++  acceptedMissing: "CLOSE-DRAFT-ACCEPTED-ADR-MISSING",
++  acceptedDiffers: "CLOSE-DRAFT-ACCEPTED-ADR-DIFFERS",
++  draftChanged: "CLOSE-DRAFT-CHANGED",
++  rowInvalid: "CLOSE-DRAFT-ROW-INVALID",
++});
++const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
++const SHA256 = /^[a-f0-9]{64}$/u;
++const DRAFT_PATH = /^docs\/adr\/draft-[a-z0-9][a-z0-9-]*\.(?:md|json)$/u;
++const ACCEPTED_PATH = /^docs\/adr\/\d{4}-[a-z0-9][a-z0-9-]*\.(?:md|json)$/u;
++const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
++const refuse = (code, detail, extra = {}) => ({ ok: false, code, detail, ...extra });
++
++function fileAt(root, relative) {
++  const target = path.resolve(root, relative);
++  if (!target.startsWith(`${root}${path.sep}`)) return null;
++  return existsSync(target) ? { target, bytes: readFileSync(target) } : null;
++}
++
++/** The manifest rows of the approved design of `rootDir` (the design still active), `{ ok: true, rows }` (empty when it promotes nothing) or a typed refusal. `readRows` is injectable. */
++export function promotedDraftRows(rootDir, readRows = null) {
++  if (readRows !== null) return readRows(rootDir);
++  const root = path.resolve(rootDir);
++  const subset = inspectApprovedDesignDecisionBindings({ rootDir: root, area: "architecture" });
++  if (!subset.ok) return refuse(CLOSE_DRAFT_REFUSALS.designUnreadable, `the approved design's decision bindings could not be read (${subset.code ?? "unknown"}), so the promoted drafts cannot be listed`);
++  if (!subset.required) return { ok: true, rows: [] };
++  const read = readApprovedDesignDecisionBindingsHandle(subset.handle);
++  if (!read.ok) return refuse(CLOSE_DRAFT_REFUSALS.designUnreadable, `the approved design's decision bindings could not be read (${read.code ?? "unknown"})`);
++  const reference = read.binding?.prospectiveArchitecture;
++  if (!object(reference)) return { ok: true, rows: [] };
++  const manifest = fileAt(root, reference.path);
++  if (manifest === null || sha256(manifest.bytes) !== reference.sha256) return refuse(CLOSE_DRAFT_REFUSALS.designUnreadable, `the signed prospective manifest ${reference.path} is missing or changed`);
++  try { return { ok: true, rows: JSON.parse(manifest.bytes.toString("utf8")).decisions }; }
++  catch { return refuse(CLOSE_DRAFT_REFUSALS.designUnreadable, `the signed prospective manifest ${reference.path} is not JSON`); }
++}
++
++const refOk = (ref, pattern) => object(ref) && typeof ref.path === "string" && pattern.test(ref.path) && SHA256.test(ref.sha256 ?? "");
++
++/**
++ * Read-only. `{ ok: true, drafts: [{ id, draft: [paths], accepted: [paths] }], remove: [paths still present] }` or `{ ok: false, code, detail, path? }`.
++ * Verifies EVERY row before it answers, so one missing accepted ADR stops the whole retirement.
++ */
++export function planPromotedDraftRetirement({ rootDir, readRows = null } = {}) {
++  const root = path.resolve(rootDir);
++  const listed = promotedDraftRows(root, readRows);
++  if (!listed.ok) return listed;
++  if (!Array.isArray(listed.rows)) return refuse(CLOSE_DRAFT_REFUSALS.rowInvalid, "the signed prospective manifest holds no decisions list");
++  const drafts = []; const remove = [];
++  for (const row of listed.rows) {
++    const valid = object(row) && typeof row.id === "string" && refOk(row.proposedMarkdown, DRAFT_PATH) && refOk(row.proposedSidecar, DRAFT_PATH)
++      && object(row.outputs) && refOk(row.outputs.markdown, ACCEPTED_PATH) && refOk(row.outputs.sidecar, ACCEPTED_PATH)
++      && row.proposedMarkdown.path.endsWith(".md") && row.proposedSidecar.path === `${row.proposedMarkdown.path.slice(0, -3)}.json`
++      && row.outputs.markdown.path === `docs/adr/${row.id}.md` && row.outputs.sidecar.path === `docs/adr/${row.id}.json`;
++    if (!valid) return refuse(CLOSE_DRAFT_REFUSALS.rowInvalid, `a decision row of the signed prospective manifest is malformed${typeof row?.id === "string" ? ` (${row.id})` : ""}`);
++    const draftMarkdown = fileAt(root, row.proposedMarkdown.path); const draftSidecar = fileAt(root, row.proposedSidecar.path);
++    const acceptedMarkdown = fileAt(root, row.outputs.markdown.path); const acceptedSidecar = fileAt(root, row.outputs.sidecar.path);
++    // Nothing of this row to retire (a repeated close finds the pair already gone): the accepted ADR is not a precondition of nothing.
++    if (draftMarkdown === null && draftSidecar === null) { drafts.push({ id: row.id, draft: [], accepted: [row.outputs.markdown.path, row.outputs.sidecar.path] }); continue; }
++    if (acceptedMarkdown === null || acceptedSidecar === null) {
++      const missing = acceptedMarkdown === null ? row.outputs.markdown.path : row.outputs.sidecar.path;
++      return refuse(CLOSE_DRAFT_REFUSALS.acceptedMissing, `the draft ${row.proposedMarkdown.path} is not retired: its accepted ADR ${missing} does not exist; nothing was removed. Repair: run materialize-architecture (or restore ${missing}) before the close`, { path: row.proposedMarkdown.path, accepted: missing });
++    }
++    // The pair is removed only if it is still the signed bytes; edited content would be lost with the file.
++    for (const [ref, file] of [[row.proposedMarkdown, draftMarkdown], [row.proposedSidecar, draftSidecar]]) {
++      if (file !== null && sha256(file.bytes) !== ref.sha256) return refuse(CLOSE_DRAFT_REFUSALS.draftChanged, `the draft ${ref.path} no longer holds the signed bytes, so it is not removed; nothing was removed`, { path: ref.path });
++    }
++    let sidecar = null; try { sidecar = JSON.parse(acceptedSidecar.bytes.toString("utf8")); } catch { sidecar = null; }
++    const draftText = draftMarkdown === null ? null : draftMarkdown.bytes.toString("utf8");
++    const same = sha256(acceptedMarkdown.bytes) === row.outputs.markdown.sha256 && sha256(acceptedSidecar.bytes) === row.outputs.sidecar.sha256
++      && object(sidecar) && sidecar.status === "accepted" && sidecar.id === row.id && sidecar.digest === sha256(acceptedMarkdown.bytes)
++      && (draftText === null || acceptedMarkdown.bytes.toString("utf8").endsWith(draftText));
++    if (!same) {
++      return refuse(CLOSE_DRAFT_REFUSALS.acceptedDiffers, `the draft ${row.proposedMarkdown.path} is not retired: ${row.outputs.markdown.path} / ${row.outputs.sidecar.path} are not the accepted ADR the signed design bound (digest, status or the verbatim proposal differs); nothing was removed`, { path: row.proposedMarkdown.path, accepted: row.outputs.markdown.path });
++    }
++    for (const [ref, file] of [[row.proposedMarkdown, draftMarkdown], [row.proposedSidecar, draftSidecar]]) if (file !== null) remove.push(ref.path);
++    drafts.push({ id: row.id, draft: [row.proposedMarkdown.path, row.proposedSidecar.path], accepted: [row.outputs.markdown.path, row.outputs.sidecar.path] });
++  }
++  return { ok: true, drafts, remove: [...new Set(remove)].sort() };
++}
++
++/** Removes exactly `plan.remove` (a plan from planPromotedDraftRetirement, `ok: true`); returns the sorted paths removed. A path that vanished meanwhile is skipped, any other fault throws. */
++export function retirePromotedDrafts({ rootDir, plan } = {}) {
++  if (!object(plan) || plan.ok !== true || !Array.isArray(plan.remove)) throw new Error("retirePromotedDrafts needs an ok plan");
++  const root = path.resolve(rootDir); const removed = [];
++  for (const relative of plan.remove) {
++    if (!DRAFT_PATH.test(relative)) throw new Error(`refusing to remove ${relative}: not a promoted draft path`);
++    const target = path.resolve(root, relative);
++    if (!target.startsWith(`${root}${path.sep}`)) throw new Error(`refusing to remove ${relative}: outside the project`);
++    try { unlinkSync(target); removed.push(relative); } catch (error) { if (error?.code !== "ENOENT") throw error; }
++  }
++  return removed.sort();
++}
+diff --git a/plugins/pipeline-core/lib/gate-definition-changes.mjs b/plugins/pipeline-core/lib/gate-definition-changes.mjs
+index 3615b459f4e1af191d0f501682ffd8940ce5cb48..7d40abef914a08678d0e139e197ec43e01ae9c78 100644
+--- a/plugins/pipeline-core/lib/gate-definition-changes.mjs
++++ b/plugins/pipeline-core/lib/gate-definition-changes.mjs
+@@ -14,6 +14,8 @@
+  *   first-appearance        no ancestor of the commit names the path (the commit adds it); free by PO decision
+  *   trust-anchor-bootstrap  GS-2 only: the exact no-anchor -> one-anchor upgrade the pre-commit hook admits
+  *   materialization         GS-17 only: the committed architecture/design-materialization.json of that commit names the blob
++ *   design-approval         GS-16 only (C72 W4-P3): a change of an existing boundary policy that is exactly the `modulePairs` the current signed design approval
++ *                           derives and names by digest (see designApprovalDigest); no label
+  *   verify-replacement      GS-10/GS-11 only (ADR-0100): such a record that carries a `replacement` member whose approval of kind
+  *                           replace-verify-command is in this device's store; no label when signed, "chat-attributed, not signed" else
+  *   configure-verify        GS-10/GS-11 only: this device's ready configure-verify transition record for that parent and those bytes;
+@@ -32,6 +34,8 @@ import { createHash } from "node:crypto";
+ import { readdirSync, readFileSync } from "node:fs";
+ import { resolveAuthorityArtifactPath } from "./project-authority-read.mjs";
+ import { join } from "node:path";
++import { isDeepStrictEqual } from "node:util";
++import { MODULE_PAIR_ORIGIN, activeApprovedDesign } from "./architecture-boundary-module-pairs.mjs";
+ import { GATE_STRENGTH_FIELD_EXEMPTIONS, GATE_STRENGTH_PATHS, changedGateStrengthDottedPaths } from "./guard-gate-strength-core.mjs";
+ import { featureRangeBase } from "./close-commit-split.mjs";
+ import { GATE_CHANGE_ACKNOWLEDGEMENT_KIND, VERIFY_REPLACEMENT_KIND } from "./critical-action-approval-request.mjs";
+@@ -237,8 +241,37 @@ export function isApprovedVerifyReplacementCalibrationChange({ rootDir, fromComm
+   } catch { return false; }
+ }
+ 
++const jsonObjectAt = (git, commit, path) => {
++  const bytes = blobAt(git, commit, path);
++  try { const value = bytes === null ? null : JSON.parse(bytes.toString("utf8")); return object(value) ? value : null; } catch { return null; }
++};
++
++/**
++ * C72 W4-P3 (B7): the design digest a GS-16 change is proven by, or null. approve-plan writes the dependencies the signed design declares into
++ * `modulePairs` of an existing boundary policy (lib/architecture-boundary-module-pairs.mjs designApprovalPolicyTarget). The change is admitted only
++ * when, against its parent, EVERY other member of the policy is unchanged and the resulting `modulePairs` are exactly the entries that writer
++ * derives from the CURRENT approved design: the earlier entries not written by a design approval, then one entry per pair the design declares,
++ * each carrying that design's digest. A hand-added pair, a removed rule, a stale digest or an approval that is no longer current (no reader
++ * answer, an unreadable State, a revoked approval) is not admitted and keeps the human-guard override. The reader is `context.activeDesign()`;
++ * nothing here reads or writes the State.
++ */
++function designApprovalDigest(git, change, context) {
++  let active = null;
++  try { active = typeof context.activeDesign === "function" ? context.activeDesign() : null; } catch { return null; }
++  if (!object(active) || typeof active.digest !== "string" || !/^[a-f0-9]{64}$/u.test(active.digest) || !Array.isArray(active.pairs)
++    || !active.pairs.every((pair) => object(pair) && typeof pair.from === "string" && typeof pair.to === "string")) return null;
++  const before = jsonObjectAt(git, change.parent, change.path); const after = jsonObjectAt(git, change.commit, change.path);
++  if (before === null || after === null) return null;
++  const { modulePairs: beforePairs, ...beforeRest } = before; const { modulePairs: afterPairs, ...afterRest } = after;
++  if (!isDeepStrictEqual(beforeRest, afterRest) || !(beforePairs === undefined || Array.isArray(beforePairs))) return null;
++  const expected = [...(beforePairs ?? []).filter((entry) => entry?.origin !== MODULE_PAIR_ORIGIN),
++    ...active.pairs.map(({ from, to }) => ({ from, to, origin: MODULE_PAIR_ORIGIN, designDigest: active.digest }))];
++  const exact = expected.length === 0 ? afterPairs === undefined : isDeepStrictEqual(afterPairs, expected);
++  return exact ? active.digest : null;
++}
++
+ /**
+- * The proof of one change, or null. `context`: { git, overrides, configureVerify, acknowledgements } (see `gateDefinitionChangeReadback`).
++ * The proof of one change, or null. `context`: { git, overrides, configureVerify, acknowledgements, activeDesign } (see `gateDefinitionChangeReadback`).
+  */
+ export function deriveGateChangeProof(change, context) {
+   const { git } = context;
+@@ -254,6 +287,10 @@ export function deriveGateChangeProof(change, context) {
+       return { kind: "materialization", ref: typeof value.designSha256 === "string" ? value.designSha256 : null, label: null };
+     }
+   }
++  if (change.ruleId === "GS-16" && change.change === "M" && change.parent !== null && change.blobSha256 !== null) {
++    const designDigest = designApprovalDigest(git, change, context);
++    if (designDigest !== null) return { kind: "design-approval", ref: designDigest, label: null };
++  }
+   if ((change.ruleId === "GS-10" || change.ruleId === "GS-11") && change.blobSha256 !== null) {
+     const record = context.configureVerify.find((entry) => entry.head === change.parent && entry.entries.some((item) => item?.path === change.path && item?.afterSha256 === change.blobSha256));
+     if (record?.replacement) {
+@@ -296,11 +333,14 @@ function readAcknowledgements(commonDir, featureId) {
+  * head, changes: [{ ...change, proof }], unproven: [change] }`. `excludeAcknowledgements` builds the list an acknowledgement must name.
+  */
+ export function gateDefinitionChangeReadback({ rootDir, featureId, commonDir, head = "HEAD", runGit = null, excludeAcknowledgements = false, specDirectory = null,
+-  readOverrides = readConsumedOverrideCapabilities, readConfigureVerify = readConfigureVerifyReady, readAcks = readAcknowledgements } = {}) {
++  readOverrides = readConsumedOverrideCapabilities, readConfigureVerify = readConfigureVerifyReady, readAcks = readAcknowledgements, readActiveDesign = activeApprovedDesign } = {}) {
+   const git = runGit ?? gitRunner(rootDir);
+   const listed = listGateDefinitionChanges({ rootDir, featureId, head, runGit: git, specDirectory });
+   if (listed.status !== "listed") return Object.freeze({ schema: GATE_DEFINITION_CHANGES_SCHEMA, status: "unavailable", reason: listed.reason, changes: [], unproven: [] });
+-  const context = { git, overrides: listed.changes.length === 0 ? [] : readOverrides({ commonDir }),
++  // C72 W4-P3: read once and only when a GS-16 rewrite needs it (the State is not touched for a range without one).
++  let designRead = false; let design = null;
++  const context = { git, activeDesign: () => { if (!designRead) { designRead = true; try { design = readActiveDesign(rootDir); } catch { design = null; } } return design; },
++    overrides: listed.changes.length === 0 ? [] : readOverrides({ commonDir }),
+     configureVerify: listed.changes.length === 0 ? [] : readConfigureVerify(commonDir),
+     acknowledgements: excludeAcknowledgements || listed.changes.length === 0 ? [] : readAcks(commonDir, featureId) };
+   const changes = listed.changes.map((change) => Object.freeze({ ...change, proof: deriveGateChangeProof(change, context) }));
+diff --git a/plugins/pipeline-core/lib/gate-definition-changes.test.mjs b/plugins/pipeline-core/lib/gate-definition-changes.test.mjs
+index c10bbbff12f6abc1131c111467bee3f4ce2aa30b..f5577ddbde10a729c21d9bc155bb6b06538954a8 100644
+--- a/plugins/pipeline-core/lib/gate-definition-changes.test.mjs
++++ b/plugins/pipeline-core/lib/gate-definition-changes.test.mjs
+@@ -172,6 +172,89 @@ test("C30G-D2: the repair of an unproven gate-definition change orders the clean
+   assert.match(gateChangeAcknowledgementRepair(), /commit-pipeline-owned\.mjs --root/u, "the default spelling names the script");
+ });
+ 
++// C72 W4-P3 (B7, GS-16): a modulePairs rewrite of an EXISTING boundary policy by approve-plan is proven by the signed, still-current design approval
++// whose digest it names; the reader of that approval is injected here (the real reader is covered in the approve-plan pin file).
++const DESIGN = { digest: "a".repeat(64), pairs: [{ from: "app", to: "core" }, { from: "core", to: "util" }] };
++const designPairs = (digest, pairs = DESIGN.pairs) => pairs.map(({ from, to }) => ({ from, to, origin: "design-approval", designDigest: digest }));
++const POLICY = { schema: "pipeline.architecture-boundary-policy.v1", lineBound: 1000, excludedPaths: [], exceptions: [{ rule: "unowned-path", path: "tools/x.js", reason: "scratch tool" }] };
++const policyText = (extra = {}, base = POLICY) => `${JSON.stringify({ ...base, ...extra }, null, 2)}\n`;
++function policyChange(after, { before = POLICY, design = DESIGN } = {}) {
++  const r = repo();
++  r.put("architecture/boundary-policy.json", policyText({}, before)); r.commit("feat: boundary baseline", ["architecture/boundary-policy.json"]);
++  r.put("architecture/boundary-policy.json", typeof after === "string" ? after : policyText(after.extra ?? {}, after.base ?? POLICY));
++  const rewritten = r.commit("chore: approve-plan rewrites the policy", ["architecture/boundary-policy.json"]);
++  const result = readback(r, { readActiveDesign: () => design });
++  const change = result.changes.find((entry) => entry.commit === rewritten);
++  return { result, change, r };
++}
++
++test("C72-W4P3 GS-16: the rewrite written by approve-plan is proven by the current design approval whose digest it names, without an override", () => {
++  const { result, change } = policyChange({ extra: { modulePairs: designPairs(DESIGN.digest) } });
++  assert.equal(result.status, "proven");
++  assert.deepEqual(change.proof, { kind: "design-approval", ref: DESIGN.digest, label: null });
++  assert.match(describeGateDefinitionChange(change), /^GS-16 architecture\/boundary-policy\.json changed in [a-f0-9]{12}: design-approval a{16}$/u);
++});
++
++test("C72-W4P3 GS-16: a second design replaces the entries of the first; every other byte of the policy stays", () => {
++  const old = { "modulePairs": designPairs("b".repeat(64), [{ from: "app", to: "util" }]) };
++  const { change } = policyChange({ extra: { modulePairs: designPairs(DESIGN.digest) } }, { before: { ...POLICY, ...old } });
++  assert.equal(change.proof?.kind, "design-approval");
++});
++
++test("C72-W4P3 GS-16: a hand-added pair beside the design's pairs still needs the override", () => {
++  const { change } = policyChange({ extra: { modulePairs: designPairs(DESIGN.digest, [...DESIGN.pairs, { from: "util", to: "app" }]) } });
++  assert.equal(change.proof, null);
++});
++
++test("C72-W4P3 GS-16: a subset of the design's pairs is not exactly the design's pairs", () => {
++  const { change } = policyChange({ extra: { modulePairs: designPairs(DESIGN.digest, DESIGN.pairs.slice(0, 1)) } });
++  assert.equal(change.proof, null);
++});
++
++test("C72-W4P3 GS-16: a removed rule in the same commit as the design's pairs still needs the override", () => {
++  const { change } = policyChange({ base: { ...POLICY, exceptions: [] }, extra: { modulePairs: designPairs(DESIGN.digest) } });
++  assert.equal(change.proof, null);
++});
++
++test("C72-W4P3 GS-16: a widened line bound beside the design's pairs still needs the override", () => {
++  const { change } = policyChange({ base: { ...POLICY, lineBound: 5000 }, extra: { modulePairs: designPairs(DESIGN.digest) } });
++  assert.equal(change.proof, null);
++});
++
++test("C72-W4P3 GS-16: a stale digest (not the current approval's) still needs the override", () => {
++  const { change } = policyChange({ extra: { modulePairs: designPairs("c".repeat(64)) } });
++  assert.equal(change.proof, null);
++});
++
++test("C72-W4P3 GS-16: a revoked or absent approval, an unreadable State and a faulting reader prove nothing", () => {
++  for (const design of [null, {},{ digest: "nope", pairs: DESIGN.pairs }, { digest: DESIGN.digest, pairs: "x" }]) {
++    assert.equal(policyChange({ extra: { modulePairs: designPairs(DESIGN.digest) } }, { design }).change.proof, null, JSON.stringify(design));
++  }
++  const r = repo();
++  r.put("architecture/boundary-policy.json", policyText()); r.commit("feat: boundary baseline", ["architecture/boundary-policy.json"]);
++  r.put("architecture/boundary-policy.json", policyText({ modulePairs: designPairs(DESIGN.digest) })); r.commit("chore: rewrite", ["architecture/boundary-policy.json"]);
++  const faulting = readback(r, { readActiveDesign: () => { throw new Error("State unreadable"); } });
++  assert.equal(faulting.unproven.length, 1);
++  assert.equal(readback(r).unproven.length, 1, "no reader given: the default reader finds no approved design in this repository");
++});
++
++test("C72-W4P3 GS-16: the proof is for a changed policy only: a deletion and a re-creation are not design-approval changes", () => {
++  const r = repo();
++  r.put("architecture/boundary-policy.json", policyText()); r.commit("feat: boundary baseline", ["architecture/boundary-policy.json"]);
++  r.git("rm", "-q", "architecture/boundary-policy.json"); r.git("commit", "-q", "--no-verify", "-m", "chore: drop");
++  r.put("architecture/boundary-policy.json", policyText({ modulePairs: designPairs(DESIGN.digest) })); r.commit("chore: re-create", ["architecture/boundary-policy.json"]);
++  const result = readback(r, { readActiveDesign: () => DESIGN });
++  assert.deepEqual(result.unproven.map((change) => change.change), ["D", "A"]);
++});
++
++test("C72-W4P3 GS-16: the proof is not given to another gate-definition file", () => {
++  const r = repo();
++  r.put("architecture/fitness-model.json", "{\"m\":1}\n"); r.commit("feat: model", ["architecture/fitness-model.json"]);
++  r.put("architecture/fitness-model.json", "{\"m\":1,\"modulePairs\":[]}\n"); const next = r.commit("chore: edit", ["architecture/fitness-model.json"]);
++  const result = readback(r, { readActiveDesign: () => DESIGN });
++  assert.equal(result.changes.find((change) => change.commit === next).proof, null);
++});
++
+ test("C30J-J7: the way out of an unproven gate-definition change is derived text: the acknowledgement is the one way, a modified file gets its exact restore, the order hint stays", () => {
+   const plain = gateChangeWayOutText();
+   assert.match(plain, /the change is committed history[\s\S]*history is never rewritten[\s\S]*a revert is a new change that needs its own proof[\s\S]*the acknowledgement above is the one way the close passes with it/u);
+diff --git a/plugins/pipeline-core/lib/pins/approve-plan-materializes-the-chosen-adrs.test.mjs b/plugins/pipeline-core/lib/pins/approve-plan-materializes-the-chosen-adrs.test.mjs
+index 95cd8c9d13e27259d5e55ce5cffeff851e5744b0..51a67299e0491348964d865a8c2f60ceceb27320 100644
+--- a/plugins/pipeline-core/lib/pins/approve-plan-materializes-the-chosen-adrs.test.mjs
++++ b/plugins/pipeline-core/lib/pins/approve-plan-materializes-the-chosen-adrs.test.mjs
+@@ -17,6 +17,9 @@ import * as continuity from "../architecture-decision-continuity.mjs";
+ import { inspectArchitectureDesign } from "../architecture-design.mjs";
+ import { validatePoGateAuthorityForRepository } from "../po-gate-authority.mjs";
+ import { readOpenDecisionsForPo } from "../signed-proof-wait.mjs";
++import { planPromotedDraftRetirement, retirePromotedDrafts } from "../close-retires-promoted-drafts.mjs";
++import { readEffectiveDesignArchitectureAuthority } from "../design-decision-bindings.mjs";
++import { gateDefinitionChangeReadback } from "../gate-definition-changes.mjs";
+ 
+ const approveArgv = (f) => ["approve-plan", "--by", "synthetic-po", "--design-approval-request", f.requestPath];
+ const refuse = (f, argv, deps = {}) => {
+@@ -226,6 +229,51 @@ test("C68: the chosen draft pair is a signed source: approve-plan keeps it, and
+   assert.match(refused.text, /DDB-SOURCE-UNAVAILABLE/u);
+ });
+ 
++// C72 W4-P3 (C68): the real approved design lists its own promoted pair; the close removes it only when the accepted ADR exists.
++test("C68 close: the approved design lists its promoted draft pair, the accepted ADR gates the removal, and the retained authority of the closed feature still reads the drafts (blocker for the wiring)", () => {
++  const f = fxt.makeFixture("signature", { stage: "approved" });
++  const drafts = [row(f).proposedMarkdown.path, row(f).proposedSidecar.path].sort();
++  const plan = planPromotedDraftRetirement({ rootDir: f.dir });
++  assert.equal(plan.ok, true, JSON.stringify(plan));
++  assert.deepEqual(plan.remove, drafts);
++  const accepted = join(f.dir, row(f).outputs.markdown.path), keep = readFileSync(accepted);
++  rmSync(accepted);
++  const refused = planPromotedDraftRetirement({ rootDir: f.dir });
++  assert.deepEqual([refused.ok, refused.code, refused.path], [false, "CLOSE-DRAFT-ACCEPTED-ADR-MISSING", row(f).proposedMarkdown.path]);
++  for (const path of drafts) assert(existsSync(join(f.dir, path)), `${path} stays while its accepted ADR is missing`);
++  writeFileSync(accepted, keep);
++  assert.deepEqual(retirePromotedDrafts({ rootDir: f.dir, plan: planPromotedDraftRetirement({ rootDir: f.dir }) }), drafts);
++  for (const path of drafts) assert(!existsSync(join(f.dir, path)), path);
++  // The close writes the State first and removes the pair after: with the feature closed (activeFeature and the plan approval gone) the design no longer reads its drafts.
++  const statePath = join(f.dir, fxt.stateRelative(f)), open = JSON.parse(readFileSync(statePath, "utf8"));
++  const { activeFeature, planApproval, planApproved, ...rest } = open;
++  writeFileSync(statePath, `${JSON.stringify({ ...rest, planApproved: false, closedFeatures: [{ id: activeFeature.id, planPath: activeFeature.planPath, phaseAtClose: activeFeature.phase ?? null, closedAt: fxt.AT, closedBy: "synthetic-po", forCommit: null }] }, null, 2)}\n`);
++  // MEASURED BLOCKER, pinned so the wiring slice meets the evidence: the retained reference of a materialized approval re-reads the request's signed sources (design-decision-bindings.mjs
++  // retainedArchitecture -> verifyBasis -> readSources), the draft pair included, for as long as the reference exists. With the feature closed and the pair removed the effective authority is
++  // refused. Wiring the removal into close-feature needs that reader to stop requiring a retired draft first (or the pair to be retained elsewhere); until then this assertion must stay as is.
++  const effective = readEffectiveDesignArchitectureAuthority({ rootDir: f.dir });
++  assert.equal(effective.ok, false);
++  assert.equal(effective.code, "DDB-SOURCE-UNAVAILABLE");
++  assert.match(effective.path, /docs\/adr\/draft-method-egm\.json$/u);
++});
++
++// C72 W4-P3 (GS-16): the REAL reader of the approved design (no injection) proves a rewrite of the policy, and an approval that is no longer current proves nothing.
++test("GS-16 design-approval proof with the real approved design: the receipt's digest proves the rewrite, a drifted PRD takes the approval away", () => {
++  const f = fxt.makeFixture("signature", { stage: "approved" });
++  const stale = [{ from: "unit", to: "unit", origin: "design-approval", designDigest: "d".repeat(64) }];
++  const policy = { schema: "pipeline.architecture-boundary-policy.v1", lineBound: 1000, excludedPaths: [], exceptions: [] };
++  fxt.writeJson(f, "architecture/boundary-policy.json", { ...policy, modulePairs: stale });
++  fxt.git(f, "add", "--", "architecture/boundary-policy.json"); fxt.git(f, "commit", "-q", "-m", "test(agd): boundary policy of an earlier design\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true");
++  fxt.writeJson(f, "architecture/boundary-policy.json", policy); // the design declares no dependency: approve-plan's write drops the earlier entries
++  fxt.git(f, "add", "--", "architecture/boundary-policy.json"); fxt.git(f, "commit", "-q", "-m", "test(agd): approve-plan rewrites the policy\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true");
++  const readback = () => gateDefinitionChangeReadback({ rootDir: f.dir, featureId: "e2e", commonDir: join(f.dir, ".git"), readOverrides: () => [], readConfigureVerify: () => [], readAcks: () => [] });
++  const proven = readback().changes.filter((change) => change.ruleId === "GS-16").at(-1);
++  assert.equal(proven.proof?.kind, "design-approval", JSON.stringify(proven));
++  assert.equal(proven.proof.ref, fxt.json(f, "architecture/design-materialization.json").designSha256, "the digest is the one the materialization receipt calls designSha256");
++  writeFileSync(join(f.dir, fxt.PLAN), `${fxt.bytes(f, fxt.PLAN)}\nDrift.\n`);
++  assert.equal(readback().changes.filter((change) => change.ruleId === "GS-16").at(-1).proof, null, "the approval no longer binds the PRD bytes: the override is needed again");
++});
++
+ // C72 W3-P2 (C33): the State holds ONE presentation, so a request an earlier presentation made is never listed; the one current request is listed until it is booked by approve-plan.
+ test("C33: proof-wait lists the one current unsigned design approval request and nothing once approve-plan booked it", () => {
+   const f = fxt.makeAggregateFixture({ stage: "presented" });

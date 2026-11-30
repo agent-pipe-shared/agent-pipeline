@@ -1,0 +1,672 @@
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.mjs b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+index fb1967f65e195dc0efae5fb4d9da06be77e72174..7ace45a4c8b25a5aab68e46b2b5f23241c70003e 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+@@ -20,6 +20,8 @@ import { isAbsolute, posix, relative, resolve } from "node:path";
+ import { criticToolBudget } from "./critic-split.mjs";
+ import { inspectSpecRiskTrace } from "./spec-risk-trace.mjs";
+ import { stampCriticBriefing, verifyCriticBriefing } from "./briefing-file-reference.mjs";
++import { observePipelineStartPreflight } from "./pipeline-start-preflight-observe-core.mjs";
++import { snapshotPhysicalPluginRoot } from "./public-core-observation.mjs";
+ 
+ export const CRITIC_BRIEFING_SCHEMA = "pipeline.critic-briefing.v1";
+ export const AGY_CRITIC_ENVELOPE_STAMP_PREFIX = "<!-- pipeline-agy-critic-envelope:v1 sha256=";
+@@ -89,17 +91,54 @@ export function criticTemplateEnvelope(templateText) {
+   return lines;
+ }
+ 
+-/** C72 W1-D (B27): a briefing names a commit or the ruleset by a 12 character id (git resolves it), never by a 40-64 character value a model would have to retype and mangle. */
++/** C72 W1-D (B27): a briefing names a commit or the ruleset by a 12 character id (git resolves a commit id), never by a 40-64 character value a model would have to retype and mangle. */
+ const shortId = (id) => String(id).slice(0, 12);
+ 
+-function reviewFacts(preflight, entry) {
++const HEX64 = /^[a-f0-9]{64}$/u;
++const rulesetIdMemo = new Map();
++/**
++ * C72 W2-K2 (C55): the loaded ruleset id, in the order the dispatch record takes it (dispatch-briefing-support-2.mjs: loaded identity, installed identity, content hash of the loaded
++ * plugin root). Never throws: no root, an unreadable observation or no source yields null, and the caller then keeps what it had. Memoised per process for the real observation (the loaded plugin is one per process), which is not cheap.
++ * `deps` ({ observe, snapshot }) is for tests.
++ */
++export function loadedRulesetId(root, deps = {}) {
++  if (typeof root !== "string" || root === "") return null;
++  const memo = deps.observe === undefined;
++  if (memo && rulesetIdMemo.has("loaded")) return rulesetIdMemo.get("loaded");
++  let id = null;
++  try {
++    const observation = (deps.observe ?? observePipelineStartPreflight)({ cwd: root });
++    const usable = (identity) => (identity?.status === "available" && HEX64.test(String(identity.value)) ? identity.value : null);
++    id = usable(observation?.rulesetSource?.loadedIdentity) ?? usable(observation?.rulesetSource?.installedIdentity);
++    if (id === null && typeof observation?.pluginRoot === "string" && observation.pluginRoot !== "") {
++      const contentSha256 = (deps.snapshot ?? snapshotPhysicalPluginRoot)(observation.pluginRoot)?.contentSha256;
++      id = HEX64.test(String(contentSha256)) ? contentSha256 : null;
++    }
++  } catch { id = null; }
++  if (memo) rulesetIdMemo.set("loaded", id);
++  return id;
++}
++
++/** C72 W2-K2 (C41): the code directories that two or more parts of a split review touch, sorted. */
++function sharedSplitDirectories(entries) {
++  const owners = new Map();
++  for (const entry of entries) {
++    for (const dir of new Set((entry.reviewerInput?.changedPaths ?? entry.paths ?? []).map((path) => posix.dirname(path)).filter((dir) => dir !== "."))) {
++      owners.set(dir, (owners.get(dir) ?? 0) + 1);
++    }
++  }
++  return [...owners].filter(([, count]) => count > 1).map(([dir]) => `${dir}/`).sort();
++}
++
++function reviewFacts(preflight, entry, rulesetId = null) {
+   const input = entry?.reviewerInput ?? preflight?.dispatch?.reviewerInput;
+   if (input === null || typeof input !== "object") refuse("CBB-PREFLIGHT-SHAPE", "the preflight result carries no reviewer input");
+   for (const key of ["baseCommit", "candidateCommit", "rulesetSha", "specPath"]) {
+     if (typeof input[key] !== "string" || input[key] === "") refuse("CBB-PREFLIGHT-SHAPE", `the reviewer input has no ${key}`);
+   }
+   return {
+-    base: input.baseCommit, candidate: input.candidateCommit, rulesetSha: input.rulesetSha, spec: input.specPath,
++    // C72 W2-K2 (C55): the packet's `rulesetSha` is an object id of the repository (the candidate commit); the id a briefing shows is the loaded ruleset's, when one is known.
++    base: input.baseCommit, candidate: input.candidateCommit, rulesetSha: rulesetId ?? input.rulesetSha, spec: input.specPath,
+     guardrails: [...(input.governanceConstraintPaths ?? []), ...(input.guardrailPaths ?? [])],
+     evidence: [...(input.evidencePaths ?? [])],
+   };
+@@ -151,21 +190,25 @@ const ordinalOf = (preflight) => {
+  * - projectName: the project name for the confirmation line
+  * Returns { schema, briefings: [{ entryId, text, placeholders }] }.
+  */
+-export function renderCriticBriefings({ preflight, templateText, commits, bindingsPath = null, deltaTargetsPath = null, strippedDispatchPaths = [], runner = "claude", root = null, projectName, reviewPaths = null }) {
++export function renderCriticBriefings({ preflight, templateText, commits, bindingsPath = null, deltaTargetsPath = null, strippedDispatchPaths = [], runner = "claude", root = null, projectName, reviewPaths = null, rulesetId = undefined, rulesetDeps = {} }) {
+   if (preflight?.status !== "packet-ready") refuse("CBB-PREFLIGHT-SHAPE", "a briefing is built only from a packet-ready preflight result");
+   if (!Array.isArray(commits) || commits.length === 0 || commits.some((sha) => !/^[a-f0-9]{40,64}$/u.test(sha))) refuse("CBB-COMMITS", "the enumerated commit list is empty or malformed");
++  // C72 W2-K2 (C55): `rulesetId` (a caller that holds one) wins; otherwise the loaded ruleset id is resolved from the root, and null keeps the packet value.
++  const loadedId = typeof rulesetId === "string" ? rulesetId : loadedRulesetId(root, rulesetDeps);
+   const entries = Array.isArray(preflight.split?.entries) && preflight.split.entries.length > 0 ? preflight.split.entries : [null];
+   const ordinal = ordinalOf(preflight);
+   const trigger = typeof preflight.admitRequest?.trigger === "string" ? preflight.admitRequest.trigger : "T1";
+   const promptLines = Array.isArray(preflight.criticDispatchPromptLines) ? preflight.criticDispatchPromptLines : null;
+   const briefings = entries.map((entry) => {
+-    const facts = reviewFacts(preflight, entry);
++    const facts = reviewFacts(preflight, entry, loadedId);
+     if (facts.candidate !== commits[commits.length - 1]) refuse("CBB-COMMITS", "the enumerated commits do not end at the reviewed candidate");
+     assertBriefingPathsResolve({ root, base: facts.base, candidate: facts.candidate, spec: facts.spec, guardrails: facts.guardrails, evidence: facts.evidence,
+       reviewed: entry ? (entry.reviewerInput?.changedPaths ?? entry.paths ?? []) : (Array.isArray(reviewPaths) ? reviewPaths : []) });
++    // C72 W2-K2 (C41): only a split review has shared paths to name; a whole-range review passes none.
++    const sharedDirs = entry === null ? null : sharedSplitDirectories(entries);
+     const rendered = runner === "antigravity"
+-      ? renderEnvelope({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, trigger, root, entry, ordinal, reviewPaths })
+-      : renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, ordinal, promptLines, projectName, entry, runner, reviewPaths, root });
++      ? renderEnvelope({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, trigger, root, entry, ordinal, reviewPaths, sharedDirs })
++      : renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs });
+     // C28-CRITIC-TOIL: a range whose preflight bound correction input bindings (retained results, state or history files are in it) never gets a briefing that says "not applicable":
+     // that Critic stops on missing bindings and a fresh one is spent. The caller derives them (prepare-dispatch.mjs does) or the briefing is refused here, after the template checks.
+     if (bindingsPath === null && preflight.correctionInputBindings !== undefined && preflight.correctionInputBindings !== null) {
+@@ -193,7 +236,7 @@ function untracedRiskIds(root, specPath) {
+   } catch { return []; }
+ }
+ 
+-function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath = null, strippedDispatchPaths = [], ordinal, promptLines, projectName, entry, runner, reviewPaths, root }) {
++function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath = null, strippedDispatchPaths = [], ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs = null }) {
+   const placeholders = [];
+   const open = (name, hint) => { placeholders.push(name); return fill(name, hint); };
+   const scope = entry?.batchScopeLine ?? promptLines?.[0] ?? `Batch scope (MP-07): the reviewed range ${facts.base.slice(0, 12)}..${facts.candidate.slice(0, 12)}, one batch.`;
+@@ -203,6 +246,8 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
+   const diffCommand = paths === null || paths.length === 0 ? "" : `\n- Diff command: \`git diff --no-textconv --no-ext-diff ${shortId(facts.base)} ${shortId(facts.candidate)} -- ${paths.join(" ")}\``;
+   const scopeValue = scope.replace(/^Batch scope \(MP-07\):\s*/u, "")
+     + (entry ? ` Paths of this part: ${paths.map((path) => `\`${path}\``).join(", ")}. Begin trajectory_evidence with "${entry.scopeMarker} ".` : (paths === null ? "" : ` Paths of this range: ${paths.map((path) => `\`${path}\``).join(", ")}.`))
++    // C72 W2-K2 (C41): scopes split by module found the same cross-cutting defect class separately; each part is asked to check the shared paths for it.
++    + (sharedDirs === null ? "" : `\n- Shared code paths across the split scopes: ${sharedDirs.length === 0 ? "none by directory" : sharedDirs.map((dir) => `\`${dir}\``).join(", ")}. For each part, name the defect class of every finding and check the shared paths for the same class.`)
+     + diffCommand;
+   const rationale = promptLines?.[1] ?? null;
+   const list = (paths, none) => (paths.length === 0 ? none : paths.map((path) => `\`${path}\``).join(", "));
+@@ -321,7 +366,7 @@ export function fillCriticBriefing({ text, values, carrier = null }) {
+   return { text: final, body: verifyCriticBriefing(final).body, slots };
+ }
+ 
+-function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal = null, reviewPaths = null, deltaTargetsPath = null, strippedDispatchPaths = [] }) {
++function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal = null, reviewPaths = null, deltaTargetsPath = null, strippedDispatchPaths = [], sharedDirs = null }) {
+   if (typeof root !== "string" || !posix.isAbsolute(root.replace(/\\/gu, "/")) && !/^[A-Za-z]:[\\/]/u.test(root)) refuse("CBB-ROOT", "an Antigravity envelope needs the absolute repository root");
+   const abs = (path) => `${root.replace(/[\\/]+$/u, "")}/${path}`;
+   const paths = entry ? (entry.reviewerInput?.changedPaths ?? entry.paths ?? []) : (Array.isArray(reviewPaths) && reviewPaths.length > 0 ? reviewPaths : null);
+@@ -359,6 +404,8 @@ function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, r
+         for (const path of paths ?? []) lines.push(`scope-path: ${abs(path)}`);
+       }
+     }
++    // C72 W2-K2 (C41): one row per code directory several parts touch; a whole-range review has none and the row is dropped.
++    else if (name === "SHARED_PATH") for (const dir of sharedDirs ?? []) lines.push(line.replace(`{{${name}}}`, abs(dir)));
+     else refuse("CBB-TEMPLATE-PLACEHOLDER", `the Antigravity envelope holds a placeholder this builder does not know: ${name}`);
+   }
+   return { entryId: entry?.id ?? null, text: stampAgyCriticEnvelope(lines.join("\n")), placeholders };
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+index 4d8eb7985ab4d610ea7f19bf73a2e41cd0566dec..e1218c35948dfd4ee54eb98b97f5ebaa2de17586 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+@@ -505,3 +505,62 @@ test("C72 W1-D C30 the briefing names the admitted forms for tree ids, hashes an
+   const text = w1dBriefing("claude");
+   for (const needle of ["git log -1 --format=%H%x20%T <commit>", "sha256sum <file>", "critic-correction-input-bindings.mjs derive"]) assert.ok(text.includes(needle), needle);
+ });
++
++// C72 W2-K2 (B26, C41, Antigravity field run; AC-264). The briefing text only: no role guard, no admission change.
++const EVIDENCE = "specs/demo/evidence/verify-c1.json";
++const k2Preflight = (extra = {}) => { const input = preflight(); input.dispatch.reviewerInput.evidencePaths = [EVIDENCE]; input.dispatch.reviewerInput.guardrailPaths = ["guardrails/global.md"]; return { ...input, ...extra }; };
++const k2Render = (input, runner = "claude") => renderCriticBriefings({ preflight: input, templateText: TEMPLATE, commits: [BASE, HEAD], runner, root: runner === "antigravity" ? "/work/repo" : null, projectName: "p" }).briefings;
++
++test("C72 W2-K2 B26 the briefing says the Verify evidence is bound to the candidate commit and tree, names the evidence file and expects no test, Verify or browser run", () => {
++  const text = k2Render(k2Preflight())[0].text;
++  const line = text.split("\n").find((entry) => entry.startsWith("- **Verify evidence is bound"));
++  assert.ok(line !== undefined, "a Verify evidence line");
++  assert.match(line, /bound to the candidate commit and tree/u);
++  assert.ok(line.includes(`\`${EVIDENCE}\``), "the line names the evidence file of this dispatch");
++  assert.match(line, /no test, Verify or browser run is needed or expected/u);
++  // The Antigravity Critic reads the same template itself, and its envelope carries the evidence row the line points at.
++  assert.match(TEMPLATE, /no test, Verify or browser run is needed or expected/u);
++  assert.ok(k2Render(k2Preflight(), "antigravity")[0].text.includes(`evidence: /work/repo/${EVIDENCE}`));
++});
++
++test("C72 W2-K2 item 3 the briefing names what the Critic checks (Spec criteria, guardrails, diff range) so no Pipeline source read is needed", () => {
++  const text = k2Render(k2Preflight())[0].text;
++  const line = text.split("\n").find((entry) => entry.startsWith("- **What you check"));
++  assert.ok(line !== undefined, "a What you check line");
++  assert.ok(line.includes(SPEC_PATH) && line.includes("guardrails/global.md"), "names the Spec and the guardrails");
++  assert.ok(line.includes(`${BASE.slice(0, 12)}`) || /commit list/u.test(line), "names the diff range");
++  assert.match(line, /no Pipeline source/u);
++  assert.match(TEMPLATE, /What you check/u, "the template itself says it, which is what an Antigravity Critic reads");
++});
++
++const splitInput = (paths) => k2Preflight({ split: { entries: paths.map((entryPaths, index) => ({ id: `group-${index + 1}`, scopeMarker: `scope:group-${index + 1}`, paths: entryPaths, batchScopeLine: `Batch scope (MP-07): group-${index + 1}`,
++  reviewerInput: { ...preflight().dispatch.reviewerInput, evidencePaths: [EVIDENCE], changedPaths: entryPaths } })) } });
++
++test("C72 W2-K2 C41 a split briefing lists the code directories shared across the scopes and asks each Critic to check the shared defect class there", () => {
++  const input = splitInput([["plugins/x/lib/a.mjs", "plugins/x/ui/a.mjs"], ["plugins/x/lib/b.mjs", "plugins/y/b.mjs"]]);
++  for (const briefing of k2Render(input)) {
++    assert.match(briefing.text, /Shared code paths across the split scopes: `plugins\/x\/lib\/`\./u, "only the directory both scopes touch is shared");
++    assert.match(briefing.text, /name the defect class of every finding and check the shared paths for the same class/u);
++  }
++  const envelope = k2Render(input, "antigravity")[0].text;
++  assert.ok(envelope.includes("shared-path: /work/repo/plugins/x/lib/"), "the envelope carries the shared path as an absolute row");
++  assert.equal(envelope.includes("shared-path: /work/repo/plugins/y"), false);
++  assert.deepEqual(dispatchFindings({ subagentType: "critic", prompt: envelope, transport: "antigravity" }).findings.filter(({ code }) => code.startsWith("DISPATCH-CONTAMINATION-")), [], "the paths-only contamination rules admit the shared-path row");
++  assert.equal(/Shared code paths across the split scopes/u.test(k2Render(k2Preflight())[0].text), false, "a whole-range review has no such text");
++});
++
++test("C72 W2-K2 C41 a split with no shared directory says so and still asks for the defect class", () => {
++  const text = k2Render(splitInput([["a/one.mjs"], ["b/two.mjs"]]))[0].text;
++  assert.match(text, /Shared code paths across the split scopes: none by directory\./u);
++  assert.match(text, /name the defect class of every finding/u);
++});
++
++// C72 W2-K2 C55 (AC-264): the briefing's ruleset id is the loaded one, never the candidate commit.
++test("C72 W2-K2 C55 the briefing and the envelope name the loaded ruleset id, not the candidate commit", () => {
++  const loaded = "d".repeat(64);
++  for (const runner of ["claude", "antigravity"]) {
++    const text = renderCriticBriefings({ preflight: k2Preflight(), templateText: TEMPLATE, commits: [BASE, HEAD], runner, root: runner === "antigravity" ? "/work/repo" : null, projectName: "p", rulesetId: loaded }).briefings[0].text;
++    assert.ok(text.includes(`ruleset-sha: ${loaded.slice(0, 12)}`) || text.includes(`Ruleset SHA: ${loaded.slice(0, 12)}`), `${runner}: the loaded id`);
++    assert.equal(text.includes("c".repeat(12)), false, `${runner}: the candidate-derived id is gone`);
++  }
++});
+diff --git a/plugins/pipeline-core/lib/critic-diagnostic-producer.mjs b/plugins/pipeline-core/lib/critic-diagnostic-producer.mjs
+index 2b0c8e26393e0c54f6c58de70bcd4fc6f7b49de3..8be8450e3276c6d1fbfa1d0438dc0891c868f101 100644
+--- a/plugins/pipeline-core/lib/critic-diagnostic-producer.mjs
++++ b/plugins/pipeline-core/lib/critic-diagnostic-producer.mjs
+@@ -30,6 +30,22 @@ function git(root, args) {
+   return result.stdout;
+ }
+ 
++/**
++ * C72 W2-K2 (C44, C31): the Pipeline's own evidence commit, made by the delta driver only when it is run with --commit. The named paths are staged by force (evidence sits under ignored
++ * folders) and committed with the message file the driver wrote (subject, blank line, trailers); `--` limits the commit to those paths, so nothing else in the index rides along.
++ * Every path is repository-relative; never throws: `{ ok: true }` or `{ ok: false, detail }`.
++ */
++export function commitEvidencePaths({ root, paths, messagePath }) {
++  const relative = (path) => typeof path === "string" && path !== "" && !path.startsWith("-") && !path.startsWith("/") && !/^[A-Za-z]:/u.test(path) && !path.split(/[\\/]/u).includes("..");
++  if (!Array.isArray(paths) || paths.length === 0 || !paths.every(relative) || !relative(messagePath)) return { ok: false, detail: "the commit paths and the message file must be repository-relative" };
++  const run = (args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60000 });
++  for (const args of [["add", "-f", "--", ...paths], ["commit", "-F", messagePath, "--", ...paths]]) {
++    const done = run(args);
++    if (done.error || done.status !== 0) return { ok: false, detail: String(done.error?.message ?? (done.stderr || done.stdout)).trim().slice(0, 400) };
++  }
++  return { ok: true };
++}
++
+ function candidateBinding(root, candidate) {
+   const commit = git(root, ["rev-parse", "--verify", `${candidate}^{commit}`]).trim();
+   const tree = git(root, ["rev-parse", `${commit}^{tree}`]).trim();
+diff --git a/plugins/pipeline-core/lib/pins/critic-receipt-carries-the-loaded-ruleset-id.test.mjs b/plugins/pipeline-core/lib/pins/critic-receipt-carries-the-loaded-ruleset-id.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..573d43fbbb11c5a0b65d8c14a81ae430660a640c
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pins/critic-receipt-carries-the-loaded-ruleset-id.test.mjs
+@@ -0,0 +1,48 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C72 W2-K2 C55 (AC-264). The Critic preflight set `reviewerInput.rulesetSha` to the candidate commit, so three Critics read the ruleset id of their
++ * briefing as a contradiction (it equalled the candidate). The briefing and the Antigravity envelope now take the ruleset id from the loaded ruleset in the
++ * order the dispatch record uses (loaded identity, installed identity, content hash of the loaded plugin root).
++ *
++ * What this pins: the resolver order, its refusal-free failure (null, never a throw), and that the rendered briefing and envelope carry that id.
++ * What it does not pin: the packet's `ruleset.oid` (the receipt field). It must stay an object id of the repository's format
++ * (critic-packet-checkout.mjs assertOid), so the receipt change is a follow-up that needs critic-packet-preflight.mjs.
++ */
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
++import { fileURLToPath } from "node:url";
++import { loadedRulesetId, renderCriticBriefings } from "../critic-briefing-build.mjs";
++
++const TEMPLATE = readFileSync(fileURLToPath(new URL("../../templates/prompts/critic-review.md", import.meta.url)), "utf8");
++const BASE = "a".repeat(40);
++const HEAD = "b".repeat(40);
++const LOADED = "1".repeat(64), INSTALLED = "2".repeat(64), CONTENT = "3".repeat(64);
++const identity = (value) => ({ status: "available", value });
++
++test("C55 the resolver prefers the loaded identity, then the installed one, then the content hash of the loaded plugin root", () => {
++  const snapshot = () => ({ contentSha256: CONTENT });
++  const observe = (rulesetSource, pluginRoot = "/plugin") => () => ({ rulesetSource, pluginRoot });
++  assert.equal(loadedRulesetId("/r", { observe: observe({ loadedIdentity: identity(LOADED), installedIdentity: identity(INSTALLED) }), snapshot }), LOADED);
++  assert.equal(loadedRulesetId("/r", { observe: observe({ loadedIdentity: { status: "unavailable" }, installedIdentity: identity(INSTALLED) }), snapshot }), INSTALLED);
++  assert.equal(loadedRulesetId("/r", { observe: observe({ loadedIdentity: { status: "unavailable" } }), snapshot }), CONTENT);
++  assert.equal(loadedRulesetId("/r", { observe: observe({ loadedIdentity: identity("not-a-sha") }, ""), snapshot }), null, "a malformed identity and no plugin root: none");
++});
++
++test("C55 a failing observation yields none and never throws; no root yields none without observing", () => {
++  assert.equal(loadedRulesetId("/r", { observe: () => { throw new Error("lock held"); }, snapshot: () => ({}) }), null);
++  assert.equal(loadedRulesetId(null, { observe: () => { throw new Error("must not be called"); } }), null);
++});
++
++test("C55 the rendered briefing and envelope carry the id the printed preflight names, never the candidate", () => {
++  const preflight = { status: "packet-ready", admitRequest: { trigger: "T1" }, dispatch: { reviewerInput: { baseCommit: BASE, candidateCommit: HEAD, rulesetSha: HEAD, specPath: "specs/demo/spec.md" } } };
++  const render = (runner, extra) => renderCriticBriefings({ preflight, templateText: TEMPLATE, commits: [BASE, HEAD], runner, root: runner === "antigravity" ? "/work/repo" : null, projectName: "p", ...extra }).briefings[0].text;
++  for (const runner of ["claude", "antigravity"]) {
++    const text = render(runner, { rulesetId: LOADED });
++    assert.ok(text.includes(LOADED.slice(0, 12)), `${runner}: the loaded id`);
++    assert.equal(text.includes("ruleset-sha: bbbbbbbbbbbb") || text.includes("Ruleset SHA: bbbbbbbbbbbb"), false, `${runner}: never the candidate`);
++  }
++  const resolved = render("antigravity", { rulesetDeps: { observe: () => ({ rulesetSource: { loadedIdentity: identity(INSTALLED) } }) } });
++  assert.ok(resolved.includes(`ruleset-sha: ${INSTALLED.slice(0, 12)}`), "with a root and no id given, the builder resolves the loaded id itself");
++  assert.ok(render("claude", {}).includes("Ruleset SHA: bbbbbbbbbbbb"), "no root and no id: the packet value stays, a stated limit and not a silent change");
++});
+diff --git a/plugins/pipeline-core/scripts/critic-delta-round.mjs b/plugins/pipeline-core/scripts/critic-delta-round.mjs
+index 18b2cc2f3b6138619c0763263dac733bc55c415e..6e14f015bcde1ecc3000cf54c09050478722d996 100644
+--- a/plugins/pipeline-core/scripts/critic-delta-round.mjs
++++ b/plugins/pipeline-core/scripts/critic-delta-round.mjs
+@@ -6,12 +6,13 @@
+  * It orchestrates the verbs the route already has, in their order, and stops where a person must act:
+  *   1. critic-diagnostic-evidence.mjs     (skipped when the diagnostic file exists)
+  *   2. register-feature-package.mjs --add-diagnostic-evidence
+- *   3. the evidence commit                 PRINTED, never run
++ *   3. the evidence commit                 PRINTED, never run (C72 W2-K2: with --commit the driver makes it itself, from a message file it writes, and goes on; the commit executor lives in
++ *                                          lib/critic-diagnostic-producer.mjs, so this file still runs no git commit and a run without --commit commits nothing)
+  *   4. register-feature-package.mjs --write-delta-skeleton   (only when the input file is missing)
+  *   5. the two judgment fields             the Coordinator's: this driver never fills coordinatorImpactConfirmed or impactAmbiguous
+  *   6. register-feature-package.mjs --add-delta-request       (the verb names the invariant ids still missing; this driver never invents one)
+- *   7. the request commit                  PRINTED, never run
+- *   8. critic-dispatch-preflight.mjs with the arguments the verb printed
++ *   7. the request commit                  PRINTED, never run (or made with --commit, as step 3)
++ *   8. critic-dispatch-preflight.mjs with the arguments the verb printed; then the exact Critic launch is printed (C44: one narrow delta Critic, the request's range)
+  *
+  * Resumable: the state is observed, not stored. A rerun with the same command line skips what exists and is committed and stops at the next
+  * missing fact. `--confirm-full-round` is passed to the verb only when the caller gave it. Exit 0 = the preflight ran, 2 = unusable command
+@@ -21,20 +22,24 @@
+  *          --input <delta input.json> [--candidate <ref>] [--base <ref>] [--feature <id>] [--confirm-full-round] -- <diagnostic command ...>
+  */
+ import { spawnSync } from "node:child_process";
+-import { existsSync, readFileSync } from "node:fs";
+-import { join, resolve } from "node:path";
++import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
++import { dirname, join, resolve } from "node:path";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
+ import { classifyEvidenceOnlyFollowers } from "../lib/critic-course-admission.mjs";
+ import { criticDeltaCandidate, criticDeltaTail } from "../lib/feature-package-registration.mjs";
+ import { DELTA_INPUT_SHAPE } from "../lib/feature-package-registration-support.mjs";
++import { commitEvidencePaths } from "../lib/critic-diagnostic-producer.mjs";
+ import { findReusableProductReceipt } from "./verify-evidence-producer.mjs";
+ 
+ export const DELTA_ROUND_SCHEMA = "pipeline.critic-delta-round.v1";
+ const HERE = import.meta.dirname;
+ const JUDGMENT_FIELDS = ["coordinatorImpactConfirmed", "impactAmbiguous"];
+ const TRAILERS = ["AI-Assisted: true", "Dispatch: stage-0 (elephant)"];
+-const USAGE = "critic-delta-round.mjs --root <root> --spec <spec path> --log <evidence .log> --out <evidence .json> --input <delta input.json> [--candidate <ref>] [--base <ref>] [--feature <id>] [--confirm-full-round] -- <diagnostic command ...>";
++const USAGE = "critic-delta-round.mjs --root <root> --spec <spec path> --log <evidence .log> --out <evidence .json> --input <delta input.json> [--candidate <ref>] [--base <ref>] [--feature <id>] [--confirm-full-round] [--commit] -- <diagnostic command ...>";
++// C72 W2-K2 (C31): the commit message the driver writes for the commits it prints or makes; C44: the one id of a Pipeline-owned evidence artifact (an artifact is no behaviour of the product).
++const MESSAGE_FILE = "scratch/critic-delta-round-commit.txt";
++const PIPELINE_EVIDENCE_INVARIANT = "pipeline-evidence-artifact";
+ 
+ function parseArgv(argv) {
+   const values = new Map();
+@@ -42,10 +47,11 @@ function parseArgv(argv) {
+   const split = argv.indexOf("--");
+   const head = split < 0 ? argv : argv.slice(0, split);
+   const command = split < 0 ? [] : argv.slice(split + 1);
+-  let confirm = false;
++  let confirm = false, autoCommit = false;
+   for (let i = 0; i < head.length; i++) {
+     const token = head[i];
+     if (token === "--confirm-full-round") { confirm = true; continue; }
++    if (token === "--commit") { autoCommit = true; continue; }
+     const name = typeof token === "string" && token.startsWith("--") ? token.slice(2) : "";
+     if (!names.has(name) || values.has(name)) return { error: `unknown or duplicate argument ${token}` };
+     const value = head[++i];
+@@ -55,7 +61,7 @@ function parseArgv(argv) {
+   const missing = ["root", "spec", "log", "out", "input"].filter((name) => !values.has(name)).map((name) => `--${name}`);
+   if (command.length === 0) missing.push("-- <diagnostic command>");
+   if (missing.length > 0) return { error: `missing ${missing.join(", ")}` };
+-  return { root: values.get("root"), spec: values.get("spec"), log: values.get("log"), out: values.get("out"), input: values.get("input"), candidate: values.get("candidate") ?? null, base: values.get("base") ?? null, feature: values.get("feature") ?? null, confirm, command };
++  return { root: values.get("root"), spec: values.get("spec"), log: values.get("log"), out: values.get("out"), input: values.get("input"), candidate: values.get("candidate") ?? null, base: values.get("base") ?? null, feature: values.get("feature") ?? null, confirm, autoCommit, command };
+ }
+ 
+ export function defaultDeps(rootInput) {
+@@ -65,6 +71,8 @@ export function defaultDeps(rootInput) {
+     run: (script, args) => { const r = spawnSync(process.execPath, [join(HERE, script), ...args], { encoding: "utf8", timeout: 600000, maxBuffer: 16 * 1024 * 1024 }); return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }; },
+     exists: (path) => existsSync(join(root, path)),
+     readText: (path) => readFileSync(join(root, path), "utf8"),
++    writeText: (path, text) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); },
++    commit: ({ paths, messagePath }) => commitEvidencePaths({ root, paths, messagePath }),
+     dirtyPaths: (_root, paths) => {
+       const r = git(["status", "--porcelain", "--untracked-files=all", "--", ...paths]);
+       if (r.status !== 0) throw new Error("git status failed");
+@@ -121,16 +129,23 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
+   const args = parseArgv(argv ?? []);
+   const result = (fields) => ({ schema: DELTA_ROUND_SCHEMA, ...fields });
+   if (args.error) return result({ status: "refused", step: "arguments", exitCode: 2, detail: `${args.error}; usage: ${USAGE}`, next: [] });
+-  const { root, spec, log, out, input, candidate, base, feature, confirm, command } = args;
++  const { root, spec, log, out, input, candidate, base, feature, confirm, autoCommit, command } = args;
+   const d = deps ?? defaultDeps(root);
+   const stop = (step, fields) => result({ status: "stopped", step, exitCode: 3, ...fields });
+-  const commitStep = (paths, message) => ({
+-    paths, message, trailers: TRAILERS,
+-    commands: [
+-      `git add -f -- ${paths.join(" ")}`,
+-      `git commit -F scratch/critic-delta-round-commit.txt -- ${paths.join(" ")}   (message file: the subject "${message}", a blank line, then the trailers ${TRAILERS.join(" and ")})`,
+-    ],
+-  });
++  // C31: the driver writes the message file itself (subject, blank line, trailers), so the printed command runs as it is and --commit needs nothing from the caller.
++  const commitStep = (paths, message) => {
++    if (typeof d.writeText === "function") d.writeText(MESSAGE_FILE, `${message}\n\n${TRAILERS.join("\n")}\n`);
++    return { paths, message, trailers: TRAILERS, commands: [`git add -f -- ${paths.join(" ")}`, `git commit -F ${MESSAGE_FILE} -- ${paths.join(" ")}`] };
++  };
++  // Stops at an evidence commit (the default: this run commits nothing) or makes it itself (--commit) and goes on; null = committed, the chain continues.
++  const commitOrStop = (stepName, paths, message) => {
++    const step = commitStep(paths, message);
++    const printed = [...step.commands, "then run this command again; this run commits nothing (add --commit to let the driver make the evidence commits itself, run the preflight and print the Critic launch)"];
++    if (!autoCommit) return stop(stepName, { commitStep: step, next: printed });
++    if (typeof d.commit !== "function") return stop(stepName, { code: "CDR-COMMIT-UNAVAILABLE", detail: "this run has no commit executor", commitStep: step, next: printed });
++    const done = d.commit({ paths: step.paths, messagePath: MESSAGE_FILE });
++    return done?.ok === true ? null : stop(stepName, { code: "CDR-COMMIT-FAILED", detail: `git did not take the evidence commit: ${String(done?.detail ?? "no detail").slice(0, 400)}`, commitStep: step, next: [...step.commands, "fix the cause named above and run this command again"] });
++  };
+   const featureArgs = feature === null ? [] : ["--feature", feature];
+ 
+   // 1. the diagnostic
+@@ -189,8 +204,8 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
+   const evidenceDirty = reg.status === "diagnostic-added" ? [] : d.dirtyPaths(root, [out, log]);
+   const diagnosticPending = reg.status === "diagnostic-added" ? unique(reg.commitPaths) : unique(evidenceDirty.length > 0 ? [reg.manifestPath, ...evidenceDirty] : []);
+   if (diagnosticPending.length > 0) {
+-    const step = commitStep(diagnosticPending, "chore(evidence): register the Critic diagnostic of the correction commit");
+-    return stop("commit-diagnostic", { commitStep: step, next: [...step.commands, "then run this command again (the commit is yours: this driver never commits)"] });
++    const stopped = commitOrStop("commit-diagnostic", diagnosticPending, "chore(evidence): register the Critic diagnostic of the correction commit");
++    if (stopped !== null) return stopped;
+   }
+ 
+   // 4/5. the input file and the Coordinator's two judgments
+@@ -219,8 +234,20 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
+   }
+ 
+   // 6/7. the delta request and its evidence commit
+-  const added = d.run("register-feature-package.mjs", ["--root", root, "--add-delta-request", input, ...(confirm ? ["--confirm-full-round"] : []), ...featureArgs]);
+-  const request = lastJson(added.stdout);
++  const addRequest = () => d.run("register-feature-package.mjs", ["--root", root, "--add-delta-request", input, ...(confirm ? ["--confirm-full-round"] : []), ...featureArgs]);
++  let added = addRequest();
++  let request = lastJson(added.stdout);
++  // C44: the evidence artifacts the Pipeline itself wrote under the feature's evidence folder carry one fixed id, filled by the driver, so the caller never invents ids for them; a source path
++  // still needs the caller's own ids. The judgment fields and every other key of the input stay exactly as the caller wrote them.
++  if (request?.code === "FPR-DELTA-INVARIANT-UNKNOWN" && typeof d.writeText === "function") {
++    const evidenceDir = `specs/${feature ?? featureOfSpec(spec)}/evidence/`;
++    const owned = unique(request.missingPaths).filter((path) => path === log || path === out || (path.startsWith(evidenceDir) && !path.slice(evidenceDir.length).includes("/") && /\.(?:json|log|txt)$/u.test(path)));
++    if (owned.length > 0) {
++      d.writeText(input, `${JSON.stringify({ ...values, pathInvariantMap: { ...(values.pathInvariantMap ?? {}), ...Object.fromEntries(owned.map((path) => [path, [PIPELINE_EVIDENCE_INVARIANT]])) } }, null, 2)}\n`);
++      added = addRequest();
++      request = lastJson(added.stdout);
++    }
++  }
+   if (request === null || request.status === "refused") {
+     const code = request?.code ?? "CDR-DELTA-REQUEST";
+     if (code === "FPR-DELTA-INVARIANT-UNKNOWN") {
+@@ -238,8 +265,8 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
+   const requestPaths = request.status === "delta-request-added" ? unique(request.commitPaths) : unique([request.manifestPath, request.deltaRequestPath]);
+   const requestPending = request.status === "delta-request-added" ? requestPaths : d.dirtyPaths(root, requestPaths);
+   if (requestPending.length > 0) {
+-    const step = commitStep(requestPending, request.commitMessageHint ?? "chore(evidence): register the Critic delta request");
+-    return stop("commit-delta-request", { commitStep: step, next: [...step.commands, "then run this command again (the commit is yours: this driver never commits)"] });
++    const stopped = commitOrStop("commit-delta-request", requestPending, request.commitMessageHint ?? "chore(evidence): register the Critic delta request");
++    if (stopped !== null) return stopped;
+   }
+ 
+   // 8. the dispatch preflight, with the arguments the verb printed and the real registration commit
+@@ -251,7 +278,16 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
+   const filled = printed.map((arg) => (arg === "<root>" ? root : /^<the registered diagnostic evidence path/u.test(arg) ? out : /^<the commit that contains/u.test(arg) ? head : arg));
+   const preflight = d.run("critic-dispatch-preflight.mjs", filled);
+   const body = lastJson(preflight.stdout);
+-  return result({ status: preflight.status === 0 ? "complete" : "stopped", step: "preflight", exitCode: preflight.status === 0 ? 0 : preflight.status, preflight: body, detail: preflight.status === 0 ? null : String(preflight.stderr || preflight.stdout).slice(0, 600), next: [] });
++  // C44: the last thing printed is the exact Critic launch of this narrow delta round (one Critic, the range of the request). The model id is the dispatcher's; the review tier runs at effort high.
++  // The flags are the ones the preflight just ran with (the verb takes the same --spec, --base, --candidate, --evidence, --registration-commit and --delta-request), filtered to those the verb accepts; the effort is max
++  // only when the preflight found a touched critical zone (the verb then refuses a lower effort).
++  const takes = new Set(["--root", "--spec", "--base", "--candidate", "--evidence", "--guardrail", "--registration-commit", "--delta-request", "--task-id"]);
++  const carried = [];
++  for (let i = 0; i < filled.length; i++) if (takes.has(filled[i]) && typeof filled[i + 1] === "string" && !filled[i + 1].startsWith("--")) { carried.push(filled[i], filled[i + 1]); i++; }
++  const flagValue = (flag) => carried[carried.indexOf(flag) + 1];
++  const launch = preflight.status === 0 && /^[a-f0-9]{40,64}$/u.test(String(flagValue("--base"))) && /^[a-f0-9]{40,64}$/u.test(String(flagValue("--candidate")))
++    ? `node <plugin-root>/scripts/prepare-dispatch.mjs critic-round prepare ${carried.join(" ")} --model-id <model id of the ${body?.criticHighRisk ? "high-risk" : "review"} tier> --effort ${body?.criticHighRisk ? "max" : "high"}` : null;
++  return result({ status: preflight.status === 0 ? "complete" : "stopped", step: "preflight", exitCode: preflight.status === 0 ? 0 : preflight.status, preflight: body, detail: preflight.status === 0 ? null : String(preflight.stderr || preflight.stdout).slice(0, 600), ...(launch === null ? {} : { launch }), next: launch === null ? [] : [launch] });
+ }
+ 
+ if (isDirectInvocation(import.meta.url)) {
+diff --git a/plugins/pipeline-core/scripts/critic-delta-round.test.mjs b/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
+index 37536745a16ce3cfc3b381b3403f2bba452a84d9..f7183e1afb155c6f05420e435a810c6ef11caead 100644
+--- a/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
+@@ -321,6 +321,113 @@ test("CDR19 an unexpected failure of a dependency is a typed refusal with exit 2
+   assert.match(result.detail, /disk unreadable/u);
+ });
+ 
++// C72 W2-K2 (C44 PO tile, C31, B19; AC-264 is the closest accepted criterion): one invocation prepares a narrow delta Critic. By default the driver still commits nothing
++// (CDR01, CDR09) but writes its own commit message file, so the printed command runs as it is; with --commit it makes the two evidence commits itself and goes on to the
++// preflight and prints the exact Critic launch. The Pipeline-owned evidence artifacts get their invariant ids from the driver.
++const K2_MESSAGE = "scratch/critic-delta-round-commit.txt";
++const K2_BODY = "AI-Assisted: true\nDispatch: stage-0 (elephant)\n";
++const K2_INPUT = `${JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: {} })}\n`;
++const K2_ARGV = (extra = []) => [...ARGV.slice(0, ARGV.indexOf("--")), ...extra, ...ARGV.slice(ARGV.indexOf("--"))];
++function k2Seam(options = {}, commitResult = { ok: true }) {
++  const made = seam(options);
++  const written = {}, commits = [];
++  made.deps.writeText = (path, text) => { written[path] = text; made.fs[path] = text; };
++  made.deps.commit = ({ paths, messagePath }) => { commits.push({ paths, messagePath, message: written[messagePath] }); return commitResult; };
++  return { ...made, written, commits };
++}
++const K2_PREFLIGHT = { candidateCommit: "c".repeat(40), baseCommit: "b".repeat(40), deltaRequestPath: "specs/f/evidence/delta.json", arguments: ["--root", "<root>", "--spec", "specs/f/spec.md", "--evidence", "<the registered diagnostic evidence path of the candidate>", "--base", "b".repeat(40), "--candidate", "c".repeat(40), "--registration-commit", "<the commit that contains commitPaths>", "--delta-request", "specs/f/evidence/delta.json", "--print-only"] };
++const K2_REQUEST = json({ status: "delta-request-added", manifestPath: "specs/f/lifecycle.json", deltaRequestPath: "specs/f/evidence/delta.json", commitPaths: ["specs/f/lifecycle.json", "specs/f/evidence/delta.json"], commitMessageHint: "chore(evidence): register the delta request", preflight: K2_PREFLIGHT });
++
++test("CDR11 with --commit one invocation commits the diagnostic and the request with its own messages, runs the preflight and prints the exact Critic launch", async () => {
++  const { deps, calls, commits, written } = k2Seam({ files: { "scratch/delta-input.json": K2_INPUT }, verbs: { "critic-diagnostic-evidence.mjs": json({}), "--add-diagnostic-evidence": registered(), "--add-delta-request": K2_REQUEST, "critic-dispatch-preflight.mjs": json({ schema: "pipeline.critic-dispatch-preflight.v1", status: "packet-ready" }) } });
++  const result = await runCriticDeltaRound({ argv: K2_ARGV(["--commit"]), deps });
++  assert.equal(result.status, "complete");
++  assert.equal(result.exitCode, 0);
++  assert.deepEqual(commits.map((entry) => entry.paths), [["specs/f/lifecycle.json", "specs/f/evidence/d.json", "specs/f/evidence/d.log"], ["specs/f/lifecycle.json", "specs/f/evidence/delta.json"]]);
++  assert.deepEqual(commits.map((entry) => entry.message), [`chore(evidence): register the Critic diagnostic of the correction commit\n\n${K2_BODY}`, `chore(evidence): register the delta request\n\n${K2_BODY}`]);
++  assert.ok(Object.hasOwn(written, K2_MESSAGE));
++  assert.deepEqual(calls.map((call) => call.script), ["critic-diagnostic-evidence.mjs", "register-feature-package.mjs", "register-feature-package.mjs", "critic-dispatch-preflight.mjs"]);
++  // the launch carries the flags the preflight ran with (the evidence, the real registration commit, the request), drops one the verb does not take, and states the effort of the review tier
++  assert.equal(result.launch, `node <plugin-root>/scripts/prepare-dispatch.mjs critic-round prepare --root /r --spec specs/f/spec.md --evidence specs/f/evidence/d.json --base ${"b".repeat(40)} --candidate ${"c".repeat(40)} --registration-commit ${SHA} --delta-request specs/f/evidence/delta.json --model-id <model id of the review tier> --effort high`);
++  assert.deepEqual(result.next, [result.launch], "the launch is the last thing printed");
++});
++
++test("CDR17 a touched critical zone makes the printed launch name the high-risk tier at max, and a refused preflight prints no launch", async () => {
++  const verbs = (preflight) => ({ "critic-diagnostic-evidence.mjs": json({}), "--add-diagnostic-evidence": registered(), "--add-delta-request": K2_REQUEST, "critic-dispatch-preflight.mjs": preflight });
++  const zone = await runCriticDeltaRound({ argv: K2_ARGV(["--commit"]), deps: k2Seam({ files: { "scratch/delta-input.json": K2_INPUT }, verbs: verbs(json({ status: "packet-ready", criticHighRisk: { zones: ["z"] } })) }).deps });
++  assert.match(zone.launch, /--model-id <model id of the high-risk tier> --effort max$/u);
++  const refused = await runCriticDeltaRound({ argv: K2_ARGV(["--commit"]), deps: k2Seam({ files: { "scratch/delta-input.json": K2_INPUT }, verbs: verbs({ status: 1, stdout: "", stderr: "CDP-REVIEW-ADMISSION" }) }).deps });
++  assert.equal(refused.status, "stopped");
++  assert.equal(Object.hasOwn(refused, "launch"), false);
++  assert.deepEqual(refused.next, []);
++});
++
++test("CDR12 without --commit the driver writes the commit message file the printed command names and still commits nothing", async () => {
++  const { deps, commits, written } = k2Seam({ verbs: { "critic-diagnostic-evidence.mjs": json({}), "--add-diagnostic-evidence": registered() } });
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(result.step, "commit-diagnostic");
++  assert.equal(written[K2_MESSAGE], `chore(evidence): register the Critic diagnostic of the correction commit\n\n${K2_BODY}`);
++  assert.ok(result.commitStep.commands.some((command) => command.includes(`git commit -F ${K2_MESSAGE} --`)));
++  assert.deepEqual(commits, [], "nothing is committed by default");
++  assert.match(result.next.join("\n"), /--commit/u, "the one-command route is named");
++});
++
++test("CDR13 a refused commit stops at that step with the git text and nothing after it runs", async () => {
++  const { deps, calls } = k2Seam({ verbs: { "critic-diagnostic-evidence.mjs": json({}), "--add-diagnostic-evidence": registered() } }, { ok: false, detail: "pre-commit hook refused" });
++  const result = await runCriticDeltaRound({ argv: K2_ARGV(["--commit"]), deps });
++  assert.equal(result.status, "stopped");
++  assert.equal(result.step, "commit-diagnostic");
++  assert.equal(result.code, "CDR-COMMIT-FAILED");
++  assert.match(result.detail, /pre-commit hook refused/u);
++  assert.deepEqual(calls.map((call) => call.script), ["critic-diagnostic-evidence.mjs", "register-feature-package.mjs"]);
++});
++
++const OWNED = ["specs/f/evidence/earlier-d.json", "specs/f/evidence/earlier-d.log"];
++const unknownIds = (missing) => json({ status: "refused", code: "FPR-DELTA-INVARIANT-UNKNOWN", reason: "no invariant id", missingPaths: missing, inputPath: "scratch/delta-input.json" }, 2);
++const mapOf = (files) => JSON.parse(files["scratch/delta-input.json"]).pathInvariantMap ?? {};
++
++test("CDR14 an unknown id for a Pipeline-owned evidence artifact is filled by the driver and the verb runs again; a source path stays the caller's", async () => {
++  const verbs = { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }),
++    "--add-delta-request": (args, files) => (OWNED.every((path) => Object.hasOwn(mapOf(files), path)) ? unknownIds(["src/a.mjs"]) : unknownIds([...OWNED, "src/a.mjs"])) };
++  const { deps, calls, fs } = k2Seam({ files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": K2_INPUT }, verbs });
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(result.step, "invariant-ids");
++  assert.deepEqual(result.missing, ["src/a.mjs"], "only the source path is left to the caller");
++  assert.deepEqual(Object.keys(mapOf(fs)).sort(), OWNED);
++  for (const path of OWNED) assert.match(mapOf(fs)[path].join(","), /^[A-Za-z0-9._-]+$/u);
++  assert.equal(JSON.parse(fs["scratch/delta-input.json"]).coordinatorImpactConfirmed, true, "the judgments are kept as the caller wrote them");
++  assert.equal(JSON.parse(fs["scratch/delta-input.json"]).impactAmbiguous, false);
++  assert.equal(calls.filter((call) => call.args.includes("--add-delta-request")).length, 2);
++});
++
++test("CDR15 when only Pipeline-owned evidence artifacts lacked an id, the second run registers the request", async () => {
++  const verbs = { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }),
++    "--add-delta-request": (args, files) => (Object.hasOwn(mapOf(files), OWNED[0]) ? K2_REQUEST : unknownIds(OWNED)) };
++  const { deps } = k2Seam({ files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": K2_INPUT }, verbs });
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(result.step, "commit-delta-request");
++});
++
++test("CDR16 the real commit executor stages ignored evidence by force, commits only the named paths with the message file and refuses a path outside the repository", async () => {
++  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
++  const { tmpdir } = await import("node:os");
++  const { join } = await import("node:path");
++  const { commitEvidencePaths } = await import("../lib/critic-diagnostic-producer.mjs");
++  const root = mkdtempSync(join(tmpdir(), "cdr16-"));
++  const git = (...args) => spawnSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { encoding: "utf8" });
++  try {
++    git("init", "-q"); git("config", "user.name", "t"); git("config", "user.email", "t@example.invalid");
++    mkdirSync(join(root, "specs/f/evidence"), { recursive: true }); mkdirSync(join(root, "scratch"), { recursive: true });
++    writeFileSync(join(root, ".gitignore"), "evidence/\nspecs/f/evidence/*.log\n");
++    writeFileSync(join(root, "specs/f/evidence/d.log"), "log\n"); writeFileSync(join(root, "specs/f/evidence/d.json"), "{}\n"); writeFileSync(join(root, "other.txt"), "not named\n");
++    writeFileSync(join(root, K2_MESSAGE), `chore(evidence): register\n\n${K2_BODY}`);
++    assert.deepEqual(commitEvidencePaths({ root, paths: ["specs/f/evidence/d.log", "specs/f/evidence/d.json"], messagePath: K2_MESSAGE }), { ok: true });
++    assert.deepEqual(git("show", "--name-only", "--format=%B", "HEAD").stdout.trim().split("\n").filter(Boolean).sort(), ["AI-Assisted: true", "Dispatch: stage-0 (elephant)", "chore(evidence): register", "specs/f/evidence/d.json", "specs/f/evidence/d.log"]);
++    assert.match(git("status", "--porcelain").stdout, /\?\? (other\.txt|\.gitignore)/u, "an unnamed file is not swept in");
++    for (const bad of ["../x", "/etc/passwd", "-A", ""]) assert.equal(commitEvidencePaths({ root, paths: [bad], messagePath: K2_MESSAGE }).ok, false, JSON.stringify(bad));
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ test("CDR09 an unusable command line is refused with the usage and runs nothing; the driver source runs no git commit", async () => {
+   const { deps, calls } = seam();
+   const refused = await runCriticDeltaRound({ argv: ["--root", "/r"], deps });
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
+index 09ac16abad39156d4665f2edb7b995d174e3c937..38013b4d8af9c3104b82c2e04a685c3a352e8bbe 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
+@@ -482,7 +482,7 @@ export function preflightCriticDispatch({ root, base = null, candidate, specPath
+         ...(scope === null ? { baseCommit: reviewBase.commit } : { reviewScope: scope }),
+         candidateCommit,
+         candidateTree,
+-        rulesetSha: candidateCommit,
++        rulesetSha: candidateCommit, // the packet's object id (assertOid); the briefing names the loaded ruleset id (C55, lib/critic-briefing-build.mjs; D216A: no write-capable import here)
+         specPath: specReadback.path,
+         governanceConstraintPaths: governance.governance === null
+           ? []
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+index 7f89e5559b40b17488e8f469b1e1cc266084b474..bc89aa019e98c0b1dadfef88ef91daa886459dad 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+@@ -2515,6 +2515,14 @@ const G2069_KEYS = ["schema", "taskId", "projectId", "sessionId", "packetId", "t
+ function g2069Printed(fx, overrides = {}, deps = { env: {} }) {
+   return preflightModule.preflightCriticDispatchWithAdmitRequest(input(fx, overrides), deps);
+ }
++test("C72 W2-K2 C55 the packet's ruleset field stays an object id of the repository (the candidate commit); the loaded ruleset id is the briefing's, never a key of the digest-bound result", () => {
++  const fx = fixture();
++  try {
++    const library = preflightCriticDispatch(input(fx));
++    assert.equal(library.dispatch.reviewerInput.rulesetSha, fx.candidate, "admit demands an object id of the repository's format (critic-packet-checkout assertOid)");
++    assert.equal(Object.hasOwn(library, "rulesetIdentity"), false);
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
+ test("G20-69 the printed packet-ready result carries the complete admit request, its command and the next-step text; the library result is unchanged", () => {
+   const fx = fixture();
+   try {
+diff --git a/plugins/pipeline-core/templates/prompts/critic-review.md b/plugins/pipeline-core/templates/prompts/critic-review.md
+index cd6049aa69ae250abe5576c192c790f4b3855bed..126f806bf76eb528bfff4fd1697347cfbf7cd5d9 100644
+--- a/plugins/pipeline-core/templates/prompts/critic-review.md
++++ b/plugins/pipeline-core/templates/prompts/critic-review.md
+@@ -187,7 +187,8 @@ USAGE (Elephant)
+    never the full body below. Copy this exact envelope after replacing only its
+    placeholders; repeat a `commit`, `guardrail`, or `evidence` row when there
+    is more than one. The `scope-marker` row appears only for one part of a
+-   split review and is dropped otherwise. The first line is this canonical template path; the
++   split review and is dropped otherwise; the `shared-path` rows (code directories
++   that several parts of a split review touch) likewise. The first line is this canonical template path; the
+    Critic reads it itself, then resolves the remaining bare references. Do not
+    add a greeting, role description, summary, or any other prose around it.
+ 
+@@ -202,6 +203,7 @@ USAGE (Elephant)
+    ruleset-sha: {{RULESET_SHA}}
+    model: {{MODEL}}
+    scope-marker: {{SCOPE_MARKER}}
++   shared-path: {{SHARED_PATH}}
+    - **Tool budget (hard cap, first-class field):** ≤30 tool uses.
+    ```
+    <!-- AGY-CRITIC-PROMPT-ENVELOPE:END -->
+@@ -342,6 +344,8 @@ Dispatch metadata (`roles/goldfish.md` GF-01 field 6, critic variant):
+ - {{ADVISOR_DEMAND_LINE: if the Elephant has a current bounded Advisor demand, include verbatim: "Do not invoke or reuse the Advisor; consultation ownership remains with the Elephant" (MP-26) — else delete this line.}}
+ - {{RISKS_WITHOUT_BEHAVIOUR_LINE: ONLY when the Spec's risk trace table lists risks that no test path, command or stated residual covers (derived on read by `inspectSpecRiskTrace`, ids only), replace this whole line with `risks without behaviour: <ids>; inspect whether the delivered behaviour or a stated residual covers each`; otherwise delete this line. Never add Spec prose or a characterization.}}
+ - **Compact bootstrap (MUST):** besides the files this briefing names, read only `roles/critic.md` and `plugins/pipeline-core/skills/critic-review/references/critic-protocol.md`, and run the preflight exactly once (`node <plugin-root>/scripts/pipeline-start-preflight.mjs --role critic`). Open no other role, protocol or Pipeline document unless this briefing names it.
++- **Verify evidence is bound (MUST):** the Verify evidence of this review ({{EVIDENCE_PATHS}}) is bound to the candidate commit and tree it names; read it and check that binding, nothing more. Run nothing to confirm it: no test, Verify or browser run is needed or expected from you.
++- **What you check (MUST):** the Spec's acceptance criteria ({{SPEC_PATH}}), the guardrails/constraints above ({{GUARDRAILS_PATHS}}) and the diff of the enumerated commits ({{COMMIT_SHAS}}). This briefing names everything the review needs, so no Pipeline source (the briefing builder, dispatch preparation, guard scripts) has to be read to learn what to check. Where the dispatch lists code paths shared across the parts of a split review (a `shared-path:` row in the envelope), name the defect class of every finding and check those shared paths for the same class.
+ - **Admitted commands (one per tool call, never a `;` chain):** the full id and the tree id of a commit are `git log -1 --format=%H%x20%T <commit>`; the SHA-256 of a file is `sha256sum <file>`; a derived digest of the correction input bindings comes from `node plugins/pipeline-core/scripts/critic-correction-input-bindings.mjs derive --root --base --head --out`, never from code you write yourself. Commit ids in this briefing are 12 character ids that git resolves: type them as given, never retype a longer value.
+ 
+ If anything else was handed to you (explanations, "background", implementor
+diff --git a/templates/prompts/critic-review.md b/templates/prompts/critic-review.md
+index cd6049aa69ae250abe5576c192c790f4b3855bed..126f806bf76eb528bfff4fd1697347cfbf7cd5d9 100644
+--- a/templates/prompts/critic-review.md
++++ b/templates/prompts/critic-review.md
+@@ -187,7 +187,8 @@ USAGE (Elephant)
+    never the full body below. Copy this exact envelope after replacing only its
+    placeholders; repeat a `commit`, `guardrail`, or `evidence` row when there
+    is more than one. The `scope-marker` row appears only for one part of a
+-   split review and is dropped otherwise. The first line is this canonical template path; the
++   split review and is dropped otherwise; the `shared-path` rows (code directories
++   that several parts of a split review touch) likewise. The first line is this canonical template path; the
+    Critic reads it itself, then resolves the remaining bare references. Do not
+    add a greeting, role description, summary, or any other prose around it.
+ 
+@@ -202,6 +203,7 @@ USAGE (Elephant)
+    ruleset-sha: {{RULESET_SHA}}
+    model: {{MODEL}}
+    scope-marker: {{SCOPE_MARKER}}
++   shared-path: {{SHARED_PATH}}
+    - **Tool budget (hard cap, first-class field):** ≤30 tool uses.
+    ```
+    <!-- AGY-CRITIC-PROMPT-ENVELOPE:END -->
+@@ -342,6 +344,8 @@ Dispatch metadata (`roles/goldfish.md` GF-01 field 6, critic variant):
+ - {{ADVISOR_DEMAND_LINE: if the Elephant has a current bounded Advisor demand, include verbatim: "Do not invoke or reuse the Advisor; consultation ownership remains with the Elephant" (MP-26) — else delete this line.}}
+ - {{RISKS_WITHOUT_BEHAVIOUR_LINE: ONLY when the Spec's risk trace table lists risks that no test path, command or stated residual covers (derived on read by `inspectSpecRiskTrace`, ids only), replace this whole line with `risks without behaviour: <ids>; inspect whether the delivered behaviour or a stated residual covers each`; otherwise delete this line. Never add Spec prose or a characterization.}}
+ - **Compact bootstrap (MUST):** besides the files this briefing names, read only `roles/critic.md` and `plugins/pipeline-core/skills/critic-review/references/critic-protocol.md`, and run the preflight exactly once (`node <plugin-root>/scripts/pipeline-start-preflight.mjs --role critic`). Open no other role, protocol or Pipeline document unless this briefing names it.
++- **Verify evidence is bound (MUST):** the Verify evidence of this review ({{EVIDENCE_PATHS}}) is bound to the candidate commit and tree it names; read it and check that binding, nothing more. Run nothing to confirm it: no test, Verify or browser run is needed or expected from you.
++- **What you check (MUST):** the Spec's acceptance criteria ({{SPEC_PATH}}), the guardrails/constraints above ({{GUARDRAILS_PATHS}}) and the diff of the enumerated commits ({{COMMIT_SHAS}}). This briefing names everything the review needs, so no Pipeline source (the briefing builder, dispatch preparation, guard scripts) has to be read to learn what to check. Where the dispatch lists code paths shared across the parts of a split review (a `shared-path:` row in the envelope), name the defect class of every finding and check those shared paths for the same class.
+ - **Admitted commands (one per tool call, never a `;` chain):** the full id and the tree id of a commit are `git log -1 --format=%H%x20%T <commit>`; the SHA-256 of a file is `sha256sum <file>`; a derived digest of the correction input bindings comes from `node plugins/pipeline-core/scripts/critic-correction-input-bindings.mjs derive --root --base --head --out`, never from code you write yourself. Commit ids in this briefing are 12 character ids that git resolves: type them as given, never retype a longer value.
+ 
+ If anything else was handed to you (explanations, "background", implementor

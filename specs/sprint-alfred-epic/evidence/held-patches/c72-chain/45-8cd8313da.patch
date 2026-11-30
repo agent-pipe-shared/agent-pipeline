@@ -1,0 +1,235 @@
+diff --git a/harness/config/sync-spawn-stdin-baseline.json b/harness/config/sync-spawn-stdin-baseline.json
+index c090106fe57173f84493c11c29fe59493ddd011f..58fdbb499f81c5de3a1d2b4ff2b38bb81e494687 100644
+--- a/harness/config/sync-spawn-stdin-baseline.json
++++ b/harness/config/sync-spawn-stdin-baseline.json
+@@ -21,7 +21,6 @@
+     "harness/scripts/wire-dispatch-budget-hook.mjs": 1,
+     "harness/scripts/wire-slicing-hook.mjs": 2,
+     "plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs": 1,
+-    "plugins/pipeline-core/hooks/antigravity-stop-hook.mjs": 1,
+     "plugins/pipeline-core/hooks/codex-pretool-guard.mjs": 2,
+     "plugins/pipeline-core/hooks/guard-devplan.mjs": 1,
+     "plugins/pipeline-core/hooks/guard-git-support.mjs": 1,
+@@ -63,7 +62,6 @@
+     "plugins/pipeline-core/lib/critic-correction-input-bindings.mjs": 1,
+     "plugins/pipeline-core/lib/critic-delta-targets.mjs": 1,
+     "plugins/pipeline-core/lib/critic-diagnostic-evidence.mjs": 1,
+-    "plugins/pipeline-core/lib/critic-diagnostic-producer.mjs": 1,
+     "plugins/pipeline-core/lib/critic-dispatch-preflight-cli-support.mjs": 4,
+     "plugins/pipeline-core/lib/critic-evidence-carry.mjs": 2,
+     "plugins/pipeline-core/lib/critic-generic-batch-read.mjs": 1,
+@@ -121,7 +119,7 @@
+     "plugins/pipeline-core/lib/review-admission-read-support-1.mjs": 6,
+     "plugins/pipeline-core/lib/review-admission-read.mjs": 2,
+     "plugins/pipeline-core/lib/role-dispatch-preflight.mjs": 2,
+-    "plugins/pipeline-core/lib/routine-repair.mjs": 4,
++    "plugins/pipeline-core/lib/routine-repair.mjs": 3,
+     "plugins/pipeline-core/lib/runner-switch.mjs": 1,
+     "plugins/pipeline-core/lib/security-close-status.mjs": 1,
+     "plugins/pipeline-core/lib/semgrep-baseline.mjs": 1,
+@@ -254,14 +252,13 @@
+     "harness/scripts/check-verify-case-completion.mjs": 1,
+     "harness/scripts/guard-grammar-differential.mjs": 1,
+     "harness/scripts/wire-slicing-hook.mjs": 1,
+-    "plugins/pipeline-core/hooks/antigravity-stop-hook.mjs": 1,
+     "plugins/pipeline-core/hooks/guard-devplan.mjs": 1,
+     "plugins/pipeline-core/hooks/guard-git.mjs": 1,
+     "plugins/pipeline-core/lib/design-advisory-final-approval.mjs": 1,
+     "plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs": 1,
+     "plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs": 1,
+     "plugins/pipeline-core/lib/native-goldfish-host-state.mjs": 1,
+-    "plugins/pipeline-core/lib/routine-repair.mjs": 2,
++    "plugins/pipeline-core/lib/routine-repair.mjs": 1,
+     "plugins/pipeline-core/scripts/agy-native-integrate.mjs": 1,
+     "plugins/pipeline-core/scripts/check-backlog-done-predicate.mjs": 1,
+     "plugins/pipeline-core/scripts/codex-critic-actual-fixture.mjs": 2,
+diff --git a/plugins/pipeline-core/hooks/antigravity-stop-hook.mjs b/plugins/pipeline-core/hooks/antigravity-stop-hook.mjs
+index 4e953e4e9fbe2ec736d75f56dd8ef22257fe71ac..761e58a2a7f6fd8e74d85db23ae45d861c79031e 100644
+--- a/plugins/pipeline-core/hooks/antigravity-stop-hook.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-stop-hook.mjs
+@@ -2,7 +2,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ 
+ /** Translate provider-neutral stop suggestions into Antigravity Stop decisions. */
+-import { spawnSync } from "node:child_process";
++import { spawnSyncClosed } from "../lib/sync-process.mjs";
+ import { realpathSync } from "node:fs";
+ import { resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+@@ -46,7 +46,8 @@ try {
+ if (!observeGovernanceScope({ rootDir: projectRoot }).requiresEnforcement) { process.stdout.write("{}\n"); process.exit(0); }
+ 
+ try {
+-  const result = spawnSync(process.execPath, [STOP_SUGGEST], {
++  const result = spawnSyncClosed(process.execPath, [STOP_SUGGEST], {
++    outputThroughFiles: true,
+ 
+     cwd: projectRoot,
+     // C66 WP-4: stop-suggest reads the fan-out ledger of THIS runner; its one continuation (an unwaited Goldfish dispatch) reaches the agent
+@@ -69,7 +70,8 @@ try {
+ // C72 W2-E (B10): the same stop check the Claude and Codex Stop events run (hooks/proof-wait-stop-check.mjs): a signing command shown to the PO and no wait started after it. Whether this Stop event can hold a turn is not
+ // established, so the instruction reaches the agent as stderr text, once per pending proof, and stdout stays `{}`.
+ try {
+-  const check = spawnSync(process.execPath, [PROOF_WAIT_STOP_CHECK, "--runner", "antigravity"], {
++  const check = spawnSyncClosed(process.execPath, [PROOF_WAIT_STOP_CHECK, "--runner", "antigravity"], {
++    outputThroughFiles: true,
+     cwd: projectRoot,
+     env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot },
+     encoding: "utf8",
+diff --git a/plugins/pipeline-core/lib/close-own-output.mjs b/plugins/pipeline-core/lib/close-own-output.mjs
+index 3384505fa9cec8b3facf09bd95093a709f97a8ad..09331cfec658231f33f2ed249c487ed68e2e03e4 100644
+--- a/plugins/pipeline-core/lib/close-own-output.mjs
++++ b/plugins/pipeline-core/lib/close-own-output.mjs
+@@ -5,8 +5,8 @@
+ // close (B23, B29) and the open minors of every Critic round (C70). Pure functions over injected seams; the close keeps every decision of what a stop says.
+ import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
+ import { join, resolve } from "node:path";
+-import { spawnSync } from "node:child_process";
+ import { fileURLToPath } from "node:url";
++import { spawnSyncClosed } from "./sync-process.mjs";
+ import { minorsFromVerdictFindings, recordOpenMinors, writeMinorBacklogItems } from "./open-minors.mjs";
+ import { securityTriageVerdict } from "./security-completeness-gate.mjs";
+ 
+@@ -31,7 +31,7 @@ export const identityDriftIn = (out) => {
+  */
+ export function withIdentityDriftHeal(runner, { root, repairScript = REPAIR_SCRIPT, repairRun = null, timeoutMs = DRIFT_REPAIR_TIMEOUT_MS } = {}) {
+   let healed = false;
+-  const run = repairRun ?? ((executable, argv, options) => spawnSync(executable, argv, { cwd: root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: root }, ...options }));
++  const run = repairRun ?? ((executable, argv, options) => spawnSyncClosed(executable, argv, { cwd: root, encoding: "utf8", shell: false, outputThroughFiles: true, env: { ...process.env, CLAUDE_PROJECT_DIR: root }, ...options }));
+   return (executable, argv) => {
+     const out = runner(executable, argv);
+     if (healed || !identityDriftIn(out)) return out;
+diff --git a/plugins/pipeline-core/lib/critic-diagnostic-producer.mjs b/plugins/pipeline-core/lib/critic-diagnostic-producer.mjs
+index 8be8450e3276c6d1fbfa1d0438dc0891c868f101..bb87e6a6350756596f416945a08845d66810a9d3 100644
+--- a/plugins/pipeline-core/lib/critic-diagnostic-producer.mjs
++++ b/plugins/pipeline-core/lib/critic-diagnostic-producer.mjs
+@@ -1,5 +1,5 @@
+ // SPDX-License-Identifier: SUL-1.0
+-import { spawnSync } from "node:child_process";
++import { spawnSyncClosed } from "./sync-process.mjs";
+ import { mkdirSync, writeFileSync } from "node:fs";
+ import { homedir } from "node:os";
+ import { dirname, resolve } from "node:path";
+@@ -25,7 +25,7 @@ const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+ function fail(code, message = code) { const error = new Error(message === code ? code : `${code}: ${message}`); error.code = code; throw error; }
+ 
+ function git(root, args) {
+-  const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 10000 });
++  const result = spawnSyncClosed("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 10000 });
+   if (result.error || result.status !== 0) fail("CDI-GIT");
+   return result.stdout;
+ }
+@@ -38,7 +38,7 @@ function git(root, args) {
+ export function commitEvidencePaths({ root, paths, messagePath }) {
+   const relative = (path) => typeof path === "string" && path !== "" && !path.startsWith("-") && !path.startsWith("/") && !/^[A-Za-z]:/u.test(path) && !path.split(/[\\/]/u).includes("..");
+   if (!Array.isArray(paths) || paths.length === 0 || !paths.every(relative) || !relative(messagePath)) return { ok: false, detail: "the commit paths and the message file must be repository-relative" };
+-  const run = (args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60000 });
++  const run = (args) => spawnSyncClosed("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60000 });
+   for (const args of [["add", "-f", "--", ...paths], ["commit", "-F", messagePath, "--", ...paths]]) {
+     const done = run(args);
+     if (done.error || done.status !== 0) return { ok: false, detail: String(done.error?.message ?? (done.stderr || done.stdout)).trim().slice(0, 400) };
+diff --git a/plugins/pipeline-core/lib/critic-verify-readiness-read.mjs b/plugins/pipeline-core/lib/critic-verify-readiness-read.mjs
+index 772c13bfd19592b07352abf06cd96350482c90a6..30197e107dc8fc3780bbf16e95fdd8bc17f77c47 100644
+--- a/plugins/pipeline-core/lib/critic-verify-readiness-read.mjs
++++ b/plugins/pipeline-core/lib/critic-verify-readiness-read.mjs
+@@ -86,7 +86,8 @@ const byFindingId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+ export function regionBlobAt(projectDir, tree, path) {
+   if (typeof projectDir !== "string" || projectDir === "" || !OID.test(tree ?? "") || typeof path !== "string" || path === "" || path.includes("\0")
+     || path.startsWith("-") || path.startsWith("/") || path.split("/").some((part) => part === "" || part === "." || part === "..")) return null;
+-  const run = spawnSync("git", ["-C", projectDir, "rev-parse", "--verify", "--quiet", `${tree}:${path}`], { encoding: "utf8", shell: false, timeout: 10_000 });
++  // C72 W6-RC2: stdin is closed (`ignore`) without importing lib/sync-process.mjs, whose closure holds filesystem-write APIs (this module has none, see the header); a native git needs no output files.
++  const run = spawnSync("git", ["-C", projectDir, "rev-parse", "--verify", "--quiet", `${tree}:${path}`], { encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"], timeout: 10_000 });
+   const blob = run.status === 0 ? String(run.stdout).trim() : "";
+   return OID.test(blob) ? blob : null;
+ }
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
+index 2ab03af5942604b19e605dac07d0fed409ce3d17..ff9fcae2680e4fa0e99c5a8c538ef6d38e7f0df1 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
+@@ -210,7 +210,10 @@ const DYNAMIC_IMPORT_EDGES = {
+       "./guard-testpath.mjs", "./guard-devplan.mjs", "./guard-onboarding-consent-lock.mjs", "./guard-el01-tripwire.mjs",
+       "./guard-gate-strength.mjs", "./guard-worktree-isolation.mjs", "./guard-git.mjs", "./guard-push.mjs", "./guard-dispatch.mjs",
+     ],
+-  }],
++  }, "../lib/governance-scope.mjs", "../lib/authority-trace-hook.mjs"],
++  // C72 W6-RC2: the host-observed model store, the worktree lifecycle and the Windows worktree hardening are loaded on demand by the Antigravity native Goldfish
++  // helper (static imports would put write-capable modules into the closure of the guard); each literal dynamic import is one site.
++  "plugins/pipeline-core/lib/agy-native-goldfish.mjs": ["./agy-host-observed-store.mjs", "./worktree-lifecycle.mjs", "./windows-worktree-hardening.mjs"],
+   // C71 R3a: three guards the dispatcher now loads have one literal dynamic import each: the opt-in authority trace (worktree-isolation), the held-author step of the
+   // git guard, and the signed-push authorization its support module loads on demand.
+   "plugins/pipeline-core/hooks/guard-worktree-isolation.mjs": ["../lib/authority-trace-hook.mjs"],
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-stop-pair.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-stop-pair.test.mjs
+index 71491fd43112cde3bee64eb35afbdf588c4de58a..1d33975cf5a57f82a41c9df215ec553e8849cfc7 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-stop-pair.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-stop-pair.test.mjs
+@@ -624,6 +624,17 @@ const cases = [
+     } finally { writeFileSync(join(dir, "release"), "1"); await exited; holder.kill(); rmSync(dir, { recursive: true, force: true }); }
+     assert.ok(repository.commonDir.length > 0);
+   }) },
++  // C72 W6-RC2 (AC-264 is the closest existing accepted criterion; placed here because case ids stay in ascending order): the heal sentence of the unrecorded sibling commit names the targeted repairs of THAT sibling before the registry-wide heal. A fixed result, no real concurrency; it sits next to NGSP9F in meaning (NGSP9F pins the sentence "Recover that sibling first" through two real stops).
++  { id: "W6RC2-HEAL", name: "C72 W6-RC2: the heal sentence of native-concurrent-sibling-commit-unrecorded names the recovery plan and retire-settled-members --dispatch-id of the named sibling, both before the registry-wide heal", run: () => {
++    const siblingId = "C72-SIBLING-ONE";
++    const message = nativeGoldfishHookMessage({ status: "failed", code: "NGHF-COMMIT-EXCEPTION", dispatchId: "C72-SECOND", detail: { reason: "native-concurrent-sibling-commit-unrecorded", errorMessage: `HEAD was moved by sibling ${siblingId} commit 0123456789abcdef` } }, { root: "/project" });
++    const recover = message.indexOf(`goldfish-host-commit-recover.mjs plan --root <root> --dispatch-id ${siblingId} `);
++    const retire = message.indexOf(`session-authority-repair.mjs retire-settled-members --root <root> --reason "<why>" --dispatch-id ${siblingId}`);
++    const heal = message.indexOf("routine-repair.mjs run heal");
++    assert.ok(recover >= 0 && retire > recover && heal > retire, `the sentence names the recovery, then the retire, then the registry-wide heal, in that order: ${message}`);
++    assert.match(message, /Recover that sibling first/u, message);
++    assert.match(message, new RegExp(`host commit of ${siblingId} \\(host commit 0123456789abcdef\\)`, "u"), message);
++  } },
+ ];
+ 
+ const fd =process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+index b84c4ef2f24628f5f586b6d07241e88e6e0d1fad..bbe0a6478fccbce745a93a277b7cf184a5dc372c 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+@@ -2,7 +2,7 @@
+ // Guard module "dispatch-briefing-support-2" (layer 1), split out of dispatch-briefing.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
+ import { existsSync, readFileSync, realpathSync } from "node:fs";
+-import { spawnSync } from "node:child_process";
++import { spawnSyncClosed } from "../lib/sync-process.mjs";
+ import { resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { readSettledPendingPreview } from "../lib/routine-repair.mjs";
+@@ -420,7 +420,7 @@ export function generateDispatchBinding(options, deps = {}) {
+   if (settledPreview !== null && (settledPreview.settledCount > 0 || leavingEntries.length > 0)) {
+     const argv = ["node", fileURLToPath(new URL("./routine-repair.mjs", import.meta.url)), "run", "heal", "--root", root, "--reason", "retire settled pending states before dispatch"];
+     // C72 W2-RT1 (C20): a build (never the read-only probe) retires settled pending states itself when no other dispatch runs; it was a manual pre-step before every worker.
+-    const healer = deps.softRefusals === undefined && others.length === 0 ? (deps.healSettled ?? (deps.settledPending === undefined ? (command) => spawnSync(command[0] === "node" ? process.execPath : command[0], command.slice(1), { encoding: "utf8", shell: false, timeout: 170000 }) : null)) : null;
++    const healer = deps.softRefusals === undefined && others.length === 0 ? (deps.healSettled ?? (deps.settledPending === undefined ? (command) => spawnSyncClosed(command[0] === "node" ? process.execPath : command[0], command.slice(1), { encoding: "utf8", shell: false, outputThroughFiles: true, timeout: 170000 }) : null)) : null;
+     let healed = false;
+     if (healer !== null) { try { healed = healer(argv)?.status === 0; } catch { healed = false; } }
+     if (healed) warnings.push({ code: "DBG-SETTLED-PENDING-HEALED", message: `${settledPreview.settledCount} settled pending states and ${leavingEntries.length} stop-failure record(s) of settled dispatches were retired by this build (routine-repair run heal); nothing is left to run before dispatching` });
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs
+index b25935b4e209c5b796a8cc5c758d8c45b3cc9cc2..7489064bcd9bc483903dffe464ba601180a24258 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs
+@@ -3,7 +3,7 @@
+ 
+ import { createHash } from "node:crypto";
+ import { existsSync, lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+-import { spawnSync } from "node:child_process";
++import { spawnSyncClosed } from "../lib/sync-process.mjs";
+ import { createAcceptedDeliveryContractEnvelope, prepareAcceptedContractCapture } from "../lib/critic-accepted-contract.mjs";
+ import { runbookLine } from "../lib/runbook-link.mjs";
+ import { dirname, join, posix as posixPath } from "node:path";
+@@ -43,7 +43,7 @@ import { acceptedContractPolicyBinding, approveDesignSubmittedPlan, checkPrdFram
+ const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./<>-]+$/u;
+ const shellWord = (value, platform = process.platform) => PLAIN_WORD.test(value) ? value : platform === "win32" ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\\''")}'`;
+ function readRepairInspect(dir, script) {
+-  const ran = spawnSync(process.execPath, [script, "inspect", "--root", dir], { encoding: "utf8", shell: false, timeout: 15000, maxBuffer: 4 * 1024 * 1024 });
++  const ran = spawnSyncClosed(process.execPath, [script, "inspect", "--root", dir], { encoding: "utf8", shell: false, outputThroughFiles: true, timeout: 15000, maxBuffer: 4 * 1024 * 1024 });
+   try { return JSON.parse(String(ran.stdout ?? "").trim().split("\n").pop()); } catch { return null; }
+ }
+ /** The repair commands of a State authority refusal, quoted; `nothingFound` is true only when `inspect` was read and its `next` list is empty (then no heal hint is printed). */
+@@ -94,7 +94,7 @@ export function ignoredLockfileWarning(dir) {
+     const manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+     if (Object.keys({ ...manifest.dependencies, ...manifest.devDependencies }).length === 0) return null;
+     const file = { npm: "package-lock.json", yarn: "yarn.lock", pnpm: "pnpm-lock.yaml", bun: "bun.lock" }[/^(npm|yarn|pnpm|bun)@/u.exec(manifest.packageManager ?? "")?.[1] ?? "npm"];
+-    const ran = spawnSync("git", ["-C", dir, "check-ignore", "-v", "--", file], { encoding: "utf8", shell: false, timeout: 8000 });
++    const ran = spawnSyncClosed("git", ["-C", dir, "check-ignore", "-v", "--", file], { encoding: "utf8", shell: false, timeout: 8000 });
+     const hit = ran.status === 0 ? /^(.+?):(\d+):/u.exec(ran.stdout) : null;
+     return hit ? `Warning: ${file} is ignored by ${hit[1]}:${hit[2]}; the dependency install and the SBOM at the close need it tracked, so remove that .gitignore line and commit ${file}.` : null;
+   } catch { return null; }

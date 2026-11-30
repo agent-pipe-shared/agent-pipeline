@@ -1,0 +1,669 @@
+diff --git a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+index 1f36a3d6e4e121f5c8337ca7f141a44b6ee890ee..ae1ec229fdbba2d3d9271756156af2ddcb0878f2 100644
+--- a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+@@ -14036,6 +14036,26 @@ test("C33b S8 + S9: ls admits a simple glob under scratch/ while refusing globs
+   } finally { rmSync(path, { recursive: true, force: true }); }
+ });
+ 
++// C72 W1-G (AC-264 closest, Spec unchanged; intake row C16): before the bootstrap bind the refusal printed `<plugin-root>` and `<project root>` placeholders and no command to run.
++test("C72 W1-G (C16): before the bootstrap bind the refusal names the exact next command with the real paths, and the guard admits that command", () => {
++  const path = c28DraftFixture();
++  try {
++    const pluginRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
++    const expected = `node ${join(pluginRoot, "scripts", "project-onboarding-v3.mjs")} inspect --root "$PWD" --intent session`;
++    const deps = { projectDir: path, requireProjectOnboardingReadyFn() { deny("bootstrap-binding-required"); } };
++    const notReady = evaluateLifecycleReadyGuard({ tool_name: "Write", tool_input: { file_path: join(path, "src", "app.js"), content: "x\n" } }, deps);
++    assert.equal(notReady.exitCode, 2);
++    assert.ok(notReady.stderr.includes(`Next command (read-only, run exactly this, from the project root): ${expected}\n`), notReady.stderr);
++    assert.equal(notReady.stderr.includes(path), false, "the project path stays out of the denial text (the typed-status pin)");
++    assert.equal(isSanctionedLifecycleCommand(expected, path), true, "the printed command is admitted");
++    assert.equal(evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command: expected } }, deps).exitCode, 0, "and runs in the not-ready session");
++    for (const status of ["partial", "restart-required", "intake-required"]) {
++      const other = evaluateLifecycleReadyGuard({ tool_name: "Write", tool_input: { file_path: join(path, "src", "app.js"), content: "x\n" } }, { projectDir: path, requireProjectOnboardingReadyFn() { deny(status); } });
++      assert.ok(!other.stderr.includes("Next command (read-only, run exactly this"), `${status}: unchanged`);
++    }
++  } finally { rmSync(path, { recursive: true, force: true }); }
++});
++
+ // C70 Z (T1 S3; ADR-0056 addendum 2026-11-28, AC-264 closest, Spec unchanged): the merged acceptance-and-push signature is a product acceptance first. Before its proof wait may start, a visible message must show the signing
+ // command AND the test list (the README start path, every acceptance-criterion id and the purpose sentence of the request's language), on Claude, Codex and Antigravity alike. The record shapes of Codex and Antigravity
+ // are the documented ones (not measured on a live ceremony); the other ceremonies keep their old rule (Claude only) and the foreground rule stays Claude-only.
+diff --git a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+index 12d67b5b12c9738788935210da3aa58c3416892a..a5b4d32d0cb165a48d8af4e2b4f6e5085a753cf0 100644
+--- a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
++++ b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+@@ -14,7 +14,7 @@ import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
+ import { PIPELINE_STATE_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT } from "./constants.mjs";
+ import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
+ import { verdict } from "./verdict.mjs";
+-import { SCRATCH_SCRIPT_PRODUCT_WRITE_CODE, SCRATCH_SCRIPT_WRITE_LANE, scratchScriptWriteOutcome } from "./scratch-script-write-scan.mjs";
++import { SCRATCH_SCRIPT_PRODUCT_WRITE_CODE, SCRATCH_SCRIPT_WRITE_LANE, scratchScriptReadRefusal, scratchScriptWriteOutcome } from "./scratch-script-write-scan.mjs";
+ import { resolveSanctionedScriptInvocation } from "./sanctioned-args-scripts.mjs";
+ import { inlineInterpreterFlag, opaqueInterpreterHint } from "./read-command-diagnosis.mjs";
+ import { isSourceOwnedOwningVerificationControllerCommand, isSourceOwnedContinuityVerificationCommand, isExactObservedRunnerPermissionsPlannerAction, isExactObservedRunnerPermissionsRepairAction, isSanctionedLifecycleCommand, observedOnboardingCommandMatch, resolveBoundArtifactPublicationInvocation, sameNodeInterpreter, scriptHelpRefusalHint } from "./command-catalogue.mjs";
+@@ -130,6 +130,9 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
+       : (toolName === "PowerShell" ? powerShellScratchScript(command, root)
+         : (words !== null && words.length >= 2 && sameNodeInterpreter(words[0], "node", root, dependencies) ? scratchScriptRelative(words[1], root, true) : null));
+     if (scratchScript !== null) {
++      // C72 W1-G (B31): a script that reads a literal path outside the project root is refused as a READ (no override), whatever the dev-plan gate says; it narrows admission only.
++      const scratchRead = scratchScriptReadRefusal(scratchScript, root);
++      if (scratchRead !== null) return { ...scratchRead, planPath: null, lifecycleStatus: null };
+       const scratchWrite = scratchScriptWriteOutcome(scratchScript, root);
+       if (scratchWrite.block !== null) return { ...scratchWrite.block, planPath: null, lifecycleStatus: null };
+       targets.push(...scratchWrite.targets);
+@@ -198,11 +201,17 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
+         // own candidate for it, such as `-p`, read like a file name), and name no PO override: reading needs none. Only a candidate that is the flag itself or the placeholder is
+         // rewritten: a candidate that is a real path the program names (`src/foo.ts`) stays the File line.
+         const flagLikeCandidate = candidate === ".pipeline-opaque-execution" || String(candidate).startsWith("-");
+-        const inlineFlag = toolName === "Bash" && flagLikeCandidate && (lane === "opaque-script-execution" || lane === "opaque-interpreter-code") ? inlineInterpreterFlag(command, root) : null;
++        const opaqueLane = lane === "opaque-script-execution" || lane === "opaque-interpreter-code";
++        // C72 W1-G (C38): a composed command (`python3 -c ... | head`) and an option with a value in front of `-c` (`python3 -W ignore -c ...`) are inline programs too, and an option
++        // is never named as the file or as the product path: the refusal names the program the interpreter runs.
++        const inlineFlag = toolName === "Bash" && flagLikeCandidate && opaqueLane ? inlineInterpreterFlag(command, root, { composed: true }) : null;
++        const optionAsFile = toolName === "Bash" && opaqueLane && String(candidate).startsWith("-");
++        const programSubject = inlineFlag !== null ? `the inline program of \`${basename(String(command).trim().split(/\s+/u)[0] ?? "")} ${inlineFlag}\`` : "the program this command runs";
+         const named = typeof result.reason === "string"
+-          ? result.reason.replace(inlineFlag === null ? "File: .pipeline-opaque-execution" : `File: ${candidate}`, "File: none (the command runs inline code or a script outside this project, which this gate cannot inspect)")
++          ? result.reason.replace(inlineFlag === null && !optionAsFile ? "File: .pipeline-opaque-execution" : `File: ${candidate}`, "File: none (the command runs inline code or a script outside this project, which this gate cannot inspect)")
++            .replace(flagLikeCandidate && opaqueLane ? `"${candidate}" is a product path` : "\0", () => `${programSubject} is treated as a product path (the gate cannot inspect it)`)
+           : result.reason;
+-        const inlineRoute = inlineFlag !== null && typeof named === "string" ? `\nInline interpreter program: ${opaqueInterpreterHint(command, inlineFlag, root)}.` : "";
++        const inlineRoute = inlineFlag !== null && typeof named === "string" ? `\nInline interpreter program: ${opaqueInterpreterHint(command, inlineFlag, root, { composed: true })}.` : "";
+         const reason = typeof named === "string"
+           ? `${named}${note === null ? "" : `\n${note}`}${inlineRoute}${absoluteNode ? "\nUse the bare `node` (not an absolute path to it): `node scratch/<name>.mjs` is the admitted draft-phase scratch-script shape." : ""}${isDispatchBriefingDraftCall ? "\nDo NOT request a PO override for `dispatch-briefing.mjs` in draft: for a design review (`readiness-reviewer`), run `node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>` (admitted in draft without an override; auto-fills `Ruleset-SHA`) or use the 7-character suffix of the preflight `version` as `Ruleset-SHA:`." : ""}`
+           : named;
+diff --git a/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs b/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
+index 26f3756c089b7c77467e1ebf467087b503fe086c..31eb5a79acff679293e45ee452674e10c7d389b2 100644
+--- a/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
++++ b/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
+@@ -11,6 +11,7 @@ import { isMissingSingleReadTarget, readToolScopeVerdict } from "./read-scope.mj
+ import { isReadOnlyDiagnosticCommand } from "./shell-grammar.mjs";
+ import * as denials from "./grammar-denials.mjs";
+ import { evaluateLifecycleReadyGuard } from "./evaluate.mjs";
++import { blocked } from "./denial-route.mjs";
+ 
+ const script = fileURLToPath(new URL("../../scripts/po-human-approval.mjs", import.meta.url));
+ const fixtureBase = resolve("scratch");
+@@ -210,5 +211,127 @@ test("C18-8 refusal texts carry one working example per refused shape, each admi
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
+-if (cases.length !== 5) throw new Error("G23 read/help case count drift");
++// C72 W1-G (AC-264 closest, Spec unchanged; intake rows C23, C38, C15, B31): a refusal names the token that caused it and the real target, a repeated listing refusal is short,
++// and the admitted scratch script cannot read outside the project root. One governed fixture with the dev-plan gate on, with or without an active feature.
++const W1G_READY = { requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
++function w1gFixture({ feature = true, gate = true } = {}) {
++  mkdirSync(fixtureBase, { recursive: true });
++  const root = mkdtempSync(join(fixtureBase, "c72-w1g-"));
++  for (const dir of ["docs", ".claude", ".agent-pipeline", "scratch"]) mkdirSync(join(root, dir));
++  writeFileSync(join(root, "docs", "a.md"), "alpha beta\n");
++  writeFileSync(join(root, ".agent-pipeline", "onboarding-consent.json"), JSON.stringify({ schema: "pipeline.onboarding-consent-marker.v1", status: "consent-given-onboarding-incomplete", consentGivenAt: "2026-09-29T00:00:00.000Z" }));
++  if (gate) writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  dev-plan:\n    mode: blocking\n    type: human\n");
++  if (gate) writeFileSync(join(root, ".claude", "pipeline-state.json"), JSON.stringify(feature
++    ? { schema: "pipeline.state.v0", activeFeature: { id: "f", planPath: ".claude/plans/f.md", phase: "design" }, planApproved: false }
++    : { schema: "pipeline.state.v0" }));
++  const run = (command, extra = {}, dependencies = {}) => evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command }, ...extra }, { projectDir: root, ...W1G_READY, ...dependencies });
++  return { root, run };
++}
++
++test("C72 W1-G (C23): a command the parser denies names the token at which it gave up, under the same code", () => {
++  const { root, run } = w1gFixture({ gate: false }); // the dev-plan lane would speak first on a redirect, which is a write
++  try {
++    for (const [command, element] of [
++      ['rg -n "alpha|beta$" docs/a.md', /Rejected element: a "\$" inside the double-quoted word "alpha\|beta\$"/u],
++      ['rg -n "alpha|`beta`" docs/a.md', /Rejected element: a "`" inside the double-quoted word "alpha\|`beta`"/u],
++      ["rg -n (alpha|beta) docs/a.md", /Rejected element: the unquoted "\("/u],
++      ["rg -n 'alpha|beta docs/a.md", /Rejected element: an unterminated single quote starting at "'alpha\|beta docs\/a\.md"/u],
++      ["rg -n alpha docs/a.md &", /Rejected element: the operator "&"/u],
++      ["rg -n alpha docs/a.md || echo no", /Rejected element: the operator "\|\|"/u],
++      ["rg -n alpha docs/a.md; rg -n beta docs/a.md", /Rejected element: the operator ";"/u],
++      ["rg -n alpha $HOME", /Rejected element: the variable expansion "\$HOME"/u],
++      ["rg -n alpha docs/a.md | ", /Rejected element: the operator "\|" with no command after it/u],
++      ["| rg -n alpha docs/a.md", /Rejected element: the operator "\|" with no command before it/u],
++      ["cat <<EOF", /Rejected element: the here-document operator "<<"/u],
++      ["rg -n alpha docs/a.md >> out.txt", /Rejected element: the redirect operator ">>"/u],
++      ["rg -n alpha docs/a.md >", /Rejected element: a redirect operator ">" with no file name after it/u],
++      ["rg -n alpha docs/a.md 2>&1", /Rejected element: the redirect "2>&1"/u],
++      ["rg -n alpha `echo docs`", /Rejected element: an unquoted backtick/u],
++      ["rg -n alpha docs/a.md \\", /Rejected element: a trailing backslash/u],
++      ["rg -n $'alpha' docs/a.md", /Rejected element: the ANSI-C quoted word/u],
++    ]) {
++      const refused = run(command);
++      assert.equal(refused.exitCode, 2, command);
++      assert.match(refused.stderr, /GUARD-PARSE-UNSUPPORTED/u, command);
++      assert.match(refused.stderr, element, command);
++    }
++    const quoted = run('rg -n "alpha|beta$" docs/a.md');
++    assert.ok(quoted.stderr.includes(": rg -n 'alpha|beta$' docs/a.md)"), "the single-quoted spelling of the same search rides along");
++    assert.equal(run("rg -n 'alpha|beta$' docs/a.md").exitCode, 0, "and that spelling is admitted");
++    assert.equal(run('rg -n "alpha|beta" docs/a.md').exitCode, 0, "a quoted alternation holding no dollar sign was never refused");
++    assert.equal(run('rg -n "alpha|beta" docs/a.md 2>/dev/null').exitCode, 0, "the admitted stderr suppressor was never refused");
++    // A long word is echoed bounded, and a command the tokenizer takes (`$PWD`) is not blamed for a token it accepts.
++    assert.match(run(`rg -n "${"x".repeat(200)}$" docs/a.md`).stderr, /double-quoted word "x{60}\.\.\."/u);
++    assert.doesNotMatch(run('rg -n "$PWD" docs/a.md ;').stderr, /"\$" inside the double-quoted word/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("C72 W1-G (C38): the refusal of an inline interpreter program names the program, never an option as the file or as the product path", () => {
++  for (const feature of [true, false]) {
++    const { root, run } = w1gFixture({ feature });
++    try {
++      for (const command of ["python3 -c 'print(1)'", "python3 -W ignore -c 'print(1)'", "python3 -X dev -c 'print(1)'", "python3 -c 'print(1)' | head -3", "python -u -c 'print(1)'"]) {
++        const refused = run(command);
++        const where = `${command} (${feature ? "active feature" : "no feature"})`;
++        assert.equal(refused.exitCode, 2, where);
++        assert.doesNotMatch(refused.stderr, /File: -[A-Za-z]/u, `${where}: an option is never the file`);
++        assert.doesNotMatch(refused.stderr, /"-[A-Za-z]" is a product path/u, `${where}: an option is never the product path`);
++        assert.match(refused.stderr, /Inline interpreter program: this starts an inline interpreter program/u, where);
++        assert.match(refused.stderr, feature ? /File: none \(the command runs inline code/u : /the inline program of `python3? -c` is treated as a product path/u, where);
++      }
++      assert.equal(run("python3 -c 'print(1)' > out.txt").exitCode, 2, "a real redirect target is still the named path");
++      assert.match(run("python3 -c 'print(1)' > out.txt").stderr, /out\.txt/u);
++    } finally { rmSync(root, { recursive: true, force: true }); }
++  }
++});
++
++test("C72 W1-G (C15): after the first grammar refusal in a scope every listing code answers with its rejected element, the one-line rule and the pointer", () => {
++  const { root, run } = w1gFixture({ gate: false });
++  const commonDir = mkdtempSync(join(fixtureBase, "c72-w1g-common-"));
++  try {
++    const dependencies = { resolveGitCommonDirFn: () => commonDir };
++    for (const [command, code] of [
++      ["rg -n alpha docs/a.md || echo no", "GUARD-PARSE-UNSUPPORTED"],
++      ["rg -n alpha|beta docs/a.md", "GUARD-OPERATOR-UNAPPROVED"],
++      ["cat docs/a.md > out.txt", "GUARD-REDIRECT-UNAPPROVED"],
++      ["rg --hidden alpha docs/a.md", denials.READ_COMMAND_UNSUPPORTED_CODE],
++    ]) {
++      const session = { session_id: `c72-w1g-${process.pid}-${code}` };
++      const first = run(command, session, dependencies);
++      const repeat = run(command, session, dependencies);
++      assert.equal(first.exitCode, 2, command);
++      assert.equal(repeat.exitCode, 2, command);
++      assert.match(repeat.stderr, new RegExp(code, "u"), command);
++      assert.ok(first.stderr.includes("The complete admitted grammar, with bounds and exact spellings:"), `${command}: the first refusal carries the whole list`);
++      assert.ok(!repeat.stderr.includes("bounded rg-to-rg, rg-to-head"), `${command}: the repeat does not print the list again`);
++      assert.match(repeat.stderr, /Admitted shapes most often needed: "rg -n needle probe\.txt"/u, `${command}: and still names a working form`);
++      assert.match(repeat.stderr, /already printed on an earlier grammar refusal/u, `${command}: and the pointer`);
++      assert.ok(repeat.stderr.length < first.stderr.length / 2, `${command}: ${repeat.stderr.length} bytes against ${first.stderr.length}`);
++      assert.equal(/Rejected element:/u.test(first.stderr), /Rejected element:/u.test(repeat.stderr), `${command}: the rejected element is kept`);
++    }
++  } finally { rmSync(root, { recursive: true, force: true }); rmSync(commonDir, { recursive: true, force: true }); }
++});
++
++test("C72 W1-G (B31): through the guard, `node scratch/<name>.mjs` that lists a directory outside the root is refused as a read, and one that reads inside the root is admitted", () => {
++  for (const feature of [true, false]) {
++    const { root, run } = w1gFixture({ feature });
++    try {
++      writeFileSync(join(root, "scratch", "ls.mjs"), "import { readdirSync } from \"node:fs\";\nconsole.log(readdirSync(\"/etc\"));\n");
++      writeFileSync(join(root, "scratch", "home.mjs"), "import { readdirSync } from \"node:fs\";\nimport { homedir } from \"node:os\";\nimport { join } from \"node:path\";\nconsole.log(readdirSync(join(homedir(), \".ssh\")));\n");
++      writeFileSync(join(root, "scratch", "ok.mjs"), "import { readdirSync } from \"node:fs\";\nconsole.log(readdirSync(\"docs\"));\n");
++      for (const name of ["ls", "home"]) {
++        const refused = run(`node scratch/${name}.mjs`);
++        assert.equal(refused.exitCode, 2, `${name} (${feature ? "active feature" : "no feature"})`);
++        assert.match(refused.stderr, /GUARD-DEVPLAN-SCRATCH-SCRIPT-READ-OUTSIDE-ROOT/u, name);
++        assert.match(refused.stderr, /outside the project root/u, name);
++        assert.match(refused.stderr, /native Read tool/u, name);
++        assert.doesNotMatch(refused.stderr, /sign-intent|human-guard-override|planned/u, `${name}: no signature route is offered for a read`);
++      }
++      assert.match(run("node scratch/ls.mjs").stderr, /readdir\("\/etc"\)/u);
++      assert.equal(run("node scratch/ok.mjs").exitCode, 0, "a script reading only inside the root stays admitted");
++    } finally { rmSync(root, { recursive: true, force: true }); }
++  }
++});
++
++if (cases.length !== 9) throw new Error("G23 read/help case count drift");
+ registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });
+diff --git a/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs b/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs
+index c9f45730bc89dff3495fa4ec3603b9dc0081b9a7..85b56aeab51ecb08cca359686c4c0d31319d43e2 100644
+--- a/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs
++++ b/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs
+@@ -7,7 +7,8 @@ import { isBootstrapAcknowledgementMarkerMutation, isBootstrapBindingStagingAuth
+ import { hasCodexExistingGitControlMount, readCodexHostRepositoryInitAdmission } from "../codex-host-layout.mjs";
+ import { rebaseAuthorityPermitsCommand, rebaseAuthorityPermitsPath } from "../rebase-authority.mjs";
+ import { writeTargetPath } from "../tool-write-target.mjs";
+-import { HOST_INIT_CROSS_VIEW_STATUSES, INTAKE_LIFECYCLE_STATUSES, LAUNCH_SCRIPT, REBASE_READINESS_LIFECYCLE_STATUSES, RESTART_RESUME_HINT_INPUT_PATH, SCRATCH_LIFECYCLE_STATUSES, WRITE_TOOLS } from "./constants.mjs";
++import { HOST_INIT_CROSS_VIEW_STATUSES, INTAKE_LIFECYCLE_STATUSES, LAUNCH_SCRIPT, PLUGIN_ROOT, REBASE_READINESS_LIFECYCLE_STATUSES, RESTART_RESUME_HINT_INPUT_PATH, SCRATCH_LIFECYCLE_STATUSES, WRITE_TOOLS } from "./constants.mjs";
++import { join } from "node:path";
+ import { exactReadyReceipt, verdict } from "./verdict.mjs";
+ import { blocked, externalRestartOnly } from "./denial-route.mjs";
+ import { isBootstrapBindingScratchWrite, isIntakeLifecycleScratchMkdir, isIntakeLifecycleScratchWrite, isPartialLifecycleIncidentReportWrite, isPartialLifecycleScratchDirCreate, isRestartResumeHintCapture, isRestartResumeHintInputWrite, isRestartResumeHintInspect, restartResumeHintNearMissWrite, isHalfMovedRepairCommand, w04IsNonAuthorityRecordWrite } from "./write-scope.mjs";
+@@ -370,7 +371,15 @@ export function evaluateAfterGrammarAdmission(input, root, toolName, dependencie
+       && error.lifecycleStatus === "runtime-initialization-required"
+       ? observedRuntimeInitializationCommand(root, dependencies)
+       : null;
+-    const nextActionLine = runtimeInitializationCommand === null ? null : `${LIFECYCLE_NEXT_ACTION_LINE_PREFIX}${runtimeInitializationCommand}`;
++    // C72 W1-G (C16): before the bootstrap bind the text named `<plugin-root>` and `<project root>` placeholders and no command to run. The read-only inspection that returns the next
++    // step is spelled out with this plugin's path and `"$PWD"` for the project root (the guard reads `$PWD` as the root; the project path itself stays out of a denial text, which the
++    // pin "non-ready write denials surface only the typed lifecycle status and recovery route" requires). Text only: it is the command bootstrap prints, which the guard already admits.
++    const inspectWord = (word) => (/^[A-Za-z0-9_@%+=:,./-]+$/u.test(word) ? word : `'${word.replace(/'/gu, "'\\''")}'`);
++    const bootstrapInspectLine = error instanceof ProjectOnboardingReadyError
++      && error.code === "PORG-NOT-READY" && error.intent === "session" && error.lifecycleStatus === "bootstrap-binding-required"
++      ? `Next command (read-only, run exactly this, from the project root): node ${inspectWord(join(PLUGIN_ROOT, "scripts", "project-onboarding-v3.mjs"))} inspect --root "$PWD" --intent session`
++      : null;
++    const nextActionLine = runtimeInitializationCommand === null ? bootstrapInspectLine : `${LIFECYCLE_NEXT_ACTION_LINE_PREFIX}${runtimeInitializationCommand}`;
+     return toolName === "Bash"
+       && (isSanctionedLifecycleCommand((input.tool_input.command ?? input.tool_input.CommandLine), root)
+         || isSanctionedGhReadOnlyDiagnostic((input.tool_input.command ?? input.tool_input.CommandLine), root))
+diff --git a/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs b/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
+index cf1c3c6cb06dc2ebd3ff1b736339a7f6dcd62f42..100fc115a2aee76bc4983ef75b2711890de16905 100644
+--- a/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
++++ b/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
+@@ -108,18 +108,21 @@ const POWERSHELL_INLINE_FLAG = /^-(?:command|c|encodedcommand|ec|e)$/iu;
+  * redirect, else null. It only reads the command: it grants nothing, and the refusal it explains stays a refusal.
+  * @returns {string|null}
+  */
+-export function inlineInterpreterFlag(command, root) {
++export function inlineInterpreterFlag(command, root, { composed = false } = {}) {
+   if (typeof command !== "string" || command.trim() === "") return null;
+   let parsed;
+   try { parsed = parseGuardCommand(command, root, { platform: "linux" }); } catch { return null; }
+-  if (parsed?.parseStatus !== "accepted" || parsed.segments.length !== 1
+-    || parsed.operators.length !== 0 || parsed.redirects.length !== 0) return null;
++  // C72 W1-G (C38): `composed` also names the program of a command with a pipeline or a redirect (its first segment); the refusal it explains is a different lane's, so the read lane keeps the strict form.
++  if (parsed?.parseStatus !== "accepted" || (!composed && (parsed.segments.length !== 1
++    || parsed.operators.length !== 0 || parsed.redirects.length !== 0))) return null;
+   const { executable, argv } = parsed.segments[0];
+   const name = basename(String(executable).replaceAll("\\", "/")).toLowerCase().replace(/\.exe$/u, "");
+   if (name === "node") return NODE_INLINE_FLAG.exec(argv[0] ?? "")?.[1] ?? null;
+   if (name === "python" || name === "python3") {
+-    for (const word of argv) {
++    for (let at = 0; at < argv.length; at += 1) {
++      const word = argv[at];
+       if (word === "-c") return word;
++      if (word === "-W" || word === "-X") { at += 1; continue; } // python options that take the next word as their value
+       if (!word.startsWith("-")) return null;
+     }
+     return null;
+@@ -141,8 +144,8 @@ export const OPAQUE_INTERPRETER_HINT = "this starts an inline interpreter progra
+  * C71 W14: the cause and the working routes of an inline interpreter program refusal, only for the flag `inlineInterpreterFlag` named for this command. Prose only; it grants nothing.
+  * @returns {string|null}
+  */
+-export function opaqueInterpreterHint(command, flag, root) {
+-  return typeof flag === "string" && inlineInterpreterFlag(command, root) === flag ? OPAQUE_INTERPRETER_HINT : null;
++export function opaqueInterpreterHint(command, flag, root, options = {}) {
++  return typeof flag === "string" && inlineInterpreterFlag(command, root, options) === flag ? OPAQUE_INTERPRETER_HINT : null;
+ }
+ 
+ /**
+diff --git a/plugins/pipeline-core/lib/guard/scratch-script-write-scan.mjs b/plugins/pipeline-core/lib/guard/scratch-script-write-scan.mjs
+index aadcbfaf1d5053fd1c6faaa59f79920067b92fd9..fca20573bdae37c30ce195f19fb8741b721ec2ae 100644
+--- a/plugins/pipeline-core/lib/guard/scratch-script-write-scan.mjs
++++ b/plugins/pipeline-core/lib/guard/scratch-script-write-scan.mjs
+@@ -5,7 +5,9 @@
+ // cannot resolve to `scratch/` -- is treated as a write to that path by the same dev-plan decision the Edit tool meets. The scan is static and
+ // bounded: a path built at run time through another module, a computed property name or an interpreter other than node is NOT covered; the
+ // real boundary for those is host sandboxing (the same stated limit as control-plane-script-scan.mjs, whose bounded read this file reuses).
++import { homedir } from "node:os";
+ import { isAbsolute, posix, relative, resolve, sep } from "node:path";
++import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS } from "./constants.mjs";
+ import { gateConfig, loadManifest } from "../manifest.mjs";
+ import { noActiveFeatureProductEditAdvisory } from "../guard-devplan-policy.mjs";
+ import { readState } from "../pipeline-state-core.mjs";
+@@ -13,6 +15,9 @@ import { readScriptForScan } from "./control-plane-script-scan.mjs";
+ 
+ export const SCRATCH_SCRIPT_PRODUCT_WRITE_CODE = "GUARD-DEVPLAN-SCRATCH-SCRIPT-PRODUCT-WRITE";
+ export const SCRATCH_SCRIPT_WRITE_LANE = "scratch-script-product-write";
++// C72 W1-G (B31): the same scan also reads the script for READ calls aimed at a literal path outside the project root.
++export const SCRATCH_SCRIPT_READ_OUTSIDE_CODE = "GUARD-DEVPLAN-SCRATCH-SCRIPT-READ-OUTSIDE-ROOT";
++export const SCRATCH_SCRIPT_READ_LANE = "scratch-script-read-outside-root";
+ // A product path (not under any exempt prefix) standing for "a path the scan cannot resolve" in the shared dev-plan decision.
+ export const UNRESOLVED_WRITE_PLACEHOLDER = "src/.pipeline-opaque-script-write";
+ 
+@@ -24,6 +29,10 @@ const WRITE_APIS = {
+ const NAMES = Object.keys(WRITE_APIS).join("|");
+ const CALL = new RegExp(`(?<![\\w$])(${NAMES})(?:Sync)?\\s*\\(`, "gu");
+ const BRACKET_CALL = new RegExp(`\\[\\s*['"\`](${NAMES})(?:Sync)?['"\`]\\s*\\]\\s*\\(`, "gu");
++// B31: API name (without the Sync suffix) -> the argument position that names a path the call READS. Only the first argument; `open` counts only without a write flag.
++const READ_NAMES = ["readFile", "readdir", "opendir", "createReadStream", "stat", "lstat", "readlink", "realpath", "access", "exists", "copyFile", "cp", "open"].join("|");
++const READ_CALL = new RegExp(`(?<![\\w$])(${READ_NAMES})(?:Sync)?\\s*\\(`, "gu");
++const READ_BRACKET_CALL = new RegExp(`\\[\\s*['"\`](${READ_NAMES})(?:Sync)?['"\`]\\s*\\]\\s*\\(`, "gu");
+ const IDENT = "[A-Za-z_$][\\w$]*";
+ const CHILD_PROCESS = /(?<![\w$])(?:node:)?child_process(?![\w$])|(?<![\w$])(?:execSync|execFileSync|spawnSync)\s*\(/u;
+ const MAX_CANDIDATES = 12;
+@@ -130,13 +139,13 @@ function collectBindings(text) {
+   return bindings;
+ }
+ /** Local names that stand for a write API: `import { writeFileSync as put }`, `{ rm: remove }`, `const put = fs.writeFileSync`. */
+-function collectAliases(text) {
++function collectAliases(text, names = NAMES) {
+   const aliases = new Map();
+   for (const pattern of [
+-    new RegExp(`(?<![\\w$])(${NAMES})(?:Sync)?\\s+as\\s+(${IDENT})`, "gu"),
+-    new RegExp(`(?<![\\w$])(${NAMES})(?:Sync)?\\s*:\\s*(${IDENT})\\s*[,}]`, "gu"),
++    new RegExp(`(?<![\\w$])(${names})(?:Sync)?\\s+as\\s+(${IDENT})`, "gu"),
++    new RegExp(`(?<![\\w$])(${names})(?:Sync)?\\s*:\\s*(${IDENT})\\s*[,}]`, "gu"),
+   ]) for (const match of text.matchAll(pattern)) aliases.set(match[2], match[1]);
+-  for (const match of text.matchAll(new RegExp(`(?:const|let|var)\\s+(${IDENT})\\s*=\\s*(?:[\\w$]+\\s*\\.\\s*)*(${NAMES})(?:Sync)?\\s*(?:;|\\r?\\n|$)`, "gu"))) aliases.set(match[1], match[2]);
++  for (const match of text.matchAll(new RegExp(`(?:const|let|var)\\s+(${IDENT})\\s*=\\s*(?:[\\w$]+\\s*\\.\\s*)*(${names})(?:Sync)?\\s*(?:;|\\r?\\n|$)`, "gu"))) aliases.set(match[1], match[2]);
+   return aliases;
+ }
+ 
+@@ -165,6 +174,8 @@ function resolveExpression(expression, context, depth = 0) {
+   if (template) return unescapeLiteral(template[1]);
+   if (text === "process.cwd()") return ".";
+   if (text === "__dirname" || text === "import.meta.dirname") return context.scriptDir;
++  // B31: the home directory is a known literal for a READ. It is deliberately not resolved for a write, where it stays unresolved and is refused as before.
++  if (context.readMode && /^(?:(?:os\s*\.\s*)?homedir\s*\(\s*\)|process\s*\.\s*env\s*\.\s*(?:HOME|USERPROFILE))$/u.test(text)) return homedir().replace(/\\/gu, "/");
+   if (new RegExp(`^${IDENT}$`, "u").test(text)) {
+     const bound = context.bindings.get(text);
+     return bound === undefined ? null : resolveExpression(bound, context, depth + 1);
+@@ -244,6 +255,69 @@ export function scanScratchScriptText(text, root, scriptRel = "scratch/x.mjs") {
+   return { candidates, notes };
+ }
+ 
++/** @returns {string|null} the path as the script names it when it lies outside the project root (and outside the Pipeline plugin's own files), else null. */
++function outsideRootReadPath(value, root) {
++  const slashed = value.replace(/\\/gu, "/");
++  if (isAbsolute(value) || slashed.startsWith("/") || /^[A-Za-z]:\//u.test(slashed)) {
++    const absolute = resolve(value);
++    const within = (base) => { const rel = relative(resolve(base), absolute); return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)); };
++    return within(root) || BOUNDED_PIPELINE_ADDITIONAL_ROOTS.some(within) ? null : posix.normalize(slashed);
++  }
++  const normal = posix.normalize(slashed === "" ? "." : slashed);
++  return normal === ".." || normal.startsWith("../") ? normal : null;
++}
++
++/**
++ * C72 W1-G (B31): the read side of the same bounded static scan. A shell read outside the project root is refused (GUARD-READ-SCOPE-OUTSIDE-ROOT), so the admitted
++ * `node scratch/<name>.mjs` must not be the way around it. Only a path the scan can resolve statically counts (a literal, a once-bound name, `join`/`resolve` of those,
++ * the script's own directory, the home directory); a path taken from an argument or computed at run time is not covered, the same stated limit as the write scan.
++ * @returns {{reads:{api:string,path:string}[], notes:string[]}} one entry per distinct call and path (bounded), with one short note per finding.
++ */
++export function scanScratchScriptReads(text, root, scriptRel = "scratch/x.mjs") {
++  const reads = [];
++  const notes = [];
++  const context = { bindings: collectBindings(text), scriptDir: posix.dirname(scriptRel), readMode: true };
++  const sites = [];
++  for (const match of text.matchAll(READ_CALL)) sites.push({ api: match[1], open: match.index + match[0].length - 1 });
++  for (const match of text.matchAll(READ_BRACKET_CALL)) sites.push({ api: match[1], open: match.index + match[0].length - 1 });
++  const aliases = collectAliases(text, READ_NAMES);
++  if (aliases.size > 0) {
++    const names = [...aliases.keys()].map((name) => name.replace(/\$/gu, "\\$")).join("|");
++    for (const match of text.matchAll(new RegExp(`(?<![\\w$.])(${names})\\s*\\(`, "gu"))) sites.push({ api: aliases.get(match[1]), open: match.index + match[0].length - 1 });
++  }
++  for (const { api, open } of sites) {
++    const args = splitCallArgs(text, open)?.args;
++    if (!args || args[0] === undefined || (api === "open" && opensForWriting(args[1], context))) continue;
++    const value = resolveExpression(args[0], context);
++    const path = value === null ? null : outsideRootReadPath(value, root);
++    if (path === null || reads.some((read) => read.api === api && read.path === path) || reads.length >= MAX_CANDIDATES) continue;
++    reads.push({ api, path });
++    if (notes.length < 4) notes.push(`${api}(${JSON.stringify(path)}) reads "${path}", outside the project root`);
++  }
++  return { reads, notes };
++}
++
++/** Reads the script through the bounded shared reader and scans it for reads outside the root. @returns {null|{script:string,reads:object[],notes:string[]}} null when there is none (an unreadable script is the write scan's case). */
++export function scratchScriptReadOutsideRoot(scriptRel, root) {
++  const script = readScriptForScan(scriptRel, root);
++  if (script.status !== "ok") return null;
++  const found = scanScratchScriptReads(script.text, root, scriptRel);
++  return found.reads.length === 0 ? null : { script: scriptRel, ...found };
++}
++
++/**
++ * The lane's use of the read scan: a block verdict carried as a READ refusal (`helpHint`, so no signature route is planned or offered), whatever the dev-plan gate says,
++ * or null. It never admits anything the lane refuses today.
++ */
++export function scratchScriptReadRefusal(scriptRel, root) {
++  const found = scratchScriptReadOutsideRoot(scriptRel, root);
++  if (found === null) return null;
++  const text = `${SCRATCH_SCRIPT_READ_OUTSIDE_CODE}: The admitted scratch script "${found.script}" ${found.notes.join("; ")}. `
++    + "A script run as `node scratch/<name>.mjs` reads inside the project root only, the boundary a shell read has (GUARD-READ-SCOPE-OUTSIDE-ROOT). "
++    + "Read one exact file outside it with the native Read tool, or have a copy placed under docs/ or scratch/ and read that; a read needs no human override and none is offered.";
++  return { verdict: "block", reason: text, helpHint: text, feature: null, candidate: found.reads[0].path, lane: SCRATCH_SCRIPT_READ_LANE };
++}
++
+ /** Reads the script through the bounded shared reader and scans it. @returns {null|{script:string,candidates:string[],notes:string[]}} null when nothing is to refuse. */
+ export function scratchScriptProductWrite(scriptRel, root) {
+   const script = readScriptForScan(scriptRel, root);
+diff --git a/plugins/pipeline-core/lib/guard/scratch-script-write-scan.test.mjs b/plugins/pipeline-core/lib/guard/scratch-script-write-scan.test.mjs
+index ea8fe5426396dcd70c9acf8c88b9c38b6fc20a16..a7c15509f12a42dafb161a85b4d85adba312b023 100644
+--- a/plugins/pipeline-core/lib/guard/scratch-script-write-scan.test.mjs
++++ b/plugins/pipeline-core/lib/guard/scratch-script-write-scan.test.mjs
+@@ -6,6 +6,9 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import test from "node:test";
++import { homedir } from "node:os";
++import { devPlanShellBlocked, devPlanShellRefusalHit } from "./devplan-shell-lane.mjs";
++import * as scan_ from "./scratch-script-write-scan.mjs";
+ import {
+   SCRATCH_SCRIPT_PRODUCT_WRITE_CODE,
+   SCRATCH_SCRIPT_WRITE_LANE,
+@@ -15,6 +18,9 @@ import {
+   scratchScriptWriteOutcome,
+ } from "./scratch-script-write-scan.mjs";
+ 
++// The read-scan names come in through the namespace so that a missing export fails the B31 cases on their assertions, not the whole file at load.
++const { SCRATCH_SCRIPT_READ_OUTSIDE_CODE, scanScratchScriptReads, scratchScriptReadOutsideRoot } = scan_;
++
+ const root = realpathSync(mkdtempSync(join(tmpdir(), "scratch-write-scan-")));
+ test.after(() => rmSync(root, { recursive: true, force: true }));
+ const scan = (text) => scanScratchScriptText(text, root, "scratch/x.mjs").candidates;
+@@ -223,3 +229,96 @@ test("lane use: an unreadable script under an armed gate is refused through the
+   assert.deepEqual(outcome.targets.map((target) => target.candidate), [UNRESOLVED_WRITE_PLACEHOLDER]);
+   assert.match(outcome.targets[0].note, /fail-closed/u);
+ });
++
++// ---- C72 W1-G (B31, AC-264 closest, Spec unchanged): the admitted scratch script may not READ a literal path outside the project root either ----
++const readsOf = (text, scriptRel = "scratch/x.mjs") => scanScratchScriptReads(text, root, scriptRel).reads.map((read) => `${read.api} ${read.path}`);
++const HOME = homedir().replace(/\\/gu, "/");
++
++test("B31: a read API aimed at a literal path outside the project root is named with its call and path", () => {
++  assert.deepEqual(readsOf(`import { readdirSync } from "node:fs";\nconsole.log(readdirSync("/etc"));`), ["readdir /etc"]);
++  for (const [text, expected] of [
++    [`readFileSync("/etc/passwd", "utf8");`, "readFile /etc/passwd"],
++    [`fs.readdirSync('../neighbour');`, "readdir ../neighbour"],
++    [`await fsp.readFile("../../x.txt");`, "readFile ../../x.txt"],
++    [`opendirSync("/var/log");`, "opendir /var/log"],
++    [`createReadStream("/var/log/syslog");`, "createReadStream /var/log/syslog"],
++    [`statSync("/");`, "stat /"],
++    [`lstatSync("/etc");`, "lstat /etc"],
++    [`readlinkSync("/etc/localtime");`, "readlink /etc/localtime"],
++    [`realpathSync("/proc/self");`, "realpath /proc/self"],
++    [`openSync("/etc/hosts");`, "open /etc/hosts"],
++    [`copyFileSync("/etc/hosts", "scratch/hosts");`, "copyFile /etc/hosts"],
++    [`cpSync("/etc/ssl", "scratch/ssl", { recursive: true });`, "cp /etc/ssl"],
++    [`fs["readFileSync"]("/etc/passwd");`, "readFile /etc/passwd"],
++  ]) assert.deepEqual(readsOf(text), [expected], text);
++});
++
++test("B31: the home directory, a binding, a join and a traversal out of scratch/ are followed", () => {
++  assert.deepEqual(readsOf(`opendirSync(join(homedir(), ".ssh"));`), [`opendir ${HOME}/.ssh`]);
++  assert.deepEqual(readsOf(`readdirSync(os.homedir());`), [`readdir ${HOME}`]);
++  assert.deepEqual(readsOf(`readFileSync(os.homedir() + "/.ssh/id_rsa");`), [`readFile ${HOME}/.ssh/id_rsa`]);
++  assert.deepEqual(readsOf(`readFileSync(path.join(process.env.HOME, ".bashrc"));`), [`readFile ${HOME}/.bashrc`]);
++  assert.deepEqual(readsOf(`const target = "/etc";\nreaddirSync(target);`), ["readdir /etc"]);
++  assert.deepEqual(readsOf(`readFileSync(join(__dirname, "..", "..", "secret.txt"));`), ["readFile ../secret.txt"]);
++  assert.deepEqual(readsOf(`readFileSync(join(__dirname, "..", "docs", "a.md"));`), []);
++  assert.deepEqual(readsOf(`readFileSync("/etc/hosts"); readFileSync("/etc/passwd");`), ["readFile /etc/hosts", "readFile /etc/passwd"]);
++});
++
++test("B31: a script reading only inside the project root, a path it cannot resolve, or the plugin's own files stays admitted", () => {
++  assert.deepEqual(readsOf(`readFileSync("docs/a.md"); readdirSync("app"); statSync("src"); readFileSync("./scratch/a.json");`), []);
++  assert.deepEqual(readsOf(`readFileSync(${JSON.stringify(join(root, "docs", "a.md"))}); readdirSync(${JSON.stringify(root)});`), []);
++  assert.deepEqual(readsOf(`readFileSync(process.argv[2]); readdirSync(dir); readFileSync(getTarget()); readFileSync();`), []);
++  assert.deepEqual(readsOf(`readFileSync(join(process.cwd(), "docs", "a.md"));`), []);
++  assert.deepEqual(readsOf(`writeFileSync("/etc/x", "y"); rmSync("/tmp/x");`), [], "a write is the write scan's business, not a read");
++  assert.deepEqual(readsOf(`myreadFileSync("/etc"); unreadFile("/etc"); console.log(readdir);`), []);
++  assert.deepEqual(readsOf(`readFileSync(join(root, "docs", "a.md"));`), [], "an unbound name is not resolved");
++  const pluginRoot = new URL("../..", import.meta.url).pathname.replace(/\/$/u, "");
++  assert.deepEqual(readsOf(`readFileSync(${JSON.stringify(`${pluginRoot}/scripts/repair-map.mjs`)});`), [], "the Pipeline plugin's own files are readable, as they are for a shell read");
++});
++
++test("B31: resolving the home directory for a READ does not loosen the WRITE scan, where such a path stays unresolved and refused", () => {
++  for (const text of [`writeFileSync(join(homedir(), "x.txt"), "x");`, `writeFileSync(os.homedir() + "/x.txt", "x");`, `rmSync(path.join(process.env.HOME, "x"));`]) {
++    assert.deepEqual(scan(text), [UNRESOLVED_WRITE_PLACEHOLDER], text);
++  }
++});
++
++test("B31: the notes name the call and the path, and are bounded", () => {
++  const found = scanScratchScriptReads(`readdirSync("/etc");\nreadFileSync(${JSON.stringify(`${HOME}/.ssh/id_rsa`)});`, root, "scratch/x.mjs");
++  assert.match(found.notes[0], /readdir\("\/etc"\) reads "\/etc", outside the project root/u);
++  assert.match(found.notes[1], /readFile\(/u);
++  const many = scanScratchScriptReads(Array.from({ length: 40 }, (_, i) => `readFileSync("/etc/f${i}");`).join("\n"), root, "scratch/x.mjs");
++  assert.ok(many.reads.length <= 12 && many.notes.length <= 4);
++});
++
++test("B31: the bounded reader answers for a script that reads outside the root, and not for a clean, missing or unreadable one", () => {
++  const dir = project("b31-reader");
++  writeFileSync(join(dir, "scratch", "big.mjs"), `// ${"x".repeat(256 * 1024 + 1)}\n`);
++  writeFileSync(join(dir, "scratch", "ls.mjs"), `import { readdirSync } from "node:fs";\nconsole.log(readdirSync("/etc"));\n`);
++  writeFileSync(join(dir, "scratch", "ok.mjs"), `import { readdirSync } from "node:fs";\nconsole.log(readdirSync("docs"));\n`);
++  const found = scratchScriptReadOutsideRoot("scratch/ls.mjs", dir);
++  assert.equal(found.script, "scratch/ls.mjs");
++  assert.deepEqual(found.reads.map((read) => `${read.api} ${read.path}`), ["readdir /etc"]);
++  assert.equal(scratchScriptReadOutsideRoot("scratch/ok.mjs", dir), null);
++  assert.equal(scratchScriptReadOutsideRoot("scratch/not-there.mjs", dir), null);
++  assert.equal(scratchScriptReadOutsideRoot("scratch/big.mjs", dir), null, "an unreadable script is the write scan's fail-closed case, not a read finding");
++});
++
++test("B31 lane: `node scratch/<name>.mjs` that lists a directory outside the root is refused with its own code and no override, in every gate state", () => {
++  for (const [name, options] of [["b31-gate-on", {}], ["b31-gate-off", { mode: "off" }], ["b31-no-manifest", { manifest: false }], ["b31-feature", { state: FEATURE_STATE }]]) {
++    const dir = project(name, options);
++    writeFileSync(join(dir, "scratch", "ls.mjs"), `import { readdirSync } from "node:fs";\nconsole.log(readdirSync("/etc"));\n`);
++    writeFileSync(join(dir, "scratch", "ok.mjs"), `import { readdirSync } from "node:fs";\nconsole.log(readdirSync("docs"));\n`);
++    const hit = devPlanShellRefusalHit("node scratch/ls.mjs", dir);
++    assert.equal(hit?.verdict, "block", name);
++    assert.equal(typeof hit?.helpHint, "string", `${name}: carried as a read refusal, so no signature route is offered`);
++    assert.match(String(hit?.helpHint), new RegExp(`^${SCRATCH_SCRIPT_READ_OUTSIDE_CODE}: `, "u"), name);
++    assert.match(String(hit?.helpHint), /readdir\("\/etc"\) reads "\/etc", outside the project root/u, name);
++    assert.match(String(hit?.helpHint), /scratch\/ls\.mjs/u, name);
++    assert.match(String(hit?.helpHint), /native Read tool/u, `${name}: names the admitted route`);
++    const blocked = devPlanShellBlocked(hit ?? {}, "");
++    assert.equal(blocked.exitCode, 2, name);
++    assert.match(blocked.stderr, new RegExp(SCRATCH_SCRIPT_READ_OUTSIDE_CODE, "u"), name);
++    assert.equal(devPlanShellRefusalHit("node scratch/ok.mjs", dir), null, `${name}: a script reading only inside the root stays admitted`);
++    assert.equal(devPlanShellRefusalHit(`node ${join(dir, "scratch", "ls.mjs")}`, dir)?.verdict, "block", `${name}: the absolute spelling is read too`);
++  }
++});
+diff --git a/plugins/pipeline-core/lib/guard/shell-grammar.mjs b/plugins/pipeline-core/lib/guard/shell-grammar.mjs
+index fda1eca60d4905e7490fe7dce60a9047420dd883..fe30b3372f7df34b6e383f394c15e560f68ec344 100644
+--- a/plugins/pipeline-core/lib/guard/shell-grammar.mjs
++++ b/plugins/pipeline-core/lib/guard/shell-grammar.mjs
+@@ -63,6 +63,89 @@ export function rejectedGrammarElement(code, command, parsed, root) {
+     if (/\n/u.test(command)) return "a newline character inside the command text";
+     if (/\r/u.test(command)) return "a carriage-return character inside the command text";
+     if (/\0/u.test(command)) return "a NUL character inside the command text";
++    return deniedParseElement(command, root);
++  }
++  return null;
++}
++
++const FAULT_WORD_LIMIT = 60;
++const faultWord = (text) => (text.length > FAULT_WORD_LIMIT ? `${text.slice(0, FAULT_WORD_LIMIT)}...` : text);
++
++/**
++ * C72 W1-G (C23, intake row): a command the parser denied outright (`GUARD-PARSE-UNSUPPORTED`) named nothing but the generic text, so a `|` inside a quoted alternation looked like the
++ * fault when the fault was the `$` beside it. This walks the text once, in the order the tokenizer of guard-command-grammar-core.mjs scans it, and names the FIRST token at which that
++ * tokenizer gives up. It is prose only: it runs after the parse has already been denied, admits nothing, echoes at most FAULT_WORD_LIMIT characters of one word, and answers null
++ * (the generic text stands) when it finds no such token, so a doubt never becomes a wrong claim. Only the double-quote case carries a working form, and only one the grammar admits.
++ * @returns {string|null}
++ */
++function deniedParseElement(command, root) {
++  const text = command.trim();
++  const wordAround = (index) => {
++    let from = index;
++    let to = index;
++    while (from > 0 && !/\s/u.test(text[from - 1])) from -= 1;
++    while (to < text.length && !/\s/u.test(text[to])) to += 1;
++    return text.slice(from, to);
++  };
++  let quote = null;
++  for (let index = 0; index < text.length; index += 1) {
++    const char = text[index];
++    if (quote !== null) {
++      if (char === quote) { quote = null; continue; }
++      if (quote === "\"" && char === "\\") { index += 1; continue; }
++      if (quote === "\"" && (char === "$" || char === "`")) {
++        const word = wordAround(index);
++        if (word === "\"$PWD\"" || word === "\"${PWD}\"") continue;
++        const open = text.lastIndexOf("\"", index - 1);
++        const close = text.indexOf("\"", index);
++        if (close === -1) return `an unterminated double quote starting at "${faultWord(text.slice(open))}"`;
++        const inner = text.slice(open + 1, close);
++        const single = !/['\\]/u.test(inner) ? `${text.slice(0, open)}'${inner}'${text.slice(close + 1)}` : null;
++        const form = single !== null && root !== undefined && isReadOnlyDiagnosticCommand(single, root) ? `: ${single}` : "";
++        return `a "${char}" inside the double-quoted word "${faultWord(inner)}" (the shell would expand it; a pattern holding a dollar sign or a backtick stands in single quotes${form})`;
++      }
++      continue;
++    }
++    if (char === "'" || char === "\"") {
++      if (text.indexOf(char, index + 1) === -1) return `an unterminated ${char === "'" ? "single" : "double"} quote starting at "${faultWord(text.slice(index))}"`;
++      quote = char;
++      continue;
++    }
++    if (char === "\\") {
++      if (index + 1 >= text.length) return "a trailing backslash";
++      index += 1;
++      continue;
++    }
++    if (char === "`") return "an unquoted backtick (command substitution is not admitted)";
++    if (char === "$") {
++      if (text[index + 1] === "'") return "the ANSI-C quoted word $'...' (only a git commit message may use it)";
++      const variable = /^\$(?:\{[^}\s]*\}|[A-Za-z_]\w*|[@*#?!$0-9-])/u.exec(text.slice(index))?.[0];
++      if (variable === "$PWD" || variable === "${PWD}") continue;
++      return `the variable expansion "${variable ?? "$"}" (the shell would expand it; write the value out)`;
++    }
++    if (char === "(" || char === ")") return `the unquoted "${char}" (a parenthesis outside quotes starts a sub-shell; quote the word that holds it)`;
++    if (char === "&" || char === ";" || (char === "|" && text[index + 1] === "|")) {
++      const operator = char === "&" && text[index + 1] === "&" ? "&&" : char === "|" ? "||" : char;
++      return `the operator "${operator}" (not admitted; give each command its own tool call)`;
++    }
++    if (char === "|") {
++      if (/^\s*$/u.test(text.slice(index + 1))) return "the operator \"|\" with no command after it";
++      if (/^\s*$/u.test(text.slice(0, index))) return "the operator \"|\" with no command before it";
++      continue;
++    }
++    if (char === ">" || char === "<" || (char === "2" && text[index + 1] === ">" && (index === 0 || /\s/u.test(text[index - 1])))) {
++      const fd = char === "2" ? 2 : null;
++      const at = fd === 2 ? index + 1 : index;
++      const direction = text[at];
++      if (text[at + 1] === direction) return direction === "<" ? "the here-document operator \"<<\"" : "the redirect operator \">>\" (output redirection is not admitted)";
++      const target = /^\s*([^\s|;&<>()]*)/u.exec(text.slice(at + 1))?.[1] ?? "";
++      if (target === "") {
++        const duplication = /^\s*&\d*/u.exec(text.slice(at + 1))?.[0].trim();
++        return duplication ? `the redirect "${fd === 2 ? "2" : ""}${direction}${duplication}" (file-descriptor duplication is not admitted)` : `a redirect operator "${direction}" with no file name after it`;
++      }
++      const rest = text.slice(at + 1);
++      index = at + (rest.length - rest.trimStart().length) + target.length;
++    }
+   }
+   return null;
+ }
+diff --git a/plugins/pipeline-core/scripts/repair-map.mjs b/plugins/pipeline-core/scripts/repair-map.mjs
+index f191c60c46394a1ca7ca676d22d4e8a101c664e1..a5d14ae3f2aec5ba9834bc86186890ae9d676f99 100644
+--- a/plugins/pipeline-core/scripts/repair-map.mjs
++++ b/plugins/pipeline-core/scripts/repair-map.mjs
+@@ -232,7 +232,9 @@ export function structuralRows({ rootDir, pluginRoot }) {
+       command: [continuityRepairPlanner],
+       reason: "the general lifecycle override remains unavailable (non-liftable-recovery-required/HGO-NONOVERRIDABLE-LIFECYCLE-NOT-READY); "
+         + "the read-only continuity planner may diagnose one shared close-evidence path and return the only "
+-        + "digest-bound apply-repair command the guard admits. An agent in this session can execute that returned action.",
++        + "digest-bound apply-repair command the guard admits. An agent in this session can execute that returned action. "
++        + "A session that is not ready yet (before the bootstrap bind) starts with the read-only inspection whose returned nextAction names the exact step: "
++        + `node ${join(pluginRoot, "scripts", "project-onboarding-v3.mjs")} inspect --root ${rootDir} --intent session`,
+     },
+     {
+       code: "GS-6-NEVER-LIFTABLE-KERNEL-PATH",
+diff --git a/plugins/pipeline-core/scripts/repair-map.test.mjs b/plugins/pipeline-core/scripts/repair-map.test.mjs
+index 195f03078b628fa2262433abaf37e07baa9635fd..ba93ffb527c8a9fc9bd925162a3a43aa9e841533 100644
+--- a/plugins/pipeline-core/scripts/repair-map.test.mjs
++++ b/plugins/pipeline-core/scripts/repair-map.test.mjs
+@@ -109,6 +109,14 @@ test("AC-7 (contract): the two structural rows match a fresh drive of their real
+   assert.match(readyRow.reason, /returned action/u);
+ });
+ 
++// C72 W1-G (AC-264 closest, Spec unchanged; intake row C16): the lifecycle row also names the first command of a session that is not ready yet, with the real paths.
++test("C72 W1-G (C16): the lifecycle-not-ready row names the exact inspection command that returns the next step", () => {
++  const readyRow = buildRepairMap({ rootDir: ROOT }).rows.find((row) => row.code === "GUARD-LIFECYCLE-NOT-READY");
++  const inspection = `node ${join(PLUGIN_ROOT, "scripts", "project-onboarding-v3.mjs")} inspect --root ${ROOT} --intent session`;
++  assert.ok(readyRow.reason.includes(inspection), readyRow.reason);
++  assert.equal(readyRow.command.length, 1, "the typed command list is unchanged");
++});
++
+ test("AC-2/AC-3: kernel and author boundaries remain distinct while lifecycle names its narrow repair", () => {
+   const map = buildRepairMap({ rootDir: ROOT });
+   const neverOrAuthor = map.rows.filter((row) => row.liftable === "never" || row.liftable === "author-repair-required");

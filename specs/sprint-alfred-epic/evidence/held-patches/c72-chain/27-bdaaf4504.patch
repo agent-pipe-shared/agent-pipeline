@@ -1,0 +1,863 @@
+diff --git a/docs/adr/0096-a-gate-definition-change-needs-a-bound-proof-at-commit-and-at-close.md b/docs/adr/0096-a-gate-definition-change-needs-a-bound-proof-at-commit-and-at-close.md
+index 322bc716c7f63ae2407f13b3bba2df146efc16d0..544ce588b768aec623560a08569c979bfa6ab4c7 100644
+--- a/docs/adr/0096-a-gate-definition-change-needs-a-bound-proof-at-commit-and-at-close.md
++++ b/docs/adr/0096-a-gate-definition-change-needs-a-bound-proof-at-commit-and-at-close.md
+@@ -106,4 +106,5 @@ Decision 3 gains one proof kind for `GS-10`/`GS-11`: a configure-verify transiti
+ PO decision of 2026-11-29: the dependency graph is judged where it is designed, not first at Verify. A module dependency the signed design declares (the design block's `allowedDependencies`) enters `architecture/boundary-policy.json` as an exception at plan approval, with the design as its reason; the design signature covers it, so it needs no override of its own. A dependency the design does NOT declare and the code later needs is an unplanned exception: it keeps the signed override of Decision 3 (`architecture/boundary-policy.json` is a gate definition). The dependency graph is checked while it is designed, in the design review and at `architecture-boundary-check.mjs --write-policy`; the read-only check of a proposed graph before the PO signs is `architecture-boundary-check.mjs --preview-prd <prd>`.
+ 
+ Status: the decision above is recorded; the `--write-policy` wording (the reason of every proposed `forbidden-dependency` exception names the design route and the signed override) is delivered. The design-time ENTRY into the policy file is not built, and the open question is its keying: a policy exception is keyed by the importing file (`rule`, `path`, `target`), while a design declares dependencies per module, so the entry needs either a module-level matching rule in the gate definition or the file list of a materialized tree. Until that is settled the map's `allowedDependencies`, derived from the same signed design, is what the check reads.
++Module-pair rule (C72 W3-P2, supersedes the keying question above): the keying is by MODULE. At plan approval every dependency the approved design declares between two modules is written into `architecture/boundary-policy.json` as a `modulePairs` entry `{from, to, origin: "design-approval", designDigest}` in the same bound State transaction (a declared companion effect, sealed, rolled back with the State write); the boundary check admits a file import whose importing file and imported file are owned by exactly those two modules. An entry counts only while its `designDigest` is the digest of the ACTIVE approved design (the approval still binds the PRD bytes on disk) and that design still declares the pair; a stale entry, a hand-added pair or an unreadable State admit nothing, and the file-keyed exceptions keep working unchanged. No policy is created ahead of the first greenfield materialization (the map it writes carries the design's dependencies). Still open: a rewritten EXISTING policy is a GS-16 change at commit, and `gate-definition-changes.mjs` has a non-override proof kind for GS-17 only, so until a design-approval proof kind exists that commit still needs the human-guard override of Decision 3.
+ Related and open (outside this slice's files): declaring `architecture/boundary-policy.json` in the Spec scope by declaration, so a Critic does not fail the file the Pipeline itself requires as out of scope.
+diff --git a/plugins/pipeline-core/lib/architecture-boundary-module-pairs.mjs b/plugins/pipeline-core/lib/architecture-boundary-module-pairs.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e62394bd142a60fa972728f284e7df9912f6332b
+--- /dev/null
++++ b/plugins/pipeline-core/lib/architecture-boundary-module-pairs.mjs
+@@ -0,0 +1,143 @@
++// SPDX-License-Identifier: SUL-1.0
++// C72 W3-P2 (B7, PO decision 2026-11-29 "check at design time"; module keying decided 2026-11-30). The reader of architecture/boundary-policy.json and the module-pair rule of the boundary check.
++// A design declares dependencies per MODULE (`allowedDependencies` of its design block), a policy exception is keyed by the importing FILE. At plan approval every dependency the approved design declares
++// between two modules is written into the policy as a module-pair entry {from, to, origin: "design-approval", designDigest}; the boundary check admits a file import whose importing and imported
++// files are owned by exactly those two modules. An entry counts only while its designDigest is the digest of the ACTIVE approved design (an approved plan whose current PRD bytes the approval still binds)
++// AND that design still declares the pair: a stale entry, a hand-added pair or an unreadable State admit nothing. The existing file-keyed exceptions are untouched.
++import { createHash } from "node:crypto";
++import { existsSync, readFileSync } from "node:fs";
++import path from "node:path";
++import { baselineBoundaryPolicy, parseArchitectureDesign } from "./architecture-design.mjs";
++import { derivePlanLifecycle } from "./plan-spec-state-v2.mjs";
++import { resolveProjectAuthorityPaths } from "./project-authority.mjs";
++
++export const BOUNDARY_POLICY_SCHEMA = "pipeline.architecture-boundary-policy.v1";
++export const BOUNDARY_POLICY_PATH = "architecture/boundary-policy.json";
++export const DEFAULT_LINE_BOUND = 1000;
++export const MODULE_PAIR_ORIGIN = "design-approval";
++const POLICY_KEYS = new Set(["schema", "lineBound", "excludedPaths", "exceptions", "modulePairs"]);
++const EXCEPTION_KEYS = Object.freeze({
++  "unowned-path": ["rule", "path", "reason"],
++  "ambiguous-ownership": ["rule", "path", "reason"],
++  "forbidden-dependency": ["rule", "path", "target", "reason"],
++  "over-line-bound": ["rule", "path", "maxLines", "reason"],
++});
++const SHA256 = /^[a-f0-9]{64}$/u;
++const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
++
++export const nonEmpty = (value) => typeof value === "string" && value.trim().length > 0;
++export const exactKeys = (value, keys) => value && typeof value === "object" && !Array.isArray(value)
++  && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
++export const modulePairKey = (from, to) => `${from}\0${to}`;
++
++export const defaultBoundaryPolicy = () => ({ lineBound: DEFAULT_LINE_BOUND, excludedPaths: [], exceptions: [], source: "default" });
++
++/** Reads the optional policy; returns `{ok, policy}` or `{ok:false, errors}`. */
++export function readBoundaryPolicy(rootDir) {
++  const file = path.join(rootDir, BOUNDARY_POLICY_PATH);
++  if (!existsSync(file)) return { ok: true, policy: defaultBoundaryPolicy() };
++  let value;
++  try { value = JSON.parse(readFileSync(file, "utf8")); }
++  catch (error) { return { ok: false, errors: [`${BOUNDARY_POLICY_PATH}: not JSON (${error.message})`] }; }
++  if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false, errors: [`${BOUNDARY_POLICY_PATH}: must be an object`] };
++  const errors = [];
++  for (const key of Object.keys(value)) if (!POLICY_KEYS.has(key)) errors.push(`${BOUNDARY_POLICY_PATH}: unknown key "${key}"`);
++  if (value.schema !== BOUNDARY_POLICY_SCHEMA) errors.push(`${BOUNDARY_POLICY_PATH}: schema must be ${BOUNDARY_POLICY_SCHEMA}`);
++  const lineBound = value.lineBound ?? DEFAULT_LINE_BOUND;
++  if (!Number.isInteger(lineBound) || lineBound < 1) errors.push(`${BOUNDARY_POLICY_PATH}: lineBound must be a positive integer`);
++  const excludedPaths = value.excludedPaths ?? [];
++  if (!Array.isArray(excludedPaths) || !excludedPaths.every((entry) => exactKeys(entry, ["pattern", "reason"]) && nonEmpty(entry.pattern) && nonEmpty(entry.reason))) {
++    errors.push(`${BOUNDARY_POLICY_PATH}: excludedPaths is a list of {pattern, reason}, both non-empty`);
++  }
++  const exceptions = value.exceptions ?? [];
++  if (!Array.isArray(exceptions)) errors.push(`${BOUNDARY_POLICY_PATH}: exceptions must be a list`);
++  else {
++    exceptions.forEach((entry, index) => {
++      const keys = EXCEPTION_KEYS[entry?.rule];
++      const shaped = keys && exactKeys(entry, keys) && nonEmpty(entry.path) && nonEmpty(entry.reason)
++        && (entry.rule !== "forbidden-dependency" || nonEmpty(entry.target))
++        && (entry.rule !== "over-line-bound" || (Number.isInteger(entry.maxLines) && entry.maxLines > 0));
++      if (!shaped) errors.push(`${BOUNDARY_POLICY_PATH}: exceptions[${index}] must be {rule, path, reason} plus target (forbidden-dependency) or maxLines (over-line-bound)`);
++    });
++  }
++  const modulePairs = value.modulePairs ?? [];
++  if (!Array.isArray(modulePairs)) errors.push(`${BOUNDARY_POLICY_PATH}: modulePairs must be a list`);
++  else {
++    modulePairs.forEach((entry, index) => {
++      const shaped = exactKeys(entry, ["from", "to", "origin", "designDigest"]) && nonEmpty(entry.from) && nonEmpty(entry.to)
++        && entry.origin === MODULE_PAIR_ORIGIN && SHA256.test(entry.designDigest);
++      if (!shaped) errors.push(`${BOUNDARY_POLICY_PATH}: modulePairs[${index}] must be {from, to, origin: "${MODULE_PAIR_ORIGIN}", designDigest} (from and to non-empty, designDigest a sha256 hex digest)`);
++    });
++  }
++  if (errors.length) return { ok: false, errors };
++  return { ok: true, policy: { lineBound, excludedPaths, exceptions, ...(modulePairs.length ? { modulePairs } : {}), source: BOUNDARY_POLICY_PATH } };
++}
++
++/** The digest an approval-time entry is bound to: the sha256 of the parsed design block exactly as the materialization receipt records it (`designSha256`). */
++export const designDigest = (design) => sha256(`${JSON.stringify(design, null, 2)}\n`);
++/** Every dependency a design block declares between two of its modules, as `{from, to}` in declaration order. */
++export const declaredModulePairs = (modules) => modules.flatMap((module) => (module.allowedDependencies ?? []).map((to) => ({ from: module.id, to })));
++
++const insideRoot = (root, relative) => {
++  const target = path.resolve(root, relative);
++  if (typeof relative !== "string" || !target.startsWith(`${root}${path.sep}`)) throw new Error("path outside the project");
++  return target;
++};
++
++/**
++ * The approved design that is ACTIVE for `rootDir`: the plan approval of the selected State is current for the PRD and Spec bytes on disk (approved or implementing) and the PRD holds a design block.
++ * `{ digest, pairs }`, or null when there is no such design or anything cannot be read; never throws.
++ */
++export function activeApprovedDesign(rootDir) {
++  try {
++    const root = path.resolve(rootDir);
++    const selected = resolveProjectAuthorityPaths({ rootDir: root });
++    if (selected.status !== "ready" || typeof selected.state !== "string") return null;
++    const state = JSON.parse(readFileSync(insideRoot(root, selected.state), "utf8"));
++    const authority = state.planApproval?.poGateAuthority;
++    if (!nonEmpty(authority?.planPath) || !nonEmpty(authority?.specPath)) return null;
++    const prd = readFileSync(insideRoot(root, authority.planPath)), spec = readFileSync(insideRoot(root, authority.specPath));
++    const lifecycle = derivePlanLifecycle(state, { planSha256: sha256(prd), specSha256: sha256(spec) });
++    if (!lifecycle.ok || !["approved", "implementing"].includes(lifecycle.status)) return null;
++    const design = parseArchitectureDesign(prd.toString("utf8"));
++    return { digest: designDigest(design), pairs: declaredModulePairs(design.modules) };
++  } catch { return null; }
++}
++
++/** The set of `modulePairKey`s the check admits: entries of the policy bound to the active approved design that this design still declares. `reader` is injectable; the State is read only when the policy holds an entry. */
++export function admittedModulePairs(policy, rootDir, reader = activeApprovedDesign) {
++  if ((policy.modulePairs ?? []).length === 0) return new Set();
++  let active = null;
++  try { active = reader(rootDir); } catch { active = null; }
++  if (!active) return new Set();
++  const declared = new Set(active.pairs.map(({ from, to }) => modulePairKey(from, to)));
++  return new Set(policy.modulePairs.filter((entry) => entry.designDigest === active.digest && declared.has(modulePairKey(entry.from, entry.to))).map((entry) => modulePairKey(entry.from, entry.to)));
++}
++
++/**
++ * The approve-plan companion effect of B7: the policy bytes that carry the dependencies the approved design declares, as a publication target `{ path, bytes, preimageSha256? }`, or null when nothing changes.
++ * `{ ok: false, code }` when the existing policy cannot be read (the approval is refused, never a policy silently skipped). Entries of an earlier design are replaced; every other byte of the policy is kept.
++ * No policy is created ahead of the FIRST greenfield materialization (the map it writes carries the dependencies, and a policy there would turn the scaffold into an existing estate).
++ */
++export function designApprovalPolicyTarget(rootDir, planPath) {
++  const root = path.resolve(rootDir);
++  let design;
++  try { design = parseArchitectureDesign(readFileSync(insideRoot(root, planPath), "utf8")); } catch { return { ok: true, target: null }; }
++  const file = path.join(root, BOUNDARY_POLICY_PATH);
++  const present = existsSync(file);
++  if (!present && !existsSync(path.join(root, "architecture/design-materialization.json"))) return { ok: true, target: null };
++  let before = null, base;
++  if (present) {
++    before = readFileSync(file);
++    try { base = JSON.parse(before.toString("utf8")); } catch { base = null; }
++    if (!base || typeof base !== "object" || Array.isArray(base)) return { ok: false, code: "BOUNDARY-POLICY-UNREADABLE" };
++  } else base = baselineBoundaryPolicy(design.modules) ?? { schema: BOUNDARY_POLICY_SCHEMA, lineBound: DEFAULT_LINE_BOUND, excludedPaths: [], exceptions: [] };
++  const digest = designDigest(design);
++  const kept = (Array.isArray(base.modulePairs) ? base.modulePairs : []).filter((entry) => entry?.origin !== MODULE_PAIR_ORIGIN);
++  const modulePairs = [...kept, ...declaredModulePairs(design.modules).map(({ from, to }) => ({ from, to, origin: MODULE_PAIR_ORIGIN, designDigest: digest }))];
++  const { modulePairs: _replaced, ...rest } = base;
++  const next = modulePairs.length === 0 ? rest : { ...rest, modulePairs };
++  if (present && JSON.stringify(next) === JSON.stringify(base)) return { ok: true, target: null };
++  if (!present && modulePairs.length === 0) return { ok: true, target: null };
++  return { ok: true, target: { path: BOUNDARY_POLICY_PATH, bytes: `${JSON.stringify(next, null, 2)}\n`, ...(present ? { preimageSha256: sha256(before) } : {}) } };
++}
+diff --git a/plugins/pipeline-core/lib/architecture-prospective-companion.test.mjs b/plugins/pipeline-core/lib/architecture-prospective-companion.test.mjs
+index f8ea648e17bbedde035358d645fe3de2bc707f58..64aa995b9bd11f45fdd7da469f589b29d8c08c22 100644
+--- a/plugins/pipeline-core/lib/architecture-prospective-companion.test.mjs
++++ b/plugins/pipeline-core/lib/architecture-prospective-companion.test.mjs
+@@ -59,11 +59,11 @@ for(const [id,brownfield] of [['APMC001',false],['APMC002',true]])add(id,`${brow
+  await release(f);
+ });
+ add('APMC003','actual Source companion rejects stale and unowned requests before any accepted publication',async()=>{
+- const f=await owner(),before=fxt.rawState(f),ref=member(f);
++ const f=await owner(),before=fxt.rawState(f),ref=member(f),outputs=f.outputPaths.map(path=>readFileSync(join(f.dir,path))); // W3-P2: approve-plan already published the chosen ADR outputs; a rejected request changes none of them and writes no map or receipt
+  for(const input of [{...request(f),expectedStateSha256:'0'.repeat(64)},{...request(f),operationHandle:Object.freeze({})}]){
+   const result=await invoke(f,input);assert.equal(result.status,'unavailable');assert.equal(result.attempted,false);assert.equal(result.exitCode,null);
+   assert.deepEqual(fxt.rawState(f),before);assert.deepEqual(member(f),ref);
+-  assert(f.outputPaths.every(path=>!existsSync(join(f.dir,path))));
++  assert.deepEqual(f.outputPaths.map(path=>readFileSync(join(f.dir,path))),outputs);assert(!existsSync(join(f.dir,'architecture/design-materialization.json')));
+  }
+  await release(f);
+ });
+diff --git a/plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs b/plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs
+index d207393af1f320be8f356c4fedcaf9e34b10a694..a7fed1a5d9a89eb99d7129fa838021b0c7268d6f 100644
+--- a/plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs
++++ b/plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs
+@@ -16,6 +16,10 @@ const test=(id,name,run)=>cases.push({id,name,run});
+ const json=value=>`${JSON.stringify(value,null,2)}\n`;
+ const output=(f,name)=>readFileSync(join(f.dir,name));
+ const noOutputs=f=>f.outputPaths.every(name=>!existsSync(join(f.dir,name)));
++// C72 W3-P2: approve-plan publishes the chosen ADR outputs in its own transaction (W2-P), so "after the approval" means published with the exact manifest bytes; materialize-architecture still owns the map, the receipt and the retained reference.
++const published=f=>f.outputPaths.every(name=>existsSync(join(f.dir,name)));
++const assertPublished=f=>{const row=f.prospectiveManifest.decisions[0];assert(published(f),'approve-plan publishes the chosen ADR outputs');for(const ref of Object.values(row.outputs))assert.equal(fxt.hash(output(f,ref.path)),ref.sha256,ref.path);};
++const noMaterialization=f=>!existsSync(join(f.dir,'architecture/design-materialization.json'))&&!existsSync(join(f.dir,'project/aggregate-design-architecture-references'));
+ const refuse=result=>assert.equal(result.ok,false,JSON.stringify(result));
+ function edit(f,path,change){const value=JSON.parse(output(f,path));change(value);writeFileSync(join(f.dir,path),json(value));}
+ function refreshDraftManifest(f){f.descriptor.prospectiveArchitecture.sha256=fxt.hash(output(f,f.descriptor.prospectiveArchitecture.path));fxt.write(f,'specs/e2e/design.md','```pipeline-design-decision-bindings\n'+json(f.descriptor)+'```\n');}
+@@ -26,9 +30,12 @@ function authority(f,basis){const value=fxt.inspect(f);return value.ok&&value.re
+ test('APM001','one genuine committed signed DAB activates exact future ADR and preserves all proposed/history bytes',()=>{
+   const f=fxt.makeAggregateFixture(),row=f.prospectiveManifest.decisions[0];
+   const immutable=[row.proposedMarkdown.path,row.proposedSidecar.path,row.chatSelection.path,row.predecessor.markdown.path];
+-  const before=immutable.map(name=>output(f,name));assert(noOutputs(f));
++  const before=immutable.map(name=>output(f,name));assertPublished(f);assert(noMaterialization(f));
+   const subset=fxt.owned(f);
+-  refuse(fxt.ddb.retainApprovedDesignArchitectureReference(subset.handle));
++  // The retained reference is refused while an output the approval binds is not in place (W3-P2: with every output published by approve-plan the same call would succeed, so one output is withheld).
++  const withheld=output(f,row.outputs.markdown.path);unlinkSync(join(f.dir,row.outputs.markdown.path));
++  refuse(fxt.ddb.retainApprovedDesignArchitectureReference(subset.handle));assert(noMaterialization(f));
++  writeFileSync(join(f.dir,row.outputs.markdown.path),withheld);assertPublished(f);
+   const prepared=prepareApprovedArchitectureMaterialization(subset.handle);
+   assert(prepared.ok&&prepared.required);assert.equal(prepared.targets.at(-1).path,prepared.referencePath);
+   fxt.must(f,['materialize-architecture']);
+@@ -46,9 +53,9 @@ test('APM002','selected proposal and presented request create no accepted output
+   refuse(prepareApprovedArchitectureMaterialization({ok:true,handle:{}}));
+ });
+ test('APM003','missing or corrupted aggregate proof refuses all activation writes',()=>{
+-  const f=fxt.makeAggregateFixture();
++  const f=fxt.makeAggregateFixture(),before=snapshot(f);
+   edit(f,fxt.stateRelative(f),state=>{state.planApproval.designApproval.proof.signatureBase64='AA==';});
+-  refuse(fxt.inspect(f));assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert(noOutputs(f));
++  refuse(fxt.inspect(f));assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert.deepEqual(snapshot(f),before);assert(noMaterialization(f));
+ });
+ test('APM004','output digest, traversal path, number and exact source digest drift refuse draft and approval',()=>{
+   for(const change of [
+@@ -64,7 +71,7 @@ test('APM004','output digest, traversal path, number and exact source digest dri
+   }
+ });
+ test('APM005','manifest must be an actual original candidate blob, not just an ancestor-foreign or uncommitted file',()=>{
+-  const f=fxt.makeAggregateFixture();
++  const f=fxt.makeAggregateFixture(),published0=snapshot(f);
+   fxt.git(f,'rm','--cached','--',f.descriptor.prospectiveArchitecture.path);
+   fxt.git(f,'commit','-q','-m','test(apm): omit prospective manifest from candidate\n\nAI-Assisted: true');
+   const candidate={commit:fxt.git(f,'rev-parse','HEAD'),tree:fxt.git(f,'rev-parse','HEAD^{tree}')};
+@@ -75,7 +82,7 @@ test('APM005','manifest must be an actual original candidate blob, not just an a
+     state.planApproval.designApproval.intentSha256=request.intentSha256;
+     state.planApproval.designApproval.proof=proof;state.planApproval.designApproval.proofSha256=fxt.hash(canonical(proof));
+   });
+-  refuse(fxt.inspect(f));assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert(noOutputs(f));
++  refuse(fxt.inspect(f));assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert.deepEqual(snapshot(f),published0);assert(noMaterialization(f));
+ });
+ test('APM006','a physical manifest outside the signed companions never becomes a prospective authority',()=>{
+   const f=fxt.makeAggregateFixture({stage:'presented'}),sources=fxt.sourceSet(f);
+@@ -84,33 +91,39 @@ test('APM006','a physical manifest outside the signed companions never becomes a
+ });
+ test('APM007','occupied numbered ADR or target collision preserves foreign bytes and publishes nothing',()=>{
+   for(const path of ['docs/adr/9998-unrelated.md','docs/adr/9998-method-egm.json']){
++    // New order (W3-P2): the occupant is met by approve-plan, which now publishes the targets; it refuses and publishes nothing else.
++    const g=fxt.makeAggregateFixture({stage:'presented'});fxt.write(g,path,'foreign immutable record\n');
++    assert.notEqual(fxt.invoke(g,['approve-plan','--by','synthetic-po','--design-approval-request',g.requestPath]).status,0);assert.equal(output(g,path).toString(),'foreign immutable record\n');
++    assert.deepEqual(Object.keys(snapshot(g)),g.outputPaths.includes(path)?[path]:[]);assert.notEqual(fxt.state(g).planApproved,true);
++    // Old order, unchanged: an occupant that appears after the approval is met by materialize-architecture, which refuses and keeps it.
+     const f=fxt.makeAggregateFixture();fxt.write(f,path,'foreign immutable record\n');
+-    assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert.equal(output(f,path).toString(),'foreign immutable record\n');
+-    assert.deepEqual(Object.keys(snapshot(f)),f.outputPaths.includes(path)?[path]:[]);
++    assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert.equal(output(f,path).toString(),'foreign immutable record\n');assert(noMaterialization(f));
+   }
+ });
+ test('APM008','historical Markdown and the original chat evidence remain exact bound inputs',()=>{
+   for(const input of ['docs/adr/9997-method-original.md','specs/e2e/original-chat-selection.json']){
+-    const f=fxt.makeAggregateFixture();fxt.write(f,input,Buffer.concat([output(f,input),Buffer.from(' ')]));
+-    refuse(fxt.inspect(f));assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert(noOutputs(f));
++    const f=fxt.makeAggregateFixture(),before=snapshot(f);fxt.write(f,input,Buffer.concat([output(f,input),Buffer.from(' ')]));
++    refuse(fxt.inspect(f));assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert.deepEqual(snapshot(f),before);assert(noMaterialization(f));
+   }
+ });
+ test('APM009','genuine authority rechecks and staged failure roll back newly published targets, without visible retained authority',()=>{
+-  const f=fxt.makeAggregateFixture(),owned=fxt.owned(f),prepared=prepareApprovedArchitectureMaterialization(owned.handle);
+-  const result=transaction(f,lock=>{let writes=0;return publishArchitectureDesignTargets({rootDir:f.dir,lock,targets:prepared.targets,
++  // New order (W3-P2): the ADR outputs are published by approve-plan, so the staged transaction here is the one materialize-architecture owns (map, receipt, retained reference last).
++  const f=fxt.makeAggregateFixture(),owned=fxt.owned(f),prepared=prepareApprovedArchitectureMaterialization(owned.handle),inventory=inspectArchitectureMaterializationTargets(f.dir),before=snapshot(f);
++  assert(inventory.ok&&inventory.targets.length>4);
++  const result=transaction(f,lock=>{let writes=0;return publishArchitectureDesignTargets({rootDir:f.dir,lock,targets:inventory.targets,
+     validateAuthority:()=>authority(f,prepared.approvalBasis),io:{writeFileSync(fd,bytes){if(++writes===4)throw new Error('method-injected-write-failure');writeFileSync(fd,bytes);}}});});
+-  assert.equal(result.status,'rolled-back');assert(noOutputs(f));assert(!existsSync(join(f.dir,prepared.referencePath)));
++  assert.equal(result.status,'rolled-back');assert.deepEqual(snapshot(f),before);assert(noMaterialization(f));assert(!existsSync(join(f.dir,prepared.referencePath)));
+   fxt.must(f,['materialize-architecture']);assert.equal(readEffectiveDesignArchitectureAuthority({rootDir:f.dir}).ok,true);
+ });
+ test('APM010','a raced create-only target causes rollback while preserving the foreign competing occupant',()=>{
+-  const f=fxt.makeAggregateFixture(),owned=fxt.owned(f),prepared=prepareApprovedArchitectureMaterialization(owned.handle),collision=prepared.targets[2];
+-  const result=transaction(f,lock=>{let writes=0;return publishArchitectureDesignTargets({rootDir:f.dir,lock,targets:prepared.targets,
++  const f=fxt.makeAggregateFixture(),owned=fxt.owned(f),prepared=prepareApprovedArchitectureMaterialization(owned.handle),inventory=inspectArchitectureMaterializationTargets(f.dir),collision=inventory.targets[2];
++  const result=transaction(f,lock=>{let writes=0;return publishArchitectureDesignTargets({rootDir:f.dir,lock,targets:inventory.targets,
+     validateAuthority:()=>authority(f,prepared.approvalBasis),io:{writeFileSync(fd,bytes){writeFileSync(fd,bytes);if(++writes===3)fxt.write(f,collision.path,'foreign race\n');}}});});
+   assert.equal(result.status,'rolled-back');assert.equal(output(f,collision.path).toString(),'foreign race\n');assert(!existsSync(join(f.dir,prepared.referencePath)));
+ });
+ test('APM011','exact partial delivery is resumable; replay preserves materialized bytes and retained authority',()=>{
+-  const f=fxt.makeAggregateFixture(),prepared=prepareApprovedArchitectureMaterialization(fxt.owned(f).handle);
+-  const early=prepared.targets.find(target=>target.path===f.outputPaths[0]);fxt.write(f,early.path,early.bytes);
++  const f=fxt.makeAggregateFixture(),inventory=inspectArchitectureMaterializationTargets(f.dir);
++  const early=inventory.targets[1];assert(early&&!f.outputPaths.includes(early.path));fxt.write(f,early.path,early.bytes); // a map target already delivered (the ADR outputs are published by approve-plan)
+   fxt.must(f,['materialize-architecture']);const first=snapshot(f);const references=readdirSync(join(f.dir,'project/aggregate-design-architecture-references'));
+   fxt.must(f,['materialize-architecture']);assert.deepEqual(snapshot(f),first);assert.deepEqual(readdirSync(join(f.dir,'project/aggregate-design-architecture-references')),references);
+ });
+@@ -134,7 +147,7 @@ test('APM014','existing v1 accepted-file route still consumes a genuine original
+   assert(existsSync(join(f.dir,'architecture/design-materialization.json')));
+ });
+ test('APM015','a later namespace reservation blocks pending numbering while later history does not erase materialized proof',()=>{
+-  const f=fxt.makeAggregateFixture();fxt.write(f,'docs/adr/9999-unrelated.md','# Later record\n');
++  const f=fxt.makeAggregateFixture({stage:'presented'});fxt.write(f,'docs/adr/9999-unrelated.md','# Later record\n'); // before the approval: approve-plan now publishes the numbered outputs
+   assert.equal(fxt.draft(f).code,'DDB-PROSPECTIVE-NUMBER-DRIFT');assert(noOutputs(f));
+   const complete=fxt.makeAggregateFixture();fxt.must(complete,['materialize-architecture']);
+   fxt.write(complete,'docs/adr/9999-unrelated.md','# Later record\n');
+@@ -163,7 +176,7 @@ test('APM017','brownfield ADR-only pending activation inventories all exact targ
+ test('APM018','greenfield exact inventory combines ADR and map publication with retained authority last',()=>{
+   const f=fxt.makeAggregateFixture(),inventory=inspectArchitectureMaterializationTargets(f.dir);
+   assert(inventory.ok);assert(inventory.targets.some(target=>target.path==='architecture/design-materialization.json'));
+-  for(const path of f.outputPaths)assert(inventory.targets.some(target=>target.path===path),path);
++  assertPublished(f);for(const path of f.outputPaths)assert(!inventory.targets.some(target=>target.path===path),`${path} is published by approve-plan, not a target of materialize-architecture`);
+   assert.equal(inventory.targets.at(-1).path,inventory.prospective.referencePath);
+   fxt.must(f,['materialize-architecture']);assert.equal(inspectArchitectureMaterializationTargets(f.dir).targets.length,0);
+ });
+diff --git a/plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs b/plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs
+index 0abc8aaef42b8a7e178759cbd7075bf3f88f8587..c50eab3ce247ea4c48da607d740758b4db19f4be 100644
+--- a/plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs
++++ b/plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs
+@@ -56,13 +56,15 @@ test('G27-PUBLIC-002 presented but unapproved package cannot route to materializ
+ 
+ test('G27-PUBLIC-003 approved package with stale PRD bytes refuses materialization and leaves scaffold intact', () => {
+   const f = fixture.makeAggregateFixture({ stage: 'approved-unmaterialized' });
++  // W3-P2: approve-plan already published the chosen ADR outputs; the refused materialization leaves them exactly as published and writes no map or receipt.
++  const published = f.outputPaths.map(path => readFileSync(join(f.dir, path)));
+   writeFileSync(join(f.dir, fixture.PLAN), Buffer.concat([readFileSync(join(f.dir, fixture.PLAN)), Buffer.from('\nDrift.\n')]));
+   const before = readiness(f);
+   assert.equal(before.status, 'blocked');
+   assert.equal(actionIsMaterializer(before.nextAction), false);
+   assert.notEqual(fixture.invoke(f, ['materialize-architecture']).status, 0);
+   assert.equal(existsSync(join(f.dir, 'architecture/design-materialization.json')), false);
+-  assert(f.outputPaths.every(path => !existsSync(join(f.dir, path))));
++  assert.deepEqual(f.outputPaths.map(path => readFileSync(join(f.dir, path))), published);
+ });
+ 
+ test('G27-PUBLIC-004 existing estate keeps ADR only course and does not synthesize a Greenfield map', () => {
+diff --git a/plugins/pipeline-core/lib/pins/a-designed-dependency-is-admitted-by-module.test.mjs b/plugins/pipeline-core/lib/pins/a-designed-dependency-is-admitted-by-module.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..dba41f19eb9306e6a84817faf5bba44e715402f1
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pins/a-designed-dependency-is-admitted-by-module.test.mjs
+@@ -0,0 +1,136 @@
++// SPDX-License-Identifier: SUL-1.0
++// C72 W3-P2 pins (AC-264 binding, B7, PO decision 2026-11-29 "check at design time", module keying decided 2026-11-30): a dependency the approved design declares
++// between two modules enters architecture/boundary-policy.json as a module-pair entry in the approve-plan transaction, and the boundary check admits a file import
++// by the owning modules of the importing and of the imported file. Cases come from the intake row and the decision, never from the implementation.
++import assert from "node:assert/strict";
++import { createHash } from "node:crypto";
++import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { dirname, join } from "node:path";
++import { test } from "node:test";
++import * as fxt from "../architecture-prospective-materialization.fixture.mjs";
++import * as ps from "../../scripts/pipeline-state.mjs";
++import { checkArchitectureBoundaries } from "../../scripts/architecture-boundary-check.mjs";
++import { parseArchitectureDesign } from "../architecture-design.mjs";
++
++const POLICY = "architecture/boundary-policy.json";
++const KEPT = { rule: "unowned-path", path: "tools/kept.mjs", reason: "accepted when the boundary check was adopted" };
++const sha = (text) => createHash("sha256").update(text).digest("hex");
++const module_ = (id, deps) => ({ id, responsibility: `Own ${id}`, nonResponsibilities: ["No external authority"], ownedPaths: [`src/${id}/**`], publicContracts: [`src/${id}/index.mjs`],
++  allowedDependencies: deps, authorityEffects: [], verificationEntryPoints: [`tests/${id}.test.mjs`], adrReferences: [] });
++const design = { schema: "pipeline.architecture-design.v1", repositoryKind: "greenfield",
++  disposition: { decision: "approved-scoped", scope: ["specs/", "architecture/", "src/", "tests/"], rationale: "Synthetic design that declares app -> core" },
++  modules: [module_("core", []), module_("app", ["core"])], implementationSurface: ["src/core/index.mjs", "src/app/index.mjs"],
++  fitnessModel: { schema: "pipeline.fitness-model.v1", profileId: "synthetic-pair", revision: 1, allowedBoundaryCrossings: [], antiFragmentationPolicy: { decision: "bounded" } } };
++// The stock fixture design has one module and no dependency; `bindProposals` runs after the PRD is written and before the review receipt hashes it.
++const withDesign = (policy) => (f) => {
++  const text = fxt.bytes(f, fxt.PLAN).toString("utf8").replace(/(```pipeline-architecture-design\n)[\s\S]*?(\n```)/u, `$1${JSON.stringify(design)}$2`);
++  fxt.write(f, fxt.PLAN, text);
++  if (policy !== null) fxt.write(f, POLICY, `${JSON.stringify(policy, null, 2)}\n`);
++};
++const present = (policy) => fxt.makeFixture("signature", { stage: "presented", bindProposals: withDesign(policy) });
++const adopted = () => ({ schema: "pipeline.architecture-boundary-policy.v1", lineBound: 1000, excludedPaths: [], exceptions: [KEPT] });
++const approve = (f) => fxt.must(f, ["approve-plan", "--by", "synthetic-po", "--design-approval-request", f.requestPath]);
++const designDigest = (f) => sha(`${JSON.stringify(parseArchitectureDesign(fxt.bytes(f, fxt.PLAN).toString("utf8")), null, 2)}\n`);
++const policyOf = (f) => JSON.parse(fxt.bytes(f, POLICY));
++const concept = (id, deps) => `---\ntype: Governed Module\nid: ${id}\nresponsibility: ${id} module\nnonResponsibilities: []\nownedPaths:\n  - src/${id}/**\npublicContracts: []\nallowedDependencies:${deps.length ? `\n${deps.map((d) => `  - ${d}`).join("\n")}` : " []"}\nauthorityEffects: []\nverificationEntryPoints: []\nadrReferences: []\n---\n\n# ${id}\n`;
++// The map of an ADOPTED repository: both modules exist, app does not yet list core (the design adds that dependency).
++function arrangeAdoptedTree(f, files) {
++  rmSync(join(f.dir, "architecture/map/inventory.json"), { force: true });
++  fxt.write(f, "architecture/map/index.md", "# Map\n");
++  fxt.write(f, "architecture/map/app.md", concept("app", []));
++  fxt.write(f, "architecture/map/core.md", concept("core", []));
++  for (const [path, text] of Object.entries(files)) fxt.write(f, path, text);
++  return () => checkArchitectureBoundaries({ rootDir: f.dir }, { listFiles: () => Object.keys(files) });
++}
++const IMPORT = { "src/app/main.mjs": 'import { x } from "../core/x.mjs";\nexport const y = x;\n', "src/core/x.mjs": "export const x = 1;\n" };
++const refuse = (f, argv, deps = {}) => {
++  const logs = [], old = { log: console.log, error: console.error };
++  console.log = console.error = (...args) => logs.push(args.map(String).join(" "));
++  let status;
++  try { status = ps.run(argv, { dir: f.dir, now: () => fxt.AT, ...deps }); } finally { Object.assign(console, old); }
++  return { status, text: logs.join("\n") };
++};
++const forbidden = (result) => result.violations.filter((v) => v.rule === "forbidden-dependency").map((v) => `${v.file} -> ${v.target}`);
++
++test("B7: a design that declares app -> core, once approved, admits the file import app -> core by module ownership (refused before the approval)", () => {
++  const f = present(adopted());
++  const check = arrangeAdoptedTree(f, IMPORT);
++  assert.deepEqual(forbidden(check()), ["src/app/main.mjs -> src/core/x.mjs"], "SETUP before the approval the import is a forbidden dependency");
++  approve(f);
++  assert.equal(fxt.state(f).planApproved, true);
++  const after = check();
++  assert.equal(after.status, "pass", JSON.stringify(after.violations));
++  assert.deepEqual(forbidden(after), []);
++});
++
++test("B7: approve-plan writes the module pair into the policy inside the transaction and keeps every existing entry byte-for-byte", () => {
++  const f = present(adopted());
++  approve(f);
++  const policy = policyOf(f);
++  assert.deepEqual(policy.modulePairs, [{ from: "app", to: "core", origin: "design-approval", designDigest: designDigest(f) }]);
++  assert.deepEqual(policy.exceptions, [KEPT], "a file-keyed exception is unchanged");
++  assert.equal(policy.lineBound, 1000);
++});
++
++test("B7: a re-approval replaces the entries of the earlier design, keeps the file-keyed exceptions, and an unchanged design writes nothing", () => {
++  const stale = { from: "core", to: "app", origin: "design-approval", designDigest: "c".repeat(64) };
++  const f = present({ ...adopted(), modulePairs: [stale] });
++  approve(f);
++  assert.deepEqual(policyOf(f).modulePairs, [{ from: "app", to: "core", origin: "design-approval", designDigest: designDigest(f) }], "the stale entry of the earlier design is gone");
++  assert.deepEqual(policyOf(f).exceptions, [KEPT]);
++  // The same design again: no target, so the bytes are untouched (idempotent).
++  const same = present({ ...adopted(), modulePairs: [{ from: "app", to: "core", origin: "design-approval", designDigest: "d".repeat(64) }] });
++  const digest = designDigest(same), seeded = { ...adopted(), modulePairs: [{ from: "app", to: "core", origin: "design-approval", designDigest: digest }] };
++  const keep = present(seeded), bytes = fxt.bytes(keep, POLICY);
++  approve(keep);
++  assert.deepEqual(fxt.bytes(keep, POLICY), bytes);
++});
++
++test("B7: a refused approval leaves the policy exactly as it was (all or nothing)", () => {
++  const f = present(adopted());
++  const before = fxt.bytes(f, POLICY);
++  const result = refuse(f, ["approve-plan", "--by", "synthetic-po", "--design-approval-request", f.requestPath], { persistAcceptedContractEnvelope: () => ({ ok: false, code: "TEST-INJECTED" }) });
++  assert.notEqual(result.status, 0, result.text);
++  assert.notEqual(fxt.state(f).planApproved, true);
++  assert.deepEqual(fxt.bytes(f, POLICY), before);
++});
++
++test("B7: an entry of a design that is no longer the approved one is stale and admits nothing", () => {
++  const f = present(adopted());
++  const check = arrangeAdoptedTree(f, IMPORT);
++  approve(f);
++  assert.equal(check().status, "pass", "SETUP the active entry admits the import");
++  // The approved PRD changes after the approval: the approval no longer binds those bytes, so no design is active and the entry (bound to the old digest) is ignored.
++  fxt.write(f, fxt.PLAN, `${fxt.bytes(f, fxt.PLAN).toString("utf8")}\nA late edit.\n`);
++  assert.deepEqual(forbidden(check()), ["src/app/main.mjs -> src/core/x.mjs"]);
++});
++
++test("B7: a pair the approved design does not declare is never admitted, even with the active digest", () => {
++  const f = present(adopted());
++  const check = arrangeAdoptedTree(f, { ...IMPORT, "src/core/y.mjs": 'import { z } from "../app/z.mjs";\nexport const w = z;\n', "src/app/z.mjs": "export const z = 1;\n" });
++  approve(f);
++  const policy = policyOf(f);
++  assert(Array.isArray(policy.modulePairs), "SETUP approve-plan wrote the declared pair");
++  policy.modulePairs.push({ from: "core", to: "app", origin: "design-approval", designDigest: designDigest(f) });
++  fxt.write(f, POLICY, `${JSON.stringify(policy, null, 2)}\n`);
++  assert.deepEqual(forbidden(check()), ["src/core/y.mjs -> src/app/z.mjs"], "only the declared direction is admitted");
++});
++
++test("B7: with no approved design (no State) a module pair entry is inert", () => {
++  const f = present(adopted());
++  const check = arrangeAdoptedTree(f, IMPORT);
++  approve(f);
++  rmSync(join(f.dir, fxt.stateRelative(f)));
++  assert.deepEqual(forbidden(check()), ["src/app/main.mjs -> src/core/x.mjs"]);
++});
++
++test("B7: a first greenfield approval writes no policy (the map the materializer writes carries the dependency) and materialize-architecture still succeeds", () => {
++  const f = present(null);
++  approve(f);
++  assert(!existsSync(join(f.dir, POLICY)), "no policy is created ahead of the first materialization (it would make the scaffold an existing estate)");
++  fxt.must(f, ["materialize-architecture"]);
++  mkdirSync(dirname(join(f.dir, "src/app/main.mjs")), { recursive: true });
++  for (const [path, text] of Object.entries(IMPORT)) fxt.write(f, path, text);
++  const result = checkArchitectureBoundaries({ rootDir: f.dir }, { listFiles: () => Object.keys(IMPORT) });
++  assert.deepEqual(forbidden(result), [], "the materialized map lists app -> core");
++});
+diff --git a/plugins/pipeline-core/lib/pins/approve-plan-materializes-the-chosen-adrs.test.mjs b/plugins/pipeline-core/lib/pins/approve-plan-materializes-the-chosen-adrs.test.mjs
+index 20b77ba6286759efae79aa04c0d27166486a34cc..95cd8c9d13e27259d5e55ce5cffeff851e5744b0 100644
+--- a/plugins/pipeline-core/lib/pins/approve-plan-materializes-the-chosen-adrs.test.mjs
++++ b/plugins/pipeline-core/lib/pins/approve-plan-materializes-the-chosen-adrs.test.mjs
+@@ -2,7 +2,9 @@
+ // C72 W2-P pins (AC-264 binding): approve-plan publishes the chosen ADR drafts inside its own bound transaction (B29), and the planning refusals name their cause
+ // and the admitted route (B11 rest, C2, C48, C50, C5). Cases come from the intake rows, never from the implementation.
+ import assert from "node:assert/strict";
+-import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
++import { spawnSync } from "node:child_process";
++import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
++import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { test } from "node:test";
+ import * as fxt from "../architecture-prospective-materialization.fixture.mjs";
+@@ -14,6 +16,7 @@ import * as briefing from "../design-review-briefing.mjs";
+ import * as continuity from "../architecture-decision-continuity.mjs";
+ import { inspectArchitectureDesign } from "../architecture-design.mjs";
+ import { validatePoGateAuthorityForRepository } from "../po-gate-authority.mjs";
++import { readOpenDecisionsForPo } from "../signed-proof-wait.mjs";
+ 
+ const approveArgv = (f) => ["approve-plan", "--by", "synthetic-po", "--design-approval-request", f.requestPath];
+ const refuse = (f, argv, deps = {}) => {
+@@ -208,3 +211,59 @@ test("B29 trust boundary: a corrupted proof, a drifted PRD and a drifted manifes
+   writeFileSync(join(manifest.dir, "specs/e2e/prospective-architecture.json"), `${fxt.bytes(manifest, "specs/e2e/prospective-architecture.json")}\n`);
+   assertRefusedWithoutOutputs(manifest, "drifted manifest");
+ });
++
++// C72 W3-P2 (C68): a chosen draft is a SIGNED SOURCE of the approved design (the manifest binds its path and digest), so retiring it (removal, or a superseded mark that changes its digest) breaks
++// the approved design itself. approve-plan therefore leaves the draft pair in place; this pins why, so a later attempt to retire at approval meets the evidence instead of rediscovering it.
++test("C68: the chosen draft pair is a signed source: approve-plan keeps it, and removing it breaks the approved design and the materialization", () => {
++  const f = fxt.makeAggregateFixture({ stage: "presented" });
++  fxt.must(f, approveArgv(f));
++  const drafts = [row(f).proposedMarkdown.path, row(f).proposedSidecar.path];
++  for (const path of drafts) assert(existsSync(join(f.dir, path)), `${path} is kept by approve-plan`);
++  for (const path of drafts) rmSync(join(f.dir, path));
++  assert.equal(fxt.inspect(f).ok, false);
++  const refused = fxt.invoke(f, ["materialize-architecture"]);
++  assert.notEqual(refused.status, 0);
++  assert.match(refused.text, /DDB-SOURCE-UNAVAILABLE/u);
++});
++
++// C72 W3-P2 (C33): the State holds ONE presentation, so a request an earlier presentation made is never listed; the one current request is listed until it is booked by approve-plan.
++test("C33: proof-wait lists the one current unsigned design approval request and nothing once approve-plan booked it", () => {
++  const f = fxt.makeAggregateFixture({ stage: "presented" });
++  const listed = readOpenDecisionsForPo(f.dir).filter((entry) => entry.kind === "design-approval-request");
++  assert.equal(listed.length, 1);
++  assert(listed[0].what.includes(f.requestPath));
++  fxt.must(f, approveArgv(f));
++  assert.deepEqual(readOpenDecisionsForPo(f.dir).filter((entry) => entry.kind === "design-approval-request"), []);
++});
++
++// C72 W3-P2 (B20): the lockfile the project's package manager needs must not be gitignored; `set-phase implementation` warns once, naming the file and the .gitignore line.
++const gitIn = (dir, ...argv) => assert.equal(spawnSync("git", ["-C", dir, ...argv], { encoding: "utf8" }).status, 0, argv.join(" "));
++function lockfileProject(files) {
++  const dir = mkdtempSync(join(tmpdir(), "lockfile-warning-"));
++  gitIn(dir, "init", "-q");
++  for (const [path, text] of Object.entries(files)) writeFileSync(join(dir, path), text);
++  return dir;
++}
++const PACKAGE = JSON.stringify({ name: "x", dependencies: { "left-pad": "1.3.0" } });
++test("B20: an ignored lockfile of the project's package manager is named with the .gitignore line, a tracked-able one is silent", () => {
++  assert.equal(typeof c14.ignoredLockfileWarning, "function");
++  const ignored = lockfileProject({ "package.json": PACKAGE, ".gitignore": "node_modules/\npackage-lock.json\n" });
++  const warning = c14.ignoredLockfileWarning(ignored);
++  assert.match(warning, /package-lock\.json/u);
++  assert.match(warning, /\.gitignore:2/u);
++  assert(!warning.includes("\n"), "one line");
++  assert.equal(c14.ignoredLockfileWarning(lockfileProject({ "package.json": PACKAGE, ".gitignore": "node_modules/\n" })), null);
++  assert.equal(c14.ignoredLockfileWarning(lockfileProject({ ".gitignore": "package-lock.json\n" })), null, "no package.json, no package manager");
++  assert.equal(c14.ignoredLockfileWarning(lockfileProject({ "package.json": JSON.stringify({ name: "x" }), ".gitignore": "package-lock.json\n" })), null, "no dependencies, no lockfile needed");
++  assert.match(c14.ignoredLockfileWarning(lockfileProject({ "package.json": JSON.stringify({ name: "x", packageManager: "pnpm@9.0.0", devDependencies: { a: "1.0.0" } }), ".gitignore": "pnpm-lock.yaml\n" })), /pnpm-lock\.yaml.*\.gitignore:1/u);
++  assert.equal(c14.ignoredLockfileWarning(lockfileProject({ "package.json": JSON.stringify({ name: "x", packageManager: "pnpm@9.0.0", dependencies: { a: "1.0.0" } }), ".gitignore": "package-lock.json\n" })), null, "another manager's lockfile is not this project's need");
++});
++test("B20: set-phase implementation prints the warning and still succeeds", () => {
++  const f = fxt.makeAggregateFixture({ stage: "approved-unmaterialized" });
++  fxt.must(f, ["materialize-architecture"]);
++  fxt.write(f, "package.json", PACKAGE);
++  fxt.write(f, ".gitignore", `${fxt.bytes(f, ".gitignore")}package-lock.json\n`);
++  const out = fxt.invoke(f, ["set-phase", "--phase", "implementation"]);
++  assert.equal(out.status, 0, out.text);
++  assert.match(out.text, /package-lock\.json is ignored by \.gitignore:\d+/u);
++});
+diff --git a/plugins/pipeline-core/lib/signed-spec-descriptor.test.mjs b/plugins/pipeline-core/lib/signed-spec-descriptor.test.mjs
+index bf2c2ff8cd1398c35f22817694ba3c88924d062f..dedbc445be16f5c66486b31e92f2363df0167c0e 100644
+--- a/plugins/pipeline-core/lib/signed-spec-descriptor.test.mjs
++++ b/plugins/pipeline-core/lib/signed-spec-descriptor.test.mjs
+@@ -4,13 +4,15 @@ import assert from 'node:assert/strict';
+ import {existsSync, readFileSync, writeFileSync} from 'node:fs';
+ import {join} from 'node:path';
+ import * as fxt from './architecture-prospective-materialization.fixture.mjs';
+-import {inspectArchitectureDesign, publishArchitectureDesignTargets} from './architecture-design.mjs';
++import {inspectArchitectureDesign, inspectArchitectureMaterializationTargets, publishArchitectureDesignTargets} from './architecture-design.mjs';
+ import {prepareApprovedArchitectureMaterialization, readEffectiveDesignArchitectureAuthority} from './design-decision-bindings.mjs';
+ import {acquireContinuityLock, releaseContinuityLock} from '../scripts/pipeline-state.mjs';
+ import {registerTestCaseCompletion} from './test-case-completion.mjs';
+ const cases=[];
+ const test=(id,name,run)=>cases.push({id,name,run});
+ const noOutputs=f=>f.outputPaths.every(path=>!existsSync(join(f.dir,path)));
++// W3-P2: a fixture that is approved already holds the chosen ADR outputs (approve-plan publishes them); "unchanged" is the measure after a refused materialization.
++const outputsOf=f=>f.outputPaths.map(path=>fxt.bytes(f,path));
+ const block=f=>'\n```pipeline-design-decision-bindings\n'+JSON.stringify(f.descriptor)+'\n```\n';
+ const append=(f,path,text)=>fxt.write(f,path,Buffer.concat([fxt.bytes(f,path),Buffer.from(text)]));
+ 
+@@ -30,14 +32,15 @@ test('SSD001','one genuinely signed Spec descriptor requires exact prospective A
+   fxt.assertPrivateState(f,f.initialState);
+ });
+ test('SSD002','Spec-carried signed authority rolls back staged publication and retries through canonical writer',()=>{
++  // New order (W3-P2): the chosen ADR outputs are published by approve-plan; the staged publication is the one materialize-architecture owns (map, receipt, retained reference last).
+   const f=fxt.makeAggregateFixture({descriptorCarrier:'spec'}), owned=fxt.owned(f);
+-  const prepared=prepareApprovedArchitectureMaterialization(owned.handle), lock=acquireContinuityLock(f.dir,'signed-spec-rollback');
+-  assert(lock.ok);let result;
+-  try {let writes=0;result=publishArchitectureDesignTargets({rootDir:f.dir,lock,targets:prepared.targets,
++  const prepared=prepareApprovedArchitectureMaterialization(owned.handle), inventory=inspectArchitectureMaterializationTargets(f.dir), before=outputsOf(f), lock=acquireContinuityLock(f.dir,'signed-spec-rollback');
++  assert(lock.ok&&inventory.ok&&inventory.targets.length>4);let result;
++  try {let writes=0;result=publishArchitectureDesignTargets({rootDir:f.dir,lock,targets:inventory.targets,
+     validateAuthority:()=>{const value=fxt.inspect(f);return value.ok&&value.required&&value.approvalBasis.intentSha256===prepared.approvalBasis.intentSha256;},
+     io:{writeFileSync(fd,bytes){if(++writes===4)throw new Error('signed-spec-injected-failure');writeFileSync(fd,bytes);}}});}
+   finally {releaseContinuityLock(lock);}
+-  assert.equal(result.status,'rolled-back');assert(noOutputs(f));assert(!existsSync(join(f.dir,prepared.referencePath)));
++  assert.equal(result.status,'rolled-back');assert.deepEqual(outputsOf(f),before);assert(!existsSync(join(f.dir,'architecture/design-materialization.json')));assert(!existsSync(join(f.dir,prepared.referencePath)));
+   fxt.assertPrivateState(f,f.initialState);fxt.must(f,['materialize-architecture']);
+   assert.equal(readEffectiveDesignArchitectureAuthority({rootDir:f.dir}).ok,true);
+ });
+@@ -61,8 +64,8 @@ test('SSD006','signed Spec source drift and corrupted signed proof still refuse
+   for(const change of [f=>append(f,fxt.SPEC,' '),f=>{
+     const path=fxt.stateRelative(f),state=fxt.json(f,path);state.planApproval.designApproval.proof.signatureBase64='AA==';fxt.writeJson(f,path,state);
+   }]){
+-    const f=fxt.makeAggregateFixture({descriptorCarrier:'spec'});change(f);
+-    assert.equal(fxt.inspect(f).ok,false);assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert(noOutputs(f));
++    const f=fxt.makeAggregateFixture({descriptorCarrier:'spec'}),before=outputsOf(f);change(f);
++    assert.equal(fxt.inspect(f).ok,false);assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert.deepEqual(outputsOf(f),before);assert(!existsSync(join(f.dir,'architecture/design-materialization.json')));
+   }
+ });
+ registerTestCaseCompletion({cases,fd:3,maxBytes:8192});
+diff --git a/plugins/pipeline-core/scripts/architecture-baseline.test.mjs b/plugins/pipeline-core/scripts/architecture-baseline.test.mjs
+index 772ed1b1dcf3f1c934394050e6e8e5114407d16a..eddca69eb94f782307da2b3df9e93e3ee66bc139 100644
+--- a/plugins/pipeline-core/scripts/architecture-baseline.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-baseline.test.mjs
+@@ -803,11 +803,13 @@ describe("architecture-baseline & architecture decision continuity (WP-D1)", ()
+       assert.deepEqual(bound.adrReferences, ["docs/adr/9998-method-egm.md"]);
+       assert.match(bound.next, /adrReferences/u);
+       assert.match(bound.next, /never a docs\/adr\/draft-/u);
+-      assert.deepEqual(inspectAdrDraftBindings({ rootDir: f.dir, featureDirs: ["specs/e2e"] }).map((entry) => `${entry.slug}:${entry.state}:${entry.acceptedId}`), ["method-egm:bound:9998-method-egm"],
+-        "the real binding output is what submit-plan recognizes as bound");
++      // C72 W3-P2: approve-plan publishes the accepted record in its own transaction, so a bound draft of an APPROVED package reads `materialized` here (it read `bound` before the approval was consumed).
++      assert.deepEqual(inspectAdrDraftBindings({ rootDir: f.dir, featureDirs: ["specs/e2e"] }).map((entry) => `${entry.slug}:${entry.state}:${entry.acceptedId}`), ["method-egm:materialized:9998-method-egm"],
++        "the real binding output is what submit-plan recognizes as bound, and approve-plan has published its accepted record");
+       for (const name of ["docs/adr/9998-method-egm.md", "docs/adr/9998-method-egm.json", "project/architecture-chat-selections/9998-method-egm.json"]) {
+-        assert.equal(fs.existsSync(path.join(f.dir, name)), false, `${name} must not exist before the PO's approval is consumed`);
++        assert.equal(fs.existsSync(path.join(f.dir, name)), true, `${name} is published by approve-plan, the PO's approval consumed`);
+       }
++      assert.equal(fs.existsSync(path.join(f.dir, "architecture/design-materialization.json")), false, "the map and the receipt are still materialize-architecture's");
+       fxt.must(f, ["materialize-architecture"]);
+       const accepted = JSON.parse(fs.readFileSync(path.join(f.dir, "docs/adr/9998-method-egm.json"), "utf8"));
+       assert.equal(accepted.status, "accepted");
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
+index 6c601cee5af9757ba36ef0d1ed8da307ccb64867..b36bae85d2629d78f476b316a9e74038b073494a 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
+@@ -48,9 +48,9 @@ import { readPrdModules } from "../lib/module-dispatch-scope.mjs";
+ import { CONTRACT_BYPASS_BASELINE_PATH, evaluateContractBypassRatchet, readContractBypassBaseline, recordContractBypassBaseline } from "../lib/architecture-contract-bypass-ratchet.mjs";
+ 
+ export const BOUNDARY_CHECK_SCHEMA = "pipeline.architecture-boundary-check.v1";
+-export const BOUNDARY_POLICY_SCHEMA = "pipeline.architecture-boundary-policy.v1";
+-export const BOUNDARY_POLICY_PATH = "architecture/boundary-policy.json";
+-export const DEFAULT_LINE_BOUND = 1000;
++// C72 W3-P2: the policy reader and the module-pair rule live in the library module (this file is at its line bound); the names stay exported from here.
++import { BOUNDARY_POLICY_PATH, BOUNDARY_POLICY_SCHEMA, DEFAULT_LINE_BOUND, admittedModulePairs, defaultBoundaryPolicy, exactKeys, modulePairKey, nonEmpty, readBoundaryPolicy } from "../lib/architecture-boundary-module-pairs.mjs";
++export { BOUNDARY_POLICY_PATH, BOUNDARY_POLICY_SCHEMA, DEFAULT_LINE_BOUND, defaultBoundaryPolicy, readBoundaryPolicy };
+ export const BOUNDARY_RULES = Object.freeze(["unowned-path", "ambiguous-ownership", "forbidden-dependency", "over-line-bound", "contract-bypass-growth"]);
+ /** What a pass of this check does and does not say (Codex greenfield report): a green verdict must not read as "every dependency was seen". */
+ export const BOUNDARY_COVERAGE = "Checked: file ownership, file length, relative imports written in JavaScript or TypeScript files, and the local <script src> of HTML files that belong to a module. Not seen: runtime or browser globals, CSS references, scripts an inline script loads, bundler output, imports in other languages, import paths built at runtime, and whether code honours a module's contract.";
+@@ -85,13 +85,6 @@ const CONTEXT_COST_LARGEST_LISTED = 20; // D.1 hand-written source: "distributio
+ const CONTEXT_ENTRIES_SHOWN = 5;
+ const MODULE_FLAGS_SHOWN = 5;
+ const MAP_INDEX_PATH = "architecture/map/index.md";
+-const POLICY_KEYS = new Set(["schema", "lineBound", "excludedPaths", "exceptions"]);
+-const EXCEPTION_KEYS = Object.freeze({
+-  "unowned-path": ["rule", "path", "reason"],
+-  "ambiguous-ownership": ["rule", "path", "reason"],
+-  "forbidden-dependency": ["rule", "path", "target", "reason"],
+-  "over-line-bound": ["rule", "path", "maxLines", "reason"],
+-});
+ 
+ /** Every module whose longest matching pattern ties for the longest match of `relPath`. */
+ export function owningModules(relPath, modules) {
+@@ -109,44 +102,6 @@ export function owningModules(relPath, modules) {
+   return owners;
+ }
+ 
+-const nonEmpty = (value) => typeof value === "string" && value.trim().length > 0;
+-const exactKeys = (value, keys) => value && typeof value === "object" && !Array.isArray(value)
+-  && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+-
+-export const defaultBoundaryPolicy = () => ({ lineBound: DEFAULT_LINE_BOUND, excludedPaths: [], exceptions: [], source: "default" });
+-
+-/** Reads the optional policy; returns `{ok, policy}` or `{ok:false, errors}`. */
+-export function readBoundaryPolicy(rootDir) {
+-  const file = path.join(rootDir, BOUNDARY_POLICY_PATH);
+-  if (!existsSync(file)) return { ok: true, policy: defaultBoundaryPolicy() };
+-  let value;
+-  try { value = JSON.parse(readFileSync(file, "utf8")); }
+-  catch (error) { return { ok: false, errors: [`${BOUNDARY_POLICY_PATH}: not JSON (${error.message})`] }; }
+-  if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false, errors: [`${BOUNDARY_POLICY_PATH}: must be an object`] };
+-  const errors = [];
+-  for (const key of Object.keys(value)) if (!POLICY_KEYS.has(key)) errors.push(`${BOUNDARY_POLICY_PATH}: unknown key "${key}"`);
+-  if (value.schema !== BOUNDARY_POLICY_SCHEMA) errors.push(`${BOUNDARY_POLICY_PATH}: schema must be ${BOUNDARY_POLICY_SCHEMA}`);
+-  const lineBound = value.lineBound ?? DEFAULT_LINE_BOUND;
+-  if (!Number.isInteger(lineBound) || lineBound < 1) errors.push(`${BOUNDARY_POLICY_PATH}: lineBound must be a positive integer`);
+-  const excludedPaths = value.excludedPaths ?? [];
+-  if (!Array.isArray(excludedPaths) || !excludedPaths.every((entry) => exactKeys(entry, ["pattern", "reason"]) && nonEmpty(entry.pattern) && nonEmpty(entry.reason))) {
+-    errors.push(`${BOUNDARY_POLICY_PATH}: excludedPaths is a list of {pattern, reason}, both non-empty`);
+-  }
+-  const exceptions = value.exceptions ?? [];
+-  if (!Array.isArray(exceptions)) errors.push(`${BOUNDARY_POLICY_PATH}: exceptions must be a list`);
+-  else {
+-    exceptions.forEach((entry, index) => {
+-      const keys = EXCEPTION_KEYS[entry?.rule];
+-      const shaped = keys && exactKeys(entry, keys) && nonEmpty(entry.path) && nonEmpty(entry.reason)
+-        && (entry.rule !== "forbidden-dependency" || nonEmpty(entry.target))
+-        && (entry.rule !== "over-line-bound" || (Number.isInteger(entry.maxLines) && entry.maxLines > 0));
+-      if (!shaped) errors.push(`${BOUNDARY_POLICY_PATH}: exceptions[${index}] must be {rule, path, reason} plus target (forbidden-dependency) or maxLines (over-line-bound)`);
+-    });
+-  }
+-  if (errors.length) return { ok: false, errors };
+-  return { ok: true, policy: { lineBound, excludedPaths, exceptions, source: BOUNDARY_POLICY_PATH } };
+-}
+-
+ function trackedFiles(rootDir) {
+   const result = spawnSync("git", ["ls-files", "-z"], { cwd: rootDir, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+   if (result.status !== 0) return null;
+@@ -196,7 +151,7 @@ function testOwners(file, modules, mirrored) {
+  * when that exception was written (no module, so no import check and no ambiguity), because deriving an owner for it would turn an accepted tree into new violations no exception covers
+  * (C31c, cloud review of candidate 31). The exception stays used, so it is never reported stale; dropping it hands the file to the derivation.
+  */
+-function observe(root, modules, policy, listed, readFile, extensions, keepUnowned = new Set()) {
++function observe(root, modules, policy, listed, readFile, extensions, keepUnowned = new Set(), modulePairs = new Set()) {
+   const excluded = (file) => isGeneratedArtifact(file) || policy.excludedPaths.some((entry) => pathMatchesPattern(file, entry.pattern));
+   const sources = listed.filter((file) => extensions.has(path.extname(file)) && !excluded(file)).sort();
+   const violations = [];
+@@ -256,6 +211,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
+       if (!edges.has(caller.id)) edges.set(caller.id, new Set());
+       edges.get(caller.id).add(targetOwners[0].id);
+       if (allowed.includes(targetOwners[0].id)) { reaches.push({ file, module: caller.id, target, targetModule: targetOwners[0].id }); continue; }
++      if (modulePairs.has(modulePairKey(caller.id, targetOwners[0].id))) continue; // C72 W3-P2 (B7): a module pair of the active approved design
+       if (isTestOrSupportFile(file)) continue; // C33-O1: a test's import of another module is an edge of the graph (recorded above), not a dependency finding
+       violations.push({ file, module: caller.id, rule: "forbidden-dependency", target,
+         detail: `module ${caller.id} imports ${target} of module ${targetOwners[0].id}, which is not in its allowedDependencies [${allowed.join(", ")}]` });
+@@ -277,7 +233,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
+       if (targetOwners.length !== 1 || targetOwners[0].id === caller.id) continue;
+       if (!edges.has(caller.id)) edges.set(caller.id, new Set());
+       edges.get(caller.id).add(targetOwners[0].id);
+-      if (allowed.includes(targetOwners[0].id)) continue;
++      if (allowed.includes(targetOwners[0].id) || modulePairs.has(modulePairKey(caller.id, targetOwners[0].id))) continue;
+       violations.push({ file, module: caller.id, rule: "forbidden-dependency", target,
+         detail: `module ${caller.id} loads the script ${target} of module ${targetOwners[0].id} from ${file}, which is not in its allowedDependencies [${allowed.join(", ")}]` });
+     }
+@@ -720,7 +676,7 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
+   const readFile = deps.readFile ?? ((abs) => readFileSync(abs, "utf8"));
+   const keepUnowned = new Set(policy.exceptions.filter((entry) => entry.rule === "unowned-path").map((entry) => entry.path));
+   const extensions = new Set(sourceExtensions);
+-  const { sources, violations: observed, usage, edges, reaches, rows, excluded, excludedSources, sharedGlobals } = observe(root, bundle.modules, policy, listed, readFile, extensions, keepUnowned);
++  const { sources, violations: observed, usage, edges, reaches, rows, excluded, excludedSources, sharedGlobals } = observe(root, bundle.modules, policy, listed, readFile, extensions, keepUnowned, admittedModulePairs(policy, root, deps.activeDesign));
+ 
+   const { violations, excepted, used } = applyAcceptedExceptions(observed, policy);
+   // C68-D10 step B (AC-239): the per-module ratchet over the contract-bypass report below. A project that recorded no baseline is not checked; growth, or a baseline edited by hand, is a finding on the baseline file
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+index 309b7015e48cb3453eeabc5b2ec9f5736e316e32..cc7c02add5c1c68f794a13da781dcbf2db4515e0 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+@@ -72,6 +72,53 @@ test("C72-B7 --write-policy names the design route and the signed override on a
+   assert.equal(unowned.reason, "accepted when the boundary check was adopted; fix it and remove this entry");
+ });
+ 
++// C72 W3-P2 (B7, module keying): the entry a design-approval writes is {from, to, origin, designDigest}; the check admits an import by the owning modules of the importing and the imported file,
++// only for an entry bound to the ACTIVE approved design and only for a pair that design declares. `deps.activeDesign(root)` is the injectable reader of that design ({ digest, pairs }).
++const DIGEST = "a".repeat(64);
++const pairEntry = (extra = {}) => ({ from: "app", to: "lib", origin: "design-approval", designDigest: DIGEST, ...extra });
++const pairPolicy = (modulePairs, exceptions = []) => ({ schema: BOUNDARY_POLICY_SCHEMA, lineBound: DEFAULT_LINE_BOUND, excludedPaths: [], exceptions, modulePairs });
++const pairFiles = { "src/app/main.mjs": 'import { x } from "../lib/x.mjs";\n', "src/lib/x.mjs": "export const x = 1;\n", "src/lib/other.mjs": "export const o = 1;\n" };
++const active = (digest = DIGEST, pairs = [{ from: "app", to: "lib" }]) => ({ activeDesign: () => ({ digest, pairs }) });
++const pairRun = (policy, deps) => checkArchitectureBoundaries({ rootDir: fixture({ deps: {}, files: pairFiles, policy }) }, deps);
++
++test("C72-W3P2 a module pair of the active approved design admits a file import by module ownership, for every file of the importing module", () => {
++  const root = fixture({ deps: {}, files: { ...pairFiles, "src/app/second.mjs": 'import "../lib/other.mjs";\n' }, policy: pairPolicy([pairEntry()]) });
++  const result = checkArchitectureBoundaries({ rootDir: root }, active());
++  assert.equal(result.status, "pass", JSON.stringify(result.violations));
++  assert.deepEqual(rules(result), []);
++});
++
++test("C72-W3P2 a module pair entry bound to another design (stale) is ignored and a file-keyed exception keeps working beside it", () => {
++  const stale = pairRun(pairPolicy([pairEntry({ designDigest: "b".repeat(64) })]), active());
++  assert.deepEqual(rules(stale), [["forbidden-dependency", "src/app/main.mjs", "src/lib/x.mjs"]]);
++  const both = pairRun(pairPolicy([pairEntry({ designDigest: "b".repeat(64) })], [{ rule: "forbidden-dependency", path: "src/app/main.mjs", target: "src/lib/x.mjs", reason: "signed override" }]), active());
++  assert.equal(both.status, "pass", "the file-keyed exception admits it as before");
++});
++
++test("C72-W3P2 an entry the active design does not declare, a reversed pair and a missing active design admit nothing", () => {
++  const entry = pairPolicy([pairEntry()]);
++  assert.deepEqual(rules(pairRun(entry, active(DIGEST, []))), [["forbidden-dependency", "src/app/main.mjs", "src/lib/x.mjs"]]);
++  assert.deepEqual(rules(pairRun(pairPolicy([pairEntry({ from: "lib", to: "app" })]), active(DIGEST, [{ from: "lib", to: "app" }]))), [["forbidden-dependency", "src/app/main.mjs", "src/lib/x.mjs"]]);
++  assert.deepEqual(rules(pairRun(entry, { activeDesign: () => null })), [["forbidden-dependency", "src/app/main.mjs", "src/lib/x.mjs"]]);
++  assert.deepEqual(rules(pairRun(entry, { activeDesign: () => { throw new Error("unreadable"); } })), [["forbidden-dependency", "src/app/main.mjs", "src/lib/x.mjs"]]);
++});
++
++test("C72-W3P2 the local <script src> of an HTML file is admitted by the same module pair", () => {
++  const root = fixture({ deps: {}, files: { "src/app/index.html": '<script src="../lib/x.js"></script>\n', "src/lib/x.js": "export {};\n" }, policy: pairPolicy([pairEntry()]) });
++  assert.equal(checkArchitectureBoundaries({ rootDir: root }, active()).status, "pass");
++  const refused = checkArchitectureBoundaries({ rootDir: fixture({ deps: {}, files: { "src/app/index.html": '<script src="../lib/x.js"></script>\n', "src/lib/x.js": "export {};\n" } }) }, active());
++  assert.equal(refused.violations.length, 1);
++});
++
++test("C72-W3P2 a malformed module pair entry makes the policy invalid with the entry named", () => {
++  for (const bad of [{ from: "app", to: "lib" }, pairEntry({ origin: "hand-written" }), pairEntry({ designDigest: "nope" }), pairEntry({ extra: 1 }), "app->lib"]) {
++    const result = pairRun(pairPolicy([bad]), active());
++    assert.equal(result.status, "policy-invalid", JSON.stringify(bad));
++    assert.match(result.errors.join("\n"), /modulePairs\[0\]/u);
++  }
++  assert.equal(pairRun({ ...pairPolicy([]), modulePairs: "x" }, active()).status, "policy-invalid");
++});
++
+ test("ABC01 a project without an architecture map is not-applicable, never failed", () => {
+   const result = checkArchitectureBoundaries({ rootDir: fixture({ map: false, files: { "src/x.mjs": "export {};\n" } }) });
+   assert.equal(result.status, "not-applicable");
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs
+index f64f1f5ba2c66e607df9348c5e304528fa546ae9..b25935b4e209c5b796a8cc5c758d8c45b3cc9cc2 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs
+@@ -19,6 +19,7 @@ import { checkSealPlanForApply, sealPlanNotPresentedRefusal, sealedAuthorityFrom
+ import { inspectArchitectureEntryReadiness } from "../lib/architecture-entry-readiness.mjs";
+ import { adrDraftHintText, inspectAdrDraftBindings, inspectArchitectureDecisionAuthoringSources } from "../lib/architecture-effective-decisions.mjs";
+ import { adrDraftReferenceSlug } from "./module-inventory.mjs";
++import { designApprovalPolicyTarget } from "../lib/architecture-boundary-module-pairs.mjs";
+ import { inspectArchitectureDesign, inspectArchitectureDesignDraft, publishArchitectureDesignTargets } from "../lib/architecture-design.mjs";
+ import { derivePlanLifecycle, reopenPlanDesign, sealCurrentPlanApproval, sha256CanonicalJson, submitPlan } from "../lib/plan-spec-state-v2.mjs";
+ import { prepareGateEstimateMutation } from "../lib/gate-estimate.mjs";
+@@ -87,6 +88,18 @@ export function pendingChosenAdrMaterialization(dir) {
+   return { ok: true, pending, command: pending.length === 0 ? null : `node ${shellWord(fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)))} materialize-architecture` };
+ }
+ 
++/** C72 W3-P2 B20: one warning line when the lockfile the project's package manager needs is gitignored (a dependency-declaring package.json; the manager from `packageManager`, else npm), else null. Never blocks. */
++export function ignoredLockfileWarning(dir) {
++  try {
++    const manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
++    if (Object.keys({ ...manifest.dependencies, ...manifest.devDependencies }).length === 0) return null;
++    const file = { npm: "package-lock.json", yarn: "yarn.lock", pnpm: "pnpm-lock.yaml", bun: "bun.lock" }[/^(npm|yarn|pnpm|bun)@/u.exec(manifest.packageManager ?? "")?.[1] ?? "npm"];
++    const ran = spawnSync("git", ["-C", dir, "check-ignore", "-v", "--", file], { encoding: "utf8", shell: false, timeout: 8000 });
++    const hit = ran.status === 0 ? /^(.+?):(\d+):/u.exec(ran.stdout) : null;
++    return hit ? `Warning: ${file} is ignored by ${hit[1]}:${hit[2]}; the dependency install and the SBOM at the close need it tracked, so remove that .gitignore line and commit ${file}.` : null;
++  } catch { return null; }
++}
++
+ /** C72 W2-P C5: rewrites the one technical-spec-sha256 marker of the PRD to the digest of the neighbouring spec.md; no other byte changes. */
+ export function sealSpecDigestIntoPrd(dir, planPath) {
+   try {
+@@ -790,6 +803,10 @@ export function handleStateVerb_12(sCtx) {
+           if (advisorRequired) {
+             adrPlan = chosenAdrTargets(dir, designRead.request.binding.sources);
+             if (!adrPlan.ok) return { ok: false, code: adrPlan.code };
++            // C72 W3-P2 (B7): the dependencies the approved design declares enter the boundary policy as module-pair entries, one more target of the same bound transaction.
++            const pairs = designApprovalPolicyTarget(dir, authority.value.planPath);
++            if (!pairs.ok) return { ok: false, code: pairs.code };
++            if (pairs.target) adrPlan = { ...adrPlan, targets: [...adrPlan.targets, pairs.target] };
+           }
+           // The apply step: under the State writer lock, re-read the PRD, Spec and design input and refuse on any byte that differs from the plan.
+           let sealedContinuity = null;
+diff --git a/plugins/pipeline-core/scripts/pipeline-state.mjs b/plugins/pipeline-core/scripts/pipeline-state.mjs
+index 2821d2bd3a6b4234a315faec2cee11764c2a6f90..effb89e0fe6bdcc5ce2152e786ed60d1f9a5523a 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state.mjs
+@@ -42,7 +42,7 @@ import { FEATURE_PACKAGE_REBIND_MUTABLE_SUBCOMMAND, runFeaturePackageRebindMutab
+ import { FEATURE_PACKAGE_WRITE_SUBCOMMANDS, runFeaturePackageReadCommand, runFeaturePackageWriteCommand } from "./pipeline-state-c34-11.mjs";
+ import { designApprovalRequestIsSuperseded, enrollmentJournal, runClosedEvidenceRepinCommand, runClosedEvidenceRestoreCommand } from "./pipeline-state-c34-12.mjs";
+ import { STATE_AUTHORITY_OWNER_CLAIM_WHY, WRITER_COMMIT_COMMANDS, authorityRefusalFrames, criticFallbackAckForPresentation, handleStateVerb_0, handleStateVerb_2, handleStateVerb_24, handleStateVerb_3, handleStateVerb_4, handleStateVerb_6, handleStateVerb_7, handleStateVerb_8, runEnrollmentRetirement, writeAuthorityTrace } from "./pipeline-state-c34-13.mjs";
+-import { authorityRepairCommands, handleStateVerb_10, handleStateVerb_11, handleStateVerb_12, handleStateVerb_25, handleStateVerb_26, handleStateVerb_5, handleStateVerb_9 } from "./pipeline-state-c34-14.mjs";
++import { authorityRepairCommands, ignoredLockfileWarning, handleStateVerb_10, handleStateVerb_11, handleStateVerb_12, handleStateVerb_25, handleStateVerb_26, handleStateVerb_5, handleStateVerb_9 } from "./pipeline-state-c34-14.mjs";
+ import { handleStateVerb_13, handleStateVerb_14, handleStateVerb_15, handleStateVerb_16, handleStateVerb_17, handleStateVerb_18, handleStateVerb_19, handleStateVerb_20, handleStateVerb_21, handleStateVerb_27, handleStateVerb_28, handleStateVerb_30, handleStateVerb_32 } from "./pipeline-state-c34-15.mjs";
+ import { handleStateVerb_22, handleStateVerb_23, handleStateVerb_29, handleStateVerb_31, handleStateVerb_33, handleStateVerb_34, handleStateVerb_37, handleStateVerb_38 } from "./pipeline-state-c34-16.mjs";
+ export { ARCHITECTURE_IMPACT_VALUES, RECOVERY_BRIDGE_DECISION_SCHEMA, RECOVERY_BRIDGE_ISSUANCE_CUTOFF, recoveryBridgeDecisionDigest, validateRecoveryBridgeDecision } from "./pipeline-state-c34-1.mjs";
+@@ -574,7 +574,12 @@ function runStateSource(argv = process.argv.slice(2), deps = {}) {
+     }
+     case "set-feature": { return handleStateVerb_0(sCtx); }
+     case "materialize-architecture": { return handleStateVerb_1(sCtx); }
+-    case "set-phase": { return handleStateVerb_2(sCtx); }
++    case "set-phase": { // C72 W3-P2 (B20): entering implementation warns once, never blocks, when a lockfile the project needs is gitignored
++      const code = handleStateVerb_2(sCtx);
++      const warning = code === 0 && argv.some((arg) => arg === "implementation" || arg === "--phase=implementation") ? ignoredLockfileWarning(dir) : null;
++      if (warning) console.log(warning);
++      return code;
++    }
+     case "recover-verify-transition": { return handleStateVerb_3(sCtx); }
+     case "configure-verify": { return handleStateVerb_4(sCtx); }
+     case "submit-plan": { return handleStateVerb_5(sCtx); }

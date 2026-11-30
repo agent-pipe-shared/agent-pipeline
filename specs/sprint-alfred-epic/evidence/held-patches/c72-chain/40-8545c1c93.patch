@@ -1,0 +1,231 @@
+diff --git a/docs/adr/0096-a-gate-definition-change-needs-a-bound-proof-at-commit-and-at-close.md b/docs/adr/0096-a-gate-definition-change-needs-a-bound-proof-at-commit-and-at-close.md
+index aa6181a48d054d6feae774d70f9845e94be3aca5..e3bf8a9d357666a8e9efa11260459ccbe9f604b0 100644
+--- a/docs/adr/0096-a-gate-definition-change-needs-a-bound-proof-at-commit-and-at-close.md
++++ b/docs/adr/0096-a-gate-definition-change-needs-a-bound-proof-at-commit-and-at-close.md
+@@ -109,4 +109,5 @@ Status: the decision above is recorded; the `--write-policy` wording (the reason
+ Module-pair rule (C72 W3-P2, supersedes the keying question above): the keying is by MODULE. At plan approval every dependency the approved design declares between two modules is written into `architecture/boundary-policy.json` as a `modulePairs` entry `{from, to, origin: "design-approval", designDigest}` in the same bound State transaction (a declared companion effect, sealed, rolled back with the State write); the boundary check admits a file import whose importing file and imported file are owned by exactly those two modules. An entry counts only while its `designDigest` is the digest of the ACTIVE approved design (the approval still binds the PRD bytes on disk) and that design still declares the pair; a stale entry, a hand-added pair or an unreadable State admit nothing, and the file-keyed exceptions keep working unchanged. No policy is created ahead of the first greenfield materialization (the map it writes carries the design's dependencies). A rewritten EXISTING policy is a GS-16 change; the proof kind that admits it is the one named in the next paragraph.
+ 
+ Design-approval proof kind (C72 W4-P3): `gate-definition-changes.mjs` gains a sixth non-override proof, `design-approval`, for `GS-16` only. A change of an existing `architecture/boundary-policy.json` is proven when, against its first parent, every member of the policy other than `modulePairs` is unchanged and the resulting `modulePairs` are exactly the entries `approve-plan` derives from the CURRENT approved design (the earlier entries not written by a design approval, then one `{from, to, origin: "design-approval", designDigest}` per pair the design declares), the digest being that of the design whose approval is still current for the PRD and Spec bytes on disk. The proof carries that digest as its reference and no label. A hand-added pair, a removed rule or exception, any other edit in the same commit, a stale digest, a digest of a revoked approval, an unreadable State or a reader fault is not admitted and keeps the human-guard override of Decision 3; a deletion or a re-creation is not a change this proof covers. Scope of the proof: it is derived by the close walk (Decision 3) and shown by `close-coordinator.mjs gate-changes`. The pre-commit hook admits a staged protected path through its own closed union (writer capability map `WRITER_GATE_STRENGTH_IDS`, `lib/protected-test-paths-core.mjs`), which does not name `approve-plan` for `GS-16`; the commit side of this rewrite therefore still passes through its existing routes until that map is extended.
++Addendum 2026-11-30 (C72 W6-FL; the decision text above stays as recorded; the last sentence of the paragraph before this one describes the state before W5-A): the writer capability map now names `approve-plan` for `GS-16` (`lib/protected-test-paths-core.mjs`, C72 W5-A). The pre-commit hook therefore admits the commit of an `approve-plan` rewrite of an EXISTING `architecture/boundary-policy.json` by the same design-approval proof as the close walk: the staged bytes must be exactly HEAD's policy rewritten as the CURRENT approved design derives it (`designApprovalPolicyDigest`, shared by both routes, so they cannot disagree about a rewrite). Everything else is unchanged: a stale or absent approval, a hand-added or missing pair, an edited bound or rule, a policy never tracked at HEAD, an unreadable State, any other writer and any other gate-strength path (`GS-17` stays the materialization's alone; `close-feature` arms none) still need the human-guard override of Decision 3.
+ Related and open (outside this slice's files): declaring `architecture/boundary-policy.json` in the Spec scope by declaration, so a Critic does not fail the file the Pipeline itself requires as out of scope.
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index 9d6ba992212b94635d409a1f06609a9773b5648b..72c03234e718353458e52f5da12d02426408a4fd 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -249,10 +249,12 @@ function sanctionedPrepareDispatchDesignReviewArgs(args, root) {
+       companions += 1;
+       continue;
+     }
+-    if (seen.has(flag)) return false;
+-    seen.add(flag);
++    // C72 W6-FL (C57): the approval scripts spell the feature `--feature-id`, and prepare-dispatch reads that as `--feature` (W5-A); both are ONE flag here, so together they are a duplicate.
++    const name = flag === "--feature-id" ? "--feature" : flag;
++    if (seen.has(name)) return false;
++    seen.add(name);
+     if (flag === "--root") { if (value !== root) return false; }
+-    else if (flag === "--feature") { if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value)) return false; }
++    else if (name === "--feature") { if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value)) return false; }
+     else if (flag === "--prd" || flag === "--spec" || flag === "--previous") { if (!relPath(value)) return false; }
+     else if (flag === "--previous-commit" || flag === "--ruleset-sha") { if (!/^[a-f0-9]{7,64}$/u.test(value)) return false; }
+     else if (flag === "--model-id" || flag === "--effort") { if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u.test(value)) return false; }
+diff --git a/plugins/pipeline-core/lib/pins/a-proof-path-compares-by-meaning-on-windows.test.mjs b/plugins/pipeline-core/lib/pins/a-proof-path-compares-by-meaning-on-windows.test.mjs
+index 6d9b79122b693b1b4776ce9373a2f2b6dc902eba..c14bc492abd5cabaffa449f93c25699d96315307 100644
+--- a/plugins/pipeline-core/lib/pins/a-proof-path-compares-by-meaning-on-windows.test.mjs
++++ b/plugins/pipeline-core/lib/pins/a-proof-path-compares-by-meaning-on-windows.test.mjs
+@@ -91,3 +91,61 @@ test("C72 W5-A: the cause table names a spelling-only difference, with its repai
+   assert.doesNotMatch(criticalProofRefusalHint("CRITICAL-PROOF-EXTERNAL-PATH", "", null, "no-such-cause"), /Cause:/u, "an unknown cause adds nothing");
+   assert.doesNotMatch(criticalProofRefusalHint("CRITICAL-ACTION-PROOF-EXPIRED", "", null, "spelling-only"), /Cause: spelling-only/u, "only the external-path refusal carries a cause");
+ });
++
++// C72 W6-FL (C66 residual, producer half): the refusal of a proof path that differs from the printed mirror path only in spelling carries the cause `spelling-only`.
++// It stays a refusal: the proof binds the exact path, so a spelling-only difference is never admitted and never called `inside-repository`.
++const SPELLING = (spell) => ({ "proof-request": spell(MIRROR.request), "proof-authority": spell(MIRROR.authority), proof: spell(MIRROR.proof) });
++const upperFolder = (value) => value.replace("\\private\\", "\\PRIVATE\\");
++const longPrefix = (value) => `\\\\?\\${value}`;
++
++test("C72 W6-FL: proofPathSpellingOnly is true only for a letter-case or long-path-prefix difference on win32", () => {
++  assert.equal(typeof c344.proofPathSpellingOnly, "function");
++  const only = (candidate) => c344.proofPathSpellingOnly(candidate, MIRROR.request, "win32");
++  assert.equal(only(upperFolder(MIRROR.request)), true, "folder case");
++  assert.equal(only(MIRROR.request.replace("push-request.json", "PUSH-Request.JSON")), true, "file case");
++  assert.equal(only(longPrefix(MIRROR.request)), true, "long-path prefix");
++  assert.equal(only(longPrefix(upperFolder(MIRROR.request))), true, "long-path prefix and case together");
++  assert.equal(only(slashes(upperFolder(MIRROR.request))), true, "forward slashes with a case difference");
++});
++
++test("C72 W6-FL: the controls are never spelling-only: the same meaning, another path, another drive, a relative path, a non-string, POSIX", () => {
++  const only = (candidate, expected = MIRROR.request, platform = "win32") => c344.proofPathSpellingOnly(candidate, expected, platform);
++  assert.equal(only(MIRROR.request), false, "exact");
++  assert.equal(only(slashes(MIRROR.request)), false, "slashes are the same meaning, not a spelling difference");
++  assert.equal(only(lowerDrive(MIRROR.request)), false, "the drive-letter case is the same meaning");
++  assert.equal(only(MIRROR.authority), false, "another file");
++  assert.equal(only("D:\\Users\\tester\\repo\\private\\mirror\\push-request.json"), false, "another drive");
++  assert.equal(only("C:\\Users\\tester\\elsewhere\\push-request.json"), false, "another folder");
++  assert.equal(only("private\\MIRROR\\push-request.json"), false, "relative");
++  assert.equal(only(undefined), false);
++  assert.equal(only(null), false);
++  assert.equal(only(42), false);
++  assert.equal(only(MIRROR.request, undefined), false);
++  assert.equal(only("/REPO/private/mirror/a.json", "/repo/private/mirror/a.json", "linux"), false, "on POSIX a case difference names another path");
++  assert.equal(only("\\\\?\\/repo/a.json", "/repo/a.json", "linux"), false, "a long-path prefix means nothing on POSIX");
++});
++
++test("C72 W6-FL: a mirror flag set with one spelling-only flag is refused with the cause spelling-only, never admitted, never inside-repository", async () => {
++  assert.equal(typeof c344.mirrorSpellingOnlyRefusal, "function");
++  for (const spell of [upperFolder, longPrefix, (value) => longPrefix(upperFolder(value))]) {
++    const refusal = c344.mirrorSpellingOnlyRefusal(SPELLING(spell), MIRROR, "win32");
++    assert.equal(refusal?.ok, false, "a refusal, never an admission");
++    assert.equal(refusal?.code, "CRITICAL-PROOF-EXTERNAL-PATH");
++    assert.equal(refusal?.cause, "spelling-only");
++  }
++  // One flag is enough, and the two exact siblings do not hide it behind a false cause.
++  const one = c344.mirrorSpellingOnlyRefusal({ ...SPELLING((value) => value), proof: upperFolder(MIRROR.proof) }, MIRROR, "win32");
++  assert.equal(one?.cause, "spelling-only");
++  const { criticalProofRefusalHint } = await import("../../scripts/pipeline-state-c34-11.mjs");
++  const hint = criticalProofRefusalHint(one.code, "", null, one.cause);
++  assert.match(hint, /Cause: spelling-only\./u);
++  assert.doesNotMatch(hint, /inside-repository/u);
++});
++
++test("C72 W6-FL: no spelling-only cause for an exact, a same-meaning, an external or a missing flag set (the route is unchanged)", () => {
++  for (const flags of [SPELLING((value) => value), SPELLING(slashes), SPELLING(lowerDrive), {}, { "proof-request": "scratch/push-request.json" },
++    { "proof-request": "D:\\elsewhere\\a.json", "proof-authority": "D:\\elsewhere\\b.json", proof: "D:\\elsewhere\\c.json" }]) {
++    assert.equal(c344.mirrorSpellingOnlyRefusal(flags, MIRROR, "win32"), null, JSON.stringify(flags));
++  }
++  assert.equal(c344.mirrorSpellingOnlyRefusal(SPELLING(upperFolder), MIRROR, "linux"), null, "on POSIX the route is unchanged");
++});
+diff --git a/plugins/pipeline-core/lib/pins/catalogue-admit-prescribed-lifecycle-verbs.test.mjs b/plugins/pipeline-core/lib/pins/catalogue-admit-prescribed-lifecycle-verbs.test.mjs
+index f86a2957ae8db7bbcf7ddec3a5eac758af128185..76e312a55bb6021b2de8c02dc417b1d6504ededa 100644
+--- a/plugins/pipeline-core/lib/pins/catalogue-admit-prescribed-lifecycle-verbs.test.mjs
++++ b/plugins/pipeline-core/lib/pins/catalogue-admit-prescribed-lifecycle-verbs.test.mjs
+@@ -909,3 +909,48 @@ test("D41 feature-package registrar: the existing admitted shapes and path refus
+     }
+   });
+ });
++
++// ---- C72 W6-FL (C57 rest): the alias flag spellings W5-A added get the same guard verdict as the printed spelling, and nothing is newly admitted ----
++const prepareScript = join(scriptsDir, "prepare-dispatch.mjs");
++const approvalScript = join(scriptsDir, "po-human-approval.mjs");
++const designReview = (f, featureFlag, ...extra) => scriptAction(prepareScript, "design-review", "--root", f.root, featureFlag, f.featureId, "--prd", f.sources.prd.path, "--spec", f.sources.spec.path, ...extra);
++
++test("C72 W6-FL prepare-dispatch design-review: --feature-id is admitted exactly like --feature; both together, a bad id and every other verb stay refused", () => {
++  withFixture("feature", f => {
++    bothAdmit(designReview(f, "--feature"), f, "the printed spelling");
++    bothAdmit(designReview(f, "--feature-id"), f, "the alias spelling");
++    bothAdmit(designReview(f, "--feature-id", "--out", "scratch/briefing.md", "--ruleset-sha", "abcdef1"), f, "the alias with the optional flags");
++    bothRefuse(designReview(f, "--feature-id", "--feature", f.featureId), f, "both spellings are one flag: a duplicate");
++    bothRefuse(scriptAction(prepareScript, "design-review", "--root", f.root, "--feature-id", "--bad id", "--prd", f.sources.prd.path, "--spec", f.sources.spec.path), f, "an id outside the id shape");
++    bothRefuse(scriptAction(prepareScript, "design-review", "--root", f.root, "--feature-id", f.featureId, "--prd", f.sources.prd.path, "--spec", f.sources.spec.path, "--extra", "x"), f, "an unknown flag next to the alias");
++    bothRefuse(scriptAction(prepareScript, "goldfish", "--root", f.root, "--feature-id", f.featureId, "--prd", f.sources.prd.path, "--spec", f.sources.spec.path), f, "the alias on another verb");
++    bothRefuse(scriptAction(prepareScript, "critic", "--root", f.root, "--feature-id", f.featureId, "--prd", f.sources.prd.path, "--spec", f.sources.spec.path), f, "the alias on the critic verb");
++  });
++});
++
++test("C72 W6-FL reader-review, sign-intent, approve, prepare and verify: the alias spelling gets the SAME verdict as the printed one (no new admission, no new refusal)", async () => {
++  const { isHumanPoSigningCommand } = await import("../guard/po-commands.mjs");
++  const { USAGE } = await import("../../scripts/po-human-approval-part-1.mjs");
++  assert.match(USAGE, /--request <repo-scratch-relative-path> \(alias: --proof-request\)/u, "the usage names both spellings of the sign-intent request flag");
++  assert.match(USAGE, /--feature for --feature-id wherever --feature-id is shown/u, "the usage names both spellings of the feature flag");
++  withFixture("feature", f => {
++    const same = (label, printed, alias) => {
++      assert.equal(admitted(alias, f), admitted(printed, f), `${label}: catalogue verdict`);
++      assert.equal(guardCode(alias, f), guardCode(printed, f), `${label}: real guard verdict`);
++    };
++    const reader = (flag) => scriptAction(prepareScript, "reader-review", "--root", f.root, flag, f.featureId, "--candidate", "a".repeat(40));
++    same("reader-review --feature-id", reader("--feature"), reader("--feature-id"));
++    const directory = join(f.root, "..", "external-approval-dir");
++    const approval = (verb, ...rest) => scriptAction(approvalScript, verb, "--repo-root", f.root, "--directory", directory, ...rest);
++    for (const verb of ["prepare", "approve", "verify"]) same(`${verb} --feature`, approval(verb, "--feature-id", f.featureId), approval(verb, "--feature", f.featureId));
++    same("sign-intent --proof-request", scriptAction(approvalScript, "sign-intent", "--repo-root", f.root, "--request", "scratch/x-request.json"), scriptAction(approvalScript, "sign-intent", "--repo-root", f.root, "--proof-request", "scratch/x-request.json"));
++    // The signing verbs stay the person's own whichever spelling names the request or the feature.
++    for (const [verb, rest] of [["sign-intent", ["--request", "scratch/x-request.json"]], ["sign-intent", ["--proof-request", "scratch/x-request.json"]],
++      ["approve", ["--feature-id", f.featureId]], ["approve", ["--feature", f.featureId]]]) {
++      assert.equal(isHumanPoSigningCommand(render(scriptAction(approvalScript, verb, "--repo-root", f.root, "--directory", directory, ...rest)), f.root), true, `${verb} ${rest[0]}`);
++    }
++    for (const verb of ["prepare", "verify"]) {
++      assert.equal(admitted(approval(verb, "--feature", f.featureId), f), false, `${verb} --feature is not newly admitted`);
++    }
++  });
++});
+diff --git a/plugins/pipeline-core/lib/writer-commit-capability.mjs b/plugins/pipeline-core/lib/writer-commit-capability.mjs
+index c2abfaaf4cb06d75b0deb40e2194ff4681df729b..da06b09822aa8ba9713277679e237e8da2562eb9 100644
+--- a/plugins/pipeline-core/lib/writer-commit-capability.mjs
++++ b/plugins/pipeline-core/lib/writer-commit-capability.mjs
+@@ -9,8 +9,12 @@
+  * common directory (HMAC-authenticated, key in the same store). The pre-commit hook admits a staged protected path only when
+  * its staged blob hashes to a recorded digest (`writerCommitAdmission`, lib/protected-test-paths.mjs, the consumer in the
+  * shape of the G20-55 closed-continuity admission). Nothing here is a signature: the capability is a statement by the writer
+- * about its own output, so it can never cover a path it did not write, a gate-strength path (GS-*) or a shipped-baseline
+- * path (hooks, guard libraries, the protected baseline itself); those are excluded at arming.
++ * about its own output, so it can never cover a path it did not write or a shipped-baseline path (hooks, guard libraries,
++ * the protected baseline itself); those are excluded at arming. A gate-strength path (GS-*) is excluded too, with exactly
++ * two exceptions (ADR-0096; `WRITER_GATE_STRENGTH_IDS`, lib/protected-test-paths-core.mjs): `materialize-architecture` may arm
++ * its own GS-17 output, and `approve-plan` may arm the GS-16 rewrite of an EXISTING boundary policy, which the pre-commit hook
++ * admits only when the staged bytes are exactly what the CURRENT approved design derives (the same design-approval proof the
++ * close walk applies, C72 W5-A). Every other gate-strength change at commit still needs the human-guard override.
+  *
+  * Entry points (stable; the one-shot close calls them):
+  *   armWriterCommitCapability({ rootDir, writer, rerun, files: [{ path, sha256 }] })  the shared mechanism
+@@ -127,7 +131,8 @@ export function armWriterCommitCapability({ rootDir, writer, rerun, files, nowMs
+     const rule = protectedTestPathRuleFor(rules, file.path);
+     let gate = null;
+     try { gate = gateStrengthRuleFor(file.path, root); } catch { gate = null; }
+-    // ADR-0096: the one writer of a gate definition may arm its own output, and only the gate ids the closed map names for it.
++    // ADR-0096: a writer the closed map names (`materialize-architecture` for GS-17, `approve-plan` for GS-16) may arm its own output, only for the gate ids the map lists for it. Arming is not admission: for GS-16 the hook still
++    // admits the staged bytes only when they equal the current design-approved rewrite of the tracked policy (C72 W5-A); every other gate-strength path stays excluded here and keeps the human-guard override.
+     const ownGate = gate !== null && writerGateIds.includes(gate.id);
+     if ((gate && !ownGate) || (rule && (staticIds.has(rule.id) || rule.id === "PB-BASELINE-UNAVAILABLE"))) { excluded.push(file.path); continue; }
+     armed.push(file);
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-4.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-4.mjs
+index 5586d552fd3a32b2b6c27cce97ca27ea2ace914e..2b0090578871cd08d7fca0a911fa7c35d28ffe73 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-4.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-4.mjs
+@@ -718,6 +718,26 @@ export function proofFlagsMatchMirror(flags, expected, platform = process.platfo
+     && proofPathSameMeaning(flags.proof, expected.proof, platform);
+ }
+ 
++/**
++ * C72 W6-FL (C66 residual): a candidate that is NOT the expected path by meaning but IS once the letter case and a `\\?\` long-path prefix are ignored differs from the printed
++ * path in spelling only (win32 only: POSIX paths are case-sensitive and a prefix means nothing there, so a case difference there names another path). It is never admitted: the proof
++ * binds the exact path. The answer only names the cause of the refusal.
++ */
++export function proofPathSpellingOnly(candidate, expected, platform = process.platform) {
++  if (platform !== "win32" || typeof candidate !== "string" || typeof expected !== "string") return false;
++  const bare = candidate.replace(/^(?:\\\\|\/\/)\?[\\/]/u, "");
++  if (!win32Path.isAbsolute(bare) || !win32Path.isAbsolute(expected)) return false;
++  if (bare === candidate && proofPathSameMeaning(candidate, expected, "win32")) return false;
++  return win32Path.resolve(bare).toLowerCase() === win32Path.resolve(expected).toLowerCase();
++}
++
++/** The refusal of a mirror flag set in which a flag is spelled differently from its printed path only; null when no flag is (the route is then judged as before). */
++export function mirrorSpellingOnlyRefusal(flags, expected, platform = process.platform) {
++  const spelled = [[flags["proof-request"], expected.request], [flags["proof-authority"], expected.authority], [flags.proof, expected.proof]];
++  return spelled.some(([candidate, printed]) => proofPathSpellingOnly(candidate, printed, platform))
++    ? { ok: false, code: "CRITICAL-PROOF-EXTERNAL-PATH", cause: "spelling-only" } : null;
++}
++
+ function localPushScratchJson(dir, value, expectedPath) {
+   if (!proofPathSameMeaning(value, expectedPath)) {
+     return { ok: false, code: "CRITICAL-PROOF-SCRATCH-PATH" };
+@@ -749,7 +769,7 @@ function localMirrorScratchArtifacts(dir, flags, kind) {
+   const common = defaultGitCommonDir(dir);
+   if (!common.ok) return null;
+   const expected = criticalScratchArtifactPaths(dir, common.path, kind);
+-  if (!proofFlagsMatchMirror(flags, expected)) return null;
++  if (!proofFlagsMatchMirror(flags, expected)) return mirrorSpellingOnlyRefusal(flags, expected);
+   const anchor = repoScopedPushKeyAnchor(dir, common.path);
+   if (anchor === null) return { ok: false, code: "CRITICAL-PROOF-LOCAL-ANCHOR-UNAVAILABLE" };
+   const request = localPushScratchJson(dir, flags["proof-request"], expected.request);
+diff --git a/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs b/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs
+index a040d7cc879780d8d4d2968107e856a8861b6fb6..707a35e9fa5fd9dad10dcc97220864fe2a971d99 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs
+@@ -33,7 +33,7 @@ const PORTABLE_CRITIC_EXPORT_SCRIPT = fileURLToPath(new URL("./portable-critic-e
+ 
+ export const PLUGIN_ROOT = resolve(dirname(SCRIPT), "..");
+ 
+-export const USAGE = "Usage: po-human-approval.mjs setup --repo-root <repo> --directory <external-dir> [--key-reference <id>] [--existing-key <path-to-an-already-existing-private-key-pem>] | rotate-trust-anchor --repo-root <repo> (--directory <current-key-dir> | --lost-current-key --confirm-recovery) (--new-directory <new-key-dir> | --new-public-key <pem-path> --new-key-reference <id>) --reason <text> | prepare --repo-root <repo> --directory <external-dir> [--feature-id <id> --plan <repo-path> --spec <repo-path> --model <repo-path>] | prepare-all --repo-root <repo> --directory <external-dir> | approve --repo-root <repo> --directory <external-dir> [--feature-id <id>] | approve-all --repo-root <repo> --directory <external-dir> | verify --repo-root <repo> --directory <external-dir> [--feature-id <id>] | verify-all --repo-root <repo> --directory <external-dir> | prepare-critical --repo-root <repo> --directory <external-dir> --feature-id <id> --plan <repo-path> --spec <repo-path> --kind <push|deploy|publication|release-preflight|feature-package-reconcile> --subject-sha256 <sha256> [--subject <repo-path>] --expires-at <ISO-8601> | approve-critical --repo-root <repo> --directory <external-dir> --kind <push|deploy|publication|release-preflight|feature-package-reconcile> | verify-critical --repo-root <repo> --directory <external-dir> --kind <push|deploy|publication|release-preflight|feature-package-reconcile> | sign-intent --repo-root <repo> [--directory <external-dir>] (--intent-sha256 <sha256> | --request <repo-scratch-relative-path>) | set-po-key-directory --directory <absolute-dir> [--replace <current-value>] | authorize-critical --repo-root <repo> --directory <external-dir> --feature-id <id> --plan <repo-path> --spec <repo-path> --kind <push|deploy|publication|release-preflight|feature-package-reconcile> --subject-sha256 <sha256> [--subject <repo-path>] --expires-at <ISO-8601> | authorize-critical --repo-root <repo> --directory <external-dir> --feature-id <id> --plan <repo-path> --spec <repo-path> --kind accept-residual-critic-findings --critic-packet <32-hex-id> [--reason-class <class>] --expires-at <ISO-8601> (no --subject and no --subject-sha256: both come from the consumed Critic packet; pipeline-state.mjs approve-residual-acceptance then takes the request, trust policy and proof files from --directory as --proof-request, --proof-authority and --proof) | prepare-fork-disposition --repo-root <repo> --directory <external-dir> --repository-fingerprint <sha256> --stream-id <id> --sequence <n> --expires-at <ISO-8601> | approve-fork-disposition --repo-root <repo> --directory <external-dir> --repository-fingerprint <sha256> --stream-id <id> --sequence <n> | verify-fork-disposition --repo-root <repo> --directory <external-dir> --repository-fingerprint <sha256> --stream-id <id> --sequence <n>";
++export const USAGE = "Usage: po-human-approval.mjs setup --repo-root <repo> --directory <external-dir> [--key-reference <id>] [--existing-key <path-to-an-already-existing-private-key-pem>] | rotate-trust-anchor --repo-root <repo> (--directory <current-key-dir> | --lost-current-key --confirm-recovery) (--new-directory <new-key-dir> | --new-public-key <pem-path> --new-key-reference <id>) --reason <text> | prepare --repo-root <repo> --directory <external-dir> [--feature-id <id> --plan <repo-path> --spec <repo-path> --model <repo-path>] | prepare-all --repo-root <repo> --directory <external-dir> | approve --repo-root <repo> --directory <external-dir> [--feature-id <id>] | approve-all --repo-root <repo> --directory <external-dir> | verify --repo-root <repo> --directory <external-dir> [--feature-id <id>] | verify-all --repo-root <repo> --directory <external-dir> | prepare-critical --repo-root <repo> --directory <external-dir> --feature-id <id> --plan <repo-path> --spec <repo-path> --kind <push|deploy|publication|release-preflight|feature-package-reconcile> --subject-sha256 <sha256> [--subject <repo-path>] --expires-at <ISO-8601> | approve-critical --repo-root <repo> --directory <external-dir> --kind <push|deploy|publication|release-preflight|feature-package-reconcile> | verify-critical --repo-root <repo> --directory <external-dir> --kind <push|deploy|publication|release-preflight|feature-package-reconcile> | sign-intent --repo-root <repo> [--directory <external-dir>] (--intent-sha256 <sha256> | --request <repo-scratch-relative-path> (alias: --proof-request)) | set-po-key-directory --directory <absolute-dir> [--replace <current-value>] | authorize-critical --repo-root <repo> --directory <external-dir> --feature-id <id> --plan <repo-path> --spec <repo-path> --kind <push|deploy|publication|release-preflight|feature-package-reconcile> --subject-sha256 <sha256> [--subject <repo-path>] --expires-at <ISO-8601> | authorize-critical --repo-root <repo> --directory <external-dir> --feature-id <id> --plan <repo-path> --spec <repo-path> --kind accept-residual-critic-findings --critic-packet <32-hex-id> [--reason-class <class>] --expires-at <ISO-8601> (no --subject and no --subject-sha256: both come from the consumed Critic packet; pipeline-state.mjs approve-residual-acceptance then takes the request, trust policy and proof files from --directory as --proof-request, --proof-authority and --proof) | prepare-fork-disposition --repo-root <repo> --directory <external-dir> --repository-fingerprint <sha256> --stream-id <id> --sequence <n> --expires-at <ISO-8601> | approve-fork-disposition --repo-root <repo> --directory <external-dir> --repository-fingerprint <sha256> --stream-id <id> --sequence <n> | verify-fork-disposition --repo-root <repo> --directory <external-dir> --repository-fingerprint <sha256> --stream-id <id> --sequence <n> | Aliases (either spelling is read the same): --feature for --feature-id wherever --feature-id is shown, and --proof-request for --request on sign-intent.";
+ 
+ export const BOOTSTRAP_ACKNOWLEDGEMENT_REQUEST_SCHEMA = "pipeline.bootstrap-plan-acknowledgement-request.v1";
+ export const MINI_PLAN_APPROVAL_REQUEST_SCHEMA = "pipeline.mini-plan-approval-request.v1";

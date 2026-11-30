@@ -1,0 +1,1046 @@
+diff --git a/plugins/pipeline-core/hooks/critic-verdict-stop-check.mjs b/plugins/pipeline-core/hooks/critic-verdict-stop-check.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9325ec1b43dc13f04a4c0696252012345605f2fd
+--- /dev/null
++++ b/plugins/pipeline-core/hooks/critic-verdict-stop-check.mjs
+@@ -0,0 +1,74 @@
++#!/usr/bin/env node
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C72 W2-K1 (B17, criterion AC-264): the Claude SubagentStop check of a Critic's verdict, the Critic-side twin of the Goldfish hand-back check
++ * (hooks/native-goldfish-host.mjs, lib/native-goldfish-host-finalizer.mjs checkSubagentHandbackBeforeStop).
++ *
++ * A Critic that stops while exactly one claimed session packet of its runner awaits a verdict, and whose final message (else its own last hand-back) holds no verdict that satisfies the
++ * verdict schema or that contradicts its own pass, is sent back ONCE with the GENERATED text of lib/dispatch-budget-notice.mjs (`criticVerdictStopText`), so control never returns to the
++ * calling agent without a verdict (the calling agent would transcribe one and the receipt would say caller-authored). A valid verdict is kept privately in the packet directory
++ * (`critic-return-capture-<digest>.json`, lib/critic-round.mjs `captureCriticReturn`) as the one input of the recovery mode of `critic-round close`; the Source return record itself is still issued
++ * by native-goldfish-host.mjs, so nothing is sealed twice. Never writes outside the private packet directory, never blocks an unrelated stop, never blocks a second time
++ * (an exclusive marker per child, and `stop_hook_active`), and every fault allows. Empty stdout allows; a block is `{ decision: "block", reason }` on stdout, exit 0.
++ */
++import { createHash } from "node:crypto";
++import { closeSync, existsSync, openSync, readFileSync, writeSync } from "node:fs";
++import { join } from "node:path";
++import { isDirectInvocation } from "../lib/entrypoint.mjs";
++import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
++import { captureCriticReturn, openPacketsOf } from "../lib/critic-round.mjs";
++import { extractCriticVerdict } from "../lib/critic-source-return.mjs";
++import { verdictPassContradiction } from "../lib/critic-split.mjs";
++import { criticVerdictStopText } from "../lib/dispatch-budget-notice.mjs";
++import { readSubagentHandbackMessage } from "../lib/native-goldfish-host-finalizer.mjs";
++
++const CRITIC_TYPES = new Set(["critic", "critic-high-risk"]);
++const bareType = (value) => (typeof value === "string" && value.startsWith("pipeline-core:") ? value.slice("pipeline-core:".length) : value);
++const digest = (value) => createHash("sha256").update(value).digest("hex");
++
++/**
++ * @param {{ commonDir: string, input: object, readHandbackFn?: Function|null, nowMs?: number }} request
++ * @returns {{ action: "allow"|"block", status: string, reason?: string, packetId?: string }}
++ */
++export function checkCriticVerdictAtStop({ commonDir, input, readHandbackFn = null, nowMs = Date.now() } = {}) {
++  const allow = (status) => ({ action: "allow", status });
++  try {
++    if (input?.hook_event_name !== "SubagentStop" || !CRITIC_TYPES.has(bareType(input.agent_type))) return allow("not-applicable");
++    if (typeof commonDir !== "string" || commonDir === "") return allow("unavailable");
++    let text = input.last_assistant_message;
++    let verdict = extractCriticVerdict(text);
++    if (verdict === null && typeof readHandbackFn === "function") {
++      const handback = readHandbackFn(input);
++      if (handback?.ok === true) { text = handback.message; verdict = extractCriticVerdict(text); }
++    }
++    const contradiction = verdict === null ? null : verdictPassContradiction(verdict);
++    if (verdict !== null && contradiction === null) return allow(`valid-${captureCriticReturn({ commonDir, runner: "claude", input, text, nowMs }).status}`);
++    if (input.stop_hook_active === true) return allow("already-continued");
++    const controlRoot = join(commonDir, "agent-pipeline", "critic-packets");
++    if (!existsSync(controlRoot)) return allow("no-open-packet");
++    const open = openPacketsOf(controlRoot, "claude");
++    if (open.length !== 1) return allow(open.length === 0 ? "no-open-packet" : "ambiguous");
++    const [target] = open;
++    const child = typeof input.agent_id === "string" && input.agent_id !== "" ? input.agent_id.slice(0, 200) : "unknown";
++    let fd;
++    try { fd = openSync(join(target.packetDir, `verdict-stop-block-${digest(child)}.json`), "wx", 0o600); } catch (error) { if (error?.code === "EEXIST") return allow("already-reprompted"); throw error; }
++    try { writeSync(fd, `${JSON.stringify({ atMs: nowMs })}\n`); } finally { closeSync(fd); }
++    // A message that carries a fenced JSON block that does not satisfy the schema, or a verdict that contradicts its own pass, is INVALID; anything else is MISSING.
++    const code = contradiction !== null || (typeof text === "string" && /^[ \t]*`{3,}(?:json)?[ \t]*$/imu.test(text) && /"findings"/u.test(text)) ? "CSM-CHILD-INVALID" : "CSM-CHILD-MISSING";
++    return { action: "block", status: "reprompted", packetId: target.packetId, reason: criticVerdictStopText({ code }) };
++  } catch { return allow("unavailable"); }
++}
++
++if (isDirectInvocation(import.meta.url)) {
++  let input;
++  try { input = JSON.parse(readFileSync(0, "utf8")); } catch { process.exit(0); }
++  try {
++    const commonDir = resolveGitCommonDir(process.env.CLAUDE_PROJECT_DIR ?? input?.cwd ?? process.cwd());
++    const result = checkCriticVerdictAtStop({ commonDir, input, readHandbackFn: readSubagentHandbackMessage });
++    if (result.action === "block") {
++      process.stderr.write(`Critic verdict check: ${result.status}; the Critic is sent back once with the generated text.\n`);
++      process.stdout.write(`${JSON.stringify({ decision: "block", reason: result.reason })}\n`);
++    }
++  } catch { /* every fault allows the stop */ }
++  process.exit(0);
++}
+diff --git a/plugins/pipeline-core/hooks/critic-verdict-stop-check.test.mjs b/plugins/pipeline-core/hooks/critic-verdict-stop-check.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d11feea4f1d4016cc4db5736ef1575d30717540c
+--- /dev/null
++++ b/plugins/pipeline-core/hooks/critic-verdict-stop-check.test.mjs
+@@ -0,0 +1,121 @@
++// SPDX-License-Identifier: SUL-1.0
++// C72 W2-K1 (B17, criterion AC-264): the Critic's verdict check at its own stop. Real hook function and real hook process over a hand-built claimed packet (the on-disk shape the Source-return issuer reads).
++import assert from "node:assert/strict";
++import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { fileURLToPath } from "node:url";
++import { spawnSync } from "node:child_process";
++import test from "node:test";
++import { PACKET_SCHEMA, SESSION_PACKET_BINDING_SCHEMA, bindingsFor, canonicalJson, recordBody, sha256 } from "../lib/critic-packet-preflight-read.mjs";
++import { criticVerdictStopText } from "../lib/dispatch-budget-notice.mjs";
++import { checkCriticVerdictAtStop } from "./critic-verdict-stop-check.mjs";
++
++const HOOK = fileURLToPath(new URL("./critic-verdict-stop-check.mjs", import.meta.url));
++const verdict = (overrides = {}) => ({ findings: [], deliberately_not_flagged: ["scope"], trajectory_verdict: "consistent", trajectory_evidence: "candidate evidence inspected", briefing_violations: [], pass: true, ...overrides });
++const fenced = (value) => `Report written.\n\n\`\`\`json\n${JSON.stringify(value, null, 2)}\n\`\`\`\n`;
++const stop = (text, extra = {}) => ({ hook_event_name: "SubagentStop", session_id: "33333333-aaaa-bbbb-cccc-444444444444", agent_type: "pipeline-core:critic", agent_id: "agent-critic-1", last_assistant_message: text, stop_hook_active: false, cwd: "/work", ...extra });
++
++function fixture({ packets = ["5".repeat(32)], runner = "claude" } = {}) {
++  const root = mkdtempSync(join(tmpdir(), "critic-stop-"));
++  assert.equal(spawnSync("git", ["-C", root, "init", "-q", "-b", "main"]).status, 0);
++  const controlRoot = join(root, ".git", "agent-pipeline", "critic-packets");
++  mkdirSync(controlRoot, { recursive: true, mode: 0o700 });
++  chmodSync(join(root, ".git", "agent-pipeline"), 0o700);
++  chmodSync(controlRoot, 0o700);
++  const dirs = packets.map((packetId) => {
++    const packetDir = join(controlRoot, packetId);
++    mkdirSync(packetDir, { mode: 0o700 });
++    const packet = { schema: PACKET_SCHEMA, packetId, diffPaths: [], governance: {}, route: { runner, adapter: "session-functional-equivalent" },
++      request: { sessionBinding: { schema: SESSION_PACKET_BINDING_SCHEMA, sessionId: `session-${packetId.slice(0, 4)}`, preflightSha256: "a".repeat(64), assurance: "functional-equivalent-read-only; OS isolation not asserted", freshContext: true, historyInherited: false, mayDelegate: false } } };
++    packet.bindings = bindingsFor(packet);
++    const packetDigest = sha256(canonicalJson(packet));
++    const put = (name, value) => writeFileSync(join(packetDir, name), canonicalJson(value), { mode: 0o600 });
++    put("packet.json", packet);
++    put("state.json", recordBody(packet, 2, "0".repeat(64), "claimed", {}, new Date().toISOString()));
++    put("claim.json", { packetDigest, timestamp: new Date().toISOString() });
++    put("session-admission.json", { packetId, packetDigest, sessionId: `session-${packetId.slice(0, 4)}` });
++    return packetDir;
++  });
++  return { root, commonDir: join(root, ".git"), packetDir: dirs[0], dirs };
++}
++const names = (dir, prefix) => readdirSync(dir).filter((name) => name.startsWith(prefix));
++
++test("C72-K1 a Critic that stops with prose only is sent back once with the generated text; the second stop is allowed and nothing is sealed", () => {
++  const fx = fixture();
++  try {
++    const first = checkCriticVerdictAtStop({ commonDir: fx.commonDir, input: stop("The review is finished and everything is fine.") });
++    assert.equal(first.action, "block");
++    assert.equal(first.status, "reprompted");
++    assert.equal(first.reason, criticVerdictStopText({ code: "CSM-CHILD-MISSING" }), "the text is the generated one, byte for byte");
++    assert.equal(names(fx.packetDir, "verdict-stop-block-").length, 1);
++    assert.equal(checkCriticVerdictAtStop({ commonDir: fx.commonDir, input: stop("Still prose.") }).status, "already-reprompted");
++    assert.equal(checkCriticVerdictAtStop({ commonDir: fx.commonDir, input: stop("Still prose.", { stop_hook_active: true }) }).action, "allow");
++    assert.equal(existsSync(join(fx.packetDir, "source-return.json")), false);
++    assert.equal(names(fx.packetDir, "critic-return-capture-").length, 0);
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++test("C72-K1 a fenced block that fails the schema and a verdict that contradicts its own pass are INVALID, not MISSING", () => {
++  const fx = fixture();
++  try {
++    const invalid = checkCriticVerdictAtStop({ commonDir: fx.commonDir, input: stop(fenced({ findings: [], pass: true })) });
++    assert.equal(invalid.action, "block");
++    assert.equal(invalid.reason, criticVerdictStopText({ code: "CSM-CHILD-INVALID" }));
++    const fy = fixture();
++    try {
++      const contradictory = checkCriticVerdictAtStop({ commonDir: fy.commonDir, input: stop(fenced(verdict({ pass: true, trajectory_verdict: "inconsistent" }))) });
++      assert.equal(contradictory.action, "block");
++      assert.equal(contradictory.reason, criticVerdictStopText({ code: "CSM-CHILD-INVALID" }));
++    } finally { rmSync(fy.root, { recursive: true, force: true }); }
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++test("C72-K1 a valid verdict stops without a block and is kept privately; the hand-back of a child with no final message counts, a planted verdict file does not", () => {
++  const fx = fixture();
++  try {
++    mkdirSync(join(fx.root, "scratch", "critic-briefing", "f1"), { recursive: true });
++    writeFileSync(join(fx.root, "scratch", "critic-briefing", "f1", "verdict.json"), JSON.stringify(verdict()));
++    const planted = checkCriticVerdictAtStop({ commonDir: fx.commonDir, input: stop("Prose, no verdict block.") });
++    assert.equal(planted.action, "block", "a file at the verdict path is not the Critic's return");
++    assert.equal(names(fx.packetDir, "critic-return-capture-").length, 0, "nothing was sealed from the planted file");
++    const ok = checkCriticVerdictAtStop({ commonDir: fx.commonDir, input: stop(fenced(verdict()), { agent_id: "agent-critic-2" }) });
++    assert.deepEqual([ok.action, ok.status], ["allow", "valid-captured"]);
++    assert.equal(names(fx.packetDir, "critic-return-capture-").length, 1);
++    const viaHandback = checkCriticVerdictAtStop({ commonDir: fx.commonDir, input: stop("", { agent_id: "agent-critic-3" }), readHandbackFn: () => ({ ok: true, message: fenced(verdict({ trajectory_evidence: "second" })) }) });
++    assert.equal(viaHandback.status, "valid-captured");
++    assert.equal(names(fx.packetDir, "critic-return-capture-").length, 2);
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++test("C72-K1 the check never blocks an unrelated stop: another agent type, no open packet, two open packets, another runner", () => {
++  const prose = "no verdict here";
++  const fx = fixture();
++  const two = fixture({ packets: ["5".repeat(32), "6".repeat(32)] });
++  const codex = fixture({ runner: "codex" });
++  try {
++    assert.equal(checkCriticVerdictAtStop({ commonDir: fx.commonDir, input: stop(prose, { agent_type: "goldfish-implementor" }) }).status, "not-applicable");
++    assert.equal(checkCriticVerdictAtStop({ commonDir: fx.commonDir, input: stop(prose, { hook_event_name: "PostToolUse" }) }).status, "not-applicable");
++    assert.equal(checkCriticVerdictAtStop({ commonDir: two.commonDir, input: stop(prose) }).status, "ambiguous");
++    assert.equal(checkCriticVerdictAtStop({ commonDir: codex.commonDir, input: stop(prose) }).status, "no-open-packet");
++    assert.equal(checkCriticVerdictAtStop({ commonDir: join(fx.root, "absent"), input: stop(prose) }).action, "allow");
++    assert.equal(checkCriticVerdictAtStop({ commonDir: "", input: stop(prose) }).status, "unavailable");
++    for (const dir of [...two.dirs, codex.packetDir, fx.packetDir]) assert.equal(names(dir, "verdict-stop-block-").length, 0);
++  } finally { for (const f of [fx, two, codex]) rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C72-K1 the hook process: prose on stdin prints the block decision, a valid verdict and an empty stdin print nothing, exit 0 every time", () => {
++  const fx = fixture();
++  try {
++    const run = (stdin) => spawnSync(process.execPath, [HOOK], { input: stdin, encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: fx.root } });
++    const blocked = run(JSON.stringify(stop("prose only")));
++    assert.equal(blocked.status, 0, blocked.stderr);
++    assert.deepEqual(JSON.parse(blocked.stdout), { decision: "block", reason: criticVerdictStopText({ code: "CSM-CHILD-MISSING" }) });
++    const valid = run(JSON.stringify(stop(fenced(verdict()), { agent_id: "agent-critic-9" })));
++    assert.equal(valid.status, 0);
++    assert.equal(valid.stdout, "");
++    const empty = run("");
++    assert.equal(empty.status, 0);
++    assert.equal(empty.stdout, "");
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/hooks/hook-governance-scope.test.mjs b/plugins/pipeline-core/hooks/hook-governance-scope.test.mjs
+index f70f81919487dd49a12b89c7a645d6f528d0fd1f..c460485f265e90887fe6b634d66717e4eefca2e5 100644
+--- a/plugins/pipeline-core/hooks/hook-governance-scope.test.mjs
++++ b/plugins/pipeline-core/hooks/hook-governance-scope.test.mjs
+@@ -16,7 +16,7 @@ import {createHash} from 'node:crypto';
+ import {pathToFileURL,fileURLToPath} from 'node:url';
+ import { devNull } from 'node:os';
+ const hookRoot=fileURLToPath(new URL('.',import.meta.url)),repoRoot=resolve(hookRoot,'../../..');
+-const runtime=["antigravity-pretool-guard.mjs","antigravity-slicing-hint.mjs","antigravity-start-hint.mjs","antigravity-stop-hook.mjs","claude-intake-prompt-capture.mjs","claude-task-output-scope-posttool.mjs","codex-pretool-guard.mjs","codex-session-start-hint.mjs","codex-slicing-hint.mjs","guard-advisor-prohibition.mjs","guard-apply-patch.mjs","guard-devplan.mjs","guard-dispatch-budget.mjs","guard-dispatch.mjs","guard-el01-tripwire.mjs","guard-gate-strength.mjs","guard-git.mjs","guard-handover-size.mjs","guard-lifecycle-ready.mjs","guard-onboarding-consent-lock.mjs","guard-push.mjs","guard-slicing.mjs","guard-testpath.mjs","guard-worktree-isolation.mjs","native-goldfish-host.mjs","native-slicing.mjs","post-compact-reground.mjs","pretool-dispatch.mjs","proof-wait-stop-check.mjs","pretool-guard-table.mjs","publication-readback-stop.mjs","setup-check.mjs","staleness-check.mjs","stop-suggest.mjs","subagent-start-receipt.mjs"];
++const runtime=["antigravity-pretool-guard.mjs","antigravity-slicing-hint.mjs","antigravity-start-hint.mjs","antigravity-stop-hook.mjs","claude-intake-prompt-capture.mjs","claude-task-output-scope-posttool.mjs","critic-verdict-stop-check.mjs","codex-pretool-guard.mjs","codex-session-start-hint.mjs","codex-slicing-hint.mjs","guard-advisor-prohibition.mjs","guard-apply-patch.mjs","guard-devplan.mjs","guard-dispatch-budget.mjs","guard-dispatch.mjs","guard-el01-tripwire.mjs","guard-gate-strength.mjs","guard-git.mjs","guard-handover-size.mjs","guard-lifecycle-ready.mjs","guard-onboarding-consent-lock.mjs","guard-push.mjs","guard-slicing.mjs","guard-testpath.mjs","guard-worktree-isolation.mjs","native-goldfish-host.mjs","native-slicing.mjs","post-compact-reground.mjs","pretool-dispatch.mjs","proof-wait-stop-check.mjs","pretool-guard-table.mjs","publication-readback-stop.mjs","setup-check.mjs","staleness-check.mjs","stop-suggest.mjs","subagent-start-receipt.mjs"];
+ const sha=b=>createHash('sha256').update(b).digest('hex');
+ function tree(root,prefix=''){return readdirSync(join(root,prefix),{withFileTypes:true}).flatMap(e=>e.isDirectory()?tree(root,join(prefix,e.name)):[[join(prefix,e.name),sha(readFileSync(join(root,prefix,e.name)))] ]);}
+ function fixture(t,active=false){const scratch=join(repoRoot,'scratch');mkdirSync(scratch,{recursive:true});const dir=mkdtempSync(join(scratch,'governance-hook-scope-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const env={...process.env};for(const key of ['GIT_DIR','GIT_WORK_TREE','GIT_COMMON_DIR'])delete env[key];execFileSync('git',['init','--quiet','--template='],{cwd:dir,env,stdio:['ignore','pipe','pipe']});if(active){mkdirSync(join(dir,'.agent-pipeline'));writeFileSync(join(dir,'.agent-pipeline/onboarding-consent.json'),JSON.stringify({schema:'pipeline.onboarding-consent-marker.v1',status:'consent-given-onboarding-incomplete',consentGivenAt:new Date().toISOString()}));}return dir;}
+diff --git a/plugins/pipeline-core/hooks/hooks.json b/plugins/pipeline-core/hooks/hooks.json
+index fca2fd3fe49aa9275c8dacd1365ade60a90abc88..475230bb88b0ad5f7c41adb21c272d27a69b141d 100644
+--- a/plugins/pipeline-core/hooks/hooks.json
++++ b/plugins/pipeline-core/hooks/hooks.json
+@@ -90,6 +90,16 @@
+             "timeout": 300
+           }
+         ]
++      },
++      {
++        "$comment": "Critic verdict check at the Critic's own stop (C72 W2-K1, B17). A Critic that stops while exactly one claimed packet of this runner awaits a verdict and returns none that satisfies the verdict schema is sent back ONCE with the generated resume text (decision block); a valid verdict is kept privately in the packet directory as the recovery input of critic-round close. The Source return itself is still issued by the native-goldfish-host entry above. Every other stop, every fault and every second stop allows with empty stdout.",
++        "hooks": [
++          {
++            "type": "command",
++            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/critic-verdict-stop-check.mjs\"",
++            "timeout": 30
++          }
++        ]
+       }
+     ],
+     "PostToolUse": [
+diff --git a/plugins/pipeline-core/lib/critic-course-admission.mjs b/plugins/pipeline-core/lib/critic-course-admission.mjs
+index 3b86c01b8fc9e411e257dd405eee3aeb6b74efd3..821f474b98521c8a46ae5c5149a226216dd66127 100644
+--- a/plugins/pipeline-core/lib/critic-course-admission.mjs
++++ b/plugins/pipeline-core/lib/critic-course-admission.mjs
+@@ -24,6 +24,8 @@ export { COURSE_EVIDENCE_GAP_CODES, CriticCourseAdmissionError, FEATURE_ID, cour
+ export { locateCourseEvidenceGap };
+ 
+ Object.assign(REPAIRS_EXTRA, {
++  // C72 W2-K1 (B9): this code used to end in "no sanctioned self-service recovery" (about an hour and a successor feature lost). The one cause is a registered evidence file whose bytes at the registration commit differ from the digest the manifest records.
++  "CCA-EVIDENCE-DIGEST": "A file the feature manifest registers as evidence does not hold the bytes whose digest the manifest records (it was regenerated, edited or committed from another working tree after registration). Recovery, in order: (1) find the file: for each artifact of the manifest, compare git show <registration commit>:<path> with its sha256; (2) regenerate it with its producer (scripts/critic-diagnostic-evidence.mjs for diagnostic evidence, the Verify run for verify evidence) from the candidate; (3) register it again WITHOUT committing first (register-feature-package.mjs --add-diagnostic-evidence <path> or --add-verify-evidence <path>); (4) commit the artifact, its log and the manifest in ONE evidence-only commit and rerun the same preflight or critic-round prepare command with --registration-commit naming it. No new feature is needed.",
+   "CCA-DETERMINISTIC-FAILED": "The registered targeted check for the candidate did not pass. Fix the failing check, regenerate the diagnostic evidence with scripts/critic-diagnostic-evidence.mjs, register it WITHOUT committing first (--add-diagnostic-evidence), commit the artifact, its log and the manifest in ONE evidence-only commit, then rerun critic-dispatch-preflight.mjs with --registration-commit naming it.",
+   "CCA-DETERMINISTIC-SELECTION": "The delta request names a different set of diagnostic evidence than the one registered. Regenerate the delta request from the currently registered diagnostic evidence paths, then rerun critic-dispatch-preflight.mjs.",
+   "CCA-DELTA-REQUIRED": "A retained review exists, so the next review must be a delta. Prepare and register a delta request for the candidate, then rerun critic-dispatch-preflight.mjs with its path.",
+diff --git a/plugins/pipeline-core/lib/critic-course-admission.test.mjs b/plugins/pipeline-core/lib/critic-course-admission.test.mjs
+index eed606e02e66c648b810ce8648032f0c069d681f..d3a168806a6df5bb00243b56ed55c9444c939888 100644
+--- a/plugins/pipeline-core/lib/critic-course-admission.test.mjs
++++ b/plugins/pipeline-core/lib/critic-course-admission.test.mjs
+@@ -2049,4 +2049,18 @@ test("C68 S7b (d) the v1 reader still fails closed on a malformed, digest-mismat
+   git(fx.root, ["add", "."]); git(fx.root, ["commit", "-qm", "inside entry, wrong digest"]);
+   assert.throws(() => resolveRegisteredCriticCourseHistory({ repoRoot: fx.root, featureId: fx.featureId, candidateCommit: git(fx.root, ["rev-parse", "HEAD"]) }), rejects("CCA-EVIDENCE-DIGEST"));
+ });
++test("C72-K1 (B9) CCA-EVIDENCE-DIGEST carries a typed recovery (the four steps and the commands), never the no-route object", () => {
++  const repair = criticCourseRepair("CCA-EVIDENCE-DIGEST");
++  assert.equal(typeof repair, "string");
++  assert.match(repair, /register-feature-package\.mjs --add-diagnostic-evidence/u);
++  assert.match(repair, /ONE evidence-only commit/u);
++  assert.match(repair, /--registration-commit/u);
++  assert.match(repair, /No new feature is needed/u);
++  assert.doesNotMatch(repair, /self-service/u);
++});
++test("C72-K1 (B9) CCA-MANIFEST-READ keeps its typed recovery: the command that finds the base and the successor route", () => {
++  const repair = criticCourseRepair("CCA-MANIFEST-READ");
++  assert.match(repair, /git log --diff-filter=A --format=%H -- specs\/<id>\/lifecycle\.json/u);
++  assert.match(repair, /--successor-of <feature id of the discarded predecessor>/u);
++});
+ registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 16384});
+diff --git a/plugins/pipeline-core/lib/critic-round.mjs b/plugins/pipeline-core/lib/critic-round.mjs
+index a67bde8c2b50d48305e73f2928819af19a4d345d..bad486f8851179214e0d4a4abdfc34cd729be116 100644
+--- a/plugins/pipeline-core/lib/critic-round.mjs
++++ b/plugins/pipeline-core/lib/critic-round.mjs
+@@ -14,9 +14,13 @@
+  */
+ import * as nodeFs from "node:fs";
+ import { spawnSync } from "node:child_process";
+-import { isAbsolute, join, relative, resolve } from "node:path";
+-import { PACKET_ID, canonicalJson, readJson, sha256 } from "./critic-packet-preflight-read.mjs";
+-import { CRITIC_SOURCE_RETURN_VERDICT_FILE, extractCriticVerdict, readCriticSourceReturn, readCriticSplitSourceReturns } from "./critic-source-return.mjs";
++import { readdirSync } from "node:fs";
++import { dirname, isAbsolute, join, relative, resolve } from "node:path";
++import { fileURLToPath } from "node:url";
++import { PACKET_ID, canonicalJson, currentState, packetContext, readJson, sha256 } from "./critic-packet-preflight-read.mjs";
++import { CRITIC_SOURCE_RETURN_VERDICT_FILE, extractCriticVerdict, issueCriticSourceReturn, readCriticSourceReturn, readCriticSplitSourceReturns } from "./critic-source-return.mjs";
++import { criticNoRecordRoute } from "./dispatch-budget-notice.mjs";
++import { releaseCriticPacket } from "./critic-packet-release.mjs";
+ 
+ export const CRITIC_ROUND_SCHEMA = "pipeline.critic-round.v1";
+ const RUNNERS = new Set(["claude", "codex", "antigravity"]);
+@@ -119,10 +123,126 @@ export function collectRoundVerdict({ root, round, messageFile, mergeFn, fs = no
+     if (merged.exitCode !== 0 && body?.status === "rejected" && typeof body.code === "string") return refuse(body.code, String(body.message ?? ""));
+     return refuse("CRR-MERGE-UNREADABLE", "the packet-form merge returned no readable result; repair: run critic-split-merge.mjs --packet by hand and read its refusal");
+   }
+-  if (typeof messageFile !== "string" || messageFile === "") return refuse("CRR-NO-RECORD", "the packet holds no Source return (a runner whose stop hook issues none); repair: save the Critic's final message under scratch/ and pass it as the message file");
++  if (typeof messageFile !== "string" || messageFile === "") return refuse("CRR-NO-RECORD", noRecordMessage(round));
+   return fromMessageFile({ root, messageFile, fs });
+ }
+ 
++/** C72 W2-K1: the refusal of a packet without a Source return names a route its own runner admits. Codex keeps the saved message (its default route); Claude and Antigravity never get it, because their close refuses it. */
++function noRecordMessage(round) {
++  if (round.runner === "codex") return "the packet holds no Source return (a runner whose stop hook issues none); repair: save the Critic's final message under scratch/ and pass it as the message file";
++  return `the packet holds no Source return; repair:${criticNoRecordRoute({ scriptPath: fileURLToPath(new URL("../scripts/dispatch-budget-grant.mjs", import.meta.url)), rootDir: null })}`;
++}
++
++/**
++ * C72 W2-K1 (CGB-CONFLICT): the typed release of a round's own stuck packet, the same mode that recovers it: ONLY a packet that holds no usable Critic output (no Source return, no child return, no capture)
++ * is released, so the recovery of an existing output always wins over throwing the round away. Never throws. @returns {{ ok: true, status: string } | { ok: false, code: string, message: string }}
++ */
++export function releaseRoundPacket({ root, round, spawn = spawnSync } = {}) {
++  try {
++    const controlRoot = controlRootOf(root, spawn);
++    if (controlRoot === null) return { ok: false, code: "CRR-GIT-DIR", message: "the Git directory of the repository could not be read; repair: run from the repository root" };
++    const output = readdirSync(join(controlRoot, round.packetId)).filter((name) => name === "source-return.json" || /^source-return-[a-f0-9]{64}\.json$/u.test(name) || CAPTURE_NAME.test(name));
++    if (output.length > 0) return { ok: false, code: "CRR-RELEASE-HAS-OUTPUT", message: `the packet holds ${output.length} runner-captured Critic output file(s); release is only for a packet without usable output; repair: run the identical close command without the release option, it recovers that output` };
++    const released = releaseCriticPacket({ controlRoot, packetId: round.packetId, reason: "round close release: the packet holds no Critic output" });
++    return { ok: true, status: released.status };
++  } catch (error) { return { ok: false, code: String(error?.code ?? "CRR-RELEASE-FAILED"), message: "the packet could not be released; repair: session-critic-finalizer.mjs release, or run a new round" }; }
++}
++
++const ROUTE_FIELDS = ["routeId", "runner", "adapter", "provider", "modelTier", "effortTier"];
++/**
++ * C72 W2-K1 (B21): a request whose route differs from the route the packet was ADMITTED with (sealed in packet.json, never writable by the caller) is brought to the admitted values; the differences
++ * are returned as `[{ field, requested, admitted }]` so the receipt can name both values. Empty when nothing differs or anything cannot be read: then nothing is written.
++ */
++export function reboundRequestRoute({ root, round, fs = nodeFs, spawn = spawnSync } = {}) {
++  try {
++    const controlRoot = controlRootOf(root, spawn);
++    if (controlRoot === null) return [];
++    const admitted = JSON.parse(String(fs.readFileSync(join(controlRoot, round.packetId, "packet.json"), "utf8")))?.route;
++    const target = resolve(root, round.requestPath);
++    const request = JSON.parse(String(fs.readFileSync(target, "utf8")));
++    if (admitted === null || typeof admitted !== "object" || request?.route === null || typeof request?.route !== "object") return [];
++    const differences = ROUTE_FIELDS.filter((field) => typeof admitted[field] === "string" && request.route[field] !== admitted[field]).map((field) => ({ field, requested: request.route[field] ?? null, admitted: admitted[field] }));
++    if (differences.length === 0) return [];
++    for (const { field, admitted: value } of differences) request.route[field] = value;
++    fs.writeFileSync(target, `${JSON.stringify(request, null, 2)}\n`, "utf8");
++    return differences;
++  } catch { return []; }
++}
++
++// ---- C72 W2-K1 (B17): the runner-captured final message of the Critic's own stop, and its replay ----------------------------------------------------------------------------------------------
++export const CRITIC_RETURN_CAPTURE_SCHEMA = "pipeline.critic-return-capture.v1";
++const CAPTURE_NAME = /^critic-return-capture-[a-f0-9]{64}\.json$/u;
++const CAPTURE_KEYS = ["schema", "packetId", "runner", "agentType", "agentId", "atMs", "textSha256", "text"];
++const MAX_CAPTURE_BYTES = 400_000;
++const CAPTURE_RUNNERS = new Set(["claude", "codex"]);
++const CRITIC_TYPES = new Set(["critic", "critic-high-risk"]);
++const bareType = (value) => (typeof value === "string" && value.startsWith("pipeline-core:") ? value.slice("pipeline-core:".length) : value);
++
++/** The claimed session packets of one runner (the only ones a Critic stop can answer); the same reading as the Source-return issuer, without its time window. */
++export function openPacketsOf(controlRoot, runner) {
++  const open = [];
++  for (const packetId of readdirSync(controlRoot).filter((name) => PACKET_ID.test(name))) {
++    try {
++      const { packetDir, packet } = packetContext(controlRoot, packetId, { allowLegacyPreAssurance: true });
++      if (currentState(packetDir, packet).phase === "claimed" && packet.route?.runner === runner && packet.request?.sessionBinding !== undefined) open.push({ packetId, packetDir });
++    } catch { /* an unreadable or foreign entry is never a match */ }
++  }
++  return open;
++}
++
++/**
++ * The Critic's own stop kept its final message: written by the stop check (hooks/critic-verdict-stop-check.mjs) into the private packet directory of the ONE claimed packet of the runner, exclusively
++ * (mode 0600), only for a Critic agent type and only when the text holds a verdict that satisfies the schema. It is the input of the recovery mode of `critic-round close` and nothing else.
++ * Never throws. @returns {{ status: "captured"|"already-captured"|"not-applicable"|"no-open-packet"|"ambiguous"|"unavailable", packetId?: string }}
++ */
++export function captureCriticReturn({ commonDir, runner, input, text, nowMs = Date.now() } = {}) {
++  try {
++    if (!CAPTURE_RUNNERS.has(runner) || !CRITIC_TYPES.has(bareType(input?.agent_type)) || typeof text !== "string" || text.length > MAX_CAPTURE_BYTES || extractCriticVerdict(text) === null) return { status: "not-applicable" };
++    if (typeof commonDir !== "string" || commonDir === "") return { status: "unavailable" };
++    const controlRoot = join(commonDir, "agent-pipeline", "critic-packets");
++    if (!nodeFs.existsSync(controlRoot)) return { status: "no-open-packet" };
++    const open = openPacketsOf(controlRoot, runner);
++    if (open.length === 0) return { status: "no-open-packet" };
++    if (open.length > 1) return { status: "ambiguous" };
++    const agentId = typeof input.agent_id === "string" && input.agent_id !== "" && input.agent_id.length <= 200 ? input.agent_id : null;
++    const record = { schema: CRITIC_RETURN_CAPTURE_SCHEMA, packetId: open[0].packetId, runner, agentType: bareType(input.agent_type), agentId, atMs: nowMs, textSha256: sha256(text), text };
++    const file = join(open[0].packetDir, `critic-return-capture-${sha256(canonicalJson({ agentId, text }))}.json`);
++    let fd;
++    try { fd = nodeFs.openSync(file, "wx", 0o600); } catch (error) { if (error?.code === "EEXIST") return { status: "already-captured", packetId: open[0].packetId }; throw error; }
++    try { nodeFs.writeSync(fd, canonicalJson(record)); } finally { nodeFs.closeSync(fd); }
++    return { status: "captured", packetId: open[0].packetId };
++  } catch { return { status: "unavailable" }; }
++}
++
++/**
++ * The recovery input of a round: every capture of the round's own packet that is private, closed-shape, bound to this packet and runner, whose text digest matches and whose text still holds a schema-valid
++ * verdict is replayed through the Source-return issuer at the time of the original stop, so the record is exactly the one the stop would have issued. Nothing a caller can write is read:
++ * the captures live in the private packet directory, and a verdict file or a saved message is never consulted. Never throws.
++ * @returns {{ ok: true, replayed: number, statuses: string[] } | { ok: false, code: "CRR-NO-CAPTURE", message: string, replayed: 0 }}
++ */
++export function salvageCapturedReturn({ root, round, spawn = spawnSync } = {}) {
++  const none = (why) => ({ ok: false, replayed: 0, code: "CRR-NO-CAPTURE", message: `no usable captured Critic output (${why}); a new dispatch is the last resort, and only now` });
++  try {
++    const controlRoot = controlRootOf(root, spawn);
++    if (controlRoot === null || !CAPTURE_RUNNERS.has(round?.runner)) return none("the Git directory or the runner does not admit a capture");
++    const dir = join(controlRoot, round.packetId);
++    const usable = readdirSync(dir).filter((name) => CAPTURE_NAME.test(name)).sort().flatMap((name) => {
++      try {
++        const record = readJson(join(dir, name), "CRR-CAPTURE");
++        const valid = record !== null && typeof record === "object" && CAPTURE_KEYS.every((key) => Object.hasOwn(record, key)) && Object.keys(record).length === CAPTURE_KEYS.length
++          && record.schema === CRITIC_RETURN_CAPTURE_SCHEMA && record.packetId === round.packetId && record.runner === round.runner && CRITIC_TYPES.has(record.agentType)
++          && Number.isSafeInteger(record.atMs) && typeof record.text === "string" && sha256(record.text) === record.textSha256 && extractCriticVerdict(record.text) !== null;
++        return valid ? [record] : [];
++      } catch { return []; }
++    }).sort((left, right) => left.atMs - right.atMs);
++    if (usable.length === 0) return none("the packet holds no private capture of the Critic's own stop that still carries a valid verdict");
++    const commonDir = dirname(dirname(controlRoot));
++    const statuses = usable.map((record) => issueCriticSourceReturn({ commonDir, runner: record.runner, nowMs: record.atMs,
++      input: { hook_event_name: "SubagentStop", agent_type: record.agentType, ...(record.agentId === null ? {} : { agent_id: record.agentId }), last_assistant_message: record.text } }).status);
++    return { ok: true, replayed: statuses.filter((status) => status === "issued").length, statuses };
++  } catch { return none("the packet directory could not be read"); }
++}
++
+ const ALREADY_ADMITTED = /^packet ([a-f0-9]{32})( \(released\))? already reviewed this exact range/u;
+ /**
+  * A refusal of the admission as a round outcome. Only SCF-RANGE-ALREADY-ADMITTED naming the round's OWN, not released packet is a state, not a failure:
+diff --git a/plugins/pipeline-core/lib/critic-round.test.mjs b/plugins/pipeline-core/lib/critic-round.test.mjs
+index 1ef82e0b2edb6dd27ceea36102d6052f3087ee55..df8a95a3cd5f358e3198c3b91aa854699ce450b5 100644
+--- a/plugins/pipeline-core/lib/critic-round.test.mjs
++++ b/plugins/pipeline-core/lib/critic-round.test.mjs
+@@ -3,7 +3,7 @@
+ // The hook-path cases drive the real `issueCriticSourceReturn` against a hand-built claimed packet (the same on-disk shape `openAdmittedPackets` reads);
+ // the split case injects the merge entry because a lib module never imports from scripts/.
+ import assert from "node:assert/strict";
+-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
++import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdirSyncOf, rmSync, statSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { spawnSync } from "node:child_process";
+@@ -19,7 +19,7 @@ const returnText = (value = verdict()) => `Report written.\n\n\`\`\`json\n${JSON
+ const stop = (text) => ({ hook_event_name: "SubagentStop", session_id: "33333333-aaaa-bbbb-cccc-444444444444", agent_type: "critic", last_assistant_message: text, stop_hook_active: false, cwd: "/work" });
+ 
+ /** A repository with one admitted, claimed packet of runner codex: exactly the files the stop hook reads. */
+-function fixture() {
++function fixture(runner = "codex") {
+   const root = mkdtempSync(join(tmpdir(), "critic-round-"));
+   assert.equal(spawnSync("git", ["-C", root, "init", "-q", "-b", "main"]).status, 0);
+   const controlRoot = join(root, ".git", "agent-pipeline", "critic-packets");
+@@ -28,7 +28,7 @@ function fixture() {
+   chmodSync(controlRoot, 0o700);
+   const packetDir = join(controlRoot, PACKET_ID);
+   mkdirSync(packetDir, { mode: 0o700 });
+-  const packet = { schema: PACKET_SCHEMA, packetId: PACKET_ID, diffPaths: [], governance: {}, route: { runner: "codex", adapter: "session-functional-equivalent" },
++  const packet = { schema: PACKET_SCHEMA, packetId: PACKET_ID, diffPaths: [], governance: {}, route: { runner, adapter: "session-functional-equivalent" },
+     request: { sessionBinding: { schema: SESSION_PACKET_BINDING_SCHEMA, sessionId: "session-round-1", preflightSha256: "a".repeat(64),
+       assurance: "functional-equivalent-read-only; OS isolation not asserted", freshContext: true, historyInherited: false, mayDelegate: false } } };
+   packet.bindings = bindingsFor(packet);
+@@ -199,3 +199,66 @@ test("C70-I admitOutcome: SCF-RANGE-ALREADY-ADMITTED for the round's own packet
+   assert.deepEqual(admitOutcome({ code: "SCF-OTHER", message: "x" }, round()), { status: "refused", code: "SCF-OTHER", message: "x" });
+   assert.deepEqual(admitOutcome("SCF-OTHER", round()), { status: "refused", code: "SCF-OTHER", message: "" });
+ });
++
++// C72 W2-K1 (B17, AC-264): the runner-captured hand-back of the Critic's own stop is the one recovery input.
++const claudeStop = (text, agentId = "agent-critic-1") => ({ ...stop(text), agent_id: agentId });
++const capture = (fx, { text = returnText(), nowMs = Date.now(), agentId = "agent-critic-1" } = {}) => import("./critic-round.mjs")
++  .then(({ captureCriticReturn }) => captureCriticReturn({ commonDir: join(fx.root, ".git"), runner: "claude", input: claudeStop(text, agentId), text, nowMs }));
++
++test("C72-K1 CRR-NO-RECORD on Claude prints the generated resume route and the recovery close, never the message file the runner refuses", async () => {
++  const { collectRoundVerdict } = await lib();
++  const fx = fixture("claude");
++  try {
++    const refused = collectRoundVerdict({ root: fx.root, round: round({ runner: "claude" }) });
++    assert.equal(refused.code, "CRR-NO-RECORD");
++    assert.match(refused.message, /dispatch-budget-grant\.mjs/u, "the grant that generates the resume text");
++    assert.match(refused.message, /Grant digest .* is recorded as a repair resume/u, "the shape of the generated resume text");
++    assert.match(refused.message, /critic-round close/u, "the recovery mode of the close");
++    assert.match(refused.message, /last resort/u);
++    assert.doesNotMatch(refused.message, /message file/u, "no route the runner refuses");
++    const codex = collectRoundVerdict({ root: fx.root, round: round({ runner: "codex" }) });
++    assert.match(codex.message, /message file/u, "the Codex route keeps its message file");
++  } finally { cleanup(fx); }
++});
++
++test("C72-K1 the captured hand-back is replayed through the Source-return issuer: the record is source-issued, never caller-authored", async () => {
++  const { collectRoundVerdict, salvageCapturedReturn } = await lib();
++  assert.equal(typeof salvageCapturedReturn, "function");
++  const fx = fixture("claude");
++  try {
++    assert.equal((await capture(fx)).status, "captured");
++    assert.equal(collectRoundVerdict({ root: fx.root, round: round({ runner: "claude" }) }).code, "CRR-NO-RECORD", "no record before the replay");
++    const salvaged = salvageCapturedReturn({ root: fx.root, round: round({ runner: "claude" }) });
++    assert.equal(salvaged.ok, true, JSON.stringify(salvaged));
++    assert.equal(salvaged.replayed, 1);
++    const collected = collectRoundVerdict({ root: fx.root, round: round({ runner: "claude" }) });
++    assert.equal(collected.ok, true, JSON.stringify(collected));
++    assert.deepEqual(collected.verdict, verdict());
++    assert.equal(collected.callerAuthored, false);
++    assert.equal(collected.origin, "source-return-sidecar");
++    assert.equal(salvageCapturedReturn({ root: fx.root, round: round({ runner: "claude" }) }).replayed, 0, "a second salvage replays nothing");
++  } finally { cleanup(fx); }
++});
++
++test("C72-K1 no hand-written file is recovery input: a planted verdict.json, a saved message, a tampered or foreign capture are all refused, and no capture means a new dispatch as last resort", async () => {
++  const { collectRoundVerdict, salvageCapturedReturn } = await lib();
++  const fx = fixture("claude");
++  try {
++    mkdirSync(join(fx.root, "scratch", "critic-briefing", "f1"), { recursive: true });
++    writeFileSync(join(fx.root, "scratch", "critic-briefing", "f1", "verdict.json"), JSON.stringify(verdict()));
++    writeFileSync(join(fx.root, "scratch", "critic-message.txt"), returnText());
++    assert.equal(typeof salvageCapturedReturn, "function");
++    const none = salvageCapturedReturn({ root: fx.root, round: round({ runner: "claude" }) });
++    assert.equal(none.ok, false);
++    assert.equal(none.code, "CRR-NO-CAPTURE");
++    assert.match(none.message, /new dispatch is the last resort/u);
++    assert.equal((await capture(fx)).status, "captured");
++    const file = readdirSyncOf(fx.packetDir).find((name) => name.startsWith("critic-return-capture-"));
++    const original = readFileSync(join(fx.packetDir, file), "utf8");
++    writeFileSync(join(fx.packetDir, file), original.replace("consistent", "inconsistent"), { mode: 0o600 });
++    assert.equal(salvageCapturedReturn({ root: fx.root, round: round({ runner: "claude" }) }).replayed, 0, "a capture whose text digest differs is not replayed");
++    writeFileSync(join(fx.packetDir, file), original);
++    chmodSync(join(fx.packetDir, file), 0o644);
++    assert.equal(salvageCapturedReturn({ root: fx.root, round: round({ runner: "claude" }) }).replayed, 0, "a capture that is not private is not replayed");
++  } finally { cleanup(fx); }
++});
+diff --git a/plugins/pipeline-core/lib/dispatch-budget-notice.mjs b/plugins/pipeline-core/lib/dispatch-budget-notice.mjs
+index cedd158d2687cc92b749054847d8d94cefe2bac0..ef754ec26c603420769253dc47add552ca1a993a 100644
+--- a/plugins/pipeline-core/lib/dispatch-budget-notice.mjs
++++ b/plugins/pipeline-core/lib/dispatch-budget-notice.mjs
+@@ -78,6 +78,26 @@ export function criticRepairText({ digest, code }) {
+     + `Then do no new review work: ${repairFinalInstruction(code)}.`;
+ }
+ 
++/**
++ * C72 W2-K1 (B17): the generated text the Critic's own stop check re-prompts it with when its final message holds no valid verdict. Built from the same heads and the same final-message
++ * instruction as the grant route, so the two routes can never ask for different things; it needs no grant because the stop check, not a calling agent, sends it. Null for a code outside the closed set.
++ */
++export function criticVerdictStopText({ code }) {
++  if (criticRepairCode(code) === null) return null;
++  return `CRITIC-VERDICT-REQUIRED (code ${code}): ${REPAIR_HEADS[code]}. Do no new review work: ${repairFinalInstruction(code)}. This text is generated by the stop check of the plugin; nothing else is needed to continue.`;
++}
++
++/**
++ * C72 W2-K1: what a refusal of "no Source return" prints instead of a route the runner refuses. Three routes in order: the captured final message of the Critic replayed by the recovery mode of the
++ * identical close command, the generated resume text of the repair grant (its exact shape is printed, the digest is the one the grant prints), and a new dispatch only as the last resort.
++ */
++export function criticNoRecordRoute({ scriptPath, rootDir, closeCommand = "critic-round close" }) {
++  const shape = criticRepairText({ digest: "<digest the grant prints>", code: "CSM-CHILD-MISSING" });
++  return ` Recovery, in this order: (1) run the identical ${closeCommand} command again: its recovery mode replays the final message the Critic's own stop captured (never a file anyone wrote) and finalizes; `
++    + `(2) when no capture exists, run ${repairGrantCommandLine({ scriptPath, rootDir, code: "CSM-CHILD-MISSING" })} and send the generated text it prints to that Critic with SendMessage (shape: ${shape}); `
++    + "(3) a new dispatch is the last resort, only when no usable Critic output exists at all.";
++}
++
+ /** The exact repair grant line a dispatcher runs (forward slashes, like `grantCommandLine`); `agentId` stays a placeholder where the caller does not know the Critic's id. */
+ export function repairGrantCommandLine({ scriptPath, rootDir, agentId = "<agent id of that Critic>", code }) {
+   const slash = (value) => String(value).replace(/\\/gu, "/");
+diff --git a/plugins/pipeline-core/lib/feature-package-registration.mjs b/plugins/pipeline-core/lib/feature-package-registration.mjs
+index 40a25209a72b6afa36fb3d941ed9a31e38039f79..15f518cb2ca2a9368ac64413b8df3db655be891a 100644
+--- a/plugins/pipeline-core/lib/feature-package-registration.mjs
++++ b/plugins/pipeline-core/lib/feature-package-registration.mjs
+@@ -640,7 +640,7 @@ export function addCriticReviewLineage({ root: rootInput, packetId, readAccepted
+   }
+   // C31-L20: the late-registration hint alone sent the operator to the wrong place; the successor cause and the command that repairs it are named with the code.
+   const manifestReadHint = (code) => code === "CCA-MANIFEST-READ" ? `. The manifest of ${featureId} is not readable at the historical review base of this round. If ${featureId} is the successor of a discarded feature and this round was admitted with --successor-of, the lineage takes that predecessor from what the consumed packet sealed and needs the State to record it under discardedFeatures (the sealed predecessor is the only one it accepts; no flag names another). Check the State, then rerun: register-feature-package.mjs --root <root> --add-review-lineage --packet ${packetId} --feature ${featureId}` : "";
+-  if (!resolved.ok) return refused(String(resolved.code).startsWith("CCA-TRANSPORT") ? "FPR-LINEAGE-TRANSPORT" : "FPR-LINEAGE-COMPILE", `the course identity does not resolve (${resolved.code}); HEAD must be reachable from the round candidate through evidence-only commits only (registrations, or the tracked export of a consumed review), so the lineage of round N must be registered BEFORE the next correction commit; if correction commits already follow this round the lineage cannot be registered any more; retire the unregistered round with session-critic-finalizer inspect-course-takeover then supersede-course-takeover (it retires only the rounds above the registered lineage) and rerun that round as a delta from the last registered round${manifestReadHint(resolved.code)}`,{ compileCode: resolved.code, packetId });
++  if (!resolved.ok) return refused(String(resolved.code).startsWith("CCA-TRANSPORT") ? "FPR-LINEAGE-TRANSPORT" : "FPR-LINEAGE-COMPILE", `the course identity does not resolve (${resolved.code}); HEAD must be reachable from the round candidate through evidence-only commits only (registrations, or the tracked export of a consumed review), so the lineage of round N must be registered BEFORE the next correction commit; typed retry over the SAME Critic output (never a new dispatch): once HEAD is reachable from the round candidate through evidence-only commits again, run the identical critic-round close command, which registers this lineage in process; if correction commits already follow this round the lineage cannot be registered any more; retire the unregistered round with session-critic-finalizer inspect-course-takeover then supersede-course-takeover (it retires only the rounds above the registered lineage) and rerun that round as a delta from the last registered round${manifestReadHint(resolved.code)}`,{ compileCode: resolved.code, packetId });
+   const claim = readConsumedCourseClaimBinding({ resolvedRepository: resolved.value.resolvedRepository, packetId, expectedCandidate: { commit: packet.candidate.commit, tree: packet.candidate.tree } });
+   if (!claim.ok) return refused("FPR-LINEAGE-NO-COURSE-CLAIM", noClaim, { packetId, readerCode: claim.code ?? null });
+   const history = resolved.value.registeredHistory;
+@@ -678,7 +678,7 @@ export function addCriticReviewLineage({ root: rootInput, packetId, readAccepted
+   });
+   // A generic batch (the old, course-less route) already owns this unit's work ids: the compile conflicts and the round has no course claim by construction.
+   if (!compiled.ok && compiled.code === "CGB-CONFLICT") return refused("FPR-LINEAGE-NO-COURSE-CLAIM", noClaim, { packetId, compileCode: compiled.code });
+-  if (!compiled.ok) return refused(String(compiled.code).startsWith("CCA-TRANSPORT") ? "FPR-LINEAGE-TRANSPORT" : "FPR-LINEAGE-COMPILE", `the lineage does not compile (${compiled.code}${String(compiled.code).startsWith("CRL-HISTORY-CHAIN:") ? ": the chain to the last registered round broke at the named condition; parent-review-id and previous-sha256 mean the parent is not the last registered round, review-id-repeated that the review id is not new, fresh-from, lane-id-equal and context-equal that the round is not an independent run after its parent" : ""}); the lineage of round N must be registered before the next correction commit${compiled.code === "CCA-DELTA-REQUIRED" ? "; round 2 and later need the delta request first" : ""}; if correction commits already follow this round the lineage cannot be registered any more; retire the unregistered round with session-critic-finalizer inspect-course-takeover then supersede-course-takeover (it retires only the rounds above the registered lineage) and rerun that round as a delta from the last registered round${manifestReadHint(compiled.code)}`,{ compileCode: compiled.code, packetId });
++  if (!compiled.ok) return refused(String(compiled.code).startsWith("CCA-TRANSPORT") ? "FPR-LINEAGE-TRANSPORT" : "FPR-LINEAGE-COMPILE", `the lineage does not compile (${compiled.code}${String(compiled.code).startsWith("CRL-HISTORY-CHAIN:") ? ": the chain to the last registered round broke at the named condition; parent-review-id and previous-sha256 mean the parent is not the last registered round, review-id-repeated that the review id is not new, fresh-from, lane-id-equal and context-equal that the round is not an independent run after its parent" : ""}); the lineage of round N must be registered before the next correction commit${compiled.code === "CCA-DELTA-REQUIRED" ? "; round 2 and later need the delta request first" : ""}; typed retry over the SAME Critic output (never a new dispatch): once HEAD is reachable from the round candidate through evidence-only commits again, run the identical critic-round close command, which registers this lineage in process; if correction commits already follow this round the lineage cannot be registered any more; retire the unregistered round with session-critic-finalizer inspect-course-takeover then supersede-course-takeover (it retires only the rounds above the registered lineage) and rerun that round as a delta from the last registered round${manifestReadHint(compiled.code)}`,{ compileCode: compiled.code, packetId });
+   return { ready: { featureId, manifestPath, manifestRead, manifest, round, artifact: compiled.value.artifact } };
+   };
+   const attempt = (id) => { try { return derive(id); } catch { return refused("FPR-LINEAGE-COMPILE", `the lineage of ${id} could not be derived`, { packetId }); } };
+diff --git a/plugins/pipeline-core/lib/pins/critic-round-recovery-walks-the-real-chain.test.mjs b/plugins/pipeline-core/lib/pins/critic-round-recovery-walks-the-real-chain.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5b7c78abcc4771ea2d78047db2f6159852514d41
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pins/critic-round-recovery-walks-the-real-chain.test.mjs
+@@ -0,0 +1,83 @@
++// SPDX-License-Identifier: SUL-1.0
++// C72 W2-K1 (criterion AC-264) pin: the recovery of a Critic round is wired, and no refusal of the "no Source return" family offers a route its own runner refuses.
++// The whole chain (failure, recovery, finalized receipt) runs in scripts/session-critic-finalizer.test.mjs against the real finalizer; this pin holds the wiring and the texts.
++import assert from "node:assert/strict";
++import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { fileURLToPath } from "node:url";
++import { spawnSync } from "node:child_process";
++import test from "node:test";
++import { PACKET_SCHEMA, SESSION_PACKET_BINDING_SCHEMA, bindingsFor, canonicalJson, recordBody, sha256 } from "../critic-packet-preflight-read.mjs";
++import { collectRoundVerdict } from "../critic-round.mjs";
++import { criticNoRecordRoute, criticVerdictStopText } from "../dispatch-budget-notice.mjs";
++import { runCriticSplitMergeCli } from "../../scripts/critic-split-merge.mjs";
++
++const PLUGIN = fileURLToPath(new URL("../..", import.meta.url));
++const PACKET_ID = "7".repeat(32);
++
++const PLAIN_PACKET_ID = "8".repeat(32);
++
++function packetFixture() {
++  const root = mkdtempSync(join(tmpdir(), "critic-recovery-pin-"));
++  assert.equal(spawnSync("git", ["-C", root, "init", "-q", "-b", "main"]).status, 0);
++  const controlRoot = join(root, ".git", "agent-pipeline", "critic-packets");
++  mkdirSync(controlRoot, { recursive: true, mode: 0o700 });
++  chmodSync(join(root, ".git", "agent-pipeline"), 0o700);
++  chmodSync(controlRoot, 0o700);
++  const packetDir = join(controlRoot, PACKET_ID);
++  mkdirSync(packetDir, { mode: 0o700 });
++  const packet = { schema: PACKET_SCHEMA, packetId: PACKET_ID, diffPaths: [], governance: {}, route: { runner: "claude", adapter: "session-functional-equivalent" },
++    request: { sessionBinding: { schema: SESSION_PACKET_BINDING_SCHEMA, sessionId: "session-pin-1", preflightSha256: "a".repeat(64), assurance: "functional-equivalent-read-only; OS isolation not asserted", freshContext: true, historyInherited: false, mayDelegate: false } } };
++  packet.bindings = bindingsFor(packet);
++  const packetDigest = sha256(canonicalJson(packet));
++  const put = (name, value) => writeFileSync(join(packetDir, name), canonicalJson(value), { mode: 0o600 });
++  put("packet.json", packet);
++  put("state.json", recordBody(packet, 2, "0".repeat(64), "claimed", {}, new Date().toISOString()));
++  put("claim.json", { packetDigest, timestamp: new Date().toISOString() });
++  put("session-admission.json", { packetId: PACKET_ID, packetDigest, sessionId: "session-pin-1", splitSha256: "d".repeat(64) });
++  // a second, non-split packet: the one a Claude round without a Source return refuses with CRR-NO-RECORD
++  mkdirSync(join(controlRoot, PLAIN_PACKET_ID), { mode: 0o700 });
++  return { root };
++}
++
++test("C72-K1 pin: the Critic stop check is its own SubagentStop entry and the Source return stays with the host entry", () => {
++  const groups = JSON.parse(readFileSync(join(PLUGIN, "hooks", "hooks.json"), "utf8")).hooks.SubagentStop;
++  const commands = groups.flatMap((group) => group.hooks.map((hook) => hook.command));
++  assert.ok(commands.some((command) => command.includes("hooks/critic-verdict-stop-check.mjs") && !command.includes("--runner")), "the stop check is registered, for Claude only");
++  assert.ok(commands.some((command) => command.includes("hooks/native-goldfish-host.mjs") && command.includes("--runner claude")), "the entry that issues the Source return is still registered");
++});
++
++test("C72-K1 pin: every refusal of the no-record family names the recovery close, the generated resume and the last resort, and none names a route Claude refuses", () => {
++  const fx = packetFixture();
++  try {
++    const merge = runCriticSplitMergeCli(["--root", fx.root, "--packet", PACKET_ID]);
++    const body = JSON.parse(merge.stderr);
++    assert.equal(body.code, "CSM-PACKET-NO-RECORDS");
++    const noRecord = collectRoundVerdict({ root: fx.root, round: { schema: "pipeline.critic-round.v1", packetId: PLAIN_PACKET_ID, requestPath: "scratch/r.json", briefings: ["scratch/b.md"], runner: "claude", createdAt: "2026-11-30T10:00:00.000Z" } });
++    assert.equal(noRecord.code, "CRR-NO-RECORD");
++    for (const [code, message] of [[body.code, body.message], [noRecord.code, noRecord.message]]) {
++      assert.match(message, /identical critic-round close command again/u, code);
++      assert.match(message, /dispatch-budget-grant\.mjs/u, code);
++      assert.match(message, /Grant digest .* is recorded as a repair resume/u, `${code}: the shape of the generated text`);
++      assert.match(message, /last resort/u, code);
++      assert.doesNotMatch(message, /--message-file|pass it as the message file/u, `${code}: Claude refuses --message-file`);
++    }
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++test("C72-K1 pin: CLOSE-CRITIC-EVIDENCE-MISSING names the consumed receipts (packet, reviewed candidate, receipt digest) an addendum binds to", () => {
++  const source = readFileSync(join(PLUGIN, "scripts", "close-coordinator.mjs"), "utf8");
++  assert.match(source, /function receiptDigestNote\(root\)/u);
++  assert.match(source, /write one by hand only for a record the close left in this list\$\{receiptDigestNote\(root\)\}/u, "the digest note is part of the refusal message");
++  assert.match(source, /criticReceiptSha256\}/u);
++});
++
++test("C72-K1 pin: the text the stop check re-prompts with and the text of the grant route ask for the same final message", () => {
++  for (const code of ["CSM-CHILD-MISSING", "CSM-CHILD-INVALID"]) {
++    const text = criticVerdictStopText({ code });
++    assert.match(text, /reply with the same review conclusion as ONE final message that ends in the fenced JSON verdict object of the required verdict schema and nothing after it/u, code);
++    assert.doesNotMatch(text, /findings|PASS|FAIL|pass true/iu, "the generated text says nothing about the review");
++  }
++  assert.equal(criticVerdictStopText({ code: "CSM-UNKNOWN" }), null, "a code outside the closed set has no text");
++});
+diff --git a/plugins/pipeline-core/scripts/close-coordinator.mjs b/plugins/pipeline-core/scripts/close-coordinator.mjs
+index 68d98b73ece45cbafe2b818ab168c8b3af271cd8..db2602b91ea96ad06ba1120d6e1408c7e7cfed95 100644
+--- a/plugins/pipeline-core/scripts/close-coordinator.mjs
++++ b/plugins/pipeline-core/scripts/close-coordinator.mjs
+@@ -104,6 +104,15 @@ function deriveCriticAddenda(root, uncoveredIds) {
+   return { written, commitPaths: written.flatMap((entry) => [entry.addendumPath, entry.evidencePath]).sort() };
+ }
+ 
++/** C72 W2-K1 (B22): the refusal names the receipt the addendum binds to (the digest used to be dug out of the lineage files by hand). Empty when no consumed receipt can be read. */
++function receiptDigestNote(root) {
++  try {
++    const receipts = consumedCriticReceipts(root);
++    if (receipts.length === 0) return "";
++    return `. Consumed Critic receipts an addendum can bind to (criticPacketId, reviewCandidateCommit, criticReceiptSha256): ${receipts.slice(0, 8).map((receipt) => `${receipt.packetId} ${receipt.reviewCandidateCommit} ${receipt.criticReceiptSha256}`).join("; ")}${receipts.length > 8 ? `; and ${receipts.length - 8} more` : ""}`;
++  } catch { return ""; }
++}
++
+ function assertCourseCriticEvidence(root, feature, { audited, deriveAddenda = false }) {
+   const directory = dirname(feature.planPath);
+   // AC-108: the course is read through the shared reader (working copy under the Git common directory, else the tracked handover copy).
+@@ -133,7 +142,7 @@ function assertCourseCriticEvidence(root, feature, { audited, deriveAddenda = fa
+       const reasons = coverage.readFindings.filter((finding) => ids.some((id) => finding.includes(id))).slice(0, 3)
+         .map((finding) => (finding.length > 300 ? `${finding.slice(0, 300)}...` : finding));
+       const why = reasons.length > 0 ? ` (${reasons.join("; ")})` : "";
+-      return (`feature close preparation is blocked: ${ids.join(", ")} require a Critic and carry no matching Critic evidence${why}; repair: if a passed, consumed Critic receipt already covers the record (its own task id, or a feature-wide Critic course whose reviewed range contains the record's commit), write the byte-bound addendum with node <plugin-root>/scripts/dispatch-record-write.mjs --repo-root <repo-root> --critic-addendum <request.json> once for EACH uncovered record (one addendum file per record; the request file is the pipeline.critic-disposition-addendum.v1 object; see the close-feature skill), then plan the transition again; a failed receipt never binds without a PO residual acceptance of its minor findings (the PO's own attended step: node <plugin-root>/scripts/pipeline-state.mjs approve-residual-acceptance --by <name> --critic-packet <packet-id>), and a course closed by a residual acceptance covers the records of all its registered rounds when the addendum names the course's last round (its criticPacketId and reviewCandidateCommit are that round's); otherwise run the Critic dispatch for each of them, then write the addendum the same way; follow-up = correction-diff Critic only, over the previously reviewed commit to the new candidate; no round cap since D190/D199; a further correction-diff Critic round is always allowed; the hand-written route above is the exception, not the default: the close writes the addendum itself for every record that exactly one consumed Critic receipt covers (it tries that when the transition is planned, so the ids named here are ones it could not derive: no consumed receipt covers them, several do, or a read failed), so write one by hand only for a record the close left in this list`);
++      return (`feature close preparation is blocked: ${ids.join(", ")} require a Critic and carry no matching Critic evidence${why}; repair: if a passed, consumed Critic receipt already covers the record (its own task id, or a feature-wide Critic course whose reviewed range contains the record's commit), write the byte-bound addendum with node <plugin-root>/scripts/dispatch-record-write.mjs --repo-root <repo-root> --critic-addendum <request.json> once for EACH uncovered record (one addendum file per record; the request file is the pipeline.critic-disposition-addendum.v1 object; see the close-feature skill), then plan the transition again; a failed receipt never binds without a PO residual acceptance of its minor findings (the PO's own attended step: node <plugin-root>/scripts/pipeline-state.mjs approve-residual-acceptance --by <name> --critic-packet <packet-id>), and a course closed by a residual acceptance covers the records of all its registered rounds when the addendum names the course's last round (its criticPacketId and reviewCandidateCommit are that round's); otherwise run the Critic dispatch for each of them, then write the addendum the same way; follow-up = correction-diff Critic only, over the previously reviewed commit to the new candidate; no round cap since D190/D199; a further correction-diff Critic round is always allowed; the hand-written route above is the exception, not the default: the close writes the addendum itself for every record that exactly one consumed Critic receipt covers (it tries that when the transition is planned, so the ids named here are ones it could not derive: no consumed receipt covers them, several do, or a read failed), so write one by hand only for a record the close left in this list${receiptDigestNote(root)}`);
+     };
+     // D223 (slice 2): only plan-transition derives; apply-transition re-runs this check and must stay a pure check.
+     const derived = deriveAddenda ? deriveCriticAddenda(root, coverage.requiredTaskIds) : { written: [], commitPaths: [] };
+diff --git a/plugins/pipeline-core/scripts/critic-round-cli.mjs b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+index d2c08e65dcb8c629f8650a43216d8729d3157b83..da4964dc12c9cf2b0b5850b23cefb3f375dd5acb 100644
+--- a/plugins/pipeline-core/scripts/critic-round-cli.mjs
++++ b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+@@ -13,7 +13,8 @@ import { dirname, join, posix, relative, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { CODEX_T1_ASSURANCE_BY_ADAPTER, CRITIC_FILL_VOCABULARY, fillCriticBriefing } from "../lib/critic-briefing-build.mjs";
+ import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
+-import { admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, readRoundState, writeRoundState } from "../lib/critic-round.mjs";
++import { addCriticReviewLineage } from "../lib/feature-package-registration.mjs";
++import { admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, readRoundState, reboundRequestRoute, releaseRoundPacket, salvageCapturedReturn, writeRoundState } from "../lib/critic-round.mjs";
+ import { SAFE_ID, admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
+ import { runCriticSplitMergeCli } from "./critic-split-merge.mjs";
+ import { recordedRoundOutcome, runSessionCriticFinalizerCli } from "./session-critic-finalizer.mjs";
+@@ -23,6 +24,8 @@ const VERB = "critic-round";
+ const AGENT_TYPES = ["critic", "critic-high-risk", "default"];
+ const LABEL = /^[a-z0-9][a-z0-9._-]{0,40}$/u;
+ const CODE_PREFIX = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+: /u;
++/** C72 W2-K1: the refusals of the collect step whose cause is a Source return that was never issued; the recovery mode of close replays the Critic's captured final message for exactly these. */
++const RECOVERABLE_COLLECT = new Set(["CRR-NO-RECORD", "CSM-PACKET-NO-RECORDS", "CSM-CHILD-MISSING"]);
+ 
+ /** The file functions of the injected `deps` (tests keep the round in memory); the real ones otherwise. */
+ const fsOf = (deps) => ({ existsSync: deps.exists ?? nodeFs.existsSync, readFileSync: deps.readFile ?? nodeFs.readFileSync, mkdirSync: deps.mkdir ?? nodeFs.mkdirSync, writeFileSync: deps.writeFile ?? nodeFs.writeFileSync });
+@@ -145,13 +148,39 @@ export function closeCriticRound(options, deps, host) {
+   let state;
+   try { state = readRoundState(root, options.folder, { fs: fsOf(deps) }); } catch (error) { return refuse(host, "round", "close", String(error?.code ?? "CRR-ROUND-INVALID"), String(error?.message ?? error), "prepare the round again"); }
+   if (state === null) return refuse(host, "round", "close", "PREP-ROUND-MISSING", `no round was prepared in ${options.folder}`, "run the prepare step first; it prints the close command with its folder");
+-  if (options.messageFile !== undefined && state.runner !== "codex") return argumentRefusal(host, "close", "--message-file belongs to the no-record Codex route only; this round's Critic returns through its stop, which keeps the verdict");
++  if (options.messageFile !== undefined && state.runner !== "codex") return argumentRefusal(host, "close", "--message-file belongs to the no-record Codex route only; this round's Critic returns through its stop, which keeps the verdict; if it kept none, run this close command again without --message-file: its recovery mode replays the final message the Critic's own stop captured");
++  // C72 W2-K1 (CGB-CONFLICT): `options.release` (set by a `--release` flag once prepare-dispatch.mjs parses it) is the typed release of this round's stuck packet; it never discards a usable Critic output.
++  if (options.release === true) {
++    const released = releaseRoundPacket({ root, round: state });
++    if (!released.ok) return refuse(host, "release", "close", released.code, released.message, "run the identical close command without the release option");
++    return host.outcome(VERB, "ready", { packetId: state.packetId, released: true, next: { note: "the stuck packet no longer owns the review unit: run the prepare command again; it admits a fresh packet under this folder. A new dispatch of the Critic is the last resort, and now it is needed" } });
++  }
+   // A finished round answers with what it recorded (exit 0); the finalizer would refuse the replay.
+   const recorded = (deps.recordedOutcome ?? recordedRoundOutcome)({ root, packetId: state.packetId });
+   if (recorded?.status === "recorded") return finished(host, state, [recorded.manifestPath, recorded.lineagePath]);
+-  if (recorded?.status === "consumed-unregistered") return refuse(host, "lineage", "close", "PREP-ROUND-LINEAGE-OPEN", "this round was finalized but its lineage is not registered yet", `register-feature-package.mjs --root ${root} --add-review-lineage --packet ${state.packetId}, then commit the paths it prints`);
+-  const collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeCli });
+-  if (!collected.ok) return refuse(host, "collect", "close", collected.code, collected.message, "fix the named cause and run the identical close command again; nothing was written");
++  if (recorded?.status === "consumed-unregistered") {
++    // C72 W2-K1 (B24): a finalized round whose lineage is not registered is a typed retry over the SAME Critic output: the registration runs here, in process, and its refusal prints the rule and the cause.
++    let retry;
++    try { retry = (deps.addLineageFn ?? addCriticReviewLineage)({ root, packetId: state.packetId }); } catch { retry = null; }
++    if (retry?.status === "lineage-added" || retry?.status === "already-registered") {
++      return finished(host, state, Array.isArray(retry.commitPaths) ? retry.commitPaths : [retry.manifestPath, retry.lineagePath].filter((path) => typeof path === "string"),
++        { recovery: { used: true, reason: "PREP-ROUND-LINEAGE-OPEN", input: "the-finalized-critic-output", step: "lineage-registered-in-process" } });
++    }
++    return refuse(host, "lineage", "close", "PREP-ROUND-LINEAGE-OPEN", `this round was finalized but its lineage is not registered yet${retry?.code === undefined ? "" : ` (cause ${retry.code}: ${String(retry.message ?? "").slice(0, 1200)})`}`,
++      `the Critic output is kept and the round is finalized: this is a typed retry, never a new dispatch. Fix the named cause and run the identical close command again, or run register-feature-package.mjs --root ${root} --add-review-lineage --packet ${state.packetId}, then commit the paths it prints`);
++  }
++  let collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeCli });
++  // C72 W2-K1 (PO requirement 2026-11-29, B17): the recovery mode of this close. It is entered by the close itself, never by a file the caller writes: when the packet holds no usable Source return, the final
++  // message the Critic's own stop captured (lib/critic-round.mjs, written by hooks/critic-verdict-stop-check.mjs into the private packet directory) is replayed through the Source-return issuer and collected again.
++  let recovery = null;
++  if (!collected.ok && RECOVERABLE_COLLECT.has(collected.code)) {
++    const salvaged = salvageCapturedReturn({ root, round: state });
++    if (salvaged.ok && salvaged.replayed > 0) {
++      recovery = { used: true, reason: collected.code, input: "captured-final-message-of-the-critic-stop", replayed: salvaged.replayed };
++      collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeCli });
++    } else if (!salvaged.ok) collected = { ...collected, message: `${collected.message}; recovery tried and found nothing: ${salvaged.message}` };
++  }
++  if (!collected.ok) return refuse(host, "collect", "close", collected.code, collected.message, "run the identical close command again once the named cause is fixed; nothing was written. The close enters its recovery mode itself when the Critic's own stop was captured; a new dispatch is the last resort");
+   const fs = fsOf(deps);
+   let verdictPath;
+   try { verdictPath = JSON.parse(String(fs.readFileSync(resolve(root, state.requestPath), "utf8"))).verdictPath; } catch { verdictPath = null; }
+@@ -159,7 +188,17 @@ export function closeCriticRound(options, deps, host) {
+   if (inside === "" || inside.startsWith("..") || /^[A-Za-z]:|^[\\/]/u.test(verdictPath)) return refuse(host, "request", "close", "PREP-ROUND-REQUEST", `the request file ${state.requestPath} names no repository-relative verdictPath`, "run the prepare step again");
+   fs.mkdirSync(dirname(resolve(root, verdictPath)), { recursive: true });
+   fs.writeFileSync(resolve(root, verdictPath), `${JSON.stringify(collected.verdict, null, 2)}\n`, "utf8");
+-  const result = (deps.finalizeCli ?? runSessionCriticFinalizerCli)(["finalize", "--root", root, "--request", state.requestPath, ...(options.allowCallerAuthoredFallback === true ? ["--allow-caller-authored-fallback"] : []), ...(options.stage === true ? ["--stage"] : [])]);
++  const finalizeArgv = ["finalize", "--root", root, "--request", state.requestPath, ...(options.allowCallerAuthoredFallback === true ? ["--allow-caller-authored-fallback"] : []), ...(options.stage === true ? ["--stage"] : [])];
++  let result = (deps.finalizeCli ?? runSessionCriticFinalizerCli)(finalizeArgv);
++  // C72 W2-K1 (B21): a stale admission (the request names another route than the packet was admitted with) is re-bound ONCE, only for a verdict a runner record issued (never a caller-authored one), and the
++  // receipt says both values. The finalizer re-derives every binding, so nothing is granted here: the request is brought to what the sealed packet says, or the refusal stays.
++  if (result.output?.code === "SCF-PRELAUNCH-BINDING" && collected.callerAuthored === false) {
++    const rebound = reboundRequestRoute({ root, round: state, fs });
++    if (rebound.length > 0) {
++      recovery = { ...(recovery ?? { used: true, reason: "SCF-PRELAUNCH-BINDING" }), used: true, reboundRoute: rebound };
++      result = (deps.finalizeCli ?? runSessionCriticFinalizerCli)(finalizeArgv);
++    }
++  }
+   const output = result.output ?? {};
+   if (result.exitCode !== 0 || output.status !== "completed") {
+     return host.stopped(VERB, "finalize", { code: String(output.code ?? "SCF-INTERNAL"), reason: String(output.detail ?? `finalize returned status ${output.status ?? "none"}`).slice(0, 1500),
+@@ -167,5 +206,5 @@ export function closeCriticRound(options, deps, host) {
+   }
+   const lineage = output.lineage ?? null;
+   return finished(host, state, [...(Array.isArray(output.paths) ? output.paths : []), ...(Array.isArray(lineage?.commitPaths) ? lineage.commitPaths : [])],
+-    { origin: collected.origin, callerAuthored: collected.callerAuthored, lineage, ...(output.staged === undefined ? {} : { staged: output.staged }), ...(output.stageRefused === undefined ? {} : { stageRefused: output.stageRefused }) });
++    { origin: collected.origin, callerAuthored: collected.callerAuthored, lineage, ...(recovery === null ? {} : { recovery }), ...(output.staged === undefined ? {} : { staged: output.staged }), ...(output.stageRefused === undefined ? {} : { stageRefused: output.stageRefused }) });
+ }
+diff --git a/plugins/pipeline-core/scripts/critic-split-merge.mjs b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+index 91f3c2549dbe61587d87adb7c28c45440728fb4c..8b2b66758fe3128628ee91224cbadec9eb169b3a 100644
+--- a/plugins/pipeline-core/scripts/critic-split-merge.mjs
++++ b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
+ import { spawnSync } from "node:child_process";
+ import { fileURLToPath } from "node:url";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+-import { repairGrantCommandLine } from "../lib/dispatch-budget-notice.mjs";
++import { criticNoRecordRoute, repairGrantCommandLine } from "../lib/dispatch-budget-notice.mjs";
+ import { criticSplitDigest, mergeSplitVerdicts } from "../lib/critic-split.mjs";
+ import { CRITIC_PO_EXCEPTION_KIND, verifyClearedCriticPoException } from "../lib/critic-po-exception.mjs";
+ import { readPrivateApprovals, resolveCriticalApprovalCommonDir } from "../lib/critical-action-authorization.mjs";
+@@ -44,7 +44,7 @@ function childrenFromPacket(root, packetId) {
+   let records = [];
+   try { records = readCriticSplitSourceReturns({ controlRoot: packetsRoot, packetId }); } catch { records = []; }
+   const problems = problemText(readCriticReturnProblems({ controlRoot: packetsRoot, packetId }));
+-  if (records.length === 0) throw new MergeUsageError(`packet ${JSON.stringify(String(packetId).slice(0, 40))} holds no Critic Source return${problems};${describeCriticStopNote(readCriticStopNote({ controlRoot: packetsRoot }))} repair: let the module Critics return through their stop, or pass --split <split file> and one --child <entryId>=<verdict file> per entry`, "CSM-PACKET-NO-RECORDS");
++  if (records.length === 0) throw new MergeUsageError(`packet ${JSON.stringify(String(packetId).slice(0, 40))} holds no Critic Source return${problems};${describeCriticStopNote(readCriticStopNote({ controlRoot: packetsRoot }))} repair:${criticNoRecordRoute({ scriptPath: join(dirname(fileURLToPath(import.meta.url)), "dispatch-budget-grant.mjs"), rootDir: root })} The hand-fed form (--split <split file> and one --child <entryId>=<verdict file> per entry) labels the verdict caller-authored`, "CSM-PACKET-NO-RECORDS");
+   const digests = new Set(records.map((record) => record?.splitSha256));
+   const split = digests.size === 1 ? readAdmittedSplit(join(packetsRoot, packetId), [...digests][0]) : undefined;
+   if (split === undefined) throw new MergeUsageError(`the Source returns of packet ${packetId} do not bind one admitted split; repair: pass --split <split file> and one --child <entryId>=<verdict file> per entry`, "CSM-PACKET-SPLIT");
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs
+index 7dfd3943572ba43b9d8e4ceb55279be832f4ff8e..12df976cfafe69ad1dd9f5bb5cd71c7d2866ab64 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs
+@@ -1,7 +1,8 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // Guard module "session-critic-finalizer-cli-support" (layer 0), split out of session-critic-finalizer.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
+-import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
++import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync } from "node:fs";
++import { releaseCriticPacket } from "../lib/critic-packet-release.mjs";
+ import { isPhysicalScratchTarget } from "../lib/physical-scratch-boundary.mjs";
+ import { ensureAgentPipelineRoot, repairOwnedWindowsPrivateDirectory } from "../lib/hardened-private-directory.mjs";
+ import { hardenWindowsPrivateDirectory } from "../lib/windows-private-state.mjs";
+@@ -14,7 +15,7 @@ import { CRITIC_SPLIT_SOURCE_RETURN_SCHEMA, readCriticSourceReturn, readCriticSp
+ import { SPLIT_NEXT_ROUND_REPAIR, attributeVerdict, criticSplitDigest, mergeSplitVerdicts, splitFreshCriticRoute } from "../lib/critic-split.mjs";
+ import { selectModelRoleForTask } from "./model-role-dispatch-select.mjs";
+ import { COURSE_EVIDENCE_GAP_CODES, courseEvidenceGapText, locateCourseEvidenceGap, resolveRegisteredCriticCourseIdentity } from "../lib/critic-course-admission.mjs";
+-import { canonicalJson, sha256 } from "./critic-packet-preflight.mjs";
++import { canonicalJson, inspectClaimedSessionAdmission, sha256 } from "./critic-packet-preflight.mjs";
+ import { SESSION_CRITIC_ASSURANCE, PACKET_ID, SHA256, SAFE_ID, SessionCriticFinalizerError, fail, record, exact } from "../lib/session-critic-finalizer-read.mjs";
+ 
+ /** Durable, runner-neutral acceptance boundary for the ordinary fresh-session Critic. */
+@@ -136,6 +137,38 @@ const HERE = dirname(fileURLToPath(import.meta.url));
+ 
+ export const ROUTE_KEYS = Object.freeze(["routeId", "runner", "adapter", "provider", "modelTier", "effortTier"]);
+ 
++/**
++ * C72 W2-K1 (B21): the fields of the route the packet was ADMITTED with that differ from the route a request now names, as `[{ field, requested, admitted }]`; empty when they are the same
++ * (assurance and projection digest are derived values, not fields a request chooses).
++ */
++export function routeDifferences(admittedRoute, requestedRoute) {
++  return ROUTE_KEYS.filter((field) => admittedRoute?.[field] !== requestedRoute?.[field]).map((field) => ({ field, requested: requestedRoute?.[field] ?? null, admitted: admittedRoute?.[field] ?? null }));
++}
++const routeGapText = (differences) => differences.map(({ field, requested, admitted }) => `${field} request ${JSON.stringify(requested)} admitted ${JSON.stringify(admitted)}`).join("; ");
++/** The SCF-PRELAUNCH-BINDING text of a route that differs from the admitted one: the field, both values and the repair route (the code alone said only "invalid"). Short on purpose: the CLI prints the first 200 characters. */
++export const routeBindingMessage = (differences, repair) => `Session Critic route binding differs: ${routeGapText(differences)}; repair: ${repair}`;
++/** Any file a launched Critic leaves in the packet directory: its record, a send-back marker, a capture of its final message, or the reason of a return without a record. */
++const LAUNCH_TRACE = /^(?:source-return(?:-[a-f0-9]{64})?|verdict-requested-[a-f0-9]{64}|critic-return-capture-[a-f0-9]{64}|return-problem-(?:[a-f0-9]{64}|unknown)|verdict-stop-block-[a-f0-9]{64})\.json$/u;
++
++/**
++ * C72 W2-K1 (B21): `admit` on a packet that already exists answers already-admitted ONLY for the same route. A different route re-binds when nothing was launched: the unlaunched packet is released
++ * (its audit line names both values) and the caller admits afresh with the new route under the same packet id. When anything shows that a Critic ran, or the packet cannot be read, it refuses
++ * SCF-PRELAUNCH-BINDING naming both values and the repair. Returns true when the packet was released (the caller then admits afresh), false when the route is the same.
++ */
++export function rebindStaleRoute({ controlRoot, packetId, route, deps = {} }) {
++  let current;
++  try { current = inspectClaimedSessionAdmission({ controlRoot, packetId }, deps.packetDependencies); } catch { return false; }
++  const differences = routeDifferences(current.packet.route, route);
++  if (differences.length === 0) return false;
++  const text = routeGapText(differences);
++  const launched = readdirSync(join(controlRoot, packetId)).some((name) => LAUNCH_TRACE.test(name));
++  if (launched) fail("SCF-PRELAUNCH-BINDING", routeBindingMessage(differences, "a Critic returned, run critic-round close (recovery re-binds)"));
++  try { releaseCriticPacket({ controlRoot, packetId, reason: `route-rebind before launch: ${text}`.slice(0, 160).replace(/[^A-Za-z0-9 :,._-]/gu, "-") }); } catch (error) {
++    fail("SCF-PRELAUNCH-BINDING", `Session Critic finalization is invalid (route binding): ${text}. The unlaunched packet could not be re-bound (${error?.code ?? "release failed"}); repair: session-critic-finalizer.mjs release this packet, then prepare the round again`);
++  }
++  return true;
++}
++
+ export const REQUEST_KEYS = Object.freeze(["schema", "taskId", "projectId", "sessionId", "packetId", "trigger", "route", "review", "verdictPath", "event"]);
+ 
+ export const REVIEW_KEYS = Object.freeze(["base", "candidate", "specPath", "guardrailPaths", "evidencePaths", "priorCriticEvidencePath"]);
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+index 8b28b9544fc389b886a23952dadafc78e43646da..d8bbcdad7158e1813ad007d8cc10f28d60d76554 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+@@ -28,7 +28,7 @@ import { SESSION_CRITIC_ASSURANCE, PACKET_ID, SHA256, OID, SAFE_ID, SessionCriti
+ import { criticPoExceptionDisplay, criticPoExceptionResultFields, runCriticPoExceptionVerb } from "../lib/critic-po-exception.mjs";
+ import { criticPoExceptionHostPorts, criticPoExceptionSignBlock, criticPoExceptionSignaturePurpose } from "../lib/critic-po-exception-host.mjs";
+ import { SESSION_CRITIC_RESULT_SCHEMA, assertVerdict, validateResult, receiptFor } from "../lib/critic-session-result.mjs";
+-import { CLI_HELP, EVENT_KEYS, GENERIC_BATCH_CORRECTION_REQUEST_SCHEMA, GENERIC_BATCH_REGISTRATION_REQUEST_SCHEMA, REQUEST_KEYS, REVIEW_KEYS, ROUTE_KEYS, SCF_REQUEST_SHAPE, SESSION_CRITIC_ADMISSION_RESULT_SCHEMA, SESSION_CRITIC_BATCH_RECOVERY_REQUEST_SCHEMA, SESSION_CRITIC_CLI_ERROR_SCHEMA, SESSION_CRITIC_EVIDENCE_INDEX_SCHEMA, SESSION_CRITIC_EXPORT_REQUEST_SCHEMA, SESSION_CRITIC_EXPORT_RESULT_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA, SESSION_CRITIC_FINALIZE_RESULT_SCHEMA, SESSION_CRITIC_RELEASE_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_INSPECT_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_SUPERSEDE_REQUEST_SCHEMA, SIGNED_IMPORT_REVIEW_ANCHOR_SCHEMA, SUCCESSOR_FEATURE_ID, actionIdentity, candidateFor, controlRootFor, featureReservationFor, genericBatchFor, genericCourseFor, originGate, readBoundedJson, readPhysicalRequest, repoPath, routeFor, selectedSessionCriticModelRole, sessionId, takeoverRequestRepair, takeoverTarget, takeoverVerbHelp } from "./session-critic-finalizer-cli-support.mjs";
++import { CLI_HELP, EVENT_KEYS, GENERIC_BATCH_CORRECTION_REQUEST_SCHEMA, GENERIC_BATCH_REGISTRATION_REQUEST_SCHEMA, REQUEST_KEYS, REVIEW_KEYS, ROUTE_KEYS, SCF_REQUEST_SHAPE, SESSION_CRITIC_ADMISSION_RESULT_SCHEMA, SESSION_CRITIC_BATCH_RECOVERY_REQUEST_SCHEMA, SESSION_CRITIC_CLI_ERROR_SCHEMA, SESSION_CRITIC_EVIDENCE_INDEX_SCHEMA, SESSION_CRITIC_EXPORT_REQUEST_SCHEMA, SESSION_CRITIC_EXPORT_RESULT_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA, SESSION_CRITIC_FINALIZE_RESULT_SCHEMA, SESSION_CRITIC_RELEASE_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_INSPECT_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_SUPERSEDE_REQUEST_SCHEMA, SIGNED_IMPORT_REVIEW_ANCHOR_SCHEMA, SUCCESSOR_FEATURE_ID, actionIdentity, candidateFor, controlRootFor, featureReservationFor, genericBatchFor, genericCourseFor, originGate, readBoundedJson, readPhysicalRequest, rebindStaleRoute, repoPath, routeBindingMessage, routeDifferences, routeFor, selectedSessionCriticModelRole, sessionId, takeoverRequestRepair, takeoverTarget, takeoverVerbHelp } from "./session-critic-finalizer-cli-support.mjs";
+ 
+ export { GENERIC_BATCH_CORRECTION_REQUEST_SCHEMA, GENERIC_BATCH_REGISTRATION_REQUEST_SCHEMA, SESSION_CRITIC_ADMISSION_RESULT_SCHEMA, SESSION_CRITIC_BATCH_RECOVERY_REQUEST_SCHEMA, SESSION_CRITIC_CLI_ERROR_SCHEMA, SESSION_CRITIC_EVIDENCE_INDEX_SCHEMA, SESSION_CRITIC_EXPORT_REQUEST_SCHEMA, SESSION_CRITIC_EXPORT_RESULT_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA, SESSION_CRITIC_FINALIZE_RESULT_SCHEMA, SESSION_CRITIC_RELEASE_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_INSPECT_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_SUPERSEDE_REQUEST_SCHEMA, SIGNED_IMPORT_REVIEW_ANCHOR_SCHEMA, featureCourseInputFor, splitChildMissingMessage, takeoverIdentityDetail, takeoverVerbHelp } from "./session-critic-finalizer-cli-support.mjs";
+ export { SESSION_CRITIC_RECEIPT_SCHEMA, SESSION_CRITIC_ASSURANCE, SessionCriticFinalizerError, validateSessionCriticReceipt } from "../lib/session-critic-finalizer-read.mjs";
+@@ -160,6 +160,9 @@ function resumeHeldGenericPacket(options, deps) {
+   if (!isSuccessfulSpawn(head) || head.stdout.trim() !== packet.candidate?.commit || packet.request?.taskId !== options.taskId) return null;
+   const preflightSha256 = packet.request?.sessionBinding?.preflightSha256;
+   if (!SHA256.test(preflightSha256 ?? "")) return null;
++  // C72 W2-K1 (B21): a held packet answers already-admitted only for the route it was admitted with; an unlaunched one with another route is released and admitted afresh by the caller (null), a launched one refuses naming both values.
++  const heldRole = packet.request?.sessionBinding?.modelRole;
++  if (rebindStaleRoute({ controlRoot, packetId, route: heldRole === undefined ? options.route : { ...options.route, modelTier: heldRole.modelId }, deps })) return null;
+   const reference = options.genericBatchRef;
+   if (!exact(reference, ["batchId", "registrationSha256", "memberSha256"])) return null;
+   const genericBatch = { batchRef: { batchId: reference.batchId, registrationSha256: reference.registrationSha256 }, memberSha256: reference.memberSha256 };
+@@ -225,7 +228,8 @@ export function admitSessionCriticReview(options, deps = {}) {
+     : { ...options.route, modelTier: modelRole.modelId }, preflightSha256);
+   const genericBatch = genericBatchFor(options, preflight);
+   const controlRoot = controlRootFor(root);
+-  if (existsSync(join(controlRoot, packetId))) {
++  const reboundRoute = existsSync(join(controlRoot, packetId)) && rebindStaleRoute({ controlRoot, packetId, route, deps });
++  if (!reboundRoute && existsSync(join(controlRoot, packetId))) {
+     const retained = genericBatch === null ? featureReservationFor(options,preflight,root,controlRoot,packetId,preflightSha256)
+       : readReservedGenericCriticBatchAdmission({ controlRoot, packetId, preflightSha256, ...genericBatch });
+     const course = genericCourseFor(retained.reservation);
+@@ -451,6 +455,8 @@ export function finalizeSessionCriticReview(options, deps = {}) {
+   const genericReservation = genericBatch === null ? null : readReservedGenericCriticBatchAdmission({ controlRoot, packetId, preflightSha256, ...genericBatch });
+   if(genericBatch===null)featureReservationFor(options,preflight,root,controlRoot,packetId,preflightSha256);
+   const expectedCourse = genericReservation === null ? courseDigestsFor(preflight) : genericCourseFor(genericReservation.reservation);
++  const routeGap = routeDifferences(packet.route, admittedRouteFor(packet, options.route, (deps.criticDutyFn ?? criticDutyForPreflight)({ root, preflight }), preflightSha256));
++  if (routeGap.length > 0) fail("SCF-PRELAUNCH-BINDING", routeBindingMessage(routeGap, "run critic-round close (recovery re-binds)"));
+   if (admitted.admission.preflightSha256 !== preflightSha256
+     || admitted.admission.courseSourceSha256 !== expectedCourse.courseSourceSha256
+     || admitted.admission.courseDecisionSha256 !== expectedCourse.courseDecisionSha256
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index c36b4d8b3bd569a89d305d42707a27b6add45fda..26d9f1b3edcd42d80c00fa7fd5d990184a0d3233 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -26,6 +26,10 @@ import { readBoundConsumedCriticReceipt, readConsumedCriticCourseResult } from "
+ import { preflightCriticDispatch, preflightCriticDispatchWithAdmitRequest } from "./critic-dispatch-preflight.mjs";
+ import { admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
+ import * as finalizerModule from "./session-critic-finalizer.mjs";
++import { closeCriticRound } from "./critic-round-cli.mjs";
++import { writeRoundState } from "../lib/critic-round.mjs";
++import { issueCriticSourceReturn } from "../lib/critic-source-return.mjs";
++import { checkCriticVerdictAtStop } from "../hooks/critic-verdict-stop-check.mjs";
+ 
+ import {
+   SESSION_CRITIC_ASSURANCE,
+@@ -3938,3 +3942,116 @@ test("C67 TF1C (2) acceptPartial with no usable Source return at all refuses SCF
+   assert.equal(accepted.independence, "source-issued-origin");
+   assert.equal(accepted.unreviewedEntries.length, 2);
+ });
++
++// C72 W2-K1 (AC-264): the real chain of a round that failed mechanically: failure, recovery, finalized receipt. Real admit, real stop check, real Source-return issuer, real close, real finalizer.
++const K1_ROUND_HOST = { SELF: "prepare-dispatch.mjs", usageRepair: (what) => `usage of ${what}`,
++  stopped: (verb, step, stop, code, extra = {}) => ({ status: "stopped", verb, step, stop: { ...stop }, code, ...extra }), outcome: (verb, status, body) => ({ status, verb, ...body }) };
++function k1Round(fx, route = { ...options(fx).route, runner: "claude" }) {
++  const requestPath = writeScratchRequest(fx, "round-request.json", cliBatchRequest(fx, { route }));
++  const admit = runSessionCriticFinalizerCli(["admit", "--root", fx.root, "--request", requestPath]);
++  assert.equal(admit.exitCode, 0, JSON.stringify(admit.output));
++  writeRoundState(fx.root, "f1", { schema: "pipeline.critic-round.v1", packetId: "6".repeat(32), requestPath, briefings: ["scratch/critic-briefing/f1/critic.briefing.md"], runner: "claude", createdAt: new Date().toISOString() });
++  return { requestPath, commonDir: join(fx.root, ".git"), packetDir: join(fx.root, ".git", "agent-pipeline", "critic-packets", "6".repeat(32)) };
++}
++const k1Stop = (fx, text, extra = {}) => ({ hook_event_name: "SubagentStop", session_id: "33333333-aaaa-bbbb-cccc-444444444444", agent_type: "pipeline-core:critic", agent_id: "agent-critic-1", last_assistant_message: text, stop_hook_active: false, cwd: fx.root, ...extra });
++
++test("C72-K1 chain B17: prose is sent back, the valid return is captured, the close recovers it from the capture and finalizes source-issued, never caller-authored", () => {
++  const fx = fixture();
++  try {
++    const round = k1Round(fx);
++    const blocked = checkCriticVerdictAtStop({ commonDir: round.commonDir, input: k1Stop(fx, "The review is done, everything passes.") });
++    assert.equal(blocked.action, "block", "failure: the Critic returned no verdict");
++    const returned = checkCriticVerdictAtStop({ commonDir: round.commonDir, input: k1Stop(fx, criticReturn()) });
++    assert.equal(returned.status, "valid-captured");
++    assert.equal(existsSync(join(round.packetDir, "source-return.json")), false, "the old route would end here: no record, so the round cannot close");
++    const closed = closeCriticRound({ root: fx.root, folder: "f1" }, {}, K1_ROUND_HOST);
++    assert.equal(closed.status, "ready", JSON.stringify(closed));
++    assert.equal(closed.finalized, true);
++    assert.equal(closed.callerAuthored, false);
++    assert.equal(closed.origin, "source-return-sidecar");
++    assert.deepEqual([closed.recovery.used, closed.recovery.reason, closed.recovery.replayed], [true, "CRR-NO-RECORD", 1]);
++    const { receipt } = readConsumedCandidateReceipt({ controlRoot: join(round.commonDir, "agent-pipeline", "critic-packets"), packetId: "6".repeat(32) });
++    assert.equal(receipt.independence, "source-issued-origin", "the finalized receipt carries the runner-issued origin label");
++    // B24: a finalized round whose lineage is open is a typed retry over the same output, registered in process (injected here: this fixture has no feature course)
++    const registered = [];
++    const retried = closeCriticRound({ root: fx.root, folder: "f1" }, { recordedOutcome: () => ({ status: "consumed-unregistered" }), addLineageFn: (request) => { registered.push(request.packetId); return { status: "lineage-added", commitPaths: ["specs/x/lifecycle.json", "specs/x/lineage.json"] }; } }, K1_ROUND_HOST);
++    assert.deepEqual([retried.finalized, registered.length, retried.recovery.reason], [true, 1, "PREP-ROUND-LINEAGE-OPEN"]);
++    const failed = closeCriticRound({ root: fx.root, folder: "f1" }, { recordedOutcome: () => ({ status: "consumed-unregistered" }), addLineageFn: () => ({ status: "refused", code: "FPR-LINEAGE-COMPILE", message: "the course identity does not resolve (CCA-X)" }) }, K1_ROUND_HOST);
++    assert.equal(failed.stop.code, "PREP-ROUND-LINEAGE-OPEN");
++    assert.match(failed.stop.reason, /cause FPR-LINEAGE-COMPILE: the course identity does not resolve/u, "the refusal prints the cause");
++    assert.match(failed.stop.repair, /typed retry, never a new dispatch/u);
++  } finally { cleanup(fx); }
++});
++
++test("C72-K1 chain B17: with no capture and no record the close refuses, names the recovery and the last-resort new dispatch, and a hand-written verdict file changes nothing", () => {
++  const fx = fixture();
++  try {
++    const round = k1Round(fx);
++    writeFileSync(join(fx.root, "evidence", "critic-verdict.json"), `${JSON.stringify(verdict())}\n`);
++    const refused = closeCriticRound({ root: fx.root, folder: "f1" }, {}, K1_ROUND_HOST);
++    assert.equal(refused.status, "stopped", JSON.stringify(refused));
++    assert.equal(refused.stop.code, "CRR-NO-RECORD");
++    assert.match(refused.stop.reason, /new dispatch is the last resort/u);
++    assert.match(refused.stop.reason, /dispatch-budget-grant\.mjs/u, "the generated resume route");
++    const messageRefused = closeCriticRound({ root: fx.root, folder: "f1", messageFile: "scratch/x.txt" }, {}, K1_ROUND_HOST);
++    assert.equal(messageRefused.stop.code, "PREP-ARGUMENT");
++    assert.match(messageRefused.stop.reason, /recovery mode/u, "the Claude refusal of --message-file names the route that works");
++    assert.equal(existsSync(join(round.packetDir, "source-return.json")), false, "the planted file produced no record");
++  } finally { cleanup(fx); }
++});
++
++test("C72-K1 B21 admit: the same route is already-admitted; another route re-binds an unlaunched packet, and refuses naming both values once a Critic returned", () => {
++  const fx = fixture();
++  try {
++    const round = k1Round(fx);
++    const again = (route) => { const path = writeScratchRequest(fx, "round-request.json", cliBatchRequest(fx, { route })); return runSessionCriticFinalizerCli(["admit", "--root", fx.root, "--request", path]); };
++    const same = again({ ...options(fx).route, runner: "claude" });
++    assert.equal(same.output.status, "already-admitted", JSON.stringify(same.output));
++    const rebound = again({ ...options(fx).route, runner: "claude", modelTier: "another-tier" });
++    assert.equal(rebound.exitCode, 0, JSON.stringify(rebound.output));
++    assert.equal(rebound.output.status, "admitted", "nothing was launched, so the packet was re-bound, not kept with the old route");
++    assert.equal(inspectClaimedSessionAdmission({ controlRoot: join(round.commonDir, "agent-pipeline", "critic-packets"), packetId: "6".repeat(32) }).packet.route.modelTier, "another-tier");
++    assert.equal(issueCriticSourceReturn({ commonDir: round.commonDir, runner: "claude", input: k1Stop(fx, criticReturn()) }).status, "issued");
++    const refused = again({ ...options(fx).route, runner: "claude", modelTier: "third-tier" });
++    assert.equal(refused.exitCode, 2, JSON.stringify(refused.output));
++    assert.equal(refused.output.code, "SCF-PRELAUNCH-BINDING");
++    assert.match(refused.output.detail, /modelTier request "third-tier" admitted "another-tier"/u, "both values and the field");
++    assert.match(refused.output.detail, /critic-round close/u, "the repair route");
++  } finally { cleanup(fx); }
++});
++
++test("C72-K1 CGB-CONFLICT: a stuck packet without Critic output is released by the close itself; a packet that holds an output is never released, it is recovered", () => {
++  const fx = fixture();
++  try {
++    const round = k1Round(fx);
++    assert.equal(checkCriticVerdictAtStop({ commonDir: round.commonDir, input: k1Stop(fx, criticReturn()) }).status, "valid-captured");
++    const kept = closeCriticRound({ root: fx.root, folder: "f1", release: true }, {}, K1_ROUND_HOST);
++    assert.equal(kept.stop.code, "CRR-RELEASE-HAS-OUTPUT", JSON.stringify(kept));
++    assert.equal(existsSync(round.packetDir), true, "the packet with an output stays");
++  } finally { cleanup(fx); }
++  const fy = fixture();
++  try {
++    const round = k1Round(fy);
++    const released = closeCriticRound({ root: fy.root, folder: "f1", release: true }, {}, K1_ROUND_HOST);
++    assert.equal(released.status, "ready", JSON.stringify(released));
++    assert.equal(released.released, true);
++    assert.equal(existsSync(round.packetDir), false, "the stuck packet no longer owns the review unit");
++    assert.equal(existsSync(join(round.commonDir, "agent-pipeline", "critic-packets", "released", "6".repeat(32))), true, "parked, never deleted");
++  } finally { cleanup(fy); }
++});
++
++test("C72-K1 chain B21: a request whose route differs from the admitted one is re-bound once for a runner-issued verdict, and the result names both values", () => {
++  const fx = fixture();
++  try {
++    const round = k1Round(fx);
++    const request = JSON.parse(readFileSync(join(fx.root, round.requestPath), "utf8"));
++    request.route.modelTier = "another-tier";
++    writeFileSync(join(fx.root, round.requestPath), `${JSON.stringify(request)}\n`);
++    assert.equal(issueCriticSourceReturn({ commonDir: round.commonDir, runner: "claude", input: k1Stop(fx, criticReturn()) }).status, "issued");
++    const closed = closeCriticRound({ root: fx.root, folder: "f1" }, {}, K1_ROUND_HOST);
++    assert.equal(closed.status, "ready", JSON.stringify(closed));
++    assert.equal(closed.finalized, true);
++    assert.equal(closed.callerAuthored, false);
++    assert.deepEqual(closed.recovery.reboundRoute, [{ field: "modelTier", requested: "another-tier", admitted: options(fx).route.modelTier }]);
++  } finally { cleanup(fx); }
++});

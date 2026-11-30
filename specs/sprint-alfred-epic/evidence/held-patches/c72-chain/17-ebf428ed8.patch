@@ -1,0 +1,1240 @@
+diff --git a/docs/adr/0093-a-semgrep-finding-blocks-only-when-the-feature-introduced-it.md b/docs/adr/0093-a-semgrep-finding-blocks-only-when-the-feature-introduced-it.md
+index 0918e6b4f465675e702e073f671774e3b3d76878..9763a475d9f6ce3dce4f2dd208e69c2533233650 100644
+--- a/docs/adr/0093-a-semgrep-finding-blocks-only-when-the-feature-introduced-it.md
++++ b/docs/adr/0093-a-semgrep-finding-blocks-only-when-the-feature-introduced-it.md
+@@ -60,3 +60,18 @@ ADR-0091 (the close's SBOM) and the close-commit split share the feature-range d
+ 
+ **What does not change.** Decisions 1 to 7, the blocking severities (ADR-0094) and gitleaks: a secret still blocks and is never triaged away.
+ 
++## Addendum 2026-11-30 (candidate 72): the v2 security verdict is the exit authority, the shipped catalogue is the consumer fallback, and the triage carry is structural
++
++**Authority.** PO decisions of 2026-11-29 on findings C46 (security v2 as the exit authority; the default control catalogue ships in the plugin) and C61 (the carry of a triage receipt is checked structurally), and the Windows field report of an existing web project (osv-scanner v2). Criterion binding: AC-264 is the closest existing accepted criterion; the PRD and the Spec are unchanged. Plan: `specs/sprint-alfred-epic/plans/c72/intake-findings.md`.
++
++**Why.** (1) `security-scan.mjs` decided its exit code from the v1 rules alone; the policy-complete v2 verdict was written beside it, exit-neutral (CYB-2E, Option B). A project without package sources or without the SCA binary therefore exited 0 with `cap.sca` required and missing, and a consumer project never saw a plan at all: its control catalogue lives in the Pipeline repository only, so the plan read `catalog-unavailable` with nothing required. (2) The Windows run printed the temporary candidate worktree path with forward slashes, the path scrub matched only backslashes, and the absolute path (with the user's home) reached the written evidence; the finding id hashes the path, so every run produced a new id. (3) The carry compared an appended triage receipt with `evidence/security-latest.json`, an untracked output that every re-scan overwrites, so a receipt committed before a re-scan that changed an id read as unreviewed.
++
++**Decision.**
++
++1. **The v2 verdict is the exit authority** of `security-scan.mjs`. The scan blocks, by the gate mode (`blocking` exit 2, `warn` exit 1, `off` exit 0), when the v1 rules block (an error, a finding at a blocking severity, an uncertain candidate) **or** a required capability did not reach an accepted state (`required-capability-missing` above all) **or** the capability plan could not be built. `not-applicable` (an exact completed no-source signal) and `pass` stay green. The verdict document names the authority (`exitAuthority: v2-security-verdict`), the v1-only exit code (`v1ExitCode`), the final one (`exitCode`) and `coverage`: passed, not applicable and required-capability-missing listed separately, the last with the capability, its tool, the reason it did not run and why it is required. The scan prints the same three lists.
++2. **A default control catalogue ships in the plugin** (`plugins/pipeline-core/governance/security-controls/catalog.json`, byte-identical to the repository catalogue, pinned by a sync test). A project's own `governance/security-controls/catalog.json` wins; a project without one uses the shipped catalogue (plan source `plugin-default-catalog`), so a consumer never reads `catalog-unavailable`. A project catalogue that is present but malformed is a plan fault and blocks; it is not replaced silently by the shipped one.
++3. **Scan evidence is path-free and its finding ids are stable.** The path scrub matches separators as `[\\/]+` segment by segment and, for a Windows-shaped root, case-insensitively; the osv adapter reports a root-relative, `/`-separated path; the roots and their realpaths are resolved before the snapshot is removed. Two scans of the same content from two temporary roots write the identical finding id.
++4. **The carry of an appended triage receipt is structural.** `lib/critic-evidence-carry.mjs` admits `project/security-triage-receipts.json` when the file keeps the closed receipt schema, the earlier rows are an unchanged prefix, and only well-formed rows (id `sf-<16 hex>`, a known decision, a bounded non-empty reason) were appended. It no longer compares a row with the scan evidence. Which findings need a receipt stays the receipt writer's and the close's open-item check's decision. Every other carry rule is unchanged.
++
++**What does not change.** The completeness gate's own recomputation of the aggregate verdict (a plan fault is carried in `planFault`, outside the `verdict` block it recomputes), the blocking severities (ADR-0094), the semgrep and trivy baselines, gitleaks and every other carry class.
++
+diff --git a/plugins/pipeline-core/governance/security-controls/catalog.json b/plugins/pipeline-core/governance/security-controls/catalog.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..9b8277d9f4429266cae742e124ebc5d2efe934be
+--- /dev/null
++++ b/plugins/pipeline-core/governance/security-controls/catalog.json
+@@ -0,0 +1,197 @@
++{
++  "_readme": "Reference catalog content (CYB-1e). Small on purpose -- 'small enough to review/version/diff' per #41 section 7, not an exhaustive real-world catalog. `controls` holds raw control records that must each pass control-catalog-schema.mjs's validateControl() (CYB-1a, CYB-1F section 8 closed field set). `moduleAttribution` is a sibling array, NOT a control field: it carries the module/minAssuranceLevel metadata that security-policy-resolver.mjs's CatalogEntry wrapper needs (CYB-1b), keyed by controlId, so the closed control schema stays untouched. Consumers join `controls` + `moduleAttribution` into CatalogEntry shape before calling resolveApplicableControls() -- see reference-catalog.test.mjs.",
++  "controls": [
++    {
++      "id": "ctl.base.secrets.no-committed-secrets",
++      "revision": 1,
++      "status": "active",
++      "title": "No committed secrets",
++      "objective": "Prevent secret material such as API keys or credentials from entering version control history.",
++      "threat": "A committed secret can be exfiltrated by anyone with read access to the repository history, enabling unauthorized access long after the commit is reverted.",
++      "class": "base",
++      "applicability": { "expression": "always", "requiredInputs": ["repo.gitHistory"] },
++      "phase": "pre-commit",
++      "boundary": "repository",
++      "owner": "security-team",
++      "approvalAuthority": "security-lead",
++      "verifierType": "gitleaks",
++      "capabilityRequirements": ["cap.secrets"],
++      "evidenceContract": { "schemaRef": "pipeline.control-evidence.v1", "freshnessRule": "24h", "bindingRule": "commit-sha" },
++      "severity": "critical",
++      "defaultFailureMode": "block",
++      "remediation": "Rotate the exposed credential immediately and purge it from git history.",
++      "waiver": null,
++      "supersedes": null,
++      "supersededBy": null,
++      "standardMappings": [
++        { "standard": "NIST SSDF", "version": "1.1" },
++        { "standard": "OWASP ASVS", "version": "5.0" }
++      ]
++    },
++    {
++      "id": "ctl.base.sca.dependency-lockfile",
++      "revision": 2,
++      "status": "active",
++      "title": "Dependency lockfile integrity",
++      "objective": "Ensure declared dependencies resolve to a pinned, scanned set of versions rather than a floating range.",
++      "threat": "An unpinned dependency range can silently pull in a compromised or vulnerable package version between builds.",
++      "class": "base",
++      "applicability": { "expression": "when-true:repo.hasPackageSources", "requiredInputs": ["repo.hasPackageSources"] },
++      "phase": "pre-merge",
++      "boundary": "repository",
++      "owner": "security-team",
++      "approvalAuthority": "security-lead",
++      "verifierType": "osv-scanner",
++      "capabilityRequirements": ["cap.sca"],
++      "evidenceContract": { "schemaRef": "pipeline.control-evidence.v1", "freshnessRule": "7d", "bindingRule": "commit-sha" },
++      "severity": "high",
++      "defaultFailureMode": "block",
++      "remediation": "Regenerate the lockfile and re-scan before merge.",
++      "waiver": null,
++      "supersedes": null,
++      "supersededBy": null,
++      "standardMappings": [
++        { "standard": "SLSA", "version": "1.0" }
++      ]
++    },
++    {
++      "id": "ctl.stack.web-api.rate-limit-config",
++      "revision": 1,
++      "status": "active",
++      "title": "Rate-limit configuration present",
++      "objective": "Ensure every publicly reachable API route declares a rate-limit policy.",
++      "threat": "An unbounded route is a resource-exhaustion and brute-force target.",
++      "class": "stack",
++      "applicability": { "expression": "always", "requiredInputs": [] },
++      "phase": "pre-deploy",
++      "boundary": "network-edge",
++      "owner": "web-api-team",
++      "approvalAuthority": "web-api-lead",
++      "verifierType": "api-dast-adapter",
++      "capabilityRequirements": ["cap.dast"],
++      "evidenceContract": { "schemaRef": "pipeline.control-evidence.v1", "freshnessRule": "24h", "bindingRule": "commit-sha" },
++      "severity": "medium",
++      "defaultFailureMode": "block",
++      "remediation": "Add a rate-limit policy to the route configuration.",
++      "waiver": null,
++      "supersedes": null,
++      "supersededBy": null,
++      "standardMappings": [
++        { "standard": "OWASP ASVS", "version": "5.0" }
++      ]
++    },
++    {
++      "id": "ctl.stack.cli-lib.argument-injection-guard",
++      "revision": 1,
++      "status": "active",
++      "title": "Argument injection guard",
++      "objective": "Ensure CLI argument parsing rejects shell-metacharacter injection into subprocess calls.",
++      "threat": "Unsanitized CLI arguments passed to a shell can execute attacker-controlled commands.",
++      "class": "stack",
++      "applicability": { "expression": "always", "requiredInputs": [] },
++      "phase": "pre-merge",
++      "boundary": "process-boundary",
++      "owner": "cli-lib-team",
++      "approvalAuthority": "cli-lib-lead",
++      "verifierType": "semgrep",
++      "capabilityRequirements": ["cap.sast"],
++      "evidenceContract": { "schemaRef": "pipeline.control-evidence.v1", "freshnessRule": "7d", "bindingRule": "commit-sha" },
++      "severity": "high",
++      "defaultFailureMode": "block",
++      "remediation": "Use an argument-vector API instead of shell string interpolation.",
++      "waiver": null,
++      "supersedes": null,
++      "supersededBy": null,
++      "standardMappings": [
++        { "standard": "OWASP ASVS", "version": "5.0" }
++      ]
++    },
++    {
++      "id": "ctl.stack.container.nonroot-user",
++      "revision": 1,
++      "status": "active",
++      "title": "Container runs as non-root user",
++      "objective": "Ensure the container image declares a non-root default user.",
++      "threat": "A root-user container process escalates the blast radius of a code-execution vulnerability to full container-root.",
++      "class": "stack",
++      "applicability": { "expression": "always", "requiredInputs": [] },
++      "phase": "pre-deploy",
++      "boundary": "container-image",
++      "owner": "platform-team",
++      "approvalAuthority": "platform-lead",
++      "verifierType": "container-lint",
++      "capabilityRequirements": ["cap.container"],
++      "evidenceContract": { "schemaRef": "pipeline.control-evidence.v1", "freshnessRule": "24h", "bindingRule": "image-digest" },
++      "severity": "high",
++      "defaultFailureMode": "block",
++      "remediation": "Add a USER directive naming a non-root UID in the Dockerfile.",
++      "waiver": null,
++      "supersedes": null,
++      "supersededBy": null,
++      "standardMappings": [
++        { "standard": "NIST SSDF", "version": "1.1" }
++      ]
++    },
++    {
++      "id": "ctl.stack.iac-cloud.state-encryption",
++      "revision": 2,
++      "status": "active",
++      "title": "IaC state encrypted at rest",
++      "objective": "Ensure infrastructure-as-code state storage is encrypted at rest.",
++      "threat": "Unencrypted state can expose provisioned-resource secrets and topology to anyone with storage-backend read access.",
++      "class": "stack",
++      "applicability": { "expression": "when-true:repo.hasInfrastructureFiles", "requiredInputs": ["repo.hasInfrastructureFiles"] },
++      "phase": "pre-apply",
++      "boundary": "cloud-account",
++      "owner": "platform-team",
++      "approvalAuthority": "platform-lead",
++      "verifierType": "iac-scanner",
++      "capabilityRequirements": ["cap.iac"],
++      "evidenceContract": { "schemaRef": "pipeline.control-evidence.v1", "freshnessRule": "7d", "bindingRule": "commit-sha" },
++      "severity": "high",
++      "defaultFailureMode": "block",
++      "remediation": "Enable backend-native encryption at rest for the state store.",
++      "waiver": null,
++      "supersedes": null,
++      "supersededBy": null,
++      "standardMappings": [
++        { "standard": "NIST SSDF", "version": "1.1" }
++      ]
++    },
++    {
++      "id": "ctl.risk.ai-agent.tool-authority-manifest",
++      "revision": 1,
++      "status": "active",
++      "title": "Agent tool-authority manifest declared",
++      "objective": "Ensure every agent-invokable tool is declared in an explicit authority manifest scoping what it may access.",
++      "threat": "An undeclared tool can silently gain filesystem, network, or credential authority beyond its intended task scope.",
++      "class": "risk",
++      "applicability": { "expression": "always", "requiredInputs": [] },
++      "phase": "pre-deploy",
++      "boundary": "agent-runtime",
++      "owner": "ai-agent-team",
++      "approvalAuthority": "ai-agent-lead",
++      "verifierType": "agent-manifest-linter",
++      "capabilityRequirements": ["cap.ai-agent"],
++      "evidenceContract": { "schemaRef": "pipeline.control-evidence.v1", "freshnessRule": "24h", "bindingRule": "commit-sha" },
++      "severity": "critical",
++      "defaultFailureMode": "block",
++      "remediation": "Add the missing tool to the authority manifest with its minimum required scope.",
++      "waiver": null,
++      "supersedes": null,
++      "supersededBy": null,
++      "standardMappings": [
++        { "standard": "OWASP AISVS", "version": "1.0" }
++      ]
++    }
++  ],
++  "moduleAttribution": [
++    { "controlId": "ctl.base.secrets.no-committed-secrets", "module": null, "minAssuranceLevel": "baseline" },
++    { "controlId": "ctl.base.sca.dependency-lockfile", "module": null, "minAssuranceLevel": "baseline" },
++    { "controlId": "ctl.stack.web-api.rate-limit-config", "module": "mod.web-api", "minAssuranceLevel": "baseline" },
++    { "controlId": "ctl.stack.cli-lib.argument-injection-guard", "module": "mod.cli-lib", "minAssuranceLevel": "baseline" },
++    { "controlId": "ctl.stack.container.nonroot-user", "module": "mod.container-deploy", "minAssuranceLevel": "baseline" },
++    { "controlId": "ctl.stack.iac-cloud.state-encryption", "module": "mod.iac-cloud", "minAssuranceLevel": "baseline" },
++    { "controlId": "ctl.risk.ai-agent.tool-authority-manifest", "module": "mod.ai-agent", "minAssuranceLevel": "baseline" }
++  ]
++}
+diff --git a/plugins/pipeline-core/lib/critic-evidence-carry.mjs b/plugins/pipeline-core/lib/critic-evidence-carry.mjs
+index 4ab4621d045846f543a62007f31bc108e21ba4b1..90c5477505616c6638fd0285e5016a6f63d75aca 100644
+--- a/plugins/pipeline-core/lib/critic-evidence-carry.mjs
++++ b/plugins/pipeline-core/lib/critic-evidence-carry.mjs
+@@ -8,7 +8,7 @@
+  * document is content). One content path anywhere in the range answers no, also when later commits are administration only. Any fault
+  * (unreadable repository, unknown commit, too large a range) answers no: this function fails closed and never throws.
+  *
+- * The decision is pure repository state (one named exception: C71 H2 reads the untracked scan evidence of the work tree when the reviewed commit holds none, only to check triage receipt rows): it consults no registration, no private store and no clock. The callers that bind a Critic
++ * The decision is pure repository state: it consults no registration, no private store and no clock. The callers that bind a Critic
+  * receipt to it are lib/critic-verify-lifecycle.mjs (record and read of the lifecycle receipt, which the close gate and the push gate
+  * both read), lib/critic-course-admission.mjs (the registration delta course) and the readbacks of scripts/push-prepare.mjs.
+  */
+@@ -231,19 +231,15 @@ function isPreparedConsumerVerifyAdapter(entry, ctx) {
+ /**
+  * C71 H2 (W4; AC-264, PRD and Spec unchanged; ADR-0093 addendum 2026-11-29). The triage receipts are written between the review and the acceptance (the close stops on a finding
+  * without a receipt, before the acceptance), so the only change of that commit is `project/security-triage-receipts.json`. Admitted when the file is added or modified as a regular,
+- * non-executable file of the writer's closed shape and ONLY rows were appended: every earlier row stays byte-identical, and each added row is a valid receipt that names a finding of
+- * the scan evidence that needs a receipt (scanner and severity of the receipt module, never gitleaks). The evidence is `evidence/security-latest.json` of the reviewed commit, or
+- * (the file is a generated output the project usually does not track) the one in the work tree. A removed, rewritten, malformed or unknown-finding row, another shape or mode is content.
++ * non-executable file of the writer's closed shape and ONLY rows were appended: every earlier row stays byte-identical, and each added row is a well-formed receipt (id sf-<16 hex>, a known decision, a bounded
++ * non-empty reason). C72 W2-SEC (C61, PO decision 2026-11-29): the check is structural; it no longer compares a row with the scan evidence (an untracked output every re-scan overwrites). A removed, rewritten or malformed row, another shape or mode is content.
+  */
+ // The receipt module's constants and id rule are inlined, not imported: this file is a guard-maintenance kernel member and the kernel closure (GMWKC01) admits no new first-party import.
+ // critic-evidence-carry.test.mjs pins every one of them equal to lib/security-triage-receipt.mjs.
+ const SECURITY_TRIAGE_RECEIPTS_PATH = "project/security-triage-receipts.json";
+ const SECURITY_TRIAGE_RECEIPT_SCHEMA = "pipeline.security-triage-receipts.v1";
+ const TRIAGE_DECISIONS = ["accepted-with-reason", "fixed"];
+-const TRIAGE_REQUIRED_TOOLS = ["semgrep", "trivy", "osv-scanner"];
+-const TRIAGE_REQUIRED_SEVERITIES = ["medium", "high", "critical"];
+-const securityFindingId = (finding) => `sf-${createHash("sha256").update([finding?.tool, finding?.rule, String(finding?.path ?? "").replaceAll("\\", "/"), finding?.line ?? ""].map(String).join("\0")).digest("hex").slice(0, 16)}`;
+-const SCAN_EVIDENCE_PATH = "evidence/security-latest.json";
++const TRIAGE_FINDING_ID = /^sf-[0-9a-f]{16}$/u;
+ const MAX_RECEIPT_REASON = 2000;
+ const parseJsonBytes = (bytes) => { try { return JSON.parse(bytes.toString("utf8")); } catch { return null; } };
+ const receiptRowsOf = (bytes) => {
+@@ -251,20 +247,13 @@ const receiptRowsOf = (bytes) => {
+   return isPlainObject(document) && document.schema === SECURITY_TRIAGE_RECEIPT_SCHEMA && Array.isArray(document.receipts) && Object.keys(document).length === 2 ? document.receipts : null;
+ };
+ 
+-function triageFindingIdsOfEvidence(ctx) {
+-  let bytes = blobBytes(ctx.root, ctx.from, SCAN_EVIDENCE_PATH);
+-  if (bytes === null) { try { bytes = readFileSync(join(ctx.root, SCAN_EVIDENCE_PATH)); } catch { bytes = null; } }
+-  const findings = bytes === null ? null : parseJsonBytes(bytes)?.findings;
+-  return new Set((Array.isArray(findings) ? findings : []).filter((finding) => TRIAGE_REQUIRED_TOOLS.includes(finding?.tool) && TRIAGE_REQUIRED_SEVERITIES.includes(finding?.severity)).map(securityFindingId));
+-}
+-
+ function isTriageReceiptAppend(entry, ctx) {
+   if (ctx === null || entry.path !== SECURITY_TRIAGE_RECEIPTS_PATH || !["A", "M"].includes(entry.status) || entry.newMode !== "100644" || !REGULAR.has(entry.oldMode)) return false;
+   const before = entry.status === "A" ? [] : receiptRowsOf(blobBytes(ctx.root, ctx.from, entry.path));
+   const after = receiptRowsOf(blobBytes(ctx.root, ctx.to, entry.path));
+   if (before === null || after === null || after.length <= before.length || !before.every((row, index) => JSON.stringify(row) === JSON.stringify(after[index]))) return false;
+-  const known = triageFindingIdsOfEvidence(ctx);
+-  return after.slice(before.length).every((row) => isPlainObject(row) && known.has(row.findingId) && TRIAGE_DECISIONS.includes(row.decision)
++  // C72 W2-SEC (C61, PO decision 2026-11-29): structural only. The row is never compared with `evidence/security-latest.json`: that file is untracked and every re-scan overwrites it (a re-scan that changed a finding id made a committed receipt "unreviewed").
++  return after.slice(before.length).every((row) => isPlainObject(row) && typeof row.findingId === "string" && TRIAGE_FINDING_ID.test(row.findingId) && TRIAGE_DECISIONS.includes(row.decision)
+     && typeof row.reason === "string" && row.reason.trim() !== "" && row.reason.length <= MAX_RECEIPT_REASON);
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs b/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
+index b5630e0a03cafa0fd125ea7e09f3a1cb1fc8242c..18125eca91fc3b105a8a03cb573c414ae525a425 100644
+--- a/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
++++ b/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
+@@ -626,11 +626,13 @@ test("C71 H2 CEC-H2-2 the evidence is usually an untracked output: the work-tree
+   r.write(RECEIPTS, receiptsText([rowOf(MEDIUM)]));
+   const decision = decide(r, reviewed, r.commit("triage"));
+   assert.equal(decision.carried, true, JSON.stringify(decision));
+-  const bare = repo(t); // no evidence anywhere: a row names no finding
++  // C72 W2-SEC (C61, PO decision 2026-11-29): the carry no longer compares a row with the evidence on disk (untracked, overwritten by every re-scan); with no
++  // evidence anywhere a well-formed appended row is carried as well. The check is structural (see CEC-C61-1/2).
++  const bare = repo(t);
+   bare.write("src/db.js", "1\n"); const bareReviewed = bare.commit("reviewed code");
+   bare.write(RECEIPTS, receiptsText([rowOf(MEDIUM)]));
+-  const refused = decide(bare, bareReviewed, bare.commit("triage"));
+-  assert.deepEqual([refused.carried, refused.code, refused.offendingPaths], [false, "CEC-CONTENT-CHANGED", [RECEIPTS]]);
++  const bareDecision = decide(bare, bareReviewed, bare.commit("triage"));
++  assert.deepEqual([bareDecision.carried, bareDecision.code], [true, "CEC-CARRIED"]);
+ });
+ 
+ test("C71 H2 CEC-H2-3 every other shape of the receipt file stays content (CEC-CONTENT-CHANGED, offending path the receipt file): unknown finding, gitleaks, low severity, removed or rewritten row, bad row, bad shape, mode, deletion", (t) => {
+@@ -644,9 +646,8 @@ test("C71 H2 CEC-H2-3 every other shape of the receipt file stays content (CEC-C
+     assert.deepEqual([name, decision.carried, decision.code, decision.offendingPaths], [name, false, "CEC-CONTENT-CHANGED", [RECEIPTS]]);
+   };
+   const add = (...rows) => (m) => m.write(RECEIPTS, receiptsText([...base, ...rows]));
+-  miss("a row for a finding of no evidence", add({ ...rowOf(MEDIUM), findingId: `sf-${"1".repeat(16)}` }));
+-  miss("a row for a gitleaks finding", add(rowOf(SECRET)));
+-  miss("a row for a low finding", add(rowOf(LOW)));
++  // C72 W2-SEC (C61): "a row for a finding of no evidence", "a gitleaks finding" and "a low finding" are no longer content: the carry validates the row
++  // structurally and never compares it with the (untracked, overwritable) scan evidence; see CEC-C61-2.
+   miss("a malformed finding id", add({ ...rowOf(HIGH_TRIVY), findingId: "not-an-id" }));
+   miss("an unknown decision", add(rowOf(HIGH_TRIVY, { decision: "waived" })));
+   miss("an empty reason", add(rowOf(HIGH_TRIVY, { reason: "  " })));
+@@ -668,7 +669,7 @@ test("C71 H2 CEC-H2-3 every other shape of the receipt file stays content (CEC-C
+   assert.deepEqual([rider.carried, rider.offendingPaths], [false, ["src/db.js"]], "a source change riding along is the only offending path");
+ });
+ 
+-test("C71 H2 CEC-H2-4 the findings that may carry a receipt are exactly the receipt module's: every required scanner and severity is admitted, nothing else", async (t) => {
++test("C71 H2 CEC-H2-4 the constants the carry shares with the receipt module are pinned to it, and every required scanner and severity is admitted", async (t) => {
+   // The carry inlines the receipt module's rules (kernel closure); the constants it inlines are pinned to the module here.
+   const module = await import("./security-triage-receipt.mjs");
+   assert.equal(module.SECURITY_TRIAGE_RECEIPTS_PATH, RECEIPTS); assert.equal(module.SECURITY_TRIAGE_RECEIPT_SCHEMA, "pipeline.security-triage-receipts.v1");
+@@ -681,9 +682,40 @@ test("C71 H2 CEC-H2-4 the findings that may carry a receipt are exactly the rece
+   const reviewed = r.commit("reviewed");
+   r.write(RECEIPTS, receiptsText(all.map((finding) => rowOf(finding))));
+   assert.equal(decide(r, reviewed, r.commit("all")).carried, true);
+-  const other = repo(t);
+-  other.write("src/a.js", "1\n"); other.write("evidence/security-latest.json", scanEvidence([{ ...MEDIUM, tool: "license-check" }]));
+-  const otherReviewed = other.commit("reviewed");
+-  other.write(RECEIPTS, receiptsText([rowOf({ ...MEDIUM, tool: "license-check" })]));
+-  assert.equal(decide(other, otherReviewed, other.commit("license")).carried, false, "the license check is not triaged");
++  // C72 W2-SEC (C61): the license check's row is no longer refused by the carry (it cannot tell the finding's tool from the evidence any more); the receipt
++  // writer and the close's own open-item check (`untriagedFindings`) keep deciding what needs a receipt, see CEC-C61-2.
++});
++
++// C72 W2-SEC (C61, PO decision 2026-11-29; AC-264, PRD and Spec unchanged): the carry validates an appended triage receipt STRUCTURALLY. It never compares the
++// row with `evidence/security-latest.json`, an untracked output that every re-scan overwrites (a re-scan that changed a finding id made a committed receipt "unreviewed").
++test("C72 W2-SEC CEC-C61-1 a receipt committed before a re-scan changed the finding id is carried: the on-disk evidence is not consulted", (t) => {
++  const r = repo(t);
++  r.write("src/db.js", "1\n"); r.write(".git/info/exclude", "/evidence/\n");
++  const reviewed = r.commit("reviewed code");
++  r.write("evidence/security-latest.json", scanEvidence([{ ...MEDIUM, path: "src/db-moved.js" }])); // the re-scan: the finding now has another path, hence another id
++  r.write(RECEIPTS, receiptsText([rowOf(MEDIUM)]));
++  const decision = decide(r, reviewed, r.commit("triage"));
++  assert.deepEqual([decision.carried, decision.code, decision.changedPaths], [true, "CEC-CARRIED", [RECEIPTS]], JSON.stringify(decision));
++  const bare = repo(t); // no evidence file at all
++  bare.write("src/db.js", "1\n"); const bareReviewed = bare.commit("reviewed code");
++  bare.write(RECEIPTS, receiptsText([rowOf(MEDIUM), rowOf(HIGH_TRIVY, { decision: "fixed" })]));
++  assert.equal(decide(bare, bareReviewed, bare.commit("triage")).carried, true);
++});
++
++test("C72 W2-SEC CEC-C61-2 the structural check still refuses every malformed or rewriting change: closed schema, unchanged prefix, only well-formed rows appended", (t) => {
++  const base = [rowOf(MEDIUM)];
++  const attempt = (name, mutate, expected) => {
++    const m = repo(t);
++    m.write("src/db.js", "1\n"); m.write(RECEIPTS, receiptsText(base));
++    const reviewed = m.commit("reviewed");
++    mutate(m);
++    const decision = decide(m, reviewed, m.commit("change"));
++    assert.deepEqual([name, decision.carried], [name, expected], JSON.stringify(decision));
++  };
++  attempt("a well-formed row of any scanner and severity", (m) => m.write(RECEIPTS, receiptsText([...base, rowOf(LOW), rowOf(SECRET)])), true);
++  attempt("a row with an extra field of the closed row shape is still a row", (m) => m.write(RECEIPTS, receiptsText([...base, rowOf(HIGH_TRIVY, { note: "x" })])), true);
++  attempt("an id that is not sf-<16 hex>", (m) => m.write(RECEIPTS, receiptsText([...base, rowOf(HIGH_TRIVY, { findingId: "sf-XYZ" })])), false);
++  attempt("a duplicate of an earlier row is an append, not a rewrite", (m) => m.write(RECEIPTS, receiptsText([...base, rowOf(MEDIUM)])), true);
++  attempt("an earlier row is rewritten", (m) => m.write(RECEIPTS, receiptsText([rowOf(MEDIUM, { reason: "other" }), rowOf(HIGH_TRIVY)])), false);
++  attempt("a row that is not an object", (m) => m.write(RECEIPTS, receiptsText([...base, "sf-0000000000000000"])), false);
+ });
+diff --git a/plugins/pipeline-core/lib/pins/security-evidence-is-path-free-and-ids-are-stable.test.mjs b/plugins/pipeline-core/lib/pins/security-evidence-is-path-free-and-ids-are-stable.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c224287806f65dbee5fdeb1d6ce602679a7cf8b3
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pins/security-evidence-is-path-free-and-ids-are-stable.test.mjs
+@@ -0,0 +1,152 @@
++// SPDX-License-Identifier: SUL-1.0
++// Regression pin for C72 W2-SEC (Windows field report of an existing web project, osv-scanner v2; criterion AC-264, PRD and Spec unchanged).
++//
++// Acceptance, written from the report, not from the code:
++//   P1 osv-scanner prints the temporary candidate worktree path with forward slashes while the Windows root uses backslashes: the evidence scrub matches
++//      path separators as [\\/]+ segment by segment and the drive letter case-insensitively for a Windows-shaped root, so C:\Users\x\..., C:/Users/x/... and
++//      c:/users/x/... all relativize; a POSIX root stays case-sensitive and a root still matches only at a path boundary;
++//   P2 the osv adapter itself reports a path relative to the scan root (and to its realpath), normalized to "/", as the semgrep adapter does, so the finding id
++//      (a hash over tool, rule, path and line) never contains the random name of the temporary snapshot folder;
++//   P3 two scans of the same content from two different temporary roots (one behind a symbolic link) write the identical finding id and no absolute path
++//      reaches any written evidence file;
++//   P4 a scan names a pending security triage at once (so ONESHOT-SECURITY-TRIAGE-PENDING never first appears at the close).
++// Neutral fixture names only: no real user name or machine path.
++import test, { after } from "node:test";
++import assert from "node:assert/strict";
++import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { spawnSync } from "node:child_process";
++import { relativizeEvidencePaths } from "../../scripts/security-scan-cli-support.mjs";
++import { run as runOsv } from "../../scripts/security-adapters/osv-scanner.mjs";
++import * as scanModule from "../../scripts/security-scan.mjs"; // a namespace, so a missing export fails only its own case
++const { runSecurityScan } = scanModule;
++const formatPendingTriageLines = (...args) => scanModule.formatPendingTriageLines(...args);
++import { securityFindingId } from "../security-triage-receipt.mjs";
++
++const SNAPSHOT = "C:\\Users\\tester\\AppData\\Local\\Temp\\pipeline-security-candidate-aaaa";
++const SNAPSHOT_ROOT = `${SNAPSHOT}\\tree`;
++
++test("P1 a Windows-shaped root relativizes in every spelling osv-scanner or the OS may print", () => {
++  const scrub = { roots: [SNAPSHOT_ROOT, SNAPSHOT], homes: ["C:\\Users\\tester"] };
++  const clean = (value) => relativizeEvidencePaths(value, scrub);
++  assert.equal(clean("C:\\Users\\tester\\AppData\\Local\\Temp\\pipeline-security-candidate-aaaa\\tree\\package-lock.json"), "package-lock.json");
++  assert.equal(clean("C:/Users/tester/AppData/Local/Temp/pipeline-security-candidate-aaaa/tree/package-lock.json"), "package-lock.json");
++  assert.equal(clean("c:/users/tester/appdata/local/temp/pipeline-security-candidate-aaaa/tree/web/yarn.lock"), "web/yarn.lock");
++  assert.equal(clean("C:\\Users\\tester/AppData\\Local/Temp/pipeline-security-candidate-aaaa/tree/pom.xml"), "pom.xml");
++  assert.equal(clean("C:/Users//tester/AppData/Local/Temp/pipeline-security-candidate-aaaa\\\\tree/a.lock"), "a.lock");
++  assert.equal(clean("C:/Users/tester/AppData/Local/Temp/pipeline-security-candidate-aaaa/tree"), ".");
++  assert.equal(clean("scanned c:/users/tester/appdata/local/temp/pipeline-security-candidate-aaaa/tree/x and C:/Users/tester/Documents/notes.txt"), "scanned x and ~/Documents/notes.txt");
++  assert.deepEqual(clean({ findings: [{ path: "C:/Users/tester/AppData/Local/Temp/pipeline-security-candidate-aaaa/tree/a.json" }] }), { findings: [{ path: "a.json" }] });
++});
++
++test("P1 the boundaries hold: another folder with the same prefix, and a POSIX root in another case, are not matched", () => {
++  const scrub = { roots: [SNAPSHOT_ROOT, "/tmp/Pipeline-Root"], homes: ["C:\\Users\\tester"] };
++  assert.equal(relativizeEvidencePaths("C:/Users/tester/AppData/Local/Temp/pipeline-security-candidate-aaaa/tree2/a.json", scrub), "~/AppData/Local/Temp/pipeline-security-candidate-aaaa/tree2/a.json", "the sibling folder 'tree2' is not the root 'tree'; only the home matches");
++  assert.equal(relativizeEvidencePaths("C:/Users/tester/AppData/Local/Temp/other-folder/a.json", scrub), "~/AppData/Local/Temp/other-folder/a.json");
++  assert.equal(relativizeEvidencePaths("C:/Users/tester2/x", scrub), "C:/Users/tester2/x");
++  assert.equal(relativizeEvidencePaths("/tmp/pipeline-root/a.json", scrub), "/tmp/pipeline-root/a.json", "a POSIX root is case-sensitive");
++  assert.equal(relativizeEvidencePaths("/tmp/Pipeline-Root/a.json", scrub), "a.json");
++  assert.equal(relativizeEvidencePaths("/tmp/Pipeline-Rootx/a.json", scrub), "/tmp/Pipeline-Rootx/a.json");
++});
++
++const V2 = { status: 0, stdout: "osv-scanner version: 2.0.0\n", stderr: "" };
++const report = (...paths) => JSON.stringify({ results: paths.map((path) => ({ source: { path, type: "lockfile" }, packages: [{ package: { name: "left-pad", version: "1.0.0" }, vulnerabilities: [{ id: "GHSA-aaaa-bbbb-cccc", database_specific: { severity: "MEDIUM" }, summary: "s" }], groups: [{ ids: ["GHSA-aaaa-bbbb-cccc"] }] }] })) });
++const scanWith = (rootDir, ...paths) => runOsv({ rootDir, config: { binaryPath: "osv-fixture" }, timeoutMs: 5000, spawnFn: (_c, args) => (args[0] === "--version" ? V2 : { status: 1, stdout: report(...paths), stderr: "" }) });
++
++test("P2 the osv adapter reports root-relative forward-slash paths for a Windows root printed with forward slashes, in any drive-letter case", async () => {
++  const result = await scanWith(SNAPSHOT_ROOT, "C:/Users/tester/AppData/Local/Temp/pipeline-security-candidate-aaaa/tree/package-lock.json", "c:\\users\\tester\\appdata\\local\\temp\\pipeline-security-candidate-aaaa\\tree\\web\\yarn.lock");
++  assert.equal(result.status, "FINDINGS");
++  assert.deepEqual(result.findings.map((finding) => finding.path), ["package-lock.json", "web/yarn.lock"]);
++});
++
++test("P2 the osv adapter reports root-relative paths for a POSIX root and for its realpath, and leaves a path outside the root alone", { skip: process.platform === "win32" ? "symbolic link fixture" : false }, async (t) => {
++  const base = mkdtempSync(join(tmpdir(), "osv-path-pin-"));
++  t.after(() => rmSync(base, { recursive: true, force: true }));
++  mkdirSync(join(base, "real"));
++  const linked = join(base, "link");
++  symlinkSync(join(base, "real"), linked, "dir");
++  const real = realpathSync(linked);
++  const result = await scanWith(linked, `${real}/package-lock.json`, `${linked}/a/pom.xml`, "/elsewhere/other.lock");
++  assert.deepEqual(result.findings.map((finding) => finding.path), ["package-lock.json", "a/pom.xml", "/elsewhere/other.lock"]);
++});
++
++test("P2 the finding id of the same vulnerability is the same from two different roots", async () => {
++  const a = await scanWith(SNAPSHOT_ROOT, "C:/Users/tester/AppData/Local/Temp/pipeline-security-candidate-aaaa/tree/package-lock.json");
++  const otherRoot = "C:\\Users\\tester\\AppData\\Local\\Temp\\pipeline-security-candidate-bbbb\\tree";
++  const b = await scanWith(otherRoot, "C:/Users/tester/AppData/Local/Temp/pipeline-security-candidate-bbbb/tree/package-lock.json");
++  assert.equal(securityFindingId(a.findings[0]), securityFindingId(b.findings[0]));
++});
++
++// --- P3: end to end through runSecurityScan ----------------------------------------------------------------------------------------------------------
++const FIXTURE_BASE = mkdtempSync(join(tmpdir(), "security-path-free-pin-"));
++after(() => { try { rmSync(FIXTURE_BASE, { recursive: true, force: true }); } catch { /* best effort */ } });
++const BIN = join(FIXTURE_BASE, "bin");
++mkdirSync(BIN);
++function fixtureBinary(name, body) {
++  const path = join(BIN, process.platform === "win32" ? `${name}.cmd` : name);
++  if (process.platform === "win32") { writeFileSync(join(BIN, `${name}.mjs`), body); writeFileSync(path, `@echo off\r\nnode "${join(BIN, `${name}.mjs`)}" %*\r\n`); } else { writeFileSync(path, `#!/usr/bin/env node\n${body}`); chmodSync(path, 0o755); }
++  return path;
++}
++const gitleaks = fixtureBinary("gitleaks-clean", `import { writeFileSync } from "node:fs"; const a = process.argv.slice(2); writeFileSync(a[a.indexOf("--report-path") + 1], "[]");\n`);
++const semgrep = fixtureBinary("semgrep-clean", `process.stdout.write(JSON.stringify({ results: [] }));\n`);
++// Prints what a real osv-scanner prints: the ABSOLUTE, symlink-resolved path of the lockfile under the root it was given, with forward slashes.
++const osv = fixtureBinary("osv-medium", `import { realpathSync } from "node:fs";
++if (process.argv.includes("--version")) { process.stdout.write("osv-scanner version: 2.0.3\\n"); process.exit(0); }
++const root = realpathSync(process.argv[process.argv.indexOf("-r") + 1]).split("\\\\").join("/");
++process.stdout.write(JSON.stringify({ results: [{ source: { path: root + "/package-lock.json", type: "lockfile" }, packages: [{ package: { name: "left-pad", version: "1.0.0" }, vulnerabilities: [{ id: "GHSA-aaaa-bbbb-cccc", database_specific: { severity: "MEDIUM" }, summary: "s" }], groups: [{ ids: ["GHSA-aaaa-bbbb-cccc"] }] }] }] }));
++process.exit(1);
++`);
++const trusted = (path) => (typeof path === "string" && path.startsWith(BIN) ? { ok: true, path } : { ok: false, status: "untrusted_path" });
++const git = (cwd, ...args) => { const r = spawnSync("git", args, { cwd, encoding: "utf8", shell: false }); if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`); return r.stdout.trim(); };
++
++async function scanFromTemp(label) {
++  const real = join(FIXTURE_BASE, `${label}-real`); mkdirSync(real);
++  const link = join(FIXTURE_BASE, `${label}-link`); symlinkSync(real, link, "dir"); // the snapshot is made under the symbolic link, the scanner resolves it
++  const rootDir = join(FIXTURE_BASE, `${label}-repo`); mkdirSync(rootDir);
++  writeFileSync(join(rootDir, "README.md"), "same bytes\n");
++  git(rootDir, "init", "-q"); git(rootDir, "config", "user.name", "Pin Fixture"); git(rootDir, "config", "user.email", "pin@example.invalid");
++  git(rootDir, "remote", "add", "origin", "https://example.invalid/pipeline/pin.git"); git(rootDir, "add", "-A"); git(rootDir, "commit", "-qm", "pin fixture");
++  const saved = process.env.TMPDIR;
++  process.env.TMPDIR = link;
++  try {
++    const result = await runSecurityScan({ rootDir, env: { PIPELINE_GITLEAKS_PATH: gitleaks, PIPELINE_SEMGREP_PATH: semgrep, PIPELINE_OSV_SCANNER_PATH: osv }, timeoutMs: 20000, assessTrustedExecutablePath: trusted });
++    const written = [];
++    const walk = (dir) => { for (const entry of readdirSync(dir, { withFileTypes: true })) { const full = join(dir, entry.name); if (entry.isDirectory()) walk(full); else written.push([full, readFileSync(full, "utf8")]); } };
++    walk(join(rootDir, "evidence"));
++    return { result, written, forbidden: [real, link, realpathSync(real), rootDir, realpathSync(rootDir), FIXTURE_BASE] };
++  } finally {
++    if (saved === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved;
++  }
++}
++
++test("P3 two scans from two different temporary roots write the identical finding id and no absolute path reaches any written evidence file", { skip: process.platform === "win32" ? "symbolic link fixture" : false }, async () => {
++  const first = await scanFromTemp("a");
++  const second = await scanFromTemp("b");
++  for (const { result, written, forbidden } of [first, second]) {
++    const osvFindings = result.evidence.findings.filter((finding) => finding.tool === "osv-scanner");
++    assert.equal(osvFindings.length, 1);
++    assert.equal(osvFindings[0].path, "package-lock.json");
++    assert.ok(written.length >= 3, "the v1 evidence, the v2 envelope and the verdict are written");
++    for (const [file, text] of written) for (const needle of forbidden) assert.equal(text.includes(needle), false, `${file} carries the absolute path ${needle}`);
++  }
++  const ids = [first, second].map(({ result }) => securityFindingId(result.evidence.findings.find((finding) => finding.tool === "osv-scanner")));
++  assert.equal(ids[0], ids[1], "the finding id does not depend on the temporary folder");
++});
++
++// --- P4 ---------------------------------------------------------------------------------------------------------------------------------------------
++test("P4 a scan names a pending security triage with the finding id and the command that records the receipt; a recorded receipt clears the line", (t) => {
++  const root = mkdtempSync(join(tmpdir(), "security-triage-early-"));
++  t.after(() => rmSync(root, { recursive: true, force: true }));
++  const finding = { tool: "semgrep", severity: "medium", rule: "pipeline-default-sql-string-build", path: "src/db.js", line: 7, msg: "m" };
++  mkdirSync(join(root, "evidence")); mkdirSync(join(root, "project"));
++  writeFileSync(join(root, "evidence", "security-latest.json"), JSON.stringify({ findings: [finding], execution: {} }));
++  const lines = formatPendingTriageLines(root);
++  assert.ok(lines.length >= 2, lines.join("\n"));
++  assert.match(lines.join("\n"), new RegExp(securityFindingId(finding)));
++  assert.match(lines.join("\n"), /--record-triage/u);
++  assert.match(lines.join("\n"), /before the close|close/u);
++  writeFileSync(join(root, "project", "security-triage-receipts.json"), JSON.stringify({ schema: "pipeline.security-triage-receipts.v1", receipts: [{ findingId: securityFindingId(finding), decision: "fixed", reason: "r", recordedAt: "2026-11-30T00:00:00.000Z" }] }));
++  assert.deepEqual(formatPendingTriageLines(root), []);
++  assert.deepEqual(formatPendingTriageLines(join(root, "nowhere")), [], "no evidence, no line, never a throw");
++});
+diff --git a/plugins/pipeline-core/scripts/security-adapters/osv-scanner.mjs b/plugins/pipeline-core/scripts/security-adapters/osv-scanner.mjs
+index c17ca8355a129f964b6c3c3337864d37f3ab4cec..d3af66f15f563f7079de0a85ecc926c7776a86bc 100644
+--- a/plugins/pipeline-core/scripts/security-adapters/osv-scanner.mjs
++++ b/plugins/pipeline-core/scripts/security-adapters/osv-scanner.mjs
+@@ -44,7 +44,7 @@
+  * capability contract across all four scanner adapters without re-deriving it from prose
+  * comments. Purely additive data -- does not change any existing behavior in this file.
+  */
+-import { existsSync } from "node:fs";
++import { existsSync, realpathSync } from "node:fs";
+ import { delimiter as PATH_DELIM, join as pathJoin } from "node:path";
+ import { spawnSync as nodeSpawnSync } from "node:child_process";
+ 
+@@ -205,7 +205,29 @@ function validateV2Output(parsed) {
+   return null;
+ }
+ 
+-function extractFindings(parsed) {
++// C72 W2-SEC (Windows field report, osv-scanner v2): osv prints the absolute path of a lockfile under the scan root, with forward slashes even on Windows.
++// The finding id hashes the path, so a path that still holds the random temporary snapshot folder gave a new id on every run. The path is reported relative
++// to the scan root (and to its realpath), "/"-separated, as the semgrep adapter reports it; a drive letter is compared case-insensitively for a Windows-shaped root.
++const squash = (path) => {
++  const unified = String(path).replaceAll("\\", "/");
++  const lead = unified.startsWith("//") && !unified.startsWith("///") ? "//" : "";
++  return lead + unified.slice(lead.length).replace(/\/{2,}/gu, "/");
++};
++const isWindowsShaped = (path) => /^(?:[A-Za-z]:\/|\/\/[^/])/u.test(path);
++
++function rootRelativeSourcePath(file, rootDir) {
++  const normalized = squash(file);
++  const roots = [rootDir];
++  try { roots.push(realpathSync(rootDir)); } catch { /* a root that cannot be resolved is matched as given */ }
++  for (const root of roots.filter((candidate) => typeof candidate === "string" && candidate !== "")) {
++    const base = squash(root).replace(/\/+$/u, "");
++    const fold = isWindowsShaped(base) ? (text) => text.toLowerCase() : (text) => text;
++    if (base !== "" && fold(normalized).startsWith(`${fold(base)}/`) && normalized.length > base.length + 1) return normalized.slice(base.length + 1);
++  }
++  return normalized.startsWith("/") || isWindowsShaped(normalized) ? file : normalized;
++}
++
++function extractFindings(parsed, rootDir) {
+   const findings = [];
+   for (const result of parsed.results) {
+     for (const packageEntry of result.packages) {
+@@ -214,7 +236,7 @@ function extractFindings(parsed) {
+           tool: name,
+           severity: mapOsvSeverity(vulnerability),
+           rule: vulnerability.id,
+-          path: result.source.path,
++          path: rootRelativeSourcePath(result.source.path, rootDir),
+           line: null,
+           msg: vulnerability.summary ?? vulnerability.details ?? vulnerability.id,
+         });
+@@ -308,7 +330,7 @@ export async function run({ rootDir, config = {}, spawnFn = nodeSpawnSync, timeo
+ 
+   let findings;
+   try {
+-    findings = extractFindings(parsed);
++    findings = extractFindings(parsed, rootDir);
+   } catch (err) {
+     return { status: "ERROR", classification: "scanner_error", findings: [], raw: stdout, reason: `osv-scanner output shape not recognized: ${err.message}` };
+   }
+diff --git a/plugins/pipeline-core/scripts/security-scan-cli-support.mjs b/plugins/pipeline-core/scripts/security-scan-cli-support.mjs
+index 3dfef11d8d1cdd06eef2cb98f50cd08e66767921..5d5a8cdb1236b827bf10e7f0ef2ef9179121ee1a 100644
+--- a/plugins/pipeline-core/scripts/security-scan-cli-support.mjs
++++ b/plugins/pipeline-core/scripts/security-scan-cli-support.mjs
+@@ -41,6 +41,10 @@ const DEFAULT_SEMGREP_RULES_PATH = join(PLUGIN_ROOT, "security", "semgrep", "pip
+ 
+ const DEFAULT_LICENSE_ALLOWLIST_PATH = join(PLUGIN_ROOT, "config", "security", "license-allowlist.default.json");
+ 
++// C72 W2-SEC (C46): the control catalogue the plugin ships, the consumer fallback of the v2 capability plan (a project without its own
++// governance/security-controls/catalog.json). A sync test pins it byte-identical to the repository catalogue.
++export const DEFAULT_CONTROL_CATALOG_PATH = join(PLUGIN_ROOT, "governance", "security-controls", "catalog.json");
++
+ // NVA-SECGATE-1: no local DEFAULT_GATE_MODE / resolveGateMode anymore -- both now live as
+ // the single shared `resolveSecurityGateMode()` in ../lib/security-completeness-gate.mjs
+ // (imported above) so this file and security-completeness-gate.mjs can never independently
+@@ -246,14 +250,15 @@ export function formatRuleSetLines(scanners) {
+   return (Array.isArray(scanners) ? scanners : []).map((entry) => formatRuleSetLine(entry));
+ }
+ 
+-/** What the v2 plan source means, in one sentence (candidate 22, CGR-10): `catalog-unavailable` is the normal state of a project that is not the Pipeline's own repository. */
++/**
++ * What the v2 plan source means, in one sentence (candidate 22, CGR-10). C72 W2-SEC (C46): the v2 verdict is the exit authority, and a project without its own
++ * governance/security-controls/catalog.json uses the catalogue the plugin ships, so `catalog-unavailable` now means the shipped catalogue itself could not be read.
++ */
+ export function describePlanSource(source) {
+-  const reporting = "this verdict is reporting only and does not affect the exit code";
+-  if (source === "catalog-unavailable") {
+-    return `by design for a project without the Pipeline's own control catalog (governance/security-controls/catalog.json is read from the scanned project and exists only in the Pipeline repository): the required-capability plan is empty, so the v2 verdict names no required capability; ${reporting}`;
+-  }
+-  if (source === "repo-catalog") return `the plan was sourced from this project's control catalog; ${reporting}`;
+-  return `the control catalog could not be used (${source}); the required-capability plan is empty; ${reporting}`;
++  const authority = "this verdict is the exit authority";
++  if (source === "plugin-default-catalog") return `the project has no control catalog of its own (governance/security-controls/catalog.json); the plan was sourced from the catalog the plugin ships; ${authority}`;
++  if (source === "repo-catalog") return `the plan was sourced from this project's control catalog; ${authority}`;
++  return `the control catalog could not be used (${source}); the required-capability plan is empty and the scan stops, because a plan that could not be built never reads as a green scan; ${authority}`;
+ }
+ 
+ /** Best-effort `project` name from the coherent authority layer, else dir basename. */
+@@ -632,10 +637,21 @@ export function runChildProcessPreflight({ rootDir, timeoutMs = DEFAULT_TIMEOUT_
+ export function relativizeEvidencePaths(value, { roots = [], homes = [] } = {}) {
+   const usable = (list) => [...new Set(list.filter((p) => typeof p === "string" && p.length > 1 && p !== sep))].sort((a, b) => b.length - a.length);
+   const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+-  const rule = (path, bare) => [
+-    new RegExp(`(?<![\\w.\\-/\\\\])${escape(path.replace(/[\\/]+$/u, ""))}[\\\\/]+`, "gu"), `${bare === "~" ? "~/" : ""}`,
+-    new RegExp(`(?<![\\w.\\-/\\\\])${escape(path.replace(/[\\/]+$/u, ""))}(?![\\w.\\-])`, "gu"), bare,
+-  ];
++  // C72 W2-SEC (Windows field report): a tool prints the same Windows path with forward slashes, doubled separators or another drive-letter case, so a root is
++  // matched segment by segment with [\\/]+ between the segments, and case-insensitively when it is Windows-shaped (a drive letter or a UNC share). A POSIX root stays case-sensitive.
++  const windowsShaped = (path) => /^(?:[A-Za-z]:(?:[\\/]|$)|[\\/]{2}[^\\/])/u.test(path);
++  const pattern = (path) => {
++    const trimmed = path.replace(/[\\/]+$/u, "");
++    const lead = /^[\\/]+/u.exec(trimmed)?.[0] ?? "";
++    return `${lead === "" ? "" : "[\\\\/]+"}${trimmed.slice(lead.length).split(/[\\/]+/u).map(escape).join("[\\\\/]+")}`;
++  };
++  const rule = (path, bare) => {
++    const flags = windowsShaped(path) ? "giu" : "gu";
++    return [
++      new RegExp(`(?<![\\w.\\-/\\\\])${pattern(path)}[\\\\/]+`, flags), `${bare === "~" ? "~/" : ""}`,
++      new RegExp(`(?<![\\w.\\-/\\\\])${pattern(path)}(?![\\w.\\-])`, flags), bare,
++    ];
++  };
+   const rules = [...usable(roots).map((p) => rule(p, ".")), ...usable(homes).map((p) => rule(p, "~"))];
+   const clean = (text) => {
+     let out = text;
+diff --git a/plugins/pipeline-core/scripts/security-scan-v2-integration.test.mjs b/plugins/pipeline-core/scripts/security-scan-v2-integration.test.mjs
+index 9a7a8bf86d2076bbac18dbeb50433d9f37548c76..ae46c1532a80dad26dc9c5bf4aa4a08c61ace9e9 100644
+--- a/plugins/pipeline-core/scripts/security-scan-v2-integration.test.mjs
++++ b/plugins/pipeline-core/scripts/security-scan-v2-integration.test.mjs
+@@ -105,9 +105,14 @@ function writeLicenseFiles(rootDir) {
+ }
+ 
+ /** Builds a committed, clean Git fixture with the seeded catalog (+ optional license files). */
+-function makeGitFixture(label, { license = false } = {}) {
++function makeGitFixture(label, { license = false, catalog = true, gateMode = null } = {}) {
+   const rootDir = makeRootDir(label);
+-  seedCatalog(rootDir);
++  if (catalog) seedCatalog(rootDir);
++  if (gateMode !== null) {
++    mkdirSync(join(rootDir, ".claude"), { recursive: true });
++    writeFileSync(join(rootDir, ".claude", "pipeline.yaml"), `schema: pipeline.manifest.v0\n\ngates:\n  security:\n    mode: ${gateMode}\n    type: automated\n`);
++    writeFileSync(join(rootDir, ".claude", "pipeline.json"), JSON.stringify({ project: "v2-fixture" }));
++  }
+   writeFileSync(join(rootDir, "README.md"), "candidate bytes\n");
+   if (license) writeLicenseFiles(rootDir);
+   commitFixture(rootDir);
+@@ -201,8 +206,10 @@ test("v2 envelope is valid for a real clean Git candidate and captures all three
+   // Verdict sidecar records the reporting-only aggregate + is written to disk.
+   const verdictOnDisk = JSON.parse(readFileSync(join(rootDir, "evidence", "security-latest.v2.verdict.json"), "utf8"));
+   assert.deepEqual(verdictOnDisk, verdictV2);
+-  assert.equal(verdictV2.exitAuthority, "v1-blocking-logic");
++  // C72 W2-SEC (C46, PO decision 2026-11-29): the v2 verdict is the exit authority now; the findings-only v1 decision stays visible as v1ExitCode.
++  assert.equal(verdictV2.exitAuthority, "v2-security-verdict");
+   assert.equal(verdictV2.v1ExitCode, 0);
++  assert.equal(verdictV2.exitCode, 0);
+   assert.equal(verdictV2.plan.source, "repo-catalog");
+   assert.deepEqual(verdictV2.plan.required, ["cap.sast", "cap.sca", "cap.secrets"]);
+   assert.equal(verdictV2.verdict.blocking, false, "all required capabilities pass -> non-blocking verdict");
+@@ -228,13 +235,12 @@ test("package-source-free repositories make SCA not-applicable without exempting
+   assert.equal(evidenceV2.capabilities.find((record) => record.capabilityId === "cap.sca")?.status, "SKIPPED");
+ });
+ 
+-test("EXIT-NEUTRALITY: exit code matches pre-CYB-2E v1 behavior across representative classes", async () => {
+-  // Pre-CYB-2E v1 semantics, reproduced from the unchanged blocking logic:
+-  //   all-pass / all-skipped -> 0 (no findings, no ERROR, clean bound candidate)
+-  //   blocking finding (high) / any ERROR -> 2 (mode "blocking" default)
++test("EXIT AUTHORITY: the exit code across representative classes (C72 W2-SEC: the v2 verdict decides, so all-skipped with required capabilities now stops)", async () => {
++  // The v1 rules still decide the finding and error classes (blocking finding (high) / any ERROR -> 2, mode "blocking" default). Since C72 W2-SEC (C46, PO
++  // decision 2026-11-29) the v2 verdict is the exit authority, so "all-skipped" (v1: SKIPPED never blocks, exit 0) is exit 2: its required capabilities are missing.
+   const cases = [
+     { name: "all-pass", env: CLEAN_ENV, license: true, expectedExit: 0, useMock: true },
+-    { name: "all-skipped", env: {}, license: false, expectedExit: 0, useMock: false },
++    { name: "all-skipped", env: {}, license: false, expectedExit: 2, useMock: false },
+     { name: "blocking-finding", env: { PIPELINE_GITLEAKS_PATH: gitleaksFindings }, license: false, expectedExit: 2, useMock: true },
+     { name: "error", env: { PIPELINE_SEMGREP_PATH: semgrepCrash }, license: false, expectedExit: 2, useMock: true },
+   ];
+@@ -254,17 +260,18 @@ test("EXIT-NEUTRALITY: exit code matches pre-CYB-2E v1 behavior across represent
+   // Machine-checkable exit-neutrality table (also surfaced in the report).
+   assert.deepEqual(table, [
+     { class: "all-pass", v1Exit: 0, v2Blocking: false },
+-    { class: "all-skipped", v1Exit: 0, v2Blocking: true },      // v2 DIVERGES: required caps missing
++    { class: "all-skipped", v1Exit: 2, v2Blocking: true },      // required caps missing: the v2 verdict decides the exit
+     { class: "blocking-finding", v1Exit: 2, v2Blocking: true },
+     { class: "error", v1Exit: 2, v2Blocking: true },
+   ]);
+ });
+ 
+-test("EXIT-NEUTRALITY divergence: all-skipped is v1 exit 0 while the v2 policy-complete verdict blocks (reporting-only)", async () => {
++test("EXIT AUTHORITY: all-skipped is v1 exit 0 while the v2 policy-complete verdict blocks, and the verdict decides (C72 W2-SEC, C46)", async () => {
+   const rootDir = makeGitFixture("v2-divergence");
+   const { exitCode, verdictV2 } = await runSecurityScan({ rootDir, env: {}, spawnFn: fixtureSpawnFn, timeoutMs: 5000 });
+-  assert.equal(exitCode, 0, "v1: SKIPPED never blocks");
+-  assert.equal(verdictV2.verdict.blocking, true, "v2: required capabilities missing -> blocking (evidence only)");
++  assert.equal(verdictV2.v1ExitCode, 0, "v1 rules alone: SKIPPED never blocks");
++  assert.equal(exitCode, 2, "the v2 verdict is the exit authority");
++  assert.equal(verdictV2.verdict.blocking, true, "v2: required capabilities missing -> blocking");
+   assert.deepEqual(
+     Object.values(verdictV2.capabilityOutcomes).sort(),
+     ["not-applicable", "required-capability-missing", "required-capability-missing", "required-capability-missing"],
+@@ -347,3 +354,71 @@ test("v1 evidence + on-disk security-latest.json stay byte-shape-identical (no v
+   assert.equal(existsSync(join(rootDir, "evidence", "security-latest.v2.json")), true);
+   assert.equal(existsSync(join(rootDir, "evidence", "security-latest.v2.verdict.json")), true);
+ });
++
++// ---------------------------------------------------------------------------------------------
++// C72 W2-SEC (C46; PO decision 2026-11-29; AC-264, PRD and Spec unchanged): the v2 verdict is the exit authority. A required capability that is
++// missing stops like a finding and is named with its reason; a not-applicable or passed capability stays green. A project without its own control
++// catalogue falls back to the catalogue the plugin ships, so a consumer never reads `catalog-unavailable`.
++// ---------------------------------------------------------------------------------------------
++const NO_OSV_ENV = { PIPELINE_GITLEAKS_PATH: gitleaksClean, PIPELINE_SEMGREP_PATH: semgrepClean };
++const scanFixture = (rootDir, env) => runSecurityScan({ rootDir, env, spawnFn: fixtureSpawnFn, timeoutMs: 5000, assessTrustedExecutablePath: mockAssessFixtureBinary });
++
++test("C46 (a): a consumer project with no package sources and no SCA binary is not green: required-capability-missing stops the scan (exit 2) and is named with the capability and the reason", async () => {
++  const rootDir = makeGitFixture("c46-missing-sca", { catalog: false });
++  const { exitCode, evidence, verdictV2 } = await scanFixture(rootDir, NO_OSV_ENV);
++  assert.equal(verdictV2.plan.source, "plugin-default-catalog", "the consumer falls back to the shipped catalogue, never to catalog-unavailable");
++  assert.deepEqual(verdictV2.plan.required, ["cap.sast", "cap.sca", "cap.secrets"]);
++  assert.equal(verdictV2.capabilityOutcomes["cap.sca"], "required-capability-missing");
++  assert.equal(exitCode, 2, "v2 is the exit authority: a missing required capability blocks like a finding");
++  assert.equal(evidence.exitCode, 2, "the written v1 evidence carries the final exit code");
++  assert.equal(verdictV2.exitAuthority, "v2-security-verdict");
++  assert.equal(verdictV2.v1ExitCode, 0, "the findings-only v1 decision stays visible beside the final one");
++  assert.equal(verdictV2.exitCode, 2);
++  const missing = verdictV2.coverage.requiredCapabilityMissing;
++  assert.equal(missing.length, 1);
++  assert.equal(missing[0].capabilityId, "cap.sca");
++  assert.equal(missing[0].tool, "osv-scanner");
++  assert.match(missing[0].reason, /osv-scanner/u, "the reason says what is missing");
++  assert.match(missing[0].why, /required/u);
++  assert.match(missing[0].why, /plugin-default-catalog/u, "and why it is required: the plan source");
++  assert.deepEqual(verdictV2.coverage.passed, ["cap.sast", "cap.secrets"]);
++  assert.deepEqual(verdictV2.coverage.notApplicable, ["cap.iac"]);
++});
++
++test("C46 (b): not-applicable and passed stay green under the shipped catalogue: no package sources is an exact completed signal, exit 0", async () => {
++  const rootDir = makeGitFixture("c46-not-applicable-sca", { catalog: false });
++  const { exitCode, verdictV2 } = await scanFixture(rootDir, { ...NO_OSV_ENV, PIPELINE_OSV_SCANNER_PATH: osvNoPackageSources });
++  assert.equal(verdictV2.plan.source, "plugin-default-catalog");
++  assert.equal(verdictV2.capabilityOutcomes["cap.sca"], "not-applicable");
++  assert.equal(exitCode, 0);
++  assert.equal(verdictV2.verdict.blocking, false);
++  assert.deepEqual(verdictV2.coverage.requiredCapabilityMissing, []);
++  assert.deepEqual(verdictV2.coverage.passed, ["cap.sast", "cap.secrets"]);
++  assert.deepEqual(verdictV2.coverage.notApplicable, ["cap.iac", "cap.sca"]);
++});
++
++test("C46 (c): the gate mode still shapes the stop: warn gives exit 1, a missing required capability under mode off gives exit 0", async () => {
++  const warn = await scanFixture(makeGitFixture("c46-warn", { catalog: false, gateMode: "warn" }), NO_OSV_ENV);
++  assert.equal(warn.exitCode, 1);
++  const off = await scanFixture(makeGitFixture("c46-off", { catalog: false, gateMode: "off" }), NO_OSV_ENV);
++  assert.equal(off.exitCode, 0);
++});
++
++test("C46 (d): a project's own catalogue still wins over the shipped one; the shipped catalogue is byte-identical to the repository catalogue", async () => {
++  const own = await scanFixture(makeGitFixture("c46-own-catalog", { catalog: true }), CLEAN_ENV);
++  assert.equal(own.verdictV2.plan.source, "repo-catalog");
++  const shipped = readFileSync(new URL("../governance/security-controls/catalog.json", import.meta.url), "utf8");
++  assert.equal(shipped, REPO_CATALOG, "plugins/pipeline-core/governance/security-controls/catalog.json must equal governance/security-controls/catalog.json");
++});
++
++test("C46 (e): a project catalogue that is present but malformed does not read as green: the plan fault blocks", async () => {
++  const rootDir = makeGitFixture("c46-malformed", { catalog: false });
++  mkdirSync(join(rootDir, "governance", "security-controls"), { recursive: true });
++  writeFileSync(join(rootDir, "governance", "security-controls", "catalog.json"), "{ not json");
++  git(rootDir, "add", "-A"); git(rootDir, "commit", "-qm", "malformed catalogue");
++  const { exitCode, verdictV2 } = await scanFixture(rootDir, CLEAN_ENV);
++  assert.equal(verdictV2.plan.source, "catalog-malformed");
++  assert.equal(verdictV2.planFault, true, "the plan could not be built");
++  assert.equal(verdictV2.verdict.blocking, false, "the aggregate verdict block stays what the completeness gate recomputes from the plan");
++  assert.equal(exitCode, 2, "yet the scan stops: a plan that could not be built is never a green scan");
++});
+diff --git a/plugins/pipeline-core/scripts/security-scan.mjs b/plugins/pipeline-core/scripts/security-scan.mjs
+index 281771fd2bbdc9072e9172f292ccd343a83a0694..52117cafc3d5b073ed19315d7b7c39bfd09e1767 100644
+--- a/plugins/pipeline-core/scripts/security-scan.mjs
++++ b/plugins/pipeline-core/scripts/security-scan.mjs
+@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
+ import { loadManifestSafe } from "../lib/manifest.mjs";
+ import { buildScannerDiagnostics, observeLocalRules } from "../lib/security-scanner-diagnostics.mjs";
+ import { publishScannerDiagnostics } from "../lib/security-scanner-diagnostics-publication.mjs";
+-import { recordTriageReceipt } from "../lib/security-triage-receipt.mjs";
++import { recordTriageReceipt, untriagedFindings } from "../lib/security-triage-receipt.mjs";
+ import { resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
+ import { resolveSecurityGateMode } from "../lib/security-completeness-gate.mjs";
+ import { deriveReportStatus, elementsOfCompletedScan, formatSecurityCloseStatus, isCriticalStakes, markNotRunScans, readCalibrationStakes, readScannerExceptions, securityCloseWarnings } from "../lib/security-close-status.mjs";
+@@ -21,7 +21,7 @@ import { blockingTrivyFindingFilter, formatTrivyBaselineLines, TRIVY_BASELINE_SC
+ import { evaluateAllCapabilities, aggregateVerdict, projectRunOutcomeToControlResult, validateSecurityEvidenceV2, SECURITY_EVIDENCE_V2_SCHEMA, FINDING_SEVERITIES } from "../lib/security-evidence-evaluator.mjs";
+ import { buildCapabilityPlan } from "../lib/security-capability-plan-builder.mjs";
+ import { resolveApplicableControls } from "../lib/security-policy-resolver.mjs";
+-import { DEFAULT_TIMEOUT_MS, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, isNonEmptyStr, isScannerEnabled, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, trivyBaselineStep } from "./security-scan-cli-support.mjs";
++import { DEFAULT_CONTROL_CATALOG_PATH, DEFAULT_TIMEOUT_MS, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, isNonEmptyStr, isScannerEnabled, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, trivyBaselineStep } from "./security-scan-cli-support.mjs";
+ 
+ export { describePlanSource, formatRuleSetLines, resolveEvidenceRoot, runChildProcessPreflight, sameCandidate } from "./security-scan-cli-support.mjs";
+ 
+@@ -55,19 +55,23 @@ function rulePackRefFor(key, manifest) {
+  * catalog (governance/security-controls/catalog.json) at a baseline assurance default,
+  * activating exactly the modules whose controls require a capability THIS four-scanner suite
+  * can assess -- so the required set aligns with what the suite measures rather than surfacing
+- * capabilities (cap.dast/cap.container/...) no scanner here provides. Evidence-only under
+- * Option B: the plan never affects the exit code, so a non-empty required set showing
+- * `required-capability-missing` on a binary-less machine is the honest record, not a failure.
+- * Degrades to an empty plan (never throws) when the catalog is absent/malformed/unresolvable.
++ * capabilities (cap.dast/cap.container/...) no scanner here provides. C72 W2-SEC (C46, PO decision 2026-11-29): the v2 verdict derived
++ * from this plan is the scan's exit authority, so a required capability that is missing stops the scan like a finding. The project's own
++ * catalogue wins; a project WITHOUT one (a consumer) falls back to the catalogue the plugin ships, so it never reads `catalog-unavailable`.
++ * Never throws: a catalogue that is unreadable, malformed or unresolvable yields an empty plan with a fault source, which the caller
++ * treats as blocking (a plan that could not be built is never a green scan).
+  */
+ function sourceCapabilityPlan(rootDir, suiteCapabilityIds, applicabilityInputs = { "repo.gitHistory": true }) {
+   const emptyPlan = (source) => ({ plan: { required: [], optional: [], planDigest: null }, source, resolvedPolicyDigest: null });
+   let catalog;
+-  try {
+-    catalog = JSON.parse(readFileSync(join(rootDir, "governance", "security-controls", "catalog.json"), "utf8"));
+-  } catch {
+-    return emptyPlan("catalog-unavailable");
+-  }
++  let source = "repo-catalog";
++  let text = null;
++  try { text = readFileSync(join(rootDir, "governance", "security-controls", "catalog.json"), "utf8"); } catch { text = null; }
++  if (text === null) {
++    source = "plugin-default-catalog";
++    try { text = readFileSync(DEFAULT_CONTROL_CATALOG_PATH, "utf8"); } catch { return emptyPlan("catalog-unavailable"); }
++  }
++  try { catalog = JSON.parse(text); } catch { return emptyPlan("catalog-malformed"); }
+   if (!catalog || !Array.isArray(catalog.controls) || !Array.isArray(catalog.moduleAttribution)) {
+     return emptyPlan("catalog-malformed");
+   }
+@@ -92,7 +96,7 @@ function sourceCapabilityPlan(rootDir, suiteCapabilityIds, applicabilityInputs =
+       applicabilityInputs,
+       catalogEntries,
+     });
+-    return { plan: buildCapabilityPlan(resolved), source: "repo-catalog", resolvedPolicyDigest: resolved.digest };
++    return { plan: buildCapabilityPlan(resolved), source, resolvedPolicyDigest: resolved.digest };
+   } catch (err) {
+     return emptyPlan(`catalog-resolve-error: ${err?.message ?? err}`);
+   }
+@@ -120,6 +124,9 @@ function observedApplicabilityInputs(capabilityDefs) {
+   return inputs;
+ }
+ 
++// The plan sources that hold a built plan; any other source (`catalog-unavailable`, `catalog-malformed`, `catalog-resolve-error: ...`) is a plan fault.
++const PLAN_SOURCES_WITH_A_PLAN = Object.freeze(["repo-catalog", "plugin-default-catalog"]);
++
+ /** Coerces a v1 finding to a CLOSED, `validateFindingEnvelope`-passing v2 finding record. */
+ function toV2Finding(f) {
+   return {
+@@ -195,7 +202,7 @@ function controlRunOutcome(entry, { required, candidateUncertain, raw }) {
+  * identity fields would be absent) or no capability-kind scanner ran (a valid envelope needs
+  * >= 1 capability record).
+  */
+-function buildSecurityEvidenceV2({ rootDir, evidence, exitCode, scanners, findings, manifest, candidateUncertain, platform, rawByTool }) {
++function buildSecurityEvidenceV2({ rootDir, evidence, v1ExitCode, exitCode, scanners, findings, manifest, candidateUncertain, platform, rawByTool }) {
+   const candidate = evidence.candidate ?? {};
+   if (!isNonEmptyStr(candidate.commit) || !isNonEmptyStr(candidate.tree) || !isNonEmptyStr(candidate.inputSha256)) {
+     return { emitted: false, reason: "no Git candidate identity (commit/tree/inputSha256); v2 input identity is unavailable" };
+@@ -278,13 +285,44 @@ function buildSecurityEvidenceV2({ rootDir, evidence, exitCode, scanners, findin
+     };
+   });
+ 
++  // C72 W2-SEC (C46): the one list a reader needs, so a missing required capability never reads like a green scan: what passed, what is not applicable,
++  // and what is required but did not run (the capability, the tool, the reason it did not run, and why it is required). Everything else is named with its outcome.
++  const planFault = !PLAN_SOURCES_WITH_A_PLAN.includes(planSource);
++  const coverage = { passed: [], notApplicable: [], requiredCapabilityMissing: [], other: [] };
++  for (const capabilityId of Object.keys(capabilityOutcomes).sort()) {
++    const outcome = capabilityOutcomes[capabilityId];
++    const def = capabilityDefs.find(({ contract }) => contract.capabilityId === capabilityId);
++    if (outcome === "pass") coverage.passed.push(capabilityId);
++    else if (outcome === "not-applicable") coverage.notApplicable.push(capabilityId);
++    else if (outcome === "required-capability-missing") {
++      coverage.requiredCapabilityMissing.push({
++        capabilityId,
++        tool: def?.entry.tool ?? null,
++        reason: def?.entry.reason ?? null,
++        why: `${capabilityId} is required by the security control catalogue plan (${planSource}) at baseline assurance; run or install ${def?.entry.tool ?? "its scanner"} so the capability produces a result`,
++      });
++    } else coverage.other.push({ capabilityId, outcome });
++  }
++  // A required capability no scanner of this run covers at all (its scanner is disabled in the manifest) has no outcome; it is exactly as missing.
++  for (const capabilityId of plan.required.filter((id) => !(id in capabilityOutcomes))) {
++    coverage.requiredCapabilityMissing.push({
++      capabilityId, tool: null,
++      reason: "no scanner for this capability ran in this scan (it is disabled in the manifest or not part of the scanner suite)",
++      why: `${capabilityId} is required by the security control catalogue plan (${planSource}) at baseline assurance; enable a scanner that provides it`,
++    });
++  }
++  coverage.requiredCapabilityMissing.sort((a, b) => (a.capabilityId < b.capabilityId ? -1 : 1));
++
+   const verdictDoc = {
+     schema: "pipeline.security-verdict.v2",
+     producedFrom: SECURITY_EVIDENCE_V2_SCHEMA,
+-    exitAuthority: "v1-blocking-logic",
+-    note: "CYB-2E Option B (D9): this policy-complete v2 verdict is evidence/reporting only and does NOT govern the process exit code this wave; the exit-authority switch to the v2 verdict is CYB-2F.",
+-    v1ExitCode: exitCode,
++    exitAuthority: "v2-security-verdict",
++    note: "C72 W2-SEC (C46, PO decision 2026-11-29): this policy-complete v2 verdict is the exit authority. The scan stops (exit by gate mode) when a required capability did not reach an accepted state (required-capability-missing included) or the capability plan could not be built, in addition to the v1 finding and error rules; not-applicable and passed stay green.",
++    v1ExitCode,
++    exitCode,
++    planFault,
+     plan: { required: plan.required, optional: plan.optional, planDigest: plan.planDigest, source: planSource, sourceNote: describePlanSource(planSource), resolvedPolicyDigest },
++    coverage,
+     capabilityOutcomes,
+     // C66 TH (T23): the closed outcome vocabulary reads a skipped optional capability "not-applicable". A tool that should have run but
+     // did not (absent, untrusted) is named here with its reason, so a reader reports it as skipped; "not-applicable" stays for an absent ecosystem.
+@@ -497,19 +535,6 @@ export async function runSecurityScan({
+   const candidateUncertain = candidateBefore.status !== "unavailable" && !candidateBound;
+   // C28: a PASS on an unbound/dirty candidate, or from semgrep with zero loaded rules, is not a result (reportStatus "not-run"); status and the exit decision stay as they are.
+   markNotRunScans(scanners, { candidateUncertain });
+-  const blockingClass = hasErrorClass || hasBlockingFinding || candidateUncertain;
+-
+-  let exitCode;
+-  if (!blockingClass) {
+-    exitCode = 0;
+-  } else if (mode === "warn") {
+-    exitCode = 1;
+-  } else if (mode === "off") {
+-    exitCode = 0;
+-  } else {
+-    exitCode = 2; // "blocking" (default / fail-closed for any unrecognized mode string)
+-  }
+-
+   const candidate = candidateBound ? {
+     ...candidateAfter,
+     snapshot: { method: snapshot.method, verifiedBeforeAfter: true },
+@@ -517,17 +542,37 @@ export async function runSecurityScan({
+     ...candidateBefore,
+     snapshot: { method: snapshot.ok ? snapshot.method : null, verifiedBeforeAfter: false },
+   };
++  const exitFor = (blockingClass) => {
++    if (!blockingClass) return 0;
++    if (mode === "warn") return 1;
++    if (mode === "off") return 0;
++    return 2; // "blocking" (default / fail-closed for any unrecognized mode string)
++  };
++  // The v1 rules (an error, a finding at a blocking severity, an uncertain candidate) stay in force. C72 W2-SEC (C46, PO decision 2026-11-29): the v2 verdict is the
++  // exit authority, so a required capability that did not reach an accepted state (required-capability-missing above all) or a plan that could not be built blocks as well.
++  const v1ExitCode = exitFor(hasErrorClass || hasBlockingFinding || candidateUncertain);
++  let v2Blocking = false;
++  try {
++    const decided = buildSecurityEvidenceV2({ rootDir, evidence: { candidate, finishedAt: new Date().toISOString() }, v1ExitCode, exitCode: v1ExitCode, scanners, findings, manifest, candidateUncertain, platform, rawByTool });
++    v2Blocking = decided.emitted && (decided.verdict.verdict.blocking === true || decided.verdict.planFault === true);
++  } catch (err) {
++    v2Blocking = true; // fail closed: a verdict that could not be decided never reads as green
++    process.stderr.write(`security-scan: v2 verdict could not be decided, treated as blocking: ${err?.message ?? err}\n`);
++  }
++  const exitCode = v1ExitCode === 0 ? exitFor(v2Blocking) : v1ExitCode;
+   // Bind policy bytes while the verified detached snapshot still exists.
+   // Cleanup deliberately precedes evidence publication, so hashing afterward
+   // would silently turn every snapshot-backed digest into null.
+   const policy = securityPolicyBinding(authorityRoot, authority, manifest, blockOn, mode);
+   const project = resolveProjectName(authorityRoot, authority);
+-  const cleanup = cleanupCandidateSnapshot(rootDir, snapshot);
+-  // C66 TH (T15): no absolute working directory reaches the written evidence (privacy, portability).
++  // C66 TH (T15): no absolute working directory reaches the written evidence (privacy, portability). C72 W2-SEC: the roots and their realpaths are resolved
++  // BEFORE the snapshot is removed (a realpath of a removed folder always failed with ENOENT, so a symbolic-link or short-name spelling a scanner printed was never scrubbed).
+   const realOf = (p) => { try { return realpathSync(p); } catch { return null; } };
+   const pathRoots = [rootDir, scanRoot, snapshot.parent].filter(Boolean);
++  const pathRealRoots = pathRoots.map(realOf);
++  const cleanup = cleanupCandidateSnapshot(rootDir, snapshot);
+   const pathScrub = {
+-    roots: [...pathRoots, ...pathRoots.map(realOf)],
++    roots: [...pathRoots, ...pathRealRoots],
+     homes: [env?.HOME, env?.USERPROFILE, homedir()],
+   };
+   const evidenceCore = relativizeEvidencePaths({
+@@ -561,16 +606,15 @@ export async function runSecurityScan({
+   writeFileSync(join(evidenceDir, "security-latest.json"), JSON.stringify(evidence, null, 2) + "\n");
+ 
+   // -------------------------------------------------------------------------------------------
+-  // CYB-2E -- additive, EXIT-NEUTRAL v2 emission. `exitCode` above is already final and is NOT
+-  // reassigned anywhere below. The v2 policy-complete verdict is recorded for REPORTING ONLY
+-  // (Option B / D9). Guarded so any v2 fault degrades to a diagnostic without moving the exit
+-  // code or crashing the run (runSecurityScan's "never throws" contract, on which verify.mjs
+-  // and guard-push.mjs depend).
++  // CYB-2E -- the v2 emission. C72 W2-SEC (C46): the v2 verdict is the exit authority and `exitCode` above is already
++  // final (decided from this same verdict before the evidence was written); this call writes the envelope and the
++  // verdict document with the relativized evidence. Guarded so a write fault degrades to a diagnostic without
++  // crashing the run (runSecurityScan's "never throws" contract, on which verify.mjs and guard-push.mjs depend).
+   // -------------------------------------------------------------------------------------------
+   let evidenceV2 = null;
+   let verdictV2 = null;
+   try {
+-    const v2 = buildSecurityEvidenceV2({ rootDir, evidence, exitCode, scanners: evidence.scanners, findings: evidence.findings, manifest, candidateUncertain, platform, rawByTool });
++    const v2 = buildSecurityEvidenceV2({ rootDir, evidence, v1ExitCode, exitCode, scanners: evidence.scanners, findings: evidence.findings, manifest, candidateUncertain, platform, rawByTool });
+     if (v2.emitted && v2.valid) {
+       evidenceV2 = v2.envelope;
+       verdictV2 = v2.verdict;
+@@ -761,6 +805,37 @@ export async function scanClosePostimages({ rootDir, featureId, env = process.en
+   }
+ }
+ 
++/**
++ * C72 W2-SEC (C46): what the v2 verdict (the exit authority) found, one list per outcome so a missing required capability is never read as a pass:
++ * passed, not applicable, and required-capability-missing with the capability, its tool, the reason it did not run and why it is required.
++ */
++export function formatV2CoverageLines(verdictDoc) {
++  const coverage = verdictDoc?.coverage;
++  if (!coverage) return [];
++  const list = (items) => (items.length === 0 ? "none" : items.join(", "));
++  const lines = ["v2 security coverage (the verdict below is the exit authority):",
++    `  passed: ${list(coverage.passed)}`,
++    `  not applicable: ${list(coverage.notApplicable)}`,
++    `  required-capability-missing: ${list(coverage.requiredCapabilityMissing.map((item) => item.capabilityId))}`];
++  for (const item of coverage.requiredCapabilityMissing) lines.push(`    ${item.capabilityId} (${item.tool ?? "no tool"}): ${item.reason ?? "no reason recorded"} -- ${item.why}`);
++  if (coverage.other.length > 0) lines.push(`  other: ${list(coverage.other.map((item) => `${item.capabilityId}=${item.outcome}`))}`);
++  return lines;
++}
++
++/**
++ * B23 (C72): the findings at medium or above that still need a triage receipt, as printed lines (empty when none, or when no scan evidence is readable).
++ * Without it the pending triage first appeared as ONESHOT-SECURITY-TRIAGE-PENDING at the close, after the Critic round. Never throws.
++ */
++export function formatPendingTriageLines(root) {
++  let pending = [];
++  try { pending = untriagedFindings(root); } catch { return []; }
++  if (pending.length === 0) return [];
++  return [`Security triage pending: ${pending.length} finding(s) at medium or above need a receipt before the close (otherwise the close stops with ONESHOT-SECURITY-TRIAGE-PENDING):`,
++    ...pending.slice(0, 20).map((entry) => `  ${entry.id} ${entry.tool} ${entry.severity} ${entry.rule} ${entry.path ?? "?"}${entry.line ? `:${entry.line}` : ""}`),
++    ...(pending.length > 20 ? [`  ... and ${pending.length - 20} more`] : []),
++    "  record each with: node <plugin-root>/scripts/security-scan.mjs --record-triage <id> --decision accepted-with-reason|fixed --reason <text>"];
++}
++
+ function parseArgs(argv) {
+   const opts = { root: process.cwd(), timeoutMs: DEFAULT_TIMEOUT_MS };
+   for (let i = 0; i < argv.length; i++) {
+@@ -879,11 +954,14 @@ export async function main(argv = process.argv.slice(2)) {
+     console.log(`v2 evidence written: ${join(evidenceBase, "evidence", "security-latest.v2.json")}`);
+     const b = verdictV2?.verdict;
+     console.log(`v2 plan source: ${verdictV2?.plan?.source} -- ${verdictV2?.plan?.sourceNote}`);
++    for (const line of formatV2CoverageLines(verdictV2)) console.log(line);
+     console.log(
+-      `v2 policy-complete verdict (reporting-only, does NOT affect exit ${exitCode}): ` +
+-        `${b?.blocking ? "BLOCKING" : "clean"} (${b?.offendingCapabilities?.length ?? 0} offending required capabilities)`,
++      `v2 policy-complete verdict (exit authority, exit ${exitCode}): ` +
++        `${b?.blocking || verdictV2?.planFault ? "BLOCKING" : "clean"} (${b?.offendingCapabilities?.length ?? 0} offending required capabilities${verdictV2?.planFault ? "; the capability plan could not be built" : ""})`,
+     );
+   }
++  // B23 (C72): a pending security triage is named by every scan, so it is known long before the close. The analysis run (--out-dir) writes no delivery evidence.
++  if (outDir === null) for (const line of formatPendingTriageLines(rootDir)) console.log(line);
+   process.exitCode = exitCode;
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/security-scan.test.mjs b/plugins/pipeline-core/scripts/security-scan.test.mjs
+index 6198a29ff601d08fe911da3d2858c65f90c60bbd..99060dab49a8804defa1f6cb4a045e090d7edfc9 100644
+--- a/plugins/pipeline-core/scripts/security-scan.test.mjs
++++ b/plugins/pipeline-core/scripts/security-scan.test.mjs
+@@ -1597,6 +1597,8 @@ security:
+   // Exact-candidate evidence is produced only from a detached materialization,
+   // never from the caller's attached worktree.
+   const rootDir = makeRootDir("runner-exact-candidate-clean-root");
++  // C72 W2-SEC (C46): the v2 verdict is the exit authority and the three required capabilities (secrets, SCA, SAST) come from the catalogue the plugin ships, so a clean
++  // candidate exits 0 only when its scanners ran: the three are enabled here with clean fixture binaries (osv: the completed "no package sources" signal).
+   writeManifest(
+     rootDir,
+     `schema: pipeline.manifest.v0
+@@ -1608,12 +1610,6 @@ gates:
+ 
+ security:
+   scanners:
+-    gitleaks:
+-      enabled: false
+-    osv-scanner:
+-      enabled: false
+-    semgrep:
+-      enabled: false
+     license-check:
+       enabled: false
+ `,
+@@ -1625,7 +1621,10 @@ security:
+   writeFileSync(join(rootDir, ".claude", "pipeline.json"), JSON.stringify({ project: "security-fixture" }));
+   writeFileSync(join(rootDir, "governed.txt"), "committed candidate bytes\\n");
+   commitFixture(rootDir);
+-  const { evidence, exitCode } = await runSecurityScan({ rootDir, env: {}, spawnFn: fixtureSpawnFn, timeoutMs: 5000 });
++  const { evidence, exitCode } = await runSecurityScan({
++    rootDir, env: { PIPELINE_GITLEAKS_PATH: gitleaksClean, PIPELINE_OSV_SCANNER_PATH: osvNoPackageSources, PIPELINE_SEMGREP_PATH: semgrepClean },
++    spawnFn: fixtureSpawnFn, timeoutMs: 5000, assessTrustedExecutablePath: mockAssessFixtureBinary,
++  });
+   assertEqual("runner: clean Git candidate is scanned from a verified detached worktree", {
+     exitCode, status: evidence.candidate.status, method: evidence.candidate.snapshot.method,
+     verified: evidence.candidate.snapshot.verifiedBeforeAfter,
+@@ -1776,10 +1775,13 @@ gates:
+   );
+   commitFixture(rootDir);
+   const { evidence, exitCode, evidenceV2, verdictV2 } = await runSecurityScan({ rootDir, env: {}, spawnFn: fixtureSpawnFn, timeoutMs: 5000 });
+-  assertEqual("fresh consumer (no catalog): v1 exit 0 -- missing scanners are SKIPPED, never ERROR", exitCode, 0);
++  // C72 W2-SEC (C46, PO decision 2026-11-29): a consumer without its own catalogue uses the catalogue the plugin ships and the v2 verdict is the exit authority, so a
++  // fresh consumer WITHOUT any scanner now stops (it used to read an empty `catalog-unavailable` plan and exit 0). A scanner that is missing is still SKIPPED, never ERROR (v1 exit 0).
++  assertEqual("fresh consumer (no catalog): the v1 rules alone read missing scanners as SKIPPED, never ERROR (v1 exit 0)", verdictV2?.v1ExitCode, 0);
++  assertEqual("fresh consumer (no catalog): the v2 verdict decides: required capabilities are missing -> exit 2", exitCode, 2);
+   assertTrue("fresh consumer (no catalog): v2 envelope emitted", Boolean(evidenceV2), "no v2 envelope");
+-  assertEqual("fresh consumer (no catalog): v2 required-capability plan is empty (catalog-unavailable)", verdictV2?.plan?.required, []);
+-  assertEqual("fresh consumer (no catalog): v2 verdict is non-blocking", verdictV2?.verdict?.blocking, false);
++  assertEqual("fresh consumer (no catalog): v2 plan comes from the plugin-shipped catalogue, never catalog-unavailable", [verdictV2?.plan?.source, verdictV2?.plan?.required], ["plugin-default-catalog", ["cap.sast", "cap.sca", "cap.secrets"]]);
++  assertEqual("fresh consumer (no catalog): v2 verdict is blocking", verdictV2?.verdict?.blocking, true);
+   assertEqual(
+     "fresh consumer (no catalog): every attempted scanner reads tool-unavailable/not-configured/not-applicable, never an unlabeled success",
+     evidence.scanners.map((s) => s.reportStatus),
+@@ -1790,8 +1792,29 @@ gates:
+   const tree = git(rootDir, "rev-parse", "HEAD^{tree}");
+   const completenessFailures = checkSecurityCompleteness({ projectDir: rootDir, commit, tree });
+   assertEqual(
+-    "fresh consumer (no catalog): checkSecurityCompleteness (the ACTUAL guard-push v2 gate) passes with zero failures",
+-    completenessFailures,
++    "fresh consumer (no catalog): checkSecurityCompleteness (the ACTUAL guard-push v2 gate) names each required capability that did not run",
++    completenessFailures.map((line) => /required capability (cap\.[a-z]+) did not reach an accepted state \(outcome=required-capability-missing\)/u.exec(line)?.[1] ?? line).sort(),
++    ["cap.sast", "cap.sca", "cap.secrets"],
++  );
++
++  // The same fresh consumer with its three scanners present (no package sources is the completed not-applicable signal) is green on BOTH gates.
++  const equipped = makeRootDir("fresh-consumer-equipped-root");
++  writeManifest(equipped, `schema: pipeline.manifest.v0
++
++gates:
++  security:
++    mode: blocking
++    type: automated
++`);
++  commitFixture(equipped);
++  const green = await runSecurityScan({
++    rootDir: equipped, env: { PIPELINE_GITLEAKS_PATH: gitleaksClean, PIPELINE_OSV_SCANNER_PATH: osvNoPackageSources, PIPELINE_SEMGREP_PATH: semgrepClean },
++    spawnFn: fixtureSpawnFn, timeoutMs: 5000, assessTrustedExecutablePath: mockAssessFixtureBinary,
++  });
++  assertEqual("fresh consumer (no catalog, scanners present): exit 0, plan from the shipped catalogue", [green.exitCode, green.verdictV2?.plan?.source], [0, "plugin-default-catalog"]);
++  assertEqual(
++    "fresh consumer (no catalog, scanners present): checkSecurityCompleteness passes with zero failures",
++    checkSecurityCompleteness({ projectDir: equipped, commit: git(equipped, "rev-parse", "HEAD"), tree: git(equipped, "rev-parse", "HEAD^{tree}") }),
+     [],
+   );
+ }
+@@ -1827,10 +1850,6 @@ process.exit(0);
+ 
+ security:
+   scanners:
+-    gitleaks:
+-      enabled: false
+-    osv-scanner:
+-      enabled: false
+     semgrep:
+       enabled: true
+     license-check:
+@@ -1841,8 +1860,9 @@ security:
+     writeFileSync(join(rootDir, "src", "alpha.js"), "export const alpha = 1;\n");
+     writeFileSync(join(rootDir, "src", "beta.js"), "export const beta = 2;\n");
+     commitFixture(rootDir);
++    // C72 W2-SEC (C46): the v2 verdict is the exit authority; secrets and SCA are required by the shipped catalogue, so the two other scanners run clean here (osv: no package sources).
+     return runSecurityScan({
+-      rootDir, env: { PIPELINE_SEMGREP_PATH: binary }, spawnFn: fixtureSpawnFn,
++      rootDir, env: { PIPELINE_SEMGREP_PATH: binary, PIPELINE_GITLEAKS_PATH: gitleaksClean, PIPELINE_OSV_SCANNER_PATH: osvNoPackageSources }, spawnFn: fixtureSpawnFn,
+       timeoutMs: 30000, assessTrustedExecutablePath: mockAssessFixtureBinary,
+     });
+   };
+@@ -2074,12 +2094,6 @@ gates:
+ 
+ security:
+   scanners:
+-    gitleaks:
+-      enabled: false
+-    osv-scanner:
+-      enabled: false
+-    semgrep:
+-      enabled: false
+     license-check:
+       enabled: false
+ `;
+@@ -2097,7 +2111,12 @@ security:
+   };
+ 
+   const localRoot = makeRemoteFixture("runner-local-only-root", []);
+-  const local = await runSecurityScan({ rootDir: localRoot, env: {}, spawnFn: fixtureSpawnFn, timeoutMs: 5000 });
++  // C72 W2-SEC (C46): the manifest above disables the three scanners, whose capabilities the shipped catalogue requires, so the v2 verdict (the exit authority) would stop this scan;
++  // the clean exit this case pins therefore runs them: its subject is the candidate typing, not the scanners.
++  const local = await runSecurityScan({
++    rootDir: localRoot, env: { PIPELINE_GITLEAKS_PATH: gitleaksClean, PIPELINE_OSV_SCANNER_PATH: osvNoPackageSources, PIPELINE_SEMGREP_PATH: semgrepClean },
++    spawnFn: fixtureSpawnFn, timeoutMs: 5000, assessTrustedExecutablePath: mockAssessFixtureBinary,
++  });
+   assertEqual("local-only: zero remotes and no remote name -> clean candidate typed local-only, no repository identity", {
+     exitCode: local.exitCode, status: local.evidence.candidate.status, destination: local.evidence.candidate.destination,
+     repositorySha256: local.evidence.candidate.repositorySha256, reason: local.evidence.candidate.reason,
+@@ -2231,7 +2250,8 @@ security:
+   const lines = scanModule.formatRuleSetLines(evidence.scanners);
+   assertTrue("rule provenance: one printed line per scanner, semgrep's with its rule ids", lines.length === 5 && lines.some((l) => l.startsWith("semgrep: ") && l.includes("pipeline-default-hardcoded-private-key")), JSON.stringify(lines));
+   assertTrue("rule provenance: a scanner that did not run reads as not run, never with a rule set", scanModule.formatRuleSetLines([{ tool: "semgrep", status: "SKIPPED", classification: "binary_missing" }])[0] === "semgrep: no rules ran (scanner did not execute)", "skipped line");
+-  assertEqual("rule provenance: the v2 verdict names the plan source and says what it means", [verdictV2?.plan?.source, /by design/u.test(verdictV2?.plan?.sourceNote ?? ""), /exit code/u.test(verdictV2?.plan?.sourceNote ?? "")], ["catalog-unavailable", true, true]);
++  // C72 W2-SEC (C46): a project without its own control catalog uses the catalog the plugin ships (it never reads catalog-unavailable), and the verdict is the exit authority.
++  assertEqual("rule provenance: the v2 verdict names the plan source and says what it means", [verdictV2?.plan?.source, /plugin ships/u.test(verdictV2?.plan?.sourceNote ?? ""), /exit authority/u.test(verdictV2?.plan?.sourceNote ?? "")], ["plugin-default-catalog", true, true]);
+   assertEqual("rule provenance: the v2 rule pack ref agrees with the v1 rule set ref", scanModule.formatRuleSetLines(evidence.scanners).find((l) => l.startsWith("semgrep: ")).includes(semgrep.ref), true);
+   const closeLines = formatSecurityCloseStatus(elementsOfCompletedScan(evidence.scanners));
+   assertTrue("rule provenance: the close summary lines carry the rule set of each scanner that ran", closeLines.find((l) => l.startsWith("semgrep: "))?.includes("pipeline-default-hardcoded-private-key"), JSON.stringify(closeLines));
+@@ -2278,7 +2298,9 @@ security:
+     git(rootDir, "add", "-A");
+     git(rootDir, "commit", "-qm", "close commit");
+     const full = await runSecurityScan({ rootDir, env, spawnFn: fixtureSpawnFn, timeoutMs: 5000, assessTrustedExecutablePath: mockAssessFixtureBinary });
+-    assertEqual(`close postimage parity: mode ${mode}, gitleaks ${binary} -> blocks exactly when the full scan exits 2`, [post.blocking, post.scanned], [full.exitCode === 2, 1]);
++    // C72 W2-SEC (C46): the full scan's exit is now decided by the v2 verdict, which also stops for a required capability this gitleaks-only postimage check cannot judge (the manifest
++    // above disables osv-scanner); the parity this case pins is with the finding and error rules the postimage check applies, which the verdict names as v1ExitCode.
++    assertEqual(`close postimage parity: mode ${mode}, gitleaks ${binary} -> blocks exactly when the full scan exits 2`, [post.blocking, post.scanned], [(full.verdictV2?.v1ExitCode ?? full.exitCode) === 2, 1]);
+     assertTrue(`close postimage parity: mode ${mode}, gitleaks ${binary} -> no matched value in the result`, !JSON.stringify(post).includes("fixture-access-key") && !JSON.stringify(post).includes("fixture-api-key"), JSON.stringify(post));
+   }
+ }
+@@ -2336,6 +2358,10 @@ security:
+ {
+   const rootDir = makeRootDir("skipped-not-na-root");
+   writeManifest(rootDir, "schema: pipeline.manifest.v0\n\ngates:\n  security:\n    mode: blocking\n    type: automated\n");
++  // C72 W2-SEC (C46): without a catalog of its own the project would use the shipped one, which REQUIRES secrets, SCA and SAST, so a tool that did not run reads required-capability-missing
++  // (the v2 verdict is the exit authority). The skipped-versus-not-applicable reading this case pins is the one of a capability the plan does not require: an empty project catalog.
++  mkdirSync(join(rootDir, "governance", "security-controls"), { recursive: true });
++  writeFileSync(join(rootDir, "governance", "security-controls", "catalog.json"), JSON.stringify({ controls: [], moduleAttribution: [] }));
+   commitFixture(rootDir);
+   const { evidence, verdictV2 } = await runSecurityScan({ rootDir, env: {}, spawnFn: fixtureSpawnFn, timeoutMs: 5000 });
+   const skipped = evidence.scanners.filter((s) => s.reportStatus === "tool-unavailable").map((s) => s.tool);

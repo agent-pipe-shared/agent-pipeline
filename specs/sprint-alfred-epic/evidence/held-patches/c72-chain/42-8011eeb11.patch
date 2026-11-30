@@ -1,0 +1,388 @@
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+index 838272fc84414617d2d3dac925700785590d84af..3a77749a3b741f2d3016333cd76eb2d855a06ffa 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+@@ -269,7 +269,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
+   // C68 D13 (F2 a): a governed code-writing child's worktree is recorded against the one armed dispatch of its parent, then offered to the Windows hardening predicate. Observation only: never a refusal.
+   if (childWorktree.status === "governed" && nativeChild.attributed) {
+     try {
+-      const recorded = await recordNativeChildWorktree({ attributed: nativeChild.attributed, governed: childWorktree });
++      const recorded = await recordNativeChildWorktree({ attributed: nativeChild.attributed, governed: childWorktree, modelCheck: nativeChild.modelCheck });
+       if (!["not-applicable", "already-recorded"].includes(recorded.status)) diagnostic("agy-child-worktree", { status: recorded.status, reason: recorded.reason, operationIds: recorded.operationIds, hardening: recorded.hardening?.status, failed: recorded.hardening?.failed, effect: "evidence only, this refuses nothing" });
+     } catch (error) { diagnostic("agy-child-worktree-failed", { name: error?.name, code: error?.code, effect: "evidence only, this refuses nothing" }); }
+   }
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+index 0f9797f46ccc14e6f6fe741d83e98f1f4aa63558..6ea72ca833a14c7db45face27031934953b6c561 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+@@ -454,6 +454,27 @@ check("D13 F2: the real hook, called by a governed goldfish child, leaves its de
+     assert.ok(unbound.ms < 8000 && bound.ms < 8000, `the hook stayed inside its wall-clock budget (unrecorded ${unbound.ms} ms, recording ${bound.ms} ms, baseline ${baseline.ms} ms)`);
+   } finally { for (const path of [root, base, brain]) rmSync(path, { recursive: true, force: true }); }
+ });
++// C72 W6-OM (C54; AC-264 closest criterion): the model the host exposes for a governed goldfish child is kept in its worktree record, from the host's own call field only.
++for (const [label, extra, expected] of [["a host-exposed modelName is observed", { modelName: "gemini-4-neon-tiered-high" }, "gemini-4-neon-tiered-high"], ["a host-exposed mismatch is observed as-is", { modelName: "gemini-4-carbon-high" }, "gemini-4-carbon-high"], ["no modelName stays unobserved", {}, null]]) {
++  check(`C72 W6-OM: the real hook records the worktree and ${label}`, () => {
++    const root = nativeFixture();
++    const base = realpathSync(mkdtempSync(join(tmpdir(), "agy-om-wt-")));
++    const worktree = join(base, "child-worktree");
++    execFileSync("git", ["worktree", "add", "-q", "-b", "om-child-branch", worktree], { cwd: root });
++    const { brain, child, input: childInput } = d13Child({ typeName: "goldfish-deep", transcript: false });
++    try {
++      const commonDir = realpathSync(join(root, ".git")), journal = join(commonDir, "agent-pipeline", "run", "agy-authority-contexts");
++      for (const dir of [join(commonDir, "agent-pipeline"), join(commonDir, "agent-pipeline", "run")]) mkdirSync(dir, { recursive: true });
++      mkdirSync(journal, { mode: 0o700, recursive: true });
++      writeFileSync(join(journal, `op.${"a".repeat(32)}.1.1.json`), JSON.stringify({ operationId: "a".repeat(32), phase: "armed", revision: 1, bindingSha256: "a".repeat(64), basis: { purpose: "family-dispatch", association: { state: "bound", target: { sessionId: "d13-parent", descriptorSha256: "d".repeat(64), ownerNonceSha256: "e".repeat(64) } }, itemDelivery: { sliceId: "slice-1" } } }) + "\n", { mode: 0o600 });
++      const result = run({ ...childInput, ...extra, workspacePaths: [worktree, root], toolCall: { name: "read_file", args: { Path: join(worktree, "input.txt") } } }, root);
++      assert.match(result.stderr, /code=agy-child-worktree status="recorded"/u, result.stderr);
++      const recorded = JSON.parse(readFileSync(join(commonDir, "agent-pipeline", "run", "agy-child-worktrees", `${child}.json`), "utf8"));
++      if (expected === null) assert.equal(Object.hasOwn(recorded, "observedModel"), false);
++      else { assert.deepEqual(Object.keys(recorded.observedModel).sort(), ["model", "observedAt"]); assert.equal(recorded.observedModel.model, expected); }
++    } finally { for (const path of [root, base, brain]) rmSync(path, { recursive: true, force: true }); }
++  });
++}
+ check("D13: the real hook refuses a browser-verifier child's Write outside its report path with the typed code, and does not for the report path", () => {
+   const root = nativeFixture();
+   const setup = d13Child();
+diff --git a/plugins/pipeline-core/lib/agy-host-observed-store.mjs b/plugins/pipeline-core/lib/agy-host-observed-store.mjs
+index fd655dbe573ddedb3b425de5742aeff2b4a6747c..a1a97f45c85462d70e5e36062698336ad05c4126 100644
+--- a/plugins/pipeline-core/lib/agy-host-observed-store.mjs
++++ b/plugins/pipeline-core/lib/agy-host-observed-store.mjs
+@@ -9,7 +9,7 @@ import { randomBytes, createHash } from "node:crypto";
+ import { basename, join, resolve, isAbsolute } from "node:path";
+ import { closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, lstatSync,
+   mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeSync } from "node:fs";
+-import { isSafeTaskId } from "./dispatch-record.mjs";
++import { isObservedModelId, isSafeTaskId } from "./dispatch-record.mjs";
+ import { parseStrictJson } from "./governance-event.mjs";
+ import { validateAgyHostObservedReceiptShape } from "./agy-host-observed-receipt.mjs";
+ import { canonical } from "./po-approval-proof.mjs";
+@@ -430,9 +430,22 @@ const CHILD_WORKTREE_NAMESPACE = "agy-child-worktrees";
+ const CHILD_WORKTREE_KEYS = ["schema", "operationId", "operationBindingSha256", "parentConversationId", "childConversationId", "typeName", "role", "spawnStepIndex", "worktreePath", "branch", "adminDir", "sliceId", "recordedAt"];
+ const CHILD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+ const nullableString = (value) => value === null || (typeof value === "string" && value !== "");
++// C72 W6-OM (C54): the optional observation of the model the HOST reported for the child: the resolved id and the time, nothing else. A record without the key reads exactly as before.
++const validObservedModel = (value) => value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).sort().join("\0") === "model\0observedAt"
++  && isObservedModelId(value.model) && typeof value.observedAt === "string" && Number.isFinite(Date.parse(value.observedAt));
++/**
++ * The observation the child worktree record may carry, read ONLY from the host's own `nativeModelCheck` result (agy-native-goldfish.mjs): a status that names a resolved model
++ * (match, tier-match, mismatch). The unobserved results, a missing result and a model string that is no model id yield null: the record is then published without the key.
++ */
++export function childObservedModel(modelCheck, observedAt) {
++  if (modelCheck === null || typeof modelCheck !== "object" || !["match", "tier-match", "mismatch"].includes(modelCheck.status) || !isObservedModelId(modelCheck.resolved)) return null;
++  return { model: modelCheck.resolved, observedAt };
++}
+ function validChildWorktreeRecord(record) {
++  const keys = Object.hasOwn(record ?? {}, "observedModel") ? [...CHILD_WORKTREE_KEYS, "observedModel"] : CHILD_WORKTREE_KEYS;
+   return record !== null && typeof record === "object" && !Array.isArray(record)
+-    && Object.keys(record).sort().join("\0") === [...CHILD_WORKTREE_KEYS].sort().join("\0")
++    && Object.keys(record).sort().join("\0") === [...keys].sort().join("\0")
++    && (keys === CHILD_WORKTREE_KEYS || validObservedModel(record.observedModel))
+     && record.schema === AGY_CHILD_WORKTREE_SCHEMA
+     && /^[a-f0-9]{32}$/u.test(record.operationId) && /^[a-f0-9]{64}$/u.test(record.operationBindingSha256)
+     && CHILD_ID.test(record.parentConversationId) && CHILD_ID.test(record.childConversationId)
+diff --git a/plugins/pipeline-core/lib/agy-host-observed-store.test.mjs b/plugins/pipeline-core/lib/agy-host-observed-store.test.mjs
+index 612f6bc31dbb7d21306ed45085948090f5921d5a..97d023aa756adc97621a531fac0e284c34bd886b 100644
+--- a/plugins/pipeline-core/lib/agy-host-observed-store.test.mjs
++++ b/plugins/pipeline-core/lib/agy-host-observed-store.test.mjs
+@@ -221,3 +221,45 @@ test("D13-S6: the existing dispatch owner reads its baseline unchanged after a c
+     assert.equal(after.legacyOperations.length, before.legacyOperations.length);
+   } finally { f.cleanup(); }
+ });
++
++// ---- C72 W6-OM (C54; AC-264 closest criterion): the child worktree record keeps the model the HOST observed for the child (the resolved id and the time), and only that ----
++const OBSERVED = { model: "gemini-4-neon-high", observedAt: "2026-11-30T00:00:00.000Z" };
++const expectedCell = { duty: "deep", value: "gemini-4-neon-high" };
++
++test("OM-S1: the record takes an optional observedModel {model, observedAt} and nothing else; a record without it reads exactly as before", () => {
++  const f = fixture();
++  try {
++    publishAgyChildWorktreeRecord({ repository: f.repository, record: { ...recordOf(f, "child-1"), observedModel: OBSERVED } });
++    publishAgyChildWorktreeRecord({ repository: f.repository, record: recordOf(f, "child-2", OP_B) });
++    const [withModel, without] = plain(readAgyChildWorktreeRecords({ repository: f.repository })).sort((left, right) => left.childConversationId.localeCompare(right.childConversationId));
++    assert.deepEqual(withModel.observedModel, OBSERVED);
++    assert.equal(Object.hasOwn(without, "observedModel"), false, "an unobserved record has no key at all");
++    for (const bad of [{ model: "m" }, { ...OBSERVED, extra: 1 }, { ...OBSERVED, model: "" }, { ...OBSERVED, model: 7 }, { ...OBSERVED, model: "has space" }, { ...OBSERVED, observedAt: "not a time" }, null, "gemini", []]) {
++      assert.throws(() => publishAgyChildWorktreeRecord({ repository: f.repository, record: { ...recordOf(f, "child-9", OP_C), observedModel: bad } }), { code: "AGY-CHILD-WORKTREE-RECORD" }, JSON.stringify(bad));
++    }
++    assert.equal(readAgyChildWorktreeRecords({ repository: f.repository }).length, 2, "no refused record left a file behind");
++  } finally { f.cleanup(); }
++});
++
++test("OM-S2: the hook's recorder keeps the observation only from a host-observed modelCheck (match, tier-match, mismatch) and never from an unobserved one", async () => {
++  const run = async (modelCheck) => {
++    const f = fixture();
++    try {
++      f.seed(OP_A);
++      const recorded = await recordNativeChildWorktree({ attributed: attributed(), governed: governedOf(f), platform: "linux", deps: { harden: () => ({ status: "not-in-class", failed: [] }) }, modelCheck });
++      assert.equal(recorded.status, "recorded", JSON.stringify(recorded));
++      return plain(readAgyChildWorktreeRecords({ repository: f.repository }))[0];
++    } finally { f.cleanup(); }
++  };
++  for (const status of ["match", "tier-match", "mismatch"]) {
++    const record = await run({ status, resolved: "gemini-4-neon-tiered-high", expected: expectedCell });
++    assert.deepEqual(Object.keys(record.observedModel).sort(), ["model", "observedAt"], status);
++    assert.equal(record.observedModel.model, "gemini-4-neon-tiered-high", `${status}: the host's own string, not the expected cell`);
++    assert.ok(Number.isFinite(Date.parse(record.observedModel.observedAt)));
++  }
++  for (const unobserved of [{ status: "declared-unobserved", resolved: null, expected: expectedCell }, { status: "unobserved", resolved: "gemini-4-neon-high", expected: expectedCell }, "no-opinion", undefined, null,
++    { status: "match", resolved: null, expected: expectedCell }, { status: "match", resolved: "bad model id", expected: expectedCell }]) {
++    const record = await run(unobserved);
++    assert.equal(Object.hasOwn(record, "observedModel"), false, `still published, but with no observation: ${JSON.stringify(unobserved)}`);
++  }
++});
+diff --git a/plugins/pipeline-core/lib/agy-native-goldfish.mjs b/plugins/pipeline-core/lib/agy-native-goldfish.mjs
+index 3f5396cff428c2a21c1a94542cb71e84b112acd7..96158b4338c841e985f158925dcba588d3446867 100644
+--- a/plugins/pipeline-core/lib/agy-native-goldfish.mjs
++++ b/plugins/pipeline-core/lib/agy-native-goldfish.mjs
+@@ -294,7 +294,7 @@ function armedFamilyDispatchIds(commonDir, parentConversationId, descriptor) {
+  * predicate. Refuses nothing. The descriptor names no operation and the journal keeps the packet as a digest, so several armed dispatches cannot be told apart: nothing is written.
+  * Never bound by branch name or HEAD. `deps` (tests): `inspectRepository`, `store`, `harden`.
+  */
+-export async function recordNativeChildWorktree({ attributed, governed, platform = process.platform, deps = {} } = {}) {
++export async function recordNativeChildWorktree({ attributed, governed, platform = process.platform, deps = {}, modelCheck } = {}) {
+   if (attributed === null || typeof attributed !== "object" || governed?.status !== "governed" || !isNativeCodeWriterType(attributed.typeName)) return { status: "not-applicable" };
+   const commonDir = dirname(dirname(governed.adminDir));
+   if (existsSync(join(commonDir, "agent-pipeline", "run", "agy-child-worktrees", `${attributed.childConversationId}.json`))) return { status: "already-recorded" };
+@@ -310,12 +310,16 @@ export async function recordNativeChildWorktree({ attributed, governed, platform
+   if (bound.status !== "bound") return { status: "not-bound", reason: bound.status, ...(bound.operationIds === undefined ? {} : { operationIds: bound.operationIds }) };
+   let branch = null;
+   try { branch = /^ref:\s*refs\/heads\/(\S+)\s*$/u.exec(readFileSync(join(governed.adminDir, "HEAD"), "utf8"))?.[1] ?? null; } catch { branch = null; }
++  const recordedAt = new Date().toISOString();
++  // C72 W6-OM (C54): the model the host exposed for this child, kept only from the host's own nativeModelCheck result (never from an agent-written field); absent unless observed.
++  const observedModel = store.childObservedModel(modelCheck, recordedAt);
+   const record = {
+     schema: store.AGY_CHILD_WORKTREE_SCHEMA, operationId: bound.operationId, operationBindingSha256: bound.bindingSha256,
+     parentConversationId: attributed.parentConversationId, childConversationId: attributed.childConversationId, typeName: attributed.typeName,
+     role: typeof attributed.role === "string" && attributed.role !== "" ? attributed.role : null,
+     spawnStepIndex: Number.isSafeInteger(attributed.spawnStepIndex) ? attributed.spawnStepIndex : null,
+-    worktreePath: governed.worktreeRoot, branch, adminDir: governed.adminDir, sliceId: bound.sliceId, recordedAt: new Date().toISOString(),
++    worktreePath: governed.worktreeRoot, branch, adminDir: governed.adminDir, sliceId: bound.sliceId, recordedAt,
++    ...(observedModel === null ? {} : { observedModel }),
+   };
+   store.publishAgyChildWorktreeRecord({ repository, record });
+   const harden = deps.harden ?? (await import("./windows-worktree-hardening.mjs")).hardenGoldfishWorktree;
+diff --git a/plugins/pipeline-core/lib/dispatch-record-write-core.mjs b/plugins/pipeline-core/lib/dispatch-record-write-core.mjs
+index 6611270f30b94de23c2d60a334e9cd84ea776d7f..f8e875d56e8d270c9432ff3a0d6d74cd426d7d71 100644
+--- a/plugins/pipeline-core/lib/dispatch-record-write-core.mjs
++++ b/plugins/pipeline-core/lib/dispatch-record-write-core.mjs
+@@ -7,7 +7,9 @@ import { execFileSync } from "node:child_process";
+ import { randomBytes, createHash } from "node:crypto";
+ import { closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeSync } from "node:fs";
+ import { basename, dirname, relative, resolve } from "node:path";
+-import { MODEL_ASSURANCE_DECLARED_UNOBSERVED, DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, assertTerminalLogForWrite, isTerminalOutcome, normalizeDispatchRecordPath, validateDispatchRecord } from "./dispatch-record.mjs";
++import { readAgyChildWorktreeRecords } from "./agy-host-observed-store.mjs";
++import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
++import { MODEL_ASSURANCE_DECLARED_UNOBSERVED, MODEL_ASSURANCE_OBSERVED, DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, assertTerminalLogForWrite, isTerminalOutcome, normalizeDispatchRecordPath, validateDispatchRecord } from "./dispatch-record.mjs";
+ import { compareRecordedModel } from "./agent-model-registry.mjs";
+ import { configuredRecordRoute } from "./dispatch-model-enforcement.mjs";
+ import { agyAuthoredRecordBytes } from "./agy-host-observed-receipt.mjs";
+@@ -213,6 +215,21 @@ function verifyOrchestratorAttestedDelivery(root, record, dependencies) {
+ const MODEL_BOUND = new Set(["model-matches", "model-route-configured"]);
+ const compareForProject = (root, record) => compareRecordedModel(record, { configuredRoute: configuredRecordRoute(root) });
+ 
++/**
++ * C72 W6-OM (C54): the model the Antigravity host observed for THIS dispatch, read from the host-owned child worktree records (agy-host-observed-store.mjs): exactly one record whose
++ * sliceId is the task id, and that record carries an observedModel. Anything else (no record, several, an unobserved one, an unreadable store) is not an observation and the caller keeps
++ * `declared-unobserved`. Never throws. `dependencies.readChildWorktreeRecords(root)` is the test seam.
++ */
++export function hostObservedModelOfDispatch(root, taskId, dependencies = {}) {
++  let records;
++  try { records = (dependencies.readChildWorktreeRecords ?? ((physical) => readAgyChildWorktreeRecords({ repository: inspectSignedDescriptorCustodyRepository(physical) })))(root); }
++  catch { return { status: "unreadable" }; }
++  const mine = (Array.isArray(records) ? records : []).filter((entry) => entry?.sliceId === taskId);
++  if (mine.length !== 1) return { status: mine.length === 0 ? "none" : "ambiguous" };
++  const model = mine[0].observedModel?.model;
++  return typeof model === "string" ? { status: "observed", model } : { status: "unobserved" };
++}
++
+ function publishDispatchRecord(root, targetPath, inputRecord, dependencies,
+   { hostObservedAgy = false, hostObservedNativeGoldfish = false, orchestratorAttestedRoute = false } = {}) {
+   const record = validateDispatchRecord(inputRecord);
+@@ -221,6 +238,11 @@ function publishDispatchRecord(root, targetPath, inputRecord, dependencies,
+   const orchestratorAttested = record.schema === "pipeline.dispatch-record.v4" && record.outcomeClassification.kind === "orchestrator-attested";
+   if (orchestratorAttested !== orchestratorAttestedRoute) fail("record-attestation-route", "the orchestrator-attested kind is written only by the attested writer, and that writer accepts nothing else");
+   if (orchestratorAttested) verifyOrchestratorAttestedDelivery(root, record, dependencies);
++  if (orchestratorAttested && record.attestation.modelAssurance === MODEL_ASSURANCE_OBSERVED) {
++    // C72 W6-OM: `observed` is a claim about the host's own record of THIS dispatch; a claim the store does not carry is refused, never taken on the caller's word.
++    const seen = hostObservedModelOfDispatch(root, record.taskId, dependencies);
++    if (seen.status !== "observed" || seen.model !== record.attestation.observedModel) fail("record-observed-model", `attestation says observed, but the host-owned child worktree records do not carry exactly one observation of this dispatch with that model (${seen.status})`);
++  }
+   const modelCheck = compareForProject(root, record);
+   if (record.schema === DISPATCH_RECORD_SCHEMA && !isTerminalOutcome(record.outcome)) {
+     if (hostObservedAgy || hostObservedNativeGoldfish) fail("attempt-host-route", "terminal host route cannot publish an opening");
+@@ -261,7 +283,7 @@ function publishDispatchRecord(root, targetPath, inputRecord, dependencies,
+       record, recordBytes: agyAuthoredRecordBytes(record) });
+     if (!checked.ok) fail("record-host-observation", `Agy host observation is not independently readable: ${checked.code}`);
+   } else if (!hostObservedNativeGoldfish && !agyUndelivered && !agyInterrupted
+-    && !(orchestratorAttested && record.attestation.modelAssurance === MODEL_ASSURANCE_DECLARED_UNOBSERVED
++    && !(orchestratorAttested && [MODEL_ASSURANCE_DECLARED_UNOBSERVED, MODEL_ASSURANCE_OBSERVED].includes(record.attestation.modelAssurance)
+       && modelCheck.classification === "runner-model-authority-required")
+     && !MODEL_BOUND.has(modelCheck.classification)
+     && !(record.schema === PREVIOUS_DISPATCH_RECORD_SCHEMA
+diff --git a/plugins/pipeline-core/lib/dispatch-record.mjs b/plugins/pipeline-core/lib/dispatch-record.mjs
+index 290c5c2c9841b324e8c5fcb6af7e2341380dc35f..27c617bb82f3a774e4bbda4afd157fb4ec2880b2 100644
+--- a/plugins/pipeline-core/lib/dispatch-record.mjs
++++ b/plugins/pipeline-core/lib/dispatch-record.mjs
+@@ -14,6 +14,8 @@ export const ORCHESTRATOR_ATTESTATION_SCHEMA = "pipeline.dispatch-orchestrator-a
+ export const ORCHESTRATOR_ATTESTED_ASSURANCE = "orchestrator-attested";
+ /** 17: the label of an orchestrator-attested record whose runner has no model authority here; the declared model is the briefing's, unobserved. */
+ export const MODEL_ASSURANCE_DECLARED_UNOBSERVED = "declared-unobserved";
++/** C72 W6-OM (C54): the second label: the Antigravity host observed the model the child resolved to, and `attestation.observedModel` carries that id. */
++export const MODEL_ASSURANCE_OBSERVED = "observed";
+ const RESERVED_NON_AUTHORING_OUTCOMES = Object.freeze({ "read-only-completed": "read-only", "stopped-without-commit": "stopped-without-commit" });
+ export const NON_TERMINAL_OUTCOMES = Object.freeze(["in-progress", "in progress", "started", "pending", "running"]);
+ export const NO_DELIVERY_OUTCOME = "completed-no-delivery";
+@@ -75,6 +77,8 @@ export function denyPrivateAbsolutePaths(value, label, seen = new WeakSet()) {
+ const PRIVATE_ABSOLUTE_PATH_EVERYWHERE = new RegExp(PRIVATE_ABSOLUTE_PATH.source, "giu");
+ export function maskPrivateAbsolutePaths(text) { return String(text).replace(PRIVATE_ABSOLUTE_PATH_EVERYWHERE, "<host-path>"); }
+ export function isSafeTaskId(value) { return typeof value === "string" && SAFE_TASK_ID.test(value); }
++/** The one pattern of a host-observed model id, shared by the child worktree record (agy-host-observed-store.mjs) and the attestation below. */
++export function isObservedModelId(value) { return typeof value === "string" && SAFE_TOKEN.test(value) && !PRIVATE_ABSOLUTE_PATH.test(value); }
+ export function isTerminalOutcome(outcome) {
+   if (typeof outcome !== "string") return false;
+   const normalized = outcome.trim().toLowerCase();
+@@ -219,9 +223,13 @@ function validateRecord(record, { legacy, v3 = false }) {
+       if (!Object.hasOwn(record, "attestation")) fail("record-outcome-classification", "orchestrator-attested classification requires an attestation");
+       // 17: `modelAssurance` is optional and exists only for a runner whose model nothing here can observe; it is a label, never a
+       // claim: a Claude record (whose model the agent frontmatter attests) must not carry it, and no other value is accepted.
++      // C72 W6-OM: a second value, `observed`, only for an Antigravity record and only with the observed model id beside it; `declared-unobserved` carries none.
+       const modelAssurance = Object.hasOwn(record.attestation ?? {}, "modelAssurance");
+-      exactKeys(record.attestation, modelAssurance ? ["schema", "assurance", "briefingSha256", "handbackSha256", "modelAssurance"] : ["schema", "assurance", "briefingSha256", "handbackSha256"], "attestation");
+-      if (modelAssurance && (record.attestation.modelAssurance !== MODEL_ASSURANCE_DECLARED_UNOBSERVED || record.runner === "claude" || typeof record.runner !== "string")) fail("record-attestation", `attestation modelAssurance is only ${MODEL_ASSURANCE_DECLARED_UNOBSERVED} and only for a runner other than claude`);
++      const observedModel = Object.hasOwn(record.attestation ?? {}, "observedModel");
++      exactKeys(record.attestation, ["schema", "assurance", "briefingSha256", "handbackSha256", ...(modelAssurance ? ["modelAssurance"] : []), ...(observedModel ? ["observedModel"] : [])], "attestation");
++      if (modelAssurance && (![MODEL_ASSURANCE_DECLARED_UNOBSERVED, MODEL_ASSURANCE_OBSERVED].includes(record.attestation.modelAssurance) || record.runner === "claude" || typeof record.runner !== "string")) fail("record-attestation", `attestation modelAssurance is only ${MODEL_ASSURANCE_DECLARED_UNOBSERVED} or ${MODEL_ASSURANCE_OBSERVED} and only for a runner other than claude`);
++      if (observedModel !== (modelAssurance && record.attestation.modelAssurance === MODEL_ASSURANCE_OBSERVED)) fail("record-attestation", `attestation observedModel exists exactly when modelAssurance is ${MODEL_ASSURANCE_OBSERVED}`);
++      if (observedModel && (record.runner !== "antigravity" || !isObservedModelId(record.attestation.observedModel))) fail("record-attestation", "attestation observedModel is a model id and only for an antigravity record");
+       if (record.attestation.schema !== ORCHESTRATOR_ATTESTATION_SCHEMA || record.attestation.assurance !== ORCHESTRATOR_ATTESTED_ASSURANCE) fail("record-attestation", "attestation schema or assurance is invalid");
+       if (![record.attestation.briefingSha256, record.attestation.handbackSha256].every((value) => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value))) fail("record-attestation", "attestation digests must be lowercase SHA-256");
+       if (!terminal) fail("record-outcome-classification", "orchestrator-attested record must be terminal");
+diff --git a/plugins/pipeline-core/lib/dispatch-record.test.mjs b/plugins/pipeline-core/lib/dispatch-record.test.mjs
+index ed3d2fb1dd122ed7bb606371bdb1ee92f59cd60b..027a0c2276b20678c68790773a64bff7f61bd2e7 100644
+--- a/plugins/pipeline-core/lib/dispatch-record.test.mjs
++++ b/plugins/pipeline-core/lib/dispatch-record.test.mjs
+@@ -281,7 +281,27 @@ check("DRC-A5 existing kinds are unchanged: authored-commit v4 without attestati
+   assert.deepEqual(validateDispatchRecord(value), value);
+ });
+ 
+-assert.equal(cases.length, 18, "the complete dispatch-record corpus must be registered before execution begins");
++// C72 W6-OM (C54; AC-264 closest criterion): a second attestation value, `observed`, for an Antigravity record whose host observed the child's model.
++const agyAttested = (attestation) => ({ ...attested(), runner: "antigravity", model: "flash", log: [{ phase: "orchestrator-attested", toolUseCount: 0, note: "tool-use count not observed" }], attestation: { ...ATTESTATION(), ...attestation } });
++check("DRC-A6 an Antigravity attestation may say observed and then carries exactly the observed model id; declared-unobserved stays admitted and carries none", () => {
++  const observed = agyAttested({ modelAssurance: "observed", observedModel: "gemini-4-neon-tiered-high" });
++  assert.deepEqual(validateDispatchRecord(observed), observed);
++  const declared = agyAttested({ modelAssurance: "declared-unobserved" });
++  assert.deepEqual(validateDispatchRecord(declared), declared);
++  const codexDeclared = { ...declared, runner: "codex" };
++  assert.deepEqual(validateDispatchRecord(codexDeclared), codexDeclared, "the existing codex label is unchanged");
++});
++check("DRC-A7 observed is refused without the model id, with a malformed one, for any runner but antigravity, and declared-unobserved refuses a model id", () => {
++  const refused = (value, label) => assert.throws(() => validateDispatchRecord(value), (error) => ["record-attestation", "record-shape", "record-private-path"].includes(error?.code), label);
++  refused(agyAttested({ modelAssurance: "observed" }), "no id");
++  for (const bad of ["", "has space", 7, null, "x".repeat(300), "/home/someone/m"]) refused(agyAttested({ modelAssurance: "observed", observedModel: bad }), JSON.stringify(bad));
++  for (const runner of ["claude", "codex"]) refused({ ...agyAttested({ modelAssurance: "observed", observedModel: "gemini-4-neon-high" }), runner }, runner);
++  refused(agyAttested({ modelAssurance: "declared-unobserved", observedModel: "gemini-4-neon-high" }), "label says unobserved but names a model");
++  refused(agyAttested({ modelAssurance: "host-observed", observedModel: "gemini-4-neon-high" }), "another value");
++  refused(agyAttested({ observedModel: "gemini-4-neon-high" }), "a model id with no label");
++});
++
++assert.equal(cases.length, 20,"the complete dispatch-record corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/dispatch-record-write.mjs b/plugins/pipeline-core/scripts/dispatch-record-write.mjs
+index 2981839b1dff679c9ea390cce9c3779324460ab6..a7f7d91d467c305702450115f78b6596eb5914f5 100644
+--- a/plugins/pipeline-core/scripts/dispatch-record-write.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-record-write.mjs
+@@ -6,13 +6,14 @@ import { readFileSync, readdirSync } from "node:fs";
+ import { join } from "node:path";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { ROLE_TO_AGENT } from "../lib/native-goldfish-host-return.mjs";
+-import { MODEL_ASSURANCE_DECLARED_UNOBSERVED, DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, maskPrivateAbsolutePaths, reportSha256, validateDispatchRecord, validatePreviousDispatchRecord } from "../lib/dispatch-record.mjs";
++import { nativeModelCheck } from "../lib/agy-native-goldfish.mjs";
++import { MODEL_ASSURANCE_DECLARED_UNOBSERVED, MODEL_ASSURANCE_OBSERVED, DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, maskPrivateAbsolutePaths, reportSha256, validateDispatchRecord, validatePreviousDispatchRecord } from "../lib/dispatch-record.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { criticDispositionAddendumPath, validateCriticDispositionAddendum } from "../lib/critic-disposition-addendum.mjs";
+ import { parseStrictJson } from "../lib/governance-event.mjs";
+ import { criticAddendumBindingFinding, evaluateRepositoryCriticSkipCoverage, walkDispatchRecords } from "./check-critic-skip-coverage.mjs";
+ import { CRITIC_REQUIRED_SCHEMA, criticDisposition } from "../lib/critic-skip-decision.mjs";
+-import { writeDispatchRecord, writeOrchestratorAttestedDispatchRecord, fail, exactKeys, physicalRoot, readPhysicalRequest, decodeJson, gitText, publishExclusiveBytes } from "../lib/dispatch-record-write-core.mjs";
++import { writeDispatchRecord, writeOrchestratorAttestedDispatchRecord, hostObservedModelOfDispatch, fail, exactKeys, physicalRoot, readPhysicalRequest, decodeJson, gitText, publishExclusiveBytes } from "../lib/dispatch-record-write-core.mjs";
+ export {
+   writeDispatchRecord,
+   writeDispatchRecordObject,
+@@ -149,6 +150,11 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
+   if (outside.length !== 0) fail("attested-scope", `commit paths outside the briefed allowedPaths: ${outside.join(", ")}. allowedPaths holds exact files (a directory is resolved to the files it held when the briefing was generated, so a file created later is outside). repair: generate a new briefing whose --path list names every one of these files (node <plugin-root>/scripts/dispatch-briefing.mjs binding ... --path <file>), then pass that briefing in the attested request`);
+   const report = { text, changedFiles: [...changed].sort() };
+   const branchLog = block.runner === "antigravity" ? readAgyBranchIntegrationLog(root, block.dispatchId, request.commits) : null;
++  // C72 W6-OM (C54): only an Antigravity record can say `observed`, and only from the host-owned child worktree record of THIS dispatch (never read for another runner); a mismatch with the
++  // declared model is recorded as-is with a typed note, never corrected and never refused. Any read problem leaves the declared-unobserved label.
++  const seen = block.runner === "antigravity" ? hostObservedModelOfDispatch(root, block.dispatchId, dependencies) : { status: "none" };
++  const observedModel = seen.status === "observed" ? seen.model : null;
++  const mismatch = observedModel !== null && nativeModelCheck(observedModel, { value: block.model }).status === "mismatch";
+   const record = {
+     schema: DISPATCH_RECORD_SCHEMA, runner: block.runner, taskId: block.dispatchId, agentType: block.agentType, model: block.model, effort: block.effort,
+     rulesetSha: block.rulesetSha, dispatcher: "Elephant", candidateCommit: request.commits[request.commits.length - 1], resultSha256: reportSha256(text),
+@@ -156,7 +162,10 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
+     log: [
+       { phase: "orchestrator-attested", toolUseCount: 0, note: block.runner === "claude"
+         ? "tool-use count and worker model not observed"
+-        : "tool-use count and worker model not observed; model and effort are the briefing's declaration, not an observation" },
++        : observedModel !== null
++          ? "tool-use count not observed; the worker model is the one the Antigravity host observed for the child (attestation.observedModel); model and effort in the record are the briefing's declaration"
++          : "tool-use count and worker model not observed; model and effort are the briefing's declaration, not an observation" },
++      ...(mismatch ? [{ phase: "model-observation", toolUseCount: 0, note: `model-mismatch;declared:${block.model};observed:${observedModel}` }] : []),
+       ...(branchLog === null ? [] : [branchLog]),
+     ], report,
+     criticRequired: block.criticDecision,
+@@ -165,7 +174,7 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
+     // model), the record says so in its own attestation instead of being refused; it never claims a host observation.
+     attestation: { schema: "pipeline.dispatch-orchestrator-attestation.v1", assurance: "orchestrator-attested",
+       briefingSha256: createHash("sha256").update(briefingBytes).digest("hex"), handbackSha256: createHash("sha256").update(handbackBytes).digest("hex"),
+-      ...(block.runner === "claude" ? {} : { modelAssurance: MODEL_ASSURANCE_DECLARED_UNOBSERVED }) },
++      ...(block.runner === "claude" ? {} : observedModel !== null ? { modelAssurance: MODEL_ASSURANCE_OBSERVED, observedModel } : { modelAssurance: MODEL_ASSURANCE_DECLARED_UNOBSERVED }) },
+   };
+   const receipt = writeOrchestratorAttestedDispatchRecord({ repoRoot: root, target: `evidence/dispatch-record-${record.taskId}.json`, record }, dependencies);
+   // D212 (N33 D) early detection, AFTER the write and never instead of it: every attested record is Critic-required, so name the
+diff --git a/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs b/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs
+index 359e05ce8429af1709f8598c9cfbf0540c44efd4..e88f2fd99baa71b8d3393b19dd1560aac3d6ad90 100644
+--- a/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs
+@@ -942,8 +942,35 @@ check("C70-S2 --root is an exact alias of --repo-root: same result, same validat
+   refusedWith("usage", () => writerModule.parseArgs(["--root", "r", "--request", "a.json", "--attested-request", "b.json"]));
+ });
+ 
+-// QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias); the corpus is otherwise unchanged.
+-assert.equal(cases.length, 48, "the complete dispatch-record writer corpus must be registered before execution begins");
++// C72 W6-OM (C54; AC-264 closest criterion): `observed` only when exactly one host child-worktree record of THIS dispatch carries the model the host observed.
++const omRecord = (model, sliceId = "NVA-ATT-1") => ({ sliceId, ...(model === null ? {} : { observedModel: { model, observedAt: "2026-11-30T00:00:00.000Z" } }) });
++const omRun = (records, { model = "flash", runner = "antigravity" } = {}) => { const root = cliFixture({ briefing: briefingBody({ runner, model, effort: "medium" }) }); let reads = 0;
++  try { const target = runCli(root, { ...gitReaders(), readChildWorktreeRecords: () => { reads += 1; if (records instanceof Error) throw records; return records; } }).target; return { persisted: JSON.parse(readFileSync(join(root, target))), reads }; } finally { rmSync(root, { recursive: true, force: true }); } };
++check("W6-OM attested CLI: exactly one host record of this dispatch with an observed model makes the record say observed; a mismatch is recorded as-is with a typed note", () => {
++  const same = omRun([omRecord("gemini-4-neon-tiered-high")]).persisted;
++  assert.deepEqual([same.attestation.modelAssurance, same.attestation.observedModel, same.model, same.log.length], ["observed", "gemini-4-neon-tiered-high", "flash", 1]);
++  assert.doesNotMatch(same.log[0].note, /not an observation/u);
++  const other = omRun([omRecord("gemini-4-carbon-high")]).persisted;
++  assert.deepEqual([other.attestation.modelAssurance, other.model], ["observed", "flash"], "recorded as-is: nothing corrected, nothing refused");
++  assert.deepEqual(other.log[1], { phase: "model-observation", toolUseCount: 0, note: "model-mismatch;declared:flash;observed:gemini-4-carbon-high" });
++});
++check("W6-OM attested CLI: no record, an unobserved record, two records, another dispatch's record, an unreadable store and a non-antigravity runner all stay declared-unobserved", () => {
++  for (const records of [[], [omRecord(null)], [omRecord("gemini-4-neon-high"), omRecord(null)], [omRecord("gemini-4-neon-high", "OTHER-1")], new Error("unreadable")]) {
++    const { persisted } = omRun(records);
++    assert.deepEqual([persisted.attestation.modelAssurance, Object.hasOwn(persisted.attestation, "observedModel"), /not an observation/u.test(persisted.log[0].note)], ["declared-unobserved", false, true], JSON.stringify(records));
++  }
++  const codex = omRun([omRecord("gemini-4-neon-high")], { runner: "codex", model: "gpt-5.5" });
++  assert.deepEqual([codex.persisted.attestation.modelAssurance, codex.reads], ["declared-unobserved", 0], "a runner whose host exposes no observation never reads the store");
++});
++check("W6-OM writer: a claimed observed is accepted only when exactly one host record of the task carries that very model", () => {
++  const claim = attestedRecord({ runner: "antigravity", model: "flash", attestation: { ...attestedRecord().attestation, modelAssurance: "observed", observedModel: "gemini-4-neon-high" } });
++  const write = (records) => { const root = attestedRoot(); try { return writeOrchestratorAttestedDispatchRecord({ repoRoot: root, target: "evidence/dispatch-record-NVA-ATT-1.json", record: claim }, { ...gitReaders(), readChildWorktreeRecords: () => records }); } finally { rmSync(root, { recursive: true, force: true }); } };
++  assert.equal(write([omRecord("gemini-4-neon-high")]).taskId, "NVA-ATT-1");
++  for (const records of [[], [omRecord(null)], [omRecord("gemini-4-neon-low")], [omRecord("gemini-4-neon-high"), omRecord("gemini-4-neon-high")], [omRecord("gemini-4-neon-high", "OTHER-1")]]) refusedWith("record-observed-model", () => write(records));
++});
++
++// QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias), 48 -> 51 (C72 W6-OM: three cases); the corpus is otherwise unchanged.
++assert.equal(cases.length, 51,"the complete dispatch-record writer corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

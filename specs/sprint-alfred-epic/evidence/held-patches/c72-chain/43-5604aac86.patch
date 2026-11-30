@@ -1,0 +1,862 @@
+diff --git a/docs/operating-tools.md b/docs/operating-tools.md
+index 2eb2f1eac02c5dc8e239d70b666a00a7f536e827..64fb52100424ef64c6880644a6b41501209b8b9f 100644
+--- a/docs/operating-tools.md
++++ b/docs/operating-tools.md
+@@ -41,6 +41,7 @@ Reusable helper scripts for the Elephant and the operator live in the tracked to
+ | After the candidate 33 chain is applied: record the one test-file move (`read-command-diagnosis-tests`) in the append-only history, bound to the applied commit, its parent and both registry digests (PO decision 2026-11-21) | `node scripts/record-test-file-move.mjs <repo-dir> [--write]`, then commit `harness/verify-suite-history-recovery.json` and run `node harness/scripts/check-verify-suite-append.mjs` (expect `ok:true`) | without `--write` none (prints the entry); `--write` adds the `testFileMoves` key to the recovery file only, never staged; refuses a second, different entry |
+ | Measure where the disk space went before removing anything (2026-11-24: both Windows drives of the WSL machine nearly full): total and file count of each named directory, its largest children (directories and single files), optionally descending into the largest one, and every directory with a given name (`_archive`, `worktrees`) with its size; works on WSL paths and on `/mnt/c`, `/mnt/d`, where a shell read outside the root is refused | `node scripts/disk-footprint.mjs <dir>... [--top <n>] [--depth <n>] [--max-seconds <n>] [--find <name>]...` (`node --test scripts/disk-footprint.test.mjs`) | none; never follows a link, writes and removes nothing |
+ | Collect growing runtime state of a checkout; first collector: old git-hook `runtime-<sha256>` snapshots that no hook names (`plan` prints a digest, `apply --plan-sha256 <digest> --aside <dir outside the repository>` moves them aside, never deletes) | `scripts/housekeeping.mjs plan\|apply` (`node --test scripts/housekeeping.test.mjs`) | `plan` none; `apply` renames snapshots into the aside directory |
++| Measure the plugin-local import closure of one or more modules for filesystem-write APIs, the analysis twin of GST33 in `hooks/guard-gate-strength.test.mjs` (same forbidden list, comment filter and import walk), with the import chain of every hit and an optional skip list of module paths the walk does not enter (C72 W6-DC1, the decoupling cascade of the read-only Critic preflight); analysis only, never imported by production code | `node scripts/import-closure-write-scan.mjs <plugin-root> <entry>... [--skip <rel>[,<rel>...]]` (entries relative to the plugin root, for example `lib/critic-verify-lifecycle-read.mjs`; exit 0 no hit, 1 a hit, 2 usage error) | none; only reads the checkout |
+ 
+ ## Candidate stamp
+ 
+diff --git a/plugins/pipeline-core/lib/critic-generic-batch-read.mjs b/plugins/pipeline-core/lib/critic-generic-batch-read.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..76d1bdc194a1d3a28232ea65c26c6358687276d5
+--- /dev/null
++++ b/plugins/pipeline-core/lib/critic-generic-batch-read.mjs
+@@ -0,0 +1,128 @@
++// SPDX-License-Identifier: SUL-1.0
++// Read-only half of the generic Critic batch (C72 W6-DC1): the review-unit reader and the helpers it needs, in a module whose own source holds
++// no filesystem-write API. Declarations moved verbatim out of critic-generic-batch.mjs and critic-generic-batch-support.mjs, which re-export every
++// name so each importer keeps its path. Keep this module write-free: scripts/import-closure-write-scan.mjs measures its import closure.
++// Still outside this module (named, each needs a write-free home in a file this slice does not own): discoverRepository (worktree-lifecycle.mjs) and
++// normalizePacketPath (critic-packet-checkout.mjs).
++import { spawnSync } from "node:child_process";
++import { realpathSync } from "node:fs";
++import { discoverRepository } from "./worktree-lifecycle.mjs";
++import { isSuccessfulSpawn } from "./successful-spawn.mjs";
++import { canonicalJson, sha256 } from "./critic-packet-preflight-read.mjs";
++import { normalizePacketPath } from "./critic-packet-checkout.mjs";
++
++export const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
++
++export const eq = (a, b) => canonicalJson(a) === canonicalJson(b);
++
++export const exact = (v, keys) => v !== null && typeof v === "object" && !Array.isArray(v)
++  && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
++
++export const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
++
++export class GenericCriticBatchError extends Error {
++  constructor(code, detail, releaseActions = null) { super(detail ?? "Generic Critic batch is unavailable or refused."); this.name = "GenericCriticBatchError"; this.code = code; this.detail = detail ?? null; this.releaseActions = releaseActions; }
++}
++
++export function fail(code, detail, releaseActions = null) { throw new GenericCriticBatchError(code, detail, releaseActions); }
++
++export function shape(v, keys) { if (!exact(v, keys)) fail("CGB-SHAPE"); }
++
++export function paths(v, max = 128) {
++  if (!Array.isArray(v) || v.length < 1 || v.length > max) fail("CGB-BOUND");
++  const values = v.map(x => normalizePacketPath(x));
++  if (new Set(values).size !== values.length) fail("CGB-SHAPE");
++  return values.sort(compare);
++}
++
++export function logical(v) {
++  const values = paths(v);
++  if (values.some(x => x.length > 128 || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/u.test(x))) fail("CGB-SHAPE");
++  return values;
++}
++
++export function invoke(action) {
++  try { return action(); }
++  catch (error) {
++    if (error instanceof GenericCriticBatchError) throw error;
++    // The returned code stays CGB-PHYSICAL for compatibility; `cause` and the bounded detail name the
++    // original failure so a foreign error (fs errno, git, JSON) is never mistaken for an opaque layout refusal.
++    const cause = typeof error?.code === "string" ? error.code : typeof error?.name === "string" ? error.name : "unknown";
++    const msg = typeof error?.message === "string" ? error.message.split(/\r?\n/u)[0].trim().slice(0, 160) : "";
++    const refusal = new GenericCriticBatchError("CGB-PHYSICAL", `foreign error (${cause}${msg ? `: ${msg}` : ""})`);
++    refusal.cause = cause;
++    throw refusal;
++  }
++}
++
++export function git(root, args) {
++  const r = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 30_000, maxBuffer: 32 * 1024 * 1024 });
++  if (!isSuccessfulSpawn(r)) fail("CGB-TARGET");
++  return String(r.stdout);
++}
++
++export function reference(root, commit, p, role = "spec") {
++  p = normalizePacketPath(p);
++  // C20 w252 (G20-10, Codex greenfield): the bare "Generic Critic batch is unavailable or refused" sent the session into the source to
++  // find that one `--guardrail .claude/settings.json` was the cause. Name the path, its role and the rule. Repository-relative only.
++  if ((p.startsWith(".") && !(role === "guardrail" && [".claude/pipeline.yaml", ".claude/pipeline.json"].includes(p)))
++    || p.startsWith("scratch/") || p.startsWith("evidence/")) {
++    fail("CGB-REFERENCE", `CGB-REFERENCE: the ${role} path ${JSON.stringify(p)} cannot be a Critic reference. A reference must be a committed file outside scratch/ and evidence/ with no hidden (dot) segment; the only hidden guardrails admitted are .claude/pipeline.yaml and .claude/pipeline.json. Remove it from the request (or name the committed file it stands for) and retry.`);
++  }
++  const row = git(root, ["ls-tree", "-z", commit, "--", p]);
++  const match = /^(100644|100755) blob ([a-f0-9]{40}|[a-f0-9]{64})\t([^\0]+)\0$/u.exec(row);
++  if (!match || match[3] !== p) {
++    fail("CGB-REFERENCE", `CGB-REFERENCE: the ${role} path ${JSON.stringify(p)} is not a regular committed file at ${commit}. Commit it first, or remove it from the request, then retry.`);
++  }
++  const bytes = git(root, ["show", `${commit}:${p}`]);
++  return { path: p, commit, blobOid: match[2], sha256: sha256(bytes) };
++}
++
++export function reviewUnitSource(root, d, work) {
++  // A committed declaration proves ordering and bindings, not semantic coherence.
++  const declarationCommit = Object.hasOwn(d, "declarationCommit") ? d.declarationCommit : d.baseCommit;
++  if (typeof declarationCommit !== "string" || !OID.test(declarationCommit)) fail("CGB-REVIEW-UNIT-BINDING");
++  try { if (git(root, ["cat-file", "-t", declarationCommit]).trim() !== "commit") fail("CGB-REVIEW-UNIT-BINDING"); }
++  catch (error) { if (error?.code === "CGB-REVIEW-UNIT-BINDING") throw error; fail("CGB-REVIEW-UNIT-BINDING"); }
++  const before = reference(root, declarationCommit, d.reviewUnitPath);
++  const current = reference(root, d.candidateCommit, d.reviewUnitPath);
++  if (before.blobOid !== current.blobOid) fail("CGB-REVIEW-UNIT-BINDING");
++  let declaration;
++  try { declaration = JSON.parse(git(root, ["show", `${declarationCommit}:${before.path}`])); }
++  catch { fail("CGB-REVIEW-UNIT-SHAPE"); }
++  shape(declaration, ["schema", "kind", "purpose", "specPath", "logicalWorkIds", "criterionIds", "deliveryBoundary", "singletonRationale"]);
++  if (declaration.schema !== "pipeline.critic-review-unit.v1"
++    || !["feature-section", "related-fixes", "independent-delivery", "urgent-isolated-risk"].includes(declaration.kind)
++    || typeof declaration.purpose !== "string" || declaration.purpose.trim().length === 0 || declaration.purpose.length > 2048
++    || !eq(logical(declaration.logicalWorkIds), work) || declaration.specPath !== d.specPath) fail("CGB-REVIEW-UNIT-BINDING");
++  const criteria = logical(declaration.criterionIds);
++  const spec = git(root, ["show", `${declarationCommit}:${normalizePacketPath(d.specPath)}`]);
++  if (criteria.some(id => !spec.includes(id))) fail("CGB-REVIEW-UNIT-BINDING");
++  const exception = ["independent-delivery", "urgent-isolated-risk"].includes(declaration.kind);
++  if ((work.length === 1 && !exception) || (exception && (typeof declaration.singletonRationale !== "string"
++    || declaration.singletonRationale.trim().length === 0 || declaration.singletonRationale.length > 2048))
++    || (!exception && declaration.singletonRationale !== null)) fail("CGB-SINGLETON-RATIONALE");
++  shape(declaration.deliveryBoundary, ["mainRef"]);
++  const repo = discoverRepository(realpathSync(root));
++  const primaryRef = git(repo.primaryRoot, ["symbolic-ref", "HEAD"]).trim();
++  // A feat/ mainRef is admitted only while the primary checkout is on main (candidate ancestry is checked below).
++  const mainRef = declaration.deliveryBoundary.mainRef;
++  const featOnMain = typeof mainRef === "string" && /^refs\/heads\/feat\/[^\s]+$/u.test(mainRef) && primaryRef === "refs/heads/main";
++  if ((mainRef !== primaryRef && !featOnMain) || !primaryRef.startsWith("refs/heads/")) fail("CGB-MAIN-INTEGRATION");
++  try { git(root, ["merge-base", "--is-ancestor", declarationCommit, d.candidateCommit]); }
++  catch { fail("CGB-REVIEW-UNIT-BINDING"); }
++  git(root, ["merge-base", "--is-ancestor", d.baseCommit, d.candidateCommit]);
++  try { git(root, ["merge-base", "--is-ancestor", d.candidateCommit, primaryRef]); }
++  catch { fail("CGB-MAIN-INTEGRATION"); }
++  return { reference: before, declaration };
++}
++
++/** Shared source-bound declaration reader; presence/bindings do not attest semantic coherence. */
++export function readCriticReviewUnit(input) {
++  return invoke(() => {
++    const baseKeys = ["repoRoot", "baseCommit", "candidateCommit", "specPath", "logicalWorkIds", "reviewUnitPath"];
++    shape(input, Object.hasOwn(input ?? {}, "declarationCommit") ? [...baseKeys, "declarationCommit"] : baseKeys);
++    if (!OID.test(input.baseCommit) || !OID.test(input.candidateCommit)) fail("CGB-SHAPE");
++    return reviewUnitSource(input.repoRoot, input, logical(input.logicalWorkIds));
++  });
++}
+diff --git a/plugins/pipeline-core/lib/critic-generic-batch-support.mjs b/plugins/pipeline-core/lib/critic-generic-batch-support.mjs
+index 53be3fb24a4b5409d450c2cf93b75f21e8375ab5..e7aa62bbca439fef105482d9c7a3e555246788c2 100644
+--- a/plugins/pipeline-core/lib/critic-generic-batch-support.mjs
++++ b/plugins/pipeline-core/lib/critic-generic-batch-support.mjs
+@@ -9,7 +9,10 @@ import { assessWindowsPrivatePath, hardenWindowsPrivateDirectory } from "./windo
+ import { ensureAgentPipelineRoot, repairOwnedWindowsPrivateDirectory } from "./hardened-private-directory.mjs";
+ import { sha256Canonical } from "./review-economy.mjs";
+ import { canonicalJson, sha256, readConsumedSessionAdmission } from "./critic-packet-preflight-read.mjs";
+-import { normalizePacketPath } from "./critic-packet-checkout.mjs";
++import { OID, eq, exact, compare, GenericCriticBatchError, fail, shape, paths, logical, invoke } from "./critic-generic-batch-read.mjs";
++
++// C72 W6-DC1: these declarations live in critic-generic-batch-read.mjs (write-free home); re-exported unchanged so every importer keeps this path.
++export { OID, eq, exact, compare, GenericCriticBatchError, fail, shape, paths, logical, invoke } from "./critic-generic-batch-read.mjs";
+ 
+ export const GENERIC_CRITIC_BATCH_SCHEMA = "pipeline.critic-generic-batch.v1";
+ 
+@@ -23,8 +26,6 @@ export const SHA = /^[a-f0-9]{64}$/u;
+ 
+ export const ID = /^[a-f0-9]{32}$/u;
+ 
+-export const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+-
+ export const DECLARATION = ["taskId", "baseCommit", "candidateCommit", "logicalWorkIds", "specPath", "guardrailPaths", "signedQualityImportAnchor"];
+ 
+ export const CORRECTION = [...DECLARATION, "changedBehaviorClaims", "pathInvariantMap", "coordinatorImpactConfirmed", "impactAmbiguous", "evidencePaths"];
+@@ -38,38 +39,10 @@ export const REGISTRATION = ["schema", "batchId", "repositoryFingerprint", "decl
+ 
+ const RESERVATION = ["schema", "batchId", "registrationSha256", "ordinal", "mode", "packetId", "packetDigest", "claimSha256", "preflightSha256", "memberSha256", "parent", "candidate", "range", "deltaEvidenceSha256", "sourceSha256", "decisionSha256"];
+ 
+-export const eq = (a, b) => canonicalJson(a) === canonicalJson(b);
+-
+ export const packetDigest = value => sha256(canonicalJson(value));
+ 
+-export const exact = (v, keys) => v !== null && typeof v === "object" && !Array.isArray(v)
+-  && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
+-
+-export const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+-
+-export class GenericCriticBatchError extends Error {
+-  constructor(code, detail, releaseActions = null) { super(detail ?? "Generic Critic batch is unavailable or refused."); this.name = "GenericCriticBatchError"; this.code = code; this.detail = detail ?? null; this.releaseActions = releaseActions; }
+-}
+-
+-export function fail(code, detail, releaseActions = null) { throw new GenericCriticBatchError(code, detail, releaseActions); }
+-
+-export function shape(v, keys) { if (!exact(v, keys)) fail("CGB-SHAPE"); }
+-
+ export function ref(v) { shape(v, ["batchId", "registrationSha256"]); if (!ID.test(v.batchId) || !SHA.test(v.registrationSha256)) fail("CGB-SHAPE"); return v; }
+ 
+-export function paths(v, max = 128) {
+-  if (!Array.isArray(v) || v.length < 1 || v.length > max) fail("CGB-BOUND");
+-  const values = v.map(x => normalizePacketPath(x));
+-  if (new Set(values).size !== values.length) fail("CGB-SHAPE");
+-  return values.sort(compare);
+-}
+-
+-export function logical(v) {
+-  const values = paths(v);
+-  if (values.some(x => x.length > 128 || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/u.test(x))) fail("CGB-SHAPE");
+-  return values;
+-}
+-
+ function samePhysical(a, b) {
+   return a.dev === b.dev && a.ino === b.ino && a.mode === b.mode && a.nlink === b.nlink
+     && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+@@ -265,20 +238,6 @@ export function reservations(dir) {
+   return rows;
+ }
+ 
+-export function invoke(action) {
+-  try { return action(); }
+-  catch (error) {
+-    if (error instanceof GenericCriticBatchError) throw error;
+-    // The returned code stays CGB-PHYSICAL for compatibility; `cause` and the bounded detail name the
+-    // original failure so a foreign error (fs errno, git, JSON) is never mistaken for an opaque layout refusal.
+-    const cause = typeof error?.code === "string" ? error.code : typeof error?.name === "string" ? error.name : "unknown";
+-    const msg = typeof error?.message === "string" ? error.message.split(/\r?\n/u)[0].trim().slice(0, 160) : "";
+-    const refusal = new GenericCriticBatchError("CGB-PHYSICAL", `foreign error (${cause}${msg ? `: ${msg}` : ""})`);
+-    refusal.cause = cause;
+-    throw refusal;
+-  }
+-}
+-
+ // CGR-02: a stale round must be replaceable without first running it to its end. For every packet the old batch still holds unconsumed (and that release accepts:
+ // prepared or claimed) the refusal hands over the release as a ready, exact action: the request file, its body, the command, and what it costs.
+ const RELEASE_COST = "Cost: that packet reviewed nothing the course keeps; its reservation is freed and the packet is parked, nothing is deleted.";
+diff --git a/plugins/pipeline-core/lib/critic-generic-batch.mjs b/plugins/pipeline-core/lib/critic-generic-batch.mjs
+index 9abfe1a98539ef6c984dba58429af4724cacdc2d..b49ea7292f82c9225d4aad56c074ad978f8c6865 100644
+--- a/plugins/pipeline-core/lib/critic-generic-batch.mjs
++++ b/plugins/pipeline-core/lib/critic-generic-batch.mjs
+@@ -3,15 +3,13 @@
+ import { randomBytes } from "node:crypto";
+ import { constants, closeSync, existsSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+ import { dirname, join, resolve } from "node:path";
+-import { spawnSync } from "node:child_process";
+ import { discoverRepository } from "./worktree-lifecycle.mjs";
+ import { derivePoGateRepositoryFingerprint } from "./po-gate-authority.mjs";
+ import { admitReviewAttempt, sha256Canonical } from "./review-economy.mjs";
+-import { isSuccessfulSpawn } from "./successful-spawn.mjs";
+ import { createDiagnosticBundle } from "./critic-diagnostic-packet.mjs";
+ import { isSafeTaskId } from "./dispatch-record.mjs";
+ import { createLocalDispatchEvidenceBinding, evaluateSignedQualityImportReviewAdmission } from "./critic-skip-coverage-range.mjs";
+-import { canonicalJson, sha256, readConsumedSessionAdmission } from "./critic-packet-preflight-read.mjs";
++import { canonicalJson, readConsumedSessionAdmission } from "./critic-packet-preflight-read.mjs";
+ import { normalizePacketPath, inspectCandidatePacket, inspectClaimedCandidatePacket } from "./critic-packet-checkout.mjs";
+ import { readCriticCourseAdmission } from "./critic-course-admission.mjs";
+ import { receiptMatchesVerdict } from "./critic-round-pass.mjs";
+@@ -19,6 +17,8 @@ import { keptReturnsOfReleasedPackets } from "./critic-packet-release.mjs";
+ import { CORRECTION, DECLARATION, GENERIC_CRITIC_BATCH_SCHEMA, GENERIC_CRITIC_BATCH_V2_SCHEMA, GENERIC_CRITIC_MEMBER_SCHEMA, GENERIC_CRITIC_RESERVATION_SCHEMA, HELD_LOCK_DETAIL, ID, LEGACY_CORRECTION_KEY, LOCK_OWNER_FILE, MAX_BATCH_DELTA_ORDINAL, MEMBER, OID, REGISTRATION, SHA, aclPlatform, assertNamespace, boundIndex, compare, directory, eq, exact, fail, genericCriticBatchIo, hostIdentity, indexPath, indexValue, invoke, lockOwnerRecord, logical, packetConsumed, packetDigest, paths, physicalStep, procStartTicks, readLockOwner, ref, registration, releaseActionsOf, reservationAt, reservationFile, reservations, shape, stableJson, unlocked, writeLockOwner } from "./critic-generic-batch-support.mjs";
+ 
+ export { GENERIC_CRITIC_BATCH_SCHEMA, GENERIC_CRITIC_BATCH_V2_SCHEMA, GENERIC_CRITIC_MEMBER_SCHEMA, GENERIC_CRITIC_RESERVATION_SCHEMA, GenericCriticBatchError, genericCriticBatchIo } from "./critic-generic-batch-support.mjs";
++export { readCriticReviewUnit } from "./critic-generic-batch-read.mjs";
++import { git, reference, reviewUnitSource, readCriticReviewUnit } from "./critic-generic-batch-read.mjs";
+ 
+ let activeTransaction = null;
+ 
+@@ -59,12 +59,6 @@ function durable(p, value) {
+   } finally { if (parent !== undefined) closeSync(parent); }
+ }
+ 
+-function git(root, args) {
+-  const r = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 30_000, maxBuffer: 32 * 1024 * 1024 });
+-  if (!isSuccessfulSpawn(r)) fail("CGB-TARGET");
+-  return String(r.stdout);
+-}
+-
+ function repairWindowsControlDirs(canonical, commonPhysical) {
+   if (aclPlatform() !== "win32") return;
+   if (genericCriticBatchIo.assessWindowsPrivatePathFn(dirname(canonical)).status !== "secure") {
+@@ -169,23 +163,6 @@ function ensureStore(c) {
+   else durable(p, c.repository);
+ }
+ 
+-function reference(root, commit, p, role = "spec") {
+-  p = normalizePacketPath(p);
+-  // C20 w252 (G20-10, Codex greenfield): the bare "Generic Critic batch is unavailable or refused" sent the session into the source to
+-  // find that one `--guardrail .claude/settings.json` was the cause. Name the path, its role and the rule. Repository-relative only.
+-  if ((p.startsWith(".") && !(role === "guardrail" && [".claude/pipeline.yaml", ".claude/pipeline.json"].includes(p)))
+-    || p.startsWith("scratch/") || p.startsWith("evidence/")) {
+-    fail("CGB-REFERENCE", `CGB-REFERENCE: the ${role} path ${JSON.stringify(p)} cannot be a Critic reference. A reference must be a committed file outside scratch/ and evidence/ with no hidden (dot) segment; the only hidden guardrails admitted are .claude/pipeline.yaml and .claude/pipeline.json. Remove it from the request (or name the committed file it stands for) and retry.`);
+-  }
+-  const row = git(root, ["ls-tree", "-z", commit, "--", p]);
+-  const match = /^(100644|100755) blob ([a-f0-9]{40}|[a-f0-9]{64})\t([^\0]+)\0$/u.exec(row);
+-  if (!match || match[3] !== p) {
+-    fail("CGB-REFERENCE", `CGB-REFERENCE: the ${role} path ${JSON.stringify(p)} is not a regular committed file at ${commit}. Commit it first, or remove it from the request, then retry.`);
+-  }
+-  const bytes = git(root, ["show", `${commit}:${p}`]);
+-  return { path: p, commit, blobOid: match[2], sha256: sha256(bytes) };
+-}
+-
+ function sourceTarget(root, declaration) {
+   const anchor = declaration.signedQualityImportAnchor;
+   if (anchor === null) {
+@@ -215,45 +192,6 @@ function declarationSource(root, d, correction = false) {
+   return { target: sourceTarget(root, d), scope: { logicalWorkIds: work, specification: spec, guardrails: guards, reviewUnit }, range: { base: d.baseCommit, commit: d.candidateCommit, tree } };
+ }
+ 
+-function reviewUnitSource(root, d, work) {
+-  // A committed declaration proves ordering and bindings, not semantic coherence.
+-  const declarationCommit = Object.hasOwn(d, "declarationCommit") ? d.declarationCommit : d.baseCommit;
+-  if (typeof declarationCommit !== "string" || !OID.test(declarationCommit)) fail("CGB-REVIEW-UNIT-BINDING");
+-  try { if (git(root, ["cat-file", "-t", declarationCommit]).trim() !== "commit") fail("CGB-REVIEW-UNIT-BINDING"); }
+-  catch (error) { if (error?.code === "CGB-REVIEW-UNIT-BINDING") throw error; fail("CGB-REVIEW-UNIT-BINDING"); }
+-  const before = reference(root, declarationCommit, d.reviewUnitPath);
+-  const current = reference(root, d.candidateCommit, d.reviewUnitPath);
+-  if (before.blobOid !== current.blobOid) fail("CGB-REVIEW-UNIT-BINDING");
+-  let declaration;
+-  try { declaration = JSON.parse(git(root, ["show", `${declarationCommit}:${before.path}`])); }
+-  catch { fail("CGB-REVIEW-UNIT-SHAPE"); }
+-  shape(declaration, ["schema", "kind", "purpose", "specPath", "logicalWorkIds", "criterionIds", "deliveryBoundary", "singletonRationale"]);
+-  if (declaration.schema !== "pipeline.critic-review-unit.v1"
+-    || !["feature-section", "related-fixes", "independent-delivery", "urgent-isolated-risk"].includes(declaration.kind)
+-    || typeof declaration.purpose !== "string" || declaration.purpose.trim().length === 0 || declaration.purpose.length > 2048
+-    || !eq(logical(declaration.logicalWorkIds), work) || declaration.specPath !== d.specPath) fail("CGB-REVIEW-UNIT-BINDING");
+-  const criteria = logical(declaration.criterionIds);
+-  const spec = git(root, ["show", `${declarationCommit}:${normalizePacketPath(d.specPath)}`]);
+-  if (criteria.some(id => !spec.includes(id))) fail("CGB-REVIEW-UNIT-BINDING");
+-  const exception = ["independent-delivery", "urgent-isolated-risk"].includes(declaration.kind);
+-  if ((work.length === 1 && !exception) || (exception && (typeof declaration.singletonRationale !== "string"
+-    || declaration.singletonRationale.trim().length === 0 || declaration.singletonRationale.length > 2048))
+-    || (!exception && declaration.singletonRationale !== null)) fail("CGB-SINGLETON-RATIONALE");
+-  shape(declaration.deliveryBoundary, ["mainRef"]);
+-  const repo = discoverRepository(realpathSync(root));
+-  const primaryRef = git(repo.primaryRoot, ["symbolic-ref", "HEAD"]).trim();
+-  // A feat/ mainRef is admitted only while the primary checkout is on main (candidate ancestry is checked below).
+-  const mainRef = declaration.deliveryBoundary.mainRef;
+-  const featOnMain = typeof mainRef === "string" && /^refs\/heads\/feat\/[^\s]+$/u.test(mainRef) && primaryRef === "refs/heads/main";
+-  if ((mainRef !== primaryRef && !featOnMain) || !primaryRef.startsWith("refs/heads/")) fail("CGB-MAIN-INTEGRATION");
+-  try { git(root, ["merge-base", "--is-ancestor", declarationCommit, d.candidateCommit]); }
+-  catch { fail("CGB-REVIEW-UNIT-BINDING"); }
+-  git(root, ["merge-base", "--is-ancestor", d.baseCommit, d.candidateCommit]);
+-  try { git(root, ["merge-base", "--is-ancestor", d.candidateCommit, primaryRef]); }
+-  catch { fail("CGB-MAIN-INTEGRATION"); }
+-  return { reference: before, declaration };
+-}
+-
+ function targetForPacket(packet) {
+   const b = packet.coordinatorOnly?.localDispatchEvidence;
+   if (b) return { kind: b.assurance === "orchestrator-attested" ? "orchestrator-attested-delivery" : "authored-delivery", taskId: b.taskId, recordPath: b.recordPath, recordSha256: b.recordSha256, sourceCandidateCommit: b.sourceCandidateCommit };
+@@ -627,16 +565,6 @@ export function recoverGenericCriticBatchEmptyStore({ controlRoot, digestSha256
+   });
+ }
+ 
+-/** Shared source-bound declaration reader; presence/bindings do not attest semantic coherence. */
+-export function readCriticReviewUnit(input) {
+-  return invoke(() => {
+-    const baseKeys = ["repoRoot", "baseCommit", "candidateCommit", "specPath", "logicalWorkIds", "reviewUnitPath"];
+-    shape(input, Object.hasOwn(input ?? {}, "declarationCommit") ? [...baseKeys, "declarationCommit"] : baseKeys);
+-    if (!OID.test(input.baseCommit) || !OID.test(input.candidateCommit)) fail("CGB-SHAPE");
+-    return reviewUnitSource(input.repoRoot, input, logical(input.logicalWorkIds));
+-  });
+-}
+-
+ // PF-94: the repair text of a refused feature-course ownership names both takeover verbs.
+ const TAKEOVER_DETAIL = "Retire the old batch with the session-critic-finalizer verbs inspect-course-takeover then supersede-course-takeover (nothing is deleted). The review unit's logical work ids are owned by a batch that is not this feature course. If that batch is fully consumed or fully released and the feature course has no registered history, inspect it with the session-critic-finalizer inspect-course-takeover verb (--root <repo> --request <file> with schema pipeline.session-critic-course-takeover-inspect-request.v1 and featureId), then retire its index entries with the supersede-course-takeover verb (--root <repo> --request <file> with schema pipeline.session-critic-course-takeover-supersede-request.v1, featureId, the inspected digestSha256 and a short reason). Nothing is deleted. The batch may belong to an earlier course key of this feature; the takeover verbs retire it when it is fully consumed or fully released and the feature has no registered lineage.";
+ 
+diff --git a/plugins/pipeline-core/lib/critic-review-lineage.mjs b/plugins/pipeline-core/lib/critic-review-lineage.mjs
+index 8a6e1f01eca345eaf397873ea470bfa38770c99f..11913f1dc5426e9aaac9c4aad9797ad80c679892 100644
+--- a/plugins/pipeline-core/lib/critic-review-lineage.mjs
++++ b/plugins/pipeline-core/lib/critic-review-lineage.mjs
+@@ -15,7 +15,7 @@ import {
+   sha256Canonical,
+ } from "./review-economy.mjs";
+ import {readCriticCourseAdmission,resolveRegisteredCriticCourseIdentity} from './critic-course-admission.mjs';
+-import {readConsumedCriticCourseResult,readConsumedCourseClaimBinding,projectConsumedCriticFindings} from './critic-verify-lifecycle.mjs';
++import {readConsumedCriticCourseResult,readConsumedCourseClaimBinding,projectConsumedCriticFindings} from './critic-verify-lifecycle-read.mjs';
+ import {execFileSync} from 'node:child_process';
+ import {readConsumedCandidateResult} from './critic-packet-preflight-read.mjs';
+ import {readAcceptedCriticCriterion} from './critic-accepted-contract.mjs';
+diff --git a/plugins/pipeline-core/lib/critic-verify-lifecycle-read.mjs b/plugins/pipeline-core/lib/critic-verify-lifecycle-read.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e583d31c71a800bb0e913495805bec81f90c6d04
+--- /dev/null
++++ b/plugins/pipeline-core/lib/critic-verify-lifecycle-read.mjs
+@@ -0,0 +1,188 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * Read-only half of the Critic/Verify lifecycle bridge (C72 W6-DC1): the consumed-course readers that the read-only
++ * Critic preflight needs, in a module whose own source holds no filesystem-write API. The declarations were moved
++ * byte-for-byte out of critic-verify-lifecycle.mjs, which re-exports every name so each importer keeps its path.
++ * Keep this module write-free: its plugin-local import closure is measured by scripts/import-closure-write-scan.mjs.
++ */
++import { spawnSync } from "node:child_process";
++import { realpathSync } from "node:fs";
++import { isSuccessfulSpawn } from "./successful-spawn.mjs";
++import { GIT_NULL_DEVICE } from "./git-null-device.mjs";
++import { canonicalJson as canonicalCourseJson, sha256Canonical } from "./review-economy.mjs";
++import { sessionLaneMatches, validateCriticReviewLineage } from "./critic-review-lineage-core.mjs";
++import { isAbsolute, join, resolve } from "node:path";
++import { readConsumedSessionAdmission, readConsumedCandidateResult } from "./critic-packet-preflight-read.mjs";
++import { validateSessionCriticResult, sessionCriticReceiptForResult } from "./critic-session-result.mjs";
++import { validateSessionCriticReceipt } from "./session-critic-finalizer-read.mjs";
++import { CVL_OID as OID, PACKET, cvlFail as fail, exact, candidate, bytesSha256 } from "./review-admission-read.mjs";
++
++export const SHA = /^[a-f0-9]{64}$/u;
++export const FEATURE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
++
++/** Pure projection; only readConsumedCriticCourseResult supplies journal authority. */
++export function projectConsumedCriticFindings({ packetId, findings }) {
++  if (!PACKET.test(packetId ?? "") || !Array.isArray(findings)) fail("CVL-COURSE-FINDINGS", "Invalid consumed finding projection.");
++  const severity = { blocker: "critical", major: "high", minor: "medium" };
++  return findings.map((finding, index) => {
++    if (!exact(finding, ["gap", "risk", "severity", "evidence", "spec_ref"])
++      || !Object.hasOwn(severity, finding.severity)
++      || ["gap", "risk", "evidence", "spec_ref"].some(key => typeof finding[key] !== "string")) {
++      fail("CVL-COURSE-FINDINGS", "Invalid raw consumed finding.");
++    }
++    return Object.freeze({ id: `CRF-${packetId}-${index + 1}`, priorFindingId: null,
++      severity: severity[finding.severity], status: "open", evidenceSha256: sha256Canonical(finding) });
++  });
++}
++
++// `spawn` is a test seam (default: the real spawnSync) so a stub can capture the git child environment.
++export function courseGitBytes(root, args, spawn = spawnSync) {
++  const result = spawn("git", ["-C", root, ...args], { shell: false, encoding: null,
++    timeout: 10000, maxBuffer: 1024 * 1024, env: { PATH: process.env.PATH ?? "", LANG: "C", LC_ALL: "C",
++      GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_SYSTEM: GIT_NULL_DEVICE,
++      GIT_CONFIG_GLOBAL: GIT_NULL_DEVICE, GIT_CONFIG_COUNT: "0", GIT_TERMINAL_PROMPT: "0" } });
++  if (!isSuccessfulSpawn(result) || result.signal !== null) fail("CVL-COURSE-REGISTRATION-UNAVAILABLE", "Registered course observation unavailable.");
++  return result.stdout;
++}
++function coursePath(path) {
++  return typeof path === "string" && path.length <= 256 && !isAbsolute(path)
++    && !path.includes("\\") && !path.includes("\0") && path.split("/").every(part => part !== "" && part !== "." && part !== "..");
++}
++function courseRecordAt(repository, expected) {
++  if (!exact(expected, ["path", "sha256", "recordSha256", "reviewId", "courseKey"])
++    || !coursePath(expected.path) || !SHA.test(expected.sha256 ?? "") || !SHA.test(expected.recordSha256 ?? "")
++    || typeof expected.reviewId !== "string" || !(expected.courseKey === null || SHA.test(expected.courseKey ?? ""))) {
++    fail("CVL-COURSE-RECORD", "Expected retained record locator is invalid.");
++  }
++  const match = /^specs\/([^/]+)\/evidence\//u.exec(expected.path);
++  if (!match || !FEATURE_ID.test(match[1])) fail("CVL-COURSE-RECORD", "Retained record path is invalid.");
++  const root = repository.repoRoot, commit = repository.registrationCommit;
++  const manifest = JSON.parse(courseGitBytes(root, ["show", `${commit}:specs/${match[1]}/lifecycle.json`]));
++  const registrations = manifest?.artifacts?.filter(row => row.path === expected.path) ?? [];
++  if (manifest.schema !== "pipeline.feature-package.v1" || manifest.feature?.id !== match[1] || registrations.length !== 1) {
++    fail("CVL-COURSE-REGISTRATION", "Retained record is not uniquely registered.");
++  }
++  const registration = registrations[0];
++  if (registration.class !== "candidate-evidence" || registration.authority !== false || registration.mutability !== "immutable"
++    || registration.retention !== "retain" || registration.sha256 !== expected.sha256) fail("CVL-COURSE-REGISTRATION", "Retained registration is invalid.");
++  const treeRow = courseGitBytes(root, ["ls-tree", "-z", commit, "--", expected.path]).toString("utf8");
++  if (!/^100644 blob (?:[a-f0-9]{40}|[a-f0-9]{64})\t[^\0]+\0$/u.test(treeRow)
++    || !treeRow.endsWith(`\t${expected.path}\0`)) fail("CVL-COURSE-REGISTRATION", "Retained record must be a regular nonexecuting Git blob.");
++  const bytes = courseGitBytes(root, ["show", `${commit}:${expected.path}`]);
++  if (bytesSha256(bytes) !== expected.sha256) fail("CVL-COURSE-RECORD", "Retained record digest differs.");
++  const retained = JSON.parse(bytes);
++  if (!validateCriticReviewLineage(retained).ok || retained.reviewId !== expected.reviewId
++    || retained.recordSha256 !== expected.recordSha256 || (retained.courseBinding?.courseKey ?? null) !== expected.courseKey) {
++    fail("CVL-COURSE-RECORD", "Retained course record binding differs.");
++  }
++  return retained;
++}
++
++/** Re-read the actual consumed journal and the exact registered terminal record. */
++export function readConsumedCriticCourseResult(input) {
++  try {
++    if (!exact(input, ["resolvedRepository", "packetId", "expectedCandidate", "expectedRange", "expectedRecord"])
++      || !PACKET.test(input.packetId ?? "") || !candidate(input.expectedCandidate)
++      || !exact(input.expectedRange, ["base", "commit", "diffSha256"])
++      || !OID.test(input.expectedRange.base ?? "") || !OID.test(input.expectedRange.commit ?? "")
++      || !SHA.test(input.expectedRange.diffSha256 ?? "")) fail("CVL-COURSE-INPUT", "Consumed course input is invalid.");
++    const repository = input.resolvedRepository;
++    if (!exact(repository, ["repoRoot", "gitCommonDir", "controlRoot", "registrationCommit"])
++      || !isAbsolute(repository.repoRoot) || !isAbsolute(repository.gitCommonDir) || !OID.test(repository.registrationCommit ?? "")) {
++      fail("CVL-COURSE-INPUT", "Resolved repository is invalid.");
++    }
++    const root = realpathSync(repository.repoRoot);
++    const common = realpathSync(resolve(root, courseGitBytes(root, ["rev-parse", "--git-common-dir"]).toString("utf8").trim()));
++    if (root !== repository.repoRoot || common !== repository.gitCommonDir
++      || repository.controlRoot !== join(common, "agent-pipeline", "critic-packets")) fail("CVL-COURSE-INPUT", "Resolved journal boundary differs.");
++    let consumed;
++    try { consumed = readConsumedCandidateResult({ controlRoot: repository.controlRoot, packetId: input.packetId }); }
++    catch (error) {
++      if (error?.code === "ENOENT" || error?.code === "CPP-ABSENT" || /UNAVAILABLE|NOT-FOUND|READ/u.test(error?.code ?? "")) {
++        return Object.freeze({ ok: false, status: "unavailable", code: "CVL-COURSE-JOURNAL-UNAVAILABLE" });
++      }
++      fail("CVL-COURSE-JOURNAL", "Consumed journal is contradictory or unavailable.");
++    }
++    const { packet, receipt, result } = consumed;
++    validateSessionCriticResult(result, packet);
++    validateSessionCriticReceipt(receipt);
++    if (canonicalCourseJson(sessionCriticReceiptForResult(result)) !== canonicalCourseJson(receipt)
++      || packet.packetId !== input.packetId || packet.candidate.commit !== input.expectedCandidate.commit
++      || packet.candidate.tree !== input.expectedCandidate.tree
++      || canonicalCourseJson(result.reviewRange) !== canonicalCourseJson(input.expectedRange)) fail("CVL-COURSE-BINDING", "Consumed packet/result/receipt binding differs.");
++    const receiptSha256 = sha256Canonical(receipt), resultSha256 = sha256Canonical(result);
++    // C33A: a round-scope PO exception result has no verdict (no Critic ran) and retains no course record; the fragment travels with the value and is never a Critic pass.
++    const findings = projectConsumedCriticFindings({ packetId: input.packetId, findings: result.verdict?.findings ?? [] });
++    let recordSha256 = null;
++    if (input.expectedRecord !== null) {
++      if (result.verdict === undefined) fail("CVL-COURSE-RECORD", "A PO exception round has no verdict and retains no course record.");
++      const retained = courseRecordAt(repository, input.expectedRecord);
++      if (retained.request.packetId !== input.packetId || retained.candidate.commit !== packet.candidate.commit
++        || retained.candidate.tree !== packet.candidate.tree || retained.diff.base !== packet.diff.base
++        || retained.diff.sha256 !== packet.diff.sha256
++        || retained.verdict.resultSha256 !== resultSha256 || !retained.verdict.schemaValid
++        // D207: a PASS that still reports findings is recorded as "findings" (critic-review-lineage.mjs).
++        || retained.verdict.status !== (result.verdict.pass && (result.verdict.findings?.length ?? 0) === 0 ? "no-findings" : "findings")
++        || retained.references.packetSha256 !== sha256Canonical(packet)
++        || retained.references.requestSha256 !== packet.bindings.requestSha256
++        || retained.coverage.complete !== true || retained.coverage.receiptSha256 !== receiptSha256
++        // N20/D206: the lane is that of this round's own Critic run (derived from the hosting session and the packet); a lane
++        // registered before the fix (the hosting session itself) stays valid. Same helper as the lineage compiler.
++        || !sessionLaneMatches(retained.lane, { session: result.session, packetId: input.packetId, packetDigest: receipt.packetDigest })) {
++        fail("CVL-COURSE-RECORD", "Retained record is not bound to the genuine consumed result.");
++      }
++      if (retained.schema === "pipeline.critic-review-lineage.v2") {
++        const claim = readConsumedCourseClaimBinding({ resolvedRepository: repository, packetId: input.packetId, expectedCandidate: input.expectedCandidate });
++        if (!claim.ok) return claim;
++        if (retained.courseBinding.courseSourceSha256 !== claim.value.courseSourceSha256
++          || retained.courseBinding.courseDecisionSha256 !== claim.value.courseDecisionSha256) fail("CVL-COURSE-RECORD", "Retained course digests differ from actual consumed admission.");
++        const bindings = result.verdict.findings.map((finding,index) => ({ findingId: findings[index].id, index, sha256: sha256Canonical(finding) }));
++        const expected = { packetId: input.packetId, packetDigest: receipt.packetDigest, receiptSha256,
++          resultSha256, verdictSha256: receipt.verdictSha256, findingBindings: bindings };
++        if (canonicalCourseJson(retained.consumedResult) !== canonicalCourseJson(expected)) fail("CVL-COURSE-RECORD", "Retained consumed-result bindings differ.");
++      }
++      for (const finding of findings) {
++        const rows = retained.findings.filter(row => row.evidenceSha256 === finding.evidenceSha256 && row.severity === finding.severity && row.status === "open"
++          && (retained.schema !== "pipeline.critic-review-lineage.v2" || row.id === finding.id));
++        if (rows.length !== 1 || (retained.schema === "pipeline.critic-review-lineage.v2" && rows[0].id !== finding.id)) fail("CVL-COURSE-FINDINGS", "Retained raw finding binding differs.");
++      }
++      recordSha256 = retained.recordSha256;
++    }
++    return Object.freeze({ ok: true, value: Object.freeze({ packet, receipt, result,
++      receiptSha256, resultSha256, recordSha256, findings, ...(result.poException === undefined ? {} : { poException: result.poException }) }) });
++  } catch (error) {
++    return Object.freeze({ ok: false, status: /UNAVAILABLE/u.test(error?.code ?? "") ? "unavailable" : "refused",
++      code: typeof error?.code === "string" && /^(?:CVL|SCF)-/u.test(error.code) ? error.code : "CVL-COURSE-INVALID" });
++  }
++}
++
++/** Observe the real consumed admission; serialized caller course claims are not inputs. */
++export function readConsumedCourseClaimBinding(input) {
++  try {
++    if (!exact(input, ["resolvedRepository", "packetId", "expectedCandidate"])) fail("CVL-COURSE-INPUT", "Claim-binding input is invalid.");
++    const repository = input.resolvedRepository;
++    if (!exact(repository, ["repoRoot", "gitCommonDir", "controlRoot", "registrationCommit"])
++      || !isAbsolute(repository.repoRoot) || !isAbsolute(repository.gitCommonDir)
++      || !OID.test(repository.registrationCommit ?? "") || !PACKET.test(input.packetId ?? "")
++      || !candidate(input.expectedCandidate)) fail("CVL-COURSE-INPUT", "Claim-binding repository is invalid.");
++    const root = realpathSync(repository.repoRoot);
++    const common = realpathSync(resolve(root, courseGitBytes(root, ["rev-parse", "--git-common-dir"]).toString("utf8").trim()));
++    if (root !== repository.repoRoot || common !== repository.gitCommonDir
++      || repository.controlRoot !== join(common, "agent-pipeline", "critic-packets")) fail("CVL-COURSE-INPUT", "Claim journal boundary differs.");
++    const actual = readConsumedSessionAdmission({ controlRoot: repository.controlRoot, packetId: input.packetId });
++    validateSessionCriticResult(actual.result, actual.packet);
++    validateSessionCriticReceipt(actual.receipt);
++    if (canonicalCourseJson(sessionCriticReceiptForResult(actual.result)) !== canonicalCourseJson(actual.receipt)
++      || actual.packet.candidate.commit !== input.expectedCandidate.commit
++      || actual.packet.candidate.tree !== input.expectedCandidate.tree) fail("CVL-COURSE-BINDING", "Consumed claim candidate/result differs.");
++    return Object.freeze({ ok: true, value: Object.freeze({
++      courseSourceSha256: actual.admission.courseSourceSha256,
++      courseDecisionSha256: actual.admission.courseDecisionSha256,
++      preflightSha256: actual.admission.preflightSha256,
++      admissionSha256: sha256Canonical(actual.admission) }) });
++  } catch (error) {
++    return Object.freeze({ ok: false, status: error?.code === "ENOENT" || error?.code === "CPP-ABSENT"
++      || /UNAVAILABLE/u.test(error?.code ?? "") ? "unavailable" : "refused",
++      code: /^(?:CVL|CPP|SCF)-/u.test(error?.code ?? "") ? error.code : "CVL-COURSE-INVALID" });
++  }
++}
+diff --git a/plugins/pipeline-core/lib/critic-verify-lifecycle.mjs b/plugins/pipeline-core/lib/critic-verify-lifecycle.mjs
+index 461d3aa77347fbda850011fe7b86fb46c3494550..280fc8a61a46abeb3f82813da677218a77dbe803 100644
+--- a/plugins/pipeline-core/lib/critic-verify-lifecycle.mjs
++++ b/plugins/pipeline-core/lib/critic-verify-lifecycle.mjs
+@@ -8,17 +8,10 @@
+  * feature close can consequently demand this record and cannot be fooled by a
+  * caller-supplied `{ status: "passed" }` object.
+  */
+-import { spawnSync } from "node:child_process";
+-import { realpathSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+-import { isSuccessfulSpawn } from "./successful-spawn.mjs";
+-import { GIT_NULL_DEVICE } from "./git-null-device.mjs";
+-import { canonicalJson as canonicalCourseJson, sha256Canonical } from "./review-economy.mjs";
+-import { validateCriticReviewLineage } from "./critic-review-lineage.mjs";
+-import { sessionLaneMatches } from "./critic-review-lineage-core.mjs";
++import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+ import { isAbsolute, join, resolve } from "node:path";
+-import { canonicalJson, sha256, readConsumedSessionAdmission, readConsumedCandidateResult, readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
+-import { validateSessionCriticResult, sessionCriticReceiptForResult } from "./critic-session-result.mjs";
+-import { validateSessionCriticReceipt } from "./session-critic-finalizer-read.mjs";
++import { canonicalJson, sha256, readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
++import { SHA, FEATURE_ID } from "./critic-verify-lifecycle-read.mjs";
+ import { classifyRegisteredEvidenceOnlyCommits } from "./critic-course-admission.mjs";
+ import { decideCriticEvidenceCarry, featureBoundDirectoryIds } from "./critic-evidence-carry.mjs";
+ import { loadResidualAcceptanceDepsForPacket } from "./critic-verify-readiness-read.mjs";
+@@ -30,8 +23,6 @@ export { RESIDUAL_REASON_CLASS, residualReasonClassRefusal } from "./critical-ac
+ export const CRITIC_VERIFY_LIFECYCLE_RECEIPT_SCHEMA = "pipeline.critic-verify-lifecycle-receipt.v1";
+ export const CRITIC_VERIFY_CARRY_LIFECYCLE_RECEIPT_SCHEMA = "pipeline.critic-verify-lifecycle-receipt.v2";
+ export const CRITIC_VERIFY_RESIDUAL_LIFECYCLE_RECEIPT_SCHEMA = "pipeline.critic-verify-lifecycle-receipt.v3";
+-const SHA = /^[a-f0-9]{64}$/u;
+-const FEATURE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
+ 
+ export function criticVerifyLifecycleId({ candidate: sourceCandidate, criticPacketId, verifyEvidenceSha256 }) {
+   if (!candidate(sourceCandidate) || !PACKET.test(criticPacketId ?? "") || !SHA.test(verifyEvidenceSha256 ?? "")) fail("CVL-IDENTITY", "Lifecycle identity is invalid.");
+@@ -261,169 +252,5 @@ export function readCriticVerifyLifecycle({ repoRoot = null, gitCommonDir, id,
+   return Object.freeze({ receipt, receiptSha256: bytesSha256(canonicalJson(receipt)), path: target, roleRoutes });
+ }
+ 
+-/** Pure projection; only readConsumedCriticCourseResult supplies journal authority. */
+-export function projectConsumedCriticFindings({ packetId, findings }) {
+-  if (!PACKET.test(packetId ?? "") || !Array.isArray(findings)) fail("CVL-COURSE-FINDINGS", "Invalid consumed finding projection.");
+-  const severity = { blocker: "critical", major: "high", minor: "medium" };
+-  return findings.map((finding, index) => {
+-    if (!exact(finding, ["gap", "risk", "severity", "evidence", "spec_ref"])
+-      || !Object.hasOwn(severity, finding.severity)
+-      || ["gap", "risk", "evidence", "spec_ref"].some(key => typeof finding[key] !== "string")) {
+-      fail("CVL-COURSE-FINDINGS", "Invalid raw consumed finding.");
+-    }
+-    return Object.freeze({ id: `CRF-${packetId}-${index + 1}`, priorFindingId: null,
+-      severity: severity[finding.severity], status: "open", evidenceSha256: sha256Canonical(finding) });
+-  });
+-}
+-
+-// `spawn` is a test seam (default: the real spawnSync) so a stub can capture the git child environment.
+-export function courseGitBytes(root, args, spawn = spawnSync) {
+-  const result = spawn("git", ["-C", root, ...args], { shell: false, encoding: null,
+-    timeout: 10000, maxBuffer: 1024 * 1024, env: { PATH: process.env.PATH ?? "", LANG: "C", LC_ALL: "C",
+-      GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_SYSTEM: GIT_NULL_DEVICE,
+-      GIT_CONFIG_GLOBAL: GIT_NULL_DEVICE, GIT_CONFIG_COUNT: "0", GIT_TERMINAL_PROMPT: "0" } });
+-  if (!isSuccessfulSpawn(result) || result.signal !== null) fail("CVL-COURSE-REGISTRATION-UNAVAILABLE", "Registered course observation unavailable.");
+-  return result.stdout;
+-}
+-function coursePath(path) {
+-  return typeof path === "string" && path.length <= 256 && !isAbsolute(path)
+-    && !path.includes("\\") && !path.includes("\0") && path.split("/").every(part => part !== "" && part !== "." && part !== "..");
+-}
+-function courseRecordAt(repository, expected) {
+-  if (!exact(expected, ["path", "sha256", "recordSha256", "reviewId", "courseKey"])
+-    || !coursePath(expected.path) || !SHA.test(expected.sha256 ?? "") || !SHA.test(expected.recordSha256 ?? "")
+-    || typeof expected.reviewId !== "string" || !(expected.courseKey === null || SHA.test(expected.courseKey ?? ""))) {
+-    fail("CVL-COURSE-RECORD", "Expected retained record locator is invalid.");
+-  }
+-  const match = /^specs\/([^/]+)\/evidence\//u.exec(expected.path);
+-  if (!match || !FEATURE_ID.test(match[1])) fail("CVL-COURSE-RECORD", "Retained record path is invalid.");
+-  const root = repository.repoRoot, commit = repository.registrationCommit;
+-  const manifest = JSON.parse(courseGitBytes(root, ["show", `${commit}:specs/${match[1]}/lifecycle.json`]));
+-  const registrations = manifest?.artifacts?.filter(row => row.path === expected.path) ?? [];
+-  if (manifest.schema !== "pipeline.feature-package.v1" || manifest.feature?.id !== match[1] || registrations.length !== 1) {
+-    fail("CVL-COURSE-REGISTRATION", "Retained record is not uniquely registered.");
+-  }
+-  const registration = registrations[0];
+-  if (registration.class !== "candidate-evidence" || registration.authority !== false || registration.mutability !== "immutable"
+-    || registration.retention !== "retain" || registration.sha256 !== expected.sha256) fail("CVL-COURSE-REGISTRATION", "Retained registration is invalid.");
+-  const treeRow = courseGitBytes(root, ["ls-tree", "-z", commit, "--", expected.path]).toString("utf8");
+-  if (!/^100644 blob (?:[a-f0-9]{40}|[a-f0-9]{64})\t[^\0]+\0$/u.test(treeRow)
+-    || !treeRow.endsWith(`\t${expected.path}\0`)) fail("CVL-COURSE-REGISTRATION", "Retained record must be a regular nonexecuting Git blob.");
+-  const bytes = courseGitBytes(root, ["show", `${commit}:${expected.path}`]);
+-  if (bytesSha256(bytes) !== expected.sha256) fail("CVL-COURSE-RECORD", "Retained record digest differs.");
+-  const retained = JSON.parse(bytes);
+-  if (!validateCriticReviewLineage(retained).ok || retained.reviewId !== expected.reviewId
+-    || retained.recordSha256 !== expected.recordSha256 || (retained.courseBinding?.courseKey ?? null) !== expected.courseKey) {
+-    fail("CVL-COURSE-RECORD", "Retained course record binding differs.");
+-  }
+-  return retained;
+-}
+-
+-/** Re-read the actual consumed journal and the exact registered terminal record. */
+-export function readConsumedCriticCourseResult(input) {
+-  try {
+-    if (!exact(input, ["resolvedRepository", "packetId", "expectedCandidate", "expectedRange", "expectedRecord"])
+-      || !PACKET.test(input.packetId ?? "") || !candidate(input.expectedCandidate)
+-      || !exact(input.expectedRange, ["base", "commit", "diffSha256"])
+-      || !OID.test(input.expectedRange.base ?? "") || !OID.test(input.expectedRange.commit ?? "")
+-      || !SHA.test(input.expectedRange.diffSha256 ?? "")) fail("CVL-COURSE-INPUT", "Consumed course input is invalid.");
+-    const repository = input.resolvedRepository;
+-    if (!exact(repository, ["repoRoot", "gitCommonDir", "controlRoot", "registrationCommit"])
+-      || !isAbsolute(repository.repoRoot) || !isAbsolute(repository.gitCommonDir) || !OID.test(repository.registrationCommit ?? "")) {
+-      fail("CVL-COURSE-INPUT", "Resolved repository is invalid.");
+-    }
+-    const root = realpathSync(repository.repoRoot);
+-    const common = realpathSync(resolve(root, courseGitBytes(root, ["rev-parse", "--git-common-dir"]).toString("utf8").trim()));
+-    if (root !== repository.repoRoot || common !== repository.gitCommonDir
+-      || repository.controlRoot !== join(common, "agent-pipeline", "critic-packets")) fail("CVL-COURSE-INPUT", "Resolved journal boundary differs.");
+-    let consumed;
+-    try { consumed = readConsumedCandidateResult({ controlRoot: repository.controlRoot, packetId: input.packetId }); }
+-    catch (error) {
+-      if (error?.code === "ENOENT" || error?.code === "CPP-ABSENT" || /UNAVAILABLE|NOT-FOUND|READ/u.test(error?.code ?? "")) {
+-        return Object.freeze({ ok: false, status: "unavailable", code: "CVL-COURSE-JOURNAL-UNAVAILABLE" });
+-      }
+-      fail("CVL-COURSE-JOURNAL", "Consumed journal is contradictory or unavailable.");
+-    }
+-    const { packet, receipt, result } = consumed;
+-    validateSessionCriticResult(result, packet);
+-    validateSessionCriticReceipt(receipt);
+-    if (canonicalCourseJson(sessionCriticReceiptForResult(result)) !== canonicalCourseJson(receipt)
+-      || packet.packetId !== input.packetId || packet.candidate.commit !== input.expectedCandidate.commit
+-      || packet.candidate.tree !== input.expectedCandidate.tree
+-      || canonicalCourseJson(result.reviewRange) !== canonicalCourseJson(input.expectedRange)) fail("CVL-COURSE-BINDING", "Consumed packet/result/receipt binding differs.");
+-    const receiptSha256 = sha256Canonical(receipt), resultSha256 = sha256Canonical(result);
+-    // C33A: a round-scope PO exception result has no verdict (no Critic ran) and retains no course record; the fragment travels with the value and is never a Critic pass.
+-    const findings = projectConsumedCriticFindings({ packetId: input.packetId, findings: result.verdict?.findings ?? [] });
+-    let recordSha256 = null;
+-    if (input.expectedRecord !== null) {
+-      if (result.verdict === undefined) fail("CVL-COURSE-RECORD", "A PO exception round has no verdict and retains no course record.");
+-      const retained = courseRecordAt(repository, input.expectedRecord);
+-      if (retained.request.packetId !== input.packetId || retained.candidate.commit !== packet.candidate.commit
+-        || retained.candidate.tree !== packet.candidate.tree || retained.diff.base !== packet.diff.base
+-        || retained.diff.sha256 !== packet.diff.sha256
+-        || retained.verdict.resultSha256 !== resultSha256 || !retained.verdict.schemaValid
+-        // D207: a PASS that still reports findings is recorded as "findings" (critic-review-lineage.mjs).
+-        || retained.verdict.status !== (result.verdict.pass && (result.verdict.findings?.length ?? 0) === 0 ? "no-findings" : "findings")
+-        || retained.references.packetSha256 !== sha256Canonical(packet)
+-        || retained.references.requestSha256 !== packet.bindings.requestSha256
+-        || retained.coverage.complete !== true || retained.coverage.receiptSha256 !== receiptSha256
+-        // N20/D206: the lane is that of this round's own Critic run (derived from the hosting session and the packet); a lane
+-        // registered before the fix (the hosting session itself) stays valid. Same helper as the lineage compiler.
+-        || !sessionLaneMatches(retained.lane, { session: result.session, packetId: input.packetId, packetDigest: receipt.packetDigest })) {
+-        fail("CVL-COURSE-RECORD", "Retained record is not bound to the genuine consumed result.");
+-      }
+-      if (retained.schema === "pipeline.critic-review-lineage.v2") {
+-        const claim = readConsumedCourseClaimBinding({ resolvedRepository: repository, packetId: input.packetId, expectedCandidate: input.expectedCandidate });
+-        if (!claim.ok) return claim;
+-        if (retained.courseBinding.courseSourceSha256 !== claim.value.courseSourceSha256
+-          || retained.courseBinding.courseDecisionSha256 !== claim.value.courseDecisionSha256) fail("CVL-COURSE-RECORD", "Retained course digests differ from actual consumed admission.");
+-        const bindings = result.verdict.findings.map((finding,index) => ({ findingId: findings[index].id, index, sha256: sha256Canonical(finding) }));
+-        const expected = { packetId: input.packetId, packetDigest: receipt.packetDigest, receiptSha256,
+-          resultSha256, verdictSha256: receipt.verdictSha256, findingBindings: bindings };
+-        if (canonicalCourseJson(retained.consumedResult) !== canonicalCourseJson(expected)) fail("CVL-COURSE-RECORD", "Retained consumed-result bindings differ.");
+-      }
+-      for (const finding of findings) {
+-        const rows = retained.findings.filter(row => row.evidenceSha256 === finding.evidenceSha256 && row.severity === finding.severity && row.status === "open"
+-          && (retained.schema !== "pipeline.critic-review-lineage.v2" || row.id === finding.id));
+-        if (rows.length !== 1 || (retained.schema === "pipeline.critic-review-lineage.v2" && rows[0].id !== finding.id)) fail("CVL-COURSE-FINDINGS", "Retained raw finding binding differs.");
+-      }
+-      recordSha256 = retained.recordSha256;
+-    }
+-    return Object.freeze({ ok: true, value: Object.freeze({ packet, receipt, result,
+-      receiptSha256, resultSha256, recordSha256, findings, ...(result.poException === undefined ? {} : { poException: result.poException }) }) });
+-  } catch (error) {
+-    return Object.freeze({ ok: false, status: /UNAVAILABLE/u.test(error?.code ?? "") ? "unavailable" : "refused",
+-      code: typeof error?.code === "string" && /^(?:CVL|SCF)-/u.test(error.code) ? error.code : "CVL-COURSE-INVALID" });
+-  }
+-}
+-
+-/** Observe the real consumed admission; serialized caller course claims are not inputs. */
+-export function readConsumedCourseClaimBinding(input) {
+-  try {
+-    if (!exact(input, ["resolvedRepository", "packetId", "expectedCandidate"])) fail("CVL-COURSE-INPUT", "Claim-binding input is invalid.");
+-    const repository = input.resolvedRepository;
+-    if (!exact(repository, ["repoRoot", "gitCommonDir", "controlRoot", "registrationCommit"])
+-      || !isAbsolute(repository.repoRoot) || !isAbsolute(repository.gitCommonDir)
+-      || !OID.test(repository.registrationCommit ?? "") || !PACKET.test(input.packetId ?? "")
+-      || !candidate(input.expectedCandidate)) fail("CVL-COURSE-INPUT", "Claim-binding repository is invalid.");
+-    const root = realpathSync(repository.repoRoot);
+-    const common = realpathSync(resolve(root, courseGitBytes(root, ["rev-parse", "--git-common-dir"]).toString("utf8").trim()));
+-    if (root !== repository.repoRoot || common !== repository.gitCommonDir
+-      || repository.controlRoot !== join(common, "agent-pipeline", "critic-packets")) fail("CVL-COURSE-INPUT", "Claim journal boundary differs.");
+-    const actual = readConsumedSessionAdmission({ controlRoot: repository.controlRoot, packetId: input.packetId });
+-    validateSessionCriticResult(actual.result, actual.packet);
+-    validateSessionCriticReceipt(actual.receipt);
+-    if (canonicalCourseJson(sessionCriticReceiptForResult(actual.result)) !== canonicalCourseJson(actual.receipt)
+-      || actual.packet.candidate.commit !== input.expectedCandidate.commit
+-      || actual.packet.candidate.tree !== input.expectedCandidate.tree) fail("CVL-COURSE-BINDING", "Consumed claim candidate/result differs.");
+-    return Object.freeze({ ok: true, value: Object.freeze({
+-      courseSourceSha256: actual.admission.courseSourceSha256,
+-      courseDecisionSha256: actual.admission.courseDecisionSha256,
+-      preflightSha256: actual.admission.preflightSha256,
+-      admissionSha256: sha256Canonical(actual.admission) }) });
+-  } catch (error) {
+-    return Object.freeze({ ok: false, status: error?.code === "ENOENT" || error?.code === "CPP-ABSENT"
+-      || /UNAVAILABLE/u.test(error?.code ?? "") ? "unavailable" : "refused",
+-      code: /^(?:CVL|CPP|SCF)-/u.test(error?.code ?? "") ? error.code : "CVL-COURSE-INVALID" });
+-  }
+-}
++// The consumed-course readers live in critic-verify-lifecycle-read.mjs (write-free home); re-exported unchanged so every importer keeps this path.
++export { projectConsumedCriticFindings, courseGitBytes, readConsumedCriticCourseResult, readConsumedCourseClaimBinding } from "./critic-verify-lifecycle-read.mjs";
+diff --git a/scripts/import-closure-write-scan.mjs b/scripts/import-closure-write-scan.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a0e08cf318efec21e53b16e0dd7b751663b31f91
+--- /dev/null
++++ b/scripts/import-closure-write-scan.mjs
+@@ -0,0 +1,82 @@
++#!/usr/bin/env node
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * Purpose: print every filesystem-write API hit in the plugin-local import closure of one or more entry modules.
++ * It is the analysis twin of GST33 in plugins/pipeline-core/hooks/guard-gate-strength.test.mjs (same forbidden list,
++ * same comment filter, same plugin-local relative-import walk, same whole-source word test), so a decoupling slice can
++ * measure a closure before the guard test is asked. It is a read-only analysis tool: never import it from production code.
++ *
++ * Usage:
++ *   node scripts/import-closure-write-scan.mjs <pluginRoot> <entry> [<entry>...] [--skip <rel>[,<rel>...]]
++ *     <pluginRoot>  plugin root directory (for example plugins/pipeline-core); entries are relative to it (lib/x.mjs)
++ *     --skip        plugin-relative module paths the walk does not descend into (the SKIP environment variable, comma
++ *                   separated, is read as well); every skipped import edge is printed as SKIPPED-IMPORT
++ *
++ * Output: one BAD block per file with a hit (the hit names and the import chain from an entry), then a summary line
++ * `closure size <n> bad <n>`. Exit code: 0 no hit, 1 at least one hit, 2 usage error. Writes nothing.
++ */
++import { readFileSync } from "node:fs";
++import { dirname, join, relative, resolve } from "node:path";
++
++const FORBIDDEN = ["writeFileSync", "appendFileSync", "mkdirSync", "rmSync", "renameSync", "unlinkSync", "openSync", "createWriteStream", "cpSync", "copyFileSync", "symlinkSync", "truncateSync", "chmodSync", "utimesSync"];
++const PROMISE = FORBIDDEN.filter((name) => name !== "createWriteStream").map((name) => name.replace(/Sync$/u, ""));
++
++function parseArgs(argv) {
++  const positional = [];
++  const skip = new Set((process.env.SKIP ?? "").split(",").filter(Boolean));
++  for (let index = 0; index < argv.length; index += 1) {
++    if (argv[index] === "--skip") { for (const item of String(argv[index += 1] ?? "").split(",").filter(Boolean)) skip.add(item); }
++    else positional.push(argv[index]);
++  }
++  return { positional, skip };
++}
++
++function importSpecifiers(source) {
++  const found = new Set();
++  const code = source.split("\n").filter((line) => !/^\s*(?:\/\/|\/\*|\*)/u.test(line)).join("\n");
++  for (const re of [/\bfrom\s+["'](\.\.?\/[^"']+)["']/gu, /\bimport\(\s*["'](\.\.?\/[^"']+)["']\s*\)/gu]) {
++    let match;
++    while ((match = re.exec(code)) !== null) found.add(match[1]);
++  }
++  return [...found];
++}
++
++const { positional, skip } = parseArgs(process.argv.slice(2));
++if (positional.length < 2) {
++  console.error("usage: node scripts/import-closure-write-scan.mjs <pluginRoot> <entry> [<entry>...] [--skip <rel>[,<rel>...]]");
++  process.exit(2);
++}
++const pluginRoot = resolve(positional[0]);
++const visited = new Set();
++const parent = new Map();
++
++function walk(absolute, from) {
++  if (visited.has(absolute)) return;
++  visited.add(absolute);
++  parent.set(absolute, from);
++  for (const specifier of importSpecifiers(readFileSync(absolute, "utf8"))) {
++    const target = resolve(dirname(absolute), specifier);
++    const rel = relative(pluginRoot, target).replaceAll("\\", "/");
++    if (rel === "" || rel.startsWith("..")) continue;
++    if (skip.has(rel)) { console.log("SKIPPED-IMPORT", relative(pluginRoot, absolute).replaceAll("\\", "/"), "->", rel); continue; }
++    walk(target, absolute);
++  }
++}
++
++for (const entry of positional.slice(1)) walk(join(pluginRoot, entry), null);
++
++let bad = 0;
++for (const file of visited) {
++  const source = readFileSync(file, "utf8");
++  const hits = FORBIDDEN.filter((api) => new RegExp(`\\b${api}\\b`, "u").test(source));
++  if (/from\s+["'](?:node:)?fs\/promises["']/u.test(source)) {
++    for (const api of PROMISE) if (new RegExp(`\\b${api}\\s*\\(`, "u").test(source)) hits.push(`${api}()`);
++  }
++  if (hits.length === 0) continue;
++  bad += 1;
++  const chain = [];
++  for (let at = file; at; at = parent.get(at)) chain.unshift(relative(pluginRoot, at).replaceAll("\\", "/"));
++  console.log("BAD", relative(pluginRoot, file).replaceAll("\\", "/"), hits.join(","), "\n   via", chain.join(" > "));
++}
++console.log("closure size", visited.size, "bad", bad);
++process.exit(bad > 0 ? 1 : 0);

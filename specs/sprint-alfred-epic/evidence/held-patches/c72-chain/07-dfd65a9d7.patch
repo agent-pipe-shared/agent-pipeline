@@ -1,0 +1,659 @@
+diff --git a/plugins/pipeline-core/lib/critic-diagnostic-evidence.test.mjs b/plugins/pipeline-core/lib/critic-diagnostic-evidence.test.mjs
+index 9e159f4af837b18a09ccbaeb4c8a7ec888973f3b..8f52738045026bc9baad76e90eb62594a36d2835 100644
+--- a/plugins/pipeline-core/lib/critic-diagnostic-evidence.test.mjs
++++ b/plugins/pipeline-core/lib/critic-diagnostic-evidence.test.mjs
+@@ -780,10 +780,43 @@ test("C66 TF3B (e) the dirty, follower and no-overwrite guards stand in front of
+   try {
+     evidenceFollower(g, "one");
+     const value = produceCriticDiagnostic({ ...u.options, derivedReceipt: tf3bReceipt(g) });
+-    assert.equal(existsSync(u.marker), true, "HEAD behind an evidence-only follower is no exact candidate: the suite ran");
+-    assert.equal(value.assurance, TF3B_CAPTURED);
++    // C72 W1-C (B26, AC-264; this was "the suite ran" before): HEAD behind evidence-only followers only no longer forces a second suite run when the receipt is bound to exactly the candidate (see (g) and (h)).
++    assert.equal(existsSync(u.marker), false, "a receipt of exactly the candidate stands in although only evidence-only commits follow");
++    assert.equal(value.assurance, TF3B_DERIVED);
+   } finally { rmSync(g.root, { recursive: true, force: true }); rmSync(u.dir, { recursive: true, force: true }); }
+ });
++test("C72 W1-C (g) a receipt of exactly the candidate derives the diagnostic when HEAD is past it by evidence-only commits only; the derived log names the candidate, not HEAD, and the value validates at HEAD", () => {
++  const f = followerFixture(), t = tf3bOptions(f, `specs/${FEATURE}/evidence/derived-g.log`, { specPath: `specs/${FEATURE}/spec.md`, candidate: f.candidate.commit });
++  try {
++    evidenceFollower(f, "g-one"); evidenceFollower(f, "g-two");
++    const input = tf3bReceipt(f), value = produceCriticDiagnostic({ ...t.options, derivedReceipt: input });
++    assert.equal(existsSync(t.marker), false, "the suite command did not run");
++    assert.equal(value.assurance, TF3B_DERIVED);
++    assert.deepEqual(value.candidate, f.candidate);
++    assert.ok(tf3bLog(f, value).includes(`head: ${f.candidate.commit}\ntree: ${f.candidate.tree}\ndirty: false\nassurance: ${TF3B_DERIVED}\nreceiptSha256: ${input.receiptSha256}\n`));
++    assert.equal(validateCriticDiagnostic(value, { root: f.root, candidate: f.candidate }).targeted.status, "passed");
++  } finally { rmSync(f.root, { recursive: true, force: true }); rmSync(t.dir, { recursive: true, force: true }); }
++});
++test("C72 W1-C (h) a receipt bound to another tree or commit is never reused behind evidence-only followers, and a follower that is not evidence-only still refuses", () => {
++  const f = followerFixture();
++  try {
++    evidenceFollower(f, "h-one");
++    for (const [name, candidate] of [["another tree", { commit: f.candidate.commit, tree: "b".repeat(40) }], ["another commit", { commit: "c".repeat(40), tree: f.candidate.tree }]]) {
++      const t = tf3bOptions(f, `specs/${FEATURE}/evidence/derived-h-${name.replace(" ", "-")}.log`, { specPath: `specs/${FEATURE}/spec.md`, candidate: f.candidate.commit });
++      try {
++        const value = produceCriticDiagnostic({ ...t.options, derivedReceipt: tf3bReceipt(f, { candidate }) });
++        assert.equal(existsSync(t.marker), true, `${name}: the suite ran`);
++        assert.equal(value.assurance, TF3B_CAPTURED, name);
++      } finally { rmSync(t.dir, { recursive: true, force: true }); }
++    }
++    writeFileSync(join(f.root, "src/code.mjs"), "export const delivered = 2;\n"); commitAll(f.root, "a code commit after the candidate");
++    const t = tf3bOptions(f, `specs/${FEATURE}/evidence/derived-h-code.log`, { specPath: `specs/${FEATURE}/spec.md`, candidate: f.candidate.commit });
++    try {
++      assert.throws(() => produceCriticDiagnostic({ ...t.options, derivedReceipt: tf3bReceipt(f) }), /CDI-DIRTY-CANDIDATE/u);
++      assert.equal(existsSync(t.marker), false, "nothing ran");
++    } finally { rmSync(t.dir, { recursive: true, force: true }); }
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
+ test("C66 TF3B (f) a derived log never admits an evidence-only follower HEAD, although the same header under the captured label does (C30J-J5 (d) shape)", () => {
+   const f = followerFixture();
+   try {
+diff --git a/plugins/pipeline-core/lib/critic-diagnostic-producer.mjs b/plugins/pipeline-core/lib/critic-diagnostic-producer.mjs
+index aeb72da9d118b4c1c31fd51d4d796ece24afc2d9..2b0c8e26393e0c54f6c58de70bcd4fc6f7b49de3 100644
+--- a/plugins/pipeline-core/lib/critic-diagnostic-producer.mjs
++++ b/plugins/pipeline-core/lib/critic-diagnostic-producer.mjs
+@@ -144,7 +144,7 @@ function writeDerivedLog({ root, logPath, command, label, bound, derived }) {
+ /**
+  * Execute, capture and bind an actual targeted run. No caller-supplied success flag.
+  * `derivedReceipt` ({ receipt, logBytes, receiptSha256 }, found by the Verify producer's `findReusableProductReceipt`) lets the result be derived from a Verify receipt of this exact candidate and command
+- * instead of a second suite run; the assurance is then `verify-receipt-derived`. A receipt that does not pass `derivableReceipt`, or a HEAD that is not the candidate itself, runs the suite as before.
++ * instead of a second suite run; the assurance is then `verify-receipt-derived`. A receipt that does not pass `derivableReceipt`, or a HEAD that is neither the candidate nor the candidate plus evidence-only commits, runs the suite as before.
+  */
+ export function produceCriticDiagnostic({ root, candidate = "HEAD", baseRef = undefined, specPath, guardrailPaths = [], command, label = "targeted-check", logPath, fullVerifyPath = null, pending = [], derivedReceipt = null }) {
+   const bound = candidateBinding(root, candidate);
+@@ -164,7 +164,9 @@ export function produceCriticDiagnostic({ root, candidate = "HEAD", baseRef = un
+   if (fullVerifyPath !== null && diagnosticEvidenceLocation(fullVerifyPath) === null) fail("CDI-PATH", `--full-verify ${fullVerifyPath} must lie under evidence/ or specs/<feature-id>/evidence/; move the Verify evidence there, or drop the flag and declare the gap with --pending full-verify. Nothing was written.`);
+   const spec = source(root, bound.commit, specPath);
+   const guardrails = [...new Set(guardrailPaths)].sort().map(path => source(root, bound.commit, path));
+-  const derived = derivedReceipt !== null && head === bound.commit && derivableReceipt(derivedReceipt, bound);
++  // C72 W1-C (B26): `refused === null` here means HEAD is the candidate OR every commit after it is evidence-only and the bound spec and guardrails are unchanged (followerRefusal above, dirty tree refused before);
++  // `derivableReceipt` binds the receipt to exactly the candidate's commit and tree, and the derived log names the candidate itself, so a receipt of another tree is never reused.
++  const derived = derivedReceipt !== null && refused === null && derivableReceipt(derivedReceipt, bound);
+   const captured = derived ? writeDerivedLog({ root, logPath, command, label, bound, derived: derivedReceipt }) : captureEvidence({ command, label, out: logPath, cwd: root, repoRoot: root });
+   if (git(root, ["rev-parse", "HEAD"]).trim() !== head || git(root, ["diff", "--name-only", head, "--"]).trim() !== "") dirtyCandidateRefusal(root, bound, true);
+   const fullVerify = { status: "not-run", evidence: null };
+diff --git a/plugins/pipeline-core/lib/feature-package-registration.mjs b/plugins/pipeline-core/lib/feature-package-registration.mjs
+index 381acbd23094b61edcd8a3c54bf73f8d0ed9d73b..40a25209a72b6afa36fb3d941ed9a31e38039f79 100644
+--- a/plugins/pipeline-core/lib/feature-package-registration.mjs
++++ b/plugins/pipeline-core/lib/feature-package-registration.mjs
+@@ -382,6 +382,7 @@ export function addCriticDiagnosticEvidence({ root: rootInput, state, path: diag
+   const diagnosticBytes = inspect(root, diagnosticRel).bytes;
+   let value;
+   try { value = JSON.parse(diagnosticBytes.toString("utf8")); } catch { return refused("FPR-DIAG-SCHEMA", "the file is not JSON", { manifestPath, path: diagnosticRel }); }
++  if (object(value) && value.schema === "pipeline.verify-evidence.v0") return refused("FPR-DIAG-SCHEMA", `${diagnosticRel} is a Verify evidence (pipeline.verify-evidence.v0), not a ${CRITIC_DIAGNOSTIC_SCHEMA} document; register it with --add-verify-evidence ${diagnosticRel} (register-feature-package.mjs --root <root> --add-verify-evidence <path>). --add-diagnostic-evidence takes the output of critic-diagnostic-evidence.mjs only`, { manifestPath, path: diagnosticRel, useInstead: "--add-verify-evidence" });
+   if (!object(value) || value.schema !== CRITIC_DIAGNOSTIC_SCHEMA) return refused("FPR-DIAG-SCHEMA", `the file is not a ${CRITIC_DIAGNOSTIC_SCHEMA} document`, { manifestPath, path: diagnosticRel });
+   const recorded = value.candidate;
+   const commit = object(recorded) && typeof recorded.commit === "string" && /^[a-f0-9]{40,64}$/u.test(recorded.commit) ? gitOut(root, ["rev-parse", "--verify", `${recorded.commit}^{commit}`]) : null;
+@@ -777,6 +778,43 @@ export function checkCriticLineageBeforeCommit({ root: rootInput } = {}) {
+   try { return decideCriticLineageCommit(rootInput); } catch { return lineageCheckAllow("not-decidable"); }
+ }
+ 
++/** The registered history tail of a manifest: the lineage record with the highest round, `{ round, commit }`, or null when no lineage is registered. */
++export function criticDeltaTail(root, manifest) {
++  let tail = null;
++  for (const entry of manifest.artifacts) {
++    if (entry.class !== "candidate-evidence" || !LINEAGE_FILE.test(entry.path)) continue;
++    const present = inspect(root, entry.path);
++    let record = null;
++    try { record = present.kind === "file" ? JSON.parse(present.bytes.toString("utf8")) : null; } catch { record = null; }
++    const round = record?.course?.reviewRound, commit = record?.candidate?.commit;
++    if (Number.isInteger(round) && typeof commit === "string" && /^[a-f0-9]{40,64}$/u.test(commit) && (!tail || round > tail.round)) tail = { round, commit };
++  }
++  return tail;
++}
++
++/**
++ * candidateCommit = the newest commit of HEAD's first-parent line that is not evidence-only (changes beyond this feature's manifest and evidence directory). The compile re-checks the range with the course's own evidence-only test.
++ * `passed` lists the commits (newest first) the walk passed over on the way to the candidate: the commits that FOLLOW it. The verb and the delta round driver (critic-delta-round.mjs) choose through this one function.
++ */
++export function criticDeltaCandidate({ root, featureId, head }) {
++  const manifestPath = `specs/${featureId}/lifecycle.json`, passed = [];
++  const listed = gitOut(root, ["rev-list", "--first-parent", "--parents", "-n", "512", head]);
++  for (const line of (listed ?? "").split("\n").filter(Boolean)) {
++    const [oid, ...parents] = line.split(/\s+/u);
++    const names = parents.length === 1 ? gitOut(root, ["diff", "--name-only", "-z", parents[0], oid, "--"]) : null;
++    const paths = names === null ? null : names.split("\0").filter(Boolean);
++    // N38 (PO decision 2026-11-01): a commit that changes the manifest CORE (the manifest without its candidate-evidence artifacts, the same core the transport
++    // check compares), for example a feature-package-reconcile commit, is not evidence-only: it becomes the candidate. An unreadable manifest on either side fails toward the candidate.
++    if (paths && paths.length > 0 && paths.every((path) => path === manifestPath || path.startsWith(`specs/${featureId}/evidence/`))
++      && (!paths.includes(manifestPath) || manifestCoreUnchanged(root, parents[0], oid, manifestPath))) { passed.push(oid); continue; }
++    // AC-108 (PO decision 2026-11-04): a commit that changes only administration and documentation paths is no correction either, so the
++    // correction candidate is the newest commit with content; the course transport passes these commits over as well.
++    if (parents.length === 1 && administrationDocumentationOnlyCommit(root, oid, { featureIds: featureBoundDirectoryIds(root, oid, featureId) })) { passed.push(oid); continue; }
++    return { candidate: oid, passed };
++  }
++  return { candidate: null, passed };
++}
++
+ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAcceptedDeliveryContract, confirmFullRound = false, featureId: selector = null, state = null, skeletonOnly = false } = {}) {
+   if (typeof inputPath !== "string" || inputPath === "") return refused("FPR-ARGS", `${skeletonOnly ? "--write-delta-skeleton" : "--add-delta-request"} needs the repository-relative path of the input file`);
+   let root;
+@@ -835,33 +873,9 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
+   if (!checked.ok) return refused("FPR-MANIFEST-CONFLICT", withDigestRoute(root, manifestPath, "the manifest does not validate; it is never amended"), { manifestPath, findings: checked.findings });
+   let manifest;
+   try { manifest = JSON.parse(manifestRead.bytes.toString("utf8")); } catch { return refused("FPR-MANIFEST-CONFLICT", "the manifest is not JSON", { manifestPath }); }
+-  // The registered history tail: the lineage record with the highest round.
+-  let tail = null;
+-  for (const entry of manifest.artifacts) {
+-    if (entry.class !== "candidate-evidence" || !LINEAGE_FILE.test(entry.path)) continue;
+-    const present = inspect(root, entry.path);
+-    let record = null;
+-    try { record = present.kind === "file" ? JSON.parse(present.bytes.toString("utf8")) : null; } catch { record = null; }
+-    const round = record?.course?.reviewRound, commit = record?.candidate?.commit;
+-    if (Number.isInteger(round) && typeof commit === "string" && /^[a-f0-9]{40,64}$/u.test(commit) && (!tail || round > tail.round)) tail = { round, commit };
+-  }
++  const tail = criticDeltaTail(root, manifest);
+   if (!tail) return refused("FPR-DELTA-NO-LINEAGE", "no Critic lineage is registered for this feature yet, so there is no round to follow up; register the finished round first: register-feature-package.mjs --root <root> --add-review-lineage --packet <packetId>, commit it, then rerun this command", { manifestPath });
+-  // candidateCommit = the newest commit of HEAD's first-parent line that is not evidence-only (changes beyond this feature's manifest and evidence directory). The compile re-checks the range with the course's own evidence-only test.
+-  const listed = gitOut(root, ["rev-list", "--first-parent", "--parents", "-n", "512", head]);
+-  let candidate = null;
+-  for (const line of (listed ?? "").split("\n").filter(Boolean)) {
+-    const [oid, ...parents] = line.split(/\s+/u);
+-    const names = parents.length === 1 ? gitOut(root, ["diff", "--name-only", "-z", parents[0], oid, "--"]) : null;
+-    const paths = names === null ? null : names.split("\0").filter(Boolean);
+-    // N38 (PO decision 2026-11-01): a commit that changes the manifest CORE (the manifest without its candidate-evidence artifacts, the same core the transport
+-    // check compares), for example a feature-package-reconcile commit, is not evidence-only: it becomes the candidate. An unreadable manifest on either side fails toward the candidate.
+-    if (paths && paths.length > 0 && paths.every((path) => path === manifestPath || path.startsWith(`specs/${featureId}/evidence/`))
+-      && (!paths.includes(manifestPath) || manifestCoreUnchanged(root, parents[0], oid, manifestPath))) continue;
+-    // AC-108 (PO decision 2026-11-04): a commit that changes only administration and documentation paths is no correction either, so the
+-    // correction candidate is the newest commit with content; the course transport passes these commits over as well.
+-    if (parents.length === 1 && administrationDocumentationOnlyCommit(root, oid, { featureIds: featureBoundDirectoryIds(root, oid, featureId) })) continue;
+-    candidate = oid; break;
+-  }
++  const { candidate } = criticDeltaCandidate({ root, featureId, head });
+   if (!candidate || candidate === tail.commit) return refused("FPR-DELTA-NO-CORRECTION", `no correction commit exists since the candidate of round ${tail.round} (${tail.commit}); make the correction commit first, produce and register its diagnostic evidence, then rerun this command`, { manifestPath, baseCommit: tail.commit });
+   const known = registeredCourseInvariants(root, manifest);
+   if (absent) {
+@@ -889,7 +903,7 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
+   if (!compiled.ok) {
+     const code = String(compiled.code);
+     const extra2 = { compileCode: code, manifestPath };
+-    if (code === "CCA-DETERMINISTIC-UNAVAILABLE") return refused("FPR-DELTA-NO-DIAGNOSTIC", `no registered diagnostic evidence is bound to the candidate ${candidate}; produce it with scripts/critic-diagnostic-evidence.mjs (--log and --out under specs/${featureId}/evidence/), register it WITHOUT committing first with register-feature-package.mjs --root <root> --add-diagnostic-evidence <path>, commit the artifact, its log and the manifest in ONE evidence-only commit, then rerun this command. The diagnostic can be produced only while HEAD is the candidate: an evidence-only commit made after the correction commit (for example the export or the lineage of the previous round) leaves HEAD behind it, so produce the diagnostic right after the correction commit, before any such commit; if one already follows, the refusal CDI-DIRTY-CANDIDATE of the producer names the way out`, extra2);
++    if (code === "CCA-DETERMINISTIC-UNAVAILABLE") return refused("FPR-DELTA-NO-DIAGNOSTIC", `no registered diagnostic evidence is bound to the candidate ${candidate}; produce it with scripts/critic-diagnostic-evidence.mjs (--log and --out under specs/${featureId}/evidence/), register it WITHOUT committing first with register-feature-package.mjs --root <root> --add-diagnostic-evidence <path>, commit the artifact, its log and the manifest in ONE evidence-only commit, then rerun this command. The one route that does this in order is node <plugin-root>/scripts/critic-delta-round.mjs --root <root> --spec <spec> --log <log> --out <out> --input <input.json> -- <command>: it picks this candidate itself (the newest commit that is not evidence-only), also when only evidence-only commits (registrations, the export or the lineage of the previous round) follow it, and when a follower is not evidence-only it stops up front with 'N commits follow the candidate: <subjects>' and the detached-checkout steps (git worktree add --detach <dir> ${candidate}, produce the diagnostic there with --candidate ${candidate}, copy its log and file back under the same paths)`, extra2);
+     if (code === "CCA-REVIEW-BUDGET-EXHAUSTED") return refused("FPR-DELTA-BUDGET", "the round budget or the correction-commit budget of the course is exhausted; no further Critic round can be requested without the PO gate", extra2);
+     if (code === "CCA-CORRECTION-RANGE") return refused("FPR-DELTA-NO-CORRECTION", "no correction commit exists since the last round", extra2);
+     if (code.startsWith("CCA-TRANSPORT")) return refused("FPR-DELTA-TRANSPORT", `HEAD must be reachable from the candidate through evidence-only commits only (registrations, or the tracked export of a consumed review; ${code}); commit only the registration paths between the correction and this command. This command chose the candidate ${candidate} (the newest first-parent commit that is not evidence-only by the candidate-choice test: it changes beyond the manifest and specs/${featureId}/evidence/), the base ${tail.commit} and HEAD ${head}. A commit between ${candidate} and HEAD that is neither a registration nor a change outside the manifest core breaks the transport (a commit that changes the manifest core, for example a feature-package-reconcile commit, is itself taken as the candidate)`, { ...extra2, candidateCommit: candidate, baseCommit: tail.commit, headCommit: head });
+diff --git a/plugins/pipeline-core/scripts/critic-delta-round.mjs b/plugins/pipeline-core/scripts/critic-delta-round.mjs
+index 05bd54cd45a910562aabb30de813d7fa8bfef285..18b2cc2f3b6138619c0763263dac733bc55c415e 100644
+--- a/plugins/pipeline-core/scripts/critic-delta-round.mjs
++++ b/plugins/pipeline-core/scripts/critic-delta-round.mjs
+@@ -24,6 +24,11 @@ import { spawnSync } from "node:child_process";
+ import { existsSync, readFileSync } from "node:fs";
+ import { join, resolve } from "node:path";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
++import { readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
++import { classifyEvidenceOnlyFollowers } from "../lib/critic-course-admission.mjs";
++import { criticDeltaCandidate, criticDeltaTail } from "../lib/feature-package-registration.mjs";
++import { DELTA_INPUT_SHAPE } from "../lib/feature-package-registration-support.mjs";
++import { findReusableProductReceipt } from "./verify-evidence-producer.mjs";
+ 
+ export const DELTA_ROUND_SCHEMA = "pipeline.critic-delta-round.v1";
+ const HERE = import.meta.dirname;
+@@ -68,6 +73,31 @@ export function defaultDeps(rootInput) {
+     },
+     head: () => { const r = git(["rev-parse", "HEAD"]); return r.status === 0 ? r.stdout.trim() : null; },
+     resolveCommit: (_root, ref) => { const r = git(["rev-parse", "--verify", `${ref}^{commit}`]); return r.status === 0 ? r.stdout.trim() : null; },
++    // B19: the candidate is the verb's own choice (the newest commit that is not evidence-only), the base the tail of the registered lineage. The followers are the commits between the
++    // candidate and HEAD; they are admitted for the diagnostic by the producer's own classifier (the same one the producer applies), so the driver never accepts what the producer would refuse.
++    pickCandidate: (_root, featureId) => {
++      try {
++        if (!featureId) return null;
++        const manifest = JSON.parse(readFileSync(join(root, `specs/${featureId}/lifecycle.json`), "utf8"));
++        const tail = criticDeltaTail(root, manifest), head = git(["rev-parse", "HEAD"]);
++        if (!tail || head.status !== 0) return null;
++        const chosen = criticDeltaCandidate({ root, featureId, head: head.stdout.trim() });
++        if (!chosen.candidate || chosen.candidate === tail.commit) return null;
++        const followers = chosen.passed.map((oid) => ({ oid, subject: git(["log", "-1", "--format=%s", oid]).stdout.trim() }));
++        const evidenceOnly = followers.length === 0 || classifyEvidenceOnlyFollowers({ repoRoot: root, featureId, candidateCommit: chosen.candidate, headCommit: head.stdout.trim() }).ok === true;
++        return { candidate: chosen.candidate, base: tail.commit, followers, evidenceOnly };
++      } catch { return null; }
++    },
++    // B26: the configured Verify command, when a green receipt of exactly this candidate commit and tree exists (HEAD may be past it by evidence-only commits; the producer re-checks that).
++    reusableVerifyCommand: (_root, candidate) => {
++      try {
++        const full = readConsumerVerifyConfiguration(root).fullCommand;
++        const commit = git(["rev-parse", "--verify", `${candidate}^{commit}`]), tree = git(["rev-parse", `${candidate}^{tree}`]);
++        if (typeof full !== "string" || commit.status !== 0 || tree.status !== 0) return null;
++        const command = full.split(" ");
++        return findReusableProductReceipt({ root, commit: commit.stdout.trim(), tree: tree.stdout.trim(), command, allowFollowers: true }) === null ? null : command;
++      } catch { return null; }
++    },
+   };
+ }
+ 
+@@ -77,9 +107,17 @@ const lastJson = (text) => {
+   }
+   return null;
+ };
+-const unique = (list) => [...new Set(list.filter((entry) => typeof entry === "string" && entry !== ""))];
++const unique = (list) => [...new Set((Array.isArray(list) ? list : []).filter((entry) => typeof entry === "string" && entry !== ""))];
++const pathList = (list) => Array.isArray(list) && list.length > 0 && list.every((entry) => typeof entry === "string" && entry !== "");
++const featureOfSpec = (spec) => /^specs\/([A-Za-z0-9][A-Za-z0-9._-]*)\//u.exec(spec)?.[1] ?? null;
++
++/** Never throws: an unexpected failure of any step is a typed refusal (exit 2), not a stack trace. */
++export async function runCriticDeltaRound(options = {}) {
++  try { return await driveCriticDeltaRound(options); }
++  catch (error) { return { schema: DELTA_ROUND_SCHEMA, status: "refused", step: "unexpected", exitCode: 2, code: "CDR-UNEXPECTED", detail: `${String(error?.message ?? error).slice(0, 400)}; nothing was committed by this driver. Run it again; if it repeats, the message names the failing step`, next: [] }; }
++}
+ 
+-export async function runCriticDeltaRound({ argv, deps } = {}) {
++async function driveCriticDeltaRound({ argv, deps } = {}) {
+   const args = parseArgv(argv ?? []);
+   const result = (fields) => ({ schema: DELTA_ROUND_SCHEMA, ...fields });
+   if (args.error) return result({ status: "refused", step: "arguments", exitCode: 2, detail: `${args.error}; usage: ${USAGE}`, next: [] });
+@@ -97,20 +135,39 @@ export async function runCriticDeltaRound({ argv, deps } = {}) {
+ 
+   // 1. the diagnostic
+   if (!d.exists(out)) {
+-    const produced = d.run("critic-diagnostic-evidence.mjs", ["--root", root, "--spec", spec, "--log", log, "--out", out, ...(candidate ? ["--candidate", candidate] : []), ...(base ? ["--base", base] : []), "--", ...command]);
++    // B19/C31: without --candidate the driver chooses the candidate the verb will choose, and takes the base of the round from the registered lineage; with --base the producer derives the required guardrails
++    // of the range itself, so the first round's guardrails are carried and no hand-assembled evidence is needed (CDP-EVIDENCE-MODE).
++    let useCandidate = candidate, useBase = base, useCommand = command;
++    const detached = (sha, diagnosticCommand) => {
++      const checkout = `scratch/critic-candidate-${String(sha).replace(/[^a-z0-9]/giu, "").slice(0, 12)}`;
++      return [
++        `git worktree add --detach ${checkout} ${sha}`,
++        `node <plugin-root>/scripts/critic-diagnostic-evidence.mjs --root ${checkout} --spec ${spec} --log ${log} --out ${out} --candidate ${sha}${useBase ? ` --base ${useBase}` : ""} -- ${diagnosticCommand.join(" ")}`,
++        `copy ${log} and ${out} from ${checkout} into this checkout under the same paths (do not edit them), remove the checkout with git worktree remove ${checkout}, then run this command again: it resumes at the registration`,
++      ];
++    };
++    if ((candidate === null || base === null) && typeof d.pickCandidate === "function") {
++      const chosen = d.pickCandidate(root, feature ?? featureOfSpec(spec));
++      if (chosen) {
++        useBase = base ?? chosen.base ?? null;
++        if (candidate === null) useCandidate = chosen.candidate;
++        if (candidate === null && chosen.followers.length > 0 && chosen.evidenceOnly !== true) {
++          return stop("candidate", {
++            code: "CDR-FOLLOWERS-NOT-EVIDENCE-ONLY",
++            detail: `${chosen.followers.length} commits follow the candidate: ${chosen.followers.map((entry) => entry.subject).join(", ")} (the candidate is ${String(chosen.candidate).slice(0, 12)}); the producer admits only evidence-only followers (a registration, the export of a consumed review), so it would refuse with CDI-DIRTY-CANDIDATE`,
++            next: detached(chosen.candidate, command),
++          });
++        }
++      }
++    }
++    // B26: the configured Verify command stands in for the caller's command only when a green receipt of exactly this candidate exists; the producer then derives the diagnostic from it and the suite does not run again.
++    if (useCandidate !== null && typeof d.reusableVerifyCommand === "function") useCommand = d.reusableVerifyCommand(root, useCandidate) ?? command;
++    const produced = d.run("critic-diagnostic-evidence.mjs", ["--root", root, "--spec", spec, "--log", log, "--out", out, ...(useCandidate ? ["--candidate", useCandidate] : []), ...(useBase ? ["--base", useBase] : []), "--", ...useCommand]);
+     if (produced.status !== 0) {
+       const text = `${produced.stderr}\n${produced.stdout}`.trim();
+       if (/CDI-DIRTY-CANDIDATE/u.test(text)) {
+-        const sha = (candidate && d.resolveCommit(root, candidate)) || candidate || "<the candidate commit>";
+-        const checkout = `scratch/critic-candidate-${String(sha).replace(/[^a-z0-9]/giu, "").slice(0, 12)}`;
+-        return stop("diagnostic", {
+-          code: "CDI-DIRTY-CANDIDATE", detail: text.split("\n")[0],
+-          next: [
+-            `git worktree add --detach ${checkout} ${sha}`,
+-            `node <plugin-root>/scripts/critic-diagnostic-evidence.mjs --root ${checkout} --spec ${spec} --log ${log} --out ${out} --candidate ${sha}${base ? ` --base ${base}` : ""} -- ${command.join(" ")}`,
+-            `copy ${log} and ${out} from ${checkout} into this checkout under the same paths (do not edit them), remove the checkout with git worktree remove ${checkout}, then run this command again: it resumes at the registration`,
+-          ],
+-        });
++        const sha = (useCandidate && d.resolveCommit(root, useCandidate)) || useCandidate || "<the candidate commit>";
++        return stop("diagnostic", { code: "CDI-DIRTY-CANDIDATE", detail: text.split("\n")[0], next: detached(sha, useCommand) });
+       }
+       return stop("diagnostic", { code: /^([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)/u.exec(text)?.[1] ?? "CDR-DIAGNOSTIC", detail: text.slice(0, 600), next: ["fix the cause named above and run this command again"] });
+     }
+@@ -122,6 +179,11 @@ export async function runCriticDeltaRound({ argv, deps } = {}) {
+   if (reg === null || reg.status === "refused" || registered.status !== 0) {
+     return stop("register-diagnostic", { code: reg?.code ?? "CDR-REGISTER", detail: String(reg?.reason ?? registered.stderr ?? "").slice(0, 600), next: ["fix the cause named above and run this command again"] });
+   }
++  // A typed refusal naming the missing key and the file whose step answered with it (exit 2): a malformed answer is never a stack trace.
++  const malformed = (step, code, file, missing, what) => result({ status: "refused", step, exitCode: 2, code, file, missing, detail: `${what} has no usable ${missing.join(", ")} (file ${file})`, next: [`repair ${file} or the verb output named above and run this command again; nothing was committed by this driver`] });
++  if (reg.status === "diagnostic-added" ? !pathList(reg.commitPaths) : typeof reg.manifestPath !== "string") {
++    return malformed("register-diagnostic", "CDR-REGISTRATION-MALFORMED", out, [reg.status === "diagnostic-added" ? "commitPaths" : "manifestPath"], "the diagnostic registration answer");
++  }
+   // Just registered: the manifest, the artifact and the log are all uncommitted by definition. On a rerun only the artifact and the log decide:
+   // the manifest is dirty again after a later delta request, which belongs to the request commit and not to this one.
+   const evidenceDirty = reg.status === "diagnostic-added" ? [] : d.dirtyPaths(root, [out, log]);
+@@ -143,12 +205,16 @@ export async function runCriticDeltaRound({ argv, deps } = {}) {
+   if (values === null || typeof values !== "object" || Array.isArray(values)) {
+     return stop("judgment", { code: "CDR-INPUT-UNREADABLE", detail: `${input} is not a JSON object`, missing: [...JUDGMENT_FIELDS], next: [`repair ${input}`] });
+   }
++  const mapOf = values.pathInvariantMap;
++  if (Object.hasOwn(values, "pathInvariantMap") && (mapOf === null || typeof mapOf !== "object" || Array.isArray(mapOf) || !Object.values(mapOf).every((ids) => Array.isArray(ids) && ids.every((id) => typeof id === "string" && id !== "")))) {
++    return malformed("input", "CDR-INPUT-MALFORMED", input, ["pathInvariantMap"], `the input file field pathInvariantMap (an object that maps a changed path to a list of invariant id strings, for example ${DELTA_INPUT_SHAPE})`);
++  }
+   const missingJudgment = JUDGMENT_FIELDS.filter((field) => typeof values[field] !== "boolean");
+   if (missingJudgment.length > 0) {
+     return stop("judgment", {
+-      code: "CDR-JUDGMENT-MISSING", missing: missingJudgment,
++      code: "CDR-JUDGMENT-MISSING", missing: missingJudgment, example: DELTA_INPUT_SHAPE,
+       detail: `${input} has no boolean value for ${missingJudgment.join(", ")}`,
+-      next: [`set ${missingJudgment.join(" and ")} in ${input} yourself: they are the Coordinator's judgment and this driver never fills or defaults them`, "impactAmbiguous true makes the next round a FULL round over the whole feature range (the verb asks for --confirm-full-round)", "give every changed behaviour path its invariant ids in pathInvariantMap (the verb names the ones still missing in the next run), then run this command again"],
++      next: [`set ${missingJudgment.join(" and ")} in ${input} yourself: they are the Coordinator's judgment and this driver never fills or defaults them. Complete example of the input (every required key; the values are placeholders for your own judgment, not defaults): ${DELTA_INPUT_SHAPE}`, "impactAmbiguous true makes the next round a FULL round over the whole feature range (the verb asks for --confirm-full-round)", "give every changed behaviour path its invariant ids in pathInvariantMap (the verb names the ones still missing in the next run), then run this command again"],
+     });
+   }
+ 
+@@ -166,6 +232,9 @@ export async function runCriticDeltaRound({ argv, deps } = {}) {
+     }
+     return stop("delta-request", { code, detail: String(request?.reason ?? added.stderr ?? "").slice(0, 600), missing: unique(request?.missingPaths), next: ["fix the cause named above and run this command again"] });
+   }
++  if (request.status !== "delta-request-added" && request.status !== "already-registered") return malformed("delta-request", "CDR-REQUEST-MALFORMED", input, ["status"], "the delta request answer");
++  const requestKeys = request.status === "delta-request-added" ? (pathList(request.commitPaths) ? [] : ["commitPaths"]) : ["manifestPath", "deltaRequestPath"].filter((key) => typeof request[key] !== "string" || request[key] === "");
++  if (requestKeys.length > 0) return malformed("delta-request", "CDR-REQUEST-MALFORMED", input, requestKeys, "the delta request answer");
+   const requestPaths = request.status === "delta-request-added" ? unique(request.commitPaths) : unique([request.manifestPath, request.deltaRequestPath]);
+   const requestPending = request.status === "delta-request-added" ? requestPaths : d.dirtyPaths(root, requestPaths);
+   if (requestPending.length > 0) {
+diff --git a/plugins/pipeline-core/scripts/critic-delta-round.test.mjs b/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
+index ee57b61fe961f9620f495cd03522cfb8ebb092ec..37536745a16ce3cfc3b381b3403f2bba452a84d9 100644
+--- a/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
+@@ -181,6 +181,146 @@ test("CDR10 a rerun with the registered diagnostic still uncommitted stops at th
+   assert.ok(!calls.some((call) => call.args.includes("--write-delta-skeleton")));
+ });
+ 
++// C72 W1-C (AC-264 is the closest accepted criterion; intake rows B19, C17, C31, B26): typed refusals instead of a crash, the driver picks the candidate itself,
++// forwards the base (the producer then derives the first round's guardrails), and reuses the bound Verify evidence.
++const NO_CANDIDATE_ARGV = ["--root", "/r", "--spec", "specs/f/spec.md", "--log", "specs/f/evidence/d.log", "--out", "specs/f/evidence/d.json", "--input", "scratch/delta-input.json", "--", "node", "--test", "x.test.mjs"];
++const CODE_SHA = "c".repeat(40), BASE_SHA = "b".repeat(40);
++const picked = (extra = {}) => ({ candidate: CODE_SHA, base: BASE_SHA, followers: [{ oid: "d".repeat(40), subject: "chore(evidence): lineage of round 1" }], evidenceOnly: true, ...extra });
++const afterJudgment = { coordinatorImpactConfirmed: true, impactAmbiguous: false };
++
++test("CDR11 a registration without its commit paths is a typed refusal naming the key and the file, never a TypeError", async () => {
++  const { deps } = seam({ verbs: { "--add-diagnostic-evidence": json({ status: "diagnostic-added", manifestPath: "specs/f/lifecycle.json" }), "critic-diagnostic-evidence.mjs": json({}) } });
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(result.status, "refused");
++  assert.equal(result.exitCode, 2);
++  assert.match(result.code, /^CDR-[A-Z-]+$/u);
++  assert.deepEqual(result.missing, ["commitPaths"]);
++  assert.equal(result.file, "specs/f/evidence/d.json");
++});
++
++test("CDR12 a malformed pathInvariantMap in the input is refused with the key and the input file named, and the verb is not asked", async () => {
++  const bad = `${JSON.stringify({ ...afterJudgment, pathInvariantMap: ["src/a.mjs"] })}\n`;
++  const { deps, calls } = seam({ files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": bad }, verbs: { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }) } });
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(result.status, "refused");
++  assert.equal(result.exitCode, 2);
++  assert.equal(result.code, "CDR-INPUT-MALFORMED");
++  assert.deepEqual(result.missing, ["pathInvariantMap"]);
++  assert.equal(result.file, "scratch/delta-input.json");
++  assert.ok(!calls.some((call) => call.args.includes("--add-delta-request")));
++});
++
++test("CDR13 a delta request answer without its commit paths or its status is a typed refusal naming the key", async () => {
++  const files = { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": `${JSON.stringify(afterJudgment)}\n` };
++  const registeredVerb = json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" });
++  const noPaths = seam({ files, verbs: { "--add-diagnostic-evidence": registeredVerb, "--add-delta-request": json({ status: "delta-request-added", manifestPath: "specs/f/lifecycle.json" }) } });
++  const first = await runCriticDeltaRound({ argv: ARGV, deps: noPaths.deps });
++  assert.equal(first.exitCode, 2);
++  assert.deepEqual(first.missing, ["commitPaths"]);
++  assert.equal(first.file, "scratch/delta-input.json");
++  const noStatus = seam({ files, verbs: { "--add-diagnostic-evidence": registeredVerb, "--add-delta-request": json({}) } });
++  const second = await runCriticDeltaRound({ argv: ARGV, deps: noStatus.deps });
++  assert.equal(second.exitCode, 2);
++  assert.deepEqual(second.missing, ["status"]);
++});
++
++test("CDR14 CDR-JUDGMENT-MISSING prints a complete example input with every required key", async () => {
++  const { deps } = seam({ files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": `${JSON.stringify({ pathInvariantMap: {} })}\n` }, verbs: { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }) } });
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(result.code, "CDR-JUDGMENT-MISSING");
++  const example = JSON.parse(result.example);
++  for (const key of ["coordinatorImpactConfirmed", "impactAmbiguous", "pathInvariantMap"]) assert.ok(Object.hasOwn(example, key), key);
++  assert.ok(result.next.join("\n").includes(result.example), "the example is part of the printed next steps");
++});
++
++test("CDR15 without --candidate the driver picks the code candidate itself and forwards the round's base, so the producer derives the guardrails", async () => {
++  const { deps, calls } = seam({ verbs: { "--add-diagnostic-evidence": registered(), "critic-diagnostic-evidence.mjs": json({}) } });
++  const asked = [];
++  deps.pickCandidate = (root, feature) => { asked.push({ root, feature }); return picked(); };
++  const result = await runCriticDeltaRound({ argv: NO_CANDIDATE_ARGV, deps });
++  assert.equal(result.step, "commit-diagnostic");
++  const args = calls[0].args, at = (flag) => args[args.indexOf(flag) + 1];
++  assert.equal(at("--candidate"), CODE_SHA);
++  assert.equal(at("--base"), BASE_SHA);
++  assert.deepEqual(asked, [{ root: "/r", feature: "f" }]);
++});
++
++test("CDR16 followers the driver cannot classify as evidence-only stop it up front: the count, the subjects and the exact next command", async () => {
++  const { deps, calls } = seam();
++  deps.pickCandidate = () => picked({ evidenceOnly: false, followers: [{ oid: "d".repeat(40), subject: "docs: red evidence" }, { oid: "e".repeat(40), subject: "chore: lineage" }] });
++  const result = await runCriticDeltaRound({ argv: NO_CANDIDATE_ARGV, deps });
++  assert.equal(result.status, "stopped");
++  assert.equal(result.step, "candidate");
++  assert.match(result.detail, /2 commits follow the candidate: docs: red evidence, chore: lineage/u);
++  const text = result.next.join("\n");
++  assert.match(text, /git worktree add --detach \S+ c{40}/u);
++  assert.match(text, /critic-diagnostic-evidence\.mjs .*--candidate c{40} --base b{40}/u);
++  assert.equal(calls.length, 0, "nothing ran before the refusal");
++});
++
++test("CDR17 an explicit --candidate is never replaced by the driver's own choice, and an explicit --base is kept; a missing --base is still taken from the lineage so the guardrails are derived", async () => {
++  const { deps, calls } = seam({ verbs: { "--add-diagnostic-evidence": registered(), "critic-diagnostic-evidence.mjs": json({}) } });
++  let asked = 0;
++  deps.pickCandidate = () => { asked += 1; return picked(); };
++  await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(asked, 0, "both given: nothing to choose");
++  assert.equal(calls[0].args[calls[0].args.indexOf("--candidate") + 1], "abc1234");
++  assert.equal(calls[0].args[calls[0].args.indexOf("--base") + 1], "def5678");
++  const noBase = seam({ verbs: { "--add-diagnostic-evidence": registered(), "critic-diagnostic-evidence.mjs": json({}) } });
++  noBase.deps.pickCandidate = () => picked({ evidenceOnly: false, followers: [{ oid: "d".repeat(40), subject: "x" }] });
++  const argv = ARGV.filter((token, index) => !(ARGV[index] === "--base" || ARGV[index - 1] === "--base"));
++  await runCriticDeltaRound({ argv, deps: noBase.deps });
++  const args = noBase.calls[0].args;
++  assert.equal(args[args.indexOf("--candidate") + 1], "abc1234", "the explicit candidate stays, whatever the followers of the driver's own choice are");
++  assert.equal(args[args.indexOf("--base") + 1], BASE_SHA, "the base comes from the registered lineage");
++});
++
++test("CDR20 a refused delta request answer without missingPaths stops with its own code and reason, no crash (the field crash of B19)", async () => {
++  const { deps } = seam({
++    files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": `${JSON.stringify(afterJudgment)}\n` },
++    verbs: { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }), "--add-delta-request": json({ status: "refused", code: "FPR-DELTA-MAP", reason: "pathInvariantMap names a path that did not change" }, 2) },
++  });
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(result.status, "stopped");
++  assert.equal(result.step, "delta-request");
++  assert.equal(result.code, "FPR-DELTA-MAP");
++  assert.deepEqual(result.missing, []);
++  const unknown = seam({
++    files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": `${JSON.stringify(afterJudgment)}\n` },
++    verbs: { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }), "--add-delta-request": json({ status: "refused", code: "FPR-DELTA-INVARIANT-UNKNOWN", reason: "no id" }, 2) },
++  });
++  const second = await runCriticDeltaRound({ argv: ARGV, deps: unknown.deps });
++  assert.equal(second.step, "invariant-ids");
++  assert.deepEqual(second.missing, []);
++});
++
++test("CDR18 the configured Verify command replaces the caller's command only when a receipt of exactly the candidate exists; otherwise the caller's command is kept", async () => {
++  const asks = [];
++  const reuse = seam({ verbs: { "--add-diagnostic-evidence": registered(), "critic-diagnostic-evidence.mjs": json({}) } });
++  reuse.deps.pickCandidate = () => picked();
++  reuse.deps.reusableVerifyCommand = (root, candidate) => { asks.push({ root, candidate }); return ["npm", "test"]; };
++  await runCriticDeltaRound({ argv: NO_CANDIDATE_ARGV, deps: reuse.deps });
++  const args = reuse.calls[0].args;
++  assert.deepEqual(args.slice(args.indexOf("--") + 1), ["npm", "test"]);
++  assert.deepEqual(asks, [{ root: "/r", candidate: CODE_SHA }]);
++  const keep = seam({ verbs: { "--add-diagnostic-evidence": registered(), "critic-diagnostic-evidence.mjs": json({}) } });
++  keep.deps.pickCandidate = () => picked();
++  keep.deps.reusableVerifyCommand = () => null;
++  await runCriticDeltaRound({ argv: NO_CANDIDATE_ARGV, deps: keep.deps });
++  const kept = keep.calls[0].args;
++  assert.deepEqual(kept.slice(kept.indexOf("--") + 1), ["node", "--test", "x.test.mjs"]);
++});
++
++test("CDR19 an unexpected failure of a dependency is a typed refusal with exit 2, never an uncaught exception", async () => {
++  const { deps } = seam({ files: { "specs/f/evidence/d.json": "{}" }, verbs: { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }) } });
++  deps.exists = (path) => { if (path === "scratch/delta-input.json") throw new Error("disk unreadable"); return true; };
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(result.status, "refused");
++  assert.equal(result.exitCode, 2);
++  assert.equal(result.code, "CDR-UNEXPECTED");
++  assert.match(result.detail, /disk unreadable/u);
++});
++
+ test("CDR09 an unusable command line is refused with the usage and runs nothing; the driver source runs no git commit", async () => {
+   const { deps, calls } = seam();
+   const refused = await runCriticDeltaRound({ argv: ["--root", "/r"], deps });
+diff --git a/plugins/pipeline-core/scripts/critic-diagnostic-evidence.mjs b/plugins/pipeline-core/scripts/critic-diagnostic-evidence.mjs
+index db722452c574fba5356e2ff85d25c2879a234a5b..3cade3d34da247159abf8b78d91ad5bae776bdbe 100644
+--- a/plugins/pipeline-core/scripts/critic-diagnostic-evidence.mjs
++++ b/plugins/pipeline-core/scripts/critic-diagnostic-evidence.mjs
+@@ -15,7 +15,8 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ function findDerivedReceipt({ root, candidate = "HEAD", command }) {
+   const rev = (ref) => { const result = spawnSync("git", ["-C", root, "rev-parse", "--verify", ref], { encoding: "utf8", timeout: 10000 }); return result.status === 0 ? result.stdout.trim() : null; };
+   const commit = rev(`${candidate}^{commit}`), tree = rev(`${candidate}^{tree}`);
+-  return commit === null || tree === null ? null : findReusableProductReceipt({ root, commit, tree, command });
++  // C72 W1-C (B26): HEAD may be past the candidate by evidence-only commits (a delta round); the lib producer re-checks that before it trusts the receipt, and the receipt stays bound to the candidate's commit and tree.
++  return commit === null || tree === null ? null : findReusableProductReceipt({ root, commit, tree, command, allowFollowers: true });
+ }
+ 
+ export function runCriticDiagnosticCli(argv) {
+diff --git a/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs b/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs
+index cda64b82d99441b4be08582a1c1096253bb65335..4c2e72d5298d8718c78cbe772e08311ae5c28244 100644
+--- a/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs
++++ b/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs
+@@ -15,8 +15,9 @@ import {
+ import { spawnSync } from "node:child_process";
+ import { produceCriticDiagnostic } from "../lib/critic-diagnostic-producer.mjs";
+ import { parseCriticDispatchPreflightArgs } from "./critic-dispatch-preflight.mjs";
++import { defaultDeps } from "./critic-delta-round.mjs";
+ import { admitSessionCriticReview, finalizeSessionCriticReview } from "./session-critic-finalizer.mjs";
+-import { addCriticDeltaRequest, addCriticReviewLineage, addCriticReviewUnit, addVerifyEvidence, checkCriticLineageBeforeCommit, registerFeaturePackage } from "../lib/feature-package-registration.mjs";
++import { addCriticDeltaRequest, addCriticDiagnosticEvidence, addCriticReviewLineage, addCriticReviewUnit, addVerifyEvidence, checkCriticLineageBeforeCommit, registerFeaturePackage } from "../lib/feature-package-registration.mjs";
+ import { validateFeaturePackage } from "../lib/feature-package-topology.mjs";
+ import { PLAN_SUBMISSION_SCHEMA, RETAINED_APPROVAL_SCHEMA, sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
+ import { REGISTER_FEATURE_PACKAGE_HELP, commitStagedPaths, otherStagedPaths, pushThreatModelReadback, runRegisterFeaturePackage } from "./register-feature-package.mjs";
+@@ -1042,6 +1043,64 @@ test("C31-M12-4: the help no longer says the map must hold exactly the changed p
+   assert.match(REGISTER_FEATURE_PACKAGE_HELP, /AI-Assisted: true.*Dispatch: stage-0 \(elephant\)/u);
+ });
+ 
++// C72 W1-C (C17, B19; AC-264 is the closest accepted criterion): a refusal names the right flag or route.
++test("C72 W1-C (a) a Verify evidence passed to --add-diagnostic-evidence is refused FPR-DIAG-SCHEMA and the refusal names --add-verify-evidence with the same path", () => {
++  const root = tempRoot();
++  git(root, ["init", "-q", "-b", "main"]);
++  featurePackage(root, SUCCESSOR);
++  const verifyPath = `specs/${SUCCESSOR}/evidence/verify-r2.json`;
++  put(root, verifyPath, JSON.stringify({ schema: "pipeline.verify-evidence.v0", exitCode: 0 }));
++  const refused = addCriticDiagnosticEvidence({ root, state: { activeFeature: { id: SUCCESSOR } }, path: verifyPath });
++  assert.equal(refused.code, "FPR-DIAG-SCHEMA", JSON.stringify(refused));
++  assert.match(refused.reason, new RegExp(`--add-verify-evidence ${verifyPath.replaceAll(".", "\\.")}`, "u"));
++  put(root, `specs/${SUCCESSOR}/evidence/other.json`, JSON.stringify({ schema: "something-else" }));
++  const other = addCriticDiagnosticEvidence({ root, state: { activeFeature: { id: SUCCESSOR } }, path: `specs/${SUCCESSOR}/evidence/other.json` });
++  assert.equal(other.code, "FPR-DIAG-SCHEMA");
++  assert.doesNotMatch(other.reason, /--add-verify-evidence/u, "only a Verify evidence is pointed at the other verb");
++});
++
++test("C72 W1-C (b) FPR-DELTA-NO-DIAGNOSTIC names the one delta driver, that evidence-only followers are admitted, and the detached-checkout route", () => {
++  const f = consumedRound();
++  commitPaths(f.root, f.finalized.lineage.commitPaths, "register lineage of round 1");
++  put(f.root, "src/fix2.mjs", "export const fix2 = 2;\n");
++  commitPaths(f.root, ["src/fix2.mjs"], "fix: round 2 correction");
++  m12Input(f.root, { "src/fix2.mjs": ["inv-fix"] });
++  const refused = m12Add(f.root);
++  assert.equal(refused.code, "FPR-DELTA-NO-DIAGNOSTIC", JSON.stringify(refused));
++  assert.match(refused.reason, /critic-delta-round\.mjs/u);
++  assert.match(refused.reason, /evidence-only commits/u);
++  assert.match(refused.reason, /N commits follow the candidate/u);
++  assert.match(refused.reason, /git worktree add --detach/u);
++  assert.doesNotMatch(refused.reason, /can be produced only while HEAD is the candidate/u, "the outdated claim is gone");
++});
++
++test("C72 W1-C (c) the delta driver's own candidate choice reads the real repository: the verb's candidate, the lineage tail as base, the followers with their subjects, and whether all of them are evidence-only", () => {
++  const f = consumedRound();
++  const candidate = correctedRound(f);
++  const deps = defaultDeps(f.root);
++  const first = deps.pickCandidate(f.root, SUCCESSOR);
++  assert.equal(first.candidate, candidate);
++  assert.equal(first.base, f.candidate, "the base is the candidate of the registered round 1");
++  assert.deepEqual(first.followers.map((entry) => entry.subject), ["register the r2 diagnostic"]);
++  assert.equal(first.evidenceOnly, true, "a manifest registration is evidence-only");
++  put(f.root, "docs/note.md", "a note after the candidate\n");
++  commitPaths(f.root, ["docs/note.md"], "docs: a note after the candidate");
++  const second = deps.pickCandidate(f.root, SUCCESSOR);
++  assert.equal(second.candidate, candidate, "the verb passes a documentation-only commit over, so the candidate is the same");
++  assert.equal(second.followers.length, 2);
++  assert.equal(second.evidenceOnly, false, "the diagnostic producer admits no documentation commit as a follower: the driver stops up front");
++  assert.equal(deps.pickCandidate(f.root, "no-such-feature"), null, "an unknown feature is no choice (the driver keeps today's HEAD default)");
++});
++
++test("C72 W1-C (d) the path skeleton of an absent input file carries the invariant ids a registered delta request of the course already holds (C17: pinned, not new)", () => {
++  const f = m12Round();
++  m12Input(f.root, { "src/fix2.mjs": ["inv-fix"] });
++  assert.equal(m12Add(f.root).status, "delta-request-added");
++  const refused = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input-next.json", state: DISCARDED_STATE });
++  assert.equal(refused.code, "FPR-DELTA-INPUT-PATH", JSON.stringify(refused));
++  assert.deepEqual(JSON.parse(readFileSync(join(f.root, "scratch/delta-input-next.json"), "utf8")).pathInvariantMap["src/fix2.mjs"], ["inv-fix"]);
++});
++
+ test("C33b S7: --write-delta-skeleton writes the path skeleton and exits 0, and refuses to overwrite an existing file", () => {
+   const f = m12Round();
+   put(f.root, ".claude/pipeline-state.json", JSON.stringify({ schema: "pipeline.state.v0", ...DISCARDED_STATE }));
+diff --git a/plugins/pipeline-core/scripts/verify-evidence-producer.mjs b/plugins/pipeline-core/scripts/verify-evidence-producer.mjs
+index 5c54e0caeb9300423e0dfc9c30eaf7507b78fd73..f6020b4ccb3a3f27147d6699e82d00a97756a03f 100644
+--- a/plugins/pipeline-core/scripts/verify-evidence-producer.mjs
++++ b/plugins/pipeline-core/scripts/verify-evidence-producer.mjs
+@@ -499,14 +499,22 @@ export function verifyRunPolicySha256(policyInputs) { return digestJson({ schema
+  * argv joined by single spaces, without normalisation. Returns { receipt, logBytes, receiptSha256 } for a passing receipt with an untruncated log whose hash matches, otherwise null; never throws and
+  * writes nothing.
+  */
+-export function findReusableProductReceipt({ root, commit, tree, command }) {
++export function findReusableProductReceipt({ root, commit, tree, command, allowFollowers = false }) {
+   try {
+     if (typeof root !== "string" || !Array.isArray(command) || command.length === 0 || command.some((part) => typeof part !== "string")) return null;
+     const repo = resolve(root);
+-    if (git(repo, ["rev-parse", "HEAD"]) !== commit || git(repo, ["rev-parse", "HEAD^{tree}"]) !== tree) return null;
++    // C72 W1-C (B26): with `allowFollowers` the checked-out HEAD may be a descendant of the candidate (the Critic diagnostic of a delta round is produced after the evidence-only commits of the previous round). The
++    // receipt stays bound to exactly `commit` and `tree` (receipt.candidate is compared below, and `tree` must be the tree of `commit`); that every commit between is evidence-only is the CALLER's check
++    // (the lib producer re-checks it before it trusts the receipt). Without the flag the exact-HEAD rule is unchanged.
++    // The Verify run of the candidate took its default base from HEAD^1 while HEAD was the candidate; behind followers that default would name another commit, so the base is the candidate's own parent (the same commit).
++    let base = null;
++    if (allowFollowers === true) {
++      if (git(repo, ["rev-parse", `${commit}^{tree}`]) !== tree) return null;
++      if (git(repo, ["rev-parse", "HEAD"]) !== commit) { git(repo, ["merge-base", "--is-ancestor", commit, "HEAD"]); base = `${commit}^1`; } // a commit that is no ancestor of HEAD makes git fail: null below
++    } else if (git(repo, ["rev-parse", "HEAD"]) !== commit || git(repo, ["rev-parse", "HEAD^{tree}"]) !== tree) return null;
+     const configuration = readConsumerVerifyConfiguration(repo);
+     if (configuration.fullCommand === null || configuration.fullCommand !== command.join(" ")) return null;
+-    const planned = planVerifyRegistration({ root: repo, mode: "candidate", base: null, commit, configuration, file: assertConsumerVerifyAdapter(repo), attempt: "0".repeat(32), reuseProductSuite: true });
++    const planned = planVerifyRegistration({ root: repo, mode: "candidate", base, commit, configuration, file: assertConsumerVerifyAdapter(repo), attempt: "0".repeat(32), reuseProductSuite: true });
+     const name = planned.fullSuite.name;
+     const wanted = new Set([name, ...planned.fullSuite.dependsOn]);
+     const registrations = compileVerifySuites({ repoRoot: repo, suites: planned.suites.filter((suite) => wanted.has(suite.name)), candidateTree: tree });
+diff --git a/plugins/pipeline-core/scripts/verify-evidence-producer.test.mjs b/plugins/pipeline-core/scripts/verify-evidence-producer.test.mjs
+index d16292dce337593f91c6d57113e08223922aec06..a37b29d037c0e1103b4a1d9fa18aebcde1d258e9 100644
+--- a/plugins/pipeline-core/scripts/verify-evidence-producer.test.mjs
++++ b/plugins/pipeline-core/scripts/verify-evidence-producer.test.mjs
+@@ -1520,6 +1520,7 @@ test("candidate npm preparation uses the existing closed Windows shim vector out
+ // C66 TF3B (ADR-0122 Decision 3, AC-175): one shared receipt finder. The Critic diagnostic is derived from the whole-project receipt of a --reuse-product Verify of the SAME commit, tree and exact command;
+ // the drift rules stay where they are (planVerifyResume), the finder only builds the same registration and policy a candidate-mode Verify builds. Anything else is null and the diagnostic runs its suite.
+ import * as tf3bProducer from "./verify-evidence-producer.mjs";
++import { defaultDeps } from "./critic-delta-round.mjs";
+ import { compileVerifySuites } from "./verify-journal.mjs";
+ import { consumerVerifyPolicy, readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
+ import { sealVerifySuiteReceipt } from "../lib/verify-resume.mjs";
+@@ -1622,6 +1623,36 @@ test("C66 TF3B (i) the diagnostic CLI derives from the receipt of a same-command
+   });
+ });
+ 
++// C72 W1-C (B26, AC-264 is the closest accepted criterion): the finder may be asked for the receipt of an EARLIER candidate while HEAD is past it (the delta round after evidence-only commits). The exact-HEAD rule is the default;
++// with `allowFollowers` the receipt stays bound to exactly the given commit and tree, and a commit that is no ancestor of HEAD, another tree or another commit is null.
++test("C72 W1-C (j) allowFollowers finds the receipt of the candidate behind later commits, bound to exactly its commit and tree; the default is unchanged and every other binding is null", async () => {
++  await withFixture(TF3B_COMMAND, async (root) => {
++    writeFileSync(join(root, "README.md"), "a candidate with a parent\n");
++    git(root, ["add", "README.md"]);
++    tf3bCommit(root, "the candidate");
++    await produceVerifyEvidence({ rootDir: root, reuseProduct: true });
++    const old = { commit: git(root, ["rev-parse", "HEAD"]), tree: git(root, ["rev-parse", "HEAD^{tree}"]) };
++    tf3bCommit(root, "a follower commit", ["--allow-empty"]);
++    assert.equal(tf3bFind(root, old), null, "without the flag the receipt of an earlier commit is not found (the exact-HEAD rule)");
++    const found = tf3bFind(root, { ...old, allowFollowers: true });
++    assert.ok(found, "with the flag the receipt of the candidate behind a follower is found");
++    assert.equal(found.receipt.candidate.commit, old.commit);
++    assert.equal(found.receipt.candidate.tree, old.tree);
++    // the delta round driver's own use of the finder (critic-delta-round.mjs, real git and the real configuration): the configured Verify command, only for the candidate the receipt is bound to
++    const deps = defaultDeps(root);
++    assert.deepEqual(deps.reusableVerifyCommand(root, old.commit), ["node", "--version"]);
++    assert.equal(deps.reusableVerifyCommand(root, "HEAD"), null, "the follower itself has no receipt");
++    assert.equal(tf3bFind(root, { ...old, tree: "b".repeat(40), allowFollowers: true }), null, "another tree");
++    assert.equal(tf3bFind(root, { ...old, commit: "c".repeat(40), allowFollowers: true }), null, "a commit that does not exist");
++    assert.equal(tf3bFind(root, { allowFollowers: true }), null, "HEAD itself is another commit than the one the receipt is bound to");
++    writeFileSync(join(root, "README.md"), "a code change after the candidate\n");
++    git(root, ["add", "README.md"]);
++    tf3bCommit(root, "a follower that changes the tree");
++    assert.ok(tf3bFind(root, { ...old, allowFollowers: true }), "the receipt stays bound to the candidate's own tree; whether the followers are evidence-only is the caller's check");
++    assert.equal(tf3bFind(root, { ...old, tree: git(root, ["rev-parse", "HEAD^{tree}"]), allowFollowers: true }), null, "HEAD's tree is not the candidate's tree");
++  });
++});
++
+ // C68 D6 (VEP-DRIFT, consumer report of 2026-11-27): the baseline-security suite writes evidence/security-latest*.json into the repository; in a
+ // project whose own .gitignore lacks /evidence/ those three producer-written outputs made the candidate dirty. They join the producer's own outputs;
+ // every other new path still makes the run dirty or drifted.

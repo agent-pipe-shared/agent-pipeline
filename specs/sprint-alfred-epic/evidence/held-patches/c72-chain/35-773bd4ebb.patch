@@ -1,0 +1,442 @@
+diff --git a/plugins/pipeline-core/agents/critic.md b/plugins/pipeline-core/agents/critic.md
+index 54250bac042e643bff65d9f32150318220cf3154..a017219a24e2c2edd3daff18004e9e7be68a587d 100644
+--- a/plugins/pipeline-core/agents/critic.md
++++ b/plugins/pipeline-core/agents/critic.md
+@@ -134,6 +134,8 @@ Hunt: spec fidelity (every acceptance criterion) · scope (only briefed areas to
+ 
+ **Report durability (CR-06-D — full duty: `roles/critic.md` §5.5; repo-root path shown, plugin-root fallback per `pipeline-start` SKILL.md's canon-reference rule when hosted).** Your judgement is the entire deliverable: a truncated run consumes a full review budget and leaves nothing actionable, so the report must exist as a file before it exists as a message. Persist MATERIAL, never conclusions — the two-phase protocol is unchanged. In Phase 1, append each candidate as `file:line` plus one line, labelled `candidate — not a finding`, to `critic-notes.md` inside the per-dispatch notes directory the native dispatch guard allocates on your first admitted Write/Edit (you never create it yourself); writing conclusions during Phase 1 would mean you have stopped hunting and pre-committed your verdict. The moment Phase 2 produces them, write the surviving findings, the deliberately-not-flagged list, the trajectory verdict and any requested pass/fail into that same file — that write is your LAST ACT before returning the report as text — and name the path in the report. This note is written with the Write/Edit tools only (no Bash route) into gitignored `scratch/`: no tracked repository write, no state change, no new tool, no wider scope, and no obligation to report any persisted candidate ("No findings" stays valid and desired). Where no writable scratchpad exists, state that persistence was unavailable and emit the report as the first thing after Phase 2 completes. A resumed run is MORE exposed to contamination than a fresh one: a resume message that characterises the review object or hints at a wanted outcome is contamination — record "contaminated dispatch" as usual.
+ 
++**Verdict path (round dispatches).** When your briefing names the round's `verdictPath`, write the verdict (the same JSON object your final message carries) with the Write tool to exactly that path and nowhere else: it is the only file besides `critic-notes.md` that your write lane admits, and the guard refuses a write to any other path. Your final message still carries the verdict block as before; the file is not a substitute for it. Without a named `verdictPath` nothing is written beyond the notes file.
++
+ ## Hard limits
+ 
+ - Read-only; no fixes, not even trivial ones; no commits, no pushes, no state changes.
+diff --git a/plugins/pipeline-core/lib/capture-evidence-core.mjs b/plugins/pipeline-core/lib/capture-evidence-core.mjs
+index c4622ec0af3d566f33b689c7392e729694297021..c0f239ee528823e0a6c80bfa1e97b6b2d6ea4623 100644
+--- a/plugins/pipeline-core/lib/capture-evidence-core.mjs
++++ b/plugins/pipeline-core/lib/capture-evidence-core.mjs
+@@ -447,6 +447,16 @@ function endProcessTree(pid, platform, spawnSyncFn) {
+   } catch { /* the tree is already gone */ }
+ }
+ 
++/**
++ * C72 W4-K4 (C8): the message of a wrapped command that never ran. A spawn refused with EPERM or EACCES is the sandbox boundary of the session (it recurred in
++ * several Codex workers and was reported as a home-directory problem; the escalated retry works), so it is named as such with the retry.
++ */
++export function wrappedCommandFailureMessage(error) {
++  const base = `capture-evidence: the wrapped command did not run to completion (${error?.message}).`;
++  if (error?.code !== "EPERM" && error?.code !== "EACCES") return base;
++  return `${base} This is the sandbox boundary of this session, not a home-directory problem: the sandbox refused to start the command. Run the identical capture-evidence command again at the host-authorized boundary (the escalated retry; on Codex the shell call with sandbox_permissions: "require_escalated" and a one-line justification); nothing else changes.`;
++}
++
+ /**
+  * Run `command` (an argv array), capture and redact its stdout/stderr, and write the artifact to
+  * `out`. Returns `{ exitCode, out }`; `exitCode` is always the wrapped command's own exit code
+@@ -483,7 +493,7 @@ export function captureEvidence({
+     // plausible-looking exit code and a plausible-looking (but silently truncated) transcript for
+     // a run that never actually completed -- the same "confident-wrong evidence" class this tool
+     // exists to prevent, just in the other direction. Fail loudly instead: throw, write nothing.
+-    throw new Error(`capture-evidence: the wrapped command did not run to completion (${result.error.message}).`);
++    throw new Error(wrappedCommandFailureMessage(result.error));
+   }
+   const exitCode = result.status === null ? 1 : result.status;
+   const stdout = redactText(result.stdout ?? "", root, homeDir);
+diff --git a/plugins/pipeline-core/lib/critic-session-result.mjs b/plugins/pipeline-core/lib/critic-session-result.mjs
+index 1821b96ed7d780e95348be9696a81c1202baeead..f39d1bcd54404fb983dd3693218d1d4559702ae2 100644
+--- a/plugins/pipeline-core/lib/critic-session-result.mjs
++++ b/plugins/pipeline-core/lib/critic-session-result.mjs
+@@ -60,6 +60,7 @@ export function receiptFor(result) {
+     candidate: result.candidate,
+     reviewRange: result.reviewRange,
+     rulesetSha: result.rulesetSha,
++    ...(Object.hasOwn(result, "rulesetId") ? { rulesetId: result.rulesetId } : {}),
+     assurance: result.assurance,
+     // C33A: a PO exception receipt binds the digest of the exception request as its verdict digest; the exception never overrules the real verdict of the entries that did return.
+     verdictSha256: exception === undefined ? sha256(canonicalJson(result.verdict)) : exception.requestSha256,
+diff --git a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+index f87374112132395efd4476300ce0dcab7844840d..b8bc26414ba401cd723f15d766b5e9e3135dc604 100644
+--- a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+@@ -629,7 +629,7 @@ const reportCommittedClause = (runner) => (runner === "antigravity" ? "the commi
+ export function boundedCaptureLine(pkg) {
+   const set = pkg?.checkTimeoutSeconds;
+   const bound = set ?? DEFAULT_CHECK_TIMEOUT_SECONDS;
+-  return `  Bounded form: capture every check, and the RED run of the test-first step, with \`node <plugin-root>/scripts/capture-evidence.mjs --out <evidence file> --label <label>${set === undefined ? "" : ` --timeout ${set}`} -- <command> [args...]\`; each run is bounded to ${bound} s${set === undefined ? " (the CLI default)" : ""}: past it the whole process tree is ended, the partial output stays in the evidence file and one line starting \`CAPTURE-TIMEOUT\` is printed. Report that as a failed check; never wait past the bound.${redEvidencePath(pkg) === null ? "" : ` The RED run of the test-first step uses exactly \`--out ${redEvidencePath(pkg)}\`, this dispatch's one RED evidence path (the only evidence path the host commit readers recognise as this dispatch's own); every other check keeps its own \`--out\` file.`}`;
++  return `  Bounded form: capture every check, and the RED run of the test-first step, with \`node <plugin-root>/scripts/capture-evidence.mjs --out <evidence file> --label <label>${set === undefined ? "" : ` --timeout ${set}`} -- <command> [args...]\`; each run is bounded to ${bound} s${set === undefined ? " (the CLI default)" : ""}: past it the whole process tree is ended, the partial output stays in the evidence file and one line starting \`CAPTURE-TIMEOUT\` is printed. Report that as a failed check; never wait past the bound.${pkg?.runner === "codex" ? " Codex: submit EVERY capture-evidence call with the shell tool's escalation flag from the first call (sandbox_permissions: \"require_escalated\" and a one-line justification); a sandbox-first attempt ends in `spawnSync ... EPERM`, which is the sandbox boundary, not a home-directory problem." : ""}${redEvidencePath(pkg) === null ? "" : ` The RED run of the test-first step uses exactly \`--out ${redEvidencePath(pkg)}\`, this dispatch's one RED evidence path (the only evidence path the host commit readers recognise as this dispatch's own); every other check keeps its own \`--out\` file.`}`;
+ }
+ 
+ function commitLine(pkg, dispatchId) {
+diff --git a/plugins/pipeline-core/lib/review-admission-read-support-1.mjs b/plugins/pipeline-core/lib/review-admission-read-support-1.mjs
+index 8164dceb2d26aea8ad7026e70ea1362dc8f3a47c..c1bc389f7ad52ab59578813402aff6d1a03d4c97 100644
+--- a/plugins/pipeline-core/lib/review-admission-read-support-1.mjs
++++ b/plugins/pipeline-core/lib/review-admission-read-support-1.mjs
+@@ -221,6 +221,20 @@ function courseChainFinding(addendum, bound, history, gitRead) {
+   return null;
+ }
+ 
++/**
++ * C72 W4-K4 (B22): the close derivation writes an addendum only when EXACTLY ONE consumed receipt binds the record. A slice dispatch of a passed split round is bound twice by the unchanged
++ * binding rule: by the split round's own reviewed range, and, through the registered course chain, by the last round of the same course (the correction's delta round). That reading made
++ * every such record "ambiguous" and left the addendum to be written by hand. `ownRange(cover)` asks the same rule with the course lookup switched off (`readCourseHistory: () => null`), so it
++ * holds only for a receipt whose own reviewed range contains the commit. One own-range cover decides among several valid covers; two own-range covers, or none, stay ambiguous (null),
++ * and a single cover is used as before. This only chooses among receipts the binding rule already accepts; the writer verifies the chosen binding again.
++ */
++export function preferOwnRangeCover(covers, ownRange) {
++  if (!Array.isArray(covers) || covers.length === 0) return null;
++  if (covers.length === 1) return covers[0];
++  const own = covers.filter((cover) => { try { return ownRange(cover) === true; } catch { return false; } });
++  return own.length === 1 ? own[0] : null;
++}
++
+ function courseReceiptFinding(addendum, bound, gitRead, { root, readCourseHistory } = {}) {
+   const single = singleReceiptFinding(addendum, bound, gitRead);
+   if (single === null) return null;
+diff --git a/plugins/pipeline-core/lib/session-critic-finalizer-read.mjs b/plugins/pipeline-core/lib/session-critic-finalizer-read.mjs
+index d25c334e40de240a0fd5a93d475047fd15dbcf46..c814aa71d75948d648c20c92e4e12a826e17be25 100644
+--- a/plugins/pipeline-core/lib/session-critic-finalizer-read.mjs
++++ b/plugins/pipeline-core/lib/session-critic-finalizer-read.mjs
+@@ -90,10 +90,12 @@ export function validUnreviewedEntries(entries) {
+ }
+ export function validateSessionCriticReceipt(receipt) {
+   // G20-72: a split round's receipt also carries the digest of the split its admission bound; a receipt without it verifies exactly as before.
+-  const optionalKeys = ["independence", "splitSha256", "poException", "unreviewedEntries"].filter((key) => Object.hasOwn(receipt ?? {}, key));
++  // C72 W4-K4 (C55): `rulesetId` is the loaded ruleset's content identity (64 hex), optional so that a receipt of an earlier build stays readable.
++  const optionalKeys = ["independence", "splitSha256", "poException", "unreviewedEntries", "rulesetId"].filter((key) => Object.hasOwn(receipt ?? {}, key));
+   const exception = receipt?.poException;
+   if (!exact(receipt, [...RECEIPT_KEYS, ...optionalKeys]) || receipt.schema !== SESSION_CRITIC_RECEIPT_SCHEMA
+     || !(receipt.splitSha256 === undefined || SHA256.test(receipt.splitSha256))
++    || !(!Object.hasOwn(receipt, "rulesetId") || (typeof receipt.rulesetId === "string" && SHA256.test(receipt.rulesetId)))
+     // C66 TF1: recorded unreviewed entries belong to a split round, are well formed and make the round a non-pass.
+     || (Object.hasOwn(receipt, "unreviewedEntries") && (!validUnreviewedEntries(receipt.unreviewedEntries) || receipt.splitSha256 === undefined || receipt.reviewPass !== false || exception?.scope?.kind === "round"))
+     // C33A: the fragment, the independence value and the session id come together; a round-scope exception is graded PASS and counts its open findings, no more.
+diff --git a/plugins/pipeline-core/scripts/close-coordinator.mjs b/plugins/pipeline-core/scripts/close-coordinator.mjs
+index db2602b91ea96ad06ba1120d6e1408c7e7cfed95..6be3601c397536888fa23974a3e4a9137713d506 100644
+--- a/plugins/pipeline-core/scripts/close-coordinator.mjs
++++ b/plugins/pipeline-core/scripts/close-coordinator.mjs
+@@ -11,6 +11,7 @@ import { SLICE_QUEUE_MAX_BYTES, validateSliceQueue } from "../lib/slice-queue.mj
+ import { readSliceQueueSource, sliceQueueLocation } from "../lib/slice-queue-location.mjs";
+ import { criticAddendumBindingFinding, evaluateRepositoryCriticSkipCoverage, walkDispatchRecords } from "./check-critic-skip-coverage.mjs";
+ import { writeCriticDispositionAddendumObject } from "./dispatch-record-write.mjs";
++import { preferOwnRangeCover } from "../lib/review-admission-read-support-1.mjs";
+ import { CRITIC_EVIDENCE_SCHEMA } from "../lib/critic-skip-decision.mjs";
+ import { CRITIC_DISPOSITION_ADDENDUM_SCHEMA, criticDispositionAddendumPath } from "../lib/critic-disposition-addendum.mjs";
+ import { readConsumedCandidateReceipt, readConsumedCandidateResult } from "../lib/critic-packet-preflight-read.mjs";
+@@ -65,8 +66,9 @@ function deriveCriticAddenda(root, uncoveredIds) {
+           try { return criticAddendumBindingFinding({ root, addendum: draft(receipt, recordPath, entry.sha256), record: entry.record, recordBytes: entry.bytes }) === null; }
+           catch { return false; }
+         });
+-        if (covers.length !== 1) continue;
+-        const [cover] = covers;
++        // C72 W4-K4 (B22): a slice of a passed split round is covered by that round's own range AND by the last round of its course; the receipt whose own range holds the commit decides (two such stay ambiguous).
++        const cover = preferOwnRangeCover(covers, (receipt) => criticAddendumBindingFinding({ root, addendum: draft(receipt, recordPath, entry.sha256), record: entry.record, recordBytes: entry.bytes, options: { readCourseHistory: () => null } }) === null);
++        if (cover === null) continue;
+         const evidencePath = criticDispositionEvidencePath(taskId);
+         const evidenceBytes = Buffer.from(criticDispositionEvidenceText({ taskId, recordPath, recordSha256: entry.sha256, candidateCommit: entry.record.candidateCommit,
+           criticPacketId: cover.packetId, reviewCandidateCommit: cover.reviewCandidateCommit, criticReceiptSha256: cover.criticReceiptSha256 }), "utf8");
+diff --git a/plugins/pipeline-core/scripts/codex-critic-app-server.mjs b/plugins/pipeline-core/scripts/codex-critic-app-server.mjs
+index a6a695970aef5f8abc34501752753c93e6072b17..c5378af1f25a05fb5e213af13d4032023f1e5abd 100644
+--- a/plugins/pipeline-core/scripts/codex-critic-app-server.mjs
++++ b/plugins/pipeline-core/scripts/codex-critic-app-server.mjs
+@@ -130,6 +130,9 @@ function snapshotRuleset(candidateRoot) {
+     [null, "lib/private-boundary.mjs"],
+     [null, "lib/hardened-private-directory.mjs"],
+     [null, "lib/windows-private-state.mjs"],
++    // windows-private-state.mjs imports the verdict receipt (C71 AB), which imports the private-state write guard: both are part of the child's module graph.
++    [null, "lib/verdict-receipt.mjs"],
++    [null, "lib/private-state-write-guard.mjs"],
+     [null, "lib/successful-spawn.mjs"],
+   ];
+   const files = definitions.map(([binding, relativePath]) => {
+diff --git a/plugins/pipeline-core/scripts/codex-critic-host.test.mjs b/plugins/pipeline-core/scripts/codex-critic-host.test.mjs
+index 4882986b954c5fb3adf1366121417447ba564e50..0c80ad18441fa0e625357396953a588a7b680560 100644
+--- a/plugins/pipeline-core/scripts/codex-critic-host.test.mjs
++++ b/plugins/pipeline-core/scripts/codex-critic-host.test.mjs
+@@ -2347,6 +2347,8 @@ await checkAsync("codex-critic-app-server consumer accepts a complete, valid chi
+     "lib/private-boundary.mjs",
+     "lib/hardened-private-directory.mjs",
+     "lib/windows-private-state.mjs",
++    "lib/verdict-receipt.mjs",
++    "lib/private-state-write-guard.mjs",
+     "lib/successful-spawn.mjs",
+   ].map((path) => ({ path, sha256: createHash("sha256").update(readFileSync(join(DEFAULT_PIPELINE_ROOT, "plugins/pipeline-core", path))).digest("hex") }));
+   expectedBindings.childModuleGraphSha256 = createHash("sha256").update(`${JSON.stringify(graph)}\n`).digest("hex");
+diff --git a/plugins/pipeline-core/scripts/critic-round-cli.mjs b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+index da4964dc12c9cf2b0b5850b23cefb3f375dd5acb..675d0ce802cbff6398e72afa4e7c74ef31916005 100644
+--- a/plugins/pipeline-core/scripts/critic-round-cli.mjs
++++ b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+@@ -127,6 +127,11 @@ export function prepareCriticRound(options, deps, host) {
+   else {
+     const mapped = admitOutcome({ code: admit.output?.code, message: String(admit.output?.detail ?? "").replace(CODE_PREFIX, "") }, state);
+     if (mapped.status !== "already-admitted") {
++      // C72 W4-K4 (B21): the review unit is owned by an earlier, stuck packet of this round: the repair is the typed release, printed as the exact command (it releases only a packet that holds no Critic output).
++      if (admit.output?.code === "CGB-CONFLICT") {
++        return refuse(host, "admit", "prepare", "CGB-CONFLICT", String(admit.output?.detail ?? "the review unit is owned by another packet").slice(0, 1500),
++          `if the owner is this round's own stuck packet and it holds no Critic output, release it with node ${HERE.replace(/\\/gu, "/")}/prepare-dispatch.mjs ${VERB} close --root ${root} --folder ${folder} --release and run the identical prepare command again (a packet that holds a Critic output is recovered by the plain close command, never released)`);
++      }
+       return refuse(host, "admit", "prepare", String(admit.output?.code ?? "SCF-INTERNAL"), String(admit.output?.detail ?? "the admission returned no usable result").slice(0, 1500),
+         `fix the cause the code names (the request stays at ${next.requestPath}) and run the identical command again: it reuses this round's packet id. If the round was already finalized, run the close command: it answers with the recorded outcome`);
+     }
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+index 589054a406fe53f53dde33757eca411cb3168b8b..d81e5b7341b119592c26c6f6df9fc4925dbf17a8 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+@@ -492,7 +492,19 @@ export function generateDispatchBinding(options, deps = {}) {
+   if (effortEscalation !== undefined && !EFFORT_ESCALATION_ACTS.includes(effortEscalation)) {
+     refuse("DBG-EFFORT-ESCALATION-UNKNOWN", `--effort-escalation ${JSON.stringify(effortEscalation)} is not a recognised escalation act; repair: pass --effort-escalation ${EFFORT_ESCALATION_ACTS.join(" or ")} (the model-policy act that authorises the above-route effort; in a briefing package the key "effortEscalation"), or omit it`);
+   }
+-  // Antigravity: the agent definition's effort is the briefed effort (no Antigravity effort is selectable; the Claude route is not read).
++  // Antigravity (C72 W4-K4, C54): the agent definition's effort is a Claude concept and used to be written into the briefing and the record as a default (`medium` while the
++  // route selects `high`). The route model id the registry names ends in its effort (gemini-4-hydrogen-high): that effort is the declared one; none readable keeps the definition's and says so.
++  if (runner === "antigravity") {
++    const taskRoute = DUTY_ROUTE_OF_AGENT[agentType];
++    const routeModel = (deps.antigravityRouteModel ?? defaultAntigravityRouteModel)(taskRoute, root);
++    const tail = typeof routeModel === "string" ? routeModel.split("-").at(-1) : null;
++    if (tail !== null && Object.hasOwn(EFFORT_RANK, tail)) {
++      if (tail !== effort) warnings.push({ code: "DBG-EFFORT-ROUTE-DIFFERS", message: `agent definition ${agentType} pins effort ${resolved.effort} (a Claude setting) but the configured Antigravity route ${taskRoute} names ${routeModel}; the binding records the route's effort ${tail}. The host selects no effort: the record labels model and effort as declared, not observed` });
++      effort = tail;
++    } else {
++      warnings.push({ code: "DBG-EFFORT-ROUTE-UNKNOWN", message: `the Antigravity route ${taskRoute} for ${agentType} names no model id that ends in an effort (${JSON.stringify(routeModel ?? null)}), so the effort ${resolved.effort} of the agent definition (a Claude setting) is recorded as declared, not observed` });
++    }
++  }
+   if (runner === "claude") {
+     const taskRoute = DUTY_ROUTE_OF_AGENT[agentType];
+     const route = (deps.claudeRoute ?? defaultClaudeRoute)(taskRoute, root);
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index 5f3d79d990abe47e51e40753275c1d5df74cd6bd..3377faf6cf511561df9045fa4fe474f7cd436adf 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -2980,6 +2980,22 @@ test("A18-M1B --runner antigravity is admitted for a model alias of the Antigrav
+   assert.equal(result.budgetEnforcement, "unenforced:antigravity");
+ });
+ 
++// C72 W4-K4 (C54, AC-264 closest accepted criterion): the effort an Antigravity dispatch is briefed with, and so its record, is the effort of the Antigravity route, never the Claude agent
++// definition's effort (the records said `medium` while the route selects `high`).
++test("C72 W4-K4 C54: an Antigravity briefing carries the effort of the Antigravity route, not the effort of the Claude agent definition, and says so in a warning", async () => {
++  const { runDispatchBriefing } = await lib();
++  const fx = makeFixture();
++  const route = await agyRouteOf("duty.implement");
++  const result = runDispatchBriefing(argvOf(fx, { "--model-id": route.nativeTier }, AGY), depsOf(fx));
++  assert.equal(result.ok, true, JSON.stringify(result).slice(0, 400));
++  assert.equal(result.binding.model, route.nativeTier, "the declared alias stays the model of the binding");
++  assert.equal(result.binding.effort, route.effort, `the briefed effort is the route's (${route.effort}), not the agent definition's`);
++  assert.ok(result.warnings.some((entry) => entry.code === "DBG-EFFORT-ROUTE-DIFFERS" && entry.message.includes(route.effort)), JSON.stringify(result.warnings));
++  const claude = runDispatchBriefing(argvOf(fx, {}, []), depsOf(fx));
++  assert.equal(claude.ok, true);
++  assert.notEqual(claude.binding.runner, "antigravity", "the Claude path is unchanged");
++});
++
+ test("A18-M1B --runner antigravity refuses a Claude or Codex model id with the accepted aliases and the repair", async () => {
+   const { runDispatchBriefing } = await lib();
+   const fx = makeFixture();
+@@ -3029,6 +3045,38 @@ test("A18-M1B claude and codex generation does not change: the runner field is t
+ 
+ // --- A18-M1C (AC-108): build renders and verifies an Antigravity briefing; the default host parser stays closed to it ---
+ 
++// C72 W4-K4 (C8, AC-264 closest accepted criterion): a sandboxed capture-evidence ended in `spawnSync EPERM` in at least three Codex workers although the briefing says the test route is host-boundary
++// from the first call. The usage line of the Codex briefing now carries the escalation flag; the other runners' line is unchanged.
++test("C72 W4-K4 C8: the capture-evidence usage line of a Codex briefing carries the escalation flag from the first call and a Claude briefing does not", async () => {
++  const { runDispatchBriefing } = await lib();
++  const route = await codexRouteOf("duty.implement");
++  const codex = packageFixture({ runner: "codex", modelId: route.selector.value });
++  const built = runDispatchBriefing(codex.argv, depsOf(codex.fx));
++  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 500));
++  const line = built.text.split("\n").find((entry) => entry.includes("Bounded form: capture every check"));
++  assert.ok(line !== undefined, "the bounded capture line exists");
++  assert.match(line, /sandbox_permissions: "require_escalated"/u, "the escalation flag is on the usage line itself");
++  assert.match(line, /first call/u);
++  assert.match(line, /sandbox boundary, not a home-directory problem/u, "an EPERM is named as the sandbox boundary");
++  const claude = packageFixture({});
++  const plain = runDispatchBriefing(claude.argv, depsOf(claude.fx));
++  assert.equal(plain.ok, true, JSON.stringify(plain).slice(0, 500));
++  assert.doesNotMatch(plain.text.split("\n").find((entry) => entry.includes("Bounded form: capture every check")) ?? "", /require_escalated/u, "the Claude line is unchanged");
++});
++
++test("C72 W4-K4 C8: a spawn refused by the sandbox (EPERM, EACCES) is reported as the sandbox boundary with the host-authorized retry, never as a home-directory problem; other failures keep their message", async () => {
++  const { wrappedCommandFailureMessage } = await import("../lib/capture-evidence-core.mjs");
++  for (const code of ["EPERM", "EACCES"]) {
++    const message = wrappedCommandFailureMessage(Object.assign(new Error(`spawnSync node ${code}`), { code }));
++    assert.match(message, /did not run to completion \(spawnSync node (EPERM|EACCES)\)/u, "the original cause stays");
++    assert.match(message, /sandbox boundary of this session, not a home-directory problem/u);
++    assert.match(message, /host-authorized boundary/u);
++    assert.match(message, /require_escalated/u);
++  }
++  const enoent = wrappedCommandFailureMessage(Object.assign(new Error("spawnSync nope ENOENT"), { code: "ENOENT" }));
++  assert.equal(enoent, "capture-evidence: the wrapped command did not run to completion (spawnSync nope ENOENT).", "another spawn failure is unchanged");
++});
++
+ test("A18-M1C build --runner antigravity renders a verified briefing that names the runner, and the host parser admits it only on opt-in", async () => {
+   const { runDispatchBriefing } = await lib();
+   const { verifyGeneratedBriefing } = await buildLib();
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index c3c4f8d2d997df1500cd595eda43c52a94a3ce8c..e30a076a3005926b6ec7182a351f580a00c2f5ce 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -27,7 +27,7 @@ import { readBoundConsumedCriticReceipt, readConsumedCriticCourseResult } from "
+ import { preflightCriticDispatch, preflightCriticDispatchWithAdmitRequest } from "./critic-dispatch-preflight.mjs";
+ import { admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
+ import * as finalizerModule from "./session-critic-finalizer.mjs";
+-import { closeCriticRound } from "./critic-round-cli.mjs";
++import { closeCriticRound, prepareCriticRound } from "./critic-round-cli.mjs";
+ import { writeRoundState } from "../lib/critic-round.mjs";
+ import { issueCriticSourceReturn } from "../lib/critic-source-return.mjs";
+ import { checkCriticVerdictAtStop } from "../hooks/critic-verdict-stop-check.mjs";
+@@ -351,6 +351,31 @@ test("C72 W3-K3 admit puts the loaded ruleset id into the packet as ruleset.id (
+   } finally { cleanup(fy); }
+ });
+ 
++// C72 W4-K4 (C55 receipt half, AC-264 closest accepted criterion): the consumed RECEIPT names the loaded ruleset too (W3-K3 put the id into the packet and the result).
++test("C72 W4-K4 C55: the consumed receipt carries rulesetId exactly when the result does, the key is optional and SHA256-shaped, and a receipt without it stays readable", () => {
++  const fx = fixture();
++  try {
++    const id = "5".repeat(64);
++    const request = registered(fx, { packetId: "4".repeat(32) });
++    admitSessionCriticReview(request, { rulesetIdFn: () => id });
++    assert.equal(finalizeSessionCriticReview(request).status, "completed");
++    const { receipt } = readConsumedCandidateReceipt({ controlRoot: controlRootOf(fx), packetId: request.packetId });
++    assert.equal(receipt.rulesetId, id, "the consumed receipt names the loaded ruleset");
++    assert.equal(receipt.rulesetSha, fx.candidate, "rulesetSha keeps meaning the object id");
++    assert.equal(validateSessionCriticReceipt(receipt), receipt);
++    const { rulesetId, ...old } = receipt;
++    assert.equal(validateSessionCriticReceipt(old), old, "an old receipt without the key stays readable");
++    assert.throws(() => validateSessionCriticReceipt({ ...receipt, rulesetId: "not-a-digest" }), codeIs("SCF-RECEIPT"));
++  } finally { cleanup(fx); }
++  const fy = fixture();
++  try {
++    const plain = registered(fy, { packetId: "3".repeat(32) });
++    admitSessionCriticReview(plain, { rulesetIdFn: () => null });
++    assert.equal(finalizeSessionCriticReview(plain).status, "completed");
++    assert.equal(Object.hasOwn(readConsumedCandidateReceipt({ controlRoot: controlRootOf(fy), packetId: plain.packetId }).receipt, "rulesetId"), false, "no id: the receipt keeps its old shape");
++  } finally { cleanup(fy); }
++});
++
+ test("D60 (a) a first admit that fails after the claim is completed by the second admit without manual deletion", () => {
+   const fx = fixture();
+   try {
+@@ -4142,3 +4167,89 @@ test("C72 W3-K3 B22: criticAddendumBindingFinding binds a slice dispatch through
+     assert.equal(outside.includes("consumed receipt of packet"), false, "no hint on a refusal that is not the receipt identity");
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
++
++// C72 W4-K4 (B22, AC-264 closest accepted criterion): a slice dispatch covered by a passed SPLIT round is also covered, through the registered course chain, by the LAST round of the same course (the correction's
++// delta round). The close derivation used to count two covers, call the record ambiguous and write nothing for it, so every slice needed a hand-authored addendum. The tie-break is a pure helper next to the binding rule.
++test("C72 W4-K4 B22: a record covered by a split round's own range AND by the last round of its course derives from the round whose own range holds it; two own-range covers stay ambiguous; the binding rule is unchanged", async () => {
++  const { preferOwnRangeCover } = await import("../lib/review-admission-read-support-1.mjs");
++  assert.equal(typeof preferOwnRangeCover, "function", "the helper exists");
++  const root = mkdtempSync(join(tmpdir(), "b22-course-"));
++  try {
++    const run = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
++    const commit = (file, message) => { writeFileSync(join(root, file), `${file}\n`); run("add", file); run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", message); return run("rev-parse", "HEAD"); };
++    mkdirSync(join(root, "evidence"), { recursive: true });
++    writeFileSync(join(root, ".gitignore"), "/evidence/\n");
++    run("init", "-q");
++    run("add", ".gitignore");
++    run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base");
++    const base = run("rev-parse", "HEAD");
++    const sliceCommit = commit("slice.txt", "slice");
++    const splitCandidate = commit("slice-b.txt", "slice b");
++    const correctionCommit = commit("correction.txt", "correction");
++    const trigger = { schema: CRITIC_TRIGGER_INPUT_SCHEMA, rigorLevel: 2, riskClass: "low", riskFlag: false, diff: { mechanical: false, architecture: false, guardrails: false, security: false } };
++    const record = { schema: "pipeline.dispatch-record.v3", taskId: "SLICE-A", agentType: "goldfish-implementor", model: "claude-sonnet-5", effort: "medium", rulesetSha: "0.6.2+local", dispatcher: "Elephant",
++      candidateCommit: sliceCommit, resultSha256: sha("Done."), outcome: "completed", commits: [sliceCommit], log: [], report: { text: "Private prose.", changedFiles: ["slice.txt"] },
++      criticRequired: { schema: CRITIC_REQUIRED_SCHEMA, trigger, appliedRow: "T3" } };
++    const recordBytes = Buffer.from(`${JSON.stringify(record, null, 2)}\n`);
++    const criticBytes = "Disposition.\n";
++    writeFileSync(join(root, "evidence/dispatch-record-SLICE-A.json"), recordBytes);
++    writeFileSync(join(root, "evidence/critic-SLICE-A.md"), criticBytes);
++    const splitPacket = "d".repeat(32), deltaPacket = "e".repeat(32), splitSha = "c".repeat(64), deltaSha = "b".repeat(64);
++    const receiptOf = (packetId, taskId, rangeBase, candidate, receiptSha) => ({ packet: { request: { taskId }, candidate: { commit: candidate }, references: [] },
++      critic: { reviewPass: true, candidate: { commit: candidate }, reviewRange: { base: rangeBase, commit: candidate, diffSha256: "f".repeat(64) } }, criticReceiptSha256: receiptSha });
++    const bounds = { [splitPacket]: receiptOf(splitPacket, "SPLIT-ROUND", base, splitCandidate, splitSha), [deltaPacket]: receiptOf(deltaPacket, "CORRECTION", splitCandidate, correctionCommit, deltaSha) };
++    const history = [{ request: { packetId: splitPacket, mode: "full" }, diff: { base }, candidate: { commit: splitCandidate } }, { request: { packetId: deltaPacket, mode: "delta" }, diff: { base: splitCandidate }, candidate: { commit: correctionCommit } }];
++    const covers = [{ packetId: splitPacket, reviewCandidateCommit: splitCandidate, criticReceiptSha256: splitSha }, { packetId: deltaPacket, reviewCandidateCommit: correctionCommit, criticReceiptSha256: deltaSha }];
++    const addendumFor = (receipt) => ({ schema: CRITIC_DISPOSITION_ADDENDUM_SCHEMA, recordPath: "evidence/dispatch-record-SLICE-A.json", recordSha256: sha(recordBytes), taskId: "SLICE-A", candidateCommit: sliceCommit,
++      reviewCandidateCommit: receipt.reviewCandidateCommit, criticPacketId: receipt.packetId, criticReceiptSha256: receipt.criticReceiptSha256,
++      criticEvidence: { schema: "pipeline.critic-evidence-reference.v1", taskId: "SLICE-A", candidateCommit: sliceCommit, path: "evidence/critic-SLICE-A.md", sha256: sha(criticBytes) } });
++    const finding = (receipt, extra = {}) => criticAddendumBindingFinding({ root, addendum: addendumFor(receipt), record, recordBytes,
++      options: { gitRead: (args) => run(...args), readBoundCriticReceipt: (input) => bounds[input.criticPacketId], readCourseHistory: () => history, ...extra } });
++    assert.equal(finding(covers[0]), null, "the split round's own range binds the slice");
++    assert.equal(finding(covers[1]), null, "the last round binds it too, through the registered course chain: the premise of the ambiguity");
++    const ownRange = (receipt) => finding(receipt, { readCourseHistory: () => null }) === null;
++    assert.deepEqual([ownRange(covers[0]), ownRange(covers[1])], [true, false], "only the split round holds the commit in its own reviewed range");
++    assert.deepEqual(preferOwnRangeCover(covers, ownRange), covers[0], "one own-range cover decides among several valid covers");
++    assert.equal(preferOwnRangeCover([covers[0]], ownRange), covers[0], "a single cover is used as before");
++    assert.equal(preferOwnRangeCover([], ownRange), null, "no cover: none");
++    assert.equal(preferOwnRangeCover(covers, () => true), null, "several own-range covers stay ambiguous: nothing is chosen");
++    assert.equal(preferOwnRangeCover(covers, () => false), null, "several covers and none by its own range stay ambiguous");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++// C72 W4-K4 (AC-264 closest accepted criterion; intake rows B17/B21): a Critic is told its verdictPath, and a CGB-CONFLICT of prepare prints the exact `close --release` repair.
++const W4K4_REPO = fileURLToPath(new URL("../../../", import.meta.url));
++test("C72 W4-K4 B17: the Critic agent and both copies of the critic-review template say the verdict is written to the round's verdictPath and nowhere else, and the copies are byte-identical", () => {
++  const read = (path) => readFileSync(join(W4K4_REPO, path), "utf8");
++  const template = read("templates/prompts/critic-review.md");
++  assert.equal(read("plugins/pipeline-core/templates/prompts/critic-review.md"), template, "the vendored copy of the template is byte-identical");
++  for (const [name, text] of [["templates/prompts/critic-review.md", template], ["plugins/pipeline-core/agents/critic.md", read("plugins/pipeline-core/agents/critic.md")]]) {
++    const flat = text.replace(/\s+/gu, " ");
++    assert.match(flat, /verdictPath/u, `${name} names the verdictPath`);
++    assert.match(flat, /exactly that path and nowhere else|to the round's `verdictPath` and nowhere else/u, `${name} says the verdict is written there and nowhere else`);
++  }
++});
++
++test("C72 W4-K4 B21: a CGB-CONFLICT refusal of critic-round prepare prints the exact critic-round close --release command as its repair, other admit refusals keep the old repair", () => {
++  const files = new Map();
++  const root = join(tmpdir(), "w4k4-prepare-root");
++  const requestPath = "scratch/critic-briefing/f1/admit-request.json";
++  files.set(join(root, requestPath), JSON.stringify({ packetId: "9".repeat(32), sessionId: "<FILL sessionId: a label>", verdictPath: "<FILL verdictPath: path>", event: "<FILL event: x>", route: { routeId: "<FILL r: x>", runner: "<FILL r: x>", adapter: "<FILL a: x>", provider: "<FILL p: x>", modelTier: "<FILL m: x>", effortTier: "<FILL e: x>" } }));
++  const deps = (code) => ({ env: { CLAUDECODE: "1" },
++    exists: (path) => files.has(path), readFile: (path) => files.get(path), mkdir: () => {}, writeFile: (path, text) => { files.set(path, String(text)); },
++    admitCli: () => ({ exitCode: 1, output: { code, detail: `${code}: the delivery target of this packet is already indexed under another batch` } }) });
++  const host = { SELF: "prepare-dispatch.mjs", usageRepair: (what) => `usage of ${what}`,
++    stopped: (verb, step, stop, stopCode, extra = {}) => ({ status: "stopped", verb, step, stop: { ...stop }, code: stopCode, ...extra }), outcome: (verb, status, body) => ({ status, verb, ...body }),
++    criticArgv: () => ["critic"],
++    prepareCriticDispatch: () => ({ status: "ready", candidate: "c".repeat(40), next: { requestPath, briefings: [{ path: "scratch/critic-briefing/f1/critic.briefing.md", entryId: "e1" }] } }),
++    prepareCriticFill: () => ({ status: "ready", next: { subagent_type: "pipeline-core:critic", model: "claude-sonnet-5-5", prompt: "p" } }) };
++  const options = { root, modelId: "claude-sonnet-5-5", effort: "high", routeId: "session-critic", adapter: "session-functional-equivalent", provider: "anthropic" };
++  const conflict = prepareCriticRound(options, deps("CGB-CONFLICT"), host);
++  assert.equal(conflict.status, "stopped", JSON.stringify(conflict));
++  assert.equal(conflict.code, "CGB-CONFLICT");
++  assert.match(conflict.stop.repair, /prepare-dispatch\.mjs critic-round close --root \S+ --folder f1 --release/u, `the repair names the exact release command: ${conflict.stop.repair}`);
++  assert.ok(conflict.stop.repair.includes(root), "the repair names the same root");
++  const other = prepareCriticRound(options, deps("SCF-INTERNAL"), host);
++  assert.equal(other.status, "stopped");
++  assert.equal(other.stop.repair.includes("--release"), false, "another admit refusal does not offer the release");
++});
+diff --git a/plugins/pipeline-core/templates/prompts/critic-review.md b/plugins/pipeline-core/templates/prompts/critic-review.md
+index 126f806bf76eb528bfff4fd1697347cfbf7cd5d9..f409c078878608fc300950a17fc784374e71b1e0 100644
+--- a/plugins/pipeline-core/templates/prompts/critic-review.md
++++ b/plugins/pipeline-core/templates/prompts/critic-review.md
+@@ -587,6 +587,14 @@ or the evidence gate. Where no writable scratchpad exists, state that
+ persistence was unavailable and emit the report as the first thing after
+ Phase B completes.
+ 
++**Verdict path (round dispatches).** When your briefing names the round's
++`verdictPath`, write the verdict (the same JSON object your final message
++carries) with the Write tool to exactly that path and nowhere else: it is the
++only file besides `critic-notes.md` that your write lane admits, and the
++guard refuses a write to any other path. Your final message still carries the
++verdict block as before; the file is not a substitute for it. Without a named
++`verdictPath` nothing is written beyond the notes file.
++
+ **Closing allowance (+5 tool uses beyond the base tool-budget cap) — a
+ complement to CR-06-D, not a replacement for it.** Durability keeps the material
+ alive through a truncation; the allowance buys the room to finish saying it.
+diff --git a/templates/prompts/critic-review.md b/templates/prompts/critic-review.md
+index 126f806bf76eb528bfff4fd1697347cfbf7cd5d9..f409c078878608fc300950a17fc784374e71b1e0 100644
+--- a/templates/prompts/critic-review.md
++++ b/templates/prompts/critic-review.md
+@@ -587,6 +587,14 @@ or the evidence gate. Where no writable scratchpad exists, state that
+ persistence was unavailable and emit the report as the first thing after
+ Phase B completes.
+ 
++**Verdict path (round dispatches).** When your briefing names the round's
++`verdictPath`, write the verdict (the same JSON object your final message
++carries) with the Write tool to exactly that path and nowhere else: it is the
++only file besides `critic-notes.md` that your write lane admits, and the
++guard refuses a write to any other path. Your final message still carries the
++verdict block as before; the file is not a substitute for it. Without a named
++`verdictPath` nothing is written beyond the notes file.
++
+ **Closing allowance (+5 tool uses beyond the base tool-budget cap) — a
+ complement to CR-06-D, not a replacement for it.** Durability keeps the material
+ alive through a truncation; the allowance buys the room to finish saying it.

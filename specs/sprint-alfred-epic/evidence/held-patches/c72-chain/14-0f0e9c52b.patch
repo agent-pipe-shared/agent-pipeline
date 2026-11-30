@@ -1,0 +1,392 @@
+diff --git a/plugins/pipeline-core/lib/agy-native-goldfish.mjs b/plugins/pipeline-core/lib/agy-native-goldfish.mjs
+index 37cadd58fca11e53ecb34bba5d66756625069bc7..3f5396cff428c2a21c1a94542cb71e84b112acd7 100644
+--- a/plugins/pipeline-core/lib/agy-native-goldfish.mjs
++++ b/plugins/pipeline-core/lib/agy-native-goldfish.mjs
+@@ -112,6 +112,19 @@ export function expectedNativeModel(type, routeSource = registeredFunctionalTask
+ 
+ const deny = (code, reason) => ({ ok: false, code, reason: `${code}: ${reason}` });
+ 
++/**
++ * C72 W2-AW (C54): the recorded comparison of the model a native Goldfish child resolved to against the registry cell. A host that exposes no
++ * modelName leaves the model `declared-unobserved` (the declared route, never a wrong default and never a mismatch notice); an exposed one is carried.
++ * C23 / C34 (Antigravity greenfield F4a): the host names the configured family with its own alias (e.g. gemini-4-hydrogen-tiered-high for
++ * gemini-4-hydrogen-high); neon/hydrogen map to the flash worker tier and carbon/argon to the pro frontier tier.
++ */
++export function nativeModelCheck(modelName, expected) {
++  if (typeof modelName !== "string" || modelName.trim() === "") return { status: "declared-unobserved", resolved: null, expected };
++  const status = normalizeModel(modelName) === normalizeModel(expected.value) ? "match"
++    : tierOfModel(modelName) !== null && tierOfModel(modelName) === tierOfModel(expected.value) ? "tier-match" : "mismatch";
++  return { status, resolved: modelName, expected };
++}
++
+ /**
+  * A hook call from a native child: attribute it to its parent, enforce review-tier parity on a Critic child (`AGY-CRITIC-TIER-DOWNGRADE`
+  * when a Critic child runs on Flash/Hydrogen while the review route selects Pro/Carbon/Argon), and RECORD the model a Goldfish child
+@@ -144,11 +157,8 @@ export function evaluateNativeChildCall(input, { routeSource } = {}) {
+   if (expected === null) return { ok: true, attributed, modelCheck: "no-opinion" };
+   // G20-43: the resolved model is RECORDED next to the expected registry cell and never refused. The host's Model alias does not select a
+   // model (measured), so a refusal here only blocked every happy-path child with a repair nobody could run.
+-  const resolved = input?.modelName ?? null;
+-  // C23 / C34 (Antigravity greenfield F4a): the host names the configured model family with its own alias (e.g. gemini-4-hydrogen-tiered-high for gemini-4-hydrogen-high), so a notice
+-  // on every child call said nothing the reader could act on. Gemini 4 neon/hydrogen map to the flash worker tier and carbon/argon to the pro frontier tier.
+-  const status = normalizeModel(resolved) === normalizeModel(expected.value) ? "match" : tierOfModel(resolved) !== null && tierOfModel(resolved) === tierOfModel(expected.value) ? "tier-match" : "mismatch";
+-  const modelCheck = { status, resolved, expected };
++  const modelCheck = nativeModelCheck(input?.modelName, expected);
++  const { status, resolved } = modelCheck;
+   if (status !== "mismatch") return { ok: true, attributed, modelCheck };
+   return {
+     ok: true, attributed, modelCheck,
+@@ -163,6 +173,12 @@ function uncommittedTrackedPaths(root) {
+   return String(res.stdout).split("\n").filter((line) => line.length > 3).map((line) => line.slice(3));
+ }
+ 
++/**
++ * C11 (PO decision): the push-approval record is the one Pipeline-owned path a branch start ignores. push-prepare folds it into a commit by itself and
++ * commit-pipeline-owned refuses (CPO-FOREIGN-CHANGES) to commit it by hand, so demanding a commit of it here contradicted that route. Exact path only.
++ */
++const PIPELINE_OWNED_STATE_FILE = "project/pipeline-state.json";
++
+ /**
+  * The parent's invoke_subagent call that names a code-writing Goldfish (M4b): every code writer runs in its own branch worktree, in parallel.
+  * `Workspace: "branch"` is required (absent, "inherit" and "share" would give the child the shared tree), and the worktree starts at the
+@@ -178,9 +194,9 @@ export function evaluateNativeGoldfishParentCall(input, nativeSubagents) {
+     }
+   }
+   const root = Array.isArray(input?.workspacePaths) && typeof input.workspacePaths[0] === "string" ? input.workspacePaths[0] : null;
+-  const dirty = root === null ? [] : uncommittedTrackedPaths(root);
++  const dirty = root === null ? [] : uncommittedTrackedPaths(root).filter((path) => path !== PIPELINE_OWNED_STATE_FILE);
+   if (dirty.length > 0) {
+-    return deny("AGY-NATIVE-WORKTREE-UNCOMMITTED", `a branch worktree starts at the committed HEAD, so the uncommitted changes of this working tree (${dirty.slice(0, 5).join(", ")}${dirty.length > 5 ? `, and ${dirty.length - 5} more` : ""}) would not be visible to the child. Repair: commit first (the ordinary commit route), then dispatch again; files that are only untracked are not part of this check, but a child sees none of them either.`);
++    return deny("AGY-NATIVE-WORKTREE-UNCOMMITTED", `a branch worktree starts at the committed HEAD, so the uncommitted changes of this working tree (${dirty.slice(0, 5).join(", ")}${dirty.length > 5 ? `, and ${dirty.length - 5} more` : ""}) would not be visible to the child. Repair: commit first (the ordinary commit route), then dispatch again; files that are only untracked are not part of this check, but a child sees none of them either. ${PIPELINE_OWNED_STATE_FILE} (the push-approval record) never blocks this start and is not committed by hand: commit-pipeline-owned.mjs refuses it as CPO-FOREIGN-CHANGES while other files are uncommitted, and push-prepare folds it into a commit by itself.`);
+   }
+   return { ok: true, codeWriter: true, parentConversationId: brainContext(input)?.conversationId ?? null };
+ }
+diff --git a/plugins/pipeline-core/lib/pins/antigravity-branch-start-ignores-the-pipeline-state-file.test.mjs b/plugins/pipeline-core/lib/pins/antigravity-branch-start-ignores-the-pipeline-state-file.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e5f2b01655a29ee5f625046df427a8633a5df832
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pins/antigravity-branch-start-ignores-the-pipeline-state-file.test.mjs
+@@ -0,0 +1,92 @@
++// SPDX-License-Identifier: SUL-1.0
++// C72 W2-AW (C11, PO decision): the Antigravity branch-workspace start ignores exactly project/pipeline-state.json (the push-approval record that
++// push-prepare folds into a commit by itself; commit-pipeline-owned refuses to commit it by hand). Every other uncommitted tracked path still
++// refuses AGY-NATIVE-WORKTREE-UNCOMMITTED, and the refusal never tells the agent to commit that file by hand.
++import assert from "node:assert/strict";
++import { spawnSync } from "node:child_process";
++import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import test from "node:test";
++import * as nativeGoldfish from "../agy-native-goldfish.mjs";
++
++const { evaluateNativeGoldfishParentCall } = nativeGoldfish;
++
++const STATE = "project/pipeline-state.json";
++const git = (cwd, ...args) => {
++  const res = spawnSync("git", args, { cwd, encoding: "utf8", shell: false });
++  assert.equal(res.status, 0, `git ${args.join(" ")}: ${res.stderr}`);
++  return String(res.stdout);
++};
++const writer = [{ TypeName: "goldfish-mechanic", Role: "Goldfish", Prompt: "p", Model: "flash", Workspace: "branch" }];
++
++function repository() {
++  const root = mkdtempSync(join(tmpdir(), "agy-branch-start-"));
++  git(root, "init", "-q", "-b", "main");
++  for (const [key, value] of [["user.name", "Fixture"], ["user.email", "fixture@example.invalid"], ["commit.gpgsign", "false"]]) git(root, "config", key, value);
++  mkdirSync(join(root, "project"));
++  writeFileSync(join(root, STATE), "{\"revision\":1}\n");
++  writeFileSync(join(root, "other.txt"), "one\n");
++  git(root, "add", "--", STATE, "other.txt");
++  git(root, "commit", "-q", "-m", "chore: base");
++  return root;
++}
++const start = (root) => evaluateNativeGoldfishParentCall({ workspacePaths: [root] }, writer);
++
++test("C11: the push-approval record alone never blocks a branch workspace start", () => {
++  const root = repository();
++  try {
++    writeFileSync(join(root, STATE), "{\"revision\":2}\n");
++    assert.match(git(root, "status", "--porcelain", "--untracked-files=no"), /project\/pipeline-state\.json/u);
++    assert.equal(start(root).ok, true, JSON.stringify(start(root)));
++    git(root, "add", "--", STATE);
++    assert.equal(start(root).ok, true, "a staged push-approval record is ignored the same way");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("C11: any other uncommitted tracked path still refuses, even next to the push-approval record, and the text never names the record as something to commit", () => {
++  const root = repository();
++  try {
++    writeFileSync(join(root, STATE), "{\"revision\":2}\n");
++    writeFileSync(join(root, "other.txt"), "two\n");
++    const refused = start(root);
++    assert.equal(refused.ok, false);
++    assert.equal(refused.code, "AGY-NATIVE-WORKTREE-UNCOMMITTED");
++    assert.ok(refused.reason.includes("other.txt"), refused.reason);
++    assert.ok(!refused.reason.split("Repair:")[0].includes(STATE), "the list of blocking paths does not carry the push-approval record");
++    assert.match(refused.reason, /commit-pipeline-owned/u, "the repair names the Pipeline-owned route and its own refusal");
++    assert.match(refused.reason, /CPO-FOREIGN-CHANGES/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++// C72 W2-AW (C54): the model check of a native Goldfish child. A host that exposes no modelName is "declared-unobserved" (the declared route, never a
++// wrong default and never a mismatch); a host that exposes it carries the observed model next to the expected cell.
++const EXPECTED = { duty: "implement", value: "gemini-4-hydrogen-high" };
++test("C54: no modelName from the host is declared-unobserved, never a mismatch", () => {
++  assert.equal(typeof nativeGoldfish.nativeModelCheck, "function");
++  for (const resolved of [null, undefined, "", "  "]) {
++    assert.deepEqual(nativeGoldfish.nativeModelCheck(resolved, EXPECTED), { status: "declared-unobserved", resolved: null, expected: EXPECTED }, JSON.stringify(resolved));
++  }
++});
++test("C54: an observed modelName is carried; the tiered alias of the configured family is a tier-match and another tier a mismatch", () => {
++  assert.deepEqual(nativeGoldfish.nativeModelCheck("gemini-4-hydrogen-high", EXPECTED), { status: "match", resolved: "gemini-4-hydrogen-high", expected: EXPECTED });
++  assert.equal(nativeGoldfish.nativeModelCheck("gemini-4-hydrogen-tiered-high", EXPECTED).status, "tier-match");
++  const other = nativeGoldfish.nativeModelCheck("gemini-4-carbon-high", EXPECTED);
++  assert.equal(other.status, "mismatch");
++  assert.equal(other.resolved, "gemini-4-carbon-high");
++});
++
++test("C11: a path that only resembles the record (another folder, a rename into it, a sibling file) is not ignored", () => {
++  const root = repository();
++  try {
++    mkdirSync(join(root, "sub", "project"), { recursive: true });
++    writeFileSync(join(root, "sub", "project", "pipeline-state.json"), "{}\n");
++    git(root, "add", "--", "sub/project/pipeline-state.json");
++    git(root, "commit", "-q", "-m", "chore: nested look-alike");
++    writeFileSync(join(root, "sub", "project", "pipeline-state.json"), "{\"x\":1}\n");
++    assert.equal(start(root).code, "AGY-NATIVE-WORKTREE-UNCOMMITTED");
++    git(root, "checkout", "-q", "--", "sub/project/pipeline-state.json");
++    git(root, "mv", "other.txt", "renamed.txt");
++    assert.equal(start(root).code, "AGY-NATIVE-WORKTREE-UNCOMMITTED", "a staged rename still refuses");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/lib/windows-private-state.mjs b/plugins/pipeline-core/lib/windows-private-state.mjs
+index 39e1f77b335a5bb734515ef7539543c9f52ebc07..60acb14f3c00031a4be2e91885664d27f09fd9fa 100644
+--- a/plugins/pipeline-core/lib/windows-private-state.mjs
++++ b/plugins/pipeline-core/lib/windows-private-state.mjs
+@@ -160,6 +160,13 @@ const HARDEN_DIRECTORY_SCRIPT = [
+   ].join(";") + "}catch{$e=$_.Exception;while($e.InnerException){$e=$e.InnerException};[Console]::Error.WriteLine('" + CHILD_ERROR_TYPE_MARKER + "'+$e.GetType().Name);exit 1}",
+ ].join(";");
+ 
++// C72 W2-AW (C59): the same BUILT private DACL for one FILE (the state file project/pipeline-state.json lives in a tracked folder it cannot rely on):
++// a fresh FileSecurity with inheritance cut and one explicit current-user entry, persisted through File.SetAccessControl.
++export const HARDEN_FILE_SCRIPT = HARDEN_DIRECTORY_SCRIPT
++  .replaceAll("[System.IO.Directory]", "[System.IO.File]")
++  .replace("DirectorySecurity", "FileSecurity")
++  .replace("[System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'", "[System.Security.AccessControl.InheritanceFlags]::None");
++
+ const OBSERVE_BATCH_SCRIPT = [
+   "$ErrorActionPreference='Stop'",
+   "$utf8=[Text.UTF8Encoding]::new($false);[Console]::OutputEncoding=$utf8;$OutputEncoding=$utf8",
+@@ -485,12 +492,13 @@ export function assessWindowsPrivatePath(path, options = {}) {
+ 
+ function normalizedPath(path) { return String(path).replace(/[\\/]+$/u, "").replace(/\\/gu, "/").toLocaleLowerCase("en-US"); }
+ 
+-/** The private-state root (`.git/agent-pipeline` or `project`) that contains `path`, else null. */
++/**
++ * The private-state root (`.git/agent-pipeline`) that contains `path`, else null. C72 W2-AW (C59, PO decision): the folder `project/` is NOT a root.
++ * It holds tracked project files and no writer gives it an owner-only ACL, so demanding that of the folder refused the state file for a cause the
++ * writer cannot repair; `project/pipeline-state.json` is judged as the file itself (strict: every effective ACE) and its writer hardens it.
++ */
+ function privateStateRootOf(path) {
+-  const git = privateTreeRoot(path);
+-  if (git !== null) return git;
+-  const match = /^(.*[\\/]project)[\\/]/iu.exec(path);
+-  return match === null ? null : match[1];
++  return privateTreeRoot(path);
+ }
+ 
+ // A throwing or malformed observer fails closed as unavailable; `options.observe` is the fixture seam of the pure policy.
+@@ -619,3 +627,15 @@ export function hardenWindowsPrivateDirectory(path, options = {}) {
+   if (result?.status) return result;
+   return assessWindowsPrivatePath(path, options);
+ }
++
++/**
++ * Harden one private FILE (C59: the State writer calls this after it writes `project/pipeline-state.json`; an atomic rename keeps the temp file's
++ * inherited ACL, so the write itself cannot do it), then re-observe it under the strict own-file rule. Only ever resets the DACL to the concrete
++ * current principal; never loosens access or touches contents. Repeatable.
++ */
++export function hardenWindowsPrivateFile(path, options = {}) {
++  OBSERVATION_MEMO.delete(path);
++  const result = invoke(path, HARDEN_FILE_SCRIPT, options, "hardening");
++  if (result?.status) return result;
++  return assessWindowsPrivatePath(path, options);
++}
+diff --git a/plugins/pipeline-core/lib/windows-private-state.test.mjs b/plugins/pipeline-core/lib/windows-private-state.test.mjs
+index 6fa91baadde6732029d774c4dbd121d5eeb456b0..1449699d32e8b66bbf9a0b5baba51988f8028086 100644
+--- a/plugins/pipeline-core/lib/windows-private-state.test.mjs
++++ b/plugins/pipeline-core/lib/windows-private-state.test.mjs
+@@ -15,6 +15,7 @@ import {
+   sanitizeChildEnvironment,
+   WINDOWS_POWERSHELL_PATHS,
+ } from "./windows-private-state.mjs";
++import * as windowsPrivateState from "./windows-private-state.mjs";
+ import { hasExpectedSpawnStatus, isSuccessfulSpawn } from "./successful-spawn.mjs";
+ import { PrivateBoundaryError, assureWindowsPrivateDirectories } from "./private-boundary.mjs";
+ import { registerTestCaseCompletion } from "./test-case-completion.mjs";
+@@ -284,6 +285,29 @@ check("D165-S7A observation without the inherited flag fails closed as not-inher
+   assert.equal(assessFake({ [ROOT]: hardenedRoot(), [FILE]: obs([ME, "BUILTIN\\Users"], [true]) }).status === "secure", false);
+   assert.equal(assessFake({ [ROOT]: hardenedRoot(), [FILE]: obs([ME, "BUILTIN\\Users"], ["yes", "no"]) }).status === "secure", false);
+ });
++// C72 W2-AW (C59, PO decision): the folder project/ holds tracked project files and no writer gives it an owner-only ACL, so it is not a
++// private-state root. The state file project/pipeline-state.json is judged as the file itself, strictly, and its writer hardens it.
++const STATE_FILE = "C:/repo/project/pipeline-state.json";
++const PROJECT_DIR = "C:/repo/project";
++const assessState = (table, calls = []) => assessWindowsPrivatePath(STATE_FILE, { observe: fakeObserver(table, calls), identity: () => "id-" + Math.random() });
++check("C59 the state file is judged as the file itself; the project folder that holds tracked files is never assessed", () => {
++  const calls = [];
++  const verdict = assessState({ [STATE_FILE]: obs([ME], [false]), [PROJECT_DIR]: obs([ME, "BUILTIN\\Users"], [true, true]) }, calls);
++  assert.equal(verdict.status, "secure", JSON.stringify(verdict));
++  assert.deepEqual(calls, [STATE_FILE]);
++});
++check("C59 the state file itself still demands an owner-only ACL, inherited foreign entries included", () => {
++  for (const flags of [[false, false], [false, true], [true, true]]) assert.equal(assessState({ [STATE_FILE]: obs([ME, "BUILTIN\\Users"], flags) }).status, "insecure", JSON.stringify(flags));
++  assert.equal(assessState({ [STATE_FILE]: { ...obs([ME], [false]), owner: "BUILTIN\\Administrators" } }).status, "insecure");
++  assert.equal(assessState({}).status, "unavailable", "an unreadable state file fails closed");
++});
++check("C59 the state writer has a file hardener that builds a protected single-entry FILE DACL", () => {
++  assert.equal(typeof windowsPrivateState.hardenWindowsPrivateFile, "function");
++  const script = windowsPrivateState.HARDEN_FILE_SCRIPT;
++  assert.equal(typeof script, "string");
++  for (const part of ["FileSecurity]::new()", "[System.IO.File]::SetAccessControl($p,$a)", "SetAccessRuleProtection($true,$false)", "InheritanceFlags]::None"]) assert.ok(script.includes(part), part);
++  assert.ok(!script.includes("Directory"), "no directory API in the file script");
++});
+ check("D165-S7A malformed, missing or throwing observation fails closed", () => {
+   for (const table of [
+     {},
+@@ -358,7 +382,7 @@ check("invoke() hardening replaces a non-canonical DACL with the private one (C7
+   }
+ });
+ 
+-if (completionCases.length !== 26) throw new Error("case completion count drift: expected 26, got " + completionCases.length);
++if (completionCases.length !== 29) throw new Error("case completion count drift: expected 29, got " + completionCases.length);
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/agy-native-integrate.mjs b/plugins/pipeline-core/scripts/agy-native-integrate.mjs
+index 900522b502ea8a4a2e700d7ef71bb45f3e9cd838..bca405219c63ebb8fe6f1dc5fc522ae167f0cf7d 100644
+--- a/plugins/pipeline-core/scripts/agy-native-integrate.mjs
++++ b/plugins/pipeline-core/scripts/agy-native-integrate.mjs
+@@ -138,19 +138,28 @@ export function plan(options) {
+     return refused("AGYI-PATH-DIRTY");
+   }
+   const patch = git(root, ["diff", "--binary", "--full-index", "--no-renames", base.out.trim(), tip.out.trim()]);
+-  const check = patch.ok ? git(root, ["apply", "--check", "-"], patch.out) : { ok: false, err: patch.err };
+-  if (!check.ok) {
+-    refusals.push(refuse("AGYI-APPLY-CONFLICT", `the child's change does not apply to this working tree: ${String(check.err).trim().split("\n").slice(-2).join(" | ")}`,
+-      "HEAD moved on in a path the child changed; dispatch the work again from the current HEAD (Workspace: \"branch\") or integrate it by hand"));
++  if (!patch.ok) {
++    refusals.push(refuse("AGYI-APPLY-CONFLICT", `the child's change cannot be read: ${String(patch.err).trim().split("\n").slice(-2).join(" | ")}`, "plan again; if it persists integrate it by hand"));
+     return refused("AGYI-APPLY-CONFLICT");
+   }
+   const planSha256 = sha(JSON.stringify({ head: head.out.trim(), tip: tip.out.trim(), base: base.out.trim(), paths, patchSha256: sha(patch.out) }));
+   const applyArgv = ["node", SELF, "apply", "--root", root, "--branch", options.branch, ...allowed.flatMap((p) => ["--allowed-path", p]), "--expect-sha256", planSha256];
++  // C58: the fast-forward and replay facts come FIRST. An eligible fast-forward needs no `git apply` at all, and an eligible replay is already checked
++  // against HEAD's own tree in a temporary index. The LF patch built from the blobs is never checked against the working tree: on Windows (autocrlf=false,
++  // index LF, working tree CRLF) that check refuses a clean child branch. The fallback route checks against the index, which holds the blob form.
+   const authored = validateBranchAuthoredCommits(root, base.out.trim(), tip.out.trim(), allowed);
+   const fastForward = fastForwardFacts(head.out.trim(), base.out.trim(), authored);
+   if (fastForward.eligible) fastForward.next = [...applyArgv, "--keep-authorship", fastForward.dispatchId].map(shellWord).join(" ");
+   const replayAuthorship = replayAuthorshipFacts(root, head.out.trim(), base.out.trim(), authored);
+   if (replayAuthorship.eligible) replayAuthorship.next = [...applyArgv, "--keep-authorship", replayAuthorship.dispatchId].map(shellWord).join(" ");
++  if (!fastForward.eligible && !replayAuthorship.eligible) {
++    const check = git(root, ["apply", "--check", "--cached", "-"], patch.out);
++    if (!check.ok) {
++      refusals.push(refuse("AGYI-APPLY-CONFLICT", `the child's change does not apply to this working tree: ${String(check.err).trim().split("\n").slice(-2).join(" | ")}`,
++        "HEAD moved on in a path the child changed; dispatch the work again from the current HEAD (Workspace: \"branch\") or integrate it by hand"));
++      return refused("AGYI-APPLY-CONFLICT");
++    }
++  }
+   return { schema: PLAN_SCHEMA, status: "ready", code: "AGYI-READY", root, branch: options.branch, head: head.out.trim(), tip: tip.out.trim(),
+     base: base.out.trim(), commits: Number(commits.out.trim()), paths, planSha256, refusals: [], fastForward, replayAuthorship,
+     // C30d: the one-call fallback route when a branch cannot keep its metadata: take-over, dispatch-trailer commit and the typed attested record. `applyOnly` is the
+diff --git a/plugins/pipeline-core/scripts/agy-native-integrate.test.mjs b/plugins/pipeline-core/scripts/agy-native-integrate.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..96f42c44985b07fde0b92df48ea73142408ee956
+--- /dev/null
++++ b/plugins/pipeline-core/scripts/agy-native-integrate.test.mjs
+@@ -0,0 +1,84 @@
++// SPDX-License-Identifier: SUL-1.0
++// C72 W2-AW (C58): a clean one-commit child branch off the unchanged HEAD integrates on a Windows working tree that holds CRLF while the index
++// holds LF (core.autocrlf=false, `git ls-files --eol` shows i/lf w/crlf). The LF patch built from the blobs must never be checked against the
++// CRLF working tree before the fast-forward and replay facts are read; a real content conflict still refuses.
++import assert from "node:assert/strict";
++import { spawnSync } from "node:child_process";
++import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import test from "node:test";
++import { apply, plan } from "./agy-native-integrate.mjs";
++
++const git = (cwd, ...args) => {
++  const res = spawnSync("git", args, { cwd, encoding: "utf8", shell: false });
++  assert.equal(res.status, 0, `git ${args.join(" ")}: ${res.stderr}`);
++  return String(res.stdout).trim();
++};
++const FILE = "allowed/a.txt";
++const DISPATCH = "C72-W2AW-FIXTURE";
++
++/** A repository whose index holds LF and whose working tree holds CRLF for FILE, with a clean `git status` (the field state). */
++function crlfRepository() {
++  const root = mkdtempSync(join(tmpdir(), "agyi-crlf-"));
++  git(root, "init", "-q", "-b", "main");
++  for (const [key, value] of [["user.name", "Fixture"], ["user.email", "fixture@example.invalid"], ["commit.gpgsign", "false"]]) git(root, "config", key, value);
++  mkdirSync(join(root, "allowed"));
++  writeFileSync(join(root, FILE), "one\r\ntwo\r\nthree\r\n");
++  const past = new Date(Date.now() - 60_000);
++  utimesSync(join(root, FILE), past, past);
++  git(root, "config", "core.autocrlf", "true");
++  git(root, "add", "--", FILE);
++  git(root, "commit", "-q", "-m", "chore: base");
++  git(root, "config", "core.autocrlf", "false");
++  assert.equal(git(root, "status", "--porcelain"), "", "the fixture must be clean before the child commits");
++  assert.match(git(root, "ls-files", "--eol", "--", FILE), /i\/lf\s+w\/crlf/u);
++  return root;
++}
++
++/** A child branch in its own worktree: one commit that replaces the middle line (LF, the way the child's worktree writes it). */
++function childBranch(root, branch, { trailers = true, from = "HEAD" } = {}) {
++  const worktree = join(root, "..", `${branch}-worktree-${process.pid}`);
++  git(root, "worktree", "add", "-q", "-b", branch, worktree, from);
++  writeFileSync(join(worktree, FILE), "one\ntwo changed by child\nthree\n");
++  git(worktree, "add", "--", FILE);
++  git(worktree, "commit", "-q", "-m", "feat: child result", ...(trailers ? ["-m", `AI-Assisted: true\nDispatch: ${DISPATCH} (goldfish)`] : []));
++  return { worktree, tip: git(root, "rev-parse", branch) };
++}
++
++test("C58: a one-commit child branch off the unchanged HEAD is ready with fast-forward eligible on a CRLF working tree, and lands with its authorship", () => {
++  const root = crlfRepository();
++  try {
++    const { tip } = childBranch(root, "subagent-crlf-ff");
++    const planned = plan({ root, branch: "subagent-crlf-ff", allowed: [FILE], expect: null });
++    assert.equal(planned.status, "ready", JSON.stringify(planned.refusals));
++    assert.equal(planned.fastForward.eligible, true);
++    assert.equal(planned.replayAuthorship.eligible, true);
++    const landed = apply({ root, branch: "subagent-crlf-ff", allowed: [FILE], expect: planned.planSha256, keepAuthorship: DISPATCH });
++    assert.equal(landed.status, "landed", JSON.stringify(landed.refusals));
++    assert.equal(git(root, "rev-parse", "HEAD"), tip);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("C58: a child branch that cannot keep its authorship (no Dispatch trailer) is still planned, its fallback check reads the index, not the CRLF tree", () => {
++  const root = crlfRepository();
++  try {
++    childBranch(root, "subagent-crlf-fallback", { trailers: false });
++    const planned = plan({ root, branch: "subagent-crlf-fallback", allowed: [FILE], expect: null });
++    assert.equal(planned.status, "ready", JSON.stringify(planned.refusals));
++    assert.equal(planned.fastForward.eligible, false);
++    assert.equal(planned.replayAuthorship.eligible, false);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("C58: a real content conflict (HEAD moved on in the same lines) still refuses AGYI-APPLY-CONFLICT", () => {
++  const root = crlfRepository();
++  try {
++    childBranch(root, "subagent-crlf-conflict", { trailers: false });
++    writeFileSync(join(root, FILE), "one\r\ntwo changed on HEAD\r\nthree\r\n");
++    git(root, "commit", "-q", "-am", "feat: HEAD moved on in the same lines");
++    const planned = plan({ root, branch: "subagent-crlf-conflict", allowed: [FILE], expect: null });
++    assert.equal(planned.status, "refused");
++    assert.equal(planned.code, "AGYI-APPLY-CONFLICT");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});

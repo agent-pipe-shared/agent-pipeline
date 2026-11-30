@@ -1,0 +1,1509 @@
+diff --git a/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs b/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs
+index a3a41e5e9190a0d2cbf1a13842725ca304ff11d6..3f1341d99a21b06e3cc4bbe4b6270a51d73b00e6 100644
+--- a/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-gate-strength.test.mjs
+@@ -793,6 +793,9 @@ try {
+     .filter((name) => name !== "createWriteStream")
+     .map((name) => name.replace(/Sync$/u, ""));
+ 
++  const HARDENED_READ_ONLY_FD = "lib/hardened-read-only-fd.mjs";
++  const OPEN_WORD = /\bopenSync\b/gu;
++
+   function importsFsPromises(source) {
+     return /from\s+["']node:fs\/promises["']/u.test(source) || /from\s+["']fs\/promises["']/u.test(source);
+   }
+@@ -847,7 +850,8 @@ try {
+       const visited = walkPluginLocalSource(entryPath, PLUGIN_ROOT);
+       assert.ok(visited.length > 0, `no source found for ${entry.path}`);
+       for (const { path: filePath, source } of visited) {
+-        for (const api of FORBIDDEN_WRITE_APIS) {
++        // C72 W6-DC2: the one hardened read-only open file is admitted for the open-call word only while GST33c's proof holds for its bytes.
++        for (const api of forbiddenApisFor(relative(PLUGIN_ROOT, filePath).replaceAll("\\", "/"), source)) {
+           assert.doesNotMatch(source, new RegExp(`\\b${api}\\b`, "u"), `${filePath} calls forbidden write API ${api}`);
+         }
+         if (importsFsPromises(source)) {
+@@ -869,6 +873,67 @@ try {
+     }
+   });
+ 
++  // C72 W6-DC2: the one hardened read-only file open is machine-proven, not excepted. `lib/hardened-read-only-fd.mjs` is the only file
++  // the GST33 walk lets hold the open-call word, and only while this proof holds: exactly one open call (plus its import), exactly two
++  // arguments, the flag built only from O_RDONLY and O_NOFOLLOW, and no other forbidden write API.
++  function hardenedReadOnlyOpenProblems(source) {
++    const problems = [];
++    for (const api of FORBIDDEN_WRITE_APIS) {
++      if (api !== "openSync" && new RegExp(`\\b${api}\\b`, "u").test(source)) problems.push(`calls forbidden write API ${api}`);
++    }
++    if (importsFsPromises(source)) problems.push("imports node:fs/promises");
++    const code = source.split("\n").filter((line) => !/^\s*(?:\/\/|\/\*|\*)/u.test(line)).join("\n");
++    const mentions = source.match(OPEN_WORD) ?? [];
++    const imports = code.match(/\bimport\s*\{[^}]*\bopenSync\b[^}]*\}\s*from\s*["']node:fs["']/gu) ?? [];
++    const calls = [...code.matchAll(/\bopenSync\s*\(/gu)];
++    if (calls.length !== 1) { problems.push(`holds ${calls.length} open calls, not exactly one`); return problems; }
++    if (imports.length !== 1 || mentions.length !== 2) problems.push("the open-call word appears outside its one import and its one call");
++    let depth = 0, index = calls[0].index + calls[0][0].length - 1, start = index + 1, end = -1;
++    const args = [];
++    for (; index < code.length; index += 1) {
++      const char = code[index];
++      if (char === "(") depth += 1;
++      else if (char === ")") { depth -= 1; if (depth === 0) { end = index; break; } }
++      else if (char === "," && depth === 1) { args.push(code.slice(start, index)); start = index + 1; }
++    }
++    if (end === -1) { problems.push("the open call is not closed"); return problems; }
++    args.push(code.slice(start, end));
++    if (args.length !== 2) { problems.push(`the open call has ${args.length} arguments, not exactly path and flag`); return problems; }
++    const flag = args[1];
++    if (!/\bconstants\.O_RDONLY\b/u.test(flag)) problems.push("the open flag does not contain O_RDONLY");
++    const rest = flag.replace(/\bconstants\.O_RDONLY\b/gu, "").replace(/\bconstants\.O_NOFOLLOW\b/gu, "").replace(/\?\?|[|()0\s]/gu, "");
++    if (rest !== "") problems.push(`the open flag holds more than O_RDONLY and O_NOFOLLOW: ${rest}`);
++    return problems;
++  }
++  function forbiddenApisFor(relPath, source) {
++    const proven = relPath === HARDENED_READ_ONLY_FD && hardenedReadOnlyOpenProblems(source).length === 0;
++    return proven ? FORBIDDEN_WRITE_APIS.filter((api) => api !== "openSync") : FORBIDDEN_WRITE_APIS;
++  }
++
++  check("GST33c lib/hardened-read-only-fd.mjs holds exactly one open call, built from O_RDONLY and O_NOFOLLOW only, and no other write API; a wider flag fails", () => {
++    const file = join(PLUGIN_ROOT, HARDENED_READ_ONLY_FD);
++    assert.ok(existsSync(file), `${HARDENED_READ_ONLY_FD} must exist: it is the one module that holds the read-only no-follow open`);
++    const source = readFileSync(file, "utf8");
++    assert.deepEqual(hardenedReadOnlyOpenProblems(source), [], `${HARDENED_READ_ONLY_FD} breaks the read-only open proof`);
++    assert.match(source, /constants\.O_RDONLY\s*\|\s*\(constants\.O_NOFOLLOW \?\? 0\)/u, "the real flag must stay O_RDONLY | (O_NOFOLLOW ?? 0)");
++    for (const flag of ["O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND"]) {
++      for (const [label, variant] of [
++        ["added to the flag", source.replace("constants.O_RDONLY | ", `constants.O_RDONLY | constants.${flag} | `)],
++        ["replacing O_RDONLY", source.replace("constants.O_RDONLY", `constants.${flag}`)],
++        ["replacing O_NOFOLLOW", source.replace("constants.O_NOFOLLOW", `constants.${flag}`)],
++      ]) {
++        assert.notEqual(variant, source, `fixture ${flag} ${label} must change the source`);
++        assert.notDeepEqual(hardenedReadOnlyOpenProblems(variant), [], `a flag holding ${flag} (${label}) must fail the proof`);
++      }
++    }
++    assert.notDeepEqual(hardenedReadOnlyOpenProblems(source.replace(/openSync\(path, [^\n]*\);/u, "openSync(path, flag, 0o600);")), [], "a variable flag with a mode must fail the proof");
++    assert.notDeepEqual(hardenedReadOnlyOpenProblems(`${source}\nexport const again = () => openSync(path, constants.O_RDONLY);\n`), [], "a second open call must fail the proof");
++    assert.notDeepEqual(hardenedReadOnlyOpenProblems(`${source}\nwriteFileSync(path, "x");\n`), [], "another write API must fail the proof");
++    assert.deepEqual(forbiddenApisFor("lib/other.mjs", source), FORBIDDEN_WRITE_APIS, "no other file is ever admitted to hold the open call");
++    assert.ok(!forbiddenApisFor(HARDENED_READ_ONLY_FD, source).includes("openSync"), "the proven file alone is admitted");
++    assert.ok(forbiddenApisFor(HARDENED_READ_ONLY_FD, source.replace("constants.O_RDONLY", "constants.O_RDWR")).includes("openSync"), "an unproven copy of the file is not admitted");
++  });
++
+   check("GST34 the exact preflight command is admitted for every declared gate-strength path", () => {
+     for (const rule of GATE_STRENGTH_PATHS) {
+       const command = `node plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs --root . --base HEAD~1 --candidate HEAD --spec specs/x/spec.md --guardrail ${rule.path} --evidence evidence/e.json`;
+diff --git a/plugins/pipeline-core/lib/dispatch-budget-binding-read.mjs b/plugins/pipeline-core/lib/dispatch-budget-binding-read.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..078646c4d2d0f10e57e8c6cbed96e5c518e31f35
+--- /dev/null
++++ b/plugins/pipeline-core/lib/dispatch-budget-binding-read.mjs
+@@ -0,0 +1,52 @@
++// SPDX-License-Identifier: SUL-1.0
++// Write-free home of the agent max-turns read (C72 W6-DC2): moved byte-identically out of lib/dispatch-budget-binding.mjs, which re-exports it.
++// This module reads one agent definition file and nothing else; it carries no persistence of the pending-binding store.
++import { existsSync, readFileSync } from "node:fs";
++import { join } from "node:path";
++import { fileURLToPath } from "node:url";
++
++const AGENT_DEFINITION_NAME = /^[a-zA-Z0-9_-]+$/u;
++const AGENT_FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---/u;
++const AGENT_MAX_TURNS_LINE = /^maxTurns:[ \t]*(\d+)[ \t\r]*$/mu;
++
++// The plugin root this module itself ships in (lib/ -> plugin root). Computed lazily and
++// defensively: a module-load throw here would take down every importer of this kernel entry.
++function modulePluginRoot() {
++  try { return fileURLToPath(new URL("..", import.meta.url)); }
++  catch { return null; }
++}
++
++/**
++ * The ONE reader of an agent's `maxTurns` (single source of truth: the `maxTurns:` line in the
++ * YAML frontmatter of `<pluginRoot>/agents/<name>.md`). Every consumer that needs a role's tier
++ * limit -- the budget policy, the budget guard, the calibration validator -- derives it here, so
++ * no second copy of the number can drift from the agent definition.
++ *
++ * `agentType` may carry a `<host>:` prefix (`pipeline-core:critic`) or be bare (`critic`).
++ * `pluginRoot` defaults to the plugin this module ships in -- the same plugin the budget guard
++ * ships in and resolves from; only a test seam or a hermetic fake filesystem passes its own.
++ * `dependencies.existsSyncFn` / `readFileSyncFn` are injectable for tests.
++ * Returns a positive safe integer, or null (never throws) when the definition is missing,
++ * has no frontmatter, or carries no well-formed `maxTurns:` line.
++ */
++export function readAgentMaxTurns(agentType, pluginRoot = modulePluginRoot(), dependencies = {}) {
++  if (typeof agentType !== "string" || typeof pluginRoot !== "string" || pluginRoot === "") return null;
++  const name = agentType.includes(":") ? agentType.slice(agentType.indexOf(":") + 1) : agentType;
++  if (!AGENT_DEFINITION_NAME.test(name)) return null;
++  const existsSyncFn = dependencies?.existsSyncFn ?? existsSync;
++  const readFileSyncFn = dependencies?.readFileSyncFn ?? readFileSync;
++  try {
++    const definitionPath = join(pluginRoot, "agents", `${name}.md`);
++    if (!existsSyncFn(definitionPath)) return null;
++    const content = readFileSyncFn(definitionPath, "utf8");
++    if (typeof content !== "string") return null;
++    const frontmatter = AGENT_FRONTMATTER.exec(content);
++    if (frontmatter === null) return null;
++    const line = AGENT_MAX_TURNS_LINE.exec(frontmatter[1]);
++    if (line === null) return null;
++    const value = Number(line[1]);
++    return Number.isSafeInteger(value) && value > 0 ? value : null;
++  } catch {
++    return null;
++  }
++}
+diff --git a/plugins/pipeline-core/lib/dispatch-budget-binding.mjs b/plugins/pipeline-core/lib/dispatch-budget-binding.mjs
+index f1e5cfa5ffa792f10f10da722e988a3cd3af7d8e..5387f41788df98e392128325e4e78faab076c0d2 100644
+--- a/plugins/pipeline-core/lib/dispatch-budget-binding.mjs
++++ b/plugins/pipeline-core/lib/dispatch-budget-binding.mjs
+@@ -3,7 +3,6 @@
+ import { createHash, randomUUID } from "node:crypto";
+ import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+ import { dirname, join } from "node:path";
+-import { fileURLToPath } from "node:url";
+ 
+ import {
+   CLOSING_ALLOWANCE,
+@@ -11,6 +10,8 @@ import {
+   dispatchWorkingCap,
+   effectiveDispatchBaseCap,
+ } from "./dispatch-budget-core.mjs";
++// C72 W6-DC2: the agent max-turns read lives in a write-free module; it stays exported from here.
++export { readAgentMaxTurns } from "./dispatch-budget-binding-read.mjs";
+ 
+ export const DISPATCH_BUDGET_BINDING_SCHEMA = "pipeline.dispatch-budget-binding.v1";
+ 
+@@ -18,51 +19,6 @@ const LABEL = /^\s*-\s*(?:\*\*)?Tool budget(?:\s*\([^\n)]*\))?\s*:\s*(?:\*\*)?\s
+ const VALUE = /^(?:≤|<=)?\s*([^\s]+)\s+tool uses\b/iu;
+ const DECIMAL = /^(?:0|[1-9][0-9]*)$/u;
+ const PENDING_SCHEMA = "pipeline.pending-dispatch-budget-binding.v1";
+-const AGENT_DEFINITION_NAME = /^[a-zA-Z0-9_-]+$/u;
+-const AGENT_FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---/u;
+-const AGENT_MAX_TURNS_LINE = /^maxTurns:[ \t]*(\d+)[ \t\r]*$/mu;
+-
+-// The plugin root this module itself ships in (lib/ -> plugin root). Computed lazily and
+-// defensively: a module-load throw here would take down every importer of this kernel entry.
+-function modulePluginRoot() {
+-  try { return fileURLToPath(new URL("..", import.meta.url)); }
+-  catch { return null; }
+-}
+-
+-/**
+- * The ONE reader of an agent's `maxTurns` (single source of truth: the `maxTurns:` line in the
+- * YAML frontmatter of `<pluginRoot>/agents/<name>.md`). Every consumer that needs a role's tier
+- * limit -- the budget policy, the budget guard, the calibration validator -- derives it here, so
+- * no second copy of the number can drift from the agent definition.
+- *
+- * `agentType` may carry a `<host>:` prefix (`pipeline-core:critic`) or be bare (`critic`).
+- * `pluginRoot` defaults to the plugin this module ships in -- the same plugin the budget guard
+- * ships in and resolves from; only a test seam or a hermetic fake filesystem passes its own.
+- * `dependencies.existsSyncFn` / `readFileSyncFn` are injectable for tests.
+- * Returns a positive safe integer, or null (never throws) when the definition is missing,
+- * has no frontmatter, or carries no well-formed `maxTurns:` line.
+- */
+-export function readAgentMaxTurns(agentType, pluginRoot = modulePluginRoot(), dependencies = {}) {
+-  if (typeof agentType !== "string" || typeof pluginRoot !== "string" || pluginRoot === "") return null;
+-  const name = agentType.includes(":") ? agentType.slice(agentType.indexOf(":") + 1) : agentType;
+-  if (!AGENT_DEFINITION_NAME.test(name)) return null;
+-  const existsSyncFn = dependencies?.existsSyncFn ?? existsSync;
+-  const readFileSyncFn = dependencies?.readFileSyncFn ?? readFileSync;
+-  try {
+-    const definitionPath = join(pluginRoot, "agents", `${name}.md`);
+-    if (!existsSyncFn(definitionPath)) return null;
+-    const content = readFileSyncFn(definitionPath, "utf8");
+-    if (typeof content !== "string") return null;
+-    const frontmatter = AGENT_FRONTMATTER.exec(content);
+-    if (frontmatter === null) return null;
+-    const line = AGENT_MAX_TURNS_LINE.exec(frontmatter[1]);
+-    if (line === null) return null;
+-    const value = Number(line[1]);
+-    return Number.isSafeInteger(value) && value > 0 ? value : null;
+-  } catch {
+-    return null;
+-  }
+-}
+ 
+ function result(status, code, extra = {}) {
+   return Object.freeze({ schema: DISPATCH_BUDGET_BINDING_SCHEMA, status, code, ...extra });
+diff --git a/plugins/pipeline-core/lib/dispatch-budget-launch-observation-read.mjs b/plugins/pipeline-core/lib/dispatch-budget-launch-observation-read.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b0e8de68e4558fe610fa55a94ceac97c89639400
+--- /dev/null
++++ b/plugins/pipeline-core/lib/dispatch-budget-launch-observation-read.mjs
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: SUL-1.0
++// The guard alone owns activation and branding. Evidence hashes are descriptive.
++// C72 W6-DC2: the launch-observation read, moved out of lib/dispatch-budget-launch-observation.mjs (which re-exports it). It composes only
++// write-free modules: lib/guard-dispatch-budget-core.mjs now rests on lib/hardened-read-only-fd.mjs (the one proven read-only open),
++// lib/dispatch-budget-binding-read.mjs and the pure lib/dispatch-budget-core.mjs helpers.
++import { readOwnedDispatchBudgetLaunchObservation } from "./guard-dispatch-budget-core.mjs";
++
++export function readDispatchBudgetLaunchObservation(input = {}) {
++  return readOwnedDispatchBudgetLaunchObservation(input);
++}
+diff --git a/plugins/pipeline-core/lib/dispatch-budget-launch-observation.mjs b/plugins/pipeline-core/lib/dispatch-budget-launch-observation.mjs
+index 4a2667cabfad2031769243d93dfd4368030ba839..c208b0d5e2f6252c3622c9f90f5ffd1b046ad462 100644
+--- a/plugins/pipeline-core/lib/dispatch-budget-launch-observation.mjs
++++ b/plugins/pipeline-core/lib/dispatch-budget-launch-observation.mjs
+@@ -1,7 +1,4 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // The guard alone owns activation and branding. Evidence hashes are descriptive.
+-import { readOwnedDispatchBudgetLaunchObservation } from "./guard-dispatch-budget-core.mjs";
+-
+-export function readDispatchBudgetLaunchObservation(input = {}) {
+-  return readOwnedDispatchBudgetLaunchObservation(input);
+-}
++// C72 W6-DC2: the read lives in the write-free lib/dispatch-budget-launch-observation-read.mjs; the name stays exported from here.
++export { readDispatchBudgetLaunchObservation } from "./dispatch-budget-launch-observation-read.mjs";
+diff --git a/plugins/pipeline-core/lib/guard-dispatch-budget-core.mjs b/plugins/pipeline-core/lib/guard-dispatch-budget-core.mjs
+index a818a13c9ea4cb6d8c52ca3e46a78144b230711c..63b5580a637142193eaf0641bb8809872635178f 100644
+--- a/plugins/pipeline-core/lib/guard-dispatch-budget-core.mjs
++++ b/plugins/pipeline-core/lib/guard-dispatch-budget-core.mjs
+@@ -3,12 +3,15 @@
+ // authenticated launch-observation bridge needs (git common dir, parent dispatch tool-use id, caller identity, the owner registry and its
+ // snapshot reads). The hook imports from here and re-exports every name it exported before; lib code imports THIS file, never the hook.
+ // Only a leading `export ` was added where the hook's residue (createControlledDispatchBudgetLaunchOwner, the evaluator) uses a name.
+-import { constants, closeSync, existsSync, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
++import { existsSync, lstatSync, readFileSync } from "node:fs";
+ import { execFileSync } from "node:child_process";
+ import { createHash } from "node:crypto";
+-import { isAbsolute, join, parse, resolve, sep } from "node:path";
+-import { readAgentMaxTurns } from "./dispatch-budget-binding.mjs";
++import { isAbsolute, join } from "node:path";
++import { readAgentMaxTurns } from "./dispatch-budget-binding-read.mjs";
+ import { classifyDispatchBudgetCaller, decideDispatchBudgetCall, dispatchWorkingCap, effectiveDispatchWorkingCap, validateGrantRecord } from "./dispatch-budget-core.mjs";
++// C72 W6-DC2: the hardened read-only open and its three helpers live in one proven module; every name stays exported from here.
++import { launchCanonical, launchError, launchPhysical, launchRead } from "./hardened-read-only-fd.mjs";
++export { launchCanonical, launchError, launchPhysical, launchRead };
+ 
+ /** `git rev-parse --path-format=absolute --git-common-dir`, or null if it cannot be resolved. */
+ export function resolveGitCommonDir(rootDir, dependencies = {}) {
+@@ -121,52 +124,16 @@ export function resolveParentDispatchToolUseId(input, identity, dependencies = {
+ export const launchOwners = new WeakMap();
+ let activeUnitLaunchOwner = null;
+ 
+-export function launchError(code) { const error = new Error(code); error.code = code; return error; }
+ export function launchFailure(code, status = "refused") { return { ok: false, status, code }; }
+ export function launchHash(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
+-export function launchCanonical(value) {
+-  if (Array.isArray(value)) return `[${value.map(launchCanonical).join(",")}]`;
+-  if (value !== null && typeof value === "object") return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${launchCanonical(value[key])}`).join(",")}}`;
+-  return JSON.stringify(value);
+-}
+ export function launchExact(value, keys) {
+   return value !== null && typeof value === "object" && !Array.isArray(value)
+     && Object.keys(value).sort().join(",") === [...keys].sort().join(",");
+ }
+-export function launchPhysical(path, directory = false) {
+-  if (typeof path !== "string" || !isAbsolute(path) || resolve(path) !== path) throw launchError("DBLO-ROOT-BINDING");
+-  let cursor = parse(path).root;
+-  for (const name of path.slice(cursor.length).split(sep).filter(Boolean)) {
+-    cursor = join(cursor, name);
+-    const stat = lstatSync(cursor);
+-    if (stat.isSymbolicLink() || (cursor !== path && !stat.isDirectory())) throw launchError("DBLO-ROOT-BINDING");
+-  }
+-  const stat = lstatSync(path);
+-  if (directory ? !stat.isDirectory() : !stat.isFile()) throw launchError("DBLO-ROOT-BINDING");
+-  return stat;
+-}
+-function launchIdentity(stat) {
+-  return { dev: stat.dev, ino: stat.ino, mode: stat.mode, size: stat.size, nlink: stat.nlink, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs };
+-}
+ export function launchDirectoryIdentity(stat) { return { dev: stat.dev, ino: stat.ino, mode: stat.mode }; }
+ export function launchSame(a, b) {
+   return a === null || b === null ? a === b : launchCanonical(a.identity) === launchCanonical(b.identity) && a.bytes.equals(b.bytes);
+ }
+-export function launchRead(path, limit = 65536) {
+-  let before;
+-  try { before = launchPhysical(path); }
+-  catch (error) { if (error?.code === "ENOENT") return null; throw error; }
+-  if (before.nlink !== 1 || before.size > limit || before.size < 0) throw launchError("DBLO-SNAPSHOT-DRIFT");
+-  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+-  try {
+-    const opened = fstatSync(fd);
+-    if (!opened.isFile() || launchCanonical(launchIdentity(before)) !== launchCanonical(launchIdentity(opened))) throw launchError("DBLO-SNAPSHOT-DRIFT");
+-    const bytes = readFileSync(fd);
+-    const after = launchPhysical(path);
+-    if (bytes.length !== before.size || launchCanonical(launchIdentity(before)) !== launchCanonical(launchIdentity(after))) throw launchError("DBLO-SNAPSHOT-DRIFT");
+-    return { bytes, identity: launchIdentity(after) };
+-  } finally { closeSync(fd); }
+-}
+ export function launchLockAbsent(owner) {
+   for (const path of [`${owner.paths.counter}.binding.lock`, `${owner.paths.counter}.binding.lock.recovery`, `${owner.paths.pending}.lock`]) {
+     try { lstatSync(path); throw launchError("DBLO-SNAPSHOT-BUSY"); }
+diff --git a/plugins/pipeline-core/lib/hardened-read-only-fd.mjs b/plugins/pipeline-core/lib/hardened-read-only-fd.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4b097aae71d7c47ee2dd9f234addcde5b7d6ce2f
+--- /dev/null
++++ b/plugins/pipeline-core/lib/hardened-read-only-fd.mjs
+@@ -0,0 +1,44 @@
++// SPDX-License-Identifier: SUL-1.0
++// The ONE module that holds the hardened read-only, no-follow file open (C72 W6-DC2). `launchRead` moved here byte-identically from
++// lib/guard-dispatch-budget-core.mjs, together with the three helpers only it and the core's physical-path walk share. hooks/guard-gate-strength.test.mjs
++// GST33c proves this file holds exactly one open call whose flag is built from O_RDONLY and O_NOFOLLOW only; only this exact file is let past the
++// textual write-API rule of GST33. Keep that single call and its flag shape: a wider flag, a second call or another write API fails the proof.
++import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
++import { isAbsolute, join, parse, resolve, sep } from "node:path";
++
++export function launchError(code) { const error = new Error(code); error.code = code; return error; }
++export function launchCanonical(value) {
++  if (Array.isArray(value)) return `[${value.map(launchCanonical).join(",")}]`;
++  if (value !== null && typeof value === "object") return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${launchCanonical(value[key])}`).join(",")}}`;
++  return JSON.stringify(value);
++}
++export function launchPhysical(path, directory = false) {
++  if (typeof path !== "string" || !isAbsolute(path) || resolve(path) !== path) throw launchError("DBLO-ROOT-BINDING");
++  let cursor = parse(path).root;
++  for (const name of path.slice(cursor.length).split(sep).filter(Boolean)) {
++    cursor = join(cursor, name);
++    const stat = lstatSync(cursor);
++    if (stat.isSymbolicLink() || (cursor !== path && !stat.isDirectory())) throw launchError("DBLO-ROOT-BINDING");
++  }
++  const stat = lstatSync(path);
++  if (directory ? !stat.isDirectory() : !stat.isFile()) throw launchError("DBLO-ROOT-BINDING");
++  return stat;
++}
++function launchIdentity(stat) {
++  return { dev: stat.dev, ino: stat.ino, mode: stat.mode, size: stat.size, nlink: stat.nlink, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs };
++}
++export function launchRead(path, limit = 65536) {
++  let before;
++  try { before = launchPhysical(path); }
++  catch (error) { if (error?.code === "ENOENT") return null; throw error; }
++  if (before.nlink !== 1 || before.size > limit || before.size < 0) throw launchError("DBLO-SNAPSHOT-DRIFT");
++  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
++  try {
++    const opened = fstatSync(fd);
++    if (!opened.isFile() || launchCanonical(launchIdentity(before)) !== launchCanonical(launchIdentity(opened))) throw launchError("DBLO-SNAPSHOT-DRIFT");
++    const bytes = readFileSync(fd);
++    const after = launchPhysical(path);
++    if (bytes.length !== before.size || launchCanonical(launchIdentity(before)) !== launchCanonical(launchIdentity(after))) throw launchError("DBLO-SNAPSHOT-DRIFT");
++    return { bytes, identity: launchIdentity(after) };
++  } finally { closeSync(fd); }
++}
+diff --git a/plugins/pipeline-core/lib/pipeline-state-accepted-contract-core.mjs b/plugins/pipeline-core/lib/pipeline-state-accepted-contract-core.mjs
+index 124807d1c206ade53ae30f56e1bda52051369d93..8918eccbc8e958a832bed1b85e4f2f2f955df2bf 100644
+--- a/plugins/pipeline-core/lib/pipeline-state-accepted-contract-core.mjs
++++ b/plugins/pipeline-core/lib/pipeline-state-accepted-contract-core.mjs
+@@ -1,316 +1,6 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // Guard module "pipeline-state-accepted-contract-core" (layer 1), split out of pipeline-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
++// C72 W6-DC2: the accepted-delivery-contract read and its helpers (and the authority divergence check it uses) now live in the write-free
++// pipeline-state-accepted-contract-read.mjs; every name this module exported stays exported from here.
+ 
+-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+-import { createHash } from "node:crypto";
+-import { createAcceptedDeliveryContractEnvelope, verifyAcceptedDeliveryContract } from "./critic-accepted-contract-core.mjs";
+-import { resolveCanonicalArtifactIdentity as acceptedContractArtifactIdentity } from "./feature-package-topology.mjs";
+-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+-import { spawnSync } from "node:child_process";
+-import { canonical as canonicalDesignApproval } from "./po-approval-proof.mjs";
+-import { validatePoGateAuthorityForRepository } from "./po-gate-authority.mjs";
+-import { profileSourceChangedKeys } from "./plan-approval-device-rebind.mjs";
+-import { derivePlanLifecycle } from "./plan-spec-state-v2.mjs";
+-import { readCriticalHumanProofPolicy, readHumanApprovalMode } from "./critical-human-proof-policy.mjs";
+-import { projectDir, readState } from "./pipeline-state-core.mjs";
+-
+-export function sha256Bytes(value) {
+-  return createHash("sha256").update(value).digest("hex");
+-}
+-
+-export function physicalRebindFile(dir, relativePath) {
+-  if (typeof relativePath !== "string" || relativePath.length < 1 || relativePath.length > 240
+-    || isAbsolute(relativePath) || relativePath.includes("\\") || relativePath.includes("\0")) return null;
+-  const parts = relativePath.split("/");
+-  if (parts.some((part) => part === "" || part === "." || part === "..")) return null;
+-  let root;
+-  try {
+-    root = realpathSync(resolve(dir));
+-    if (root !== resolve(dir) || !lstatSync(root).isDirectory()) return null;
+-    let cursor = root;
+-    for (const part of parts) {
+-      cursor = join(cursor, part);
+-      const info = lstatSync(cursor);
+-      if (info.isSymbolicLink()) return null;
+-    }
+-    const info = lstatSync(cursor);
+-    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || realpathSync(cursor) !== cursor) return null;
+-    const bytes = readFileSync(cursor);
+-    const after = lstatSync(cursor);
+-    if (!after.isFile() || after.isSymbolicLink() || after.nlink !== 1
+-      || info.dev !== after.dev || info.ino !== after.ino || info.mode !== after.mode
+-      || info.size !== after.size || info.mtimeMs !== after.mtimeMs || realpathSync(cursor) !== cursor) return null;
+-    return {
+-      path: relativePath,
+-      absolute: cursor,
+-      bytes,
+-      sha256: sha256Bytes(bytes),
+-      // Canonical plan JSON accepts safe integers only; filesystem identity
+-      // values are platform-width values and mtimeMs may be fractional.
+-      identity: { dev: String(info.dev), ino: String(info.ino), mode: String(info.mode), size: String(info.size), mtimeMs: String(info.mtimeMs) },
+-    };
+-  } catch { return null; }
+-}
+-
+-export function acceptedContractBlob(bytes, length = 40) {
+-  const raw = Buffer.from(bytes);
+-  return createHash(length === 64 ? "sha256" : "sha1").update(Buffer.from("blob " + raw.length + "\0")).update(raw).digest("hex");
+-}
+-
+-export function acceptedContractFile(dir, path, maxBytes = 1048576) {
+-  const root = realpathSync(resolve(dir));
+-  if (typeof path !== "string" || !/^(?:specs\/[A-Za-z0-9_-]+\/evidence\/accepted-delivery-contract-[a-f0-9]{64}\.json)$/u.test(path)) throw Error("unsafe retained path");
+-  let target = root;
+-  for (const part of path.split("/")) {
+-    target = join(target, part);
+-    const stat = lstatSync(target);
+-    if (stat.isSymbolicLink() || realpathSync(target) !== target) throw Error("unsafe retained component");
+-    if (target === join(root,path) && (!stat.isFile() || stat.nlink !== 1 || stat.size > maxBytes)) throw Error("unsafe retained file");
+-  }
+-  return readFileSync(target);
+-}
+-
+-export function acceptedCandidateFile({dir,candidate,path}) {
+-  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(candidate?.commit ?? "") || typeof path !== "string" || path.startsWith("/") || path.split("/").some(part=>part === ".." || part === "")) throw Error("unsafe candidate source");
+-  const result = spawnSync("git",["show",candidate.commit + ":" + path],{cwd:dir,maxBuffer:1048576});
+-  if (result.status !== 0) throw Error("original source unavailable");
+-  return result.stdout;
+-}
+-
+-export function acceptedCandidateAt({dir,candidate}) {
+-  const result = spawnSync("git",["rev-parse",candidate.commit,candidate.commit + "^{tree}"],{cwd:dir,encoding:"utf8"});
+-  const values = result.stdout?.trim().split(/\s+/u);
+-  return result.status === 0 && values?.length === 2 ? {ok:true,commit:values[0],tree:values[1]} : {ok:false};
+-}
+-
+-function acceptedOriginalPolicy({dir,candidate,path}, reader) {
+-  const bytes = acceptedCandidateFile({dir,candidate,path});
+-  const physical = physicalRebindFile(dir,path);
+-  if (!physical) throw Error("current policy differs from original approval policy");
+-  // G20-64: the PO profile source may differ from the approved bytes in its model routing only (the rule rebind-approval
+-  // applies, G20-58); the approval mode, gates and every other key still have to be the approved ones.
+-  const routingOnly = path === "pipeline.user.yaml"
+-    && profileSourceChangedKeys(Buffer.from(bytes).toString("utf8"), Buffer.from(physical.bytes).toString("utf8")).length === 0;
+-  if (!Buffer.from(physical.bytes).equals(Buffer.from(bytes)) && !routingOnly) throw Error("current policy differs from original approval policy");
+-  return reader(dir);
+-}
+-
+-function acceptedOriginalMode({dir,candidate}) {
+-  const selected = readHumanApprovalMode(dir);
+-  if (selected.scope === "default" && selected.source === "default") {
+-    // Default approval KEY may coexist with a committed language policy file.
+-    // Preserve original/current file equality before accepting that same mode.
+-    if (existsSync(join(dir,"pipeline.user.yaml"))) return acceptedOriginalPolicy({dir,candidate,path:"pipeline.user.yaml"},readHumanApprovalMode);
+-    const listed = spawnSync("git",["ls-tree",candidate.commit,"--","pipeline.user.yaml"],{cwd:dir,encoding:"utf8"});
+-    if (listed.status !== 0 || listed.stdout.trim() !== "") throw Error("original selected mode differs");
+-    return selected;
+-  }
+-  return acceptedOriginalPolicy({dir,candidate,path:"pipeline.user.yaml"},readHumanApprovalMode);
+-}
+-
+-/** N14: the first registration check that fails, with the expected and the observed value, so a refusal says what to change. */
+-function acceptedRegistrationFault(registration, envelope, made, envelopePath) {
+-  const id = registration?.identity;
+-  if (registration?.status !== "resolved" || !id) return `the feature manifest registers no artifact at ${envelopePath} (resolver status ${registration?.status ?? "unavailable"})`;
+-  const show = value => typeof value === "string" && value.length === 64 ? `${value.slice(0,12)}...` : JSON.stringify(value);
+-  const checks = [["featureId",envelope.featureId,id.featureId],["manifest",envelope.manifestPath,id.manifest],["path",envelopePath,id.path],["sha256",made.sha256,id.sha256],
+-    ["class","candidate-evidence",id.class],["authority",false,id.authority],["mutability","immutable",id.mutability],["retention","retain",id.retention]];
+-  const bad = checks.find(([,expected,observed]) => expected !== observed);
+-  return bad ? `registration field ${bad[0]} is ${show(bad[2])}, the accepted-contract envelope needs ${show(bad[1])}` : null;
+-}
+-
+-export function readAcceptedDeliveryContract({dir,envelopePath} = {}, deps = {}) {
+-  try {
+-    const raw = (deps.readRetainedEnvelope ?? (({dir,path})=>acceptedContractFile(dir,path)))({dir,path:envelopePath});
+-    const envelope = JSON.parse(Buffer.from(raw).toString("utf8"));
+-    const made = createAcceptedDeliveryContractEnvelope(envelope && Object.fromEntries(Object.entries(envelope).filter(([key])=>key !== "schema")));
+-    if (!made.ok || envelope.schema !== "pipeline.accepted-delivery-contract-evidence.v1" || made.path !== envelopePath || !Buffer.from(raw).equals(Buffer.from(canonicalDesignApproval(envelope)))) return {ok:false,code:"CAC-ENVELOPE-UNAVAILABLE"};
+-    const registration = (deps.resolveCanonicalArtifactIdentity ?? acceptedContractArtifactIdentity)(dir,envelopePath);
+-    const id = registration?.identity;
+-    const registrationFault = acceptedRegistrationFault(registration,envelope,made,envelopePath);
+-    if (registrationFault) return {ok:false,code:"CAC-REGISTRATION-INVALID",detail:registrationFault};
+-    const current = (deps.readState ?? readState)(dir);
+-    const currentLifecycle = current?.status === "ok" ? derivePlanLifecycle(current.state) : null;
+-    if (current?.status !== "ok" || current.state?.planApproved !== true || !currentLifecycle?.ok || currentLifecycle.approvalCurrent !== true || !["approved", "implementing"].includes(currentLifecycle.status)) return {ok:false,code:"CAC-APPROVAL-STALE"};
+-    const candidate = envelope.request.approvalIntent.value.candidate;
+-    const candidateAt = (deps.gitCandidateAt ?? acceptedCandidateAt)({dir,candidate});
+-    if (!candidateAt?.ok || candidateAt.commit !== candidate.commit || candidateAt.tree !== candidate.tree) return {ok:false,code:"CAC-SOURCE-UNAVAILABLE"};
+-    const read = path => Buffer.from((deps.readCandidateFile ?? acceptedCandidateFile)({dir,candidate,path}));
+-    const policyBytes = read(envelope.policyBinding.path);
+-    if (sha256Bytes(policyBytes) !== envelope.policyBinding.sha256 || acceptedContractBlob(policyBytes,envelope.policyBinding.blobOid.length) !== envelope.policyBinding.blobOid) return {ok:false,code:"CAC-POLICY-BINDING-MISMATCH"};
+-    const selectedModeRaw = (deps.readOriginalApprovalMode ?? acceptedOriginalMode)({dir,candidate});
+-    const selectedMode = {mode:selectedModeRaw.mode,scope:selectedModeRaw.scope,source:selectedModeRaw.source};
+-    const policy = envelope.policyBinding.mode === "chat"
+-      ? (deps.readOriginalProofPolicy ? deps.readOriginalProofPolicy({dir,candidate}) : readCriticalHumanProofPolicy(dir))
+-      : (deps.readOriginalProofPolicy ?? ((request)=>acceptedOriginalPolicy({...request,path:"project/critical-human-proof.json"},readCriticalHumanProofPolicy)))({dir,candidate});
+-    const original = envelope.request.binding.sources;
+-    const source = entry => ({path:entry.path,sha256:sha256Bytes(read(entry.path))});
+-    const currentSources = {prd:source(original.prd),spec:source(original.spec),companions:original.companions.map(source)};
+-    const receipts = envelope.request.binding.reviewReceipts.map(entry=>({path:entry.path,bytes:read(entry.path)}));
+-    // Default runtime also rejects current source drift. Controlled fixture observations replace only public reads.
+-    if (!deps.readCandidateFile && [currentSources.prd,currentSources.spec,...currentSources.companions].some(entry=>physicalRebindFile(dir,entry.path)?.sha256 !== entry.sha256)) return {ok:false,code:"CAC-SOURCE-BINDING-MISMATCH"};
+-    const observedAuthority = deps.readState ? current.state.planApproval?.poGateAuthority : checkPoGateAuthority({repoRoot:dir}, deps)?.value;
+-    return verifyAcceptedDeliveryContract({envelope,observations:{repositoryFingerprint:observedAuthority?.repositoryFingerprint,manifestPath:id.manifest,submission:current.state.planSubmission,approval:current.state.planApproval,candidate:{commit:candidateAt.commit,tree:candidateAt.tree},receipts,currentSources,policy,policyBinding:envelope.policyBinding,selectedMode}});
+-  } catch { return {ok:false,code:"CAC-SOURCE-UNAVAILABLE"}; }
+-}
+-
+-/**
+- * Authority gate worktree/HEAD divergence checking (WP-A5-iii, Issue #106, AC-5, IR-1).
+- *
+- * Compares each authority path's worktree bytes against HEAD (`git show HEAD:<path>`).
+- * Pre-commit checking is the gate's purpose, so worktree/HEAD divergence is emitted
+- * as a warning/diagnostic rather than a hard refusal.
+- * The PRD-cardinality check runs against both views and reports per view.
+- */
+-export function checkPoGateAuthority(request = {}, deps = {}) {
+-  const dir = request.repoRoot ?? deps.dir ?? projectDir();
+-  const baseResult = (deps.validateAuthority ?? validatePoGateAuthorityForRepository)({ ...request, repoRoot: dir }, deps);
+-
+-  const spawn = deps.spawn ?? spawnSync;
+-  const divergences = [];
+-  let prdCardinality = {
+-    worktree: { count: 0, paths: [], ok: false },
+-    head: { count: 0, paths: [], ok: false },
+-  };
+-
+-  try {
+-    let featureDir = null;
+-    let planPath = baseResult.value?.planPath ?? null;
+-    let specPath = baseResult.value?.specPath ?? null;
+-
+-    if (planPath) {
+-      featureDir = dirname(planPath).split(sep).join("/");
+-    } else {
+-      const state = readState(dir);
+-      if (state.status === "ok" && state.state.activeFeature?.planPath) {
+-        planPath = state.state.activeFeature.planPath;
+-        featureDir = dirname(planPath).split(sep).join("/");
+-        specPath = `${featureDir}/spec.md`;
+-      }
+-    }
+-
+-    if (featureDir) {
+-      const resolvedFeatureDir = resolve(dir, featureDir);
+-      let worktreePrds = [];
+-      if (existsSync(resolvedFeatureDir)) {
+-        try {
+-          const files = readdirSync(resolvedFeatureDir);
+-          worktreePrds = files
+-            .filter((name) => /^prd_[^/\\]+\.md$/u.test(name))
+-            .map((name) => `${featureDir}/${name}`)
+-            .sort();
+-        } catch {}
+-      }
+-      prdCardinality.worktree = {
+-        count: worktreePrds.length,
+-        paths: worktreePrds,
+-        ok: worktreePrds.length === 1,
+-      };
+-
+-      let headPrds = [];
+-      // C28: the PRD sits directly in the feature directory, exactly as the worktree read above takes it, so only the direct entries are listed.
+-      // A recursive list of a feature directory that holds its evidence (thousands of files after a few candidates) outgrew the 1 MiB default
+-      // buffer of spawnSync: the call failed with ENOBUFS, HEAD counted no PRD and every dispatch and close stopped with CVCT-AUTHORITY-STALE.
+-      const gitLs = spawn("git", ["ls-tree", "--name-only", "HEAD", `${featureDir}/`], {
+-        cwd: dir,
+-        encoding: "utf8",
+-        maxBuffer: 16 * 1024 * 1024,
+-      });
+-      if (gitLs.status === 0 && typeof gitLs.stdout === "string") {
+-        const lines = gitLs.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+-        headPrds = lines
+-          .filter((p) => /^prd_[^/\\]+\.md$/u.test(basename(p)))
+-          .sort();
+-      }
+-      prdCardinality.head = {
+-        count: headPrds.length,
+-        paths: headPrds,
+-        ok: headPrds.length === 1,
+-      };
+-
+-      if (headPrds.length !== 1) {
+-        divergences.push({
+-          code: "AUTHORITY-WORKTREE-HEAD-DIVERGENCE",
+-          path: featureDir,
+-          divergence: "prd-cardinality-divergence",
+-          message: `PRD cardinality in HEAD is ${headPrds.length}, expected 1.`,
+-          headPrds,
+-          worktreePrds,
+-        });
+-      }
+-
+-      const allAuthorityPaths = new Set([
+-        ...(planPath ? [planPath] : []),
+-        ...(specPath ? [specPath] : []),
+-        ...worktreePrds,
+-        ...headPrds,
+-      ]);
+-
+-      for (const authPath of allAuthorityPaths) {
+-        const fullWorktree = resolve(dir, authPath);
+-        const existsInWorktree = existsSync(fullWorktree);
+-        let worktreeSha256 = null;
+-        if (existsInWorktree) {
+-          try {
+-            worktreeSha256 = sha256Bytes(readFileSync(fullWorktree));
+-          } catch {}
+-        }
+-
+-        const gitShow = spawn("git", ["show", `HEAD:${authPath}`], {
+-          cwd: dir,
+-          encoding: "buffer",
+-        });
+-        const existsInHead = gitShow.status === 0;
+-        let headSha256 = null;
+-        if (existsInHead) {
+-          headSha256 = sha256Bytes(gitShow.stdout);
+-        }
+-
+-        if (existsInWorktree && !existsInHead) {
+-          divergences.push({
+-            code: "AUTHORITY-WORKTREE-HEAD-DIVERGENCE",
+-            path: authPath,
+-            divergence: "missing-in-head",
+-            message: `Authority path "${authPath}" exists in worktree but is untracked/unstaged in HEAD.`,
+-            worktreeSha256,
+-            headSha256: null,
+-          });
+-        } else if (!existsInWorktree && existsInHead) {
+-          divergences.push({
+-            code: "AUTHORITY-WORKTREE-HEAD-DIVERGENCE",
+-            path: authPath,
+-            divergence: "missing-in-worktree",
+-            message: `Authority path "${authPath}" exists in HEAD but is missing in worktree.`,
+-            worktreeSha256: null,
+-            headSha256,
+-          });
+-        } else if (existsInWorktree && existsInHead && worktreeSha256 !== headSha256) {
+-          divergences.push({
+-            code: "AUTHORITY-WORKTREE-HEAD-DIVERGENCE",
+-            path: authPath,
+-            divergence: "differs",
+-            message: `Authority path "${authPath}" differs between worktree and HEAD.`,
+-            worktreeSha256,
+-            headSha256,
+-          });
+-        }
+-      }
+-    }
+-  } catch {
+-    // Non-fatal git errors
+-  }
+-
+-  return {
+-    ...baseResult,
+-    divergences,
+-    prdCardinality,
+-    warnings: [
+-      ...(baseResult.warnings ?? []),
+-      ...divergences,
+-    ],
+-    diagnostics: [
+-      ...(baseResult.diagnostics ?? []),
+-      ...divergences,
+-    ],
+-  };
+-}
++export { acceptedCandidateAt, acceptedCandidateFile, acceptedContractBlob, acceptedContractFile, checkPoGateAuthority, physicalRebindFile, readAcceptedDeliveryContract, sha256Bytes } from "./pipeline-state-accepted-contract-read.mjs";
+diff --git a/plugins/pipeline-core/lib/pipeline-state-accepted-contract-read.mjs b/plugins/pipeline-core/lib/pipeline-state-accepted-contract-read.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3e1c9ac89a67cd340e67368a81d91bbfefe54f2e
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pipeline-state-accepted-contract-read.mjs
+@@ -0,0 +1,319 @@
++// SPDX-License-Identifier: SUL-1.0
++// Write-free home of the accepted-delivery-contract read (C72 W6-DC2): `readAcceptedDeliveryContract` and everything it needs, moved byte-identically
++// out of lib/pipeline-state-accepted-contract-core.mjs, which re-exports every name. The policy and authority reads now come from their write-free
++// twins (critical-human-proof-policy-read, po-gate-authority-read), the same bindings the write-capable modules re-export. What still reaches a writer is
++// only the import edges named in the W6-DC2 notes (critic-accepted-contract-core, feature-package-topology, plan-approval-device-rebind, plan-spec-state-v2, pipeline-state-core).
++
++import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
++import { createHash } from "node:crypto";
++import { createAcceptedDeliveryContractEnvelope, verifyAcceptedDeliveryContract } from "./critic-accepted-contract-core.mjs";
++import { resolveCanonicalArtifactIdentity as acceptedContractArtifactIdentity } from "./feature-package-topology.mjs";
++import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
++import { spawnSync } from "node:child_process";
++import { canonical as canonicalDesignApproval } from "./po-approval-proof.mjs";
++import { validatePoGateAuthorityForRepository } from "./po-gate-authority-read.mjs";
++import { profileSourceChangedKeys } from "./plan-approval-device-rebind.mjs";
++import { derivePlanLifecycle } from "./plan-spec-state-v2.mjs";
++import { readCriticalHumanProofPolicy, readHumanApprovalMode } from "./critical-human-proof-policy-read.mjs";
++import { projectDir, readState } from "./pipeline-state-core.mjs";
++
++export function sha256Bytes(value) {
++  return createHash("sha256").update(value).digest("hex");
++}
++
++export function physicalRebindFile(dir, relativePath) {
++  if (typeof relativePath !== "string" || relativePath.length < 1 || relativePath.length > 240
++    || isAbsolute(relativePath) || relativePath.includes("\\") || relativePath.includes("\0")) return null;
++  const parts = relativePath.split("/");
++  if (parts.some((part) => part === "" || part === "." || part === "..")) return null;
++  let root;
++  try {
++    root = realpathSync(resolve(dir));
++    if (root !== resolve(dir) || !lstatSync(root).isDirectory()) return null;
++    let cursor = root;
++    for (const part of parts) {
++      cursor = join(cursor, part);
++      const info = lstatSync(cursor);
++      if (info.isSymbolicLink()) return null;
++    }
++    const info = lstatSync(cursor);
++    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || realpathSync(cursor) !== cursor) return null;
++    const bytes = readFileSync(cursor);
++    const after = lstatSync(cursor);
++    if (!after.isFile() || after.isSymbolicLink() || after.nlink !== 1
++      || info.dev !== after.dev || info.ino !== after.ino || info.mode !== after.mode
++      || info.size !== after.size || info.mtimeMs !== after.mtimeMs || realpathSync(cursor) !== cursor) return null;
++    return {
++      path: relativePath,
++      absolute: cursor,
++      bytes,
++      sha256: sha256Bytes(bytes),
++      // Canonical plan JSON accepts safe integers only; filesystem identity
++      // values are platform-width values and mtimeMs may be fractional.
++      identity: { dev: String(info.dev), ino: String(info.ino), mode: String(info.mode), size: String(info.size), mtimeMs: String(info.mtimeMs) },
++    };
++  } catch { return null; }
++}
++
++export function acceptedContractBlob(bytes, length = 40) {
++  const raw = Buffer.from(bytes);
++  return createHash(length === 64 ? "sha256" : "sha1").update(Buffer.from("blob " + raw.length + "\0")).update(raw).digest("hex");
++}
++
++export function acceptedContractFile(dir, path, maxBytes = 1048576) {
++  const root = realpathSync(resolve(dir));
++  if (typeof path !== "string" || !/^(?:specs\/[A-Za-z0-9_-]+\/evidence\/accepted-delivery-contract-[a-f0-9]{64}\.json)$/u.test(path)) throw Error("unsafe retained path");
++  let target = root;
++  for (const part of path.split("/")) {
++    target = join(target, part);
++    const stat = lstatSync(target);
++    if (stat.isSymbolicLink() || realpathSync(target) !== target) throw Error("unsafe retained component");
++    if (target === join(root,path) && (!stat.isFile() || stat.nlink !== 1 || stat.size > maxBytes)) throw Error("unsafe retained file");
++  }
++  return readFileSync(target);
++}
++
++export function acceptedCandidateFile({dir,candidate,path}) {
++  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(candidate?.commit ?? "") || typeof path !== "string" || path.startsWith("/") || path.split("/").some(part=>part === ".." || part === "")) throw Error("unsafe candidate source");
++  const result = spawnSync("git",["show",candidate.commit + ":" + path],{cwd:dir,maxBuffer:1048576});
++  if (result.status !== 0) throw Error("original source unavailable");
++  return result.stdout;
++}
++
++export function acceptedCandidateAt({dir,candidate}) {
++  const result = spawnSync("git",["rev-parse",candidate.commit,candidate.commit + "^{tree}"],{cwd:dir,encoding:"utf8"});
++  const values = result.stdout?.trim().split(/\s+/u);
++  return result.status === 0 && values?.length === 2 ? {ok:true,commit:values[0],tree:values[1]} : {ok:false};
++}
++
++function acceptedOriginalPolicy({dir,candidate,path}, reader) {
++  const bytes = acceptedCandidateFile({dir,candidate,path});
++  const physical = physicalRebindFile(dir,path);
++  if (!physical) throw Error("current policy differs from original approval policy");
++  // G20-64: the PO profile source may differ from the approved bytes in its model routing only (the rule rebind-approval
++  // applies, G20-58); the approval mode, gates and every other key still have to be the approved ones.
++  const routingOnly = path === "pipeline.user.yaml"
++    && profileSourceChangedKeys(Buffer.from(bytes).toString("utf8"), Buffer.from(physical.bytes).toString("utf8")).length === 0;
++  if (!Buffer.from(physical.bytes).equals(Buffer.from(bytes)) && !routingOnly) throw Error("current policy differs from original approval policy");
++  return reader(dir);
++}
++
++function acceptedOriginalMode({dir,candidate}) {
++  const selected = readHumanApprovalMode(dir);
++  if (selected.scope === "default" && selected.source === "default") {
++    // Default approval KEY may coexist with a committed language policy file.
++    // Preserve original/current file equality before accepting that same mode.
++    if (existsSync(join(dir,"pipeline.user.yaml"))) return acceptedOriginalPolicy({dir,candidate,path:"pipeline.user.yaml"},readHumanApprovalMode);
++    const listed = spawnSync("git",["ls-tree",candidate.commit,"--","pipeline.user.yaml"],{cwd:dir,encoding:"utf8"});
++    if (listed.status !== 0 || listed.stdout.trim() !== "") throw Error("original selected mode differs");
++    return selected;
++  }
++  return acceptedOriginalPolicy({dir,candidate,path:"pipeline.user.yaml"},readHumanApprovalMode);
++}
++
++/** N14: the first registration check that fails, with the expected and the observed value, so a refusal says what to change. */
++function acceptedRegistrationFault(registration, envelope, made, envelopePath) {
++  const id = registration?.identity;
++  if (registration?.status !== "resolved" || !id) return `the feature manifest registers no artifact at ${envelopePath} (resolver status ${registration?.status ?? "unavailable"})`;
++  const show = value => typeof value === "string" && value.length === 64 ? `${value.slice(0,12)}...` : JSON.stringify(value);
++  const checks = [["featureId",envelope.featureId,id.featureId],["manifest",envelope.manifestPath,id.manifest],["path",envelopePath,id.path],["sha256",made.sha256,id.sha256],
++    ["class","candidate-evidence",id.class],["authority",false,id.authority],["mutability","immutable",id.mutability],["retention","retain",id.retention]];
++  const bad = checks.find(([,expected,observed]) => expected !== observed);
++  return bad ? `registration field ${bad[0]} is ${show(bad[2])}, the accepted-contract envelope needs ${show(bad[1])}` : null;
++}
++
++export function readAcceptedDeliveryContract({dir,envelopePath} = {}, deps = {}) {
++  try {
++    const raw = (deps.readRetainedEnvelope ?? (({dir,path})=>acceptedContractFile(dir,path)))({dir,path:envelopePath});
++    const envelope = JSON.parse(Buffer.from(raw).toString("utf8"));
++    const made = createAcceptedDeliveryContractEnvelope(envelope && Object.fromEntries(Object.entries(envelope).filter(([key])=>key !== "schema")));
++    if (!made.ok || envelope.schema !== "pipeline.accepted-delivery-contract-evidence.v1" || made.path !== envelopePath || !Buffer.from(raw).equals(Buffer.from(canonicalDesignApproval(envelope)))) return {ok:false,code:"CAC-ENVELOPE-UNAVAILABLE"};
++    const registration = (deps.resolveCanonicalArtifactIdentity ?? acceptedContractArtifactIdentity)(dir,envelopePath);
++    const id = registration?.identity;
++    const registrationFault = acceptedRegistrationFault(registration,envelope,made,envelopePath);
++    if (registrationFault) return {ok:false,code:"CAC-REGISTRATION-INVALID",detail:registrationFault};
++    const current = (deps.readState ?? readState)(dir);
++    const currentLifecycle = current?.status === "ok" ? derivePlanLifecycle(current.state) : null;
++    if (current?.status !== "ok" || current.state?.planApproved !== true || !currentLifecycle?.ok || currentLifecycle.approvalCurrent !== true || !["approved", "implementing"].includes(currentLifecycle.status)) return {ok:false,code:"CAC-APPROVAL-STALE"};
++    const candidate = envelope.request.approvalIntent.value.candidate;
++    const candidateAt = (deps.gitCandidateAt ?? acceptedCandidateAt)({dir,candidate});
++    if (!candidateAt?.ok || candidateAt.commit !== candidate.commit || candidateAt.tree !== candidate.tree) return {ok:false,code:"CAC-SOURCE-UNAVAILABLE"};
++    const read = path => Buffer.from((deps.readCandidateFile ?? acceptedCandidateFile)({dir,candidate,path}));
++    const policyBytes = read(envelope.policyBinding.path);
++    if (sha256Bytes(policyBytes) !== envelope.policyBinding.sha256 || acceptedContractBlob(policyBytes,envelope.policyBinding.blobOid.length) !== envelope.policyBinding.blobOid) return {ok:false,code:"CAC-POLICY-BINDING-MISMATCH"};
++    const selectedModeRaw = (deps.readOriginalApprovalMode ?? acceptedOriginalMode)({dir,candidate});
++    const selectedMode = {mode:selectedModeRaw.mode,scope:selectedModeRaw.scope,source:selectedModeRaw.source};
++    const policy = envelope.policyBinding.mode === "chat"
++      ? (deps.readOriginalProofPolicy ? deps.readOriginalProofPolicy({dir,candidate}) : readCriticalHumanProofPolicy(dir))
++      : (deps.readOriginalProofPolicy ?? ((request)=>acceptedOriginalPolicy({...request,path:"project/critical-human-proof.json"},readCriticalHumanProofPolicy)))({dir,candidate});
++    const original = envelope.request.binding.sources;
++    const source = entry => ({path:entry.path,sha256:sha256Bytes(read(entry.path))});
++    const currentSources = {prd:source(original.prd),spec:source(original.spec),companions:original.companions.map(source)};
++    const receipts = envelope.request.binding.reviewReceipts.map(entry=>({path:entry.path,bytes:read(entry.path)}));
++    // Default runtime also rejects current source drift. Controlled fixture observations replace only public reads.
++    if (!deps.readCandidateFile && [currentSources.prd,currentSources.spec,...currentSources.companions].some(entry=>physicalRebindFile(dir,entry.path)?.sha256 !== entry.sha256)) return {ok:false,code:"CAC-SOURCE-BINDING-MISMATCH"};
++    const observedAuthority = deps.readState ? current.state.planApproval?.poGateAuthority : checkPoGateAuthority({repoRoot:dir}, deps)?.value;
++    return verifyAcceptedDeliveryContract({envelope,observations:{repositoryFingerprint:observedAuthority?.repositoryFingerprint,manifestPath:id.manifest,submission:current.state.planSubmission,approval:current.state.planApproval,candidate:{commit:candidateAt.commit,tree:candidateAt.tree},receipts,currentSources,policy,policyBinding:envelope.policyBinding,selectedMode}});
++  } catch { return {ok:false,code:"CAC-SOURCE-UNAVAILABLE"}; }
++}
++
++/**
++ * Authority gate worktree/HEAD divergence checking (WP-A5-iii, Issue #106, AC-5, IR-1).
++ *
++ * Compares each authority path's worktree bytes against HEAD (`git show HEAD:<path>`).
++ * Pre-commit checking is the gate's purpose, so worktree/HEAD divergence is emitted
++ * as a warning/diagnostic rather than a hard refusal.
++ * The PRD-cardinality check runs against both views and reports per view.
++ */
++export function checkPoGateAuthority(request = {}, deps = {}) {
++  const dir = request.repoRoot ?? deps.dir ?? projectDir();
++  const baseResult = (deps.validateAuthority ?? validatePoGateAuthorityForRepository)({ ...request, repoRoot: dir }, deps);
++
++  const spawn = deps.spawn ?? spawnSync;
++  const divergences = [];
++  let prdCardinality = {
++    worktree: { count: 0, paths: [], ok: false },
++    head: { count: 0, paths: [], ok: false },
++  };
++
++  try {
++    let featureDir = null;
++    let planPath = baseResult.value?.planPath ?? null;
++    let specPath = baseResult.value?.specPath ?? null;
++
++    if (planPath) {
++      featureDir = dirname(planPath).split(sep).join("/");
++    } else {
++      const state = readState(dir);
++      if (state.status === "ok" && state.state.activeFeature?.planPath) {
++        planPath = state.state.activeFeature.planPath;
++        featureDir = dirname(planPath).split(sep).join("/");
++        specPath = `${featureDir}/spec.md`;
++      }
++    }
++
++    if (featureDir) {
++      const resolvedFeatureDir = resolve(dir, featureDir);
++      let worktreePrds = [];
++      if (existsSync(resolvedFeatureDir)) {
++        try {
++          const files = readdirSync(resolvedFeatureDir);
++          worktreePrds = files
++            .filter((name) => /^prd_[^/\\]+\.md$/u.test(name))
++            .map((name) => `${featureDir}/${name}`)
++            .sort();
++        } catch {}
++      }
++      prdCardinality.worktree = {
++        count: worktreePrds.length,
++        paths: worktreePrds,
++        ok: worktreePrds.length === 1,
++      };
++
++      let headPrds = [];
++      // C28: the PRD sits directly in the feature directory, exactly as the worktree read above takes it, so only the direct entries are listed.
++      // A recursive list of a feature directory that holds its evidence (thousands of files after a few candidates) outgrew the 1 MiB default
++      // buffer of spawnSync: the call failed with ENOBUFS, HEAD counted no PRD and every dispatch and close stopped with CVCT-AUTHORITY-STALE.
++      const gitLs = spawn("git", ["ls-tree", "--name-only", "HEAD", `${featureDir}/`], {
++        cwd: dir,
++        encoding: "utf8",
++        maxBuffer: 16 * 1024 * 1024,
++      });
++      if (gitLs.status === 0 && typeof gitLs.stdout === "string") {
++        const lines = gitLs.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
++        headPrds = lines
++          .filter((p) => /^prd_[^/\\]+\.md$/u.test(basename(p)))
++          .sort();
++      }
++      prdCardinality.head = {
++        count: headPrds.length,
++        paths: headPrds,
++        ok: headPrds.length === 1,
++      };
++
++      if (headPrds.length !== 1) {
++        divergences.push({
++          code: "AUTHORITY-WORKTREE-HEAD-DIVERGENCE",
++          path: featureDir,
++          divergence: "prd-cardinality-divergence",
++          message: `PRD cardinality in HEAD is ${headPrds.length}, expected 1.`,
++          headPrds,
++          worktreePrds,
++        });
++      }
++
++      const allAuthorityPaths = new Set([
++        ...(planPath ? [planPath] : []),
++        ...(specPath ? [specPath] : []),
++        ...worktreePrds,
++        ...headPrds,
++      ]);
++
++      for (const authPath of allAuthorityPaths) {
++        const fullWorktree = resolve(dir, authPath);
++        const existsInWorktree = existsSync(fullWorktree);
++        let worktreeSha256 = null;
++        if (existsInWorktree) {
++          try {
++            worktreeSha256 = sha256Bytes(readFileSync(fullWorktree));
++          } catch {}
++        }
++
++        const gitShow = spawn("git", ["show", `HEAD:${authPath}`], {
++          cwd: dir,
++          encoding: "buffer",
++        });
++        const existsInHead = gitShow.status === 0;
++        let headSha256 = null;
++        if (existsInHead) {
++          headSha256 = sha256Bytes(gitShow.stdout);
++        }
++
++        if (existsInWorktree && !existsInHead) {
++          divergences.push({
++            code: "AUTHORITY-WORKTREE-HEAD-DIVERGENCE",
++            path: authPath,
++            divergence: "missing-in-head",
++            message: `Authority path "${authPath}" exists in worktree but is untracked/unstaged in HEAD.`,
++            worktreeSha256,
++            headSha256: null,
++          });
++        } else if (!existsInWorktree && existsInHead) {
++          divergences.push({
++            code: "AUTHORITY-WORKTREE-HEAD-DIVERGENCE",
++            path: authPath,
++            divergence: "missing-in-worktree",
++            message: `Authority path "${authPath}" exists in HEAD but is missing in worktree.`,
++            worktreeSha256: null,
++            headSha256,
++          });
++        } else if (existsInWorktree && existsInHead && worktreeSha256 !== headSha256) {
++          divergences.push({
++            code: "AUTHORITY-WORKTREE-HEAD-DIVERGENCE",
++            path: authPath,
++            divergence: "differs",
++            message: `Authority path "${authPath}" differs between worktree and HEAD.`,
++            worktreeSha256,
++            headSha256,
++          });
++        }
++      }
++    }
++  } catch {
++    // Non-fatal git errors
++  }
++
++  return {
++    ...baseResult,
++    divergences,
++    prdCardinality,
++    warnings: [
++      ...(baseResult.warnings ?? []),
++      ...divergences,
++    ],
++    diagnostics: [
++      ...(baseResult.diagnostics ?? []),
++      ...divergences,
++    ],
++  };
++}
+diff --git a/plugins/pipeline-core/lib/worktree-discovery-read.mjs b/plugins/pipeline-core/lib/worktree-discovery-read.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..26ba73594e8645ab0750e32a6c8222b1c8d981df
+--- /dev/null
++++ b/plugins/pipeline-core/lib/worktree-discovery-read.mjs
+@@ -0,0 +1,219 @@
++// SPDX-License-Identifier: SUL-1.0
++// Write-free home of repository discovery (C72 W6-DC2): `discoverRepository` and the helpers only it needs, moved byte-identically out of
++// lib/worktree-lifecycle-support.mjs, which re-exports every name. The inspection memo, `runGit` (which drops the memo before any git command
++// that is not a known read) and the error class travel together, so there is exactly one memo and one WorktreeLifecycleError.
++
++import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
++import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
++import { spawnSync } from "node:child_process";
++import { hasExpectedSpawnStatus, isSuccessfulSpawn } from "./successful-spawn.mjs";
++import { GIT_NULL_DEVICE } from "./git-null-device.mjs";
++
++const FIXED_GIT_CONFIG = [
++  "-c", `core.hooksPath=${GIT_NULL_DEVICE}`,
++  "-c", "commit.gpgSign=false",
++  "-c", "tag.gpgSign=false",
++  "-c", "core.fsmonitor=false",
++  "-c", "credential.helper=",
++];
++
++export class WorktreeLifecycleError extends Error {
++  constructor(code, message) {
++    super(message);
++    this.name = "WorktreeLifecycleError";
++    this.code = code;
++  }
++}
++
++export function fail(code, message) {
++  throw new WorktreeLifecycleError(code, message);
++}
++
++function gitEnvironment(env = process.env) {
++  // GIT_CEILING_DIRECTORIES is forwarded when set (AC-260, PO decision D32): it is Git's own documented bound on the
++  // upward repository search, so a git-less directory below a ceiling never resolves to a repository above it. It only
++  // narrows discovery (Git never excludes the start directory itself); callers that do not set it get the same
++  // environment as before.
++  const allowed = [
++    "PATH", "SystemRoot", "SYSTEMROOT", "WINDIR", "TMP", "TEMP", "TMPDIR",
++    "LANG", "LC_ALL", "LC_CTYPE", "GIT_CEILING_DIRECTORIES",
++  ];
++  const result = {};
++  for (const key of allowed) if (typeof env[key] === "string") result[key] = env[key];
++  result.GIT_CONFIG_NOSYSTEM = "1";
++  result.GIT_CONFIG_GLOBAL = GIT_NULL_DEVICE;
++  result.GIT_TERMINAL_PROMPT = "0";
++  result.GIT_ASKPASS = process.platform === "win32" ? "" : "/bin/false";
++  result.GIT_PAGER = "cat";
++  result.GIT_EDITOR = "true";
++  result.GIT_SEQUENCE_EDITOR = "true";
++  result.LC_ALL = "C";
++  return result;
++}
++
++export function runGit(cwd, args, options = {}) {
++  const spawn = options.spawn ?? spawnSync;
++  // C71-I2: anything run here that is not a known read may change the repository; the inspection memo is dropped before it runs.
++  if (!(READ_ONLY_GIT_COMMANDS.has(args[0]) || (args[0] === "worktree" && args[1] === "list"))) repositoryInspectionMemo.clear();
++  const result = spawn("git", [...FIXED_GIT_CONFIG, ...args], {
++    cwd,
++    env: gitEnvironment(options.env),
++    encoding: options.encoding ?? "utf8",
++    maxBuffer: options.maxBuffer ?? 16 * 1024 * 1024,
++    shell: false,
++    // Forwarded so `discoverRepository(...)` callers (PHX-2, external-push-ledger.mjs's two
++    // integration points) can bound their git spawns -- undefined/absent stays a no-op, so no
++    // existing caller that never passed a timeout changes behavior (spawnSync's own default).
++    ...(options.timeout !== undefined ? { timeout: options.timeout } : {}),
++  });
++  if (isSuccessfulSpawn(result)) return result;
++  // `symbolic-ref -q HEAD` is the sole caller that expects a nonzero typed
++  // outcome: status 1 means detached HEAD. Keep that protocol narrow rather
++  // than turning every numeric Git failure into a successful observation.
++  if (options.allowNonzero && hasExpectedSpawnStatus(result, [0, 1])) return result;
++  if (result?.error) fail("WT-GIT-SPAWN", `git could not start: ${result.error.message}`);
++  const detail = String(result.stderr || result.stdout || "").trim().slice(0, 500);
++  fail("WT-GIT-FAILED", `git ${args[0] || "command"} failed (${result.status})${detail ? `: ${detail}` : ""}`);
++}
++
++export function gitText(cwd, args, options = {}) {
++  return String(runGit(cwd, args, options).stdout).trim();
++}
++
++export function isInside(root, target) {
++  const rel = relative(root, target);
++  return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
++}
++
++export function assertExistingDirectoryPhysical(path, label) {
++  const entry = lstatSync(path);
++  if (entry.isSymbolicLink() || !entry.isDirectory()) fail("WT-PATH-TYPE", `${label} must be a non-symlink directory`);
++  const physical = realpathSync(path);
++  if (physical !== resolve(path)) fail("WT-PATH-ALIAS", `${label} must be addressed by its physical path`);
++  return physical;
++}
++
++export function parseWorktreePorcelain(raw) {
++  const records = [];
++  let current = null;
++  for (const field of String(raw).split("\0")) {
++    if (field === "") {
++      if (current) records.push(current);
++      current = null;
++      continue;
++    }
++    const split = field.indexOf(" ");
++    const key = split === -1 ? field : field.slice(0, split);
++    const value = split === -1 ? true : field.slice(split + 1);
++    if (key === "worktree") {
++      if (current) records.push(current);
++      current = { path: value };
++    } else {
++      if (!current) fail("WT-WORKTREE-LIST", "worktree porcelain contains a field before worktree");
++      current[key] = value;
++    }
++  }
++  if (current) records.push(current);
++  return records;
++}
++
++// C71-I2 (ADR-0127 Decision 1): a hook process inspected the repository dozens of times (three git spawns each). The inspection is answered from a
++// per-process memo keyed by the physical start path and the ceiling directories, and the memo is DROPPED, never served, when: (1) the caller asks
++// for `options.fresh === true` or injects its own `spawn`/`env`; (2) this process runs through `runGit` a git command that is not on the read-only
++// list (worktree add/remove/prune/move/repair, checkout, commit, config write: anything not shown to be a read); (3) a file git reads for the answer
++// differs from what the memo saw (the HEADs and refs they name, the packed refs, the linked-worktree entries and their directory, the config, the
++// identity of every listed path, the `.git`/`HEAD` entries from the start up to the primary root); a change by ANOTHER process or a registry heal
++// that changed the worktree set is seen this way; (4) anything is unreadable or unexpected (fail closed: inspect again). The caller gets a copy.
++const repositoryInspectionMemo = new Map(), REPOSITORY_INSPECTION_LIMIT = 64;
++const READ_ONLY_GIT_COMMANDS = new Set(["rev-parse", "status", "cat-file", "show", "ls-files", "ls-tree", "diff", "log", "for-each-ref", "merge-base", "show-ref", "rev-list", "describe"]);
++export function forgetRepositoryInspections() { repositoryInspectionMemo.clear(); }
++function inspectionEntryIdentity(path) {
++  try {
++    const info = lstatSync(path, { bigint: true });
++    return `${info.dev}:${info.ino}:${info.mtimeNs}:${info.size}:${info.isDirectory() ? "d" : info.isFile() ? "f" : info.isSymbolicLink() ? "l" : "o"}`;
++  } catch { return "-"; }
++}
++const inspectionFileText = (path) => { try { return readFileSync(path, "utf8"); } catch { return null; } };
++
++// The text a repository inspection depends on, or null when it cannot be witnessed (nothing is memoized then).
++function repositoryInspectionWitness(start, repo) {
++  if (!isInside(repo.primaryRoot, start)) return null;
++  const rows = [];
++  for (let directory = start; ; directory = dirname(directory)) {
++    rows.push(`${inspectionEntryIdentity(directory)}|${inspectionEntryIdentity(join(directory, ".git"))}|${inspectionEntryIdentity(join(directory, "HEAD"))}`);
++    if (directory === repo.primaryRoot || dirname(directory) === directory) break;
++  }
++  const headFiles = [join(repo.commonDir, "HEAD")], linkedDirectory = join(repo.commonDir, "worktrees");
++  rows.push(...["config", "packed-refs", "worktrees"].map((name) => `${name}:${inspectionEntryIdentity(join(repo.commonDir, name))}`));
++  let linked = [];
++  try { linked = readdirSync(linkedDirectory).sort(); } catch (error) { if (error?.code !== "ENOENT") return null; }
++  for (const name of linked) {
++    headFiles.push(join(linkedDirectory, name, "HEAD"));
++    for (const file of ["gitdir", "commondir", "locked"]) rows.push(`${name}/${file}:${inspectionFileText(join(linkedDirectory, name, file)) ?? "-"}`);
++  }
++  for (const file of headFiles) {
++    const text = inspectionFileText(file), named = /^ref: (refs\/[^\r\n]+)\s*$/u.exec(text ?? "");
++    if (text === null) return null;
++    rows.push(`${file}:${text}`);
++    if (named) rows.push(`${named[1]}:${inspectionFileText(join(repo.commonDir, named[1])) ?? "-"}`);
++  }
++  for (const entry of repo.worktrees) rows.push(`path:${entry.path}:${inspectionEntryIdentity(entry.path)}`);
++  return rows.join("\n");
++}
++
++const copyRepositoryInspection = (repo) => ({ ...repo, worktrees: repo.worktrees.map((entry) => ({ ...entry })) });
++
++function memoizedRepositoryInspection(key, start) {
++  const memo = repositoryInspectionMemo.get(key);
++  if (!memo) return null;
++  try {
++    assertExistingDirectoryPhysical(memo.repo.commonDir, "git common directory");
++    assertExistingDirectoryPhysical(memo.repo.primaryRoot, "primary checkout");
++    if (repositoryInspectionWitness(start, memo.repo) === memo.witness) return copyRepositoryInspection(memo.repo);
++  } catch { /* dropped below; the full inspection decides */ }
++  repositoryInspectionMemo.delete(key);
++  return null;
++}
++
++export function discoverRepository(startPath, options = {}) {
++  const start = assertExistingDirectoryPhysical(startPath, "repository path");
++  const memoizable = options.spawn === undefined && options.env === undefined, key = `${start}\0${process.env.GIT_CEILING_DIRECTORIES ?? ""}`;
++  if (memoizable && options.fresh !== true) { const known = memoizedRepositoryInspection(key, start); if (known) return known; }
++  const repo = inspectRepository(start, options);
++  if (memoizable) {
++    let witness = null;
++    try { witness = repositoryInspectionWitness(start, repo); } catch { witness = null; }
++    if (witness === null) repositoryInspectionMemo.delete(key);
++    else {
++      if (repositoryInspectionMemo.size >= REPOSITORY_INSPECTION_LIMIT) repositoryInspectionMemo.delete(repositoryInspectionMemo.keys().next().value);
++      repositoryInspectionMemo.set(key, { repo: copyRepositoryInspection(repo), witness });
++    }
++  }
++  return repo;
++}
++
++function inspectRepository(start, options) {
++  const commonRaw = gitText(start, ["rev-parse", "--path-format=absolute", "--git-common-dir"], options);
++  const commonDir = realpathSync(commonRaw);
++  if (basename(commonDir) !== ".git") fail("WT-GIT-COMMON-DIR", "primary checkout must have a physical .git common directory");
++  const primaryRoot = assertExistingDirectoryPhysical(dirname(commonDir), "primary checkout");
++  // Git for Windows emits forward slashes in porcelain even when Node's
++  // resolved/physical paths use backslashes. Canonicalize every row at this
++  // boundary so all consumers compare paths in the host's native form.
++  const records = parseWorktreePorcelain(runGit(start, ["worktree", "list", "--porcelain", "-z"], options).stdout)
++    .map((entry) => {
++      const nativePath = resolve(entry.path);
++      return { ...entry, path: existsSync(nativePath) ? realpathSync(nativePath) : nativePath };
++    });
++  const primaryRecord = records.find((entry) => {
++    try { return realpathSync(entry.path) === primaryRoot; } catch { return false; }
++  });
++  if (!primaryRecord) fail("WT-PRIMARY-MISSING", "Git did not report the physical primary checkout");
++  return {
++    start,
++    primaryRoot,
++    commonDir,
++    objectFormat: gitText(start, ["rev-parse", "--show-object-format"], options),
++    worktrees: records,
++  };
++}
+diff --git a/plugins/pipeline-core/lib/worktree-lifecycle-support.mjs b/plugins/pipeline-core/lib/worktree-lifecycle-support.mjs
+index dfbf28b5be6760a50f456354382e3a2a7a577b3a..773a3b551c1d1aac22d230178a001d455fb80ed8 100644
+--- a/plugins/pipeline-core/lib/worktree-lifecycle-support.mjs
++++ b/plugins/pipeline-core/lib/worktree-lifecycle-support.mjs
+@@ -4,11 +4,8 @@
+ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+ import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+ import { uptime } from "node:os";
+-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+-import { spawnSync } from "node:child_process";
++import { basename, dirname, join, relative, resolve, sep } from "node:path";
+ import { assessWindowsPrivatePath, hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
+-import { hasExpectedSpawnStatus, isSuccessfulSpawn } from "./successful-spawn.mjs";
+-import { GIT_NULL_DEVICE } from "./git-null-device.mjs";
+ 
+ export const WORKTREE_RECORD_SCHEMA = "pipeline.worktree-lifecycle.v1";
+ 
+@@ -38,25 +35,9 @@ const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+ 
+ export const SHA256 = /^[0-9a-f]{64}$/;
+ 
+-const FIXED_GIT_CONFIG = [
+-  "-c", `core.hooksPath=${GIT_NULL_DEVICE}`,
+-  "-c", "commit.gpgSign=false",
+-  "-c", "tag.gpgSign=false",
+-  "-c", "core.fsmonitor=false",
+-  "-c", "credential.helper=",
+-];
+-
+-export class WorktreeLifecycleError extends Error {
+-  constructor(code, message) {
+-    super(message);
+-    this.name = "WorktreeLifecycleError";
+-    this.code = code;
+-  }
+-}
+-
+-export function fail(code, message) {
+-  throw new WorktreeLifecycleError(code, message);
+-}
++// C72 W6-DC2: repository discovery, runGit/gitText, the error class and their helpers live in the write-free worktree-discovery-read.mjs; every name stays exported from here.
++import { WorktreeLifecycleError, assertExistingDirectoryPhysical, discoverRepository, fail, forgetRepositoryInspections, gitText, isInside, parseWorktreePorcelain, runGit } from "./worktree-discovery-read.mjs";
++export { WorktreeLifecycleError, assertExistingDirectoryPhysical, discoverRepository, fail, forgetRepositoryInspections, gitText, isInside, parseWorktreePorcelain, runGit };
+ 
+ export function canonicalJson(value) {
+   return `${JSON.stringify(value, null, 2)}\n`;
+@@ -70,57 +51,6 @@ export function nowIso(now = new Date()) {
+   return now.toISOString();
+ }
+ 
+-function gitEnvironment(env = process.env) {
+-  // GIT_CEILING_DIRECTORIES is forwarded when set (AC-260, PO decision D32): it is Git's own documented bound on the
+-  // upward repository search, so a git-less directory below a ceiling never resolves to a repository above it. It only
+-  // narrows discovery (Git never excludes the start directory itself); callers that do not set it get the same
+-  // environment as before.
+-  const allowed = [
+-    "PATH", "SystemRoot", "SYSTEMROOT", "WINDIR", "TMP", "TEMP", "TMPDIR",
+-    "LANG", "LC_ALL", "LC_CTYPE", "GIT_CEILING_DIRECTORIES",
+-  ];
+-  const result = {};
+-  for (const key of allowed) if (typeof env[key] === "string") result[key] = env[key];
+-  result.GIT_CONFIG_NOSYSTEM = "1";
+-  result.GIT_CONFIG_GLOBAL = GIT_NULL_DEVICE;
+-  result.GIT_TERMINAL_PROMPT = "0";
+-  result.GIT_ASKPASS = process.platform === "win32" ? "" : "/bin/false";
+-  result.GIT_PAGER = "cat";
+-  result.GIT_EDITOR = "true";
+-  result.GIT_SEQUENCE_EDITOR = "true";
+-  result.LC_ALL = "C";
+-  return result;
+-}
+-
+-export function runGit(cwd, args, options = {}) {
+-  const spawn = options.spawn ?? spawnSync;
+-  // C71-I2: anything run here that is not a known read may change the repository; the inspection memo is dropped before it runs.
+-  if (!(READ_ONLY_GIT_COMMANDS.has(args[0]) || (args[0] === "worktree" && args[1] === "list"))) repositoryInspectionMemo.clear();
+-  const result = spawn("git", [...FIXED_GIT_CONFIG, ...args], {
+-    cwd,
+-    env: gitEnvironment(options.env),
+-    encoding: options.encoding ?? "utf8",
+-    maxBuffer: options.maxBuffer ?? 16 * 1024 * 1024,
+-    shell: false,
+-    // Forwarded so `discoverRepository(...)` callers (PHX-2, external-push-ledger.mjs's two
+-    // integration points) can bound their git spawns -- undefined/absent stays a no-op, so no
+-    // existing caller that never passed a timeout changes behavior (spawnSync's own default).
+-    ...(options.timeout !== undefined ? { timeout: options.timeout } : {}),
+-  });
+-  if (isSuccessfulSpawn(result)) return result;
+-  // `symbolic-ref -q HEAD` is the sole caller that expects a nonzero typed
+-  // outcome: status 1 means detached HEAD. Keep that protocol narrow rather
+-  // than turning every numeric Git failure into a successful observation.
+-  if (options.allowNonzero && hasExpectedSpawnStatus(result, [0, 1])) return result;
+-  if (result?.error) fail("WT-GIT-SPAWN", `git could not start: ${result.error.message}`);
+-  const detail = String(result.stderr || result.stdout || "").trim().slice(0, 500);
+-  fail("WT-GIT-FAILED", `git ${args[0] || "command"} failed (${result.status})${detail ? `: ${detail}` : ""}`);
+-}
+-
+-export function gitText(cwd, args, options = {}) {
+-  return String(runGit(cwd, args, options).stdout).trim();
+-}
+-
+ export function ensureSafeId(value, label) {
+   if (typeof value !== "string" || !SAFE_ID.test(value)) fail("WT-INVALID-ID", `${label} is not a safe identifier`);
+   return value;
+@@ -148,19 +78,6 @@ function ensureSafePurpose(purpose) {
+   return purpose;
+ }
+ 
+-export function isInside(root, target) {
+-  const rel = relative(root, target);
+-  return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
+-}
+-
+-export function assertExistingDirectoryPhysical(path, label) {
+-  const entry = lstatSync(path);
+-  if (entry.isSymbolicLink() || !entry.isDirectory()) fail("WT-PATH-TYPE", `${label} must be a non-symlink directory`);
+-  const physical = realpathSync(path);
+-  if (physical !== resolve(path)) fail("WT-PATH-ALIAS", `${label} must be addressed by its physical path`);
+-  return physical;
+-}
+-
+ export function assertNoSymlinkComponents(rootPhysical, target) {
+   if (!isInside(rootPhysical, target) || target === rootPhysical) fail("WT-OUTSIDE-PRIMARY", "target is outside the physical primary root");
+   const rel = relative(rootPhysical, target);
+@@ -197,131 +114,6 @@ export function makeParentsPhysical(rootPhysical, parent) {
+   }
+ }
+ 
+-export function parseWorktreePorcelain(raw) {
+-  const records = [];
+-  let current = null;
+-  for (const field of String(raw).split("\0")) {
+-    if (field === "") {
+-      if (current) records.push(current);
+-      current = null;
+-      continue;
+-    }
+-    const split = field.indexOf(" ");
+-    const key = split === -1 ? field : field.slice(0, split);
+-    const value = split === -1 ? true : field.slice(split + 1);
+-    if (key === "worktree") {
+-      if (current) records.push(current);
+-      current = { path: value };
+-    } else {
+-      if (!current) fail("WT-WORKTREE-LIST", "worktree porcelain contains a field before worktree");
+-      current[key] = value;
+-    }
+-  }
+-  if (current) records.push(current);
+-  return records;
+-}
+-
+-// C71-I2 (ADR-0127 Decision 1): a hook process inspected the repository dozens of times (three git spawns each). The inspection is answered from a
+-// per-process memo keyed by the physical start path and the ceiling directories, and the memo is DROPPED, never served, when: (1) the caller asks
+-// for `options.fresh === true` or injects its own `spawn`/`env`; (2) this process runs through `runGit` a git command that is not on the read-only
+-// list (worktree add/remove/prune/move/repair, checkout, commit, config write: anything not shown to be a read); (3) a file git reads for the answer
+-// differs from what the memo saw (the HEADs and refs they name, the packed refs, the linked-worktree entries and their directory, the config, the
+-// identity of every listed path, the `.git`/`HEAD` entries from the start up to the primary root); a change by ANOTHER process or a registry heal
+-// that changed the worktree set is seen this way; (4) anything is unreadable or unexpected (fail closed: inspect again). The caller gets a copy.
+-const repositoryInspectionMemo = new Map(), REPOSITORY_INSPECTION_LIMIT = 64;
+-const READ_ONLY_GIT_COMMANDS = new Set(["rev-parse", "status", "cat-file", "show", "ls-files", "ls-tree", "diff", "log", "for-each-ref", "merge-base", "show-ref", "rev-list", "describe"]);
+-export function forgetRepositoryInspections() { repositoryInspectionMemo.clear(); }
+-function inspectionEntryIdentity(path) {
+-  try {
+-    const info = lstatSync(path, { bigint: true });
+-    return `${info.dev}:${info.ino}:${info.mtimeNs}:${info.size}:${info.isDirectory() ? "d" : info.isFile() ? "f" : info.isSymbolicLink() ? "l" : "o"}`;
+-  } catch { return "-"; }
+-}
+-const inspectionFileText = (path) => { try { return readFileSync(path, "utf8"); } catch { return null; } };
+-
+-// The text a repository inspection depends on, or null when it cannot be witnessed (nothing is memoized then).
+-function repositoryInspectionWitness(start, repo) {
+-  if (!isInside(repo.primaryRoot, start)) return null;
+-  const rows = [];
+-  for (let directory = start; ; directory = dirname(directory)) {
+-    rows.push(`${inspectionEntryIdentity(directory)}|${inspectionEntryIdentity(join(directory, ".git"))}|${inspectionEntryIdentity(join(directory, "HEAD"))}`);
+-    if (directory === repo.primaryRoot || dirname(directory) === directory) break;
+-  }
+-  const headFiles = [join(repo.commonDir, "HEAD")], linkedDirectory = join(repo.commonDir, "worktrees");
+-  rows.push(...["config", "packed-refs", "worktrees"].map((name) => `${name}:${inspectionEntryIdentity(join(repo.commonDir, name))}`));
+-  let linked = [];
+-  try { linked = readdirSync(linkedDirectory).sort(); } catch (error) { if (error?.code !== "ENOENT") return null; }
+-  for (const name of linked) {
+-    headFiles.push(join(linkedDirectory, name, "HEAD"));
+-    for (const file of ["gitdir", "commondir", "locked"]) rows.push(`${name}/${file}:${inspectionFileText(join(linkedDirectory, name, file)) ?? "-"}`);
+-  }
+-  for (const file of headFiles) {
+-    const text = inspectionFileText(file), named = /^ref: (refs\/[^\r\n]+)\s*$/u.exec(text ?? "");
+-    if (text === null) return null;
+-    rows.push(`${file}:${text}`);
+-    if (named) rows.push(`${named[1]}:${inspectionFileText(join(repo.commonDir, named[1])) ?? "-"}`);
+-  }
+-  for (const entry of repo.worktrees) rows.push(`path:${entry.path}:${inspectionEntryIdentity(entry.path)}`);
+-  return rows.join("\n");
+-}
+-
+-const copyRepositoryInspection = (repo) => ({ ...repo, worktrees: repo.worktrees.map((entry) => ({ ...entry })) });
+-
+-function memoizedRepositoryInspection(key, start) {
+-  const memo = repositoryInspectionMemo.get(key);
+-  if (!memo) return null;
+-  try {
+-    assertExistingDirectoryPhysical(memo.repo.commonDir, "git common directory");
+-    assertExistingDirectoryPhysical(memo.repo.primaryRoot, "primary checkout");
+-    if (repositoryInspectionWitness(start, memo.repo) === memo.witness) return copyRepositoryInspection(memo.repo);
+-  } catch { /* dropped below; the full inspection decides */ }
+-  repositoryInspectionMemo.delete(key);
+-  return null;
+-}
+-
+-export function discoverRepository(startPath, options = {}) {
+-  const start = assertExistingDirectoryPhysical(startPath, "repository path");
+-  const memoizable = options.spawn === undefined && options.env === undefined, key = `${start}\0${process.env.GIT_CEILING_DIRECTORIES ?? ""}`;
+-  if (memoizable && options.fresh !== true) { const known = memoizedRepositoryInspection(key, start); if (known) return known; }
+-  const repo = inspectRepository(start, options);
+-  if (memoizable) {
+-    let witness = null;
+-    try { witness = repositoryInspectionWitness(start, repo); } catch { witness = null; }
+-    if (witness === null) repositoryInspectionMemo.delete(key);
+-    else {
+-      if (repositoryInspectionMemo.size >= REPOSITORY_INSPECTION_LIMIT) repositoryInspectionMemo.delete(repositoryInspectionMemo.keys().next().value);
+-      repositoryInspectionMemo.set(key, { repo: copyRepositoryInspection(repo), witness });
+-    }
+-  }
+-  return repo;
+-}
+-
+-function inspectRepository(start, options) {
+-  const commonRaw = gitText(start, ["rev-parse", "--path-format=absolute", "--git-common-dir"], options);
+-  const commonDir = realpathSync(commonRaw);
+-  if (basename(commonDir) !== ".git") fail("WT-GIT-COMMON-DIR", "primary checkout must have a physical .git common directory");
+-  const primaryRoot = assertExistingDirectoryPhysical(dirname(commonDir), "primary checkout");
+-  // Git for Windows emits forward slashes in porcelain even when Node's
+-  // resolved/physical paths use backslashes. Canonicalize every row at this
+-  // boundary so all consumers compare paths in the host's native form.
+-  const records = parseWorktreePorcelain(runGit(start, ["worktree", "list", "--porcelain", "-z"], options).stdout)
+-    .map((entry) => {
+-      const nativePath = resolve(entry.path);
+-      return { ...entry, path: existsSync(nativePath) ? realpathSync(nativePath) : nativePath };
+-    });
+-  const primaryRecord = records.find((entry) => {
+-    try { return realpathSync(entry.path) === primaryRoot; } catch { return false; }
+-  });
+-  if (!primaryRecord) fail("WT-PRIMARY-MISSING", "Git did not report the physical primary checkout");
+-  return {
+-    start,
+-    primaryRoot,
+-    commonDir,
+-    objectFormat: gitText(start, ["rev-parse", "--show-object-format"], options),
+-    worktrees: records,
+-  };
+-}
+-
+ export function canonicalBranchTarget(primaryRoot, branchOrRef) {
+   const root = assertExistingDirectoryPhysical(primaryRoot, "primary checkout");
+   const parsed = safeBranchSegments(branchOrRef);

@@ -1,0 +1,508 @@
+diff --git a/plugins/pipeline-core/lib/agy-host-commit-execution.mjs b/plugins/pipeline-core/lib/agy-host-commit-execution.mjs
+index 9f3ec21e28dfd331cacc4bfb6a9ae27b37507571..6e231b94c3f77f3948bee5b657edcf23a5fb8ecf 100644
+--- a/plugins/pipeline-core/lib/agy-host-commit-execution.mjs
++++ b/plugins/pipeline-core/lib/agy-host-commit-execution.mjs
+@@ -97,6 +97,28 @@ function exactIndexLockRefusal(result, lockPath) {
+   const text = result.stderr.replace(/\r\n/gu,"\n");
+   return text === first + "\n" || text === first + advice + "\n";
+ }
++// C72 W1-I (B18): does any git process run on this host? true / false / null (could not tell: never read as "none"). Injected as `dependencies.liveGitProcess`.
++function liveGitProcess(spawn) {
++  try {
++    const windows = process.platform === "win32";
++    const out = windows ? spawn("tasklist", ["/FI", "IMAGENAME eq git.exe", "/NH", "/FO", "CSV"], { encoding: "utf8", shell: false, timeout: 10_000 }) : spawn("pgrep", ["-x", "git"], { encoding: "utf8", shell: false, timeout: 10_000 });
++    if (out.error || out.signal) return null;
++    if (windows) return out.status === 0 ? /"git\.exe"/iu.test(String(out.stdout)) : null;
++    return out.status === 0 ? true : out.status === 1 ? false : null;
++  } catch { return null; }
++}
++// C72 W1-I (B2, B18): a refused host commit says WHY when the commit's own output proves it: a stale hook snapshot (with the refresh command the hook printed) or an index.lock
++// that stays while no git process holds it. The code other consumers read is unchanged; a lock is never deleted here.
++function commitRefusalDetail(result, lockPath, probe, spawn) {
++  const text = `${result.stderr ?? ""}\n${result.stdout ?? ""}`;
++  const stale = /HOOK-SNAPSHOT-STALE: [^\n]*refresh it with: (.+?) \(run it once/u.exec(text);
++  if (stale) return { detail: { reason: "hook-snapshot-stale", refreshCommand: stale[1] } };
++  if (lockPath && /index\.lock': File exists/u.test(text) && !lockHasCeased(lockPath) && (probe ?? liveGitProcess)(spawn) === false) {
++    return { detail: { reason: "stale-index-lock", lockPath, liveGitProcess: false,
++      message: `${lockPath} exists and no git process holds it; nothing was deleted and the staged snapshot is still in place. Report this to the coordinator, who removes that one file once nothing runs, then repeats the host commit.` } };
++  }
++  return {};
++}
+ function unchangedRetryAdmission(root, admitted, stagedTree, originalIndex, spawn) {
+   if (!originalIndex) return false;
+   const head = git(root,["rev-parse","--verify","HEAD^{commit}"],spawn)?.trim();
+@@ -184,7 +206,7 @@ function commitAdmittedReturn({ baseline, final, allowedPaths, evidencePaths, ta
+     if (committed.error || committed.signal || !observedHead || observedHead !== baseline.candidateCommit) {
+       return { ...fail(code("HOST-COMMIT-OUTCOME-UNKNOWN")), commit: observedHead ?? null };
+     }
+-    return fail(code("HOST-COMMIT-GUARD-OR-GIT-FAILED"));
++    return { ...fail(code("HOST-COMMIT-GUARD-OR-GIT-FAILED")), ...commitRefusalDetail(committed, lockPath, dependencies.liveGitProcess, spawn) };
+   }
+   const commit = git(root, ["rev-parse", "--verify", "HEAD^{commit}"], spawn)?.trim();
+   const committedPaths = paths(git(root, ["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "HEAD"], spawn));
+diff --git a/plugins/pipeline-core/lib/goldfish-commit-command-flow.mjs b/plugins/pipeline-core/lib/goldfish-commit-command-flow.mjs
+index 388eb1c1e77a23a05cd0a4bc9627e2dbec375459..38df808314918dc77f2b06dd7f24cc1544e6cc5f 100644
+--- a/plugins/pipeline-core/lib/goldfish-commit-command-flow.mjs
++++ b/plugins/pipeline-core/lib/goldfish-commit-command-flow.mjs
+@@ -63,5 +63,5 @@ export function createGoldfishCommitCommandFlow({ taskId, type, scope, summary,
+     messageCheck: { findings: policy.findings, trailers: policy.trailers.map(({ key, value }) => ({ key, value })) },
+     steps: [{ kind: "stage-exact-paths", ...stage, onIndexLock: { ...ON_INDEX_LOCK } },
+       { kind: "commit-exact-paths", ...commit, onIndexLock: { ...ON_INDEX_LOCK } }],
+-    disclaimer: "Write `message` to `messagePath` with the Write tool first (this preview never writes it), then use each step's POSIX or PowerShell copyCommand for that shell, separately from the same repository root after reviewing the exact paths. The command field is POSIX only. This preview does not attest dispatch identity, stage files, commit, bypass hooks, or publish a dispatch record. A step refused because .git/index.lock exists gets exactly one retry with the identical step; if it persists, stop and report, and never delete the lock file yourself." };
++    disclaimer: "Write `message` to `messagePath` with the Write tool first (this preview never writes it), then use each step's POSIX or PowerShell copyCommand for that shell, separately from the same repository root after reviewing the exact paths. The command field is POSIX only. This preview does not attest dispatch identity, stage files, commit, bypass hooks, or publish a dispatch record. A step refused because .git/index.lock exists gets exactly one retry with the identical step; if it persists, stop and report, and never delete the lock file yourself. When it persists and no git process runs, the report names the lock path and states that no git process holds it." };
+ }
+diff --git a/plugins/pipeline-core/lib/pins/git-hook-runtime-snapshots-go-stale-after-plugin-changes.test.mjs b/plugins/pipeline-core/lib/pins/git-hook-runtime-snapshots-go-stale-after-plugin-changes.test.mjs
+index eca0992c6416a385cb22d7fb263dc266f64b0130..71418a1448ca58f36f4fbfb347900533c7f5b3b5 100644
+--- a/plugins/pipeline-core/lib/pins/git-hook-runtime-snapshots-go-stale-after-plugin-changes.test.mjs
++++ b/plugins/pipeline-core/lib/pins/git-hook-runtime-snapshots-go-stale-after-plugin-changes.test.mjs
+@@ -392,3 +392,18 @@ test("P2 (preflight, behavioural): a stale commit-msg and a stale pre-commit sna
+   assert.equal(byHook["commit-msg"], HOOK_SNAPSHOT_STALE_CODE, "stale commit-msg snapshot");
+   assert.equal(byHook["pre-commit"], HOOK_SNAPSHOT_STALE_CODE, "stale pre-commit snapshot");
+ });
++
++// C72 W1-I (B2): the stale-snapshot readback says "refresh hooks" itself and names the one refresh command, so a status that
++// reads as onboarding invalid still tells the coordinator what to run. The namespace import fails ONE case, never the file.
++import * as hooksCoreW1i from "../pipeline-start-preflight-hooks-core.mjs";
++test("C72-W1I B2 (preflight): every stale mandatory hook entry names 'refresh hooks' and the one refresh command", () => {
++  const entries = hooksCoreW1i.staleMandatoryHookSnapshots({ checks: [{ id: "pre-commit-hook", status: "refresh" }, { id: "commit-msg-hook", status: "refresh" }] });
++  assert.equal(entries.length, 2);
++  for (const entry of entries) {
++    assert.equal(entry.code, HOOK_SNAPSHOT_STALE_CODE);
++    assert.match(entry.message, /refresh hooks/u, "the readback says what to do in its own words");
++    assert.match(entry.refreshCommand, /refresh-mandatory-hooks\.mjs/u, "and names the one command");
++    assert.match(entry.refreshCommand, /--root/u);
++  }
++  assert.deepEqual(hooksCoreW1i.staleMandatoryHookSnapshots({ checks: [{ id: "pre-commit-hook", status: "ok" }] }), [], "a current hook carries nothing");
++});
+diff --git a/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs b/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs
+index 6b5551b27ac30cfaba6e391ff57571a5a0c821ed..47bc8314ebe152747e169ca4c77ab4f7e839875d 100644
+--- a/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs
++++ b/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs
+@@ -183,6 +183,10 @@ export function scopePreflightToRole(envelope, { role }) {
+       }
+     }
+   }
++  if (Array.isArray(scoped.staleHookSnapshots) && scoped.staleHookSnapshots.some((entry) => entry?.refreshCommand !== undefined)) {
++    scoped.staleHookSnapshots = scoped.staleHookSnapshots.map(({ refreshCommand, ...rest }) => rest);
++    withheld.add("staleHookSnapshots.refreshCommand");
++  }
+   const executionBoundary = scoped.executionBoundary;
+   scoped.roleScope = {
+     schema: PREFLIGHT_ROLE_SCOPE_SCHEMA,
+@@ -210,11 +214,22 @@ export function modelRoleBootstrapField(value) {
+     code,
+     // W2: a policy-required refusal states how to fix it instead of leaving the session to guess.
+     ...(code === "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED"
+-      ? { nextAction: "Set the model and effort for this role in pipeline.user.yaml (model routing), or run node scripts/model-role-bootstrap.mjs in the plugin root to see the policy it requires, then rerun the preflight." }
++      ? { nextAction: "Set the model and effort for this role in pipeline.user.yaml (model routing), or run node scripts/model-role-bootstrap.mjs in the plugin root to see the policy it requires, then rerun the preflight.",
++        // C72 W1-I (C13): an expected status where the route is configured in pipeline.user.yaml and the dispatch names its model: read it as information, not as a failure.
++        informational: true,
++        notice: "expected where the model route is configured in pipeline.user.yaml and each dispatch names its model; it blocks nothing and needs no action unless a role has no route there" }
+       : {}),
+   };
+ }
+ 
++/** C72 W1-I (B3): a dispatched child (Goldfish, Critic) whose host identity cannot be bound is never ready: it stops and the coordinator acts. Any other role, code or status passes through unchanged. */
++function refuseUnboundChild(attached) {
++  const role = attached?.roleScope?.role;
++  if ((role !== "goldfish" && role !== "critic") || attached.modelRoleBootstrap?.code !== "MODEL-ROLE-SESSION-IDENTITY-CONFLICT") return attached;
++  return { ...attached, status: "child-identity-unbound",
++    childIdentity: { code: "MODEL-ROLE-SESSION-IDENTITY-CONFLICT", nextAction: `This ${role} runs without a bound session identity: stop and do not write anything. The coordinator refreshes the hooks and the session registration (re-run the bootstrap in the coordinator session), then dispatches this task again.` } };
++}
++
+ /**
+  * Conditional thenable (Ruling 69): a plain bootstrap value attaches synchronously; a thenable makes the
+  * return a Promise of the same envelope. A throw or a rejection becomes a present `unavailable` field --
+@@ -226,7 +241,7 @@ export function attachModelRoleBootstrap(envelope, runModelRoleBootstrapFn, args
+   try { value = runModelRoleBootstrapFn(args); }
+   catch { return attach(null); }
+   if (value !== null && typeof value === "object" && typeof value.then === "function") {
+-    return value.then(attach, () => attach(null));
++    return value.then((settled) => refuseUnboundChild(attach(settled)), () => attach(null));
+   }
+-  return attach(value);
++  return refuseUnboundChild(attach(value));
+ }
+diff --git a/plugins/pipeline-core/lib/pipeline-start-preflight-hooks-core.mjs b/plugins/pipeline-core/lib/pipeline-start-preflight-hooks-core.mjs
+index da64af970200b4db3360b31cac728a1a6b90d0fa..0a4ce98cf6eb8b77f9c910d21fc9d5f2ee82cc8d 100644
+--- a/plugins/pipeline-core/lib/pipeline-start-preflight-hooks-core.mjs
++++ b/plugins/pipeline-core/lib/pipeline-start-preflight-hooks-core.mjs
+@@ -516,11 +516,17 @@ export function observeConcurrentSessionWarning({
+  * ALF-C-C6G4-F2 (AC-179): the typed HOOK-SNAPSHOT-STALE code for EVERY stale mandatory hook (pre-commit, commit-msg),
+  * naming the hook, exactly as the pre-push observation does. Detection only: it never changes `status` or `nextAction`.
+  */
+-export function staleMandatoryHookSnapshots(cloneProvisioning) {
++export function staleMandatoryHookSnapshots(cloneProvisioning, { cwd = process.cwd() } = {}) {
+   const checks = Array.isArray(cloneProvisioning?.checks) ? cloneProvisioning.checks : [];
++  // C72 W1-I (B2): the entry says "refresh hooks" in its own words and carries the one command (the hook's own refusal prints the same one), so a status that reads as
++  // onboarding invalid still names the repair. A Goldfish or Critic gets the message without the command (scopePreflightToRole).
++  const refreshCommand = `node "${resolve(PRE_PUSH_HOOK_PLUGIN_LIB_DIR, "..", "scripts", "refresh-mandatory-hooks.mjs")}" --root "${resolve(cwd)}"`;
+   return MANDATORY_HOOK_IDS
+     .filter((id) => checks.some((entry) => entry?.id === id && entry.status === "refresh"))
+-    .map((id) => ({ code: "HOOK-SNAPSHOT-STALE", id, hook: id.replace(/-hook$/u, "") }));
++    .map((id) => {
++      const hook = id.replace(/-hook$/u, "");
++      return { code: "HOOK-SNAPSHOT-STALE", id, hook, message: `refresh hooks: the ${hook} git hook is bound to an older plugin snapshot than the loaded plugin; the coordinator runs the one refresh command once and repeats the refused step (bypassing the hook is forbidden)`, refreshCommand };
++    });
+ }
+ 
+ /**
+diff --git a/plugins/pipeline-core/lib/sandbox-failure.mjs b/plugins/pipeline-core/lib/sandbox-failure.mjs
+index b43f9737444ccb4c3d2198793169b7b9f1db7488..7371fbfbfe69f9350e5060cf19f8fc187daf9b76 100644
+--- a/plugins/pipeline-core/lib/sandbox-failure.mjs
++++ b/plugins/pipeline-core/lib/sandbox-failure.mjs
+@@ -57,6 +57,12 @@ export function isReactiveIpcTrigger(failure, { operationCapability = null, sess
+     && operationCapability === "local-ipc";
+   return direct || plausible;
+ }
++/** C72 W1-I (C8): a permission refusal (EPERM or EACCES) of a sandboxed spawn belongs to the sandbox boundary; the repair is the host-authorized retry, never a change of the user's folders. Null for anything else. */
++export function describeSandboxFailure(failure) {
++  const f = sanitizeSandboxFailure(failure);
++  if (!["EPERM", "EACCES"].includes(f.osCode) || !["sandbox_spawn_failed", "sandbox_permission_denied_unknown"].includes(f.failureCode)) return null;
++  return `${f.osCode} from ${f.syscall === "unknown" ? "a spawned process" : f.syscall} is the sandbox boundary refusing the call, not a problem with a user folder or the checkout: repeat the same command at the host-authorized boundary (the execution route the preflight declares), once, and change nothing else.`;
++}
+ export function validateSandboxFailure(value) {
+   if (!value || value.schema !== SANDBOX_FAILURE_SCHEMA || JSON.stringify(Object.keys(value).sort()) !== JSON.stringify([...FIELDS].sort())) throw new Error("invalid pipeline.sandbox-failure.v1 projection");
+   if (!Array.isArray(value.adapterTrace) || value.adapterTrace.length > 8 || new Set(value.adapterTrace).size !== value.adapterTrace.length) throw new Error("invalid adapterTrace");
+diff --git a/plugins/pipeline-core/lib/session-authority-registry-part-2.mjs b/plugins/pipeline-core/lib/session-authority-registry-part-2.mjs
+index 38085990df45eeb1a97aff0c0f510d64364f784c..088b925ca7e6a63c9bf5eeb8bb664a3af3c6ad32 100644
+--- a/plugins/pipeline-core/lib/session-authority-registry-part-2.mjs
++++ b/plugins/pipeline-core/lib/session-authority-registry-part-2.mjs
+@@ -85,7 +85,7 @@ export function migrateSourceUpdatedSessionAuthorityRegistry({repository:input})
+ 
+ export function initializeSessionAuthorityRegistry({repository:input},ports){try{return withSessionAuthorityBoundary({repository:input},token=>{const repo=boundary(token);retiredRegistryAdmission(repo,'initialize');const pairs=portsFor(repo,ports);boundaryBrands.get(token).ports=pairs;if(existsSync(safePath(repo,cataloguePath))){const state=stateRead(repo,pairs);return freeze({status:'already-initialized',code:null,catalogueRef:state.catalogue.ref});}onboarding.prepareOnboardingContinuityAuthorityParent({repository:repo});const participants=pairs.map(p=>p.participant),participantSetSha256=digest(participants);
+   // Critic F2: every producer is read and validated before anything is published, so a later producer's fault no longer leaves earlier records behind.
+-  const planned=pairs.map(pair=>{const baseline=pair.port.readBaseline();exact(baseline,['memberships','legacyOperations'],'baseline');memberships(baseline.memberships,pair.participant);if(!Array.isArray(baseline.legacyOperations)||baseline.legacyOperations.length>4096)fail('SDC-AUTHORITY-UNAVAILABLE','legacy-operation-bound');return {pair,baseline,observed:baseline.legacyOperations.map(handle=>operation(pair.port,handle,pair.participant))};});
++  const planned=pairs.map(pair=>{const baseline=pair.port.readBaseline();exact(baseline,['memberships','legacyOperations'],'baseline');memberships(baseline.memberships,pair.participant);if(!Array.isArray(baseline.legacyOperations)||baseline.legacyOperations.length>4096)fail('SDC-AUTHORITY-UNAVAILABLE',Array.isArray(baseline.legacyOperations)?`legacy-operation-bound-4096: ${baseline.legacyOperations.length} legacy operations exceed the bound; prune settled ones with session-authority-repair retire-settled-members`:'legacy-operation-bound-4096: the legacy operations are not a list');return {pair,baseline,observed:baseline.legacyOperations.map(handle=>operation(pair.port,handle,pair.participant))};});
+   // A catalogue-less registry indexes nothing and so holds no authority: fragments of an interrupted initialization are moved aside (retained, never deleted).
+   const fragments=['producers','members','releases','targets'].filter(name=>existsSync(safePath(repo,`${ROOT}/${name}`)));
+   if(fragments.length){const aside=`agent-pipeline/session-authority-abandoned/${new Date().toISOString().replace(/[^0-9]/g,'')}-${randomBytes(4).toString('hex')}`;privateDirectories(repo,`${aside}/marker`);for(const name of fragments)moveFile(safePath(repo,`${ROOT}/${name}`),safePath(repo,`${aside}/${name}`));syncDirectory(safePath(repo,ROOT));}
+diff --git a/plugins/pipeline-core/lib/windows-owned-authority-backend.mjs b/plugins/pipeline-core/lib/windows-owned-authority-backend.mjs
+index 3c02744ffa91ec3068c16610be0a62578542dd57..b5a856c646810026a617a721ba2d23673df784be 100644
+--- a/plugins/pipeline-core/lib/windows-owned-authority-backend.mjs
++++ b/plugins/pipeline-core/lib/windows-owned-authority-backend.mjs
+@@ -228,7 +228,7 @@ function invokeMutating(request){
+  if(operation==='remove'||(operation==='publish'&&request.expectedFacts!==null)){
+   const witness=()=>{const current=nodeRead(request.path,1048576);if(digest(current.bytes)!==request.expectedSha256||current.facts!==request.expectedFacts)fail('WIN-AUTH-CAS');};
+   witness();
+-  const current=invokeNative({operation:'read',path:request.path,maxBytes:1048576});
++  const current=invokeNativeRead({operation:'read',path:request.path,maxBytes:1048576});// C72 W1-I (B11): the read before a swap changed nothing, so a transient WIN-AUTH-OPEN is retried like every other read; the mutation below never is
+   if(typeof current.bytes!=='string'||digest(Buffer.from(current.bytes,'base64'))!==request.expectedSha256)fail('WIN-AUTH-CAS');
+   witness();
+   native={...request,expectedFacts:current.facts};
+diff --git a/plugins/pipeline-core/scripts/goldfish-commit-command-flow.test.mjs b/plugins/pipeline-core/scripts/goldfish-commit-command-flow.test.mjs
+index c886ead11ac935ac7859ac852eb3fbe265071685..e1c53655fba8e88bb926055253e58268112b8355 100644
+--- a/plugins/pipeline-core/scripts/goldfish-commit-command-flow.test.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-commit-command-flow.test.mjs
+@@ -443,3 +443,73 @@ test("PRODUCER-T (f) RED by design: with the returned message written to message
+   assert.equal(run("git", ["show", "-s", "--format=%B", "HEAD"]).trimEnd(), PRODUCER_T_MESSAGE.trimEnd());
+   assert.equal(readFileSync(join(root, "src", "odd value.txt"), "utf8"), "exact content\n");
+ });
++
++// ---- C72 W1-I (B2, B18): a host commit that fails on a stale hook snapshot or on a lock no git process holds says so. ----
++// Real git, a real hook and a real lock file: the refusals are read from the commit's own stderr, not from a stubbed text.
++import { chmodSync as chmodW1i, existsSync as existsW1i } from "node:fs";
++import { assessAgyHostCommit as assessW1i, captureAgyHostCommitBaseline as captureW1i } from "../lib/agy-host-commit-admission.mjs";
++import * as hostCommitW1i from "../lib/agy-host-commit-execution.mjs";
++
++function hostCommitFixtureW1i(run, hookBody = null) {
++  const root = mkdtempSync(join(tmpdir(), "w1i-host-commit-"));
++  const sync = (...args) => { const out = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false }); assert.equal(out.status, 0, out.stderr); return out.stdout.trim(); };
++  try {
++    sync("init", "-q"); sync("config", "user.name", "Fixture"); sync("config", "user.email", "fixture@example.invalid"); sync("config", "commit.gpgsign", "false");
++    writeFileSync(join(root, "file.txt"), "before\n");
++    sync("add", "--", "file.txt"); sync("commit", "-q", "-m", "fixture baseline");
++    const capture = captureW1i({ root, candidateCommit: sync("rev-parse", "HEAD"), resultPath: "scratch/return.json" });
++    assert.equal(capture.ok, true, capture.code);
++    writeFileSync(join(root, "file.txt"), "after\n");
++    if (hookBody !== null) { mkdirSync(join(root, ".git", "hooks"), { recursive: true }); writeFileSync(join(root, ".git", "hooks", "pre-commit"), hookBody); chmodW1i(join(root, ".git", "hooks", "pre-commit"), 0o755); }
++    const input = { baseline: capture.baseline, final: { outcome: "succeeded", changedPaths: ["file.txt"] }, allowedPaths: ["file.txt"], taskId: "W1I-EXAMPLE-1" };
++    return run({ root, input: { ...input, priorAdmission: assessW1i(input) } });
++  } finally { rmSync(root, { recursive: true, force: true }); }
++}
++
++const STALE_REFRESH_COMMAND_W1I = 'node "/plugin/scripts/refresh-mandatory-hooks.mjs" --root "/project"';
++
++test("C72-W1I B2: a host commit refused by a stale hook snapshot names the stale snapshot and its one refresh command", () => {
++  const body = `#!/bin/sh\ncat >&2 <<'EOF'\nHOOK-SNAPSHOT-STALE: this hook's runtime snapshot no longer matches the loaded plugin; refresh it with: ${STALE_REFRESH_COMMAND_W1I} (run it once, then repeat the refused command; bypassing this hook, e.g. git commit --no-verify, is forbidden: refresh it, never bypass it)\nEOF\nexit 1\n`;
++  hostCommitFixtureW1i(({ root, input }) => {
++    const result = hostCommitW1i.commitAdmittedAgyReturn(input);
++    assert.equal(result.ok, false);
++    assert.equal(result.code, "AGY-HOST-COMMIT-GUARD-OR-GIT-FAILED", "the code other consumers read is unchanged");
++    assert.equal(result.detail?.reason, "hook-snapshot-stale");
++    assert.equal(result.detail?.refreshCommand, STALE_REFRESH_COMMAND_W1I);
++    assert.equal(spawnSync("git", ["-C", root, "diff", "--cached", "--name-only"], { encoding: "utf8" }).stdout.trim(), "file.txt", "the staged snapshot stays for the repeat");
++  }, body);
++});
++
++test("C72-W1I B2: a refusal that is not a stale snapshot carries no stale-snapshot detail", () => {
++  hostCommitFixtureW1i(({ input }) => {
++    const result = hostCommitW1i.commitAdmittedAgyReturn(input);
++    assert.equal(result.code, "AGY-HOST-COMMIT-GUARD-OR-GIT-FAILED");
++    assert.equal(result.detail, undefined);
++  }, "#!/bin/sh\necho 'some other hook refusal' >&2\nexit 1\n");
++});
++
++for (const [alive, expectStale] of [[false, true], [null, false], [true, false]]) {
++  test(`C72-W1I B18: an index.lock that exists while the live-git-process probe says ${String(alive)} is ${expectStale ? "a typed stale-lock refusal that names the path and deletes nothing" : "not called stale"}`, () => {
++    hostCommitFixtureW1i(({ root, input }) => {
++      const lock = join(root, ".git", "index.lock");
++      const spawn = (command, args, options) => { if (args.includes("commit") && args.includes("-m")) writeFileSync(lock, ""); return spawnSync(command, args, options); };
++      const result = hostCommitW1i.commitAdmittedAgyReturn(input, { spawnSync: spawn, liveGitProcess: () => alive });
++      assert.equal(result.ok, false);
++      assert.equal(result.code, "AGY-HOST-COMMIT-GUARD-OR-GIT-FAILED");
++      assert.equal(existsW1i(lock), true, "the lock is never deleted");
++      if (expectStale) {
++        assert.equal(result.detail?.reason, "stale-index-lock");
++        assert.equal(result.detail?.liveGitProcess, false);
++        assert.ok(String(result.detail?.lockPath).endsWith("index.lock"), "names the lock path");
++        assert.match(result.detail?.message, /no git process/iu);
++      } else assert.notEqual(result.detail?.reason, "stale-index-lock", "an unknown or live holder is never called stale");
++    });
++  });
++}
++
++test("C72-W1I B18: the rendered commit steps tell the agent what to report when the lock stays and no git process holds it", () => {
++  const plan = createGoldfishCommitCommandFlow({ taskId: "W1I-EXAMPLE-2", type: "feat", scope: "x", summary: "one", bodyParagraphs: ["one"], paths: ["a.md"] });
++  assert.equal(plan.ok, true);
++  assert.match(plan.disclaimer, /no git process/iu);
++  assert.match(plan.disclaimer, /lock path/iu);
++});
+diff --git a/plugins/pipeline-core/scripts/model-role-dispatch-select.mjs b/plugins/pipeline-core/scripts/model-role-dispatch-select.mjs
+index ec03093ea3c7b2e27dc516277e792da7b213d5aa..df01cace8f9ff618d53c2199ee1ed8f7b822f89a 100644
+--- a/plugins/pipeline-core/scripts/model-role-dispatch-select.mjs
++++ b/plugins/pipeline-core/scripts/model-role-dispatch-select.mjs
+@@ -107,7 +107,9 @@ export function selectModelRoleForTask({ rootDir, runner, taskRoute,
+   // Codex greenfield 2026-11-08: the refusal named no valid route, so the agent guessed. The admitted task routes of this runner come with it.
+   if (!cell || cell.state === "unavailable") {
+     const availableTaskRoutes = Object.entries(registry.duties ?? {}).filter(([, cells]) => cells?.[runner] && cells[runner].state !== "unavailable").map(([duty]) => `duty.${duty}`).sort();
+-    return { ...fail("MODEL-ROLE-SELECT-ROUTE-UNAVAILABLE"), availableTaskRoutes };
++    // C72 W1-I (C13): the refusal says which route to use instead (the profile and fallback routes of the same runner stay admitted).
++    return { ...fail("MODEL-ROLE-SELECT-ROUTE-UNAVAILABLE"), availableTaskRoutes,
++      nextAction: `task route ${String(taskRoute)} is not available for ${runner}; ${availableTaskRoutes.length ? `available now: ${availableTaskRoutes.join(", ")}` : "no duty route is available for this runner"} (profile.<name>.<effort> routes of the registry are admitted too)` };
+   }
+   // V3 is the authorized non-blocking fallback. Return its exact selector and
+   // effort with every optional-selection failure so dispatch construction can
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+index 679f3da2987d192d50545a4ca7ff987eb53010a4..807299e3d5748ebb3b520b920271d7e6ac85fd22 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+@@ -3102,3 +3102,57 @@ test("C70-T-3: main carries browserCapability beside the typed result, the entry
+   assert.match(source, /observeBrowserCapabilityForEntry\(role\)/u, "the process entry observes it");
+   assert.doesNotMatch(source.slice(source.indexOf("export function pipelineStartPreflightExitCode"), source.indexOf("export const WORKTREE_SWEEP_SCHEMA")), /browserCapability/u, "the exit code never reads it");
+ });
++
++// ---- C72 W1-I: runtime refusals name their cause (B3, C8, C13). Namespace imports: a missing export fails ONE case, never the file. ----
++import * as preflightCoreW1i from "../lib/pipeline-start-preflight-core.mjs";
++import * as sandboxFailureW1i from "../lib/sandbox-failure.mjs";
++import { selectModelRoleForTask as selectModelRoleForTaskW1i } from "./model-role-dispatch-select.mjs";
++
++test("C72-W1I B3: a dispatched child whose identity is unbound is never ready, names the coordinator's next step, and exits non-zero", () => {
++  const refusal = () => ({ ok: false, status: "refused", code: "MODEL-ROLE-SESSION-IDENTITY-CONFLICT" });
++  for (const role of ["goldfish", "critic"]) {
++    const out = preflightCoreW1i.attachModelRoleBootstrap({ status: "ready", roleScope: { role } }, refusal, {});
++    assert.equal(out.status, "child-identity-unbound", role);
++    assert.equal(out.modelRoleBootstrap.code, "MODEL-ROLE-SESSION-IDENTITY-CONFLICT", role);
++    assert.match(out.childIdentity.nextAction, /coordinator/iu, "names who acts next");
++    assert.match(out.childIdentity.nextAction, /(?:stop|do not)/iu, "and that the child does not proceed");
++    assert.equal(pipelineStartPreflightExitCode(out), 2, `${role}: a non-ready status exits non-zero`);
++  }
++  // Only a child and only this code: the coordinator and every other refusal keep the envelope's own status.
++  assert.equal(preflightCoreW1i.attachModelRoleBootstrap({ status: "ready" }, refusal, {}).status, "ready");
++  assert.equal(preflightCoreW1i.attachModelRoleBootstrap({ status: "ready", roleScope: { role: "elephant" } }, refusal, {}).status, "ready");
++  const other = preflightCoreW1i.attachModelRoleBootstrap({ status: "ready", roleScope: { role: "goldfish" } }, () => ({ ok: false, status: "refused", code: "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED" }), {});
++  assert.equal(other.status, "ready");
++});
++
++test("C72-W1I B3: the unbound-child refusal also holds when the bootstrap answers asynchronously", async () => {
++  const out = await preflightCoreW1i.attachModelRoleBootstrap({ status: "ready", roleScope: { role: "goldfish" } }, async () => ({ ok: false, status: "refused", code: "MODEL-ROLE-SESSION-IDENTITY-CONFLICT" }), {});
++  assert.equal(out.status, "child-identity-unbound");
++});
++
++test("C72-W1I C13: a policy-required bootstrap status is an expected informational status, not a failure", () => {
++  const field = preflightCoreW1i.modelRoleBootstrapField({ status: "refused", code: "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED" });
++  assert.equal(field.informational, true);
++  assert.match(field.notice, /expected/iu);
++  assert.match(field.notice, /pipeline\.user\.yaml/u, "names where the route is configured");
++  assert.equal(Object.hasOwn(preflightCoreW1i.modelRoleBootstrapField({ status: "ready", code: "X" }), "informational"), false);
++});
++
++test("C72-W1I C13: MODEL-ROLE-SELECT-ROUTE-UNAVAILABLE names the route that is available", () => {
++  const selected = selectModelRoleForTaskW1i({ rootDir: "/repo", runner: "codex", taskRoute: "duty.unknown", env: { CODEX_SESSION_ID: "session-w1i" },
++    routeSource: { ok: false, code: "MODEL-ROLE-ROUTE-SOURCE-INCOMPLETE" },
++    familyInvocationEntry: { observeActivation: () => ({ ok: true, status: "inactive" }) }, readCommonDir: () => "/repo/.git" });
++  assert.equal(selected.code, "MODEL-ROLE-SELECT-ROUTE-UNAVAILABLE");
++  assert.match(selected.nextAction, /duty\.unknown/u, "names the refused route");
++  assert.match(selected.nextAction, /duty\.implement/u, "and one that is available");
++});
++
++test("C72-W1I C8: an EPERM from a sandboxed spawn is named as the sandbox boundary with the host-authorized retry, not a home-directory problem", () => {
++  assert.equal(typeof sandboxFailureW1i.describeSandboxFailure, "function");
++  const failure = sandboxFailureW1i.sanitizeSandboxFailure({ failureCode: "sandbox_spawn_failed", osCode: "EPERM", syscall: "spawnSync", executionBoundary: "nested-codex-sandbox", originLayer: "native-standard" });
++  const text = sandboxFailureW1i.describeSandboxFailure(failure);
++  assert.match(text, /sandbox boundary/iu);
++  assert.match(text, /host-authorized/iu, "names the retry");
++  assert.doesNotMatch(text, /home.?dir/iu, "never reads as a home-directory problem");
++  assert.equal(sandboxFailureW1i.describeSandboxFailure(sandboxFailureW1i.sanitizeSandboxFailure({ failureCode: "sandbox_spawn_failed", osCode: "ENOENT" })), null, "only a permission refusal is the sandbox's");
++});
+diff --git a/plugins/pipeline-core/scripts/session-authority-repair.mjs b/plugins/pipeline-core/scripts/session-authority-repair.mjs
+index 841bce41f2a1680009bd7960b6f33c6ef51e9dc5..e7339ed410c6711b9d0e9cd19218bda568ead0b1 100644
+--- a/plugins/pipeline-core/scripts/session-authority-repair.mjs
++++ b/plugins/pipeline-core/scripts/session-authority-repair.mjs
+@@ -85,8 +85,16 @@ const same = (a, b) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
+ const short = (error) => String(error?.reason ?? error?.message ?? error).replace(/[\u0000-\u001f\u007f]+/gu, " ").slice(0, 240);
+ 
+ /** The repair command for a root, as every refusal names it. */
+-export function sessionAuthorityRepairCommand(root, verb = "inspect") {
+-  return `node ${SELF} ${verb} --root ${root}`;
++export function sessionAuthorityRepairCommand(root, verb = "inspect", { platform = process.platform } = {}) {
++  return `node ${shellWord(SELF, platform)} ${verb} --root ${shellWord(root, platform)}`;
++}
++
++// C72 W1-I (B11): a path with a backslash, a space or a quote survives the runner's shell only inside single quotes (PowerShell doubles an inner quote, a POSIX shell closes and reopens
++// it); a plain path stays byte-identical so every pinned command text is unchanged. `<` and `>` count as plain: no path holds them, and a `<root>` placeholder is printed as written.
++const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./<>-]+$/u;
++function shellWord(value, platform) {
++  if (PLAIN_WORD.test(value)) return value;
++  return platform === "win32" ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\\''")}'`;
+ }
+ 
+ // Each verb's own assertion flag and value flags (FB3-PF-55: release-lock, wait).
+@@ -96,6 +104,19 @@ const validReason = (reason) => typeof reason === "string" && reason.trim() !==
+ const validAside = (name) => typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name) && !name.includes("..");
+ const validSession = (session) => typeof session === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(session);
+ 
++// C72 W1-I (B15): a SAR-ARGS refusal names the arguments it still needs and, for an unknown one, the ones the verb accepts.
++const acceptedArguments = (verb) => [...VALUES[verb].map((name) => `--${name}`), ...(ASSERTION[verb] ? [`--${ASSERTION[verb]}`] : [])].join(", ");
++function withMissing(text, verb, flags) {
++  const missing = [];
++  if (!flags.root) missing.push("--root <root>");
++  if (verb === "take-over" && !validSession(flags.from)) missing.push("--from <session id>");
++  if (ASSERTION[verb] && flags[ASSERTION[verb]] !== true) missing.push(`--${ASSERTION[verb]}`);
++  if (VALUES[verb].includes("reason") && !validReason(flags.reason)) missing.push('--reason "<one line>"');
++  if (verb === "take-over" && flags.class === undefined) missing.push(CLASS_ARGUMENT);
++  if (verb === "inspect-aside" && !validAside(flags.aside)) missing.push("--aside <name>");
++  return missing.length ? `${text} (missing: ${missing.join(", ")})` : text;
++}
++
+ function parse(argv) {
+   const [verb, ...rest] = argv;
+   if (!Object.hasOwn(VALUES, verb)) return { error: "usage: session-authority-repair.mjs <inspect|inspect-aside|heal|move-aside|retire-orphan|release-lock|wait|take-over|retire-settled-members> --root <root>" };
+@@ -103,23 +124,23 @@ function parse(argv) {
+   for (let index = 0; index < rest.length; index += 1) {
+     const name = rest[index]?.startsWith("--") ? rest[index].slice(2) : null;
+     if (name !== null && name === ASSERTION[verb]) { if (flags[name]) return { error: `--${name} given twice` }; flags[name] = true; continue; }
+-    if (!VALUES[verb].includes(name)) return { error: `unknown argument ${String(rest[index]).slice(0, 40)}` };
++    if (!VALUES[verb].includes(name)) return { error: `unknown argument ${String(rest[index]).slice(0, 40)}; ${verb} accepts: ${acceptedArguments(verb)}` };
+     const value = rest[index + 1];
+     if (typeof value !== "string" || value === "" || value.startsWith("--") || Object.hasOwn(flags, name)) return { error: `--${name} needs one value` };
+     flags[name] = value; index += 1;
+   }
+-  if (!flags.root) return { error: "--root <root> is required" };
+-  if (verb === "inspect-aside" && !validAside(flags.aside)) return { error: "inspect-aside needs --aside <the name of one retained directory under session-authority-abandoned> (a single name, no path separators); `inspect` and a move-aside print the names" };
++  if (!flags.root) return { error: withMissing("--root <root> is required", verb, flags) };
++  if (verb === "inspect-aside" && !validAside(flags.aside)) return { error: withMissing("inspect-aside needs --aside <the name of one retained directory under session-authority-abandoned> (a single name, no path separators); `inspect` and a move-aside print the names", verb, flags) };
+   if (verb === "move-aside" && (flags["no-goldfish-running"] !== true || !validReason(flags.reason)))
+-    return { error: "move-aside needs --no-goldfish-running (you assert that no Goldfish or other authority operation runs) and --reason \"<one line>\"; move-aside does not clear a finalizer stop-failure record (heal clears it); the registry is retained aside and restarts fresh" };
++    return { error: withMissing("move-aside needs --no-goldfish-running (you assert that no Goldfish or other authority operation runs) and --reason \"<one line>\"; move-aside does not clear a finalizer stop-failure record (heal clears it); the registry is retained aside and restarts fresh", verb, flags) };
+   if (verb === "retire-orphan" && (flags["no-goldfish-running"] !== true || !validReason(flags.reason)))
+-    return { error: "retire-orphan needs --no-goldfish-running (you assert that no Goldfish or other authority operation runs: the whole registry moves aside once more, retained) and --reason \"<one line>\"" };
+-  if (verb === "retire-settled-members" && !validReason(flags.reason)) return { error: "retire-settled-members needs --reason \"<one line>\" (it retires only members whose dispatch is settled, read from state; nothing is deleted)" };
++    return { error: withMissing("retire-orphan needs --no-goldfish-running (you assert that no Goldfish or other authority operation runs: the whole registry moves aside once more, retained) and --reason \"<one line>\"", verb, flags) };
++  if (verb === "retire-settled-members" && !validReason(flags.reason)) return { error: withMissing("retire-settled-members needs --reason \"<one line>\" (it retires only members whose dispatch is settled, read from state; nothing is deleted)", verb, flags) };
+   if (verb === "retire-settled-members" && flags["dispatch-id"] !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u.test(flags["dispatch-id"])) return { error: "--dispatch-id needs one dispatch id (a safe token: letters, digits, . _ -)" };
+   if (verb === "release-lock" && (flags["no-pipeline-running"] !== true || !validReason(flags.reason)))
+-    return { error: "release-lock needs --no-pipeline-running (you assert that no Pipeline process runs for this repository) and --reason \"<one line>\"" };
++    return { error: withMissing("release-lock needs --no-pipeline-running (you assert that no Pipeline process runs for this repository) and --reason \"<one line>\"", verb, flags) };
+   if (verb === "take-over" && (flags["no-other-session-running"] !== true || !validSession(flags.from) || !validReason(flags.reason)))
+-    return { error: `take-over needs --from <session id>, --no-other-session-running (you assert that the named session and its Goldfish no longer run), --reason "<one line>" and ${CLASS_ARGUMENT}` };
++    return { error: withMissing(`take-over needs --from <session id>, --no-other-session-running (you assert that the named session and its Goldfish no longer run), --reason "<one line>" and ${CLASS_ARGUMENT}`, verb, flags) };
+   // D75: every cancel names why the slice ends; take-over cancels each slice it frees, so it carries one class for all of them.
+   if (verb === "take-over") { const verdict = checkCancelClass(flags.class); if (!verdict.ok) return { error: `take-over needs ${CLASS_ARGUMENT}: ${verdict.reason}. ${verdict.repair}` }; }
+   if (verb === "wait") {
+diff --git a/plugins/pipeline-core/scripts/session-authority-repair.test.mjs b/plugins/pipeline-core/scripts/session-authority-repair.test.mjs
+index c0df91f8c45299a948abf8ece34134d101731848..20a72193692e289495ad67bbe2cc19dee546ae5a 100644
+--- a/plugins/pipeline-core/scripts/session-authority-repair.test.mjs
++++ b/plugins/pipeline-core/scripts/session-authority-repair.test.mjs
+@@ -1096,3 +1096,81 @@ const cases = [
+ const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w") : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+ registerTestCaseCompletion({ cases, fd, maxBytes: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_MAX_BYTES ?? "65536") });
++
++// ---- C72 W1-I (B11, B15): plain node:test cases appended outside the registered case list (its case-completion row is a follow-up). ----
++import testW1i from "node:test";
++import * as repairModuleW1i from "./session-authority-repair.mjs";
++
++testW1i("C72-W1I B15: a SAR-ARGS refusal names the arguments that are missing and the ones the verb accepts", () => fixture(({ root }) => {
++  const reasonOf = (...argv) => { const { code, result } = repair(...argv); assert.equal(code, 2, JSON.stringify(argv)); assert.equal(result.code, "SAR-ARGS"); return result.reason; };
++  assert.match(reasonOf("inspect"), /missing: --root/u);
++  const both = reasonOf("move-aside", "--root", root);
++  assert.match(both, /missing: [^.]*--no-goldfish-running/u, both);
++  assert.match(both, /missing: [^.]*--reason/u, both);
++  assert.doesNotMatch(reasonOf("move-aside", "--root", root, "--reason", "x"), /missing: [^.]*--reason/u, "a given argument is not reported missing");
++  assert.match(reasonOf("take-over", "--root", root, "--from", "s-1", "--reason", "x"), /missing: [^.]*--no-other-session-running[^.]*--class|missing: [^.]*--class[^.]*--no-other-session-running/u);
++  assert.match(reasonOf("inspect", "--root", root, "--force"), /accepts: --root/u, "an unknown argument names what the verb takes");
++}));
++
++testW1i("C72-W1I B11: the repair command is quoted for the runner's shell so backslashes and spaces survive, and a plain path stays byte-identical", () => {
++  assert.equal(typeof repairModuleW1i.sessionAuthorityRepairCommand, "function");
++  const win = repairModuleW1i.sessionAuthorityRepairCommand("C:\\proj dir\\repo", "inspect", { platform: "win32" });
++  assert.match(win, /--root 'C:\\proj dir\\repo'$/u, win);
++  assert.equal(repairModuleW1i.sessionAuthorityRepairCommand("O'Brien\\r", "heal", { platform: "win32" }).endsWith("--root 'O''Brien\\r'"), true, "PowerShell doubles a single quote");
++  const posix = repairModuleW1i.sessionAuthorityRepairCommand("/work/my repo/it's", "inspect", { platform: "linux" });
++  assert.match(posix, /--root '\/work\/my repo\/it'\\''s'$/u, posix);
++  const plain = repairModuleW1i.sessionAuthorityRepairCommand("/work/repo", "inspect", { platform: "linux" });
++  assert.match(plain, / inspect --root \/work\/repo$/u, "a plain path needs no quotes");
++  assert.equal(plain, repairModuleW1i.sessionAuthorityRepairCommand("/work/repo", "inspect"), "the default platform is the process's own");
++});
++
++// The compare-and-swap publish of a plan (the first submit-plan write) takes the native facts of the current file with one native read BEFORE it
++// publishes. A transient WIN-AUTH-OPEN on that read changed nothing, so it is retried like every other read; the publish itself is never repeated.
++function swapPublishFixtureW1i(refusals, run) {
++  const dir = join(resolve(tmpdir()), `c72-w1i-swap-${process.pid}-${Math.random().toString(16).slice(2)}`);
++  mkdirSync(dir, { recursive: true });
++  const calls = [];
++  const facts = (path) => { const s = lstatSync(path, { bigint: true }), ino = BigInt.asUintN(64, s.ino); return [s.dev, ino >> 32n, ino & 0xffffffffn, s.nlink, 32, 0, s.size, 1, 2, 3, 4, "b".repeat(64)].join(":"); };
++  let refused = 0;
++  const spawn = (_executable, _args, options) => {
++    const request = JSON.parse(options.input);
++    calls.push(request.operation);
++    const reply = (body, status = 0) => ({ status, signal: null, stderr: "", stdout: JSON.stringify(body) });
++    if (request.operation === "read" && refused < refusals) { refused += 1; return reply({ ok: false, code: "WIN-AUTH-OPEN", committed: false }, 1); }
++    if (request.operation === "read") return reply({ ok: true, facts: facts(request.path), bytes: readFileSync(request.path).toString("base64"), committed: false });
++    writeFileSync(request.path, Buffer.from(request.bytes, "base64"));
++    return reply({ ok: true, facts: facts(request.path), bytes: null, committed: true });
++  };
++  setWindowsOwnedAuthorityBackendTestSeam({ platform: "win32", spawn, nodeReads: true });
++  resetWindowsOwnedAuthorityBackendMemo();
++  try { return run({ file: join(dir, "plan.json"), calls }); }
++  finally { setWindowsOwnedAuthorityBackendTestSeam(undefined); resetWindowsOwnedAuthorityBackendMemo(); rmSync(dir, { recursive: true, force: true }); }
++}
++
++testW1i("C72-W1I B11: a transient WIN-AUTH-OPEN on the native read that precedes a compare-and-swap publish is retried, and the publish happens once", () => swapPublishFixtureW1i(2, ({ file, calls }) => {
++  writeFileSync(file, "one");
++  const witness = readWindowsOwnedAuthorityFile({ path: file, maxBytes: 100 });
++  const published = publishWindowsOwnedAuthorityFile({ path: file, bytes: Buffer.from("two!"), expectedSha256: createHash("sha256").update("one").digest("hex"), expectedFacts: witness.nativeFacts });
++  assert.equal(published.committed, true);
++  assert.deepEqual(calls, ["read", "read", "read", "publish"], "two refused reads, one answer, one publish");
++  assert.equal(readFileSync(file, "utf8"), "two!");
++}));
++
++testW1i("C72-W1I B11: a native read that stays WIN-AUTH-OPEN ends after the same bound and never reaches the publish", () => swapPublishFixtureW1i(100, ({ file, calls }) => {
++  writeFileSync(file, "one");
++  const witness = readWindowsOwnedAuthorityFile({ path: file, maxBytes: 100 });
++  assert.throws(() => publishWindowsOwnedAuthorityFile({ path: file, bytes: Buffer.from("two!"), expectedSha256: createHash("sha256").update("one").digest("hex"), expectedFacts: witness.nativeFacts }), (error) => error.reason === "WIN-AUTH-OPEN");
++  assert.deepEqual(calls, ["read", "read", "read", "read"]);
++  assert.equal(readFileSync(file, "utf8"), "one", "nothing was published");
++}));
++
++// A producer port is an owned, frozen object (identity-checked by the registry), so a baseline above the bound cannot be injected from a test: the refusal's own text is pinned in the source
++// (a structural pin, named as such in the notes), and the verb it names is checked against the script's own verb table.
++testW1i("C72-W1I B15: the legacy-operation bound is reported with its number and the verb that prunes it", () => {
++  const source = readFileSync(new URL("../lib/session-authority-registry-part-2.mjs", import.meta.url), "utf8");
++  const line = source.split("\n").find((text) => text.includes("legacyOperations.length>4096")) ?? "";
++  assert.match(line, /legacy-operation-bound-4096: \$\{baseline\.legacyOperations\.length\} legacy operations exceed the bound; prune settled ones with session-authority-repair retire-settled-members/u);
++  assert.equal(line.includes("'legacy-operation-bound')"), false, "the bare reason is gone");
++  assert.equal(repair("retire-settled-members", "--root", "/").code, 2, "the verb the refusal names exists");
++  assert.match(repair("retire-settled-members", "--root", "/").result.reason, /missing: --reason/u);
++});

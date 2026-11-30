@@ -1,0 +1,532 @@
+diff --git a/harness/scripts/check-dispatch-provenance.mjs b/harness/scripts/check-dispatch-provenance.mjs
+index eb42eef9f6646bee78d9912e1604884fe6689d59..5857d74bac6b5df6231dd9ce627f558a5368a27e 100644
+--- a/harness/scripts/check-dispatch-provenance.mjs
++++ b/harness/scripts/check-dispatch-provenance.mjs
+@@ -178,6 +178,9 @@ import {
+ } from "../../plugins/pipeline-core/scripts/dispatch-authorship-verify.mjs";
+ import { parseIntegrationTrailerBlock } from "../../plugins/pipeline-core/lib/commit-message-policy.mjs";
+ import { verifyQualityPackageIntegrationPostCommit } from "../../plugins/pipeline-core/lib/signed-quality-package.mjs";
++// C72 W3-S2 (B4/C25): the closed list of Pipeline writer output the commit hook already reads (ADR-0101 addendum), so the Verify report and the hook agree.
++import { isStage0CommitExemptPath, isStage0WriterOutputPath } from "../../plugins/pipeline-core/lib/stage0-commit-footprint.mjs";
++import { isOwnRedEvidencePath } from "../../plugins/pipeline-core/lib/native-goldfish-host-observation.mjs";
+ 
+ const HERE = dirname(fileURLToPath(import.meta.url));
+ export const DEFAULT_ROOT = resolve(HERE, "..", "..");
+@@ -269,6 +272,12 @@ export function isStage0ProductionPath(path) {
+  *  `filesChanged`. */
+ export function stage0CapsMet(files) {
+   const filesChanged = files.length;
++  // C72 W3-S2 (B4/C25): a commit that carries declared Pipeline writer output (the exact files of lib/stage0-commit-footprint.mjs) and nothing else but already-exempt paths is
++  // outside the bound, as at the commit hook (ADR-0101 addendum). All or nothing: one other path keeps the whole commit bounded, the writer file counted with it; a commit
++  // with no writer file keeps the whole-commit bound it always had (a docs-only commit is not newly freed here).
++  if (files.some((f) => isStage0WriterOutputPath(f.path)) && files.every((f) => isStage0WriterOutputPath(f.path) || isStage0CommitExemptPath(f.path, { allowPlainScratch: true }))) {
++    return { filesChanged, linesChanged: files.reduce((sum, f) => sum + f.added + f.deleted, 0), productionLinesChanged: 0, withinCaps: true };
++  }
+   const linesChanged = files.reduce((sum, f) => sum + f.added + f.deleted, 0);
+   const productionLinesChanged = files.reduce((sum, f) => sum + (isStage0ProductionPath(f.path) ? f.added + f.deleted : 0), 0);
+   return {
+@@ -389,7 +398,10 @@ export function checkDispatchRecordShape(sha, taskId, commitPaths, { evidenceDir
+       `machine-readable report.changedFiles (reported, not yet fatal: pipeline.dispatch-record-shape-is-fatal)`,
+     );
+   } else {
+-    const uncovered = commitPaths.filter((path) => coveringPath(path, declared) === null);
++    // C72 W3-S2 (C27/C34): the same reading as the authorship verifier: a native Claude/Codex v4 authored host commit may carry the dispatch's own RED evidence file beyond the claim.
++    const ownEvidence = (path) => record.schema === "pipeline.dispatch-record.v4" && record.outcomeClassification?.kind === "authored-commit"
++      && ["claude", "codex"].includes(record.runner) && isOwnRedEvidencePath(path, taskId) && !declared.includes(path);
++    const uncovered = commitPaths.filter((path) => !ownEvidence(path) && coveringPath(path, declared) === null);
+     if (uncovered.length > 0) {
+       findings.push(
+         `DISPATCH-RECORD-PATHS-UNCOVERED ${sha} taskId=${taskId} reason=changedfiles-incomplete -- changedFiles ` +
+diff --git a/harness/scripts/check-dispatch-provenance.test.mjs b/harness/scripts/check-dispatch-provenance.test.mjs
+index d6924bfecc80d639e03cd3a2b57a595eb498d028..763f60454523a862e8c153623d032325910fc622 100644
+--- a/harness/scripts/check-dispatch-provenance.test.mjs
++++ b/harness/scripts/check-dispatch-provenance.test.mjs
+@@ -133,6 +133,34 @@ check("stage0CapsMet: exactly-at-cap passes, one over any cap fails (ADR-0101: 3
+   assert.equal(stage0CapsMet(tooMuchProduction).productionLinesChanged, 26);
+ });
+ 
++// C72 W3-S2 (B4/C25): the closed writer-output list of lib/stage0-commit-footprint.mjs also decides the Verify report; the narrow rule is "every file is a writer output".
++check("stage0CapsMet: a commit made only of declared Pipeline writer output is outside the bound; one other file keeps the whole commit bounded", () => {
++  const writer = { path: "project/push-threat-model.md", added: 80, deleted: 0 };
++  assert.equal(stage0CapsMet([writer]).withinCaps, true);
++  assert.equal(stage0CapsMet([writer, { path: "src/a.mjs", added: 1, deleted: 0 }, { path: "src/b.mjs", added: 1, deleted: 0 }, { path: "src/c.mjs", added: 1, deleted: 0 }]).withinCaps, false);
++  assert.equal(stage0CapsMet([writer, { path: "docs/a.md", added: 1, deleted: 0 }]).withinCaps, true, "an exempt-folder file beside the writer file adds nothing the bound counts");
++  assert.equal(stage0CapsMet([{ path: "project/other.md", added: 80, deleted: 0 }]).withinCaps, false, "only the closed list, never the folder");
++  assert.equal(stage0CapsMet([{ path: "docs/a.md", added: 61, deleted: 0 }]).withinCaps, false, "a docs-only commit keeps the Verify bound it always had");
++});
++
++check("behaviour: a writer-only stage-0 commit (project/push-threat-model.md) over the line cap is not reported at Verify", () => {
++  const root = buildRoot();
++  writeFile(root, "src/seed.txt", "seed\n");
++  const base = commit(root, "base");
++  writeFile(root, "project/push-threat-model.md", nLines(80, "model"));
++  const writerOnly = commit(root, "chore(pipeline): commit the materialize-push-threat-model output\n\nAI-Assisted: true\nDispatch: stage-0 (elephant)\n");
++  const clean = run(root, base, writerOnly);
++  assert.equal(clean.ok, true, clean.findings.join("\n"));
++  assert.equal(clean.coverage.commitsExempt, 1);
++  writeFile(root, "project/push-threat-model.md", nLines(90, "model-b"));
++  writeFile(root, "src/beta.mjs", nLines(26, "beta"));
++  const mixed = commit(root, "fix(x): writer output beside product code\n\nAI-Assisted: true\nDispatch: stage-0 (elephant)\n");
++  const flagged = run(root, writerOnly, mixed);
++  assert.equal(flagged.ok, false);
++  assert.ok(findingsOf(flagged, "MISSING-DISPATCH-PROVENANCE").some((f) => f.includes("reason=stage0-claim-caps-exceeded")), flagged.findings.join("\n"));
++  cleanup(root);
++});
++
+ check("isStage0ProductionPath: a code file counts, a test, pin or fixture does not, nor a document", () => {
+   assert.equal(isStage0ProductionPath("plugins/pipeline-core/lib/x.mjs"), true);
+   assert.equal(isStage0ProductionPath("scripts/run.sh"), true);
+diff --git a/plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs b/plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs
+index 5db4a7007f9e6b3c0ab430a43ecce0d33b920926..8a73189109f486ae15036948e9309648f0a268dd 100644
+--- a/plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs
++++ b/plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs
+@@ -13,7 +13,7 @@ import { compareRecordedModel } from "./agent-model-registry.mjs";
+ import { configuredRecordRoute } from "./dispatch-model-enforcement.mjs";
+ import { AGY_HOST_OBSERVED_TRAILER } from "./agy-host-observed-receipt.mjs";
+ import { inspectAgyHostObservedLocalReadback } from "./agy-host-observed-local-readback.mjs";
+-import { nativeAuthoredRecordBytes, inspectNativeGoldfishHostObservation } from "./native-goldfish-host-observation.mjs";
++import { nativeAuthoredRecordBytes, inspectNativeGoldfishHostObservation, isOwnRedEvidencePath } from "./native-goldfish-host-observation.mjs";
+ import { readPortableAgyAuthorshipExport } from "./portable-agy-authorship-export.mjs";
+ import { verifyCriticDispositionAddendumForRecord } from "./review-admission-read.mjs";
+ import { criticDecisionPathFinding, criticDisposition } from "./critic-skip-decision.mjs";
+@@ -617,8 +617,14 @@ export function verifyCommit(sha, deps) {
+     return result(sha, VERDICT.unverifiable, "commit-paths-unreadable", `changed paths unreadable: ${error.message}`, { taskId });
+   }
+ 
++  // C72 W3-S2 (C27, C34): a native Claude/Codex host commit may carry the dispatch's own RED evidence file (the one shared predicate of the observation module) beside the
++  // claimed paths. It is outside the claim, so neither the Critic path classification nor the coverage check below counts it, unless the record itself declares it.
++  const ownEvidence = (path) => isV4 && record.outcomeClassification?.kind === "authored-commit" && ["claude", "codex"].includes(record.runner)
++    && isOwnRedEvidencePath(path, taskId) && !(declaredPaths(record) ?? []).includes(path);
++  const claimedChanged = changed.filter((path) => !ownEvidence(path));
++
+   if ((isV3 || isV4) && criticDisposition(record) === "skipped") {
+-    const pathFinding = criticDecisionPathFinding(record.criticSkip, changed);
++    const pathFinding = criticDecisionPathFinding(record.criticSkip, claimedChanged);
+     if (pathFinding) {
+       return result(sha, VERDICT.fail, pathFinding.code, pathFinding.reason, {
+         taskId,
+@@ -634,7 +640,7 @@ export function verifyCommit(sha, deps) {
+       taskId,
+     });
+   }
+-  const uncovered = changed.filter((path) => coveringPath(path, declared) === null);
++  const uncovered = claimedChanged.filter((path) => coveringPath(path, declared) === null);
+   if (uncovered.length > 0) {
+     return result(sha, VERDICT.fail, "record-paths-do-not-cover", `record does not declare ${uncovered.length} changed path(s): ${uncovered.join(", ")}`, {
+       taskId,
+diff --git a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+index 4c87b2c09a5940702bf5213be7e5ba54dcbf6a3e..f87374112132395efd4476300ce0dcab7844840d 100644
+--- a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+@@ -594,11 +594,22 @@ export function testFirstEvidenceParagraph(pkg) {
+ }
+ 
+ // C31-M4 (L8): the briefing asks for test-first evidence but its write scope never named a file for it, so no RED evidence was written.
+-// The path is derived from the dispatch id and the spec's feature folder (specs/<feature>/evidence/); null when no testFirst paragraph is rendered.
++// C72 W3-S2 (B1, C27, C34, item 8; AC-264): ONE shared definition of the RED evidence file of the dispatch being committed: the literal path `evidence/<this dispatch id>-red-evidence.txt`
++// and nothing else (another dispatch's file, a look-alike, a nested or specs/ copy never matches). It lives here because this module has the lightest import graph of the three
++// users (the `--help` of the briefing script must run before setup); lib/native-goldfish-host-observation.mjs re-exports it, and the readers of a host commit (the receipt validation,
++// the authorship verifier) import it from there. The briefing prints this path; the readers admit it as the one path a host commit may carry beyond the child's claim.
++const OWN_RED_EVIDENCE_ID = /^[A-Za-z0-9._-]+$/u;
++export function ownRedEvidencePath(dispatchId) {
++  return typeof dispatchId === "string" && OWN_RED_EVIDENCE_ID.test(dispatchId) && dispatchId !== "." && dispatchId !== ".." ? `evidence/${dispatchId}-red-evidence.txt` : null;
++}
++export function isOwnRedEvidencePath(path, dispatchId) {
++  const own = ownRedEvidencePath(dispatchId);
++  return own !== null && path === own;
++}
++// C31-M4 (L8) and item 8: the path is null when no testFirst paragraph is rendered.
+ export function redEvidencePath(pkg) {
+   if (testFirstEvidenceParagraphApplies(pkg) === false || typeof pkg.id !== "string") return null;
+-  const feature = /^specs\/([^/]+)\//u.exec(typeof pkg.spec === "string" ? pkg.spec.replace(/\\/gu, "/") : "")?.[1];
+-  return `${feature === undefined ? "evidence" : `specs/${feature}/evidence`}/${pkg.id}-red-evidence.txt`;
++  return ownRedEvidencePath(pkg.id);
+ }
+ function redEvidenceScopeClause(pkg) {
+   const path = redEvidencePath(pkg);
+@@ -618,7 +629,7 @@ const reportCommittedClause = (runner) => (runner === "antigravity" ? "the commi
+ export function boundedCaptureLine(pkg) {
+   const set = pkg?.checkTimeoutSeconds;
+   const bound = set ?? DEFAULT_CHECK_TIMEOUT_SECONDS;
+-  return `  Bounded form: capture every check, and the RED run of the test-first step, with \`node <plugin-root>/scripts/capture-evidence.mjs --out <evidence file> --label <label>${set === undefined ? "" : ` --timeout ${set}`} -- <command> [args...]\`; each run is bounded to ${bound} s${set === undefined ? " (the CLI default)" : ""}: past it the whole process tree is ended, the partial output stays in the evidence file and one line starting \`CAPTURE-TIMEOUT\` is printed. Report that as a failed check; never wait past the bound.`;
++  return `  Bounded form: capture every check, and the RED run of the test-first step, with \`node <plugin-root>/scripts/capture-evidence.mjs --out <evidence file> --label <label>${set === undefined ? "" : ` --timeout ${set}`} -- <command> [args...]\`; each run is bounded to ${bound} s${set === undefined ? " (the CLI default)" : ""}: past it the whole process tree is ended, the partial output stays in the evidence file and one line starting \`CAPTURE-TIMEOUT\` is printed. Report that as a failed check; never wait past the bound.${redEvidencePath(pkg) === null ? "" : ` The RED run of the test-first step uses exactly \`--out ${redEvidencePath(pkg)}\`, this dispatch's one RED evidence path (the only evidence path the host commit readers recognise as this dispatch's own); every other check keeps its own \`--out\` file.`}`;
+ }
+ 
+ function commitLine(pkg, dispatchId) {
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-observation.mjs b/plugins/pipeline-core/lib/native-goldfish-host-observation.mjs
+index 6842d8589b20a9b1a651c63265a0a8ffae844b01..132f3f177c28261a776e9a6b04562d256d76c2bf 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-observation.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-observation.mjs
+@@ -9,6 +9,7 @@ import { canonicalizeJson, parseStrictJson } from "./governance-event.mjs";
+ import { declaredPaths, reportSha256, validateDispatchRecord } from "./dispatch-record.mjs";
+ import { inspectSourceOwnedNativeConfiguredObservation, nativeGoldfishHostStateInternals } from "./native-goldfish-host-state.mjs";
+ import { NATIVE_GOLDFISH_RETURN_SCHEMA } from "./native-goldfish-host-return.mjs";
++import { isOwnRedEvidencePath, ownRedEvidencePath } from "./dispatch-briefing-build.mjs";
+ 
+ export const NATIVE_GOLDFISH_HOST_OBSERVATION_SCHEMA = "pipeline.native-goldfish-host-observation.v1";
+ export const NATIVE_GOLDFISH_CODEX_HOST_OBSERVATION_SCHEMA = "pipeline.native-goldfish-host-observation.v2";
+@@ -37,6 +38,13 @@ function normalizedPath(path) { return typeof path === "string" && path.length >
+   && path.split("/").every((part) => part && part !== "." && part !== ".." && part !== ".git"); }
+ function fail(code) { return { ok: false, code }; }
+ 
++// C72 W3-S2 (B1, C27, C34; AC-264): the ONE shared predicate for the RED evidence file of the dispatch being committed is defined in lib/dispatch-briefing-build.mjs (the module the
++// briefing prints the path from, with the lightest import graph) and re-exported here for the readers of a host commit: this module's receipt validation and the authorship
++// verifier admit that literal path as the one path a host commit may carry beyond the child's claim. It is never a claimed path and never widens `allowedPaths`.
++export { isOwnRedEvidencePath, ownRedEvidencePath };
++/** The paths a receipt's commit holds that the child claimed: the commit's paths minus the dispatch's own RED evidence file (unless the briefed scope names it, then it is claimed like any path). */
++const claimedPaths = (receipt) => receipt.changedPaths.filter((path) => receipt.allowedPaths.includes(path) || !isOwnRedEvidencePath(path, receipt.dispatchId));
++
+ function recordMatches(receipt, record, bytes) {
+   try { validateDispatchRecord(record); } catch { return false; }
+   return Buffer.isBuffer(bytes) && hash(bytes) === receipt.recordSha256
+@@ -51,9 +59,9 @@ function recordMatches(receipt, record, bytes) {
+     && receipt.resultSha256 === hash(Buffer.from(canonicalizeJson({
+       schema: NATIVE_GOLDFISH_RETURN_SCHEMA, dispatchId: receipt.dispatchId,
+       candidateCommit: receipt.candidateCommit, outcome: "succeeded",
+-      report: record.report.text, changedPaths: receipt.changedPaths,
++      report: record.report.text, changedPaths: claimedPaths(receipt),
+     }), "utf8"))
+-    && [...(declaredPaths(record) ?? [])].sort().join("\0") === receipt.changedPaths.join("\0");
++    && [...(declaredPaths(record) ?? [])].sort().join("\0") === claimedPaths(receipt).join("\0");
+ }
+ 
+ // C18-1D: a commit made on a HEAD a sibling moved has the admitted (descendant) HEAD as parent. The receipt carries that as typed
+@@ -96,7 +104,8 @@ export function validateNativeGoldfishHostObservation(receipt, { record = null,
+     || !Array.isArray(subject.changedPaths) || subject.changedPaths.length === 0 || subject.changedPaths.length > 64
+     || !subject.changedPaths.every(normalizedPath) || new Set(subject.changedPaths).size !== subject.changedPaths.length
+     || [...subject.changedPaths].sort().join("\0") !== subject.changedPaths.join("\0")
+-    || !subject.changedPaths.every((path) => subject.allowedPaths.includes(path))
++    || !subject.changedPaths.every((path) => subject.allowedPaths.includes(path) || isOwnRedEvidencePath(path, subject.dispatchId))
++    || claimedPaths(subject).length === 0
+     || subject.hostMarker !== HOST_MARKER(subject.runner, version)
+     || (subject.runner === "claude"
+       ? ![CLAUDE_POSTTOOL_ASSURANCE, CLAUDE_SUBAGENT_STOP_ASSURANCE].includes(subject.assurance)
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
+index 2fdaf3c17e170c214498e7ddd11f8e354b4418d3..601858bcd3ff1621f166f7bffda7f7704878a3ab 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
+@@ -481,7 +481,7 @@ export function prepareGovernedItemQueue({root,itemDelivery,candidate,writeScope
+       if(current.association.state!=='bound')throw nativeManagedFault('item-course-requester-unavailable');
+       const approval=observeCurrentPlanApprovalForCalibration({rootDir:physical});
+       if(approval.status!=='eligible')return {status:'refused',code:approval.code,reason:`the current plan approval is ${approval.status} (${approval.code}${approval.detail?`: ${approval.detail}`:''})`,
+-        repair:approval.repair??staleApprovalRepair(approval.code)};
++        repair:approval.repair??staleApprovalRepair(approval.code,physical)};
+       const paths=resolveProjectAuthorityPaths({rootDir:physical});
+       if(paths.status!=='ready')throw nativeManagedFault('item-course-authority-unavailable');
+       const stateBytes=readFileSync(join(physical,paths.state)),state=parseStrictJson(stateBytes);
+diff --git a/plugins/pipeline-core/lib/pins/a-host-commit-carries-only-its-own-red-evidence.test.mjs b/plugins/pipeline-core/lib/pins/a-host-commit-carries-only-its-own-red-evidence.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e6e5924f26542f103f809c4312fd5b94981c7dbb
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pins/a-host-commit-carries-only-its-own-red-evidence.test.mjs
+@@ -0,0 +1,197 @@
++// SPDX-License-Identifier: SUL-1.0
++// C72 W3-S2 (intake B1, C27, C34, item 8; AC-264 fresh bounded attempt, Spec and PRD unchanged): ONE shared predicate recognises exactly the literal path
++// `evidence/<this dispatch id>-red-evidence.txt`; the observation reader and the authorship reader admit that one file in a host commit and still refuse every
++// other unclaimed path, another dispatch's evidence file and a look-alike name; the briefing prints exactly that path.
++import assert from "node:assert/strict";
++import { createHash } from "node:crypto";
++import { test } from "node:test";
++import { canonicalizeJson } from "../governance-event.mjs";
++import { reportSha256 } from "../dispatch-record.mjs";
++import { NATIVE_GOLDFISH_RETURN_SCHEMA } from "../native-goldfish-host-return.mjs";
++import { CRITIC_SKIP_SCHEMA, CRITIC_TRIGGER_INPUT_SCHEMA } from "../critic-skip-decision.mjs";
++
++// Dynamic imports: a missing export is a failed assertion (missing behaviour), never a harness error.
++const observation = () => import("../native-goldfish-host-observation.mjs");
++const briefing = () => import("../dispatch-briefing-build.mjs");
++
++const ID = "HC-ONE";
++const OWN = `evidence/${ID}-red-evidence.txt`;
++const SHA = "6".repeat(40);
++const sha256 = (value) => createHash("sha256").update(value).digest("hex");
++
++function fixture({ paths, changedFiles = ["src/native.mjs"], allowedPaths = ["src/native.mjs"] }) {
++  const text = "Host-validated native return.";
++  const claimed = [...changedFiles].sort();
++  const record = {
++    schema: "pipeline.dispatch-record.v4", taskId: ID, agentType: "goldfish-implementor", runner: "claude", model: "claude-sonnet-5", effort: "medium",
++    rulesetSha: "a".repeat(64), dispatcher: "Elephant", candidateCommit: SHA, resultSha256: reportSha256(text), outcome: "completed",
++    outcomeClassification: { schema: "pipeline.dispatch-outcome-classification.v1", kind: "authored-commit" }, commits: [SHA],
++    log: [{ phase: "verify", toolUseCount: 1 }], report: { text, changedFiles: claimed },
++    criticSkip: { schema: CRITIC_SKIP_SCHEMA, trigger: { schema: CRITIC_TRIGGER_INPUT_SCHEMA, rigorLevel: 0, riskClass: "low", riskFlag: false,
++      diff: { mechanical: false, architecture: false, guardrails: false, security: false } }, appliedRow: "T5" },
++  };
++  const binding = { dispatchId: ID, candidateCommit: "5".repeat(40), candidateTree: "4".repeat(40), role: "pipeline-core:goldfish-implementor",
++    model: "claude-sonnet-5", effort: "medium", rulesetSha: "a".repeat(64), allowedPaths };
++  const state = { runner: "claude", sessionId: "session-1", toolUseId: "tool-1", agentId: null, binding };
++  const final = { resultSha256: sha256(Buffer.from(canonicalizeJson({ schema: NATIVE_GOLDFISH_RETURN_SCHEMA, dispatchId: ID,
++    candidateCommit: binding.candidateCommit, outcome: "succeeded", report: text, changedPaths: claimed }), "utf8")), reportSha256: reportSha256(text) };
++  const input = { state, observation: { ok: true, runner: "claude", code: "NGHR-FINAL-VALIDATED", final },
++    commitReadback: { ok: true, code: "NATIVE-HOST-COMMIT-READBACK-VERIFIED", commit: SHA, parent: binding.candidateCommit, tree: "3".repeat(40), paths: paths },
++    record: { ...record, candidateCommit: SHA } };
++  return { input, record: input.record, binding };
++}
++
++test("HC01 one shared predicate recognises exactly the literal own RED evidence path and nothing that merely looks like it", async () => {
++  const mod = await observation();
++  assert.equal(typeof mod.ownRedEvidencePath, "function", "the observation module exports the path derivation");
++  assert.equal(typeof mod.isOwnRedEvidencePath, "function", "the observation module exports the predicate");
++  assert.equal(mod.ownRedEvidencePath(ID), OWN);
++  assert.equal(mod.isOwnRedEvidencePath(OWN, ID), true);
++  for (const path of [`evidence/OTHER-red-evidence.txt`, `${OWN}.bak`, `x/${OWN}`, `./${OWN}`, `specs/f/${OWN}`, OWN.toUpperCase(), `evidence/${ID}2-red-evidence.txt`,
++    `evidence/x/${ID}-red-evidence.txt`, `evidence/${ID}-red-evidence.txt/`, "src/native.mjs", "", undefined, null, 5]) {
++    assert.equal(mod.isOwnRedEvidencePath(path, ID), false, String(path));
++  }
++  for (const id of ["../x", "a/b", "", ".", "..", undefined, null, 5]) assert.equal(mod.isOwnRedEvidencePath(`evidence/${id}-red-evidence.txt`, id), false, String(id));
++});
++
++test("HC02 a host commit whose only extra path is its own RED evidence file is observed, bound to the record and keeps its allowed paths unwidened", async () => {
++  const { draftNativeGoldfishHostObservation, validateNativeGoldfishHostObservation, nativeAuthoredRecordBytes } = await observation();
++  const { input, record, binding } = fixture({ paths: ["src/native.mjs", OWN] });
++  const drafted = draftNativeGoldfishHostObservation(input);
++  assert.equal(drafted.code, "NGHO-DRAFT-READY", JSON.stringify(drafted));
++  assert.deepEqual(drafted.receipt.changedPaths, [OWN, "src/native.mjs"].sort());
++  assert.deepEqual(drafted.receipt.allowedPaths, binding.allowedPaths, "the receipt never widens the briefed allowed paths");
++  assert.equal(validateNativeGoldfishHostObservation(drafted.receipt, { record, recordBytes: nativeAuthoredRecordBytes(record) }), true);
++});
++
++test("HC03 every other unclaimed path is still refused: another dispatch's evidence, a look-alike, a foreign source file, evidence alone, an evidence path the record declares", async () => {
++  const { draftNativeGoldfishHostObservation } = await observation();
++  const refused = (paths, over = {}) => draftNativeGoldfishHostObservation(fixture({ paths, ...over }).input).code;
++  assert.equal(refused(["src/native.mjs", "evidence/OTHER-red-evidence.txt"]), "NGHO-DRAFT-BINDING");
++  assert.equal(refused(["src/native.mjs", `${OWN}.bak`]), "NGHO-DRAFT-BINDING");
++  assert.equal(refused(["src/native.mjs", `specs/f/${OWN}`]), "NGHO-DRAFT-BINDING");
++  assert.equal(refused(["src/native.mjs", "src/foreign.mjs"]), "NGHO-DRAFT-BINDING");
++  assert.equal(refused([OWN]), "NGHO-DRAFT-BINDING", "the evidence file alone is not a delivery");
++  // the record declares the evidence path as a changed file while the write scope does not allow it: the claim and the commit would no longer agree
++  assert.equal(refused(["src/native.mjs", OWN], { changedFiles: ["src/native.mjs", OWN] }), "NGHO-DRAFT-BINDING");
++  // the briefed scope itself allowing the path keeps the ordinary route: it is then a claimed path, bound like any other
++  assert.equal(refused(["src/native.mjs", OWN], { changedFiles: ["src/native.mjs", OWN], allowedPaths: ["src/native.mjs", OWN] }), "NGHO-DRAFT-READY");
++});
++
++test("HC04 the authorship reader covers the own RED evidence file of a native host commit, and only that file, and only for the native route", async () => {
++  const verifyModule = await import("../../scripts/dispatch-authorship-verify.mjs");
++  const { VERDICT, verifyCommit, readRecordFile } = verifyModule;
++  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
++  const { join } = await import("node:path");
++  const { tmpdir } = await import("node:os");
++  const dir = mkdtempSync(join(tmpdir(), "hc-own-red-"));
++  try {
++    const { record } = fixture({ paths: [] });
++    const nativeRecord = { ...record, taskId: ID, candidateCommit: SHA, commits: [SHA] };
++    writeFileSync(join(dir, `dispatch-record-${ID}.json`), `${JSON.stringify(nativeRecord, null, 2)}\n`, "utf8");
++    const marker = "Native-Host-Observed: v1 (claude)";
++    const message = `feat(claude): done\n\nDispatch: ${ID} (goldfish)\n${marker}\nAI-Assisted: true\n`;
++    const verify = (paths, over = {}) => verifyCommit(SHA, { readCommitMessage: () => message, readChangedPaths: () => paths, readRecord: (id) => readRecordFile(dir, id),
++      verifyNativeHostObservation: () => ({ ok: true, authority: "host-observed-local" }), ...over });
++    assert.equal(verify(["src/native.mjs", OWN]).verdict, VERDICT.pass, JSON.stringify(verify(["src/native.mjs", OWN])));
++    for (const extra of ["evidence/OTHER-red-evidence.txt", `${OWN}.bak`, `specs/f/${OWN}`, "src/foreign.mjs"]) {
++      const verdict = verify(["src/native.mjs", extra]);
++      assert.equal(verdict.verdict, VERDICT.fail, extra);
++      assert.equal(verdict.classification, "record-paths-do-not-cover", extra);
++      assert.deepEqual(verdict.uncovered, [extra]);
++    }
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
++
++test("HC06 B4/C25: the Verify report reads the closed writer-output list of the commit hook, so a writer-only stage-0 commit is not reported; the commit check itself is unchanged for every other commit", async () => {
++  const { existsSync } = await import("node:fs");
++  const checker = new URL("../../../../harness/scripts/check-dispatch-provenance.mjs", import.meta.url);
++  if (!existsSync(checker)) return; // a standalone plugin install carries no harness
++  const { stage0CapsMet } = await import(checker.href);
++  const writer = { path: "project/push-threat-model.md", added: 80, deleted: 0 };
++  assert.equal(stage0CapsMet([writer]).withinCaps, true, "the exact writer file of materialize-push-threat-model, over the line cap");
++  assert.equal(stage0CapsMet([writer, { path: "docs/a.md", added: 1, deleted: 0 }]).withinCaps, true, "an already-exempt folder beside it adds nothing the hook counts");
++  assert.equal(stage0CapsMet([writer, { path: "src/a.mjs", added: 30, deleted: 0 }]).withinCaps, false, "one product path keeps the whole commit bounded, the writer file counted with it");
++  assert.equal(stage0CapsMet([{ path: "project/other.md", added: 80, deleted: 0 }]).withinCaps, false, "the closed list, never the folder");
++  assert.equal(stage0CapsMet([{ path: "docs/a.md", added: 61, deleted: 0 }]).withinCaps, false, "a docs-only commit keeps the Verify bound it always had");
++  assert.equal(stage0CapsMet([]).withinCaps, true, "an empty listing is unchanged");
++});
++
++test("HC06b the Verify report through the real checker on a temp git repository: a writer-only stage-0 commit is not reported, writer output beside product code still is, and the own RED evidence file of a native record is covered, every other path is not", async () => {
++  const { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
++  const { execFileSync } = await import("node:child_process");
++  const { join, dirname } = await import("node:path");
++  const { tmpdir } = await import("node:os");
++  const checker = new URL("../../../../harness/scripts/check-dispatch-provenance.mjs", import.meta.url);
++  if (!existsSync(checker)) return; // a standalone plugin install carries no harness
++  const { checkDispatchProvenance, checkDispatchRecordShape } = await import(checker.href);
++  const root = mkdtempSync(join(tmpdir(), "hc-verify-"));
++  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
++  const put = (rel, content) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), content); };
++  const lines = (n, tag) => `${Array.from({ length: n }, (_, i) => `${tag} ${i}`).join("\n")}\n`;
++  const commit = (message) => { git("add", "-A"); git("commit", "-q", "-m", message); return git("rev-parse", "HEAD").trim(); };
++  try {
++    git("init", "-q"); git("config", "user.email", "fixture@example.invalid"); git("config", "user.name", "Fixture");
++    put("src/seed.txt", "seed\n");
++    const base = commit("base");
++    put("project/push-threat-model.md", lines(80, "model"));
++    const writerOnly = commit("chore(pipeline): commit the materialize-push-threat-model output\n\nAI-Assisted: true\nDispatch: stage-0 (elephant)\n");
++    const clean = checkDispatchProvenance({ root, base, candidate: writerOnly, evidenceDir: join(root, "evidence") });
++    assert.equal(clean.ok, true, clean.findings.join("\n"));
++    assert.equal(clean.coverage.commitsExempt, 1);
++    put("project/push-threat-model.md", lines(90, "model-b")); put("src/beta.mjs", lines(26, "beta"));
++    const mixed = commit("fix(x): writer output beside product code\n\nAI-Assisted: true\nDispatch: stage-0 (elephant)\n");
++    const flagged = checkDispatchProvenance({ root, base: writerOnly, candidate: mixed, evidenceDir: join(root, "evidence") });
++    assert.equal(flagged.ok, false);
++    assert.ok(flagged.findings.some((f) => f.includes("reason=stage0-claim-caps-exceeded")), flagged.findings.join("\n"));
++    // the record-shape reader of the same checker
++    const { record } = fixture({ paths: [] });
++    mkdirSync(join(root, "evidence"), { recursive: true });
++    writeFileSync(join(root, "evidence", `dispatch-record-${ID}.json`), `${JSON.stringify(record, null, 2)}\n`);
++    const shape = (paths, over = {}) => checkDispatchRecordShape("abc1234", ID, paths, { evidenceDir: join(root, "evidence"), ...over });
++    assert.deepEqual(shape(["src/native.mjs", OWN]), []);
++    for (const extra of ["evidence/OTHER-red-evidence.txt", `${OWN}.bak`, `specs/f/${OWN}`, "src/foreign.mjs"]) {
++      const found = shape(["src/native.mjs", extra]);
++      assert.equal(found.length, 1, extra);
++      assert.ok(found[0].includes(`does not cover 1 changed path(s): ${extra}`), found[0]);
++    }
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("HC07 B4: materialize-push-threat-model prints the exact commit steps with the agent trailers and the PO variant, and names no hook bypass", async () => {
++  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
++  const { spawnSync } = await import("node:child_process");
++  const { join } = await import("node:path");
++  const { tmpdir } = await import("node:os");
++  const { run } = await import("../../scripts/pipeline-state.mjs");
++  const root = mkdtempSync(join(tmpdir(), "hc-materialize-"));
++  const out = []; const log = console.log;
++  try {
++    assert.equal(spawnSync("git", ["init", "-q", "-b", "main", root], { encoding: "utf8" }).status, 0);
++    mkdirSync(join(root, "project"), { recursive: true });
++    writeFileSync(join(root, "project", "critical-human-proof.json"), JSON.stringify({ schema: "pipeline.critical-human-proof-policy.v1", requiredKinds: ["push", "deploy", "publication"] }));
++    writeFileSync(join(root, "project", "pipeline.json"), JSON.stringify({ project: "fixture-project", stakes: "standard", repositoryMode: "remote-tracked" }));
++    writeFileSync(join(root, "project", "pipeline-state.json"), JSON.stringify({ schema: "pipeline.state.v0", planApproved: true,
++      activeFeature: { id: "sprint-nova-epic", planPath: "specs/sprint-nova-epic/prd.md", phase: "implementation" } }, null, 2));
++    console.log = (...args) => { out.push(args.join(" ")); };
++    const status = run(["materialize-push-threat-model"], { dir: root, now: () => "2026-08-08T18:40:00.000Z", gitHead: () => ({ ok: true, commit: "a".repeat(40) }), gitCandidate: () => ({ ok: true, commit: "a".repeat(40), tree: "b".repeat(40) }) });
++    console.log = log;
++    assert.equal(status, 0);
++    const text = out.join("\n");
++    assert.match(text, /git add -- project\/push-threat-model\.md/u);
++    assert.match(text, /"AI-Assisted: true" and "Dispatch: stage-0 \(elephant\)"/u, "the agent trailers are printed");
++    assert.match(text, /git commit -F scratch\/commit-msg\/writer-output\.txt -- project\/push-threat-model\.md/u);
++    assert.match(text, /PO's own terminal \(no provenance trailers\):\n  git add -- project\/push-threat-model\.md\n  git commit -m "chore\(pipeline\): commit the materialize-push-threat-model output" -- project\/push-threat-model\.md/u);
++    assert.equal(/--no-verify/u.test(text), false);
++  } finally { console.log = log; rmSync(root, { recursive: true, force: true }); }
++});
++
++test("HC05 item 8: the briefing prints exactly the evidence path the predicate recognises, in the scope, the test-first paragraph and the capture line", async () => {
++  const { redEvidencePath, boundedCaptureLine } = await briefing();
++  const { ownRedEvidencePath } = await observation();
++  const pkg = { id: "ALF-T1", criterion: "AC-1", spec: "specs/feat-x/spec.md", paths: ["plugins/x/y.test.mjs"] };
++  assert.equal(typeof ownRedEvidencePath, "function");
++  assert.equal(redEvidencePath(pkg), ownRedEvidencePath("ALF-T1"), "one path per dispatch, with or without a spec folder");
++  assert.equal(redEvidencePath({ ...pkg, spec: undefined }), ownRedEvidencePath("ALF-T1"));
++  assert.ok(boundedCaptureLine(pkg).includes(`--out ${ownRedEvidencePath("ALF-T1")}`), boundedCaptureLine(pkg));
++});
+diff --git a/plugins/pipeline-core/lib/pins/stale-approval-repair-names-rebind-approval.test.mjs b/plugins/pipeline-core/lib/pins/stale-approval-repair-names-rebind-approval.test.mjs
+index e08d474fd0e5dd03da7a8bf521be5ff5edf6b9f9..f37e1665c4067ce364182986b74c9ad9f283d17d 100644
+--- a/plugins/pipeline-core/lib/pins/stale-approval-repair-names-rebind-approval.test.mjs
++++ b/plugins/pipeline-core/lib/pins/stale-approval-repair-names-rebind-approval.test.mjs
+@@ -9,6 +9,9 @@
+ import assert from "node:assert/strict";
+ import { test } from "node:test";
+ 
++import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
+ import { configureVerifyRepair } from "../calibration-verify-commit-transition.mjs";
+ import { staleApprovalRepair } from "../native-goldfish-host-state.mjs";
+ 
+@@ -28,10 +31,22 @@ for (const code of ["CVCT-AUTHORITY-STALE", "CVCT-PROFILE-STALE"]) {
+ }
+ 
+ test("SAR04 CVCT-FILE: the item-course repair names the State-file mode repair of a transferred clone, not the generic inspect", () => {
+-  const text = staleApprovalRepair("CVCT-FILE");
+-  assert.match(text, /chmod 600 \.claude\/pipeline-state\.json/u);
+-  assert.match(text, /owner-only ACL/u);
+-  assert.doesNotMatch(text, /rebind-approval|approve it again/u);
++  // C72 W3-S2 (SAR04): the State file is wherever the project's authority puts it, so the repair is read for the ROOT the caller names and pinned to the literal real path of
++  // that root; it used to pin the legacy `.claude/pipeline-state.json` for a call without a root, which is not the path of a current project. The two call sites of the
++  // item-course refusal (lib/native-goldfish-host-state.mjs, scripts/dispatch-briefing.mjs) pass their root; they are not pinned separately.
++  const fresh = mkdtempSync(join(tmpdir(), "sar04-"));
++  const legacy = mkdtempSync(join(tmpdir(), "sar04-"));
++  try {
++    mkdirSync(join(legacy, ".claude"), { recursive: true });
++    writeFileSync(join(legacy, ".claude", "pipeline-state.json"), "{}\n");
++    for (const [root, state] of [[fresh, "project/pipeline-state.json"], [legacy, ".claude/pipeline-state.json"]]) {
++      const text = staleApprovalRepair("CVCT-FILE", root);
++      assert.ok(text.includes(`the State file ${state} is not a private regular file`), text);
++      assert.ok(text.includes(`chmod 600 ${state} in the repository root`), text);
++      assert.match(text, /owner-only ACL/u);
++      assert.doesNotMatch(text, /rebind-approval|approve it again/u);
++    }
++  } finally { rmSync(fresh, { recursive: true, force: true }); rmSync(legacy, { recursive: true, force: true }); }
+ });
+ 
+ test("SAR03 other codes do not name rebind-approval", () => {
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+index 949e7705366a6a218d068638533da8ca4a1e73df..c9b88424526e0f752b377bed2090fdc9ea33eba7 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+@@ -450,7 +450,7 @@ export function probeDispatchReadiness(options, deps = {}) {
+     const approval = (deps.observePlanApproval ?? observeCurrentPlanApprovalForCalibration)({ rootDir: root });
+     if (approval?.status !== "eligible") {
+       const code = typeof approval?.code === "string" ? approval.code : `PLAN-APPROVAL-${String(approval?.status ?? "UNKNOWN").toUpperCase()}`;
+-      find("plan-approval", code, `the current plan approval is ${approval?.status ?? "unreadable"} (${code}${approval?.detail ? `: ${approval.detail}` : ""})`, approval?.repair ?? staleApprovalRepair(code));
++      find("plan-approval", code, `the current plan approval is ${approval?.status ?? "unreadable"} (${code}${approval?.detail ? `: ${approval.detail}` : ""})`, approval?.repair ?? staleApprovalRepair(code, root));
+     }
+   } catch (error) {
+     find("plan-approval", "DBG-PROBE-APPROVAL-UNREADABLE", `the plan approval could not be read: ${String(error?.message ?? error).slice(0, 200)}`, "repair: read node <plugin-root>/scripts/pipeline-state.mjs inspect");
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index b7d330aa32e2276e2e9f7ed26f022d0621671513..5f3d79d990abe47e51e40753275c1d5df74cd6bd 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -3574,7 +3574,9 @@ test("C30D-G3 the Goldfish pointer and its marker are unchanged: kind goldfish,
+ 
+ // C31-M4 (L7 + L8, AC-112): the briefing says who commits per runner and admits the RED evidence path in its own write scope.
+ const HOST_COMMIT_LINE = "- No `git add`, no `git commit`, no dispatch record: the host commits (NATIVE HOST-COMMIT RULE).";
+-const RED_EVIDENCE_PATH = "specs/feat-x/evidence/ALF-T1-red-evidence.txt";
++// C72 W3-S2 (item 8): ONE evidence path per dispatch, `evidence/<id>-red-evidence.txt`, the literal path the host-commit readers recognise (ownRedEvidencePath); the
++// spec's feature folder no longer changes it (it used to be specs/<feature>/evidence/<id>-red-evidence.txt).
++const RED_EVIDENCE_PATH = "evidence/ALF-T1-red-evidence.txt";
+ 
+ test("C31-M4 L7: the Antigravity branch-worktree briefing tells the child to commit its owned files on its branch with the Dispatch trailer", async () => {
+   const { runDispatchBriefing } = await lib();
+@@ -3899,6 +3901,12 @@ test("C66 WP-3 (a): the targeted checks carry the bounded capture form with the
+   assert.match(block, /Record each printed GREEN line with its counts\./u);
+   const line = boundedFormLine(built.text);
+   assert.match(line, /capture-evidence\.mjs --out <evidence file> --label <label> -- <command> \[args\.\.\.\]/u);
++  assert.equal(line.includes("--out evidence/"), false, "no test-first paragraph, so no dispatch evidence path is printed in the capture line");
++  // C72 W3-S2 (item 8): with a test-first paragraph the line names the one RED evidence path of this dispatch for the RED run, the same path the scope and the paragraph print.
++  const withCriterion = packageFixture({ criterion: "AC-1" });
++  const builtCriterion = runDispatchBriefing(withCriterion.argv, depsOf(withCriterion.fx));
++  assert.equal(builtCriterion.ok, true, JSON.stringify(builtCriterion).slice(0, 400));
++  assert.ok(boundedFormLine(builtCriterion.text).includes(`The RED run of the test-first step uses exactly \`--out ${RED_EVIDENCE_PATH}\``), boundedFormLine(builtCriterion.text));
+   assert.match(line, /600 s/u);
+   assert.match(line, /CAPTURE-TIMEOUT/u);
+   assert.match(line, /RED/u);
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-15.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-15.mjs
+index 375cb91291e47e32a9f660f3839641b4f9d331d6..bb0bb6be6f083e753f9f8018c01746a8ea92f405 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-15.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-15.mjs
+@@ -22,6 +22,7 @@ import { chatAttributionRecord, requireAttendedChatGateConfirmation } from "../l
+ import { criticalScratchArtifactPaths } from "./po-human-approval.mjs";
+ import { SCHEMA_ID, isBlank, parseExactFlags, readState } from "../lib/pipeline-state-core.mjs";
+ import { physicalRebindFile } from "../lib/pipeline-state-accepted-contract-core.mjs";
++import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
+ import { SHA256_RE, readPhysicalScratchJson } from "../lib/pipeline-state-plan-approval-core.mjs";
+ import { DEFAULT_PUSH_THREAT_MODEL_DOC, PUSH_THREAT_MODEL_DEFAULT_PATH, defaultGitCommonDir, psFacadeOps } from "./pipeline-state-c34-1.mjs";
+ import { buildRequestedGovernanceGateAction, evaluateOptInDecisionReference, publishRequestedGovernanceGateAction, stateWriteSucceeded } from "./pipeline-state-c34-2.mjs";
+@@ -771,10 +772,17 @@ export function handleStateVerb_20(sCtx) {
+           ? "The project's four answers to the \"Project judgement\" questions are recorded, so it no longer reads template-unchanged. Review it and commit it "
+           : "It still reads template-unchanged (a notice outside the critical profile, a refusal in it): answer the questions of its " +
+             "\"Project judgement\" section for this project and delete the marker line above them (or record them with --answers-file scratch/<name>.json, a JSON array of the four texts, or --answer-1 .. --answer-4). Then review it and commit it ") +
+-        `(git add ${PUSH_THREAT_MODEL_DEFAULT_PATH}; git commit) BEFORE running approve-push -- the human's ` +
++        "(the exact steps follow) BEFORE running approve-push -- the human's " +
+         "signature is meant to bind a file that actually lives inside the pushed project's own tree (M-4); an " +
+         "uncommitted file sits only in the working copy and is never part of what git push transmits.",
+       );
++      // C72 W3-S2 (B4/C25): the exact commit, with its trailers, for the agent and for the PO, so neither ever needs to bypass the commit hook. The agent form is the shared writer step
++      // (lib/writer-commit-capability.mjs): `Dispatch: stage-0 (elephant)` is admitted for this writer's one output file (the closed list of lib/stage0-commit-footprint.mjs).
++      const commitMessage = "chore(pipeline): commit the materialize-push-threat-model output";
++      console.log(["Commit it as an agent (the commit hook admits exactly this form; no hook bypass is needed):", ...writerCommitSteps([PUSH_THREAT_MODEL_DEFAULT_PATH], commitMessage).map((step) => `  ${step}`),
++        "Commit it as the PO, in the PO's own terminal (no provenance trailers):",
++        `  git add -- ${PUSH_THREAT_MODEL_DEFAULT_PATH}`,
++        `  git commit -m "${commitMessage}" -- ${PUSH_THREAT_MODEL_DEFAULT_PATH}`].join("\n"));
+       return 0;
+     }
+ 

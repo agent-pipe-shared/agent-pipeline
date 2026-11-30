@@ -1,0 +1,676 @@
+diff --git a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+index 18634e998e642d4ee93ad1fd7bbebf5ed7d516e5..1f36a3d6e4e121f5c8337ca7f141a44b6ee890ee 100644
+--- a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+@@ -14069,6 +14069,7 @@ test("C70-Z-G1: the merged acceptance wait is refused until a visible message sh
+         const refused = attempt(runner, [shape[runner](commandOnly)]);
+         assert.match(refused?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `${runner}/${language}: the command alone is not the test list`);
+         assert.match(refused.stderr, /test list/u, `${runner}/${language}: the refusal names the missing test list`);
++        assert.match(refused.stderr, /issue the IDENTICAL wait command again at once, in the same turn/u, `${runner}/${language}: the refusal says to re-issue the wait at once (C72 W1-E1)`);
+         assert.match(attempt(runner, [shape[runner](`${purpose}\n${command}`)])?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `${runner}/${language}: without the start path and the criterion ids`);
+         assert.equal(attempt(runner, [shape[runner](complete)]), null, `${runner}/${language}: the command and the whole test list in one visible message (the guard's purpose pattern equals the card text)`);
+         assert.match(attempt(runner, [shape[runner](complete.replace(purpose, "Please sign."))])?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `${runner}/${language}: the purpose sentence is part of the test list`);
+diff --git a/plugins/pipeline-core/hooks/hooks.json b/plugins/pipeline-core/hooks/hooks.json
+index e586d11e0559a6389f030b4f34c2161e070f5550..fca2fd3fe49aa9275c8dacd1365ade60a90abc88 100644
+--- a/plugins/pipeline-core/hooks/hooks.json
++++ b/plugins/pipeline-core/hooks/hooks.json
+@@ -142,6 +142,16 @@
+             "timeout": 30
+           }
+         ]
++      },
++      {
++        "$comment": "Proof-wait stop check (C72 W1-E1, PO tile B10; D1 'the agent does not notice my signature'). Blocks a stop ONCE per pending proof when the transcript shows a signing command in assistant text and no proof-wait for that proof was started after it, so a turn cannot end with a signature pending and no wait running. A second stop (stop_hook_active, or the once-marker) passes: it never traps the session. Claude only; fail-open.",
++        "hooks": [
++          {
++            "type": "command",
++            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/proof-wait-stop-check.mjs\"",
++            "timeout": 10
++          }
++        ]
+       }
+     ],
+     "SessionStart": [
+diff --git a/plugins/pipeline-core/hooks/proof-wait-stop-check.mjs b/plugins/pipeline-core/hooks/proof-wait-stop-check.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2dafd6dbd1a177d4956a2558fde8f40126d5a3d1
+--- /dev/null
++++ b/plugins/pipeline-core/hooks/proof-wait-stop-check.mjs
+@@ -0,0 +1,92 @@
++#!/usr/bin/env node
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * Claude Stop hook (C72 W1-E1, PO tile B10; D1 "the agent does not notice my signature"): a turn must not end with a signing command shown to the PO and no wait
++ * started after it. Measured in a Windows run: the wait was started before the reply carrying the command was in the transcript, the guard refused it, the agent then
++ * printed the command and ended its turn without a wait, and the PO had to type "done". The transcript reader is the one the wait guard uses (lib/guard/po-commands.mjs),
++ * so "shown" means a text block of the assistant, never a tool result or script output.
++ *
++ * The one case in which this hook holds a turn, and it never traps the session:
++ *   - once per pending proof: the key is written to `.claude/.proof-wait-stop-<session_id>.json` BEFORE the block is emitted; a failed write, an unresolvable session id,
++ *     an unreadable transcript or any fault emits nothing (a loop here would be worse than silence);
++ *   - `stop_hook_active` (the host's own sign that a stop hook already continued this stop) never blocks again.
++ * Output: `{"decision":"block","reason":...}` or nothing, exit 0 always.
++ *
++ * Claude only. Codex runs its Stop event through hooks/codex-hooks.json and Antigravity through hooks/antigravity-stop-hook.mjs; neither registers this check (named as a follow-up).
++ */
++import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
++import { dirname, join } from "node:path";
++import { isDirectInvocation } from "../lib/entrypoint.mjs";
++import { observeGovernanceScope } from "../lib/governance-scope.mjs";
++import { pendingSigningWithoutWait } from "../lib/guard/po-commands.mjs";
++import { commandText, proofWaitCommand } from "../lib/signed-proof-wait.mjs";
++
++const MAX_INPUT_BYTES = 1024 * 1024;
++const BLOCKED_LIMIT = 50;
++const SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/u;
++
++export const markerPath = (root, sessionId) => join(root, ".claude", `.proof-wait-stop-${sessionId}.json`);
++
++function readMarker(path) {
++  try {
++    const parsed = JSON.parse(readFileSync(path, "utf8"));
++    return Array.isArray(parsed?.blocked) ? parsed.blocked.filter((key) => typeof key === "string").slice(-BLOCKED_LIMIT) : [];
++  } catch { return []; }
++}
++
++function writeMarker(path, blocked) {
++  try {
++    if (!existsSync(dirname(path))) mkdirSync(dirname(path), { recursive: true });
++    writeFileSync(path, `${JSON.stringify({ blocked: blocked.slice(-BLOCKED_LIMIT) }, null, 2)}\n`);
++    return true;
++  } catch { return false; }
++}
++
++/** The instruction: what is pending, the exact wait command where it can be derived, and why ending the turn is wrong. */
++export function blockReason(entry, root) {
++  const wait = entry.proofPath === null
++    ? `the identical wait for ${entry.proofName} that the signing step printed (awaitSignature.waitAction), with --root and --proof set as printed`
++    : commandText(proofWaitCommand(root, entry.proofPath));
++  return `Pipeline: you showed the PO the signing command for ${entry.proofName} but started no wait for it after that, so the PO would have to come back and say "done" before anything continues. Ending the turn now is wrong: start the wait now, in this same turn, as a background shell call (run_in_background): ${wait}. Then end the turn. This is said once for this proof.`;
++}
++
++/** Pure decision: the block output for the first pending proof not yet blocked, or null. */
++export function decideStop({ input, root, blocked = [] }) {
++  if (input?.stop_hook_active === true) return null;
++  const pending = pendingSigningWithoutWait(input?.transcript_path, root);
++  const entry = pending.find((candidate) => !blocked.includes(candidate.proofName));
++  return entry === undefined ? null : { entry, reason: blockReason(entry, root) };
++}
++
++async function readInput() {
++  const chunks = [];
++  let size = 0;
++  for await (const chunk of process.stdin) {
++    size += chunk.length;
++    if (size > MAX_INPUT_BYTES) return {};
++    chunks.push(chunk);
++  }
++  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return {}; }
++}
++
++if (isDirectInvocation(import.meta.url)) {
++  try {
++    const input = await readInput();
++    const root = [input?.cwd, process.env.CLAUDE_PROJECT_DIR].find((value) => typeof value === "string" && value.trim() !== "") ?? process.cwd();
++    const sessionId = typeof input?.session_id === "string" && SESSION_ID.test(input.session_id) ? input.session_id : null;
++    // Like the other Stop hooks: a repository outside Pipeline governance is left untouched (no marker, no block).
++    if (sessionId !== null && observeGovernanceScope({ rootDir: root }).requiresEnforcement) {
++      const marker = markerPath(root, sessionId);
++      const blocked = readMarker(marker);
++      const decided = decideStop({ input, root, blocked });
++      if (decided !== null && writeMarker(marker, [...blocked, decided.entry.proofName])) {
++        process.stdout.write(`${JSON.stringify({ decision: "block", reason: decided.reason })}\n`);
++        process.exit(0);
++      }
++    }
++  } catch {
++    // A faulty check never holds a turn.
++  }
++  process.stdout.write("{}\n");
++  process.exit(0);
++}
+diff --git a/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs b/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..55429fdee491cd0ffa0a866f812e1bdc51faa3fb
+--- /dev/null
++++ b/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
+@@ -0,0 +1,127 @@
++// SPDX-License-Identifier: SUL-1.0
++// C72 W1-E1 (PO tile B10; AC-264 is the closest existing accepted criterion, Spec unchanged): the Claude Stop hook that refuses ending a turn with a
++// signing command shown to the PO and no wait started after it. It blocks once per pending proof and never traps the session.
++import assert from "node:assert/strict";
++import { spawnSync } from "node:child_process";
++import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { after, test } from "node:test";
++import { fileURLToPath } from "node:url";
++import { boundedCopySafeCommand } from "../lib/copy-safe-command.mjs";
++import { poNowSentence, PROOF_WAIT_SCRIPT } from "../lib/signed-proof-wait.mjs";
++
++const PO_HUMAN_APPROVAL_SCRIPT = fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url));
++
++const HOOK = fileURLToPath(new URL("./proof-wait-stop-check.mjs", import.meta.url));
++const roots = [];
++after(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
++// A repository under Pipeline governance (a git repository with the consent marker), as the sibling Stop hooks' fixtures: the check leaves an ungoverned repository alone.
++function freshRoot({ governed = true } = {}) {
++  const root = realpathSync(mkdtempSync(join(tmpdir(), "c72-stop-")));
++  roots.push(root);
++  mkdirSync(join(root, "scratch"), { recursive: true });
++  if (governed) {
++    const env = { ...process.env }; for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"]) delete env[key];
++    assert.equal(spawnSync("git", ["init", "--quiet", "--template="], { cwd: root, env }).status, 0);
++    mkdirSync(join(root, ".agent-pipeline"));
++    writeFileSync(join(root, ".agent-pipeline", "onboarding-consent.json"), JSON.stringify({ schema: "pipeline.onboarding-consent-marker.v1", status: "consent-given-onboarding-incomplete", consentGivenAt: new Date().toISOString() }));
++  }
++  return root;
++}
++
++const REQUEST = "scratch/design-approval-request-0123456789ab.json";
++const PROOF = "scratch/design-approval-proof-0123456789ab.json";
++const signingText = (root) => `Now from you: run this one command in your own terminal.\nnode ${join(root, "po-human-approval.mjs")} sign-intent --repo-root ${root} --request ${REQUEST}`;
++const text = (value) => ({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [{ type: "text", text: value }] } });
++const toolUse = (command, id = "tu1") => ({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [{ type: "tool_use", id, name: "Bash", input: { command, run_in_background: true } }] } });
++const toolResult = (content) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content }] } });
++const waitFor = (root, proof = PROOF) => `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${proof} --timeout 570`;
++
++function stop(root, records, { sessionId = "sess-1", active = false, omitTranscript = false } = {}) {
++  const transcriptPath = join(root, "session.jsonl");
++  writeFileSync(transcriptPath, records.map((record) => `${JSON.stringify(record)}\n`).join(""));
++  const input = { session_id: sessionId, cwd: root, hook_event_name: "Stop", stop_hook_active: active, ...(omitTranscript ? {} : { transcript_path: transcriptPath }) };
++  const run = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
++  assert.equal(run.status, 0, run.stderr);
++  const out = run.stdout.trim();
++  return out === "" ? {} : JSON.parse(out);
++}
++
++test("C72 W1-E1 (3): a signing command in assistant text and no wait after it blocks the stop once, naming the exact wait command", () => {
++  const root = freshRoot();
++  const blocked = stop(root, [text(signingText(root))]);
++  assert.equal(blocked.decision, "block");
++  assert.match(blocked.reason, /start the wait now/u);
++  assert.ok(blocked.reason.includes(`--proof ${PROOF}`), "the exact proof is named");
++  assert.ok(blocked.reason.includes("proof-wait.mjs") && blocked.reason.includes("--root"), "the exact wait command is in the instruction");
++  assert.match(blocked.reason, /run_in_background/u);
++  assert.ok(existsSync(join(root, ".claude", ".proof-wait-stop-sess-1.json")), "the once-marker is written before the block is emitted");
++});
++
++test("C72 W1-E1 (3): a second stop passes, by the host's stop_hook_active flag and by the marker for the same pending proof (never trap the session)", () => {
++  const root = freshRoot();
++  const records = [text(signingText(root))];
++  assert.equal(stop(root, records).decision, "block");
++  assert.deepEqual(stop(root, records, { active: true }), {}, "the continuation of the same stop passes");
++  assert.deepEqual(stop(root, records), {}, "a later stop for the same pending proof passes: blocked once only");
++  assert.equal(stop(root, [text(signingText(root).replace("0123456789ab", "fedcba987654"))]).decision, "block", "a different proof of the same session is a new pending proof");
++});
++
++test("C72 W1-E1 (3): a wait started after the command, a present proof or a collected proof-present result all pass; a wait started BEFORE the command does not", () => {
++  const root = freshRoot();
++  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root))], { sessionId: "a" }), {});
++  assert.equal(stop(root, [toolUse(waitFor(root)), text(signingText(root))], { sessionId: "b" }).decision, "block", "the wait came first: no wait after the command");
++  const present = freshRoot();
++  writeFileSync(join(present, PROOF), `${JSON.stringify({ schema: "pipeline.po-approval-proof.v1" })}\n`);
++  assert.deepEqual(stop(present, [text(signingText(present))]), {}, "the proof is on disk");
++  const done = freshRoot();
++  assert.deepEqual(stop(done, [text(signingText(done)), toolResult(JSON.stringify({ status: "proof-present", proofPath: PROOF }))]), {}, "the ceremony finished");
++});
++
++test("C72 W1-E1 (3): the sanctioned turn shape (text, background wait, the same text again as final text) is not pending; a wait the guard refused does not count", () => {
++  const root = freshRoot();
++  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), toolResult("Command running in background with ID: b1"), text(signingText(root))], { sessionId: "r1" }), {}, "the final repeat does not re-open the ceremony");
++  const refusal = { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu1", is_error: true, content: "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: cannot wait" }] } };
++  assert.equal(stop(root, [text(signingText(root)), toolUse(waitFor(root)), refusal, text(signingText(root))], { sessionId: "r2" }).decision, "block", "refused wait, then the text, then the end of the turn: the D1 shape");
++  const guardText = { ...refusal, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu1", content: "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-ROOT-MISSING: no --root" }] } };
++  assert.equal(stop(root, [text(signingText(root)), toolUse(waitFor(root)), guardText], { sessionId: "r3" }).decision, "block", "a guard refusal without an error flag counts as refused too");
++  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), refusal, toolUse(waitFor(root), "tu2"), toolResult("Command running in background with ID: b2")], { sessionId: "r4" }), {}, "the identical wait issued again after the refusal is a running wait");
++});
++
++test("C72 W1-E1 (3): the real printed command (copy-safe, wrapped over several lines, POSIX and PowerShell) is recognised as shown", () => {
++  const root = freshRoot();
++  const request = join(root, REQUEST);
++  const real = boundedCopySafeCommand({ executable: process.execPath, argv: [PO_HUMAN_APPROVAL_SCRIPT, "sign-intent", "--repo-root", root, "--request", request], forceCopyCommand: true });
++  for (const platform of ["linux", "win32"]) {
++    const sentence = poNowSentence(real, PROOF, platform);
++    assert.ok(sentence.split("\n").length > 3, `${platform}: the printed command is wrapped over several lines`);
++    assert.equal(stop(root, [text(sentence)], { sessionId: `real-${platform}` }).decision, "block", `${platform}: shown, no wait`);
++    assert.deepEqual(stop(root, [text(sentence), toolUse(waitFor(root))], { sessionId: `real-${platform}-w` }), {}, `${platform}: shown, then waited`);
++  }
++});
++
++test("C72 W1-E1 (3): a repository outside Pipeline governance is left alone", () => {
++  const root = freshRoot({ governed: false });
++  assert.deepEqual(stop(root, [text(signingText(root))]), {});
++  assert.equal(existsSync(join(root, ".claude")), false, "no marker is written");
++});
++
++test("C72 W1-E1 (3): a command that only a tool result carries is never counted as shown; unreadable input never blocks", () => {
++  const root = freshRoot();
++  assert.deepEqual(stop(root, [toolResult(signingText(root))]), {});
++  assert.deepEqual(stop(root, [text(signingText(root))], { sessionId: "" }), {}, "no session id: nothing to key the marker, so no block");
++  assert.deepEqual(stop(root, [text(signingText(root))], { omitTranscript: true }), {});
++  const garbage = spawnSync(process.execPath, [HOOK], { input: "{not json", encoding: "utf8" });
++  assert.equal(garbage.status, 0);
++  assert.equal(JSON.parse(garbage.stdout.trim() || "{}").decision, undefined);
++});
++
++test("C72 W1-E1 (3): a key-directory intent command is pending until a wait names its proof file", () => {
++  const root = freshRoot();
++  const intent = "c".repeat(64);
++  const command = `node ${join(root, "po-human-approval.mjs")} sign-intent --repo-root ${root} --intent-sha256 ${intent}`;
++  assert.equal(stop(root, [text(command)], { sessionId: "k1" }).decision, "block");
++  assert.deepEqual(stop(root, [text(command), toolUse(waitFor(root, `/keys/proof-${intent}.json`))], { sessionId: "k2" }), {});
++  assert.equal(JSON.parse(readFileSync(join(root, ".claude", ".proof-wait-stop-k1.json"), "utf8")).blocked.length, 1);
++});
+diff --git a/plugins/pipeline-core/lib/guard/po-commands.mjs b/plugins/pipeline-core/lib/guard/po-commands.mjs
+index 91324fe6424a033bab1569c74f6b0d2a8216f075..665b8f2be0f9855ae58cc7fcfcffec7655dbdc18 100644
+--- a/plugins/pipeline-core/lib/guard/po-commands.mjs
++++ b/plugins/pipeline-core/lib/guard/po-commands.mjs
+@@ -8,7 +8,7 @@ import { PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
+ import { HUMAN_PO_SIGNING_COMMANDS } from "../po-human-approval-commands-core.mjs";
+ import { isBoundedReadOnlyPipeline, parseGuardCommand } from "../guard-command-grammar-core.mjs";
+ import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PIPELINE_STATE_SCRIPT, PO_APPROVAL_GATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT, PROOF_WAIT_SCRIPT } from "./constants.mjs";
+-import { isProofSubjectSha256, observeProofFile, proofReferenceKind } from "../signed-proof-wait.mjs";
++import { isProofSubjectSha256, normalizeProofReference, observeProofFile, proofReferenceKind, proofReferenceProblem } from "../signed-proof-wait.mjs";
+ import { commandPath, isShellExternalPathToken, pathInside, pipelineSourceRoot } from "./path-containment.mjs";
+ import { isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedReadOnlyAndChain, isReadOnlyDiagnosticCommand, isReadOnlyDiagnosticCommandWithTrailingStderrRedirect, simpleWords } from "./shell-grammar.mjs";
+ import { verdict } from "./verdict.mjs";
+@@ -32,8 +32,8 @@ export function externalPoSigningOnly() {
+ // C20 separator sweep: the script word and `--repo-root` are compared through the shared native-path equivalence
+ // (lib/path-spelling.mjs: exact on Linux; separator / drive-letter case / MSYS on win32; NFC and measured case on darwin).
+ // For the human-signing detection below this makes the protection catch every spelling, not only the canonical one.
+-function poApprovalArgs(command, root, scriptPath) {
+-  const words = simpleWords(command, root);
++function poApprovalArgs(command, root, scriptPath, options = {}) {
++  const words = simpleWords(command, root, options);
+   if (!words || words.length < 3) return null;
+   if (!sameNativePath(words[1], scriptPath) && !sameNativePath(resolve(root, words[1]), scriptPath)) return null;
+   return words.slice(2).map((value) => (sameNativePath(value, root) ? root : value));
+@@ -98,17 +98,23 @@ const CRITICAL_PROOF_KIND = /^critical-([a-z0-9-]+)-proof-/u;
+ function parseProofWaitCommandTarget(command, root, toolName) {
+   if (typeof command !== "string") return null;
+   const body = toolName === "PowerShell" ? command.replace(/^\s*&\s+/u, "") : command;
+-  const args = poApprovalArgs(body, root, PROOF_WAIT_SCRIPT);
++  // PowerShell reads a backslash literally on every host; the POSIX dialect would drop it from `scratch\x-proof-1.json` (C72 W1-E1).
++  const args = poApprovalArgs(body, root, PROOF_WAIT_SCRIPT, toolName === "PowerShell" ? { platform: "win32" } : {});
+   if (!args || (args.length === 1 && (args[0] === "--help" || args[0] === "-h"))) return null;
+   let proofPath = null;
+   let subjectSha256 = null;
++  let hasRoot = false;
+   for (let index = 0; index < args.length; index += 1) {
+     if (args[index] === "--proof" && typeof args[index + 1] === "string") { proofPath = args[++index]; continue; }
+     if (args[index] === "--subject" && typeof args[index + 1] === "string") { subjectSha256 = args[++index]; continue; }
++    if (args[index] === "--root" && typeof args[index + 1] === "string") { hasRoot = true; index += 1; }
+   }
+-  if (proofPath === null || proofReferenceKind(proofPath) === null) return null;
++  // C72 W1-E1 (B10, Windows): a backslash is a separator, so a Windows proof path is judged like its forward-slash spelling instead of being skipped silently.
++  if (proofPath !== null) proofPath = normalizeProofReference(proofPath);
++  if (proofPath === null) return null;
+   if (subjectSha256 !== null && !isProofSubjectSha256(subjectSha256)) return null;
+-  return { proofPath, subjectSha256 };
++  // A --proof value that is no proof reference is no longer skipped: the POSIX dialect drops the backslash of a Windows path, so the shell would hand the script a spelling this guard never judged (refused below, with the reason named).
++  return { proofPath, subjectSha256, hasRoot, problem: proofReferenceProblem(proofPath) };
+ }
+ 
+ function readTranscriptTailUtf8(filePath) {
+@@ -288,6 +294,23 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
+   if (!["claude", "codex", "antigravity"].includes(runner) || (toolName !== "Bash" && toolName !== "PowerShell")) return null;
+   const target = parseProofWaitCommandTarget(command, root, toolName);
+   if (target === null) return null;
++  // C72 W1-E1 (B10): proof-wait.mjs requires --root; without it the wait fails only in the background output, where nobody reads it. Refuse it here, with the missing flag named.
++  if (!target.hasRoot) {
++    return verdict(
++      2,
++      "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-ROOT-MISSING: "
++        + `the proof-wait.mjs command for ${target.proofPath} has no --root flag, and proof-wait.mjs requires it (--root <project> --proof <proof>).\n`
++        + "Repair: issue the wait again with --root set to the project root, copied unchanged from the wait command the signing step printed (awaitSignature.waitAction / signAndWaitPair).\n",
++    );
++  }
++  if (target.problem !== null) {
++    return verdict(
++      2,
++      "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-PROOF-UNREADABLE: "
++        + `the --proof value of this proof-wait.mjs command is not a proof reference: ${target.proofPath} (${target.problem}).\n`
++        + "Repair: pass the proofPath the signing step printed, unchanged and spelled with forward slashes (scratch/<name>.json, or an absolute proof-<64 hex>.json); a backslash path is dropped or altered by the shell before the guard and the script read it.\n",
++    );
++  }
+   const tokens = mergedTestListTokens(root, target.proofPath);
+   if (runner !== "claude" && tokens === null) return null;
+   if (observeProofFile(root, target.proofPath, target.subjectSha256).state === "present") return null;
+@@ -302,7 +325,8 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
+         + `cannot wait for ${target.proofPath} because the PO's signing command ${tokens === null ? "" : "and the test list "}has not been printed in your visible assistant chat text yet.\n`
+         + `Looked for (and re-read the transcript for about 600 ms): ${signingTokenLookedFor(target.proofPath)}${tokens === null ? "" : `, together with the test list of this acceptance in the same message: ${tokens.start === null ? "the how-to-start path" : `the start path ${tokens.start}`}, every acceptance-criterion id (${tokens.ids.join(", ")}) and the purpose line "${tokens.purpose === null ? "Signing means ..." : tokens.purpose.source.replace(/\\/gu, "")}"`}.\n`
+         + "The PO sees only your own chat message text, never tool outputs, JSON fields, thinking blocks, or background jobs.\n"
+-        + "Repair: print the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then start proof-wait.mjs with run_in_background: true, then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it, and end your turn (that second copy is the only permitted repeat).\n",
++        // C72 W1-E1 (B10, D1): this refusal used to lead to an end of turn without a running wait ("type 'signed'"); it now ends in the wait, issued again at once.
++        + "Repair: put the exact signing command in your reply text now: the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then issue the IDENTICAL wait command again at once, in the same turn, before ending it (this exact proof-wait.mjs call with run_in_background: true; do not change it), then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it (that second copy is the only permitted repeat); never end the turn without a running wait, because the PO must not have to say 'done'.\n",
+     );
+   }
+   if (runner === "claude" && toolName === "Bash" && input?.tool_input?.run_in_background !== true) {
+@@ -317,6 +341,58 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
+   return null;
+ }
+ 
++// C72 W1-E1 (B10, D1): the reader of the Claude Stop check (hooks/proof-wait-stop-check.mjs). It uses the reader above, so "shown to the PO" means exactly what the wait guard means: a
++// text block of the assistant, never a tool result or a tool_use input. A pending proof is one whose sign-intent command the assistant showed and for which no `proof-wait.mjs --proof <that proof>`
++// call was started after it, no `"status":"proof-present"` result closed it, and no proof file sits on disk. Claude transcripts only; the Codex and Antigravity shapes are not read here.
++// A proof is "shown" (command in text, no wait yet) or "waited" (a wait was started after the showing and was not refused). Showing the same command again after the wait (the sanctioned final repeat of the sentence) keeps "waited";
++// only a `"status":"proof-present"` result closes the ceremony. A wait whose tool result is an error or a guard refusal (the D1 class: refused, then the turn ended) does not count and puts the proof back to "shown".
++// The quote characters allowed between a flag and its value cover the PowerShell rendering (`'--request' '<path>'`) of the copy-safe command, whose text the reader resolves into one line.
++const SIGN_INTENT_REQUEST = /sign-intent\b[^\n]*?--request["']?\s+["']?([^\s"']+)["']?/gu;
++const SIGN_INTENT_DIGEST = /sign-intent\b[^\n]*?--intent-sha256["']?\s+["']?([a-f0-9]{64})["']?/gu;
++const WAIT_PROOF_FLAG = /--proof\s+(?:"([^"]+)"|'([^']+)'|(\S+))/gu;
++const REFUSED_RESULT = /BLOCKED \(guard-|\bGUARD-[A-Z-]+\b/u;
++
++export function pendingSigningWithoutWait(transcriptPath, root) {
++  const tail = typeof transcriptPath === "string" && existsSync(transcriptPath) ? readTranscriptTailUtf8(transcriptPath) : null;
++  if (tail === null) return [];
++  const proofs = new Map();
++  const waitIds = new Map();
++  const nameOf = (reference) => basename(normalizeProofReference(reference));
++  const show = (proofName, proofPath) => { if (proofs.get(proofName)?.state !== "waited") proofs.set(proofName, { proofName, proofPath, state: "shown", waitId: null }); };
++  for (const line of tail.split(/\r?\n/u)) {
++    let record;
++    try { record = JSON.parse(line.trim()); } catch { continue; }
++    if (record?.type === "user") {
++      for (const block of Array.isArray(record.message?.content) ? record.message.content : []) {
++        if (block?.type !== "tool_result") continue;
++        const result = toolResultText(block.content);
++        if (/"status"\s*:\s*"proof-present"/u.test(result)) { for (const name of [...proofs.keys()]) if (result.includes(name)) proofs.delete(name); continue; }
++        const waited = proofs.get(waitIds.get(block.tool_use_id));
++        if (waited !== undefined && waited.waitId === block.tool_use_id && (block.is_error === true || REFUSED_RESULT.test(result))) { waited.state = "shown"; waited.waitId = null; }
++      }
++      continue;
++    }
++    const blocks = record?.type === "assistant" && record.message?.model !== "<synthetic>" && Array.isArray(record.message?.content) ? record.message.content : [];
++    for (const block of blocks) {
++      if (block?.type === "text" && typeof block.text === "string") {
++        const haystack = searchableAssistantText(block.text);
++        if (!haystack.includes("po-human-approval.mjs")) continue;
++        for (const match of haystack.matchAll(SIGN_INTENT_REQUEST)) {
++          const name = nameOf(match[1]);
++          if (/^[A-Za-z0-9._-]*request-[A-Za-z0-9._-]+\.json$/u.test(name)) { const proofName = name.replace("request-", "proof-"); show(proofName, `scratch/${proofName}`); }
++        }
++        for (const match of haystack.matchAll(SIGN_INTENT_DIGEST)) show(`proof-${match[1]}.json`, null);
++      } else if (block?.type === "tool_use" && typeof block.input?.command === "string" && block.input.command.includes("proof-wait.mjs")) {
++        for (const match of block.input.command.matchAll(WAIT_PROOF_FLAG)) {
++          const entry = proofs.get(nameOf(match[1] ?? match[2] ?? match[3]));
++          if (entry !== undefined) { entry.state = "waited"; entry.waitId = block.id ?? null; waitIds.set(block.id, entry.proofName); }
++        }
++      }
++    }
++  }
++  return [...proofs.values()].filter((entry) => entry.state === "shown" && (entry.proofPath === null || observeProofFile(root, entry.proofPath).state !== "present"));
++}
++
+ /**
+  * Return just the mutating file operands of an in-place sed invocation.
+  *
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.mjs b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+index a3b94837419b7090fffefc1773acad724be1eb67..08a6c558f4596dae42466e63af74d7f131086ad8 100644
+--- a/plugins/pipeline-core/lib/signed-proof-wait.mjs
++++ b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+@@ -19,6 +19,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { CRITICAL_ACTION_APPROVAL_REQUEST_SCHEMA } from "./critical-action-approval-request.mjs";
+ import { readState } from "./pipeline-state-core.mjs";
++import { sha256CanonicalJson } from "./plan-spec-state-v2.mjs";
+ 
+ export const PROOF_WAIT_SCHEMA = "pipeline.signed-proof-wait.v1";
+ // Greenfields 2026-11-08: 120 s ended every wait before a human had signed (8 and 39 minutes measured). Below the 600 s cap of a foreground shell call.
+@@ -36,12 +37,28 @@ const PO_HUMAN_APPROVAL_SCRIPT = fileURLToPath(new URL("../scripts/po-human-appr
+ const SCRATCH_PROOF = /^scratch\/[A-Za-z0-9._-]*proof[A-Za-z0-9._-]*\.json$/u;
+ const KEY_DIRECTORY_PROOF = /^proof-([a-f0-9]{64})\.json$/u;
+ 
+-/** `"scratch"` or `"key-directory"` for a well-formed reference, otherwise null. No dot segment and no backslash is ever admitted. */
++/** C72 W1-E1 (B10, Windows): a backslash is a separator there. Every reference is read through this one normalisation, so `scratch\x-proof-1.json` and `C:\keys\proof-<hex>.json` mean what the forward-slash spelling means. */
++export const normalizeProofReference = (reference) => (typeof reference === "string" ? reference.replaceAll("\\", "/") : reference);
++const WINDOWS_DRIVE_PATH = /^[A-Za-z]:\//u;
++const isAbsoluteReference = (reference) => isAbsolute(reference) || WINDOWS_DRIVE_PATH.test(reference);
++
++/** Why a reference is not a proof reference (after separator normalisation), in words, or null when it is well formed. */
++export function proofReferenceProblem(reference) {
++  if (typeof reference !== "string" || reference === "") return "it is empty";
++  const normal = normalizeProofReference(reference);
++  if (normal.length > 400) return "it is longer than 400 characters";
++  if (/[\u0000-\u001f\u007f]/u.test(normal)) return "it contains a control character";
++  if (normal.split("/").some((part) => part === "." || part === "..")) return "it contains a dot segment (. or ..)";
++  if (isAbsoluteReference(normal)) return KEY_DIRECTORY_PROOF.test(basename(normal)) ? null : "an absolute path must end in proof-<64 hex>.json";
++  if (!normal.startsWith("scratch/")) return "a relative path is not below scratch/";
++  return SCRATCH_PROOF.test(normal) ? null : "a scratch path must be scratch/<name>.json with proof in its name and only letters, digits, dot, dash and underscore";
++}
++
++/** `"scratch"` or `"key-directory"` for a well-formed reference, otherwise null. No dot segment is ever admitted; a backslash is read as a separator (C72 W1-E1). */
+ export function proofReferenceKind(reference) {
+-  if (typeof reference !== "string" || reference === "" || reference.length > 400 || /[\u0000-\u001f\u007f\\]/u.test(reference)) return null;
+-  if (reference.split("/").some((part) => part === "." || part === "..")) return null;
+-  if (isAbsolute(reference)) return KEY_DIRECTORY_PROOF.test(basename(reference)) ? "key-directory" : null;
+-  return SCRATCH_PROOF.test(reference) ? "scratch" : null;
++  if (proofReferenceProblem(reference) !== null) return null;
++  const normal = normalizeProofReference(reference);
++  return isAbsoluteReference(normal) ? "key-directory" : "scratch";
+ }
+ 
+ export const isProofSubjectSha256 = (value) => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
+@@ -71,7 +88,8 @@ function proofBelongsToSubject(root, reference, proof, subjectSha256) {
+  * `present` (a regular, well-formed proof file), `absent`, or `invalid` (something else sits at the path). With a subject (scratch
+  * proofs only) a well-formed proof that does not belong to it is `stale`: an older signature's file, not signed yet for this subject.
+  */
+-export function observeProofFile(root, reference, subjectSha256 = null) {
++export function observeProofFile(root, rawReference, subjectSha256 = null) {
++  const reference = normalizeProofReference(rawReference);
+   const kind = proofReferenceKind(reference);
+   if (kind === null) return { state: "invalid", reason: "not a proof reference" };
+   const target = kind === "scratch" ? resolve(root, reference) : reference;
+@@ -159,9 +177,18 @@ export function poNowSentence(signCommand, proofPath, platform = process.platfor
+ 
+ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, signCommand = undefined }) {
+   const wait = proofWaitCommand(root, proofPath, seconds, subjectSha256);
++  const signCommandValue = signCommand === undefined ? signCommandForProof(root, proofPath) : signCommand;
++  // C72 W1-E1 (B10, D1): the signing command and the exact wait for the same proof, printed as ONE pair, so the agent copies both and the wait cannot be left out.
++  const signAndWaitPair = [
++    "1. Signing command: copy it verbatim into your reply text for the PO:",
++    signingLine(signCommandValue) ?? "(the signing step printed it; it cannot be derived here)",
++    `2. Then, in the same turn, the exact wait for ${proofPath}, as a background shell call (run_in_background):`,
++    text(wait),
++  ].join("\n");
+   return {
+     proofPath,
+-    poNow: poNowSentence(signCommand === undefined ? signCommandForProof(root, proofPath) : signCommand, proofPath),
++    poNow: poNowSentence(signCommandValue, proofPath),
++    signAndWaitPair,
+     reportBackRequired: false,
+     waitAction: {
+       kind: "command", ...wait, mutation: false, requiresConfirmation: false,
+@@ -178,7 +205,9 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
+       // reliably show only the final text of a turn, so the same sentence is written once more after the background call has started. The guard still wants the first copy before the wait.
+       + "Once that call has started, write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it, and end the turn: the remote and desktop views fold the text that precedes a tool call, so the PO reliably sees only the final text of a turn. This second copy is the only permitted repeat. "
+       + `The exit of the background call wakes you for your next turn, then read the next step from the same inspect readback. A runner without such a wake, or a refused background call, runs waitAction in the same turn directly after the sentence instead. Signing is a human step and can take many minutes: PROOF-WAIT-TIMEOUT only means the file is not there yet, so run waitAction again, silently: no status message and no repeated signing command between waits. ${PROOF_WAIT_GIVE_UP} The waited time (waitedSeconds, waitClass "${PROOF_WAIT_CLASS}") is PO wait, never active agent time. Tell the PO which command to run, never that it happens automatically. Nothing to paste back: the PO pastes no proof, no output and no confirmation; the proof file written at ${proofPath} is the whole hand-over and this wait collects it.`
+-      + (subjectSha256 === null ? "" : ` The wait ends only for the expected subject ${subjectSha256}: an older signature's file at that path does not end it.`),
++      + (subjectSha256 === null ? "" : ` The wait ends only for the expected subject ${subjectSha256}: an older signature's file at that path does not end it.`)
++      // C72 W1-E1 (B10, D1): the agent that started the wait before its reply text carried the command, met the refusal and then ended its turn without a wait; the PO had to type "done".
++      + " signAndWaitPair holds the signing command and its exact wait command as one block to copy. A wait refused because the command is not in your reply text is issued again at once, in the same turn, unchanged, after you put the command in your reply text; the turn never ends without a running wait.",
+   };
+ }
+ 
+@@ -217,13 +246,16 @@ export function readOpenDecisionsForPo(root) {
+   try {
+     const read = readState(root);
+     if (read?.status !== "ok" || read.state === null || typeof read.state !== "object") return null;
+-    const { pendingPushChallenge: push, planPresentation: presentation, planApproval: approval } = read.state;
++    const { pendingPushChallenge: push, planPresentation: presentation, planApproval: approval, planSubmission: submission, activeFeature } = read.state;
+     const found = [];
+     if (push && typeof push === "object" && /^PO-[A-F0-9]{4}$/u.test(push.code ?? "") && validMs(push.expiresAt) !== null) {
+       found.push({ kind: "push-challenge", what: `push challenge ${push.code} for ${String(push.remote).slice(0, 80)} ${String(push.destination).slice(0, 200)}`, atMs: validMs(push.expiresAt), atLabel: "expires" });
+     }
+     const requestPath = presentation?.designApprovalRequestPath;
+-    if (typeof requestPath === "string" && /^scratch\/design-approval-request-[a-f0-9]{64}\.json$/u.test(requestPath) && !approval?.designApprovalBinding) {
++    // C72 W1-E1 (C33): a request that was booked (the feature closed, or a newer submission replaced the presented one) is history, not an open decision; the State keeps `planPresentation` after the booking.
++    let presentationIsCurrent = false;
++    try { presentationIsCurrent = activeFeature !== null && typeof activeFeature === "object" && submission !== null && typeof submission === "object" && presentation?.submissionSha256 === sha256CanonicalJson(submission); } catch { /* an unreadable submission is not a current presentation */ }
++    if (typeof requestPath === "string" && /^scratch\/design-approval-request-[a-f0-9]{64}\.json$/u.test(requestPath) && !approval?.designApprovalBinding && presentationIsCurrent) {
+       found.push({ kind: "design-approval-request", what: `design approval request ${requestPath} presented, not signed yet`, atMs: validMs(presentation.presentedAt), atLabel: "presented" });
+     }
+     return found.slice(0, OPEN_FOR_PO_MAX);
+@@ -242,9 +274,11 @@ function staleMirrorNames(proof) {
+ }
+ 
+ /** A bounded poll. Result: `{ status: "proof-present" }` or a typed `refused` whose single `repair` is the recovery. */
+-export function waitForSignedProof({ root, proof, timeoutSeconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, now = Date.now, pause = sleep, observe = observeProofFile, timeZone = undefined }) {
+-  if (proofReferenceKind(proof) === null) {
+-    return { status: "refused", code: "PROOF-WAIT-ARGS", reason: "--proof must be scratch/<name>.json below the project, or an absolute proof-<64 hex>.json written by sign-intent", repair: "pass the proofPath the signing step printed, unchanged" };
++export function waitForSignedProof({ root, proof: rawProof, timeoutSeconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, now = Date.now, pause = sleep, observe = observeProofFile, timeZone = undefined }) {
++  const proof = normalizeProofReference(rawProof);
++  const problem = proofReferenceProblem(proof);
++  if (problem !== null) {
++    return { status: "refused", code: "PROOF-WAIT-ARGS", reason: `--proof must be scratch/<name>.json below the project, or an absolute proof-<64 hex>.json written by sign-intent; this one is refused because ${problem}`, repair: "pass the proofPath the signing step printed, unchanged" };
+   }
+   if (subjectSha256 !== null && !isProofSubjectSha256(subjectSha256)) {
+     return { status: "refused", code: "PROOF-WAIT-ARGS", reason: "--subject must be 64 lowercase hex characters", repair: "pass the subject sha256 the signing step printed, unchanged, or leave --subject out" };
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.test.mjs b/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..cacbe31726cff3bb1f0625c1c918b2e3fe8c0012
+--- /dev/null
++++ b/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
+@@ -0,0 +1,110 @@
++// SPDX-License-Identifier: SUL-1.0
++// C72 W1-E1 (PO tile B10; AC-264 is the closest existing accepted criterion, Spec unchanged): the agent's wait for a PO signature always starts.
++// Cases: the NOT-SHOWN refusal says to re-issue the identical wait at once; one prepared signing+wait pair; Windows proof paths; a wait without --root is
++// refused with the flag named; a design approval request that was booked is no longer reported as "presented, not signed yet" (C33).
++import assert from "node:assert/strict";
++import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { dirname, join } from "node:path";
++import { after, test } from "node:test";
++import { claudeProofWaitVisibilityRefusal } from "./guard/po-commands.mjs";
++import { statePath } from "./pipeline-state-core.mjs";
++import { sha256CanonicalJson } from "./plan-spec-state-v2.mjs";
++import { awaitSignatureFields, commandText, proofReferenceKind, PROOF_WAIT_SCRIPT, readOpenDecisionsForPo, waitForSignedProof } from "./signed-proof-wait.mjs";
++
++const roots = [];
++after(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
++const freshRoot = () => { const root = realpathSync(mkdtempSync(join(tmpdir(), "c72-w1e1-"))); roots.push(root); mkdirSync(join(root, "scratch"), { recursive: true }); return root; };
++
++const REQUEST = "scratch/design-approval-request-0123456789ab.json";
++const PROOF = "scratch/design-approval-proof-0123456789ab.json";
++const assistant = (text) => `${JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [{ type: "text", text }] } })}\n`;
++const signing = (root) => `node ${join(root, "po-human-approval.mjs")} sign-intent --repo-root ${root} --request ${REQUEST}`;
++
++function guard(root, command, transcript, { background = true, runner = "claude", toolName = "Bash" } = {}) {
++  const transcriptPath = join(root, "session.jsonl");
++  writeFileSync(transcriptPath, transcript);
++  return claudeProofWaitVisibilityRefusal({ input: { tool_name: toolName, tool_input: { command, run_in_background: background }, transcript_path: transcriptPath }, command, root, toolName, runner });
++}
++const waitCommand = (root, proof = PROOF) => `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${proof} --timeout 570`;
++
++test("C72 W1-E1 (1): the NOT-SHOWN refusal says to put the command in the reply text, then issue the IDENTICAL wait at once, and never end the turn without a running wait", () => {
++  const root = freshRoot();
++  const refusal = guard(root, waitCommand(root), assistant("Please sign now."));
++  assert.match(refusal?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
++  assert.match(refusal.stderr, /put the exact signing command in your reply text/u);
++  assert.match(refusal.stderr, /issue the IDENTICAL wait command again at once, in the same turn, before ending it/u);
++  assert.match(refusal.stderr, /never end the turn without a running wait/u);
++  // The chat-visibility rule is unchanged: a command that only a tool result carries is still not shown.
++  const toolResultOnly = `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: signing(root) }] } })}\n`;
++  assert.match(guard(root, waitCommand(root), toolResultOnly)?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
++  assert.equal(guard(root, waitCommand(root), assistant(signing(root))), null, "the command in the reply text admits the wait");
++});
++
++test("C72 W1-E1 (2): awaitSignatureFields prints one pair, the signing command and the exact background wait command for that proof", () => {
++  const root = freshRoot();
++  const sign = "node sign-this.mjs sign-intent --request scratch/x-request-1.json";
++  const fields = awaitSignatureFields({ root, proofPath: "scratch/x-proof-1.json", signCommand: sign });
++  assert.equal(typeof fields.signAndWaitPair, "string");
++  assert.ok(fields.signAndWaitPair.includes(sign), "the signing command is in the pair");
++  assert.ok(fields.signAndWaitPair.includes(commandText(fields.waitAction)), "the exact wait command is in the pair");
++  assert.ok(fields.signAndWaitPair.indexOf(sign) < fields.signAndWaitPair.indexOf(commandText(fields.waitAction)), "the signing command comes first");
++  assert.match(fields.afterSigning, /signAndWaitPair/u);
++  assert.match(fields.afterSigning, /issued again at once, in the same turn/u);
++});
++
++test("C72 W1-E1 (4): a Windows proof path with backslashes is accepted by normalising separators; a still-invalid path names the reason", () => {
++  assert.equal(proofReferenceKind("scratch\\design-approval-proof-0123456789ab.json"), "scratch");
++  assert.equal(proofReferenceKind(`C:\\Users\\po\\keys\\proof-${"a".repeat(64)}.json`), "key-directory");
++  assert.equal(proofReferenceKind("scratch\\..\\design-approval-proof-1.json"), null, "a dot segment stays refused after normalising");
++  const root = freshRoot();
++  const waited = waitForSignedProof({ root, proof: "scratch\\x-proof-1.json", timeoutSeconds: 1, observe: () => ({ state: "present" }) });
++  assert.equal(waited.status, "proof-present");
++  assert.equal(waited.proofPath, "scratch/x-proof-1.json", "the normalised reference is what the result names");
++  const dot = waitForSignedProof({ root, proof: "scratch/../x-proof-1.json", timeoutSeconds: 1 });
++  assert.equal(dot.code, "PROOF-WAIT-ARGS");
++  assert.match(dot.reason, /dot segment/u, "the reason names the dot segment");
++  const outside = waitForSignedProof({ root, proof: "docs/x-proof-1.json", timeoutSeconds: 1 });
++  assert.match(outside.reason, /not below scratch\//u, "the reason names where a relative proof must sit");
++  const absolute = waitForSignedProof({ root, proof: "/keys/other.json", timeoutSeconds: 1 });
++  assert.match(absolute.reason, /proof-<64 hex>\.json/u, "the reason names the absolute file name rule");
++});
++
++test("C72 W1-E1 (4): the guard no longer skips a wait whose proof path carries backslashes, and refuses a background wait without --root with the flag named", () => {
++  const root = freshRoot();
++  // The PowerShell tool reads the backslash literally on every host (the Windows measurement); the POSIX dialect would drop it.
++  const backslash = `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof "scratch\\design-approval-proof-0123456789ab.json" --timeout 570`;
++  assert.match(guard(root, backslash, assistant("nothing shown"), { toolName: "PowerShell" })?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a backslash proof path is judged like a forward-slash one");
++  assert.equal(guard(root, backslash, assistant(signing(root)), { toolName: "PowerShell" }), null);
++  // The Bash tool keeps the backslash for the script but this guard's POSIX reading drops it: such a wait is refused with the reason, never skipped (a skipped wait would start unjudged).
++  const bashRefusal = guard(root, backslash, assistant(signing(root)));
++  assert.match(bashRefusal?.stderr ?? "", /GUARD-PROOF-WAIT-PROOF-UNREADABLE/u);
++  assert.match(bashRefusal.stderr, /forward slashes/u);
++  assert.match(guard(root, `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof scratch/other.json`, assistant(signing(root)))?.stderr ?? "", /GUARD-PROOF-WAIT-PROOF-UNREADABLE/u, "any value that is no proof reference is named, not skipped");
++  const noRoot = `node "${PROOF_WAIT_SCRIPT}" --proof ${PROOF} --timeout 570`;
++  for (const runner of ["claude", "codex", "antigravity"]) {
++    const refused = guard(root, noRoot, assistant(signing(root)), { runner });
++    assert.match(refused?.stderr ?? "", /GUARD-PROOF-WAIT-ROOT-MISSING/u, `${runner}: refused`);
++    assert.match(refused.stderr, /--root/u, `${runner}: the missing flag is named`);
++  }
++});
++
++const C33_SUBMISSION = { schema: "pipeline.plan-submission.v0", note: "x" };
++function stateRoot(state) {
++  const root = freshRoot();
++  const file = statePath(root);
++  mkdirSync(dirname(file), { recursive: true });
++  writeFileSync(file, `${JSON.stringify({ schema: "pipeline.state.v0", ...state })}\n`);
++  return root;
++}
++const presentation = (submission) => ({ designApprovalRequestPath: `scratch/design-approval-request-${"b".repeat(64)}.json`, presentedAt: "2026-11-27T12:00:00.000Z", submissionSha256: sha256CanonicalJson(submission) });
++
++test("C72 W1-E1 (5) C33: a design approval request is reported as open only while it is the current presentation of an active feature", () => {
++  const current = readOpenDecisionsForPo(stateRoot({ activeFeature: { id: "f", phase: "design" }, planSubmission: C33_SUBMISSION, planPresentation: presentation(C33_SUBMISSION) }));
++  assert.equal(current.length, 1);
++  assert.match(current[0].what, /presented, not signed yet/u);
++  assert.deepEqual(readOpenDecisionsForPo(stateRoot({ planSubmission: C33_SUBMISSION, planPresentation: presentation(C33_SUBMISSION) })), [], "no active feature: it was booked and the feature closed");
++  assert.deepEqual(readOpenDecisionsForPo(stateRoot({ activeFeature: { id: "f", phase: "design" }, planSubmission: { ...C33_SUBMISSION, note: "newer" }, planPresentation: presentation(C33_SUBMISSION) })), [], "the presentation is not the current submission's");
++  assert.deepEqual(readOpenDecisionsForPo(stateRoot({ activeFeature: { id: "f", phase: "design" }, planPresentation: presentation(C33_SUBMISSION) })), [], "no submission at all: nothing current");
++  assert.deepEqual(readOpenDecisionsForPo(stateRoot({ activeFeature: { id: "f", phase: "design" }, planSubmission: C33_SUBMISSION, planPresentation: presentation(C33_SUBMISSION), planApproval: { designApprovalBinding: { sources: [] } } })), [], "an approval already bound stays unlisted");
++});
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.test.mjs b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+index 5feb11f14bccc20811a7f7ebe006eb9a36560d3d..4426708277cc355a0213a0a61d79bd8e7c8cd2a7 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval.test.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+@@ -1238,8 +1238,12 @@ function c67Root(stateText) {
+   return root;
+ }
+ const c67Wait = (root) => { let tick = 1_700_000_000_000; return c21fWaitForProof({ root, proof: "scratch/x-proof-1.json", timeoutSeconds: 1, now: () => { tick += 600; return tick - 600; }, pause: () => {}, observe: () => ({ state: "absent" }), timeZone: "Europe/Berlin" }).openForPo; };
++// C72 W1-E1 (C33): a presented design request is open only while it is the current presentation of an active feature, so the fixture now carries the active feature, its submission and the presentation's digest of it (the shape the State has while a design approval is pending).
++import { sha256CanonicalJson as c72Sha } from "../lib/plan-spec-state-v2.mjs";
++const C67_SUBMISSION = { schema: "pipeline.plan-submission.v0", note: "c67" };
+ const C67_STATE = { schema: "pipeline.state.v0", pendingPushChallenge: { code: "PO-AB12", destination: "refs/heads/main", expiresAt: "2026-11-27T13:30:00.000Z", forCommit: "a".repeat(40), remote: "origin" },
+-  planPresentation: { designApprovalRequestPath: `scratch/design-approval-request-${"b".repeat(64)}.json`, presentedAt: "2026-11-27T12:00:00.000Z" } };
++  activeFeature: { id: "f", phase: "design" }, planSubmission: C67_SUBMISSION,
++  planPresentation: { designApprovalRequestPath: `scratch/design-approval-request-${"b".repeat(64)}.json`, presentedAt: "2026-11-27T12:00:00.000Z", submissionSha256: c72Sha(C67_SUBMISSION) } };
+ 
+ test("C67TI2-1: with no other pending decision in the State the summary is today's text and otherPendingRead is false", () => {
+   for (const root of [c67Root(undefined), c67Root(JSON.stringify({ schema: "pipeline.state.v0" }))]) {
+diff --git a/plugins/pipeline-core/scripts/push-init.mjs b/plugins/pipeline-core/scripts/push-init.mjs
+index 0a9542315f7cefd5470d4d44481ce32be655df04..97d6b08fcfc6e44250c957cba081a4f2e7206f5e 100644
+--- a/plugins/pipeline-core/scripts/push-init.mjs
++++ b/plugins/pipeline-core/scripts/push-init.mjs
+@@ -723,7 +723,7 @@ function drivePushInitCore({
+     // CGF-07/22: a Codex and a Claude run each spent turn after turn re-checking a signature only the human can produce.
+     // Claude greenfield report: the design step sees its own signature arrive, the push made the PO paste the output back. The same bounded wait, when the proof lands where it can be watched.
+     ...(prepare.report.awaitSignature ? { awaitSignature: prepare.report.awaitSignature } : {}),
+-    humanGate: `Hand the signature command to the human once.${prepare.report.awaitSignature ? ` Order matters: first write awaitSignature.poNow, with its command lines, into your message text; only then start awaitSignature.waitAction, in the background (a wait started before the command is in your visible text is refused with GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN). You start the wait yourself in that same turn, right after the command text; the human never has to ask for it. Then run awaitSignature.waitAction as awaitSignature.afterSigning says: it returns by itself when the proof arrives or its window ends, and the human reports nothing back (nothing to paste back). ${PROOF_WAIT_GIVE_UP}` : " Then end the turn."} Nothing changes until the human answers: do not re-run this driver, poll the proof by hand or repeat the request. An automatic continuation gets one line saying the push waits for the signature. Commit nothing meanwhile, a new commit voids the prepared approval.`,
++    humanGate: `Hand the signature command to the human once.${prepare.report.awaitSignature ? ` Order matters: first write awaitSignature.poNow, with its command lines, into your message text; only then start awaitSignature.waitAction, in the background (a wait started before the command is in your visible text is refused with GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN). awaitSignature.signAndWaitPair is the one pair to copy: the signing command, then its exact wait. A wait that was refused is issued again at once, in the same turn, unchanged; the turn never ends without a running wait. You start the wait yourself in that same turn, right after the command text; the human never has to ask for it. Then run awaitSignature.waitAction as awaitSignature.afterSigning says: it returns by itself when the proof arrives or its window ends, and the human reports nothing back (nothing to paste back). ${PROOF_WAIT_GIVE_UP}` : " Then end the turn."} Nothing changes until the human answers: do not re-run this driver, poll the proof by hand or repeat the request. An automatic continuation gets one line saying the push waits for the signature. Commit nothing meanwhile, a new commit voids the prepared approval.`,
+     signatureCommand: {
+       executedByDriver: false,
+       ...(prepare.report.signaturePurpose ? { purpose: prepare.report.signaturePurpose } : {}),

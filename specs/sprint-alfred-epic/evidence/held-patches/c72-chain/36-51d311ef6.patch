@@ -1,0 +1,780 @@
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+index 8d11a4572da6fa0f6590816393be8fda9631b929..0f9797f46ccc14e6f6fe741d83e98f1f4aa63558 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+@@ -1567,7 +1567,9 @@ const RENDERED_AGY_CRITIC_ENVELOPE = AGY_ENVELOPE
+   .replace("{{RULESET_SHA}}", "b6e2db657d078f023773853e8571a941bb29c2a5")
+   .replace("{{MODEL}}", "gemini-3.7")
+   // C29e T5: the rendered envelope of one split part, so the admission below covers the scope-marker row.
+-  .replace("{{SCOPE_MARKER}}", "scope:group-1");
++  .replace("{{SCOPE_MARKER}}", "scope:group-1")
++  // C72 W4-G3: the envelope gained a `shared-path` row (a code directory that several parts of a split review touch); a neutral value renders it, so the assertions below run on a rendered template.
++  .replace("{{SHARED_PATH}}", "plugins/pipeline-core/lib");
+ 
+ check("Antigravity Critic template carries a guard-admissible native envelope", () => {
+   assert.equal(ROOT_CRITIC_TEMPLATE, VENDORED_CRITIC_TEMPLATE);
+diff --git a/plugins/pipeline-core/hooks/guard-push-part-1.mjs b/plugins/pipeline-core/hooks/guard-push-part-1.mjs
+index 3477b9e3d095cb73e1a43d91a6550716fc0779d0..dd13fc14f3e702861e7e0b3493415baee699a1d2 100644
+--- a/plugins/pipeline-core/hooks/guard-push-part-1.mjs
++++ b/plugins/pipeline-core/hooks/guard-push-part-1.mjs
+@@ -103,6 +103,18 @@ export function commandAfterDocumentedOverridePrefix(command) {
+   return command;
+ }
+ 
++/**
++ * C72 W4-G3 (C69): true when the command STARTS with a `PIPELINE_GUARD_OVERRIDE` assignment (Bash or PowerShell spelling) that the documented-prefix reader above did not accept
++ * (a value with `$`, a backtick or a backslash inside double quotes, an unquoted value with a shell metacharacter such as `|`, an unterminated quote): a forged or malformed override.
++ * It used to fall through with the assignment still in front of `git`, where the push grammar refused it as "push target is not unambiguous", a reason that says nothing about the
++ * override. The caller refuses it under its own code; this function only recognizes it and never admits anything.
++ */
++export function isForgedOverridePrefix(command) {
++  if (typeof command !== "string") return false;
++  if (!/^PIPELINE_GUARD_OVERRIDE=/u.test(command) && !/^\$env:PIPELINE_GUARD_OVERRIDE\s*=/iu.test(command)) return false;
++  return commandAfterDocumentedOverridePrefix(command) === command;
++}
++
+ // ---- Ruling 157 (GREP-PUSH-F): second-stage proof for a marker-only push candidate --------------------------
+ // `commandIsGitPush` stays deliberately broad (the Q12 option-B marker rule, pinned by lib/git-cmd.test.mjs): a git word next to a
+ // parenthesis, brace, dollar sign or backtick is a CANDIDATE, routed here. Before this proof existed the candidate fell straight
+diff --git a/plugins/pipeline-core/hooks/guard-push.mjs b/plugins/pipeline-core/hooks/guard-push.mjs
+index ac122c16fca584d0f96f2446378a1ff5421f6a9e..fde329ae7110895e957f593a5b304c1be1e48d2d 100644
+--- a/plugins/pipeline-core/hooks/guard-push.mjs
++++ b/plugins/pipeline-core/hooks/guard-push.mjs
+@@ -18,7 +18,7 @@ import { CHECKPOINT_LANE, classifyPushDestination, validCheckpointIntent } from
+ import { reportScratchCustody } from "../lib/scratch-custody-report.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+-import { attestationFailureDiagnostic, attestedMainPublication, checkAnonymousPublicPush, commandAfterDocumentedOverridePrefix, fallbackProjectDir, gitInvocationIndex, manifestFindingText, matchAdapters, pipelineStateScriptRef, projectManifestRelPath, projectStateRelPath, provenNonPushMarkerCandidate, provenReadOnlySearch, publicationCommandFromInvocation, publicationReferenceMatches, readPublicationMode, resolveSourceCommit, splitShellSegments, validatePublicationAuthorization } from "./guard-push-part-1.mjs";
++import { attestationFailureDiagnostic, attestedMainPublication, checkAnonymousPublicPush, commandAfterDocumentedOverridePrefix, fallbackProjectDir, gitInvocationIndex, isForgedOverridePrefix, manifestFindingText, matchAdapters, pipelineStateScriptRef, projectManifestRelPath, projectStateRelPath, provenNonPushMarkerCandidate, provenReadOnlySearch, publicationCommandFromInvocation, publicationReferenceMatches, readPublicationMode, resolveSourceCommit, splitShellSegments, validatePublicationAuthorization } from "./guard-push-part-1.mjs";
+ import { buildScratchOrphanAdvisory, checkReleaseTagAncestry, collectTriggerPatterns, commandCarriesNamedMarker, portableCleanupBaselineFailure, resolveEvidenceProject, resolvePushedTagRef, resolvedPushSourceRef, runDeployBranch, sameRealDirectory } from "./guard-push-part-2.mjs";
+ import { evaluateProtectedPushGate } from "./guard-push-part-3.mjs";
+ 
+@@ -141,6 +141,15 @@ const isPush = commandIsGitPush(cmd);
+ 
+ if (!isPush) exit(0); // fast path: not a push at all
+ 
++// C72 W4-G3 (C69): a push candidate led by a PIPELINE_GUARD_OVERRIDE assignment that is not the documented form is a forged override. Refused as such, under its own code, instead of
++// falling through to "push target is not unambiguous". Nothing here admits anything: the documented forms are stripped above and still meet every push rule below.
++if (isForgedOverridePrefix(cmd)) {
++  emit(2, [
++    "BLOCKED (guard-push, plugin pipeline-core): GUARD-PUSH-FORGED-OVERRIDE: the PIPELINE_GUARD_OVERRIDE assignment in front of this command is not a documented override value (it carries a $ expansion, a backtick, a backslash, a shell metacharacter or an unterminated quote), so it is treated as forged and the push is refused.",
++    "A documented value is one quoted or plain word such as PIPELINE_GUARD_OVERRIDE=\"GG-03|<token>|<reason>\"; it never authorizes a push to a protected branch, and a forged one authorizes nothing.",
++  ]);
++}
++
+ if (provenNonPushMarkerCandidate(cmd)) exit(0); // marker-only candidate proven to be a plain non-push read or commit
+ 
+ if (provenReadOnlySearch(cmd, procCtx.env.CLAUDE_PROJECT_DIR || procCtx.cwd)) exit(0); // C23: a read-only rg/grep search that only names git inside its pattern
+diff --git a/plugins/pipeline-core/hooks/guard-push.test.mjs b/plugins/pipeline-core/hooks/guard-push.test.mjs
+index 8928000dd1f26b274aef8367d18b22e63252b5a2..c49a6870da86a87817488ae35478cc9eb1212614 100644
+--- a/plugins/pipeline-core/hooks/guard-push.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-push.test.mjs
+@@ -239,14 +239,38 @@ function manifestPush({ mode = "blocking", approval = "required", security = nul
+     `PIPELINE_GUARD_OVERRIDE="$(id)" git push origin ${head}:refs/heads/main`,
+     dir,
+     BLOCK,
+-    { stderrIncludes: ["not unambiguous"] },
++    // C72 W4-G3 (C69), restated: the refusal stays; it used to say "push target is not unambiguous", a reason that is not true of a
++    // push whose target is plain. It now names the forged override assignment itself under its own code.
++    { stderrIncludes: ["GUARD-PUSH-FORGED-OVERRIDE", "PIPELINE_GUARD_OVERRIDE"], stderrNotIncludes: ["not unambiguous"] },
+   );
+   check(
+     "PG03a block  unquoted override pipeline delimiter stays inside the strict shell grammar",
+     `PIPELINE_GUARD_OVERRIDE=GG-03|git push origin ${head}:refs/heads/main`,
+     dir,
+     BLOCK,
+-    { stderrIncludes: ["not unambiguous"] },
++    // C72 W4-G3 (C69), restated for the same reason as the case above.
++    { stderrIncludes: ["GUARD-PUSH-FORGED-OVERRIDE", "PIPELINE_GUARD_OVERRIDE"], stderrNotIncludes: ["not unambiguous"] },
++  );
++  check(
++    "PG03a block  C72 W4-G3 a backslash or backtick inside the double-quoted override value is forged too",
++    `PIPELINE_GUARD_OVERRIDE="GG-03|x|\`id\`" git push origin ${head}:refs/heads/main`,
++    dir,
++    BLOCK,
++    { stderrIncludes: ["GUARD-PUSH-FORGED-OVERRIDE"], stderrNotIncludes: ["not unambiguous"] },
++  );
++  check(
++    "PG03a block  C72 W4-G3 the PowerShell spelling of a forged override names the forged override",
++    `$env:PIPELINE_GUARD_OVERRIDE="$(id)"; git push origin ${head}:refs/heads/main`,
++    dir,
++    BLOCK,
++    { stderrIncludes: ["GUARD-PUSH-FORGED-OVERRIDE"], stderrNotIncludes: ["not unambiguous"] },
++  );
++  check(
++    "PG03a block  C72 W4-G3 a push without any override assignment never carries the forged-override code",
++    `git push origin $(id):refs/heads/main`,
++    dir,
++    BLOCK,
++    { stderrIncludes: ["not unambiguous"], stderrNotIncludes: ["GUARD-PUSH-FORGED-OVERRIDE"] },
+   );
+ }
+ {
+diff --git a/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs b/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
+index 3f0a7f07c25b6214aa3186053e67fdfde86401ac..884133bf612f6bfff6a6db85583993f374881efb 100644
+--- a/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
++++ b/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
+@@ -89,6 +89,18 @@ test("C72 W1-E1 (3): the sanctioned turn shape (text, background wait, the same
+   assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), refusal, toolUse(waitFor(root), "tu2"), toolResult("Command running in background with ID: b2")], { sessionId: "r4" }), {}, "the identical wait issued again after the refusal is a running wait");
+ });
+ 
++test("C72 W4-G3 (W3-E2 follow-up): a wait that timed out (exit 0, status awaiting-signature) is not a running wait: the proof is shown again and the stop is held; a proof-present result still closes it", () => {
++  const root = freshRoot();
++  const timedOut = (id = "tu1") => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: JSON.stringify({ status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: PROOF, waitedSeconds: 570 }) }] } });
++  assert.equal(stop(root, [text(signingText(root)), toolUse(waitFor(root)), timedOut(), text(signingText(root))], { sessionId: "t1" }).decision, "block", "timed-out wait, then the end of the turn: held");
++  assert.equal(stop(root, [text(signingText(root)), toolUse(waitFor(root)), timedOut()], { sessionId: "t2" }).decision, "block", "timed-out wait as the last record: held");
++  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), timedOut(), toolUse(waitFor(root), "tu2"), toolResult("Command running in background with ID: b2")], { sessionId: "t3" }), {}, "the identical wait issued again after the timeout is a running wait");
++  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), timedOut(), toolUse(waitFor(root), "tu2"), toolResult(JSON.stringify({ status: "proof-present", proofPath: PROOF }))], { sessionId: "t4" }), {}, "a later proof-present closes the ceremony");
++  assert.equal(stop(root, [text(signingText(root)), toolUse(waitFor(root)), toolResult("Command running in background with ID: b1"), timedOut("bo1")], { sessionId: "t5" }).decision, "block", "a background wait read back later under another tool_use_id is matched by its proof name");
++  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), timedOut(), toolUse(waitFor(root), "tu2"), timedOut("tu1")], { sessionId: "t6" }), {}, "a late result of the FIRST wait does not undo the wait started after it");
++  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), toolResult(JSON.stringify({ status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: "scratch/design-approval-proof-ffffffffffff.json" }))], { sessionId: "t7" }), {}, "a timeout that names another proof leaves this wait running");
++});
++
+ test("C72 W1-E1 (3): the real printed command (copy-safe, wrapped over several lines, POSIX and PowerShell) is recognised as shown", () => {
+   const root = freshRoot();
+   const request = join(root, REQUEST);
+diff --git a/plugins/pipeline-core/lib/guard-command-grammar-core.mjs b/plugins/pipeline-core/lib/guard-command-grammar-core.mjs
+index cc1df93c0e2f45c384156330c6e2dbf9f820db94..880bccbc6e1bcadc8517ea5ff95d5980662fbe3e 100644
+--- a/plugins/pipeline-core/lib/guard-command-grammar-core.mjs
++++ b/plugins/pipeline-core/lib/guard-command-grammar-core.mjs
+@@ -68,6 +68,17 @@ export function expandBooleanShortClusters(args, booleans) {
+   return expanded;
+ }
+ 
++// C72 W4-G3 (C49 widening): a bounded BASENAME glob with a literal stem around one to three `*` and a literal extension (`0*.md`, `adr-*-a*.md`, `**/0*.test.mjs`). The stem is
++// letters, digits, `_` and `-` only, so the pattern cannot name a path segment, a traversal (`..`), a hidden name (`.x`), a class (`[0-9]`), `?` or a brace group; `*` never repeats
++// (`**` inside a stem) and the extension is the same bounded dotted literal as above. A stem without `*` or without an extension (`w130*`, `README.md`) is not admitted here.
++const BOUNDED_STEM_GLOB = /^(?:\*\*\/)?((?:[A-Za-z0-9_-]|\*(?!\*)){1,32})((?:\.[A-Za-z0-9][A-Za-z0-9_-]{0,15}){1,3})$/u;
++function isBoundedStemGlob(value) {
++  const match = BOUNDED_STEM_GLOB.exec(value);
++  if (match === null) return false;
++  const stars = [...match[1]].filter((character) => character === "*").length;
++  return stars >= 1 && stars <= 3 && !match[1].startsWith("-");
++}
++
+ // Exported for lib/guard/shell-grammar.mjs: `grep --include=`/`--exclude=` take the same bounded filename shape as rg's `-g` (C22B, AC-108).
+ export function isBoundedFilenameFilter(value) {
+   // Test-module suffixes are filename data too: the observed `*.test.mjs`
+@@ -81,6 +92,7 @@ export function isBoundedFilenameFilter(value) {
+   // literal dot-separated segments stay bounded filename data. Still refused: any other path segment (`scratch/*.md`), a brace group, `[]`, `?`,
+   // a leading dot or a wildcard inside an extension.
+   if (/^(?:\*\*\/)?\*\.(?:[A-Za-z0-9][A-Za-z0-9_-]{0,15}\.){0,2}[A-Za-z0-9][A-Za-z0-9_-]{0,15}$/u.test(value)) return true;
++  if (isBoundedStemGlob(value)) return true;
+   // D232 (PO instruction, 2026-11-01): a NEGATED filter only excludes. It can never add a file the unfiltered search would not
+   // visit, never lifts an ignore rule (only a positive glob overrides one) and never reaches a hidden name, so it narrows the
+   // traversal and is read-only. Admitted exclusions: a bounded extension (`!*.patch`, `!*.min.js`, `!**/*.log`) and a plain
+@@ -88,6 +100,7 @@ export function isBoundedFilenameFilter(value) {
+   if (!value.startsWith("!")) return false;
+   const excluded = value.slice(1);
+   return /^(?:\*\*\/)?\*\.(?:[A-Za-z0-9][A-Za-z0-9_-]{0,15}\.){0,2}[A-Za-z0-9][A-Za-z0-9_-]{0,15}$/u.test(excluded)
++    || isBoundedStemGlob(excluded)
+     || /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/?$/u.test(excluded);
+ }
+ 
+@@ -671,3 +684,162 @@ export function sedWriteTargets(argv) {
+   const files = scriptByOption || ambiguousSuffix ? operands : operands.slice(1);
+   return { inPlace, targets: inPlace ? [...files, ...scripts.flatMap(sedScriptWriteFiles)] : files };
+ }
++
++// C72 W2-G1 (C53), moved here by C72 W4-G3 (item 9b, GSC02): ONE PowerShell cmdlet classifier for both lanes; it sits in this grammar core, below devplan-shell-lane, protected-test-paths and the gate-strength lane, so each of them may import it. PowerShell syntax reaches the POSIX lanes whenever a runner's shell tool is
++// mapped to `Bash` (Antigravity `run_command`, Codex `Bash`, Claude `Bash` on Windows), and there a cmdlet was neither a write nor a read outside the
++// root. The dev-plan shell lane takes its write targets from classifyPowerShellCmdlets() (kind "write"); the Bash read-scope check takes its
++// outside-root reads from powerShellCmdletReadOutsideRoot() (kind "read"). Both parse as the win32 dialect whatever the host, so `..\x` and
++// `C:\x` mean what PowerShell means. Only an accepted parse is classified: a command the tokenizer refuses (`;`, `&&`, a sub-expression) stays
++// with the grammar refusal that already catches it. `slots` are the positional parameters in order; `targets` are the slots that name a path.
++// The common parameters, with their documented aliases (`-ea`, `-ev`, `-wi`, ...): a parameter this table cannot place is never assumed to be a switch (see cmdletOperands).
++const CMDLET_COMMON_VALUED = ["erroraction", "ea", "errorvariable", "ev", "warningaction", "wa", "warningvariable", "informationaction", "ia", "informationvariable", "iv", "outvariable", "ov", "outbuffer", "ob", "pipelinevariable", "pv"];
++const CMDLET_COMMON_SWITCHES = ["verbose", "vb", "debug", "db", "whatif", "wi", "confirm", "cf"];
++const CMDLET_SPECS = {
++  "set-content": { kind: "write", slots: ["path", "value"], targets: ["path"], valued: ["value", "encoding", "stream", "filter", "include", "exclude"], switches: ["force", "nonewline", "passthru"] },
++  "add-content": { kind: "write", alias: "set-content" },
++  "clear-content": { kind: "write", slots: ["path"], targets: ["path"], valued: ["stream", "filter", "include", "exclude"], switches: ["force"] },
++  "out-file": { kind: "write", slots: ["path", "encoding"], targets: ["path"], valued: ["encoding", "width", "inputobject"], switches: ["append", "force", "noclobber", "nonewline"] },
++  "tee-object": { kind: "write", slots: ["path"], targets: ["path"], valued: ["variable", "inputobject"], switches: ["append"] },
++  "export-csv": { kind: "write", slots: ["path"], targets: ["path"], valued: ["delimiter", "encoding", "inputobject"], switches: ["append", "force", "noclobber", "notypeinformation"] },
++  "export-clixml": { kind: "write", slots: ["path"], targets: ["path"], valued: ["depth", "encoding", "inputobject"], switches: ["force", "noclobber"] },
++  "new-item": { kind: "write", slots: ["path", "name"], targets: ["path", "name"], valued: ["name", "itemtype", "type", "value"], switches: ["force"], joinName: true },
++  "copy-item": { kind: "write", slots: ["path", "destination"], targets: ["destination"], valued: ["destination", "filter", "include", "exclude", "container"], switches: ["force", "recurse", "passthru"] },
++  "move-item": { kind: "write", slots: ["path", "destination"], targets: ["path", "destination"], valued: ["destination", "filter", "include", "exclude"], switches: ["force", "passthru"] },
++  "remove-item": { kind: "write", slots: ["path"], targets: ["path"], valued: ["filter", "include", "exclude", "stream"], switches: ["force", "recurse"] },
++  "rename-item": { kind: "write", slots: ["path", "newname"], targets: ["path", "newname"], valued: ["newname"], switches: ["force", "passthru"], siblingName: "newname" },
++  "get-content": { kind: "read", slots: ["path"], targets: ["path"], valued: ["totalcount", "tail", "head", "first", "last", "readcount", "delimiter", "encoding", "stream", "filter", "include", "exclude"], switches: ["raw", "wait", "force", "asbytestream"] },
++  "get-childitem": { kind: "read", slots: ["path", "filter"], targets: ["path"], valued: ["filter", "include", "exclude", "depth", "attributes"], switches: ["recurse", "force", "name", "directory", "file", "hidden", "readonly", "system"] },
++  "get-item": { kind: "read", slots: ["path"], targets: ["path"], valued: ["filter", "include", "exclude", "stream"], switches: ["force"] },
++  "test-path": { kind: "read", slots: ["path"], targets: ["path"], valued: ["pathtype", "filter", "include", "exclude", "newerthan", "olderthan"], switches: ["isvalid"] },
++  "select-string": { kind: "read", slots: ["pattern", "path"], targets: ["path"], valued: ["pattern", "include", "exclude", "encoding", "context", "culture", "inputobject"], switches: ["simplematch", "casesensitive", "list", "quiet", "allmatches", "notmatch", "raw"] },
++  "get-filehash": { kind: "read", slots: ["path"], targets: ["path"], valued: ["algorithm", "inputstream"], switches: [] },
++  "import-csv": { kind: "read", slots: ["path"], targets: ["path"], valued: ["delimiter", "header", "encoding"], switches: [] },
++  "import-clixml": { kind: "read", slots: ["path"], targets: ["path"], valued: ["encoding"], switches: [] },
++  "resolve-path": { kind: "read", slots: ["path"], targets: ["path"], valued: ["relativebasepath"], switches: ["relative"] },
++  "get-acl": { kind: "read", slots: ["path"], targets: ["path"], valued: ["filter", "include", "exclude"], switches: ["audit"] },
++};
++const CMDLET_ALIASES = {
++  sc: "set-content", ac: "add-content", ni: "new-item", cpi: "copy-item", copy: "copy-item", mi: "move-item", move: "move-item", ri: "remove-item", del: "remove-item", erase: "remove-item", rd: "remove-item",
++  rni: "rename-item", ren: "rename-item", clc: "clear-content", gc: "get-content", type: "get-content", gci: "get-childitem", dir: "get-childitem",
++  gi: "get-item", sls: "select-string",
++};
++// Parameter names that mean the "path" slot, whatever the spelling.
++const PATH_PARAMETER_NAMES = new Set(["path", "literalpath", "filepath", "pspath", "lp"]);
++
++function cmdletSpec(executable) {
++  const bare = String(executable).split(/[\\/]/u).pop().toLowerCase();
++  const name = CMDLET_ALIASES[bare] ?? bare;
++  const spec = CMDLET_SPECS[name];
++  if (spec === undefined) return null;
++  return { name: bare, canonical: spec.alias ?? name, spec: CMDLET_SPECS[spec.alias ?? name], kind: spec.kind };
++}
++
++// PowerShell accepts any unique prefix of a parameter name (`-Pa`, `-Lit`) and `-Name:value`; both are resolved here, never guessed from the next token.
++function resolveCmdletParameter(token, spec) {
++  const colon = token.indexOf(":");
++  const bare = (colon > 0 ? token.slice(1, colon) : token.slice(1)).toLowerCase();
++  const attached = colon > 0 ? token.slice(colon + 1) : null;
++  if (bare === "") return null;
++  const valued = [...spec.valued, ...CMDLET_COMMON_VALUED, ...PATH_PARAMETER_NAMES, ...spec.slots];
++  const switches = [...spec.switches, ...CMDLET_COMMON_SWITCHES];
++  let kind = null, full = null;
++  if (valued.includes(bare)) { kind = "valued"; full = bare; }
++  else if (switches.includes(bare)) { kind = "switch"; full = bare; }
++  else {
++    // A unique prefix names the parameter; an unknown or ambiguous one stays "unknown" (it consumes nothing, so its would-be value is read as a path word).
++    const matches = [...new Set([...valued.filter((p) => p.startsWith(bare)).map((p) => `valued ${p}`), ...switches.filter((p) => p.startsWith(bare)).map((p) => `switch ${p}`)])];
++    if (matches.length === 1) [kind, full] = matches[0].split(" ");
++  }
++  return { kind: kind ?? "unknown", name: PATH_PARAMETER_NAMES.has(full) ? "path" : (full ?? bare), attached };
++}
++
++// An array operand written `a, b` reaches the parser as the words `a,` and `b`: a word ending in a comma continues with the next word.
++function takeListWord(argv, index) {
++  let value = String(argv[index]);
++  while (value.endsWith(",") && index + 1 < argv.length) { index += 1; value += String(argv[index]); }
++  return { value, index };
++}
++
++function cmdletOperands(argv, spec) {
++  const named = new Map();
++  const positional = [];
++  let unknownParameter = false;
++  for (let index = 0; index < argv.length; index += 1) {
++    const token = argv[index];
++    if (typeof token !== "string") continue;
++    if (token.length > 1 && token.startsWith("-") && /^-[A-Za-z]/u.test(token)) {
++      const parameter = resolveCmdletParameter(token, spec);
++      if (parameter.kind === "unknown") unknownParameter = true;
++      let value = parameter.attached;
++      if (value === null && parameter.kind === "valued" && index + 1 < argv.length) {
++        const taken = takeListWord(argv, index + 1);
++        value = taken.value;
++        index = taken.index;
++      }
++      if (value !== null && value !== undefined && value !== "") named.set(parameter.name, [...(named.get(parameter.name) ?? []), value]);
++      continue;
++    }
++    const taken = takeListWord(argv, index);
++    positional.push(taken.value);
++    index = taken.index;
++  }
++  // Positional parameters fill the slots no named parameter already took, in order. A word no slot takes is never dropped: it is read as one more path (`*extra`),
++  // so `Remove-Item scratch/old.txt, app/a.txt` or a path behind an unknown parameter is still seen.
++  // With a parameter this table cannot place, no word can be assigned to a slot with confidence: every positional word is then read as a path.
++  let next = 0;
++  for (const slot of unknownParameter ? [] : spec.slots) {
++    if (named.has(slot)) continue;
++    if (next < positional.length) named.set(slot, [positional[next++]]);
++  }
++  if (next < positional.length) named.set("*extra", positional.slice(next));
++  return named;
++}
++
++const splitCmdletList = (values) => values.flatMap((value) => String(value).split(",")).map((value) => value.trim()).filter((value) => value !== "");
++
++/**
++ * Every cmdlet segment of a command, in order: `{ cmdlet, kind: "write"|"read", targets: [path words as written] }`. An empty list for a command that
++ * names no cmdlet of the table, or whose parse the tokenizer does not accept.
++ */
++export function classifyPowerShellCmdlets(command, root) {
++  if (typeof command !== "string" || command.trim() === "") return [];
++  let parsed;
++  try { parsed = parseGuardCommand(command.replace(/^\s*&\s+/u, ""), root, { platform: "win32" }); } catch { return []; }
++  if (parsed.parseStatus !== "accepted") return [];
++  const found = [];
++  for (const { executable, argv } of parsed.segments) {
++    const cmdlet = cmdletSpec(executable);
++    if (cmdlet === null) continue;
++    const operands = cmdletOperands(argv, cmdlet.spec);
++    const targets = [];
++    for (const slot of cmdlet.spec.targets) {
++      if (cmdlet.spec.joinName && slot === "path" && operands.has("name")) continue; // the joined child below names the directory too
++      const values = splitCmdletList(operands.get(slot) ?? []);
++      if (cmdlet.spec.joinName && slot === "name") {
++        // New-Item -Path <dir> -Name <child> creates <dir>/<child>: both the directory and the child are named, so a product directory cannot be reached by a scratch-looking name.
++        const parents = splitCmdletList(operands.get("path") ?? []);
++        for (const value of values) for (const parent of parents) targets.push(`${parent.replace(/[\\/]+$/u, "")}/${value}`);
++        if (parents.length === 0) targets.push(...values);
++        continue;
++      }
++      if (cmdlet.spec.siblingName === slot) {
++        const sources = splitCmdletList(operands.get("path") ?? []);
++        for (const value of values) for (const source of sources) targets.push(`${source.replace(/[^\\/]*$/u, "")}${value}`);
++        continue;
++      }
++      targets.push(...values);
++    }
++    targets.push(...splitCmdletList(operands.get("*extra") ?? []));
++    found.push({ cmdlet: String(executable).split(/[\\/]/u).pop(), kind: cmdlet.kind, targets });
++  }
++  return found;
++}
++
++// A PowerShell path word as the host would resolve it: `\` is a separator, a drive or UNC root is absolute, and `~` or a `$` variable cannot be resolved here (null = unresolvable).
++export function powerShellPathWord(word, root) {
++  if (typeof word !== "string" || word === "" || word.includes("\0")) return null;
++  if (word.startsWith("~") || /[$`]/u.test(word)) return null;
++  if (process.platform === "win32") return resolve(root, word);
++  if (/^(?:[A-Za-z]:|[\\/]{2})/u.test(word)) return null;
++  return resolve(root, word.replaceAll("\\", "/"));
++}
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index 3b7f6897436e4ce8d2ba5071e6bf21e348864d7e..9d6ba992212b94635d409a1f06609a9773b5648b 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -128,7 +128,7 @@ const BOTH_HELP_FLAGS = ["--help", "-h"], LONG_HELP_FLAG = ["--help"];
+ export const SCRIPTS_ANSWERING_HELP = new Map([
+   // Candidate 33: audit-bundle, critic-split-merge, finish-feature and usage-ledger gained a help branch of their own (commit 48ca10b0a: --help and -h print the usage and exit zero),
+   // so they are listed here; audit-bundle and finish-feature leave the list below (a script is on one list only).
+-  ...["antigravity-native-dispatch-prepare", "architecture-adoption", "architecture-baseline", "architecture-fitness", "architecture-measure", "audit-bundle", "audit-index", "audit-proof-followup", "bind-adr-proposals", "check-evidence-drift", "codex-native-dispatch-prepare", "create-adr", "critic-bare", "critic-dispatch-preflight", "critic-split-merge", "design-review-receipt", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "finish-feature", "land-wave", "maintenance-red-check", "onboarding-init",
++  ...["antigravity-native-dispatch-prepare", "architecture-adoption", "architecture-baseline", "architecture-fitness", "architecture-measure", "audit-bundle", "audit-index", "audit-proof-followup", "bind-adr-proposals", "check-evidence-drift", "codex-native-dispatch-prepare", "commit-pipeline-owned", "create-adr", "critic-bare", "critic-dispatch-preflight", "critic-split-merge", "design-review-receipt", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "finish-feature", "land-wave", "maintenance-red-check", "module-slice-proposal", "onboarding-init",
+     "pipeline-state", "prepare-dispatch", "plan-runtime-projection-v2", "plan-runtime-projection-v3", "po-human-approval", "project-authority-migration", "project-onboarding-v3", "project-uninstall", "proof-wait",
+     "publication-readback", "push-init", "report-interruptions", "runner-profile-migration-v2", "runner-profile-migration-v3", "runner-switch", "scratch-sweep", "security-scan", "settings-allowlist-merge", "slice-queue", "toolchain-defer", "usage-ledger", "v3-bootstrap-authority",
+     "validate-runner-profiles-v2", "wait-host-commit"].map((name) => [`${name}.mjs`, BOTH_HELP_FLAGS]),
+@@ -143,13 +143,13 @@ export const SCRIPTS_PRINTING_USAGE_ON_HELP = new Set(["advisor-capability-prefl
+   "architecture-boundary-check", "audit-pack", "authority-restore", "bootstrap-trust-recovery", "capture-evidence", "change-control",
+   "check-backlog-state", "check-completeness-vocabulary-doclint", "check-critic-bound-verify", "check-critic-skip-coverage", "check-po-gate-authority",
+   "check-private-identifiers", "check-protected-path-integrity", "check-resume-consumption", "clean-candidate-run", "clone-hook-readiness",
+-  "codex-advisory-bootstrap", "codex-app-server-health", "codex-private-overlay-activation", "commit-msg-hook-install", "commit-pipeline-owned",
++  "codex-advisory-bootstrap", "codex-app-server-health", "codex-private-overlay-activation", "commit-msg-hook-install",
+   "critic-correction-input-bindings", "critic-notes-write", "critic-t1-po-override", "dispatch-authorship-verify", "dispatch-record-liveness",
+   "dispatch-record-write", "document-adapter", "document-binding", "durable-evidence", "evidence-viewer", "external-reference",
+   "generate-architecture-overview", "generate-runbook", "github-issue-operations", "gitlab-forge-adapter", "goldfish-antigravity-host",
+   "goldfish-host-commit-recover", "governance-authority", "governance-event", "governance-export", "governance-replay", "governance-replay-viewer",
+   "guard-human-override", "guard-maintenance-window", "human-approval-trace", "human-authority-grant", "human-terminal-action",
+-  "model-family-approval-request", "model-role-bootstrap", "model-role-dispatch-select", "module-slice-proposal", "observation-governance-bootstrap",
++  "model-family-approval-request", "model-role-bootstrap", "model-role-dispatch-select", "observation-governance-bootstrap",
+   "onboarding-consent", "onboarding-consent-mark", "organization-policy", "phoenix-authority-approval", "po-approval-gate", "po-approval-request",
+   "po-gate-profile-repair", "pre-commit-hook-install", "pre-push-hook-install", "private-overlay-activation", "project-reset", "public-baseline-diagnose",
+   "publication-gate-evidence", "push-batch-executor", "push-gate-satisfiability", "push-prepare", "reconcile-backlog-ledger", "recover-sentinel-backlog",
+diff --git a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+index 739df0de00586256a6103fb28310bbeae7793034..bf665883ff2c555aa54220d75beb5879f23f2b8f 100644
+--- a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
++++ b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+@@ -10,13 +10,12 @@ import { physicalBytes, jsonBytes, hash, requireFact } from '../doc-reader-docum
+ import { DOC_READER_COURSE_SCRIPT } from './constants.mjs';
+ import { DEVPLAN_SHELL_DENIAL_CODE, NO_ACTIVE_FEATURE_ADVISORY_CODE, devPlanGateVerdict, hooksDisableSettingsWriteFinding } from "../guard-devplan-policy.mjs";
+ import { extractShellWriteTargets } from "../protected-test-paths.mjs";
+-import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
++import { classifyPowerShellCmdlets, parseGuardCommand } from "../guard-command-grammar-core.mjs";
+ import { PIPELINE_STATE_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT } from "./constants.mjs";
+ import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
+ import { verdict } from "./verdict.mjs";
+ import { SCRATCH_SCRIPT_PRODUCT_WRITE_CODE, SCRATCH_SCRIPT_WRITE_LANE, scratchScriptReadRefusal, scratchScriptWriteOutcome } from "./scratch-script-write-scan.mjs";
+ import { resolveSanctionedScriptInvocation } from "./sanctioned-args-scripts.mjs";
+-import { classifyPowerShellCmdlets } from "./powershell-dialect.mjs";
+ import { inlineInterpreterFlag, opaqueInterpreterHint } from "./read-command-diagnosis.mjs";
+ import { isSourceOwnedOwningVerificationControllerCommand, isSourceOwnedContinuityVerificationCommand, isExactObservedRunnerPermissionsPlannerAction, isExactObservedRunnerPermissionsRepairAction, isSanctionedLifecycleCommand, observedOnboardingCommandMatch, resolveBoundArtifactPublicationInvocation, sameNodeInterpreter, scriptHelpRefusalHint } from "./command-catalogue.mjs";
+ 
+diff --git a/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs b/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
+index 31eb5a79acff679293e45ee452674e10c7d389b2..b477ffb122b1de0139420991a1450ee08adfc900 100644
+--- a/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
++++ b/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
+@@ -333,5 +333,28 @@ test("C72 W1-G (B31): through the guard, `node scratch/<name>.mjs` that lists a
+   }
+ });
+ 
+-if (cases.length !== 9) throw new Error("G23 read/help case count drift");
++// C72 W4-G3 (G23C003 follow-up): commit-pipeline-owned and module-slice-proposal gained a help branch (W1-B): `--help` and `-h` alone print the usage, exit 0, write nothing.
++// Appended last so the positional case ids G23C001..G23C009 (G23C001..G23C004 are registered in harness/verify-suites.json) keep their meaning.
++test("C72 W4-G3: commit-pipeline-owned and module-slice-proposal answer both help flags and are on the answering list only", () => {
++  mkdirSync(fixtureBase, { recursive: true });
++  const scriptsDir = fileURLToPath(new URL("../../scripts/", import.meta.url));
++  const root = mkdtempSync(join(fixtureBase, "g23-help-c003-"));
++  try {
++    for (const name of ["commit-pipeline-owned", "module-slice-proposal"]) {
++      const file = `${name}.mjs`;
++      assert.deepEqual(SCRIPTS_ANSWERING_HELP.get(file), ["--help", "-h"], `${file} is listed with both help flags`);
++      assert.equal(SCRIPTS_PRINTING_USAGE_ON_HELP.has(file), false, `${file} left the printing-usage-on-refusal list`);
++      for (const flag of ["--help", "-h"]) {
++        assert.equal(isSanctionedLifecycleCommand(`node ${join(scriptsDir, file)} ${flag}`, root), true, `${file} ${flag} admitted`);
++        const child = askHelp(join(scriptsDir, file), flag, root);
++        assert.equal(child.status, 0, `${file} ${flag}: ${child.stderr}`);
++        assert.match(child.stdout, new RegExp(`^usage: ${name}\\.mjs `, "u"), `${file} ${flag} prints its usage only`);
++        assert.deepEqual(child.left, [], `${file} ${flag} writes nothing`);
++      }
++      assert.equal(isSanctionedLifecycleCommand(`node ${join(scriptsDir, file)} --help --root x`, root), false, `${file} extra argument`);
++    }
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++if (cases.length !== 10) throw new Error("G23 read/help case count drift");
+ registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });
+diff --git a/plugins/pipeline-core/lib/guard/guard-split-contract.test.mjs b/plugins/pipeline-core/lib/guard/guard-split-contract.test.mjs
+index 910e86c6fe3f081caf2e7cf41ba3666e02d2d19c..18ae35c0710eed12e8ae47c4097cf037112ef088 100644
+--- a/plugins/pipeline-core/lib/guard/guard-split-contract.test.mjs
++++ b/plugins/pipeline-core/lib/guard/guard-split-contract.test.mjs
+@@ -213,6 +213,48 @@ test("GSC04 once the facade is wired to lib/guard it is a thin facade of at most
+   assert.ok(lines.length <= FACADE_LINE_BUDGET, `the facade has ${lines.length} lines; the budget is ${FACADE_LINE_BUDGET}`);
+ });
+ 
++// C72 W4-G3 (item 9b): the PowerShell cmdlet write classifier sits below every lane that uses it, so the protected-test-path lane and the gate-strength
++// lane's protected-test-path check refuse a cmdlet write to a protected path exactly like the bash form (GSC02 above is the layer half of the same item).
++test("GSC06 (C72 W4-G3) a PowerShell cmdlet write to a protected path is refused by the protected-test-path lane like the bash form, and a read, a scratch write and a copy source are not", async () => {
++  const root = fileURLToPath(new URL("../../../../", import.meta.url));
++  const { loadProtectedTestPathRules, protectedTestPathShellHit } = await import("../protected-test-paths.mjs");
++  const { protectedTestPathShellRefusalHit } = await import("./gate-strength-lane.mjs");
++  const { rules } = loadProtectedTestPathRules({ rootDir: root });
++  assert.ok(rules.length > 0, "the project guard config carries protected test paths");
++  const protectedFile = "plugins/pipeline-core/hooks/guard-testpath.test.mjs";
++  const bashTwin = protectedTestPathShellHit({ command: `cp scratch/x.txt ${protectedFile}`, rules, root, toolName: "Bash", platform: "linux" });
++  assert.equal(bashTwin?.rule?.id, "TP-2", "the bash form of a write to the protected file is refused");
++  const writes = [
++    `Set-Content ${protectedFile} 'x'`,
++    `Set-Content -Path ${protectedFile.replaceAll("/", "\\")} -Value x`,
++    `Add-Content -LiteralPath ${protectedFile} -Value x`,
++    `Out-File -FilePath ${protectedFile} -InputObject x`,
++    `New-Item -ItemType File -Path ${protectedFile}`,
++    `Copy-Item scratch/x.txt ${protectedFile}`,
++    `Move-Item scratch/x.txt -Destination ${protectedFile}`,
++    `Move-Item ${protectedFile} scratch/gone.txt`,
++    `Remove-Item ${protectedFile}`,
++    `ri ${protectedFile}`,
++  ];
++  for (const command of writes) {
++    for (const platform of ["linux", "win32"]) {
++      const direct = protectedTestPathShellHit({ command, rules, root, toolName: "Bash", platform });
++      assert.equal(direct?.rule?.id, "TP-2", `${platform}: protected-test-paths refuses ${command}`);
++      const lane = protectedTestPathShellRefusalHit(command, root, { platform }, "Bash");
++      assert.equal(lane?.rule?.id, "TP-2", `${platform}: the gate-strength lane's protected-test-path check refuses ${command}`);
++    }
++  }
++  for (const command of [
++    `Get-Content ${protectedFile}`,
++    `Select-String -Pattern x -Path ${protectedFile}`,
++    `Set-Content scratch/probe.txt 'x'`,
++    `Copy-Item ${protectedFile} scratch/copy.txt`,
++    `Remove-Item scratch/old.txt`,
++  ]) {
++    assert.equal(protectedTestPathShellHit({ command, rules, root, toolName: "Bash", platform: "linux" }), null, `not a protected write: ${command}`);
++  }
++});
++
+ test("GSC05 every lib/guard module is a never-liftable kernel path", () => {
+   const { moduleNames } = loadMap();
+   const kernel = new Set(NEVER_LIFTABLE_KERNEL_PATHS);
+diff --git a/plugins/pipeline-core/lib/guard/po-commands.mjs b/plugins/pipeline-core/lib/guard/po-commands.mjs
+index a4ce47f2f318c95be9359b215edd3e372fd03d74..6427757ab08569f2cf770a5565bd9c13bfe23d0c 100644
+--- a/plugins/pipeline-core/lib/guard/po-commands.mjs
++++ b/plugins/pipeline-core/lib/guard/po-commands.mjs
+@@ -367,6 +367,15 @@ export function pendingSigningWithoutWait(transcriptPath, root) {
+         if (block?.type !== "tool_result") continue;
+         const result = toolResultText(block.content);
+         if (/"status"\s*:\s*"proof-present"/u.test(result)) { for (const name of [...proofs.keys()]) if (result.includes(name)) proofs.delete(name); continue; }
++        // C72 W4-G3 (W3-E2 follow-up): a wait that ran out exits 0 with `"status":"awaiting-signature"` (it used to be an error exit): no wait is running, so the proof is "shown" again, exactly as for
++        // the refused wait below. The result names its proof; it arrives under the wait's own tool_use_id or, for a background wait read back later, under another id, so an unknown id is matched by proof name.
++        if (/"status"\s*:\s*"awaiting-signature"/u.test(result)) {
++          const own = waitIds.get(block.tool_use_id);
++          for (const entry of own !== undefined ? [proofs.get(own)] : [...proofs.values()].filter((candidate) => result.includes(candidate.proofName))) {
++            if (entry !== undefined && entry.state === "waited" && (own === undefined || entry.waitId === block.tool_use_id)) { entry.state = "shown"; entry.waitId = null; }
++          }
++          continue;
++        }
+         const waited = proofs.get(waitIds.get(block.tool_use_id));
+         if (waited !== undefined && waited.waitId === block.tool_use_id && (block.is_error === true || REFUSED_RESULT.test(result))) { waited.state = "shown"; waited.waitId = null; }
+       }
+diff --git a/plugins/pipeline-core/lib/guard/powershell-dialect.mjs b/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
+index ce521e770f2e58b747ccfa35833b9573145bf5f8..a5855f3e402304f9d3c04ea25194d889d02e6545 100644
+--- a/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
++++ b/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
+@@ -4,7 +4,8 @@
+ import { realpathSync } from "node:fs";
+ import { basename, dirname, join, resolve, win32 } from "node:path";
+ import { pathInside } from "./path-containment.mjs";
+-import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
++import { classifyPowerShellCmdlets, parseGuardCommand, powerShellPathWord } from "../guard-command-grammar-core.mjs";
++// C72 W4-G3: the cmdlet classifier moved down to guard-command-grammar-core.mjs, a layer every lane that needs it may import (devplan-shell-lane, protected-test-paths).
+ import { isReadOnlyDiagnosticCommand, isSafeNamesOnlyDirectory } from "./shell-grammar.mjs";
+ import { exactReadyReceipt, verdict } from "./verdict.mjs";
+ import * as constants from "./constants.mjs";
+@@ -245,165 +246,6 @@ export function powerShellScopeVerdict(input, root, dependencies) {
+   return verdict(2, powerShellGrammarDenial("use a sanctioned Pipeline action or a contained literal read.", "literal"));
+ }
+ 
+-// C72 W2-G1 (C53): ONE PowerShell cmdlet classifier for both lanes. PowerShell syntax reaches the POSIX lanes whenever a runner's shell tool is
+-// mapped to `Bash` (Antigravity `run_command`, Codex `Bash`, Claude `Bash` on Windows), and there a cmdlet was neither a write nor a read outside the
+-// root. The dev-plan shell lane takes its write targets from classifyPowerShellCmdlets() (kind "write"); the Bash read-scope check takes its
+-// outside-root reads from powerShellCmdletReadOutsideRoot() (kind "read"). Both parse as the win32 dialect whatever the host, so `..\x` and
+-// `C:\x` mean what PowerShell means. Only an accepted parse is classified: a command the tokenizer refuses (`;`, `&&`, a sub-expression) stays
+-// with the grammar refusal that already catches it. `slots` are the positional parameters in order; `targets` are the slots that name a path.
+-// The common parameters, with their documented aliases (`-ea`, `-ev`, `-wi`, ...): a parameter this table cannot place is never assumed to be a switch (see cmdletOperands).
+-const CMDLET_COMMON_VALUED = ["erroraction", "ea", "errorvariable", "ev", "warningaction", "wa", "warningvariable", "informationaction", "ia", "informationvariable", "iv", "outvariable", "ov", "outbuffer", "ob", "pipelinevariable", "pv"];
+-const CMDLET_COMMON_SWITCHES = ["verbose", "vb", "debug", "db", "whatif", "wi", "confirm", "cf"];
+-const CMDLET_SPECS = {
+-  "set-content": { kind: "write", slots: ["path", "value"], targets: ["path"], valued: ["value", "encoding", "stream", "filter", "include", "exclude"], switches: ["force", "nonewline", "passthru"] },
+-  "add-content": { kind: "write", alias: "set-content" },
+-  "clear-content": { kind: "write", slots: ["path"], targets: ["path"], valued: ["stream", "filter", "include", "exclude"], switches: ["force"] },
+-  "out-file": { kind: "write", slots: ["path", "encoding"], targets: ["path"], valued: ["encoding", "width", "inputobject"], switches: ["append", "force", "noclobber", "nonewline"] },
+-  "tee-object": { kind: "write", slots: ["path"], targets: ["path"], valued: ["variable", "inputobject"], switches: ["append"] },
+-  "export-csv": { kind: "write", slots: ["path"], targets: ["path"], valued: ["delimiter", "encoding", "inputobject"], switches: ["append", "force", "noclobber", "notypeinformation"] },
+-  "export-clixml": { kind: "write", slots: ["path"], targets: ["path"], valued: ["depth", "encoding", "inputobject"], switches: ["force", "noclobber"] },
+-  "new-item": { kind: "write", slots: ["path", "name"], targets: ["path", "name"], valued: ["name", "itemtype", "type", "value"], switches: ["force"], joinName: true },
+-  "copy-item": { kind: "write", slots: ["path", "destination"], targets: ["destination"], valued: ["destination", "filter", "include", "exclude", "container"], switches: ["force", "recurse", "passthru"] },
+-  "move-item": { kind: "write", slots: ["path", "destination"], targets: ["path", "destination"], valued: ["destination", "filter", "include", "exclude"], switches: ["force", "passthru"] },
+-  "remove-item": { kind: "write", slots: ["path"], targets: ["path"], valued: ["filter", "include", "exclude", "stream"], switches: ["force", "recurse"] },
+-  "rename-item": { kind: "write", slots: ["path", "newname"], targets: ["path", "newname"], valued: ["newname"], switches: ["force", "passthru"], siblingName: "newname" },
+-  "get-content": { kind: "read", slots: ["path"], targets: ["path"], valued: ["totalcount", "tail", "head", "first", "last", "readcount", "delimiter", "encoding", "stream", "filter", "include", "exclude"], switches: ["raw", "wait", "force", "asbytestream"] },
+-  "get-childitem": { kind: "read", slots: ["path", "filter"], targets: ["path"], valued: ["filter", "include", "exclude", "depth", "attributes"], switches: ["recurse", "force", "name", "directory", "file", "hidden", "readonly", "system"] },
+-  "get-item": { kind: "read", slots: ["path"], targets: ["path"], valued: ["filter", "include", "exclude", "stream"], switches: ["force"] },
+-  "test-path": { kind: "read", slots: ["path"], targets: ["path"], valued: ["pathtype", "filter", "include", "exclude", "newerthan", "olderthan"], switches: ["isvalid"] },
+-  "select-string": { kind: "read", slots: ["pattern", "path"], targets: ["path"], valued: ["pattern", "include", "exclude", "encoding", "context", "culture", "inputobject"], switches: ["simplematch", "casesensitive", "list", "quiet", "allmatches", "notmatch", "raw"] },
+-  "get-filehash": { kind: "read", slots: ["path"], targets: ["path"], valued: ["algorithm", "inputstream"], switches: [] },
+-  "import-csv": { kind: "read", slots: ["path"], targets: ["path"], valued: ["delimiter", "header", "encoding"], switches: [] },
+-  "import-clixml": { kind: "read", slots: ["path"], targets: ["path"], valued: ["encoding"], switches: [] },
+-  "resolve-path": { kind: "read", slots: ["path"], targets: ["path"], valued: ["relativebasepath"], switches: ["relative"] },
+-  "get-acl": { kind: "read", slots: ["path"], targets: ["path"], valued: ["filter", "include", "exclude"], switches: ["audit"] },
+-};
+-const CMDLET_ALIASES = {
+-  sc: "set-content", ac: "add-content", ni: "new-item", cpi: "copy-item", copy: "copy-item", mi: "move-item", move: "move-item", ri: "remove-item", del: "remove-item", erase: "remove-item", rd: "remove-item",
+-  rni: "rename-item", ren: "rename-item", clc: "clear-content", gc: "get-content", type: "get-content", gci: "get-childitem", dir: "get-childitem",
+-  gi: "get-item", sls: "select-string",
+-};
+-// Parameter names that mean the "path" slot, whatever the spelling.
+-const PATH_PARAMETER_NAMES = new Set(["path", "literalpath", "filepath", "pspath", "lp"]);
+-
+-function cmdletSpec(executable) {
+-  const bare = String(executable).split(/[\\/]/u).pop().toLowerCase();
+-  const name = CMDLET_ALIASES[bare] ?? bare;
+-  const spec = CMDLET_SPECS[name];
+-  if (spec === undefined) return null;
+-  return { name: bare, canonical: spec.alias ?? name, spec: CMDLET_SPECS[spec.alias ?? name], kind: spec.kind };
+-}
+-
+-// PowerShell accepts any unique prefix of a parameter name (`-Pa`, `-Lit`) and `-Name:value`; both are resolved here, never guessed from the next token.
+-function resolveCmdletParameter(token, spec) {
+-  const colon = token.indexOf(":");
+-  const bare = (colon > 0 ? token.slice(1, colon) : token.slice(1)).toLowerCase();
+-  const attached = colon > 0 ? token.slice(colon + 1) : null;
+-  if (bare === "") return null;
+-  const valued = [...spec.valued, ...CMDLET_COMMON_VALUED, ...PATH_PARAMETER_NAMES, ...spec.slots];
+-  const switches = [...spec.switches, ...CMDLET_COMMON_SWITCHES];
+-  let kind = null, full = null;
+-  if (valued.includes(bare)) { kind = "valued"; full = bare; }
+-  else if (switches.includes(bare)) { kind = "switch"; full = bare; }
+-  else {
+-    // A unique prefix names the parameter; an unknown or ambiguous one stays "unknown" (it consumes nothing, so its would-be value is read as a path word).
+-    const matches = [...new Set([...valued.filter((p) => p.startsWith(bare)).map((p) => `valued ${p}`), ...switches.filter((p) => p.startsWith(bare)).map((p) => `switch ${p}`)])];
+-    if (matches.length === 1) [kind, full] = matches[0].split(" ");
+-  }
+-  return { kind: kind ?? "unknown", name: PATH_PARAMETER_NAMES.has(full) ? "path" : (full ?? bare), attached };
+-}
+-
+-// An array operand written `a, b` reaches the parser as the words `a,` and `b`: a word ending in a comma continues with the next word.
+-function takeListWord(argv, index) {
+-  let value = String(argv[index]);
+-  while (value.endsWith(",") && index + 1 < argv.length) { index += 1; value += String(argv[index]); }
+-  return { value, index };
+-}
+-
+-function cmdletOperands(argv, spec) {
+-  const named = new Map();
+-  const positional = [];
+-  let unknownParameter = false;
+-  for (let index = 0; index < argv.length; index += 1) {
+-    const token = argv[index];
+-    if (typeof token !== "string") continue;
+-    if (token.length > 1 && token.startsWith("-") && /^-[A-Za-z]/u.test(token)) {
+-      const parameter = resolveCmdletParameter(token, spec);
+-      if (parameter.kind === "unknown") unknownParameter = true;
+-      let value = parameter.attached;
+-      if (value === null && parameter.kind === "valued" && index + 1 < argv.length) {
+-        const taken = takeListWord(argv, index + 1);
+-        value = taken.value;
+-        index = taken.index;
+-      }
+-      if (value !== null && value !== undefined && value !== "") named.set(parameter.name, [...(named.get(parameter.name) ?? []), value]);
+-      continue;
+-    }
+-    const taken = takeListWord(argv, index);
+-    positional.push(taken.value);
+-    index = taken.index;
+-  }
+-  // Positional parameters fill the slots no named parameter already took, in order. A word no slot takes is never dropped: it is read as one more path (`*extra`),
+-  // so `Remove-Item scratch/old.txt, app/a.txt` or a path behind an unknown parameter is still seen.
+-  // With a parameter this table cannot place, no word can be assigned to a slot with confidence: every positional word is then read as a path.
+-  let next = 0;
+-  for (const slot of unknownParameter ? [] : spec.slots) {
+-    if (named.has(slot)) continue;
+-    if (next < positional.length) named.set(slot, [positional[next++]]);
+-  }
+-  if (next < positional.length) named.set("*extra", positional.slice(next));
+-  return named;
+-}
+-
+-const splitCmdletList = (values) => values.flatMap((value) => String(value).split(",")).map((value) => value.trim()).filter((value) => value !== "");
+-
+-/**
+- * Every cmdlet segment of a command, in order: `{ cmdlet, kind: "write"|"read", targets: [path words as written] }`. An empty list for a command that
+- * names no cmdlet of the table, or whose parse the tokenizer does not accept.
+- */
+-export function classifyPowerShellCmdlets(command, root) {
+-  if (typeof command !== "string" || command.trim() === "") return [];
+-  let parsed;
+-  try { parsed = parseGuardCommand(command.replace(/^\s*&\s+/u, ""), root, { platform: "win32" }); } catch { return []; }
+-  if (parsed.parseStatus !== "accepted") return [];
+-  const found = [];
+-  for (const { executable, argv } of parsed.segments) {
+-    const cmdlet = cmdletSpec(executable);
+-    if (cmdlet === null) continue;
+-    const operands = cmdletOperands(argv, cmdlet.spec);
+-    const targets = [];
+-    for (const slot of cmdlet.spec.targets) {
+-      if (cmdlet.spec.joinName && slot === "path" && operands.has("name")) continue; // the joined child below names the directory too
+-      const values = splitCmdletList(operands.get(slot) ?? []);
+-      if (cmdlet.spec.joinName && slot === "name") {
+-        // New-Item -Path <dir> -Name <child> creates <dir>/<child>: both the directory and the child are named, so a product directory cannot be reached by a scratch-looking name.
+-        const parents = splitCmdletList(operands.get("path") ?? []);
+-        for (const value of values) for (const parent of parents) targets.push(`${parent.replace(/[\\/]+$/u, "")}/${value}`);
+-        if (parents.length === 0) targets.push(...values);
+-        continue;
+-      }
+-      if (cmdlet.spec.siblingName === slot) {
+-        const sources = splitCmdletList(operands.get("path") ?? []);
+-        for (const value of values) for (const source of sources) targets.push(`${source.replace(/[^\\/]*$/u, "")}${value}`);
+-        continue;
+-      }
+-      targets.push(...values);
+-    }
+-    targets.push(...splitCmdletList(operands.get("*extra") ?? []));
+-    found.push({ cmdlet: String(executable).split(/[\\/]/u).pop(), kind: cmdlet.kind, targets });
+-  }
+-  return found;
+-}
+-
+-// A PowerShell path word as the host would resolve it: `\` is a separator, a drive or UNC root is absolute, and `~` or a `$` variable cannot be resolved here (null = unresolvable).
+-export function powerShellPathWord(word, root) {
+-  if (typeof word !== "string" || word === "" || word.includes("\0")) return null;
+-  if (word.startsWith("~") || /[$`]/u.test(word)) return null;
+-  if (process.platform === "win32") return resolve(root, word);
+-  if (/^(?:[A-Za-z]:|[\\/]{2})/u.test(word)) return null;
+-  return resolve(root, word.replaceAll("\\", "/"));
+-}
+-
+ /**
+  * The first cmdlet read whose path resolves outside the project root (and outside the additional read roots the POSIX read lanes admit), or null.
+  * `{ cmdlet, target }`: the refusal names both. An unresolvable word (`~`, a `$` variable) counts as outside: nothing here can say it is inside.
+diff --git a/plugins/pipeline-core/lib/pins/in-project-searches-with-file-filters-are-admitted.test.mjs b/plugins/pipeline-core/lib/pins/in-project-searches-with-file-filters-are-admitted.test.mjs
+index c268dd1297e3644eac879fe219ee3743970b3381..1f9f6ba3ecf8a145f51bac7705c46e98da372a65 100644
+--- a/plugins/pipeline-core/lib/pins/in-project-searches-with-file-filters-are-admitted.test.mjs
++++ b/plugins/pipeline-core/lib/pins/in-project-searches-with-file-filters-are-admitted.test.mjs
+@@ -57,21 +57,54 @@ test("C49-1 bounded filename filters over a directory inside the project are adm
+   }
+ }));
+ 
++// C72 W4-G3 (C49 widening), restated: C49-2 and C49-3 used `0*.md`, `1*.md` and `**/0*.md` as their example of an UNADMITTED filter. The briefed widening
++// admits exactly those bounded in-project basename globs, so the cases keep their point (an unadmitted value is named by value, never blamed on the
++// directory) with values that are still refused: a traversal glob (`../*.md`, `/etc/*.md`) and a path-segment glob (`docs/*.md`).
+ test("C49-2 two filters the grammar does not admit are named by value, and the refusal never says the directory is outside the project", () => withFixture(({ project }) => {
+-  const result = run("rg --files docs/adr --glob '0*.md' --glob '1*.md'", project);
++  const result = run("rg --files docs/adr --glob '../*.md' --glob '/etc/*.md'", project);
+   assert.equal(result.exitCode, 2, result.text);
+   assert.match(result.text, /GUARD-READ-COMMAND-UNSUPPORTED/u);
+-  assert.match(result.text, /0\*\.md/u, result.text);
++  assert.match(result.text, /\.\.\/\*\.md/u, result.text);
+   assert.doesNotMatch(result.text, OUTSIDE_TEXT, result.text);
+ }));
+ 
+ test("C49-3 one admitted and one unadmitted filter: the unadmitted value is named, not the directory", () => withFixture(({ project }) => {
+-  const result = run("rg --files docs/adr --glob '*.md' --glob '**/0*.md'", project);
++  const result = run("rg --files docs/adr --glob '*.md' --glob 'docs/*.md'", project);
+   assert.equal(result.exitCode, 2, result.text);
+-  assert.match(result.text, /\*\*\/0\*\.md/u, result.text);
++  assert.match(result.text, /docs\/\*\.md/u, result.text);
+   assert.doesNotMatch(result.text, OUTSIDE_TEXT, result.text);
+ }));
+ 
++test("C49-6 (C72 W4-G3) a bounded basename glob with a leading or inner literal part ('0*.md', '*.test.mjs') is admitted for rg and grep inside the project", () => withFixture(({ project }) => {
++  for (const command of [
++    "rg --files docs/adr --glob '0*.md'",
++    "rg --files docs/adr --glob '0*.md' --glob '1*.md'",
++    "rg -n needle docs/adr -g '0*.md'",
++    "rg -n needle docs/adr -g '**/0*.md'",
++    "rg --files plugins/core -g '*.test.mjs'",
++    "rg --files plugins/core -g 'x*.mjs' -g '!y*.mjs'",
++    "rg --files docs/adr -g 'a*-*.md'",
++    "rg -l needle docs/adr -g '0*.md' | head -5",
++    "grep -rn needle docs/adr --include='0*.md' --exclude-dir=.git",
++    "grep -rn needle docs/adr --include='*.test.mjs' --exclude-dir=.git",
++  ]) {
++    const result = run(command, project);
++    assert.equal(result.exitCode, 0, `${command}\n${result.text}`);
++  }
++}));
++
++test("C49-7 (C72 W4-G3) a glob that traverses, names a path, a hidden name or a class stays refused, and so does any filter over a directory outside the project", () => withFixture(({ project, outside }) => {
++  for (const glob of ["../*.md", "/etc/*.md", "docs/../*.md", "..*", "0*/*.md", ".*.md", ".*", "{a,b}*.md", "[0-9]*.md", "?*.md", "w130*", "README.md", "0**.md", "*0*0*0*0.md", "-*.md"]) {
++    const result = run(`rg --files docs/adr -g '${glob}'`, project);
++    assert.equal(result.exitCode, 2, `rg -g '${glob}' must stay refused\n${result.text}`);
++    const grepResult = run(`grep -rn needle docs/adr --include='${glob}' --exclude-dir=.git`, project);
++    assert.equal(grepResult.exitCode, 2, `grep --include='${glob}' must stay refused\n${grepResult.text}`);
++  }
++  assert.equal(run(`rg --files ${PLUGIN_LIB} -g '0*.md'`, project).exitCode, 2, "a widened glob over the approved directory outside the project is still refused");
++  assert.equal(run(`rg -n needle ${fwd(outside)} -g '0*.md'`, project).exitCode, 2, "an absolute directory outside the project");
++  assert.equal(run("rg -n needle ../outside -g '0*.md'", project).exitCode, 2, "a relative directory outside the project");
++}));
++
+ // The one directory outside the project a read may name is the Pipeline plugin's own tree; a filter over it stays refused, because it would make the
+ // directory boundary selective (guard-command-grammar-core.mjs, hasExternalRecursiveGlobTarget).
+ const PLUGIN_LIB = fwd(fileURLToPath(new URL("../", import.meta.url)));
+diff --git a/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs b/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs
+index dc6da16bb2a8183d543d2d916a645e040748f5c6..a83bd71d4b3fd55729cf4ba4dc7a8b3bb09a9d31 100644
+--- a/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs
++++ b/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs
+@@ -406,7 +406,9 @@ test("G20-30: the design approval's signing step names the exact proof path and
+   assert.ok(waitLines[0].endsWith([action.waitAction.executable, ...action.waitAction.argv].join(" ")), "present-plan prints exactly inspect's waitAction");
+   assert.doesNotMatch(f.presentOut, /tell me|let me know|report back|reply when/iu);
+   const waited = waitForProofCli(f.root, proofRel, 1);
+-  assert.equal(waited.status, 2, waited.stderr);
++  // C72 W4-G3 (restated, reason: C72 W3-E2 / PO tile B10): a timed-out wait is the expected state of a human step, so the CLI exits 0 with status awaiting-signature; it used to exit 2 as a refusal. The typed code stays.
++  assert.equal(waited.status, 0, waited.stderr);
++  assert.equal(waited.out.status, "awaiting-signature");
+   assert.equal(waited.out.code, "PROOF-WAIT-TIMEOUT");
+   assert.equal(waited.out.waitClass, "po-wait", "C29-C9: the CLI result agents and timelines read carries the PO-wait label"); assert.ok(Number.isSafeInteger(waited.out.waitedSeconds) && waited.out.waitedSeconds >= 0);
+   assert.match(waited.out.repair, /sign-intent/u, "the one recovery names the signing command the PO already has, then the same wait again");
+diff --git a/plugins/pipeline-core/lib/protected-test-paths.mjs b/plugins/pipeline-core/lib/protected-test-paths.mjs
+index 37758137c222a53f76234b2d92cf82c571ba4d4b..a92e3a8c1aec82332102e1611b80e1cd4e4eab2f 100644
+--- a/plugins/pipeline-core/lib/protected-test-paths.mjs
++++ b/plugins/pipeline-core/lib/protected-test-paths.mjs
+@@ -2,7 +2,7 @@
+ 
+ import { isPhysicalScratchTarget } from "./physical-scratch-boundary.mjs";
+ import { basename } from "node:path";
+-import { isGitIndexOnlyInvocation, parseGuardCommand, sedWriteTargets } from "./guard-command-grammar-core.mjs";
++import { classifyPowerShellCmdlets, isGitIndexOnlyInvocation, parseGuardCommand, sedWriteTargets } from "./guard-command-grammar-core.mjs";
+ import { scanShell } from "./git-cmd.mjs";
+ import { GIT_GLOBAL_OPTIONS_WITH_VALUE, GIT_NO_PATHSPEC_VERBS, GIT_NO_PATHSPEC_VERB_KNOWN_OPTIONS, GIT_SHELL_PAYLOAD_OPTIONS, GIT_TREEISH_PATHSPEC_VERBS, GIT_WRITE_VERBS, IN_PLACE_EXECUTABLES, IN_PLACE_FLAGS, OPAQUE_CODE_FLAGS, WRITE_EXECUTABLES, hit, normalizeSeparators } from "./protected-test-paths-core.mjs";
+ 
+@@ -815,6 +815,17 @@ export function protectedTestPathShellHit({ command, rules, root, toolName = "Ba
+     if (rule !== null) return hit(rule, target.candidate, target.lane, target.classification);
+   }
+ 
++  // C72 W4-G3 (item 9b): a PowerShell write cmdlet (Set-Content, Add-Content, Out-File, New-Item, Copy-Item, Move-Item, Remove-Item and their aliases) reaches this lane through any shell tool
++  // (Antigravity and Codex map theirs to `Bash`) and the POSIX extraction above does not know a cmdlet. The ONE shared classifier names every path such a cmdlet writes (Copy-Item: its
++  // destination only, like `cp`), and each is judged exactly like a bash write target. A cmdlet the classifier does not place, or a text the tokenizer refuses, keeps its earlier verdict.
++  for (const cmdlet of classifyPowerShellCmdlets(command, root)) {
++    if (cmdlet.kind !== "write") continue;
++    for (const target of cmdlet.targets) {
++      const rule = ruleForCandidate(rules, target, root);
++      if (rule !== null) return hit(rule, target, "powershell-write-cmdlet");
++    }
++  }
++
+   // Opaque-interpreter-code basename-needle fallback: intrinsically RULE-derived (it searches
+   // a payload for a protected rule's own basename LITERAL, not a candidate the command text
+   // alone determines — unlike everything extractShellWriteTargets() extracts above). It has

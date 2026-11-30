@@ -1,0 +1,500 @@
+diff --git a/plugins/pipeline-core/lib/architecture-design.mjs b/plugins/pipeline-core/lib/architecture-design.mjs
+index e38b0a6ba284f50313f4363af75fa7d6bc159b54..a8ab926d0072cf396b8eadb9e1e6d71a3c145e14 100644
+--- a/plugins/pipeline-core/lib/architecture-design.mjs
++++ b/plugins/pipeline-core/lib/architecture-design.mjs
+@@ -41,8 +41,9 @@ function bounded(value) {
+   return typeof value === "string" && value.length > 0 && !/[\\:\x00-\x1f*?]/u.test(value)
+     && !value.startsWith("/") && value.split("/").every(part => part && part !== "." && part !== "..");
+ }
+-function physical(root, name) {
+-  requireValue(bounded(name), "ARCHITECTURE-DESIGN-PATH-INVALID");
++function physical(root, name, field = "planPath") {
++  requireField(bounded(name), "ARCHITECTURE-DESIGN-PATH-INVALID", field,
++    "a repository-relative file path with no `\\`, `:`, `*`, `?`, control character, leading `/`, empty or `.` or `..` segment (for example specs/my-feature/prd.md)", name);
+   let current = root;
+   requireValue(!lstatSync(root).isSymbolicLink(), "ARCHITECTURE-DESIGN-SYMLINK");
+   for (const part of name.split("/")) {
+@@ -346,7 +347,9 @@ export function inspectArchitectureDesignDraft({ rootDir, planPath, expectedPlan
+     }
+   } catch (error) {
+     // Same closed code contract as inspectArchitectureDesign (AC-174): no exception text in `code`.
+-    return { ok: false, code: error ? architectureDesignFailureCode(error) : "ARCHITECTURE-DESIGN-PRD-UNAVAILABLE", prdPath: planPath };
++    const code = error ? architectureDesignFailureCode(error) : "ARCHITECTURE-DESIGN-PRD-UNAVAILABLE";
++    return { ok: false, code, prdPath: planPath,
++      ...(error?.field && code === error.message ? { field: error.field, expected: error.expected, rejectedValue: error.rejectedValue } : {}) };
+   }
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/architecture-design.test.mjs b/plugins/pipeline-core/lib/architecture-design.test.mjs
+index 17a391e34fb34ad0fc919218b5eb361bfde7a83d..e79b2073630f5f0ac8367b53cf41a268110c4838 100644
+--- a/plugins/pipeline-core/lib/architecture-design.test.mjs
++++ b/plugins/pipeline-core/lib/architecture-design.test.mjs
+@@ -935,3 +935,20 @@ test("C60: follow-up mini feature without a design block inherits an intact clos
+   writeFileSync(statePath, JSON.stringify({ ...st, closedFeatures: [] }, null, 2));
+   assert.equal(mod.inspectArchitectureDesign(base.root, miniPlanPath, {}).code, "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED");
+ });
++
++// C72 C43 (R5 greenfield): a PRD path the inspector refuses named no field and no rule.
++test("C72 C43: ARCHITECTURE-DESIGN-PATH-INVALID of the draft inspector names the field and the expected path form", async () => {
++  const mod = await import("./architecture-design.mjs");
++  const root = mkdtempSync(join(tmpdir(), "arch-path-"));
++  try {
++    for (const planPath of ["../outside/prd.md", "specs\\x\\prd.md", "/abs/prd.md"]) {
++      const refused = mod.inspectArchitectureDesignDraft({ rootDir: root, planPath, expectedPlanSha256: "0".repeat(64) });
++      assert.equal(refused.ok, false);
++      assert.equal(refused.code, "ARCHITECTURE-DESIGN-PATH-INVALID", planPath);
++      assert.equal(refused.field, "planPath", planPath);
++      assert.match(refused.expected, /repository-relative/u);
++      assert.match(refused.expected, /specs\/[a-z-]+\/prd\.md/u, "an example of the form");
++    }
++    assert.match(mod.architectureDraftRepairGuidance({ ok: false, code: "ARCHITECTURE-DESIGN-PATH-INVALID", field: "planPath", expected: "x", rejectedValue: "../a" }), /planPath/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+index 338d97c5d4c325258652c2a700f519966053f1ec..4c87b2c09a5940702bf5213be7e5ba54dcbf6a3e 100644
+--- a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+@@ -38,6 +38,9 @@ const OPTIONAL_STRINGS = Object.freeze(["schema", "modelWhy", "broader", "spec",
+ export const RECON_NOTE_PREFIXES = Object.freeze(["scratch/", "specs/"]);
+ const REQUIRED_LISTS = Object.freeze(["paths", "context", "targeted"]);
+ const OPTIONAL_LISTS = Object.freeze(["newFiles", "forbidden", "stops", "facts"]);
++// C72 B32: an example value per field, printed by DBG-PACKAGE-FIELD-MISSING so a package written from memory needs no second read.
++const FIELD_EXAMPLES = Object.freeze({ id: "ALF-T1", item: "sample-slug", agentType: "goldfish-implementor", modelId: "claude-sonnet-5-5", check: "app/core/a.test.mjs", title: "Add the core module", ac: "AC-1", goal: "One sentence: the outcome of this slice." });
++const LIST_EXAMPLES = Object.freeze({ paths: ["app/core/a.mjs", "app/core/a.test.mjs"], context: ["`app/core/a.mjs` — the module."], targeted: ["`node --test app/core/a.test.mjs` (green)"], newFiles: ["app/core/a.mjs", "app/core/a.test.mjs"] });
+ const KNOWN_KEYS = new Set([...REQUIRED_STRINGS, ...OPTIONAL_STRINGS, ...REQUIRED_LISTS, ...OPTIONAL_LISTS, "estimatedToolCalls", "visualCheck", "parallelCorrection", "checkTimeoutSeconds", "generatedPaths", "buildLast"]);
+ // C67 TC2 (ADR-0124): `buildLast` is exactly one of { goldfish: <argv string> } (the Goldfish runs it as its last step) or { command: <argv string> } (the coordinator runs it after integration).
+ const BUILD_LAST_KEYS = Object.freeze(["command", "goldfish"]);
+@@ -118,7 +121,7 @@ function missingPackagePaths(pkg, exists) {
+   const declaredNew = new Set(pkg.newFiles ?? []);
+   return namedPackagePaths(pkg).filter((rel) => !declaredNew.has(rel) && !exists(rel));
+ }
+-const pathMissingMessage = (missing) => `the package names paths that do not exist: ${missing.join(", ")}; repair: correct each path, or list it in both "paths" and "newFiles" when the dispatch creates it ("paths" declares the non-empty write scope; "newFiles" exempts created files from this existence check and merges any extra created file into the write scope)`;
++const pathMissingMessage = (missing) => `the package names paths that do not exist: ${missing.join(", ")}; repair: correct each path, or list it in both "paths" and "newFiles" when the dispatch creates it ("paths" declares the non-empty write scope; "newFiles" exempts created files from this existence check and merges any extra created file into the write scope); for a greenfield slice whose files are all to be created, add exactly this to the package: "newFiles": ${JSON.stringify(missing)} (and the same files in "paths")`;
+ const pathsUsable = (pkg) => nonEmpty(pkg.check) && [pkg.paths, pkg.targeted].every((list) => Array.isArray(list) && list.every(nonEmpty))
+   && (pkg.newFiles === undefined || (Array.isArray(pkg.newFiles) && pkg.newFiles.every(nonEmpty))) && (pkg.reconNote === undefined || typeof pkg.reconNote === "string");
+ 
+@@ -132,7 +135,15 @@ const NODE_TEST_COMMAND = /^node(?:\.exe)?\s+--test(?:\s+(.*))?$/u;
+ function nodeTestDirectoryArgument(command, isDirectory) {
+   const match = NODE_TEST_COMMAND.exec(String(command).trim());
+   if (match === null) return null;
++  // C72 C1: only the command tokens count; a parenthesis, `#`, `;`, `|`, `&`, or a dash/em dash standing alone starts prose or another command.
++  const tokens = [];
+   for (const raw of (match[1] ?? "").split(/\s+/u).filter(Boolean)) {
++    if (/^(?:[(#;|&]|[—–]$|-{2}$)/u.test(raw)) break;
++    const ended = /[;|&]+$/u.test(raw);
++    tokens.push(ended ? raw.replace(/[;|&]+$/u, "") : raw);
++    if (ended) break;
++  }
++  for (const raw of tokens) {
+     const argument = raw.replace(/^["']|["']$/gu, "");
+     if (argument === "" || argument.startsWith("-") || /[*?{}[\]]/u.test(argument)) continue;
+     if (/[/\\]$/u.test(argument) || isDirectory(argument)) return argument;
+@@ -154,7 +165,7 @@ export function collectBriefingPackageProblems(pkg, { exists, isDirectory: isDir
+     note("DBG-PACKAGE-SCHEMA", `package schema ${JSON.stringify(pkg.schema)} is not ${BRIEFING_PACKAGE_SCHEMA}; repair: set "schema" to ${BRIEFING_PACKAGE_SCHEMA} or omit it`);
+   }
+   for (const key of REQUIRED_STRINGS) {
+-    if (!nonEmpty(pkg[key])) note("DBG-PACKAGE-FIELD-MISSING", `package field "${key}" must be a non-empty string; repair: fill it in the package`);
++    if (!nonEmpty(pkg[key])) note("DBG-PACKAGE-FIELD-MISSING", `package field "${key}" must be a non-empty string; repair: fill it in the package, for example "${key}": ${JSON.stringify(FIELD_EXAMPLES[key] ?? "<text>")}`);
+   }
+   for (const key of OPTIONAL_STRINGS) {
+     if (pkg[key] !== undefined && !nonEmpty(pkg[key])) note("DBG-PACKAGE-FIELD-TYPE", `package field "${key}" must be a non-empty string when present; repair: fill it or remove it`);
+@@ -180,7 +191,7 @@ export function collectBriefingPackageProblems(pkg, { exists, isDirectory: isDir
+     if (key === "paths" && value === undefined && hasModule && pkg.modulePlan !== undefined) continue;
+     if (!Array.isArray(value) || value.length === 0 && REQUIRED_LISTS.includes(key) || !value.every(nonEmpty)) {
+       note(REQUIRED_LISTS.includes(key) && value === undefined ? "DBG-PACKAGE-FIELD-MISSING" : "DBG-PACKAGE-FIELD-TYPE",
+-        `package field "${key}" must be ${REQUIRED_LISTS.includes(key) ? "a non-empty" : "an"} array of non-empty strings; repair: fill it in the package`);
++        `package field "${key}" must be ${REQUIRED_LISTS.includes(key) ? "a non-empty" : "an"} array of non-empty strings; repair: fill it in the package, for example "${key}": ${JSON.stringify(LIST_EXAMPLES[key] ?? ["<text>"])}${key === "paths" ? " (a file the dispatch creates goes into \"paths\" and \"newFiles\" both)" : ""}`);
+     }
+   }
+   // C68 D5 (R13): set-phase --verify-command refuses `node --test <directory>` (Node 24: "Cannot find module"); a targeted check of that form is the same defect.
+@@ -729,7 +740,7 @@ export function antigravityPathRuleParagraph(runner) {
+ // C66 TC1 (T25): a briefed node test command that sets no timeout is rendered with one, so a hung case fails instead of holding the run.
+ // `node --test` takes the flag right after --test; the clone-slice tool test-in.mjs passes extra flags through to node --test, so it takes the
+ // flag after its clone argument (before the test files). A command that already names --test-timeout and any other command stay verbatim.
+-const DEFAULT_TEST_TIMEOUT_FLAG = "--test-timeout=600000";
++const DEFAULT_TEST_TIMEOUT_FLAG = "--test-timeout=120000"; // C72 C26: a hung test ends after 2 minutes, not 10
+ export function withTestTimeout(command) {
+   if (typeof command !== "string" || command.includes("--test-timeout")) return command;
+   const nodeTest = /(^|`)(node(?:\.exe)?[ \t]+--test)(?=[ \t`]|$)/u;
+diff --git a/plugins/pipeline-core/lib/module-dispatch-scope.mjs b/plugins/pipeline-core/lib/module-dispatch-scope.mjs
+index 9d137672454cc51615eae6d2be5fa588acd093ba..ffed97fb9ffbcdaf4964dd3763ffe77b3c4e9d0f 100644
+--- a/plugins/pipeline-core/lib/module-dispatch-scope.mjs
++++ b/plugins/pipeline-core/lib/module-dispatch-scope.mjs
+@@ -96,7 +96,7 @@ export function moduleDispatchScope(input) {
+     const planSliceIds = proposal.slices.map((entry) => entry.id);
+     const waiting = slice.dependsOn.filter((sliceId) => !accepted.some((id) => deliversModuleSlice(id, sliceId, planSliceIds)));
+     if (waiting.length > 0) {
+-      return refuse("DBG-MODULE-NOT-RUNNABLE", `module ${moduleId} is in wave ${slice.wave} and waits for ${waiting.join(", ")}, which ${waiting.length === 1 ? "has" : "have"} no accepted result yet; repair: deliver and integrate ${waiting.join(", ")} first (wave order: ${proposal.waves.map((wave, index) => `${index}: ${wave.join(", ")}`).join("; ")}), then build this briefing again`, { moduleId, wave: slice.wave, waitingFor: waiting });
++      return refuse("DBG-MODULE-NOT-RUNNABLE", `module ${moduleId} is in wave ${slice.wave} and waits for ${waiting.join(", ")}, which ${waiting.length === 1 ? "has" : "have"} no accepted result yet; repair: deliver and integrate ${waiting.join(", ")} first (wave order: ${proposal.waves.map((wave, index) => `${index}: ${wave.join(", ")}`).join("; ")}), then build this briefing again; \`node <plugin-root>/scripts/slice-queue.mjs wave --queue <queue file>\` prints the order and the slice ${waiting.length === 1 ? "that releases" : "ids that release"} this module (${waiting.join(", ")})`, { moduleId, wave: slice.wave, waitingFor: waiting });
+     }
+     return { ok: true, schema: MODULE_DISPATCH_SCOPE_SCHEMA, moduleId, sliceId: slice.id, planSliceIds, wave: slice.wave, documentationOnly, writeScope: paths === undefined ? [...slice.writeScope] : [...paths] };
+   } catch (error) {
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-return.mjs b/plugins/pipeline-core/lib/native-goldfish-host-return.mjs
+index ea96a19e576d7aa18127b3a90c54eb592df45675..27c5f933a8dc646d7b273091d9c2b813165f4b35 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-return.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-return.mjs
+@@ -111,7 +111,12 @@ export function parseNativeGoldfishBriefing(prompt, { runners = ["claude", "code
+     || new Set(binding.allowedPaths).size !== binding.allowedPaths.length) return fail("NGHR-BRIEFING-SHAPE");
+   // The one directive line must be the generic rule, or the branch rule when (and only when) the binding names the Antigravity runner.
+   if (!prompt.includes(NATIVE_GOLDFISH_HOST_DIRECTIVE) && !(binding.runner === "antigravity" && prompt.includes(NATIVE_GOLDFISH_BRANCH_DIRECTIVE))) return fail("NGHR-BRIEFING-DIRECTIVE");
+-  if(version === 3 && (!validateItemDeliveryBriefing(binding.itemDelivery).ok || !binding.allowedPaths.every(path=>binding.itemDelivery.checks.some(check=>check.dependencies.includes(path)))))return fail("NGHR-ITEM-DELIVERY-SHAPE");
++  if(version === 3){
++    const delivery = validateItemDeliveryBriefing(binding.itemDelivery);
++    if(!delivery.ok)return {...fail("NGHR-ITEM-DELIVERY-SHAPE"),detail:delivery.detail};
++    const unbound = binding.allowedPaths.find(path=>!binding.itemDelivery.checks.some(check=>check.dependencies.includes(path)));
++    if(unbound!==undefined)return {...fail("NGHR-ITEM-DELIVERY-SHAPE"),detail:{field:"allowedPaths",condition:`allowedPaths: ${JSON.stringify(String(unbound).slice(0,120))} is not a dependency of any itemDelivery.checks[] entry`}};
++  }
+   try {
+     const required = binding.criticDecision?.schema === CRITIC_REQUIRED_SCHEMA;
+     if (!required && binding.criticDecision?.schema !== CRITIC_SKIP_SCHEMA) return fail("NGHR-BRIEFING-CRITIC-DISPOSITION");
+@@ -348,6 +353,49 @@ export function itemDeliveryBindingKey(value){
+   }
+   return value?.criterionLocator?.criterionId??(Array.isArray(value?.criteria)?value.criteria[0]:undefined);
+ }
++/** C72 C21: diagnostic only, run after the shape rules below refused: the first offending field and the rule it breaks. It never decides validity. */
++function itemDeliveryShapeDetail(value){
++  const maintenance=isMaintenanceDelivery(value);
++  const locator=value?.criterionLocator;
++  const at=(field,condition)=>({field,condition:`${field}: ${condition}`});
++  const checks=value?.checks;
++  if(value===null||typeof value!=='object')return at('itemDelivery','must be an object');
++  const hasContinuation=Object.hasOwn(value,'continuationOf');
++  if(!exact(value,hasContinuation?['schema','sliceId','itemId',maintenance?'maintenance':'criterionLocator','checks','continuationOf']:['schema','sliceId','itemId',maintenance?'maintenance':'criterionLocator','checks']))
++    return at('itemDelivery',`the keys must be exactly schema, sliceId, itemId, ${maintenance?'maintenance':'criterionLocator'}, checks${hasContinuation?', continuationOf':''}`);
++  if(hasContinuation&&(typeof value.continuationOf!=='string'||!ID.test(value.continuationOf)))return at('continuationOf','must be a slice id');
++  if(value.schema!=='pipeline.item-delivery-briefing.v1')return at('schema','must be pipeline.item-delivery-briefing.v1');
++  if(!ID.test(value.sliceId??''))return at('sliceId','must be a slice id (1 to 128 characters: letters, digits, . _ : -)');
++  if(!ID.test(value.itemId??''))return at('itemId','must be an item id (1 to 128 characters: letters, digits, . _ : -)');
++  if(maintenance){
++    if(!exact(value.maintenance,['schema'])||value.maintenance.schema!==MAINTENANCE_BINDING_SCHEMA)return at('maintenance',`must be exactly { schema: ${MAINTENANCE_BINDING_SCHEMA} }`);
++    if(!Array.isArray(checks)||checks.length!==1)return at('checks','a maintenance delivery has exactly one check');
++  }else{
++    if(!exact(locator,['schema','sourcePath','sourceSha256','criterionId','startByte','endByte','excerptSha256']))return at('criterionLocator','the keys must be exactly schema, sourcePath, sourceSha256, criterionId, startByte, endByte, excerptSha256');
++    if(locator.schema!=='pipeline.critic-criterion-locator.v1')return at('criterionLocator.schema','must be pipeline.critic-criterion-locator.v1');
++    if(!normalizedPath(locator.sourcePath))return at('criterionLocator.sourcePath','must be a normalized repository-relative path');
++    if(!SHA.test(locator.sourceSha256??''))return at('criterionLocator.sourceSha256','must be 64 lowercase hex characters');
++    if(!isCriterionId(locator.criterionId))return at('criterionLocator.criterionId','must be a criterion id such as AC-1');
++    if(!SHA.test(locator.excerptSha256??''))return at('criterionLocator.excerptSha256','must be 64 lowercase hex characters');
++    if(!Number.isSafeInteger(locator.startByte)||!Number.isSafeInteger(locator.endByte)||locator.startByte<0||locator.endByte<=locator.startByte||locator.endByte-locator.startByte>4096)return at('criterionLocator.startByte','startByte and endByte must be safe integers with 0 <= startByte < endByte and an excerpt of at most 4096 bytes');
++  }
++  if(!Array.isArray(checks)||checks.length<1||checks.length>16)return at('checks','must be a list of 1 to 16 checks');
++  if(new Set(checks.map(check=>check?.id)).size!==checks.length)return at('checks','the check ids must be distinct');
++  for(const [index,check] of checks.entries()){
++    const name=`checks[${index}]`;
++    if(!validCheckForm(check,{maintenance})){
++      if(check!==null&&typeof check==='object'&&exact(check,['id','path','dependencies']))return at(`${name}.path`,'a check without command, document or verify must name a .test.mjs, .test.cjs or .test.js file');
++      if(check!==null&&typeof check==='object'&&Object.hasOwn(check,'command')&&exact(check,['id','path','command','dependencies'])&&!COMMAND_ID.test(String(check.command)))return at(`${name}.command`,'must be a command id (1 to 128 characters: letters, digits, . _ : -)');
++      return at(name,'its keys must be exactly id, path, dependencies (a check form may add command, document or verify and must then match that form)');
++    }
++    if(!ID.test(check.id??''))return at(`${name}.id`,'must be a check id (1 to 128 characters: letters, digits, . _ : -)');
++    if(!normalizedPath(check.path))return at(`${name}.path`,'must be a normalized repository-relative path');
++    if(!Array.isArray(check.dependencies)||check.dependencies.length<1||check.dependencies.length>64)return at(`${name}.dependencies`,'must be a list of 1 to 64 paths');
++    if(!check.dependencies.every(normalizedPath))return at(`${name}.dependencies`,'every entry must be a normalized repository-relative path');
++    if(new Set(check.dependencies).size!==check.dependencies.length)return at(`${name}.dependencies`,'the entries must be distinct');
++  }
++  return at('itemDelivery','the shape is not valid');
++}
+ export function validateItemDeliveryBriefing(value) {
+   const maintenance=isMaintenanceDelivery(value);
+   const locator=value?.criterionLocator;
+@@ -366,6 +414,6 @@ export function validateItemDeliveryBriefing(value) {
+     ||new Set(value.checks.map(check=>check.id)).size!==value.checks.length
+     ||value.checks.some(check=>!validCheckForm(check,{maintenance})||!ID.test(check.id??'')||!normalizedPath(check.path)
+       ||!Array.isArray(check.dependencies)||check.dependencies.length<1||check.dependencies.length>64
+-      ||!check.dependencies.every(normalizedPath)||new Set(check.dependencies).size!==check.dependencies.length))return fail('NGHR-ITEM-DELIVERY-SHAPE');
++      ||!check.dependencies.every(normalizedPath)||new Set(check.dependencies).size!==check.dependencies.length))return {...fail('NGHR-ITEM-DELIVERY-SHAPE'),detail:itemDeliveryShapeDetail(value)};
+   return {ok:true,code:'NGHR-ITEM-DELIVERY-VALID'};
+ }
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs
+index b3bf8322ce62b30a6f5ad630e5ec00523c54f5f9..a598da9aa93e9dd471f1248c15a5c14c1d7b9507 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs
+@@ -346,6 +346,22 @@ const cases = [
+     // a second unknown key is still refused as before
+     assert.equal(validateNativeGoldfishFinal(JSON.stringify({ ...final, followUps: good, extra: true }), { binding }).detail?.condition, "fields");
+   }],
++  ["NGHR18 C72 C21: NGHR-ITEM-DELIVERY-SHAPE names the offending field, the shape rules are unchanged", () => {
++    const locator = { schema: "pipeline.critic-criterion-locator.v1", sourcePath: "specs/unit/spec.md", sourceSha256: "a".repeat(64),
++      criterionId: "AC-1", startByte: 10, endByte: 20, excerptSha256: "b".repeat(64) };
++    const briefing = (over = {}, check = { id: "check-one", path: "src/change.test.mjs", dependencies: ["src/change.test.mjs"] }) => ({ schema: "pipeline.item-delivery-briefing.v1",
++      sliceId: "ITEM-AC-1", itemId: "AC-1", criterionLocator: locator, checks: [check], ...over });
++    assert.equal(validateItemDeliveryBriefing(briefing()).ok, true);
++    const fieldOf = (value) => { const result = validateItemDeliveryBriefing(value); assert.equal(result.code, "NGHR-ITEM-DELIVERY-SHAPE"); return result.detail?.field; };
++    assert.equal(fieldOf(briefing({ criterionLocator: { ...locator, sourceSha256: "zz" } })), "criterionLocator.sourceSha256");
++    assert.equal(fieldOf(briefing({ criterionLocator: { ...locator, sourcePath: "/abs/spec.md" } })), "criterionLocator.sourcePath");
++    assert.equal(fieldOf(briefing({ sliceId: "bad id" })), "sliceId");
++    assert.equal(fieldOf(briefing({ checks: [] })), "checks");
++    assert.equal(fieldOf(briefing({}, { id: "check-one", path: "src/change.js", dependencies: ["src/change.js"] })), "checks[0].path");
++    assert.equal(fieldOf(briefing({}, { id: "check-one", path: "src/change.test.mjs", dependencies: ["/abs/x.js"] })), "checks[0].dependencies");
++    assert.equal(fieldOf(briefing({}, { id: "check-one", path: "src/change.test.mjs", dependencies: ["src/change.test.mjs"], extra: true })), "checks[0]");
++    assert.match(validateItemDeliveryBriefing(briefing({ sliceId: "bad id" })).detail.condition, /sliceId/u);
++  }],
+ ];
+ 
+ const temp = mkdtempSync(join(tmpdir(), "native-goldfish-host-return-"));
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
+index 8413ec1934f9efd5e7ff818731014ed6922a0b60..d2515c7b252fd0b3ed0bd7536ed76f82c7c13836 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
+@@ -352,7 +352,7 @@ export function parseBindingArgv(argv) {
+       continue;
+     }
+     const single = Object.hasOwn(SINGLE_FLAGS, flag);
+-    if (!single && !Object.hasOwn(REPEATED_FLAGS, flag)) refuse("DBG-FLAG-UNKNOWN", `unknown flag ${flag}`);
++    if (!single && !Object.hasOwn(REPEATED_FLAGS, flag)) refuse("DBG-FLAG-UNKNOWN", `unknown flag ${flag}; binding takes ${[...Object.keys(SINGLE_FLAGS), ...Object.keys(REPEATED_FLAGS), ...Object.keys(BOOLEAN_FLAGS)].join(", ")}`);
+     let value;
+     if (equals !== -1) value = token.slice(equals + 1);
+     else {
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+index 3c814959dda87292565fcc2aa019e58cc1b7b6e3..7530f5cb5ba749ef8903e8f07a2083bb08c15ba0 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+@@ -32,7 +32,7 @@ export function assertBindingInvariants(binding) {
+   }
+   if (!binding.allowedPaths.every((path) => check.dependencies.includes(path))) refuse("DBG-BINDING-INVALID", "every allowed path must be a dependency of the check");
+   const delivery = validateItemDeliveryBriefing(binding.itemDelivery);
+-  if (!delivery.ok) refuse("DBG-BINDING-INVALID", `item delivery is invalid: ${delivery.code}`);
++  if (!delivery.ok) refuse("DBG-BINDING-INVALID", `item delivery is invalid: ${delivery.code}${delivery.detail?.condition === undefined ? "" : ` at ${delivery.detail.condition}`}; repair: fix that field of the package or its check, then build again`);
+ }
+ 
+ function dependencyInterfaceViews(touchedModules, allModules) {
+@@ -182,7 +182,7 @@ export function generateDispatchBinding(options, deps = {}) {
+   }
+   if (documentPath !== null) {
+     if (!DOCUMENT_CHECK_FILE.test(documentPath)) soft("DBG-CHECK-DOCUMENT-KIND", `check ${check} must name a document file (a path ending in .md, .mdx, .txt, .rst or .adoc); repair: name one of the documents of the documentation-only module, or use a .test file or command:<id>`);
+-    else if (options.documentationModule === undefined) soft("DBG-CHECK-DOCUMENT-MODULE", `check ${check} is the check of a documentation-only module (every owned path a document), and this dispatch names no such module; repair: dispatch through a briefing package that names "module" and "modulePlan" of a documentation-only module, or use a .test.mjs, .test.cjs or .test.js file or command:<id> of a command the project calibration registers under verifyImpact`);
++    else if (options.documentationModule === undefined) soft("DBG-CHECK-DOCUMENT-MODULE", `check ${check} is the check of a documentation-only module (every owned path a document), and this dispatch names no such module; repair: dispatch through a briefing package that names "module" and "modulePlan" of a documentation-only module (for example "module": "docs", "modulePlan": "specs/<feature>/prd.md", "check": "document:docs/guide.md"; the module's ownedPaths in the PRD's architecture design are documents only), or use a .test.mjs, .test.cjs or .test.js file or command:<id> of a command the project calibration registers under verifyImpact`);
+   } else if (!calibrationBound && !/\.test\.(?:mjs|cjs|js)$/u.test(check)) {
+     // G20-65: the module is documentation-only (it owns only documents), so the repair names the document form.
+     const documentRepair = options.documentationModule !== undefined && DOCUMENT_CHECK_FILE.test(check)
+@@ -420,7 +420,7 @@ export function generateDispatchBinding(options, deps = {}) {
+     // C29 (Glossover K-26): the printed command is copied into a shell, so every argument that is not a plain word is single-quoted
+     // (the reason has spaces; a bare join split it and routine-repair refused with RR-ARGS).
+     const shellWord = (value) => (/^[A-Za-z0-9_./:=@%+,-]+$/u.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`);
+-    warnings.push({ code: "DBG-SETTLED-PENDING-HEAL", message: `${settledPreview.settledCount} settled pending states and ${leavingEntries.length} stop-failure record(s) of settled dispatches remain; run before dispatching: ${argv.map(shellWord).join(" ")}` });
++    warnings.push({ code: "DBG-SETTLED-PENDING-HEAL", message: `${settledPreview.settledCount} settled pending states and ${leavingEntries.length} stop-failure record(s) of settled dispatches remain; this build is read-only and did not heal them; run before dispatching: ${argv.map(shellWord).join(" ")}` });
+   }
+   for (const entry of stopEntries.filter((row) => !leavingIds.has(row.dispatchId) || preDispatch === null)) {
+     const name = typeof entry.file === "string" && entry.file !== "" ? entry.file : `stop-failure-${entry.dispatchId}.json`;
+@@ -558,7 +558,7 @@ export function generateDispatchBinding(options, deps = {}) {
+     if (paused && lock?.status !== "held" && firstHeld) warnings.push({ code: "DBG-REGISTRY-LOCK-WAITED", message: `waited ${waitedSeconds}s for the session-authority registry lock held by ${holderOf(firstHeld)} (${firstHeld.owner}) before the ruleset identity was read; it was released and the build went on` });
+     if (lock?.status === "held") {
+       const holder = holderOf(lock);
+-      refuse("DBG-RULESET-LOCK-HELD", `the session-authority registry lock is held by ${holder} (${lock.owner}, for ${lock.ageSeconds}s${paused ? `; this build waited ${waitedSeconds}s for it` : ""}) and no fallback ruleset identity is taken while it is (preflight status: ${identityStatus}); repair: ${lock.owner === "dead"
++      refuse("DBG-RULESET-LOCK-HELD", `the session-authority registry lock is held by ${holder} (${lock.owner}${firstHeld !== null && firstHeld.owner !== lock.owner ? `, first seen ${firstHeld.owner} and gone while this build waited` : ""}, for ${lock.ageSeconds}s${paused ? `; this build waited ${waitedSeconds}s for it` : ""}) and no fallback ruleset identity is taken while it is (preflight status: ${identityStatus}); repair: ${lock.owner === "dead"
+         ? `the owner is gone, so no wait will clear this and this build could not retire the lock itself: run \`node ${fileURLToPath(new URL("./session-authority-repair.mjs", import.meta.url))} heal --root ${root}\` (it retires a lock whose owner is provably gone), then retry this command`
+         : "this start was not consumed: dispatch starts go one after another, so retry this command (send the same prompt again) after the running start has settled; to wait longer run `node <plugin-root>/scripts/session-authority-repair.mjs wait --root <repo> --timeout 120`; if the owner cannot be judged run `... release-lock --root <repo> --no-pipeline-running --reason \"<why>\"`"}`);
+     }
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+index 558d87b83041bcd0af2958b61ecef9e34a5c7f56..949e7705366a6a218d068638533da8ca4a1e73df 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+@@ -15,7 +15,7 @@ if (cliHelp) {
+   if (cliArguments.length === 1) process.stdout.write(USAGE);
+   else {
+     process.stdout.write(`${JSON.stringify({ schema: "pipeline.dispatch-briefing.refusal.v1", ok: false,
+-      code: "DBG-HELP-ARGUMENTS", message: "--help or -h must be the only argument; run help separately from binding/build." }, null, 2)}\n`);
++      code: "DBG-HELP-ARGUMENTS", message: "--help or -h must be the only argument; repair: run `node <plugin-root>/scripts/dispatch-briefing.mjs --help` on its own (it prints the usage of binding, build and probe and exits 0), then run the verb without --help." }, null, 2)}\n`);
+     process.exitCode = 2;
+   }
+ }
+@@ -43,7 +43,7 @@ export function parseBuildArgv(argv) {
+   const values = {};
+   for (let index = 1; index < argv.length; index++) {
+     const token = argv[index];
+-    if (typeof token !== "string" || !Object.hasOwn(BUILD_FLAGS, token)) refuse("DBG-FLAG-UNKNOWN", `unknown build argument ${JSON.stringify(token)}; build takes --package, --out and --root`);
++    if (typeof token !== "string" || !Object.hasOwn(BUILD_FLAGS, token)) refuse("DBG-FLAG-UNKNOWN", `unknown build argument ${JSON.stringify(token)}; ${String(token)} is not a flag of build; build takes --package <file> (required), --out <scratch/name.md> and --root <directory>; anything else (the runner, the model, the paths) is a field of the package JSON`);
+     const value = argv[index + 1];
+     if (typeof value !== "string" || value === "" || value.startsWith("--")) refuse("DBG-FLAG-VALUE", `flag ${token} needs a value`);
+     index++;
+@@ -209,13 +209,15 @@ export function verticalSliceFirstWarning({ moduleId, moduleCount, planSliceIds,
+     return { code: "DBG-VERTICAL-SLICE-FIRST", moduleId, journeyCriteria: named, refused: true,
+       message: `module ${moduleId} is a module dispatch under profile ${profile}, the design has ${moduleCount} modules, and no integrated dispatch outside the module cut exists yet whose criterion is a journey criterion of the Spec (${named.join(", ")}${journeys.length > named.length ? ", ..." : ""}; ${outside.length} such dispatch(es) integrated without one). `
+         + `The first implementation wave of a ${profile} is one end-to-end slice (ADR-0126): a module dispatch is refused until it is integrated. `
+-        + `Next step: brief the thin path first as its own package without "module", with paths through the modules it needs and the criterion of that journey, and integrate it; a foundation module is not an exception, and the next module dispatch is admitted once that package is integrated.` };
++        + `Next step: brief the thin path first as its own package without "module", with paths through the modules it needs and the criterion of that journey, and integrate it; a foundation module is not an exception, and the next module dispatch is admitted once that package is integrated. `
++        + `What releases module ${moduleId}: an integrated package whose id is none of the plan's slice ids (${slices.join(", ")}) and whose criterion is one of ${named.join(", ")}; \`node <plugin-root>/scripts/slice-queue.mjs wave --queue <queue file>\` shows the order and which slices are held.` };
+   }
+   return { code: "DBG-VERTICAL-SLICE-FIRST", moduleId, journeyCriteria: named,
+     message: `module ${moduleId} is a module dispatch, the design has ${moduleCount} modules, and no integrated dispatch outside the module cut exists yet (${done.length} module slice(s) integrated so far), although the Spec names a user journey (${named.join(", ")}${journeys.length > named.length ? ", ..." : ""}). `
+       + `The plan is sliced vertical first: one thin end-to-end path for the most important journey, then widened, never all of one layer before the next. This is a warning, nothing is refused. `
+       + `Next step: if the plan's first slice is that thin path, brief it first as its own package without "module" (paths that run through the modules it needs, the criterion of that journey) and integrate it before the next module; `
+-      + `if the design deliberately builds this module first (a foundation the path cannot run without), ignore this warning.` };
++      + `if the design deliberately builds this module first (a foundation the path cannot run without), ignore this warning. `
++      + `The thin path is a package whose id is none of the plan's slice ids (${slices.join(", ")}); \`node <plugin-root>/scripts/slice-queue.mjs wave --queue <queue file>\` shows the order.` };
+ }
+ 
+ /** The binding options one closed package yields for an agent type (shared by build and probe). */
+@@ -356,7 +358,7 @@ export function parseProbeArgv(argv) {
+   const values = {};
+   for (let index = 1; index < argv.length; index++) {
+     const token = argv[index];
+-    if (typeof token !== "string" || !Object.hasOwn(PROBE_FLAGS, token)) refuse("DBG-FLAG-UNKNOWN", `unknown probe argument ${JSON.stringify(token)}; probe takes --package and --root`);
++    if (typeof token !== "string" || !Object.hasOwn(PROBE_FLAGS, token)) refuse("DBG-FLAG-UNKNOWN", `unknown probe argument ${JSON.stringify(token)}; ${String(token)} is not a flag of probe; probe takes --package <file> (required) and --root <directory>; anything else is a field of the package JSON`);
+     const value = argv[index + 1];
+     if (typeof value !== "string" || value === "" || value.startsWith("--")) refuse("DBG-FLAG-VALUE", `flag ${token} needs a value`);
+     index++;
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index dd15a4c6d6a9452ac50fc2ece8e9ea9c1b002fda..2c4a5f116da27a57f87596a0c1d2b371affd6c74 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -3620,7 +3620,7 @@ test("C33-FR2 T17 (3): a not-yet-existing test file named in targeted is accepte
+   const built = runDispatchBriefing(declared.argv, depsOf(declared.fx));
+   assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
+   // QG-04 restated (C66 TC1, T25, AC-175): the command is listed with the generator's appended --test-timeout flag.
+-  assert.ok(built.text.includes(`node --test --test-timeout=600000 ${NEW_TEST}`));
++  assert.ok(built.text.includes(`node --test --test-timeout=120000 ${NEW_TEST}`));
+   assert.ok(parseNativeGoldfishBriefing(built.text).binding.allowedPaths.includes(NEW_TEST), "the new test file is also in the write scope");
+   const undeclared = packageFixture({ targeted });
+   const refused = runDispatchBriefing(undeclared.argv, depsOf(undeclared.fx));
+@@ -4075,19 +4075,19 @@ test("C66 TC1 T16 (a): the generated binding's cap follows options.estimatedTool
+   assert.equal(budgetOf(small.skeleton), capOf("goldfish-implementor"), "an estimate under the tier default leaves it");
+ });
+ 
+-test("C66 TC1 T25 (c): a briefed node --test command without --test-timeout is rendered with --test-timeout=600000; one that sets it, and any other command, stays verbatim", async () => {
++test("C66 TC1 T25 (c): a briefed node --test command without --test-timeout is rendered with --test-timeout=120000; one that sets it, and any other command, stays verbatim", async () => {
+   const { runDispatchBriefing } = await lib();
+   const { withTestTimeout } = await buildLib();
+-  assert.equal(withTestTimeout("node --test plugins/x/y.test.mjs"), "node --test --test-timeout=600000 plugins/x/y.test.mjs");
+-  assert.equal(withTestTimeout("`node --test plugins/x/y.test.mjs` (green)"), "`node --test --test-timeout=600000 plugins/x/y.test.mjs` (green)");
++  assert.equal(withTestTimeout("node --test plugins/x/y.test.mjs"), "node --test --test-timeout=120000 plugins/x/y.test.mjs");
++  assert.equal(withTestTimeout("`node --test plugins/x/y.test.mjs` (green)"), "`node --test --test-timeout=120000 plugins/x/y.test.mjs` (green)");
+   assert.equal(withTestTimeout("node --test --test-timeout=5000 plugins/x/y.test.mjs"), "node --test --test-timeout=5000 plugins/x/y.test.mjs");
+-  assert.equal(withTestTimeout("node scratch/agent-out/test-in.mjs scratch/agent-out/c1 plugins/x/y.test.mjs"), "node scratch/agent-out/test-in.mjs scratch/agent-out/c1 --test-timeout=600000 plugins/x/y.test.mjs", "test-in.mjs passes the flag through, placed before the test file");
++  assert.equal(withTestTimeout("node scratch/agent-out/test-in.mjs scratch/agent-out/c1 plugins/x/y.test.mjs"), "node scratch/agent-out/test-in.mjs scratch/agent-out/c1 --test-timeout=120000 plugins/x/y.test.mjs", "test-in.mjs passes the flag through, placed before the test file");
+   for (const same of ["node harness/scripts/verify.mjs", "rg -n needle plugins/x/y.mjs", "node scripts/x.mjs --test"]) assert.equal(withTestTimeout(same), same);
+   const { fx, pkg, argv } = packageFixture();
+   const built = runDispatchBriefing(argv, depsOf(fx));
+   assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
+   const block = built.text.slice(built.text.indexOf("- Targeted checks — Goldfish owner:"), built.text.indexOf("- Quick check: "));
+-  assert.match(block, /`node --test --test-timeout=600000 plugins\/x\/y\.test\.mjs` \(green\)/u);
++  assert.match(block, /`node --test --test-timeout=120000 plugins\/x\/y\.test\.mjs` \(green\)/u);
+   assert.equal(pkg.targeted[0].includes("--test-timeout"), false, "the package itself is not rewritten");
+   const own = packageFixture({ targeted: [`\`node --test --test-timeout=5000 ${CHECK}\` (green)`] });
+   const ownBuilt = runDispatchBriefing(own.argv, depsOf(own.fx));
+@@ -4100,6 +4100,125 @@ test("C66 TC1 T25 (c): the Antigravity paragraph tells the agent to set a run_co
+   assert.equal(antigravityPathRuleParagraph("claude"), "");
+ });
+ 
++// --- C72 W1-A (AC-264): the refusals of the dispatch tooling name the way forward ---
++
++test("C72 B32: a greenfield first slice names newFiles with the exact JSON, and a missing field names an example", async () => {
++  const { collectBriefingPackageProblems } = await buildLib();
++  const base = packageFixture().pkg;
++  const created = ["app/core/a.js", "app/core/a.test.mjs"];
++  const exists = (rel) => !created.includes(rel);
++  const refused = collectBriefingPackageProblems({ ...base, paths: [PATH_A, ...created] }, { exists }).problems.find((problem) => problem.code === "DBG-PACKAGE-PATH-MISSING");
++  assert.ok(refused, "the missing files are reported");
++  assert.ok(refused.message.includes(`"newFiles": ${JSON.stringify(created)}`), refused.message);
++  const admitted = collectBriefingPackageProblems({ ...base, paths: [PATH_A, ...created], newFiles: created }, { exists });
++  assert.deepEqual(admitted.problems, [], "declared to-be-created files are admitted");
++  const missing = collectBriefingPackageProblems({ ...base, goal: undefined, paths: undefined }, { exists }).problems.filter((problem) => problem.code === "DBG-PACKAGE-FIELD-MISSING");
++  assert.ok(missing.some((problem) => problem.message.includes('"goal": "')), JSON.stringify(missing));
++  assert.ok(missing.some((problem) => problem.message.includes('"paths": ["')), JSON.stringify(missing));
++});
++
++test("C72 C1: the node --test directory check reads the command tokens, never prose after the test paths", async () => {
++  const { validateBriefingPackage } = await buildLib();
++  const base = packageFixture().pkg;
++  const probe = { exists: () => true, isDirectory: (rel) => rel === "tests" };
++  const refuses = (command) => { try { validateBriefingPackage({ ...base, targeted: [command] }, probe); return null; } catch (error) { return error; } };
++  for (const command of ["node --test tests/a.test.mjs (the tests that cover the retry)", "node --test tests/a.test.mjs # all tests green", "node --test tests/a.test.mjs; tests are green", "node --test tests/a.test.mjs — tests pass"]) {
++    assert.equal(refuses(command), null, command);
++  }
++  assert.equal(refuses("node --test tests")?.code, "DBG-CHECK-NODE-TEST-DIRECTORY", "a real directory argument is still refused");
++  assert.equal(refuses("node --test tests/a.test.mjs tests (green)")?.code, "DBG-CHECK-NODE-TEST-DIRECTORY", "a directory before the prose is still refused");
++});
++
++test("C72 B25: a lock holder that was live and is gone is named once, with one consolidated repair", async () => {
++  const { runDispatchBriefing } = await lib();
++  const fx = makeFixture(); let clock = 0;
++  const result = runDispatchBriefing(argvOf(fx), depsOf(fx, { observePreflight: unavailableObserver, snapshotPluginRoot: () => ({ contentSha256: "e".repeat(64) }),
++    registryLock: () => heldLock({ owner: clock < 20_000 ? "live" : "dead", pid: 4242, ageSeconds: 30 }), retireRegistryLock: () => ({ status: "kept" }),
++    now: () => clock, pause: (ms) => { clock += ms; } }));
++  assert.equal(result.code, "DBG-RULESET-LOCK-HELD", result.message);
++  assert.equal(result.message.split("pid 4242").length, 2, `one pid is named once: ${result.message}`);
++  assert.match(result.message, /first seen live/u, "the change of verdict is one stated fact, not two verdicts");
++  assert.equal(result.message.split("session-authority-repair.mjs").length, 2, "one repair command");
++  assert.match(result.message, /session-authority-repair\.mjs heal --root /u);
++  assert.doesNotMatch(result.message, /session-authority-repair\.mjs wait/u);
++});
++
++test("C72 B6: the vertical-slice and not-runnable refusals name the slice that releases the module and the command that shows the order", async () => {
++  const { verticalSliceFirstWarning } = await lib();
++  const specText = `## Acceptance criteria\n\n| # | Criterion | Evidence |\n| --- | --- | --- |\n| AC-4 | The user reloads the page and sees the saved game. Journeys: entry from the menu; reload in the middle of a save. Asserts: the stored save slot holds the game state. | x |\n`;
++  const input = { moduleId: "api", moduleCount: 2, planSliceIds: ["slice-core", "slice-api"], integrated: [], specText };
++  for (const profile of ["feature", "mini"]) {
++    const message = verticalSliceFirstWarning({ ...input, profile })?.message ?? "";
++    assert.match(message, /slice-core, slice-api/u, `${profile}: the plan's slice ids are named, a releasing package uses none of them`);
++    assert.match(message, /slice-queue\.mjs wave/u, `${profile}: the command that shows the order`);
++  }
++  const { moduleDispatchScope } = await import("../lib/module-dispatch-scope.mjs");
++  const modules = [{ id: "core", ownedPaths: ["src/core/**"], allowedDependencies: [], publicContracts: ["src/core/index.mjs"], verificationEntryPoints: ["src/core/a.test.mjs"] },
++    { id: "api", ownedPaths: ["src/api/**"], allowedDependencies: ["core"], publicContracts: ["src/api/index.mjs"], verificationEntryPoints: ["src/api/a.test.mjs"] }];
++  const blocked = moduleDispatchScope({ modules, moduleId: "api", integratedSliceIds: [] });
++  assert.equal(blocked.code, "DBG-MODULE-NOT-RUNNABLE", JSON.stringify(blocked));
++  assert.match(blocked.message, /slice-queue\.mjs wave/u);
++});
++
++test("C72 C20: the settled-pending warning says the build did not heal and prints the exact heal command", async () => {
++  const { runDispatchBriefing } = await lib();
++  const { fx, argv } = packageFixture();
++  const result = runDispatchBriefing(argv, depsOf(fx, { settledPending: () => ({ settledCount: 2, leavingDispatchIds: [] }) }));
++  assert.equal(result.ok, true, JSON.stringify(result).slice(0, 300));
++  const warning = result.warnings.find((entry) => entry.code === "DBG-SETTLED-PENDING-HEAL");
++  assert.match(warning.message, /this build is read-only and did not heal them/u);
++  assert.match(warning.message, /routine-repair\.mjs run heal --root /u);
++});
++
++test("C72 C26: the default per-test timeout of a generated briefing is 120000 ms", async () => {
++  const { withTestTimeout } = await buildLib();
++  assert.equal(withTestTimeout("node --test plugins/x/y.test.mjs"), "node --test --test-timeout=120000 plugins/x/y.test.mjs");
++  assert.equal(withTestTimeout("node scratch/agent-out/test-in.mjs scratch/agent-out/c1 plugins/x/y.test.mjs"), "node scratch/agent-out/test-in.mjs scratch/agent-out/c1 --test-timeout=120000 plugins/x/y.test.mjs");
++});
++
++test("C72 C43: usage refusals name the admitted flags and say how a docs slice declares module and modulePlan", async () => {
++  const { runDispatchBriefing } = await lib();
++  for (const [verb, flags] of [["build", ["--package", "--out", "--root"]], ["probe", ["--package", "--root"]]]) {
++    const refused = runDispatchBriefing([verb, "--runner", "claude"]);
++    assert.equal(refused.code, "DBG-FLAG-UNKNOWN");
++    for (const flag of flags) assert.ok(refused.message.includes(flag), `${verb}: ${refused.message}`);
++    assert.match(refused.message, /--runner is not a flag of /u);
++  }
++  const binding = runDispatchBriefing(["binding", "--frobnicate", "1"]);
++  assert.equal(binding.code, "DBG-FLAG-UNKNOWN");
++  assert.match(binding.message, /--dispatch-id/u);
++  assert.match(binding.message, /--check/u);
++  const bare = packageFixture({ check: "document:docs/guide.md", paths: ["docs/guide.md"], newFiles: ["docs/guide.md"], targeted: ["`the guide is written`"] });
++  const built = runDispatchBriefing(bare.argv, depsOf(bare.fx));
++  assert.equal(built.code, "DBG-CHECK-DOCUMENT-MODULE");
++  assert.ok(built.message.includes('"module": "'), built.message);
++  assert.ok(built.message.includes('"modulePlan": "'), built.message);
++});
++
++test("C72 B-help: --help mixed with another argument is refused and names the way forward", () => {
++  const result = spawnSync(process.execPath, [SCRIPT, "build", "--help"], { encoding: "utf8" });
++  assert.equal(result.status, 2);
++  const out = JSON.parse(result.stdout);
++  assert.equal(out.code, "DBG-HELP-ARGUMENTS");
++  assert.match(out.message, /dispatch-briefing\.mjs --help/u);
++  const alone = spawnSync(process.execPath, [SCRIPT, "--help"], { encoding: "utf8" });
++  assert.equal(alone.status, 0);
++  assert.match(alone.stdout, /Usage:/u);
++});
++
++test("C72 C21: DBG-BINDING-INVALID of an invalid item delivery names the offending field", async () => {
++  const { assertBindingInvariants } = await lib();
++  const fx = makeFixture();
++  const { generateDispatchBinding } = await lib();
++  const generated = generateDispatchBinding({ root: fx.root, dispatchId: "ALF-T1", item: "sample-slug", agentType: "goldfish-implementor", modelId: "claude-sonnet-5-5", check: CHECK, paths: [PATH_A], spec: fx.specRel }, depsOf(fx));
++  const broken = JSON.parse(JSON.stringify(generated.binding));
++  broken.itemDelivery.criterionLocator.sourceSha256 = "not-a-digest";
++  let refusal = null;
++  try { assertBindingInvariants(broken); } catch (error) { refusal = error; }
++  assert.equal(refusal?.code, "DBG-BINDING-INVALID");
++  assert.match(refusal.message, /criterionLocator\.sourceSha256/u);
++});
++
+ // C67 TO1W (AC-175): the package build path hands the estimate floor to the start budget.
+ const to1wPackage = (checkCount, pathCount, estimatedToolCalls) => {
+   const targeted = Array.from({ length: checkCount }, (_, index) => `\`node --test ${CHECK}\` (green ${index})`);

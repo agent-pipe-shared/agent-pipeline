@@ -1,0 +1,71 @@
+diff --git a/plugins/pipeline-core/hooks/hook-governance-scope.test.mjs b/plugins/pipeline-core/hooks/hook-governance-scope.test.mjs
+index 04d17081d6043f5f84958ff24e66f5ae82d193e8..f70f81919487dd49a12b89c7a645d6f528d0fd1f 100644
+--- a/plugins/pipeline-core/hooks/hook-governance-scope.test.mjs
++++ b/plugins/pipeline-core/hooks/hook-governance-scope.test.mjs
+@@ -16,7 +16,7 @@ import {createHash} from 'node:crypto';
+ import {pathToFileURL,fileURLToPath} from 'node:url';
+ import { devNull } from 'node:os';
+ const hookRoot=fileURLToPath(new URL('.',import.meta.url)),repoRoot=resolve(hookRoot,'../../..');
+-const runtime=["antigravity-pretool-guard.mjs","antigravity-slicing-hint.mjs","antigravity-start-hint.mjs","antigravity-stop-hook.mjs","claude-intake-prompt-capture.mjs","claude-task-output-scope-posttool.mjs","codex-pretool-guard.mjs","codex-session-start-hint.mjs","codex-slicing-hint.mjs","guard-advisor-prohibition.mjs","guard-apply-patch.mjs","guard-devplan.mjs","guard-dispatch-budget.mjs","guard-dispatch.mjs","guard-el01-tripwire.mjs","guard-gate-strength.mjs","guard-git.mjs","guard-handover-size.mjs","guard-lifecycle-ready.mjs","guard-onboarding-consent-lock.mjs","guard-push.mjs","guard-slicing.mjs","guard-testpath.mjs","guard-worktree-isolation.mjs","native-goldfish-host.mjs","native-slicing.mjs","post-compact-reground.mjs","pretool-dispatch.mjs","pretool-guard-table.mjs","publication-readback-stop.mjs","setup-check.mjs","staleness-check.mjs","stop-suggest.mjs","subagent-start-receipt.mjs"];
++const runtime=["antigravity-pretool-guard.mjs","antigravity-slicing-hint.mjs","antigravity-start-hint.mjs","antigravity-stop-hook.mjs","claude-intake-prompt-capture.mjs","claude-task-output-scope-posttool.mjs","codex-pretool-guard.mjs","codex-session-start-hint.mjs","codex-slicing-hint.mjs","guard-advisor-prohibition.mjs","guard-apply-patch.mjs","guard-devplan.mjs","guard-dispatch-budget.mjs","guard-dispatch.mjs","guard-el01-tripwire.mjs","guard-gate-strength.mjs","guard-git.mjs","guard-handover-size.mjs","guard-lifecycle-ready.mjs","guard-onboarding-consent-lock.mjs","guard-push.mjs","guard-slicing.mjs","guard-testpath.mjs","guard-worktree-isolation.mjs","native-goldfish-host.mjs","native-slicing.mjs","post-compact-reground.mjs","pretool-dispatch.mjs","proof-wait-stop-check.mjs","pretool-guard-table.mjs","publication-readback-stop.mjs","setup-check.mjs","staleness-check.mjs","stop-suggest.mjs","subagent-start-receipt.mjs"];
+ const sha=b=>createHash('sha256').update(b).digest('hex');
+ function tree(root,prefix=''){return readdirSync(join(root,prefix),{withFileTypes:true}).flatMap(e=>e.isDirectory()?tree(root,join(prefix,e.name)):[[join(prefix,e.name),sha(readFileSync(join(root,prefix,e.name)))] ]);}
+ function fixture(t,active=false){const scratch=join(repoRoot,'scratch');mkdirSync(scratch,{recursive:true});const dir=mkdtempSync(join(scratch,'governance-hook-scope-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const env={...process.env};for(const key of ['GIT_DIR','GIT_WORK_TREE','GIT_COMMON_DIR'])delete env[key];execFileSync('git',['init','--quiet','--template='],{cwd:dir,env,stdio:['ignore','pipe','pipe']});if(active){mkdirSync(join(dir,'.agent-pipeline'));writeFileSync(join(dir,'.agent-pipeline/onboarding-consent.json'),JSON.stringify({schema:'pipeline.onboarding-consent-marker.v1',status:'consent-given-onboarding-incomplete',consentGivenAt:new Date().toISOString()}));}return dir;}
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index bd4da4b52f413fbc72aefc3648e169a5cc2062ff..d27e4ddb6c147bbd80d0427754f65c1f82eb0957 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -350,10 +350,11 @@ test("a split correction round gets one filled briefing per entry with its scope
+     const id = `group-${index + 1}`;
+     assert.match(text, new RegExp(`^- Batch scope \\(MP-07\\): path group ${id} of the reviewed range .* Paths of this part: \`${index === 0 ? "a" : "b"}\\.mjs\`\\. Begin trajectory_evidence with "scope:${id} "\\.$`, "mu"));
+     assert.match(text, /^- Rationale \(MP-07\): .*critical architecture or security/mu, "the Opus MP-07 rationale sits in the briefing");
+-    assert.match(text, new RegExp(`^- Re-critic \\(MP-07\\): ${PREV}\\.\\.${HEAD}$`, "mu"));
++    // B27 (C72 W1-D): the briefing carries 12-character ids.
++    assert.match(text, new RegExp(`^- Re-critic \\(MP-07\\): ${PREV.slice(0, 12)}\\.\\.${HEAD.slice(0, 12)}$`, "mu"));
+     assert.match(text, /^- Review ordinal: 2$/mu);
+     assert.ok(text.includes(BINDINGS_FILE), "the correction input bindings are named");
+-    assert.ok(text.includes(`${MID}, ${HEAD}`), "the enumerated commits");
++    assert.ok(text.includes(`${MID.slice(0, 12)}, ${HEAD.slice(0, 12)}`), "the enumerated commits (B27: 12 characters)");
+     assert.ok(text.includes("- Spec (the contract): specs/f/spec.md"));
+     assert.doesNotMatch(text, /\{\{/u, "no template placeholder is left");
+     assert.doesNotMatch(text, /Generic exact-range batch registration \(Coordinator only\)/u, "the Coordinator-only section is cut off");
+@@ -383,10 +384,11 @@ test("Antigravity gets the template's paths-only envelope with absolute paths, w
+   const lines = text.trimEnd().split("\n");
+   assert.equal(lines[0], "templates/prompts/critic-review.md", "the first line stays the canonical template path");
+   assert.ok(lines.includes("spec: /repo/root/specs/f/spec.md"));
+-  assert.ok(lines.includes(`commit: ${MID}`) && lines.includes(`commit: ${HEAD}`), "one commit row per enumerated commit");
++  // B27 (C72 W1-D): the envelope carries 12-character ids.
++  assert.ok(lines.includes(`commit: ${MID.slice(0, 12)}`) && lines.includes(`commit: ${HEAD.slice(0, 12)}`), "one commit row per enumerated commit");
+   assert.ok(lines.includes("guardrail: /repo/root/guardrails/git.md"));
+   assert.ok(lines.includes(`evidence: /repo/root/${BINDINGS_FILE}`), "the bindings travel as an evidence row");
+-  assert.ok(lines.includes("route: T1") && lines.includes(`ruleset-sha: ${HEAD}`));
++  assert.ok(lines.includes("route: T1") && lines.includes(`ruleset-sha: ${HEAD.slice(0, 12)}`)); // B27: 12 characters
+   assert.deepEqual(placeholders, ["MODEL"]);
+   assert.doesNotMatch(text, CRITIC_DISPATCH_PROSE);
+   assert.doesNotMatch(text, /Repository root|Rationale|Batch scope/u, "no prose and no Claude MP-07 line in the envelope");
+@@ -551,11 +553,13 @@ test("C28 the briefed tool budget of a part scales with its path count and never
+ test("C28 the briefing names the review paths and a diff command without any excluded path, and the bindings are required where the preflight derived them", () => {
+   const render = (preflight, extra = {}) => criticBriefingLib.renderCriticBriefings({ preflight, templateText: TEMPLATE, commits: [MID, HEAD], bindingsPath: BINDINGS_FILE, runner: "claude", root: ROOT, projectName: "p", ...extra }).briefings;
+   const split = render(deltaSplitPreflight());
+-  assert.ok(split[0].text.includes(`git diff --no-textconv --no-ext-diff ${PREV} ${HEAD} -- a.mjs`), "a part reads its own paths, literal pathspecs");
+-  assert.ok(split[1].text.includes(`git diff --no-textconv --no-ext-diff ${PREV} ${HEAD} -- b.mjs`));
++  // B27 (C72 W1-D): the diff command carries 12-character ids.
++  const [prev12, head12] = [PREV.slice(0, 12), HEAD.slice(0, 12)];
++  assert.ok(split[0].text.includes(`git diff --no-textconv --no-ext-diff ${prev12} ${head12} -- a.mjs`), "a part reads its own paths, literal pathspecs");
++  assert.ok(split[1].text.includes(`git diff --no-textconv --no-ext-diff ${prev12} ${head12} -- b.mjs`));
+   assert.equal(split[0].text.includes("b.mjs"), false, "a part names nothing of another part");
+   const whole = render({ ...deltaSplitPreflight(), split: undefined }, { reviewPaths: ["src/a.mjs", "src/b.mjs"] })[0].text;
+-  assert.ok(whole.includes(`git diff --no-textconv --no-ext-diff ${PREV} ${HEAD} -- src/a.mjs src/b.mjs`));
++  assert.ok(whole.includes(`git diff --no-textconv --no-ext-diff ${prev12} ${head12} -- src/a.mjs src/b.mjs`));
+   assert.equal(whole.includes("evidence/critic/"), false, "the retained prior result the bindings exclude is in no path the briefing gives");
+   assert.throws(() => render({ ...deltaSplitPreflight(), split: undefined }, { bindingsPath: null }), { code: "CBB-BINDINGS-MISSING" });
+   assert.doesNotThrow(() => render({ ...deltaSplitPreflight(), split: undefined, correctionInputBindings: undefined }, { bindingsPath: null }), "a range without exclusions needs no bindings");
+@@ -1103,7 +1107,7 @@ test("C70-K critic-round prepare on Claude: one run prepares, fills the request
+   assert.deepEqual(round(), { schema: "pipeline.critic-round.v1", packetId: PACKET, requestPath: K_REQUEST, briefings: [`${K_FOLDER}/critic.briefing.md`], runner: "claude", createdAt: round().createdAt });
+   const final = memory.at(`${K_FOLDER}/critic.final.md`);
+   assert.ok(final.includes("claude-sonnet-5-5") && !final.includes("<FILL"), "the final briefing is filled");
+-  assert.deepEqual(result.next.spawn.map((entry) => Object.keys(entry).sort()), [["entryId", "prompt", "subagent_type", "tool"]], "paths and arguments only: no verdict, claim or expectation");
++  assert.deepEqual(result.next.spawn.map((entry) => Object.keys(entry).sort()), [["entryId", "model", "prompt", "subagent_type", "tool"]], "B5 (C72 W1-D): the spawn entry also carries model; paths and arguments only: no verdict, claim or expectation");
+   assert.equal(result.next.spawn[0].tool, "Agent");
+   assert.equal(result.next.spawn[0].subagent_type, "pipeline-core:critic");
+   assert.match(result.next.spawn[0].prompt, /critic\.final\.md/u);

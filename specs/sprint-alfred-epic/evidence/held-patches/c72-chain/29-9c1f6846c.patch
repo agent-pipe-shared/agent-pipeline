@@ -1,0 +1,690 @@
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+index 5a6e040dda6d77df15bd79e79fa03beb836b2fa9..838272fc84414617d2d3dac925700785590d84af 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+@@ -704,7 +704,8 @@ export async function runAntigravityPreToolGuard(rawInput) {
+     }
+   }
+ 
+-  const GRAMMAR_DENIAL = /\bGUARD-(?:PARSE|OPERATOR|REDIRECT)-UNAPPROVED\b/u;
++  // C72 W3-G2 (C6): the parse refusal is GUARD-PARSE-UNSUPPORTED; this list named only the former -UNAPPROVED spelling, so a parse error was planned a second, competing route here.
++  const GRAMMAR_DENIAL = /\bGUARD-(?:PARSE-UNSUPPORTED|(?:PARSE|OPERATOR|REDIRECT)-UNAPPROVED)\b/u;
+   const grammarOnlyDenial = denials.length > 0
+     && denials.every((entry) => entry.guard === "guard-lifecycle-ready.mjs"
+       && GRAMMAR_DENIAL.test(entry.reason));
+@@ -909,7 +910,8 @@ export async function runAntigravityPreToolGuard(rawInput) {
+             }),
+         ].join("\n");
+       }
+-    } else {
++    } else if (consumed.status !== "absent" && consumed.status !== "replan") {
++      // C72 W3-G2 (C6): printed only for a capability that was really presented and rejected; a denial that declares no override (a read refusal) never had one.
+       overrideGuidance = [
+         "",
+         "Human override rejected; override admission is not operation success.",
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+index 3230395f8002eac3bcdc167167f040cbc19f0b27..8d11a4572da6fa0f6590816393be8fda9631b929 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+@@ -2414,4 +2414,21 @@ check("C71-AA: the nested guards and the lifecycle call go through the shared in
+   assert.doesNotMatch(source, /boundedSpawn\(process\.execPath, \[guard\]|boundedSpawn\(process\.execPath, \[LIFECYCLE_GUARD/u, "no per-guard child is started directly any more");
+ });
+ 
++// C72 W3-G2 (C6, AC-264 closest criterion): the same on the Antigravity transport. decision() returns the plain stderr text for a deny.
++check("C72-G2 C6: an Antigravity parse error and a read refusal print no adapter-level override route and no override-rejection text", () => {
++  const root = readyLifecycleFixture("chat");
++  try {
++    for (const [command, code] of [
++      ["rg -n lifecycle . ; rg -n lifecycle .", /GUARD-PARSE-UNSUPPORTED/u],
++      ["rg -n lifecycle ../outside-the-project.txt", /GUARD-READ-SCOPE-OUTSIDE-ROOT/u],
++    ]) {
++      const output = decision(run({ tool_name: "Bash", tool_input: { command } }, root));
++      const text = output.reason ?? output.permissionDecisionReason ?? JSON.stringify(output);
++      assert.match(text, code, command);
++      // The adapter's own route footer and rejection lines; the guard's own refusal text (pinned in guard-lifecycle-ready.test.mjs) is not this adapter's to remove.
++      assert.doesNotMatch(text, /Guard recovery route|Human override rejected|override admission is not operation success/u, `${command}\n${text}`);
++    }
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ console.log(`\nAll ${passed} antigravity-pretool-guard tests passed.`);
+diff --git a/plugins/pipeline-core/hooks/codex-pretool-guard.mjs b/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
+index e21aeb225a75b4768c1e77da8716cd4140647ef7..5bf98eb4613bab8613b1c39b54b4cc230165c030 100644
+--- a/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
+@@ -646,7 +646,8 @@ if (lifecycleShouldRun) {
+   }
+   }
+ }
+-const GRAMMAR_DENIAL = /\bGUARD-(?:PARSE|OPERATOR|REDIRECT)-UNAPPROVED\b/u;
++// C72 W3-G2 (C6): the parse refusal is GUARD-PARSE-UNSUPPORTED; this list named only the former -UNAPPROVED spelling, so a parse error was planned a second, competing route here.
++const GRAMMAR_DENIAL = /\bGUARD-(?:PARSE-UNSUPPORTED|(?:PARSE|OPERATOR|REDIRECT)-UNAPPROVED)\b/u;
+ const grammarOnlyDenial = denials.length > 0
+   && denials.every((entry) => entry.guard === "guard-lifecycle-ready.mjs"
+     && GRAMMAR_DENIAL.test(entry.reason));
+@@ -889,7 +890,8 @@ if (denials.length > 0) {
+           }),
+       ].join("\n");
+     }
+-  } else {
++  } else if (consumed.status !== "absent" && consumed.status !== "replan") {
++    // C72 W3-G2 (C6): printed only for a capability that was really presented and rejected; a denial that declares no override (a read refusal) never had one.
+     overrideGuidance = [
+       "",
+       "Human override rejected; override admission is not operation success.",
+diff --git a/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
+index c190bc6b4e887bcfaa6a4983005717ab3838703b..58e9088fcf5489d46e86ece4cdc1c31c47041394 100644
+--- a/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
+@@ -48,7 +48,7 @@ process.once("exit", () => rmSync(testRuntimeBin, { recursive: true, force: true
+ const checkFilter = process.env.PIPELINE_CODEX_PRETOOL_TEST_FILTER ?? "";
+ const shardIndex = Number.parseInt(process.env.PIPELINE_CODEX_PRETOOL_TEST_SHARD ?? "", 10);
+ const shardCount = 3;
+-const totalChecks = 47; // C68 D5 added the X9 check; C71 AA added the shared-helper wiring check
++const totalChecks = 48; // C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check
+ const shardResults = [];
+ const readyLifecycleEnvByRoot = new Map();
+ const readyLifecycleExternalParents = new Set();
+@@ -1927,6 +1927,25 @@ check("C71-AA: the per-guard loop and the lifecycle call go through the shared i
+   assert.doesNotMatch(source, /boundedSpawn\(process\.execPath, \[guard\]|boundedSpawn\(process\.execPath, \[LIFECYCLE_GUARD/u, "no per-guard child is started directly any more");
+ });
+ 
++// C72 W3-G2 (C6, AC-264 closest criterion): a refusal that can be lifted by no one on this transport, and a shell parse error whose own guard already carries its
++// route, are not followed by a second, competing recovery route or by an override-rejection line.
++check("C72-G2 C6: a Codex parse error and a read refusal print no adapter-level override route and no override-rejection text", () => {
++  const root = readyLifecycleFixture("chat");
++  try {
++    for (const [command, code] of [
++      ["rg -n lifecycle . ; rg -n lifecycle .", /GUARD-PARSE-UNSUPPORTED/u],
++      ["rg -n lifecycle ../outside-the-project.txt", /GUARD-READ-SCOPE-OUTSIDE-ROOT/u],
++    ]) {
++      const output = decision(run({ tool_name: "Bash", tool_input: { command } }, root));
++      assert.equal(output.permissionDecision, "deny", command);
++      assert.match(output.permissionDecisionReason, code, `${command}\n${output.permissionDecisionReason}`);
++      // The adapter's own route footer ("Guard recovery route:" with a typed JSON) and its rejection lines. The refusal text of the guard itself, which carries its own
++      // single route or "no route" line (pinned in guard-lifecycle-ready.test.mjs), is not this adapter's to remove.
++      assert.doesNotMatch(output.permissionDecisionReason, /Guard recovery route|Human override rejected|override admission is not operation success/u, `${command}\n${output.permissionDecisionReason}`);
++    }
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ if (Number.isInteger(shardIndex)) {
+   process.stdout.write(`${JSON.stringify({ results: shardResults })}\n`);
+   process.disconnect?.();
+diff --git a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+index ae1ec229fdbba2d3d9271756156af2ddcb0878f2..cc6fe6600a04f14c410646c00d5907edde90c93c 100644
+--- a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+@@ -3,6 +3,7 @@
+ 
+ import assert from "node:assert/strict";
+ import {linkSync} from "node:fs";
++import { win32QuotedDrivePathCommand } from "../lib/guard/shell-grammar.mjs";
+ import {PO_PLAN_ACKNOWLEDGEMENT_MARKER} from "../lib/onboarding-staging-authoring.mjs";
+ import { spawnSync } from "node:child_process";
+ import { createHash, generateKeyPairSync, sign } from "node:crypto";
+@@ -929,13 +930,19 @@ test("consumer sessions cannot mutate Pipeline sources, cachebusters or plugin i
+     // classification follows from e02c40247 together with po-commands.mjs:295: a git -C directory
+     // outside the root that is not a read-only diagnostic is classified as a mutation (true).
+     const outsideStatus = `git -C ${outside} status --short`;
+-    assert.equal(isForbiddenCrossRepositoryMutation(outsideStatus, path), true);
++    // C72 W3-G2 (C30, AC-264 closest criterion), restated with this justification: `status` is a read-only git verb, so the outside-root command is no longer CLASSIFIED a
++    // mutation (the briefed decision: a read-only subcommand is a read, decided by the read-scope lane). What this examiner guards is unchanged and still asserted: the command
++    // is not admitted as a read (next line) and the guard refuses it (exit 2), now with the read-scope code instead of the mutation code; the mutation classification of
++    // every writing git -C form above (`commit`) is asserted unchanged.
++    assert.equal(isForbiddenCrossRepositoryMutation(outsideStatus, path), false);
+     assert.equal(isReadOnlyDiagnosticCommand(outsideStatus, path), false, outsideStatus);
+     const outsideStatusResult = evaluateLifecycleReadyGuard(bash(outsideStatus), {
+       projectDir: path,
+       requireProjectOnboardingReadyFn() { return { schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }; },
+     });
+     assert.equal(outsideStatusResult.exitCode, 2, outsideStatusResult.stderr);
++    assert.match(outsideStatusResult.stderr, /GUARD-READ-SCOPE-OUTSIDE-ROOT/u, outsideStatusResult.stderr);
++    assert.doesNotMatch(outsideStatusResult.stderr, /GUARD-CROSS-REPO-MUTATION/u, outsideStatusResult.stderr);
+   } finally {
+     rmSync(path, { recursive: true, force: true });
+     rmSync(outside, { recursive: true, force: true });
+@@ -14108,3 +14115,74 @@ test("C70-Z-G1: the merged acceptance wait is refused until a visible message sh
+     assert.match(attempt("claude", [shape.claude("nothing shown")], { command: criticalWait })?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "claude keeps the rule for every other ceremony");
+   } finally { rmSync(dir, { recursive: true, force: true }); }
+ });
++
++// C72 W3-G2 (AC-264 closest criterion). C16: a not-ready refusal with no typed status (an unknown failure, an observation that failed its shape check) named the
++// inspection but not the command; every NOT-READY text now ends in the exact form, which both transports print unchanged.
++test("C72-G2 C16: a not-ready refusal without a typed status names the exact next command", () => {
++  const path = root();
++  try {
++    markGovernedFixture(path);
++    const exact = /Exact form: node <plugin-root>\/scripts\/project-onboarding-v3\.mjs inspect --root <project root> --intent session/u;
++    const unknown = evaluateLifecycleReadyGuard(edit(), { projectDir: path, requireProjectOnboardingReadyFn() { throw new Error("unknown failure"); } });
++    assert.equal(unknown.exitCode, 2);
++    assert.match(unknown.stderr, /GUARD-LIFECYCLE-NOT-READY/u);
++    assert.match(unknown.stderr, exact, unknown.stderr);
++  } finally { rmSync(path, { recursive: true, force: true }); }
++});
++
++// C67: a read refused on a runner's own session transcript names the Pipeline's routes for that data. No read authority is added: the read stays refused.
++test("C72-G2 C67: a refused read of a runner transcript names the transcript-recovery and usage-ledger routes and stays refused", () => {
++  const path = root();
++  try {
++    markGovernedFixture(path);
++    for (const transcript of [".claude/projects/-some-project/0a1b2c.jsonl", ".codex/sessions/2026/11/30/rollout-x.jsonl"]) {
++      const refused = evaluateLifecycleReadyGuard(bash(`rg -n usage ${homedir().replaceAll("\\", "/")}/${transcript}`), { projectDir: path });
++      assert.equal(refused.exitCode, 2, transcript);
++      assert.match(refused.stderr, /runner-transcript-recovery\.mjs/u, refused.stderr);
++      assert.match(refused.stderr, /usage-ledger\.mjs/u, refused.stderr);
++    }
++    const ordinary = evaluateLifecycleReadyGuard(bash(`rg -n usage ${homedir().replaceAll("\\", "/")}/notes/elsewhere.txt`), { projectDir: path });
++    assert.equal(ordinary.exitCode, 2);
++    assert.doesNotMatch(ordinary.stderr, /runner-transcript-recovery\.mjs|usage-ledger\.mjs/u, "an ordinary outside read gets no transcript hint");
++  } finally { rmSync(path, { recursive: true, force: true }); }
++});
++
++// W2-G1 follow-up: a PowerShell cmdlet that WRITES outside the project root, run through the shell tool, is the cross-repository mutation refusal; inside the project it is not.
++test("C72-G2 W2-G1 follow-up: a PowerShell write cmdlet aimed outside the project root is a cross-repository mutation in the shell lane", () => {
++  const path = root();
++  try {
++    markGovernedFixture(path);
++    for (const command of ["Set-Content -Path ../outside.txt -Value x", "Out-File ../outside.txt", "Remove-Item -Path ../outside.txt", "Copy-Item -Path a.txt -Destination ../outside.txt"]) {
++      const refused = evaluateLifecycleReadyGuard(bash(command), { projectDir: path });
++      assert.equal(refused.exitCode, 2, command);
++      assert.match(refused.stderr, /GUARD-CROSS-REPO-MUTATION/u, `${command}\n${refused.stderr}`);
++    }
++    const inside = evaluateLifecycleReadyGuard(bash("Set-Content -Path scratch/note.txt -Value x"), { projectDir: path });
++    assert.doesNotMatch(inside.stderr, /GUARD-CROSS-REPO-MUTATION/u, inside.stderr);
++  } finally { rmSync(path, { recursive: true, force: true }); }
++});
++
++// C10: Windows PowerShell 5 has no `&&`; the refusal names the PowerShell spelling. A git-bash drive path `/d/Dev/x` is shown to the grammar as `D:/Dev/x` (win32 only,
++// before the scope check, so containment and the secret screen judge the real path); a POSIX path is never rewritten.
++test("C72-G2 C10: a PowerShell && is named with its PowerShell spelling, and a git-bash drive path is normalized on win32 only", () => {
++  const path = root();
++  try {
++    markGovernedFixture(path);
++    const refused = evaluateLifecycleReadyGuard({ tool_name: "PowerShell", tool_input: { command: "git status && git log" } }, { projectDir: path });
++    assert.equal(refused.exitCode, 2);
++    assert.match(refused.stderr, /GUARD-POWERSHELL-GRAMMAR/u);
++    assert.match(refused.stderr, /`&&` is not a statement separator in Windows PowerShell 5/u, refused.stderr);
++    assert.match(refused.stderr, /`;`/u);
++    assert.match(refused.stderr, /`-and`/u);
++    const plain = evaluateLifecycleReadyGuard({ tool_name: "PowerShell", tool_input: { command: "git status ; git log" } }, { projectDir: path });
++    assert.equal(plain.exitCode, 2);
++    assert.doesNotMatch(plain.stderr, /not a statement separator/u, "only a command that holds && gets the sentence");
++  } finally { rmSync(path, { recursive: true, force: true }); }
++  assert.equal(win32QuotedDrivePathCommand("rg -n x /d/Dev/proj/a.md", "win32"), "rg -n x D:/Dev/proj/a.md");
++  assert.equal(win32QuotedDrivePathCommand("cat \"/d/Dev/my dir/a.md\"", "win32"), "cat \"D:/Dev/my dir/a.md\"");
++  assert.equal(win32QuotedDrivePathCommand("git -C /c/work/repo log --oneline -3", "win32"), "git -C C:/work/repo log --oneline -3");
++  for (const same of ["rg -n x /d/Dev/proj/a.md", "rg -n x file.md 2>/dev/null", "rg -n x a/d/b.md", "cat /dev/null", "rg -n /d file.md"]) {
++    assert.equal(win32QuotedDrivePathCommand(same, "linux"), same, `${same}: a POSIX platform is never rewritten`);
++    if (same !== "rg -n x /d/Dev/proj/a.md") assert.equal(win32QuotedDrivePathCommand(same, "win32"), same, `${same}: not a git-bash drive path`);
++  }
++});
+diff --git a/plugins/pipeline-core/lib/guard/denial-route.mjs b/plugins/pipeline-core/lib/guard/denial-route.mjs
+index 9022632aaab50b905427b5584a0618069676aa9b..62e2a36a47a9e02d045f994762f63906c4ec1367 100644
+--- a/plugins/pipeline-core/lib/guard/denial-route.mjs
++++ b/plugins/pipeline-core/lib/guard/denial-route.mjs
+@@ -127,7 +127,8 @@ export function blocked(
+   // denial passes no hint and this stays a no-op.
+   if (nearMissHint) guidance.push(nearMissHint);
+   // Codex and Claude greenfields 2026-11-08: "intent session" was named but no agent could spell the command.
+-  if (guidance.some((line) => line.includes("inspection with intent session"))) {
++  // C72 W3-G2 (C16): the two untyped texts above ("... session inspection ...") named the inspection and not its command.
++  if (guidance.some((line) => line.includes("inspection with intent session") || line.includes("project-onboarding-v3 session inspection"))) {
+     guidance.push("Exact form: node <plugin-root>/scripts/project-onboarding-v3.mjs inspect --root <project root> --intent session");
+   }
+   return verdict(
+diff --git a/plugins/pipeline-core/lib/guard/evaluate.mjs b/plugins/pipeline-core/lib/guard/evaluate.mjs
+index 64a489a453be39cb6662af9700acc8f6ba2b7ca5..b9fcd4e5fa5b8ea20b6c67901e8c7d4920bc1bca 100644
+--- a/plugins/pipeline-core/lib/guard/evaluate.mjs
++++ b/plugins/pipeline-core/lib/guard/evaluate.mjs
+@@ -33,12 +33,16 @@ import { denialFirstOccurrences, isFirstDenialThisScope, withLifecycleReturnedAc
+ import { devPlanShellBlocked, devPlanShellFaultBlocked, devPlanShellRefusalHit } from "./devplan-shell-lane.mjs";
+ import { isSourceOwnedContinuityVerificationCommand, isFixedOwningVerificationControllerCandidate, acquireSourceOwnedOwningControllerCommandAdmission, releaseSourceOwnedOwningControllerCommandAdmission } from "./command-catalogue.mjs";
+ import { evaluateAfterGrammarAdmission } from "./lifecycle-gate.mjs";
+-import { powerShellCmdletReadRefusal, powerShellScopeVerdict, sanctionedPowerShellNodeCall } from "./powershell-dialect.mjs";
++import { powerShellCmdletReadRefusal, powerShellCmdletWriteOutsideRoot, powerShellScopeVerdict, sanctionedPowerShellNodeCall } from "./powershell-dialect.mjs";
+ import { envDumpClassifierErrorRefusal, envDumpShellRefusal } from "./env-dump-lane.mjs";
+ 
+ // C23-SHELL-READ-TOIL (AC-108): GUARD-READ-SCOPE-OUTSIDE-ROOT is printed only for a read-only command (the three isOutsideRoot* classifiers). A read
+ // needs no human ceremony, so that refusal asks the override planner for nothing: it names what is admitted instead (READ_SCOPE_DENIAL_REMEDY) and
+ // offers no plan command. Every other code of this file, a mutation among them, keeps its route.
++// C72 W3-G2 (C67): a read of a runner's own session transcript lies outside the project root and stays refused (no read authority is added); the refusal names the Pipeline's own routes for that data.
++const RUNNER_TRANSCRIPT_PATH = /(?:^|[\s"'=/])\.(?:claude\/(?:projects|sessions)|codex\/sessions|gemini\/(?:tmp|antigravity)|antigravity)\//u;
++const RUNNER_TRANSCRIPT_HINT = "a runner session transcript lies outside the project root, and a shell read of it stays refused; the Pipeline reads that data for you: "
++  + "`node <plugin-root>/scripts/runner-transcript-recovery.mjs` (the transcript-recovery route) and `node <plugin-root>/scripts/usage-ledger.mjs` (the usage-ledger route)";
+ const NO_OVERRIDE_FOR_A_READ = Object.freeze({ admitted: null, overrideGuidance: "", repeatOverrideGuidance: "" });
+ function overrideRouteUnlessRead(code, reason, root, toolName, toolInput, dependencies) {
+   return code === READ_SCOPE_DENIAL_CODE
+@@ -562,7 +566,8 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
+   // level constant, unlike BOUNDED_PIPELINE_ADDITIONAL_ROOTS: both roots vary per invocation.
+   if (toolName === "Bash"
+     && !artifactExport
+-    && isForbiddenCrossRepositoryMutation((input.tool_input.command ?? input.tool_input.CommandLine), root, dependencies)) {
++    && (isForbiddenCrossRepositoryMutation((input.tool_input.command ?? input.tool_input.CommandLine), root, dependencies)
++      || powerShellCmdletWriteOutsideRoot(input.tool_input.command ?? input.tool_input.CommandLine, root))) {
+     const route = humanOverrideRoute(
+       CROSS_REPO_DENIAL_CODE, crossRepoReason, "command", root, toolName, input.tool_input, dependencies,
+     );
+@@ -643,7 +648,8 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
+         }
+       }
+       const spelling = flag === null ? null : (flagSpellingHint(flag) ?? listing);
+-      const rejected = glob !== null ? `the glob value "${glob}" (${GLOB_FORM_HINT})`
++      const rejected = outsideRoot && RUNNER_TRANSCRIPT_PATH.test(String(input.tool_input.command ?? input.tool_input.CommandLine)) ? RUNNER_TRANSCRIPT_HINT
++        : glob !== null ? `the glob value "${glob}" (${GLOB_FORM_HINT})`
+         : externalFilter !== null ? `the filter "${externalFilter}" (${EXTERNAL_DIRECTORY_FILTER_HINT})`
+         : flag === null ? (recursiveSearch === null ? (readDiagnosis?.cause ?? null) : `the tree this recursive search reads (an admitted spelling of the same search: \`${recursiveSearch}\`)`)
+           : `the flag "${flag}"${spelling === null ? "" : ` (${spelling})`}`;
+diff --git a/plugins/pipeline-core/lib/guard/po-commands.mjs b/plugins/pipeline-core/lib/guard/po-commands.mjs
+index 665b8f2be0f9855ae58cc7fcfcffec7655dbdc18..a4ce47f2f318c95be9359b215edd3e372fd03d74 100644
+--- a/plugins/pipeline-core/lib/guard/po-commands.mjs
++++ b/plugins/pipeline-core/lib/guard/po-commands.mjs
+@@ -11,7 +11,7 @@ import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM,
+ import { isProofSubjectSha256, normalizeProofReference, observeProofFile, proofReferenceKind, proofReferenceProblem } from "../signed-proof-wait.mjs";
+ import { commandPath, isShellExternalPathToken, pathInside, pipelineSourceRoot } from "./path-containment.mjs";
+ import { isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedReadOnlyAndChain, isReadOnlyDiagnosticCommand, isReadOnlyDiagnosticCommandWithTrailingStderrRedirect, simpleWords } from "./shell-grammar.mjs";
+-import { verdict } from "./verdict.mjs";
++import { isReadOnlyGitVerbCommand } from "./shell-grammar-core-1.mjs";import { verdict } from "./verdict.mjs";
+ import { sameNativePath } from "../path-spelling.mjs";
+ import { hasExternalOutputRedirect, isNullDeviceStderrRedirect } from "./read-scope.mjs";
+ 
+@@ -617,7 +617,8 @@ export function isForbiddenCrossRepositoryMutation(command, root, dependencies =
+     if (cIndex >= 0) {
+       const target = commandPath(args[cIndex + 1], root);
+       if (target !== null && !pathInside(root, target)
+-        && !isReadOnlyDiagnosticCommand(command, root)) return true;
++        && !isReadOnlyDiagnosticCommand(command, root)
++        && !isReadOnlyGitVerbCommand(args, cIndex)) return true;
+     }
+   }
+ 
+diff --git a/plugins/pipeline-core/lib/guard/powershell-dialect.mjs b/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
+index d1472731af419ef41f2c246fbd16476fa0c9bbf5..ce521e770f2e58b747ccfa35833b9573145bf5f8 100644
+--- a/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
++++ b/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
+@@ -159,6 +159,10 @@ export function powerShellScopeVerdict(input, root, dependencies) {
+   if (sanctionedPowerShellNodeCall(command, root)) return verdict(0);
+   // PowerShell interpolation and composition must never be interpreted as a literal path.
+   if (/[\r\n;$`@|&<>]/u.test(command)) {
++    // C72 W3-G2 (C10): `&&` is bash; Windows PowerShell 5 has no such operator, so the refusal names the spelling PowerShell has.
++    if (command.includes("&&")) {
++      return verdict(2, powerShellGrammarDenial("`&&` is not a statement separator in Windows PowerShell 5; separate statements with `;` (or `-and` inside a condition), and this tool admits one literal command per call, so send each command as its own call.", "literal"));
++    }
+     return verdict(2, powerShellGrammarDenial("use one literal command.", "literal"));
+   }
+   const parsed = parseGuardCommand(command, root, { platform: "win32" });
+@@ -416,6 +420,16 @@ export function powerShellCmdletReadOutsideRoot(command, root, extraRoots = [])
+   return null;
+ }
+ 
++/**
++ * C72 W3-G2 (W2-G1 follow-up): true when a PowerShell WRITE cmdlet run through the shell tool names a path outside the project root (`Set-Content -Path ../x`). Used by the
++ * cross-repository mutation check of the Bash lane (evaluate.mjs), which sits above this layer, so po-commands.mjs does not import it. A word that cannot be resolved here
++ * (`~`, a `$` variable) counts as outside: nothing can say it is inside.
++ */
++export function powerShellCmdletWriteOutsideRoot(command, root) {
++  return classifyPowerShellCmdlets(command, root).some((hit) => hit.kind === "write"
++    && hit.targets.some((target) => { const resolved = powerShellPathWord(target, root); return resolved === null || !pathInside(root, resolved); }));
++}
++
+ /** The READ_SCOPE_DENIAL_CODE refusal (no override is offered for a read) for a cmdlet read outside the root, naming the cmdlet and the path; null when there is none. Shared by the Bash and PowerShell lanes. */
+ export function powerShellCmdletReadRefusal(command, root, extraRoots = []) {
+   const hit = powerShellCmdletReadOutsideRoot(command, root, extraRoots);
+diff --git a/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs b/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
+index 100fc115a2aee76bc4983ef75b2711890de16905..a311b2b685a5e5b4f88fcb4bf04dcb5ea4884384 100644
+--- a/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
++++ b/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
+@@ -13,9 +13,10 @@
+  */
+ import { lstatSync, readdirSync } from "node:fs";
+ import { basename, isAbsolute, join, resolve } from "node:path";
+-import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
++import { isBoundedFilenameFilter, parseGuardCommand } from "../guard-command-grammar-core.mjs";
++import { pathInside, rawReadCandidatePath } from "./path-containment.mjs";
+ import { missingReadOperandIsOnlyFault, missingSingleReadTargetOperand, pluginCopyOfMissingProjectPath } from "./read-scope.mjs";
+-import { isReadOnlyDiagnosticCommand } from "./shell-grammar.mjs";
++import { isReadOnlyDiagnosticCommand, qp4ReadTargetOperands } from "./shell-grammar.mjs";
+ 
+ const quote = (word) => `'${String(word).replaceAll("'", "'\\''")}'`;
+ 
+@@ -43,14 +44,17 @@ export function firstUnadmittedGlobValue(command, root) {
+   if (isReadOnlyDiagnosticCommand(command, root)) return null;
+   const endOfOptions = argv.indexOf("--");
+   const limit = endOfOptions === -1 ? argv.length : endOfOptions;
++  // C72 W3-G2 (C49): every filter value the grammar does not admit is replaced at once, so a command with TWO such values (`--glob '0*.md' --glob '1*.md'`) is
++  // diagnosed too; the first of them is named. The command with only admitted values is never diagnosed here (the grammar is asked, not copied).
++  const unadmitted = new Set();
+   for (let index = 0; index < limit - 1; index += 1) {
+     if (argv[index] !== "-g" && argv[index] !== "--glob") continue;
+     const value = argv[index + 1];
+-    if (typeof value !== "string" || value === "") continue;
+-    const swapped = argv.map((token, position) => (position === index + 1 ? "*.md" : token));
+-    if (isReadOnlyDiagnosticCommand([executable, ...swapped.map(quote)].join(" "), root)) return value;
++    if (typeof value === "string" && value !== "" && !isBoundedFilenameFilter(value)) unadmitted.add(index + 1);
+   }
+-  return null;
++  if (unadmitted.size === 0) return null;
++  const swapped = argv.map((token, position) => (unadmitted.has(position) ? "*.md" : token));
++  return isReadOnlyDiagnosticCommand([executable, ...swapped.map(quote)].join(" "), root) ? argv[Math.min(...unadmitted)] : null;
+ }
+ 
+ export const EXTERNAL_DIRECTORY_FILTER_HINT = "a filename filter is admitted for a search inside the project, not for a directory outside it; "
+@@ -81,6 +85,12 @@ export function filterRefusedOnExternalDirectory(command, root) {
+   }
+   if (flag === null) return null;
+   const rest = argv.filter((_, position) => !dropped.has(position));
++  // C72 W3-G2 (C49): the text says "outside the project", so it is printed only when a read target really lies outside it.
++  const outside = qp4ReadTargetOperands("rg", rest).some((operand) => {
++    const candidate = rawReadCandidatePath(operand, root);
++    return candidate !== null && !pathInside(resolve(root), resolve(candidate));
++  });
++  if (!outside) return null;
+   return isReadOnlyDiagnosticCommand([executable, ...rest.map(quote)].join(" "), root) ? flag : null;
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/guard/scratch-script-write-scan.mjs b/plugins/pipeline-core/lib/guard/scratch-script-write-scan.mjs
+index fca20573bdae37c30ce195f19fb8741b721ec2ae..a236e66147c4e8346d187aff6f77cf4218faaf7f 100644
+--- a/plugins/pipeline-core/lib/guard/scratch-script-write-scan.mjs
++++ b/plugins/pipeline-core/lib/guard/scratch-script-write-scan.mjs
+@@ -68,6 +68,32 @@ function skipTemplate(text, index) {
+   }
+   return -1;
+ }
++/** Splits a whole template literal into its literal pieces and its `${...}` expressions, in order; null when it is not one closed template. */
++function splitTemplate(text) {
++  if (skipTemplate(text, 0) !== text.length - 1) return null;
++  const pieces = [];
++  let literal = "";
++  for (let at = 1; at < text.length - 1; at += 1) {
++    if (text[at] === "\\") { literal += text.slice(at, at + 2); at += 1; continue; }
++    if (text[at] !== "$" || text[at + 1] !== "{") { literal += text[at]; continue; }
++    let depth = 1;
++    const start = at + 2;
++    let end = start;
++    for (; end < text.length - 1 && depth > 0; end += 1) {
++      const ch = text[end];
++      if (ch === '"' || ch === "'") { end = skipQuoted(text, end); if (end < 0) return null; }
++      else if (ch === "`") { end = skipTemplate(text, end); if (end < 0) return null; }
++      else if (ch === "{") depth += 1;
++      else if (ch === "}") depth -= 1;
++    }
++    if (depth > 0) return null;
++    pieces.push({ literal }, { expression: text.slice(start, end - 1).trim(), literal: "" });
++    literal = "";
++    at = end - 1;
++  }
++  pieces.push({ literal });
++  return pieces;
++}
+ /** Splits the arguments of the call whose "(" sits at `open`: { args, end } (the first three arguments, `end` the index of the closing ")" or the cut), or null. */
+ function splitCallArgs(text, open, limit = 3) {
+   const args = [];
+@@ -172,6 +198,14 @@ function resolveExpression(expression, context, depth = 0) {
+   if (quoted) return unescapeLiteral(quoted[2]);
+   const template = /^`((?:\\.|[^`\\$]|\$(?!\{))*)`$/u.exec(text);
+   if (template) return unescapeLiteral(template[1]);
++  // C72 W3-G2 (C7): a template literal whose every `${...}` resolves to a known path (a name bound once to a literal, a join of literals, `${folder}/a.json` under scratch/) is that
++  // path. One piece that cannot be resolved (a name taken from an argument, a call) keeps the whole expression unresolved, which the scan refuses fail-closed.
++  if (text.startsWith("`") && text.endsWith("`")) {
++    const pieces = splitTemplate(text);
++    if (pieces === null) return null;
++    const values = pieces.map((piece) => (piece.expression === undefined ? unescapeLiteral(piece.literal) : resolveExpression(piece.expression, context, depth + 1)));
++    return values.every((value) => value !== null) ? values.join("") : null;
++  }
+   if (text === "process.cwd()") return ".";
+   if (text === "__dirname" || text === "import.meta.dirname") return context.scriptDir;
+   // B31: the home directory is a known literal for a READ. It is deliberately not resolved for a write, where it stays unresolved and is refused as before.
+diff --git a/plugins/pipeline-core/lib/guard/scratch-script-write-scan.test.mjs b/plugins/pipeline-core/lib/guard/scratch-script-write-scan.test.mjs
+index a7c15509f12a42dafb161a85b4d85adba312b023..595bfcb6249675c096792eaee5561dbef02e2ede 100644
+--- a/plugins/pipeline-core/lib/guard/scratch-script-write-scan.test.mjs
++++ b/plugins/pipeline-core/lib/guard/scratch-script-write-scan.test.mjs
+@@ -91,6 +91,18 @@ test("a name bound once to a literal is followed; a reassigned or twice-declared
+   assert.deepEqual(scan(`const out = "scratch/r.json";\nfunction f() { const out = "app/a.js"; }\nwriteFileSync(out, "x");`), [UNRESOLVED_WRITE_PLACEHOLDER]);
+ });
+ 
++// C72 W3-G2 (C7): `${folder}/...` under scratch/ is a scratch path when `folder` is a known path; a piece taken from an argument or a call keeps the refusal.
++test("a template literal whose every piece is a known path is that path", () => {
++  assert.deepEqual(scan("const folder = \"scratch/r\";\nwriteFileSync(`${folder}/a.json`, \"x\");"), []);
++  assert.deepEqual(scan("const base = \"scratch\";\nconst folder = `${base}/r`;\nwriteFileSync(`${folder}/${\"a\"}.json`, \"x\");"), []);
++  assert.deepEqual(scan("const folder = join(\"scratch\", \"r\");\nmkdirSync(`${folder}/sub`, { recursive: true });\nwriteFileSync(`${folder}/sub/a.json`, \"x\");"), []);
++  assert.deepEqual(scan("const folder = \"app/r\";\nwriteFileSync(`${folder}/a.json`, \"x\");"), ["app/r/a.json"]);
++  assert.deepEqual(scan("const folder = \"scratch/../app\";\nwriteFileSync(`${folder}/a.json`, \"x\");"), ["app/a.json"]);
++  assert.deepEqual(scan("const folder = process.argv[2];\nwriteFileSync(`${folder}/a.json`, \"x\");"), [UNRESOLVED_WRITE_PLACEHOLDER]);
++  assert.deepEqual(scan("const folder = \"scratch/r\";\nwriteFileSync(`${folder}/${name}.json`, \"x\");"), [UNRESOLVED_WRITE_PLACEHOLDER]);
++  assert.deepEqual(scan("writeFileSync(`${getTarget()}/a.json`, \"x\");"), [UNRESOLVED_WRITE_PLACEHOLDER]);
++});
++
+ test("path.join and path.resolve of literals, the working directory and the script's own directory are resolved", () => {
+   assert.deepEqual(scan(`writeFileSync(join(process.cwd(), "scratch", "r.json"), "x");`), []);
+   assert.deepEqual(scan(`writeFileSync(path.join(__dirname, "r.json"), "x");`), []);
+diff --git a/plugins/pipeline-core/lib/guard/shell-grammar-core-1.mjs b/plugins/pipeline-core/lib/guard/shell-grammar-core-1.mjs
+index 372cbc8da4ba25bad3a63fec156521bc83c60d8e..562032018f60c784db7fa7c178541db82873aeab 100644
+--- a/plugins/pipeline-core/lib/guard/shell-grammar-core-1.mjs
++++ b/plugins/pipeline-core/lib/guard/shell-grammar-core-1.mjs
+@@ -728,6 +728,25 @@ const GIT_DENIED_LONG_OPTIONS = Object.freeze(["--output", "--ext-diff", "--text
+ 
+ const GIT_EXACT_HARMLESS_LONG_OPTIONS = Object.freeze(["--text"]);
+ 
++// C72 W3-G2 (C30): the git verbs that only read. A `git -C <another repository>` with one of them is a READ, even where the read lane does not admit it (a
++// target that is not a repository, an escaping pathspec, `grep`, `blame`): the read-scope lane then refuses it with its own code, and `GUARD-CROSS-REPO-MUTATION`
++// stays for a command that writes. A word that could write or run a program (`--output`, `--ext-diff`, `--textconv`, `-O`/`--open-files-in-pager`, a global
++// option such as `-c`) is no read: the judgement is closed, an unknown shape fails closed. Judges names and flags only; it admits nothing.
++const READ_ONLY_GIT_VERBS = new Set(["rev-parse", "cat-file", "log", "show", "diff", "diff-tree", "grep", "ls-tree", "ls-files", "status", "describe",
++  "rev-list", "merge-base", "show-ref", "for-each-ref", "blame", "name-rev", "shortlog"]);
++/** @param {string[]} args the words after `git`; `cIndex` is where its `-C` sits. */
++export function isReadOnlyGitVerbCommand(args, cIndex) {
++  let at = 0;
++  while (at < args.length && args[at].startsWith("-")) {
++    if (at === cIndex) { at += 2; continue; }
++    if (!["--no-pager", "-p", "--literal-pathspecs"].includes(args[at])) return false;
++    at += 1;
++  }
++  const verb = args[at];
++  if (!READ_ONLY_GIT_VERBS.has(verb)) return false;
++  return !args.slice(at + 1).some((arg) => isDeniedGitReadOption(arg) || (verb === "grep" && /^(?:-O|--o)/u.test(arg)));
++}
++
+ function isDeniedGitReadOption(arg) {
+   if (/^-o(?:$|[^-])/u.test(arg)) return true;
+   if (!arg.startsWith("--")) return false;
+diff --git a/plugins/pipeline-core/lib/guard/shell-grammar.mjs b/plugins/pipeline-core/lib/guard/shell-grammar.mjs
+index fe30b3372f7df34b6e383f394c15e560f68ec344..ae1cf6da30752a59225ba218ccd7f926e142fd86 100644
+--- a/plugins/pipeline-core/lib/guard/shell-grammar.mjs
++++ b/plugins/pipeline-core/lib/guard/shell-grammar.mjs
+@@ -7,7 +7,7 @@ import { isAllowedPassiveReadTarget, isCredentialReadTarget, isSafeScratchLsGlob
+ import { isBoundedReadOnlyPipeline, isBoundedSingleRg, parseGuardCommand } from "../guard-command-grammar-core.mjs";
+ import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "./constants.mjs";
+ import { isRealpathedWithinBoundary, pathInside, rawReadCandidatePath } from "./path-containment.mjs";
+-import { areGitReadOperandsInsideRoot, isApprovedSingleCommandReadArg, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedSystemDiagnosticPipeline, isNumberedFileReadArgs, isReadOnlyGitSubcommand, isSafeExactGrepArgs, isSystemDiagnosticName, isSystemDiagnosticPart, isSystemDiagnosticSource, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
++import { areGitReadOperandsInsideRoot, isApprovedSingleCommandReadArg, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedSystemDiagnosticPipeline, isNumberedFileReadArgs, isReadOnlyGitSubcommand, isReadOnlyGitVerbCommand, isSafeExactGrepArgs, isSystemDiagnosticName, isSystemDiagnosticPart, isSystemDiagnosticSource, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
+ import { STAT_METADATA_FORMATS, isChainEligibleSegment, isProjectRootOperand, isResourceHeadroomReadOnlyInvocation, isStatFormatBearingArg, simpleWordsAllowingTrailingStderrDevNullRedirect, splitTopLevelReadOnlyNewlineChain } from "./shell-grammar-core-2.mjs";
+ 
+ export { exactRoot, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isReaderOnlyPipeline, isSafeExactPassiveFile, matchFlagSpec, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
+@@ -306,7 +306,11 @@ function isStandaloneHeadTailReadArgs(args, root, extraRoots) {
+ // word glued to other text, a backslash next to a dollar sign, backtick, backslash or quote. Targets, containment and the secret-tree screen stay
+ // the grammar's, unchanged: the rewritten command is judged by exactly the same predicate as its forward-slash spelling.
+ export function win32QuotedDrivePathCommand(command, platform = process.platform) {
+-  if (platform !== "win32" || typeof command !== "string" || !command.includes("\\") || command.includes("'") || /\\"/u.test(command)) return command;
++  if (platform !== "win32" || typeof command !== "string") return command;
++  // C72 W3-G2 (C10): Git-Bash writes the drive of a path as `/d/Dev/x`; the grammar reads it as a POSIX path outside the project. A whole word (or quoted word) that starts with
++  // `/<letter>/` is shown as `<LETTER>:/...`, the same file on Windows, before the scope check. A word that merely contains it (`a/d/b`, `/dev/null`) is left alone.
++  command = command.replace(/(^|[\s"'])\/([A-Za-z])\/(?=[A-Za-z0-9._ -])/gu, (_match, lead, drive) => `${lead}${drive.toUpperCase()}:/`);
++  if (!command.includes("\\") || command.includes("'") || /\\"/u.test(command)) return command;
+   const parts = command.split('"');
+   if (parts.length % 2 === 0) return command;
+   for (let index = 1; index < parts.length; index += 2) {
+@@ -683,6 +687,14 @@ export function isRejectedReadFamilyCommand(command, root) {
+       try { return !isAllowedPassiveReadTarget(token, { rootDir: root, recursive: true }); } catch { return false; }
+     });
+   }
++  // C72 W3-G2 (C30): a read-only git verb aimed at ANOTHER repository (`-C <outside>`) that the read grammar did not admit is a rejected READ, decided by the read-scope
++  // lane; without this it fell through to the lifecycle tail. A `-C` target inside the project keeps the lanes that decide it today.
++  if (name === "git") {
++    const cIndex = argv.indexOf("-C");
++    const target = cIndex >= 0 ? argv[cIndex + 1] : undefined;
++    const candidate = typeof target === "string" ? rawReadCandidatePath(target, root) : null;
++    if (candidate !== null && !pathInside(resolve(root), resolve(candidate)) && isReadOnlyGitVerbCommand(argv, cIndex)) return true;
++  }
+   if (name === "git" && argv[0] === "diff"
+     && argv.some((arg) => arg === "--output" || arg.startsWith("--output=")
+       || arg === "--ext-diff" || arg === "--textconv")) return true;
+diff --git a/plugins/pipeline-core/lib/pins/in-project-searches-with-file-filters-are-admitted.test.mjs b/plugins/pipeline-core/lib/pins/in-project-searches-with-file-filters-are-admitted.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c268dd1297e3644eac879fe219ee3743970b3381
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pins/in-project-searches-with-file-filters-are-admitted.test.mjs
+@@ -0,0 +1,93 @@
++// SPDX-License-Identifier: SUL-1.0
++// C72 W3-G2 (intake finding C49, AC-264 binding): an `rg` search with filename filters over a directory INSIDE the project is admitted, and when such a
++// search is refused anyway the refusal says why and never claims the directory is outside the project. A filter over a directory OUTSIDE the project
++// keeps its own refusal and its own text. Every case runs through the real guard (evaluateLifecycleReadyGuard); nothing under test is mocked.
++import assert from "node:assert/strict";
++import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { join } from "node:path";
++import test from "node:test";
++import { fileURLToPath } from "node:url";
++import { evaluateLifecycleReadyGuard } from "../../hooks/guard-lifecycle-ready.mjs";
++
++const SCRATCH_ROOT = fileURLToPath(new URL("../../../../scratch/", import.meta.url));
++const OUTSIDE_TEXT = /not for a directory outside it/u;
++
++function fixture() {
++  mkdirSync(SCRATCH_ROOT, { recursive: true });
++  const base = realpathSync(mkdtempSync(join(SCRATCH_ROOT, "c49-")));
++  const project = join(base, "project");
++  mkdirSync(join(project, ".agent-pipeline"), { recursive: true });
++  writeFileSync(join(project, ".agent-pipeline", "onboarding-consent.json"), JSON.stringify({
++    schema: "pipeline.onboarding-consent-marker.v1",
++    status: "consent-given-onboarding-incomplete",
++    consentGivenAt: "2026-09-29T00:00:00.000Z",
++  }));
++  mkdirSync(join(project, "docs", "adr"), { recursive: true });
++  writeFileSync(join(project, "docs", "adr", "0001-a.md"), "# a\n");
++  mkdirSync(join(project, "plugins", "core"), { recursive: true });
++  writeFileSync(join(project, "plugins", "core", "x.mjs"), "export {};\n");
++  const outside = join(base, "outside");
++  mkdirSync(outside, { recursive: true });
++  writeFileSync(join(outside, "note.md"), "# n\n");
++  return { base, project, outside };
++}
++
++const withFixture = (fn) => {
++  const paths = fixture();
++  try { return fn(paths); } finally { rmSync(paths.base, { recursive: true, force: true }); }
++};
++const run = (command, project) => {
++  const r = evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, { projectDir: project });
++  return { exitCode: r.exitCode, text: String(r.stderr ?? "") };
++};
++const fwd = (p) => p.replaceAll("\\", "/");
++
++test("C49-1 bounded filename filters over a directory inside the project are admitted, relative or absolute", () => withFixture(({ project }) => {
++  for (const command of [
++    "rg --files docs/adr --glob '*.md'",
++    "rg --files docs/adr -g '*.md'",
++    "rg -n needle docs/adr -g '*.md'",
++    "rg --files plugins/core -g '*.mjs' -g '!*.test.mjs'",
++    "rg --files docs/adr --glob '*.md' --glob '*.json'",
++    `rg --files ${fwd(join(project, "docs", "adr"))} --glob '*.md'`,
++    "rg -l needle docs/adr -g '*.md' | head -5",
++  ]) {
++    const result = run(command, project);
++    assert.equal(result.exitCode, 0, `${command}\n${result.text}`);
++  }
++}));
++
++test("C49-2 two filters the grammar does not admit are named by value, and the refusal never says the directory is outside the project", () => withFixture(({ project }) => {
++  const result = run("rg --files docs/adr --glob '0*.md' --glob '1*.md'", project);
++  assert.equal(result.exitCode, 2, result.text);
++  assert.match(result.text, /GUARD-READ-COMMAND-UNSUPPORTED/u);
++  assert.match(result.text, /0\*\.md/u, result.text);
++  assert.doesNotMatch(result.text, OUTSIDE_TEXT, result.text);
++}));
++
++test("C49-3 one admitted and one unadmitted filter: the unadmitted value is named, not the directory", () => withFixture(({ project }) => {
++  const result = run("rg --files docs/adr --glob '*.md' --glob '**/0*.md'", project);
++  assert.equal(result.exitCode, 2, result.text);
++  assert.match(result.text, /\*\*\/0\*\.md/u, result.text);
++  assert.doesNotMatch(result.text, OUTSIDE_TEXT, result.text);
++}));
++
++// The one directory outside the project a read may name is the Pipeline plugin's own tree; a filter over it stays refused, because it would make the
++// directory boundary selective (guard-command-grammar-core.mjs, hasExternalRecursiveGlobTarget).
++const PLUGIN_LIB = fwd(fileURLToPath(new URL("../", import.meta.url)));
++
++test("C49-4 a filter over an approved directory outside the project stays refused, with the text that is true for that case", () => withFixture(({ project }) => {
++  assert.equal(run(`rg --files ${PLUGIN_LIB}`, project).exitCode, 0, "the unfiltered listing of the approved directory is admitted");
++  const result = run(`rg --files ${PLUGIN_LIB} -g '*.mjs'`, project);
++  assert.equal(result.exitCode, 2, result.text);
++  assert.match(result.text, /GUARD-READ-COMMAND-UNSUPPORTED/u);
++  assert.match(result.text, OUTSIDE_TEXT, result.text);
++}));
++
++test("C49-5 two admitted filters are blamed only for the directory outside the project, never for the same filters inside it", () => withFixture(({ project }) => {
++  const result = run(`rg --files ${PLUGIN_LIB} -g '*.md' -g '*.mjs'`, project);
++  assert.equal(result.exitCode, 2, result.text);
++  assert.match(result.text, OUTSIDE_TEXT, result.text);
++  const inside = run("rg --files docs/adr -g '*.md' -g '*.mjs'", project);
++  assert.equal(inside.exitCode, 0, inside.text);
++}));
+diff --git a/plugins/pipeline-core/lib/pins/read-only-git-c-on-another-repository-is-not-a-mutation.test.mjs b/plugins/pipeline-core/lib/pins/read-only-git-c-on-another-repository-is-not-a-mutation.test.mjs
+index b86eb967749e66251b5f24ccd43617ad7b3199fd..98d2f066f473de25c770512522bb13309551afdd 100644
+--- a/plugins/pipeline-core/lib/pins/read-only-git-c-on-another-repository-is-not-a-mutation.test.mjs
++++ b/plugins/pipeline-core/lib/pins/read-only-git-c-on-another-repository-is-not-a-mutation.test.mjs
+@@ -99,3 +99,56 @@ test("G2034-5 a repository under a credential root is refused even for a read",
+     }
+   }
+ }));
++
++// C72 W3-G2 (intake finding C30, AC-264 binding): a read-only git subcommand is a READ. Outside the project root the read-scope lane decides it and says so
++// with its own code; the word "mutation" and the override route belong only to a command that writes. A READY session must refuse the same reads (never admit
++// them), so every case below also runs with the ready receipt injected.
++const READY = () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" });
++const runReady = (command, project, ready) => {
++  const r = evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, ready ? { projectDir: project, requireProjectOnboardingReadyFn: READY } : { projectDir: project });
++  return { exitCode: r.exitCode, text: String(r.stderr ?? "") };
++};
++
++test("G2034-6 a read-only git subcommand the grammar does not admit, with -C on another repository, is a read-scope refusal and never a mutation", () => withFixture(({ project, other }) => {
++  for (const ready of [false, true]) {
++    for (const command of [
++      `git -C ${fwd(other)} grep -n a`,
++      `git -C ${fwd(other)} blame a.txt`,
++      `git -C ${fwd(other)} show-ref`,
++      `git -C ${fwd(other)} shortlog -s`,
++    ]) {
++      const result = runReady(command, project, ready);
++      assert.equal(result.exitCode, 2, `${command} (ready=${ready}) must stay refused`);
++      assert.match(result.text, /GUARD-READ-SCOPE-OUTSIDE-ROOT/u, `${command}\n${result.text}`);
++      assert.doesNotMatch(result.text, /GUARD-CROSS-REPO-MUTATION|mutation/iu, `${command}\n${result.text}`);
++      assert.doesNotMatch(result.text, /Human override available|guard-human-override/u, `${command}\n${result.text}`);
++    }
++  }
++}));
++
++test("G2034-7 a read-only git log that is refused for its target (not a repository, an escaping pathspec) is a read-scope refusal, never a mutation", () => withFixture(({ project, other, plain }) => {
++  for (const ready of [false, true]) {
++    for (const command of [`git -C ${fwd(plain)} log --oneline -3`, `git -C ${fwd(other)} log -- ../project/x`]) {
++      const result = runReady(command, project, ready);
++      assert.equal(result.exitCode, 2, `${command} (ready=${ready}) must stay refused`);
++      assert.match(result.text, /GUARD-READ-SCOPE-OUTSIDE-ROOT/u, `${command}\n${result.text}`);
++      assert.doesNotMatch(result.text, /GUARD-CROSS-REPO-MUTATION|mutation/iu, `${command}\n${result.text}`);
++    }
++  }
++}));
++
++test("G2034-8 a write dressed as a read, or a writing subcommand, with -C on another repository keeps the mutation refusal", () => withFixture(({ project, other }) => {
++  for (const ready of [false, true]) {
++    for (const command of [
++      `git -C ${fwd(other)} log --output=${fwd(other)}/x`,
++      `git -C ${fwd(other)} grep -O less a`,
++      `git -C ${fwd(other)} commit -m x`,
++      `git -C ${fwd(other)} push`,
++      `git -C ${fwd(other)} -c core.pager=less log`,
++    ]) {
++      const result = runReady(command, project, ready);
++      assert.equal(result.exitCode, 2, `${command} (ready=${ready}) must stay refused`);
++      assert.match(result.text, /GUARD-CROSS-REPO-MUTATION/u, `${command}\n${result.text}`);
++    }
++  }
++}));
