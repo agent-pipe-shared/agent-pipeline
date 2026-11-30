@@ -8,6 +8,7 @@
  *   CLI; it prints the lineage paths and NEVER stages (unless --stage is passed), commits, signs or approves. Nothing printed here is a claim about the review: paths and arguments only.
  * The host functions of prepare-dispatch.mjs arrive as `host`, so this module imports nothing from it (no cycle). This module is not in the closure of the preflight (GST33).
  */
+import { spawnSync as nodeSpawn } from "node:child_process";
 import * as nodeFs from "node:fs";
 import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -81,11 +82,61 @@ function evidenceNextActions(options, host) {
 
 const setIfOpen = (target, key, value) => { if (admitRequestPlaceholderPaths({ [key]: target[key] }).length > 0) target[key] = value; };
 
+const DELTA_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/u;
+const LAUNCH_FLAGS = new Set(["--root", "--spec", "--base", "--candidate", "--evidence", "--guardrail", "--registration-commit", "--delta-request", "--task-id"]);
+
+/** The flags the delta driver's launch line carries (`... critic-round prepare <flags> --model-id ...`, scripts/critic-delta-round.mjs), or null when the line is not that shape. */
+function launchFlags(launch) {
+  const match = typeof launch === "string" ? /critic-round prepare (.+?) --model-id /u.exec(launch) : null;
+  if (match === null) return null;
+  const tokens = match[1].split(/\s+/u), carried = { evidence: [], guardrails: [] };
+  for (let index = 0; index < tokens.length; index += 2) {
+    const [flag, value] = [tokens[index], tokens[index + 1]];
+    if (!LAUNCH_FLAGS.has(flag) || value === undefined || value.startsWith("--")) return null;
+    if (flag === "--evidence") carried.evidence.push(value); else if (flag === "--guardrail") carried.guardrails.push(value); else carried[flag.slice(2)] = value;
+  }
+  return ["spec", "base", "candidate"].every((key) => typeof carried[key] === "string") ? carried : null;
+}
+
+/**
+ * C73 G5 (AG7b): `prepare --delta`. The delta driver (critic-delta-round.mjs) already runs evidence with --base, registration, the delta skeleton and request and the preflight, and stops where a person must act; this runs
+ * it from the same command line and then prepares the round over the flags its launch carries. Returns `{ refusal }` (the driver's own stop, kept whole) or `{ options }` for the ordinary preparation.
+ */
+function deltaRound(options, deps, host) {
+  const missing = [...(options.deltaInput === undefined ? ["--delta-input"] : []), ...(options.label === undefined ? ["--label"] : []), ...((options.command ?? []).length === 0 ? ["a check command after --"] : [])];
+  if (missing.length > 0) return { refusal: argumentRefusal(host, "prepare", `--delta needs ${missing.join(", ")} (the delta round names its evidence after --label and produces it itself)`) };
+  if (!DELTA_LABEL.test(options.label)) return { refusal: argumentRefusal(host, "prepare", "--label takes letters, digits, dot, underscore and hyphen") };
+  const evidenceDir = `${posix.dirname(options.spec.replace(/\\/gu, "/"))}/evidence`;
+  const log = `${evidenceDir}/${options.label}.log`, out = `${evidenceDir}/${options.label}.json`;
+  const argv = [join(HERE, "critic-delta-round.mjs"), "--root", options.root, "--spec", options.spec, "--base", options.base, "--candidate", options.candidate, "--log", log, "--out", out, "--input", options.deltaInput,
+    ...(options.commit === true ? ["--commit"] : []), ...(options.confirmFullRound === true ? ["--confirm-full-round"] : []), "--", ...options.command];
+  const ran = (deps.runCommand ?? ((exe, args) => nodeSpawn(exe, args, { cwd: options.root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: options.root } })))(process.execPath, argv);
+  const answer = host.lastJson(ran.stdout);
+  if (answer === null || typeof answer !== "object") return { refusal: refuse(host, "delta-round", "prepare", "PREP-DELTA-ROUND-FAILED", `the delta round driver printed no result (exit ${ran.status ?? 1}): ${String(`${ran.stdout ?? ""}${ran.stderr ?? ""}`).trim().slice(0, 600)}`, "read the output above, fix the cause and run the identical command again") };
+  if (answer.status !== "complete") {
+    const step = String(answer.step ?? "delta-round");
+    const next = Array.isArray(answer.next) ? answer.next.map(String) : [];
+    return { refusal: host.stopped(VERB, "delta-round", { code: typeof answer.code === "string" ? answer.code : `PREP-DELTA-${step.toUpperCase()}`, reason: String(answer.detail ?? `the delta round stopped at step ${step}`).slice(0, 1500),
+      repair: next.length > 0 ? next.join("; ") : "fix the cause named above and run the identical command again" }, "PREP-DELTA-ROUND-FAILED",
+      { delta: { step, ...(answer.commitStep === undefined ? {} : { commitStep: answer.commitStep }), ...(answer.missing === undefined ? {} : { missing: answer.missing }), next, ...(answer.convergenceNotice === undefined ? {} : { convergenceNotice: answer.convergenceNotice }) } }) };
+  }
+  const carried = launchFlags(answer.launch);
+  if (carried === null) return { refusal: refuse(host, "delta-round", "prepare", "PREP-DELTA-LAUNCH-UNREADABLE", "the delta round completed but printed no launch line this verb can read (critic-round prepare --root .. --spec .. --base .. --candidate .. --model-id ..)", "run the preflight's own critic-round prepare command printed by critic-delta-round.mjs by hand") };
+  return { options: { ...options, delta: false, deltaInput: undefined, commit: undefined, confirmFullRound: undefined, label: null, command: [], spec: carried.spec, base: carried.base, candidate: carried.candidate, evidence: carried.evidence, guardrails: carried.guardrails,
+    registrationCommit: carried["registration-commit"] ?? options.registrationCommit, deltaRequest: carried["delta-request"] ?? options.deltaRequest, taskId: carried["task-id"] ?? options.taskId } };
+}
+
 export function prepareCriticRound(options, deps, host) {
   const root = options.root;
   const runner = criticRunnerFromEnv(deps.env ?? process.env);
   const invalid = validatePrepareFlags(options, runner, host);
   if (invalid !== null) return invalid;
+  if (options.delta !== true && (options.deltaInput !== undefined || options.commit === true || options.confirmFullRound === true)) return argumentRefusal(host, "prepare", "--delta-input, --commit and --confirm-full-round belong to --delta (a delta round, which runs the delta round driver first); add --delta or remove them");
+  if (options.delta === true) {
+    const delta = deltaRound(options, deps, host);
+    if (delta.refusal !== undefined) return delta.refusal;
+    options = delta.options;
+  }
   const fs = fsOf(deps);
   const earlier = (folder) => { try { return readRoundState(root, folder, { fs }); } catch { return null; } };
   // The `critic` preparation is reused as it is; the one addition is the hook that hands it the packet id of this folder's earlier round (no fresh packet on a re-run).

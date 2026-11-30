@@ -576,6 +576,9 @@ const TAKEOVER_REPAIR = {
   "CGB-TAKEOVER-OPEN": "The old batch holds a packet that is not consumed, or no packet at all without a released one. Finish that packet, or release it and inspect again: a batch of an earlier course whose packets were all released can be retired. To release an expired or abandoned packet: node ${PIPELINE_PLUGIN_ROOT}/scripts/session-critic-finalizer.mjs release --root <root> --request <file> with a request of schema pipeline.session-critic-release-request.v1 carrying packetId and reason.",
 };
 
+// C73 G5 (B21): the typed release of a round's own stuck packet, named next to the takeover verbs (the text carries the folder slot, never a guessed folder).
+const ROUND_RELEASE_HINT = " If the owner is the stuck packet of a round prepared with `prepare-dispatch.mjs critic-round prepare` and it holds no Critic output, release it with: node <plugin-root>/scripts/prepare-dispatch.mjs critic-round close --root <root> --folder <the folder the prepare step printed> --release, then run the prepare command again (a packet that holds a Critic output is recovered by the plain close command, never released).";
+
 function releaseActionsText(actions) {
   return actions.length === 0 ? "" : ` Open packets of that batch, release each (write the request body to its request file, then run the command): ${actions.map(a => `packet ${a.packetId} (${a.phase}): body ${JSON.stringify(a.request)} in ${a.requestFile}; ${a.command}. ${a.cost}`).join(" ")}`;
 }
@@ -606,7 +609,7 @@ function featureOwnership(c, courseKey, work) {
   const origin=indexPath(c,"origins",{kind:"feature-course",courseKey});
   if (!hits.length) { if(existsSync(origin))fail("CGB-CONFLICT");return null; }
   const batchRef = ref(hits[0].batchRef);
-  const conflict = () => { const actions = ownerReleaseActions(c, hits.map(h => h.batchRef)); const kept = keptReturnsOfBatches(c, hits.map(h => h.batchRef)); fail("CGB-CONFLICT", (kept.length > 0 ? keptReturnsDetail(kept) : TAKEOVER_DETAIL) + releaseActionsText(actions), actions.length > 0 ? actions : null); };
+  const conflict = () => { const actions = ownerReleaseActions(c, hits.map(h => h.batchRef)); const kept = keptReturnsOfBatches(c, hits.map(h => h.batchRef)); fail("CGB-CONFLICT", (kept.length > 0 ? keptReturnsDetail(kept) : TAKEOVER_DETAIL) + releaseActionsText(actions) + ROUND_RELEASE_HINT, actions.length > 0 ? actions : null); };
   if (hits.length !== work.length || !hits.every(h => eq(h.batchRef, batchRef))) conflict();
   const registered = registration(c, batchRef);
   if (registered.value.schema !== GENERIC_CRITIC_BATCH_V2_SCHEMA

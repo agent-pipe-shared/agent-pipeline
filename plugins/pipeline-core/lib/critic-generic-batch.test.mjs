@@ -646,6 +646,10 @@ test("PF94 c19 takeover refuses only the SAME course key; another key keeps the 
     const conflict=thrown(()=>assertFeatureCriticReviewUnitOwnership({repoRoot:fx.root,courseKey:other,logicalWorkIds:["AC-1","AC-2"]}));
     assert.equal(conflict?.code,"CGB-CONFLICT");
     assert.ok(conflict.message.includes("earlier course key of this feature")&&conflict.message.includes("no registered lineage"),conflict.message);
+    // C73 G5 (B21): the text also names the typed release of a round's own stuck packet and the rule that a Critic output is never released (an existing case: this file's case-id list is closed).
+    assert.ok(conflict.message.includes("inspect-course-takeover")&&conflict.message.includes("supersede-course-takeover"),"the takeover verbs stay named");
+    assert.ok(conflict.message.includes("prepare-dispatch.mjs critic-round close")&&conflict.message.includes("--folder <the folder the prepare step printed> --release"),conflict.message);
+    assert.ok(conflict.message.includes("holds no Critic output")&&conflict.message.includes("never released"),conflict.message);
   }finally{rmSync(fx.root,{recursive:true,force:true});}
 });
 test("PF95 CGB035 inspect lists every origins entry of the old batch (feature-course and delivery target) and they enter the digest",()=>{

@@ -1509,3 +1509,169 @@ test("C73 S4a: the Codex preparation's copyable spawn call (agent type, model, r
   assert.equal(result.next.spawnCall, spawnCall);
   assert.equal(result.next.agent_type, "worker", "the existing fields are unchanged");
 });
+
+// --- C73 G5 (AC-264 closest accepted criterion; greenfield 2026-11-30, 070_15 on Antigravity, rows AG6c AG5 AG7b B17 B21): the preparation knows its runner, prepares a wave in one call and wires the Critic round flags. ---
+const G5_BUILT = { ...BUILT, warnings: [{ code: "W" }, { code: "DBG-BUDGET-UNENFORCED", message: "no counter" }, { code: "DBG-EFFORT-ROUTE-DIFFERS", message: "effort differs" }] };
+const G5_READY = () => stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok(G5_BUILT) });
+const packageFile = (fields) => ({ readFile: () => JSON.stringify(fields) });
+
+test("C73 G5 AG6c: the runner the answer names is the one the briefing is bound to: the package field, then the Antigravity model alias; a package that names none on a Codex or Antigravity host stops before any step", () => {
+  const alias = prepareGoldfishDispatch(input, { ...packageFile({ modelId: "flash" }), env: { CLAUDECODE: "1" }, runCommand: G5_READY().runCommand });
+  assert.equal(alias.runner, "antigravity", "build infers antigravity from the model alias, so the answer must too");
+  assert.equal(alias.next.tool, "invoke_subagent");
+  assert.equal(prepareGoldfishDispatch(input, { ...packageFile({ runner: "antigravity", modelId: "m" }), env: { CLAUDECODE: "1" }, runCommand: G5_READY().runCommand }).runner, "antigravity", "an explicit package runner wins over the host");
+  for (const [host, env] of [["codex", { CODEX_THREAD_ID: "t1" }], ["antigravity", { AI_AGENT: "antigravity" }]]) {
+    const steps = stub({});
+    const refused = prepareGoldfishDispatch(input, { ...packageFile({ modelId: "gemini-4-hydrogen" }), env, runCommand: steps.runCommand });
+    assert.equal(refused.status, "stopped", host);
+    assert.equal(refused.stop.code, "PREP-RUNNER-NOT-IN-PACKAGE", host);
+    assert.ok(refused.stop.reason.includes(host) && refused.stop.repair.includes(`"runner": "${host}"`), `${host}: names the host and the one repair: ${JSON.stringify(refused.stop)}`);
+    assert.deepEqual(steps.calls, [], `${host}: no probe, no build for a briefing bound to the wrong runner`);
+  }
+  const onClaude = prepareGoldfishDispatch(input, { ...packageFile({ modelId: "claude-sonnet-5-5" }), env: { CLAUDECODE: "1" }, runCommand: G5_READY().runCommand });
+  assert.equal(onClaude.status, "ready");
+  assert.equal(onClaude.runner, "claude");
+  assert.equal(onClaude.warnings.some((entry) => entry.code === "PREP-RUNNER-DEFAULTED"), false, "a Claude host resolved the runner: nothing was defaulted");
+  const unknownHost = prepareGoldfishDispatch(input, { ...packageFile({ modelId: "claude-sonnet-5-5" }), env: {}, runCommand: G5_READY().runCommand });
+  assert.equal(unknownHost.runner, "claude");
+  assert.ok(unknownHost.warnings.some((entry) => entry.code === "PREP-RUNNER-DEFAULTED" && /runner/u.test(entry.message)), "an unresolved runner is never defaulted to claude silently");
+});
+
+test("C73 G5 AG6c: the unknown --runner refusal of the Goldfish verb says where the runner comes from", () => {
+  const error = parsePrepareDispatchArgv(["goldfish", "--root", ROOT, "--package", "p.json", "--runner", "antigravity"]).error;
+  assert.match(error, /^unknown flag --runner; accepted flags: /u, "the S4a refusal keeps its shape");
+  assert.match(error, /the runner is the "runner" field of the package/u);
+});
+
+test("C73 G5 AG6c: a warning of the build that every slice of a wave repeats (budget unenforced, effort differs from the route) is shown once per call and the repeats are named", () => {
+  const batch = runPrepareDispatch(["goldfish", "--root", ROOT, "--package", "scratch/a.package.json", "--package", "scratch/b.package.json", "--package", "scratch/c.package.json"], { ...packageFile({ runner: "claude" }), runCommand: G5_READY().runCommand });
+  assert.equal(batch.status, "ready");
+  assert.deepEqual(batch.batch[0].warnings.map((entry) => entry.code), ["W", "DBG-BUDGET-UNENFORCED", "DBG-EFFORT-ROUTE-DIFFERS"], "the first slice shows all of them");
+  for (const entry of batch.batch.slice(1)) {
+    assert.deepEqual(entry.warnings, [{ code: "W" }], "the other warnings of the slice stay");
+    assert.deepEqual(entry.warningsRepeated, ["DBG-BUDGET-UNENFORCED", "DBG-EFFORT-ROUTE-DIFFERS"], "nothing is dropped silently");
+  }
+  const single = prepareGoldfishDispatch(input, { ...packageFile({ runner: "claude" }), runCommand: G5_READY().runCommand });
+  assert.equal(single.warnings.length, 3, "one call, one slice: unchanged");
+  assert.equal(Object.hasOwn(single, "warningsRepeated"), false);
+  const twice = prepareGoldfishDispatch(input, { ...packageFile({ runner: "claude" }), runCommand: G5_READY().runCommand });
+  assert.equal(twice.warnings.length, 3, "a later call shows them again: there is no session key to keep them across calls");
+});
+
+const WAVE_DIR = "scratch/wave-1";
+const waveRun = (extra, deps = {}) => runPrepareDispatch(["wave", "--root", ROOT, ...extra], { readDir: () => ["b.package.json", "notes.txt", "a.package.json"], ...packageFile({ runner: "claude" }), runCommand: G5_READY().runCommand, ...deps });
+
+test("C73 G5 AG5: the wave verb prepares every package of a directory in one call, in name order, through the same path as the single goldfish verb", () => {
+  const steps = G5_READY();
+  const wave = waveRun(["--dir", WAVE_DIR], { runCommand: steps.runCommand });
+  assert.equal(wave.status, "ready", JSON.stringify(wave.stop ?? wave));
+  assert.equal(wave.verb, "wave");
+  assert.deepEqual(wave.batch.map((entry) => entry.package), [`${WAVE_DIR}/a.package.json`, `${WAVE_DIR}/b.package.json`], "only *.package.json, sorted");
+  assert.ok(wave.batch.every((entry) => entry.status === "ready" && entry.next !== undefined && entry.briefing.endsWith(".briefing.md")), "every slice prints its own spawn call");
+  assert.deepEqual(steps.keys(), ["dispatch-briefing.mjs probe", "dispatch-briefing.mjs build", "dispatch-briefing.mjs probe", "dispatch-briefing.mjs build"], "the probe still runs for each slice");
+  const partial = waveRun(["--dir", WAVE_DIR], { runCommand: stub({ "dispatch-briefing.mjs probe": (count) => (count === 1 ? no({ ready: false, findings: [{ code: "X", message: "m", repair: "r" }], warnings: [] }) : ok(READY)), "dispatch-briefing.mjs build": ok(G5_BUILT) }).runCommand });
+  assert.equal(partial.status, "stopped");
+  assert.equal(partial.verb, "wave");
+  assert.equal(partial.stop.code, "PREP-BATCH-PARTIAL");
+  assert.equal(partial.batch[0].stop.code, "X", "a per-slice refusal is never skipped");
+  assert.equal(partial.batch[1].status, "ready", "the others are prepared");
+});
+
+test("C73 G5 AG5: the wave verb refuses an unusable directory before any step, and has its own template and flags", () => {
+  for (const [extra, code, deps] of [[[], "PREP-ARGUMENT", {}], [["--dir", "../outside"], "PREP-ARGUMENT", {}], [["--dir", "/abs/dir"], "PREP-ARGUMENT", {}], [["--dir", "specs/x"], "PREP-ARGUMENT", {}], [["--dir", WAVE_DIR], "PREP-WAVE-EMPTY", { readDir: () => ["notes.txt"] }],
+    [["--dir", WAVE_DIR], "PREP-WAVE-EMPTY", { readDir: () => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); } }], [["--dir", WAVE_DIR], "PREP-WAVE-TOO-LARGE", { readDir: () => Array.from({ length: 33 }, (_, index) => `s${String(index).padStart(2, "0")}.package.json`) }]]) {
+    const steps = stub({});
+    const refused = waveRun(extra, { ...deps, runCommand: steps.runCommand });
+    assert.equal(refused.status, "stopped", extra.join(" "));
+    assert.equal(refused.stop.code, code, `${extra.join(" ")}: ${refused.stop.reason}`);
+    assert.deepEqual(steps.calls, [], `${extra.join(" ")}: nothing ran`);
+  }
+  const template = runPrepareDispatch(["wave", "--print-template"], {});
+  assert.equal(template.status, "ready");
+  assert.deepEqual(Object.keys(template.template.skeleton).sort(), ["--dir", "--root"]);
+  assert.match(parsePrepareDispatchArgv(["wave", "--root", ROOT, "--dir", WAVE_DIR, "--bogus", "x"]).error, /^unknown flag --bogus; accepted flags: .*--dir/u);
+  assert.equal(parsePrepareDispatchArgv(["wave", "--root", ROOT, "--dir", WAVE_DIR, "--no-goldfish-running"]).options.noGoldfishRunning, true);
+  assert.match(PREPARE_DISPATCH_HELP, /prepare-dispatch\.mjs wave --root <root> --dir <scratch\/directory>/u);
+});
+
+test("C73 G5 B17/B21: critic-round close takes --release (and no --recover: the recovery mode is entered by the close itself), and the help says so", () => {
+  assert.equal(parsePrepareDispatchArgv(["critic-round", "close", "--root", ROOT, "--folder", "f1", "--release"]).options.release, true);
+  assert.match(parsePrepareDispatchArgv(["critic-round", "close", "--root", ROOT, "--folder", "f1", "--recover"]).error, /^unknown flag --recover; accepted flags: .*--release/u);
+  assert.match(PREPARE_DISPATCH_HELP, /--release \(CGB-CONFLICT\)[^\n]*recovery mode/u, "the help names that the close enters its recovery mode itself");
+});
+
+// AG7b: `critic-round prepare --delta` runs the delta driver (critic-delta-round.mjs, with --base), then the ordinary round preparation over the flags the driver's launch carries.
+const DELTA_SPEC = "specs/f/spec.md";
+const DELTA_REG = "5".repeat(40);
+const DELTA_LAUNCH = `node <plugin-root>/scripts/prepare-dispatch.mjs critic-round prepare --root ${ROOT} --spec ${DELTA_SPEC} --base ${PREV} --candidate ${HEAD} --evidence specs/f/evidence/dr.json --registration-commit ${DELTA_REG} --delta-request specs/f/evidence/delta-request.json --model-id <model id of the review tier> --effort high`;
+const DELTA_HEAD = ["--delta", "--delta-input", "scratch/delta-input.json", "--label", "dr", ...K_CLAUDE];
+const DELTA_CMD = ["--", "node", "--test", "a.test.mjs"];
+const DELTA_FLAGS = [...DELTA_HEAD, ...DELTA_CMD];
+const deltaBase = K_BASE_FLAGS.slice(0, 8);
+function kDelta(argv, driver, { memory = memoryFs() } = {}) {
+  const steps = stub({ "critic-delta-round.mjs": driver, "critic-dispatch-preflight.mjs": ok(kPreflight()), "critic-correction-input-bindings.mjs derive": ok({ digestSha256: "9".repeat(64), path: BINDINGS_FILE }),
+    "git rev-list": { status: 0, stdout: `${MID}\n${HEAD}\n`, stderr: "" }, "git rev-parse": { status: 0, stdout: `${HEAD}\n`, stderr: "" } });
+  const admitted = [];
+  const result = runPrepareDispatch(["critic-round", "prepare", ...argv], { exists: memory.exists, mkdir: memory.mkdir, writeFile: memory.writeFile, rename: memory.rename, readFile: memory.readFile, env: K_ENV.claude, runCommand: steps.runCommand,
+    admitCli: (cli) => { admitted.push(cli); return { exitCode: 0, output: { status: "admitted" } }; } });
+  return { result, steps, admitted };
+}
+const driverSays = (fields, status = 0) => ({ status, stdout: JSON.stringify({ schema: "pipeline.critic-delta-round.v1", exitCode: status, ...fields }), stderr: "" });
+
+test("C73 G5 AG7b: critic-round prepare --delta runs the delta driver with --base, then prepares the round over the flags its launch carries", () => {
+  const { result, steps, admitted } = kDelta([...deltaBase, ...DELTA_HEAD, "--commit", ...DELTA_CMD], driverSays({ status: "complete", step: "preflight", launch: DELTA_LAUNCH, next: [DELTA_LAUNCH] }));
+  assert.equal(result.status, "ready", JSON.stringify(result.stop ?? result));
+  assert.equal(result.verb, "critic-round");
+  assert.deepEqual(steps.keys().slice(0, 2), ["critic-delta-round.mjs", "critic-dispatch-preflight.mjs"], "the driver first, then the ordinary preparation");
+  const argv = steps.calls[0].argv.slice(1);
+  const flag = (name) => argv[argv.indexOf(name) + 1];
+  assert.equal(flag("--base"), PREV);
+  assert.equal(flag("--candidate"), HEAD);
+  assert.equal(flag("--spec"), DELTA_SPEC);
+  assert.equal(flag("--log"), "specs/f/evidence/dr.log");
+  assert.equal(flag("--out"), "specs/f/evidence/dr.json");
+  assert.equal(flag("--input"), "scratch/delta-input.json");
+  assert.ok(argv.includes("--commit") && !argv.includes("--confirm-full-round"));
+  assert.deepEqual(argv.slice(argv.indexOf("--")), ["--", "node", "--test", "a.test.mjs"], "the check command runs last, as the driver takes it");
+  const preflight = steps.calls[1].argv;
+  assert.equal(preflight[preflight.indexOf("--registration-commit") + 1], DELTA_REG, "the flags the driver's launch carried reach the preflight");
+  assert.equal(preflight[preflight.indexOf("--delta-request") + 1], "specs/f/evidence/delta-request.json");
+  assert.equal(preflight[preflight.indexOf("--evidence") + 1], "specs/f/evidence/dr.json");
+  assert.equal(admitted.length, 1, "the round is admitted once");
+});
+
+test("C73 G5 AG7b: a delta driver that stops keeps its step, code and next steps, and no round is prepared; one that gives no readable launch stops with its own code", () => {
+  const commitStep = { paths: ["specs/f/evidence/dr.json"], commands: ["git add -f -- specs/f/evidence/dr.json", "git commit -F scratch/critic-delta-round-commit.txt -- specs/f/evidence/dr.json"] };
+  const stoppedAtCommit = kDelta([...deltaBase, ...DELTA_FLAGS], driverSays({ status: "stopped", step: "commit-diagnostic", commitStep, next: [...commitStep.commands, "then run this command again"] }, 3));
+  assert.equal(stoppedAtCommit.result.status, "stopped");
+  assert.equal(stoppedAtCommit.result.verb, "critic-round");
+  assert.equal(stoppedAtCommit.result.stop.step, "delta-round");
+  assert.equal(stoppedAtCommit.result.stop.code, "PREP-DELTA-COMMIT-DIAGNOSTIC");
+  assert.ok(stoppedAtCommit.result.stop.repair.includes("git commit -F scratch/critic-delta-round-commit.txt"), "the driver's next steps are the repair");
+  assert.deepEqual(stoppedAtCommit.result.delta.commitStep, commitStep);
+  assert.deepEqual(stoppedAtCommit.steps.keys(), ["critic-delta-round.mjs"], "no preflight, no admission after a stop");
+  assert.deepEqual(stoppedAtCommit.admitted, []);
+  const coded = kDelta([...deltaBase, ...DELTA_FLAGS], driverSays({ status: "stopped", step: "judgment", code: "CDR-JUDGMENT-MISSING", detail: "no boolean", next: ["set both"] }, 3));
+  assert.equal(coded.result.stop.code, "CDR-JUDGMENT-MISSING");
+  assert.equal(coded.result.stop.reason, "no boolean");
+  for (const [answer, code] of [[driverSays({ status: "complete", step: "preflight", launch: null, next: [] }), "PREP-DELTA-LAUNCH-UNREADABLE"], [driverSays({ status: "complete", step: "preflight", launch: "node x.mjs critic-round prepare --root r", next: [] }), "PREP-DELTA-LAUNCH-UNREADABLE"],
+    [{ status: 1, stdout: "", stderr: "boom" }, "PREP-DELTA-ROUND-FAILED"]]) {
+    const bad = kDelta([...deltaBase, ...DELTA_FLAGS], answer);
+    assert.equal(bad.result.stop.code, code);
+    assert.deepEqual(bad.admitted, [], "nothing is admitted");
+  }
+});
+
+test("C73 G5 AG7b: --delta needs its evidence name, input file and check command, the delta-only flags need --delta, and each refusal runs nothing", () => {
+  const none = kDelta([...deltaBase, "--delta", ...K_CLAUDE], driverSays({}));
+  assert.equal(none.result.stop.code, "PREP-ARGUMENT");
+  for (const needed of ["--delta-input", "--label", "check command"]) assert.ok(none.result.stop.reason.includes(needed), `names ${needed}: ${none.result.stop.reason}`);
+  for (const alone of [["--delta-input", "scratch/i.json"], ["--commit"], ["--confirm-full-round"]]) {
+    const refused = kDelta([...deltaBase, ...K_CLAUDE, ...alone], driverSays({}));
+    assert.equal(refused.result.stop.code, "PREP-ARGUMENT", alone.join(" "));
+    assert.ok(refused.result.stop.reason.includes("--delta"), alone.join(" "));
+    assert.deepEqual(refused.steps.calls, [], alone.join(" "));
+  }
+  assert.deepEqual(none.steps.calls, []);
+  assert.match(PREPARE_DISPATCH_HELP, /critic-round prepare[^\n]*\n[^\n]*--delta --delta-input <path>/u);
+});

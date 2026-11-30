@@ -7,7 +7,7 @@
  * commits, pushes, signs or approves. The single scripts keep working and stay the fallback (references/happy-path.md).
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { argumentFindings } from "../lib/argument-findings.mjs";
@@ -19,6 +19,7 @@ import { stripDispatchRecordForCritic } from "../lib/dispatch-record-strip-for-c
 import { walkDispatchRecordsForReview } from "../lib/review-admission-read.mjs";
 import { CRITIC_BRIEFING_ROLE, renderPointerPrompt, verifyCriticBriefing } from "../lib/briefing-file-reference.mjs";
 import { criticRunnerFromEnv, isWslEnv } from "../lib/critic-route-assurance.mjs";
+import { ANTIGRAVITY_NATIVE_MODELS } from "../lib/dispatch-model-enforcement.mjs";
 import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
 import { deriveCriticDeltaTargets } from "../lib/critic-delta-targets.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
@@ -40,10 +41,11 @@ const ADMIT_REQUEST_FILE = "scratch/session-critic-finalization-request.json";
 
 export const PREPARE_DISPATCH_HELP = `Usage:
   node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--package <package.json>]... [--out scratch/<briefing>.md] [--no-goldfish-running]
+  node <plugin-root>/scripts/prepare-dispatch.mjs wave --root <root> --dir <scratch/directory> [--no-goldfish-running]
   node <plugin-root>/scripts/prepare-dispatch.mjs critic --root <root> --spec <path> --base <ref> --candidate <full commit id> [--guardrail <path>]... [--evidence <path>]...
        [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--correction-input-bindings <file>] [--registration-commit <full commit id>] [--successor-of <feature-id>] [--model-id <model id>] [--critic-model <m> --critic-effort <e>] [--label <name> -- <check command> <args>]
   node <plugin-root>/scripts/prepare-dispatch.mjs critic-round prepare --root <root> --spec <path> --base <ref> --candidate <full commit id> --model-id <id> --effort <effort>
-       [--route-id <id> --adapter <id> --provider <id> | --agent-type <type> on Codex] [--session-label <label>] [other critic flags, --label <name> -- <check command>]
+       [--route-id <id> --adapter <id> --provider <id> | --agent-type <type> on Codex] [--session-label <label>] [--delta --delta-input <path> [--commit] [--confirm-full-round]] [other critic flags, --label <name> -- <check command>]
   node <plugin-root>/scripts/prepare-dispatch.mjs critic-round close --root <root> --folder <folder> [--message-file <path>] [--allow-caller-authored-fallback] [--stage] [--release]
   node <plugin-root>/scripts/prepare-dispatch.mjs critic-fill --root <root> --briefing <path> --fill NAME=value [--fill NAME=value]...
   node <plugin-root>/scripts/prepare-dispatch.mjs critic-pointer --root <root> --briefing <final path>
@@ -73,7 +75,12 @@ critic-round prepare: the whole round preparation in one run. It reuses the crit
   scratch/critic-briefing/<folder>/round.json (a re-run reuses its packet id, so nothing is admitted twice) and prints one spawn instruction per briefing entry plus the close command.
 critic-round close: collects the Critic's verdict (the verdict kept beside its Source return; --message-file only for a Codex round without one, then labelled caller-authored), writes it where the request names it and
   finalizes through the finalizer; --allow-caller-authored-fallback stays the explicit opt-in and --stage stages exactly the printed paths. It prints the lineage commitPaths and never commits; a finished round answers with its recorded outcome.
-  --release (CGB-CONFLICT) releases this round's own stuck packet when it holds no Critic output (an output is recovered by the identical close, never discarded), so the prepare command can admit a fresh packet; it finalizes nothing.
+  --release (CGB-CONFLICT) releases this round's own stuck packet when it holds no Critic output (an output is recovered by the identical close, never discarded), so the prepare command can admit a fresh packet; it finalizes nothing. The close enters its recovery mode itself (the Critic's captured final message is replayed): there is no --recover flag.
+critic-round prepare --delta (a delta round, round 2 and later): first runs critic-delta-round.mjs with --root --spec --base --candidate, --log/--out named after --label under the Spec's evidence directory, --input <--delta-input>, the check command after -- and, when given, --commit
+  (the driver makes its evidence commits itself) and --confirm-full-round; it then prepares the round over the flags the driver's launch carries. A driver stop keeps its step, code and next steps ("delta"); run the identical command again after it.
+wave: prepares every *.package.json of one scratch/ directory (at most 32, in name order) in one call, each through the whole goldfish path; the output is the goldfish batch with verb "wave": batch[i].next is that slice's spawn call and a stopped slice keeps its own stop.
+goldfish runner: the runner is the "runner" field of the package (or, when it names none, the Antigravity model alias of its modelId); a package that names none on a Codex or Antigravity host stops (PREP-RUNNER-NOT-IN-PACKAGE), on an unknown host the answer carries PREP-RUNNER-DEFAULTED.
+  Warnings DBG-BUDGET-UNENFORCED and DBG-EFFORT-ROUTE-DIFFERS are shown once per call: the repeats of a batch or wave are named in "warningsRepeated".
 critic-fill: the Claude route to hand a Critic its briefing as a verified pointer instead of retyping the ~12k-token file. --briefing is a draft the critic verb wrote
   (scratch/critic-briefing/<folder>/critic[-<part>].briefing.md); every <FILL ...> slot needs one --fill NAME=value: MODEL_ID takes the concrete model id (one token, never
   inherit) and EFFORT one of low, medium, high, xhigh, max. A value for no slot, an open slot, a value outside that vocabulary and a draft with a Codex slot are
@@ -138,8 +145,31 @@ const asReason = (step) => (step.value?.reason ?? step.value?.message ?? step.va
 function readPackage(root, packagePath, deps) {
   try { const parsed = JSON.parse((deps.readFile ?? readFileSync)(resolve(root, packagePath), "utf8")); return parsed !== null && typeof parsed === "object" ? parsed : {}; } catch { return {}; }
 }
-function packageRunner(root, packagePath, deps) {
-  return readPackage(root, packagePath, deps).runner ?? "claude";
+/**
+ * C73 G5 (AG6c): the runner the answer names is the one the briefing is BOUND to. `build` reads it from the package alone (an explicit field, else the Antigravity alias of the model id),
+ * so a flag or the host cannot reach the binding: a package that names none on a Codex or Antigravity host stops with the one repair, never builds a claude briefing and prints another runner's spawn.
+ */
+function resolveRunner(pkg, env) {
+  if (typeof pkg.runner === "string") return { runner: pkg.runner };
+  if (typeof pkg.modelId === "string" && ANTIGRAVITY_NATIVE_MODELS.includes(pkg.modelId)) return { runner: "antigravity" };
+  const host = criticRunnerFromEnv(env);
+  if (host === "codex" || host === "antigravity") {
+    return { stop: { code: "PREP-RUNNER-NOT-IN-PACKAGE", reason: `the package names no runner and this session runs on ${host}, but the briefing would be built for claude`,
+      repair: `add "runner": "${host}" to the package (the runner is the "runner" field of the package; there is no --runner flag) and run the identical command again` } };
+  }
+  return host === "claude" ? { runner: "claude" } : { runner: "claude", defaulted: true };
+}
+
+// C73 G5 (AG6c): these two warnings of a build repeat for every slice of a wave; one call shows each once and names the repeats. Keyed by what makes them differ (the runner of the budget notice, the route text of the effort notice).
+const ONCE_PER_CALL_WARNINGS = new Set(["DBG-BUDGET-UNENFORCED", "DBG-EFFORT-ROUTE-DIFFERS"]);
+function onceWarnings(warnings, seen) {
+  const shown = [], repeated = [];
+  for (const warning of warnings) {
+    if (!ONCE_PER_CALL_WARNINGS.has(warning?.code)) { shown.push(warning); continue; }
+    const key = `${warning.code}|${warning.runner ?? warning.message}`;
+    if (!seen.has(key)) { seen.add(key); shown.push(warning); } else if (!repeated.includes(warning.code)) repeated.push(warning.code);
+  }
+  return { shown, repeated };
 }
 
 const NOT_RUNNABLE_CODE = "DBG-MODULE-NOT-RUNNABLE";
@@ -169,6 +199,9 @@ function healCommand(warning) { return /\bnode\s+\S*routine-repair\.mjs\b.*$/u.e
 export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldfishRunning = false }, deps = {}) {
   const verb = "goldfish";
   if (typeof packagePath !== "string" || packagePath === "") return stopped(verb, "arguments", { code: "PREP-ARGUMENT", reason: "--package is required", repair: usageRepair("goldfish") }, "PREP-ARGUMENT");
+  const parsedPackage = readPackage(root, packagePath, deps);
+  const resolved = resolveRunner(parsedPackage, deps.env ?? process.env);
+  if (resolved.stop !== undefined) return stopped(verb, "arguments", resolved.stop, resolved.stop.code);
   const run = deps.runCommand ?? defaultRunner(root);
   const step = stepOf(run);
   const probeArgv = ["probe", "--package", packagePath, "--root", root];
@@ -208,12 +241,12 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
   const briefing = out ?? `scratch/${basename(packagePath).replace(/\.json$/u, "").replace(/\.package$/u, "")}.briefing.md`;
   const built = step("dispatch-briefing.mjs", ["build", "--package", packagePath, "--out", briefing, "--root", root]);
   if (built.exit !== 0 || built.value?.ok !== true) return stopped(verb, "build", asReason(built), "PREP-BUILD-FAILED");
-  const warnings = built.value.warnings ?? [];
-  const parsedPackage = readPackage(root, packagePath, deps);
-  const runner = parsedPackage.runner ?? "claude";
+  const { shown, repeated } = onceWarnings(built.value.warnings ?? [], deps.warningsSeen ?? new Set());
+  const runner = resolved.runner;
+  const warnings = resolved.defaulted === true ? [...shown, { code: "PREP-RUNNER-DEFAULTED", message: "the package names no runner and the environment names none, so the briefing was built for claude; add \"runner\" to the package when this is another runner" }] : shown;
   // C73 S4d (3): the build bound a module slice; from correction round 4 on the answer carries ONE report-only notice (never a stop; status, exit and call stay as they are).
   const correction = moduleCorrectionNotice(parsedPackage.module, parsedPackage.id);
-  const common = { runner, briefing, sha256: built.value.sha256 ?? null, warnings, ...(correction === null ? {} : { correctionNotice: correction }), ...(beforeDispatch === null ? {} : { beforeDispatch }) };
+  const common = { runner, briefing, sha256: built.value.sha256 ?? null, warnings, ...(repeated.length === 0 ? {} : { warningsRepeated: repeated }), ...(correction === null ? {} : { correctionNotice: correction }), ...(beforeDispatch === null ? {} : { beforeDispatch }) };
   if (runner === "codex") {
     const prepared = step("codex-native-dispatch-prepare.mjs", ["prepare", "--root", root, "--briefing", briefing]);
     if (prepared.exit !== 0 || !["prepared", "not-applicable"].includes(prepared.value?.status)) return stopped(verb, "codex-prepare", asReason(prepared), "PREP-CODEX-PREPARE-FAILED");
@@ -239,8 +272,9 @@ export function prepareGoldfishBatch({ root, packages, noGoldfishRunning = false
   const step = stepOf(deps.runCommand ?? defaultRunner(root));
   let lockSeen = false;
   const retireLock = () => step("session-authority-repair.mjs", ["heal", "--root", root]);
+  const batchDeps = { ...deps, warningsSeen: new Set() };
   const prepareOne = (packagePath) => {
-    const { schema: _schema, verb: _verb, ...entry } = prepareGoldfishDispatch({ root, packagePath, noGoldfishRunning }, deps);
+    const { schema: _schema, verb: _verb, ...entry } = prepareGoldfishDispatch({ root, packagePath, noGoldfishRunning }, batchDeps);
     return { package: packagePath, ...entry };
   };
   const batch = [];
@@ -267,6 +301,28 @@ export function prepareGoldfishBatch({ root, packages, noGoldfishRunning = false
   if (lockRepair !== undefined) for (const entry of refused) if (isLockStop(entry)) entry.stop.repair = lockRepair;
   return outcome("goldfish", "stopped", { stop: { step: "batch", code: "PREP-BATCH-PARTIAL", reason: `${refused.length} of ${batch.length} packages stopped (${refused.map((entry) => entry.package).join(", ")}); the others are prepared`,
     repair: `${lockRepair === undefined ? "" : `registry lock (one repair for every package that names it): ${lockRepair}; then `}fix the stopped packages named in batch[].stop and run the identical command again; a prepared briefing is rebuilt from its package and never edited` }, batch });
+}
+
+const WAVE_MAX_PACKAGES = 32; // the slice queue's own wave limit (scripts/slice-queue.mjs)
+const WAVE_DIR = /^scratch\/[A-Za-z0-9._/-]+$/u;
+
+/**
+ * C73 G5 (AG5): a wave in one call. A thin loop: the *.package.json files of one scratch/ directory, in name order, go through prepareGoldfishBatch, so every slice keeps its whole probe/heal/build/native path
+ * and its own refusal (nothing is skipped for the wave). A queue row names a briefing file, not a package, so the directory is where the Coordinator's packages of the wave already are.
+ */
+export function prepareWave({ root, dir, noGoldfishRunning = false }, deps = {}) {
+  const verb = "wave";
+  const refuse = (code, reason, repair = usageRepair(verb)) => stopped(verb, "arguments", { code, reason, repair }, code);
+  const missing = requiredFlagFindings(verb, { "--dir": dir });
+  if (missing.length > 0) return refuse("PREP-ARGUMENT", missing.join("; "));
+  const rel = posix.normalize(String(dir).replace(/\\/gu, "/")).replace(/\/+$/u, "");
+  if (!WAVE_DIR.test(rel) || rel.split("/").includes("..")) return refuse("PREP-ARGUMENT", `--dir must be a directory under scratch/ of the root (got ${JSON.stringify(String(dir).slice(0, 80))})`, "pass the directory that holds the *.package.json files of this wave, e.g. scratch/wave-1");
+  let names;
+  try { names = (deps.readDir ?? readdirSync)(resolve(root, rel)); } catch { names = []; }
+  const packages = names.filter((name) => name.endsWith(".package.json")).sort().map((name) => `${rel}/${name}`);
+  if (packages.length === 0) return refuse("PREP-WAVE-EMPTY", `${rel} holds no *.package.json file`, "write one closed package per slice of the wave into that directory (prepare-dispatch.mjs goldfish --print-template prints the skeleton), then run the identical command again");
+  if (packages.length > WAVE_MAX_PACKAGES) return refuse("PREP-WAVE-TOO-LARGE", `${rel} holds ${packages.length} packages; a wave is at most ${WAVE_MAX_PACKAGES}`, "split the directory in two waves (the slice queue offers at most that many in one wave)");
+  return { ...prepareGoldfishBatch({ root, packages, noGoldfishRunning }, deps), verb, dir: rel };
 }
 
 const BATCH_LOCK_RETRIES = 2;
@@ -634,17 +690,18 @@ const SINGLE_FLAGS = { goldfish: { "--root": "root", "--package": "packagePath",
   "design-review": { "--root": "root", "--feature": "featureId", "--prd": "prdPath", "--spec": "specPath", "--previous": "previousPath", "--previous-commit": "previousCommit", "--ruleset-sha": "rulesetSha", "--model-id": "modelId", "--effort": "effort", "--out": "outPath" },
   "reader-review": { "--root": "root", "--feature": "featureId", "--candidate": "candidate", "--previous-round": "previousRound", "--previous-commit": "previousCommit", "--checker": "checkerPath" },
   critic: CRITIC_FLAGS,
-  "critic-round prepare": { ...CRITIC_FLAGS, "--effort": "effort", "--session-label": "sessionLabel", "--agent-type": "agentType", "--route-id": "routeId", "--adapter": "adapter", "--provider": "provider" },
+  "critic-round prepare": { ...CRITIC_FLAGS, "--effort": "effort", "--session-label": "sessionLabel", "--agent-type": "agentType", "--route-id": "routeId", "--adapter": "adapter", "--provider": "provider", "--delta-input": "deltaInput" },
+  wave: { "--root": "root", "--dir": "dir" },
   "critic-round close": { "--root": "root", "--folder": "folder", "--message-file": "messageFile" } };
 
 // C73 S4a: the flags a verb takes besides its SINGLE_FLAGS entries (repeated or switch flags); the parser and its unknown-flag refusal read this one table.
 const CRITIC_EXTRA_FLAGS = ["--guardrail", "--evidence"];
-const EXTRA_FLAGS = { goldfish: ["--no-goldfish-running"], critic: CRITIC_EXTRA_FLAGS, "critic-round prepare": CRITIC_EXTRA_FLAGS, "critic-fill": ["--fill"], "design-review": ["--companion"],
+const EXTRA_FLAGS = { goldfish: ["--no-goldfish-running"], wave: ["--no-goldfish-running"], critic: CRITIC_EXTRA_FLAGS, "critic-round prepare": [...CRITIC_EXTRA_FLAGS, "--delta", "--commit", "--confirm-full-round"], "critic-fill": ["--fill"], "design-review": ["--companion"],
   "critic-round close": ["--allow-caller-authored-fallback", "--stage", "--release"] };
 
 // C71-P (W-T10, AC-264): the flags each verb requires, with their expected form; the refusal names every missing or invalid one at once (lib/argument-findings.mjs).
 const SPEC_BASE_CANDIDATE = [{ flag: "--spec", form: "<path>" }, { flag: "--base", form: "<ref>" }, { flag: "--candidate", form: "<full commit id>" }];
-const REQUIRED_FLAGS = { goldfish: [{ flag: "--package", form: "<package.json>" }], critic: SPEC_BASE_CANDIDATE, "critic-round prepare": SPEC_BASE_CANDIDATE,
+const REQUIRED_FLAGS = { goldfish: [{ flag: "--package", form: "<package.json>" }], wave: [{ flag: "--dir", form: "<scratch/directory>" }], critic: SPEC_BASE_CANDIDATE, "critic-round prepare": SPEC_BASE_CANDIDATE,
   "design-review": [{ flag: "--feature", form: "<feature id>" }, { flag: "--prd", form: "<path>" }, { flag: "--spec", form: "<path>" }],
   "reader-review": [{ flag: "--feature", form: "<feature id>" }, { flag: "--candidate", form: "<40-hex commit id>", valid: (value) => COMMIT.test(value) }] };
 const requiredFlagFindings = (key, values) => argumentFindings(REQUIRED_FLAGS[key] ?? [], values);
@@ -767,7 +824,7 @@ export function prepareReaderReviewDispatch(input, deps = {}) {
 
 export function parsePrepareDispatchArgv(argv) {
   const verb = argv[0];
-  if (!["goldfish", "critic", "critic-round", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(verb)) return { error: `the verbs are goldfish, critic, critic-round, critic-fill, critic-pointer, design-review and reader-review; got ${JSON.stringify(verb ?? null)}` };
+  if (!["goldfish", "wave", "critic", "critic-round", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(verb)) return { error: `the verbs are goldfish, wave, critic, critic-round, critic-fill, critic-pointer, design-review and reader-review; got ${JSON.stringify(verb ?? null)}` };
   // C70-K: `critic-round` takes its sub-verb as the second word; its flag table and its critic-style flags are the sub-verb's.
   const round = verb === "critic-round" ? argv[1] : null;
   if (verb === "critic-round" && !["prepare", "close"].includes(round)) return { error: `critic-round takes prepare or close; got ${JSON.stringify(round ?? null)}` };
@@ -781,13 +838,16 @@ export function parsePrepareDispatchArgv(argv) {
     const spelled = flags[index];
     const flag = (verb === "design-review" || verb === "reader-review") && spelled === "--feature-id" ? "--feature" : spelled;
     if (flag !== spelled) console.error("--feature-id is read as --feature (the name this script prints); use --feature next time.");
-    if (verb === "goldfish" && flag === "--no-goldfish-running") { options.noGoldfishRunning = true; continue; }
+    if ((verb === "goldfish" || verb === "wave") && flag === "--no-goldfish-running") { options.noGoldfishRunning = true; continue; }
+    if (flagKey === "critic-round prepare" && flag === "--delta") { options.delta = true; continue; }
+    if (flagKey === "critic-round prepare" && flag === "--commit") { options.commit = true; continue; }
+    if (flagKey === "critic-round prepare" && flag === "--confirm-full-round") { options.confirmFullRound = true; continue; }
     if (flagKey === "critic-round close" && flag === "--allow-caller-authored-fallback") { options.allowCallerAuthoredFallback = true; continue; }
     if (flagKey === "critic-round close" && flag === "--stage") { options.stage = true; continue; }
     if (flagKey === "critic-round close" && flag === "--release") { options.release = true; continue; }
     if (flag === "--print-template") { options.printTemplate = true; continue; }
     // C73 S4a: an unknown flag is refused before its value is read, and the refusal lists what the verb does accept (a guessed --runner cost a run per runner).
-    if (!Object.hasOwn(SINGLE_FLAGS[flagKey] ?? {}, flag) && !(EXTRA_FLAGS[flagKey] ?? []).includes(flag)) return { error: `unknown flag ${flag}; accepted flags: ${[...Object.keys(SINGLE_FLAGS[flagKey] ?? {}), ...(EXTRA_FLAGS[flagKey] ?? []), "--print-template"].join(" ")}` };
+    if (!Object.hasOwn(SINGLE_FLAGS[flagKey] ?? {}, flag) && !(EXTRA_FLAGS[flagKey] ?? []).includes(flag)) return { error: `unknown flag ${flag}; accepted flags: ${[...Object.keys(SINGLE_FLAGS[flagKey] ?? {}), ...(EXTRA_FLAGS[flagKey] ?? []), "--print-template"].join(" ")}${flag === "--runner" && (verb === "goldfish" || verb === "wave") ? "; the runner is the \"runner\" field of the package, not a flag" : ""}` };
     const value = flags[index + 1];
     if (value === undefined || value.startsWith("--")) return { error: `${flag} needs a value` };
     index += 1;
@@ -814,7 +874,7 @@ export function parsePrepareDispatchArgv(argv) {
 }
 
 /** What the critic-round verb body needs from this module (passed in, so that module imports nothing from here). */
-const ROUND_HOST = { prepareCriticDispatch, prepareCriticFill, stopped, outcome, usageRepair, criticArgv, SELF };
+const ROUND_HOST = { prepareCriticDispatch, prepareCriticFill, stopped, outcome, usageRepair, criticArgv, lastJson, SELF };
 
 // C72 W1-B (B5/C43): the valid values, or where the default comes from, of the flags an argument refusal most often names. Added to the refusal reason for each flag the reason mentions.
 const FLAG_VALUES = {
@@ -836,9 +896,10 @@ export function runPrepareDispatch(argv, deps = {}) { return withFlagValues(runP
 
 function runPrepare(argv, deps = {}) {
   const parsed = parsePrepareDispatchArgv(argv);
-  if (parsed.error !== undefined) return stopped(["critic", "critic-round", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(argv[0]) ? argv[0] : "goldfish", "arguments", { code: "PREP-ARGUMENT", reason: parsed.error, repair: usageRepair(argv[0] === "critic-round" ? `critic-round ${argv[1]}` : argv[0]) }, "PREP-ARGUMENT");
+  if (parsed.error !== undefined) return stopped(["wave", "critic", "critic-round", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(argv[0]) ? argv[0] : "goldfish", "arguments", { code: "PREP-ARGUMENT", reason: parsed.error, repair: usageRepair(argv[0] === "critic-round" ? `critic-round ${argv[1]}` : argv[0]) }, "PREP-ARGUMENT");
   if (parsed.options.printTemplate === true) return printTemplate(parsed.options.verb, parsed.options.round ?? null);
   if (parsed.options.verb === "critic-round") return (parsed.options.round === "prepare" ? prepareCriticRound : closeCriticRound)(parsed.options, deps, ROUND_HOST);
+  if (parsed.options.verb === "wave") return prepareWave(parsed.options, deps);
   if (parsed.options.packages.length > 1) return prepareGoldfishBatch(parsed.options, deps);
   if (parsed.options.verb === "critic-fill") return prepareCriticFill(parsed.options, deps);
   if (parsed.options.verb === "critic-pointer") return prepareCriticPointer(parsed.options, deps);
