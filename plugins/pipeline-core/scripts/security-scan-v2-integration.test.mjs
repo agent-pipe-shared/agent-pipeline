@@ -444,13 +444,13 @@ test("C46 open gap (a): with every scanner disabled the scan exits 2 and names e
     assert.equal(evidenceV2, null, "no capability record exists, so no v2 envelope can be valid");
     assert.ok(verdictV2, "the verdict is still decided from the plan and returned");
     assert.equal(verdictV2.plan.source, catalog ? "repo-catalog" : "plugin-default-catalog");
-    assert.deepEqual(verdictV2.plan.required, ["cap.sca", "cap.secrets"], "the universal controls require secrets and SCA whatever scanner ran");
+    assert.deepEqual(verdictV2.plan.required, ["cap.sast", "cap.sca", "cap.secrets"], "restated by W3-CL2 (4a): the catalogue requires SAST too, the manifest-disabled Semgrep no longer drops it; secrets and SCA are required whatever scanner ran");
     assert.equal(verdictV2.v1ExitCode, 0, "the v1 rules alone see nothing wrong");
     assert.equal(exitCode, 2, "the v2 verdict is the exit authority");
     assert.equal(evidence.exitCode, 2, "the written v1 evidence carries the final exit code");
     assert.equal(verdictV2.verdict.blocking, true);
     const missing = verdictV2.coverage.requiredCapabilityMissing;
-    assert.deepEqual(missing.map((m) => m.capabilityId), ["cap.sca", "cap.secrets"]);
+    assert.deepEqual(missing.map((m) => m.capabilityId), ["cap.sast", "cap.sca", "cap.secrets"]);
     for (const item of missing) {
       assert.equal(item.tool, null, "no scanner ran, so no tool is named");
       assert.match(item.reason, /disabled in the manifest/u);
@@ -470,7 +470,57 @@ test("C46 open gap (c): a required capability whose scanner is disabled is named
   const { exitCode, verdictV2 } = await scanFixture(rootDir, CLEAN_ENV);
   assert.equal(exitCode, 2);
   assert.deepEqual(verdictV2.coverage.passed, ["cap.secrets"]);
-  assert.deepEqual(verdictV2.coverage.requiredCapabilityMissing.map((m) => m.capabilityId), ["cap.sca"]);
+  assert.deepEqual(verdictV2.coverage.requiredCapabilityMissing.map((m) => m.capabilityId), ["cap.sast", "cap.sca"], "restated by W3-CL2 (4a): the disabled Semgrep keeps cap.sast in the plan, so it is named missing beside cap.sca");
   const lines = formatV2CoverageLines(verdictV2).join("\n");
-  assert.match(lines, /required-capability-missing: cap\.sca/u);
+  assert.match(lines, /required-capability-missing: cap\.sast, cap\.sca/u, "restated by W3-CL2 (4a): the list names the disabled Semgrep's cap.sast beside cap.sca");
+});
+
+// C72 W3-CL2 (security follow-ups 4a, 4b; PO decision 2026-11-29: v2 decides with the catalogue; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged).
+// 4a: the required capabilities come from the catalogue controls that apply to the project's inputs, never from which scanners happen to be attempted: a scanner the manifest disables keeps its capability in the plan.
+test("W3-CL2 4a: a manifest-disabled Semgrep never drops cap.sast from the plan: it is required and named missing, the others pass", async () => {
+  const rootDir = makeManifestFixture("w3cl2-no-semgrep", ["semgrep", "license-check", "trivy"]);
+  const { exitCode, verdictV2 } = await scanFixture(rootDir, CLEAN_ENV);
+  assert.deepEqual(verdictV2.plan.required, ["cap.sast", "cap.sca", "cap.secrets"], "a disabled scanner keeps its capability in the plan");
+  assert.deepEqual(verdictV2.coverage.passed, ["cap.sca", "cap.secrets"]);
+  assert.deepEqual(verdictV2.coverage.requiredCapabilityMissing.map((m) => m.capabilityId), ["cap.sast"]);
+  assert.equal(verdictV2.coverage.requiredCapabilityMissing[0].tool, null);
+  assert.match(verdictV2.coverage.requiredCapabilityMissing[0].reason, /disabled in the manifest/u);
+  assert.equal(exitCode, 2, "a required capability nobody ran stops the scan");
+});
+test("W3-CL2 4a: a disabled Trivy requires cap.iac only when the project has infrastructure files; a project without them stays green", async () => {
+  const plain = makeManifestFixture("w3cl2-no-trivy-plain", ["license-check", "trivy"]);
+  const green = await scanFixture(plain, CLEAN_ENV);
+  assert.equal(green.exitCode, 0, JSON.stringify(green.verdictV2.coverage));
+  assert.equal(green.verdictV2.plan.required.includes("cap.iac"), false, "no infrastructure file: cap.iac is not applicable, whatever the manifest says about Trivy");
+  const infra = makeManifestFixture("w3cl2-no-trivy-infra", ["license-check", "trivy"]);
+  writeFileSync(join(infra, "Dockerfile"), "FROM scratch\n"); git(infra, "add", "-A"); git(infra, "commit", "-qm", "container file");
+  const red = await scanFixture(infra, CLEAN_ENV);
+  assert.equal(red.exitCode, 2);
+  assert.deepEqual(red.verdictV2.coverage.requiredCapabilityMissing.map((m) => m.capabilityId), ["cap.iac"]);
+});
+// B23: the close asks for the plan BEFORE its irreversible step, without running a scanner.
+test("W3-CL2 B23: the capability plan facts name a required capability that cannot run (disabled, untrusted or absent scanner) and are inactive without a blocking security gate", async () => {
+  const { securityCapabilityPlanFacts } = await import("./security-scan.mjs");
+  const absent = { PIPELINE_GITLEAKS_PATH: join(BIN_DIR, "absent-gitleaks"), PIPELINE_OSV_SCANNER_PATH: join(BIN_DIR, "absent-osv-scanner"), PIPELINE_SEMGREP_PATH: join(BIN_DIR, "absent-semgrep") };
+  const facts = securityCapabilityPlanFacts(makeManifestFixture("w3cl2-facts", ["semgrep", "license-check", "trivy"]), { env: absent });
+  assert.equal(facts.active, true);
+  assert.deepEqual(facts.required, ["cap.sast", "cap.sca", "cap.secrets"]);
+  const reasons = Object.fromEntries(facts.missing.map((item) => [item.capabilityId, item.reason]));
+  assert.match(reasons["cap.sast"], /semgrep is disabled in the manifest/u, "a disabled scanner is named with that reason");
+  assert.match(reasons["cap.secrets"], /gitleaks is not installed/u, "an absent binary cannot run");
+  assert.match(reasons["cap.sca"], /osv-scanner is not installed/u);
+  assert.equal(securityCapabilityPlanFacts(makeManifestFixture("w3cl2-facts-warn", ["semgrep"], { gateMode: "warn" }), { env: CLEAN_ENV }).active, false, "a warn gate never stops the close for a capability");
+  assert.equal(securityCapabilityPlanFacts(makeGitFixture("w3cl2-facts-bare", { catalog: false }), { env: CLEAN_ENV }).active, false, "a project that configures no security gate is not asked");
+});
+// 4b: a scan that writes no v2 file removes the older ones, so the close never reads a stale v2 verdict as green.
+test("W3-CL2 4b: a scan that writes no v2 evidence removes an older security-latest.v2*.json instead of leaving its green verdict behind", async () => {
+  const rootDir = makeManifestFixture("w3cl2-stale-v2", ["license-check", "trivy"]);
+  const first = await scanFixture(rootDir, CLEAN_ENV);
+  assert.equal(first.exitCode, 0);
+  for (const name of ["security-latest.v2.json", "security-latest.v2.verdict.json"]) assert.equal(existsSync(join(rootDir, "evidence", name)), true, `${name} written by the green scan`);
+  writeFileSync(join(rootDir, ".claude", "pipeline.yaml"), scannerManifest(ALL_SCANNERS)); git(rootDir, "add", "-A"); git(rootDir, "commit", "-qm", "every scanner off");
+  const second = await scanFixture(rootDir, CLEAN_ENV);
+  assert.equal(second.exitCode, 2);
+  assert.equal(second.evidenceV2, null, "no v2 envelope this time");
+  for (const name of ["security-latest.v2.json", "security-latest.v2.verdict.json"]) assert.equal(existsSync(join(rootDir, "evidence", name)), false, `${name} of the older scan is gone`);
 });

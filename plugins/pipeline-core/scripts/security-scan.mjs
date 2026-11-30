@@ -21,11 +21,14 @@ import { blockingTrivyFindingFilter, formatTrivyBaselineLines, TRIVY_BASELINE_SC
 import { evaluateAllCapabilities, aggregateVerdict, projectRunOutcomeToControlResult, validateSecurityEvidenceV2, SECURITY_EVIDENCE_V2_SCHEMA, FINDING_SEVERITIES } from "../lib/security-evidence-evaluator.mjs";
 import { buildCapabilityPlan } from "../lib/security-capability-plan-builder.mjs";
 import { resolveApplicableControls } from "../lib/security-policy-resolver.mjs";
-import { DEFAULT_CONTROL_CATALOG_PATH, DEFAULT_TIMEOUT_MS, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, isNonEmptyStr, isScannerEnabled, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, trivyBaselineStep } from "./security-scan-cli-support.mjs";
+import { DEFAULT_CONTROL_CATALOG_PATH, DEFAULT_TIMEOUT_MS, capabilityPlanFacts, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, isNonEmptyStr, infrastructureInputFromFiles, isScannerEnabled, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, suiteCapabilityIds, trivyBaselineStep } from "./security-scan-cli-support.mjs";
 
 export { describePlanSource, formatRuleSetLines, resolveEvidenceRoot, runChildProcessPreflight, sameCandidate } from "./security-scan-cli-support.mjs";
 
-// CYB-1F §3 grammar: cap.<family> or cap.<family>.<technique>; the plan operates on roots.
+/** C72 W3-CL2 (B23): the required capabilities of the project's v2 plan and the ones that cannot run, decided without running a scanner. */
+export const securityCapabilityPlanFacts = (rootDir, options = {}) => capabilityPlanFacts(rootDir, { ...options, planFn: sourceCapabilityPlan });
+
+// CYB-1F §3 grammar: cap.<family> or cap.<family>.<technique>; the plan operates on roots. (Moved here verbatim from security-scan.mjs by C72 W3-CL2.)
 function familyRoot(capabilityId) {
   const dot = capabilityId.indexOf(".", "cap.".length);
   return dot === -1 ? capabilityId : capabilityId.slice(0, dot);
@@ -61,7 +64,7 @@ function rulePackRefFor(key, manifest) {
  * Never throws: a catalogue that is unreadable, malformed or unresolvable yields an empty plan with a fault source, which the caller
  * treats as blocking (a plan that could not be built is never a green scan).
  */
-function sourceCapabilityPlan(rootDir, suiteCapabilityIds, applicabilityInputs = { "repo.gitHistory": true }) {
+export function sourceCapabilityPlan(rootDir, suiteCapabilityIds, applicabilityInputs = { "repo.gitHistory": true }) {
   const emptyPlan = (source) => ({ plan: { required: [], optional: [], planDigest: null }, source, resolvedPolicyDigest: null });
   let catalog;
   let source = "repo-catalog";
@@ -102,13 +105,14 @@ function sourceCapabilityPlan(rootDir, suiteCapabilityIds, applicabilityInputs =
   }
 }
 
-function observedApplicabilityInputs(capabilityDefs) {
+function observedApplicabilityInputs(capabilityDefs, rootDir = null) {
   const inputs = { "repo.gitHistory": true };
   // C29e (ADR-0103): only Trivy's own completed "no trigger file" signal says the candidate has no infrastructure files; anything
   // else (missing binary, error) leaves the input absent, so an IaC control stays `unknown` rather than not applicable.
   const iac = capabilityDefs.find(({ contract }) => contract.capabilityId === "cap.iac")?.entry;
   if (iac?.status === "SKIPPED" && iac.classification === "success" && iac.reason === trivyAdapter.TRIVY_NOT_APPLICABLE_REASON) inputs["repo.hasInfrastructureFiles"] = false;
   else if (iac?.status === "PASS" || iac?.status === "FINDINGS") inputs["repo.hasInfrastructureFiles"] = true;
+  else if (iac === undefined && rootDir !== null) Object.assign(inputs, infrastructureInputFromFiles(rootDir)); // C72 W3-CL2 (4a): Trivy was not attempted (disabled), the project's own files still say whether cap.iac applies
   const sca = capabilityDefs.find(({ contract }) => contract.capabilityId === "cap.sca")?.entry;
   if (!sca) return inputs;
 
@@ -225,8 +229,8 @@ function buildSecurityEvidenceV2({ rootDir, evidence, v1ExitCode, exitCode, scan
   const snapshotAt = evidence.finishedAt;
   const { plan, source: planSource, resolvedPolicyDigest } = sourceCapabilityPlan(
     rootDir,
-    capabilityDefs.map((d) => d.contract.capabilityId),
-    observedApplicabilityInputs(capabilityDefs),
+    suiteCapabilityIds(), // C72 W3-CL2 (4a): the whole suite, so a manifest-disabled scanner never drops its capability from the plan
+    observedApplicabilityInputs(capabilityDefs, rootDir),
   );
 
   // v1-shaped evaluator candidate -> per-capability L3 outcomes -> aggregate verdict.
@@ -629,6 +633,9 @@ export async function runSecurityScan({
   } catch (err) {
     process.stderr.write(`security-scan: v2 evidence emission skipped (non-fatal, exit code unchanged): ${err?.message ?? err}\n`);
   }
+
+  // C72 W3-CL2 (4b): a scan that wrote no v2 file leaves no older one behind, so the close never reads a stale v2 verdict as green.
+  if (evidenceV2 === null) for (const name of ["security-latest.v2.json", "security-latest.v2.verdict.json"]) rmSync(join(evidenceDir, name), { force: true });
 
   // G13 proposal: separate diagnostic-only storage, never an admission input.
   try {

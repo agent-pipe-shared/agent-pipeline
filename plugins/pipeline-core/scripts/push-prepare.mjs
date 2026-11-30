@@ -24,6 +24,7 @@ import { signaturePurposeForRepo } from "../lib/po-human-approval-core.mjs";
 import { projectDir, readState, run as pipelineStateRun, statePath } from "./pipeline-state.mjs";
 import { VERIFY_EVIDENCE_DEFAULT_PATH } from "../lib/verify-evidence-path.mjs";
 import { checkCurrentCriticBoundVerify } from "./check-critic-bound-verify.mjs";
+import { evidenceCarriedForward } from "../lib/evidence-carry-forward-reader.mjs";
 import { deriveRegisteredCourseBases } from "../lib/critic-course-admission.mjs";
 import { describeCriticCarry, readCarriedForwardReadback } from "../lib/critic-evidence-carry.mjs";
 import { requiresPublicationReview } from "../lib/publication-review-requirement.mjs";
@@ -122,6 +123,9 @@ export function repositoryModeNotice(dir, { remote, destination }, deps = {}) {
   const [neutralCalibration, legacyCalibration] = CALIBRATION_PATHS;
   const file = existsSync(join(dir, neutralCalibration)) ? neutralCalibration : legacyCalibration;
   const mirror = existsSync(join(dir, neutralCalibration)) && existsSync(join(dir, legacyCalibration)) ? ` and in its byte-equal mirror ${legacyCalibration}` : "";
+  // C72 W3-CL2 (C28): the exact stage and commit commands of the promotion, with the stage-0 trailers; this report prints them and never commits.
+  const promotedPaths = mirror === "" ? [file] : [neutralCalibration, legacyCalibration];
+  const commit = { paths: promotedPaths, steps: [`git add -- ${promotedPaths.join(" ")}`, `git commit -m "chore(calibration): promote repositoryMode to remote-tracked" --trailer "AI-Assisted: true" --trailer "Dispatch: stage-0 (elephant)" -- ${promotedPaths.join(" ")}`] };
   return {
     id: "repository-mode",
     code: "PUSH-REPOSITORY-MODE-MISMATCH",
@@ -139,6 +143,7 @@ export function repositoryModeNotice(dir, { remote, destination }, deps = {}) {
       mutation: true, requiresConfirmation: false, requiresSignature: false, recordedAs: "its own commit", executionBoundary: "local-process",
       expected: { schema: "pipeline.repository-mode-promotion.v1", statuses: ["promoted", "unchanged"] },
     },
+    commit,
     then: [
       "stage exactly the paths the command prints (git add -- <paths>) and commit them as their own commit; the pre-commit hook admits the one-token change without a signature",
       "run Verify again: its evidence is bound to the new HEAD",
@@ -146,6 +151,22 @@ export function repositoryModeNotice(dir, { remote, destination }, deps = {}) {
       "continue to the signature as before",
     ],
   };
+}
+
+/**
+ * C72 W3-CL2 (C28; ADR-0122): the close's Verify is reused, not run again, when HEAD's tree is the tree the passing record verified (another commit over the same bytes). The reuse names both
+ * sides as the record's provenance; any other record falls through to the existing carry-forward. Read-only.
+ */
+function withVerifyTreeReuse(dir, deps) {
+  const inner = deps.evidenceCarriedForward ?? evidenceCarriedForward;
+  return { ...deps, evidenceCarriedForward: (input) => {
+    const headTree = gitOutput(dir, ["rev-parse", "--verify", "HEAD^{tree}"], deps)?.trim();
+    const recorded = input.record?.tree ?? input.record?.candidate?.tree;
+    if (input.kind === "verify" && input.record?.exitCode === 0 && typeof headTree === "string" && headTree !== "" && recorded === headTree) {
+      return { carried: true, reason: "PRODUCT-SET-IDENTICAL", passedOverCommits: [], provenance: { reuse: "the close's Verify: HEAD's tree equals the verified candidate tree (ADR-0122)", verifiedCommit: input.record.commit ?? null, verifiedTree: headTree } };
+    }
+    return inner(input);
+  } };
 }
 
 /**
@@ -656,7 +677,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
       checks.push({ id: "head-commit", ok: false, message: "HEAD commit could not be determined (git rev-parse HEAD failed).", remedy: "git rev-parse HEAD" });
     }
   } else if (headCommit) {
-    checks.push(checkEvidenceFreshness("verify-evidence", VERIFY_EVIDENCE_DEFAULT_PATH, evidenceDir, headCommit, deps));
+    checks.push(checkEvidenceFreshness("verify-evidence", VERIFY_EVIDENCE_DEFAULT_PATH, evidenceDir, headCommit, withVerifyTreeReuse(dir, deps)));
     const readSource = deps.readCandidateSource ?? (path => readCandidateSource(dir, headCommit, path));
     const stateRead = deps.readState ? deps.readState(dir) : readCandidateState(dir, headCommit, readSource);
     if ((deps.requiresPublicationReview ?? requiresPublicationReview)(stateRead?.status === "ok" ? stateRead.state : null,

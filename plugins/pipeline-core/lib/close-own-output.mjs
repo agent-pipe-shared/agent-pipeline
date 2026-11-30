@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: SUL-1.0
+// C72 W3-CL2 (the close runs once on Windows and reconciles every open minor; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged).
+// The pieces of `finish-feature --one-shot` that keep one run from needing ten: the identity-drift heal inside the same run (C64a), the close's own output
+// that must never turn its Verify red (C64b), the stale Result digest rebound before the commit is offered (C64c), the checks that belong BEFORE the irreversible
+// close (B23, B29) and the open minors of every Critic round (C70). Pure functions over injected seams; the close keeps every decision of what a stop says.
+import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { minorsFromVerdictFindings, recordOpenMinors, writeMinorBacklogItems } from "./open-minors.mjs";
+import { securityTriageVerdict } from "./security-completeness-gate.mjs";
+
+const HEX32 = /^[a-f0-9]{32}$/u;
+
+// ---- C64a: the session-authority identity drift is healed once inside the same run, bounded ----------------------------------------------------------
+export const DRIFT_REPAIR_TIMEOUT_MS = 120000;
+const REPAIR_SCRIPT = fileURLToPath(new URL("../scripts/session-authority-repair.mjs", import.meta.url));
+/** A refused step whose typed refusal is SDC-AUTHORITY-CAS with the reason windows-native-identity-drift (decided in session-authority-registry-part-1.mjs). */
+// The typed refusal the coordinator and the State writer print is one JSON object on stdout ({ code, message }, the message being the reason); the plain-text form `SDC-AUTHORITY-CAS: windows-native-identity-drift`
+// is read on stderr. A failed Verify whose output merely MENTIONS the code (a test title, a log line) is neither.
+export const identityDriftIn = (out) => {
+  if (out?.status === 0) return false;
+  let refusal = null; try { refusal = JSON.parse(String(out?.stdout ?? "")); } catch { refusal = null; }
+  if (refusal !== null && typeof refusal === "object") return refusal.code === "SDC-AUTHORITY-CAS" && `${refusal.message ?? ""} ${refusal.reason ?? ""}`.includes("windows-native-identity-drift");
+  return /^(?:Error: )?SDC-AUTHORITY-CAS:? windows-native-identity-drift\b/mu.test(String(out?.stderr ?? ""));
+};
+
+/**
+ * Wraps a command runner: the first step of the run that stops on the identity drift runs `session-authority-repair.mjs heal` once (killed past `timeoutMs`, so a hang is a typed
+ * refusal naming the repair, never a 300-450 s wait) and the step is retried once. A second drift, a refused repair and every other refusal come back as they are, so they stop as today.
+ */
+export function withIdentityDriftHeal(runner, { root, repairScript = REPAIR_SCRIPT, repairRun = null, timeoutMs = DRIFT_REPAIR_TIMEOUT_MS } = {}) {
+  let healed = false;
+  const run = repairRun ?? ((executable, argv, options) => spawnSync(executable, argv, { cwd: root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: root }, ...options }));
+  return (executable, argv) => {
+    const out = runner(executable, argv);
+    if (healed || !identityDriftIn(out)) return out;
+    healed = true;
+    const repaired = run(process.execPath, [repairScript, "heal", "--root", root], { timeout: timeoutMs });
+    if (repaired?.error?.code === "ETIMEDOUT" || (repaired?.status === null && repaired?.signal)) {
+      const error = new Error(`The session-authority repair did not finish within ${Math.round(timeoutMs / 1000)} s (the registry did not settle), so the close stops here instead of waiting on: run node ${repairScript} heal --root ${root} yourself once no Goldfish or other authority operation runs, then rerun the identical command.`);
+      error.code = "ONESHOT-AUTHORITY-REPAIR-TIMEOUT";
+      throw error;
+    }
+    return repaired?.status === 0 ? runner(executable, argv) : out;
+  };
+}
+
+// ---- C64b: the close's own uncommitted output never turns its Verify red ---------------------------------------------------------------------------------
+/** The dirty paths of the work tree, tracked or not (empty when git cannot answer). */
+export function dirtyEntriesOf(runner) {
+  const out = runner("git", ["status", "--porcelain=v1", "--untracked-files=all"]);
+  return out?.status === 0 ? String(out.stdout ?? "").split("\n").filter((line) => line !== "").map((line) => ({ tracked: !line.startsWith("??"), path: line.slice(3) })) : [];
+}
+/** What THIS run wrote: a path dirty now and not at the start, under evidence/, project/ or the feature's result.md. `allOwn` is false while any other path is dirty (nothing is then touched). */
+export function closeOwnOutputPaths({ featureId, atStart, now }) {
+  const before = new Set(atStart.map(({ path }) => path));
+  const isOwnClass = (path) => path.startsWith("evidence/") || path.startsWith("project/") || path === `specs/${featureId}/result.md`;
+  const paths = now.filter(({ path }) => !before.has(path) && isOwnClass(path)).map(({ path }) => path).sort();
+  return { paths, allOwn: now.every(({ path }) => paths.includes(path)) };
+}
+/** Holds exactly the close's own output out of the tree for the Verify (bytes kept, the tracked ones restored to HEAD); `[]` when anything else is dirty. Give them back with putBackOutputs. */
+export function holdCloseOwnOutputs({ runner, root, featureId, atStart }) {
+  const now = dirtyEntriesOf(runner);
+  const { paths, allOwn } = closeOwnOutputPaths({ featureId, atStart, now });
+  if (paths.length === 0 || !allOwn || paths.some((path) => !existsSync(resolve(root, path)))) return [];
+  const held = paths.map((path) => ({ path, bytes: readFileSync(resolve(root, path)) }));
+  for (const { path } of held) { if (now.find((entry) => entry.path === path)?.tracked) runner("git", ["checkout", "--", path]); else rmSync(resolve(root, path), { force: true }); }
+  return held;
+}
+
+// ---- C64c: a stale result.md digest is rebound before the commit is offered -----------------------------------------------------------------------------
+const RECONCILE_PENDING_SCHEMA = "pipeline.continuity-result-reconcile-pending.v1";
+/**
+ * The Result bootstrap's commit. When `commit-pipeline-owned` refuses it (a foreign change is never this), the digest the reconcile was planned against may be stale: the bootstrap plan answers read-only with
+ * `pipeline.continuity-result-reconcile-pending.v1` and the CURRENT reconcile command (pipeline-state-c34-8.mjs, N31r: "its digest and commands can be taken again after a commit"). A different command that
+ * needs no proof input is run once and the commit is tried again; nothing pending, an unreadable answer or the same command leaves the refusal as it is.
+ */
+export function commitWithRebind({ runner, root, commitOwned, reconcile, stages, planArgv }) {
+  const attempt = () => { const committed = runner(process.execPath, [commitOwned, "--root", root, "--agent"]); let receipt = null; try { receipt = JSON.parse(String(committed?.stdout ?? "")); } catch { receipt = null; } return { committed, receipt }; };
+  const first = attempt();
+  if (first.committed?.status === 0 || first.receipt?.status !== "refused" || first.receipt.code === "CPO-FOREIGN-CHANGES") return first;
+  let pending = null; try { const read = runner(process.execPath, planArgv); pending = read?.status === 0 ? JSON.parse(String(read.stdout ?? "")) : null; } catch { pending = null; }
+  const fresh = pending?.schema === RECONCILE_PENDING_SCHEMA ? pending.reconcileCommand : null;
+  if (typeof fresh?.executable !== "string" || !Array.isArray(fresh.argv) || (Array.isArray(fresh.requiredInputs) && fresh.requiredInputs.length > 0) || JSON.stringify(fresh.argv) === JSON.stringify(reconcile?.argv ?? null)) return first;
+  stages.push("result-rebind");
+  const rebound = runner(fresh.executable, fresh.argv);
+  return rebound?.status === 0 ? attempt() : first;
+}
+
+// ---- B23 / B29: what belongs BEFORE the irreversible close --------------------------------------------------------------------------------------------------
+/** B29: the chosen ADR targets of the approved design that are still not materialized (`pendingFn` is pendingChosenAdrMaterialization); an unreadable answer never stops the close. */
+export function adrMaterializationStop({ root, pendingFn, rerun }) {
+  let answer = null; try { answer = pendingFn(root); } catch { answer = null; }
+  if (answer?.ok !== true || !Array.isArray(answer.pending) || answer.pending.length === 0) return null;
+  return { code: "ONESHOT-ADR-CHOSEN-NOT-MATERIALIZED", reason: `${answer.pending.length} ADR${answer.pending.length === 1 ? "" : "s"} the PO chose in the approved design ${answer.pending.length === 1 ? "is" : "are"} not materialized yet: ${answer.pending.join(", ")}.`,
+    repair: `nothing was written; materialize them first${typeof answer.command === "string" ? `: ${answer.command}` : ""}, then rerun the identical command: ${rerun}` };
+}
+/**
+ * B23: the stops that used to appear as the ninth one. A required security capability that cannot run (`planFn` is security-scan's capability plan facts) and a pending triage of the scan
+ * evidence of THIS candidate (the evidence names HEAD's tree; evidence of another candidate says nothing) are named before the Verify, with nothing written. The later checks stay.
+ */
+export function earlyCloseStop({ root, planFn, headTree, rerun }) {
+  let plan = null; try { plan = planFn(root); } catch { plan = null; }
+  if (plan?.active === true && Array.isArray(plan.missing) && plan.missing.length > 0) {
+    const named = plan.missing.map((item) => `${item.capabilityId} (${item.tool ?? "no scanner"}): ${item.reason ?? "it cannot run"}`).join("; ");
+    return { stage: "security-capabilities", code: "ONESHOT-SECURITY-CAPABILITY-MISSING", reason: `${plan.missing.length} required security capabilit${plan.missing.length === 1 ? "y" : "ies"} cannot run, so the security scan of this close would stop: ${named}.`,
+      repair: `nothing was written; install, configure or enable the scanner of each capability named (the security control catalogue requires it), then rerun the identical command: ${rerun}`, extra: { securityCapabilitiesMissing: plan.missing } };
+  }
+  let candidateTree = null; try { candidateTree = JSON.parse(readFileSync(join(root, "evidence/security-latest.json"), "utf8"))?.candidate?.tree ?? null; } catch { candidateTree = null; }
+  if (candidateTree === null || headTree === null || candidateTree !== headTree) return null;
+  let triage = null; try { const verdict = securityTriageVerdict({ projectDir: root }); if (verdict.verdict === "PASS-PENDING-TRIAGE") triage = verdict; } catch { triage = null; }
+  if (triage === null) return null;
+  return { stage: "security-triage", code: "ONESHOT-SECURITY-TRIAGE-PENDING", reason: triage.message.split("\n")[0],
+    repair: `nothing is signed or recorded and no Verify ran: the scan evidence of this very candidate already lists findings without a receipt. Record a receipt for each open finding (it never unblocks a blocking finding), commit only project/security-triage-receipts.json, and leave everything else uncommitted:\n${triage.items.join("\n")}\nthen rerun the identical command: ${rerun}`, extra: { securityTriageOpen: triage.items } };
+}
+
+// ---- C70: the open minors of every Critic round of the feature ------------------------------------------------------------------------------------------
+/** One entry per minor finding of every round of the feature (the round folders, the lineage files and the bound round); an unreadable round is skipped, never a stop. */
+export function openMinorEntriesOfEveryRound({ root, evidenceDir, featureId, bound = null, readResult, controlRoot }) {
+  const listed = (relative) => { try { return readdirSync(resolve(root, relative)); } catch { return []; } };
+  const rounds = new Set(listed(`${evidenceDir}/critic`).filter((name) => HEX32.test(name)));
+  for (const name of listed(evidenceDir).filter((entry) => /^critic-lineage-[a-f0-9]{64}\.json$/u.test(entry))) {
+    let text = ""; try { text = readFileSync(resolve(root, `${evidenceDir}/${name}`), "utf8"); } catch { text = ""; }
+    for (const match of text.matchAll(/"packetId"\s*:\s*"([a-f0-9]{32})"/gu)) rounds.add(match[1]);
+  }
+  if (typeof bound === "string" && HEX32.test(bound)) rounds.add(bound);
+  return [...rounds].sort().flatMap((packetId) => {
+    try {
+      const consumed = readResult({ controlRoot, packetId });
+      return minorsFromVerdictFindings({ featureId, packetId, findings: consumed.result.verdict.findings }).map((entry) => ({ ...entry, reportPath: `${evidenceDir}/critic/${packetId}/report.md` }));
+    } catch { return []; }
+  });
+}
+/** The handover entries and one backlog item per finding id (idempotent: an existing item is skipped by writeMinorBacklogItems). */
+export function recordEveryRoundMinors({ root, handoverPath, entries }) {
+  recordOpenMinors({ root, handoverPath, entries: entries.map(({ reportPath, ...entry }) => entry) });
+  for (const reportPath of [...new Set(entries.map((entry) => entry.reportPath))]) writeMinorBacklogItems({ root, entries: entries.filter((entry) => entry.reportPath === reportPath).map(({ reportPath: ignored, ...entry }) => entry), reportPath });
+}

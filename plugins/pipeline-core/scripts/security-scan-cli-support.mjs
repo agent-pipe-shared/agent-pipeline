@@ -8,6 +8,12 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { formatRuleSetLine } from "../lib/security-close-status.mjs";
+import { loadManifestSafe } from "../lib/manifest.mjs";
+import { resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
+import { resolveSecurityGateMode } from "../lib/security-completeness-gate.mjs";
+import { buildCapabilityPlan } from "../lib/security-capability-plan-builder.mjs";
+import { resolveApplicableControls } from "../lib/security-policy-resolver.mjs";
+import { assessTrustedExecutablePath, resolveTrustedSystemExecutable } from "./tool-identity.mjs";
 import { resolveSecurityRemoteIdentity } from "../lib/security-remote-identity.mjs";
 import { existingInAddedFiles, existingSemgrepFindings, resolveSemgrepBaseline, SEMGREP_BASELINE_SCHEMA, unmatchedNewFindings } from "../lib/semgrep-baseline.mjs";
 import * as gitleaksAdapter from "./security-adapters/gitleaks.mjs";
@@ -704,4 +710,40 @@ export function scannerEntry(adapter, result, executableSha256 = null) {
 
 export function isNonEmptyStr(value) {
   return typeof value === "string" && value.trim().length > 0;
+}
+
+/** C72 W3-CL2 (security 4a): every capability the scanner suite CAN provide, whichever scanners the manifest enables, so a disabled scanner never drops its capability from the plan. */
+export const suiteCapabilityIds = () => SCANNER_DEFS.map(({ adapter }) => adapter.CAPABILITY_CONTRACT_V2).filter((contract) => contract?.kind === "capability").map((contract) => contract.capabilityId);
+
+/** Trivy's applicability decided from the project's own files (its trigger files), for a scan that did not attempt Trivy; unknown (absent) when the files cannot be listed. */
+export function infrastructureInputFromFiles(rootDir) {
+  try { const triggers = trivyAdapter.trivyTriggerFiles(rootDir); return triggers?.error ? {} : { "repo.hasInfrastructureFiles": trivyAdapter.triggerCount(triggers) > 0 }; } catch { return {}; }
+}
+
+/**
+ * C72 W3-CL2 (B23): the required capabilities of the project's v2 plan and the ones that could not run, decided WITHOUT running a scanner (the manifest enables the scanner, its binary is installed and trusted),
+ * so the close names a missing capability before its irreversible step. Active only where a blocking security gate is configured in the manifest; anything else is `{ active: false }`. Never throws.
+ */
+export function capabilityPlanFacts(rootDir, { env = process.env, platform = process.platform, planFn } = {}) {
+  try {
+    const authority = resolveProjectAuthorityPaths({ rootDir });
+    if (new Set(["mixed", "invalid"]).has(authority.status)) return { active: false };
+    const manifest = loadManifestSafe(rootDir, authority.status === "ready" ? { manifestRelPath: authority.manifest } : undefined);
+    if (manifest === null || manifest?.gates?.security === undefined || resolveSecurityGateMode(manifest) !== "blocking") return { active: false };
+    const { plan, source } = planFn(rootDir, suiteCapabilityIds(), { "repo.gitHistory": true, ...infrastructureInputFromFiles(rootDir) });
+    const installed = (key, adapter) => {
+      let inst = adapter.isInstalled(env);
+      if (inst.installed && key !== "license-check") { const assessed = assessTrustedExecutablePath(inst.path, { platform }); inst = assessed.ok ? { installed: true } : { installed: false }; }
+      if (!inst.installed && key !== "license-check" && typeof env?.HOME === "string" && env.HOME.length > 0) inst = { installed: resolveTrustedSystemExecutable(key, { platform, homeDir: env.HOME }).ok === true };
+      return inst.installed === true;
+    };
+    const missing = [];
+    for (const capabilityId of plan.required) {
+      const def = SCANNER_DEFS.find(({ adapter }) => adapter.CAPABILITY_CONTRACT_V2?.capabilityId === capabilityId);
+      if (def === undefined) missing.push({ capabilityId, tool: null, reason: "no scanner of the suite provides it" });
+      else if (!isScannerEnabled(manifest, def.key)) missing.push({ capabilityId, tool: def.adapter.name, reason: `${def.adapter.name} is disabled in the manifest` });
+      else if (!installed(def.key, def.adapter)) missing.push({ capabilityId, tool: def.adapter.name, reason: `${def.adapter.name} is not installed or its path is not trusted` });
+    }
+    return { active: true, source, required: plan.required, missing };
+  } catch { return { active: false }; }
 }

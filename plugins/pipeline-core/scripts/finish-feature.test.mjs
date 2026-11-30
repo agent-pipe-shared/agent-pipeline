@@ -3647,7 +3647,11 @@ const writeReceipts = async (f, receipts, { commit = true } = {}) => {
   if (commit) { f.git("add", "--", SECURITY_TRIAGE_RECEIPTS_PATH); f.git("commit", "-q", "-m", "chore(security): record the triage receipts"); }
 };
 const receiptOf = (findingId, extra = {}) => ({ findingId, decision: "accepted-with-reason", reason: "the query binds its parameters", recordedAt: "2026-11-29T00:00:00.000Z", ...extra });
-const fakeId = (n) => `sf-${String(n).padStart(16, "0")}`;
+// C72 W3-CL2 (W1-F1 follow-up): a receipt whose finding left the current scan is retired, so the dismissals these cases list must be findings of the scan evidence they run on: a LOW finding (it needs no receipt of its own, so no
+// triage stop precedes the signature) per number, with the id the evidence reader derives from it.
+import { securityFindingId as w3SecurityFindingId } from "../lib/security-triage-receipt.mjs";
+const fakeFinding = (n) => ({ tool: "semgrep", severity: "low", rule: `fixture-rule-${n}`, path: `src/fixture-${n}.js`, line: n, msg: "fixture finding" });
+const fakeId = (n) => w3SecurityFindingId(fakeFinding(n));
 test("C72 W1-F1 B30: the signed acceptance request lists each dismissed finding (id, decision, reason) in its open checks, and the signature then passes", async () => {
   const { securityFindingId } = await import("../lib/security-triage-receipt.mjs");
   const f = signatureFixture();
@@ -3655,7 +3659,7 @@ test("C72 W1-F1 B30: the signed acceptance request lists each dismissed finding 
     const id = securityFindingId(H2_FINDING);
     // the last receipt of a finding decides: fakeId(4) was dismissed, then fixed, so it is no dismissal any more
     await writeReceipts(f, [receiptOf(id), receiptOf(fakeId(2), { decision: "fixed", reason: "replaced by textContent" }), receiptOf(fakeId(4)), receiptOf(fakeId(4), { decision: "fixed", reason: "fixed later" })]);
-    const deps = { runCommand: withScanEvidence(f, [H2_FINDING]) };
+    const deps = { runCommand: withScanEvidence(f, [H2_FINDING, fakeFinding(2), fakeFinding(4)]) };
     const asked = oneShotClose(f.input, deps);
     assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 400));
     const requestPath = requestPathOf(asked.stop);
@@ -3674,7 +3678,7 @@ test("C72 W1-F1 B30: a dismissal that is not in the signed list is refused at cl
   try {
     const id = securityFindingId(H2_FINDING);
     await writeReceipts(f, [receiptOf(id)]);
-    const deps = { runCommand: withScanEvidence(f, [H2_FINDING]) };
+    const deps = { runCommand: withScanEvidence(f, [H2_FINDING, fakeFinding(3)]) };
     const requestPath = requestPathOf(oneShotClose(f.input, deps).stop);
     const signed = signAcceptance(f, requestPath);
     await writeReceipts(f, [receiptOf(id), receiptOf(fakeId(3), { reason: "added after the signature" })], { commit: false }); // a second dismissal the PO never saw
@@ -3694,7 +3698,7 @@ test("C72 W1-F1 B30: more dismissals than the signed list can hold is a typed st
   const many = signatureFixture();
   try {
     await writeReceipts(many, Array.from({ length: 9 }, (_, n) => receiptOf(fakeId(n + 10))));
-    const stopped = oneShotClose(many.input, { runCommand: withScanEvidence(many, []) });
+    const stopped = oneShotClose(many.input, { runCommand: withScanEvidence(many, Array.from({ length: 9 }, (_, n) => fakeFinding(n + 10))) });
     assert.deepEqual({ stage: stopped.stage, code: stopped.stop.code }, { stage: "acceptance", code: "ONESHOT-TRIAGE-RECEIPTS-OVERFLOW" }, JSON.stringify(stopped).slice(0, 400));
     assert.match(stopped.stop.repair, /at most 8/u); assert.equal(requestPathOf(stopped.stop), undefined); nothingRecorded(many);
     assert.equal(existsSync(join(many.root, "scratch")), false, "no request was written");
@@ -3702,7 +3706,7 @@ test("C72 W1-F1 B30: more dismissals than the signed list can hold is a typed st
   const long = signatureFixture();
   try {
     await writeReceipts(long, [receiptOf(fakeId(20), { reason: `${"very long reason ".repeat(100)}` })]);
-    const request = JSON.parse(readFileSync(join(long.root, requestPathOf(oneShotClose(long.input, { runCommand: withScanEvidence(long, []) }).stop)), "utf8"));
+    const request = JSON.parse(readFileSync(join(long.root, requestPathOf(oneShotClose(long.input, { runCommand: withScanEvidence(long, [fakeFinding(20)]) }).stop)), "utf8"));
     assert.equal(request.openChecks.length, 2); assert.ok(request.openChecks[0].length <= 200 && request.openChecks[0].endsWith("..."), request.openChecks[0]);
     assert.ok(request.openChecks[0].startsWith(`${DISMISSAL_PREFIX} ${fakeId(20)} (accepted-with-reason): very long reason`));
   } finally { rmSync(long.root, { recursive: true, force: true }); }
@@ -3711,7 +3715,7 @@ test("C72 W1-F1 B30: on the chat path the dismissals are listed in the question 
   const f = oneShotFixture({ handover: true });
   try {
     await writeReceipts(f, [receiptOf(fakeId(30))]);
-    const result = oneShotClose({ ...f.input, openChecks: ["real-device check of the tile grid"] }, { runCommand: withScanEvidence(f, []) });
+    const result = oneShotClose({ ...f.input, openChecks: ["real-device check of the tile grid"] }, { runCommand: withScanEvidence(f, [fakeFinding(30)]) });
     assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
     assert.ok(readAcceptanceRecord(f.root, "feature-abc").openChecks.some((check) => check.startsWith(`${DISMISSAL_PREFIX} ${fakeId(30)}`)), "listed in the record");
     const items = result.commit.paths.filter((path) => path.startsWith("backlog/items/"));
@@ -3856,4 +3860,167 @@ test("C72 W2-CL C56: the old --open-checks list still works (still split at a se
 });
 test("C72 W2-CL C56: --open-check and --open-checks together are refused", () => {
   assert.throws(() => w2clParseOneShot([...W2CL_BASE, "--open-check", "a", "--open-checks", "b"]));
+});
+
+// ---- C72 W3-CL2 (the close runs once on Windows and reconciles every open minor; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged) ----
+const scriptOf = (argv) => argv[0].split("/").at(-1);
+const DRIFT_REFUSAL = { status: 2, stdout: JSON.stringify({ code: "SDC-AUTHORITY-CAS", message: "windows-native-identity-drift" }), stderr: "" };
+test("W3-CL2 C64a: an identity drift at a close step runs the session-authority repair once inside the same run (bounded) and retries the step once; a second drift stops as today", () => {
+  const f = oneShotFixture();
+  try {
+    let drifts = 1; const repairs = [];
+    const runner = (executable, argv) => (scriptOf(argv) === "close-coordinator.mjs" && argv[1] === "plan-start" && drifts-- > 0 ? DRIFT_REFUSAL : f.runner(executable, argv));
+    const authorityRepairRun = (executable, argv, options) => { repairs.push({ argv: argv.slice(1), timeout: options.timeout }); return { status: 0, stdout: "{}", stderr: "" }; };
+    const result = oneShotClose(f.input, { runCommand: runner, authorityRepairRun });
+    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
+    assert.equal(repairs.length, 1, "one repair for one drift");
+    assert.deepEqual(repairs[0].argv, ["heal", "--root", f.root]);
+    assert.ok(Number.isInteger(repairs[0].timeout) && repairs[0].timeout > 0 && repairs[0].timeout <= 120000, `a bounded repair, never a 300 s hang: ${repairs[0].timeout}`);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+  const g = oneShotFixture();
+  try {
+    const repairs = [];
+    const always = (executable, argv) => (scriptOf(argv) === "close-coordinator.mjs" && argv[1] === "plan-start" ? DRIFT_REFUSAL : g.runner(executable, argv));
+    const stopped = oneShotClose(g.input, { runCommand: always, authorityRepairRun: (executable, argv) => { repairs.push(argv); return { status: 0, stdout: "{}", stderr: "" }; } });
+    assert.equal(stopped.status, "stopped"); assert.equal(stopped.stop.code, "SDC-AUTHORITY-CAS", "the second drift stops as today");
+    assert.equal(repairs.length, 1, "the repair is not repeated");
+  } finally { rmSync(g.root, { recursive: true, force: true }); }
+  const h = oneShotFixture();
+  try {
+    const drifting = (executable, argv) => (scriptOf(argv) === "close-coordinator.mjs" && argv[1] === "plan-start" ? DRIFT_REFUSAL : h.runner(executable, argv));
+    const timedOut = oneShotClose(h.input, { runCommand: drifting, authorityRepairRun: () => ({ status: null, stdout: "", stderr: "", error: Object.assign(new Error("spawnSync ETIMEDOUT"), { code: "ETIMEDOUT" }) }) });
+    assert.equal(timedOut.status, "stopped"); assert.equal(timedOut.stop.code, "ONESHOT-AUTHORITY-REPAIR-TIMEOUT");
+    assert.match(`${timedOut.stop.reason} ${timedOut.stop.repair}`, /session-authority-repair\.mjs heal --root/u, "the refusal names the repair");
+  } finally { rmSync(h.root, { recursive: true, force: true }); }
+});
+
+const writeOwnOutputs = (f) => {
+  mkdirSync(join(f.root, "evidence"), { recursive: true }); mkdirSync(join(f.root, "project"), { recursive: true });
+  writeFileSync(join(f.root, "evidence/close-note.json"), "{\"own\":true}\n"); writeFileSync(join(f.root, "project/close-note.json"), "{\"own\":true}\n");
+  writeFileSync(join(f.root, "specs/feature-abc/result.md"), "# Result\nrebound by the close\n");
+};
+const dirtyAwareVerify = (f, ownWriter, seen) => (executable, argv) => {
+  const script = scriptOf(argv);
+  if (script === "close-coordinator.mjs" && argv[1] === "critic-independence") ownWriter();
+  if (script === "verify-evidence-producer.mjs") { const dirty = f.git("status", "--porcelain", "--untracked-files=all").trim(); seen.push(dirty); if (dirty !== "") return { status: 1, stdout: JSON.stringify({ status: "dirty" }), stderr: "" }; }
+  return f.runner(executable, argv);
+};
+test("W3-CL2 C64b: the close never turns its own uncommitted output (evidence/, project/, the feature's result.md) into a red Verify, and gives the bytes back after it", () => {
+  const f = oneShotFixture(); const seen = [];
+  try {
+    const result = oneShotClose(f.input, { runCommand: dirtyAwareVerify(f, () => writeOwnOutputs(f), seen) });
+    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 500));
+    assert.deepEqual(seen, [""], "the Verify judged a clean tree");
+    assert.equal(readFileSync(join(f.root, "evidence/close-note.json"), "utf8"), "{\"own\":true}\n");
+    assert.equal(readFileSync(join(f.root, "project/close-note.json"), "utf8"), "{\"own\":true}\n");
+    assert.equal(readFileSync(join(f.root, "specs/feature-abc/result.md"), "utf8"), "# Result\nrebound by the close\n", "the rebound Result is back for the one close commit");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+test("W3-CL2 C64b: a dirty path the close did not write in this run still stops the Verify and is never held, committed or removed", () => {
+  const f = oneShotFixture(); const seen = [];
+  try {
+    writeFileSync(join(f.root, "notes.txt"), "foreign\n");
+    const result = oneShotClose(f.input, { runCommand: dirtyAwareVerify(f, () => writeOwnOutputs(f), seen) });
+    assert.equal(result.status, "stopped"); assert.equal(result.stop.code, "ONESHOT-VERIFY-RED");
+    assert.equal(readFileSync(join(f.root, "notes.txt"), "utf8"), "foreign\n");
+    assert.equal(existsSync(join(f.root, "evidence/close-note.json")), true, "nothing was held or removed while a foreign path is dirty");
+    assert.match(seen[0], /notes\.txt/u);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("W3-CL2 C64c: a Result commit refused while the reconcile digest is stale is rebound by the close (read-only re-plan, the fresh reconcile command, once) before it offers commit-pipeline-owned; a foreign change or nothing pending is not retried", () => {
+  const refusalOf = (code, reason) => ({ status: 2, stdout: JSON.stringify({ schema: "pipeline.commit-pipeline-owned.v1", status: "refused", code, reason, owned: [STATE_PATH] }), stderr: "" });
+  const labelOf = (argv) => ({ "continuity-result-bootstrap-plan": "plan", "continuity-result-bootstrap-apply": "apply", "feature-package-reconcile": "reconcile" }[argv[1]] ?? (scriptOf(argv) === "commit-pipeline-owned.mjs" ? "commit" : null));
+  // a fixture whose first commit is refused with `refusal`; after it, the read-only plan answers `afterwards` (null: the fixture's own bootstrap plan)
+  const run = (refusal, afterwards) => {
+    const f = oneShotFixture({ continuity: true, resultBound: false, bootstrap: "reconcile", acceptance: false }); const seen = []; let refused = false;
+    const runner = (executable, argv) => {
+      const label = labelOf(argv); if (label !== null) seen.push(label);
+      if (label === "commit" && !refused) { refused = true; return refusal; }
+      if (label === "plan" && refused && afterwards !== null) return afterwards(f);
+      return f.runner(executable, argv);
+    };
+    try { const result = oneShotClose(f.input, { runCommand: runner }); return { result, seen }; } finally { rmSync(f.root, { recursive: true, force: true }); }
+  };
+  const pending = (f) => ({ status: 0, stdout: JSON.stringify({ schema: "pipeline.continuity-result-reconcile-pending.v1", status: "pending", reconcileCommand: { executable: process.execPath, argv: [STATE_WRITER, "feature-package-reconcile", "--root", f.root, "--manifest", "specs/feature-abc/lifecycle.json", "--plan-sha256", "8".repeat(64)], requiredInputs: [] }, mutated: false }), stderr: "" });
+  const rebound = run(refusalOf("CPO-MANIFEST-EVIDENCE", "the manifest lists evidence whose digest changed"), pending);
+  assert.equal(rebound.result.stop?.code, "ONESHOT-ACCEPTANCE-REQUIRED", JSON.stringify(rebound.result).slice(0, 500));
+  assert.deepEqual(rebound.seen.slice(0, 7), ["plan", "apply", "reconcile", "commit", "plan", "reconcile", "commit"], "the digest is rebound from the fresh read-only plan, then the commit is tried again once");
+  const foreign = run(refusalOf("CPO-FOREIGN-CHANGES", "other files are uncommitted"), pending);
+  assert.equal(foreign.result.stop.code, "ONESHOT-RESULT-BOOTSTRAP-COMMIT");
+  assert.deepEqual(foreign.seen, ["plan", "apply", "reconcile", "commit"], "a foreign change is not a stale digest: no re-plan, no retry");
+  const nothing = run(refusalOf("CPO-MANIFEST-EVIDENCE", "the manifest lists evidence whose digest changed"), null);
+  assert.equal(nothing.result.stop.code, "ONESHOT-RESULT-BOOTSTRAP-COMMIT");
+  assert.deepEqual(nothing.seen, ["plan", "apply", "reconcile", "commit", "plan"], "nothing pending: the refusal stands after one read-only look");
+});
+
+test("W3-CL2 B23: a required security capability that cannot run is named before anything is written, never as a late stop; a plan with nothing missing changes nothing", () => {
+  const f = oneShotFixture();
+  try {
+    const securityPlanFn = () => ({ active: true, required: ["cap.sast", "cap.sca"], missing: [{ capabilityId: "cap.sast", tool: "semgrep", reason: "semgrep is not installed" }] });
+    const stopped = oneShotClose(f.input, { runCommand: f.runner, securityPlanFn });
+    assert.deepEqual({ stage: stopped.stage, code: stopped.stop.code }, { stage: "security-capabilities", code: "ONESHOT-SECURITY-CAPABILITY-MISSING" }, JSON.stringify(stopped).slice(0, 400));
+    assert.match(stopped.stop.reason, /cap\.sast/u); assert.match(stopped.stop.reason, /semgrep is not installed/u);
+    assert.match(stopped.stop.repair, /nothing was written/u);
+    assert.deepEqual(f.calls, [], "no Verify, no package move: the stop is early");
+    assert.equal(f.git("status", "--porcelain", "--untracked-files=all").trim(), "");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+  const g = oneShotFixture();
+  try {
+    const nothing = oneShotClose(g.input, { runCommand: g.runner, securityPlanFn: () => ({ active: true, required: ["cap.sca"], missing: [] }) });
+    assert.equal(nothing.status, "commit-required", JSON.stringify(nothing).slice(0, 400));
+  } finally { rmSync(g.root, { recursive: true, force: true }); }
+});
+test("W3-CL2 B23: a pending triage of the current candidate's own scan evidence stops before the Verify, naming the findings; evidence of another candidate never stops it", () => {
+  const f = oneShotFixture();
+  try {
+    mkdirSync(join(f.root, "evidence"), { recursive: true });
+    writeFileSync(join(f.root, "evidence/security-latest.json"), `${JSON.stringify({ schema: "pipeline.security-evidence.v1", candidate: { commit: "e".repeat(40), tree: "f".repeat(40) }, findings: [H2_FINDING], scanners: [] })}\n`);
+    oneShotClose(f.input, { runCommand: f.runner });
+    assert.ok(f.calls.includes("verify-evidence-producer.mjs"), `evidence of another candidate is no early warning for this one, the Verify still runs: ${f.calls}`);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+  const g = oneShotFixture();
+  try {
+    const head = g.git("rev-parse", "HEAD").trim(); const tree = g.git("rev-parse", "HEAD^{tree}").trim();
+    mkdirSync(join(g.root, "evidence"), { recursive: true });
+    writeFileSync(join(g.root, "evidence/security-latest.json"), `${JSON.stringify({ schema: "pipeline.security-evidence.v1", candidate: { commit: head, tree }, findings: [H2_FINDING], scanners: [] })}\n`);
+    const stopped = oneShotClose(g.input, { runCommand: g.runner });
+    assert.deepEqual({ stage: stopped.stage, code: stopped.stop.code }, { stage: "security-triage", code: "ONESHOT-SECURITY-TRIAGE-PENDING" }, JSON.stringify(stopped).slice(0, 400));
+    assert.ok(!g.calls.includes("verify-evidence-producer.mjs"), `no Verify ran: ${g.calls}`);
+  } finally { rmSync(g.root, { recursive: true, force: true }); }
+});
+
+test("W3-CL2 B29: an approved design whose chosen ADR is not materialized refuses the close before anything is written; an unreadable or empty answer never stops it", () => {
+  const f = oneShotFixture();
+  try {
+    const pendingChosenAdrFn = () => ({ ok: true, pending: ["docs/adr/0003-storage.md"], command: "node pipeline-state.mjs materialize-architecture" });
+    const stopped = oneShotClose(f.input, { runCommand: f.runner, pendingChosenAdrFn });
+    assert.equal(stopped.status, "stopped", JSON.stringify(stopped).slice(0, 400));
+    assert.equal(stopped.stop.code, "ONESHOT-ADR-CHOSEN-NOT-MATERIALIZED");
+    assert.match(stopped.stop.reason, /docs\/adr\/0003-storage\.md/u); assert.match(stopped.stop.repair, /materialize-architecture/u);
+    assert.deepEqual(f.calls, [], "refused before any stage ran");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+  for (const answer of [{ ok: false, code: "DDB-SOURCE-UNAVAILABLE", pending: [] }, { ok: true, pending: [] }]) {
+    const g = oneShotFixture();
+    try { assert.equal(oneShotClose(g.input, { runCommand: g.runner, pendingChosenAdrFn: () => answer }).status, "commit-required"); } finally { rmSync(g.root, { recursive: true, force: true }); }
+  }
+});
+
+test("W3-CL2 C70: every open minor of every Critic round of the feature becomes one backlog item and one handover entry, not only the bound round's", () => {
+  const round2 = "b".repeat(32);
+  const f = oneShotFixture({ handover: true });
+  try {
+    mkdirSync(join(f.root, "specs/feature-abc/evidence"), { recursive: true });
+    writeFileSync(join(f.root, "specs/feature-abc/evidence", `critic-lineage-${"1".repeat(64)}.json`), `${JSON.stringify({ rounds: [{ packetId: round2 }, { packetId: f.packetId }] })}\n`);
+    const verdicts = { [round2]: [{ severity: "minor", gap: "an earlier round gap" }], [f.packetId]: [{ severity: "minor", gap: "the last round gap" }] };
+    const result = oneShotClose(f.input, { runCommand: f.runner, exportCriticRoundFn: () => { throw new Error("not exported here"); }, readConsumedCandidateResultFn: ({ packetId }) => ({ result: { verdict: { findings: verdicts[packetId] } } }) });
+    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
+    const items = readdirSync(join(f.root, "backlog/items")).filter((name) => name.includes("-open-minor-"));
+    assert.equal(items.length, 2, `one item per finding id of both rounds: ${items}`);
+    assert.ok(items.some((name) => name.includes(`crf-${round2}-1`)) && items.some((name) => name.includes(`crf-${f.packetId}-1`)));
+    const handover = readFileSync(join(f.root, "docs/state.md"), "utf8");
+    assert.ok(handover.includes(`CRF-${round2}-1`) && handover.includes(`CRF-${f.packetId}-1`), handover);
+    assert.match(result.openMinors, /2 open/u);
+    for (const name of items) assert.ok(result.commit.paths.includes(`backlog/items/${name}`), `${name} travels in the one close commit`);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
 });

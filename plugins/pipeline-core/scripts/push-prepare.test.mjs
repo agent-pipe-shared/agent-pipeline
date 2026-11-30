@@ -2154,3 +2154,40 @@ test("CGF-19: an unchanged threat-model template is named template-unchanged in 
     assert.equal(refused.report.checks.find((entry) => entry.id === "push-threat-model").code, "PUSH-THREAT-MODEL-TEMPLATE-UNCHANGED");
   } finally { for (const root of roots) rmSync(root, { recursive: true, force: true }); }
 });
+
+// C72 W3-CL2 (C28 rest; ADR-0122; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): the close's Verify is reused when HEAD's tree is the verified candidate's tree,
+// and the repository-mode promotion prints the exact commit command with its stage-0 trailers (push-prepare never commits it).
+test("W3-CL2 C28: a Verify record bound to another commit but to HEAD's own tree is reused, with its provenance named; a different tree is still stale", () => {
+  const root = mkdtempSync(join(tmpdir(), "w3cl2-reuse-"));
+  try {
+    const git = (...args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
+    for (const args of [["init", "-q", "-b", "main"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"]]) assert.equal(git(...args).status, 0);
+    writeFileSync(join(root, "a.txt"), "a\n"); git("add", "-A"); assert.equal(git("commit", "-q", "-m", "one").status, 0);
+    const head = git("rev-parse", "HEAD").stdout.trim(); const tree = git("rev-parse", "HEAD^{tree}").stdout.trim();
+    const earlier = "2b757618133eb27b62f1e427b2fb55895da42d86";
+    const base = readyDeps({ dir: root, gitHead: () => head });
+    const withEvidence = (extra) => ({ ...base, readFile: (path) => (path.endsWith("verify-latest.json") ? JSON.stringify({ ...pushVerifyEvidence(earlier), ...extra }) : base.readFile(path)) });
+    const verifyCheck = (deps) => pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], deps, { foldPendingApprovalWrite: false }).report.checks.find((entry) => entry.id === "verify-evidence");
+    const reused = verifyCheck(withEvidence({ tree }));
+    assert.equal(reused.ok, true, JSON.stringify(reused));
+    assert.equal(reused.provenance?.verifiedTree, tree, "the reuse names the tree both sides share");
+    const stale = verifyCheck(withEvidence({ tree: "0".repeat(40) }));
+    assert.equal(stale.ok, false, "another tree is not reused");
+    assert.equal(verifyCheck(withEvidence({ tree, exitCode: 1 })).ok, false, "a red record is never reused");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+test("W3-CL2 C28: the repository-mode promotion prints the exact stage and commit commands with the stage-0 trailers, names the paths, and does not commit anything itself", () => {
+  const root = mkdtempSync(join(tmpdir(), "w3cl2-promote-"));
+  try {
+    for (const args of [["init", "-q", "-b", "main"], ["remote", "add", "origin", "https://example.invalid/project.git"]]) assert.equal(spawnSync("git", ["-C", root, ...args], { encoding: "utf8" }).status, 0);
+    mkdirSync(join(root, "project"), { recursive: true });
+    writeFileSync(join(root, "project", "pipeline.json"), `${JSON.stringify({ project: "p", repositoryMode: "local-only" }, null, 2)}\n`);
+    const report = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], readyDeps({ dir: root }), { foldPendingApprovalWrite: false }).report;
+    const [notice] = report.notices;
+    assert.deepEqual(notice.commit?.paths, ["project/pipeline.json"]);
+    assert.equal(notice.commit?.steps?.length, 2);
+    assert.equal(notice.commit.steps[0], "git add -- project/pipeline.json");
+    assert.match(notice.commit.steps[1], /^git commit -m "[^"]+" --trailer "AI-Assisted: true" --trailer "Dispatch: stage-0 \(elephant\)" -- project\/pipeline\.json$/u);
+    assert.equal(spawnSync("git", ["-C", root, "log", "--oneline"], { encoding: "utf8" }).status !== 0, true, "push-prepare committed nothing (the repository still has no commit)");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

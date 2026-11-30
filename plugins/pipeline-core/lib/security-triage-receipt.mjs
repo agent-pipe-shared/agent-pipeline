@@ -98,7 +98,11 @@ const MAX_CHECK_LINE = 200;
 export function dismissalCheckLines(root) {
   const latest = new Map(); // the file only appends, so the LAST receipt of a finding is its standing decision: a later `fixed` retires an earlier dismissal
   for (const entry of readTriageReceipts(root).receipts) latest.set(entry.findingId, entry);
-  const lines = [...latest.values()].filter((entry) => entry.decision === "accepted-with-reason").map((entry) => {
+  // C72 W3-CL2 (W1-F1 follow-up): a receipt whose finding left the CURRENT scan is retired, so the list (and its bound of 8) counts this close's dismissals, not every one ever recorded.
+  // Without readable scan evidence nothing can be said to have left it, so nothing is retired.
+  let current = null;
+  try { const document = JSON.parse(readFileSync(join(root, EVIDENCE_PATH), "utf8")); if (Array.isArray(document?.findings)) current = new Set(document.findings.map(securityFindingId)); } catch { current = null; }
+  const lines = [...latest.values()].filter((entry) => entry.decision === "accepted-with-reason" && (current === null || current.has(entry.findingId))).map((entry) => {
     const line = `${TRIAGE_DISMISSAL_PREFIX} ${entry.findingId} (${entry.decision}): ${entry.reason.replace(/[\u0000-\u001f\u007f\s]+/gu, " ").trim()}`;
     return line.length > MAX_CHECK_LINE ? `${line.slice(0, MAX_CHECK_LINE - 3).trimEnd()}...` : line;
   });

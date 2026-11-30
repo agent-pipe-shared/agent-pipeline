@@ -18,7 +18,10 @@ import { readConsumedCandidateResult } from "../lib/critic-packet-preflight-read
 import { residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readiness.mjs";
 import { UNREVIEWED_ENTRY_STATE, describeLapsedFinding } from "../lib/critic-lapsed-findings.mjs";
 import { CLOSE_COMMIT_SPLIT_SCHEMA, describeCommitSplit, featureRangeCommitSplit } from "../lib/close-commit-split.mjs";
-import { minorsFromOpenChecks, minorsFromVerdictFindings, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
+import { minorsFromOpenChecks, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
+import { adrMaterializationStop, commitWithRebind, dirtyEntriesOf, earlyCloseStop, holdCloseOwnOutputs, openMinorEntriesOfEveryRound, recordEveryRoundMinors, withIdentityDriftHeal } from "../lib/close-own-output.mjs";
+import { pendingChosenAdrMaterialization } from "./pipeline-state-c34-14.mjs";
+import { securityCapabilityPlanFacts } from "./security-scan.mjs";
 import { closeSecurityScope, closeSecurityCoverage, describeCloseSecurityScope, closeFollowUpSentence } from "../lib/security-close-status.mjs";
 import { projectEvidenceIgnoreFinding } from "../lib/project-onboarding-v3-c34-1.mjs";
 import { securityTriageOpenItems, securityTriageVerdict } from "../lib/security-completeness-gate.mjs";
@@ -198,9 +201,11 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
   if (startedNote !== null && createFeatureAcceptanceRequest({ featureId: "feature-abc", candidate: { commit: "a".repeat(40), tree: "b".repeat(40) }, criticCourseKey: null, openChecks: ["check"], startedNote }) === null) fail("FINISH-STARTED-NOTE", "The started note must be one line of at most 500 characters, without a control character, leading or trailing space or a path: say how you really started the delivered result and what it showed.");
   if (humanAcceptance !== null && humanDecline !== null) fail("FINISH-ACCEPTANCE", "--human-acceptance and --human-decline are exclusive: the human either accepted (exactly the fixed yes form) or did not.");
   if (openChecks !== null && (!Array.isArray(openChecks) || openChecks.some((value) => typeof value !== "string"))) fail("FINISH-ACCEPTANCE", "The open checks must be a list of texts.");
-  const runner = withStageProgress(deps.runCommand ?? ((executable, argv) => spawnSync(executable, argv, { cwd: root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: root } })));
+  // C72 W3-CL2 (C64a): a session-authority identity drift is healed once inside this run (bounded) and its step retried once, so a Windows close never needs a second run for it.
+  const runner = withIdentityDriftHeal(withStageProgress(deps.runCommand ?? ((executable, argv) => spawnSync(executable, argv, { cwd: root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: root } }))), { root, repairRun: deps.authorityRepairRun, timeoutMs: deps.authorityRepairTimeoutMs });
   const actor = by.trim();
   const rawGit = (args) => { const out = runner("git", args); return out?.status === 0 ? String(out.stdout ?? "").trim() : null; };
+  const dirtyAtStart = dirtyEntriesOf(runner); // C72 W3-CL2 (C64b): what is dirty before this run wrote anything is never the close's own output
   const state = readFeatureState(root, deps);
   const featureId = state.activeFeature?.id;
   const statePath = statePathFor(root);
@@ -228,6 +233,8 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
   }
   // C72 W2-CL (B29): a draft ADR the PO chose an option for (a prospective chat selection exists) that is still a draft is a decision nobody recorded: the first call of a close refuses it before anything is written.
   if (featureId !== undefined && resumeLifecycleId === null) {
+    const unmaterialized = adrMaterializationStop({ root, pendingFn: deps.pendingChosenAdrFn ?? pendingChosenAdrMaterialization, rerun: rerun(null) }); // C72 W3-CL2 (B29): the approved design's own chosen ADR targets
+    if (unmaterialized !== null) return stopResult("adr-drafts", unmaterialized.code, unmaterialized.reason, unmaterialized.repair);
     const chosenDrafts = chosenUnmaterializedAdrDrafts(root);
     if (chosenDrafts.length > 0) return stopResult("adr-drafts", "ONESHOT-ADR-CHOSEN-NOT-MATERIALIZED", `${chosenDrafts.length === 1 ? "An ADR draft" : `${chosenDrafts.length} ADR drafts`} the PO chose an option for ${chosenDrafts.length === 1 ? "is" : "are"} still ${chosenDrafts.length === 1 ? "a draft" : "drafts"}: ${chosenDrafts.map((entry) => entry.path).join(", ")}.`,
       `nothing was written; materialize the chosen decisions (the approved design package carries them: run node ${STATE_WRITER} materialize-architecture, then the design approval flow if the draft is not bound yet) or discard a draft that was dropped with create-adr.mjs --discard --reason, then rerun the identical command: ${rerun(null)}`);
@@ -332,6 +339,8 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
           `finish the Critic review (it records the packet), then run: ${rerunBase}${again === null ? "" : ` --resume-lifecycle-id ${again}`} --critic-packet-id <packet-id>`);
       }
       packetForRerun = packet;
+      const early = earlyCloseStop({ root, planFn: deps.securityPlanFn ?? securityCapabilityPlanFacts, headTree: rawGit(["rev-parse", "HEAD^{tree}"]), rerun: rerun(again) }); // C72 W3-CL2 (B23): a missing required capability and a pending triage are named before anything is written
+      if (early !== null) return stopResult(early.stage, early.code, early.reason, early.repair, early.extra);
       // C28c (PO decision 2026-11-11): the SBOM is a standard part of the close. An existing record is checked, otherwise one is generated from the tracked lockfiles. A finding of any blocking state
       // (stale, invalid, partial, unsupported) stops the close HERE, before the acceptance question or any write, so nothing half-closed is left; only a human's literal override, recorded in the record, lets it pass.
       // Nothing is written yet: the files are written after the candidate Verify, with the other close evidence, from this same result.
@@ -444,9 +453,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
           catch (error) { return stopResult("result-bootstrap", error.refusalCode ?? error.code, `The Result bootstrap was applied (the State and the Result are written, not committed), but its package reconcile was refused (${refusalText(error)}).`, `repair the refusal, run ${commandText(reconcile)} again, then ${commitCommand}, then ${rerun(lifecycle ?? again)}`); }
         }
         stages.push("result-commit");
-        const committed = runner(process.execPath, [commitOwned, "--root", root, "--agent"]);
-        let receipt = null;
-        try { receipt = JSON.parse(String(committed?.stdout ?? "")); } catch { receipt = null; }
+        const { committed, receipt } = commitWithRebind({ runner, root, commitOwned, reconcile, stages, planArgv: route === null ? [STATE_WRITER, "continuity-result-bootstrap-plan"] : [...route, "continuity-result-bootstrap-plan"] }); // C72 W3-CL2 (C64c): a stale reconcile digest is rebound once (read-only re-plan, fresh command) before the commit is offered by hand
         if (committed?.status !== 0 || (receipt?.status !== "committed" && receipt?.status !== "nothing-to-commit")) {
           return stopResult("result-bootstrap", "ONESHOT-RESULT-BOOTSTRAP-COMMIT", `commit-pipeline-owned refused (${receipt?.code ? `${receipt.code}: ${String(receipt.reason ?? "").slice(0, 300)}` : failedText(committed)}), so the applied Result bootstrap is written but not committed.`,
             `${typeof receipt?.repair === "string" && receipt.repair !== "" ? `the refusal carries its own repair, follow it: ${receipt.repair}; then` : "repair what the refusal names, then"} run ${commitCommand}, then ${rerun(lifecycle ?? again)}`);
@@ -670,6 +677,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
       if (discardConsumedUntrackedResumeHint(root, { runGit: (args) => runner("git", args), ...(deps.anyConsumptionReceiptFn === undefined ? {} : { anyConsumptionReceiptFn: deps.anyConsumptionReceiptFn }) })) stages.push("discard-consumed-resume-hint");
       // C66 WP-9 (S7 A/B, S6 B): ONE candidate Verify per candidate inside a close. The private Critic/Verify receipt of the packet is the anchor, never the file in the work tree; the earlier evidence is kept only when every check below holds,
       // and any difference runs the producer as before and names the reason. A decline returned above; the push-side Verify (ADR-0090) is untouched. The producer call opts into the whole-project suite receipt (--reuse-product: same commit, tree, command).
+      const ownHeld = holdCloseOwnOutputs({ runner, root, featureId, atStart: dirtyAtStart }); // C72 W3-CL2 (C64b): only what this run wrote under evidence/, project/ or result.md, held out of the Verify's tree and given back after it
       const lifecycleFileOf = () => lifecycleFileFor({ common, packet });
       const verifyReuse = decideVerifyReuse({ heldVerify, stages, rawGit, candidateHead, verifyPath, packet, root, common, readLifecycleFn: deps.readCriticVerifyLifecycleFn });
       const verifyStatement = verifyStatementOf(verifyReuse);
@@ -679,7 +687,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
       let verify = verifyReuse.reused ? { status: 0 } : runner(process.execPath, verifyArgv);
       // C68 D6 (A20): the transient Windows read code is told apart from a red suite: ONE bounded rerun, recorded; any other exit, or a second one, stays red at once.
       if (!verifyReuse.reused && failedWithTransientWindowsOpen(verify)) { stages.push("verify-candidate-rerun"); verifyReport.rerun = "WIN-AUTH-OPEN"; verify = runner(process.execPath, verifyArgv); }
-      putBackOutputs(root, heldOutputs); if (verifyReuse.reused) putBackOutputs(root, heldSecurity); // C71 A (W7, W5): after the Verify judged the clean tree, the kept outputs return; the security record only with the Verify it belongs to
+      putBackOutputs(root, heldOutputs); putBackOutputs(root, ownHeld); if (verifyReuse.reused) putBackOutputs(root, heldSecurity); // C71 A (W7, W5): after the Verify judged the clean tree, the kept outputs return; the security record only with the Verify it belongs to
       if (verify?.status !== 0) {
         // C30G-D2 (AC-108): the producer reports a dirty tree as status "dirty" (exit 1, no red suite). "Without committing" left a half-closed tree with no way on; the same ordered route as the signature stops names it.
         let reportedDirty = false;
@@ -846,14 +854,9 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
     if (existsSync(resolve(root, handoverPath))) {
       try {
         const bound = criticPacketId ?? packetOfAuditRequest(`specs/${closedFeatureId}/evidence/audit-request.json`);
-        const readResult = deps.readConsumedCandidateResultFn ?? readConsumedCandidateResult;
-        const consumed = bound === null ? null : readResult({ controlRoot: join(common() ?? root, "agent-pipeline", "critic-packets"), packetId: bound });
-        const entries = consumed === null ? [] : minorsFromVerdictFindings({ featureId: closedFeatureId, packetId: bound, findings: consumed.result.verdict.findings });
-        if (entries.length > 0) {
-          recordOpenMinors({ root, handoverPath, entries });
-          // C66-CM F28: the same minors also become one backlog item each, written before the close commit is read (the pathspec below carries them).
-          writeMinorBacklogItems({ root, entries, reportPath: `specs/${closedFeatureId}/evidence/critic/${bound}/report.md` });
-        }
+        // C72 W3-CL2 (C70): the minors of EVERY Critic round of the feature, not only the bound one; each also becomes one backlog item (C66-CM F28), written before the close commit is read (the pathspec below carries them).
+        const entries = openMinorEntriesOfEveryRound({ root, evidenceDir: `specs/${closedFeatureId}/evidence`, featureId: closedFeatureId, bound, readResult: deps.readConsumedCandidateResultFn ?? readConsumedCandidateResult, controlRoot: join(common() ?? root, "agent-pipeline", "critic-packets") });
+        if (entries.length > 0) recordEveryRoundMinors({ root, handoverPath, entries });
       } catch { /* the close line below reports only what the handover really lists */ }
       // C67-TD T29: the pending manual checks of the recorded acceptance (the standing check every close names is left out) are tracked the same way, so they survive the close as items.
       try {

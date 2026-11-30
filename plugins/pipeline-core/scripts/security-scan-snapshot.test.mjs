@@ -42,13 +42,32 @@
  * Run:   node --test plugins/pipeline-core/scripts/security-scan-snapshot.test.mjs
  */
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import test from "node:test";
+import test, { after } from "node:test";
 
 import { runSecurityScan } from "./security-scan.mjs";
+
+// C72 W3-CL2 (security 4c): the v2 verdict is the exit authority and the plan requires secrets, SCA and SAST whichever scanners the manifest enables, so the two cases that expect exit 0
+// run CLEAN fake gitleaks, osv-scanner and Semgrep next to the real license check (what they assert about the license check and the candidate is unchanged). Pins 1b and 2 expect exit 2 and
+// a license-check-only scanner list, so they keep the disabled-scanner manifest.
+const BIN_DIR = mkdtempSync(join(tmpdir(), "security-scan-snapshot-bin-"));
+after(() => rmSync(BIN_DIR, { recursive: true, force: true }));
+function fakeBinary(name, body) {
+  const script = join(BIN_DIR, `${name}.mjs`);
+  writeFileSync(script, body);
+  if (process.platform === "win32") { const cmd = join(BIN_DIR, `${name}.cmd`); writeFileSync(cmd, `@echo off\r\nnode "${script}" %*\r\n`); return cmd; }
+  const path = join(BIN_DIR, name); writeFileSync(path, `#!/usr/bin/env node\n${body}`); chmodSync(path, 0o755); return path;
+}
+const CLEAN_ENV = {
+  PIPELINE_GITLEAKS_PATH: fakeBinary("gitleaks-clean", `import { writeFileSync } from "node:fs";\nconst args = process.argv.slice(2);\nwriteFileSync(args[args.indexOf("--report-path") + 1], "[]");\nprocess.exit(0);\n`),
+  PIPELINE_OSV_SCANNER_PATH: fakeBinary("osv-clean", `if (process.argv.includes("--version")) { process.stdout.write("osv-scanner version: 2.0.3\\n"); process.exit(0); }\nprocess.stdout.write(JSON.stringify({ results: [] }));\nprocess.exit(0);\n`),
+  PIPELINE_SEMGREP_PATH: fakeBinary("semgrep-clean", `process.stdout.write(JSON.stringify({ results: [] }));\nprocess.exit(0);\n`),
+};
+const cleanSpawn = (cmd, args, opts) => spawnSync(cmd, args, { ...opts, shell: process.platform === "win32" && cmd !== process.execPath });
+const cleanAssess = (path) => (typeof path === "string" && path.startsWith(BIN_DIR) ? { ok: true, path } : { ok: false, status: "untrusted_path" });
 
 const MANIFEST = `schema: pipeline.manifest.v0
 
@@ -70,6 +89,7 @@ security:
     trivy:
       enabled: false
 `;
+const CLEAN_MANIFEST = MANIFEST.replace("    gitleaks:\n      enabled: false\n    osv-scanner:\n      enabled: false\n    semgrep:\n      enabled: false\n", "");
 
 const MIT = { dependencies: [{ name: "fixture-dependency", license: "MIT" }] };
 const GPL = { dependencies: [{ name: "fixture-dependency", license: "GPL-3.0" }] };
@@ -89,10 +109,10 @@ function declaredPath(rootDir) {
  * allows MIT and denies GPL-3.0. When `dirty` is given, the declared file is then rewritten in the
  * working tree only (never staged), leaving a dirty shared tree whose bytes disagree with HEAD.
  */
-function makeFixture({ committed, dirty = null }) {
+function makeFixture({ committed, dirty = null, clean = false }) {
   const rootDir = mkdtempSync(join(tmpdir(), "security-scan-snapshot-test-"));
   mkdirSync(join(rootDir, ".claude"), { recursive: true });
-  writeFileSync(join(rootDir, ".claude", "pipeline.yaml"), MANIFEST);
+  writeFileSync(join(rootDir, ".claude", "pipeline.yaml"), clean ? CLEAN_MANIFEST : MANIFEST);
   writeFileSync(join(rootDir, ".claude", "pipeline.json"), JSON.stringify({ project: "security-fixture" }));
   const policiesDir = join(rootDir, "governance", "examples", "policies");
   mkdirSync(policiesDir, { recursive: true });
@@ -115,24 +135,24 @@ function makeFixture({ committed, dirty = null }) {
   };
 }
 
-function summarize({ evidence, exitCode }) {
+function summarize({ evidence, exitCode }, only = null) {
   return {
     exitCode,
-    scanners: evidence.scanners.map((s) => ({ tool: s.tool, status: s.status, findingCount: s.findingCount })),
+    scanners: evidence.scanners.filter((s) => only === null || s.tool === only).map((s) => ({ tool: s.tool, status: s.status, findingCount: s.findingCount })),
     commit: evidence.candidate.commit,
     tree: evidence.candidate.tree,
   };
 }
 
-async function scan(rootDir, extra = {}) {
-  return runSecurityScan({ rootDir, env: {}, timeoutMs: 20000, ...extra });
+async function scan(rootDir, { clean = false, ...extra } = {}) {
+  return runSecurityScan({ rootDir, env: clean ? CLEAN_ENV : {}, timeoutMs: 20000, ...(clean ? { spawnFn: cleanSpawn, assessTrustedExecutablePath: cleanAssess } : {}), ...extra });
 }
 
 test("control: clean tree, default mode scans HEAD and passes (fixture validity, GREEN today)", async () => {
-  const fx = makeFixture({ committed: MIT });
+  const fx = makeFixture({ committed: MIT, clean: true });
   try {
-    const result = await scan(fx.rootDir);
-    assert.deepEqual(summarize(result), {
+    const result = await scan(fx.rootDir, { clean: true });
+    assert.deepEqual(summarize(result, "license-check"), {
       exitCode: 0,
       scanners: [{ tool: "license-check", status: "PASS", findingCount: 0 }],
       commit: fx.headCommit,
@@ -147,10 +167,10 @@ test("T32 pin 1a (RED): snapshot mode scans HEAD's committed bytes on a dirty tr
   // HEAD declares MIT (allowed). The working tree is rewritten to GPL-3.0 (denied) and never
   // committed. A scan of HEAD passes; a scan of the working tree would report a finding; today's
   // refusal reports a scanner ERROR. Only the first matches the expectation below.
-  const fx = makeFixture({ committed: MIT, dirty: GPL });
+  const fx = makeFixture({ committed: MIT, dirty: GPL, clean: true });
   try {
-    const result = await scan(fx.rootDir, { scanMode: "snapshot" });
-    assert.deepEqual(summarize(result), {
+    const result = await scan(fx.rootDir, { scanMode: "snapshot", clean: true });
+    assert.deepEqual(summarize(result, "license-check"), {
       exitCode: 0,
       scanners: [{ tool: "license-check", status: "PASS", findingCount: 0 }],
       commit: fx.headCommit,
