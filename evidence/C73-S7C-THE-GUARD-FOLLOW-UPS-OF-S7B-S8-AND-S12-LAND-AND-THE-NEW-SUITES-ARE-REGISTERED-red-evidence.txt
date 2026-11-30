@@ -1,0 +1,55 @@
+command: node --test --test-name-pattern "C73 S7c|RCD24" scratch/agent-out/c73-s7c/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs scratch/agent-out/c73-s7c/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+label: red-s7c-items-1-2
+exitCode: 1
+head: ac9eb8b8b2fdb97b1239cc2ca5fd0fb0f6e9560e
+tree: a13b32f3f7bcea6f6ca17b964758ebb84a011033
+dirty: false
+--- stdout ---
+✖ C73 S7c: session-cleanup --root is admitted exactly where --repo is, never both at once, and every neighbour stays refused (3.180938ms)
+✖ RCD24: C22B - Claude, Codex and Antigravity run the same recursive-grep rule, the refusal prints the admitted spelling, and the PowerShell tool is not widened (2915.340424ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 0
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3171.99593
+
+✖ failing tests:
+
+test at scratch/agent-out/c73-s7c/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:8111:1
+✖ C73 S7c: session-cleanup --root is admitted exactly where --repo is, never both at once, and every neighbour stays refused (3.180938ms)
+  AssertionError [ERR_ASSERTION]: --root: start
+  
+  false !== true
+  
+      at TestContext.<anonymous> (file://<repo-root>/scratch/agent-out/c73-s7c/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:8122:14)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:385:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at scratch/agent-out/c73-s7c/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs:439:1
+✖ RCD24: C22B - Claude, Codex and Antigravity run the same recursive-grep rule, the refusal prints the admitted spelling, and the PowerShell tool is not widened (2915.340424ms)
+  AssertionError [ERR_ASSERTION]: the printed grammar list names the blob-hash pipeline exactly once
+  
+  0 !== 1
+  
+      at TestContext.<anonymous> (file://<repo-root>/scratch/agent-out/c73-s7c/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs:467:10)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:385:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+--- stderr ---
