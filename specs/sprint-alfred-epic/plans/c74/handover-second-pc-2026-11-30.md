@@ -8,7 +8,7 @@ C73/C74 line of `docs/state.md`; the release chain itself is the record.
 | Candidate | Content | State |
 |---|---|---|
 | C72 / C72i / C72b | see `specs/sprint-alfred-epic/plans/c72/decision-ledger.md` | applied and stamped (72b `ad02876ef`) |
-| C73 | 56 patches (all findings, toils and optimizations of the C72 reports, greenfield runs and transcript analyses) | applied by the PO, stamped `3bbc403cb` (`20261130203744.6ea2b97`) |
+| C73 | 56 patches: the buildable findings, toils and optimizations of the C72 reports, greenfield runs and transcript analyses (the rest is listed under "Not in C74" below) | applied by the PO, stamped `3bbc403cb` (`20261130203744.6ea2b97`) |
 | C73b | NGPS quick fix: bounded re-read at the reader, case NGPS5, private temp root for the inventory-reuse suite (3 patches) | applied by the PO (`fe7bfcd77`); not stamped on its own, the C74 stamp covers it |
 | C74 | 8 patches (below) | exported, rehearsed green, **waiting for the PO apply** |
 
@@ -37,7 +37,7 @@ The PC lost power while W2, W3 and W4b ran. Recovery, for the record:
 
 - main repository `git fsck --connectivity-only` clean;
 - host commits recovered with `goldfish-host-commit-recover.mjs plan/apply` (W2 `ccefd6c5d`, W3 `b0e7a844a`, W4b `6a4848a3e`);
-- the W3 held `.patch` was written as 0 bytes and the W3 slice clone's object store is corrupt; its working tree was intact, so the 21-line diff (governance scope + LAT-4) was carried into the integration clone by hand and re-tested;
+- the W3 held `.patch` was written as 0 bytes and the W3 slice clone's object store is corrupt; its working tree was intact, so the 21-line diff (governance scope + LAT-4) was carried into the integration clone by hand and re-tested, and the held `.patch` was rebuilt from that integration commit with `scripts/clone-slice/save-patch.mjs` (`apply --check` on the C73b clone exit 0; its held check 3/3);
 - the armed registry members were retired with `routine-repair.mjs run heal --no-goldfish-running` (status `healed`).
 
 ## Not in C74 (carried to C75)
@@ -46,7 +46,9 @@ The PC lost power while W2, W3 and W4b ran. Recovery, for the record:
 - F:25: empty preflight output, producer side (`pipeline-start-preflight-observe-core.mjs`, `scripts/pipeline-start-preflight.mjs`).
 - `lib/guard/denial-telemetry.mjs:8` imports `onboarding-continuity.mjs` statically; it is only used on a denial path. Making it lazy removes the remaining ~250 ms from Read/Grep/Bash/Edit hook calls.
 - B17: the Antigravity Stop payload needs a live measurement before a hook change.
-- `lib/guard/sanctioned-args-scripts.mjs` admits no `push-init --target`; not measured whether the guard refuses that read-only call.
+- `sanctionedPushInitArgs` in `lib/guard/sanctioned-args-scripts.mjs` requires `--by`, `--remote` and `--destination`, so it does not admit the new read-only `push-init --target --root <root>` form; a guard row for it is open (not measured live).
+- Review notes, since the Critic is paused: commit `6ff81a926` (stage-0) touches 4 files and moves code into the never-liftable kernel module `lib/push-destination-policy.mjs` together with a VCR pin; the prepare-dispatch notice-store fix (`524fa728d`) has no own test case.
+- From the C72 line: the sync-spawn ratchet measurement after apply is still open (kernel closure, boundary check and inventory pin are green on the C74 rehearsal tree).
 - PO tiles still open: T-S1b, T-S7, RED block/warn, git grep backslash, commandIsGitPush B, `python -c`, ADR-0119 D4, AG8 `specs/*`, C9 consent widening, C28.
 - Measure-only: CX16/21/22/24/25, AG9, E-1 Codex/AGY live run, Windows EPERM.
 
@@ -55,4 +57,4 @@ The PC lost power while W2, W3 and W4b ran. Recovery, for the record:
 1. PO: `bash specs/sprint-alfred-epic/evidence/held-patches/c74-chain/po-apply-0.7-candidate74.sh`.
 2. Elephant: `node scripts/stamp-candidate.mjs --dry-run`, then without the flag, commit with `Checkpoint-Intent: stage-0-candidate-stamp`.
 3. Push of `feat/sprint-alfred` to `upstream` through the checkpoint lane (`docs/push-release-flow.md`, "Feature-branch checkpoint"): `push-prepare.mjs --checkpoint` prints the PO's one `authorize-critical --kind push` signature, then the agent's `approve-push`, then the exact push. The signature binds HEAD: nothing is committed after it.
-4. On the second PC: pull, install (`install-procedure-local-marketplace`), bootstrap; Full Verify after install in parallel with the next greenfield test; Critic paused for Alfred; PO acceptance pending.
+4. On the second PC: pull, install the plugin from the checkout (`docs/claude-local-plugin-development.md`: sync the local marketplace copy, update the plugin per runner, read the version back from the manifest), bootstrap; Full Verify after install in parallel with the next greenfield test; Critic paused for Alfred; PO acceptance pending.
