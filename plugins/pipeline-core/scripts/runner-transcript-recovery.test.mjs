@@ -1489,3 +1489,177 @@ test("CGF-14 the export carries the effort record beside the turns, from the sam
     assert.ok(codexHome);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// C73 S7 item 1 (AC-264 closest accepted criterion, Spec unchanged; Claude greenfield 070_15 P-A "transcript forensics is not possible from a governed session"):
+// `audit --root <root> [--runner claude|codex] [--session <id> [--from-line N] [--max-lines M]]` is the ONE read-only route to the transcripts of THIS project on the current runner.
+// It takes no `--exclude-session` and so binds no identity (claimedSessionConflict stays on every other verb), writes nothing, lists the current session too and marks it,
+// and prints only bounded fields (record number, kind, role, time, tool names, refusal codes): never a path, a message, a tool input or a tool result's text.
+// ---------------------------------------------------------------------------------------------
+const AUDIT_TOOL_INPUT = "SECRET-TOOL-INPUT-never-printed";
+const guardDenial = (code) => `PreToolUse:Bash hook error: [command hook 1]: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${code}: refused ${SECRET}`;
+const auditToolUse = (sessionId, cwd, timestamp, id, name, toolUseId) => ({
+  type: "assistant", sessionId, cwd, timestamp,
+  message: { id, role: "assistant", model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: toolUseId, name, input: { command: AUDIT_TOOL_INPUT } }] },
+});
+const auditResult = (sessionId, cwd, timestamp, toolUseId, text, isError) => ({
+  type: "user", sessionId, cwd, timestamp,
+  message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolUseId, content: text, ...(isError ? { is_error: true } : {}) }] },
+});
+const NO_RUNNER_ENV = { CLAUDE_CODE_SESSION_ID: "", CODEX_SESSION_ID: "", CODEX_THREAD_ID: "" };
+function treeDigest(directory) {
+  const rows = [];
+  const walk = (current) => {
+    for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const path = join(current, entry.name);
+      if (entry.isDirectory()) walk(path); else rows.push(`${path}:${sha256Of(readFileSync(path))}`);
+    }
+  };
+  walk(directory);
+  return rows.join("\n");
+}
+const auditRun = (argv, env) => JSON.parse(runMain(["audit", ...argv], { ...NO_RUNNER_ENV, ...env }));
+
+test("C73 S7 audit (Claude): lists the sessions of THIS project including the current one, marks it, reads no other project and writes nothing", () => {
+  withExportFixture(({ fixture, project, foreign, claudeHome }) => {
+    claudeSegment(claudeHome, project, "prior.jsonl", [claudeUser("claude-prior", project, stamp("04:00:00"))]);
+    claudeSegment(claudeHome, project, "current.jsonl", [claudeUser("claude-current", project, stamp("05:00:00"))]);
+    claudeSegment(claudeHome, project, "stray.jsonl", [claudeUser("claude-stray", foreign, stamp("06:00:00"))]);
+    claudeSegment(claudeHome, foreign, "other.jsonl", [claudeUser("claude-foreign", foreign, stamp("07:00:00"))]);
+    const env = { CLAUDE_CONFIG_DIR: claudeHome, CLAUDE_CODE_SESSION_ID: "claude-current" };
+    const before = treeDigest(fixture);
+    const printed = runMain(["audit", "--root", project], { ...NO_RUNNER_ENV, ...env });
+    assert.equal(treeDigest(fixture), before, "the audit writes nothing, in the project, the runner store or anywhere else in the fixture");
+    const listed = JSON.parse(printed);
+    assert.equal(listed.status, "available", printed);
+    assert.equal(listed.schema, SCHEMA);
+    assert.equal(listed.runner, "claude", "the runner is the one the environment names");
+    assert.deepEqual(listed.sessions.map((entry) => [entry.sessionId, entry.current]).sort(), [["claude-current", true], ["claude-prior", false]]);
+    for (const needle of [SECRET, fixture, "claude-foreign", "claude-stray"]) assert.equal(printed.includes(needle), false, `not printed: ${needle.slice(0, 20)}`);
+    assert.equal(auditRun(["--root", project, "--runner", "claude"], { CLAUDE_CONFIG_DIR: claudeHome }).sessions.every((entry) => entry.current === null), true, "no host identity: current is unknown, never guessed");
+  });
+});
+
+test("C73 S7 audit (Claude): one session prints a bounded digest, pairs a refusal code with its result, and never prints a message, an input or a result text", () => {
+  withExportFixture(({ project, claudeHome }) => {
+    const S = "claude-audited";
+    claudeSegment(claudeHome, project, "audited.jsonl", [
+      claudeUser(S, project, stamp("09:00:00")),
+      auditToolUse(S, project, stamp("09:00:01"), "m1", "Bash", "tu1"),
+      auditResult(S, project, stamp("09:00:02"), "tu1", guardDenial("GUARD-READ-COMMAND-UNSUPPORTED"), true),
+      auditToolUse(S, project, stamp("09:00:03"), "m2", "Read", "tu2"),
+      auditResult(S, project, stamp("09:00:04"), "tu2", `Error: boom ${SECRET} SOME-UPPER-CASE-WORDS`, true),
+      auditResult(S, project, stamp("09:00:05"), "tu2", "a document that merely mentions GUARD-NOT-A-REFUSAL", false),
+    ]);
+    const env = { CLAUDE_CONFIG_DIR: claudeHome, CLAUDE_CODE_SESSION_ID: "another-session" };
+    const printed = runMain(["audit", "--root", project, "--session", S], { ...NO_RUNNER_ENV, ...env });
+    const digest = JSON.parse(printed);
+    assert.equal(digest.status, "available", printed);
+    assert.equal(digest.sessionId, S);
+    assert.equal(digest.summary.recordCount, 6);
+    assert.equal(digest.summary.toolCallCount, 2);
+    assert.deepEqual(digest.summary.toolsByName, { Bash: 1, Read: 1 });
+    assert.deepEqual(digest.summary.refusalsByCode, { "GUARD-READ-COMMAND-UNSUPPORTED": 1 }, "only the guard's exact denial form of an error result counts; a code in prose or in a non-error result does not");
+    assert.equal(digest.summary.firstTimestamp, stamp("09:00:00"));
+    assert.equal(digest.summary.lastTimestamp, stamp("09:00:05"));
+    assert.deepEqual(digest.window, { fromLine: 1, toLine: 6, returned: 6, total: 6, nextFromLine: null });
+    assert.deepEqual(digest.records[1], { record: 2, kind: "assistant", role: "assistant", at: stamp("09:00:01"), tools: ["Bash"] });
+    assert.deepEqual(digest.records[2].refusals, ["GUARD-READ-COMMAND-UNSUPPORTED"]);
+    for (const needle of [SECRET, "SECRET-BODY", AUDIT_TOOL_INPUT, "SOME-UPPER-CASE", "GUARD-NOT-A-REFUSAL", claudeHome]) assert.equal(printed.includes(needle), false, `not printed: ${needle.slice(0, 20)}`);
+    const windowed = auditRun(["--root", project, "--runner", "claude", "--session", S, "--from-line", "3", "--max-lines", "2"], { CLAUDE_CONFIG_DIR: claudeHome });
+    assert.deepEqual(windowed.window, { fromLine: 3, toLine: 4, returned: 2, total: 6, nextFromLine: 5 });
+    assert.deepEqual(windowed.records.map((entry) => entry.record), [3, 4]);
+    assert.equal(windowed.summary.recordCount, 6, "the summary covers the whole session whatever the window");
+    assert.equal(auditRun(["--root", project, "--runner", "claude", "--session", S, "--from-line", "5"], { CLAUDE_CONFIG_DIR: claudeHome }).window.nextFromLine, null);
+    assert.equal(auditRun(["--root", project, "--runner", "claude", "--session", "claude-nobody"], { CLAUDE_CONFIG_DIR: claudeHome }).reason, "requested-session-unavailable");
+  });
+});
+
+test("C73 S7 audit (Claude): the session the audit itself runs in can be digested (current: true), where `export` would have excluded it", () => {
+  withExportFixture(({ project, claudeHome }) => {
+    const S = "claude-current";
+    claudeSegment(claudeHome, project, "current.jsonl", [claudeUser(S, project, stamp("09:00:00")), auditToolUse(S, project, stamp("09:00:01"), "m1", "Bash", "tu1")]);
+    const env = { CLAUDE_CONFIG_DIR: claudeHome, CLAUDE_CODE_SESSION_ID: S };
+    const digest = auditRun(["--root", project, "--session", S], env);
+    assert.equal(digest.status, "available", JSON.stringify(digest));
+    assert.equal(digest.current, true);
+    assert.equal(digest.summary.toolCallCount, 1);
+    assert.equal(JSON.parse(runMain(["export", "--root", project, "--runner", "claude", "--exclude-session", S, "--session-id", S], { ...NO_RUNNER_ENV, ...env })).status, "unavailable", "export still leaves the claimed current session out");
+  });
+});
+
+test("C73 S7 audit: it binds no identity, so a claim is refused as an invocation and the claim check stays on export, list and read", () => {
+  withExportFixture(({ project, codexHome, claudeHome }) => {
+    claudeSegment(claudeHome, project, "prior.jsonl", [claudeUser("claude-prior", project, stamp("04:00:00"))]);
+    codexSegment(codexHome, "prior.jsonl", { cwd: project, sessionId: "prior", metaTimestamp: stamp("05:00:00"), records: [tokenCount(stamp("05:01:00"), 7)] });
+    const env = { CLAUDE_CONFIG_DIR: claudeHome, CLAUDE_CODE_SESSION_ID: "host-session" };
+    assert.equal(auditRun(["--root", project], env).status, "available", "a host identity that differs from nothing claimed is no conflict");
+    for (const argv of [["--root", project, "--exclude-session", "claimed-session"], ["--root", project, "--from-line", "2"], ["--root", project, "--session", "claude-prior", "--max-lines", "501"],
+      ["--root", project, "--session", "claude-prior", "--max-lines", "0"], ["--root", project, "--runner", "gemini"], ["--root", project, "--session", "claude-prior", "--session", "x"], []]) {
+      assert.deepEqual(auditRun(argv, env), { schema: SCHEMA, status: "unavailable", runner: "unknown", reason: "invalid-invocation" }, JSON.stringify(argv));
+    }
+    // The claim route is unchanged: a conflicting claim is still refused, and neither verb is reachable without a claimed session.
+    const conflict = JSON.parse(runMain(["export", "--root", project, "--runner", "claude", "--exclude-session", "claimed-session", "--session-id", "claude-prior"], { ...NO_RUNNER_ENV, ...env }));
+    assert.equal(conflict.reason, IDENTITY_CONFLICT);
+    for (const argv of [["export", "--root", project, "--runner", "claude", "--session-id", "claude-prior"], ["list", "--root", project, "--runner", "codex"], ["read", "--root", project, "--runner", "codex", "--session-id", "prior"]]) {
+      assert.equal(JSON.parse(runMain(argv, { ...NO_RUNNER_ENV, ...env })).reason, "invalid-invocation", argv[0]);
+    }
+    assert.equal(recovery.exportRunnerTranscript({ rootDir: project, runner: "claude", env: { CLAUDE_CONFIG_DIR: claudeHome }, sessionId: "claude-prior" }).reason, "current-session-identity-unavailable", "the library default still demands the excluded session");
+    assert.equal(recovery.listRunnerTranscripts({ rootDir: project, runner: "codex", env: { CODEX_HOME: codexHome } }).reason, "current-session-identity-unavailable");
+  });
+});
+
+test("C73 S7 audit (Codex): lists the sessions of this working directory including the current one and digests one session without a rollout line or a call text", () => {
+  withExportFixture(({ fixture, project, foreign, codexHome }) => {
+    const call = (call_id) => ({ timestamp: stamp("10:00:02"), type: "response_item", payload: { type: "function_call", name: "exec_command", call_id, arguments: AUDIT_TOOL_INPUT } });
+    const output = (call_id, text) => ({ timestamp: stamp("10:00:03"), type: "response_item", payload: { type: "function_call_output", call_id, output: text } });
+    codexSegment(codexHome, "rollout-2026-09-01T10-00-00-aaaa.jsonl", { cwd: project, sessionId: "codex-audited", metaTimestamp: stamp("10:00:00"), records: [
+      { timestamp: stamp("10:00:01"), type: "event_msg", payload: { type: "user_message", message: SECRET } },
+      call("c1"), output("c1", guardDenial("GUARD-OPERATOR-UNAPPROVED")), call("c2"), output("c2", "exit 0 GUARD-SUCCESS-NOTE"),
+    ] });
+    codexSegment(codexHome, "rollout-2026-09-01T11-00-00-bbbb.jsonl", { cwd: project, sessionId: "codex-current", metaTimestamp: stamp("11:00:00"), records: [] });
+    codexSegment(codexHome, "rollout-2026-09-01T12-00-00-cccc.jsonl", { cwd: foreign, sessionId: "codex-foreign", metaTimestamp: stamp("12:00:00"), records: [] });
+    const env = { CODEX_HOME: codexHome, CODEX_SESSION_ID: "codex-current", CODEX_THREAD_ID: "codex-current" };
+    const before = treeDigest(fixture);
+    const listedText = runMain(["audit", "--root", project], { ...NO_RUNNER_ENV, ...env });
+    const listed = JSON.parse(listedText);
+    assert.equal(listed.runner, "codex");
+    assert.deepEqual(listed.sessions.map((entry) => [entry.sessionId, entry.current]).sort(), [["codex-audited", false], ["codex-current", true]]);
+    assert.equal(listedText.includes("codex-foreign") || listedText.includes(fixture), false);
+    const printed = runMain(["audit", "--root", project, "--session", "codex-audited"], { ...NO_RUNNER_ENV, ...env });
+    assert.equal(treeDigest(fixture), before, "writes nothing");
+    const digest = JSON.parse(printed);
+    assert.equal(digest.status, "available", printed);
+    assert.equal(digest.summary.toolCallCount, 2);
+    assert.deepEqual(digest.summary.toolsByName, { exec_command: 2 });
+    assert.deepEqual(digest.summary.refusalsByCode, { "GUARD-OPERATOR-UNAPPROVED": 1 }, "a success note carrying a code is not a refusal");
+    for (const needle of [SECRET, AUDIT_TOOL_INPUT, "GUARD-SUCCESS-NOTE", fixture]) assert.equal(printed.includes(needle), false, `not printed: ${needle.slice(0, 20)}`);
+  });
+});
+
+test("C73 S7 audit: the digest is bounded per field (a code over 80 characters, an odd kind, role or tool name, a window past the end) and never throws on a malformed record", async () => {
+  const { auditDigest } = await import("../lib/runner-transcript-recovery-cli-support.mjs");
+  const denied = (code) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", is_error: true, content: `BLOCKED (hook): ${code}` }] } });
+  const digest = auditDigest("claude", [
+    denied(`${"A".repeat(81)}-B`), denied("GUARD-OK-CODE"), null, "text", 7,
+    { type: "Odd Type!", message: { role: "ROLE X", content: [{ type: "tool_use", name: "bad name with spaces" }, null, "x"] }, isSidechain: true },
+  ], { fromLine: 1, maxLines: 500 });
+  assert.deepEqual(digest.summary.refusalsByCode, { "GUARD-OK-CODE": 1 });
+  assert.equal(digest.summary.recordCount, 6);
+  assert.equal(digest.summary.sidechainRecordCount, 1);
+  assert.deepEqual(digest.records[5], { record: 6, kind: "other", role: "other", at: null, tools: ["other"], sidechain: true });
+  assert.deepEqual(digest.records[2], { record: 3, kind: "other", role: null, at: null });
+  const past = auditDigest("claude", [denied("GUARD-OK-CODE")], { fromLine: 9, maxLines: 5 });
+  assert.deepEqual(past.window, { fromLine: 9, toLine: 8, returned: 0, total: 1, nextFromLine: null });
+  assert.deepEqual(past.records, []);
+});
+
+test("C73 S7 audit: Antigravity and an unresolvable or ambiguous runner are typed, never guessed", () => {
+  withExportFixture(({ project, claudeHome, codexHome }) => {
+    assert.deepEqual(auditRun(["--root", project, "--runner", "antigravity"], {}), { schema: SCHEMA, status: "unavailable", runner: "antigravity", reason: "antigravity-brain-not-listable" });
+    assert.deepEqual(auditRun(["--root", project], {}), { schema: SCHEMA, status: "unavailable", runner: "unknown", reason: "runner-not-resolvable" });
+    assert.deepEqual(auditRun(["--root", project], { CLAUDE_CODE_SESSION_ID: "a-session", CODEX_SESSION_ID: "b-session", CODEX_THREAD_ID: "b-session", CLAUDE_CONFIG_DIR: claudeHome, CODEX_HOME: codexHome }),
+      { schema: SCHEMA, status: "unavailable", runner: "unknown", reason: "runner-not-resolvable" });
+    assert.equal(auditRun(["--root", project, "--runner", "claude"], { CLAUDE_CONFIG_DIR: claudeHome }).reason, "runner-session-storage-unavailable");
+  });
+});

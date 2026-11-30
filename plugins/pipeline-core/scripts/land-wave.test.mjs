@@ -646,3 +646,140 @@ test("C72 W5-B 7a: apply lands a checkpoint member through the record route from
     assert.equal(readFileSync(join(other.root, "scratch/handback-CH.txt"), "utf8"), "some other text\n", "the file is never overwritten");
   } finally { cleanup(other.root); }
 });
+
+// C73 S7 item 2 (AC-264 closest accepted criterion, Spec unchanged): `--dispatch <id>` (repeatable, landing order = argument order) is the alternative to `--wave <file>`. The briefing of a
+// member is IDENTIFIED by its own host-commit block (no path is recorded for a Claude or Antigravity dispatch): a file under scratch/ named briefing-<id>.md or <name>.briefing.md whose block
+// names the id and, where a pending state still binds the id, agrees with that binding's candidate and allowed paths. The wave digest is unchanged.
+const dispatchRun = (root, verb, ids, extra = []) => {
+  const r = spawnSync(process.execPath, [script, verb, "--root", root, ...ids.flatMap((id) => ["--dispatch", id]), ...extra], { cwd: root, encoding: "utf8" });
+  let json = null;
+  try { json = JSON.parse(r.stdout); } catch { /* asserted by callers */ }
+  return { status: r.status, json, stdout: r.stdout, stderr: r.stderr };
+};
+const dispatchPlan = (root, ...ids) => dispatchRun(root, "plan", ids);
+const dispatchApply = (root, ids, digest = dispatchPlan(root, ...ids).json.waveSha256) => dispatchRun(root, "apply", ids, ["--expect-sha256", digest]);
+/** A checkpoint member (its result sits in the tree; its hand-back is the one its checkpoint recorded, as the derived members name no path) and an already-landed one, each with the conventional briefing file. */
+function dispatchWave() {
+  const f = fixture(["CP", "LD"]);
+  for (const id of ["CP", "LD"]) { briefing(f.root, f.base, id); rmSync(join(f.root, `scratch/handback-${id}.txt`)); }
+  checkpointOutcome(f.root, "CP", contract("CP"));
+  write(f.root, "allowed/CP.txt", "result of CP\n");
+  landCommit(f.root, "LD");
+  return f;
+}
+
+test("C73 S7: parseArgs takes --dispatch once per id in order, never together with --wave, bounded, and the usage names both routes", async () => {
+  const { parseArgs } = await import("./land-wave.mjs");
+  const ok = parseArgs(["plan", "--root", "r", "--dispatch", "B", "--dispatch", "A"]);
+  assert.deepEqual(ok.dispatch, ["B", "A"], "argument order is landing order");
+  assert.equal(ok.wave, null);
+  assert.deepEqual(parseArgs(["apply", "--root", "r", "--dispatch", "A", "--expect-sha256", "a".repeat(64)]).dispatch, ["A"]);
+  assert.match(parseArgs(["plan", "--root", "r", "--wave", "scratch/w.json", "--dispatch", "A"]).errors.join("; "), /--wave and --dispatch/u);
+  assert.match(parseArgs(["plan", "--root", "r"]).errors.join("; "), /--wave <manifest file> or --dispatch <id> is required/u);
+  assert.match(parseArgs(["plan", "--root", "r", "--dispatch", "A", "--dispatch", "A"]).errors.join("; "), /dispatch id A appears twice/u);
+  assert.match(parseArgs(["plan", "--root", "r", "--dispatch", "../x"]).errors.join("; "), /--dispatch needs a dispatch id/u);
+  assert.match(parseArgs(["plan", "--root", "r", ...Array.from({ length: 51 }, (_, i) => ["--dispatch", `D${i}`]).flat()]).errors.join("; "), /1\.\.50/u);
+  assert.equal(parseArgs(["plan", "--root", "r", "--wave", "scratch/w.json"]).dispatch, null, "the --wave route is unchanged");
+  const help = spawnSync(process.execPath, [script, "--help"], { encoding: "utf8" });
+  assert.match(help.stdout, /^Usage: land-wave\.mjs plan --root <repo> --wave <manifest file>/u, "the first usage line is unchanged");
+  assert.match(help.stdout, /--dispatch <dispatch id>/u);
+});
+
+test("C73 S7: plan --dispatch derives the manifest from the ids, prints it, writes nothing, and gives the digest the --wave route gives for the same members", () => {
+  const { root } = dispatchWave();
+  try {
+    manifest(root, [{ dispatchId: "CP", briefing: "scratch/briefing-CP.md" }, { dispatchId: "LD", briefing: "scratch/briefing-LD.md" }]);
+    const viaWave = plan(root);
+    assert.match(byId(viaWave.json, "CP").next, /--handback scratch\/handback-CP\.txt/u, "the recorded hand-back of the checkpoint is in play, as for a manifest member without a path");
+    const before = snapshot(root);
+    const viaIds = dispatchPlan(root, "CP", "LD");
+    assert.equal(snapshot(root), before, "plan writes nothing, not even a manifest file");
+    assert.equal(viaIds.status, 0, viaIds.stdout);
+    assert.equal(viaIds.json.waveSha256, viaWave.json.waveSha256, "the digest rules are the same");
+    assert.deepEqual(viaIds.json.members, viaWave.json.members);
+    assert.deepEqual(viaIds.json.manifest.members, [{ dispatchId: "CP", briefing: "scratch/briefing-CP.md" }, { dispatchId: "LD", briefing: "scratch/briefing-LD.md" }], "no hand-back path is ever derived");
+    assert.equal(viaIds.json.manifest.schema, "pipeline.land-wave-manifest.v1");
+    assert.ok(!("manifest" in viaWave.json), "the --wave plan prints no derived manifest");
+    const reversed = dispatchPlan(root, "LD", "CP");
+    assert.notEqual(reversed.json.waveSha256, viaIds.json.waveSha256, "argument order is landing order and is bound by the digest");
+    assert.deepEqual(reversed.json.members.map((m) => m.dispatchId), ["LD", "CP"]);
+  } finally { cleanup(root); }
+});
+
+test("C73 S7: apply --dispatch lands in argument order with the same flags plus --expect-sha256; a changed briefing is drift; a repeat lands nothing", () => {
+  const { root, base } = dispatchWave();
+  try {
+    const noDigest = dispatchRun(root, "apply", ["CP", "LD"]);
+    assert.equal(noDigest.status, 2);
+    assert.match(noDigest.json.errors.join(" "), /--expect-sha256 is required/u);
+    const digest = dispatchPlan(root, "CP", "LD").json.waveSha256;
+    const original = readFileSync(join(root, "scratch/briefing-CP.md"), "utf8");
+    write(root, "scratch/briefing-CP.md", `${original}changed after plan\n`);
+    assert.deepEqual(dispatchApply(root, ["CP", "LD"], digest).json.refusals.map((x) => x.code), ["LW-WAVE-DRIFT"], "the briefing bytes are bound by the digest");
+    assert.equal(commitsSince(root, base), 1, "only the fixture's own landed commit");
+    write(root, "scratch/briefing-CP.md", original);
+    const applied = dispatchApply(root, ["CP", "LD"]);
+    assert.equal(applied.status, 0, applied.stdout + applied.stderr);
+    assert.deepEqual(applied.json.members.map((m) => [m.dispatchId, m.class, m.result]), [["CP", "checkpoint", "landed"], ["LD", "already-landed", "already-landed"]], applied.stdout);
+    assert.match(subjects(root, base), /Dispatch: CP \(goldfish\)/u);
+    assert.equal(record(root, "CP").attestation.assurance, "orchestrator-attested");
+    const again = dispatchApply(root, ["CP", "LD"]);
+    assert.equal(again.status, 0, again.stdout);
+    assert.deepEqual(again.json.members.map((m) => m.result), ["already-landed", "already-landed"]);
+  } finally { cleanup(root); }
+});
+
+test("C73 S7: a member whose briefing cannot be resolved is refused by name with the --wave route as repair, and the other members still land", () => {
+  const { root, base } = dispatchWave();
+  try {
+    const planned = dispatchPlan(root, "CP", "GHOST");
+    assert.equal(planned.status, 2);
+    const refusal = planned.json.refusals.find((x) => x.dispatchId === "GHOST");
+    assert.equal(refusal.code, "LW-BRIEFING-UNRESOLVED");
+    assert.match(refusal.message, /--wave <manifest file>/u);
+    assert.equal(planned.json.members.find((m) => m.dispatchId === "GHOST").class, "unknown");
+    const applied = dispatchApply(root, ["CP", "GHOST"]);
+    assert.equal(applied.json.members.find((m) => m.dispatchId === "GHOST").result, "refused");
+    assert.equal(applied.json.members.find((m) => m.dispatchId === "CP").result, "landed");
+    assert.equal(commitsSince(root, base), 2, "the fixture's landed commit and the one landing");
+  } finally { cleanup(root); }
+});
+
+test("C73 S7: a briefing is identified by its own block: a file of another dispatch, a second file of the same id, and a leftover that disagrees with the pending binding never resolve", () => {
+  const { root, base } = dispatchWave();
+  try {
+    // A file named for CP that holds the block of LD names no CP briefing; LD is found through its own file only.
+    write(root, "scratch/briefing-CP.md", readFileSync(join(root, "scratch/briefing-LD.md"), "utf8"));
+    assert.equal(dispatchPlan(root, "CP").json.refusals[0].code, "LW-BRIEFING-UNRESOLVED", "the name is a hint, the block decides");
+    briefing(root, base, "CP");
+    // A second briefing of the same id (another file name) is ambiguous.
+    write(root, "scratch/CP-second.briefing.md", readFileSync(join(root, "scratch/briefing-CP.md"), "utf8"));
+    const ambiguous = dispatchPlan(root, "CP").json.refusals[0];
+    assert.equal(ambiguous.code, "LW-BRIEFING-AMBIGUOUS");
+    assert.match(ambiguous.message, /--wave <manifest file>/u);
+    rmSync(join(root, "scratch/CP-second.briefing.md"));
+    // A pending state binds CP to the candidate and paths of the real briefing: a leftover of an earlier attempt (another candidate) is not that briefing.
+    pending(root, base, "CP");
+    write(root, "scratch/CP-earlier.briefing.md", readFileSync(join(root, "scratch/briefing-CP.md"), "utf8").replace(base, "e".repeat(40)));
+    const resolved = dispatchPlan(root, "CP");
+    assert.equal(resolved.json.manifest.members[0].briefing, "scratch/briefing-CP.md", "only the file that agrees with the binding resolves");
+    assert.ok(!resolved.json.refusals.some((x) => x.code === "LW-BRIEFING-AMBIGUOUS"), JSON.stringify(resolved.json.refusals));
+    // When no file agrees with the binding, nothing resolves.
+    rmSync(join(root, "scratch/briefing-CP.md"));
+    assert.equal(dispatchPlan(root, "CP").json.refusals[0].code, "LW-BRIEFING-UNRESOLVED", "the leftover alone does not stand in for the binding");
+  } finally { cleanup(root); }
+});
+
+test("C73 S7: a derived member names no hand-back path, so a leftover hand-back file of an earlier attempt never replaces the recorded one (the existing file-differs refusal holds)", () => {
+  const { root, base } = dispatchWave();
+  try {
+    write(root, "scratch/handback-CP.txt", "a leftover of an earlier attempt\n");
+    const planned = dispatchPlan(root, "CP", "LD");
+    assert.deepEqual(planned.json.manifest.members.map((m) => Object.keys(m).sort()), [["briefing", "dispatchId"], ["briefing", "dispatchId"]]);
+    const applied = dispatchApply(root, ["CP", "LD"]);
+    assert.equal(applied.status, 2, applied.stdout);
+    assert.equal(applied.json.members.find((m) => m.dispatchId === "CP").code, "LW-HANDBACK-FILE-DIFFERS");
+    assert.equal(commitsSince(root, base), 1, "nothing landed for CP");
+    assert.equal(readFileSync(join(root, "scratch/handback-CP.txt"), "utf8"), "a leftover of an earlier attempt\n", "the file is never overwritten");
+  } finally { cleanup(root); }
+});

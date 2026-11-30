@@ -10,7 +10,7 @@ import { antigravityArtifactLayoutIsValid, artifactPathIsPhysical, consumeAntigr
 import { isCredentialReadTarget } from "../lib/passive-read-policy.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { repositoryPathIdentityOrSelf } from "../lib/repository-path-identity.mjs";
-import { ANTIGRAVITY_RUNNER, ANTIGRAVITY_USAGE_KEYS, CLAUDE_RUNNER, CLAUDE_USAGE_KEYS, CODEX_RUNNER, CODEX_USAGE_KEYS, EXPORT_SEGMENT_ORDER, ISO_TIMESTAMP, MAX_CANDIDATES, MAX_METADATA_LINES, MAX_NAME_INDEX_FILES, SAFE_ID, SAFE_LABEL, SCHEMA, candidateMetadata, claimedSessionConflict, codexUsage, isCounter, listRunnerTranscripts, metadataIdentity, noUsage, observedCounters, parseJsonLines, pathInside, priorProjectMatchingCandidates, readRunnerTranscript, readRunnerTranscriptWindow, readTranscriptBytes, readTranscriptMetadataBytes, realDirectory, recoverRunnerTranscript, regularJsonlFiles, resolveCodexSessionsDirectory, summedUsage, unavailable } from "../lib/runner-transcript-recovery-cli-support.mjs";
+import { AUDIT_DEFAULT_LINES, AUDIT_LIST_CAP, AUDIT_MAX_LINES, auditCurrentSessionId, auditDigest, auditRunnerFromEnvironment, ANTIGRAVITY_RUNNER, ANTIGRAVITY_USAGE_KEYS, CLAUDE_RUNNER, CLAUDE_USAGE_KEYS, CODEX_RUNNER, CODEX_USAGE_KEYS, EXPORT_SEGMENT_ORDER, ISO_TIMESTAMP, MAX_CANDIDATES, MAX_METADATA_LINES, MAX_NAME_INDEX_FILES, SAFE_ID, SAFE_LABEL, SCHEMA, candidateMetadata, claimedSessionConflict, codexUsage, isCounter, listRunnerTranscripts, metadataIdentity, noUsage, observedCounters, parseJsonLines, pathInside, priorProjectMatchingCandidates, readRunnerTranscript, readRunnerTranscriptWindow, readTranscriptBytes, readTranscriptMetadataBytes, realDirectory, recoverRunnerTranscript, regularJsonlFiles, resolveCodexSessionsDirectory, summedUsage, unavailable } from "../lib/runner-transcript-recovery-cli-support.mjs";
 
 export { listRunnerTranscripts, readRunnerTranscript, readRunnerTranscriptWindow, recoverRunnerTranscript } from "../lib/runner-transcript-recovery-cli-support.mjs";
 
@@ -190,10 +190,10 @@ function claudeCandidateMetadata(filePath, projectIdentity) {
   try { return { filePath, sessionId: uniqueSessionIds[0], mtimeMs: statSync(filePath).mtimeMs }; } catch { return null; }
 }
 
-function claudeProjectCandidates({ rootDir, excludeSession, env = process.env, homedirFn = homedir, limits } = {}) {
+function claudeProjectCandidates({ rootDir, excludeSession, env = process.env, homedirFn = homedir, limits, includeCurrent = false } = {}) {
   const maxCandidates = limits?.maxCandidates ?? MAX_CANDIDATES;
   let boundReached = false;
-  if (typeof excludeSession !== "string" || excludeSession.trim() === "") {
+  if (!includeCurrent && (typeof excludeSession !== "string" || excludeSession.trim() === "")) {
     return { unavailable: unavailable(CLAUDE_RUNNER, "current-session-identity-unavailable") };
   }
   const root = realDirectory(rootDir);
@@ -214,7 +214,7 @@ function claudeProjectCandidates({ rootDir, excludeSession, env = process.env, h
       const real = realpathSync(join(projectDirectory, entry.name));
       if (!pathInside(projectDirectory, real) || !lstatSync(real).isFile()) continue;
       const candidate = claudeCandidateMetadata(real, projectIdentity);
-      if (candidate !== null && candidate.sessionId !== excludeSession) candidates.push(candidate);
+      if (candidate !== null && (includeCurrent || candidate.sessionId !== excludeSession)) candidates.push(candidate);
     } catch { /* An unreadable candidate is not evidence. */ }
   }
   if (candidates.length === 0) return { unavailable: unavailable(CLAUDE_RUNNER, "no-prior-project-matching-transcript") };
@@ -687,9 +687,16 @@ export function exportRunnerTranscript({ sessionId, ...options } = {}) {
   if (runner === ANTIGRAVITY_RUNNER) return exportAntigravityTranscript(sessionId, options);
   const conflict = claimedSessionConflict(options);
   if (conflict !== null) return conflict;
-  const failed = () => unavailable(runner, "requested-session-unavailable");
+  const taken = snapshotSession(runner, sessionId, options);
+  if (taken.unavailable) return taken.unavailable;
+  return describeExport({ runner, sessionId, snapshots: taken.snapshots, options, found: taken.found });
+}
+
+/** The authenticated, physically checked snapshots of every project segment of one session (shared by `export` and `audit`), or `{ unavailable }`. */
+function snapshotSession(runner, sessionId, options) {
+  const failed = () => ({ unavailable: unavailable(runner, "requested-session-unavailable") });
   const found = exportCandidates(options, typeof sessionId === "string" && sessionId.trim() !== "" ? sessionId : null);
-  if (found.unavailable) return found.unavailable;
+  if (found.unavailable) return { unavailable: found.unavailable };
   if (typeof sessionId !== "string" || sessionId.trim() === "") return failed();
   const matches = found.candidates.filter((candidate) => candidate.sessionId === sessionId);
   const currentRoot = realDirectory(options.rootDir);
@@ -706,7 +713,55 @@ export function exportRunnerTranscript({ sessionId, ...options } = {}) {
         .filter((candidate) => candidate.sessionId === sessionId).map((candidate) => candidate.filePath),
     });
   } catch { return failed(); }
-  return describeExport({ runner, sessionId, snapshots, options, found });
+  return { snapshots, found };
+}
+
+/**
+ * C73 S7: the one read-only audit route over the transcripts of THIS project on the current runner (Claude: the per-project directory of the config dir; Codex: the sessions whose
+ * session_meta names this working directory). No claimed session, no identity bound, nothing written, no handoff consumed; the current session is listed and marked. Without `sessionId`
+ * it lists the project's sessions (newest first, bounded); with one it returns a bounded digest of that session (whole-session counts plus one window of records). Antigravity has no
+ * listable store: its brain is reached only through the single-use host handoff of `export`, which consumes and sweeps state, so the audit types it unavailable.
+ */
+export function auditRunnerTranscripts({ sessionId, fromLine = 1, maxLines = AUDIT_DEFAULT_LINES, ...options } = {}) {
+  const env = options.env ?? process.env;
+  const runner = typeof options.runner === "string" && options.runner !== "" ? options.runner : auditRunnerFromEnvironment(env);
+  if (runner === null) return unavailable("unknown", "runner-not-resolvable");
+  if (runner === ANTIGRAVITY_RUNNER) return unavailable(runner, "antigravity-brain-not-listable");
+  if (runner !== CLAUDE_RUNNER && runner !== CODEX_RUNNER) return unavailable(runner, "runner-transcript-source-unavailable");
+  const scoped = { ...options, runner, env, includeCurrent: true, excludeSession: undefined };
+  const current = auditCurrentSessionId(runner, env);
+  const markCurrent = (id) => (current === null ? null : id === current);
+  if (sessionId === undefined) {
+    const found = exportCandidates(scoped);
+    if (found.unavailable) return found.unavailable.reason === "no-prior-project-matching-transcript" ? unavailable(runner, "no-project-matching-transcript") : found.unavailable;
+    const bySession = new Map();
+    for (const candidate of found.candidates) {
+      const seen = bySession.get(candidate.sessionId) ?? { sessionId: candidate.sessionId, segmentCount: 0, lastMs: 0 };
+      bySession.set(candidate.sessionId, { ...seen, segmentCount: seen.segmentCount + 1, lastMs: Math.max(seen.lastMs, candidate.mtimeMs) });
+    }
+    const sessions = [...bySession.values()].sort((left, right) => right.lastMs - left.lastMs || (left.sessionId < right.sessionId ? -1 : 1));
+    return {
+      schema: SCHEMA, status: "available", runner, metadataComplete: found.boundReached !== true, total: sessions.length, truncated: sessions.length > AUDIT_LIST_CAP,
+      sessions: sessions.slice(0, AUDIT_LIST_CAP).map(({ sessionId: id, segmentCount, lastMs }) => ({ sessionId: id, current: markCurrent(id), segmentCount, lastModified: isoOrNull(lastMs) })),
+    };
+  }
+  const taken = snapshotSession(runner, sessionId, scoped);
+  if (taken.unavailable) return taken.unavailable;
+  const described = describeExport({ runner, sessionId, snapshots: taken.snapshots, options: scoped, found: taken.found });
+  const segments = taken.snapshots.map((snapshot) => {
+    const { records } = parseJsonLinesCounted(snapshot.bytes);
+    const stamps = records.map(recordTimestampMs).filter((ms) => ms !== null);
+    return { records, firstMs: stamps.length > 0 ? stamps[0] : null, mtimeMs: snapshot.identity.mtimeMs, filePath: snapshot.segment.filePath };
+  }).sort(compareSegments);
+  const digest = auditDigest(runner, segments.flatMap((segment) => segment.records), { fromLine, maxLines });
+  const children = Array.isArray(described.childSessions) ? described.childSessions.slice(0, AUDIT_LIST_CAP)
+    .map((child) => ({ childId: child.childId, agentType: child.agentType, recordCount: child.transcript.recordCount, firstTimestamp: child.transcript.firstTimestamp, lastTimestamp: child.transcript.lastTimestamp })) : described.childSessions;
+  return {
+    schema: SCHEMA, status: "available", runner, sessionId, current: markCurrent(sessionId),
+    summary: { ...digest.summary, segmentCount: described.segmentCount, turnCount: described.turns.count, firstTimestamp: described.firstTimestamp, lastTimestamp: described.lastTimestamp,
+      completeness: described.completeness, incompleteReasons: described.incompleteReasons, unparsedLineCount: described.unparsedLineCount, usage: described.usage, childSessions: children },
+    window: digest.window, records: digest.records,
+  };
 }
 
 /** The data-minimised description of one authenticated session: merged-segment counts, turns, child provenance and usage. */
@@ -783,7 +838,28 @@ function describeExport({ runner, sessionId, snapshots, options, found }) {
   };
 }
 
+/** `audit --root <root> [--runner claude|codex|antigravity] [--session <id> [--from-line N] [--max-lines M]]`: no `--exclude-session` (the audit binds no identity). Null for anything else. */
+function parseAuditArgs(values) {
+  if (values.length % 2 !== 0) return null;
+  const fields = new Map();
+  for (let index = 0; index < values.length; index += 2) {
+    const flag = values[index], value = values[index + 1];
+    if (!["--root", "--runner", "--session", "--from-line", "--max-lines"].includes(flag) || typeof value !== "string" || !value || value.startsWith("-") || fields.has(flag)) return null;
+    fields.set(flag, value);
+  }
+  const bounded = (flag, fallback, max) => {
+    if (!fields.has(flag)) return fallback;
+    const value = fields.get(flag);
+    return /^\d{1,9}$/u.test(value) && Number(value) >= 1 && Number(value) <= max ? Number(value) : null;
+  };
+  const fromLine = bounded("--from-line", 1, 999_999_999), maxLines = bounded("--max-lines", AUDIT_DEFAULT_LINES, AUDIT_MAX_LINES);
+  if (!fields.has("--root") || fromLine === null || maxLines === null || ((fields.has("--from-line") || fields.has("--max-lines")) && !fields.has("--session"))
+    || (fields.has("--runner") && ![CLAUDE_RUNNER, CODEX_RUNNER, ANTIGRAVITY_RUNNER].includes(fields.get("--runner")))) return null;
+  return { operation: "audit", rootDir: fields.get("--root"), fromLine, maxLines, ...(fields.has("--runner") ? { runner: fields.get("--runner") } : {}), ...(fields.has("--session") ? { sessionId: fields.get("--session") } : {}) };
+}
+
 function parseArgs(argv) {
+  if (argv[0] === "audit") return parseAuditArgs(argv.slice(1));
   if (argv[0] === "audit-current") {
     if (argv.length !== 7) return null;
     const fields = new Map();
@@ -854,6 +930,7 @@ export function main(argv = process.argv.slice(2), seams = {}) {
   const args = parseArgs(argv);
   const result = args === null ? unavailable("unknown", "invalid-invocation") : (() => {
     if (args.operation === "audit-current") return auditCurrentRunnerSession(args);
+    if (args.operation === "audit") return auditRunnerTranscripts(args);
     if (args.operation === "list") return listRunnerTranscripts(args);
     if (args.operation === "read") return args.windowBytes === undefined ? readRunnerTranscript(args) : readRunnerTranscriptWindow(args);
     if (args.operation === "export") return exportFromCommandLine(args, argv, seams);

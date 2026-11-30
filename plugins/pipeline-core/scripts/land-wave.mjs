@@ -16,6 +16,9 @@
  * stop-failed or unknown member in the tree is its own), and a running dispatch outside the wave whose scope overlaps a member that still has to land (LW-RUNNING-SCOPE-OVERLAP).
  * `waveSha256` binds HEAD and, in order, each member's dispatch id, branch tip, briefing digest, hand-back digest and allowed paths.
  * Output: one JSON document `pipeline.land-wave-plan.v1`, one line per member. Exit 0 ready, 2 refused or usage.
+ * C73 S7: `--dispatch <id>` (repeatable, landing order = argument order, 1..50) stands in for `--wave <manifest file>`, for plan and apply alike: each member's briefing is the one file under
+ * scratch/ (briefing-<id>.md or <name>.briefing.md) whose own block names the id and agrees with a pending binding that still exists; a member names no hand-back path (its hand-back is the one its stop or checkpoint recorded).
+ * `plan` prints the derived manifest as a `manifest` field; a member that does not resolve is refused per member (LW-BRIEFING-UNRESOLVED / LW-BRIEFING-AMBIGUOUS) with `--wave` as the repair. The digest rules are unchanged.
  *
  * `apply` (C70-J) recomputes the plan and refuses LW-WAVE-DRIFT (nothing written) when its digest differs; HEAD moves with every landing, so a repeat run plans
  * again and passes the new digest. It then walks the members in order in this one process, each on the HEAD the previous landing made: host-committed and
@@ -29,7 +32,7 @@
  */
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
@@ -47,6 +50,7 @@ export const RECEIPT_SCHEMA = "pipeline.land-wave.v1";
 export const MANIFEST_SCHEMA = "pipeline.land-wave-manifest.v1";
 const USAGE = "Usage: land-wave.mjs plan --root <repo> --wave <manifest file>\n"
   + "       land-wave.mjs apply --root <repo> --wave <manifest file> --expect-sha256 <waveSha256 that plan printed>\n"
+  + "       land-wave.mjs plan|apply --root <repo> --dispatch <dispatch id> [--dispatch <dispatch id> ...] [--expect-sha256 <waveSha256>]  (instead of --wave: landing order = argument order, 1..50 ids; plan prints the derived manifest)\n"
   + "plan classifies every member of a finished wave and prints the receipt, writing nothing; apply lands every finished member serially and prints the receipt. The manifest is a JSON file under scratch/:\n"
   + `{"schema":"${MANIFEST_SCHEMA}","members":[{"dispatchId":"<id>","briefing":"<path>","handback":"<path, optional>","branch":"<subagent-..., optional>"}]} in landing order.`;
 const DISPATCH = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u;
@@ -83,14 +87,23 @@ export function waveDigest({ head, members }) {
     handbackSha256: m.handbackSha256 ?? null, allowedPaths: m.allowedPaths ?? [] })) }));
 }
 
-/** Strict argv: the verb `plan` or `apply`, then --root and --wave once each (apply also --expect-sha256). Every defect is collected, so one call names them all. */
+/** Strict argv: the verb `plan` or `apply`, then --root once and ONE of --wave (once) or --dispatch (once per id, landing order = argument order); apply also --expect-sha256. Every defect is collected, so one call names them all. */
 export function parseArgs(argv) {
-  const errors = [], out = { verb: null, root: null, wave: null, expect: null };
+  const errors = [], out = { verb: null, root: null, wave: null, dispatch: null, expect: null };
   const [verb, ...flags] = argv;
   if (verb !== "plan" && verb !== "apply") errors.push(`${verb === undefined ? "missing verb" : `unknown verb ${verb}`}: only plan and apply are available`); else out.verb = verb;
   const keys = { "--root": "root", "--wave": "wave", ...(verb === "apply" ? { "--expect-sha256": "expect" } : {}) };
   for (let i = 0; i < flags.length; i += 1) {
     const flag = flags[i], key = keys[flag] ?? null;
+    // C73 S7: --dispatch <id> is repeatable; the manifest is derived from the ids (see resolveDispatchMembers).
+    if (flag === "--dispatch") {
+      const id = flags[i + 1];
+      if (id === undefined || id === "" || id.startsWith("--") || /[\u0000-\u001f\u007f]/u.test(id)) errors.push("flag --dispatch needs one value");
+      else if (!DISPATCH.test(id)) { errors.push(`--dispatch needs a dispatch id (letters, digits, . _ -), not ${JSON.stringify(id.slice(0, 40))}`); i += 1; }
+      else if (out.dispatch?.includes(id)) { errors.push(`dispatch id ${id} appears twice`); i += 1; }
+      else { out.dispatch = [...(out.dispatch ?? []), id]; i += 1; }
+      continue;
+    }
     // C72 W1-B (C43): the help calls the file a manifest, so --manifest is the natural wrong guess; name the flag that takes it, and skip its value.
     if (flag === "--manifest") { errors.push("unknown flag --manifest: the manifest file is passed as --wave <manifest file>"); if (flags[i + 1] !== undefined && !flags[i + 1].startsWith("--")) i += 1; continue; }
     if (key === null) { errors.push(flag.startsWith("-") ? `unknown flag ${flag}` : `unexpected argument ${flag}`); continue; }
@@ -98,7 +111,10 @@ export function parseArgs(argv) {
     if (value === undefined || value === "" || value.startsWith("--") || /[\u0000-\u001f\u007f]/u.test(value)) errors.push(`flag ${flag} needs one value`);
     else if (out[key] !== null) { errors.push(`repeated flag ${flag}`); i += 1; } else { out[key] = value; i += 1; }
   }
-  for (const [key, flag] of [["root", "--root"], ["wave", "--wave"], ...(verb === "apply" ? [["expect", "--expect-sha256"]] : [])]) if (out[key] === null && !errors.some((e) => e.includes(flag))) errors.push(`${flag} is required`);
+  for (const [key, flag] of [["root", "--root"], ...(verb === "apply" ? [["expect", "--expect-sha256"]] : [])]) if (out[key] === null && !errors.some((e) => e.includes(flag))) errors.push(`${flag} is required`);
+  if (out.wave !== null && out.dispatch !== null) errors.push("--wave and --dispatch are alternatives: pass the manifest file or the dispatch ids, not both");
+  else if (out.wave === null && out.dispatch === null && !errors.some((e) => e.includes("--wave") || e.includes("--dispatch"))) errors.push("--wave <manifest file> or --dispatch <id> is required");
+  if (out.dispatch !== null && out.dispatch.length > MAX_MEMBERS) errors.push(`--dispatch takes 1..${MAX_MEMBERS} dispatch ids`);
   if (out.expect !== null && !HEX64.test(out.expect)) errors.push("--expect-sha256 needs the 64-hex waveSha256 that plan printed");
   return errors.length > 0 ? { errors } : out;
 }
@@ -130,6 +146,39 @@ function parseManifest(bytes) {
   return { members: value.members };
 }
 
+// C73 S7: no path to the briefing of a Claude or Antigravity dispatch is recorded anywhere (the pending state keeps only the binding: id, candidate, allowed paths; the Codex by-reference
+// record is the one stored path and covers Codex only), so a briefing is IDENTIFIED by its own host-commit block. A candidate is a file directly under scratch/ named briefing-<id>.md
+// (the name the recovery sentences use) or <name>.briefing.md (the default of prepare-dispatch), at most MAX_BRIEFING_SCAN of them, whose block names the id and, where a pending state
+// still binds the id, carries that binding's candidate commit and allowed paths (a leftover of an earlier attempt of a reused id does not). Exactly one must remain.
+const BRIEFING_NAME = /^(?:briefing-.+|.+\.briefing)\.md$/u;
+const MAX_BRIEFING_SCAN = 500;
+const REPAIR_WITH_WAVE = "name this member in a manifest file under scratch/ and use --wave <manifest file>";
+
+function resolveDispatchMembers(root, commonDir, ids) {
+  let names = [];
+  try { names = readdirSync(join(root, "scratch")).filter((name) => BRIEFING_NAME.test(name)).sort(); } catch { /* no scratch/ folder: nothing resolves */ }
+  const capped = names.length > MAX_BRIEFING_SCAN;
+  const blocks = [];
+  for (const name of names.slice(0, MAX_BRIEFING_SCAN)) {
+    const file = readInside(root, `scratch/${name}`, "briefing");
+    if (file.error) continue;
+    try { blocks.push({ rel: file.rel, block: readAttestedBriefingBlock(file.bytes) }); } catch { /* not a generated Goldfish briefing */ }
+  }
+  const bindings = readPendingBindings(commonDir);
+  const same = (left, right) => JSON.stringify([...left].sort()) === JSON.stringify([...right].sort());
+  return ids.map((dispatchId) => {
+    const bound = bindings.filter((p) => p.dispatchId === dispatchId).sort((a, b) => b.createdAtMs - a.createdAtMs)[0] ?? null;
+    const found = blocks.filter(({ block }) => block.dispatchId === dispatchId && (bound === null || (block.candidateCommit === bound.candidateCommit && same(block.allowedPaths, bound.allowedPaths))));
+    if (found.length !== 1) {
+      const why = found.length === 0 ? `no briefing under scratch/ names ${dispatchId}${bound === null ? "" : " with the candidate and allowed paths its pending state binds"}${capped ? ` (only the first ${MAX_BRIEFING_SCAN} briefing files were read)` : ""}`
+        : `${found.length} briefings under scratch/ name ${dispatchId} (${found.map((entry) => entry.rel).slice(0, 4).join(", ")})`;
+      return { dispatchId, unresolved: { code: found.length === 0 ? "LW-BRIEFING-UNRESOLVED" : "LW-BRIEFING-AMBIGUOUS", message: `${why}; ${REPAIR_WITH_WAVE}` } };
+    }
+    // No hand-back path: exactly the member of a manifest that names none. Its hand-back is the one its stop or checkpoint recorded (classify), so a leftover file of an earlier attempt can never replace it.
+    return { dispatchId, briefing: found[0].rel };
+  });
+}
+
 const attestedRecord = (root, id) => {
   const path = join(root, "evidence", `dispatch-record-${id}.json`);
   if (!existsSync(path)) return { present: false, attested: false };
@@ -150,6 +199,7 @@ function stopOutcome(root, commonDir, id, candidate) {
 function classify({ root, commonDir, member, running }) {
   const id = member.dispatchId, common = { dispatchId: id, evidence: "none" };
   const bad = (code, message) => ({ ...common, class: "unknown", next: "repair the input named in the refusal, then plan again", refusals: [refusal(code, id, message)], facts: { dispatchId: id } });
+  if (member.unresolved) return bad(member.unresolved.code, member.unresolved.message);
   const briefing = readInside(root, member.briefing, "briefing");
   if (briefing.error) return bad("LW-INPUT-UNREADABLE", briefing.error);
   let block;
@@ -190,7 +240,7 @@ function classify({ root, commonDir, member, running }) {
   return done("unknown", `no stop outcome, no running dispatch and no branch: inspect the tree, then ${recover("plan")}`);
 }
 
-export function plan({ root: rootInput, wave }) {
+export function plan({ root: rootInput, wave, dispatch = null }) {
   // `root` and `details` (each member's classification and facts) are for `apply`; the printed plan (render) names neither.
   const result = (status, extra = {}) => ({ schema: PLAN_SCHEMA, status, waveSha256: null, head: null, members: [], refusals: [], root: null, details: [], ...extra });
   let root;
@@ -198,8 +248,10 @@ export function plan({ root: rootInput, wave }) {
   const commonDir = resolveGitCommonDir(root), head = git(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
   if (!commonDir || !head.ok) return result("refused", { refusals: [refusal("LW-NOT-A-REPOSITORY", null, "the root is not a git repository with a HEAD")] });
   const headSha = head.out.trim();
-  const file = readInside(root, wave, "manifest", "scratch/");
-  const manifest = file.error ? { error: file.error } : parseManifest(file.bytes);
+  // C73 S7: `--dispatch` derives the members from the ids instead of reading a manifest file; nothing is written for it.
+  const derived = Array.isArray(dispatch) && dispatch.length > 0;
+  const file = derived ? null : readInside(root, wave, "manifest", "scratch/");
+  const manifest = derived ? { members: resolveDispatchMembers(root, commonDir, dispatch) } : file.error ? { error: file.error } : parseManifest(file.bytes);
   if (manifest.error) return result("refused", { head: headSha, refusals: [refusal("LW-MANIFEST-INVALID", null, manifest.error)] });
 
   const ids = new Set(manifest.members.map((m) => m.dispatchId));
@@ -222,7 +274,8 @@ export function plan({ root: rootInput, wave }) {
     if (clash.length > 0) refusals.push(refusal("LW-RUNNING-SCOPE-OVERLAP", m.dispatchId, `running dispatch ${clash.join(", ")} reserves a path of ${m.dispatchId}; a landing moves HEAD under it`));
   }
   return result(refusals.length > 0 ? "refused" : "ready", { head: headSha, waveSha256: waveDigest({ head: headSha, members: analysed.map((m) => m.facts) }),
-    members: analysed.map(({ dispatchId, class: cls, evidence, next }) => ({ dispatchId, class: cls, evidence, next })), refusals, root, details: analysed });
+    members: analysed.map(({ dispatchId, class: cls, evidence, next }) => ({ dispatchId, class: cls, evidence, next })), refusals, root, details: analysed,
+    ...(derived ? { manifest: { schema: MANIFEST_SCHEMA, members: manifest.members.filter((m) => !m.unresolved) } } : {}) });
 }
 
 /** The member's paths as the plan reads them (repository-relative; an unusable one is dropped). */
@@ -306,8 +359,8 @@ function landByIntegrate(root, d) {
  * no host-observed record. A member the plan refused is reported and skipped (scopes are disjoint); changes outside the member's paths and the scratch/ and
  * evidence/ output folders that appear after a landing stop the loop.
  */
-export function apply({ root: rootInput, wave, expect }) {
-  const planned = plan({ root: rootInput, wave });
+export function apply({ root: rootInput, wave, dispatch = null, expect }) {
+  const planned = plan({ root: rootInput, wave, dispatch });
   const receipt = (status, extra = {}) => ({ schema: RECEIPT_SCHEMA, status, waveSha256: planned.waveSha256, head: planned.head, headAfter: planned.head, members: [], stop: null, refusals: [], next: [], kill: [], ...extra });
   if (!HEX64.test(expect ?? "")) return receipt("refused", { refusals: [refusal("LW-EXPECT-SHA256-REQUIRED", null, "apply lands only what plan showed: pass its waveSha256 as --expect-sha256")] });
   if (planned.waveSha256 === null) return receipt("refused", { refusals: planned.refusals });
@@ -368,7 +421,7 @@ export function apply({ root: rootInput, wave, expect }) {
 
 /** Valid JSON with one line per member (no per-file lists). */
 function render(r) {
-  const lead = JSON.stringify({ schema: r.schema, status: r.status, waveSha256: r.waveSha256, head: r.head }).slice(0, -1);
+  const lead = JSON.stringify({ schema: r.schema, status: r.status, waveSha256: r.waveSha256, head: r.head, ...(r.manifest ? { manifest: r.manifest } : {}) }).slice(0, -1);
   return `${lead},"members":[\n${r.members.map((m) => `  ${JSON.stringify(m)}`).join(",\n")}\n],"refusals":${JSON.stringify(r.refusals)}}\n`;
 }
 
@@ -385,11 +438,11 @@ if (isDirectInvocation(import.meta.url)) {
   const parsed = parseArgs(argv);
   if (parsed.errors) { process.stdout.write(`${JSON.stringify({ schema: PLAN_SCHEMA, status: "usage", errors: parsed.errors, usage: USAGE })}\n`); process.exit(2); }
   if (parsed.verb === "apply") {
-    const landed = apply({ root: parsed.root, wave: parsed.wave, expect: parsed.expect });
+    const landed = apply({ root: parsed.root, wave: parsed.wave, dispatch: parsed.dispatch, expect: parsed.expect });
     process.stdout.write(renderReceipt(landed));
     process.exit(landed.status === "landed" ? 0 : 2);
   }
-  const result = plan({ root: parsed.root, wave: parsed.wave });
+  const result = plan({ root: parsed.root, wave: parsed.wave, dispatch: parsed.dispatch });
   process.stdout.write(render(result));
   process.exit(result.status === "ready" ? 0 : 2);
 }

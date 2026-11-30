@@ -221,9 +221,11 @@ export function claimedSessionConflict({ runner, excludeSession, env = process.e
   return null;
 }
 
-export function priorProjectMatchingCandidates({ rootDir, runner, excludeSession, env = process.env, homedirFn = homedir, limits, allowEmpty = false } = {}) {
+// `includeCurrent` (C73 S7) is set by the audit route alone: that route claims no session, so nothing is excluded and the current session is listed too. Its default keeps every other caller
+// on the claimed-session proof; no argv of export, list or read can set it.
+export function priorProjectMatchingCandidates({ rootDir, runner, excludeSession, env = process.env, homedirFn = homedir, limits, allowEmpty = false, includeCurrent = false } = {}) {
   if (runner !== CODEX_RUNNER) return { unavailable: unavailable(runner ?? "unknown", "runner-transcript-source-unavailable") };
-  if (typeof excludeSession !== "string" || excludeSession.trim() === "") {
+  if (!includeCurrent && (typeof excludeSession !== "string" || excludeSession.trim() === "")) {
     return { unavailable: unavailable(runner, "current-session-identity-unavailable") };
   }
   const root = realDirectory(rootDir);
@@ -234,7 +236,7 @@ export function priorProjectMatchingCandidates({ rootDir, runner, excludeSession
   const enumeration = {};
   const candidates = regularJsonlFiles(sessionsDirectory, limits?.maxCandidates ?? MAX_CANDIDATES, enumeration)
     .map((filePath) => candidateMetadata(filePath, projectIdentity))
-    .filter((candidate) => candidate !== null && candidate.sessionId !== excludeSession)
+    .filter((candidate) => candidate !== null && (includeCurrent || candidate.sessionId !== excludeSession))
     // Recency, then session id and path: a total order, so a pagination cursor stays stable across equal mtimes.
     .sort((left, right) => right.mtimeMs - left.mtimeMs
       || (left.sessionId < right.sessionId ? -1 : left.sessionId > right.sessionId ? 1 : 0)
@@ -577,4 +579,114 @@ export function codexUsage(records) {
     }
   }
   return last === null ? noUsage() : { status: "available", source: "codex-token-count-total", observations: 1, counters: last };
+}
+
+// ---------------------------------------------------------------------------------------------
+// audit (C73 S7): the read-only digest of a project's own session transcripts. Measured first: what the claimed-session check protects. `--exclude-session` is a CLAIM that names the
+// live transcript so that recovery, list, read and export treat every OTHER session as prior and never read the file being written; none of those verbs writes or binds state, the claim
+// only decides which session is left out. The audit leaves nothing out, so it takes no claim, calls claimedSessionConflict nowhere and has no identity to conflict with; the host's own
+// identity is read only to mark `current`. Output is bounded fields only: a record number, kind label, role label, time, tool names and refusal codes.
+// ---------------------------------------------------------------------------------------------
+export const AUDIT_DEFAULT_LINES = 200;
+
+export const AUDIT_MAX_LINES = 500;
+
+export const AUDIT_LIST_CAP = 100;
+
+const AUDIT_LABEL = /^[a-z][a-z0-9_.-]{0,47}$/u;
+
+const AUDIT_TOOL = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/u;
+
+// The same two exact forms usage-ledger-core counts as a refusal (the guard's "BLOCKED (<hook>): <CODE>" and a script's typed {"status": refused|blocked|unavailable, "code"|"reason": <CODE>}).
+// A code anywhere else in a result (prose, a loaded document, a success note) is never counted, so a code-shaped word of a message cannot reach the digest.
+const AUDIT_HOOK_DENIAL = /BLOCKED \([^)\n]*\):\s*([A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)+)/u;
+
+const AUDIT_TYPED_REFUSAL = /\\?"status\\?"\s*:\s*\\?"(?:refused|blocked|unavailable)\\?"[\s\S]{0,400}?\\?"(?:code|reason)\\?"\s*:\s*\\?"([A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)+)\\?"/u;
+
+const auditIsObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+
+const auditLabel = (value) => (typeof value === "string" && AUDIT_LABEL.test(value) ? value : "other");
+
+function auditResultText(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) return content.map((block) => (typeof block === "string" ? block : auditIsObject(block) && typeof block.text === "string" ? block.text : "")).join("\n");
+  return auditIsObject(content) && typeof content.output === "string" ? content.output : "";
+}
+
+function auditRefusalCode(text) {
+  const found = AUDIT_HOOK_DENIAL.exec(text) ?? AUDIT_TYPED_REFUSAL.exec(text);
+  return found === null || found[1].length > 80 ? null : found[1];
+}
+
+function auditTime(row) {
+  for (const candidate of [row?.timestamp, row?.payload?.timestamp]) {
+    if (typeof candidate !== "string" || !ISO_TIMESTAMP.test(candidate)) continue;
+    const ms = Date.parse(candidate);
+    if (Number.isFinite(ms)) return new Date(ms).toISOString();
+  }
+  return null;
+}
+
+/** One record as bounded fields. `tools` and `refusals` are the full lists (the caller counts them); only labels and codes, never a text. */
+function auditRow(runner, row, record) {
+  const entry = { record, kind: "other", role: null, at: auditTime(row), tools: [], refusals: [], sidechain: false };
+  if (!auditIsObject(row)) return entry;
+  if (runner === CLAUDE_RUNNER) {
+    entry.kind = auditLabel(row.type);
+    entry.role = auditIsObject(row.message) && typeof row.message.role === "string" ? auditLabel(row.message.role) : null;
+    entry.sidechain = row.isSidechain === true;
+    for (const block of auditIsObject(row.message) && Array.isArray(row.message.content) ? row.message.content : []) {
+      if (!auditIsObject(block)) continue;
+      if (block.type === "tool_use") entry.tools.push(typeof block.name === "string" && AUDIT_TOOL.test(block.name) ? block.name : "other");
+      if (block.type === "tool_result" && block.is_error === true) {
+        const code = auditRefusalCode(auditResultText(block.content));
+        if (code !== null) entry.refusals.push(code);
+      }
+    }
+    return entry;
+  }
+  const payload = auditIsObject(row.payload) ? row.payload : null;
+  entry.kind = auditLabel(payload?.type ?? row.type);
+  entry.role = typeof payload?.role === "string" ? auditLabel(payload.role) : null;
+  if (payload !== null && (payload.type === "function_call" || payload.type === "custom_tool_call")) entry.tools.push(typeof payload.name === "string" && AUDIT_TOOL.test(payload.name) ? payload.name : "other");
+  if (payload !== null && (payload.type === "function_call_output" || payload.type === "custom_tool_call_output")) {
+    const code = auditRefusalCode(auditResultText(payload.output));
+    if (code !== null) entry.refusals.push(code);
+  }
+  return entry;
+}
+
+const AUDIT_TOP = 50;
+
+const auditCounts = (map) => Object.fromEntries([...map.entries()].sort((left, right) => right[1] - left[1] || (left[0] < right[0] ? -1 : 1)).slice(0, AUDIT_TOP));
+
+/** The digest of merged session records: whole-session counts plus one window of `maxLines` records from record number `fromLine` (1-based). */
+export function auditDigest(runner, records, { fromLine = 1, maxLines = AUDIT_DEFAULT_LINES } = {}) {
+  const rows = records.map((row, index) => auditRow(runner, row, index + 1));
+  const tools = new Map(), refusals = new Map();
+  let toolCallCount = 0;
+  for (const row of rows) {
+    for (const name of row.tools) { tools.set(name, (tools.get(name) ?? 0) + 1); toolCallCount += 1; }
+    for (const code of row.refusals) refusals.set(code, (refusals.get(code) ?? 0) + 1);
+  }
+  const slice = rows.slice(fromLine - 1, fromLine - 1 + maxLines);
+  const toLine = fromLine - 1 + slice.length;
+  return {
+    summary: { recordCount: rows.length, toolCallCount, toolsByName: auditCounts(tools), refusalsByCode: auditCounts(refusals), sidechainRecordCount: rows.filter((row) => row.sidechain).length },
+    window: { fromLine, toLine, returned: slice.length, total: rows.length, nextFromLine: toLine < rows.length ? toLine + 1 : null },
+    records: slice.map(({ record, kind, role, at, tools: calls, refusals: codes, sidechain }) => ({ record, kind, role, at, ...(calls.length > 0 ? { tools: calls.slice(0, 16) } : {}),
+      ...(codes.length > 0 ? { refusals: codes.slice(0, 16) } : {}), ...(sidechain ? { sidechain: true } : {}) })),
+  };
+}
+
+/** The runner of the current session as the host environment names it: exactly one of Claude and Codex, else null (never guessed). */
+export function auditRunnerFromEnvironment(env = process.env) {
+  const claude = resolveModelRoleHostSessionIdentity({ runner: CLAUDE_RUNNER, env }).ok, codex = resolveModelRoleHostSessionIdentity({ runner: CODEX_RUNNER, env }).ok;
+  return claude === codex ? null : claude ? CLAUDE_RUNNER : CODEX_RUNNER;
+}
+
+/** The host's own session id for `runner`, or null when the host does not supply one. Used only to mark `current`; it is never compared with a claim. */
+export function auditCurrentSessionId(runner, env = process.env) {
+  const host = resolveModelRoleHostSessionIdentity({ runner, env });
+  return host.ok ? host.sessionId : null;
 }

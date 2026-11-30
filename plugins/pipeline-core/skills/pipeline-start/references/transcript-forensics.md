@@ -53,6 +53,31 @@ from memory is not evidence; a quoted line from the transcript is.
   over a claim. Let the coordinator capture the source and hand the child the
   captured file.
 
+## Reading this project's own transcripts from a governed session: `audit`
+
+The one sanctioned read-only route (C73 S7), for the current runner and THIS project only:
+
+`node <plugin-root>/scripts/runner-transcript-recovery.mjs audit --root <root> [--runner claude|codex] [--session <id> [--from-line N] [--max-lines M]]`
+
+- Without `--session` it lists the sessions of this project (newest first, at most 100) and marks the current one (`current`: true, false, or null when the host supplies no identity). With
+  `--session <id>` it prints a digest of that session: whole-session counts (`recordCount`, `toolCallCount`, `toolsByName`, `refusalsByCode`, first and last time, turn count, child
+  sessions with their record counts) and one window of records, `--max-lines` of them (default 200, at most 500) from record number `--from-line` (1-based, over the merged segments in
+  their stored order); `window.nextFromLine` says where the next call starts. A record carries only its number, kind, role, time, tool names and refusal codes.
+- The runner is the one the environment names (exactly one of Claude and Codex); `--runner` names it when the environment does not. Antigravity is typed `antigravity-brain-not-listable`:
+  its brain is reached only through `export`, which consumes a single-use host handoff.
+- A refusal code is counted only in its exact form, paired with its result: the guard's `BLOCKED (<hook>): <CODE>` or a script's typed `refused`/`blocked`/`unavailable` object, in an error
+  result (Claude) or a function-call output (Codex). A code in prose, in a document the session loaded, or in a success note is never counted.
+- It takes no `--exclude-session`, binds no identity, writes nothing, returns no content of any other project's session and reads no credentials. (Codex keeps one store for every
+  project: to find this project's sessions the audit opens the metadata head of each rollout file and drops those whose recorded working directory is another project; Claude's store is
+  already one directory per project.) That is the difference from `list`, `read` and `export`: those exclude the live session by a CLAIM, which the host's own identity must confirm
+  (`MODEL-ROLE-SESSION-IDENTITY-CONFLICT` otherwise, by design, and unchanged); the audit leaves nothing out, so there is nothing to claim. The text of a message, a tool input or a tool
+  result is not part of the digest: it locates a record by number; the text of that record is reached by `read` (Codex) or, for a transcript file you can name, the native Read tool where
+  the guard admits that path. `usage-ledger.mjs --timeline` is a different digest and prints no text either.
+- The audit reads each segment as a snapshot and refuses a segment that changes while it is read (`requested-session-unavailable`): digesting the session that is still running can hit
+  that when the transcript grows during the read, so repeat the call, and run it on its own rather than beside other tool calls of the same session.
+- The guard admits a script's argv shape by an exact list (`lib/guard/sanctioned-args-scripts.mjs`, `sanctionedTranscriptRecoveryArgs`). A guard refusal of `audit` itself, not of its
+  result, means that list has not been extended for this verb yet; it is not a reason to read the runner's session directory by another route.
+
 ## Standard categories to check every time
 
 State each as a concrete question against the actual transcript, not as a
