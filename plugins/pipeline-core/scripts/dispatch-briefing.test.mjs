@@ -2996,6 +2996,30 @@ test("C72 W4-K4 C54: an Antigravity briefing carries the effort of the Antigravi
   assert.notEqual(claude.binding.runner, "antigravity", "the Claude path is unchanged");
 });
 
+// C72 W5-B item 3 (AC-264 closest accepted criterion): the interim of W4-K4 parsed the last segment of the route model id; the registry entry names its effort, and that reader is the one shared source.
+test("C72 W5-B effort reader: an Antigravity briefing takes the effort from the registry entry, not from the last segment of the model id, and an entry without effort keeps the warning", async () => {
+  const { runDispatchBriefing } = await lib();
+  const fx = makeFixture();
+  const route = await agyRouteOf("duty.implement");
+  const run = (deps) => runDispatchBriefing(argvOf(fx, { "--model-id": route.nativeTier }, AGY), depsOf(fx, deps));
+  const entry = run({ antigravityRouteModel: () => "gemini-4-hydrogen-high", antigravityRouteEffort: () => "low" });
+  assert.equal(entry.ok, true, JSON.stringify(entry).slice(0, 300));
+  assert.equal(entry.binding.effort, "low", "the entry's effort wins over the model id's last segment");
+  assert.ok(entry.warnings.some((w) => w.code === "DBG-EFFORT-ROUTE-DIFFERS" && w.message.includes("low")), JSON.stringify(entry.warnings));
+  const untailed = run({ antigravityRouteModel: () => "gemini-4-hydrogen", antigravityRouteEffort: () => "high" });
+  assert.equal(untailed.ok, true);
+  assert.equal(untailed.binding.effort, "high", "a model id that ends in no effort still gets the entry's effort");
+  assert.equal(untailed.warnings.some((w) => w.code === "DBG-EFFORT-ROUTE-UNKNOWN"), false, "the entry names its effort, so nothing is unknown");
+  const none = run({ antigravityRouteModel: () => "gemini-4-hydrogen-high", antigravityRouteEffort: () => null });
+  assert.equal(none.ok, true);
+  assert.equal(none.binding.effort, "medium", "no effort on the entry keeps the agent definition's declared effort");
+  assert.ok(none.warnings.some((w) => w.code === "DBG-EFFORT-ROUTE-UNKNOWN"), JSON.stringify(none.warnings));
+  const support = await import("./dispatch-briefing-support-1.mjs");
+  assert.equal(typeof support.defaultAntigravityRouteEffort, "function", "the registry-entry effort reader is exported");
+  assert.equal(support.defaultAntigravityRouteEffort("duty.implement", fx.root), route.effort);
+  assert.equal(support.defaultAntigravityRouteEffort("duty.nowhere", fx.root), null);
+});
+
 test("A18-M1B --runner antigravity refuses a Claude or Codex model id with the accepted aliases and the repair", async () => {
   const { runDispatchBriefing } = await lib();
   const fx = makeFixture();

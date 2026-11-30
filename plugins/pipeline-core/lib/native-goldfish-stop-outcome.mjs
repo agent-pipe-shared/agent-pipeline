@@ -8,6 +8,8 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseStrictJson } from "./governance-event.mjs";
+import { NATIVE_GOLDFISH_RETURN_SCHEMA } from "./native-goldfish-host-return.mjs";
 
 const SCHEMA = "pipeline.native-goldfish-stop-outcome.v1";
 const MESSAGE_LIMIT = 2_000;
@@ -34,16 +36,28 @@ export function cleanFollowUps(list) {
   return list.filter((entry) => typeof entry === "string").map((entry) => entry.replace(/[\s\0]+/gu, " ").trim()).filter((entry) => entry !== "").slice(0, FOLLOW_UPS_MAX).map((entry) => entry.slice(0, FOLLOW_UP_MAX_CHARS));
 }
 
-/** Never throws: a record that cannot be written leaves the waiter on its timeout, and the stop itself is not affected. */
-export function writeNativeGoldfishStopOutcome({ commonDir, dispatchId, result, message, now = () => new Date() } = {}) {
+/**
+ * C72 W5-B (item 7a, checkpoint half): a checkpoint writes no stop-failure record, so its hand-back (the child's return-contract text) rides in this record. Only a text that is within the
+ * bound, contains the return schema and parses as strict JSON naming THIS dispatch is stored (a cut-off contract would no longer be one); a checkpoint record is the only kind that keeps one.
+ */
+export const OUTCOME_HANDBACK_MAX_CHARS = 16_384;
+function contractNaming(dispatchId, text) {
+  if (typeof text !== "string" || text === "" || text.length > OUTCOME_HANDBACK_MAX_CHARS || !text.includes(NATIVE_GOLDFISH_RETURN_SCHEMA)) return false;
+  try { const value = parseStrictJson(text); return value?.schema === NATIVE_GOLDFISH_RETURN_SCHEMA && value.dispatchId === dispatchId; } catch { return false; }
+}
+
+/** Never throws: a record that cannot be written leaves the waiter on its timeout, and the stop itself is not affected. `handback` is one candidate text or a list of them (the first valid one counts). */
+export function writeNativeGoldfishStopOutcome({ commonDir, dispatchId, result, message, handback, now = () => new Date() } = {}) {
   try {
     if (typeof commonDir !== "string" || typeof dispatchId !== "string" || dispatchId === "") return false;
     const path = pathOf(commonDir, dispatchId), temporary = `${path}.tmp`;
     if (replayOfCommittedStop(path, result)) return true;
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     const followUps = result?.status === "authored-commit-recorded" ? cleanFollowUps(result.followUps) : [];
+    const kept = result?.status === "checkpoint-recorded" ? [handback].flat().find((text) => contractNaming(dispatchId, text)) : undefined;
     writeFileSync(temporary, `${JSON.stringify({ schema: SCHEMA, dispatchId, status: result?.status ?? null, code: result?.code ?? null, commit: typeof result?.commit === "string" ? result.commit : null,
       ...(followUps.length > 0 ? { followUps } : {}),
+      ...(kept === undefined ? {} : { handback: kept }),
       integration: result?.integration?.status ?? null,
       // C29 K-38 (Glossover): a refused integration named no code, so the waiter could not say why or whether a step was needed.
       integrationCode: typeof result?.integration?.code === "string" ? result.integration.code.slice(0, 120) : null,
@@ -57,9 +71,18 @@ export function writeNativeGoldfishStopOutcome({ commonDir, dispatchId, result, 
 /** The record of this dispatch written at or after `after`, or null. `after` keeps the outcome of an earlier attempt under the same id from answering for this one. */
 export function readNativeGoldfishStopOutcome({ commonDir, dispatchId, after } = {}) {
   try {
-    const record = JSON.parse(readFileSync(pathOf(commonDir, dispatchId), "utf8"));
+    const { handback, ...record } = JSON.parse(readFileSync(pathOf(commonDir, dispatchId), "utf8")); // the text is never handed to the general readers (C72 W5-B): readNativeGoldfishStopOutcomeHandback is its one reader
     if (record?.schema !== SCHEMA || record.dispatchId !== dispatchId) return null;
     return Date.parse(record.observedAt) >= Date.parse(after) ? record : null;
+  } catch { return null; }
+}
+
+/** The hand-back text the checkpoint record of this dispatch (written at or after `after`) holds, validated again as on write, or null. Never throws. */
+export function readNativeGoldfishStopOutcomeHandback({ commonDir, dispatchId, after } = {}) {
+  try {
+    const record = JSON.parse(readFileSync(pathOf(commonDir, dispatchId), "utf8"));
+    if (record?.schema !== SCHEMA || record.dispatchId !== dispatchId || record.status !== "checkpoint-recorded" || !(Date.parse(record.observedAt) >= Date.parse(after))) return null;
+    return contractNaming(dispatchId, record.handback) ? record.handback : null;
   } catch { return null; }
 }
 

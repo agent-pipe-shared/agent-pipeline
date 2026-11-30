@@ -31,6 +31,7 @@ import { initializeSessionAuthorityRegistry } from "./session-authority-registry
 import { createSessionAuthorityParticipantPorts } from "./session-authority-observers.mjs";
 import { commitAdmittedNativeGoldfishReturn } from "./agy-host-commit-execution.mjs";
 import { writeNativeGoldfishStopOutcome } from "./native-goldfish-stop-outcome.mjs";
+import * as stopOutcomeExports from "./native-goldfish-stop-outcome.mjs";
 import { waitForHostCommit } from "../scripts/wait-host-commit.mjs";
 
 // Controlled METHOD fixture: genuine Source requester/member custody, not provider-host proof.
@@ -1539,6 +1540,41 @@ const cases = [
     assert.equal(git("ls-files", "evidence"), own, "no other ignored file was staged");
     assert.deepEqual(facts.publishedRecord.report.changedFiles, ["src/change.mjs"], "the record covers only the claimed path");
   }) },
+  // NGHF76 -- C72 W5-B item 7a, the checkpoint half (AC-264 closest accepted criterion): a checkpoint writes no stop-failure record (NGHF17/17b/18/64), so its bounded hand-back rides in the
+  // EXISTING stop-outcome record; the general reader never returns the text, a dedicated reader is bound to the dispatch and the attempt.
+  { id: "NGHF76", name: "C72 W5-B 7a: through the real SubagentStop hook a checkpoint keeps its hand-back in its existing stop-outcome record (private, no new file, no stop-failure record, no commit); only a contract naming the dispatch, within the bound, of a checkpoint is stored", run: () => fixture((ctx) => {
+    const { root, commonDir, binding, facts } = ctx;
+    const run = spawnStopHook(ctx, { grants: 0 });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stderr, /NGHF-CHECKPOINT-RESERVATION-LIVE/u);
+    const entries = diagEntries(commonDir);
+    assert.deepEqual(entries.filter((name) => name.startsWith("stop-failure-")), [], "a checkpoint still writes no stop-failure record");
+    const outcomes = entries.filter((name) => name.startsWith("stop-outcome-"));
+    assert.equal(outcomes.length, 1, "the hand-back rides in the existing record: one file");
+    const expected = finalText(binding, { outcome: "checkpoint", report: "Budget reached; continuation card follows." });
+    const stored = JSON.parse(readFileSync(join(diagDir(commonDir), outcomes[0]), "utf8"));
+    assert.equal(stored.handback, expected);
+    assert.equal(stored.status, "checkpoint-recorded");
+    if (process.platform !== "win32") assert.equal(statSync(join(diagDir(commonDir), outcomes[0])).mode & 0o777, 0o600, "private-state assurance is unchanged");
+    assert.equal(facts.commits, 0, "a checkpoint commits nothing");
+    const epoch = new Date(0).toISOString();
+    assert.equal("handback" in stopOutcomeExports.readNativeGoldfishStopOutcome({ commonDir, dispatchId: binding.dispatchId, after: epoch }), false, "the general reader never hands the text to its other consumers");
+    assert.equal(stopOutcomeExports.readNativeGoldfishStopOutcomeHandback({ commonDir, dispatchId: binding.dispatchId, after: epoch }), expected);
+    assert.equal(stopOutcomeExports.readNativeGoldfishStopOutcomeHandback({ commonDir, dispatchId: "NGHF-OTHER", after: epoch }), null, "another dispatch never answers");
+    assert.equal(stopOutcomeExports.readNativeGoldfishStopOutcomeHandback({ commonDir, dispatchId: binding.dispatchId, after: new Date(Date.now() + 3_600_000).toISOString() }), null, "an earlier attempt never answers a later one");
+    // The writer's own bounds, each on its own dispatch id so the files are separate.
+    const checkpoint = { status: "checkpoint-recorded", code: "NGHF-CHECKPOINT-RESERVATION-LIVE" };
+    const write = (dispatchId, handback, result = checkpoint) => {
+      writeNativeGoldfishStopOutcome({ commonDir, dispatchId, result, message: "fixture", handback });
+      return stopOutcomeExports.readNativeGoldfishStopOutcomeHandback({ commonDir, dispatchId, after: epoch });
+    };
+    assert.equal(write("NGHF76-A", finalText({ ...binding, dispatchId: "NGHF76-OTHER" })), null, "a contract naming another dispatch is not stored");
+    assert.equal(write("NGHF76-B", finalText({ ...binding, dispatchId: "NGHF76-B" }, { outcome: "checkpoint", report: "r".repeat(60_000) })), null, "a text above 16 KiB is not stored");
+    assert.equal(write("NGHF76-C", "not a contract"), null, "a text that is not the contract is not stored");
+    const own = finalText({ ...binding, dispatchId: "NGHF76-D" }, { outcome: "checkpoint" });
+    assert.equal(write("NGHF76-D", own, { status: "recovery-required", code: "NATIVE-HOST-COMMIT-PATH-MISMATCH" }), null, "only a checkpoint outcome keeps a hand-back (a failed stop has its stop-failure record)");
+    assert.equal(write("NGHF76-E", [42, own.replace("NGHF76-D", "NGHF76-E")]), own.replace("NGHF76-D", "NGHF76-E"), "the first valid candidate counts");
+  }, "claude", 1, "goldfish-implementor", { background: true }) },
 ];
 
 const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined

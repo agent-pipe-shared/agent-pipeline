@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
@@ -1318,4 +1318,169 @@ test("C71-P: a close-coordinator argument refusal names every missing and invali
   }
   // a mutually exclusive pair keeps its own refusal, and a correct argument set is not refused by the argument check
   assert.equal(invoke(["next", "candidate-frozen"]).phase, "candidate-frozen");
+});
+
+// C72 W5-B item 4 (B22, AC-264 closest accepted criterion): the close coordinator's critic-addenda derivation on a repository where a slice is covered TWICE, by the first (passed) round's own reviewed range
+// and, through the registered course chain, by the course's last round. The binding rule accepts both receipts; W4-K4's preferOwnRangeCover picks the round whose own range holds the commit. The fixture is the
+// real chain (attested records, preflight, admission, finalizer, lineage), reduced from lib/pins/close-coordinator-refuses-a-required-critic-without-evidence.test.mjs, whose helpers are not importable.
+const B22_FEATURE = "held-feature", B22_SPEC = `specs/${B22_FEATURE}/spec.md`, B22_COURSE = "specs/feature/slice-queue.json";
+const B22_GUARDRAILS = [".claude/pipeline.yaml", "governance/guidelines/review.md", "governance/policies/checklist.md"];
+const b22Env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }; delete b22Env.NODE_TEST_CONTEXT;
+const b22Git = (root, args) => { const r = spawnSync("git", ["-c", "user.name=pin", "-c", "user.email=pin@example.invalid", ...args], { cwd: root, encoding: "utf8", shell: false, env: b22Env }); assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`); return r.stdout.trim(); };
+const b22Put = (root, path, text) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); };
+const b22Commit = (root, paths, message) => { b22Git(root, ["add", "-f", "--", ...paths]); b22Git(root, ["commit", "-qm", message]); return b22Git(root, ["rev-parse", "HEAD"]); };
+const b22Cli = (script, args) => {
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL(script, import.meta.url)), ...args], { encoding: "utf8", shell: false, env: b22Env });
+  const text = (r.stdout.trim() !== "" ? r.stdout : r.stderr).trim();
+  let body = null; try { body = JSON.parse(text.split("\n")[0]); } catch { /* a plain-text refusal */ }
+  return { status: r.status, body, text };
+};
+const b22Required = () => ({ schema: "pipeline.critic-required-decision.v1", trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 2, riskClass: "high", riskFlag: true, diff: { mechanical: false, architecture: false, guardrails: true, security: false } }, appliedRow: "T1" });
+const b22Packet = (round) => `a${(round + 9).toString(16)}`.repeat(16);
+async function b22Course(label, slices) {
+  const { produceCriticDiagnostic } = await import("../lib/critic-diagnostic-producer.mjs");
+  const { addCriticDeltaRequest } = await import("../lib/feature-package-registration.mjs");
+  const { admitSessionCriticReview, finalizeSessionCriticReview } = await import("./session-critic-finalizer.mjs");
+  const { parseCriticDispatchPreflightArgs } = await import("./critic-dispatch-preflight.mjs");
+  const { SLICE_QUEUE_SCHEMA } = await import("../lib/slice-queue.mjs");
+  const root = mkdtempSync(join(tmpdir(), `b22-${label}-`));
+  b22Git(root, ["init", "-q", "-b", "main"]);
+  b22Put(root, ".claude/pipeline.yaml", "schema: pipeline.manifest.v0\ngovernance:\n  guidelines_path: governance/guidelines\n  policies_path: governance/policies\ngates:\n  push:\n    mode: blocking\n    type: human\n    approval: standing-approved\n");
+  b22Put(root, "governance/guidelines/review.md", "Review changed code.\n");
+  b22Put(root, "governance/policies/checklist.md", "- verify\n");
+  b22Put(root, ".gitignore", "/project/pipeline-state.json\n/.claude/pipeline-state.json\n/scratch/\n/evidence/*-targeted-*.log\n");
+  b22Put(root, "project/pipeline.json", JSON.stringify({ handover: "docs/state.md", criticFindingRecordPaths: ["docs/findings.md"] }, null, 2));
+  b22Put(root, "docs/state.md", "state v1\n"); b22Put(root, "docs/findings.md", "findings quoted here\n");
+  b22Put(root, "pipeline.user.yaml", "gates:\n  human_approval: chat\n");
+  b22Put(root, "evidence/close.txt", "closed resources\n"); // the dispatch-record writer needs the folder
+  // The closing feature's State (gitignored), as the existing close pins build it: critic-addenda reads the active feature and its delivery course.
+  const closing = { prd: "specs/feature/prd.md", spec: "specs/feature/spec.md", result: "specs/feature/result.md" };
+  for (const [key, path] of Object.entries(closing)) b22Put(root, path, `# ${key}\n`);
+  const prdSha256 = digest(readFileSync(join(root, closing.prd))), specSha256 = digest(readFileSync(join(root, closing.spec))), resultBound = { path: closing.result, sha256: digest(readFileSync(join(root, closing.result))) };
+  const planSubmission = { schema: PLAN_SUBMISSION_SCHEMA, featureId: "feature", planPath: closing.prd, planSha256: prdSha256, specPath: closing.spec, specSha256, profile: "mini", profileSha256: "a".repeat(64), submittedBy: "fixture", submittedAt: "2026-10-24T00:00:00.000Z" };
+  b22Put(root, ".claude/pipeline-state.json", `${JSON.stringify({ schema: "pipeline.state.v0", activeFeature: { id: "feature", planPath: closing.prd, phase: "implementation" }, planSubmission, planApproved: true,
+    planApproval: { schema: CURRENT_APPROVAL_SCHEMA, approvedBy: "fixture", approvedAt: "2026-10-24T00:01:00.000Z", submissionSha256: sha256CanonicalJson(planSubmission), profileSha256: "a".repeat(64),
+      poGateAuthority: { schema: "pipeline.po-gate-authority.v2", humanFacing: "en", sourceSha256: "b".repeat(64), runtimeSha256: "c".repeat(64), receiptSha256: "d".repeat(64), repositoryFingerprint: "e".repeat(64), planPath: closing.prd, planSha256: prdSha256, specPath: closing.spec, specSha256 },
+      priorInvalidationSha256: null, designApprovalBinding: null, designApproval: null },
+    continuity: { revision: 7, authority: { prd: { path: closing.prd, sha256: prdSha256 }, spec: { path: closing.spec, sha256: specSha256 }, result: resultBound }, queueHead: { nextAction: "close", dispatch: null }, blocker: null, decisionTxn: null } }, null, 2)}\n`);
+  b22Put(root, B22_COURSE, `${JSON.stringify({ schema: SLICE_QUEUE_SCHEMA, feature: "feature", slices: slices.map((id) => ({ id, title: `slice ${id}`, state: "ready", dependsOn: [], writeScope: [`src/${id}.mjs`], readScope: [], tier: "implementor", commitMode: "host-commit", loadClass: "light" })) }, null, 2)}\n`);
+  b22Commit(root, ["."], "base");
+  const prefix = `specs/${B22_FEATURE}`, manifestPath = `${prefix}/lifecycle.json`, unitPath = `${prefix}/design/critic-review-unit.json`;
+  b22Put(root, B22_SPEC, "# Complete behavior\nAC-1: deliver complete behavior\n");
+  b22Put(root, unitPath, JSON.stringify({ schema: "pipeline.critic-review-unit.v1", kind: "feature-section", purpose: "Deliver one complete behavior", specPath: B22_SPEC, logicalWorkIds: ["scope-one", "scope-two"], criterionIds: ["AC-1"], deliveryBoundary: { mainRef: b22Git(root, ["symbolic-ref", "HEAD"]) }, singletonRationale: null }));
+  const sha = (path) => digest(readFileSync(join(root, path)));
+  const topo = [["prd", "prd.md", true, "mutable", "active"], ["acceptance", "acceptance.md", false, "mutable", "active"], ["result", "result.md", false, "mutable", "active"], ["candidate-evidence", "evidence/seed.json", false, "immutable", "retain"]].map(([klass, rel, authority, mutability, retention]) => {
+    const path = `${prefix}/${rel}`; b22Put(root, path, `${klass}\n`); return { class: klass, path, sha256: sha(path), authority, mutability, retention };
+  });
+  const manifest = { schema: "pipeline.feature-package.v1", feature: { id: B22_FEATURE, rigor: 2 }, state: "approved", candidate: null, supersedes: null, artifacts: [
+    { class: "spec", path: B22_SPEC, sha256: sha(B22_SPEC), authority: true, mutability: "mutable", retention: "active" },
+    { class: "design", path: unitPath, sha256: sha(unitPath), authority: false, mutability: "immutable", retention: "retain" }, ...topo] };
+  b22Put(root, manifestPath, JSON.stringify(manifest));
+  const genesis = b22Commit(root, [prefix], "declare feature review unit");
+  const sliceCommits = {};
+  for (const id of slices) {
+    b22Put(root, `src/${id}.mjs`, `export const ${id.replaceAll("-", "_")} = 1;\n`);
+    sliceCommits[id] = b22Commit(root, [`src/${id}.mjs`], `feat(x): ${id}\n\nAI-Assisted: true\nDispatch: ${id} (goldfish)`);
+    b22Put(root, `scratch/briefing-${id}.md`, `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: id, candidateCommit: b22Git(root, ["rev-parse", `${sliceCommits[id]}^`]), runner: "claude", role: "pipeline-core:goldfish-deep", agentType: "goldfish-deep", model: "sonnet", effort: "high", rulesetSha: "0.7.0+claude.20261031060558.62b553e", allowedPaths: [`src/${id}.mjs`], criticDecision: b22Required() })}\n-->\n`);
+    b22Put(root, `scratch/handback-${id}.txt`, `Slice ${id} delivered; host committed.\n`);
+    b22Put(root, `scratch/attested-${id}.json`, `${JSON.stringify({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: `scratch/briefing-${id}.md`, handbackPath: `scratch/handback-${id}.txt`, commits: [sliceCommits[id]] }, null, 2)}\n`);
+    const written = b22Cli("./dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", `scratch/attested-${id}.json`]);
+    assert.equal(written.status, 0, `attested record ${id}: ${written.text}`);
+  }
+  b22Put(root, B22_SPEC, "# Complete behavior\nAC-1: deliver complete behavior\nImplemented behavior.\n");
+  manifest.artifacts[0].sha256 = sha(B22_SPEC);
+  b22Put(root, manifestPath, JSON.stringify(manifest));
+  let head = b22Commit(root, [B22_SPEC, manifestPath, ...slices.map((id) => `evidence/dispatch-record-${id}.json`)], "integrate feature behavior and persist the slice records");
+  // Two passed rounds: round 1 is the full round whose own range holds every slice commit; round 2 is the delta round of the correction, the LAST round of the course chain.
+  const packets = [], candidates = [];
+  let previousCandidate = head;
+  for (const n of [1, 2]) {
+    const tag = `r${n}`, packetId = b22Packet(n);
+    let candidate = head;
+    if (n > 1) { b22Put(root, `src/fix${n}.mjs`, `export const fix${n} = ${n};\n`); b22Put(root, "docs/state.md", `state v${n}\n`); candidate = b22Commit(root, [`src/fix${n}.mjs`, "docs/state.md"], `fix: round ${n} correction`); }
+    const manifestFile = JSON.parse(readFileSync(join(root, manifestPath), "utf8"));
+    const logPath = `${prefix}/evidence/targeted-${tag}.log`, diagnosticPath = `${prefix}/evidence/diagnostic-${tag}.json`, capturedPath = `evidence/${B22_FEATURE}-targeted-${tag}.log`;
+    const produced = produceCriticDiagnostic({ root, candidate, specPath: B22_SPEC, guardrailPaths: B22_GUARDRAILS, command: [process.execPath, "-e", "process.exit(0)"], logPath: capturedPath });
+    b22Put(root, logPath, readFileSync(join(root, capturedPath))); produced.targeted.log.path = logPath; b22Put(root, diagnosticPath, JSON.stringify(produced));
+    for (const path of [logPath, diagnosticPath]) manifestFile.artifacts.push({ class: "candidate-evidence", path, sha256: sha(path), authority: false, mutability: "immutable", retention: "retain" });
+    writeFileSync(join(root, manifestPath), JSON.stringify(manifestFile));
+    let registration = b22Commit(root, [manifestPath, logPath, diagnosticPath], `register the ${tag} diagnostic`);
+    let deltaRequestPath = null;
+    if (n > 1) {
+      const base = { changedBehaviorClaims: ["fix-2"], coordinatorImpactConfirmed: true, trustBoundaryChanged: false, impactAmbiguous: false };
+      b22Put(root, "scratch/delta-input.json", JSON.stringify({ ...base, pathInvariantMap: { "placeholder.mjs": ["inv-one"] } }));
+      const first = addCriticDeltaRequest({ root, inputPath: "scratch/delta-input.json" });
+      assert.equal(first.code, "FPR-DELTA-MAP", JSON.stringify(first));
+      b22Put(root, "scratch/delta-input.json", JSON.stringify({ ...base, pathInvariantMap: Object.fromEntries(first.changedPaths.map((path) => [path, ["inv-one"]])) }));
+      const added = addCriticDeltaRequest({ root, inputPath: "scratch/delta-input.json" });
+      assert.equal(added.status, "delta-request-added", JSON.stringify(added));
+      registration = b22Commit(root, added.commitPaths, "register the delta request"); deltaRequestPath = added.deltaRequestPath;
+    }
+    const base = n === 1 ? genesis : previousCandidate;
+    let bindingsPath = null;
+    if (n > 1) { bindingsPath = `scratch/bindings-${tag}.json`; const derived = b22Cli("./critic-correction-input-bindings.mjs", ["derive", "--root", root, "--base", base, "--head", candidate, "--out", bindingsPath]); assert.equal(derived.status, 0, derived.text); }
+    const argv = ["--root", root, "--base", base, "--candidate", candidate, "--spec", B22_SPEC, "--evidence", diagnosticPath, "--registration-commit", registration,
+      ...(deltaRequestPath === null ? [] : ["--delta-request", deltaRequestPath]), ...(bindingsPath === null ? [] : ["--correction-input-bindings", bindingsPath])];
+    const preflight = b22Cli("./critic-dispatch-preflight.mjs", argv);
+    assert.equal(preflight.body?.status, "packet-ready", `preflight ${tag}: ${preflight.text}`);
+    const taskId = `critic-round-${n}`;
+    b22Put(root, `evidence/dispatch-record-${taskId}.json`, JSON.stringify({ schema: "pipeline.dispatch-record.v3", taskId, agentType: "default", model: "gpt-5.6-luna", effort: "medium", rulesetSha: "b7797309cf6abe175fd52b0a8749d82b43714ea0", dispatcher: "elephant", outcome: "completed", commits: [candidate], candidateCommit: candidate, resultSha256: "a".repeat(64), log: [{ phase: "implement", toolUseCount: 1 }], report: { text: "done", changedFiles: [B22_SPEC] }, criticRequired: b22Required() }));
+    const request = { preflightInput: parseCriticDispatchPreflightArgs(argv), taskId, projectId: "pipeline", sessionId: `session-${n}`, packetId,
+      route: { routeId: "session-critic", runner: "codex", adapter: "session-functional-equivalent", provider: "openai", modelTier: "higher-capability", effortTier: "xhigh" },
+      verdict: { deliberately_not_flagged: ["scope"], trajectory_verdict: "consistent", trajectory_evidence: "candidate evidence inspected", briefing_violations: [], findings: [], pass: true } };
+    admitSessionCriticReview(request, {});
+    const finalized = finalizeSessionCriticReview(request, { readOriginalSourceReturnFn: (q) => ({ schema: "pipeline.session-critic-source-return.v1", issuer: "source", packetId: q.packetId, packetDigest: q.packetDigest, claimant: q.claimant, sessionId: q.sessionId, verdictSha256: q.verdictSha256, issuedAtMs: Date.now() - 1000, expiresAtMs: Date.now() + 60000 }) });
+    assert.equal(finalized.status, "completed", `finalize ${tag}: ${JSON.stringify(finalized)}`);
+    head = b22Commit(root, finalized.lineage.commitPaths, `register lineage of round ${n}`);
+    previousCandidate = candidate; packets.push(packetId); candidates.push(candidate);
+  }
+  return { root, packets, candidates, sliceCommits };
+}
+
+test("C72 W5-B B22: a slice covered by the first round's own range AND by the course's last round gets its addendum bound to the first round; an addendum whose receipt is not consumed and task-bound is refused", async () => {
+  const fx = await b22Course("split", ["TASK-ONE", "TASK-TWO"]);
+  try {
+    const { root, packets, candidates } = fx;
+    const head = b22Git(root, ["rev-parse", "HEAD"]);
+    // The premise, asked of the same binding rule the derivation asks (close-coordinator.mjs, deriveCriticAddenda): the first round binds TASK-ONE by its own range, and the last round binds it too through the registered course chain.
+    const { criticAddendumBindingFinding } = await import("./check-critic-skip-coverage.mjs");
+    const { canonicalJson, readConsumedCandidateReceipt } = await import("./critic-packet-preflight.mjs");
+    const { CRITIC_DISPOSITION_ADDENDUM_SCHEMA } = await import("../lib/critic-disposition-addendum.mjs");
+    const { CRITIC_EVIDENCE_SCHEMA } = await import("../lib/critic-skip-decision.mjs");
+    const controlRoot = join(root, b22Git(root, ["rev-parse", "--git-common-dir"]), "agent-pipeline", "critic-packets");
+    const recordPath = "evidence/dispatch-record-TASK-ONE.json", recordBytes = readFileSync(join(root, recordPath)), record = JSON.parse(recordBytes.toString("utf8"));
+    const draftFor = (index) => ({ schema: CRITIC_DISPOSITION_ADDENDUM_SCHEMA, recordPath, recordSha256: digest(recordBytes), taskId: "TASK-ONE", candidateCommit: record.candidateCommit, reviewCandidateCommit: candidates[index],
+      criticPacketId: packets[index], criticReceiptSha256: digest(canonicalJson(readConsumedCandidateReceipt({ controlRoot, packetId: packets[index] }).receipt)),
+      criticEvidence: { schema: CRITIC_EVIDENCE_SCHEMA, taskId: "TASK-ONE", candidateCommit: record.candidateCommit, path: recordPath, sha256: digest(recordBytes) } });
+    const finding = (index, options) => criticAddendumBindingFinding({ root, addendum: draftFor(index), record, recordBytes, ...(options === undefined ? {} : { options }) });
+    assert.equal(finding(0), null, "the first round binds the slice");
+    assert.equal(finding(1), null, "the last round binds it too, through the course chain: two covers");
+    assert.equal(finding(0, { readCourseHistory: () => null }), null, "the first round holds the commit in its own reviewed range");
+    assert.equal(typeof finding(1, { readCourseHistory: () => null }), "string", "the last round does not: only the first round decides");
+    const first = b22Cli("./close-coordinator.mjs", ["critic-addenda", "--root", root]);
+    assert.equal(first.status, 0, first.text);
+    assert.equal(first.body.status, "written", `the double cover is not ambiguous: ${first.text}`);
+    assert.equal(b22Git(root, ["rev-parse", "HEAD"]), head, "the verb commits nothing");
+    const addenda = first.body.commitPaths.filter((path) => /^evidence\/dispatch-critic-addendum-/u.test(path));
+    assert.deepEqual(addenda, ["evidence/dispatch-critic-addendum-TASK-ONE.json", "evidence/dispatch-critic-addendum-TASK-TWO.json"], first.text);
+    for (const path of addenda) {
+      const addendum = JSON.parse(readFileSync(join(root, path), "utf8"));
+      assert.equal(addendum.criticPacketId, packets[0], `${addendum.taskId}: bound to the round whose own range holds the slice, not to the last round (${packets[1]})`);
+      assert.equal(addendum.candidateCommit, fx.sliceCommits[addendum.taskId]);
+    }
+    // The writer verifies the binding again: a hand-authored addendum naming a receipt that is not consumed (an unknown packet, or the right packet with another receipt digest) is refused and writes nothing.
+    const original = JSON.parse(readFileSync(join(root, addenda[0]), "utf8"));
+    for (const [label, change] of [["a packet that was never consumed", { criticPacketId: "f".repeat(32) }], ["another receipt digest", { criticReceiptSha256: "0".repeat(64) }]]) {
+      rmSync(join(root, addenda[0]), { force: true }); b22Put(root, "scratch/addendum-request.json", `${JSON.stringify({ ...original, ...change }, null, 2)}\n`);
+      const refused = b22Cli("./dispatch-record-write.mjs", ["--repo-root", root, "--critic-addendum", "scratch/addendum-request.json"]);
+      assert.notEqual(refused.status, 0, `${label}: ${refused.text}`);
+      assert.match(refused.text, /addendum-unbound|not bound by a consumed/u, `${label}: refused for its binding: ${refused.text}`);
+      assert.equal(existsSync(join(root, addenda[0])), false, `${label}: nothing was written`);
+    }
+    // Positive control: the unchanged request is accepted by the same verb, so the refusals above are about the binding and nothing else.
+    b22Put(root, "scratch/addendum-request.json", `${JSON.stringify(original, null, 2)}\n`);
+    const accepted = b22Cli("./dispatch-record-write.mjs", ["--repo-root", root, "--critic-addendum", "scratch/addendum-request.json"]);
+    assert.equal(accepted.status, 0, accepted.text);
+    assert.equal(existsSync(join(root, addenda[0])), true, "the bound addendum is written");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });

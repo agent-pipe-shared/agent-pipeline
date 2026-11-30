@@ -307,6 +307,15 @@ export function defaultAntigravityRouteModel(taskRoute, root) {
   } catch { return null; }
 }
 
+/** The effort the registry entry of an Antigravity duty names (C72 W5-B: the one reader of that field; the model id's last segment is no source), or null when the entry names none. */
+export function defaultAntigravityRouteEffort(taskRoute, root) {
+  try {
+    const scoped = functionalTaskRoutesForRunner(projectFunctionalTaskRoutes(root), "antigravity");
+    const value = scoped.ok ? scoped.taskRoutes.find((entry) => entry.taskRoute === taskRoute)?.effort : null;
+    return typeof value === "string" && value !== "" ? value : null;
+  } catch { return null; }
+}
+
 /** The Claude task route of a duty (read-only projection of the project's routing), or null when it yields none. */
 export function defaultClaudeRoute(taskRoute, root) {
   try {

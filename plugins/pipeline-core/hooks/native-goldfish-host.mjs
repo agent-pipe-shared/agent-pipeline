@@ -118,6 +118,18 @@ export function nativeGoldfishCheckpointBlock({ commonDir, input, runner, result
  * the Elephant runs the prepare command first. Returns the text, or null when the notice does not apply (not a Codex worker, not governed,
  * no feature in implementation). Never throws.
  */
+/**
+ * C72 W5-B (item 7a, checkpoint half): the candidate hand-back texts of a checkpoint stop for its stop-outcome record, which validates them (contract naming the dispatch, bounded). The
+ * text is in the last assistant message or, for a SubagentHandback child, in the child's own transcript. Empty for any other stop, so nothing else reads the transcript here.
+ */
+export function checkpointHandbackTexts(input, result) {
+  if (result?.status !== "checkpoint-recorded") return [];
+  const texts = [];
+  if (typeof input?.last_assistant_message === "string") texts.push(input.last_assistant_message);
+  try { const handback = readSubagentHandbackMessage(input); if (handback.ok) texts.push(handback.message); } catch { /* none */ }
+  return texts;
+}
+
 export function codexUnpreparedStartNotice({ root, input } = {}) {
   try {
     if (input?.hook_event_name !== "SubagentStart" || input?.agent_type !== "worker") return null;
@@ -426,7 +438,7 @@ if (isDirectInvocation(import.meta.url)) {
   const message = nativeGoldfishHookMessage(result, { stopFailure, waitCommand, root: projectRoot });
   // Last step of a Goldfish stop: the commit, the record and the integration are done, so whoever waits for this may start the next step.
   if (input.hook_event_name === "SubagentStop" && typeof result?.stopDispatchId === "string") {
-    try { writeNativeGoldfishStopOutcome({ commonDir: commonDirOnce(projectRoot), dispatchId: result.stopDispatchId, result, message }); }
+    try { writeNativeGoldfishStopOutcome({ commonDir: commonDirOnce(projectRoot), dispatchId: result.stopDispatchId, result, message, handback: checkpointHandbackTexts(input, result) }); }
     catch { /* a stop never depends on this record */ }
   }
   // C23: the effective effort of the stopped Claude Goldfish, observed or unobserved; stderr only, never a decision.

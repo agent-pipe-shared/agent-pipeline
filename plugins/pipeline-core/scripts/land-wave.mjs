@@ -35,7 +35,7 @@ import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { readNativeGoldfishStopHandback } from "../lib/native-goldfish-host-finalizer.mjs";
-import { hostCommitWaitCommand, readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+import { hostCommitWaitCommand, readNativeGoldfishStopOutcome, readNativeGoldfishStopOutcomeHandback } from "../lib/native-goldfish-stop-outcome.mjs";
 import { runningGoldfishDispatches, scopesTouch } from "../lib/running-goldfish-scope.mjs";
 import { runRoutineRepair } from "../lib/routine-repair.mjs";
 import { attestedInputPath, readAttestedBriefingBlock, runAttestedRequest } from "./dispatch-record-write.mjs";
@@ -168,8 +168,10 @@ function classify({ root, commonDir, member, running }) {
   const recover = (verb) => command(RECOVER, verb, "--root", root, "--dispatch-id", id, ...(handbackRel === null ? [] : ["--briefing", briefing.rel, "--handback", handbackRel]));
   const stop = stopOutcome(root, commonDir, id, block.candidateCommit);
   // C72 W4-S3 (item 7a): no hand-back path in the manifest, and the stop did not commit: the hand-back text the stop kept in its own stop-failure record stands in for the file (apply writes it; plan writes nothing).
-  const recorded = member.handback === undefined && stop !== null && stop.status !== "authored-commit-recorded" && stop.status !== "checkpoint-recorded"
-    ? readNativeGoldfishStopHandback({ commonDir, dispatchId: id, after: pendingAfter(commonDir, id) }) : null;
+  // C72 W5-B: a checkpoint writes no stop-failure record; its hand-back rides in the stop-outcome record itself (the same digest binding, the same file at apply).
+  const recorded = member.handback !== undefined || stop === null || stop.status === "authored-commit-recorded" ? null
+    : stop.status === "checkpoint-recorded" ? readNativeGoldfishStopOutcomeHandback({ commonDir, dispatchId: id, after: pendingAfter(commonDir, id) })
+      : readNativeGoldfishStopHandback({ commonDir, dispatchId: id, after: pendingAfter(commonDir, id) });
   if (recorded !== null) { handbackRel = `scratch/handback-${id}.txt`; Object.assign(facts, { handbackSha256: sha(recorded), handback: handbackRel, handbackText: recorded }); }
   const landed = findLandedCommit(root, id, block.candidateCommit);
   const record = attestedRecord(root, id);
@@ -177,7 +179,7 @@ function classify({ root, commonDir, member, running }) {
   const done = (cls, next) => ({ dispatchId: id, class: cls, evidence, next, refusals, facts });
   if (stop?.status === "authored-commit-recorded") return done("host-committed", `none: host commit ${stop.commit.slice(0, 12)} is in`);
   if (landed !== null) return done("already-landed", `none: landed in ${landed.slice(0, 12)}${record.present || handbackRel === null ? "" : `; write the missing record with ${recover("plan")}`}`);
-  if (stop?.status === "checkpoint-recorded") return done("checkpoint", `budget checkpoint, nothing committed: continue the child, cancel it, or land its diff with ${recover("plan")}`);
+  if (stop?.status === "checkpoint-recorded") return done("checkpoint", `budget checkpoint, nothing committed: continue the child, cancel it, or land its diff with ${recorded === null ? "" : `(apply writes the hand-back the checkpoint recorded to ${handbackRel}) `}${recover("plan")}`);
   if (stop !== null) return done("stop-failed", `${stop.code}: ${recorded === null ? "" : `apply writes the hand-back the stop recorded to ${handbackRel}, then `}${recover("plan")}`);
   if (running.some((entry) => entry.dispatchId === id)) return done("still-running", hostCommitWaitCommand({ root, dispatchId: id, after: new Date().toISOString() }) ?? `wait for ${id} to stop (wait-host-commit.mjs)`);
   if (member.branch !== undefined) {

@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+import { NATIVE_GOLDFISH_RETURN_SCHEMA } from "../lib/native-goldfish-host-return.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, "land-wave.mjs");
@@ -586,5 +587,62 @@ test("C72 W4-S3 7a: apply lands that member through the record route from the re
     assert.equal(r.json.members[0].code, "LW-HANDBACK-FILE-DIFFERS");
     assert.equal(commitsSince(other.root, other.base), 0, "nothing landed");
     assert.equal(readFileSync(join(other.root, "scratch/handback-RH.txt"), "utf8"), "some other text\n", "the file is never overwritten");
+  } finally { cleanup(other.root); }
+});
+
+// C72 W5-B item 7a, the checkpoint half (AC-264 closest accepted criterion): a checkpoint writes no stop-failure record, so its hand-back is read from the existing stop-outcome record, exactly as W4-S3 reads the stop-failure record.
+const contract = (id, report = "Budget reached; the change is in the working tree.") => JSON.stringify({ schema: NATIVE_GOLDFISH_RETURN_SCHEMA, dispatchId: id, candidateCommit: "c".repeat(40), outcome: "checkpoint", report, changedPaths: [`allowed/${id}.txt`] });
+const checkpointOutcome = (root, id, handback) => writeNativeGoldfishStopOutcome({ commonDir: commonDir(root), dispatchId: id, result: { status: "checkpoint-recorded", code: "NGHF-CHECKPOINT-RESERVATION-LIVE" }, message: "fixture", handback });
+function checkpointHandbackWave() {
+  const f = fixture(["CH"]);
+  briefing(f.root, f.base, "CH");
+  rmSync(join(f.root, "scratch/handback-CH.txt"));
+  write(f.root, "allowed/CH.txt", "result of CH\n");
+  manifest(f.root, [{ dispatchId: "CH", briefing: "scratch/briefing-CH.md" }]);
+  return { ...f, text: contract("CH") };
+}
+
+test("C72 W5-B 7a: plan reads the hand-back a checkpoint kept in its stop-outcome record (digest-bound, nothing written); without one the checkpoint line is byte-identical", () => {
+  const { root, text } = checkpointHandbackWave();
+  try {
+    checkpointOutcome(root, "CH", undefined);
+    const bare = plan(root);
+    assert.equal(bare.json.status, "ready", bare.stdout);
+    assert.equal(byId(bare.json, "CH").class, "checkpoint");
+    assert.doesNotMatch(byId(bare.json, "CH").next, /--handback/u, "no recorded hand-back: the plan is as before");
+    checkpointOutcome(root, "CH", contract("SOMEONE-ELSE"));
+    assert.equal(plan(root).json.waveSha256, bare.json.waveSha256, "a contract naming another dispatch is never stored, so nothing changes");
+    checkpointOutcome(root, "CH", text);
+    const before = snapshot(root);
+    const read = plan(root);
+    assert.equal(snapshot(root), before, "plan writes nothing, not even the hand-back file");
+    assert.equal(byId(read.json, "CH").class, "checkpoint");
+    assert.match(byId(read.json, "CH").next, /--briefing scratch\/briefing-CH\.md --handback scratch\/handback-CH\.txt/u);
+    assert.notEqual(read.json.waveSha256, bare.json.waveSha256, "the recorded text is bound by the wave digest");
+    checkpointOutcome(root, "CH", contract("CH", "Another checkpoint text."));
+    assert.notEqual(plan(root).json.waveSha256, read.json.waveSha256, "another text, another digest");
+  } finally { cleanup(root); }
+});
+
+test("C72 W5-B 7a: apply lands a checkpoint member through the record route from the recorded hand-back and writes the file the recovery route reads; a file with other bytes is refused and kept", () => {
+  const { root, base, text } = checkpointHandbackWave();
+  try {
+    checkpointOutcome(root, "CH", text);
+    const r = applyWave(root);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(r.json.members.map((m) => [m.dispatchId, m.class, m.result]), [["CH", "checkpoint", "landed"]], r.stdout);
+    assert.equal(readFileSync(join(root, "scratch/handback-CH.txt"), "utf8"), text);
+    assert.equal(commitsSince(root, base), 1);
+    assert.equal(record(root, "CH").attestation.assurance, "orchestrator-attested");
+  } finally { cleanup(root); }
+  const other = checkpointHandbackWave();
+  try {
+    checkpointOutcome(other.root, "CH", other.text);
+    write(other.root, "scratch/handback-CH.txt", "some other text\n");
+    const r = applyWave(other.root);
+    assert.equal(r.status, 2, r.stdout);
+    assert.equal(r.json.members[0].code, "LW-HANDBACK-FILE-DIFFERS");
+    assert.equal(commitsSince(other.root, other.base), 0, "nothing landed");
+    assert.equal(readFileSync(join(other.root, "scratch/handback-CH.txt"), "utf8"), "some other text\n", "the file is never overwritten");
   } finally { cleanup(other.root); }
 });
