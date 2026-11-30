@@ -1,0 +1,36 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-s4b plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs --name "C73 S4b"
+label: red
+exitCode: 0
+head: ad02876efef886e022aadb4e1fb144268ae002f9
+tree: 8b9e47f1f1ad0fd41e6de1620c6cb34f46c89ac3
+dirty: false
+--- stdout ---
+✖ C73 S4b (5): an unknown verb and a missing --root print the two-line form, plan first and apply with its --expect-sha256 <planSha256> (1.113502ms)
+✖ C73 S4b (5): the hand-back is accepted as the worker's final message: fenced JSON, bare JSON or plain text, and plan names the form it read (248.092182ms)
+✖ C73 S4b (5): apply hands the record writer the bare JSON of a fenced hand-back, not the fence (726.232133ms)
+✖ C73 S4b (5): a stop that came from a refused hand-back is named by plan, with the repair, and apply refuses by that name instead of a digest mismatch (254.365379ms)
+✖ failing tests:
+✖ C73 S4b (5): an unknown verb and a missing --root print the two-line form, plan first and apply with its --expect-sha256 <planSha256> (1.113502ms)
+✖ C73 S4b (5): the hand-back is accepted as the worker's final message: fenced JSON, bare JSON or plain text, and plan names the form it read (248.092182ms)
+✖ C73 S4b (5): apply hands the record writer the bare JSON of a fenced hand-back, not the fence (726.232133ms)
+✖ C73 S4b (5): a stop that came from a refused hand-back is named by plan, with the repair, and apply refuses by that name instead of a digest mismatch (254.365379ms)
+  AssertionError [ERR_ASSERTION]: unknown verb; usage: plan|apply --root <root> [--dispatch-id <id>] [--allowed-path <p>]... [--path <p>]... [--briefing <briefing file> --handback <hand-back file>] [--expect-sha256 <digest>]
+    actual: 0,
+    expected: 2,
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  + undefined
+  - 'fenced-json'
+    actual: undefined,
+    expected: 'fenced-json',
+  AssertionError [ERR_ASSERTION]: the fenced file is not passed on as it is
+    actual: 'scratch/handback.txt',
+    expected: 'scratch/handback.txt',
+  TypeError: Cannot read properties of undefined (reading 'code')
+ℹ tests 4
+ℹ pass 0
+ℹ fail 4
+ℹ skipped 0
+exit 1
+
+--- stderr ---
