@@ -1,0 +1,691 @@
+diff --git a/plugins/pipeline-core/lib/calibration-verify-commit-transition.mjs b/plugins/pipeline-core/lib/calibration-verify-commit-transition.mjs
+index 7a25b9092..0bf69b80f 100644
+--- a/plugins/pipeline-core/lib/calibration-verify-commit-transition.mjs
++++ b/plugins/pipeline-core/lib/calibration-verify-commit-transition.mjs
+@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
+ import { createHash } from "node:crypto";
+ import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
++import { fileURLToPath } from "node:url";
+ import { observeCurrentPlanApprovalForCalibration } from "./pipeline-state-plan-approval-core.mjs";
+ import { inspectValidatedCalibrationSourceWitness } from "./pipeline-state-authority-core.mjs";
+ import { classifyVerifyCommand } from "./pipeline-state-core.mjs";
+@@ -491,10 +492,14 @@ export function inspectCurrentCalibrationVerifyReady({rootDir,verifyCommand}={})
+   } catch(error) {return unavailable(error);}
+ }
+ 
++// C72b D1 (C45): when rebind-approval itself refuses DWP-REBIND-AUTHORITY-UNAVAILABLE the cause is the local PO profile receipt, and the typed repair for that is po-gate-profile-repair (plan, then the apply it prints).
++const PROFILE_REPAIR_SCRIPT = fileURLToPath(new URL("../scripts/po-gate-profile-repair.mjs", import.meta.url));
++const PROFILE_RECEIPT_REPAIR = `; when rebind-approval itself refuses DWP-REBIND-AUTHORITY-UNAVAILABLE the cause is a missing or stale local PO profile receipt: run \`node ${PROFILE_REPAIR_SCRIPT} plan --root <root>\`, then the apply action that plan prints (\`node ${PROFILE_REPAIR_SCRIPT} apply --root <root> --plan-sha256 <planSha256> --activate\`, where <planSha256> is the digest the plan printed; a step that runs at the host boundary and asks for confirmation), then run rebind-approval again`;
++
+ /** One-line repair per unmet configure-verify condition (AC-140, never-fully-blocking). */
+ export function configureVerifyRepair(code) {
+-  if (code === "CVCT-AUTHORITY-STALE") return "on a clone or transferred checkout with unchanged approved bytes run `pipeline-state.mjs rebind-approval` (no new approval); otherwise restore the approved PRD/Spec bytes, or have the PO reopen the design (reopen-design is the PO's own step) and approve the plan again";
+-  if (code === "CVCT-PROFILE-STALE") return "on a clone or transferred checkout with unchanged approved bytes run `pipeline-state.mjs rebind-approval` (no new approval); otherwise restore the approved PO profile, or submit and approve the plan again";
++  if (code === "CVCT-AUTHORITY-STALE") return `on a clone or transferred checkout with unchanged approved bytes run \`pipeline-state.mjs rebind-approval\` (no new approval)${PROFILE_RECEIPT_REPAIR}; otherwise restore the approved PRD/Spec bytes, or have the PO reopen the design (reopen-design is the PO's own step) and approve the plan again`;
++  if (code === "CVCT-PROFILE-STALE") return `on a clone or transferred checkout with unchanged approved bytes run \`pipeline-state.mjs rebind-approval\` (no new approval)${PROFILE_RECEIPT_REPAIR}; otherwise restore the approved PO profile, or submit and approve the plan again`;
+   if (code === "CVCT-FILE") return "make the State file a private regular file of its owner (mode 0600 on POSIX, owner-only ACL on Windows), then retry";
+   if (code === "CVCT-SOURCE-MISSING" || code === "CVCT-PATH" || code === "CAC-SOURCE-BINDING-MISMATCH") return "restore the approved source file the approval names (or have the PO reopen the design, the PO's own step, and approve again), then retry";
+   if (code === "CVCT-CAS" || code === "CVCT-APPROVAL-CAS") return "a source changed during the check; retry once no other write is running";
+diff --git a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+index b8bc26414..6c7e6f240 100644
+--- a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+@@ -590,7 +590,7 @@ export function testFirstBriefedFromBinding(binding) {
+ const testFirstEvidenceParagraphApplies = (pkg) => typeof pkg?.criterion === "string" && testFirstBriefed(pkg);
+ export function testFirstEvidenceParagraph(pkg) {
+   if (!testFirstEvidenceParagraphApplies(pkg)) return "";
+-  return `\n\nTest-first evidence in the return (optional, self-attested): add one more key to the JSON object, \`testFirst\`: \`{"red":[{"command":"<the RED command>","exitCode":<its non-zero exit code>,"evidencePath":"<repo-relative evidence file>"}],"greenCommand":"<the GREEN command>"}\`. Write the evidence file${redEvidencePath(pkg) === null ? "" : ` at \`${redEvidencePath(pkg)}\``} with the redacting evidence writer the template names, from the RED run you made before your first production edit: one RED artefact per slice, from a run that failed on a missing-behaviour assertion. A RED run that failed in the test harness (\`require\` in an ES module, a syntax error, a module that cannot be loaded) proves no missing behaviour: the host reads the file and records it as \`red-harness-error\`, not as test-first evidence. The host only checks that each evidence file exists, is a regular non-empty file inside the repository, and shows the result as \`testFirstEvidence\` (attested, unverifiable or absent) in the dispatch record; the flag is for the Critic and the close readback, never a gate, and the host never refuses a commit because of it. It is your own statement plus file existence: nobody observes the order of events.`;
++  return `\n\nTest-first evidence in the return (optional, self-attested): add one more key to the JSON object, \`testFirst\`: \`{"red":[{"command":"<the RED command>","exitCode":<its non-zero exit code>,"evidencePath":"<repo-relative evidence file>"}],"greenCommand":"<the GREEN command>"}\`; one combined green run is fine, or, for several green checks, give \`"greenCommands":["<check one>","<check two>"]\` (at most 16 commands) in place of \`greenCommand\`, never both. Write the evidence file${redEvidencePath(pkg) === null ? "" : ` at \`${redEvidencePath(pkg)}\``} with the redacting evidence writer the template names, from the RED run you made before your first production edit: one RED artefact per slice, from a run that failed on a missing-behaviour assertion. A RED run that failed in the test harness (\`require\` in an ES module, a syntax error, a module that cannot be loaded) proves no missing behaviour: the host reads the file and records it as \`red-harness-error\`, not as test-first evidence. The host only checks that each evidence file exists, is a regular non-empty file inside the repository, and shows the result as \`testFirstEvidence\` (attested, unverifiable or absent) in the dispatch record; the flag is for the Critic and the close readback, never a gate, and the host never refuses a commit because of it. It is your own statement plus file existence: nobody observes the order of events.`;
+ }
+ 
+ // C31-M4 (L8): the briefing asks for test-first evidence but its write scope never named a file for it, so no RED evidence was written.
+diff --git a/plugins/pipeline-core/lib/module-slice-proposal.mjs b/plugins/pipeline-core/lib/module-slice-proposal.mjs
+index e635c119b..f04623f4c 100644
+--- a/plugins/pipeline-core/lib/module-slice-proposal.mjs
++++ b/plugins/pipeline-core/lib/module-slice-proposal.mjs
+@@ -53,8 +53,13 @@ function validate(modules) {
+       if (typeof scope !== "string" || scope.includes(",")) return refuse("MSP-INPUT", `${where}.ownedPaths: a scope with a comma cannot be passed to slice-queue add`);
+     }
+     if (module.allowedDependencies !== undefined && !Array.isArray(module.allowedDependencies)) return refuse("MSP-INPUT", `${where}.allowedDependencies must be an array`);
++    if (module.releases !== undefined && !Array.isArray(module.releases)) return refuse("MSP-INPUT", `${where}.releases must be an array`);
+   }
+   for (const module of modules) {
++    for (const released of module.releases ?? []) {
++      if (!ids.has(released)) return refuse("MSP-INPUT", `module ${module.id} releases unknown module ${String(released).slice(0, 64)}`);
++      if (released === module.id) return refuse("MSP-INPUT", `module ${module.id} releases itself`);
++    }
+     for (const dependency of module.allowedDependencies ?? []) {
+       if (!ids.has(dependency)) return refuse("MSP-INPUT", `module ${module.id} depends on unknown module ${String(dependency).slice(0, 64)}`);
+       if (dependency === module.id) return refuse("MSP-INPUT", `module ${module.id} depends on itself`);
+@@ -118,7 +123,7 @@ function bundleGroups(ids, byId, edges) {
+ }
+ 
+ /**
+- * @param {Array<{id: string, ownedPaths: string[], allowedDependencies?: string[]}>} modules
++ * @param {Array<{id: string, ownedPaths: string[], allowedDependencies?: string[], releases?: string[]}>} modules (`releases`: modules this one releases, C72b D1)
+  * @returns the proposal `{ok: true, serialDepth, criticalPath, waves, slices, bundled, serialized, warnings, addCommands}` or a refusal `{ok: false, code, reason}`; never throws
+  */
+ export function proposeSlicesFromModules(modules) {
+@@ -128,6 +133,8 @@ export function proposeSlicesFromModules(modules) {
+     const ids = modules.map((module) => module.id).sort();
+     const byId = new Map(modules.map((module) => [module.id, module]));
+     const edges = new Map(ids.map((id) => [id, new Set(byId.get(id).allowedDependencies ?? [])]));
++    // C72b D1 (B6): a module that RELEASES another is implemented before it, the same edge as the released module listing it in `allowedDependencies`.
++    for (const module of modules) for (const released of module.releases ?? []) edges.get(released).add(module.id);
+     const cycle = findCycle(edges, ids);
+     if (cycle) return refuse("MSP-CYCLE", `the module dependencies form a cycle (${cycle.join(", ")}); a cycle cannot be ordered into waves`, { members: cycle });
+ 
+diff --git a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+index f5a54c5c4..5a86823ca 100644
+--- a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
++++ b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+@@ -215,11 +215,16 @@ test("MSP10: the script refuses a plan deeper than the cap with MSP-SERIAL-DEPTH
+   assert.match(text, /slice-m1 -> slice-m2 -> slice-m3 -> slice-m4/u);
+   assert.ok(text.search(/bundl/iu) !== -1 && text.search(/bundl/iu) < text.indexOf("--max-serial-depth"), "bundling is the first repair, the flag the second");
+   assert.match(text, /provider-before-consumer/u);
+-  const raised = runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "4", "--root", dir]);
+-  assert.equal(raised.exit, 0, JSON.stringify(raised.output));
+-  assert.equal(raised.output.serialDepth, 4);
+-  assert.equal(raised.output.addCommands.length, 4);
+-  assert.equal(runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "16", "--root", dir]).exit, 0);
++  // C72b D1 (B6, AC-264; PO rule "never let an agent raise the serial depth without a PO record"): no PO-approval route for a depth exists yet, so a cap above the default is refused by
++  // name and prints no add commands. The assertions that used to accept `--max-serial-depth 4` and `16` (exit 0, four add commands) are re-pinned to this refusal; the rest of the case is unchanged.
++  for (const depth of ["4", "16"]) {
++    const raised = runProposal(["--prd", "specs/prd.md", "--max-serial-depth", depth, "--root", dir]);
++    assert.equal(raised.exit, 3, JSON.stringify(raised.output));
++    assert.equal(raised.output.code, "MSP-SERIAL-DEPTH-PO-REQUIRED", depth);
++    assert.equal(raised.output.addCommands, undefined, "no add commands on that refusal");
++    assert.match(raised.output.reason, /PO/u);
++  }
++  assert.equal(runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "3", "--root", dir]).output.code, "MSP-SERIAL-DEPTH-EXCEEDED", "the default cap spelled out is the ordinary refusal");
+   for (const bad of [["--max-serial-depth", "0"], ["--max-serial-depth", "17"], ["--max-serial-depth", "x"], ["--max-serial-depth", "2.5"], ["--max-serial-depth"], ["--max-serial-depth", "4", "--max-serial-depth", "4"]]) {
+     const usage = runProposal(["--prd", "specs/prd.md", "--root", dir, ...bad]);
+     assert.equal(usage.exit, 2, JSON.stringify(bad));
+@@ -284,6 +289,46 @@ test("MSP12: the three guidance references say that slices writing the same file
+   }
+ });
+ 
++// C72b D1 (B6 feature half, AC-264): a module may declare the modules it RELEASES; the released modules are implemented after it, exactly as if each listed the releaser in
++// `allowedDependencies`. The edge decides the wave, the slice `dependsOn` and the serial depth, so a release is no way around the cap.
++test("MSP13: a module's `releases` orders the released modules after it (wave, dependsOn, serialDepth, bundling) and is refused by name when it names an unknown module, itself or loops", () => {
++  const released = proposeSlicesFromModules([{ ...mod("core", ["src/core/**"]), releases: ["api", "docs"] }, mod("api", ["src/api/**"]), mod("docs", ["docs/**"], ["api"])]);
++  assert.equal(released.ok, true, JSON.stringify(released));
++  assert.deepEqual(released.waves, [["slice-core"], ["slice-api"], ["slice-docs"]]);
++  assert.deepEqual(released.slices.find((slice) => slice.id === "slice-api").dependsOn, ["slice-core"]);
++  assert.deepEqual(released.slices.find((slice) => slice.id === "slice-docs").dependsOn, ["slice-api", "slice-core"]);
++  assert.equal(released.serialDepth, 3);
++  assert.deepEqual(released.criticalPath, ["slice-core", "slice-api", "slice-docs"]);
++  const add = released.addCommands.find((entry) => entry.sliceId === "slice-api").argv;
++  assert.deepEqual(add.slice(add.indexOf("--depends-on")), ["--depends-on", "slice-core"], "the add command carries the release as the dependency the queue knows");
++  // the same order written as a dependency gives the identical proposal
++  const written = proposeSlicesFromModules([mod("core", ["src/core/**"]), mod("api", ["src/api/**"], ["core"]), mod("docs", ["docs/**"], ["api", "core"])]);
++  assert.deepEqual(released.slices, written.slices);
++  assert.deepEqual(released.waves, written.waves);
++  // a release is no way around the depth: four modules chained by releases are a chain of four
++  const chain = proposeSlicesFromModules(["m1", "m2", "m3", "m4"].map((id, index, ids) => ({ ...mod(id, [`src/${id}/**`]), ...(index < 3 ? { releases: [ids[index + 1]] } : {}) })));
++  assert.equal(chain.ok, true, JSON.stringify(chain));
++  assert.equal(chain.serialDepth, 4);
++  // a bundle keeps the edge from outside the bundle
++  const bundled = proposeSlicesFromModules([{ ...mod("core", ["lib/core/**"]), releases: ["a"] }, mod("a", ["src/**"]), mod("b", ["src/b/**"])]);
++  assert.equal(bundled.ok, true, JSON.stringify(bundled));
++  assert.deepEqual(bundled.slices.find((slice) => slice.id === "slice-a").dependsOn, ["slice-core"]);
++  // mistakes, by name
++  for (const [modules, pattern] of [
++    [[{ ...mod("a", ["src/a/**"]), releases: ["nope"] }], /module a releases unknown module nope/u],
++    [[{ ...mod("a", ["src/a/**"]), releases: ["a"] }], /module a releases itself/u],
++    [[{ ...mod("a", ["src/a/**"]), releases: "b" }, mod("b", ["src/b/**"])], /modules\[0\]\.releases must be an array/u],
++  ]) {
++    const refused = proposeSlicesFromModules(modules);
++    assert.equal(refused.ok, false);
++    assert.equal(refused.code, "MSP-INPUT");
++    assert.match(refused.reason, pattern);
++  }
++  const loop = proposeSlicesFromModules([{ ...mod("a", ["src/a/**"]), releases: ["b"] }, { ...mod("b", ["src/b/**"]), releases: ["a"] }]);
++  assert.equal(loop.code, "MSP-CYCLE");
++  assert.equal(proposeSlicesFromModules([{ ...mod("a", ["src/a/**"], ["b"]), releases: ["b"] }, mod("b", ["src/b/**"])]).code, "MSP-CYCLE", "a release against a dependency is a loop");
++});
++
+ // M1.4 enforcement (candidate 19): the briefing tool derives a dispatch's write scope from the same cut and refuses a scope that crosses it.
+ const SCOPE_MODULES = [mod("core", ["src/core/**"]), mod("api", ["src/api/**"], ["core"]), mod("docs", ["docs/guide/**"])];
+ 
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+index be3a564d9..4c31938ae 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+@@ -303,6 +303,8 @@ const cases = [
+     plant: "not ok 1 - a case\n  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n  actual: undefined\n  expected: 'x'\n", expected: "attested", note: /RED cause: behaviour-assertion/u }),
+   testFirstCase("NGHF-TF8", "C68 D5 A21: output with both a harness line and a behaviour assertion is attested (a behaviour assertion was seen)", { testFirst: TF_BLOCK,
+     plant: "Error: Cannot find module 'x'\nAssertionError [ERR_ASSERTION]: expected 1\n", expected: "attested", note: /RED cause: behaviour-assertion/u }),
++  testFirstCase("NGHF-TF9", "C72b D1 C32: a testFirst block with `greenCommands` (several green checks) is recorded exactly like the one-string form", { testFirst: { red: TF_BLOCK.red, greenCommands: ["node --test src/a.test.mjs", "node --test src/b.test.mjs"] },
++    plant: "FAIL 1 case\n", expected: "attested" }),
+   { id: "NGHF01", name: "Claude valid PostToolUse return commits and publishes a host-observed v4 record last", run: () => fixture(({ root, binding, dependencies, facts }) => {
+     const text = JSON.stringify({ schema: NATIVE_GOLDFISH_RETURN_SCHEMA, dispatchId: binding.dispatchId,
+       candidateCommit: binding.candidateCommit, outcome: "succeeded", report: "Implemented and verified; independent review pending.",
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-return.mjs b/plugins/pipeline-core/lib/native-goldfish-host-return.mjs
+index 958b8b103..696758c10 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-return.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-return.mjs
+@@ -186,11 +186,14 @@ function followUpsCondition(value) {
+ }
+ 
+ const TEST_FIRST_COMMAND_MAX = 500;
++const TEST_FIRST_GREEN_MAX = 16;
+ const boundedCommand = (value) => typeof value === "string" && value.trim() !== "" && value.length <= TEST_FIRST_COMMAND_MAX && !/[\0\r\n]/u.test(value);
+ /** C18-19 (AC-239): the optional `testFirst` block of a return. Self-attested evidence; its first failing sub-condition as a closed slug, or null. */
+ function testFirstCondition(block) {
+   if (block === null || typeof block !== "object" || Array.isArray(block)) return { condition: "test-first-type" };
+-  if (!exact(block, ["red", "greenCommand"])) return { condition: "test-first-fields" };
++  // C72b D1 (C32): exactly one of `greenCommand` (one string) or `greenCommands` (a list, for a task with several green checks).
++  const listed = block.greenCommands !== undefined;
++  if (!exact(block, ["red", listed ? "greenCommands" : "greenCommand"])) return { condition: "test-first-fields" };
+   if (!Array.isArray(block.red)) return { condition: "test-first-red-type" };
+   if (block.red.length === 0) return { condition: "test-first-red-empty" };
+   if (block.red.length > 16) return { condition: "test-first-red-too-many" };
+@@ -200,7 +203,8 @@ function testFirstCondition(block) {
+     if (!Number.isSafeInteger(entry.exitCode) || entry.exitCode === 0) return { condition: "test-first-red-exit-code" };
+     if (!normalizedPath(entry.evidencePath)) return { condition: "test-first-red-evidence-path" };
+   }
+-  if (!boundedCommand(block.greenCommand)) return { condition: "test-first-green-command" };
++  if (listed ? !(Array.isArray(block.greenCommands) && block.greenCommands.length > 0 && block.greenCommands.length <= TEST_FIRST_GREEN_MAX && block.greenCommands.every(boundedCommand))
++    : !boundedCommand(block.greenCommand)) return { condition: "test-first-green-command" };
+   return null;
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs
+index 63975b00d..1838cbb19 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs
+@@ -9,6 +9,7 @@ import { NATIVE_GOLDFISH_BRIEFING_SCHEMA, NATIVE_GOLDFISH_CODEX_BRIEFING_SCHEMA,
+   NATIVE_GOLDFISH_BRANCH_DIRECTIVE, NATIVE_GOLDFISH_DIRECTIVE_PREFIX, NATIVE_GOLDFISH_HOST_DIRECTIVE, observeClaudeGoldfishReturn, observeCodexGoldfishReturn, parseNativeGoldfishBriefing,
+   validateNativeGoldfishFinal, validateItemDeliveryBriefing } from "./native-goldfish-host-return.mjs";
+ 
++const { testFirstEvidenceParagraph } = await import("./dispatch-briefing-build.mjs");
+ const SHA = (text) => createHash("sha256").update(text).digest("hex");
+ const binding = { schema: NATIVE_GOLDFISH_BRIEFING_SCHEMA, dispatchId: "NATIVE-RETURN-1",
+   candidateCommit: "a".repeat(40), candidateTree: "b".repeat(40),
+@@ -365,6 +366,41 @@ const cases = [
+     assert.equal(fieldOf(briefing({}, { id: "check-one", path: "src/change.test.mjs", dependencies: ["src/change.test.mjs"], extra: true })), "checks[0]");
+     assert.match(validateItemDeliveryBriefing(briefing({ sliceId: "bad id" })).detail.condition, /sliceId/u);
+   }],
++  // C72b D1 (C32, AC-264): a task with several green checks lists them instead of inventing one combined command. Exactly one of the two keys.
++  ["NGHR19 C32: testFirst carries `greenCommand` (one string, unchanged) OR `greenCommands` (a bounded list of bounded commands), never both and never neither", () => {
++    const red = { command: "node --test src/change.test.mjs", exitCode: 1, evidencePath: "evidence/red-run.txt" };
++    const run = (testFirst) => validateNativeGoldfishFinal(JSON.stringify({ ...final, testFirst }), { binding });
++    const listed = { red: [red], greenCommands: ["node --test src/a.test.mjs", "node --test src/b.test.mjs"] };
++    const admitted = run(listed);
++    assert.equal(admitted.ok, true, JSON.stringify(admitted));
++    assert.deepEqual(admitted.final.testFirst, listed);
++    assert.equal(run({ red: [red], greenCommand: "node --test src/a.test.mjs" }).ok, true, "the string form stays admitted");
++    assert.equal(run({ red: [red], greenCommands: ["node --test src/a.test.mjs"] }).ok, true, "a list of one is a list");
++    assert.equal(run({ red: [red], greenCommands: Array.from({ length: 16 }, (_, index) => `node --test src/c${index}.test.mjs`) }).ok, true, "the bound is 16 commands");
++    const refused = [
++      [{ ...listed, greenCommand: "node --test src/a.test.mjs" }, "test-first-fields"],
++      [{ red: [red] }, "test-first-fields"],
++      [{ red: [red], greenCommands: [] }, "test-first-green-command"],
++      [{ red: [red], greenCommands: "node --test src/a.test.mjs" }, "test-first-green-command"],
++      [{ red: [red], greenCommands: ["ok", 5] }, "test-first-green-command"],
++      [{ red: [red], greenCommands: ["ok", ""] }, "test-first-green-command"],
++      [{ red: [red], greenCommands: ["ok", "x".repeat(501)] }, "test-first-green-command"],
++      [{ red: [red], greenCommands: ["ok", "two\nlines"] }, "test-first-green-command"],
++      [{ red: [red], greenCommands: Array.from({ length: 17 }, () => "ok") }, "test-first-green-command"],
++    ];
++    for (const [testFirst, condition] of refused) {
++      const result = run(testFirst);
++      assert.equal(result.code, "NGHR-FINAL-SHAPE", condition);
++      assert.equal(result.detail?.condition, condition, JSON.stringify(result));
++    }
++  }],
++  ["NGHR20 C32: the generated briefing says one combined green run or a list is fine, in place of greenCommand and never both", () => {
++    const text = testFirstEvidenceParagraph({ criterion: "AC-1", paths: ["plugins/x/y.mjs", "plugins/x/y.test.mjs"], check: "scripts/check.mjs" });
++    assert.match(text, /"greenCommand":"<the GREEN command>"/u, "the one-string form stays the first spelling");
++    assert.match(text, /one combined green run is fine/u);
++    assert.match(text, /"greenCommands":\["<check one>","<check two>"\]/u);
++    assert.match(text, /never both/u);
++  }],
+ ];
+ 
+ const temp = mkdtempSync(join(tmpdir(), "native-goldfish-host-return-"));
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
+index 841be058b..702a2e5ca 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
+@@ -572,11 +572,13 @@ export function writeGovernedQueue(location,source,raw) {
+  * change to either, such as the checkpoint policy opt-in, makes it stale. The repair names the route that exists. */
+ const STATE_SCRIPT=fileURLToPath(new URL('../scripts/pipeline-state.mjs',import.meta.url));
+ 
++const PROFILE_REPAIR_SCRIPT=fileURLToPath(new URL('../scripts/po-gate-profile-repair.mjs',import.meta.url));
++
+ const REGISTER_SCRIPT=fileURLToPath(new URL('../scripts/register-feature-package.mjs',import.meta.url));
+ 
+ export function staleApprovalRepair(code, root = process.cwd()) {
+   if(code==='CVCT-AUTHORITY-STALE'||code==='CVCT-PROFILE-STALE')
+-    return `the ${code==='CVCT-PROFILE-STALE'?'PO profile':'project manifest or PRD'} no longer matches what the plan approval binds. If this checkout is a clone or a transfer of the approving one and the approved bytes are unchanged, only its device-local values differ, or only the model routing in the PO profile source changed: run node ${STATE_SCRIPT} rebind-approval (it re-checks every bound digest, takes no argument and asks for no new approval), then retry. If the approved bytes themselves changed, submit the plan again (node ${STATE_SCRIPT} submit-plan --by <PO name> --profile <profile>) and have the PO approve it again, then retry`;
++    return `the ${code==='CVCT-PROFILE-STALE'?'PO profile':'project manifest or PRD'} no longer matches what the plan approval binds. If this checkout is a clone or a transfer of the approving one and the approved bytes are unchanged, only its device-local values differ, or only the model routing in the PO profile source changed: run node ${STATE_SCRIPT} rebind-approval (it re-checks every bound digest, takes no argument and asks for no new approval), then retry. If the approved bytes themselves changed, submit the plan again (node ${STATE_SCRIPT} submit-plan --by <PO name> --profile <profile>) and have the PO approve it again, then retry. When rebind-approval itself refuses DWP-REBIND-AUTHORITY-UNAVAILABLE the cause is a missing or stale local PO profile receipt: run node ${PROFILE_REPAIR_SCRIPT} plan --root ${root}, then the apply action that plan prints (node ${PROFILE_REPAIR_SCRIPT} apply --root ${root} --plan-sha256 <planSha256> --activate, where <planSha256> is the digest the plan printed; a step that runs at the host boundary and asks for confirmation), then run rebind-approval again`;
+   // A transferred or copied clone arrives with the State file at mode 0644; name that repair, not the generic inspect.
+   if(code==='CVCT-FILE') {
+     // C72 W2-S1 (C59): the State file is wherever this project's authority puts it (project/ or the legacy .claude/), so the repair names that path, not a fixed one.
+diff --git a/plugins/pipeline-core/lib/pins/stale-approval-repair-names-rebind-approval.test.mjs b/plugins/pipeline-core/lib/pins/stale-approval-repair-names-rebind-approval.test.mjs
+index f37e1665c..5f0f9d1cb 100644
+--- a/plugins/pipeline-core/lib/pins/stale-approval-repair-names-rebind-approval.test.mjs
++++ b/plugins/pipeline-core/lib/pins/stale-approval-repair-names-rebind-approval.test.mjs
+@@ -53,3 +53,29 @@ test("SAR03 other codes do not name rebind-approval", () => {
+   assert.doesNotMatch(staleApprovalRepair("CVCT-APPROVAL-UNAVAILABLE"), /rebind-approval/u);
+   assert.doesNotMatch(configureVerifyRepair("CVCT-FILE"), /rebind-approval/u);
+ });
++
++// C72b D1 (C45, AC-264): when `rebind-approval` itself refuses DWP-REBIND-AUTHORITY-UNAVAILABLE the cause is the local PO profile receipt, and the repair for THAT is
++// `po-gate-profile-repair.mjs plan --root <root>` followed by the apply action its plan prints (a host-boundary step that asks for confirmation).
++// Both stale codes share both repair texts (the item-course repair and the configure-verify repair), so all four are pinned.
++const PROFILE_REPAIR_PLAN = /scripts\/po-gate-profile-repair\.mjs plan --root /u;
++const PROFILE_REPAIR_APPLY = /po-gate-profile-repair\.mjs apply --root \S+ --plan-sha256 <\S+> --activate/u;
++for (const code of ["CVCT-AUTHORITY-STALE", "CVCT-PROFILE-STALE"]) {
++  test(`SAR05 ${code}: both repairs name po-gate-profile-repair plan and its host-boundary apply, for a stale PO profile receipt`, () => {
++    const root = "/project/root-under-repair";
++    for (const text of [staleApprovalRepair(code, root), configureVerifyRepair(code)]) {
++      assert.match(text, PROFILE_REPAIR_PLAN);
++      assert.match(text, PROFILE_REPAIR_APPLY);
++      assert.match(text, /DWP-REBIND-AUTHORITY-UNAVAILABLE/u, "the sentence names the cause it applies to");
++      assert.match(text, /host boundary/u);
++      assert.match(text, /rebind-approval/u, "the rebind route stays the first repair");
++    }
++    assert.ok(staleApprovalRepair(code, root).includes(`plan --root ${root}`), "the item-course repair names the project root it was asked about");
++  });
++}
++
++test("SAR06 other codes never name po-gate-profile-repair", () => {
++  for (const code of ["CVCT-APPROVAL-UNAVAILABLE", "CVCT-FILE", "CAC-REGISTRATION-INVALID", "CVCT-HEAD"]) {
++    assert.doesNotMatch(staleApprovalRepair(code), /po-gate-profile-repair/u, code);
++    assert.doesNotMatch(configureVerifyRepair(code), /po-gate-profile-repair/u, code);
++  }
++});
+diff --git a/plugins/pipeline-core/lib/rebind-approval.mjs b/plugins/pipeline-core/lib/rebind-approval.mjs
+index 6fc02f3d1..aa1120539 100644
+--- a/plugins/pipeline-core/lib/rebind-approval.mjs
++++ b/plugins/pipeline-core/lib/rebind-approval.mjs
+@@ -28,6 +28,7 @@ import { createHash } from "node:crypto";
+ import { spawnSync } from "node:child_process";
+ import { lstatSync, readFileSync, realpathSync } from "node:fs";
+ import { join, resolve } from "node:path";
++import { fileURLToPath } from "node:url";
+ import { unlinkSync } from "node:fs";
+ import { verifyFinalDesignWorkflowApproval } from "./architecture-design.mjs";
+ import { ensurePrivateDirectory, writePrivateFileNoReplaceAtomic } from "./private-boundary.mjs";
+@@ -49,6 +50,12 @@ const SHA256 = /^[a-f0-9]{64}$/u;
+ const COMMIT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+ const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+ 
++// C72b D1 (C45): the PO gate authority or profile could not be derived, which is a missing or stale local PO profile receipt. The typed repair is po-gate-profile-repair: its plan, then the apply action the plan prints.
++const PROFILE_REPAIR_SCRIPT = fileURLToPath(new URL("../scripts/po-gate-profile-repair.mjs", import.meta.url));
++function profileReceiptRepair(root) {
++  return `This checkout's PO gate authority or profile could not be derived, which is a missing or stale local PO profile receipt. Run node ${PROFILE_REPAIR_SCRIPT} plan --root ${root}, then the apply action that plan prints (node ${PROFILE_REPAIR_SCRIPT} apply --root ${root} --plan-sha256 <planSha256> --activate, where <planSha256> is the digest the plan printed; a step that runs at the host boundary and asks for confirmation), then run rebind-approval again.`;
++}
++
+ const REPAIR = Object.freeze({
+   "DWP-REBIND-NO-APPROVAL": "Rebind needs a recorded final plan approval bound to a design-workflow package; there is none on this checkout. Present and approve the plan instead.",
+   "DWP-REBIND-ARTIFACT-UNSAFE": "A bound path is a symbolic link or not a regular file; the exact bound bytes must be a plain tracked file.",
+@@ -63,7 +70,7 @@ const REPAIR = Object.freeze({
+   "DWP-REBIND-RECEIPT-UNAVAILABLE": "The device-local verification receipt could not be written to private state; nothing was accepted.",
+   "DWP-REBIND-ARGS": "rebind-approval accepts no arguments.",
+   "DWP-REBIND-INTERNAL": "Rebind could not complete; nothing was accepted. Re-run once the checkout is quiet.",
+-  "DWP-REBIND-AUTHORITY-UNAVAILABLE": "This checkout's PO gate authority or profile could not be derived. Repair the PO profile receipt (setup), then run rebind-approval again.",
++  "DWP-REBIND-AUTHORITY-UNAVAILABLE": profileReceiptRepair("<root>"),
+   "DWP-REBIND-DEVICE-CURRENT": "The approval already verifies on this device; no rebind is needed.",
+   // G20-58: restated; the profile source's model routing is now rebindable too, so the text names what still is not.
+   "DWP-REBIND-AUTHORITY-CHANGED": "The approval binds authority values that differ here beyond the device-local fields and the PO profile's model routing (changedFields names them). Restore the approved values, or submit the plan again for the PO's approval.",
+@@ -222,7 +229,7 @@ function rebindAcceptedContractApproval({ root, state, stateSha256, now }) {
+   const stored = approval.poGateAuthority;
+   const authority = validatePoGateAuthorityForRepository({ repoRoot: root }, { deviceRebind: false });
+   const profile = validatePoGateProfileForRepository({ repoRoot: root }, { deviceRebind: false });
+-  if (!authority?.ok || !profile?.ok) return refuse("DWP-REBIND-AUTHORITY-UNAVAILABLE");
++  if (!authority?.ok || !profile?.ok) return refuse("DWP-REBIND-AUTHORITY-UNAVAILABLE", { repair: profileReceiptRepair(root) });
+   const current = authority.value;
+   if (JSON.stringify(stored) === JSON.stringify(current)) return refuse("DWP-REBIND-DEVICE-CURRENT");
+   let profileSourceRebound = false;
+diff --git a/plugins/pipeline-core/lib/slice-queue-support.mjs b/plugins/pipeline-core/lib/slice-queue-support.mjs
+index 294ba3f20..49567670f 100644
+--- a/plugins/pipeline-core/lib/slice-queue-support.mjs
++++ b/plugins/pipeline-core/lib/slice-queue-support.mjs
+@@ -153,7 +153,7 @@ export const DEFAULT_KEYS = new Set(["commitMode", "tier", "loadClass"]);
+ 
+ export const LIMIT_KEYS = new Set(["deadline", "maxAttemptsPerSlice"]);
+ 
+-export const SLICE_KEYS = new Set(["id", "title", "state", "holdReason", "dependsOn", "writeScope", "readScope", "tier", "tierReason", "commitMode", "loadClass", "briefing", "estimatedToolCalls", "cancelClass", "continuationOf"]);
++export const SLICE_KEYS = new Set(["id", "title", "state", "holdReason", "dependsOn", "releases", "writeScope", "readScope", "tier", "tierReason", "commitMode", "loadClass", "briefing", "estimatedToolCalls", "cancelClass", "continuationOf"]);
+ 
+ export const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+ 
+diff --git a/plugins/pipeline-core/lib/slice-queue.mjs b/plugins/pipeline-core/lib/slice-queue.mjs
+index 77da10d56..d4fc77097 100644
+--- a/plugins/pipeline-core/lib/slice-queue.mjs
++++ b/plugins/pipeline-core/lib/slice-queue.mjs
+@@ -432,6 +432,14 @@ export function validateSliceQueue(input, options = {}) {
+       if (Array.isArray(raw.dependsOn) && raw.dependsOn.every((dep) => typeof dep === "string")) dependsOn = [...new Set(raw.dependsOn)];
+       else err("SQ-SCHEMA", `slice ${id}: dependsOn must be a list of slice ids`, { sliceId: id });
+     }
++    // C72b D1 (B6): the slices this one RELEASES. A declared release is the same order as a dependsOn on this slice (folded below, before the graph checks).
++    let releases;
++    if (raw.releases !== undefined) {
++      if (Array.isArray(raw.releases) && raw.releases.every((released) => typeof released === "string")) {
++        releases = [...new Set(raw.releases)];
++        if (releases.includes(id)) { err("SQ-SCHEMA", `slice ${id}: a slice cannot release itself`, { sliceId: id }); releases = releases.filter((released) => released !== id); }
++      } else err("SQ-SCHEMA", `slice ${id}: releases must be a list of slice ids`, { sliceId: id });
++    }
+     const readScopes = (field, required) => {
+       const value = raw[field];
+       if (value === undefined && !required) return [];
+@@ -498,6 +506,7 @@ export function validateSliceQueue(input, options = {}) {
+       cancelClass,
+       ...(continuationOf !== undefined ? { continuationOf } : {}),
+       dependsOn,
++      ...(releases !== undefined && releases.length > 0 ? { releases } : {}),
+       writeScope: writeScope.filter((scope) => typeof scope === "string").map((scope) => scope.trim()),
+       readScope: readScope.filter((scope) => typeof scope === "string").map((scope) => scope.trim()),
+       scopes: [...new Set(compiled.map((alt) => alt.canonical))],
+@@ -518,6 +527,14 @@ export function validateSliceQueue(input, options = {}) {
+     entries.push(entry);
+   });
+ 
++  // ---- releases (C72b D1): `A releases B` orders B after A, so B waits for A in `next`/`wave`, the edge counts in the serial depth and in the cycle and overlap checks below.
++  for (const entry of entries) {
++    for (const released of entry.releases ?? []) {
++      const target = byId.get(released);
++      if (target === undefined) err("SQ-RELEASE-UNKNOWN", `slice ${entry.id} releases unknown slice ${released}`, { sliceId: entry.id, release: released });
++      else if (!target.dependsOn.includes(entry.id)) target.dependsOn = [...target.dependsOn, entry.id];
++    }
++  }
+   // ---- dependencies: unknown ids, then cycles
+   const graph = new Map();
+   for (const entry of entries) {
+@@ -627,7 +644,7 @@ export function validateSliceQueue(input, options = {}) {
+   const serialCap = Number.isSafeInteger(options.maxSerialDepth) && options.maxSerialDepth >= 1 ? options.maxSerialDepth : DEFAULT_MAX_SERIAL_DEPTH;
+   const serial = sliceSerialDepth(entries);
+   if (serial.depth > serialCap) {
+-    warn("SQ-SERIAL-DEPTH", `the queue runs ${serial.depth} slices one after the other (cap ${serialCap}): ${serial.criticalPath.join(" -> ")}; repair: bundle slices of this chain that write the same file into one slice, or, when the chain is a real provider-before-consumer order, raise the cap with add --max-serial-depth <n>`, { serialDepth: serial.depth, maxSerialDepth: serialCap, criticalPath: serial.criticalPath });
++    warn("SQ-SERIAL-DEPTH", `the queue runs ${serial.depth} slices one after the other (cap ${serialCap}): ${serial.criticalPath.join(" -> ")}; repair: bundle slices of this chain that write the same file into one slice, or, when the chain is a real provider-before-consumer order, put the chain to the PO (a depth above ${DEFAULT_MAX_SERIAL_DEPTH} is the PO's to approve; add --max-serial-depth above it is refused for an agent)`, { serialDepth: serial.depth, maxSerialDepth: serialCap, criticalPath: serial.criticalPath });
+   }
+   // ---- warnings (non-terminal slices only)
+   for (const entry of active) {
+diff --git a/plugins/pipeline-core/lib/slice-queue.test.mjs b/plugins/pipeline-core/lib/slice-queue.test.mjs
+index f7a756a18..22d091ed4 100644
+--- a/plugins/pipeline-core/lib/slice-queue.test.mjs
++++ b/plugins/pipeline-core/lib/slice-queue.test.mjs
+@@ -803,7 +803,52 @@ check("SQ-OVERLAP and SQ-PROTECTED name bundling into one slice as the first rep
+   assert.ok(protectedHit.message.search(/bundl/iu) !== -1 && protectedHit.message.search(/bundl/iu) < protectedHit.message.indexOf("dependsOn"), protectedHit.message);
+ });
+ 
+-assert.equal(cases.length, 43,"the complete slice-queue corpus must be registered before execution begins");
++// C72b D1 (B6 feature half, AC-264): a slice declares the slices it RELEASES. A declared release is the same order as a `dependsOn` on the releasing slice: the released slice waits for it,
++// it counts in the serial depth (so `releases` is no way around the cap) and in the cycle and overlap checks, and a mistake in the list is refused by name.
++check("validateSliceQueue: `releases` orders the released slices after the releaser (wait, depth, cycle, overlap), refuses unknown ids, itself and a bad shape by name", () => {
++  const released = validate([slice("A", ["a.mjs"], { releases: ["B", "C"] }), slice("B", ["b.mjs"]), slice("C", ["c.mjs"], { dependsOn: ["B"] })]);
++  assert.equal(released.ok, true, JSON.stringify(released.errors));
++  const normalized = (result, id) => result.queue.slices.find((entry) => entry.id === id);
++  assert.deepEqual(normalized(released, "B").dependsOn, ["A"], "the normalized queue carries the release as the released slice's dependency");
++  assert.deepEqual(normalized(released, "C").dependsOn, ["B", "A"]);
++  assert.deepEqual(normalized(released, "A").releases, ["B", "C"], "the declaration itself stays visible");
++  const rawReleased = queue([slice("A", ["a.mjs"], { releases: ["B", "C"] }), slice("B", ["b.mjs"]), slice("C", ["c.mjs"], { dependsOn: ["B"] })]);
++  const waiting = readyAndLive({ queue: rawReleased, now: NOW }, LINUX);
++  assert.equal(statusOf(waiting, "A"), "ready");
++  assert.equal(statusOf(waiting, "B"), "blocked");
++  assert.deepEqual(find(waiting, "B").waitsOn, ["A"]);
++  assert.deepEqual(reasonsOf(waiting, "B"), ["dependency"]);
++  const afterA = readyAndLive({ queue: rawReleased, terminalIds: ["A"], now: NOW }, LINUX);
++  assert.equal(statusOf(afterA, "B"), "ready", "the released slice is ready once its releaser is done");
++  assert.equal(statusOf(afterA, "C"), "blocked", "and C still waits for B");
++  // the depth counts the release edge: A -> B -> C -> D through releases alone is 4, over the cap of 3
++  const chain = validate([slice("A", ["a.mjs"], { releases: ["B"] }), slice("B", ["b.mjs"], { releases: ["C"] }), slice("C", ["c.mjs"], { releases: ["D"] }), slice("D", ["d.mjs"])]);
++  assert.equal(chain.ok, true, JSON.stringify(chain.errors));
++  const depth = chain.warnings.find((entry) => entry.code === "SQ-SERIAL-DEPTH");
++  assert.ok(depth, JSON.stringify(chain.warnings));
++  assert.deepEqual(depth.criticalPath, ["A", "B", "C", "D"]);
++  // a release orders two slices that write the same file, exactly like dependsOn
++  assert.equal(validate([slice("A", ["lib/x.mjs"], { releases: ["B"] }), slice("B", ["lib/x.mjs"])]).ok, true);
++  assert.ok(codes(validate([slice("A", ["lib/x.mjs"]), slice("B", ["lib/x.mjs"])]).errors).includes("SQ-OVERLAP"));
++  // mistakes, by name
++  const unknown = validate([slice("A", ["a.mjs"], { releases: ["NOPE"] })]);
++  assert.deepEqual(codes(unknown.errors), ["SQ-RELEASE-UNKNOWN"]);
++  assert.equal(unknown.errors[0].sliceId, "A");
++  assert.match(unknown.errors[0].message, /releases unknown slice NOPE/u);
++  const self = validate([slice("A", ["a.mjs"], { releases: ["A"] })]);
++  assert.deepEqual(codes(self.errors), ["SQ-SCHEMA"]);
++  assert.match(self.errors[0].message, /cannot release itself/u);
++  for (const bad of ["B", [1], [["B"]], { B: true }, null]) {
++    assert.ok(codes(validate([slice("A", ["a.mjs"], { releases: bad }), slice("B", ["b.mjs"])]).errors).includes("SQ-SCHEMA"), JSON.stringify(bad));
++  }
++  // a release and a dependsOn are one graph: the same order twice is no loop, opposite orders are
++  assert.equal(validate([slice("A", ["a.mjs"], { dependsOn: ["B"] }), slice("B", ["b.mjs"], { releases: ["A"] })]).ok, true, "B releasing A is the order A depends on B");
++  assert.deepEqual(codes(validate([slice("A", ["a.mjs"], { dependsOn: ["B"], releases: ["B"] }), slice("B", ["b.mjs"])]).errors), ["SQ-DEP-CYCLE"]);
++  const loop = validate([slice("A", ["a.mjs"], { releases: ["B"] }), slice("B", ["b.mjs"], { releases: ["A"] })]);
++  assert.deepEqual(codes(loop.errors), ["SQ-DEP-CYCLE"]);
++});
++
++assert.equal(cases.length, 44,"the complete slice-queue corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/module-slice-proposal.mjs b/plugins/pipeline-core/scripts/module-slice-proposal.mjs
+index 3846d1b56..585609bf8 100644
+--- a/plugins/pipeline-core/scripts/module-slice-proposal.mjs
++++ b/plugins/pipeline-core/scripts/module-slice-proposal.mjs
+@@ -12,8 +12,9 @@
+  * does not exist yet); the queue library validates every add. Exit 0 proposal, 2 usage, 3 design or proposal refused.
+  *
+  * C68 D17: a plan deeper than the cap (3 by default) is refused with exit 3 and MSP-SERIAL-DEPTH-EXCEEDED, names the chain and prints no
+- * add commands; the repair is first bundling modules of the chain in the PRD design block, second `--max-serial-depth <n>` for a real
+- * provider-before-consumer order.
++ * add commands; the repair is first bundling modules of the chain in the PRD design block, second the PO for a real provider-before-consumer
++ * order: C72b D1, `--max-serial-depth` above the default is refused (exit 3, MSP-SERIAL-DEPTH-PO-REQUIRED) for a plan deeper than the default,
++ * because an agent never raises the depth without a PO record and none can be read yet.
+  */
+ import { resolve } from "node:path";
+ 
+@@ -49,9 +50,13 @@ export function run(argv, cwd = process.cwd()) {
+     return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: read.code, reason: "the architecture design of the PRD is not valid; the proposal needs the approved design package", ...(typeof read.field === "string" ? { field: read.field } : {}) } };
+   }
+   const proposal = proposeSlicesFromModules(read.modules);
++  const chainOf = () => proposal.criticalPath.join(" -> ");
++  // C72b D1 (B6): an agent never raises the serial depth by itself. A plan deeper than the default that leans on `--max-serial-depth` above it needs a PO decision recorded for that depth; none can be read yet.
++  if (proposal.ok && proposal.serialDepth > DEFAULT_MAX_SERIAL_DEPTH && cap > DEFAULT_MAX_SERIAL_DEPTH) {
++    return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: "MSP-SERIAL-DEPTH-PO-REQUIRED", reason: `the plan runs ${proposal.serialDepth} slices one after the other (${chainOf()}); a depth above ${DEFAULT_MAX_SERIAL_DEPTH} needs a PO decision recorded for that depth, and no such record exists, so --max-serial-depth ${cap} does not lift the cap`, serialDepth: proposal.serialDepth, maxSerialDepth: cap, criticalPath: proposal.criticalPath, repair: `first, bundle modules on this chain in the PRD design block (modules that write the same file are one slice); second, a real provider-before-consumer chain deeper than ${DEFAULT_MAX_SERIAL_DEPTH} is for the PO to approve: put the chain to the PO (an agent does not raise it)` } };
++  }
+   if (proposal.ok && proposal.serialDepth > cap) {
+-    const chain = proposal.criticalPath.join(" -> ");
+-    return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: "MSP-SERIAL-DEPTH-EXCEEDED", reason: `the plan runs ${proposal.serialDepth} slices one after the other (cap ${cap}): ${chain}`, serialDepth: proposal.serialDepth, maxSerialDepth: cap, criticalPath: proposal.criticalPath, repair: `first, bundle modules on this chain in the PRD design block (modules that write the same file are one slice); second, when the chain is a real provider-before-consumer order, run this again with --max-serial-depth ${proposal.serialDepth} (1 to ${MAX_SERIAL_DEPTH_LIMIT})` } };
++    return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: "MSP-SERIAL-DEPTH-EXCEEDED", reason: `the plan runs ${proposal.serialDepth} slices one after the other (cap ${cap}): ${chainOf()}`, serialDepth: proposal.serialDepth, maxSerialDepth: cap, criticalPath: proposal.criticalPath, repair: `first, bundle modules on this chain in the PRD design block (modules that write the same file are one slice); second, when the chain is a real provider-before-consumer order, a depth above ${DEFAULT_MAX_SERIAL_DEPTH} is for the PO to approve (--max-serial-depth above ${DEFAULT_MAX_SERIAL_DEPTH} is refused MSP-SERIAL-DEPTH-PO-REQUIRED, not granted): put the chain to the PO` } };
+   }
+   return { exit: proposal.ok ? EXIT.OK : EXIT.REFUSED, output: proposal };
+ }
+diff --git a/plugins/pipeline-core/scripts/rebind-approval.test.mjs b/plugins/pipeline-core/scripts/rebind-approval.test.mjs
+index 7f058af31..151d71d69 100644
+--- a/plugins/pipeline-core/scripts/rebind-approval.test.mjs
++++ b/plugins/pipeline-core/scripts/rebind-approval.test.mjs
+@@ -70,7 +70,7 @@ import assert from "node:assert/strict";
+ import { createHash, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
+ import { afterEach, test } from "node:test";
+ import { dirname, join } from "node:path";
+-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { fileURLToPath } from "node:url";
+ import { spawnSync } from "node:child_process";
+@@ -85,7 +85,7 @@ import { run, SCHEMA_ID, statePath } from "./pipeline-state.mjs";
+ import { createPlanApprovalDeviceRebindReceipt, differsOnlyInDeviceFields, PROFILE_SOURCE_REBIND_FIELDS, profileSourceChangedKeys, readPlanApprovalDeviceRebind,
+   withOriginDeviceValues, writePlanApprovalDeviceRebindReceipt } from "../lib/plan-approval-device-rebind.mjs";
+ import { readPlanApprovalDeviceRebind as readKernelPlanApprovalDeviceRebind } from "../lib/po-gate-authority-read.mjs";
+-import { routingOnlyProfileRuntimeChange, routingOnlyProfileSourceChange } from "../lib/rebind-approval.mjs";
++import { rebindApproval, routingOnlyProfileRuntimeChange, routingOnlyProfileSourceChange } from "../lib/rebind-approval.mjs";
+ import { PROFILE_ROUTING_REBIND_FIELDS } from "../lib/plan-approval-device-rebind.mjs";
+ 
+ const ONBOARDING = fileURLToPath(new URL("./project-onboarding-v3.mjs", import.meta.url));
+@@ -703,3 +703,22 @@ test("R7-5h: every lifecycle verb answers --help and -h with its usage and runs
+   assert.deepEqual([...privateSnapshot(clone.dir)], [...privateBefore], "no private record is written");
+   assert.deepEqual([...worktreeSnapshot(clone.dir)], [...treeBefore], "the worktree is unchanged");
+ });
++
++// C72b D1 (C45, AC-264): an accepted-contract approval on a checkout whose PO gate authority or profile cannot be derived (a stale or missing local profile receipt) was
++// refused DWP-REBIND-AUTHORITY-UNAVAILABLE with "repair the PO profile receipt (setup)" and no command. The repair now names the exact one for the root it ran against.
++test("C72b D1 C45: DWP-REBIND-AUTHORITY-UNAVAILABLE names po-gate-profile-repair plan --root <root> and the apply action its plan prints", () => {
++  const dir = mkdtempSync(join(tmpdir(), "rebind-unavailable-"));
++  roots.push(dir);
++  mkdirSync(join(dir, "project"), { recursive: true });
++  writeFileSync(join(dir, "project", "pipeline-state.json"), `${JSON.stringify({ planApproved: true, planApproval: { schema: "pipeline.plan-approval.v9", poGateAuthority: {} } })}\n`);
++  const result = rebindApproval({ dir });
++  assert.equal(result.exit, 2);
++  assert.equal(result.payload.status, "refused");
++  assert.equal(result.payload.code, "DWP-REBIND-AUTHORITY-UNAVAILABLE", JSON.stringify(result.payload));
++  const repair = result.payload.repair;
++  assert.match(repair, /po-gate-profile-repair\.mjs plan --root /u);
++  assert.ok(repair.includes(`plan --root ${realpathSync(dir)}`), "the plan command names the root the rebind ran against");
++  assert.match(repair, /po-gate-profile-repair\.mjs apply --root \S+ --plan-sha256 <\S+> --activate/u);
++  assert.match(repair, /host boundary/u);
++  assert.match(repair, /rebind-approval again/u, "the rebind is run again after the receipt is repaired");
++});
+diff --git a/plugins/pipeline-core/scripts/slice-queue.mjs b/plugins/pipeline-core/scripts/slice-queue.mjs
+index 3818d1003..51c8de658 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.mjs
+@@ -94,8 +94,8 @@ const VERBS = {
+   wave: { positional: 0, flags: [...COMMON, ...LEDGER, "limit", "evidence-dir", "stale-after-minutes"], repeatable: [] },
+   add: {
+     positional: 0,
+-    flags: [...COMMON, "init-feature", "id", "title", "state", "hold-reason", "tier", "tier-reason", "commit-mode", "load-class", "briefing", "estimated-tool-calls", "write-scope", "read-scope", "depends-on", "max-serial-depth"],
+-    repeatable: ["write-scope", "read-scope", "depends-on"],
++    flags: [...COMMON, "init-feature", "id", "title", "state", "hold-reason", "tier", "tier-reason", "commit-mode", "load-class", "briefing", "estimated-tool-calls", "write-scope", "read-scope", "depends-on", "releases", "max-serial-depth"],
++    repeatable: ["write-scope", "read-scope", "depends-on", "releases"],
+   },
+   defer: { positional: 1, flags: [...COMMON, ...LEDGER, "reason"], repeatable: [] },
+   hold: { positional: 1, flags: [...COMMON, ...LEDGER, "po-question", "external-reason"], repeatable: [] },
+@@ -509,7 +509,9 @@ function verbWave({ flags }) {
+   const empty = wave.length === 0;
+   const emptyAnswer = empty ? emptyWaveAnswer({ counts: status.counts, held: split.held }) : null;
+   // C68 D17: the planner's own receipt sees only the ready rows (no dependencies), so the queue's chain is measured here, over the slices that are not done or cancelled.
+-  const { depth: serialDepth, criticalPath } = sliceSerialDepth(status.slices.map((entry) => ({ id: entry.id, dependsOn: stored.get(entry.id).dependsOn ?? [], terminal: entry.status === "done" || entry.status === "cancelled" })));
++  // C72b D1: the normalized queue carries a declared `releases` as the released slice's dependency, so the depth counts it.
++  const effective = new Map(loaded.queue.slices.map((entry) => [entry.id, entry]));
++  const { depth: serialDepth, criticalPath } = sliceSerialDepth(status.slices.map((entry) => ({ id: entry.id, dependsOn: effective.get(entry.id)?.dependsOn ?? [], terminal: entry.status === "done" || entry.status === "cancelled" })));
+   return {
+     waveSchema: WAVE_SCHEMA,
+     wave,
+@@ -550,6 +552,7 @@ function verbAdd({ flags }) {
+     state,
+     ...(flags["hold-reason"] === undefined ? {} : { holdReason: flags["hold-reason"] }),
+     ...(flags["depends-on"] === undefined ? {} : { dependsOn: flags["depends-on"] }),
++    ...(flags.releases === undefined ? {} : { releases: flags.releases }),
+     writeScope: flags["write-scope"],
+     ...(flags["read-scope"] === undefined ? {} : { readScope: flags["read-scope"] }),
+     tier: flags.tier ?? raw.defaults?.tier ?? "implementor",
+@@ -569,6 +572,11 @@ function verbAdd({ flags }) {
+   // C68 D17: the one refusal on serial depth. Loading, validating and every other verb only warn (SQ-SERIAL-DEPTH in the library).
+   const cap = flags["max-serial-depth"] === undefined ? DEFAULT_MAX_SERIAL_DEPTH : Number(flags["max-serial-depth"]);
+   if (!Number.isInteger(cap) || cap < 1 || cap > MAX_SERIAL_DEPTH_LIMIT) throw usage(`add: --max-serial-depth must be an integer from 1 to ${MAX_SERIAL_DEPTH_LIMIT}`);
++  // C72b D1 (B6): an agent never raises the serial depth by itself. No recorded PO approval for a depth exists to read yet (the design question is in the C72b D1 notes), so a cap above the default is refused.
++  if (cap > DEFAULT_MAX_SERIAL_DEPTH) throw new CliError("SQ-SERIAL-DEPTH-PO-REQUIRED", EXIT.INVALID, `--max-serial-depth ${cap} would raise the serial depth above ${DEFAULT_MAX_SERIAL_DEPTH}, and a deeper queue needs a PO decision recorded for that depth; no such record exists, so nothing was written`, {
++    maxSerialDepth: cap, defaultMaxSerialDepth: DEFAULT_MAX_SERIAL_DEPTH,
++    repair: `first bundle the slices of the chain that write the same file into one slice (one add with the union of their write scopes); a real provider-before-consumer chain deeper than ${DEFAULT_MAX_SERIAL_DEPTH} is for the PO to approve, so put the chain and its depth to the PO and add ${id} again without --max-serial-depth once the PO has decided (an agent does not raise it)`,
++  });
+   // C69 I1: the depth is measured as `wave` measures it, over the slices that are not done or cancelled; a done slice is the one `deriveStatus` reads from its terminal dispatch record.
+   const doneIds = loaded !== null && loaded.raw.schema === SLICE_QUEUE_SCHEMA ? new Set(deriveStatus(flags, loaded).status.slices.filter((summary) => summary.status === "done").map((summary) => summary.id)) : new Set();
+   const unfinished = (slices) => slices.map((slice) => ({ ...slice, terminal: slice.terminal === true || doneIds.has(slice.id) }));
+@@ -579,7 +587,7 @@ function verbAdd({ flags }) {
+     if (depth <= cap || depth <= depthBefore) return;
+     throw new CliError("SQ-SERIAL-DEPTH", EXIT.INVALID, `adding ${id} makes the queue run ${depth} slices one after the other (cap ${cap}): ${criticalPath.join(" -> ")}; nothing was written`, {
+       serialDepth: depth, maxSerialDepth: cap, criticalPath,
+-      repair: `first bundle the slices of this chain that write the same file into one slice (one add with the union of their write scopes); when the chain is a real provider-before-consumer order, add ${id} again with --max-serial-depth ${depth}`,
++      repair: `first bundle the slices of this chain that write the same file into one slice (one add with the union of their write scopes); when the chain is a real provider-before-consumer order, a depth above ${DEFAULT_MAX_SERIAL_DEPTH} is for the PO to approve (an agent's --max-serial-depth above ${DEFAULT_MAX_SERIAL_DEPTH} is refused SQ-SERIAL-DEPTH-PO-REQUIRED, never granted): put the chain to the PO`,
+     });
+   });
+ }
+@@ -651,6 +659,9 @@ function verbCancel({ positional, flags }) {
+   entry.cancelClass = verdict.cancelClass;
+   const released = [];
+   for (const other of raw.slices) if ((other.dependsOn ?? []).includes(entry.id)) { other.dependsOn = other.dependsOn.filter((id) => id !== entry.id); released.push(other.id); }
++  // C72b D1: a cancelled slice releases nothing any more; the slices it declared to release are freed exactly like the slices that depended on it.
++  for (const id of entry.releases ?? []) if (!released.includes(id)) released.push(id);
++  delete entry.releases;
+   return commit(path, raw, { sliceId: entry.id, state: "cancelled", cancelClass: verdict.cancelClass, released });
+ }
+ 
+@@ -699,7 +710,8 @@ function nowReadyAfter(flags, finishedId) {
+   const { status } = deriveStatus(flags, loaded);
+   const summaries = new Map(status.slices.map((entry) => [entry.id, entry]));
+   const stored = new Map(loaded.raw.slices.map((entry) => [entry.id, entry]));
+-  const rows = status.ready.filter((id) => stored.get(id).dependsOn?.includes(finishedId))
++  const effective = new Map(loaded.queue.slices.map((entry) => [entry.id, entry]));
++  const rows = status.ready.filter((id) => effective.get(id)?.dependsOn?.includes(finishedId))
+     .map((id) => ({ ...summaries.get(id), writeScope: stored.get(id).writeScope, protected: summaries.get(id).protected === true, briefingRef: summaries.get(id).briefingRef ?? null }));
+   return rows.length === 0 ? [] : planWave(rows, {}).wave;
+ }
+diff --git a/plugins/pipeline-core/scripts/slice-queue.test.mjs b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+index c73ee057d..80d1ecec1 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.test.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+@@ -537,10 +537,56 @@ check("add: a slice that would raise the serial depth above 3 is refused SQ-SERI
+   assert.ok(text.search(/bundl/iu) !== -1 && text.search(/bundl/iu) < text.indexOf("--max-serial-depth"), "bundling is the first repair");
+   assert.ok(readFileSync(path).equals(before), "a refused add leaves the queue byte for byte");
+   for (const bad of ["0", "17", "x", "2.5", "-1"]) assert.equal(cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", bad]).status, 2, bad);
++  // C72b D1 (B6, AC-264; PO rule "never let an agent raise the serial depth without a PO record"): the flag no longer raises the cap by itself. No PO-approval route for a depth exists
++  // yet, so a cap above the default is refused by name (SQ-SERIAL-DEPTH-PO-REQUIRED), the queue stays byte for byte, and a stricter cap still works. The two assertions that used to
++  // accept `--max-serial-depth 4` (the add landed; the next add was checked against the new depth) are re-pinned to this refusal; every other assertion of the case is unchanged.
+   const raised = cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", "4"]);
+-  assert.equal(raised.status, 0, raised.stdout + raised.stderr);
+-  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).slices.map((item) => item.id), ["A", "B", "C", "D"]);
+-  assert.equal(cli(dir, [...addArgs("E", "e.mjs", "D"), "--max-serial-depth", "4"]).status, 3, "the raise is for that add only and is checked against the new depth");
++  assert.equal(raised.status, 3, raised.stdout + raised.stderr);
++  assert.equal(raised.json.code, "SQ-SERIAL-DEPTH-PO-REQUIRED");
++  assert.match(JSON.stringify(raised.json), /PO/u);
++  assert.ok(readFileSync(path).equals(before), "a refused raise leaves the queue byte for byte");
++  assert.equal(cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", "3"]).json.code, "SQ-SERIAL-DEPTH", "the default cap spelled out is the ordinary refusal");
++  assert.equal(cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", "2"]).json.code, "SQ-SERIAL-DEPTH", "a stricter cap is honoured");
++  assert.equal(cli(dir, [...addArgs("Z", "z.mjs"), "--max-serial-depth", "2"]).status, 0, "an add that does not deepen the queue passes under a stricter cap");
++});
++
++// C72b D1 (B6 feature half, AC-264): `releases` as a queue key and as `add --releases`; the wave and `finish` read the release as the order it is.
++check("C72b D1 releases: add --releases orders the released slices after the new one; wave waits, serialDepth counts the edge, and finish names the released slice in nowReady", () => {
++  const dir = sandbox();
++  writeQueue(dir, [slice("B", ["b.mjs"]), slice("C", ["c.mjs"])]);
++  const added = cli(dir, [...addArgs("A", "a.mjs"), "--releases", "B,C"]);
++  assert.equal(added.status, 0, added.stdout + added.stderr);
++  const stored = JSON.parse(readFileSync(join(dir, ...REL.split("/")), "utf8")).slices;
++  assert.deepEqual(stored.find((item) => item.id === "A").releases, ["B", "C"], "the declaration is stored on the releasing slice");
++  assert.equal(stored.find((item) => item.id === "B").dependsOn, undefined, "the released slices are not rewritten");
++  const wave = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
++  assert.equal(wave.status, 0, wave.stdout + wave.stderr);
++  assert.deepEqual(wave.json.wave.map((member) => member.id), ["A"], "only the releaser is dispatchable");
++  assert.deepEqual(wave.json.waiting.map((entry) => entry.sliceId).sort(), ["B", "C"]);
++  assert.equal(wave.json.serialDepth, 2);
++  assert.deepEqual(wave.json.criticalPath, ["A", "B"]);
++  assert.deepEqual(finishWith(dir, "A").nowReady.map((member) => member.id).sort(), ["B", "C"], "the finish of the releaser releases what it declared");
++  const unknown = cli(dir, [...addArgs("Q", "q.mjs"), "--releases", "NOPE"]);
++  assert.equal(unknown.status, 3, unknown.stdout + unknown.stderr);
++  assert.ok(JSON.stringify(unknown.json).includes("SQ-RELEASE-UNKNOWN"), JSON.stringify(unknown.json));
++});
++
++check("C72b D1 releases: a release is no way around the depth cap, and cancelling the releaser frees the slices it released", () => {
++  const dir = sandbox();
++  writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"], { dependsOn: ["A"] }), slice("C", ["c.mjs"], { dependsOn: ["B"] })]);
++  const path = join(dir, ...REL.split("/"));
++  const before = readFileSync(path);
++  const refused = cli(dir, [...addArgs("D", "d.mjs"), "--releases", "A"]);
++  assert.equal(refused.status, 3, refused.stdout + refused.stderr);
++  assert.equal(refused.json.code, "SQ-SERIAL-DEPTH", "D -> A -> B -> C is a chain of 4 through the release");
++  assert.match(JSON.stringify(refused.json), /D -> A -> B -> C/u);
++  assert.ok(readFileSync(path).equals(before));
++  assert.equal(cli(dir, [...addArgs("E", "e.mjs"), "--releases", "C"]).status, 0, "a release that stays inside the cap is fine");
++  const cancelled = cli(dir, ["cancel", "E", "--queue", REL, "--reason", "not needed", "--class", "superseded"]);
++  assert.equal(cancelled.status, 0, cancelled.stdout + cancelled.stderr);
++  const after = JSON.parse(readFileSync(path, "utf8")).slices;
++  assert.equal(after.find((item) => item.id === "E").releases, undefined, "a cancelled slice no longer holds anything back");
++  assert.deepEqual(cancelled.json.released, ["C"]);
+ });
+ 
+ check("an existing queue over the cap only WARNS (SQ-SERIAL-DEPTH) on validate, an unrelated add and depend; only an add that raises the depth is refused", () => {
+@@ -749,7 +795,7 @@ check("C72 W4-RT3 progress: the registry part keeps the typed note of a lock-fre
+   assert.deepEqual(observed, { status: "observed", active: [{ itemId: "AC-1", dispatchId: "S-1", phase: "active", checkpoint: null }] });
+ });
+ 
+-assert.equal(cases.length, 44,"the complete CLI corpus must be registered before execution begins");
++assert.equal(cases.length, 46,"the complete CLI corpus must be registered before execution begins");
+ process.on("exit", () => {
+   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
+ });
