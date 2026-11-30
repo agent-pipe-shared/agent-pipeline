@@ -12,6 +12,7 @@ import { fixtureAdoption } from "../scripts/architecture-adoption-test-fixture.m
 import {
   ARCHITECTURE_ENTRY_SCOPE,
   deriveArchitecturePlanningSurface,
+  extractPlanningSurfacePaths,
   greenfieldPendingFitnessAllowance,
   inspectArchitectureEntryReadiness,
   inspectPlanningDecisionApplicability,
@@ -786,4 +787,48 @@ test("C44: deriveArchitecturePlanningSurface discovers custom case-sensitive mod
       "Tools/gen-char/gen_char.py",
     ]);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// C72 W1-F2 (B14): a path-looking token in PRD prose (architecture/adoption-state.json in a sentence) became a fitness path and blocked submit-plan.
+function surfaceRoot() {
+  const root = fixture();
+  mkdirSync(join(root, "architecture"), { recursive: true });
+  writeFileSync(join(root, "architecture/adoption-state.json"), JSON.stringify({ schema: "pipeline.adoption-state.v1", state: "approved-scoped", scope: ["src", "architecture"] }));
+  return root;
+}
+const designBlock = (value) => ["```pipeline-architecture-design", typeof value === "string" ? value : JSON.stringify(value), "```"].join("\n");
+
+test("B14: with a design block the planning surface is its declared implementationSurface, prose path tokens do not count", () => {
+  const root = surfaceRoot();
+  try {
+    const prd = ["# PRD", "The close reads architecture/adoption-state.json and src/prose-only.js later.", designBlock({ implementationSurface: ["src/a.js", "src/b.js"] })].join("\n");
+    assert.deepEqual(extractPlanningSurfacePaths(root, prd), ["src/a.js", "src/b.js"]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("B14: an unreadable design block, or one without a surface list, keeps the prose scan", () => {
+  const root = surfaceRoot();
+  try {
+    const prose = "Touches src/prose-only.js.";
+    assert.deepEqual(extractPlanningSurfacePaths(root, `${prose}\n${designBlock("{ not json")}`), ["src/prose-only.js"]);
+    assert.deepEqual(extractPlanningSurfacePaths(root, `${prose}\n${designBlock({ modules: [] })}`), ["src/prose-only.js"]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("B14: the fitness repair names where the surface comes from and the declaring field", () => {
+  const result = inspectArchitectureEntryReadiness({
+    rootDir: repoRoot,
+    planningSurface: { planPath: "specs/f/prd.md", paths: ["src/a.js"] },
+    deps: { readCheckpointArchitectureDebt: clearCheckpointDebt,
+      checkPlanningAdoptionDisposition: readyDisposition,
+      evaluateArchitectureFitness: () => ({
+        overallStatus: "blocked",
+        summary: { passCount: 9, findingCount: 1, exceptedCount: 0, unavailableCount: 0, unsupportedCount: 0, unknownCount: 0, totalClasses: 10 },
+        outcomes: [...Array.from({ length: 9 }, (_, index) => ({ classId: index + 1, outcome: "pass" })),
+          { classId: 10, propertyId: "x", outcome: "finding", violations: ["src/a.js"] }],
+      }) },
+  });
+  assert.equal(result.nextAction.code, "ARCHITECTURE-FITNESS-REPAIR");
+  assert.match(result.nextAction.guidance, /implementationSurface/u);
+  assert.match(result.nextAction.guidance, /pipeline-architecture-design/u);
 });

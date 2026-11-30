@@ -124,7 +124,19 @@ function buildPlanPathTokenRegex(roots) {
   );
 }
 
+/** C72 B14: the declared `implementationSurface` of the plan's pipeline-architecture-design block, or null when the block is absent, unreadable or lists no surface. */
+function declaredImplementationSurface(source) {
+  const blocks = [...String(source ?? "").matchAll(/^```pipeline-architecture-design\r?\n([\s\S]*?)^```\s*$/gmu)];
+  if (blocks.length !== 1) return null;
+  try {
+    const surface = JSON.parse(blocks[0][1])?.implementationSurface;
+    return Array.isArray(surface) && surface.length > 0 && surface.every((path) => typeof path === "string") ? [...new Set(surface)].sort() : null;
+  } catch { return null; }
+}
+
 export function extractPlanningSurfacePaths(rootDir, source, read = readFileSync, extraScopes = []) {
+  const declared = declaredImplementationSurface(source);
+  if (declared !== null) return declared;
   const root = resolve(rootDir);
   const tokenRegex = buildPlanPathTokenRegex(discoverPlanPathRoots(root, read, extraScopes));
   const paths = new Set();
@@ -614,7 +626,7 @@ export function inspectArchitectureEntryReadiness({ rootDir = process.cwd(), tas
       code: "ARCHITECTURE-FITNESS-REPAIR",
       blockingOutcomes,
       planningSurfacePaths: surface.paths,
-      guidance: "Planning fitness runs over every path the PRD names (the planning surface listed here) and one or more of the ten fitness classes reports a finding or is unavailable. Fix the cause named in blockingOutcomes (the PRD path list, the fitness model, the baseline or the architecture map), then submit again. No adoption disposition is asked for here.",
+      guidance: "Planning fitness runs over the planning surface listed here: the implementationSurface of the PRD's pipeline-architecture-design block, or, when the PRD has no readable block, every path-looking token in its text (a path only mentioned in a sentence then counts too; add the block, or reword the sentence). One or more of the ten fitness classes reports a finding or is unavailable. Fix the cause named in blockingOutcomes (the PRD path list, the fitness model, the baseline or the architecture map), then submit again. No adoption disposition is asked for here.",
     });
   }
 

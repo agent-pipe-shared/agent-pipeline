@@ -9,9 +9,11 @@
 // Pinned here: the adoption disposition, the guard and the adoption CLI name the materialization step for an approved
 // greenfield design, and every other disposition keeps its previous text.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import {
@@ -90,4 +92,25 @@ test("the design-pending orientation names the materialization step and warns of
   assert.match(readback.guidance, /no separate PO decision/u);
   assert.match(readback.guidance, /Do not use architecture-adoption\.mjs prepare\/apply/u);
   assert.doesNotMatch(readback.guidance, /then record a scoped architecture disposition/u, "the sentence that sent the session down the brownfield route is gone");
+}));
+
+// C72 W1-F2 (C3): create-adr --modules on a project whose map is absent or empty refused without the step that fills the map.
+const CREATE_ADR = fileURLToPath(new URL("../../scripts/create-adr.mjs", import.meta.url));
+const createAdr = (root, ...args) => spawnSync(process.execPath, [CREATE_ADR, "--root", root, ...args], { encoding: "utf8" });
+
+test("C3: create-adr --modules without a physical map names the materialize step and writes nothing", () => withRoot((root) => {
+  const refused = createAdr(root, "--slug", "mod", "--title", "Mod", "--modules", "alpha", "--date", "2026-11-07");
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /pipeline-state\.mjs materialize-architecture/u);
+  assert.equal(existsSync(join(root, "docs", "adr", "draft-mod.md")), false);
+}));
+
+test("C3: create-adr --modules on a map with no modules says to bind the map first and names the command", () => withRoot((root) => {
+  mkdirSync(join(root, "architecture", "map"), { recursive: true });
+  writeFileSync(join(root, "architecture", "map", "index.md"), "# Map\n\nOKF v0.1 concept bundle.\n");
+  const refused = createAdr(root, "--slug", "mod", "--title", "Mod", "--modules", "alpha", "--date", "2026-11-07");
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /map has no modules/u);
+  assert.match(refused.stderr, /pipeline-state\.mjs materialize-architecture/u);
+  assert.equal(existsSync(join(root, "docs", "adr", "draft-mod.md")), false);
 }));

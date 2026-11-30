@@ -33,6 +33,7 @@ import { LEGACY_STATE, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../li
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 const MODULE_ID = /^[a-z][a-z0-9-]{0,79}$/u;
 const ADR_ID = /^[A-Za-z0-9._-]+$/u;
+const MATERIALIZE_COMMAND = `${fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url))} materialize-architecture`;
 const FLAGS = new Set(["--root", "--slug", "--title", "--scope", "--modules", "--supersedes", "--date", "--refresh", "--discard", "--reason", "--from-design"]);
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -161,7 +162,8 @@ function createProposal(root, values) {
     if (listed.some((id) => !MODULE_ID.test(id))) refuse("--modules must be a comma-separated list of lower-case module ids");
     moduleIds = [...new Set(listed)].sort();
     const map = loadPhysicalArchitectureMap(root);
-    if (!map) refuse("--modules needs the physical architecture map (architecture/map); it does not exist yet. Draft a project- or global-scope proposal, or create the proposal after the map is materialized");
+    if (!map) refuse(`--modules needs the physical architecture map (architecture/map); it does not exist yet. Draft a project- or global-scope proposal, or bind the map first: node ${MATERIALIZE_COMMAND} (needs the approved design package), then create the proposal`);
+    if (map.modules.length === 0) refuse(`architecture/map has no modules yet, so --modules has nothing to name. Bind the map first: node ${MATERIALIZE_COMMAND} (needs the approved design package), or draft a project- or global-scope proposal`);
     const known = new Set(map.modules.map((module) => module.id));
     const unknown = moduleIds.filter((id) => !known.has(id));
     if (unknown.length) refuse(`module ids not in architecture/map: ${unknown.join(", ")}; known: ${[...known].sort().join(", ")}`);
