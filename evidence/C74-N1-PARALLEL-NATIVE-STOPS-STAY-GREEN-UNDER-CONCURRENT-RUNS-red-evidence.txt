@@ -1,0 +1,43 @@
+command: node <repo-root>/scripts/clone-slice/test-in.mjs scratch/agent-out/c74-n1 --test-timeout=300000 plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs
+label: c74-n1-red
+exitCode: 0
+head: 3bbc403cba87ef709c7f030824d354c870f990ba
+tree: fc425e3cc735d37307f4466997b50888fd682eb2
+dirty: false
+--- stdout ---
+✖ NGPS5 C74 N1: a record published into the native namespace is never seen half-made by a concurrent scan (no domain-private-ownership refusal from a transient second link or a visible temporary), no concurrent suite copies needed (2477.735479ms)
+✖ failing tests:
+✖ NGPS5 C74 N1: a record published into the native namespace is never seen half-made by a concurrent scan (no domain-private-ownership refusal from a transient second link or a visible temporary), no concurrent suite copies needed (2477.735479ms)
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+ℹ Error: A resource generated asynchronous activity after the test ended. This activity created the error "AssertionError [ERR_ASSERTION]: a scan that ran while records were published refused: {"ok":11234,"domain-membership-race":57,"domain-private-ownership":4,"ENOENT":5}
++ actual - expected
++ [
++   'domain-membership-race',
++   'domain-private-ownership',
++   'ENOENT'
++ ]
+- []
+  AssertionError [ERR_ASSERTION]: a scan that ran while records were published refused: {"ok":2901,"domain-membership-race":65,"ENOENT":12,"domain-private-ownership":2}
+  + actual - expected
+  + [
+  +   'domain-membership-race',
+  +   'ENOENT',
+  +   'domain-private-ownership'
+  + ]
+  - []
+    actual: [ 'domain-membership-race', 'ENOENT', 'domain-private-ownership' ],
+    expected: [],
+ℹ tests 7
+ℹ pass 6
+ℹ fail 1
+ℹ skipped 0
+exit 1
+
+--- stderr ---
