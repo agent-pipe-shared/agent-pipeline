@@ -1,0 +1,637 @@
+diff --git a/plugins/pipeline-core/lib/audit-bundle.mjs b/plugins/pipeline-core/lib/audit-bundle.mjs
+index d96ee369f..68378cde0 100644
+--- a/plugins/pipeline-core/lib/audit-bundle.mjs
++++ b/plugins/pipeline-core/lib/audit-bundle.mjs
+@@ -68,6 +68,7 @@ const INDEX_KINDS = Object.freeze({
+   "dispatch-projection": ["Dispatch projection", "Close (dispatch records)", "implementation"], sbom: ["Software bill of materials record", "Close (SBOM)", "implementation"], "sbom-document": ["Software bill of materials document", "Close (SBOM)", "implementation"],
+   "sbom-override": ["Software bill of materials override", "PO (signer)", "implementation"], "gate-changes": ["Gate-definition changes", "Close (gate changes)", "implementation"],
+   "critic-addendum": ["Critic disposition addendum", "Close (Critic addenda)", "Critic"], "verify-latest": ["Push-side Verify result", "Verify gate", "push"], "approval-record": ["Mirrored approval reference", "PO (signer)", "push"],
++  "approval-request": ["Raw approval request", "PO (signer)", "acceptance"],
+ });
+ const proofPhase = (kind) => (kind === "plan-approval" ? "design" : kind === "push" || kind === "release" ? "push" : "acceptance");
+ const proofFingerprint = (proof) => (exact(proof, PROOF_FIELDS) && typeof proof.publicKey === "string" ? digest(Buffer.from(proof.publicKey, "utf8")).slice(0, 16) : null);
+@@ -262,8 +263,10 @@ function followUpFindings(root, manifest) {
+   return findings;
+ }
+ function optionalKeys(value) { return value !== null && typeof value === "object" && !Array.isArray(value) ? OPTIONAL_KEYS.filter((key) => Object.hasOwn(value, key)) : []; }
+-const EVIDENCE_ITEMS = new Set(["approval-trace", "approval-proofs", "verify-record", "security-scan", "security-record", "critic-report", "dispatch-projection", "sbom", "sbom-document", "sbom-override", "gate-changes", "critic-released-rounds", "critic-addendum", "verify-latest", "approval-record"]);
+-const EVIDENCE_CLASSES = Object.freeze({ trace: "approval-trace", proof: "approval-proof", verify: "verify-record", security: "security-scan", securityRecord: "security-record", securityVerdict: "security-verdict", critic: "critic-report", dispatch: "dispatch-projection", sbom: "sbom-record", sbomDocument: "sbom-document", sbomOverride: "sbom-override", gateChanges: "gate-changes", releasedRounds: "critic-released-rounds", addendum: "critic-addendum", verifyLatest: "verify-latest", approvalRecord: "approval-record" });
++const EVIDENCE_ITEMS = new Set(["approval-trace", "approval-proofs", "verify-record", "security-scan", "security-record", "critic-report", "dispatch-projection", "sbom", "sbom-document", "sbom-override", "gate-changes", "critic-released-rounds", "critic-addendum", "verify-latest", "approval-record", "approval-request"]);
++const EVIDENCE_CLASSES = Object.freeze({ trace: "approval-trace", proof: "approval-proof", verify: "verify-record", security: "security-scan", securityRecord: "security-record", securityVerdict: "security-verdict", critic: "critic-report", dispatch: "dispatch-projection", sbom: "sbom-record", sbomDocument: "sbom-document", sbomOverride: "sbom-override", gateChanges: "gate-changes", releasedRounds: "critic-released-rounds", addendum: "critic-addendum", verifyLatest: "verify-latest", approvalRecord: "approval-record", approvalRequest: "approval-request" });
++// C72b C1 (B28): the raw requests the PO signed: the design approval request and the push request, each at its one fixed scratch name.
++const APPROVAL_REQUEST_PATHS = Object.freeze({ design: /^scratch\/design-approval-request-[a-f0-9]{64}\.json$/u, push: /^scratch\/critical-push-request-[a-f0-9]{8,64}\.json$/u });
+ // ADR-0096: the close's list of every gate-definition change of the feature range with the proof that admitted it (lib/gate-definition-changes.mjs).
+ const GATE_CHANGES_SCHEMA = "pipeline.gate-definition-changes.v1";
+ const GATE_PROOF_KINDS = new Set(["first-appearance", "trust-anchor-bootstrap", "materialization", "configure-verify", "verify-replacement", "human-guard-override", "po-acknowledgement"]);
+@@ -417,7 +420,10 @@ const sameCandidate = (value, candidate) => value !== null && typeof value === "
+  */
+ function collectEvidence(root, candidate, evidence, firstIndex) {
+   if (evidence === null || typeof evidence !== "object" || Array.isArray(evidence)) fail("AB-EVIDENCE-INPUT");
+-  const known = new Set(["traceReportPath", "proofPaths", "verifyRecordPath", "securityScanPath", "criticReports", "dispatchProjectionPath", "sbomRecordPath", "gateChangesRecordPath", "releasedRoundsPath", "securityRecordPath", "approvalGaps", "criticAddendumPaths", "verifyLatestPath", "approvalRecordPaths"]);
++  const known = new Set(["traceReportPath", "proofPaths", "verifyRecordPath", "securityScanPath", "criticReports", "dispatchProjectionPath", "sbomRecordPath", "gateChangesRecordPath", "releasedRoundsPath", "securityRecordPath", "approvalGaps", "criticAddendumPaths", "verifyLatestPath", "approvalRecordPaths", "approvalRequestPaths"]);
++  // C72b C1 (B28): at most 4 `{ kind: "design" | "push", path }`, each path the one fixed scratch name of its kind.
++  const approvalRequests = evidence.approvalRequestPaths;
++  if (approvalRequests !== undefined && (!Array.isArray(approvalRequests) || approvalRequests.length > 4 || !approvalRequests.every((entry) => exact(entry, ["kind", "path"]) && Object.hasOwn(APPROVAL_REQUEST_PATHS, entry.kind) && typeof entry.path === "string" && APPROVAL_REQUEST_PATHS[entry.kind].test(entry.path)) || new Set(approvalRequests.map((entry) => entry.path)).size !== approvalRequests.length)) fail("AB-EVIDENCE-INPUT");
+   // C72 W1-F1 (B28): the records that bind the acceptance. Three NAMED keys, each closed in its own shape (a bounded list of fixed-pattern paths, one fixed path, a bounded list of { kind, audit path }); an unknown key still refuses.
+   const addenda = evidence.criticAddendumPaths; const approvalRecords = evidence.approvalRecordPaths;
+   if (addenda !== undefined && (!Array.isArray(addenda) || addenda.length > 64 || !addenda.every((path) => typeof path === "string" && /^evidence\/dispatch-critic-addendum-[A-Za-z0-9._-]+\.json$/u.test(path)) || new Set(addenda).size !== addenda.length)) fail("AB-EVIDENCE-INPUT");
+@@ -445,7 +451,7 @@ function collectEvidence(root, candidate, evidence, firstIndex) {
+   if (evidence.releasedRoundsPath !== undefined && typeof evidence.releasedRoundsPath !== "string") fail("AB-EVIDENCE-INPUT");
+   // C71 A (W5): the Verify security record the close names; a request naming only this invents no approval item either.
+   if (evidence.securityRecordPath !== undefined && typeof evidence.securityRecordPath !== "string") fail("AB-EVIDENCE-INPUT");
+-  if (approvalNamed || (reports === undefined && evidence.dispatchProjectionPath === undefined && evidence.sbomRecordPath === undefined && evidence.gateChangesRecordPath === undefined && evidence.releasedRoundsPath === undefined && evidence.securityRecordPath === undefined && approvalGaps === undefined && addenda === undefined && evidence.verifyLatestPath === undefined && approvalRecords === undefined)) {
++  if (approvalNamed || (reports === undefined && evidence.dispatchProjectionPath === undefined && evidence.sbomRecordPath === undefined && evidence.gateChangesRecordPath === undefined && evidence.releasedRoundsPath === undefined && evidence.securityRecordPath === undefined && approvalGaps === undefined && addenda === undefined && evidence.verifyLatestPath === undefined && approvalRecords === undefined && approvalRequests === undefined)) {
+   if (evidence.traceReportPath === undefined) gap("approval-trace", "NOT-REFERENCED");
+   else {
+     const file = readEvidenceFile(root, evidence.traceReportPath); const report = file && jsonOrNull(file.bytes);
+@@ -556,6 +562,12 @@ function collectEvidence(root, candidate, evidence, firstIndex) {
+     if (file === null || record?.schema !== "pipeline.durable-approval-reference.v1") gap(item, "UNREADABLE");
+     else items.push({ item, status: "carried", code: null, bundlePath: carry(EVIDENCE_CLASSES.approvalRecord, entry.path, file.sha256) });
+   }
++  // C72b C1 (B28): the raw request the PO signed, carried by path and digest like the references above; one that is missing, not a JSON object with a schema, or holding key material is a typed gap.
++  for (const [index, entry] of (approvalRequests ?? []).entries()) {
++    const item = `approval-request:${entry.kind}-${index + 1}`; const file = readEvidenceFile(root, entry.path); const record = file && jsonOrNull(file.bytes);
++    if (file === null || record === null || typeof record !== "object" || Array.isArray(record) || typeof record.schema !== "string" || /PRIVATE KEY/u.test(file.bytes.toString("utf8"))) gap(item, "UNREADABLE");
++    else items.push({ item, status: "carried", code: null, bundlePath: carry(EVIDENCE_CLASSES.approvalRequest, entry.path, file.sha256) });
++  }
+   return { artifacts, evidence: Object.freeze({ schema: "pipeline.audit-bundle-evidence.v1", candidateBound: true, traceStatus, items: Object.freeze(items.map((entry) => Object.freeze(entry))) }) };
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/push-prepare-core.mjs b/plugins/pipeline-core/lib/push-prepare-core.mjs
+index 2d1021afa..451c930fb 100644
+--- a/plugins/pipeline-core/lib/push-prepare-core.mjs
++++ b/plugins/pipeline-core/lib/push-prepare-core.mjs
+@@ -1,6 +1,10 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // Moved verbatim from scripts/push-prepare.mjs (candidate 33, slice C33-L3PR1); the script imports and re-exports remoteCommit and keeps its CLI.
++// C72b C1 (C28) adds the documentation path classes and the push preparation chain below; both are pure.
+ import { spawnSync } from "node:child_process";
++import { boundedCopySafeCommand } from "./copy-safe-command.mjs";
++import { PUSH_THREAT_MODEL_QUESTIONS } from "./push-threat-model-materialize.mjs";
++import { writerCommitSteps } from "./writer-commit-capability.mjs";
+ 
+ export const REMOTE_RE = /^[A-Za-z0-9._-]{1,80}$/u;
+ export const DESTINATION_RE = /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u;
+@@ -26,3 +30,57 @@ export function remoteCommit(dir, remote, destination, deps = {}) {
+     return matches[0][0];
+   } catch { return null; }
+ }
++
++/**
++ * C72b C1 (C28): the documentation path classes, closed and by path (never by file type beyond `.md`): every Markdown file under `docs/` and the root `README.md` and `CHANGELOG.md`.
++ * Nothing else is documentation here: `CLAUDE.md` and `AGENTS.md` steer agents, `project/`, `specs/` (spec, plan, PRD) and the calibration are consumed by gates, and an image or a script under
++ * `docs/` is not a Markdown text. No classifier of documentation existed before this one; the close-evidence classes of lib/evidence-carry-forward.mjs name evidence records, a different set.
++ */
++export const DOCS_ONLY_PATH_PATTERNS = Object.freeze([/^docs\/(?:[^/]+\/)*[^/]+\.md$/u, /^(?:README|CHANGELOG)\.md$/u]);
++
++export function isDocsOnlyPath(path) {
++  if (typeof path !== "string" || path === "" || path.startsWith("/") || path.split("/").some((part) => part === ".." || part === "." || part === "")) return false;
++  return DOCS_ONLY_PATH_PATTERNS.some((pattern) => pattern.test(path));
++}
++
++const PUSH_CHAIN_SCHEMA = "pipeline.push-chain.v1";
++const THREAT_MODEL_ANSWERS_FILE = "scratch/push-threat-answers.json";
++const nodeCommand = ({ executable = "node", argv }) => boundedCopySafeCommand({ executable, argv }).command;
++
++/**
++ * C72b C1 (C28; AC-264 is the closest existing accepted criterion): what is missing before the signature, as ONE ordered chain of agent steps ending in the PO's one signature.
++ * Pure: every input is already computed by the report. `promotion` is the repository-mode notice (its typed action and commit steps), `threatModel` is true while the model is missing or unanswered,
++ * `verifyAgain` while the Verify evidence no longer binds the head the chain will produce. Returns null when neither the promotion nor the threat model is pending.
++ * The signing command and its wait bind the subject of the head the commits above create, so the chain names who prints them (`printedBy`) rather than a command that would be stale.
++ */
++export function buildPushChain({ promotion = null, threatModel = false, threatModelPath, pipelineState, verifyAgain = false, verifyProduce = null, pushInit, pushInitRange = false, approvePush, gitPush, chat = false } = {}) {
++  if (promotion === null && threatModel !== true) return null;
++  const steps = [];
++  const add = (id, who, text, command = null, extra = {}) => steps.push({ n: steps.length + 1, id, who, text, command, ...extra });
++  if (promotion !== null) {
++    const [stage, commit] = promotion.commit.steps;
++    add("repository-mode-promote", "agent", "Calibration: set repositoryMode to remote-tracked with the one narrow command (no signature; it changes only that value).", nodeCommand({ argv: promotion.action.argv }));
++    add("repository-mode-stage", "agent", "Stage the promoted calibration.", stage);
++    add("repository-mode-commit", "agent", "Commit the promotion as its own commit (the commit hook admits the one-token change without a signature).", commit);
++  }
++  if (threatModel === true) {
++    add("push-threat-model-answers", "agent", `Write ${THREAT_MODEL_ANSWERS_FILE}: a JSON array of four texts, one answer per question, from the project's design (ask the PO only what the design does not say): ${PUSH_THREAT_MODEL_QUESTIONS.map((question, index) => `${index + 1}. ${question}`).join(" ")}`);
++    add("push-threat-model-materialize", "agent", "Record the four answers with the sanctioned writer; it creates the file with the project facts filled in (an existing file with answers, or one edited around its generated block, is never rewritten).", nodeCommand({ argv: [pipelineState, "materialize-push-threat-model", "--answers-file", THREAT_MODEL_ANSWERS_FILE] }));
++    const [stage, message, commit] = writerCommitSteps([threatModelPath], "chore(pipeline): commit the materialize-push-threat-model output");
++    add("push-threat-model-stage", "agent", "Stage the threat model.", stage);
++    add("push-threat-model-message", "agent", message);
++    add("push-threat-model-commit", "agent", "Commit the threat model as its own commit.", commit);
++  }
++  if (verifyAgain === true) add("verify-again", "agent", `Run Verify again: its evidence is bound to the new HEAD (the calibration is not an evidence-only change)${verifyProduce === null ? "; the verify-evidence check's remedy names the exact producer command and its base" : ""}.`, verifyProduce === null ? null : nodeCommand(verifyProduce));
++  add("push-init", "agent", `Run push-init: it re-checks everything on the new HEAD and prints the one signing command with its exact wait.${pushInitRange ? " This project has harness/scripts/check-doc-reconciliation.mjs, so push-init also takes --base <ref> --candidate <ref> (the range this candidate is reconciled against)." : ""}`, nodeCommand(pushInit));
++  if (!chat) add("sign-and-wait", "human", "Signature: the PO signs the one command push-init prints; the agent starts the printed wait in the same turn and the PO reports nothing back.", null, { printedBy: "push-init" });
++  add("approve-push", "agent", "Once the proof has arrived, record the approval.", nodeCommand(approvePush));
++  add("git-push", "agent", "Push.", nodeCommand(gitPush));
++  return { schema: PUSH_CHAIN_SCHEMA, steps };
++}
++
++/** The chain as stderr text: one numbered line per step, its command (when it has one) on the next line. */
++export function renderPushChain(chain) {
++  return ["Push preparation, in this order (every step is the agent's unless marked [human]):",
++    ...chain.steps.flatMap((step) => [`${step.n}. [${step.who}] ${step.text}`, ...(step.command === null ? [] : [`   ${step.command}`])])].join("\n");
++}
+diff --git a/plugins/pipeline-core/scripts/close-coordinator-audit-lifecycle.test.mjs b/plugins/pipeline-core/scripts/close-coordinator-audit-lifecycle.test.mjs
+index 915367aac..e23f71c9a 100644
+--- a/plugins/pipeline-core/scripts/close-coordinator-audit-lifecycle.test.mjs
++++ b/plugins/pipeline-core/scripts/close-coordinator-audit-lifecycle.test.mjs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import assert from "node:assert/strict";
+ import { createHash, generateKeyPairSync, sign as nodeSign } from "node:crypto";
+-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+ import { join } from "node:path";
+ import { spawnSync } from "node:child_process";
+ import test from "node:test";
+@@ -482,3 +482,54 @@ test("a new candidate after preparation refuses final State close without mutati
+   assert.match(result.stderr, /FCA-CANDIDATE-CHANGED/);
+   assert.deepEqual(readFileSync(f.statePath), before);
+ });
++
++// C72b C1 (B28; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): the raw design-approval request and the push request travel in the audit bundle like the approval references,
++// and the bundle is verified in a fresh clone of the commit that holds it.
++const B28_DESIGN = `scratch/design-approval-request-${h("d")}.json`;
++const B28_PUSH = "scratch/critical-push-request-0123456789ab.json";
++function b28Prepare(f, { design = true, push = true } = {}) {
++  if (design) { put(f.root, B28_DESIGN, `${JSON.stringify({ schema: "pipeline.design-approval-request.v1", bindingSha256: h("d") })}\n`); const state = JSON.parse(readFileSync(f.statePath)); state.planPresentation = { designApprovalRequestPath: B28_DESIGN }; writeFileSync(f.statePath, JSON.stringify(state)); }
++  if (push) put(f.root, B28_PUSH, `${JSON.stringify({ schema: "pipeline.critical-action-approval-request.v1", action: { kind: "push" } })}\n`);
++  const lifecycle = "close-audit";
++  const start = invoke(f.root, ["plan-start", "--root", f.root, "--lifecycle", lifecycle, "--actor", "PO", "--close-intent", "durable-stop"]); invokeAction(f.root, start.nextAction);
++  const checkpoint = invoke(f.root, ["plan-transition", "--root", f.root, "--lifecycle", lifecycle, "--actor", "PO", "--phase", "checkpointed"]); invokeAction(f.root, checkpoint.nextAction);
++  const plan = invoke(f.root, ["plan-transition", "--root", f.root, "--lifecycle", lifecycle, "--actor", "PO", "--phase", "feature-close-prepared", "--architecture-impact", "no-architecture-impact", "--continuity-close-request", "evidence/close-request.json", "--audit-request", "evidence/audit-request.json", "--critic-verify-lifecycle", f.lifecycle.receipt.id]);
++  invokeAction(f.root, plan.nextAction);
++  const bundleDir = join(f.root, "audit-bundles", "audit-feature", f.candidate.commit);
++  return { bundleDir, bundlePath: `audit-bundles/audit-feature/${f.candidate.commit}`, manifest: JSON.parse(readFileSync(join(bundleDir, "manifest.json"), "utf8")) };
++}
++test("C72b-C1 B28: the bundle carries the raw design-approval and push request files as their own evidence class, byte for byte", t => {
++  const f = fixture(t); const built = b28Prepare(f);
++  const items = built.manifest.evidence.items.filter((entry) => entry.item.startsWith("approval-request:"));
++  assert.deepEqual(items.map((entry) => [entry.item, entry.status, entry.code]), [["approval-request:design-1", "carried", null], ["approval-request:push-2", "carried", null]]);
++  const carriedBytes = (item) => readFileSync(join(built.bundleDir, item.bundlePath));
++  assert.deepEqual(carriedBytes(items[0]), readFileSync(join(f.root, B28_DESIGN)));
++  assert.deepEqual(carriedBytes(items[1]), readFileSync(join(f.root, B28_PUSH)));
++  assert.match(items[0].bundlePath, /^artifacts\/[0-9]{3}-approval-request$/u);
++});
++test("C72b-C1 B28: a close with no raw request file names no approval-request item, and an unreadable one is a typed gap", t => {
++  const none = b28Prepare(fixture(t), { design: false, push: false });
++  assert.deepEqual((none.manifest.evidence?.items ?? []).filter((entry) => entry.item.startsWith("approval-request")), []);
++  const f = fixture(t); put(f.root, B28_PUSH, "not json");
++  const gap = b28Prepare(f, { design: false, push: false });
++  assert.deepEqual(gap.manifest.evidence.items.filter((entry) => entry.item.startsWith("approval-request")).map((entry) => [entry.item, entry.status, entry.code, entry.bundlePath]), [["approval-request:push-1", "gap", "UNREADABLE", null]]);
++});
++test("C72b-C1 B28: the coordinator wires both: the freeze of a close that built a bundle verifies it in a fresh clone, and the audit options carry the request paths (structure pin; the freeze itself is not driven here)", () => {
++  const source = readFileSync(CLI, "utf8");
++  const freeze = source.slice(source.indexOf('values.phase === "candidate-frozen") {'), source.indexOf('values.phase === "final-verify-green") {'));
++  assert.match(freeze, /stored\.coordinator\.featureCloseAudit\?\.outputPath[\s\S]*verifyBundleInFreshClone\(\{ root, common, commit: candidate\.oid, bundleDir \}\)/u);
++  assert.match(source, /approvalRequestPathsOf\(root, snapshot\.state\)[\s\S]{0,200}approvalRequestPaths/u);
++});
++test("C72b-C1 B28: the close verifies the bundle in a fresh clone of the commit that holds it; a bundle the commit does not hold is the typed CLOSE-AUDIT-FRESH-CHECKOUT", async t => {
++  const support = await import("./close-coordinator-support.mjs");
++  assert.equal(typeof support.verifyBundleInFreshClone, "function");
++  for (const [committed, expectedCode] of [[true, null], [false, "CLOSE-AUDIT-FRESH-CHECKOUT"]]) {
++    const f = fixture(t); const built = b28Prepare(f, { design: false, push: false });
++    if (!committed) put(f.root, ".gitignore", "audit-bundles/\n");
++    git(f.root, ["add", "-A"]); git(f.root, ["commit", "-qm", "close commit"]);
++    const input = { root: f.root, common: join(f.root, ".git"), commit: git(f.root, ["rev-parse", "HEAD"]), bundleDir: built.bundlePath };
++    if (expectedCode === null) assert.deepEqual({ ...support.verifyBundleInFreshClone(input) }, { status: "verified", findings: [] });
++    else assert.throws(() => support.verifyBundleInFreshClone(input), (error) => error?.code === expectedCode && /AB-MANIFEST/u.test(error.message));
++    assert.deepEqual(readdirSync(join(f.root, ".git", "agent-pipeline")).filter((name) => name.startsWith("fresh-clone")).flatMap((name) => readdirSync(join(f.root, ".git", "agent-pipeline", name))), [], "the temporary clone is removed after the check");
++  }
++});
+diff --git a/plugins/pipeline-core/scripts/close-coordinator-support.mjs b/plugins/pipeline-core/scripts/close-coordinator-support.mjs
+index 19ec088d7..6a79d7ecd 100644
+--- a/plugins/pipeline-core/scripts/close-coordinator-support.mjs
++++ b/plugins/pipeline-core/scripts/close-coordinator-support.mjs
+@@ -2,7 +2,8 @@
+ // Guard module "close-coordinator-support" (layer 0), split out of close-coordinator.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
+ import { createHash } from "node:crypto";
+-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
++import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
++import { verifyAuditBundleSync } from "../lib/audit-bundle.mjs";
+ import { spawnSync } from "node:child_process";
+ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
+@@ -208,6 +209,65 @@ export function git(root, args, { accept = [0] } = {}) {
+   return String(result.stdout ?? "").trim();
+ }
+ 
++/**
++ * C72b C1 (B28): the raw request files the PO signed, as the audit bundle's `approvalRequestPaths`: the design approval request the State names (its one fixed scratch name) and the push request of this
++ * repository (`scratch/critical-push-request-<fingerprint>.json`). Only regular files that exist; nothing is read here and no symlink is followed.
++ */
++const DESIGN_REQUEST_PATH = /^scratch\/design-approval-request-[a-f0-9]{64}\.json$/u;
++const PUSH_REQUEST_NAME = /^critical-push-request-[a-f0-9]{8,64}\.json$/u;
++export function approvalRequestPathsOf(root, state) {
++  const regular = (path) => { try { return lstatSync(resolve(root, path)).isFile(); } catch { return false; } };
++  const found = [];
++  const design = state?.planPresentation?.designApprovalRequestPath;
++  if (typeof design === "string" && DESIGN_REQUEST_PATH.test(design) && regular(design)) found.push({ kind: "design", path: design });
++  let names = [];
++  try { names = readdirSync(resolve(root, "scratch")).filter((name) => PUSH_REQUEST_NAME.test(name)).sort().slice(0, 3); } catch { names = []; }
++  for (const name of names) if (regular(`scratch/${name}`)) found.push({ kind: "push", path: `scratch/${name}` });
++  return found;
++}
++
++function freshGit(args, cwd, label) {
++  const executable = gitExecutable();
++  const result = spawnSync(executable, args, {
++    cwd,
++    encoding: "utf8",
++    shell: false,
++    windowsHide: true,
++    stdio: ["ignore", "pipe", "pipe"],
++    timeout: 120_000,
++    maxBuffer: 1024 * 1024,
++    env: {
++      PATH: dirname(executable),
++      LANG: "C",
++      LC_ALL: "C",
++      GIT_CONFIG_GLOBAL: GIT_NULL_DEVICE,
++      GIT_CONFIG_NOSYSTEM: "1",
++    },
++  });
++  if (result.error || result.status !== 0) fail("CLOSE-AUDIT-FRESH-CLONE", `the fresh clone that verifies the audit bundle could not be made (git ${label} failed); the bundle was not verified outside the working tree`);
++}
++
++/**
++ * C72b C1 (B28): the bundle verified outside the working tree it was built in. A shared, sparse clone of the repository (the bundle directory only) is checked out at `commit` under the private
++ * state of the Git common directory, `verifyAuditBundleSync` reads the bundle there, and the clone is removed again. A bundle the commit does not hold (ignored, never staged, changed by a
++ * checkout filter) is the typed CLOSE-AUDIT-FRESH-CHECKOUT naming the findings; a clone that cannot be made is CLOSE-AUDIT-FRESH-CLONE. Never writes into the repository.
++ */
++export function verifyBundleInFreshClone({ root, common, commit, bundleDir, verify = verifyAuditBundleSync } = {}) {
++  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(commit ?? "") || !/^audit-bundles\/[a-z][a-z0-9-]{2,63}\/(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(bundleDir ?? "")) fail("CLOSE-AUDIT-FRESH-CLONE", "the fresh clone check needs the bundled commit and the bundle directory audit-bundles/<feature>/<commit>");
++  const parent = join(common, "agent-pipeline", "fresh-clone-verify");
++  mkdirSync(parent, { recursive: true, mode: 0o700 });
++  const work = mkdtempSync(join(parent, "v-"));
++  const clone = join(work, "clone");
++  try {
++    freshGit(["clone", "--shared", "--no-checkout", "--quiet", root, clone], work, "clone");
++    freshGit(["-C", clone, "sparse-checkout", "set", "--no-cone", `/${bundleDir}/`], work, "sparse-checkout");
++    freshGit(["-C", clone, "checkout", "--quiet", "--detach", commit], work, "checkout");
++    const verified = verify({ bundleRoot: join(clone, bundleDir) });
++    if (verified.status !== "verified") fail("CLOSE-AUDIT-FRESH-CHECKOUT", `the audit bundle ${bundleDir} does not verify in a fresh clone of ${commit.slice(0, 12)}: ${[...(verified.findings ?? [])].slice(0, 8).join(", ")}. The commit does not hold the bundle as built (ignored, not staged, or changed by a checkout filter): stage the whole bundle directory in the close commit, then plan again.`);
++    return { status: "verified", findings: [] };
++  } finally { rmSync(work, { recursive: true, force: true }); }
++}
++
+ export function gitCommonDir(root) {
+   const observed = git(root, ["rev-parse", "--git-common-dir"]);
+   const common = realpathSync(resolve(root, observed));
+diff --git a/plugins/pipeline-core/scripts/close-coordinator.mjs b/plugins/pipeline-core/scripts/close-coordinator.mjs
+index fe58bc6f9..75766ce1e 100644
+--- a/plugins/pipeline-core/scripts/close-coordinator.mjs
++++ b/plugins/pipeline-core/scripts/close-coordinator.mjs
+@@ -30,7 +30,7 @@ import { attachRunbookLink } from "../lib/runbook-link.mjs";
+ import { pushThreatModelRefusalText, pushThreatModelVerdict } from "../lib/push-threat-model-gate.mjs";
+ import { advanceCloseCoordinator, coordinatorCompletion, coordinatorNextPhases, COORDINATOR_PHASES, lifecycleDigest, publicationClosePaths, readCloseCoordinator, storeCloseCoordinator } from "./publication-close-journal.mjs";
+ import { PUBLICATION_EXECUTOR_RESULT_SCHEMA, validatePublicationExecutorResult } from "./publication-executor.mjs";
+-import { ADDENDA_COMMIT_SUBJECT, ARCHITECTURE_IMPACTS, CLI_HELP, CLOSE_INTENTS, EMPTY_SHA256, ID, SHA256, action, activeFeature, applyStart, assertCriticIndependenceForClose, auditLifecycleReadback, auditPackageIndex, auditRequest, authorityFromState, canonical, closeAuditIndex, consumedCriticReceipts, continuityCloseRequest, criticDispositionEvidencePath, criticDispositionEvidenceText, emit, evidence, checkedArgs, fail, featureCloseAction, git, gitCandidate, gitCommonDir, hasTerminalRecord, physicalRoot, planDigest, preparedAuditReadback, readJsonFile, readPushThreatModelState, readQualityRows, sha256, startPlan, stateSnapshot, writeCleanupReceipt } from "./close-coordinator-support.mjs";
++import { ADDENDA_COMMIT_SUBJECT, ARCHITECTURE_IMPACTS, CLI_HELP, CLOSE_INTENTS, EMPTY_SHA256, ID, SHA256, action, activeFeature, applyStart, assertCriticIndependenceForClose, auditLifecycleReadback, auditPackageIndex, auditRequest, authorityFromState, canonical, closeAuditIndex, consumedCriticReceipts, continuityCloseRequest, criticDispositionEvidencePath, criticDispositionEvidenceText, emit, evidence, checkedArgs, fail, featureCloseAction, git, gitCandidate, gitCommonDir, hasTerminalRecord, physicalRoot, planDigest, preparedAuditReadback, readJsonFile, readPushThreatModelState, readQualityRows, sha256, startPlan, stateSnapshot, verifyBundleInFreshClone, approvalRequestPathsOf, writeCleanupReceipt } from "./close-coordinator-support.mjs";
+ 
+ /**
+  * D223 (slice 2): for each uncovered record, write the byte-bound addendum when EXACTLY ONE consumed receipt binds it. The deciding rule is
+@@ -316,6 +316,9 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
+       // P3: the signed approval proofs that authorized this candidate travel in the bundle's proofs/ directory (public proof objects only).
+       const collectedProofs = collectAuditProofs({ common, candidate: options.candidate, state: snapshot.state });
+       if (collectedProofs.proofs.length > 0) options.proofs = collectedProofs.proofs;
++      // C72b C1 (B28): the raw design-approval request and the push request travel in the bundle beside the proofs they were signed over.
++      const approvalRequestPaths = approvalRequestPathsOf(root, snapshot.state);
++      if (approvalRequestPaths.length > 0) options.evidence = { ...(options.evidence ?? {}), approvalRequestPaths };
+       // C30K-K15: the gaps the collector computed (a chat plan approval, an override that retains no proof, a proof that is not carriable) are named in the manifest as typed gap items; nothing blocks.
+       const approvalGaps = auditApprovalGaps(collectedProofs);
+       if (approvalGaps.length > 0) options.evidence = { ...(options.evidence ?? {}), approvalGaps };
+@@ -417,6 +420,9 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
+     advance.candidateTree = candidate.tree;
+     advance.inputDigest = snapshot.sha256;
+     advance.observedDigest = sha256(canonical(candidate));
++    // C72b C1 (B28): the close commit must hold the audit bundle as built: verified in a fresh clone of the candidate, removed again, or the typed CLOSE-AUDIT-FRESH-CHECKOUT.
++    const bundleDir = stored.coordinator.featureCloseAudit?.outputPath;
++    if (typeof bundleDir === "string") verifyBundleInFreshClone({ root, common, commit: candidate.oid, bundleDir });
+     // Candidate 17: reported beside the plan, outside its digest (like courseAuthorship); never a refusal here.
+     criticCarryNotice = criticCarryAdvisory({ repoRoot: root, featureId: stored.coordinator.featureId, candidateCommit: candidate.oid });
+     if (stored.coordinator.phase === "candidate-frozen") {
+diff --git a/plugins/pipeline-core/scripts/push-prepare-cli-support.mjs b/plugins/pipeline-core/scripts/push-prepare-cli-support.mjs
+index 5390097fb..83c6f8391 100644
+--- a/plugins/pipeline-core/scripts/push-prepare-cli-support.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare-cli-support.mjs
+@@ -14,7 +14,7 @@ import { EVIDENCE_FRESHNESS_CODES, evidenceFreshnessFailureCodes } from "../lib/
+ import { evidenceCarriedForward } from "../lib/evidence-carry-forward-reader.mjs";
+ import { verifyEvidenceSatisfiesBoundary } from "../lib/verify-selection.mjs";
+ import { RELEASE_PROMOTION_DEFAULT_PATH, SECURITY_EVIDENCE_DEFAULT_PATH, validateReleasePromotionEnvelope } from "../lib/release-promotion-envelope.mjs";
+-import { DESTINATION_RE, REMOTE_RE } from "../lib/push-prepare-core.mjs";
++import { DESTINATION_RE, DOCS_ONLY_PATH_PATTERNS, REMOTE_RE, isDocsOnlyPath } from "../lib/push-prepare-core.mjs";
+ 
+ export const USAGE = "Usage: push-prepare.mjs --by <name> --remote <remote> --destination refs/heads/<branch>";
+ 
+@@ -171,6 +171,25 @@ export function resolveVerifyRemedy(dir, relPath, deps = {}) {
+   return `${render(plan.prepare)}\n${plan.prerequisite}\n${plan.produce.executableNow ? render(plan.produce) : "No verified base is known here. A project that was never pushed has none: do not guess one and do not stop for it. Finish the feature close first; its closed-local result names the exact Critic-bound command in its pushEvidence field. Only a push without a Critic-bound Verify invokes verify-evidence-producer.mjs with --root, --mode push, --base and --out; never invoke the product verify command as an evidence writer."}\n${CRITIC_BOUND_VERIFY_RELEASE_ROUTE}`;
+ }
+ 
++/**
++ * C72b C1 (C28; AC-264 is the closest existing accepted criterion): the close's full Verify is reused when every path changed since the commit it verified is documentation
++ * (lib/push-prepare-core.mjs `isDocsOnlyPath`). Read-only; any doubt (a red record, a record that is not an ancestor of HEAD, an unreadable diff, one other path) is `{ carried: false }`.
++ * The shared carry-forward reader that guard-push and the pre-push hook call does not know this class, so this reuse is the readback of push preparation only.
++ */
++export function docsOnlyVerifyCarry({ root, record, candidateCommit } = {}, deps = {}) {
++  const full = /^[0-9a-f]{40}$/u;
++  if (record?.exitCode !== 0 || !full.test(record?.commit ?? "") || !full.test(candidateCommit ?? "") || record.commit === candidateCommit) return { carried: false };
++  if (gitOutput(root, ["merge-base", "--is-ancestor", record.commit, candidateCommit], deps) === null) return { carried: false };
++  const listed = gitOutput(root, ["diff", "--name-only", "-z", "--no-renames", record.commit, candidateCommit], deps);
++  const passed = gitOutput(root, ["rev-list", "--reverse", `${record.commit}..${candidateCommit}`], deps);
++  const verifiedTree = gitOutput(root, ["rev-parse", `${record.commit}^{tree}`], deps);
++  if (listed === null || passed === null || verifiedTree === null) return { carried: false };
++  const changedPaths = [...new Set(listed.split("\0").filter(Boolean))].sort();
++  if (changedPaths.length === 0 || !changedPaths.every(isDocsOnlyPath)) return { carried: false };
++  return { carried: true, reason: "DOCS-ONLY", passedOverCommits: passed.split("\n").filter(Boolean),
++    provenance: { reuse: "the close's Verify: every path changed since it is documentation", verifiedCommit: record.commit, verifiedTree, changedPaths, pathClasses: DOCS_ONLY_PATH_PATTERNS.map((pattern) => pattern.source) } };
++}
++
+ export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {}) {
+   const path = join(dir, relPath);
+   const evidenceInput = readEvidenceInput(path, deps);
+@@ -213,16 +232,21 @@ export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {})
+       promotedFrom = data.commit;
+       return true;
+     }
+-    const carried = (deps.evidenceCarriedForward ?? evidenceCarriedForward)({
++    let carried = (deps.evidenceCarriedForward ?? evidenceCarriedForward)({
+       root: dir, record: data, kind: id === "verify-evidence" ? "verify" : "security", candidateCommit: headCommit,
+     });
+     if (typeof carried.productPathsRefusal === "string") productPathsRefusal = carried.productPathsRefusal;
++    // C72b C1 (C28): a Verify record is also reused when only documentation changed since it.
++    if (carried.carried !== true && id === "verify-evidence") {
++      const docsOnly = (deps.docsOnlyVerifyCarry ?? docsOnlyVerifyCarry)({ root: dir, record: data, candidateCommit: headCommit }, deps);
++      if (docsOnly?.carried === true) carried = { ...docsOnly, ...(productPathsRefusal === null ? {} : { productPathsRefusal }) };
++    }
+     if (carried.carried === true) {
+       promotedFrom = data.commit;
+       promotedVia = "evidence-only carry-forward";
+       // C66-TJ2: a Verify record reused because the declared product set is byte-identical; the stored provenance is printed.
+-      if (carried.reason === "PRODUCT-SET-IDENTICAL") {
+-        promotedVia = "product-set carry-forward";
++      if (carried.reason === "PRODUCT-SET-IDENTICAL" || carried.reason === "DOCS-ONLY") {
++        promotedVia = carried.reason === "DOCS-ONLY" ? "docs-only carry-forward" : "product-set carry-forward";
+         provenance = carried.provenance ?? null;
+       }
+       passedOver = Array.isArray(carried.passedOverCommits) ? carried.passedOverCommits : [];
+@@ -241,7 +265,8 @@ export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {})
+   if (promotedFrom !== null) {
+     const passed = passedOver.length > 0 ? `; passed over ${passedOver.map((commit) => String(commit).slice(0, 8)).join(", ")}` : "";
+     const stored = provenance === null ? "" : `; provenance ${JSON.stringify(provenance)}`;
+-    return { id, ok: true, message: `${relPath} is fresh and green at HEAD (promoted from ${promotedFrom.slice(0, 8)} via ${promotedVia}${passed}${stored}).`, ...(provenance === null ? {} : { provenance }) };
++    return { id, ok: true, message: `${relPath} is fresh and green at HEAD (promoted from ${promotedFrom.slice(0, 8)} via ${promotedVia}${passed}${stored}).`, ...(provenance === null ? {} : { provenance }),
++      ...(promotedVia === "docs-only carry-forward" ? { caveat: "guard-push and the pre-push hook read the shared carry-forward, which does not yet name the documentation class: the push may still be refused for this Verify until that reader accepts the same class." } : {}) };
+   }
+   return { id, ok: true, message: `${relPath} is fresh and green at HEAD.` };
+ }
+diff --git a/plugins/pipeline-core/scripts/push-prepare.mjs b/plugins/pipeline-core/scripts/push-prepare.mjs
+index 86df3bd8d..f0b07cda3 100644
+--- a/plugins/pipeline-core/scripts/push-prepare.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare.mjs
+@@ -14,6 +14,7 @@ import { criticalProofWaiverFor, readCriticalHumanProofPolicy, readHumanApproval
+ import { readMachinePlane, resolveLocalOperatorKeyAnchor } from "../lib/machine-plane.mjs";
+ import { gateConfig, loadManifestSafe } from "../lib/manifest.mjs";
+ import { CHECKPOINT_LANE, PUSH_DESTINATION_POLICY_SCHEMA, classifyPushDestination } from "../lib/push-destination-policy.mjs";
++import { PUSH_THREAT_MODEL_UNCHANGED_MARKER } from "../lib/push-threat-model-materialize.mjs";
+ import { PUSH_THREAT_MODEL_TEMPLATE_NOTICE, PUSH_THREAT_MODEL_TEMPLATE_STATE, pushThreatModelFileUnchanged, pushThreatModelVerdict } from "../lib/push-threat-model-gate.mjs";
+ import { declaredRepositoryMode, repositoryModeDisagreement } from "./repository-freshness.mjs";
+ import { CALIBRATION_PATHS } from "../lib/project-authority.mjs";
+@@ -30,8 +31,8 @@ import { describeCriticCarry, readCarriedForwardReadback } from "../lib/critic-e
+ import { requiresPublicationReview } from "../lib/publication-review-requirement.mjs";
+ import { criticalActionAuthority } from "../lib/critical-action-authorization-read.mjs";
+ import { authorizeRecordedPush, isConsumerReleaseProject, isMergedFollowUpRecord, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
+-import { DESTINATION_RE, REMOTE_RE, remoteCommit } from "../lib/push-prepare-core.mjs";
+-import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, checkEvidenceFreshness, checkWorkingTreeClean, gitOutput, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit } from "./push-prepare-cli-support.mjs";
++import { DESTINATION_RE, REMOTE_RE, buildPushChain, remoteCommit, renderPushChain } from "../lib/push-prepare-core.mjs";
++import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, checkEvidenceFreshness, checkWorkingTreeClean, gitOutput, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit, resolveVerifyRemedyPlan } from "./push-prepare-cli-support.mjs";
+ 
+ export { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, USAGE, checkEvidenceFreshness, checkWorkingTreeClean, parseArgs, resolveHeadCommit, resolveVerifyRemedy, resolveVerifyRemedyPlan } from "./push-prepare-cli-support.mjs";
+ 
+@@ -627,6 +628,32 @@ export function mergedFollowUpAdmission(dir, { headCommit, remote, destination }
+   } catch { return null; }
+ }
+ 
++/**
++ * C72b C1 (C28): the ordered chain for a missing repository-mode promotion and/or push threat model (lib/push-prepare-core.mjs `buildPushChain`); null when neither is pending, or when anything
++ * here cannot be resolved (the chain is advice and never breaks the report). The Verify step appears while the promotion is pending (a calibration commit is not evidence-only) or the Verify check fails.
++ */
++function pushPreparationChain(dir, { by, remote, destination, modeNotice, modelCheck, checks, chatMode }, deps) {
++  try {
++    const promotion = modeNotice?.code === "PUSH-REPOSITORY-MODE-MISMATCH" ? modeNotice : null;
++    // The writer completes an absent file and only the generated, still unanswered block of an existing one; any other existing file keeps the check's own remedy (the writer would refuse it).
++    const modelPath = join(dir, PUSH_THREAT_MODEL_PATH);
++    let completable = !existsSync(modelPath);
++    if (!completable) { try { completable = readFileSync(modelPath, "utf8").includes(PUSH_THREAT_MODEL_UNCHANGED_MARKER); } catch { completable = false; } }
++    const threatModel = completable && (modelCheck?.ok === false || (modelCheck?.ok === true && modelCheck.code === PUSH_THREAT_MODEL_TEMPLATE_STATE));
++    const verifyFailed = checks.find((check) => check.id === "verify-evidence")?.ok === false;
++    const produce = resolveVerifyRemedyPlan(dir, VERIFY_EVIDENCE_DEFAULT_PATH, deps).produce;
++    const approveArgv = [PIPELINE_STATE_SCRIPT_PATH, "approve-push", "--by", by, "--remote", remote, "--destination", destination];
++    if (!chatMode) { const artifacts = criticalArtifactPaths(dir, deps); approveArgv.push("--proof-request", artifacts.request, "--proof-authority", artifacts.authority, "--proof", artifacts.proof); }
++    return buildPushChain({
++      promotion, threatModel, threatModelPath: PUSH_THREAT_MODEL_PATH, pipelineState: PIPELINE_STATE_SCRIPT_PATH,
++      verifyAgain: promotion !== null || verifyFailed, verifyProduce: produce?.executableNow === true ? { executable: produce.executable, argv: produce.argv } : null,
++      pushInit: { argv: [fileURLToPath(new URL("./push-init.mjs", import.meta.url)), "--root", dir, "--by", by, "--remote", remote, "--destination", destination] },
++      pushInitRange: existsSync(join(dir, "harness/scripts/check-doc-reconciliation.mjs")),
++      approvePush: { argv: approveArgv }, gitPush: { executable: "git", argv: ["push", remote, `HEAD:${destination}`] }, chat: chatMode,
++    });
++  } catch { return null; }
++}
++
+ export function pushPrepareReport(argv, deps = {}, options = {}) {
+   const dir = deps.dir ?? projectDir();
+   const parsed = parseArgs(argv);
+@@ -728,6 +755,9 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
+   const modeNotice = repositoryModeNotice(dir, { remote, destination }, deps);
+   if (modeNotice !== null) notices.push(modeNotice);
+   if (notices.length > 0) report.notices = notices;
++  // C72b C1 (C28): what is missing before the signature, as one ordered chain (additive; printed by printReport, also when the report is not ready).
++  const chain = slim ? null : pushPreparationChain(dir, { by, remote, destination, modeNotice, modelCheck, checks, chatMode }, deps);
++  if (chain !== null) report.chain = chain;
+   // The step after the push: it asks the remote what it holds and records that privately, so the tracked handover's "not done by the close" is no longer the last word. No commit.
+   report.afterPush = { command: ["node", fileURLToPath(new URL("./publication-readback.mjs", import.meta.url)), "record", "--root", dir, "--remote", remote, "--destination", destination], why: "right after the push: records what the remote really holds, needs no commit. A Stop hook tries the same at the end of the turn; running both adds no second line",
+     // PO tile 2026-11-10: the proof of this push and the final Verify and Security records reach the repository in one follow-up commit, with no further signature.
+@@ -882,6 +912,7 @@ export function printReport(result, io = {}) {
+   const write = io.write ?? process.stdout.write.bind(process.stdout);
+   const writeError = io.writeError ?? process.stderr.write.bind(process.stderr);
+   write(`${JSON.stringify(result.report, null, 2)}\n`);
++  if (result.report?.chain) writeError(`${renderPushChain(result.report.chain)}\n\n`);
+   if (result.lines) {
+     writeError(`${result.lines.authorize.join("\n")}\n\n`);
+     if (result.lines.awaitProof) writeError(`${result.lines.awaitProof}\n\n`);
+diff --git a/plugins/pipeline-core/scripts/push-prepare.test.mjs b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+index c66b7743f..afee8b072 100644
+--- a/plugins/pipeline-core/scripts/push-prepare.test.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+@@ -316,7 +316,9 @@ test("checkEvidenceFreshness (TJ2): against a real repository a declared product
+     assert.equal(refused.ok, false);
+     assert.match(refused.message, /stale/u);
+     const malformedBase = commitFiles({ "project/pipeline.json": calibration("src/*") }, "malformed key");
+-    const malformedHead = commitFiles({ "docs/state.md": "again\n" }, "docs after malformed key");
++    // C72b C1, restated in place: this follower used to be a docs/ change, which a malformed key could not carry. Documentation-only followers are now carried by their own class
++    // whatever the key says (see the C72b-C1 cases below), so the malformed key is pinned with a follower that changes code: it still is not rescued and still names the ignored key.
++    const malformedHead = commitFiles({ "src/a.mjs": "again\n" }, "code after malformed key");
+     const malformed = check(malformedBase, malformedHead);
+     assert.equal(malformed.ok, false);
+     assert.match(malformed.message, /productPaths ignored: PRODUCT-PATHS-NOT-ARRAY/u);
+@@ -2191,3 +2193,160 @@ test("W3-CL2 C28: the repository-mode promotion prints the exact stage and commi
+     assert.equal(spawnSync("git", ["-C", root, "log", "--oneline"], { encoding: "utf8" }).status !== 0, true, "push-prepare committed nothing (the repository still has no commit)");
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
++
++// C72b C1 (C28 rest; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): what is missing before the signature is ONE ordered chain the agent can run itself;
++// the human's only step is the signature. The close's full Verify is reused when only documentation changed since it.
++const C1_ARGV = ["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"];
++function c1Fixture({ model, mode = "local-only", remote = true, modelText = null, reconciliation = false }) {
++  const root = mkdtempSync(join(tmpdir(), "c72b-c1-"));
++  const git = (...args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
++  assert.equal(git("init", "-q", "-b", "main").status, 0);
++  if (remote) assert.equal(git("remote", "add", "origin", "https://example.invalid/project.git").status, 0);
++  mkdirSync(join(root, "project"), { recursive: true });
++  writeFileSync(join(root, "project", "pipeline.json"), `${JSON.stringify({ project: "p", repositoryMode: mode }, null, 2)}\n`);
++  if (model) writeFileSync(join(root, "project", "push-threat-model.md"), modelText ?? "# Threat model of this project\n\nWhat a signature binds here.\n");
++  if (reconciliation) { mkdirSync(join(root, "harness", "scripts"), { recursive: true }); writeFileSync(join(root, "harness", "scripts", "check-doc-reconciliation.mjs"), "// fixture\n"); }
++  const deps = (extra = {}) => readyDeps({ dir: root, exists: (path) => path.endsWith("trust-policy.json") || (model && path.endsWith("push-threat-model.md")), ...extra });
++  return { root, deps, prepare: (extra) => pushPrepareReport(C1_ARGV, deps(extra), { foldPendingApprovalWrite: false }) };
++}
++const chainIds = (report) => report.chain.steps.map((step) => step.id);
++const FULL_CHAIN = ["repository-mode-promote", "repository-mode-stage", "repository-mode-commit", "push-threat-model-answers", "push-threat-model-materialize", "push-threat-model-stage",
++  "push-threat-model-message", "push-threat-model-commit", "verify-again", "push-init", "sign-and-wait", "approve-push", "git-push"];
++
++test("C72b-C1 C28: a missing promotion and threat model are printed as one ordered chain; every step is the agent's except the signature", () => {
++  const { root, prepare } = c1Fixture({ model: false });
++  try {
++    const { report } = prepare();
++    assert.equal(report.ready, false);
++    assert.deepEqual(chainIds(report), FULL_CHAIN);
++    assert.deepEqual(report.chain.steps.map((step) => step.n), FULL_CHAIN.map((_, index) => index + 1));
++    assert.deepEqual(report.chain.steps.filter((step) => step.who === "human").map((step) => step.id), ["sign-and-wait"], "the signature is the one human step");
++    const byId = Object.fromEntries(report.chain.steps.map((step) => [step.id, step]));
++    assert.match(byId["repository-mode-promote"].command, /repository-mode-promote\.mjs.* --root .* --to remote-tracked/u);
++    assert.equal(byId["repository-mode-stage"].command, "git add -- project/pipeline.json");
++    assert.match(byId["repository-mode-commit"].command, /^git commit -m "[^"]+" --trailer "AI-Assisted: true" --trailer "Dispatch: stage-0 \(elephant\)" -- project\/pipeline\.json$/u);
++    assert.match(byId["push-threat-model-answers"].text, /scratch\/push-threat-answers\.json/u);
++    assert.match(byId["push-threat-model-answers"].text, /JSON array of four/u);
++    assert.match(byId["push-threat-model-materialize"].command, /pipeline-state\.mjs materialize-push-threat-model --answers-file scratch\/push-threat-answers\.json$/u);
++    assert.equal(byId["push-threat-model-stage"].command, "git add -- project/push-threat-model.md");
++    assert.match(byId["push-threat-model-commit"].command, /^git commit -F scratch\/.+ -- project\/push-threat-model\.md$/u);
++    assert.match(byId["push-init"].command, /push-init\.mjs --root .* --by tester --remote origin --destination refs\/heads\/main$/u);
++    assert.equal(byId["sign-and-wait"].command, null, "the subject binds the commits above, so the exact pair is printed by push-init after them");
++    assert.equal(byId["sign-and-wait"].printedBy, "push-init");
++    assert.match(byId["approve-push"].command, /pipeline-state\.mjs approve-push --by tester --remote origin --destination refs\/heads\/main --proof-request .* --proof-authority .* --proof /u);
++    assert.match(byId["git-push"].command, /^git push origin HEAD:refs\/heads\/main$/u);
++    assert.equal(report.chain.steps.every((step) => step.who === "human" || typeof step.text === "string" && step.text !== ""), true);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("C72b-C1 C28: only what is missing is in the chain; a ready report without a notice carries none; chat has no signature step", () => {
++  const modelOnly = c1Fixture({ model: false, mode: "remote-tracked" });
++  const modeOnly = c1Fixture({ model: true });
++  const nothing = c1Fixture({ model: true, mode: "remote-tracked" });
++  try {
++    const noModel = modelOnly.prepare().report;
++    assert.deepEqual(chainIds(noModel), ["push-threat-model-answers", "push-threat-model-materialize", "push-threat-model-stage", "push-threat-model-message", "push-threat-model-commit", "push-init", "sign-and-wait", "approve-push", "git-push"],
++      "the threat model is an evidence path, so no Verify step is added for it");
++    const mode = modeOnly.prepare().report;
++    assert.equal(mode.ready, true, "the promotion is advice: ready does not move");
++    assert.deepEqual(chainIds(mode), ["repository-mode-promote", "repository-mode-stage", "repository-mode-commit", "verify-again", "push-init", "sign-and-wait", "approve-push", "git-push"]);
++    assert.equal(Object.hasOwn(nothing.prepare().report, "chain"), false, "nothing missing, nothing to chain");
++    const chat = c1Fixture({ model: true });
++    try {
++      const chatReport = chat.prepare({ readHumanApprovalMode: () => ({ mode: "chat", scope: "global" }) }).report;
++      assert.deepEqual(chainIds(chatReport), ["repository-mode-promote", "repository-mode-stage", "repository-mode-commit", "verify-again", "push-init", "approve-push", "git-push"]);
++      assert.doesNotMatch(chatReport.chain.steps.find((step) => step.id === "approve-push").command, /--proof/u);
++    } finally { rmSync(chat.root, { recursive: true, force: true }); }
++  } finally { for (const fixture of [modelOnly, modeOnly, nothing]) rmSync(fixture.root, { recursive: true, force: true }); }
++});
++
++test("C72b-C1 C28: the chain names only commands that will not refuse: the writer steps only for an absent model or the generated unanswered block, the push-init range when the project has reconciliation", async () => {
++  const template = readFileSync(join(REPO_ROOT, "plugins", "pipeline-core", "docs", "default-push-threat-model.md"), "utf8");
++  const { PUSH_THREAT_MODEL_UNCHANGED_MARKER } = await import("../lib/push-threat-model-materialize.mjs");
++  const raw = c1Fixture({ model: true, modelText: template });
++  const generated = c1Fixture({ model: true, mode: "remote-tracked", modelText: `${template}\n## Project judgement\n\n${PUSH_THREAT_MODEL_UNCHANGED_MARKER}\n` });
++  const rawOnly = c1Fixture({ model: true, mode: "remote-tracked", modelText: template });
++  const ranged = c1Fixture({ model: false, reconciliation: true });
++  try {
++    assert.deepEqual(chainIds(raw.prepare().report), ["repository-mode-promote", "repository-mode-stage", "repository-mode-commit", "verify-again", "push-init", "sign-and-wait", "approve-push", "git-push"],
++      "the raw shipped template is not completable by the writer, so no writer step is printed for it");
++    assert.deepEqual(chainIds(generated.prepare().report).slice(0, 5), ["push-threat-model-answers", "push-threat-model-materialize", "push-threat-model-stage", "push-threat-model-message", "push-threat-model-commit"], "the generated unanswered block is completed by the writer");
++    assert.equal(Object.hasOwn(rawOnly.prepare().report, "chain"), false, "an uncompletable template alone leaves the check's own notice and remedy");
++    const initStep = (report) => report.chain.steps.find((step) => step.id === "push-init");
++    assert.match(initStep(ranged.prepare().report).text, /--base <ref> --candidate <ref>/u);
++    assert.doesNotMatch(initStep(c1Fixture({ model: false }).prepare().report).text, /--base/u);
++  } finally { for (const fixture of [raw, generated, rawOnly, ranged]) rmSync(fixture.root, { recursive: true, force: true }); }
++});
++
++test("C72b-C1 C28: printReport writes the chain to stderr in order even when the report is not ready; stdout stays the machine-readable report", () => {
++  const { root, prepare } = c1Fixture({ model: false });
++  try {
++    const result = prepare();
++    assert.equal(result.lines, null);
++    let stdout = ""; let stderr = "";
++    printReport(result, { write: (text) => { stdout += text; }, writeError: (text) => { stderr += text; } });
++    assert.equal(JSON.parse(stdout).chain.steps.length, FULL_CHAIN.length);
++    const positions = ["repository-mode-promote.mjs", "git add -- project/pipeline.json", "materialize-push-threat-model --answers-file", "git add -- project/push-threat-model.md", "push-init.mjs", "approve-push", "git push origin HEAD:refs/heads/main"].map((needle) => stderr.indexOf(needle));
++    assert.equal(positions.every((at) => at >= 0), true, stderr);
++    assert.deepEqual([...positions].sort((a, b) => a - b), positions, "printed in chain order");
++    assert.match(stderr, /^1\. \[agent\]/mu);
++    assert.match(stderr, /\[human\] Signature: /u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("C72b-C1 C28: the chain also leads a ready report and the signing pair stays last", () => {
++  const { root, prepare } = c1Fixture({ model: true });
++  try {
++    const result = prepare();
++    let stderr = "";
++    printReport(result, { write: () => {}, writeError: (text) => { stderr += text; } });
++    assert.ok(stderr.indexOf("repository-mode-promote.mjs") >= 0 && stderr.indexOf("repository-mode-promote.mjs") < stderr.indexOf("Step: human authorize-critical"), "the chain comes before the signing block");
++    assert.ok(stderr.indexOf("Signing command and its exact wait, as one pair:") > stderr.indexOf("Step: agent push"), "the pair is still last");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("C72b-C1 C28: the documentation path classes are exactly docs/**/*.md, README.md and CHANGELOG.md at the root", async () => {
++  const core = await import("../lib/push-prepare-core.mjs");
++  assert.equal(typeof core.isDocsOnlyPath, "function", "the shared classifier is exported from the lib");
++  for (const path of ["docs/guide.md", "docs/a/b/c.md", "README.md", "CHANGELOG.md"]) assert.equal(core.isDocsOnlyPath(path), true, path);
++  for (const path of ["docs/img/x.png", "docs/script.mjs", "docs", "docs/", "CLAUDE.md", "AGENTS.md", "src/README.md", "project/pipeline.json", "specs/f/spec.md", "specs/f/prd.md", "docs/../src/a.md", "/docs/a.md", "docs//a.md", "x/docs/a.md", ""]) assert.equal(core.isDocsOnlyPath(path), false, path);
++});
++
++test("C72b-C1 C28: the close's Verify is reused when only documentation changed since it, with the commits and paths named; anything else is stale", () => {
++  const root = mkdtempSync(join(tmpdir(), "c72b-c1-docs-"));
++  try {
++    const git = (...args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
++    for (const args of [["init", "-q", "-b", "main"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"]]) assert.equal(git(...args).status, 0);
++    const commit = (files, message) => {
++      for (const [path, text] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); }
++      assert.equal(git("add", "-A").status, 0); assert.equal(git("commit", "-q", "-m", message).status, 0);
++      return git("rev-parse", "HEAD").stdout.trim();
++    };
++    const verified = commit({ "src/a.mjs": "export const a = 1;\n", "docs/guide.md": "one\n", "README.md": "r\n", "CLAUDE.md": "c\n", "project/pipeline.json": "{}\n" }, "verified");
++    const check = (head, record = pushVerifyEvidence(verified)) => {
++      const base = readyDeps({ dir: root, gitHead: () => head });
++      const deps = { ...base, readFile: (path) => (path.endsWith("verify-latest.json") ? JSON.stringify(record) : base.readFile(path)) };
++      return pushPrepareReport(C1_ARGV, deps, { foldPendingApprovalWrite: false }).report.checks.find((entry) => entry.id === "verify-evidence");
++    };
++    const docs = commit({ "docs/guide.md": "two\n", "docs/new/more.md": "m\n", "README.md": "r2\n" }, "docs only");
++    const reused = check(docs);
++    assert.equal(reused.ok, true, JSON.stringify(reused));
++    assert.match(reused.message, /docs-only carry-forward/u);
++    assert.match(reused.caveat, /guard-push and the pre-push hook read the shared carry-forward/u, "the report says the guards may still refuse this Verify");
++    assert.deepEqual(reused.provenance?.changedPaths, ["README.md", "docs/guide.md", "docs/new/more.md"]);
++    assert.equal(reused.provenance?.verifiedCommit, verified);
++    assert.equal(check(docs, { ...pushVerifyEvidence(verified), exitCode: 1 }).ok, false, "a red record is never reused");
++    assert.equal(check(docs, pushVerifyEvidence("2b757618133eb27b62f1e427b2fb55895da42d86")).ok, false, "a record that is not an ancestor of HEAD is not reused");
++    const mixed = commit({ "docs/guide.md": "three\n", "src/a.mjs": "export const a = 2;\n" }, "docs and code");
++    assert.equal(check(mixed).ok, false, "one product path ends the reuse, whatever else changed");
++    const rename = commit({ "docs/moved.md": "x\n" }, "docs again");
++    assert.equal(git("mv", "docs/moved.md", "src/moved.md").status, 0); assert.equal(git("commit", "-q", "-m", "move out of docs").status, 0);
++    assert.equal(check(git("rev-parse", "HEAD").stdout.trim()).ok, false, "a file moved out of docs/ is a product path");
++    for (const [path, text] of [["CLAUDE.md", "c2\n"], ["project/pipeline.json", "{ }\n"], ["docs/diagram.png", "png\n"]]) {
++      const base = git("rev-parse", "HEAD").stdout.trim();
++      const head = commit({ [path]: text }, `touch ${path}`);
++      assert.equal(check(head, pushVerifyEvidence(base)).ok, false, `${path} is not a documentation path`);
++    }
++    assert.ok(rename);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
