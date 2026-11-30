@@ -1,0 +1,47 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-g13 --test-timeout=300000 plugins/pipeline-core/scripts/finish-feature.test.mjs
+label: red
+exitCode: 0
+head: 04959599518ca7b739a205ec494215cffa20002d
+tree: cd9d985ac780cb1f6fd0ad9901c6cc482c337a01
+dirty: true
+--- stdout ---
+✖ C73 G13 (1) journey: a close that stops on the pending triage and then on the receipts overflow leaves no uncommitted tracked change, keeps the scan evidence the fixed receipts need, and the next dispatch is admitted; fixing three findings lets the rerun reach the signature (110.152256ms)
+✖ C73 G13 (1): an overflow stop restores the manifest an EARLIER call left at completed (the acceptance-ask stop leaves it by design), and the acceptance-ask stop itself keeps it (111.027ms)
+✖ C73 G13 (1): every other stop between the first write and the acceptance ask restores the manifest: a refused register, a refused move to completed (93.850124ms)
+✖ C73 G13 (2) journey: eleven accepted dismissals of one rule in three files are three lines of the signed acceptance; the signature passes, the record keeps the list, and every finding id stays in the receipt file (70.627801ms)
+✖ failing tests:
+✖ C73 G13 (1) journey: a close that stops on the pending triage and then on the receipts overflow leaves no uncommitted tracked change, keeps the scan evidence the fixed receipts need, and the next dispatch is admitted; fixing three findings lets the rerun reach the signature (110.152256ms)
+✖ C73 G13 (1): an overflow stop restores the manifest an EARLIER call left at completed (the acceptance-ask stop leaves it by design), and the acceptance-ask stop itself keeps it (111.027ms)
+✖ C73 G13 (1): every other stop between the first write and the acceptance ask restores the manifest: a refused register, a refused move to completed (93.850124ms)
+✖ C73 G13 (2) journey: eleven accepted dismissals of one rule in three files are three lines of the signed acceptance; the signature passes, the record keeps the list, and every finding id stays in the receipt file (70.627801ms)
+  AssertionError [ERR_ASSERTION]: no tracked path is uncommitted
+  + actual - expected
+  + 'M specs/feature-abc/lifecycle.json'
+  - ''
+    actual: 'M specs/feature-abc/lifecycle.json',
+    expected: '',
+  AssertionError [ERR_ASSERTION]: {"schema":"pipeline.one-shot-close.v1","status":"stopped","stage":"security-triage","stop":{"code":"ONESHOT-SECURITY-TRIAGE-PENDING","reason":"PASS-PENDING-TRIAGE: 1 finding at severity medium or above has no triage receipt yet; record each before the acceptance.","repair":"nothing is signed or reco
+  + actual - expected
+  + 'ONESHOT-SECURITY-TRIAGE-PENDING'
+  - 'ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED'
+    actual: 'ONESHOT-SECURITY-TRIAGE-PENDING',
+    expected: 'ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED',
+  AssertionError [ERR_ASSERTION]: no tracked path is uncommitted
+  + actual - expected
+  + 'M specs/feature-abc/lifecycle.json'
+  - ''
+    actual: 'M specs/feature-abc/lifecycle.json',
+    expected: '',
+  AssertionError [ERR_ASSERTION]: {"schema":"pipeline.one-shot-close.v1","status":"stopped","stage":"acceptance","stop":{"code":"ONESHOT-TRIAGE-RECEIPTS-OVERFLOW","reason":"11 security findings are dismissed by triage receipts and 0 other open checks are named; the signed acceptance list holds at most 8 lines besides the standing check, so the acceptance cannot list every dismissal.","repair":"nothing was written; the signed accep
+  + actual - expected
+  + 'ONESHOT-TRIAGE-RECEIPTS-OVERFLOW'
+  - 'ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED'
+    actual: 'ONESHOT-TRIAGE-RECEIPTS-OVERFLOW',
+    expected: 'ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED',
+ℹ tests 224
+ℹ pass 220
+ℹ fail 4
+ℹ skipped 0
+exit 1
+
+--- stderr ---
