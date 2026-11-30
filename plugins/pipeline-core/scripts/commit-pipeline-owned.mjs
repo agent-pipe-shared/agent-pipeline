@@ -59,8 +59,10 @@ export function runningGoldfishScopeNotices({ root, paths }) {
   return [...(running.block === null ? [] : [`NOTICE, the commit proceeds: ${running.block}`]), ...running.warnings];
 }
 
+const USAGE = "usage: commit-pipeline-owned.mjs --root <root> (--agent | --human) [--dry-run] [--acknowledge-goldfish <dispatch id>]...";
+
 function parse(argv) {
-  const usage = "usage: commit-pipeline-owned.mjs --root <root> (--agent | --human) [--dry-run] [--acknowledge-goldfish <dispatch id>]...";
+  const usage = USAGE;
   const flags = { dryRun: false, agent: undefined, acknowledge: [] }, unexpected = [];
   for (let index = 0; index < argv.length; index += 1) {
     if (argv[index] === "--dry-run" && !flags.dryRun) { flags.dryRun = true; continue; }
@@ -243,7 +245,12 @@ function manifestEvidence(root, owned, untracked, git) {
 }
 
 if (isDirectInvocation(import.meta.url)) {
-  const result = commitPipelineOwned(process.argv.slice(2));
-  process.stdout.write(`${JSON.stringify({ schema: SCHEMA, ...result })}\n`);
-  process.exitCode = result.status === "refused" ? 2 : 0;
+  const argv = process.argv.slice(2);
+  // C72 W1-B: `--help` alone prints the usage and runs nothing (the usage used to appear only inside a refusal).
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) process.stdout.write(`${USAGE}\n`);
+  else {
+    const result = commitPipelineOwned(argv);
+    process.stdout.write(`${JSON.stringify({ schema: SCHEMA, ...result })}\n`);
+    process.exitCode = result.status === "refused" ? 2 : 0;
+  }
 }

@@ -467,6 +467,20 @@ export function holdModulePackages(rows, gate) {
   return { rows: rows.filter((row) => !heldIds.has(row.id)), held };
 }
 
+/**
+ * C72 W1-B (B6): what an EMPTY wave says. When ready slices exist but the vertical-slice gate holds every one of them back, "no ready slice" is wrong (they are runnable,
+ * the gate names the slice to brief first); the reason then names them and the gate's next step. Pure.
+ */
+export function emptyWaveAnswer({ counts, held }) {
+  if (Array.isArray(held) && held.length > 0) {
+    const names = held.map((entry) => entry.id).join(", ");
+    return { reason: { code: "SQW-ALL-HELD", text: `${held.length} ready slice(s) are held back, none is dispatched now: ${names}. ${held[0].reason}` },
+      instruction: "Every ready slice is held back by the gate named in `serialized[].reason`: dispatch nothing from this wave and take the next step that reason names (the slices are runnable once it is done)." };
+  }
+  return { reason: { code: "SQW-NO-READY", text: `no ready slice (${counts.live} live, ${counts.blocked} waiting on a dependency or a live scope, ${counts.held} held, ${counts.done} done)` },
+    instruction: "Nothing is ready: dispatch nothing now and read `reason` and `waiting` for what the queue waits on." };
+}
+
 // AC-108 / C33-FAN: read-only. The ready slices of `next`, planned as one parallel wave.
 function verbWave({ flags }) {
   let loaded;
@@ -487,6 +501,7 @@ function verbWave({ flags }) {
   const wave = planned.wave;
   const serialized = [...planned.serialized, ...split.held].sort((a, b) => rows.findIndex((row) => row.id === a.id) - rows.findIndex((row) => row.id === b.id));
   const empty = wave.length === 0;
+  const emptyAnswer = empty ? emptyWaveAnswer({ counts: status.counts, held: split.held }) : null;
   // C68 D17: the planner's own receipt sees only the ready rows (no dependencies), so the queue's chain is measured here, over the slices that are not done or cancelled.
   const { depth: serialDepth, criticalPath } = sliceSerialDepth(status.slices.map((entry) => ({ id: entry.id, dependsOn: stored.get(entry.id).dependsOn ?? [], terminal: entry.status === "done" || entry.status === "cancelled" })));
   return {
@@ -496,10 +511,10 @@ function verbWave({ flags }) {
     serialDepth,
     criticalPath,
     waiting: status.blocked,
-    reason: empty ? { code: "SQW-NO-READY", text: `no ready slice (${status.counts.live} live, ${status.counts.blocked} waiting on a dependency or a live scope, ${status.counts.held} held, ${status.counts.done} done)` } : null,
+    reason: empty ? emptyAnswer.reason : null,
     instruction: empty
-      ? "Nothing is ready: dispatch nothing now and read `reason` and `waiting` for what the queue waits on."
-      : "Dispatch every slice of `wave` now, one Agent call each (one write dispatch per message), all in the same turn; after each `finish`, dispatch the slices in its `nowReady` at once, without waiting for the rest of the wave; call `wave` again only to recover the full picture; serializing a member needs `slice-queue.mjs defer <id> --reason \"<why>\"`.",
+      ? emptyAnswer.instruction
+      :"Dispatch every slice of `wave` now, one Agent call each (one write dispatch per message), all in the same turn; after each `finish`, dispatch the slices in its `nowReady` at once, without waiting for the rest of the wave; call `wave` again only to recover the full picture; serializing a member needs `slice-queue.mjs defer <id> --reason \"<why>\"`.",
     counts: status.counts,
     warnings: status.warnings,
   };

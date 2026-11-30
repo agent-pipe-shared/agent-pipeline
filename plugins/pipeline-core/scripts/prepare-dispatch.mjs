@@ -168,7 +168,7 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
   if (runner === "codex") {
     const prepared = step("codex-native-dispatch-prepare.mjs", ["prepare", "--root", root, "--briefing", briefing]);
     if (prepared.exit !== 0 || !["prepared", "not-applicable"].includes(prepared.value?.status)) return stopped(verb, "codex-prepare", asReason(prepared), "PREP-CODEX-PREPARE-FAILED");
-    return outcome(verb, "ready", { ...common, recommendedWaitTimeoutMs: 240000, next: { tool: "spawn_agent", ...prepared.value.spawn_agent, ...(prepared.value.bindWindowSeconds === undefined ? {} : { bindWindowSeconds: prepared.value.bindWindowSeconds }), note: prepared.value.next ?? null } });
+    return outcome(verb, "ready", { ...common, recommendedWaitTimeoutMs: 240000, next: { tool: "spawn_agent", ...prepared.value.spawn_agent, ...(prepared.value.bindWindowSeconds === undefined ? {} : { bindWindowSeconds: prepared.value.bindWindowSeconds }), ...(typeof prepared.value.briefingDeliveryNote === "string" ? { briefingDeliveryNote: prepared.value.briefingDeliveryNote } : {}), note: prepared.value.next ?? null } });
   }
   if (runner === "antigravity") {
     return outcome(verb, "ready", { ...common, next: { tool: "invoke_subagent", arguments: "flat, one child per call: TypeName is the bare role name, Model is \"flash\", Prompt is the briefing file verbatim including its final newline, Workspace is \"branch\" (a code-writing child runs in its own worktree; AGY-NATIVE-WORKSPACE-NOT-ISOLATED refuses any other)", briefing, watchdogHint: "After invoking the subagent, set a one-shot schedule timer (e.g. DurationSeconds: 420, TimerCondition: 'any') so a silent child stall wakes the coordinator automatically.", cleanupHint: "After agy-native-integrate.mjs lands and commits the child's work (or the child is discarded), call manage_subagents(Action: \"kill\", ConversationIds: [\"<childId>\"]) so Antigravity deletes its branched worktree immediately (logs and artifacts are preserved).", reference: "skills/pipeline-start/references/antigravity-native-dispatch.md" } });
@@ -373,6 +373,8 @@ export function prepareCriticDispatch(input, deps = {}) {
     carrierRequirement: "Run codex-critic-launch-route.mjs BEFORE spawning so carrier independence is known up front: agentType === role yields source-issued-origin; agentType === 'default' yields caller-authored-fallback.",
     spawnRule: "Pass the printed agentType (critic or critic-high-risk when the sandbox receipt passed, default only when the host has no usable sandbox) as agent_type on spawn_agent; never omit agent_type, because default produces caller-authored-fallback instead of a native Source return.",
   };
+  const knownTaskId = value.admitRequest.taskId;
+  const resolvedTaskId = typeof knownTaskId === "string" && knownTaskId !== "" && admitRequestPlaceholderPaths({ taskId: knownTaskId }).length === 0 ? knownTaskId : null;
   const admitCommand = (value.admitCommand ?? []).map((part) => part.replace("${PIPELINE_PLUGIN_ROOT}/scripts/", `${herePosix}/`));
   return outcome(verb, "ready", {
     packetId: value.admitRequest.packetId, candidate: value.candidate?.commit ?? candidate,
@@ -392,6 +394,8 @@ export function prepareCriticDispatch(input, deps = {}) {
           : "After admit, each briefing file is the prompt of one fresh Critic dispatch, verbatim; replace only its <FILL ...> values. Add nothing to it: no earlier round, no verdict, no explanation (critic-review.md, fail-closed reference boundary). "
             + "On Claude hand the briefing over as a pointer instead of retyping it: run `prepare-dispatch.mjs critic-fill --root <root> --briefing <file> --fill MODEL_ID=<concrete model id> --fill EFFORT=<effort>` and pass the printed promptPointer (two lines) as the whole prompt of the Agent call; the dispatch guard verifies the file against its marker and every later check judges the expanded text. The Antigravity and Codex carriers still carry the full text.",
       nextStep: value.nextStep,
+      // C72 W1-B (R2): the draft request regenerates its taskId placeholder on every run, so a rerun only clears it when the command itself carries the id the output already knows.
+      ...(resolvedTaskId === null ? {} : { rerun: { executable: process.execPath, argv: [SELF, ...criticArgv({ ...input, taskId: resolvedTaskId })] } }),
       ...(value.taskIdResolution === undefined ? {} : { taskIdResolution: value.taskIdResolution }), ...(value.split === undefined ? {} : { split: value.split }) },
   });
 }
@@ -433,13 +437,17 @@ export function prepareCriticFill({ root, briefing, fills = [] }, deps = {}) {
   }
   const promptPointer = renderPointerPrompt({ text: filled.text, path });
   return outcome(verb, "ready", { path, sha256: createHash("sha256").update(filled.text, "utf8").digest("hex"), slots: filled.slots, promptPointer,
-    next: { tool: "Agent", subagent_type: CRITIC_BRIEFING_ROLE, prompt: promptPointer,
-      use: "Pass promptPointer unchanged as the WHOLE prompt of one direct Claude Agent call to pipeline-core:critic: it is a pointer prompt (the generator marker line plus one pipeline-briefing-file line), nothing before, between or after. The dispatch guard checks the file against its marker and hands the Critic exactly the filled briefing; every later check judges that expanded text. A Workflow, Codex or Antigravity carrier takes the full briefing text instead and refuses a pointer." } });
+    // C72 W1-B (DISPATCH-MODEL-MISSING): the Agent call carries the `model` the dispatch check compares; it is the MODEL_ID this fill put into the briefing.
+    next: { tool: "Agent", subagent_type: CRITIC_BRIEFING_ROLE, model: values.get("MODEL_ID"), prompt: promptPointer,
+      use: "Pass promptPointer unchanged as the WHOLE prompt of one direct Claude Agent call to pipeline-core:critic, with the model parameter printed here: it is a pointer prompt (the generator marker line plus one pipeline-briefing-file line), nothing before, between or after. The dispatch guard checks the file against its marker and hands the Critic exactly the filled briefing; every later check judges that expanded text. A Workflow, Codex or Antigravity carrier takes the full briefing text instead and refuses a pointer." } });
 }
 
 // C33A PR-4 (peer report 2026-11-21): re-print the pointer prompt of a briefing critic-fill already wrote, without filling it again (a second fill would
 // need the draft and writes a new file). Only a final file of the critic-fill shape whose Critic marker still verifies is accepted; nothing is written.
 const CRITIC_FINAL_PATH = /^scratch\/critic-briefing\/[A-Za-z0-9][A-Za-z0-9._-]*\/critic(?:-[A-Za-z0-9][A-Za-z0-9._-]*)?\.final\.md$/u;
+
+/** The concrete model id a filled Critic briefing names on its `Requested route: <id> at <effort>` line (the MODEL_ID slot of the template), or null. */
+const modelOfFilledBriefing = (text) => /^- Requested route: (\S+) at \S+/mu.exec(text)?.[1] ?? null;
 
 export function prepareCriticPointer({ root, briefing }, deps = {}) {
   const verb = "critic-pointer";
@@ -454,8 +462,8 @@ export function prepareCriticPointer({ root, briefing }, deps = {}) {
   if (!verified.ok) return refuse(verified.code, "the file is not an unchanged critic-fill output: its Critic marker is missing or does not cover its bytes", "never edit a filled briefing; run `prepare-dispatch.mjs critic-fill` on its draft again");
   const promptPointer = renderPointerPrompt({ text, path });
   return outcome(verb, "ready", { path, sha256: createHash("sha256").update(text, "utf8").digest("hex"), promptPointer,
-    next: { tool: "Agent", subagent_type: CRITIC_BRIEFING_ROLE, prompt: promptPointer,
-      use: "Pass promptPointer unchanged as the WHOLE prompt of one direct Claude Agent call to pipeline-core:critic, exactly as critic-fill printed it." } });
+    next: { tool: "Agent", subagent_type: CRITIC_BRIEFING_ROLE, ...(modelOfFilledBriefing(text) === null ? {} : { model: modelOfFilledBriefing(text) }), prompt: promptPointer,
+      use: "Pass promptPointer unchanged as the WHOLE prompt of one direct Claude Agent call to pipeline-core:critic, with the model parameter printed here, exactly as critic-fill printed it." } });
 }
 
 const TEMPLATE_PATH = join(HERE, "..", "templates", "prompts", "critic-review.md");
@@ -597,7 +605,7 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
       ? { tool: "invoke_subagent", TypeName: "readiness-reviewer", Model: "flash", briefing: built.briefingPath, note: "replace <FILL_MODEL> if present, prepare via antigravity-native-dispatch-prepare.mjs, and pass the stamped prompt intact" }
       : runner === "codex"
         ? { tool: "spawn_agent", role: "readiness-reviewer", briefing: built.briefingPath, recommendedWaitTimeoutMs: 240000 }
-        : { tool: "Agent", subagent_type: "pipeline-core:readiness-reviewer", briefing: built.briefingPath },
+        : { tool: "Agent", subagent_type: "pipeline-core:readiness-reviewer", model: input.modelId ?? "<the concrete model id of this session; pass --model-id to have it printed>", briefing: built.briefingPath },
   });
 }
 
@@ -716,7 +724,25 @@ export function parsePrepareDispatchArgv(argv) {
 /** What the critic-round verb body needs from this module (passed in, so that module imports nothing from here). */
 const ROUND_HOST = { prepareCriticDispatch, prepareCriticFill, stopped, outcome, usageRepair, criticArgv, SELF };
 
-export function runPrepareDispatch(argv, deps = {}) {
+// C72 W1-B (B5/C43): the valid values, or where the default comes from, of the flags an argument refusal most often names. Added to the refusal reason for each flag the reason mentions.
+const FLAG_VALUES = {
+  "--route-id": "session-critic", "--adapter": "session-functional-equivalent", "--provider": "anthropic on Claude, openai on Codex, google on Antigravity",
+  "--model-id": "one concrete model id of this session (letters, digits, dot, underscore, hyphen), never inherit", "--effort": "low, medium, high, xhigh or max",
+  "--agent-type": "critic, critic-high-risk or default (Codex only; the critic verb prints the launch route)", "--session-label": "lower-case letters, digits, dot, underscore, hyphen (optional)",
+  "--candidate": "the full commit id, from git rev-parse HEAD", "--base": "a git ref or commit id the review range starts after", "--spec": "the repository-relative path of the feature Spec",
+  "--package": "the path of a package JSON under scratch/; its skeleton is printed by: prepare-dispatch.mjs goldfish --print-template", "--folder": "the scratch/critic-briefing/<folder> printed in the close command of critic-round prepare",
+  "--feature": "the feature id, the directory name under specs/", "--root": "the repository root", "--briefing": "the briefing file path the previous step printed",
+};
+function withFlagValues(result) {
+  const reason = result?.stop?.step === "arguments" && result.stop.code === "PREP-ARGUMENT" ? String(result.stop.reason ?? "") : null;
+  if (reason === null) return result;
+  const named = [...new Set(reason.match(/--[a-z][a-z-]*/gu) ?? [])].filter((flag) => Object.hasOwn(FLAG_VALUES, flag) && !reason.includes(`${flag}: `));
+  return named.length === 0 ? result : { ...result, stop: { ...result.stop, reason: `${reason}; valid values: ${named.map((flag) => `${flag}: ${FLAG_VALUES[flag]}`).join("; ")}` } };
+}
+
+export function runPrepareDispatch(argv, deps = {}) { return withFlagValues(runPrepare(argv, deps)); }
+
+function runPrepare(argv, deps = {}) {
   const parsed = parsePrepareDispatchArgv(argv);
   if (parsed.error !== undefined) return stopped(["critic", "critic-round", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(argv[0]) ? argv[0] : "goldfish", "arguments", { code: "PREP-ARGUMENT", reason: parsed.error, repair: usageRepair(argv[0] === "critic-round" ? `critic-round ${argv[1]}` : argv[0]) }, "PREP-ARGUMENT");
   if (parsed.options.printTemplate === true) return printTemplate(parsed.options.verb, parsed.options.round ?? null);

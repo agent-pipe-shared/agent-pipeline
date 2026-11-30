@@ -862,3 +862,20 @@ test("C55: parseArgs accepts --timeout <seconds> (1..14400) and rejects out-of-r
     );
   }
 });
+
+// C72 W1-B (C39): a long run says it is alive: one `still running after N s` line on stderr per heartbeat period (60 s by default; the test shortens it).
+test("C72 W1-B: the CLI prints a still-running line on stderr while the child runs, and none for a run shorter than the period", () => {
+  const dir = makeTempRepo();
+  try {
+    const env = { ...process.env, PIPELINE_CAPTURE_HEARTBEAT_SECONDS: "1" };
+    const slow = spawnSync(process.execPath, [CLI_PATH, "--out", "evidence.txt", "--label", "hb", "--", "node", "-e", "setTimeout(() => {}, 2600);"], { cwd: dir, encoding: "utf8", env });
+    assert.equal(slow.status, 0, slow.stderr);
+    const lines = slow.stderr.split("\n").filter((line) => /still running after/u.test(line));
+    assert.ok(lines.length >= 2, slow.stderr);
+    assert.match(lines[0], /still running after 1 s/u);
+    const quick = spawnSync(process.execPath, [CLI_PATH, "--out", "evidence2.txt", "--label", "hb", "--", "node", "-e", "process.exit(0)"], { cwd: dir, encoding: "utf8", env: { ...env, PIPELINE_CAPTURE_HEARTBEAT_SECONDS: "30" } });
+    assert.equal(quick.stderr, "");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

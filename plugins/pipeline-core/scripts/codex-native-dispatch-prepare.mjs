@@ -55,6 +55,8 @@ const rejected = (code, reason, repair) => ({ schema: CODEX_PREPARE_SCHEMA, stat
 // context has run (not probed), so the route is OFF unless this exact value is set; any other value keeps the full text. The stop hook re-checks the digest.
 export const CODEX_BRIEFING_BY_REFERENCE_ENV = "PIPELINE_CODEX_BRIEFING_BY_REFERENCE";
 export const CODEX_BRIEFING_BY_REFERENCE_SUPPORTED = "supported";
+// C72 W1-B (B12): the one line that says why the full briefing text is delivered and how to change it; the default itself is unchanged.
+const FULL_TEXT_NOTE = `full-text delivery: the by-reference route is off unless ${CODEX_BRIEFING_BY_REFERENCE_ENV}=${CODEX_BRIEFING_BY_REFERENCE_SUPPORTED} is set; set it to hand the child a verified pointer to the briefing file instead of the whole text`;
 export const CODEX_POINTER_RECORD_SCHEMA = "pipeline.codex-briefing-by-reference.v1";
 const rawSha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
 /** The private record of a pointer delivery, keyed by the prepared token; the SubagentStop hook compares the file with it. `false` when it cannot be kept. */
@@ -101,7 +103,7 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env, 
   if (!observeGovernanceScope({ rootDir: physicalRoot }).requiresEnforcement) {
     return { schema: CODEX_PREPARE_SCHEMA, status: "not-applicable", code: "CODEX-PREPARE-NOT-GOVERNED",
       reason: "this repository is not enrolled in Pipeline governance, so no admission applies and no state was written",
-      briefingDelivery: "full-text", spawn_agent: { agent_type: agentType, message: text, fork_turns: "none" }, modelCalls: 0 };
+      briefingDelivery: "full-text", briefingDeliveryNote: FULL_TEXT_NOTE, spawn_agent: { agent_type: agentType, message: text, fork_turns: "none" }, modelCalls: 0 };
   }
   const identity = resolveModelRoleHostSessionIdentity({ runner: "codex", env });
   if (!identity.ok) {
@@ -168,7 +170,7 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env, 
   const pointer = pointerMessage !== null && recordPointerBriefing({ commonDir, pendingToken: preparedToken, sessionId: identity.sessionId, dispatchId, path: briefing, sha256: briefingSha256 });
   if (pointerMessage !== null && !pointer) warnings.push("the by-reference switch is on but the digest record of this prepared state could not be kept, so the full briefing text is returned");
   const briefingDelivery = pointer ? "pointer" : "full-text";
-  return { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, briefingSha256,
+  return { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, ...(briefingDelivery === "full-text" && !byReference ? { briefingDeliveryNote: FULL_TEXT_NOTE } : {}), briefingSha256,
     // C66 TA1 (T8): like the Critic path, the child starts from its briefing alone and never inherits the parent's history.
     spawn_agent: { agent_type: agentType, message: pointer ? pointerMessage : text, fork_turns: "none" },
     waitContract: { minTimeoutMs: 240_000, maxIdleProbesWhileWorkerRunning: 2 },

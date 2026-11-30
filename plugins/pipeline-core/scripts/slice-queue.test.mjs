@@ -677,7 +677,21 @@ check("C71 J wave: a repository with no readable feature profile offers every re
   assert.equal(result.json.serialized.some((entry) => entry.cause === "vertical-slice-first"), false);
 });
 
-assert.equal(cases.length, 38, "the complete CLI corpus must be registered before execution begins");
+// C72 W1-B (B6): an empty wave while ready slices are held back says so, instead of "no ready slice".
+check("C72 W1-B wave: an empty wave whose ready slices are all held by the vertical-slice gate names them and the next step, never 'no ready slice'", () => {
+  const counts = { live: 1, blocked: 0, held: 0, done: 0 };
+  const held = [{ id: "slice-core", code: "DBG-VERTICAL-SLICE-FIRST", cause: "vertical-slice-first", reason: "Next step: brief the thin path first" }];
+  const answer = queueCli.emptyWaveAnswer({ counts, held });
+  assert.equal(answer.reason.code, "SQW-ALL-HELD");
+  assert.match(answer.reason.text, /slice-core/u);
+  assert.match(answer.reason.text, /Next step: brief the thin path first/u);
+  assert.doesNotMatch(answer.instruction, /Nothing is ready/u);
+  const none = queueCli.emptyWaveAnswer({ counts, held: [] });
+  assert.equal(none.reason.code, "SQW-NO-READY");
+  assert.match(none.instruction, /Nothing is ready/u);
+});
+
+assert.equal(cases.length, 39,"the complete CLI corpus must be registered before execution begins");
 process.on("exit", () => {
   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
 });

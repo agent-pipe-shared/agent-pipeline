@@ -89,6 +89,8 @@ export function parseArgs(argv) {
   const keys = { "--root": "root", "--wave": "wave", ...(verb === "apply" ? { "--expect-sha256": "expect" } : {}) };
   for (let i = 0; i < flags.length; i += 1) {
     const flag = flags[i], key = keys[flag] ?? null;
+    // C72 W1-B (C43): the help calls the file a manifest, so --manifest is the natural wrong guess; name the flag that takes it, and skip its value.
+    if (flag === "--manifest") { errors.push("unknown flag --manifest: the manifest file is passed as --wave <manifest file>"); if (flags[i + 1] !== undefined && !flags[i + 1].startsWith("--")) i += 1; continue; }
     if (key === null) { errors.push(flag.startsWith("-") ? `unknown flag ${flag}` : `unexpected argument ${flag}`); continue; }
     const value = flags[i + 1];
     if (value === undefined || value === "" || value.startsWith("--") || /[\u0000-\u001f\u007f]/u.test(value)) errors.push(`flag ${flag} needs one value`);

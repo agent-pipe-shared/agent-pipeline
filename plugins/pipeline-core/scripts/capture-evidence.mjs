@@ -54,6 +54,7 @@
  * here and write NO artifact at all -- never a truncated-but-plausible-looking capture, never a
  * fabricated exit code. `maxBuffer` defaults to 64 MiB and is caller-overridable.
  */
+import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
@@ -169,6 +170,19 @@ function redactedOrNull(text, repoRoot, homeDir) {
 // own path cannot be safely printed; the operator is told a file WAS written and what it reported,
 // just not exactly where, and can still locate it via the (redacted, known-safe) --out argument
 // they supplied on the command line.
+// C72 W1-B (C39): the wrapped command runs in a blocking spawn, so a timer in this process cannot fire. A tiny sibling process prints
+// `still running after N s` on stderr every period (60 s; PIPELINE_CAPTURE_HEARTBEAT_SECONDS shortens it for tests), ends with the capture and when this process is gone.
+const HEARTBEAT_SCRIPT = "const [period, parent] = process.argv.slice(1).map(Number); let seconds = 0; setInterval(() => { try { process.kill(parent, 0); } catch { process.exit(0); } seconds += period; process.stderr.write(`capture-evidence: still running after ${seconds} s\\n`); }, period * 1000);";
+function startHeartbeat(env = process.env) {
+  const given = Number(env.PIPELINE_CAPTURE_HEARTBEAT_SECONDS);
+  const period = Number.isSafeInteger(given) && given >= 1 ? given : 60;
+  try {
+    const child = spawn(process.execPath, ["-e", HEARTBEAT_SCRIPT, String(period), String(process.pid)], { stdio: ["ignore", "ignore", "inherit"] });
+    child.on("error", () => {});
+    return { stop: () => { try { child.kill(); } catch { /* already gone */ } } };
+  } catch { return { stop: () => {} }; }
+}
+
 function runCli() {
   const cwd = process.cwd();
   const homeDir = homedir();
@@ -195,8 +209,10 @@ function runCli() {
     process.exitCode = 1;
     return;
   }
+  const heartbeat = startHeartbeat();
   try {
     const { exitCode, out, timedOut, timeoutMs } = captureEvidence({ ...parsed, timeoutMs: resolveCliTimeoutMs(parsed), cwd, repoRoot, homeDir });
+    heartbeat.stop();
     const safeOut = redactedOrNull(out, repoRoot, homeDir);
     if (timedOut) {
       const safeCommand = redactedOrNull(parsed.command.join(" "), repoRoot, homeDir) ?? "<command withheld: contains a host path>";
@@ -215,6 +231,7 @@ function runCli() {
     }
     process.exitCode = exitCode;
   } catch (error) {
+    heartbeat.stop();
     const safe = redactedOrNull(error.message, repoRoot, homeDir);
     process.stderr.write(
       `capture-evidence: ${safe ?? "refused to print the error -- it contains an absolute host path outside the redaction boundary."}\n`,

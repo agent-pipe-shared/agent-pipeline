@@ -1304,3 +1304,38 @@ test("C70-K the verbs are in the help and the argument parser: usage lines for p
   assert.match(repair, /critic-round close --root/u);
   assert.ok(bytes(repair) < REPAIR_LIMIT);
 });
+
+// --- C72 W1-B (AC-264 closest accepted criterion; intake rows B5, C43): the preparation refusals name the valid values, the printed rerun carries the resolved task id, every printed Agent call carries its model. ---
+
+test("C72 W1-B: a PREP-ARGUMENT refusal names the valid values of each flag it names (route, adapter, provider, effort, model), not only the flag names", () => {
+  const route = kPrepare(["--model-id", "m-1", "--effort", "max"], { runner: "claude" }).result;
+  assert.equal(route.stop.code, "PREP-ARGUMENT");
+  for (const value of ["--route-id: session-critic", "--adapter: session-functional-equivalent", "--provider: anthropic"]) assert.ok(route.stop.reason.includes(value), `${value} in ${route.stop.reason}`);
+  const model = kPrepare(["--effort", "max", ...K_ROUTE], { runner: "claude" }).result;
+  assert.match(model.stop.reason, /--model-id: .*never inherit/u);
+  const codex = kPrepare(["--model-id", "m-1", "--effort", "max"], { runner: "codex" }).result;
+  assert.match(codex.stop.reason, /--agent-type: critic, critic-high-risk or default/u);
+  const plain = runPrepareDispatch(["critic", "--root", ROOT], {});
+  assert.match(plain.stop.reason, /--candidate: the full commit id/u);
+  assert.match(runPrepareDispatch(["goldfish"], {}).stop.reason, /--package: .*--print-template/u);
+});
+
+test("C72 W1-B: the ready Critic preparation prints a rerun that carries the resolved task id, and none while the task id is still a placeholder", () => {
+  const files = { mkdir: () => {}, writeFile: () => {}, exists: (path) => !String(path).endsWith("finalization-request.json"), readFile: () => SAME_CANDIDATE };
+  const commit = { status: 0, stdout: `${"d".repeat(40)}\n`, stderr: "" };
+  const resolved = prepareCriticDispatch(CRITIC, { ...files, runCommand: stub({ "git log": commit, "critic-dispatch-preflight.mjs": ok(PACKET_READY), "git rev-list": REV_LIST }).runCommand });
+  assert.equal(resolved.status, "ready");
+  const argv = resolved.next.rerun.argv;
+  assert.equal(argv[argv.indexOf("--task-id") + 1], "T1", "running the printed command clears the placeholder");
+  assert.equal(argv[1], "critic");
+  const open = { ...PACKET_READY, admitRequest: { ...PACKET_READY.admitRequest, taskId: "<FILL taskId: the dispatch record task id>" } };
+  const unresolved = prepareCriticDispatch(CRITIC, { ...files, runCommand: stub({ "git log": commit, "critic-dispatch-preflight.mjs": ok(open), "git rev-list": REV_LIST }).runCommand });
+  assert.equal(unresolved.next.rerun, undefined, "no id is guessed");
+});
+
+test("C72 W1-B: every Agent call the preparation prints for a Claude Critic carries the model the dispatch check compares (DISPATCH-MODEL-MISSING)", () => {
+  const { result, written } = fillRun(draftFor());
+  assert.equal(result.next.model, "claude-opus-4-1", "critic-fill: the MODEL_ID it filled");
+  const again = prepareFill.prepareCriticPointer({ root: ROOT, briefing: result.path }, { readFile: () => written[0][1] });
+  assert.equal(again.next.model, "claude-opus-4-1", "critic-pointer: the model the filled briefing names");
+});

@@ -511,3 +511,12 @@ test("apply: Antigravity branches land through the integrate functions (authorsh
     assert.equal(commitsSince(root, base), 3, "the repeat lands nothing");
   } finally { cleanup(root); }
 });
+
+// C72 W1-B (C43): a caller who types --manifest (the word the help calls the file) is told the flag is --wave and what it takes.
+test("C72 W1-B: --manifest is refused naming --wave <manifest file>, and the missing --wave is not reported twice", async () => {
+  const { parseArgs } = await import("./land-wave.mjs");
+  const parsed = parseArgs(["plan", "--root", "r", "--manifest", "scratch/w.json"]);
+  assert.ok(Array.isArray(parsed.errors), "refused");
+  assert.ok(parsed.errors.some((error) => /--manifest/u.test(error) && /--wave <manifest file>/u.test(error)), parsed.errors.join("; "));
+  assert.equal(parseArgs(["plan", "--root", "r", "--wave", "scratch/w.json"]).wave, "scratch/w.json", "the working spelling is unchanged");
+});

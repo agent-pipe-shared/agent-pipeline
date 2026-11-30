@@ -57,7 +57,12 @@ export function run(argv, cwd = process.cwd()) {
 }
 
 if (isDirectInvocation(import.meta.url)) {
-  const { exit, output } = run(process.argv.slice(2));
-  process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
-  process.exitCode = exit;
+  const argv = process.argv.slice(2);
+  // C72 W1-B: `--help` alone prints the usage and runs nothing (the same shape as prepare-dispatch and slice-queue).
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) process.stdout.write(`${USAGE}\nPrints the slice-queue proposal for the modules of the PRD's approved architecture design, read-only. Exit 0 proposal, 2 usage, 3 design or proposal refused.\n`);
+  else {
+    const { exit, output } = run(argv);
+    process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
+    process.exitCode = exit;
+  }
 }
