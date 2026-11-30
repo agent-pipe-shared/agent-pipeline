@@ -454,6 +454,26 @@ export function renderAgentObligations({ rootDir = REPO_ROOT } = {}) {
   put();
   for (const line of SCRIPT_SYNOPSES) put(`- \`node <plugin-root>/scripts/${line}\``);
   put();
+
+  put("## 11. The runner's shell and tools, the consumer's paths, the edit and evidence routes");
+  put();
+  put("<!-- hand-maintained (C73 S6, AC-264): measured from the 2026-11-30 greenfield transcripts on all three");
+  put("     runners; role/working rules, not values a guard exports. -->");
+  put();
+  put("- **Shell per runner.** Antigravity on Windows runs Windows PowerShell 5: no `&&` (use one command per call),");
+  put("  `Get-ChildItem` instead of `ls -la`/`ls -R`, `Select-String` instead of `rg`/`grep`, `Get-Content` instead of");
+  put("  `cat`; `rg` is absent unless probed. Claude and Codex on WSL or Linux run the closed POSIX grammar of §1.");
+  put("  One command per call on every runner.");
+  put("- **Your own briefing and this file** are read with the runner's native Read tool (an absolute path) or the");
+  put("  admitted read form of §1; never open with `ls && git rev-parse` or `ls plugins`.");
+  put("- **Consumer paths.** A Pipeline script is named by the absolute plugin root the dispatch printed:");
+  put("  `node <plugin-root>/scripts/<script>.mjs`, never `plugins/pipeline-core/...` relative to a consumer project");
+  put("  (the plugin is not in its tree: module not found). A consumer briefing does not cite a plugin-internal ADR or doc path.");
+  put("- **Edit and read routes.** Change files with the Edit or Write tool, never a heredoc append or a shell redirect.");
+  put("  Read with the admitted forms: no `grep --include`, no `tail -c`, no `node -e` (write a script under `scratch/`).");
+  put("- **Evidence route.** `capture-evidence.mjs --out <file>` takes the repo-relative evidence path the briefing names,");
+  put("  never a temporary directory outside the repository; one `--out` per capture, never reuse a path for a second capture.");
+  put();
   return `${lines.join("\n")}\n`;
 }
 

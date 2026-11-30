@@ -29,6 +29,7 @@ USAGE (Elephant)
    budget that is also the stop condition. Do not retype the rules here — the
    copy drifts, which is the defect the generated file exists to remove.
    A repeat grammar refusal prints only a short list of admitted shapes; the complete list is the generated "Admitted shell shapes" block of the briefing, which opens with that short list and says that inline `node -e` code is refused (write a script file under scratch/ instead).
+   The runner's real shell and tools, the consumer's plugin-root paths and the edit and evidence routes are in `agent-obligations.md` §11 (Antigravity on Windows is Windows PowerShell 5, without `&&` or `rg`): name the briefing's own read form and evidence path in field 2/3, never an opening `ls && git rev-parse`.
 1. **One briefing, one independently verifiable outcome — or one coherent
    correction assignment for a frozen batch.** The item owner receives analysis,
    test cases, implementation and targeted checks together. Do not split those

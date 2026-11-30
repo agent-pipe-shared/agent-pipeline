@@ -101,6 +101,9 @@ transport only. Do not `define_subagent` a Pipeline role yourself; `dispatch-bri
   reaches it verbatim. The child commits on its own branch; the Elephant's commit is the take-over above followed by the existing
   `scripts/goldfish-host-commit-recover.mjs` plan/apply route. There is no Antigravity-only commit mechanism and no in-session
   implementation by the Elephant as a sanctioned route.
+- **The child's shell (measured 2026-11-30, three-runner greenfield).** On Windows an Antigravity child runs Windows PowerShell 5: no `&&`
+  (one command per call), `Get-ChildItem`/`Select-String`/`Get-Content` for `ls`/`rg`/`cat`, and `rg` is absent unless probed. Every flash worker
+  and Critic child that opened with bash forms lost 2-3 steps. The briefing carries `agent-obligations.md` §11, which states this per runner.
 - **Not measured, so not assumed.** The spelling of `modelName` beyond the two values above, the descriptor state of a killed or
   failed child, descriptor timing, a hook at a child's end, and whether a global (Pipeline) hook install fires once or twice per child tool call.
 

@@ -420,3 +420,52 @@ test("C30K-K18: the two GIT-03 refusal texts that name forms keep their exact by
   const malformed = finishedCommitMessageFindings("feat(x): x\n\nDispatch: invented (elephant)\nAI-Assisted: true\n", opts).findings.find((finding) => finding.code === "GIT-03-DISPATCH-MALFORMED");
   assert.equal(malformed.detail, "the final `Dispatch: invented (elephant)` entry is not an admitted work-package binding");
 });
+
+// C73 S6 (AC-264): briefings name each runner's real shell and tools, the consumer's real paths, and the edit and evidence routes.
+function section11() {
+  const document = renderAgentObligations();
+  const start = document.indexOf("## 11. ");
+  assert.ok(start >= 0, "a section 11 on the runner's shell, tools and routes exists");
+  return document.slice(start);
+}
+
+test("C73 S6: section 11 names the Antigravity-on-Windows shell as PowerShell 5 and the POSIX grammar for Claude and Codex", () => {
+  const text = section11();
+  assert.match(text, /Antigravity on Windows[^\n]*Windows PowerShell 5/u);
+  assert.match(text, /no `&&`/u);
+  for (const form of ["Get-ChildItem", "Select-String", "Get-Content"]) assert.ok(text.includes(form), `${form} is named`);
+  assert.match(text, /`rg` is absent unless probed/u);
+  assert.match(text, /one command per call/iu);
+  assert.match(text, /Claude and Codex on WSL or Linux[^\n]*closed POSIX grammar/u);
+  assert.match(text, /own briefing[^\n]*native Read tool/u);
+  assert.match(text, /never open with `ls && git rev-parse`/u);
+});
+
+test("C73 S6: section 11 names the consumer path rule and the edit and evidence routes", () => {
+  const text = section11();
+  assert.match(text, /<plugin-root>[^\n]*never `plugins\/pipeline-core\/\.\.\.` relative to a consumer/u);
+  assert.match(text, /plugin-internal ADR/u);
+  assert.match(text, /Edit or Write/u);
+  assert.match(text, /never a heredoc append/u);
+  for (const form of ["grep --include", "tail -c", "node -e"]) assert.ok(text.includes(form), `${form} is named as not admitted`);
+  assert.match(text, /capture-evidence\.mjs --out[^\n]*repo-relative evidence path/u);
+  assert.match(text, /one `--out` per capture/u);
+});
+
+test("C73 S6: the Critic template names the plugin root and the commit-required step before critic-round prepare", () => {
+  const critic = readFileSync(join(REPO_ROOT, "templates", "prompts", "critic-review.md"), "utf8");
+  assert.doesNotMatch(critic, /`node plugins\/pipeline-core\/scripts\//u, "no relative plugin script command for a consumer");
+  assert.match(critic, /critic-round prepare[^\n]*commit-required/u);
+  assert.match(critic, /full-test-suite\.json[^\n]*full-test-suite\.log[^\n]*lifecycle\.json/u);
+  const vendored = readFileSync(join(REPO_ROOT, "plugins", "pipeline-core", "templates", "prompts", "critic-review.md"), "utf8");
+  assert.equal(vendored, critic);
+});
+
+test("C73 S6: the Goldfish template points at section 11 and the references state the shell and the commit step", () => {
+  const goldfish = readFileSync(join(REPO_ROOT, "templates", "prompts", "goldfish-task.md"), "utf8");
+  assert.match(goldfish, /agent-obligations\.md[^\n]*§11/u);
+  const reference = readFileSync(join(REPO_ROOT, "plugins", "pipeline-core", "skills", "pipeline-start", "references", "antigravity-native-dispatch.md"), "utf8");
+  assert.match(reference, /Windows PowerShell 5/u);
+  const continuation = readFileSync(join(REPO_ROOT, "plugins", "pipeline-core", "skills", "pipeline-start", "references", "implementation-continuation.md"), "utf8");
+  assert.match(continuation, /critic-round prepare[^\n]*commit-required/u);
+});

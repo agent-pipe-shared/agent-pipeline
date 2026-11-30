@@ -136,6 +136,9 @@ To continue a course after its first Critic round (takeover of an old batch, lin
 delta request, refusal codes), follow the section
 "Continuing a Critic course after the first round (PF-94)" in `skills/critic-review/SKILL.md`.
 
+`critic-round prepare` first stops on `commit-required` while the Verify evidence is uncommitted: commit exactly the printed `commitPaths` (typically
+`full-test-suite.json`, `full-test-suite.log` and `lifecycle.json`) in one evidence-only commit with the printed commit command, then rerun the identical command.
+
 A delta round (round 2 and later) has ONE route: `node <plugin-root>/scripts/critic-delta-round.mjs --root <root> --spec <spec> --log <evidence log>
 --out <evidence file> --input <delta input json> [--candidate <ref>] [--base <ref>] [--confirm-full-round] -- <diagnostic command>`. It runs the
 diagnostic, registers it, writes the delta skeleton, adds the delta request and runs the dispatch preflight, and it stops at each point where
