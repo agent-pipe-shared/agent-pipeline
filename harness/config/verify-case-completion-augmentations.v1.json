@@ -304,7 +304,8 @@
           "SQ40",
           "SQ41",
           "SQ42",
-          "SQ43"
+          "SQ43",
+          "SQ44"
         ],
         "maxBytes": 65536
       }
@@ -744,6 +745,7 @@
           "NGHF-TF6",
           "NGHF-TF7",
           "NGHF-TF8",
+          "NGHF-TF9",
           "NGHF01",
           "NGHF01-DEEP",
           "NGHF01-DEEP-C23A",
@@ -2248,7 +2250,9 @@
           "SC41",
           "SC42",
           "SC43",
-          "SC44"
+          "SC44",
+          "SC45",
+          "SC46"
         ],
         "maxBytes": 65536
       },
@@ -2433,7 +2437,8 @@
           "CMP047",
           "CMP048",
           "CMP049",
-          "CMP050"
+          "CMP050",
+          "CMP051"
         ],
         "maxBytes": 65536
       },
@@ -2894,7 +2899,9 @@
           "NGHR15",
           "NGHR16",
           "NGHR17",
-          "NGHR18"
+          "NGHR18",
+          "NGHR19",
+          "NGHR20"
         ],
         "maxBytes": 65536
       },
