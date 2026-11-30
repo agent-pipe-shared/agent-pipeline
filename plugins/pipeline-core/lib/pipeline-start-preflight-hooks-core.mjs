@@ -516,11 +516,17 @@ export function observeConcurrentSessionWarning({
  * ALF-C-C6G4-F2 (AC-179): the typed HOOK-SNAPSHOT-STALE code for EVERY stale mandatory hook (pre-commit, commit-msg),
  * naming the hook, exactly as the pre-push observation does. Detection only: it never changes `status` or `nextAction`.
  */
-export function staleMandatoryHookSnapshots(cloneProvisioning) {
+export function staleMandatoryHookSnapshots(cloneProvisioning, { cwd = process.cwd() } = {}) {
   const checks = Array.isArray(cloneProvisioning?.checks) ? cloneProvisioning.checks : [];
+  // C72 W1-I (B2): the entry says "refresh hooks" in its own words and carries the one command (the hook's own refusal prints the same one), so a status that reads as
+  // onboarding invalid still names the repair. A Goldfish or Critic gets the message without the command (scopePreflightToRole).
+  const refreshCommand = `node "${resolve(PRE_PUSH_HOOK_PLUGIN_LIB_DIR, "..", "scripts", "refresh-mandatory-hooks.mjs")}" --root "${resolve(cwd)}"`;
   return MANDATORY_HOOK_IDS
     .filter((id) => checks.some((entry) => entry?.id === id && entry.status === "refresh"))
-    .map((id) => ({ code: "HOOK-SNAPSHOT-STALE", id, hook: id.replace(/-hook$/u, "") }));
+    .map((id) => {
+      const hook = id.replace(/-hook$/u, "");
+      return { code: "HOOK-SNAPSHOT-STALE", id, hook, message: `refresh hooks: the ${hook} git hook is bound to an older plugin snapshot than the loaded plugin; the coordinator runs the one refresh command once and repeats the refused step (bypassing the hook is forbidden)`, refreshCommand };
+    });
 }
 
 /**

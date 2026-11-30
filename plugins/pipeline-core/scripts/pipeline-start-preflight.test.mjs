@@ -3102,3 +3102,57 @@ test("C70-T-3: main carries browserCapability beside the typed result, the entry
   assert.match(source, /observeBrowserCapabilityForEntry\(role\)/u, "the process entry observes it");
   assert.doesNotMatch(source.slice(source.indexOf("export function pipelineStartPreflightExitCode"), source.indexOf("export const WORKTREE_SWEEP_SCHEMA")), /browserCapability/u, "the exit code never reads it");
 });
+
+// ---- C72 W1-I: runtime refusals name their cause (B3, C8, C13). Namespace imports: a missing export fails ONE case, never the file. ----
+import * as preflightCoreW1i from "../lib/pipeline-start-preflight-core.mjs";
+import * as sandboxFailureW1i from "../lib/sandbox-failure.mjs";
+import { selectModelRoleForTask as selectModelRoleForTaskW1i } from "./model-role-dispatch-select.mjs";
+
+test("C72-W1I B3: a dispatched child whose identity is unbound is never ready, names the coordinator's next step, and exits non-zero", () => {
+  const refusal = () => ({ ok: false, status: "refused", code: "MODEL-ROLE-SESSION-IDENTITY-CONFLICT" });
+  for (const role of ["goldfish", "critic"]) {
+    const out = preflightCoreW1i.attachModelRoleBootstrap({ status: "ready", roleScope: { role } }, refusal, {});
+    assert.equal(out.status, "child-identity-unbound", role);
+    assert.equal(out.modelRoleBootstrap.code, "MODEL-ROLE-SESSION-IDENTITY-CONFLICT", role);
+    assert.match(out.childIdentity.nextAction, /coordinator/iu, "names who acts next");
+    assert.match(out.childIdentity.nextAction, /(?:stop|do not)/iu, "and that the child does not proceed");
+    assert.equal(pipelineStartPreflightExitCode(out), 2, `${role}: a non-ready status exits non-zero`);
+  }
+  // Only a child and only this code: the coordinator and every other refusal keep the envelope's own status.
+  assert.equal(preflightCoreW1i.attachModelRoleBootstrap({ status: "ready" }, refusal, {}).status, "ready");
+  assert.equal(preflightCoreW1i.attachModelRoleBootstrap({ status: "ready", roleScope: { role: "elephant" } }, refusal, {}).status, "ready");
+  const other = preflightCoreW1i.attachModelRoleBootstrap({ status: "ready", roleScope: { role: "goldfish" } }, () => ({ ok: false, status: "refused", code: "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED" }), {});
+  assert.equal(other.status, "ready");
+});
+
+test("C72-W1I B3: the unbound-child refusal also holds when the bootstrap answers asynchronously", async () => {
+  const out = await preflightCoreW1i.attachModelRoleBootstrap({ status: "ready", roleScope: { role: "goldfish" } }, async () => ({ ok: false, status: "refused", code: "MODEL-ROLE-SESSION-IDENTITY-CONFLICT" }), {});
+  assert.equal(out.status, "child-identity-unbound");
+});
+
+test("C72-W1I C13: a policy-required bootstrap status is an expected informational status, not a failure", () => {
+  const field = preflightCoreW1i.modelRoleBootstrapField({ status: "refused", code: "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED" });
+  assert.equal(field.informational, true);
+  assert.match(field.notice, /expected/iu);
+  assert.match(field.notice, /pipeline\.user\.yaml/u, "names where the route is configured");
+  assert.equal(Object.hasOwn(preflightCoreW1i.modelRoleBootstrapField({ status: "ready", code: "X" }), "informational"), false);
+});
+
+test("C72-W1I C13: MODEL-ROLE-SELECT-ROUTE-UNAVAILABLE names the route that is available", () => {
+  const selected = selectModelRoleForTaskW1i({ rootDir: "/repo", runner: "codex", taskRoute: "duty.unknown", env: { CODEX_SESSION_ID: "session-w1i" },
+    routeSource: { ok: false, code: "MODEL-ROLE-ROUTE-SOURCE-INCOMPLETE" },
+    familyInvocationEntry: { observeActivation: () => ({ ok: true, status: "inactive" }) }, readCommonDir: () => "/repo/.git" });
+  assert.equal(selected.code, "MODEL-ROLE-SELECT-ROUTE-UNAVAILABLE");
+  assert.match(selected.nextAction, /duty\.unknown/u, "names the refused route");
+  assert.match(selected.nextAction, /duty\.implement/u, "and one that is available");
+});
+
+test("C72-W1I C8: an EPERM from a sandboxed spawn is named as the sandbox boundary with the host-authorized retry, not a home-directory problem", () => {
+  assert.equal(typeof sandboxFailureW1i.describeSandboxFailure, "function");
+  const failure = sandboxFailureW1i.sanitizeSandboxFailure({ failureCode: "sandbox_spawn_failed", osCode: "EPERM", syscall: "spawnSync", executionBoundary: "nested-codex-sandbox", originLayer: "native-standard" });
+  const text = sandboxFailureW1i.describeSandboxFailure(failure);
+  assert.match(text, /sandbox boundary/iu);
+  assert.match(text, /host-authorized/iu, "names the retry");
+  assert.doesNotMatch(text, /home.?dir/iu, "never reads as a home-directory problem");
+  assert.equal(sandboxFailureW1i.describeSandboxFailure(sandboxFailureW1i.sanitizeSandboxFailure({ failureCode: "sandbox_spawn_failed", osCode: "ENOENT" })), null, "only a permission refusal is the sandbox's");
+});

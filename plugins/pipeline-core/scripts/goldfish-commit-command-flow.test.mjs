@@ -443,3 +443,73 @@ test("PRODUCER-T (f) RED by design: with the returned message written to message
   assert.equal(run("git", ["show", "-s", "--format=%B", "HEAD"]).trimEnd(), PRODUCER_T_MESSAGE.trimEnd());
   assert.equal(readFileSync(join(root, "src", "odd value.txt"), "utf8"), "exact content\n");
 });
+
+// ---- C72 W1-I (B2, B18): a host commit that fails on a stale hook snapshot or on a lock no git process holds says so. ----
+// Real git, a real hook and a real lock file: the refusals are read from the commit's own stderr, not from a stubbed text.
+import { chmodSync as chmodW1i, existsSync as existsW1i } from "node:fs";
+import { assessAgyHostCommit as assessW1i, captureAgyHostCommitBaseline as captureW1i } from "../lib/agy-host-commit-admission.mjs";
+import * as hostCommitW1i from "../lib/agy-host-commit-execution.mjs";
+
+function hostCommitFixtureW1i(run, hookBody = null) {
+  const root = mkdtempSync(join(tmpdir(), "w1i-host-commit-"));
+  const sync = (...args) => { const out = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false }); assert.equal(out.status, 0, out.stderr); return out.stdout.trim(); };
+  try {
+    sync("init", "-q"); sync("config", "user.name", "Fixture"); sync("config", "user.email", "fixture@example.invalid"); sync("config", "commit.gpgsign", "false");
+    writeFileSync(join(root, "file.txt"), "before\n");
+    sync("add", "--", "file.txt"); sync("commit", "-q", "-m", "fixture baseline");
+    const capture = captureW1i({ root, candidateCommit: sync("rev-parse", "HEAD"), resultPath: "scratch/return.json" });
+    assert.equal(capture.ok, true, capture.code);
+    writeFileSync(join(root, "file.txt"), "after\n");
+    if (hookBody !== null) { mkdirSync(join(root, ".git", "hooks"), { recursive: true }); writeFileSync(join(root, ".git", "hooks", "pre-commit"), hookBody); chmodW1i(join(root, ".git", "hooks", "pre-commit"), 0o755); }
+    const input = { baseline: capture.baseline, final: { outcome: "succeeded", changedPaths: ["file.txt"] }, allowedPaths: ["file.txt"], taskId: "W1I-EXAMPLE-1" };
+    return run({ root, input: { ...input, priorAdmission: assessW1i(input) } });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+const STALE_REFRESH_COMMAND_W1I = 'node "/plugin/scripts/refresh-mandatory-hooks.mjs" --root "/project"';
+
+test("C72-W1I B2: a host commit refused by a stale hook snapshot names the stale snapshot and its one refresh command", () => {
+  const body = `#!/bin/sh\ncat >&2 <<'EOF'\nHOOK-SNAPSHOT-STALE: this hook's runtime snapshot no longer matches the loaded plugin; refresh it with: ${STALE_REFRESH_COMMAND_W1I} (run it once, then repeat the refused command; bypassing this hook, e.g. git commit --no-verify, is forbidden: refresh it, never bypass it)\nEOF\nexit 1\n`;
+  hostCommitFixtureW1i(({ root, input }) => {
+    const result = hostCommitW1i.commitAdmittedAgyReturn(input);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, "AGY-HOST-COMMIT-GUARD-OR-GIT-FAILED", "the code other consumers read is unchanged");
+    assert.equal(result.detail?.reason, "hook-snapshot-stale");
+    assert.equal(result.detail?.refreshCommand, STALE_REFRESH_COMMAND_W1I);
+    assert.equal(spawnSync("git", ["-C", root, "diff", "--cached", "--name-only"], { encoding: "utf8" }).stdout.trim(), "file.txt", "the staged snapshot stays for the repeat");
+  }, body);
+});
+
+test("C72-W1I B2: a refusal that is not a stale snapshot carries no stale-snapshot detail", () => {
+  hostCommitFixtureW1i(({ input }) => {
+    const result = hostCommitW1i.commitAdmittedAgyReturn(input);
+    assert.equal(result.code, "AGY-HOST-COMMIT-GUARD-OR-GIT-FAILED");
+    assert.equal(result.detail, undefined);
+  }, "#!/bin/sh\necho 'some other hook refusal' >&2\nexit 1\n");
+});
+
+for (const [alive, expectStale] of [[false, true], [null, false], [true, false]]) {
+  test(`C72-W1I B18: an index.lock that exists while the live-git-process probe says ${String(alive)} is ${expectStale ? "a typed stale-lock refusal that names the path and deletes nothing" : "not called stale"}`, () => {
+    hostCommitFixtureW1i(({ root, input }) => {
+      const lock = join(root, ".git", "index.lock");
+      const spawn = (command, args, options) => { if (args.includes("commit") && args.includes("-m")) writeFileSync(lock, ""); return spawnSync(command, args, options); };
+      const result = hostCommitW1i.commitAdmittedAgyReturn(input, { spawnSync: spawn, liveGitProcess: () => alive });
+      assert.equal(result.ok, false);
+      assert.equal(result.code, "AGY-HOST-COMMIT-GUARD-OR-GIT-FAILED");
+      assert.equal(existsW1i(lock), true, "the lock is never deleted");
+      if (expectStale) {
+        assert.equal(result.detail?.reason, "stale-index-lock");
+        assert.equal(result.detail?.liveGitProcess, false);
+        assert.ok(String(result.detail?.lockPath).endsWith("index.lock"), "names the lock path");
+        assert.match(result.detail?.message, /no git process/iu);
+      } else assert.notEqual(result.detail?.reason, "stale-index-lock", "an unknown or live holder is never called stale");
+    });
+  });
+}
+
+test("C72-W1I B18: the rendered commit steps tell the agent what to report when the lock stays and no git process holds it", () => {
+  const plan = createGoldfishCommitCommandFlow({ taskId: "W1I-EXAMPLE-2", type: "feat", scope: "x", summary: "one", bodyParagraphs: ["one"], paths: ["a.md"] });
+  assert.equal(plan.ok, true);
+  assert.match(plan.disclaimer, /no git process/iu);
+  assert.match(plan.disclaimer, /lock path/iu);
+});

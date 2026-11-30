@@ -97,6 +97,28 @@ function exactIndexLockRefusal(result, lockPath) {
   const text = result.stderr.replace(/\r\n/gu,"\n");
   return text === first + "\n" || text === first + advice + "\n";
 }
+// C72 W1-I (B18): does any git process run on this host? true / false / null (could not tell: never read as "none"). Injected as `dependencies.liveGitProcess`.
+function liveGitProcess(spawn) {
+  try {
+    const windows = process.platform === "win32";
+    const out = windows ? spawn("tasklist", ["/FI", "IMAGENAME eq git.exe", "/NH", "/FO", "CSV"], { encoding: "utf8", shell: false, timeout: 10_000 }) : spawn("pgrep", ["-x", "git"], { encoding: "utf8", shell: false, timeout: 10_000 });
+    if (out.error || out.signal) return null;
+    if (windows) return out.status === 0 ? /"git\.exe"/iu.test(String(out.stdout)) : null;
+    return out.status === 0 ? true : out.status === 1 ? false : null;
+  } catch { return null; }
+}
+// C72 W1-I (B2, B18): a refused host commit says WHY when the commit's own output proves it: a stale hook snapshot (with the refresh command the hook printed) or an index.lock
+// that stays while no git process holds it. The code other consumers read is unchanged; a lock is never deleted here.
+function commitRefusalDetail(result, lockPath, probe, spawn) {
+  const text = `${result.stderr ?? ""}\n${result.stdout ?? ""}`;
+  const stale = /HOOK-SNAPSHOT-STALE: [^\n]*refresh it with: (.+?) \(run it once/u.exec(text);
+  if (stale) return { detail: { reason: "hook-snapshot-stale", refreshCommand: stale[1] } };
+  if (lockPath && /index\.lock': File exists/u.test(text) && !lockHasCeased(lockPath) && (probe ?? liveGitProcess)(spawn) === false) {
+    return { detail: { reason: "stale-index-lock", lockPath, liveGitProcess: false,
+      message: `${lockPath} exists and no git process holds it; nothing was deleted and the staged snapshot is still in place. Report this to the coordinator, who removes that one file once nothing runs, then repeats the host commit.` } };
+  }
+  return {};
+}
 function unchangedRetryAdmission(root, admitted, stagedTree, originalIndex, spawn) {
   if (!originalIndex) return false;
   const head = git(root,["rev-parse","--verify","HEAD^{commit}"],spawn)?.trim();
@@ -184,7 +206,7 @@ function commitAdmittedReturn({ baseline, final, allowedPaths, evidencePaths, ta
     if (committed.error || committed.signal || !observedHead || observedHead !== baseline.candidateCommit) {
       return { ...fail(code("HOST-COMMIT-OUTCOME-UNKNOWN")), commit: observedHead ?? null };
     }
-    return fail(code("HOST-COMMIT-GUARD-OR-GIT-FAILED"));
+    return { ...fail(code("HOST-COMMIT-GUARD-OR-GIT-FAILED")), ...commitRefusalDetail(committed, lockPath, dependencies.liveGitProcess, spawn) };
   }
   const commit = git(root, ["rev-parse", "--verify", "HEAD^{commit}"], spawn)?.trim();
   const committedPaths = paths(git(root, ["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "HEAD"], spawn));

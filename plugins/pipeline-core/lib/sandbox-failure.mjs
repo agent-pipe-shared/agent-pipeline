@@ -57,6 +57,12 @@ export function isReactiveIpcTrigger(failure, { operationCapability = null, sess
     && operationCapability === "local-ipc";
   return direct || plausible;
 }
+/** C72 W1-I (C8): a permission refusal (EPERM or EACCES) of a sandboxed spawn belongs to the sandbox boundary; the repair is the host-authorized retry, never a change of the user's folders. Null for anything else. */
+export function describeSandboxFailure(failure) {
+  const f = sanitizeSandboxFailure(failure);
+  if (!["EPERM", "EACCES"].includes(f.osCode) || !["sandbox_spawn_failed", "sandbox_permission_denied_unknown"].includes(f.failureCode)) return null;
+  return `${f.osCode} from ${f.syscall === "unknown" ? "a spawned process" : f.syscall} is the sandbox boundary refusing the call, not a problem with a user folder or the checkout: repeat the same command at the host-authorized boundary (the execution route the preflight declares), once, and change nothing else.`;
+}
 export function validateSandboxFailure(value) {
   if (!value || value.schema !== SANDBOX_FAILURE_SCHEMA || JSON.stringify(Object.keys(value).sort()) !== JSON.stringify([...FIELDS].sort())) throw new Error("invalid pipeline.sandbox-failure.v1 projection");
   if (!Array.isArray(value.adapterTrace) || value.adapterTrace.length > 8 || new Set(value.adapterTrace).size !== value.adapterTrace.length) throw new Error("invalid adapterTrace");

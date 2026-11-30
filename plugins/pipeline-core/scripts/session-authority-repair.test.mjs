@@ -1096,3 +1096,81 @@ const cases = [
 const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w") : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
 registerTestCaseCompletion({ cases, fd, maxBytes: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_MAX_BYTES ?? "65536") });
+
+// ---- C72 W1-I (B11, B15): plain node:test cases appended outside the registered case list (its case-completion row is a follow-up). ----
+import testW1i from "node:test";
+import * as repairModuleW1i from "./session-authority-repair.mjs";
+
+testW1i("C72-W1I B15: a SAR-ARGS refusal names the arguments that are missing and the ones the verb accepts", () => fixture(({ root }) => {
+  const reasonOf = (...argv) => { const { code, result } = repair(...argv); assert.equal(code, 2, JSON.stringify(argv)); assert.equal(result.code, "SAR-ARGS"); return result.reason; };
+  assert.match(reasonOf("inspect"), /missing: --root/u);
+  const both = reasonOf("move-aside", "--root", root);
+  assert.match(both, /missing: [^.]*--no-goldfish-running/u, both);
+  assert.match(both, /missing: [^.]*--reason/u, both);
+  assert.doesNotMatch(reasonOf("move-aside", "--root", root, "--reason", "x"), /missing: [^.]*--reason/u, "a given argument is not reported missing");
+  assert.match(reasonOf("take-over", "--root", root, "--from", "s-1", "--reason", "x"), /missing: [^.]*--no-other-session-running[^.]*--class|missing: [^.]*--class[^.]*--no-other-session-running/u);
+  assert.match(reasonOf("inspect", "--root", root, "--force"), /accepts: --root/u, "an unknown argument names what the verb takes");
+}));
+
+testW1i("C72-W1I B11: the repair command is quoted for the runner's shell so backslashes and spaces survive, and a plain path stays byte-identical", () => {
+  assert.equal(typeof repairModuleW1i.sessionAuthorityRepairCommand, "function");
+  const win = repairModuleW1i.sessionAuthorityRepairCommand("C:\\proj dir\\repo", "inspect", { platform: "win32" });
+  assert.match(win, /--root 'C:\\proj dir\\repo'$/u, win);
+  assert.equal(repairModuleW1i.sessionAuthorityRepairCommand("O'Brien\\r", "heal", { platform: "win32" }).endsWith("--root 'O''Brien\\r'"), true, "PowerShell doubles a single quote");
+  const posix = repairModuleW1i.sessionAuthorityRepairCommand("/work/my repo/it's", "inspect", { platform: "linux" });
+  assert.match(posix, /--root '\/work\/my repo\/it'\\''s'$/u, posix);
+  const plain = repairModuleW1i.sessionAuthorityRepairCommand("/work/repo", "inspect", { platform: "linux" });
+  assert.match(plain, / inspect --root \/work\/repo$/u, "a plain path needs no quotes");
+  assert.equal(plain, repairModuleW1i.sessionAuthorityRepairCommand("/work/repo", "inspect"), "the default platform is the process's own");
+});
+
+// The compare-and-swap publish of a plan (the first submit-plan write) takes the native facts of the current file with one native read BEFORE it
+// publishes. A transient WIN-AUTH-OPEN on that read changed nothing, so it is retried like every other read; the publish itself is never repeated.
+function swapPublishFixtureW1i(refusals, run) {
+  const dir = join(resolve(tmpdir()), `c72-w1i-swap-${process.pid}-${Math.random().toString(16).slice(2)}`);
+  mkdirSync(dir, { recursive: true });
+  const calls = [];
+  const facts = (path) => { const s = lstatSync(path, { bigint: true }), ino = BigInt.asUintN(64, s.ino); return [s.dev, ino >> 32n, ino & 0xffffffffn, s.nlink, 32, 0, s.size, 1, 2, 3, 4, "b".repeat(64)].join(":"); };
+  let refused = 0;
+  const spawn = (_executable, _args, options) => {
+    const request = JSON.parse(options.input);
+    calls.push(request.operation);
+    const reply = (body, status = 0) => ({ status, signal: null, stderr: "", stdout: JSON.stringify(body) });
+    if (request.operation === "read" && refused < refusals) { refused += 1; return reply({ ok: false, code: "WIN-AUTH-OPEN", committed: false }, 1); }
+    if (request.operation === "read") return reply({ ok: true, facts: facts(request.path), bytes: readFileSync(request.path).toString("base64"), committed: false });
+    writeFileSync(request.path, Buffer.from(request.bytes, "base64"));
+    return reply({ ok: true, facts: facts(request.path), bytes: null, committed: true });
+  };
+  setWindowsOwnedAuthorityBackendTestSeam({ platform: "win32", spawn, nodeReads: true });
+  resetWindowsOwnedAuthorityBackendMemo();
+  try { return run({ file: join(dir, "plan.json"), calls }); }
+  finally { setWindowsOwnedAuthorityBackendTestSeam(undefined); resetWindowsOwnedAuthorityBackendMemo(); rmSync(dir, { recursive: true, force: true }); }
+}
+
+testW1i("C72-W1I B11: a transient WIN-AUTH-OPEN on the native read that precedes a compare-and-swap publish is retried, and the publish happens once", () => swapPublishFixtureW1i(2, ({ file, calls }) => {
+  writeFileSync(file, "one");
+  const witness = readWindowsOwnedAuthorityFile({ path: file, maxBytes: 100 });
+  const published = publishWindowsOwnedAuthorityFile({ path: file, bytes: Buffer.from("two!"), expectedSha256: createHash("sha256").update("one").digest("hex"), expectedFacts: witness.nativeFacts });
+  assert.equal(published.committed, true);
+  assert.deepEqual(calls, ["read", "read", "read", "publish"], "two refused reads, one answer, one publish");
+  assert.equal(readFileSync(file, "utf8"), "two!");
+}));
+
+testW1i("C72-W1I B11: a native read that stays WIN-AUTH-OPEN ends after the same bound and never reaches the publish", () => swapPublishFixtureW1i(100, ({ file, calls }) => {
+  writeFileSync(file, "one");
+  const witness = readWindowsOwnedAuthorityFile({ path: file, maxBytes: 100 });
+  assert.throws(() => publishWindowsOwnedAuthorityFile({ path: file, bytes: Buffer.from("two!"), expectedSha256: createHash("sha256").update("one").digest("hex"), expectedFacts: witness.nativeFacts }), (error) => error.reason === "WIN-AUTH-OPEN");
+  assert.deepEqual(calls, ["read", "read", "read", "read"]);
+  assert.equal(readFileSync(file, "utf8"), "one", "nothing was published");
+}));
+
+// A producer port is an owned, frozen object (identity-checked by the registry), so a baseline above the bound cannot be injected from a test: the refusal's own text is pinned in the source
+// (a structural pin, named as such in the notes), and the verb it names is checked against the script's own verb table.
+testW1i("C72-W1I B15: the legacy-operation bound is reported with its number and the verb that prunes it", () => {
+  const source = readFileSync(new URL("../lib/session-authority-registry-part-2.mjs", import.meta.url), "utf8");
+  const line = source.split("\n").find((text) => text.includes("legacyOperations.length>4096")) ?? "";
+  assert.match(line, /legacy-operation-bound-4096: \$\{baseline\.legacyOperations\.length\} legacy operations exceed the bound; prune settled ones with session-authority-repair retire-settled-members/u);
+  assert.equal(line.includes("'legacy-operation-bound')"), false, "the bare reason is gone");
+  assert.equal(repair("retire-settled-members", "--root", "/").code, 2, "the verb the refusal names exists");
+  assert.match(repair("retire-settled-members", "--root", "/").result.reason, /missing: --reason/u);
+});

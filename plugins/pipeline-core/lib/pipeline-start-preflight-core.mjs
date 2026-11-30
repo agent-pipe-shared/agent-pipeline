@@ -183,6 +183,10 @@ export function scopePreflightToRole(envelope, { role }) {
       }
     }
   }
+  if (Array.isArray(scoped.staleHookSnapshots) && scoped.staleHookSnapshots.some((entry) => entry?.refreshCommand !== undefined)) {
+    scoped.staleHookSnapshots = scoped.staleHookSnapshots.map(({ refreshCommand, ...rest }) => rest);
+    withheld.add("staleHookSnapshots.refreshCommand");
+  }
   const executionBoundary = scoped.executionBoundary;
   scoped.roleScope = {
     schema: PREFLIGHT_ROLE_SCOPE_SCHEMA,
@@ -210,9 +214,20 @@ export function modelRoleBootstrapField(value) {
     code,
     // W2: a policy-required refusal states how to fix it instead of leaving the session to guess.
     ...(code === "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED"
-      ? { nextAction: "Set the model and effort for this role in pipeline.user.yaml (model routing), or run node scripts/model-role-bootstrap.mjs in the plugin root to see the policy it requires, then rerun the preflight." }
+      ? { nextAction: "Set the model and effort for this role in pipeline.user.yaml (model routing), or run node scripts/model-role-bootstrap.mjs in the plugin root to see the policy it requires, then rerun the preflight.",
+        // C72 W1-I (C13): an expected status where the route is configured in pipeline.user.yaml and the dispatch names its model: read it as information, not as a failure.
+        informational: true,
+        notice: "expected where the model route is configured in pipeline.user.yaml and each dispatch names its model; it blocks nothing and needs no action unless a role has no route there" }
       : {}),
   };
+}
+
+/** C72 W1-I (B3): a dispatched child (Goldfish, Critic) whose host identity cannot be bound is never ready: it stops and the coordinator acts. Any other role, code or status passes through unchanged. */
+function refuseUnboundChild(attached) {
+  const role = attached?.roleScope?.role;
+  if ((role !== "goldfish" && role !== "critic") || attached.modelRoleBootstrap?.code !== "MODEL-ROLE-SESSION-IDENTITY-CONFLICT") return attached;
+  return { ...attached, status: "child-identity-unbound",
+    childIdentity: { code: "MODEL-ROLE-SESSION-IDENTITY-CONFLICT", nextAction: `This ${role} runs without a bound session identity: stop and do not write anything. The coordinator refreshes the hooks and the session registration (re-run the bootstrap in the coordinator session), then dispatches this task again.` } };
 }
 
 /**
@@ -226,7 +241,7 @@ export function attachModelRoleBootstrap(envelope, runModelRoleBootstrapFn, args
   try { value = runModelRoleBootstrapFn(args); }
   catch { return attach(null); }
   if (value !== null && typeof value === "object" && typeof value.then === "function") {
-    return value.then(attach, () => attach(null));
+    return value.then((settled) => refuseUnboundChild(attach(settled)), () => attach(null));
   }
-  return attach(value);
+  return refuseUnboundChild(attach(value));
 }

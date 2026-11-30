@@ -85,8 +85,16 @@ const same = (a, b) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
 const short = (error) => String(error?.reason ?? error?.message ?? error).replace(/[\u0000-\u001f\u007f]+/gu, " ").slice(0, 240);
 
 /** The repair command for a root, as every refusal names it. */
-export function sessionAuthorityRepairCommand(root, verb = "inspect") {
-  return `node ${SELF} ${verb} --root ${root}`;
+export function sessionAuthorityRepairCommand(root, verb = "inspect", { platform = process.platform } = {}) {
+  return `node ${shellWord(SELF, platform)} ${verb} --root ${shellWord(root, platform)}`;
+}
+
+// C72 W1-I (B11): a path with a backslash, a space or a quote survives the runner's shell only inside single quotes (PowerShell doubles an inner quote, a POSIX shell closes and reopens
+// it); a plain path stays byte-identical so every pinned command text is unchanged. `<` and `>` count as plain: no path holds them, and a `<root>` placeholder is printed as written.
+const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./<>-]+$/u;
+function shellWord(value, platform) {
+  if (PLAIN_WORD.test(value)) return value;
+  return platform === "win32" ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 // Each verb's own assertion flag and value flags (FB3-PF-55: release-lock, wait).
@@ -96,6 +104,19 @@ const validReason = (reason) => typeof reason === "string" && reason.trim() !== 
 const validAside = (name) => typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name) && !name.includes("..");
 const validSession = (session) => typeof session === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(session);
 
+// C72 W1-I (B15): a SAR-ARGS refusal names the arguments it still needs and, for an unknown one, the ones the verb accepts.
+const acceptedArguments = (verb) => [...VALUES[verb].map((name) => `--${name}`), ...(ASSERTION[verb] ? [`--${ASSERTION[verb]}`] : [])].join(", ");
+function withMissing(text, verb, flags) {
+  const missing = [];
+  if (!flags.root) missing.push("--root <root>");
+  if (verb === "take-over" && !validSession(flags.from)) missing.push("--from <session id>");
+  if (ASSERTION[verb] && flags[ASSERTION[verb]] !== true) missing.push(`--${ASSERTION[verb]}`);
+  if (VALUES[verb].includes("reason") && !validReason(flags.reason)) missing.push('--reason "<one line>"');
+  if (verb === "take-over" && flags.class === undefined) missing.push(CLASS_ARGUMENT);
+  if (verb === "inspect-aside" && !validAside(flags.aside)) missing.push("--aside <name>");
+  return missing.length ? `${text} (missing: ${missing.join(", ")})` : text;
+}
+
 function parse(argv) {
   const [verb, ...rest] = argv;
   if (!Object.hasOwn(VALUES, verb)) return { error: "usage: session-authority-repair.mjs <inspect|inspect-aside|heal|move-aside|retire-orphan|release-lock|wait|take-over|retire-settled-members> --root <root>" };
@@ -103,23 +124,23 @@ function parse(argv) {
   for (let index = 0; index < rest.length; index += 1) {
     const name = rest[index]?.startsWith("--") ? rest[index].slice(2) : null;
     if (name !== null && name === ASSERTION[verb]) { if (flags[name]) return { error: `--${name} given twice` }; flags[name] = true; continue; }
-    if (!VALUES[verb].includes(name)) return { error: `unknown argument ${String(rest[index]).slice(0, 40)}` };
+    if (!VALUES[verb].includes(name)) return { error: `unknown argument ${String(rest[index]).slice(0, 40)}; ${verb} accepts: ${acceptedArguments(verb)}` };
     const value = rest[index + 1];
     if (typeof value !== "string" || value === "" || value.startsWith("--") || Object.hasOwn(flags, name)) return { error: `--${name} needs one value` };
     flags[name] = value; index += 1;
   }
-  if (!flags.root) return { error: "--root <root> is required" };
-  if (verb === "inspect-aside" && !validAside(flags.aside)) return { error: "inspect-aside needs --aside <the name of one retained directory under session-authority-abandoned> (a single name, no path separators); `inspect` and a move-aside print the names" };
+  if (!flags.root) return { error: withMissing("--root <root> is required", verb, flags) };
+  if (verb === "inspect-aside" && !validAside(flags.aside)) return { error: withMissing("inspect-aside needs --aside <the name of one retained directory under session-authority-abandoned> (a single name, no path separators); `inspect` and a move-aside print the names", verb, flags) };
   if (verb === "move-aside" && (flags["no-goldfish-running"] !== true || !validReason(flags.reason)))
-    return { error: "move-aside needs --no-goldfish-running (you assert that no Goldfish or other authority operation runs) and --reason \"<one line>\"; move-aside does not clear a finalizer stop-failure record (heal clears it); the registry is retained aside and restarts fresh" };
+    return { error: withMissing("move-aside needs --no-goldfish-running (you assert that no Goldfish or other authority operation runs) and --reason \"<one line>\"; move-aside does not clear a finalizer stop-failure record (heal clears it); the registry is retained aside and restarts fresh", verb, flags) };
   if (verb === "retire-orphan" && (flags["no-goldfish-running"] !== true || !validReason(flags.reason)))
-    return { error: "retire-orphan needs --no-goldfish-running (you assert that no Goldfish or other authority operation runs: the whole registry moves aside once more, retained) and --reason \"<one line>\"" };
-  if (verb === "retire-settled-members" && !validReason(flags.reason)) return { error: "retire-settled-members needs --reason \"<one line>\" (it retires only members whose dispatch is settled, read from state; nothing is deleted)" };
+    return { error: withMissing("retire-orphan needs --no-goldfish-running (you assert that no Goldfish or other authority operation runs: the whole registry moves aside once more, retained) and --reason \"<one line>\"", verb, flags) };
+  if (verb === "retire-settled-members" && !validReason(flags.reason)) return { error: withMissing("retire-settled-members needs --reason \"<one line>\" (it retires only members whose dispatch is settled, read from state; nothing is deleted)", verb, flags) };
   if (verb === "retire-settled-members" && flags["dispatch-id"] !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u.test(flags["dispatch-id"])) return { error: "--dispatch-id needs one dispatch id (a safe token: letters, digits, . _ -)" };
   if (verb === "release-lock" && (flags["no-pipeline-running"] !== true || !validReason(flags.reason)))
-    return { error: "release-lock needs --no-pipeline-running (you assert that no Pipeline process runs for this repository) and --reason \"<one line>\"" };
+    return { error: withMissing("release-lock needs --no-pipeline-running (you assert that no Pipeline process runs for this repository) and --reason \"<one line>\"", verb, flags) };
   if (verb === "take-over" && (flags["no-other-session-running"] !== true || !validSession(flags.from) || !validReason(flags.reason)))
-    return { error: `take-over needs --from <session id>, --no-other-session-running (you assert that the named session and its Goldfish no longer run), --reason "<one line>" and ${CLASS_ARGUMENT}` };
+    return { error: withMissing(`take-over needs --from <session id>, --no-other-session-running (you assert that the named session and its Goldfish no longer run), --reason "<one line>" and ${CLASS_ARGUMENT}`, verb, flags) };
   // D75: every cancel names why the slice ends; take-over cancels each slice it frees, so it carries one class for all of them.
   if (verb === "take-over") { const verdict = checkCancelClass(flags.class); if (!verdict.ok) return { error: `take-over needs ${CLASS_ARGUMENT}: ${verdict.reason}. ${verdict.repair}` }; }
   if (verb === "wait") {

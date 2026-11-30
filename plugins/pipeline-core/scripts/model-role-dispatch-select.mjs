@@ -107,7 +107,9 @@ export function selectModelRoleForTask({ rootDir, runner, taskRoute,
   // Codex greenfield 2026-11-08: the refusal named no valid route, so the agent guessed. The admitted task routes of this runner come with it.
   if (!cell || cell.state === "unavailable") {
     const availableTaskRoutes = Object.entries(registry.duties ?? {}).filter(([, cells]) => cells?.[runner] && cells[runner].state !== "unavailable").map(([duty]) => `duty.${duty}`).sort();
-    return { ...fail("MODEL-ROLE-SELECT-ROUTE-UNAVAILABLE"), availableTaskRoutes };
+    // C72 W1-I (C13): the refusal says which route to use instead (the profile and fallback routes of the same runner stay admitted).
+    return { ...fail("MODEL-ROLE-SELECT-ROUTE-UNAVAILABLE"), availableTaskRoutes,
+      nextAction: `task route ${String(taskRoute)} is not available for ${runner}; ${availableTaskRoutes.length ? `available now: ${availableTaskRoutes.join(", ")}` : "no duty route is available for this runner"} (profile.<name>.<effort> routes of the registry are admitted too)` };
   }
   // V3 is the authorized non-blocking fallback. Return its exact selector and
   // effort with every optional-selection failure so dispatch construction can

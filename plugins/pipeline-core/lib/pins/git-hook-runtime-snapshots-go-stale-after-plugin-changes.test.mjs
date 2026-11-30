@@ -392,3 +392,18 @@ test("P2 (preflight, behavioural): a stale commit-msg and a stale pre-commit sna
   assert.equal(byHook["commit-msg"], HOOK_SNAPSHOT_STALE_CODE, "stale commit-msg snapshot");
   assert.equal(byHook["pre-commit"], HOOK_SNAPSHOT_STALE_CODE, "stale pre-commit snapshot");
 });
+
+// C72 W1-I (B2): the stale-snapshot readback says "refresh hooks" itself and names the one refresh command, so a status that
+// reads as onboarding invalid still tells the coordinator what to run. The namespace import fails ONE case, never the file.
+import * as hooksCoreW1i from "../pipeline-start-preflight-hooks-core.mjs";
+test("C72-W1I B2 (preflight): every stale mandatory hook entry names 'refresh hooks' and the one refresh command", () => {
+  const entries = hooksCoreW1i.staleMandatoryHookSnapshots({ checks: [{ id: "pre-commit-hook", status: "refresh" }, { id: "commit-msg-hook", status: "refresh" }] });
+  assert.equal(entries.length, 2);
+  for (const entry of entries) {
+    assert.equal(entry.code, HOOK_SNAPSHOT_STALE_CODE);
+    assert.match(entry.message, /refresh hooks/u, "the readback says what to do in its own words");
+    assert.match(entry.refreshCommand, /refresh-mandatory-hooks\.mjs/u, "and names the one command");
+    assert.match(entry.refreshCommand, /--root/u);
+  }
+  assert.deepEqual(hooksCoreW1i.staleMandatoryHookSnapshots({ checks: [{ id: "pre-commit-hook", status: "ok" }] }), [], "a current hook carries nothing");
+});

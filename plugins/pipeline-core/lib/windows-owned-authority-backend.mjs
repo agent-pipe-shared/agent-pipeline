@@ -228,7 +228,7 @@ function invokeMutating(request){
  if(operation==='remove'||(operation==='publish'&&request.expectedFacts!==null)){
   const witness=()=>{const current=nodeRead(request.path,1048576);if(digest(current.bytes)!==request.expectedSha256||current.facts!==request.expectedFacts)fail('WIN-AUTH-CAS');};
   witness();
-  const current=invokeNative({operation:'read',path:request.path,maxBytes:1048576});
+  const current=invokeNativeRead({operation:'read',path:request.path,maxBytes:1048576});// C72 W1-I (B11): the read before a swap changed nothing, so a transient WIN-AUTH-OPEN is retried like every other read; the mutation below never is
   if(typeof current.bytes!=='string'||digest(Buffer.from(current.bytes,'base64'))!==request.expectedSha256)fail('WIN-AUTH-CAS');
   witness();
   native={...request,expectedFacts:current.facts};
