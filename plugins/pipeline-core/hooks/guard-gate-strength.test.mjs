@@ -813,15 +813,26 @@ try {
     return [...specifiers];
   }
 
-  // PO decision D89 (2026-10-22, option C): decoupling lib/critic-course-admission.mjs from the read-only preflight is a
-  // six-step cascade through kernel paths and scripts/pipeline-state.mjs (agent analysis ALF-I1-GST33), not one change.
-  // Until it lands (0.7.1) the preflight's import of these two modules is an ACCEPTED, NAMED, EXPIRING exception: the
-  // walk does not descend into them. The preflight only calls their read entry points (readCriticCourseAdmission and
-  // the launch-observation read); that is documented intent, NOT machine-proven. The exception is not a pattern: two
-  // exact plugin-relative paths, each with a reason, an owner and a due date; GST33b fails once a due date has passed.
+  // PO decision D89 (2026-10-22, option C) and C72 GST33b (PO 2026-11-30, option c): decoupling lib/critic-course-admission.mjs
+  // from the read-only preflight is a six-step cascade through kernel paths and scripts/pipeline-state.mjs (agent analysis
+  // ALF-I1-GST33), and moving code alone cannot close GST33 (the read path may repair a Windows directory ACL, see
+  // intendedWrite). The preflight's import of these two modules is therefore a DOCUMENTED-INTENT rule WITHOUT a due date: the
+  // GST33 walk does not descend into them, and the preflight only takes their named read entry points, which GST33b
+  // machine-pins (GST33_EXCEPTION_READ_ENTRY_POINTS below). The rule is not a pattern: two exact plugin-relative paths, each
+  // with a reason, an owner, the decision and the write it intends; a third path or another imported name needs a new PO decision.
   const GST33_ACCEPTED_EXCEPTIONS = new Map([
-    ["lib/critic-course-admission.mjs", { reason: "full admission composer reaches write-capable modules; the preflight calls only its read entry point", owner: "Coordinator", due: "2026-11-30" }],
-    ["lib/dispatch-budget-launch-observation.mjs", { reason: "reaches hooks/guard-dispatch-budget.mjs; the preflight calls only the launch-observation read", owner: "Coordinator", due: "2026-11-30" }],
+    ["lib/critic-course-admission.mjs", {
+      reason: "full admission composer reaches write-capable modules; the preflight calls only its read entry points",
+      owner: "Coordinator",
+      decision: "D89 + C72 GST33b, PO 2026-11-30",
+      intendedWrite: "on Windows the course-admission read (readCriticCourseAdmission, through assertFeatureCriticReviewUnitOwnership in lib/critic-generic-batch.mjs) may repair the owned private directory ACL through critic-generic-batch context(): repairOwnedWindowsPrivateDirectory and ensureAgentPipelineRoot; no other write",
+    }],
+    ["lib/dispatch-budget-launch-observation.mjs", {
+      reason: "reaches hooks/guard-dispatch-budget.mjs; the preflight calls only the launch-observation read",
+      owner: "Coordinator",
+      decision: "D89 + C72 GST33b, PO 2026-11-30",
+      intendedWrite: "none: readDispatchBudgetLaunchObservation only reads the launch observation; the module is excepted for its import closure alone",
+    }],
   ]);
 
   // Walks a script's source and its transitive PLUGIN-LOCAL relative imports only (bare
@@ -837,7 +848,7 @@ try {
       const resolved = resolve(dirname(entryAbsolutePath), specifier);
       const relPath = relative(pluginRoot, resolved);
       if (relPath === "" || relPath.startsWith("..")) continue; // plugin-local only
-      if (GST33_ACCEPTED_EXCEPTIONS.has(relPath.replaceAll("\\", "/"))) continue; // D89: accepted, named, expiring exception
+      if (GST33_ACCEPTED_EXCEPTIONS.has(relPath.replaceAll("\\", "/"))) continue; // D89 + GST33b: accepted, named, documented-intent exception (read entry points machine-pinned by GST33b)
       files.push(...walkPluginLocalSource(resolved, pluginRoot, visited));
     }
     return files;
@@ -863,14 +874,95 @@ try {
     }
   });
 
-  check("GST33b every accepted closure exception names an existing module, a reason, an owner and a due date that has not passed", () => {
+  // GST33b's machine proof of the documented intent: the read entry points the walked files may import from the two excepted modules,
+  // measured from the imports of the preflight and of the files the walk visits. Anything else a walked file takes from them (a
+  // write-capable export, a default or namespace import, a side-effect import, a dynamic import) is a problem.
+  const GST33_EXCEPTION_READ_ENTRY_POINTS = new Map([
+    ["lib/critic-course-admission.mjs", new Set([
+      "COURSE_EVIDENCE_GAP_CODES", "classifyRegisteredEvidenceOnlyCommits", "criticCourseDeclaresPredecessor", "criticCourseParentDetail",
+      "criticCourseParentRepair", "criticCourseRepair", "deriveCriticCourseRegistrationCommit", "locateCourseEvidenceGap",
+      "readCriticCourseAdmission", "resolveRetainedCriticCourseRecords",
+    ])],
+    ["lib/dispatch-budget-launch-observation.mjs", new Set(["readDispatchBudgetLaunchObservation"])],
+  ]);
+
+  // Returns { problems, imported }: every static, re-exporting, side-effect or dynamic import in `source` that resolves to an excepted
+  // module, as a problem unless each imported name is on that module's allow-list, and the names imported per excepted module.
+  function closureExceptionImports(source, filePath) {
+    const problems = [], imported = new Map();
+    const code = source.split("\n").filter((line) => !/^\s*(?:\/\/|\/\*|\*)/u.test(line)).join("\n");
+    const exceptedPath = (specifier) => {
+      const relPath = relative(PLUGIN_ROOT, resolve(dirname(filePath), specifier)).replaceAll("\\", "/");
+      return GST33_EXCEPTION_READ_ENTRY_POINTS.has(relPath) ? relPath : null;
+    };
+    const take = (relPath, name) => {
+      if (!imported.has(relPath)) imported.set(relPath, new Set());
+      imported.get(relPath).add(name);
+      if (!GST33_EXCEPTION_READ_ENTRY_POINTS.get(relPath).has(name)) problems.push(`${relPath}: "${name}" is not a named read entry point`);
+    };
+    const staticRe = /\b(?:import|export)\s*(\{[^}]*\}|\*(?:\s*as\s+[\w$]+)?|[\w$]+(?:\s*,\s*\{[^}]*\})?)\s*from\s*["'](\.\.?\/[^"']+)["']/gu;
+    for (const match of code.matchAll(staticRe)) {
+      const relPath = exceptedPath(match[2]);
+      if (relPath === null) continue;
+      const names = [...match[1].matchAll(/\{([^}]*)\}/gu)].flatMap((braces) => braces[1].split(",")).map((part) => part.trim().split(/\s+as\s+/u)[0]).filter((name) => name !== "");
+      if (/^\*/u.test(match[1])) names.push("* (namespace)");
+      if (/^[\w$]/u.test(match[1])) names.push("default");
+      for (const name of names) take(relPath, name);
+    }
+    for (const match of code.matchAll(/\bimport\s*["'](\.\.?\/[^"']+)["']/gu)) {
+      const relPath = exceptedPath(match[1]);
+      if (relPath !== null) take(relPath, "(side-effect import)");
+    }
+    for (const match of code.matchAll(/\bimport\(\s*["'](\.\.?\/[^"']+)["']\s*\)/gu)) {
+      const relPath = exceptedPath(match[1]);
+      if (relPath !== null) take(relPath, "(dynamic import)");
+    }
+    return { problems, imported };
+  }
+
+  check("GST33b the two accepted closure exceptions are a documented-intent rule with no due date: existing modules, a reason, an owner, a decision and the intended write; the walked files import only their named read entry points", () => {
     assert.ok(GST33_ACCEPTED_EXCEPTIONS.size <= 2, "the exception list must not grow without a new PO decision");
+    assert.deepEqual([...GST33_ACCEPTED_EXCEPTIONS.keys()].sort(), [...GST33_EXCEPTION_READ_ENTRY_POINTS.keys()].sort(), "every accepted exception needs exactly one read-entry-point allow-list");
     for (const [relPath, entry] of GST33_ACCEPTED_EXCEPTIONS) {
       assert.ok(existsSync(join(PLUGIN_ROOT, relPath)), `${relPath} no longer exists: remove its exception`);
-      assert.ok(entry.reason.trim() !== "" && entry.owner.trim() !== "", `${relPath} needs a reason and an owner`);
-      assert.match(entry.due, /^\d{4}-\d{2}-\d{2}$/u, `${relPath} needs an ISO due date`);
-      assert.ok(Date.now() < Date.parse(`${entry.due}T00:00:00Z`), `${relPath}: the accepted exception expired on ${entry.due}; finish the decoupling cascade or take a new PO decision`);
+      for (const field of ["reason", "owner", "decision", "intendedWrite"]) {
+        assert.ok(typeof entry[field] === "string" && entry[field].trim() !== "", `${relPath} needs a non-empty ${field}`);
+      }
+      assert.equal("due" in entry, false, `${relPath}: the exception is a documented-intent rule without a due date`);
     }
+    // The proof over the real walk: every entry's files import only allow-listed names, and each allow-list is exactly what is imported.
+    const importedByPath = new Map([...GST33_EXCEPTION_READ_ENTRY_POINTS.keys()].map((relPath) => [relPath, new Set()]));
+    let entryPreflight = null;
+    for (const entry of GATE_STRENGTH_SHELL_READ_ONLY_SCRIPTS) {
+      for (const { path: filePath, source } of walkPluginLocalSource(join(PLUGIN_ROOT, entry.path), PLUGIN_ROOT)) {
+        const { problems, imported } = closureExceptionImports(source, filePath);
+        assert.deepEqual(problems, [], `${filePath} takes more than a named read entry point from an excepted module`);
+        for (const [relPath, names] of imported) for (const name of names) importedByPath.get(relPath).add(name);
+        if (relative(PLUGIN_ROOT, filePath).replaceAll("\\", "/") === entry.path) entryPreflight ??= { filePath, source };
+      }
+    }
+    for (const [relPath, allowed] of GST33_EXCEPTION_READ_ENTRY_POINTS) {
+      assert.deepEqual([...importedByPath.get(relPath)].sort(), [...allowed].sort(), `${relPath}: the allow-list must equal the names the walked files import (an unused name widens the proof; trim it)`);
+    }
+    // The proof is sensitive: a write-capable name, an alias onto a read name, a namespace, default, side-effect, re-export or dynamic
+    // import of an excepted module, or a second statement over several lines, each fail; an allow-listed name and a comment do not.
+    assert.ok(entryPreflight !== null, "the preflight entry must be walked");
+    const probe = (extra) => closureExceptionImports(`${entryPreflight.source}\n${extra}\n`, entryPreflight.filePath).problems;
+    for (const extra of [
+      'import { prepareRegisteredCriticDeltaRequest } from "../lib/critic-course-admission.mjs";',
+      'import { prepareRegisteredCriticDeltaRequest as readCriticCourseAdmission } from "../lib/critic-course-admission.mjs";',
+      'import {\n  readCriticCourseAdmission,\n  prepareRegisteredCriticCourseAlias\n} from "../lib/critic-course-admission.mjs";',
+      'import * as admission from "../lib/critic-course-admission.mjs";',
+      'import admission from "../lib/critic-course-admission.mjs";',
+      'import "../lib/dispatch-budget-launch-observation.mjs";',
+      'export { writeDispatchBudgetLaunchObservation } from "../lib/dispatch-budget-launch-observation.mjs";',
+      'const lazy = await import("../lib/critic-course-admission.mjs");',
+    ]) assert.notDeepEqual(probe(extra), [], `an extra import must fail the proof: ${extra}`);
+    for (const extra of [
+      'import { readCriticCourseAdmission as readAdmission } from "../lib/critic-course-admission.mjs";',
+      '// import { prepareRegisteredCriticDeltaRequest } from "../lib/critic-course-admission.mjs";',
+      'import { somethingElse } from "../lib/critic-generic-batch.mjs";',
+    ]) assert.deepEqual(probe(extra), [], `a read entry point, a comment or another module must not fail the proof: ${extra}`);
   });
 
   // C72 W6-DC2: the one hardened read-only file open is machine-proven, not excepted. `lib/hardened-read-only-fd.mjs` is the only file
