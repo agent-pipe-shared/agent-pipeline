@@ -1,0 +1,23 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-s5c plugins/pipeline-core/lib/feature-package-topology.test.mjs
+label: red-topology
+exitCode: 0
+head: 0d738cab38c6e798f7bcaffac3c9181c28afcc1d
+tree: 654c0cbab2050f7308bcb3517b63dd7711de5856
+dirty: true
+--- stdout ---
+✖ plugins/pipeline-core/lib/feature-package-topology.test.mjs (52.942942ms)
+✖ failing tests:
+✖ plugins/pipeline-core/lib/feature-package-topology.test.mjs (52.942942ms)
+AssertionError [ERR_ASSERTION]: {"schema":"pipeline.feature-package-transition-plan.v1","status":"rejected","reason":"invalid-transition","from":"completed","to":"implementing","repair":"a package moves one admitted step at a time (draft > awaiting-approval > approved > implementing > verifying > completed); from completed the admitted next states are none; plan and apply each step in turn; a completed package of the active feature returns to verifying only when HEAD has moved past its candidate, and to implementing only after a declined acceptance retired its Result (the close's decline route writes that step itself)","findings":[]}
++ actual - expected
++ 'rejected'
+- 'preview'
+  actual: 'rejected',
+  expected: 'preview',
+ℹ tests 1
+ℹ pass 0
+ℹ fail 1
+ℹ skipped 0
+exit 1
+
+--- stderr ---
