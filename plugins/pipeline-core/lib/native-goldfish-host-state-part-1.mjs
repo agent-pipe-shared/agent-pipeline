@@ -480,14 +480,8 @@ export function nativePendingBindingSha256({repository,state,retainedOwner=null}
 }
 
 export function nativeAuthorityScan(owner) {
-  // C73 G12a: a sibling stop's exclusive-create temp file (`.name.tmp`, written then linked) is visible in the namespace directory for a moment: a read that lists it is refused as an unknown
-  // entry, and one that listed it and meets the rename is refused ENOENT. With three or more stops in parallel that surfaced in the commit of an innocent stop (NGHF-COMMIT-EXCEPTION,
-  // native-managed-unknown-native-entry / ENOENT). The read changes nothing, so it is read again a few times (about 0.2 s in all) before the refusal is reported.
-  let read;
-  for(let attempt=1;;attempt+=1){
-    try{[read]=readNativeManagedInventory(owner.repository,'native-goldfish');break;}
-    catch(error){if(!(error?.code==='ENOENT'||error?.reason==='native-managed-unknown-native-entry')||attempt>=6)throw error;Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,15*attempt);}
-  }
+  // C73 G12a / C74 N1: a sibling stop's exclusive-create publication is visible to a scan for a moment (temp file, then a second link); readNativeManagedInventory reads again, bounded, before it refuses.
+  const [read]=readNativeManagedInventory(owner.repository,'native-goldfish');
   const byName = new Map(read.entries.map(entry=>[entry.relativePath,entry]));
   const pending = read.entries.filter(entry=>entry.relativePath.startsWith('pending-'));
   for (const entry of pending) {

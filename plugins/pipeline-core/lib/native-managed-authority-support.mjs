@@ -72,6 +72,17 @@ function inventoryFileSignature(rootPath, racyMs) {
   try { visit(rootPath, 0); } catch { return null; }
   return Date.now() - Number(newest / 1000000n) < racyMs ? null : rows.join('\n');
 }
+// C73 G12a / C74 N1: a sibling stop publishes a record into the native namespace by an exclusive create (a temp file `.name.tmp`, then a hard link under the final name, then the temp is
+// removed). Between those steps a scan sees the temp (an unknown entry, or ENOENT when it meets the unlink) and, for an instant, the record with two links (domain-private-ownership,
+// the nlink check of the owner primitive, which stays as strict as ever). The write is not under the registry lock, so no reader can avoid the instant; the read changes nothing, so it is
+// read again a few times (about 0.2 s in all) before the refusal is reported. This is the one home of that retry: every reader of the native namespace comes through here.
+const SIBLING_PUBLICATION_REASONS = Object.freeze(['native-managed-unknown-native-entry', 'domain-private-ownership']);
+function readWhileSiblingPublishes(read) {
+  for (let attempt = 1; ; attempt += 1) {
+    try { return read(); }
+    catch (error) { if (!(error?.code === 'ENOENT' || SIBLING_PUBLICATION_REASONS.includes(error?.reason)) || attempt >= 6) throw error; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15 * attempt); }
+  }
+}
 export function readNativeManagedInventory(repository, domain, { reuseMaxAgeMs = INVENTORY_REUSE_MAX_AGE_MS, reuseRacyMs = INVENTORY_REUSE_RACY_MS } = {}) {
   nativeManagedRepository(repository);
   const roots = domain === 'native-goldfish' ? [['native-goldfish-host-commit', join(repository.commonDir, 'agent-pipeline/run/native-goldfish-host-commit')]]
@@ -79,7 +90,7 @@ export function readNativeManagedInventory(repository, domain, { reuseMaxAgeMs =
   const signature = domain === 'native-goldfish' ? inventoryFileSignature(roots[0][1], reuseRacyMs) : null;
   const reusable = signature ? inventoryReads.get(roots[0][1]) : null;
   if (reusable && reusable.signature === signature && Date.now() - reusable.at < reuseMaxAgeMs) return reusable.result;
-  const result = readNativeManagedInventoryFresh(repository, domain, roots);
+  const result = domain === 'native-goldfish' ? readWhileSiblingPublishes(() => readNativeManagedInventoryFresh(repository, domain, roots)) : readNativeManagedInventoryFresh(repository, domain, roots);
   if (signature) inventoryReads.set(roots[0][1], { signature, at: Date.now(), result });
   else if (domain === 'native-goldfish') inventoryReads.delete(roots[0][1]);
   return result;

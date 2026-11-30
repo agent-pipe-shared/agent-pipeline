@@ -7,8 +7,10 @@
 // prepare is looked at again on a fresh read, and the heal texts name the targeted repair before the registry-wide heal.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, unlinkSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { devNull } from "node:os";
+import { Worker } from "node:worker_threads";
 import { join } from "node:path";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
 import { NATIVE_GOLDFISH_HOST_DIRECTIVE } from "./native-goldfish-host-return.mjs";
@@ -251,6 +253,32 @@ const cases = [
     }
     assert.ok(lock.indexOf("inspect") < lock.indexOf("heal") && lock.indexOf("heal") < lock.indexOf("move-aside"), "the existing inspect, heal, move-aside order of the lock text is kept");
   } },
+
+  { id: "NGPS5", name: "C74 N1: a record published into the native namespace is never seen half-made by a concurrent scan (no domain-private-ownership refusal from a transient second link or a visible temporary), no concurrent suite copies needed", run: () => fixture(async ({ root }) => {
+    const common = join(root, ".git"), dir = join(common, "agent-pipeline/run/native-goldfish-host-commit");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // The instants a sibling's exclusive-create publication (temp file, hard link under the final name, temp removed) shows a scan are held open deterministically, then released while the
+    // REAL reader every stop uses (the same classifier and read-again) runs in another thread: the scan must come out clean once the instant has passed, never refuse on it.
+    const scanner = `const {parentPort,workerData}=require('node:worker_threads');`
+      + `import(workerData.support).then(({readNativeManagedInventory})=>{parentPort.postMessage('ready');parentPort.on('message',()=>{`
+      + `try{readNativeManagedInventory(workerData.repository,'native-goldfish',{reuseMaxAgeMs:0});parentPort.postMessage('ok');}catch(e){parentPort.postMessage(String(e.reason??e.code??e.message));}});});`;
+    const worker = new Worker(scanner, { eval: true, workerData: { repository: inspectSignedDescriptorCustodyRepository(root), support: new URL("./native-managed-authority-support.mjs", import.meta.url).href } });
+    const inbox = []; let wake = () => {};
+    worker.on("message", (message) => { inbox.push(message); wake(); });
+    const next = async () => { while (!inbox.length) await new Promise((resolve) => { wake = resolve; }); return inbox.shift(); };
+    assert.equal(await next(), "ready");
+    try {
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const scanDuring = async (hold, release) => { hold(); worker.postMessage("scan"); await sleep(60); release(); return next(); };
+    const name = `authority-owner-${createHash("sha256").update("held").digest("hex")}.json`, owner = { schema: "pipeline.native-goldfish-authority-owner.v1", pendingSha256: "0".repeat(64) };
+    nativeState.nativeGoldfishHostStateInternals.writeExclusive(common, name, owner);
+    const aside = join(common, "agent-pipeline/run", "second-link-of-the-record");
+    assert.equal(await scanDuring(() => linkSync(join(dir, name), aside), () => unlinkSync(aside)), "ok", "a record with a transient second link (the instant between the link and the removal of the temp) is read again, not refused as domain-private-ownership");
+    const temp = join(dir, `.${name}.${"a".repeat(32)}.tmp`);
+    assert.equal(await scanDuring(() => writeFileSync(temp, "{}\n", { mode: 0o600 }), () => unlinkSync(temp)), "ok", "a visible temporary of a sibling publication is read again, not refused as an unknown entry");
+    assert.equal(await scanDuring(() => {}, () => {}), "ok", "the same reader reads the settled namespace");
+    } finally { await worker.terminate(); }
+  }) },
 ];
 
 const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
