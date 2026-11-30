@@ -402,6 +402,10 @@ export function createReceiptFromDisk(input, deps = {}) {
     if (created.code === "DRR-SOURCES") {
       const why = describeDesignReviewSourcesRefusal({ prdPath: request.prdPath, specPath: request.specPath, companionPaths });
       if (why !== null) return refuse(created.code, `design review receipt refused: DRR-SOURCES: ${why}`);
+      // C72 C48: no rule of the list named the fault, so name every source and the ones that are not files in the repository.
+      const sourcesNamed = [["PRD", request.prdPath], ["Spec", request.specPath], ...companionPaths.map((path) => ["companion", path])];
+      const absent = sourcesNamed.filter(([, path]) => { try { return !statSync(join(repoReal, path)).isFile(); } catch { return true; } }).map(([role, path]) => `${role} ${path}`);
+      return refuse(created.code, `design review receipt refused: DRR-SOURCES: the review sources must be distinct files (PRD ${request.prdPath}, Spec ${request.specPath}, ${companionPaths.length} companion(s)${companionPaths.length ? `: ${companionPaths.join(", ")}` : ""})${absent.length ? `; not a file in the repository: ${absent.join("; ")}` : ""}.`);
     }
     // C30-6: one full round and two delta rounds. A fourth is never created; the open findings of round 3 go to the PO, who signs them knowingly.
     if (created.code === "DRR-ROUND-CAP") {

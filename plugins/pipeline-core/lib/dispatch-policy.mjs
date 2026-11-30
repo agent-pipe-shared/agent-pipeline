@@ -380,7 +380,8 @@ export function dispatchFindings({ subagentType, prompt, transport = "direct" } 
         });
       }
     }
-    return { role: "critic", findings };
+    // C72 C2: a readiness-reviewer shares the critic checks but is not a Critic dispatch; the guard's refusal names it as what it is.
+    return { role: "critic", ...(bareType === "readiness-reviewer" ? { family: "readiness-reviewer" } : {}), findings };
   }
 
   if (GOLDFISH_ROLES.test(bareType)) {

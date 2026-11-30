@@ -264,6 +264,13 @@ for (const builtIn of ["Explore", "Plan", "general-purpose"]) {
     tool_input: { subagent_type: builtIn, model: "sonnet", description: "read-only research", prompt: "Read the repository and report where X is defined." },
   }, admitted ? ALLOW : BLOCK, admitted ? {} : { stderrIncludes: ["DISPATCH-WRITE-CARRIER-REQUIRED", `"${builtIn}" is not a shipped Pipeline role`, "pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor"] });
 }
+// C72 W2-P (C2): a hand-written delta readiness-reviewer briefing is a readiness dispatch, not a critic dispatch, and the refusal names its cause and its generator.
+check("GD2j block a hand-written delta readiness-reviewer briefing, name it a readiness-reviewer dispatch and name the missing stamp", {
+  tool_use_id: "gd2j-readiness",
+  tool_name: "Agent",
+  tool_input: { subagent_type: "pipeline-core:readiness-reviewer", model: "sonnet", description: "delta readiness review",
+    prompt: "Delta readiness review after specs/x/review/design-review-1.receipt.json.\nRuleset-SHA: 0f38b425; Model: claude-sonnet-5; effort high." },
+}, BLOCK, { stderrIncludes: ["this readiness-reviewer dispatch failed before launch", "prepare-dispatch.mjs design-review", "DBG-DESIGN-REVIEW-NOT-GENERATED", "no generator stamp line"] });
 check("GD2i-prepare block a Plan dispatch and print the Antigravity prepare command in the repair", {
   tool_use_id: "gd2i-prepare",
   tool_name: "Agent",
@@ -1554,12 +1561,13 @@ manualCheck("GD86 allow/block  C71-F4/R: a Critic pointer is admitted for critic
   assert.ok(lookalike.stderr.includes("DBG-REF-AMBIGUOUS"), lookalike.stderr.slice(0, 300));
 });
 
+// C72 W2-P (QG-04, restated in place): 96 -> 97, the one GD2j case for a hand-written delta readiness-reviewer briefing (C2).
 // C71 F4 (QG-04, restated in place): 95 -> 96, the one GD86 case for the high-risk Critic pointer.
 // QG-04 restatement (candidate 20b, G20-47/G20-48): the corpus grew by the Antigravity bare-name and generated-briefing cases.
 // C23 (QG-04, restated in place): 85 -> 88, the three GD2-C23 cases for a call that carries an effort.
 // C30D-G3 (QG-04, restated in place): 88 -> 93, the five GD81-GD85 cases for a Critic briefing handed over as a pointer.
 // C31-M10 (QG-04, restated in place): 93 -> 95, the two GD80b/GD80c cases for the digest-mismatch refusal that names the first differing line.
-assert.equal(cases.length, 96,"the complete dispatch guard corpus must register before execution");
+assert.equal(cases.length, 97,"the complete dispatch guard corpus must register before execution");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

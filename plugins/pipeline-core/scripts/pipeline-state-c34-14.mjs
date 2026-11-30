@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "pipeline-state-c34-14" (layer 13), split out of pipeline-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { createAcceptedDeliveryContractEnvelope, prepareAcceptedContractCapture } from "../lib/critic-accepted-contract.mjs";
 import { runbookLine } from "../lib/runbook-link.mjs";
-import { posix as posixPath } from "node:path";
-import { inspectApprovedDesignDecisionBindings, readApprovedDesignDecisionBindingsHandle, retainApprovedDesignModelPolicyReference } from "../lib/design-decision-bindings.mjs";
+import { dirname, join, posix as posixPath } from "node:path";
+import { TECHNICAL_SPEC_MARKER } from "../lib/po-gate-authority-read-support.mjs";
+import { inspectApprovedDesignDecisionBindings, inspectDesignDecisionBindingsDraft, readApprovedDesignDecisionBindingsHandle, retainApprovedDesignModelPolicyReference } from "../lib/design-decision-bindings.mjs";
 import { entryGateRepair } from "../lib/implementation-entry-gate.mjs";
 import { pushThreatModelRefusalText, pushThreatModelVerdict } from "../lib/push-threat-model-gate.mjs";
 import { fileURLToPath } from "node:url";
@@ -16,7 +19,7 @@ import { checkSealPlanForApply, sealPlanNotPresentedRefusal, sealedAuthorityFrom
 import { inspectArchitectureEntryReadiness } from "../lib/architecture-entry-readiness.mjs";
 import { adrDraftHintText, inspectAdrDraftBindings, inspectArchitectureDecisionAuthoringSources } from "../lib/architecture-effective-decisions.mjs";
 import { adrDraftReferenceSlug } from "./module-inventory.mjs";
-import { inspectArchitectureDesign, inspectArchitectureDesignDraft } from "../lib/architecture-design.mjs";
+import { inspectArchitectureDesign, inspectArchitectureDesignDraft, publishArchitectureDesignTargets } from "../lib/architecture-design.mjs";
 import { derivePlanLifecycle, reopenPlanDesign, sealCurrentPlanApproval, sha256CanonicalJson, submitPlan } from "../lib/plan-spec-state-v2.mjs";
 import { prepareGateEstimateMutation } from "../lib/gate-estimate.mjs";
 import { collectRigorJournalEntry } from "../lib/rigor-lifecycle.mjs";
@@ -24,7 +27,7 @@ import { readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
 import { chatAttributionRecord } from "../lib/chat-gate-ceremony.mjs";
 import { observeOnboardingBootstrapPlanApproval } from "../lib/onboarding-continuity.mjs";
 import { refusePlanAuthorityStagingPath } from "../lib/plan-authority-staging-guard.mjs";
-import { isBlank, parseExactFlags, readState } from "../lib/pipeline-state-core.mjs";
+import { isBlank, parseExactFlags, readState, statePath } from "../lib/pipeline-state-core.mjs";
 import { physicalRebindFile } from "../lib/pipeline-state-accepted-contract-core.mjs";
 import { PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, observeDesignApprovalRequest, observeMiniPlanApproval, readPhysicalScratchJson, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
 import { SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES, psFacadeOps } from "./pipeline-state-c34-1.mjs";
@@ -34,6 +37,70 @@ import { committedGlobalChatHumanApproval, inspectSelectedPlanProfile } from "./
 import { isDraftAuthority } from "./pipeline-state-c34-6.mjs";
 import { checkPreparedSealPlan, currentSealDocuments, printSealRefusal, removeSealPlanFile } from "./pipeline-state-c34-9.mjs";
 import { acceptedContractPolicyBinding, approveDesignSubmittedPlan, checkPrdFramingPrecondition, derivePlanApprovalBriefing, inspectSubmissionSources, runApproveCriticAcknowledgement, runApproveSpecAddendum, summarizePlanApprovalBriefing, uncommittedSubmissionSources, validPlanApprovalBriefing } from "./pipeline-state-c34-12.mjs";
+
+// C72 W2-P B11: a plain word stays as it is; anything else is quoted for the runner's shell (PowerShell doubles an inner quote, a POSIX shell closes and reopens it).
+const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./<>-]+$/u;
+const shellWord = (value, platform = process.platform) => PLAIN_WORD.test(value) ? value : platform === "win32" ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\\''")}'`;
+function readRepairInspect(dir, script) {
+  const ran = spawnSync(process.execPath, [script, "inspect", "--root", dir], { encoding: "utf8", shell: false, timeout: 15000, maxBuffer: 4 * 1024 * 1024 });
+  try { return JSON.parse(String(ran.stdout ?? "").trim().split("\n").pop()); } catch { return null; }
+}
+/** The repair commands of a State authority refusal, quoted; `nothingFound` is true only when `inspect` was read and its `next` list is empty (then no heal hint is printed). */
+export function authorityRepairCommands(dir, { inspect = readRepairInspect } = {}) {
+  const script = fileURLToPath(new URL("./session-authority-repair.mjs", import.meta.url));
+  const routine = fileURLToPath(new URL("./routine-repair.mjs", import.meta.url));
+  let nothingFound = null; // read lazily and once: only the branch that would print the heal hint pays for the child process
+  return { inspect: `node ${shellWord(script)} inspect --root ${shellWord(dir)}`,
+    heal: `node ${shellWord(routine)} run heal --no-goldfish-running --root ${shellWord(dir)} --reason "<why>"`,
+    get nothingFound() {
+      if (nothingFound === null) { let read = null; try { read = inspect(dir, script); } catch { read = null; } nothingFound = Array.isArray(read?.next) && read.next.length === 0; }
+      return nothingFound;
+    } };
+}
+
+/** C72 W2-P B29: the chosen ADR drafts a signed design binds, as the exact create targets (bytes included) of the approval transaction; `sources` is the signed SourceSet. */
+export function chosenAdrTargets(dir, sources) {
+  const draft = inspectDesignDecisionBindingsDraft({ rootDir: dir, sources });
+  if (!draft.ok) return { ok: false, code: draft.code ?? "DDB-SOURCE-UNAVAILABLE" };
+  const targets = (draft.prospective?.targets ?? []).filter((target) => !target.present)
+    .map(({ path, bytes, preimageSha256 }) => ({ path, bytes, ...(preimageSha256 ? { preimageSha256 } : {}) }));
+  return { ok: true, targets };
+}
+/** Publishes the targets under the State lock the writer holds, seals each one as an effect of the companion write, and answers a rollback for a later failure of the same transaction. */
+function publishChosenAdrs({ dir, lock, targets, seal }) {
+  const stateBefore = readFileSync(statePath(dir));
+  const before = targets.map(({ path }) => ({ path, bytes: existsSync(join(dir, path)) ? readFileSync(join(dir, path)) : null }));
+  const published = publishArchitectureDesignTargets({ rootDir: dir, lock, targets, validateAuthority: () => readFileSync(statePath(dir)).equals(stateBefore) });
+  if (!published.ok) return { ok: false, code: published.code ?? "ARCHITECTURE-DESIGN-ADR-PUBLISH" };
+  const rollback = () => { for (const { path, bytes } of before) { try { if (bytes === null) unlinkSync(join(dir, path)); else writeFileSync(join(dir, path), bytes); } catch { /* an absent file is already restored */ } } };
+  try { for (const target of targets) seal(target.path, Buffer.from(target.bytes)); } catch (error) { rollback(); throw error; }
+  return { ok: true, rollback };
+}
+/** The close-side predicate (follow-up for finish-feature.mjs): the chosen ADR drafts of the approved design that are still drafts, with the command that publishes them. */
+export function pendingChosenAdrMaterialization(dir) {
+  const aggregate = inspectApprovedDesignDecisionBindings({ rootDir: dir, area: "architecture" });
+  if (!aggregate.ok) return { ok: false, code: aggregate.code, pending: [] };
+  if (!aggregate.required) return { ok: true, pending: [] };
+  const current = readApprovedDesignDecisionBindingsHandle(aggregate.handle);
+  if (!current.ok) return { ok: false, code: current.code, pending: [] };
+  const pending = (current.prospective?.targets ?? []).filter((target) => !target.present).map((target) => target.path);
+  return { ok: true, pending, command: pending.length === 0 ? null : `node ${shellWord(fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)))} materialize-architecture` };
+}
+
+/** C72 W2-P C5: rewrites the one technical-spec-sha256 marker of the PRD to the digest of the neighbouring spec.md; no other byte changes. */
+export function sealSpecDigestIntoPrd(dir, planPath) {
+  try {
+    const root = realpathSync(dir), prdFile = join(root, planPath), specFile = join(dirname(prdFile), "spec.md");
+    for (const file of [prdFile, specFile]) if (!lstatSync(file).isFile() || realpathSync(file) !== file) return { ok: false };
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(prdFile));
+    const markers = [...text.matchAll(TECHNICAL_SPEC_MARKER)];
+    const specSha256 = createHash("sha256").update(readFileSync(specFile)).digest("hex");
+    if (markers.length !== 1 || markers[0][1] === specSha256) return { ok: false };
+    const [marker] = markers;
+    writeFileSync(prdFile, `${text.slice(0, marker.index)}<!-- technical-spec-sha256: ${specSha256} -->${text.slice(marker.index + marker[0].length)}`);
+    return { ok: true, path: planPath, specSha256 };
+  } catch { return { ok: false }; }
+}
 
 export function handleStateVerb_5(sCtx) {
   const { argv, deps, dir, now, gitHead, gitCandidate, poGateAuthority, sub, rest, flags, existing, base } = sCtx;
@@ -55,7 +122,16 @@ export function handleStateVerb_5(sCtx) {
         console.error(`Error: submit-plan refused (PROFILE-CHANGE-REQUIRES-PO); the selected profile is ${selection.profile}, requested ${profileName}. Use the existing po-authority-acknowledge-plan/apply with --profile and --reason, and confirm its apply in the PO's external attended terminal. A plan approval/signature or --by label does not establish that change.`);
         return 2;
       }
-      const authority = poGateAuthority({ repoRoot: dir });
+      let authority = poGateAuthority({ repoRoot: dir });
+      // C72 W2-P C5: a stale Spec digest marker of a DRAFT package (the one state whose documented repair is a hand edit of that marker) is sealed into the PRD here, once; the PRD is then
+      // an uncommitted change that the commit step below names. A bound PRD (kickoff promotion, approved plan) is never rewritten: its repair is reopen-design or the sanctioned rebind (SPEC_REPAIR).
+      if (authority?.ok === false && authority.code === "PO-GATE-PRD-SPEC-MISMATCH" && base.planApproved !== true && isDraftAuthority(base.continuity) && typeof base.activeFeature?.planPath === "string") {
+        const sealed = sealSpecDigestIntoPrd(dir, base.activeFeature.planPath);
+        if (sealed.ok) {
+          console.error(`Notice: submit-plan sealed the Spec digest ${sealed.specSha256.slice(0, 12)}... into ${sealed.path} (the technical-spec-sha256 line); commit the PRD, then run submit-plan again.`);
+          authority = poGateAuthority({ repoRoot: dir });
+        }
+      }
       const profile = (deps.poGateProfile ?? ((request) => validatePoGateProfileForRepository(request)))({ repoRoot: dir });
       if (!authority?.ok || authority.value?.planPath !== base.activeFeature?.planPath || !profile?.ok) {
         // A code alone cost a Codex run about 30 source reads: the reader already states the fault and its one repair.
@@ -707,9 +783,14 @@ export function handleStateVerb_12(sCtx) {
       const globalChat = committedGlobalChatHumanApproval(dir, deps);
       let approvedAt;
       let acceptedCapture = null;
+      let adrPlan = null, adrPublished = null; // C72 W2-P B29: the chosen ADR drafts the signed design binds are published inside this one transaction
       const written = psFacadeOps.writeState(dir, undefined, base, {
         transition: (observed) => {
           approvedAt = now();
+          if (advisorRequired) {
+            adrPlan = chosenAdrTargets(dir, designRead.request.binding.sources);
+            if (!adrPlan.ok) return { ok: false, code: adrPlan.code };
+          }
           // The apply step: under the State writer lock, re-read the PRD, Spec and design input and refuse on any byte that differs from the plan.
           let sealedContinuity = null;
           if (sealGate.draft) {
@@ -777,12 +858,19 @@ export function handleStateVerb_12(sCtx) {
         // The seal moves `continuity.authority` from the draft to the bound shape in this one transaction (revision + 1).
         ...(sealGate.draft ? { allowContinuityAdvance: true } : {}),
         sourceCompanionCapture: () => acceptedCapture,
-        afterValidation: () => {
-          if (!acceptedCapture) return {ok:true};
+        sourceCompanionMaterialization: () => adrPlan,
+        afterValidation: ({ lock } = {}) => {
+          if (adrPlan?.targets?.length) {
+            const out = publishChosenAdrs({ dir, lock, targets: adrPlan.targets, seal: sCtx.sealRetainedCompanion });
+            if (!out.ok) return { ok: false, code: out.code };
+            adrPublished = out;
+          }
+          // `rollback` is run by the State writer itself when its own write is refused before commit, inside the companion write (a catalogue reads the effects back before this call returns).
+          if (!acceptedCapture) return {ok:true,rollback:adrPublished?.rollback};
           const stored = (deps.persistAcceptedContractEnvelope ?? psFacadeOps.persistAcceptedContractEnvelope)({dir,path:acceptedCapture.path,sha256:acceptedCapture.sha256,envelope:acceptedCapture.envelope});
-          return stored?.ok && stored.path === acceptedCapture.path && stored.sha256 === acceptedCapture.sha256
-            ? {ok:true,externalMutation:stored.externalMutation === true}
-            : {ok:false,code:stored?.code ?? "CAC-CAPTURE-READBACK",externalMutation:stored?.externalMutation === true};
+          if (stored?.ok && stored.path === acceptedCapture.path && stored.sha256 === acceptedCapture.sha256) return {ok:true,externalMutation:stored.externalMutation === true,rollback:adrPublished?.rollback};
+          adrPublished?.rollback(); adrPublished = null;
+          return {ok:false,code:stored?.code ?? "CAC-CAPTURE-READBACK",externalMutation:stored?.externalMutation === true};
         },
         requirePhysicalReadback: true,
       });

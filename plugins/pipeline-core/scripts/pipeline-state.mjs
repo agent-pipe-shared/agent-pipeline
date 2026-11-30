@@ -42,7 +42,7 @@ import { FEATURE_PACKAGE_REBIND_MUTABLE_SUBCOMMAND, runFeaturePackageRebindMutab
 import { FEATURE_PACKAGE_WRITE_SUBCOMMANDS, runFeaturePackageReadCommand, runFeaturePackageWriteCommand } from "./pipeline-state-c34-11.mjs";
 import { designApprovalRequestIsSuperseded, enrollmentJournal, runClosedEvidenceRepinCommand, runClosedEvidenceRestoreCommand } from "./pipeline-state-c34-12.mjs";
 import { STATE_AUTHORITY_OWNER_CLAIM_WHY, WRITER_COMMIT_COMMANDS, authorityRefusalFrames, criticFallbackAckForPresentation, handleStateVerb_0, handleStateVerb_2, handleStateVerb_24, handleStateVerb_3, handleStateVerb_4, handleStateVerb_6, handleStateVerb_7, handleStateVerb_8, runEnrollmentRetirement, writeAuthorityTrace } from "./pipeline-state-c34-13.mjs";
-import { handleStateVerb_10, handleStateVerb_11, handleStateVerb_12, handleStateVerb_25, handleStateVerb_26, handleStateVerb_5, handleStateVerb_9 } from "./pipeline-state-c34-14.mjs";
+import { authorityRepairCommands, handleStateVerb_10, handleStateVerb_11, handleStateVerb_12, handleStateVerb_25, handleStateVerb_26, handleStateVerb_5, handleStateVerb_9 } from "./pipeline-state-c34-14.mjs";
 import { handleStateVerb_13, handleStateVerb_14, handleStateVerb_15, handleStateVerb_16, handleStateVerb_17, handleStateVerb_18, handleStateVerb_19, handleStateVerb_20, handleStateVerb_21, handleStateVerb_27, handleStateVerb_28, handleStateVerb_30, handleStateVerb_32 } from "./pipeline-state-c34-15.mjs";
 import { handleStateVerb_22, handleStateVerb_23, handleStateVerb_29, handleStateVerb_31, handleStateVerb_33, handleStateVerb_34, handleStateVerb_37, handleStateVerb_38 } from "./pipeline-state-c34-16.mjs";
 export { ARCHITECTURE_IMPACT_VALUES, RECOVERY_BRIDGE_DECISION_SCHEMA, RECOVERY_BRIDGE_ISSUANCE_CUTOFF, recoveryBridgeDecisionDigest, validateRecoveryBridgeDecision } from "./pipeline-state-c34-1.mjs";
@@ -165,6 +165,7 @@ function writeState(dir, state, expectedState, options = {}) {
         return { ok: false, committed: false, code: "PS-STATE-CONTINUITY" };
       }
     }
+    let afterValidationRollback = null;
     const publishValidated = () => {
       if (options.afterValidation) {
         const sourceWitness = Object.freeze({});
@@ -178,7 +179,7 @@ function writeState(dir, state, expectedState, options = {}) {
         }
         let gate;
         try {
-          gate = options.afterValidation({ state: clearGateEstimateForMutation(nextState), sourceWitness });
+          gate = options.afterValidation({ state: clearGateEstimateForMutation(nextState), sourceWitness, lock });
         } catch {
           return { ok: false, committed: false, code: "PS-AFTER-VALIDATION" };
         } finally { stateAuthorityPort().dropCalibrationWitness(sourceWitness); }
@@ -189,6 +190,7 @@ function writeState(dir, state, expectedState, options = {}) {
           externalMutation: gate?.externalMutation === true,
         };
         externalMutation = gate.externalMutation === true;
+        afterValidationRollback = typeof gate.rollback === "function" ? gate.rollback : null;
       }
       if (transition?.replay) {
         const replayed = stateAuthorityPort().current()?.executingWrite;
@@ -203,6 +205,7 @@ function writeState(dir, state, expectedState, options = {}) {
       const written = atomicWriteContinuityState(dir, nextState, lock, {
         preserveGateEstimate: options.preserveGateEstimate === true,
       });
+      if (!written.ok && written.committed !== true) afterValidationRollback?.(); // all or nothing: what afterValidation published goes when the State write is refused before commit
       if (written.ok && options.requirePhysicalReadback === true) {
         const expectedPostimage = options.preserveGateEstimate === true
           ? nextState
@@ -624,8 +627,9 @@ const isDirectRun = (() => {
   }
 })();
 const stateOwnedCompanionFailureFrames = new WeakSet();
-export function describeStateAuthorityRefusal(error, { elapsedMs = 0, dir = ".", sub } = {}) {
-  const repairInspect = `node ${fileURLToPath(new URL("./session-authority-repair.mjs", import.meta.url))} inspect --root ${dir}`;
+export function describeStateAuthorityRefusal(error, { elapsedMs = 0, dir = ".", sub, inspect } = {}) {
+  const repairCommands = authorityRepairCommands(dir, { inspect }); // C72 B11: quoted for the runner's shell, heal hint only when inspect names something
+  const repairInspect = repairCommands.inspect;
   const code = typeof error?.code === "string" ? error.code : "SDC-AUTHORITY-UNAVAILABLE";
   const elapsedText = ` Elapsed: ${Math.max(0, Math.trunc(Number(elapsedMs) || 0))} ms.`;
   let reasonText = "";
@@ -656,7 +660,8 @@ export function describeStateAuthorityRefusal(error, { elapsedMs = 0, dir = ".",
     return `Error: State authority route unavailable (${code}${reasonText}); no success is reported, nothing was written. ${stateAuthorityOwnerRefusalCauseAndRepair(error)}${elapsedText}`;
   }
   // C66 T24a: a member left armed by a cut-off dispatch holds the route for ever; the routine heal clears it and is an agent step once no Goldfish runs.
-  const healNoGoldfish = `node ${fileURLToPath(new URL("./routine-repair.mjs", import.meta.url))} run heal --no-goldfish-running --root ${dir} --reason "<why>"`;
+  const healNoGoldfish = repairCommands.heal;
+  if (repairCommands.nothingFound) return `Error: State authority route unavailable (${code}${reasonText})${causeText}; no success is reported. Repair: ${repairInspect} finds nothing that blocks this route, so it was a short file-access conflict: repeat the same command once. If it is refused again, run that inspect again and report its output.${elapsedText}`;
   return `Error: State authority route unavailable (${code}${reasonText})${causeText}; no success is reported. Repair: ${repairInspect} names the cause and the command that clears it. When no Goldfish runs (an agent step, no human needed): ${healNoGoldfish} (only when no Goldfish runs; the registry is retained aside, nothing is deleted).${elapsedText}`;
 }
 function stateAuthorityOwnerRefusalCauseAndRepair(error) {
@@ -901,6 +906,8 @@ function planValidatedStateCompanionEffects(frame,dir,nextState,options) {
       || sha256Bytes(bytes)!==capture.sha256) stateAuthorityFailure("SDC-AUTHORITY-CAS","companion-original-capture-binding");
     paths.push({scope:"repository",path:capture.path});
   }
+  // C72 W2-P B29: the chosen ADR drafts the signed design binds are effects of this one approval, declared here and sealed where they are published.
+  for(const target of options.sourceCompanionMaterialization?.()?.targets ?? []) paths.push({scope:"repository",path:target.path});
   if(frame.sub === "approve-plan" && nextState.planApproval?.designApprovalBinding) {
     const designBinding=nextState.planApproval.designApprovalBinding;
     const decisionDraft=inspectDesignDecisionBindingsDraft({rootDir:frame.repository.primaryRoot,sources:designBinding.sources});

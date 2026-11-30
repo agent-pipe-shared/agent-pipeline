@@ -873,7 +873,7 @@ export function proposeBoundaryPolicy(result, { lineBound = DEFAULT_LINE_BOUND, 
       path: violation.file,
       ...(violation.rule === "forbidden-dependency" ? { target: violation.target } : {}),
       ...(violation.rule === "over-line-bound" ? { maxLines: violation.lines } : {}),
-      reason: why,
+      reason: violation.rule === "forbidden-dependency" ? `${why}; a dependency the design intends is declared in the signed design's allowedDependencies, a later unplanned one needs the signed override (ADR-0096)` : why, // C72 B7
     })),
   };
 }

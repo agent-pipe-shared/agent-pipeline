@@ -590,9 +590,12 @@ function prdAuthority(repoRoot, active, expectedLanguage, requireAcknowledgement
   }
   const markers = [...text.matchAll(PRD_LANGUAGE_MARKER)].map((match) => match[1]);
   if (markers.length !== 1 || markers[0] !== expectedLanguage) {
+    // C72 C48: name the expected and the found language with where each comes from, so the repair is one edit.
+    const expectedFrom = active.documentLanguage != null ? "the feature's documentLanguage (continuity.runtime.documentLanguage)" : "language.human_facing of the PO profile (pipeline.user.yaml)";
+    const found = markers.length === 0 ? "no po-language marker" : `${markers.map((marker) => `"${marker}"`).join(", ")} (${markers.length === 1 ? "the one marker" : `${markers.length} markers`} in ${boundPlanPath})`;
     return fail(
       "PO-GATE-PRD-LANGUAGE-MISMATCH",
-      "The active PRD must declare the repository-scoped PO language exactly once.",
+      `The active PRD must declare the repository-scoped PO language exactly once: expected "${expectedLanguage}" from ${expectedFrom}; found ${found}.`,
       LANGUAGE_REPAIR(expectedLanguage, active.documentLanguage != null),
     );
   }

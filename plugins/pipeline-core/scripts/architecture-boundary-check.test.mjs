@@ -19,6 +19,7 @@ import {
   measureArchitecture,
   owningModules,
   previewArchitectureBoundaries,
+  proposeBoundaryPolicy,
 } from "./architecture-boundary-check.mjs";
 import { extractJsImports } from "./architecture-fitness.mjs";
 import { loadMapBundle } from "./module-inventory.mjs";
@@ -61,6 +62,14 @@ test("T2-01 the live tree has no forbidden-dependency finding: the declared laye
   assert.notEqual(result.status, "not-applicable", "the live tree has a map");
   const forbidden = result.violations.filter((violation) => violation.rule === "forbidden-dependency").map((violation) => `${violation.file} -> ${violation.target}`);
   assert.deepEqual(forbidden, [], `upward or undeclared import(s); move the shared code down into the plugin library instead of declaring a dependency: ${forbidden.join(", ")}`);
+});
+
+test("C72-B7 --write-policy names the design route and the signed override on a forbidden-dependency exception, and leaves every other reason as it was", () => {
+  const proposed = proposeBoundaryPolicy({ _observed: [{ rule: "forbidden-dependency", file: "pwa/a.js", target: "core/b.js" }, { rule: "unowned-path", file: "c.js" }] });
+  const [dependency, unowned] = proposed.exceptions;
+  assert.match(dependency.reason, /declared in the signed design's allowedDependencies/u);
+  assert.match(dependency.reason, /signed override \(ADR-0096\)/u);
+  assert.equal(unowned.reason, "accepted when the boundary check was adopted; fix it and remove this entry");
 });
 
 test("ABC01 a project without an architecture map is not-applicable, never failed", () => {

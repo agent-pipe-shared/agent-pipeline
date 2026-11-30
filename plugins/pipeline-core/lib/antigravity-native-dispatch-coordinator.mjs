@@ -199,10 +199,11 @@ function criticEnvelopeRefusal(nativeSubagents, { state, requireCriticEnvelopeSt
   for (const entry of nativeSubagents) {
     const role = bareRole(entry.TypeName);
     const prompt = String(entry.Prompt ?? "");
-    if (role === "readiness-reviewer" && (priorDesignReceipt !== null || prompt.includes("pipeline-design-review-briefing:")) && !verifyDesignReviewBriefing(prompt).ok) {
+    const stamp = role === "readiness-reviewer" ? verifyDesignReviewBriefing(prompt) : { ok: true };
+    if (role === "readiness-reviewer" && (priorDesignReceipt !== null || prompt.includes("pipeline-design-review-briefing:")) && !stamp.ok) {
       return {
         ...rejected("DBG-DESIGN-REVIEW-NOT-GENERATED", "nativeSubagents.Prompt"),
-        repair: `build the delta readiness-reviewer briefing with \`node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>${priorDesignReceipt ? ` --previous ${priorDesignReceipt}` : ""}\` and pass its stamped text intact`,
+        repair: `cause: ${stamp.reason}; build the delta readiness-reviewer briefing with \`node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>${priorDesignReceipt ? ` --previous ${priorDesignReceipt}` : ""}\` and pass its stamped text intact`,
       };
     }
     if (role !== "critic") continue;

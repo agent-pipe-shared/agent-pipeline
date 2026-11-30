@@ -35,8 +35,16 @@ export function composeArchitectureDecisionContinuity({ local, inherited, area,
         .sort((left, right) => Number(CONTINUITY_ADVISORY_CODES.has(left.code)) - Number(CONTINUITY_ADVISORY_CODES.has(right.code)))
         .slice(0, 6)
       : [];
+    // C72 C50: name the failing condition; the code alone sent child runs reading sources for a cause the composition already knew.
+    const condition = typeof area !== "string" ? "no architecture area was passed (the area is not a string)"
+      : !local ? "no local decision source was supplied" : !inherited ? "no inherited decision source was supplied"
+        : local.area !== area ? `the local source answers for area ${JSON.stringify(local.area)}, not ${JSON.stringify(area)}`
+          : local.status === "blocked" ? "the local decision source is blocked (its findings stand before this one)"
+            : inherited.status === "blocked" ? "the inherited organization source is blocked"
+              : waivers.status === "blocked" ? "the waiver source is blocked"
+                : "a source is malformed (a decisions, exceptions, findings, bindings or waivers list is missing, or the local projection digest is absent)";
     return fail("ARCH-CONTINUITY-SOURCE-UNRESOLVED", area ?? null,
-      [...kept, { code: "source-unresolved" }]);
+      [...kept, { code: "source-unresolved", condition }]);
   }
   const inheritedForArea = inherited.decisions.filter((decision) => Array.isArray(decision.moduleIds)
     && decision.moduleIds.includes(area));

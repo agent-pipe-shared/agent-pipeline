@@ -361,11 +361,12 @@ async function dispatchBody(callInput, { env, cwd, onExit }) {
       if (finding !== null) entry.policy.findings.push(finding);
     }
     const priorReceipt = hasPriorDesignReviewReceipt(reviewRoot);
-    if (priorReceipt !== null && !verifyDesignReviewBriefing(entry.dispatch.prompt).ok
+    const stampCheck = verifyDesignReviewBriefing(entry.dispatch.prompt);
+    if (priorReceipt !== null && !stampCheck.ok
       && !entry.policy.findings.some((f) => f.code === "DBG-DESIGN-REVIEW-NOT-GENERATED")) {
       entry.policy.findings.push({
         code: "DBG-DESIGN-REVIEW-NOT-GENERATED",
-        why: `prior receipt ${priorReceipt} already exists for the active feature, so the next readiness-reviewer round is a delta and MUST use a generator-stamped diff briefing; repair: run \`node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec> --previous ${priorReceipt}\` and dispatch the generated briefing intact`,
+        why: `prior receipt ${priorReceipt} already exists for the active feature, so the next readiness-reviewer round is a delta and MUST use a generator-stamped diff briefing (cause: ${stampCheck.reason}); repair: run \`node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec> --previous ${priorReceipt}\` and dispatch the generated briefing intact`,
       });
     }
   }
@@ -702,10 +703,16 @@ async function dispatchBody(callInput, { env, cwd, onExit }) {
   }
 
   const { role, findings } = blocked[0];
-  const template = role === "critic" ? "templates/prompts/critic-review.md"
-    : role === "goldfish" ? "templates/prompts/goldfish-task.md"
-      : "the shipped role registry";
-  const guidance = role === "critic" || role === "goldfish"
+  // C72 C2: a readiness-reviewer is checked with the critic rules but is a design-review readiness dispatch: say so, and name its own generator instead of the Critic template.
+  const readiness = blocked[0].family === "readiness-reviewer";
+  const label = readiness ? "readiness-reviewer" : role;
+  const template = readiness ? "the generated design-review briefing (node <plugin-root>/scripts/prepare-dispatch.mjs design-review)"
+    : role === "critic" ? "templates/prompts/critic-review.md"
+      : role === "goldfish" ? "templates/prompts/goldfish-task.md"
+        : "the shipped role registry";
+  const guidance = readiness
+    ? ["Build the briefing with prepare-dispatch.mjs design-review and dispatch its stamped text intact; the first line of that text is the generator stamp the guard checks."]
+    : role === "critic" || role === "goldfish"
     ? [
         `Correct the packet using ${template} and dispatch that. The template already forbids`,
         "every pattern listed above, in those words. A review steered by the dispatcher's own",
@@ -724,7 +731,7 @@ async function dispatchBody(callInput, { env, cwd, onExit }) {
     modelCalls: 0,
   };
   err([
-    `BLOCKED (guard-dispatch, plugin pipeline-core): this ${role} dispatch failed before launch against ${template}.`,
+    `BLOCKED (guard-dispatch, plugin pipeline-core): this ${label} dispatch failed before launch against ${template}.`,
     JSON.stringify(receipt),
     "",
     ...findings.map((f, i) => `  ${i + 1}. ${f.code}\n     ${f.why}`),

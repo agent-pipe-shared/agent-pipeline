@@ -43,16 +43,17 @@ export function verifyDesignReviewBriefing(promptText) {
   const normalized = String(promptText ?? "").replace(/\r\n/gu, "\n");
   const match = MARKER_LINE.exec(normalized);
   if (match === null) {
-    return { ok: false, code: "DBG-DESIGN-REVIEW-NOT-GENERATED", reason: "missing generator stamp" };
+    // C72 C2: the cause in words, so a refusal needs no source reading: the generator's own first line is what is absent.
+    return { ok: false, code: "DBG-DESIGN-REVIEW-NOT-GENERATED", reason: `no generator stamp line: the prompt has no \`<!-- ${DESIGN_REVIEW_BRIEFING_MARKER} ... -->\` first line, so it was written by hand or the stamp line was dropped` };
   }
   let meta;
   try { meta = JSON.parse(match[1]); } catch {
-    return { ok: false, code: "DBG-DESIGN-REVIEW-NOT-GENERATED", reason: "malformed generator stamp JSON" };
+    return { ok: false, code: "DBG-DESIGN-REVIEW-NOT-GENERATED", reason: "the generator stamp line is not valid JSON, so it was edited" };
   }
   const rest = normalized.slice(match[0].length);
   const expected = sha256(normalizeSlotBody(rest));
   if (typeof meta?.bodySha256 !== "string" || meta.bodySha256 !== expected) {
-    return { ok: false, code: "DBG-DESIGN-REVIEW-NOT-GENERATED", reason: "tampered briefing body after stamp" };
+    return { ok: false, code: "DBG-DESIGN-REVIEW-NOT-GENERATED", reason: "the briefing body differs from the digest in its stamp line, so it was edited after it was generated; pass the generated text intact" };
   }
   return { ok: true, meta };
 }
