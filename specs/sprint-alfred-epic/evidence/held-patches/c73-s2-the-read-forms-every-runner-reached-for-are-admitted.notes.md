@@ -1,0 +1,58 @@
+# c73 S2 — the read forms every runner reached for are admitted, or refused with one exact spelling
+
+Applies AFTER `c72b-x2-a-closed-feature-residual-acceptance-binds-its-own-feature-and-its-consumption-time` (the patch is the delta `151eeb7d6..HEAD` of a chain clone that already holds it; against the bare repository it does not apply, and its check
+test therefore never runs `git apply`; saved with `apply --check` exit 0 on the C72b final clone). Criterion binding: AC-264 is the closest existing accepted criterion; the PRD and the Spec are unchanged.
+Source: greenfield runs 2026-11-30 (070_15; Claude F-2 and P-A, the Codex and Antigravity transcript passes).
+
+## Measured verdict of every form in this clone (before the change)
+
+Method: each form was run through the real guard (`evaluateLifecycleReadyGuard`) in two states: UNBOUND (the consent-given marker, no ready gate) and BOUND (a ready gate); the git push forms through the real `hooks/guard-push.mjs` child process with an active push gate.
+"Pinned" = admitted at base, so its case cannot be RED; it is a regression pin (RCD34 and the cases named).
+
+| # | form | lane | verdict before | code | after |
+|---|---|---|---|---|---|
+| 1 | `cat scratch/<briefing>.md`, same absolute | passive single read | admitted, no stderr, both states | - | pinned (RCD34) |
+| 2 | `cat <plugin>/skills/.../SKILL.md`; `head -n 40 <plugin script>` | outside-root read, D96 | admitted, no stderr, both states | - | pinned (RCD34) |
+| 3 | `sed -n '1,40p' <briefing>` | shell read | admitted | - | pinned (RCD34); `GUARD-READ-TARGET` is the NATIVE Read/Grep/Glob code, not a shell code (see not proven) |
+| 4 | `find d1 d2 d3 -type f [-name ...]` | find lane | admitted | - | pinned (FOR05, RCD34) |
+| 5 | `find <root> -prune -o -name ... -print` (relative and absolute root) | find lane | admitted | - | pinned (FOR05, RCD34) |
+| 6 | `rg -l <pat> <plugin dir> --glob '*.md'` | rg, filter over an outside directory | refused | `GUARD-READ-COMMAND-UNSUPPORTED` | STILL refused (pins C49-4/C49-5: a filter over an outside directory would make the directory boundary selective); the text now names the admitted spelling `rg -l <pattern> <dir> \| rg '\.md$'` (RCD35) |
+| 7 | `rg -n <pat> docs -g '!*.test.mjs'`, `rg -l <pat> docs --glob '*.md'` (project) | rg filter lane | admitted | - | pinned (RCD34, C49-1) |
+| 8 | `rg -o -N <pat> <file>` | rg flag table | refused, flag named, no spelling | `GUARD-READ-COMMAND-UNSUPPORTED` | STILL refused (the flag table is `lib/guard-command-grammar-core.mjs` `SEARCH_BOOLEAN`, outside the write scope); the text now says the flag only restates rg's default and to drop it, for rg only; the bare read is admitted (RCD36, ROPT021) |
+| 9 | `git config user.name`, `git -C <root> config user.name` (bare key) | git read lane | refused before the bind, and refused in `bootstrap-binding-required` by the existing C23 pin ("exactly the two author-identity writes") | `GUARD-LIFECYCLE-NOT-READY` | UNCHANGED. A first attempt admitted the bare key as a get; `hooks/guard-lifecycle-ready.test.mjs` "C23 bootstrap-binding-required" pins its refusal, so the change was reverted. `git config --get <key>` (with or without `-C <root>`) is admitted before the bind (RCD37, pinned). The WRITE form under `bootstrap-binding-required` is C72b G1 (`isAuthorIdentityConfigCommand`) |
+| 10 | `which node`, `sha256sum README.md` | narrow hash/check forms | admitted, both states | - | pinned (RCD34) |
+| 11 | `node <plugin>/scripts/<script> --help` / `-h` | sanctioned help lane (`SCRIPTS_ANSWERING_HELP`, `SCRIPTS_PRINTING_USAGE_ON_HELP`) | admitted for every script that answers it; for one that does not (e.g. `pipeline-start-preflight.mjs`) it is refused WITH the cause and `head -n 40 <script>` | `GUARD-LIFECYCLE-NOT-READY` / `GUARD-DEVPLAN-SHELL` text | unchanged on purpose; the whole `scripts/` directory is measured in G23C011 (each script x both flags: admitted, or refused with a spelling that is admitted) |
+| 12 | `cat a b` (two project files) | bounded cat | admitted | - | pinned (RCD34) |
+| 13 | pre-bind plugin read | Read tool | admitted, empty stderr | - | pinned (RCD34): "admitted without a refusal header" is the chosen contract |
+| 14 | `git grep -n -E <pat> <sha> -- <files>` | guard-push second-stage proof | admitted for single or double quotes without a backslash; REFUSED for a backslash inside double quotes (`"a\|b"`, `"\bfix"`) and for an unquoted `<sha>^{tree}` | `push target is not unambiguous` | UNCHANGED, see follow-up 2; the admitted shapes are pinned (pin file, new case) |
+| 15 | P-A: `rg -n <pat> <own session dir>`, native Grep of it | passive-read policy, host-wide session-collection screen (`SESSION_COLLECTION_HOME_PATHS`, passive-read-policy.mjs 252/517) | refused for any directory recursion under `~/.claude/projects`; an exact file there was already admitted (D96) | `GUARD-READ-SCOPE-OUTSIDE-ROOT` (shell), `GUARD-READ-TARGET` (Grep) | admitted for the per-project directory that holds the host-supplied `transcript_path` (RCD38) |
+
+## What it changes
+
+- `lib/guard/read-command-diagnosis.mjs`: `EXTERNAL_DIRECTORY_FILTER_HINT` names the admitted spelling (keeps the sentence "not for a directory outside it" that C49-4/5 pin); the command-aware `clusterSpellingHint` answers `-N` / `--no-line-number` for an rg command whose bare form the grammar admits (nothing for another command).
+- `lib/guard/read-scope.mjs` (`sessionReadScopeRoots`, `readToolScopeVerdict`): the directory of the host-supplied `transcript_path` is a read root next to the file and `memory/`, ONLY in the Claude per-project layout `<home>/.claude/projects/<project>/<session>.jsonl`; native Grep may search a directory inside it. Derived from the host field, never guessed; without the field nothing changes; another project's directory, Codex's per-day directory (refused case in RCD38), a credential file and the rest of `~/.claude` stay refused. The file grows from 973 to 996 lines (bound 1000); two comment blocks that said "exact file only" were updated.
+- Cases (all added to existing suites): `read-command-diagnosis.test.mjs` RCD34-RCD38 (42/42), `find-or-operator-read.test.mjs` FOR05, `read-option-operands.test.mjs` ROPT021, `g23-read-help.test.mjs` G23C011 (case-count guard 10 -> 11), the git grep pin file one new case.
+
+## RED first
+
+RCD35, RCD36 and RCD37(first draft) were run against the unchanged code and failed on the missing behaviour; the capture is `evidence/C73-S2-THE-READ-FORMS-EVERY-RUNNER-REACHED-FOR-ARE-ADMITTED-red-evidence.txt`. RCD34 passed at base by design (pins). RCD38 was captured RED only on the test's own wrong first assumption (it expected an exact session file to be refused; measurement showed only the recursive read is), so it was corrected before any production edit with that reason; its corrected recursive assertions were therefore never run RED separately and are NOT claimed as test-first evidence. RCD37 was rewritten after the C23 pin showed the bare-key admission contradicts a recorded pin (see row 9); no assertion of an existing case was changed.
+
+## Targeted results in the clone (final state, one suite at a time)
+
+`read-command-diagnosis.test.mjs` 42/42 (captured: `evidence/c73-s2-rcd-green.txt`); `find-or-operator-read.test.mjs` 5/5; `read-option-operands.test.mjs` 21/21; `g23-cross-runner-passive-matrix.test.mjs` 7/7; `in-project-searches-with-file-filters-are-admitted.test.mjs` 7/7; the git grep pin file 32/32; `g23-read-help.test.mjs` 10/11 (the one red, G23C001, is red at base, below); `hooks/guard-push.test.mjs` 1/1; the check test 2/2 (`evidence/c73-s2-check-green.txt`). Also run, outside the briefed list, because the change reaches it: `hooks/guard-lifecycle-ready.test.mjs` (463 tests: 458 pass, 3 skipped, 2 red: the C23 case, which led to the revert of row 9 and passes again, and OBLIGROUTE-1, red at base).
+
+## Follow-ups (outside the write scope, named, not done)
+
+1. `plugins/pipeline-core/lib/guard-command-grammar-core.mjs` lines 16-24 (`SEARCH_BOOLEAN`): add `-N` and `--no-line-number` so `rg -o -N` is admitted; ROPT021 pins today's verdict and must then be flipped.
+2. git grep, two shapes still refused as `push target is not unambiguous`: (a) a backslash inside a double-quoted pattern (`git grep -n -E "a\|b" <sha> -- f`): `hooks/guard-push-part-1.mjs` `provenNonPushMarkerCandidate` (line ~194, `if (c === "\\") return false`) and `lib/git-cmd.mjs` `hasBackslashOutsidePathTokens` (line 85). In bash a backslash inside double quotes is literal unless it precedes `"`, `\`, `$`, a backtick or a newline, so it could be data. The pins that would be restated WITH that change are in the pin file (the refusal of `git grep -n -E "alpha\|beta" <head> -- README.md` with its `-F` hint, and `git grep --no-index -n -e "\(alpha\|beta\)" -- probe.json`); both record decisions (Ruling 81 option B / decision S), so it is a PO decision, not a fix. (b) an unquoted `<sha>^{tree}` revision (the brace marker).
+3. `lib/guard/g23-read-help.test.mjs` G23C001 is RED at base too (quoted: "ls -lh ../ actual: true, expected: false"; the same assertion fails in the C72b final clone): C72b G2b admits a names-only `ls` operand outside the root under D96 and did not restate this case.
+4. `hooks/guard-lifecycle-ready.test.mjs` OBLIGROUTE-1 ("the non-ready lane admits the repair map by exact argv, and nothing beside it") is RED at base too (`node <plugin>/scripts/browser-evidence-preflight.mjs` is admitted, expected refused; same result in the C72b final clone).
+5. The lifecycle refusal of a bare `git config <key>` (before the bind) could name `git config --get <key>`; that text is in `evaluateAfterGrammarAdmission`, outside the write scope.
+6. `--help` in the DRAFT phase (GUARD-DEVPLAN-SHELL): decided in `lib/guard/devplan-shell-lane.mjs` (S1's file); line 148 already lets a sanctioned help call through, so a refusal there can only be a script on neither list. G23C011 shows every such script is refused with its cause and `head -n 40 <script>`.
+7. Registration: G23C011 and ROPT021 are new case ids in registered suites; `harness/verify-suites.json` (TP-13) / the case-completion registry may need the counts (g23-read-help 10 -> 11, read-option-operands 20 -> 21).
+
+## Not changed / not proven
+
+- P-A is admitted for the session, not "for a read-only role": the guard has no role signal on its read path (`agent_type`/`agent_id` appear nowhere in `lib/guard`), and inventing an agent-type list was not briefed. This deviates from the briefing's "for a read-only role" and is a PO call; an exact session file was already readable by every role (D96), so the new reach is the recursive read of this project's own session directory. The C67 pin ("a refused read of a runner transcript ... stays refused", a read without a host field) is unchanged. Side effect: the new directory root also reaches the `node --check` and `*.test.mjs` read-only lanes of `isApprovedSingleCommandReadArg` for a file inside that directory; the existing `memory/` root already had that reach and nothing writes to the session directory except `memory/`.
+- Not reproduced: the GUARD-LIFECYCLE-NOT-READY header on a plugin skill read (the Claude Read tool, the Grep tool and the shell all admit it with empty stderr; the Codex/Antigravity native adapters were not run); `cat <plugin>/templates/prompts/agent-obligations.md` in the consumer layout (this repository's plugin tree has no `templates/`); `sed -n` on the briefing as GUARD-READ-TARGET (that code is the native tool's; the shell form is admitted); a Windows run.
+- Not run: `harness/scripts/verify.mjs`.
