@@ -1,0 +1,126 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c72b-g2b plugins/pipeline-core/lib/pins/reads-stay-in-the-root-and-refusals-fit-the-shell.test.mjs
+label: red
+exitCode: 0
+head: dec897b17c04c3ed49b2c89e0edaa9e73970d161
+tree: 0c2e50a3b2b08d5ecfda52560a30473ac34b9efe
+dirty: false
+--- stdout ---
+  ✖ admitted: cat ../neighbour/index.html (2.802346ms)
+  ✖ admitted: cat /tmp/tin-c72b-g2b-SFkaKw/reads-root-ormJFR/neighbour/index.html (0.348357ms)
+  ✖ admitted: cat docs/a.md ../neighbour/index.html (17.057928ms)
+  ✖ admitted: cat docs/../../neighbour/index.html (0.298237ms)
+  ✖ admitted: head -n 3 ../neighbour/index.html (0.318817ms)
+  ✖ admitted: tail -n 3 ../neighbour/index.html (0.319918ms)
+  ✖ admitted: wc -l ../neighbour/index.html (0.283248ms)
+  ✖ admitted: file ../neighbour/index.html (0.267478ms)
+  ✖ admitted: stat ../neighbour/index.html (0.343377ms)
+  ✖ admitted: sed -n 1p ../neighbour/index.html (0.364947ms)
+  ✖ admitted: nl ../neighbour/index.html (0.235448ms)
+  ✖ admitted: sha256sum ../neighbour/index.html (0.197369ms)
+  ✖ admitted: find ../neighbour -name '*.html' (0.189609ms)
+  ✖ admitted: ls ../neighbour (0.441346ms)
+  ✖ admitted: ls -1 ../neighbour (0.303897ms)
+  ✖ admitted: ls -la ../neighbour (0.237648ms)
+  ✖ admitted: cat ../neighbour/index.html | head -n 3 (0.295447ms)
+  ✖ admitted: cat docs/link-out/index.html (0.296418ms)
+  ✖ admitted: cat docs/link-out/index.html docs/a.md (0.327037ms)
+  ✖ admitted: head -n 2 docs/link-out/index.html (0.321087ms)
+✖ a read operand of an ordinary file outside the project root stays admitted on the Bash lane (PO decision D96); a credential file is refused (27.008461ms)
+  ✖ an approved extra root (a session read root) admits its own file (21.794839ms)
+  ✖ a project root spelled through a link still admits its own files and the ordinary neighbour file, never a credential (65.017149ms)
+✖ the same readers stay admitted inside the root, through a link that stays inside, in the plugin root and in an approved extra root (567.433511ms)
+  ✖ claude Bash: cat ../neighbour/index.html is admitted (30.671248ms)
+  ✖ claude Bash: cat /tmp/tin-c72b-g2b-SFkaKw/reads-root-ormJFR/neighbour/index.html is admitted (25.637735ms)
+  ✖ claude Bash: cat docs/a.md ../neighbour/index.html is admitted (103.735545ms)
+  ✖ claude Bash: head -n 2 ../neighbour/index.html is admitted (23.87898ms)
+  ✖ codex: cat ../neighbour/index.html is admitted (28.050913ms)
+  ✖ codex: cat /tmp/tin-c72b-g2b-SFkaKw/reads-root-ormJFR/neighbour/index.html is admitted (25.182557ms)
+  ✖ codex: cat docs/a.md ../neighbour/index.html is admitted (107.298115ms)
+  ✖ codex: head -n 2 ../neighbour/index.html is admitted (23.633383ms)
+  ✖ antigravity: cat ../neighbour/index.html is admitted (25.379536ms)
+  ✖ antigravity: cat /tmp/tin-c72b-g2b-SFkaKw/reads-root-ormJFR/neighbour/index.html is admitted (25.599484ms)
+  ✖ antigravity: cat docs/a.md ../neighbour/index.html is admitted (89.889079ms)
+  ✖ antigravity: head -n 2 ../neighbour/index.html is admitted (25.393186ms)
+✖ through every runner an ordinary existing file outside the root is admitted (D96) and a credential file outside is refused; a file inside is admitted (1846.668576ms)
+✖ failing tests:
+✖ admitted: cat ../neighbour/index.html (2.802346ms)
+✖ admitted: cat /tmp/tin-c72b-g2b-SFkaKw/reads-root-ormJFR/neighbour/index.html (0.348357ms)
+✖ admitted: cat docs/a.md ../neighbour/index.html (17.057928ms)
+✖ admitted: cat docs/../../neighbour/index.html (0.298237ms)
+✖ admitted: head -n 3 ../neighbour/index.html (0.318817ms)
+✖ admitted: tail -n 3 ../neighbour/index.html (0.319918ms)
+✖ admitted: wc -l ../neighbour/index.html (0.283248ms)
+✖ admitted: file ../neighbour/index.html (0.267478ms)
+✖ admitted: stat ../neighbour/index.html (0.343377ms)
+✖ admitted: sed -n 1p ../neighbour/index.html (0.364947ms)
+✖ admitted: nl ../neighbour/index.html (0.235448ms)
+✖ admitted: sha256sum ../neighbour/index.html (0.197369ms)
+✖ admitted: find ../neighbour -name '*.html' (0.189609ms)
+✖ admitted: ls ../neighbour (0.441346ms)
+✖ admitted: ls -1 ../neighbour (0.303897ms)
+✖ admitted: ls -la ../neighbour (0.237648ms)
+✖ admitted: cat ../neighbour/index.html | head -n 3 (0.295447ms)
+✖ admitted: cat docs/link-out/index.html (0.296418ms)
+✖ admitted: cat docs/link-out/index.html docs/a.md (0.327037ms)
+✖ admitted: head -n 2 docs/link-out/index.html (0.321087ms)
+✖ an approved extra root (a session read root) admits its own file (21.794839ms)
+✖ a project root spelled through a link still admits its own files and the ordinary neighbour file, never a credential (65.017149ms)
+✖ claude Bash: cat ../neighbour/index.html is admitted (30.671248ms)
+✖ claude Bash: cat /tmp/tin-c72b-g2b-SFkaKw/reads-root-ormJFR/neighbour/index.html is admitted (25.637735ms)
+✖ claude Bash: cat docs/a.md ../neighbour/index.html is admitted (103.735545ms)
+✖ claude Bash: head -n 2 ../neighbour/index.html is admitted (23.87898ms)
+✖ codex: cat ../neighbour/index.html is admitted (28.050913ms)
+✖ codex: cat /tmp/tin-c72b-g2b-SFkaKw/reads-root-ormJFR/neighbour/index.html is admitted (25.182557ms)
+✖ codex: cat docs/a.md ../neighbour/index.html is admitted (107.298115ms)
+✖ codex: head -n 2 ../neighbour/index.html is admitted (23.633383ms)
+✖ antigravity: cat ../neighbour/index.html is admitted (25.379536ms)
+✖ antigravity: cat /tmp/tin-c72b-g2b-SFkaKw/reads-root-ormJFR/neighbour/index.html is admitted (25.599484ms)
+✖ antigravity: cat docs/a.md ../neighbour/index.html is admitted (89.889079ms)
+✖ antigravity: head -n 2 ../neighbour/index.html is admitted (25.393186ms)
+  ✔ admitted: ls -la -- docs (34.126498ms)
+  ✔ refused: ls -l -l- docs (0.01855ms)
+  AssertionError [ERR_ASSERTION]: cat ../neighbour/index.html
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: cat /tmp/tin-c72b-g2b-SFkaKw/reads-root-ormJFR/neighbour/index.html
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: cat docs/a.md ../neighbour/index.html
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: cat docs/../../neighbour/index.html
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: head -n 3 ../neighbour/index.html
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: tail -n 3 ../neighbour/index.html
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: wc -l ../neighbour/index.html
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: file ../neighbour/index.html
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: stat ../neighbour/index.html
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: sed -n 1p ../neighbour/index.html
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: nl ../neighbour/index.html
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: sha256sum ../neighbour/index.html
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: find ../neighbour -name '*.html'
+    actual: false,
+ℹ tests 118
+ℹ pass 84
+ℹ fail 34
+ℹ skipped 0
+exit 1
+
+--- stderr ---

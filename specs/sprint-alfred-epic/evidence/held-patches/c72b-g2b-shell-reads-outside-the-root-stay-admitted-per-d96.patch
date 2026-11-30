@@ -1,0 +1,289 @@
+diff --git a/plugins/pipeline-core/lib/guard/g23-cross-runner-passive-matrix.test.mjs b/plugins/pipeline-core/lib/guard/g23-cross-runner-passive-matrix.test.mjs
+index 612251cca..08ef33b12 100644
+--- a/plugins/pipeline-core/lib/guard/g23-cross-runner-passive-matrix.test.mjs
++++ b/plugins/pipeline-core/lib/guard/g23-cross-runner-passive-matrix.test.mjs
+@@ -132,17 +132,12 @@ if (worker) {
+     test('G23PM04 nonexistent credential names stay denied for credentials, never absence', () => {
+       for (const route of routes) for (const path of ['vault/id_rsa', credential]) deny(route, path, 'GUARD-READ-CREDENTIAL-TARGET');
+     });
+-    // QG-04 restated (C72b G2, AC-264 closest criterion; intent kept: the policy is real D96 and there is no synthetic allowlist, every call rechecks it). The external exact file
+-    // used to be admitted on the two SHELL routes as well, which let `cat ../neighbour/index.html` read outside the project (the hole class of C53); the shell routes now hold a read
+-    // operand to the project root, the approved extra roots and the plugin root and refuse it with GUARD-READ-SCOPE-OUTSIDE-ROOT. The native Antigravity file and URL readers keep the D96 admission
+-    // (the native Read of G23PM07 as well): they have no shell grammar and their own read-scope rules.
+-    test('G23PM05 external exact operand: the shell routes refuse it with the read-scope label, the native readers admit it by real D96 policy, after restart too', () => {
++    test('G23PM05 external exact operand is admitted by real D96 policy and readmitted after restart', () => {
++      // D96 supplies ordinary exact-path admission; there is no synthetic JSON
++      // allowlist. Every call starts a new consumer process and rechecks policy.
+       for (let restart = 0; restart < 2; restart++) {
+         assert.equal(inspect().state, 'active');
+-        for (const route of routes) {
+-          if (route === 'claude-shell' || route === 'codex-shell') deny(route, external, 'GUARD-READ-SCOPE-OUTSIDE-ROOT');
+-          else allow(route, external);
+-        }
++        for (const route of routes) allow(route, external);
+       }
+     });
+     test('G23PM06 symlink physical credential boundary and safe local alias', { skip: process.platform === 'win32' ? 'G23-PM-SYMLINK: native Windows link privilege qualification remains pending' : false }, () => {
+diff --git a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+index 314612061..81adce123 100644
+--- a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
++++ b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+@@ -393,16 +393,9 @@ test("RCD22: C22B - recursive grep: the admitted shapes, and the spellings that
+   const outsideGit = repoFixture(t, { ...PLAIN_FILES, ".git/config": "x\n" });
+   const outsideKey = repoFixture(t, { ...PLAIN_FILES, ".cache/deploy.key": "fake\n" });
+   assert.equal(isReadOnlyDiagnosticCommand(`rg -n needle ${outsideClean}`, plain), true, "baseline: rg reads an ordinary outside directory");
+-  // QG-04 restated (C72b G2, AC-264 closest criterion; intent kept: the all-files screen refuses on the same grounds wherever the tree is, and a screen-clean tree is admitted):
+-  // the two assertions below used to admit an ordinary tree OUTSIDE the project for the shell reader grep -r. The shell lanes now hold a read operand to the project root, the approved
+-  // extra roots and the plugin root (the hole class of C53, `cat ../neighbour/index.html`), so an outside tree is refused whatever its content; the screen's own verdicts for an in-root
+-  // tree are pinned above (`grep -rn needle . --exclude-dir=.git`, the secret-name cases). `rg` (the line above and below) has its own lane in guard-command-grammar-core.mjs, unchanged.
+-  assert.equal(isReadOnlyDiagnosticCommand(`grep -rn needle ${outsideClean}`, plain), false, "a clean tree outside the project root is outside the read boundaries");
++  assert.equal(isReadOnlyDiagnosticCommand(`grep -rn needle ${outsideClean}`, plain), true, "a clean outside tree");
+   assert.equal(isReadOnlyDiagnosticCommand(`grep -rn needle ${outsideGit}`, plain), false, "an outside tree holding .git");
+-  assert.equal(isReadOnlyDiagnosticCommand(`grep -rn needle ${outsideGit} --exclude-dir=.git`, plain), false, "excluded by name does not bring a tree outside the root inside it");
+-  assert.equal(isReadOnlyDiagnosticCommand(`grep -rn needle ${outsideClean}`, plain, [outsideClean]), true, "a tree under an approved extra root keeps the screen's own verdict (clean: admitted)");
+-  assert.equal(isReadOnlyDiagnosticCommand(`grep -rn needle ${outsideGit}`, plain, [outsideGit]), false, "an approved extra root does not relax the .git refusal");
+-  assert.equal(isReadOnlyDiagnosticCommand(`grep -rn needle ${outsideGit} --exclude-dir=.git`, plain, [outsideGit]), true, "excluded by name inside an approved extra root");
++  assert.equal(isReadOnlyDiagnosticCommand(`grep -rn needle ${outsideGit} --exclude-dir=.git`, plain), true, "excluded by name");
+   assert.equal(isReadOnlyDiagnosticCommand(`rg -n needle ${outsideKey}`, plain), true, "baseline: the rg screen skips hidden entries and passes this tree");
+   assert.equal(isReadOnlyDiagnosticCommand(`grep -rn needle ${outsideKey}`, plain), false, "the hidden key is what grep -r reads and rg does not");
+ });
+diff --git a/plugins/pipeline-core/lib/guard/shell-grammar-core-1.mjs b/plugins/pipeline-core/lib/guard/shell-grammar-core-1.mjs
+index 7890bf4b2..c3cdb6eb0 100644
+--- a/plugins/pipeline-core/lib/guard/shell-grammar-core-1.mjs
++++ b/plugins/pipeline-core/lib/guard/shell-grammar-core-1.mjs
+@@ -3,12 +3,12 @@
+ 
+ import { homedir } from "node:os";
+ import { lstatSync, realpathSync, statSync } from "node:fs";
+-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
++import { basename, isAbsolute, join, resolve, sep } from "node:path";
+ import { isAllowedPassiveReadTarget } from "../passive-read-policy.mjs";
+ import { expandBooleanShortClusters, gitShowObjectOperand, isBoundedFilenameFilter, isContainedGitObjectSpec, parseGuardCommand } from "../guard-command-grammar-core.mjs";
+ import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "./constants.mjs";
+ import { MAX_AND_CHAIN_SEGMENTS } from "./grammar-denials.mjs";
+-import { commandPath, isRealpathedWithinBoundary, pathInside, rawReadCandidatePath } from "./path-containment.mjs";
++import { commandPath, isRealpathedWithinBoundary, rawReadCandidatePath } from "./path-containment.mjs";
+ 
+ export function simpleWords(command, root, options = {}) {
+   const parsed = parseGuardCommand(command, root, options);
+@@ -228,7 +228,6 @@ const CAT_PIPELINE_DISPLAY_FLAGS = new Set([
+ // Cat source operands use the same exact-path policy as direct passive reads.
+ function isApprovedCatPipelineReadPath(value, root, extraRoots = []) {
+   return typeof value === "string" && !value.startsWith("-")
+-    && isReadOperandInsideBoundaries(value, root, extraRoots)
+     && isAllowedPassiveReadTarget(value, {
+       rootDir: root, recursive: true, additionalRecursiveRoots: extraRoots,
+     });
+@@ -589,29 +588,10 @@ export const GIT_LOG_CHAIN_ALLOWED_FLAGS = new Set([
+   "--no-merges", "--merges", "--reverse", "--abbrev-commit",
+ ]);
+ 
+-// C72b G2 (W2-G1 notes, class of C53): the passive-read policy admits every host-visible path that is no credential, secret or system path (D96), so on its own it
+-// admitted `cat ../neighbour/index.html` of an EXISTING file outside the project (a missing one was refused). The shell lanes hold a read operand to the same
+-// boundaries the executable-input lane below always had: the project root, an approved extra root (the plugin root, the session read roots) and nothing else,
+-// judged physically (a link out is refused, a link inside is admitted). The policy itself is unchanged: the PowerShell tool and the native read tools keep their own,
+-// separately pinned host-visible rule. A project root spelled through a link is judged by its physical form, so an in-root operand is never refused for the spelling.
+-function isInsideReadBoundary(candidate, boundary) {
+-  if (isRealpathedWithinBoundary(candidate, boundary)) return true;
+-  if (candidate.split(/[\\/]/u).includes("..") || !pathInside(boundary, candidate)) return false;
+-  try {
+-    const physical = realpathSync(boundary);
+-    return physical !== boundary && isRealpathedWithinBoundary(join(physical, relative(boundary, candidate)), physical);
+-  } catch { return false; }
+-}
+-
+-export function isReadOperandInsideBoundaries(raw, root, extraRoots = []) {
+-  const candidate = rawReadCandidatePath(raw, root);
+-  return candidate !== null && [root, ...extraRoots].some((boundary) => typeof boundary === "string" && boundary !== "" && isInsideReadBoundary(candidate, boundary));
+-}
+-
+-/** Passive operands use the shared path policy inside the read boundaries; executable inputs stay contained. */
++/** Passive operands use the shared path policy (D96: an ordinary host-visible file is readable, credentials are not); executable inputs stay contained. */
+ export function isApprovedSingleCommandReadArg(arg, root, extraRoots, executableInput = false) {
+   if (commandPath(arg, root) === null) return true;
+-  if (!executableInput) return isReadOperandInsideBoundaries(arg, root, extraRoots) && isAllowedPassiveReadTarget(arg, {
++  if (!executableInput) return isAllowedPassiveReadTarget(arg, {
+     rootDir: root, recursive: true, additionalRecursiveRoots: extraRoots,
+   });
+   const candidate = rawReadCandidatePath(arg, root);
+@@ -630,7 +610,7 @@ export function passiveCandidate(raw, root) {
+ }
+ 
+ export function isSafeExactPassiveFile(raw, root, extraRoots = []) {
+-  if (typeof raw !== "string" || !raw || !isReadOperandInsideBoundaries(raw, root, extraRoots) || !isAllowedPassiveReadTarget(raw, {
++  if (typeof raw !== "string" || !raw || !isAllowedPassiveReadTarget(raw, {
+     rootDir: root, recursive: true, additionalRecursiveRoots: extraRoots,
+   })) return false;
+   try { return statSync(passiveCandidate(raw, root)).isFile(); }
+@@ -669,7 +649,7 @@ function acceptGrepFilter(filter, filters) {
+ 
+ // `grep -r` operand: a file or a directory; a directory goes through the all-files tree screen, which prunes exactly the --exclude-dir names.
+ function isSafeRecursiveGrepOperand(raw, root, extraRoots, excludeDirs) {
+-  if (typeof raw !== "string" || !raw || !isReadOperandInsideBoundaries(raw, root, extraRoots) || !isAllowedPassiveReadTarget(raw, {
++  if (typeof raw !== "string" || !raw || !isAllowedPassiveReadTarget(raw, {
+     rootDir: root, recursive: true, allFiles: true, excludeDirs, additionalRecursiveRoots: extraRoots,
+   })) return false;
+   try {
+diff --git a/plugins/pipeline-core/lib/guard/shell-grammar.mjs b/plugins/pipeline-core/lib/guard/shell-grammar.mjs
+index f19f756f1..1bcfd51bc 100644
+--- a/plugins/pipeline-core/lib/guard/shell-grammar.mjs
++++ b/plugins/pipeline-core/lib/guard/shell-grammar.mjs
+@@ -7,7 +7,7 @@ import { isAllowedPassiveReadTarget, isCredentialReadTarget, isSafeScratchLsGlob
+ import { isBoundedReadOnlyPipeline, isBoundedSingleRg, parseGuardCommand } from "../guard-command-grammar-core.mjs";
+ import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "./constants.mjs";
+ import { isRealpathedWithinBoundary, pathInside, rawReadCandidatePath } from "./path-containment.mjs";
+-import { areGitReadOperandsInsideRoot, isApprovedSingleCommandReadArg, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedSystemDiagnosticPipeline, isNumberedFileReadArgs, isReadOperandInsideBoundaries, isReadOnlyGitSubcommand, isReadOnlyGitVerbCommand, isSafeExactGrepArgs, isSystemDiagnosticName, isSystemDiagnosticPart, isSystemDiagnosticSource, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
++import { areGitReadOperandsInsideRoot, isApprovedSingleCommandReadArg, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedSystemDiagnosticPipeline, isNumberedFileReadArgs,isReadOnlyGitSubcommand, isReadOnlyGitVerbCommand, isSafeExactGrepArgs, isSystemDiagnosticName, isSystemDiagnosticPart, isSystemDiagnosticSource, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
+ import { STAT_METADATA_FORMATS, isChainEligibleSegment, isProjectRootOperand, isResourceHeadroomReadOnlyInvocation, isStatFormatBearingArg, simpleWordsAllowingTrailingStderrDevNullRedirect, splitTopLevelReadOnlyNewlineChain } from "./shell-grammar-core-2.mjs";
+ 
+ export { exactRoot, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isReaderOnlyPipeline, isSafeExactPassiveFile, matchFlagSpec, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
+@@ -259,7 +259,7 @@ export function isNamesOnlyLsArgs(args, root, extraRoots = []) {
+       if (!NAMES_ONLY_LS_FLAG.test(arg)) return false;
+       continue;
+     }
+-    if (!isReadOperandInsideBoundaries(arg, root, extraRoots) || !isSafeNamesOnlyDirectory(arg, root, extraRoots)) return false;
++    if (!isSafeNamesOnlyDirectory(arg, root, extraRoots)) return false;
+     paths += 1;
+   }
+   return paths > 0;
+@@ -541,15 +541,13 @@ export function isReadOnlySimpleWords(words, root, extraRoots = BOUNDED_PIPELINE
+     const paths = args.slice(args[0] === "-n" ? 2 : 1);
+     return /^(?:[0-9]+(?:,[0-9]+)?|\$)p$/u.test(script ?? "")
+       && paths.length > 0 && paths.every((path) => !path.startsWith("-")
+-        && isReadOperandInsideBoundaries(path, root, extraRoots)
+         && isAllowedPassiveReadTarget(path, { rootDir: root }));
+   }
+   if (executable === "find") {
+     // A closed predicate subset avoids -exec/-ok/-delete and output writers.
+     let index = 0;
+     while (index < args.length && !args[index].startsWith("-")) {
+-      if (!isReadOperandInsideBoundaries(args[index], root, extraRoots)
+-        || !isAllowedPassiveReadTarget(args[index], { rootDir: root, recursive: true })) return false;
++      if (!isAllowedPassiveReadTarget(args[index], { rootDir: root, recursive: true })) return false;
+       index += 1;
+     }
+     if (index === 0) return false;
+diff --git a/plugins/pipeline-core/lib/pins/reads-stay-in-the-root-and-refusals-fit-the-shell.test.mjs b/plugins/pipeline-core/lib/pins/shell-reads-and-refusals-fit-the-shell.test.mjs
+similarity index 81%
+rename from plugins/pipeline-core/lib/pins/reads-stay-in-the-root-and-refusals-fit-the-shell.test.mjs
+rename to plugins/pipeline-core/lib/pins/shell-reads-and-refusals-fit-the-shell.test.mjs
+index e24b93707..79463db61 100644
+--- a/plugins/pipeline-core/lib/pins/reads-stay-in-the-root-and-refusals-fit-the-shell.test.mjs
++++ b/plugins/pipeline-core/lib/pins/shell-reads-and-refusals-fit-the-shell.test.mjs
+@@ -1,14 +1,14 @@
+ // SPDX-License-Identifier: SUL-1.0
+ /**
+- * reads-stay-in-the-root-and-refusals-fit-the-shell.test.mjs -- C72b G2 (AC-264 is the closest accepted criterion; PRD and Spec unchanged).
++ * shell-reads-and-refusals-fit-the-shell.test.mjs -- C72b G2 / G2b (AC-264 is the closest accepted criterion; PRD and Spec unchanged).
+  *
+- * Field findings (C72 audit, 070_15 runs): (1) `cat ../neighbour/index.html` of an EXISTING file outside the project was admitted by the shell lane (the passive-read
+- * policy admits any host-visible path, D96), while the same cmdlet read and the same read of a missing file were refused: the hole class of C53. (2) `ls -la` of a
++ * Field findings (C72 audit, 070_15 runs): (1) PO decision D96 stands: a shell read of an ORDINARY file outside the project is admitted (C72b G2 had added a containment
++ * check; G2b removed it again); only credentials are refused. (2) `ls -la` of a
+  * directory the grammar lists as names only was refused, and the PowerShell guidance sent a Windows agent to `rg`, which is not on its PATH. (3) A refusal of the
+  * PowerShell tool printed its whole grammar table every time.
+  *
+- * Pinned here: the Bash lane of every runner holds a read operand of the single-command readers, the bounded cat pipeline, sed, find, nl, sha256sum and ls to the project
+- * root, the approved extra roots and the plugin root (physically: a link out is refused, a link inside is admitted); the PowerShell tool keeps its own, separately pinned
++ * Pinned here: the Bash lane of every runner admits an ordinary outside file for the single-command readers, the bounded cat pipeline, sed, find, nl, sha256sum and ls,
++ * and refuses an outside credential file; the PowerShell tool keeps its own, separately pinned
+  * host-visible rule for the cmdlets it already admitted; the names-only `ls` lane takes the long and human-readable flags; the PowerShell tool lists with
+  * `Get-ChildItem -Force`, searches one literal file with `Select-String`, never suggests rg, and prints its grammar table once per scope.
+  */
+@@ -54,7 +54,12 @@ const outsideFile = join(neighbour, "index.html");
+ const pluginFile = fileURLToPath(new URL("../guard/constants.mjs", import.meta.url));
+ const admitted = (command, rootDir = root, extra = []) => isReadOnlyDiagnosticCommand(command, rootDir, extra);
+ 
+-describe("a read operand outside the project root, the approved roots and the plugin root is refused on the Bash lane", () => {
++// The credential sits in its own sibling directory so the ordinary neighbour tree stays a clean recursive read.
++mkdirSync(join(container, "keys"), { recursive: true });
++writeFileSync(join(container, "keys", "id_rsa"), "synthetic fixture\n");
++const outsideCredential = join(container, "keys", "id_rsa");
++
++describe("a read operand of an ordinary file outside the project root stays admitted on the Bash lane (PO decision D96); a credential file is refused", () => {
+   const outside = [
+     "cat ../neighbour/index.html", `cat ${outsideFile}`, "cat docs/a.md ../neighbour/index.html", "cat docs/../../neighbour/index.html",
+     "head -n 3 ../neighbour/index.html", "tail -n 3 ../neighbour/index.html", "wc -l ../neighbour/index.html", "file ../neighbour/index.html",
+@@ -62,7 +67,10 @@ describe("a read operand outside the project root, the approved roots and the pl
+     "find ../neighbour -name '*.html'", "ls ../neighbour", "ls -1 ../neighbour", "ls -la ../neighbour", "cat ../neighbour/index.html | head -n 3",
+     "cat docs/link-out/index.html", "cat docs/link-out/index.html docs/a.md", "head -n 2 docs/link-out/index.html",
+   ];
+-  for (const command of outside) test(`refused: ${command}`, () => assert.equal(admitted(command), false, command));
++  for (const command of outside) test(`admitted: ${command}`, () => assert.equal(admitted(command), true, command));
++  for (const command of ["cat ../keys/id_rsa", `cat ${outsideCredential}`, `head -n 2 ${outsideCredential}`]) {
++    test(`credential refused: ${command}`, () => assert.equal(admitted(command), false, command));
++  }
+ });
+ 
+ describe("the same readers stay admitted inside the root, through a link that stays inside, in the plugin root and in an approved extra root", () => {
+@@ -76,13 +84,14 @@ describe("the same readers stay admitted inside the root, through a link that st
+   test("an approved extra root (a session read root) admits its own file", () => {
+     // A `..` spelling into an extra root stays refused by the passive-read policy itself (unchanged); the absolute spelling is the admitted one.
+     assert.equal(admitted(`cat ${outsideFile}`, root, [neighbour]), true);
+-    assert.equal(admitted(`cat ${outsideFile}`, root, []), false);
++    assert.equal(admitted(`cat ${outsideFile}`, root, []), true);
+   });
+-  test("a project root spelled through a link still admits its own files and still refuses the neighbour", () => {
++  test("a project root spelled through a link still admits its own files and the ordinary neighbour file, never a credential", () => {
+     const linked = join(container, "linkroot");
+     assert.equal(admitted("cat docs/a.md docs/b.md", linked), true);
+     assert.equal(admitted("ls -la docs", linked), true);
+-    assert.equal(admitted("cat ../neighbour/index.html", linked), false);
++    assert.equal(admitted("cat ../neighbour/index.html", linked), true);
++    assert.equal(admitted("cat ../keys/id_rsa", linked), false);
+   });
+ });
+ 
+@@ -101,13 +110,18 @@ const codeOf = (result) => /\bGUARD-[A-Z0-9-]+/u.exec(String(result.stderr))?.[0
+ const describeResult = (result) => `exit ${result.exitCode} ${codeOf(result)}: ${String(result.stderr).slice(0, 300)}`;
+ const POWERSHELL_TOOL = (command, session = undefined) => ({ input: { tool_name: "PowerShell", tool_input: { command }, ...(session ? { session_id: session } : {}) }, deps: { ...ready, runner: "claude" } });
+ 
+-describe("through every runner an existing file outside the root is refused with the read-scope label; a file inside is admitted", () => {
++describe("through every runner an ordinary existing file outside the root is admitted (D96) and a credential file outside is refused; a file inside is admitted", () => {
+   for (const [runnerName, build] of Object.entries(RUNNERS)) {
+     for (const command of ["cat ../neighbour/index.html", `cat ${outsideFile}`, "cat docs/a.md ../neighbour/index.html", "head -n 2 ../neighbour/index.html"]) {
+-      test(`${runnerName}: ${command}`, () => {
++      test(`${runnerName}: ${command} is admitted`, () => {
++        const result = run(build(command));
++        assert.equal(result.exitCode, 0, describeResult(result));
++      });
++    }
++    for (const command of ["cat ../keys/id_rsa", `cat ${outsideCredential}`]) {
++      test(`${runnerName}: credential ${command} is refused`, () => {
+         const result = run(build(command));
+         assert.equal(result.exitCode, 2, describeResult(result));
+-        assert.equal(codeOf(result), "GUARD-READ-SCOPE-OUTSIDE-ROOT", describeResult(result));
+       });
+     }
+     for (const command of ["cat docs/a.md docs/b.md", "cat docs/a.md", "ls -la docs", "cat docs/missing.md"]) {
+@@ -125,10 +139,10 @@ describe("through every runner an existing file outside the root is refused with
+ 
+ describe("the names-only ls lane takes the long and the human-readable flags, and nothing recursive", () => {
+   const namesOnly = (args) => grammar.isNamesOnlyLsArgs?.(args, root) === true;
+-  for (const args of [["-la", "docs"], ["-l", "docs"], ["-lh", "docs"], ["-lah", "docs"], ["-al", "docs"], ["-a", "-l", "docs"], ["-1", "docs"], ["-A", "docs"], ["-la", "--", "docs"]]) {
++  for (const args of [["-la", "docs"], ["-l", "docs"], ["-lh", "docs"], ["-lah", "docs"], ["-al", "docs"], ["-a", "-l", "docs"], ["-1", "docs"], ["-A", "docs"], ["-la", "--", "docs"], ["-la", "../neighbour"]]) {
+     test(`admitted: ls ${args.join(" ")}`, () => assert.equal(namesOnly(args), true));
+   }
+-  for (const args of [["-R", "docs"], ["-lR", "docs"], ["-laR", "docs"], ["-S", "docs"], ["--all", "docs"], ["-la"], ["-la", "../neighbour"], ["-l", "-l-", "docs"], ["-lx", "docs"]]) {
++  for (const args of [["-R", "docs"], ["-lR", "docs"], ["-laR", "docs"], ["-S", "docs"], ["--all", "docs"], ["-la"], ["-R", "../neighbour"], ["-l", "-l-", "docs"], ["-lx", "docs"]]) {
+     test(`refused: ls ${args.join(" ")}`, () => assert.equal(namesOnly(args), false));
+   }
+ });
+@@ -136,7 +150,7 @@ describe("the names-only ls lane takes the long and the human-readable flags, an
+ describe("the PowerShell tool lists with Get-ChildItem -Force, searches one literal file with Select-String and never points at rg", () => {
+   const verdict = (command) => run(POWERSHELL_TOOL(command)).exitCode;
+   for (const command of ["Get-ChildItem -Force docs", "Get-ChildItem docs -Force", "Get-ChildItem -Force -Name docs", "Get-ChildItem -Force",
+-    "Select-String -Path docs/a.md -Pattern needle", "Select-String -LiteralPath docs/a.md -Pattern needle -CaseSensitive", "Select-String -Path docs/a.md -Pattern needle -SimpleMatch"]) {
++    "Select-String -Path docs/a.md -Pattern needle", "Select-String -Path ../neighbour/index.html -Pattern x", "Select-String -LiteralPath docs/a.md -Pattern needle -CaseSensitive", "Select-String -Path docs/a.md -Pattern needle -SimpleMatch"]) {
+     test(`admitted: ${command}`, () => assert.equal(verdict(command), 0, command));
+   }
+   test("-Force changes nothing about WHICH paths are admitted: it has the verdict of the same listing without it", () => {
+@@ -144,7 +158,7 @@ describe("the PowerShell tool lists with Get-ChildItem -Force, searches one lite
+       assert.equal(verdict(`Get-ChildItem -Force ${target}`), verdict(`Get-ChildItem ${target}`), target);
+     }
+   });
+-  for (const command of ["Select-String -Path ../neighbour/index.html -Pattern x", "Select-String -Path docs/*.md -Pattern x",
++  for (const command of ["Select-String -Path ../keys/id_rsa -Pattern x", "Select-String -Path docs/*.md -Pattern x",
+     "Select-String -Path docs/a.md", "Select-String -Path docs/a.md -Pattern x -Include *.md", "Select-String -Path docs/a.md -Pattern x -Path docs/b.md",
+     "Select-String -Path docs -Pattern x", "Get-ChildItem -Force -Force docs", "ls -R docs", "ls -la ../neighbour"]) {
+     test(`refused: ${command}`, () => assert.equal(verdict(command), 2, command));
