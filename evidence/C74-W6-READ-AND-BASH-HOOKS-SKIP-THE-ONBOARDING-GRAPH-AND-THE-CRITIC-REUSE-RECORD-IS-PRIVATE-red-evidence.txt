@@ -1,0 +1,20 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c74-w6 --test-timeout=300000 plugins/pipeline-core/hooks/pretool-dispatch-latency.test.mjs
+label: red-lat4
+exitCode: 0
+head: cb83c8607c871b5866d2ff4f0c548edd61759c83
+tree: 6a737b575c9f96ffd3a43f2058955094dd1c1423
+dirty: false
+--- stdout ---
+✖ LAT-4 a light call does not resolve the onboarding-continuity import graph (C74 W3, B13/D2: the governance scope observation needs none of it) (416.724965ms)
+✖ failing tests:
+✖ LAT-4 a light call does not resolve the onboarding-continuity import graph (C74 W3, B13/D2: the governance scope observation needs none of it) (416.724965ms)
+  AssertionError [ERR_ASSERTION]: Read: onboarding-continuity.mjs is only for an enrollment decision, not for a scope observation
+    actual: false,
+    expected: true,
+ℹ tests 5
+ℹ pass 4
+ℹ fail 1
+ℹ skipped 0
+exit 1
+
+--- stderr ---
