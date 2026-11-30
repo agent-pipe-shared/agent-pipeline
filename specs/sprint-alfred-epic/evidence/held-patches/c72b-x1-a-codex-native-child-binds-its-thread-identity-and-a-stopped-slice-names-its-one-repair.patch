@@ -1,0 +1,353 @@
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs b/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs
+index e2cb806b6..da0b85988 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs
+@@ -451,7 +451,20 @@ manualCheck("GDW13 C66-WP6 the stop of a child launched by pointer commits an un
+   }
+ });
+ 
+-assert.equal(cases.length, 13, "the native-worker dispatch regression corpus must register thirteen cases (G20-63 adds five, C66 WP-6 adds four)");
++// C72B-X1-A: the prepare command is the coordinator's own entry and passes no child role; a Codex shell whose root session id differs
++// from its thread id (the shape of a native CHILD's environment) is therefore still refused, and leaves no state.
++manualCheck("GDW14 C72B-X1-A prepare run from a shell with a root session id that differs from its thread id stays refused as a conflict and leaves no state", () => {
++  const { root } = preparedFixture("prepare-differing-ids");
++  const refused = runPrepare(root, "scratch/briefing-prep.md", CODEX_SESSION, { CODEX_SESSION_ID: "g2063-root-session" });
++  assert.equal(refused.code, 2, `differing ids are refused: ${refused.stdout}`);
++  assert.equal(refused.json.status, "rejected");
++  assert.equal(refused.json.code, "CODEX-PREPARE-SESSION-UNAVAILABLE");
++  assert.match(refused.json.reason, /MODEL-ROLE-SESSION-IDENTITY-CONFLICT/u);
++  assert.equal(pendingCodexFiles(root).length, 0, "a refusal leaves no pending state");
++  assert.equal(queueRows(root).length, 0, "a refusal leaves no queue row");
++});
++
++assert.equal(cases.length, 14, "the native-worker dispatch regression corpus must register fourteen cases (G20-63 adds five, C66 WP-6 adds four, C72B-X1-A adds one)");
+ 
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+diff --git a/plugins/pipeline-core/lib/model-role-host-identity.mjs b/plugins/pipeline-core/lib/model-role-host-identity.mjs
+index 090d764a1..685a7768b 100644
+--- a/plugins/pipeline-core/lib/model-role-host-identity.mjs
++++ b/plugins/pipeline-core/lib/model-role-host-identity.mjs
+@@ -4,16 +4,26 @@ const SESSION = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+ const fail = (code) => ({ ok: false, code, sessionId: null });
+ const valid = (value) => typeof value === "string" && SESSION.test(value);
+ 
++/** A Codex native child (C72B-X1-A) carries CODEX_SESSION_ID = the coordinator's root session and
++ * CODEX_THREAD_ID = its own thread, so differing ids are its normal shape. Only a caller that names a child
++ * role (explicit parameter, never read from the environment) may bind it: the thread is the child key and
++ * the session its parent. Every other caller, the coordinator included, keeps the conflict. */
++const CHILD_ROLES = new Set(["goldfish", "critic"]);
++
+ export function resolveModelRoleHostSessionIdentity({ runner, env = process.env,
+-  hostHookSessionId = null } = {}) {
++  hostHookSessionId = null, role = null } = {}) {
+   if (runner === "codex") {
+     const session = env?.CODEX_SESSION_ID;
+     const thread = env?.CODEX_THREAD_ID;
+     if ((session !== undefined && !valid(session))
+-      || (thread !== undefined && !valid(thread))
+-      || (session !== undefined && thread !== undefined && session !== thread)) {
++      || (thread !== undefined && !valid(thread))) {
+       return fail("MODEL-ROLE-SESSION-IDENTITY-CONFLICT");
+     }
++    if (session !== undefined && thread !== undefined && session !== thread) {
++      return CHILD_ROLES.has(role)
++        ? { ok: true, code: "MODEL-ROLE-SESSION-IDENTITY-OBSERVED", sessionId: thread, parentSessionId: session }
++        : fail("MODEL-ROLE-SESSION-IDENTITY-CONFLICT");
++    }
+     const sessionId = session ?? thread;
+     return valid(sessionId)
+       ? { ok: true, code: "MODEL-ROLE-SESSION-IDENTITY-OBSERVED", sessionId }
+diff --git a/plugins/pipeline-core/lib/model-role-host-identity.test.mjs b/plugins/pipeline-core/lib/model-role-host-identity.test.mjs
+index c8cd04294..c7d6fe114 100644
+--- a/plugins/pipeline-core/lib/model-role-host-identity.test.mjs
++++ b/plugins/pipeline-core/lib/model-role-host-identity.test.mjs
+@@ -8,7 +8,7 @@ import { devNull } from "node:os";
+ const cases = [];
+ function test(name, run) { cases.push({ id: `MRI${String(cases.length + 1).padStart(2, "0")}`, name, run }); }
+ 
+-test("Codex consumes matching runtime session markers, not an invented ID", () => {
++test("Codex consumes matching runtime session markers, not an invented ID; differing markers conflict unless the process runs in a child role", () => {
+   assert.equal(resolveModelRoleHostSessionIdentity({ runner: "codex", env: {
+     CODEX_SESSION_ID: "thread-1", CODEX_THREAD_ID: "thread-1" } }).sessionId, "thread-1");
+   assert.equal(resolveModelRoleHostSessionIdentity({ runner: "codex", env: {} }).ok, false);
+@@ -32,7 +32,48 @@ test("Antigravity requires the host hook or execution stream conversation key",
+   assert.equal(resolveModelRoleHostSessionIdentity({ runner: "unknown", env: {} }).ok, false);
+ });
+ 
+-assert.equal(cases.length, 3);
++// C72B-X1-A: a Codex native child carries CODEX_SESSION_ID = the coordinator's ROOT session and CODEX_THREAD_ID = its own thread.
++test("a Codex child role with differing session and thread ids binds its own thread and records the session as its parent", () => {
++  for (const role of ["goldfish", "critic"]) {
++    const bound = resolveModelRoleHostSessionIdentity({ runner: "codex", role, env: {
++      CODEX_SESSION_ID: "root-session-1", CODEX_THREAD_ID: "child-thread-2" } });
++    assert.equal(bound.ok, true, role);
++    assert.equal(bound.code, "MODEL-ROLE-SESSION-IDENTITY-OBSERVED", role);
++    assert.equal(bound.sessionId, "child-thread-2", `${role}: the child key is its own thread`);
++    assert.equal(bound.parentSessionId, "root-session-1", `${role}: the root session is its parent`);
++  }
++  const same = resolveModelRoleHostSessionIdentity({ runner: "codex", role: "goldfish", env: {
++    CODEX_SESSION_ID: "thread-1", CODEX_THREAD_ID: "thread-1" } });
++  assert.equal(same.sessionId, "thread-1");
++  assert.equal(same.parentSessionId ?? null, null, "equal ids name no separate parent");
++});
++
++test("the coordinator, an absent role and any non-child role keep the conflict for differing Codex ids", () => {
++  for (const role of ["elephant", undefined, null, "", "Goldfish", "unknown"]) {
++    const refused = resolveModelRoleHostSessionIdentity({ runner: "codex", role, env: {
++      CODEX_SESSION_ID: "root-session-1", CODEX_THREAD_ID: "child-thread-2" } });
++    assert.equal(refused.ok, false, String(role));
++    assert.equal(refused.code, "MODEL-ROLE-SESSION-IDENTITY-CONFLICT", String(role));
++    assert.equal(refused.sessionId, null, String(role));
++  }
++});
++
++test("a child role never accepts a malformed id, and the role changes nothing for Claude or Antigravity", () => {
++  for (const env of [{ CODEX_SESSION_ID: "root-session-1", CODEX_THREAD_ID: "../thread" },
++    { CODEX_SESSION_ID: "bad id/with slash", CODEX_THREAD_ID: "child-thread-2" },
++    { CODEX_SESSION_ID: "root-session-1", CODEX_THREAD_ID: "" }]) {
++    const refused = resolveModelRoleHostSessionIdentity({ runner: "codex", role: "goldfish", env });
++    assert.equal(refused.code, "MODEL-ROLE-SESSION-IDENTITY-CONFLICT", JSON.stringify(env));
++  }
++  assert.equal(resolveModelRoleHostSessionIdentity({ runner: "claude", role: "goldfish", env: {} }).ok, false);
++  assert.equal(resolveModelRoleHostSessionIdentity({ runner: "claude", role: "goldfish", env: {
++    CLAUDE_CODE_SESSION_ID: "claude-1", CODEX_THREAD_ID: "x" } }).sessionId, "claude-1");
++  assert.equal(resolveModelRoleHostSessionIdentity({ runner: "antigravity", role: "goldfish", env: {} }).ok, false);
++  assert.equal(resolveModelRoleHostSessionIdentity({ runner: "antigravity", role: "goldfish",
++    hostHookSessionId: "conversation-1", env: {} }).sessionId, "conversation-1");
++});
++
++assert.equal(cases.length, 6);
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
+index e44dadb04..6ce4fefa8 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
+@@ -868,11 +868,13 @@ export function readSettledItemSliceIds({repository,boundary,governed=resolveGov
+   return settledItemSlices([...integrated,...memoPerAdmission(boundary,JSON.stringify(['commit-integrated',governed.sha256,repository.candidate.commit]),()=>readOrchestratorCommitIntegratedSlices({root:repository.primaryRoot,candidateCommit:repository.candidate.commit,slices:governed.normalized.slices}))],governed);
+ }
+ 
+-/** The repair a reservation collision names: the slice that still holds it and the commands that release it. */
+-export function itemReservationRepair(sliceId) {
++/** The repair a reservation collision names: the slice that still holds it and the commands that release it.
++ * C72B-X1-A: for the same-slice refusal (`item-delivery-owner-collision`) the slice itself was already prepared, so the one command and the successor id are named. */
++export function itemReservationRepair(sliceId,reason) {
++  if(typeof sliceId==='string'&&reason==='item-delivery-owner-collision')return `slice ${sliceId} was already prepared and holds this reservation; a slice is never admitted twice. If its worker no longer writes (it stopped, or finished without its result landing), the one repair is: node ${SLICE_QUEUE_SCRIPT} cancel ${sliceId} --started --reason "<why>" --class wrong-premise, then prepare it again as ${sliceId}-r2 (${cancelClassTeaching()}; a slice whose result landed as an orchestrator commit carrying "Dispatch: ${sliceId} (goldfish)" and "Commit-Act: orchestrator" is already released)`;
+   return typeof sliceId==='string'
+     ?`slice ${sliceId} still holds this reservation. A Goldfish with a recorded terminal outcome (its "Dispatch: ${sliceId} (goldfish)" host commit) does not release it: the slice is released only when it is integrated (its result landed as an orchestrator commit carrying "Dispatch: ${sliceId} (goldfish)" and "Commit-Act: orchestrator") or cancelled. If its Goldfish no longer runs: node ${SLICE_QUEUE_SCRIPT} cancel ${sliceId} --started --reason "<why>" ${cancelClassArg()} (${cancelClassTeaching()})`
+     :'a reservation that names no slice holds this item; report it to the PO with the refusal';
+ }
+ 
+-export function reservationFault(reason,sliceId){return Object.assign(nativeManagedFault(reason),{repair:itemReservationRepair(sliceId)});}
++export function reservationFault(reason,sliceId){return Object.assign(nativeManagedFault(reason),{repair:itemReservationRepair(sliceId,reason)});}
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
+index 47949db9e..d6dc9e94c 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
+@@ -1650,6 +1650,13 @@ const cases = [
+     // a second slice on the same item with a disjoint scope is admitted (PO 2026-10-30).
+     const duplicate=launch("ITEM-A","src/change.mjs","session-two","tool-ITEM-A-again");
+     assert.equal(duplicate.reason,"item-delivery-owner-collision");namesRepair(duplicate.repair,'owner collision');
++    // C72B-X1-A: a second prepare of the SAME slice says that it was already prepared, gives the one command and the successor id; a scope collision keeps the old text.
++    assert.match(duplicate.repair,/slice ITEM-A was already prepared and holds this reservation/u);
++    assert.match(duplicate.repair,/worker no longer writes/u);
++    assert.match(duplicate.repair,/slice-queue\.mjs cancel ITEM-A --started --reason "<why>" --class wrong-premise, then prepare it again as ITEM-A-r2/u);
++    assert.doesNotMatch(duplicate.repair,/slice ITEM-A still holds this reservation/u,"the same-slice text replaces the generic one");
++    assert.equal(mod.itemReservationRepair("ITEM-A","item-delivery-scope-collision"),mod.itemReservationRepair("ITEM-A"),"every other reason keeps the generic repair");
++    assert.match(mod.itemReservationRepair("ITEM-A","item-delivery-owner-collision"),/ITEM-A-r2/u);
+     const sameItemDisjoint=launch("ITEM-B","src/b.mjs","session-two");
+     assert.equal(sameItemDisjoint.ok,true,JSON.stringify(sameItemDisjoint));
+     // A successor whose dependency is held is refused at the held-dependency branch (not the readiness branch) with a repair.
+diff --git a/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs b/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs
+index 018ac432b..d4d275ce8 100644
+--- a/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs
++++ b/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs
+@@ -8,6 +8,7 @@
+  */
+ import { existsSync, readFileSync } from "node:fs";
+ import { resolve } from "node:path";
++import { resolveModelRoleHostSessionIdentity } from "./model-role-host-identity.mjs";
+ import {
+   bindScratchDescriptor,
+   resolveRunnerHostPid,
+@@ -230,11 +231,20 @@ export function modelRoleBootstrapField(value) {
+ }
+ 
+ /** C72 W1-I (B3): a dispatched child (Goldfish, Critic) whose host identity cannot be bound is never ready: it stops and the coordinator acts. Any other role, code or status passes through unchanged. */
+-function refuseUnboundChild(attached) {
++function refuseUnboundChild(attached, args) {
+   const role = attached?.roleScope?.role;
+   if ((role !== "goldfish" && role !== "critic") || attached.modelRoleBootstrap?.code !== "MODEL-ROLE-SESSION-IDENTITY-CONFLICT") return attached;
++  // C72B-X1-A: a Codex native child's root session id and its own thread id differ by design. The readback may have been taken
++  // without the role, so the child's own identity is resolved here with it: a bound child is not stopped.
++  const bound = resolveModelRoleHostSessionIdentity({ runner: args?.runner, env: args?.env, role });
++  if (bound.ok) {
++    return { ...attached, childIdentity: { code: "MODEL-ROLE-SESSION-IDENTITY-CHILD-OBSERVED", parentRecorded: bound.parentSessionId !== undefined,
++      notice: "this child's own thread id is its identity; the modelRoleBootstrap readback above was taken without the child role, and it does not stop this child" } };
++  }
++  // Presence only, never the ids themselves.
++  const seen = (key) => (args?.env?.[key] === undefined ? "absent" : "present");
+   return { ...attached, status: "child-identity-unbound",
+-    childIdentity: { code: "MODEL-ROLE-SESSION-IDENTITY-CONFLICT", nextAction: `This ${role} runs without a bound session identity: stop and do not write anything. The coordinator refreshes the hooks and the session registration (re-run the bootstrap in the coordinator session), then dispatches this task again.` } };
++    childIdentity: { code: "MODEL-ROLE-SESSION-IDENTITY-CONFLICT", nextAction: `This ${role} runs without a bound session identity (CODEX_SESSION_ID ${seen("CODEX_SESSION_ID")}, CODEX_THREAD_ID ${seen("CODEX_THREAD_ID")}): stop and do not write anything. A coordinator re-bootstrap cannot change a child's environment, so re-running the bootstrap or dispatching the same prepared slice again repairs nothing. The coordinator releases this slice (node <plugin-root>/scripts/slice-queue.mjs cancel <slice> --started --reason "<why>" --class wrong-premise) and prepares it again as <slice>-r2, which starts a new child with a fresh environment; if that child stops the same way, the coordinator reports this refusal to the PO.` } };
+ }
+ 
+ /**
+@@ -245,10 +255,12 @@ function refuseUnboundChild(attached) {
+ export function attachModelRoleBootstrap(envelope, runModelRoleBootstrapFn, args) {
+   const attach = (value) => ({ ...envelope, modelRoleBootstrap: modelRoleBootstrapField(value) });
+   let value;
+-  try { value = runModelRoleBootstrapFn(args); }
++  // The envelope's role travels with the call, so a bootstrap that resolves identity can bind a child (C72B-X1-A).
++  const role = envelope?.roleScope?.role;
++  try { value = runModelRoleBootstrapFn(role === undefined ? args : { ...args, role }); }
+   catch { return attach(null); }
+   if (value !== null && typeof value === "object" && typeof value.then === "function") {
+-    return value.then((settled) => refuseUnboundChild(attach(settled)), () => attach(null));
++    return value.then((settled) => refuseUnboundChild(attach(settled), args), () => attach(null));
+   }
+-  return refuseUnboundChild(attach(value));
++  return refuseUnboundChild(attach(value), args);
+ }
+diff --git a/plugins/pipeline-core/scripts/model-role-bootstrap.mjs b/plugins/pipeline-core/scripts/model-role-bootstrap.mjs
+index 2cf4ec3d4..33939f388 100644
+--- a/plugins/pipeline-core/scripts/model-role-bootstrap.mjs
++++ b/plugins/pipeline-core/scripts/model-role-bootstrap.mjs
+@@ -181,7 +181,7 @@ export async function prepareFamilyBootstrapProjection({ familyInvocationEntry,
+  * session already recorded (REUSED) still reads `ready`, and a mapping that needs a human acknowledgement still
+  * reads `confirmation-required`; the store is only ever inspected and read. */
+ export async function runModelRoleBootstrap({ rootDir, runner, env = process.env,
+-  hostHookSessionId = null, confirm = null, readOnly = false,
++  hostHookSessionId = null, role = null, confirm = null, readOnly = false,
+   familyInvocationEntry = null,
+   familyRouteSource = registeredModelFamilyTaskRoutes(),
+   routeSource = registeredFunctionalTaskRoutes(),
+@@ -198,7 +198,7 @@ export async function runModelRoleBootstrap({ rootDir, runner, env = process.env
+   catch { activation = { ok: false, code: "MODEL-FAMILY-ACTIVATION-UNCERTAIN" }; }
+   if (!activation?.ok) return { ...fail(activation?.code ?? "MODEL-FAMILY-ACTIVATION-UNCERTAIN"), fallbackForbidden: true };
+   if (activation.status === "active") {
+-    const identity = resolveModelRoleHostSessionIdentity({ runner, env, hostHookSessionId });
++    const identity = resolveModelRoleHostSessionIdentity({ runner, env, hostHookSessionId, role });
+     if (!identity.ok) return { ...fail(identity.code), fallbackForbidden: true };
+     let gitState;
+     try { gitState = readGitState(rootDir); }
+@@ -211,8 +211,10 @@ export async function runModelRoleBootstrap({ rootDir, runner, env = process.env
+   }
+   if (activation.status !== "inactive") return { ...fail("MODEL-FAMILY-ACTIVATION-UNCERTAIN"), fallbackForbidden: true };
+   if (!routeSource?.ok) return fail("MODEL-ROLE-BOOTSTRAP-SOURCE");
+-  const identity = resolveModelRoleHostSessionIdentity({ runner, env, hostHookSessionId });
++  const identity = resolveModelRoleHostSessionIdentity({ runner, env, hostHookSessionId, role });
+   if (!identity.ok) return fail(identity.code);
++  // A Codex child's root session is only recorded as its parent, never used as a key.
++  const parent = identity.parentSessionId === undefined ? {} : { parentSessionId: identity.parentSessionId };
+   const runnerSource = functionalTaskRoutesForRunner(routeSource, runner);
+   if (!runnerSource.ok) return fail(runnerSource.code);
+   let gitState;
+@@ -231,7 +233,7 @@ export async function runModelRoleBootstrap({ rootDir, runner, env = process.env
+     const held = store.read(identity.sessionId);
+     return held?.ok && held.runner === runner
+       ? { ok: true, code: "MODEL-ROLE-BOOTSTRAP-REUSED", status: "ready",
+-      sessionId: identity.sessionId, receipts: held.receipts,
++      sessionId: identity.sessionId, ...parent, receipts: held.receipts,
+       readbackSha256: held.admission.readbackSha256 } : fail("MODEL-ROLE-BOOTSTRAP-STORE-UNAVAILABLE");
+   }
+   if (existing.status !== "absent") return fail("MODEL-ROLE-BOOTSTRAP-STORE-UNAVAILABLE");
+@@ -294,7 +296,7 @@ export async function runModelRoleBootstrap({ rootDir, runner, env = process.env
+     authority: signed?.ok ? { routeSource, bundle: signed.bundle }
+       : { mode: "v3-baseline", routeSource, observations: observed.observations } });
+   return admitted.ok ? { ok: true, code: "MODEL-ROLE-BOOTSTRAP-READY", status: "ready",
+-    sessionId: identity.sessionId, readback: proposal.readback,
++    sessionId: identity.sessionId, ...parent, readback: proposal.readback,
+     reviewCandidates: proposal.reviewCandidates }
+     : { ...fail("MODEL-ROLE-BOOTSTRAP-ADMISSION-FAILED"), admissionCode: admitted.code };
+ }
+diff --git a/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs b/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs
+index d350e29de..cea9c3498 100644
+--- a/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs
++++ b/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs
+@@ -425,7 +425,28 @@ test("Antigravity CLI observes the hook lock of the primary checkout from a Git
+   } finally { rmSync(base, { recursive: true, force: true }); }
+ });
+ 
+-assert.equal(cases.length, 20);
++// C72B-X1-A: a Codex native child carries the coordinator's ROOT session id and its OWN thread id; only the child role may bind it.
++test("a Codex child role with a root session id and its own thread id binds the thread key and records the parent; the coordinator stays in conflict", async () => {
++  const differing = { CODEX_SESSION_ID: "root-session-1", CODEX_THREAD_ID: "child-thread-2" };
++  const refused = fixture({ env: differing });
++  for (const role of [undefined, "elephant"]) {
++    assert.equal((await runModelRoleBootstrap({ ...refused.input, role })).code, "MODEL-ROLE-SESSION-IDENTITY-CONFLICT", String(role));
++  }
++  assert.equal(refused.modelCalls, 0, "a refused identity performs no catalogue observation");
++  for (const role of ["goldfish", "critic"]) {
++    const f = fixture({ env: differing });
++    const ready = await runModelRoleBootstrap({ ...f.input, role, confirm: async () => true });
++    assert.equal(ready.ok, true, role);
++    assert.equal(ready.sessionId, "child-thread-2", `${role}: keyed by its own thread`);
++    assert.equal(ready.parentSessionId, "root-session-1", `${role}: the root session is recorded as its parent`);
++    assert.deepEqual([...f.rows.keys()], ["child-thread-2"], `${role}: the thread is the stored key, never the root session`);
++    const reused = await runModelRoleBootstrap({ ...f.input, role });
++    assert.equal(reused.code, "MODEL-ROLE-BOOTSTRAP-REUSED", role);
++    assert.equal(reused.parentSessionId, "root-session-1", `${role}: a reused child keeps its recorded parent`);
++  }
++});
++
++assert.equal(cases.length, 21);
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+index 381045e5f..7dc788445 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+@@ -3130,6 +3130,49 @@ test("C72-W1I B3: the unbound-child refusal also holds when the bootstrap answer
+   assert.equal(out.status, "child-identity-unbound");
+ });
+ 
++// C72B-X1-A: a Codex native child carries the coordinator's ROOT session id and its OWN thread id.
++const childEnvX1 = { CODEX_SESSION_ID: "root-session-1", CODEX_THREAD_ID: "child-thread-2" };
++const conflictX1 = () => ({ ok: false, status: "refused", code: "MODEL-ROLE-SESSION-IDENTITY-CONFLICT" });
++
++test("C72B-X1-A: the bootstrap seam hands the envelope's role to the bootstrap, and a child whose own thread binds is not stopped", () => {
++  let seen = null;
++  preflightCoreW1i.attachModelRoleBootstrap({ status: "ready", roleScope: { role: "goldfish" } }, (args) => { seen = args; return conflictX1(); },
++    { rootDir: "/repo", runner: "codex", env: childEnvX1, readOnly: true });
++  assert.equal(seen.role, "goldfish", "the role reaches the bootstrap");
++  assert.equal(seen.readOnly, true, "the other arguments are unchanged");
++  for (const role of ["goldfish", "critic"]) {
++    const out = preflightCoreW1i.attachModelRoleBootstrap({ status: "ready", roleScope: { role } }, conflictX1,
++      { rootDir: "/repo", runner: "codex", env: childEnvX1, readOnly: true });
++    assert.equal(out.status, "ready", `${role}: a child whose thread binds is not child-identity-unbound`);
++    assert.equal(out.childIdentity.code, "MODEL-ROLE-SESSION-IDENTITY-CHILD-OBSERVED", role);
++    assert.equal(out.childIdentity.parentRecorded, true, role);
++    assert.match(out.childIdentity.notice, /readback above was taken without the child role/u, role);
++    assert.equal(JSON.stringify(out).includes("child-thread-2") || JSON.stringify(out).includes("root-session-1"), false, `${role}: no raw id is printed`);
++    assert.equal(pipelineStartPreflightExitCode(out), 0, role);
++  }
++  const elephant = preflightCoreW1i.attachModelRoleBootstrap({ status: "ready", roleScope: { role: "elephant" } }, conflictX1,
++    { rootDir: "/repo", runner: "codex", env: childEnvX1, readOnly: true });
++  assert.equal(elephant.status, "ready", "the coordinator's envelope keeps its own status");
++  assert.equal(elephant.childIdentity, undefined, "and gets no child binding");
++});
++
++test("C72B-X1-A: a child that still cannot bind stops, names which ids exist without printing them, and says a coordinator rebootstrap cannot repair it", () => {
++  for (const env of [{ CODEX_SESSION_ID: "root-session-1", CODEX_THREAD_ID: "../child-thread" }, { CODEX_SESSION_ID: "bad id/root-session-1", CODEX_THREAD_ID: "child-thread-2" }, {}]) {
++    const out = preflightCoreW1i.attachModelRoleBootstrap({ status: "ready", roleScope: { role: "goldfish" } }, conflictX1,
++      { rootDir: "/repo", runner: "codex", env, readOnly: true });
++    assert.equal(out.status, "child-identity-unbound", JSON.stringify(env));
++    const text = out.childIdentity.nextAction;
++    assert.match(text, env.CODEX_SESSION_ID === undefined ? /CODEX_SESSION_ID absent/u : /CODEX_SESSION_ID present/u);
++    assert.match(text, env.CODEX_THREAD_ID === undefined ? /CODEX_THREAD_ID absent/u : /CODEX_THREAD_ID present/u);
++    assert.equal(/root-session-1|child-thread/u.test(JSON.stringify(out)), false, "no raw id is printed");
++    assert.match(text, /(?:stop|do not)/iu);
++    assert.match(text, /coordinator re-bootstrap cannot change a child's environment/iu);
++    assert.doesNotMatch(text, /re-run the bootstrap in the coordinator session/u, "the advice that cannot work is gone");
++    assert.match(text, /node <plugin-root>\/scripts\/slice-queue\.mjs cancel <slice> --started --reason "<why>" --class wrong-premise/u);
++    assert.match(text, /<slice>-r2/u);
++  }
++});
++
+ test("C72-W1I C13: a policy-required bootstrap status is an expected informational status, not a failure", () => {
+   const field = preflightCoreW1i.modelRoleBootstrapField({ status: "refused", code: "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED" });
+   assert.equal(field.informational, true);
