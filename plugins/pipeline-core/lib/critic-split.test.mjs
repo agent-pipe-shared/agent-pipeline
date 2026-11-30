@@ -590,3 +590,64 @@ test("C68 F6: root evidence/dispatch-record-*.json files are left out of the spl
     assert.equal(covered.filter((path) => path.startsWith("src/a/")).length, 40, "every source path is still covered");
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
+
+// C73 G8 (C41, AC-264): a split review gets one cross-cutting pass over the seams between its parts, an entry of its own whose findings merge like the part findings.
+function seamFixture() {
+  const root = mkdtempSync(join(tmpdir(), "critic-split-seams-"));
+  git(root, ["init", "-q"]);
+  writeFileSync(join(root, "README.md"), "x\n");
+  const base = commit(root, "base");
+  for (const dir of ["a", "b", "c"]) mkdirSync(join(root, "src", dir), { recursive: true });
+  for (let index = 0; index < 12; index += 1) {
+    const n = String(index).padStart(2, "0");
+    writeFileSync(join(root, "src", "a", `f${n}.mjs`), lines(30));
+    writeFileSync(join(root, "src", "b", `g${n}.mjs`), `import { l0 } from "../a/f00.mjs";\nexport const g = l0;\n${lines(30)}`);
+    writeFileSync(join(root, "src", "c", `h${n}.mjs`), `import { g } from "../b/g00";\nimport("../a/f01.mjs");\nexport const h = g;\n${lines(30)}`);
+  }
+  const candidate = commit(root, "candidate");
+  return { root, result: { status: "packet-ready", base: { commit: base }, candidate: { commit: candidate }, spec: { path: "specs/feat/spec.md" }, dispatch: { reviewerInput: {} } } };
+}
+
+test("C73-G8 (C41) the split of a range whose parts import each other ends in one cross-cutting entry over the files other parts import; a range without such imports gets none", () => {
+  const fx = seamFixture();
+  try {
+    const split = buildCriticSplit({ root: fx.root, result: fx.result });
+    assert.ok(split !== null && split.entries.length >= 3, "SETUP: 36 files are split into parts");
+    const seams = split.entries.find((entry) => entry.id === splitLib.SPLIT_SEAMS_ENTRY_ID);
+    assert.ok(seams !== undefined, "the cross-cutting entry exists");
+    assert.equal(split.entries.at(-1), seams, "it follows the parts");
+    assert.deepEqual([seams.moduleId, seams.scopeMarker], [null, "scope:seams"]);
+    assert.deepEqual(seams.paths, ["src/a/f00.mjs", "src/a/f01.mjs", "src/b/g00.mjs"], "the files other parts import, with and without extension, static and dynamic");
+    assert.match(seams.batchScopeLine, /cross-cutting pass[\s\S]*contracts[\s\S]*shared state[\s\S]*ordering/u);
+    assert.deepEqual(seams.reviewerInput.changedPaths, seams.paths);
+    const parts = split.entries.filter((entry) => entry !== seams);
+    assert.ok(seams.paths.every((path) => parts.some((part) => part.paths.includes(path))), "every seam file is also in its part");
+    assert.equal(criticSplitProblem(split), null);
+    assert.equal(splitLib.admittedSplitCoverageProblem({ root: fx.root, result: fx.result, split }), null, "the parts alone cover the range exactly once");
+    assert.deepEqual(buildCriticSplit({ root: fx.root, result: fx.result }), split, "admit rebuilds the identical object");
+    assert.deepEqual(parts.flatMap((entry) => entry.paths).filter((path) => path.startsWith("src/")).length, 36);
+    const delta = buildCriticSplit({ root: fx.root, result: { ...fx.result, coordinatorOnly: { courseAdmission: { round: 2, mode: "delta" } } } });
+    assert.ok(delta !== null && delta.entries.length >= 3, "SETUP: the same range as a delta round is split too");
+    assert.equal(delta.entries.some((entry) => entry.id === splitLib.SPLIT_SEAMS_ENTRY_ID), false, "a delta round reviews the correction diff only and gets no cross-cutting pass");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+  const plain = rangeFixture(many(40, 5));
+  try { assert.equal(buildCriticSplit({ root: plain.root, result: plain.result }).entries.some((entry) => entry.id === splitLib.SPLIT_SEAMS_ENTRY_ID), false, "no import between the parts, no seam pass"); } finally { rmSync(plain.root, { recursive: true, force: true }); }
+});
+
+test("C73-G8 (C41) the cross-cutting entry may repeat paths of the parts and nothing else; its findings merge like the part findings and may cite any path of the range", () => {
+  const split = { ...cd1Split(), entries: [cd1Entry("a", ["src/a.mjs"]), cd1Entry("b", ["src/b.mjs"]), cd1Entry("seams", ["src/a.mjs"])] };
+  assert.equal(criticSplitProblem(split), null, "a seam path repeats a part path");
+  const entryOf = (index, paths) => ({ ...split, entries: split.entries.map((entry, at) => (at === index ? { ...entry, paths } : entry)) });
+  assert.match(criticSplitProblem(entryOf(2, ["src/other.mjs"])), /not well formed|seam/u, "a seam path no part holds is refused");
+  assert.match(criticSplitProblem(entryOf(1, ["src/a.mjs"])), /in two split entries/u, "two parts still never share a path");
+  assert.match(criticSplitProblem({ ...split, entries: split.entries.map((entry) => (entry.id === "seams" ? { ...entry, moduleId: "seams" } : entry)) }), /in two split entries/u, "a module named like the seam entry is no seam pass: it may not repeat a path");
+  const seamFinding = { gap: "g", risk: "r", severity: "major", evidence: "src/b.mjs:3 consumes the state src/a.mjs:9 writes", spec_ref: "AC-1" };
+  const onlyOther = { gap: "g", risk: "r", severity: "major", evidence: "src/b.mjs:3", spec_ref: "AC-2" };
+  const children = (seamVerdict, aVerdict = cd1Verdict("a")) => [{ entryId: "a", verdict: aVerdict }, { entryId: "b", verdict: cd1Verdict("b") }, { entryId: "seams", verdict: seamVerdict }];
+  const merged = splitLib.mergeSplitVerdicts(split, children(cd1Verdict("seams", { pass: false, findings: [onlyOther, seamFinding] })));
+  assert.equal(merged.ok, true, JSON.stringify(merged));
+  assert.deepEqual([merged.verdict.pass, merged.verdict.findings.length], [false, 2], "the seam findings are in the merged verdict and fail the round");
+  assert.equal(splitLib.mergeSplitVerdicts(split, children(cd1Verdict("seams"), cd1Verdict("a", { pass: false, findings: [onlyOther] }))).code, "CSM-CHILD-OUT-OF-SCOPE", "a part still reviews only its own paths");
+  assert.equal(splitLib.mergeSplitVerdicts(split, children(cd1Verdict("seams"))).verdict.pass, true, "a clean pass of every entry stays a pass");
+  assert.equal(splitLib.mergeSplitVerdicts(split, children(cd1Verdict("seams")).slice(0, 2)).code, "CSM-CHILD-MISSING", "the seam pass is an entry like the others: without its return the round is not complete");
+});

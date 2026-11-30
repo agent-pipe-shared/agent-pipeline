@@ -262,3 +262,106 @@ test("C72-K1 no hand-written file is recovery input: a planted verdict.json, a s
     assert.equal(salvageCapturedReturn({ root: fx.root, round: round({ runner: "claude" }) }).replayed, 0, "a capture that is not private is not replayed");
   } finally { cleanup(fx); }
 });
+
+// C73 G8 (B17 rest, AC-264): every refusal of the no-Source-return family prints the ONE exact command that resumes the round, built from the round state it read; each journey runs the printed command once.
+const PRINTED = /node (\S+prepare-dispatch\.mjs critic-round close --root \S+ --folder [^;\s]+)/u;
+const printed = (message) => PRINTED.exec(message)?.[1]?.split(" ") ?? null;
+const runPrinted = (fx, tokens) => spawnSync(process.execPath, tokens, { encoding: "utf8", cwd: fx.root });
+const withRoundState = async (fx, runner) => { const { writeRoundState } = await lib(); writeRoundState(fx.root, "f1", round({ runner })); };
+
+test("C73-G8 (1) CRR-NO-RECORD names the exact close command of the round state it read, the grant line with its project root, and no command when no round state names the packet", async () => {
+  const { collectRoundVerdict } = await lib();
+  const fx = fixture("claude");
+  try {
+    const bare = collectRoundVerdict({ root: fx.root, round: round({ runner: "claude" }) });
+    assert.doesNotMatch(bare.message, /prepare-dispatch\.mjs/u, "no round state, no guessed folder");
+    assert.match(bare.message, /no round state/u, "it says why no exact command is printed");
+    await withRoundState(fx, "claude");
+    const refused = collectRoundVerdict({ root: fx.root, round: round({ runner: "claude" }) });
+    const tokens = printed(refused.message);
+    assert.notEqual(tokens, null, refused.message);
+    assert.deepEqual(tokens.slice(1), ["critic-round", "close", "--root", fx.root, "--folder", "f1"]);
+    assert.match(refused.message, /dispatch-budget-grant\.mjs[^"]*" --agent-id <agent id of that Critic> .* --root "/u, "the grant line names the project root");
+    await withRoundState(fx, "codex");
+    const codex = collectRoundVerdict({ root: fx.root, round: round({ runner: "codex" }) });
+    assert.match(codex.message, /prepare-dispatch\.mjs critic-round close --root \S+ --folder f1 --message-file <the Critic's saved final message>/u);
+  } finally { cleanup(fx); }
+});
+
+test("C73-G8 (2) journey CRR-NO-RECORD: the printed close command, run once, replays the captured final message and the packet holds its Source return", async () => {
+  const { collectRoundVerdict } = await lib();
+  const fx = fixture("claude");
+  try {
+    await withRoundState(fx, "claude");
+    assert.equal((await capture(fx)).status, "captured");
+    const refused = collectRoundVerdict({ root: fx.root, round: round({ runner: "claude" }) });
+    assert.equal(refused.code, "CRR-NO-RECORD");
+    assert.equal(existsSync(join(fx.packetDir, "source-return.json")), false);
+    const tokens = printed(refused.message);
+    assert.notEqual(tokens, null, refused.message);
+    const closed = runPrinted(fx, tokens);
+    assert.equal(existsSync(join(fx.packetDir, "source-return.json")), true, `${closed.stdout}${closed.stderr}`);
+    assert.doesNotMatch(`${closed.stdout}${closed.stderr}`, /CRR-NO-RECORD/u, "the next state is past the collect refusal");
+  } finally { cleanup(fx); }
+});
+
+test("C73-G8 (3) journey CSM-PACKET-NO-RECORDS: the merge refusal prints the same exact close command; running it replays the captured child return and the merge then waits for the other entry", async () => {
+  const { runCriticSplitMergeCli } = await import("../scripts/critic-split-merge.mjs");
+  const { CRITIC_SPLIT_SCHEMA, criticSplitDigest } = await import("./critic-split.mjs");
+  const entry = (id) => ({ id, moduleId: id, paths: [`src/${id}/m.mjs`], scopeMarker: `scope:${id}`, reviewerInput: {}, batchScopeLine: `part ${id}` });
+  const split = { schema: CRITIC_SPLIT_SCHEMA, base: "a".repeat(40), candidate: "a".repeat(40), maxChangedFiles: 10, changedFileCount: 2, plan: { status: "none", path: null }, entries: [entry("api"), entry("core")] };
+  const fx = fixture("claude");
+  try {
+    fx.put("split.json", split);
+    fx.put("session-admission.json", { packetId: PACKET_ID, packetDigest: JSON.parse(readFileSync(join(fx.packetDir, "claim.json"), "utf8")).packetDigest, sessionId: "session-round-1", splitSha256: criticSplitDigest(split) });
+    await withRoundState(fx, "claude");
+    const merge = () => runCriticSplitMergeCli(["--root", fx.root, "--packet", PACKET_ID]);
+    const refused = JSON.parse(merge().stderr);
+    assert.equal(refused.code, "CSM-PACKET-NO-RECORDS");
+    const tokens = printed(refused.message);
+    assert.notEqual(tokens, null, refused.message);
+    assert.deepEqual(tokens.slice(1), ["critic-round", "close", "--root", fx.root, "--folder", "f1"]);
+    assert.match(refused.message, /identical critic-round close command again/u, "the earlier wording stays");
+    const text = returnText(verdict({ trajectory_evidence: "scope:api candidate evidence inspected" }));
+    assert.equal((await capture(fx, { text })).status, "captured");
+    const closed = runPrinted(fx, tokens);
+    assert.match(`${closed.stdout}${closed.stderr}`, /CSM-CHILD-PENDING/u, "the close reaches the merge's own next refusal");
+    assert.ok(`${closed.stdout}${closed.stderr}`.includes(`exactly node ${tokens.join(" ")} again`), "the close refusal repeats the exact command as its repair");
+    assert.equal(readdirSyncOf(fx.packetDir).filter((name) => /^source-return-[a-f0-9]{64}\.json$/u.test(name)).length, 1, "the child return of entry api is recorded");
+    const next = merge();
+    assert.deepEqual([next.exitCode, JSON.parse(next.stdout).code], [3, "CSM-CHILD-PENDING"], `${next.stdout}${next.stderr}`);
+  } finally { cleanup(fx); }
+});
+
+test("C73-G8 (5) journey C41: the cross-cutting entry gets its own Source return through the real issuer, and its finding that cites only a path of another part merges into a failing round", async () => {
+  const { runCriticSplitMergeCli } = await import("../scripts/critic-split-merge.mjs");
+  const { CRITIC_SPLIT_SCHEMA, criticSplitDigest } = await import("./critic-split.mjs");
+  const { salvageCapturedReturn } = await lib();
+  const entry = (id, paths) => ({ id, moduleId: id === "seams" ? null : id, paths, scopeMarker: `scope:${id}`, reviewerInput: {}, batchScopeLine: `part ${id}` });
+  const split = { schema: CRITIC_SPLIT_SCHEMA, base: "a".repeat(40), candidate: "a".repeat(40), maxChangedFiles: 10, changedFileCount: 2, plan: { status: "none", path: null },
+    entries: [entry("api", ["src/api/m.mjs"]), entry("core", ["src/core/m.mjs"]), entry("seams", ["src/api/m.mjs"])] };
+  const fx = fixture("claude");
+  try {
+    fx.put("split.json", split);
+    fx.put("session-admission.json", { packetId: PACKET_ID, packetDigest: JSON.parse(readFileSync(join(fx.packetDir, "claim.json"), "utf8")).packetDigest, sessionId: "session-round-1", splitSha256: criticSplitDigest(split) });
+    const finding = { gap: "g", risk: "r", severity: "major", evidence: "src/core/m.mjs:3 reads state the api part writes late", spec_ref: "AC-1" };
+    for (const [id, over] of [["api", {}], ["core", {}], ["seams", { pass: false, findings: [finding] }]]) {
+      assert.equal((await capture(fx, { text: returnText(verdict({ trajectory_evidence: `scope:${id} candidate evidence inspected`, ...over })), agentId: `agent-${id}` })).status, "captured", id);
+    }
+    assert.equal(salvageCapturedReturn({ root: fx.root, round: round({ runner: "claude" }) }).replayed, 3, "one Source return per entry, the cross-cutting entry included");
+    const merged = runCriticSplitMergeCli(["--root", fx.root, "--packet", PACKET_ID]);
+    assert.equal(merged.exitCode, 0, `${merged.stdout}${merged.stderr}`);
+    const body = JSON.parse(merged.stdout);
+    assert.deepEqual([body.status, body.verdict.pass, body.verdict.findings.length], ["merged", false, 1]);
+  } finally { cleanup(fx); }
+});
+
+test("C73-G8 (4) the budget refusal of a message to a Critic with no recorded grant prints the exact grant line when the hook hands it over, and the prose route only without it", async () => {
+  const { criticResumeRefusalText } = await import("./dispatch-budget-notice.mjs");
+  const line = 'node "/p/scripts/dispatch-budget-grant.mjs" --agent-id ae4b9c --extra 40 --reason "finish the remaining scope of the continuation card" --root "/r"';
+  const exact = criticResumeRefusalText({ agentId: "ae4b9c", expected: null, grantLine: line });
+  assert.ok(exact.includes(`run exactly: ${line}`), exact);
+  assert.doesNotMatch(exact, /the grant line of its checkpoint notice/u, "no prose route beside the exact line");
+  assert.match(exact, /do not resume it: an aborted Critic left no verdict/u, "the other-cause route is unchanged");
+  assert.match(criticResumeRefusalText({ agentId: "ae4b9c", expected: null }), /the grant line of its checkpoint notice/u, "without a line the earlier text stays");
+});

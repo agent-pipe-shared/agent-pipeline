@@ -91,9 +91,11 @@ export function criticVerdictStopText({ code }) {
  * C72 W2-K1: what a refusal of "no Source return" prints instead of a route the runner refuses. Three routes in order: the captured final message of the Critic replayed by the recovery mode of the
  * identical close command, the generated resume text of the repair grant (its exact shape is printed, the digest is the one the grant prints), and a new dispatch only as the last resort.
  */
-export function criticNoRecordRoute({ scriptPath, rootDir, closeCommand = "critic-round close" }) {
+export function criticNoRecordRoute({ scriptPath, rootDir, closeCommand = "critic-round close", closeLine }) {
   const shape = criticRepairText({ digest: "<digest the grant prints>", code: "CSM-CHILD-MISSING" });
-  return ` Recovery, in this order: (1) run the identical ${closeCommand} command again: its recovery mode replays the final message the Critic's own stop captured (never a file anyone wrote) and finalizes; `
+  // C73 G8 (B17 rest): `closeLine` is the exact close command the caller read from the round state (a string), or null when no round state names the packet; undefined keeps the generic wording.
+  const exact = typeof closeLine === "string" ? `, exactly: ${closeLine}` : closeLine === null ? " (no round state names this packet, so no exact close command can be printed: the prepare step printed it with its folder)" : "";
+  return ` Recovery, in this order: (1) run the identical ${closeCommand} command again (its recovery mode replays the final message the Critic's own stop captured, never a file anyone wrote, and finalizes)${exact}; `
     + `(2) when no capture exists, run ${repairGrantCommandLine({ scriptPath, rootDir, code: "CSM-CHILD-MISSING" })} and send the generated text it prints to that Critic with SendMessage (shape: ${shape}); `
     + "(3) a new dispatch is the last resort, only when no usable Critic output exists at all.";
 }
@@ -114,12 +116,12 @@ export function criticResumeText({ digest }) {
 }
 
 /** The refusal of a message to a running Critic that is not its generated resume text. It hands over the exact text to send and never repeats the refused message. */
-export function criticResumeRefusalText({ agentId, expected, repairSpent = false }) {
+export function criticResumeRefusalText({ agentId, expected, repairSpent = false, grantLine = null }) {
   return `DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED: the message to the running Critic ${agentId} is not the generated resume text of its recorded grant. A Critic is resumed only with that text, which carries the grant digest and nothing about findings, verdicts or earlier rounds. `
     + (repairSpent
       ? "The one repair resume of this Critic is already used (it acted on the repair grant): do not resume it again, dispatch the same entry again from the Critic template as a fresh Critic."
       : expected === null
-      ? "No grant is recorded for this Critic. If it stopped at its budget checkpoint, record a grant first (the grant line of its checkpoint notice), then send the generated text. "
+      ? `No grant is recorded for this Critic. If it stopped at its budget checkpoint, record a grant first (${typeof grantLine === "string" && grantLine !== "" ? `run exactly: ${grantLine}` : "the grant line of its checkpoint notice"}), then send the generated text. `
         + "If it stopped for any other reason (an API or infrastructure error, a cancelled or duplicate dispatch), do not resume it: an aborted Critic left no verdict, so dispatch the same round again from the Critic template as a fresh agent."
       : `Send exactly this text, unchanged: ${expected}`);
 }

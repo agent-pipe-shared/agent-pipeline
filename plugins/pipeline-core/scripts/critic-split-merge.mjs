@@ -26,6 +26,7 @@ import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { criticNoRecordRoute, repairGrantCommandLine } from "../lib/dispatch-budget-notice.mjs";
 import { criticSplitDigest, mergeSplitVerdicts } from "../lib/critic-split.mjs";
+import { roundCloseCommand } from "../lib/critic-round.mjs";
 import { CRITIC_PO_EXCEPTION_KIND, verifyClearedCriticPoException } from "../lib/critic-po-exception.mjs";
 import { readPrivateApprovals, resolveCriticalApprovalCommonDir } from "../lib/critical-action-authorization.mjs";
 import { describeCriticStopNote, readAdmittedSplit, readCriticReturnProblems, readCriticSplitSourceReturns, readCriticStopNote, settleSplitReturns } from "../lib/critic-source-return.mjs";
@@ -44,7 +45,7 @@ function childrenFromPacket(root, packetId) {
   let records = [];
   try { records = readCriticSplitSourceReturns({ controlRoot: packetsRoot, packetId }); } catch { records = []; }
   const problems = problemText(readCriticReturnProblems({ controlRoot: packetsRoot, packetId }));
-  if (records.length === 0) throw new MergeUsageError(`packet ${JSON.stringify(String(packetId).slice(0, 40))} holds no Critic Source return${problems};${describeCriticStopNote(readCriticStopNote({ controlRoot: packetsRoot }))} repair:${criticNoRecordRoute({ scriptPath: join(dirname(fileURLToPath(import.meta.url)), "dispatch-budget-grant.mjs"), rootDir: root })} The hand-fed form (--split <split file> and one --child <entryId>=<verdict file> per entry) labels the verdict caller-authored`, "CSM-PACKET-NO-RECORDS");
+  if (records.length === 0) throw new MergeUsageError(`packet ${JSON.stringify(String(packetId).slice(0, 40))} holds no Critic Source return${problems};${describeCriticStopNote(readCriticStopNote({ controlRoot: packetsRoot }))} repair:${criticNoRecordRoute({ scriptPath: join(dirname(fileURLToPath(import.meta.url)), "dispatch-budget-grant.mjs"), rootDir: root, closeLine: roundCloseCommand({ root, packetId }) })} The hand-fed form (--split <split file> and one --child <entryId>=<verdict file> per entry) labels the verdict caller-authored`, "CSM-PACKET-NO-RECORDS");
   const digests = new Set(records.map((record) => record?.splitSha256));
   const split = digests.size === 1 ? readAdmittedSplit(join(packetsRoot, packetId), [...digests][0]) : undefined;
   if (split === undefined) throw new MergeUsageError(`the Source returns of packet ${packetId} do not bind one admitted split; repair: pass --split <split file> and one --child <entryId>=<verdict file> per entry`, "CSM-PACKET-SPLIT");

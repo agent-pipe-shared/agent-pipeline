@@ -15,7 +15,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { deriveCriticCorrectionInputBindings } from "./critic-correction-input-bindings.mjs";
 import { pathMatchesPattern } from "./architecture-module-inventory.mjs";
 import { extractFindingCitations } from "./critic-delta-confinement-core.mjs";
@@ -90,6 +90,9 @@ export function criticSizing(files) {
   return { ...sizing, notice: `${files} files are above the ${SPLIT_MAX_CHANGED_FILES} one Critic reads within its budget (estimated ${criticReviewNeed(files)} calls against the budget checkpoint at call ${dispatchCheckpointThreshold(CRITIC_WORKING_CAP)} of ${CRITIC_WORKING_CAP}): expect a budget checkpoint and a grant, or review a smaller range. The Critic's turn limit is fixed by the pinned agent file (agents/critic.md, maxTurns ${CRITIC_MAX_TURNS}), so the part size is the lever.` };
 }
 export const SPLIT_SHARED_ENTRY_ID = "shared";
+// C73 G8 (C41): the one cross-cutting entry of a split review: its paths are the changed files other parts import, a SUBSET of the part paths, so it is the only entry allowed to repeat a path.
+export const SPLIT_SEAMS_ENTRY_ID = "seams";
+export const isSeamsEntry = (entry) => entry?.id === SPLIT_SEAMS_ENTRY_ID && entry?.moduleId === null;
 export const SPLIT_SCOPE_PREFIX = "scope:";
 export const splitScopeMarker = (id) => `${SPLIT_SCOPE_PREFIX}${id}`;
 
@@ -353,6 +356,28 @@ export function isDeltaCriticResult(result) {
   return Number.isInteger(course?.round) && course.round >= 2 && course?.mode !== "full" && course?.impactAmbiguous !== true;
 }
 
+// C73 G8 (C41): the seams between the parts. A split Critic reviews its own paths only, so a defect class that spans parts (a contract one part changes and another consumes, shared state, ordering) is found
+// separately in each part or by none. The cross-cutting entry holds the changed files that a file of ANOTHER part imports (relative specifiers of JavaScript and TypeScript sources, static or dynamic), the most
+// widely imported first, at most one Critic's file bound. A range whose parts import nothing of each other has no seams and no extra entry.
+const SEAM_SOURCE = /\.(?:mjs|cjs|js|jsx|ts|tsx)$/u;
+const SEAM_SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\(\s*)["'](\.{1,2}\/[^"'\n]+)["']/gu;
+const SEAM_SUFFIXES = ["", ".mjs", ".js", ".cjs", ".ts", ".tsx", ".jsx", "/index.mjs", "/index.js", "/index.ts"];
+const SEAM_MAX_READS = 400;
+function seamPaths(root, candidate, parts) {
+  const owner = new Map(parts.flatMap((part) => part.paths.map((path) => [path, part.id])));
+  const importedBy = new Map();
+  for (const file of [...owner.keys()].filter((path) => SEAM_SOURCE.test(path)).sort().slice(0, SEAM_MAX_READS)) {
+    const shown = spawnSync("git", ["-C", root, "show", `${candidate}:${file}`], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+    if (shown.status !== 0) continue;
+    for (const match of shown.stdout.matchAll(SEAM_SPECIFIER)) {
+      const target = posix.normalize(posix.join(posix.dirname(file), match[1]));
+      const hit = SEAM_SUFFIXES.map((suffix) => `${target}${suffix}`).find((path) => owner.has(path));
+      if (hit !== undefined && owner.get(hit) !== owner.get(file)) importedBy.set(hit, new Set([...(importedBy.get(hit) ?? []), owner.get(file)]));
+    }
+  }
+  return [...importedBy].sort((left, right) => right[1].size - left[1].size || (left[0] < right[0] ? -1 : 1)).slice(0, SPLIT_MAX_CHANGED_FILES).map(([path]) => path).sort();
+}
+
 export function buildCriticSplit({ root, result }) {
   const paths = rangePaths(root, result);
   if (paths === null) return null;
@@ -408,14 +433,20 @@ export function buildCriticSplit({ root, result }) {
   const parts = packSmallGroups(cut, SPLIT_MAX_CHANGED_FILES, moduleIds, weigh, { maxCombinedLines });
   if (parts.length < 2 && remaining.length <= SPLIT_MAX_CHANGED_FILES) return null;
   const range = `${base.slice(0, 12)}..${candidate.slice(0, 12)}`;
+  // A delta round reviews the correction diff only (its verdict is confined to the changed hunks), so it gets no cross-cutting pass.
+  const seams = !isDelta && parts.length >= 2 && !parts.some((part) => part.id === SPLIT_SEAMS_ENTRY_ID) ? seamPaths(root, candidate, parts) : [];
   return {
     schema: CRITIC_SPLIT_SCHEMA, base, candidate, maxChangedFiles: SPLIT_MAX_CHANGED_FILES, changedFileCount: changed.length,
     plan: { status: plan.status, path: plan.path },
-    entries: parts.map((group, index) => ({
+    entries: [...parts.map((group, index) => ({
       id: group.id, moduleId: group.moduleId, paths: group.paths, scopeMarker: splitScopeMarker(group.id),
       reviewerInput: { ...result.dispatch.reviewerInput, changedPaths: group.paths },
       batchScopeLine: `Batch scope (MP-07): ${group.label} of the reviewed range ${range} (${group.paths.length} of ${changed.length} changed files), part ${index + 1} of ${parts.length} of one split review round.`,
-    })),
+    })), ...(seams.length === 0 ? [] : [{
+      id: SPLIT_SEAMS_ENTRY_ID, moduleId: null, paths: seams, scopeMarker: splitScopeMarker(SPLIT_SEAMS_ENTRY_ID),
+      reviewerInput: { ...result.dispatch.reviewerInput, changedPaths: seams },
+      batchScopeLine: `Batch scope (MP-07): the cross-cutting pass of the reviewed range ${range} over the seams between its ${parts.length} parts (${seams.length} changed files that another part imports; the parts review their own paths only). Review the contracts between the parts, the shared state and the ordering across them, and any defect class that recurs in several parts; a finding may cite any path of the range, once.`,
+    }])],
   };
 }
 
@@ -435,7 +466,7 @@ export function admittedSplitCoverageProblem({ root, result, split }) {
   const plan = readPlan(root, range.candidate, result.spec?.path ?? "");
   if (split.plan.status !== plan.status || split.plan.path !== plan.path) return "the split was cut along another architecture plan";
   const reviewable = new Set(range.remaining.filter((file) => !isDeliveryRecord(file)));
-  const covered = split.entries.flatMap((entry) => entry.paths);
+  const covered = split.entries.filter((entry) => !isSeamsEntry(entry)).flatMap((entry) => entry.paths);
   if (covered.length !== reviewable.size || !covered.every((path) => reviewable.has(path))) return "the split entries do not hold every reviewable path of the range exactly once";
   for (const entry of split.entries) {
     if (entry.paths.length > split.maxChangedFiles && entry.paths.length !== 1) return `split entry ${entry.id} is above the bound it was admitted under`;
@@ -457,8 +488,11 @@ export function criticSplitProblem(split) {
       || !(entry.moduleId === null || entry.moduleId === entry.id) || !isObject(entry.reviewerInput) || typeof entry.batchScopeLine !== "string"
       || !Array.isArray(entry.paths) || entry.paths.length === 0 || !entry.paths.every((path) => typeof path === "string" && path !== "")) return `split entry ${JSON.stringify(String(entry?.id).slice(0, 40))} is not well formed or repeats an id`;
     ids.add(entry.id);
+    if (isSeamsEntry(entry)) continue; // C73 G8: the cross-cutting entry repeats part paths; it is checked against the parts below
     for (const path of entry.paths) { if (paths.has(path)) return `path ${JSON.stringify(path.slice(0, 120))} is in two split entries`; paths.add(path); }
   }
+  const seams = split.entries.find(isSeamsEntry);
+  if (seams !== undefined && (split.entries.length < 3 || !seams.paths.every((path) => paths.has(path)) || new Set(seams.paths).size !== seams.paths.length)) return "the cross-cutting entry seams must hold distinct paths of the other entries, and exists only beside two or more parts";
   return null;
 }
 
@@ -527,6 +561,7 @@ function projectionOnlyUnverifiable(verdict) {
     && verdict.findings.every(({ severity }) => severity === "minor") && absent.length > 0 && absent.every((clause) => PROJECTION_TOPIC.test(clause));
 }
 function childScopeProblem(split, entry, verdict) {
+  if (isSeamsEntry(entry)) return null; // C73 G8: the cross-cutting pass reviews the seams between the parts, so its findings may cite any path of the range
   const others = split.entries.filter((other) => other.id !== entry.id);
   for (const finding of verdict.findings) {
     if (!entry.paths.some((path) => cites(finding.evidence, path)) && others.some((other) => other.paths.some((path) => cites(finding.evidence, path)))) {

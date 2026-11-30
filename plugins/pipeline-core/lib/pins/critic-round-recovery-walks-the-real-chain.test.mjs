@@ -73,6 +73,25 @@ test("C72-K1 pin: CLOSE-CRITIC-EVIDENCE-MISSING names the consumed receipts (pac
   assert.match(source, /criticReceiptSha256\}/u);
 });
 
+// C73 G8 (B8 residual, AC-264), MEASURED: the refreeze hint of a lapsed override window is built from the plan's own request (script, root, request digest) and nothing a feature owns, so a second
+// feature's plan names its own command and never the earlier one; no caller of the core check leaves the hint out. Nothing needed repairing, so this pin holds the measurement.
+test("C73-G8 (B8) the refreeze hint of an expired plan is the exact command of that plan's own request, for a second feature too, and every caller of the check hands it over", async () => {
+  const { assertPlanNotExpired } = await import("../human-guard-override-c34-4-core.mjs");
+  const { refreezeInstruction } = await import("../human-guard-override-c34-3-core.mjs");
+  const expired = { expiresAt: "2020-01-01T00:00:00.000Z" };
+  const refused = (sha, root) => { try { assertPlanNotExpired(expired, Date.now(), refreezeInstruction({ scriptPath: "/p/scripts/guard-human-override.mjs", root, requestSha256: sha })); } catch (error) { return error; } return null; };
+  const first = refused("a".repeat(64), "/work/feature-one");
+  const second = refused("b".repeat(64), "/work/feature-two");
+  for (const [error, sha, root] of [[first, "a", "/work/feature-one"], [second, "b", "/work/feature-two"]]) {
+    assert.equal(error?.code, "HGO-EXPIRED");
+    assert.match(error.message, new RegExp(`refreeze-plan --repo ${root} --request-sha256 ${sha.repeat(64)}`, "u"), "the exact refreeze command of this request");
+  }
+  assert.doesNotMatch(second.message, /feature-one|a{64}/u, "nothing of the earlier feature's plan carries over");
+  const callers = ["human-guard-override-c34-7-core.mjs", "human-guard-override-c34-6-core.mjs"].map((name) => readFileSync(join(PLUGIN, "lib", name), "utf8"));
+  assert.equal([...callers[0].matchAll(/assertPlanNotExpired\(planned, nowMs, refreezeInstruction\(/gu)].length, 2, "both arming routes pass the hint");
+  assert.match(callers[1], /assertPlanNotExpired\(persisted,nowMs\); \} catch \(error\) \{ if \(error\?\.code === "HGO-EXPIRED"\) fail\("HGO-EXPIRED", `\$\{error\.message\}\$\{refreezeInstruction\(refreeze\)\}`\)/u, "the refreeze route appends it");
+});
+
 test("C72-K1 pin: the text the stop check re-prompts with and the text of the grant route ask for the same final message", () => {
   for (const code of ["CSM-CHILD-MISSING", "CSM-CHILD-INVALID"]) {
     const text = criticVerdictStopText({ code });

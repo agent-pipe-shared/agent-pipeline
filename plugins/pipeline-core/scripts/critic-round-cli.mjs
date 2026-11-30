@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { CODEX_T1_ASSURANCE_BY_ADAPTER, CRITIC_FILL_VOCABULARY, fillCriticBriefing } from "../lib/critic-briefing-build.mjs";
 import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
 import { addCriticReviewLineage } from "../lib/feature-package-registration.mjs";
-import { admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, readRoundState, reboundRequestRoute, releaseRoundPacket, salvageCapturedReturn, writeRoundState } from "../lib/critic-round.mjs";
+import { admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, readRoundState, reboundRequestRoute, releaseRoundPacket, roundCloseCommand, salvageCapturedReturn, writeRoundState } from "../lib/critic-round.mjs";
 import { SAFE_ID, admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
 import { runCriticSplitMergeForRound } from "./critic-split-merge.mjs";
 import { recordedRoundOutcome, runSessionCriticFinalizerCli } from "./session-critic-finalizer.mjs";
@@ -253,7 +253,7 @@ export function closeCriticRound(options, deps, host) {
     return refuse(host, "lineage", "close", "PREP-ROUND-LINEAGE-OPEN", `this round was finalized but its lineage is not registered yet${retry?.code === undefined ? "" : ` (cause ${retry.code}: ${String(retry.message ?? "").slice(0, 1200)})`}`,
       `the Critic output is kept and the round is finalized: this is a typed retry, never a new dispatch. Fix the named cause and run the identical close command again, or run register-feature-package.mjs --root ${root} --add-review-lineage --packet ${state.packetId}, then commit the paths it prints`);
   }
-  let collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeForRound });
+  let collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeForRound, folder: options.folder });
   // C72 W2-K1 (PO requirement 2026-11-29, B17): the recovery mode of this close. It is entered by the close itself, never by a file the caller writes: when the packet holds no usable Source return, the final
   // message the Critic's own stop captured (lib/critic-round.mjs, written by hooks/critic-verdict-stop-check.mjs into the private packet directory) is replayed through the Source-return issuer and collected again.
   let recovery = null;
@@ -261,10 +261,14 @@ export function closeCriticRound(options, deps, host) {
     const salvaged = salvageCapturedReturn({ root, round: state });
     if (salvaged.ok && salvaged.replayed > 0) {
       recovery = { used: true, reason: collected.code, input: "captured-final-message-of-the-critic-stop", replayed: salvaged.replayed };
-      collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeForRound });
+      collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeForRound, folder: options.folder });
     } else if (!salvaged.ok) collected = { ...collected, message: `${collected.message}; recovery tried and found nothing: ${salvaged.message}` };
   }
-  if (!collected.ok) return refuse(host, "collect", "close", collected.code, collected.message, "run the identical close command again once the named cause is fixed; nothing was written. The close enters its recovery mode itself when the Critic's own stop was captured; a new dispatch is the last resort");
+  if (!collected.ok) {
+    // C73 G8 (B17 rest): the repair names the ONE exact command of this round (the folder is the one the caller passed).
+    const closeLine = roundCloseCommand({ root, packetId: state.packetId, folder: options.folder, fs: fsOf(deps) });
+    return refuse(host, "collect", "close", collected.code, collected.message, `run ${closeLine === null ? "the identical close command" : `exactly ${closeLine}`} again once the named cause is fixed; nothing was written. The close enters its recovery mode itself when the Critic's own stop was captured; a new dispatch is the last resort`);
+  }
   const fs = fsOf(deps);
   let verdictPath;
   try { verdictPath = JSON.parse(String(fs.readFileSync(resolve(root, state.requestPath), "utf8"))).verdictPath; } catch { verdictPath = null; }

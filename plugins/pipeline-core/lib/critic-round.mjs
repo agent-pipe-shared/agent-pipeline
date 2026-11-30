@@ -90,7 +90,7 @@ function fromMessageFile({ root, messageFile, fs }) {
  * The verdict of one round, or a typed refusal `{ ok: false, code, message }`; never throws for a state of the packet.
  * @param {{ root: string, round: object, messageFile?: string, mergeFn?: (argv: string[]) => {exitCode: number, stdout: string, stderr: string}, fs?: object, spawn?: Function }} request
  */
-export function collectRoundVerdict({ root, round, messageFile, mergeFn, fs = nodeFs, spawn = spawnSync } = {}) {
+export function collectRoundVerdict({ root, round, messageFile, mergeFn, folder = null, fs = nodeFs, spawn = spawnSync } = {}) {
   const controlRoot = controlRootOf(root, spawn);
   if (controlRoot === null) return refuse("CRR-GIT-DIR", "the Git directory of the repository could not be read; repair: run from the repository root");
   const packetDir = join(controlRoot, round.packetId);
@@ -123,14 +123,31 @@ export function collectRoundVerdict({ root, round, messageFile, mergeFn, fs = no
     if (merged.exitCode !== 0 && body?.status === "rejected" && typeof body.code === "string") return refuse(body.code, String(body.message ?? ""));
     return refuse("CRR-MERGE-UNREADABLE", "the packet-form merge returned no readable result; repair: run critic-split-merge.mjs --packet by hand and read its refusal");
   }
-  if (typeof messageFile !== "string" || messageFile === "") return refuse("CRR-NO-RECORD", noRecordMessage(round));
+  if (typeof messageFile !== "string" || messageFile === "") return refuse("CRR-NO-RECORD", noRecordMessage(round, root, folder));
   return fromMessageFile({ root, messageFile, fs });
 }
 
-/** C72 W2-K1: the refusal of a packet without a Source return names a route its own runner admits. Codex keeps the saved message (its default route); Claude and Antigravity never get it, because their close refuses it. */
-function noRecordMessage(round) {
-  if (round.runner === "codex") return "the packet holds no Source return (a runner whose stop hook issues none); repair: save the Critic's final message under scratch/ and pass it as the message file";
-  return `the packet holds no Source return; repair:${criticNoRecordRoute({ scriptPath: fileURLToPath(new URL("../scripts/dispatch-budget-grant.mjs", import.meta.url)), rootDir: null })}`;
+/**
+ * C73 G8 (B17 rest): the ONE exact command that resumes a round, built from the round state it read: the close command of the folder whose `round.json` names `packetId` (the folder the prepare step printed).
+ * `folder` names it when the caller knows it; otherwise `scratch/critic-briefing/*` is read and exactly one folder must name the packet. Null when none or several do: a path is never guessed.
+ */
+export function roundCloseCommand({ root, packetId, folder = null, fs = nodeFs } = {}) {
+  let named = [];
+  try {
+    const folders = folder !== null ? [folder] : fs.readdirSync(join(root, "scratch", "critic-briefing")).filter((name) => FOLDER.test(name)).sort();
+    named = folders.flatMap((name) => { try { const state = readRoundState(root, name, { fs }); return state?.packetId === packetId ? [{ name, state }] : []; } catch { return []; } });
+  } catch { named = []; }
+  if (named.length !== 1) return null;
+  const arg = (value) => (/^[\w@%+=:,./\\-]+$/u.test(value) ? value : JSON.stringify(value));
+  const script = fileURLToPath(new URL("../scripts/prepare-dispatch.mjs", import.meta.url)).replace(/\\/gu, "/");
+  return `node ${arg(script)} critic-round close --root ${arg(root)} --folder ${named[0].name}${named[0].state.runner === "codex" ? " --message-file <the Critic's saved final message>" : ""}`;
+}
+
+/** C72 W2-K1: the refusal of a packet without a Source return names a route its own runner admits. Codex keeps the saved message (its default route); Claude and Antigravity never get it, because their close refuses it. C73 G8: with the exact close command of the round. */
+function noRecordMessage(round, root, folder) {
+  const closeLine = roundCloseCommand({ root, packetId: round.packetId, folder });
+  if (round.runner === "codex") return `the packet holds no Source return (a runner whose stop hook issues none); repair: save the Critic's final message under scratch/ and pass it as the message file${closeLine === null ? " (no round state names this packet, so no exact close command can be printed: the prepare step printed it with its folder)" : `, exactly: ${closeLine};`}`;
+  return `the packet holds no Source return; repair:${criticNoRecordRoute({ scriptPath: fileURLToPath(new URL("../scripts/dispatch-budget-grant.mjs", import.meta.url)), rootDir: root, closeLine })}`;
 }
 
 /**
