@@ -8021,6 +8021,91 @@ test("the dedicated Codex transcript recovery routes stay exact before readiness
   }
 });
 
+// C73 S7b (AC-264 closest): the S7 audit verb and `land-wave --dispatch` are admitted as their exact argv shapes and nothing beside them. Every refused
+// neighbour differs from an admitted command by exactly one thing; both the classifier and the guard entry (not ready: only a sanctioned command passes) are asked,
+// once per runner (Claude, Codex and Antigravity reach the same catalogue; the verdict must not depend on the runner).
+function s7bVerdictAcrossRunners(projectDir) {
+  return (command) => {
+    const exitCodes = ["claude", "codex", "antigravity"].map((runner) => evaluateLifecycleReadyGuard(bash(command), { projectDir, runner, requireProjectOnboardingReadyFn() { deny("intake-required"); } }).exitCode);
+    assert.equal(new Set(exitCodes).size, 1, `the verdict depends on the runner (claude, codex, antigravity): ${exitCodes.join(",")} for ${command.slice(0, 200)}`);
+    return { sanctioned: isSanctionedLifecycleCommand(command, projectDir), exitCode: exitCodes[0] };
+  };
+}
+test("C73 S7b: in a READY Claude session the admitted audit and --dispatch forms pass", () => {
+  const projectDir = hgoGitFixture("signature");
+  try {
+    const recovery = posixCommandPath(TRANSCRIPT_RECOVERY_SCRIPT), landWave = posixCommandPath(fileURLToPath(new URL("../scripts/land-wave.mjs", import.meta.url))), root = posixCommandPath(projectDir);
+    const ready = { projectDir, ...hgoReadyDeps(), runner: "claude" };
+    const exitCode = (command) => evaluateLifecycleReadyGuard(bash(command), ready).exitCode;
+    assert.equal(exitCode(`node ${recovery} audit --root ${root} --session s-1 --from-line 5 --max-lines 100`), 0);
+    assert.equal(exitCode(`node ${landWave} plan --root ${root} --dispatch C73-S7 --dispatch C73-R1`), 0);
+    // MEASURED, not asserted: in a ready session this guard exits 0 for the refused neighbours too (`audit --exclude-session x`, a repeated `--dispatch`): readiness lifts
+    // the sanctioned-argv screen, and the scripts validate their own argv. The refused neighbours are therefore pinned in the not-ready cases below, where only a sanctioned command passes.
+  } finally { rmSync(projectDir, { recursive: true, force: true }); }
+});
+
+test("C73 S7b: the transcript audit verb is admitted as its exact argv shape (each flag once, never --exclude-session)", () => {
+  const projectDir = hgoGitFixture("signature");
+  try {
+    const script = posixCommandPath(TRANSCRIPT_RECOVERY_SCRIPT), root = posixCommandPath(projectDir);
+    const audit = (tail) => `node ${script} audit ${tail}`;
+    const verdict = s7bVerdictAcrossRunners(projectDir);
+    for (const tail of [`--root ${root}`, `--root ${root} --runner claude`, `--root ${root} --runner codex`, `--root ${root} --runner antigravity`,
+      `--root ${root} --session s-1`, `--session s-1 --root ${root}`, `--root ${root} --runner codex --session s-1 --from-line 5 --max-lines 100`,
+      `--root ${root} --session s-1 --from-line 5`, `--root ${root} --session s-1 --max-lines 500`, `--root ${root} --session s-1 --max-lines 1 --from-line 999999999`]) {
+      assert.deepEqual(verdict(audit(tail)), { sanctioned: true, exitCode: 0 }, tail);
+    }
+    for (const tail of [`--root ${root} --exclude-session x`, `--root ${root} --runner codex --exclude-session x --session s-1`, `--root ${root} --session s-1 --exclude-session x`,
+      "", `--runner codex`, `--root /tmp`, `--root ${root}/..`, `--root ${root} --root ${root}`, `--root ${root} --runner gemini`, `--root ${root} --runner claude --runner claude`,
+      `--root ${root} --session s-1 --session s-2`, `--root ${root} --session s-1 --from-line 1 --from-line 2`, `--root ${root} --session s-1 --max-lines 5 --max-lines 6`,
+      `--root ${root} --metadata-consent approved`, `--root ${root} --page-size 5`, `--root ${root} --window-bytes 10`, `--root ${root} --cursor abc`, `--root ${root} --session-id s-1`,
+      `--root ${root} --from-line 5`, `--root ${root} --max-lines 10`, `--root ${root} --session s-1 --max-lines 501`, `--root ${root} --session s-1 --max-lines 0`,
+      `--root ${root} --session s-1 --from-line 0`, `--root ${root} --session s-1 --from-line abc`, `--root ${root} --session s-1 --from-line -1`,
+      `--root ${root} --session s-1 --from-line 1234567890`, `--root ${root} --session -x`, `--root ${root} --session ${"a".repeat(501)}`, `--root ${root} --session`,
+      `--root ${root} stray`, `--root ${root} --runner`]) {
+      assert.deepEqual(verdict(audit(tail)), { sanctioned: false, exitCode: 2 }, tail || "(no flags)");
+    }
+    for (const command of [`node ${script} audit --root ${root}; touch x`, `node ${script} audit --root ${root} && touch x`, `node ${script} audit --root ${root} $(id)`,
+      `node ${script} audit --root ${root} > scratch/out.json`, `node ${script} Audit --root ${root}`, `node ${script} audits --root ${root}`]) {
+      assert.deepEqual(verdict(command), { sanctioned: false, exitCode: 2 }, command);
+    }
+    // The next command a paged `read` prints (CX15) is the window route this guard already admitted: the same flags, nothing new.
+    const nextCommand = `node ${script} read --root ${root} --runner codex --exclude-session current-session --session-id big --window-bytes 86016 --cursor 86016.0123456789abcdef`;
+    assert.deepEqual(verdict(nextCommand), { sanctioned: true, exitCode: 0 }, nextCommand);
+  } finally { rmSync(projectDir, { recursive: true, force: true }); }
+});
+
+test("C73 S7b: land-wave --dispatch is admitted as the alternative to --wave (1..50 distinct ids, apply with one digest) and every neighbour is refused", () => {
+  const projectDir = hgoGitFixture("signature");
+  try {
+    const script = posixCommandPath(fileURLToPath(new URL("../scripts/land-wave.mjs", import.meta.url))), root = posixCommandPath(projectDir);
+    const digest = "a".repeat(64);
+    const verdict = s7bVerdictAcrossRunners(projectDir);
+    const ids = (count) => Array.from({ length: count }, (_, index) => `C73-S${index}`);
+    const dispatches = (list) => list.map((id) => `--dispatch ${id}`).join(" ");
+    const lw = (verb, tail) => `node ${script} ${verb} --root ${root} ${tail}`;
+    for (const command of [lw("plan", "--dispatch C73-S7B"), lw("plan", dispatches(["C73-S7", "C73-R1"])), lw("plan", dispatches(ids(50))),
+      lw("plan", `--dispatch a.b_c-1`), lw("plan", `--dispatch ${"A".repeat(96)}`), lw("apply", `--dispatch C73-S7B --expect-sha256 ${digest}`),
+      lw("apply", `--expect-sha256 ${digest} --dispatch C73-S7 --dispatch C73-R1`), lw("apply", `${dispatches(ids(50))} --expect-sha256 ${digest}`),
+      lw("plan", "--wave scratch/wave.json"), lw("apply", `--wave scratch/wave.json --expect-sha256 ${digest}`)]) {
+      assert.deepEqual(verdict(command), { sanctioned: true, exitCode: 0 }, command.slice(0, 200));
+    }
+    for (const command of [lw("plan", dispatches(ids(51))), lw("apply", `${dispatches(ids(51))} --expect-sha256 ${digest}`),
+      lw("plan", "--dispatch C73-S7 --dispatch C73-S7"), lw("plan", "--dispatch C73-S7 --wave scratch/wave.json"), lw("plan", "--wave scratch/wave.json --dispatch C73-S7"),
+      lw("plan", "--dispatch"), lw("plan", "--dispatch ''"), lw("plan", "--dispatch -x"), lw("plan", "--dispatch .x"), lw("plan", "--dispatch _x"), lw("plan", "--dispatch 'a b'"),
+      lw("plan", "--dispatch a/b"), lw("plan", "--dispatch 'a;b'"), lw("plan", "--dispatch a$b"), lw("plan", "--dispatch 'a\\b'"), lw("plan", `--dispatch ${"A".repeat(97)}`),
+      lw("plan", "--dispatch --root"), lw("plan", `--dispatch C73-S7 --expect-sha256 ${digest}`), lw("apply", "--dispatch C73-S7"),
+      lw("apply", `--dispatch C73-S7 --expect-sha256 ${digest} --expect-sha256 ${digest}`), lw("apply", `--dispatch C73-S7 --expect-sha256 ${"a".repeat(63)}`),
+      lw("apply", `--dispatch C73-S7 --expect-sha256 ${"A".repeat(64)}`), lw("plan", "--dispatch C73-S7 --allowed-path scratch/x"), lw("plan", "--dispatch C73-S7 --briefing scratch/b.md"),
+      lw("plan", "--dispatch C73-S7 --dispatch-id C73-S7"), lw("plan", "--dispatch C73-S7 --dry-run"), lw("plan", "--dispatch C73-S7 stray"), lw("plan", "--dispatch=C73-S7"),
+      `node ${script} plan --dispatch C73-S7`, `node ${script} plan --root /tmp --dispatch C73-S7`, `node ${script} plan --root ${root}/.. --dispatch C73-S7`,
+      `node ${script} plan --root ${root} --root ${root} --dispatch C73-S7`, lw("heal", "--dispatch C73-S7"), lw("plan", "--dispatch C73-S7; touch x"),
+      lw("plan", "--dispatch C73-S7 && touch x"), lw("plan", "--dispatch C73-S7 $(id)")]) {
+      assert.deepEqual(verdict(command), { sanctioned: false, exitCode: 2 }, command.slice(0, 200));
+    }
+  } finally { rmSync(projectDir, { recursive: true, force: true }); }
+});
+
 test("a sibling transcript path follows the same passive read policy", () => {
   const projectDir = hgoGitFixture("signature");
   const claudeHome = mkdtempSync(join(tmpdir(), "guard-lifecycle-claude-home-"));

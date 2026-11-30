@@ -303,7 +303,7 @@ The argv shape and the required flags of the scripts used most. `--help` of the 
 - `node <plugin-root>/scripts/dispatch-briefing.mjs build --package <package.json> [--out scratch/<briefing>.md] [--root <directory>]`
 - `node <plugin-root>/scripts/wait-host-commit.mjs --root <project-root> --dispatch <dispatch id> --after <ISO time of the launch> [--timeout-seconds <1..170>]`
 - `node <plugin-root>/scripts/slice-queue.mjs <verb> [<id>] --queue <path> [--root <dir>] [--session <id>] [--limit <n>] [--reason <why>] [--how <how>]; verbs: validate next wave add defer hold depend cancel pause reap finish report progress requalify`
-- `node <plugin-root>/scripts/land-wave.mjs plan|apply --root <repo> --wave <manifest file> [--expect-sha256 <waveSha256 that plan printed>, required for apply]`
+- `node <plugin-root>/scripts/land-wave.mjs plan|apply --root <repo> (--wave <manifest file> | --dispatch <id> [--dispatch <id>...], 1..50 ids in landing order) [--expect-sha256 <waveSha256 that plan printed>, required for apply]`
 - `node <plugin-root>/scripts/agy-native-integrate.mjs plan|apply --root <root> --branch <subagent-...> --allowed-path <p>... [--expect-sha256 <planSha256>, required for apply]`
 - `node <plugin-root>/scripts/dispatch-record-write.mjs --root <path> (--request | --attested-request | --critic-addendum) <repo-relative-json>`
 - `node <plugin-root>/scripts/routine-repair.mjs run heal --root <root> --reason <why> [--no-goldfish-running]`

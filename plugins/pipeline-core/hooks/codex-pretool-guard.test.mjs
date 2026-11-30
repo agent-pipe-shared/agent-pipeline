@@ -48,7 +48,7 @@ process.once("exit", () => rmSync(testRuntimeBin, { recursive: true, force: true
 const checkFilter = process.env.PIPELINE_CODEX_PRETOOL_TEST_FILTER ?? "";
 const shardIndex = Number.parseInt(process.env.PIPELINE_CODEX_PRETOOL_TEST_SHARD ?? "", 10);
 const shardCount = 3;
-const totalChecks = 50; // C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check; C73 R1 added the same-tail twin check
+const totalChecks = 51; // C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check; C73 R1 added the same-tail twin check; C73 S7b added the audit and land-wave --dispatch admission check
 const shardResults = [];
 const readyLifecycleEnvByRoot = new Map();
 const readyLifecycleExternalParents = new Set();
@@ -1246,6 +1246,46 @@ check("Codex outer adapter admits only the exact pre-ready V4 recovery diagnosti
     const output = decision(run({ tool_name: "Bash", tool_input: { command } }, root));
     assert.equal(output.permissionDecision, "deny", command);
     assert.match(output.permissionDecisionReason, /guard-lifecycle-ready/u, command);
+  }
+});
+
+check("C73 S7b: the outer Codex adapter admits the transcript audit verb and land-wave --dispatch as their exact shapes and refuses each neighbour", () => {
+  const root = fixture();
+  writeFileSync(join(root, "pipeline.user.yaml"), "schema: pipeline.user.v3\n");
+  const recovery = join(pluginRoot, "scripts", "runner-transcript-recovery.mjs");
+  const landWave = join(pluginRoot, "scripts", "land-wave.mjs");
+  const digest = "a".repeat(64);
+  const manyIds = (count) => Array.from({ length: count }, (_, index) => `--dispatch C73-S${index}`).join(" ");
+  for (const command of [
+    `node '${recovery}' audit --root '${root}'`,
+    `node '${recovery}' audit --root '${root}' --runner codex --session s-1 --from-line 5 --max-lines 100`,
+    `node '${landWave}' plan --root '${root}' --dispatch C73-S7B`,
+    `node '${landWave}' plan --root '${root}' ${manyIds(50)}`,
+    `node '${landWave}' apply --root '${root}' --dispatch C73-S7 --dispatch C73-R1 --expect-sha256 ${digest}`,
+  ]) {
+    const result = run({ tool_name: "Bash", tool_input: { command } }, root);
+    assert.equal(result.status, 0, `${command.slice(0, 160)}\n${result.stderr}`);
+    assert.equal(result.stdout, "", command.slice(0, 160));
+  }
+  for (const command of [
+    `node '${recovery}' audit --root '${root}' --exclude-session x`,
+    `node '${recovery}' audit --root '${root}' --runner gemini`,
+    `node '${recovery}' audit --root '${root}' --session s-1 --session s-2`,
+    `node '${recovery}' audit --root '${root}' --from-line 5`,
+    `node '${recovery}' audit --root '${root}' --session s-1 --max-lines 501`,
+    `node '${recovery}' audit --root '${root}' --page-size 5`,
+    `node '${landWave}' plan --root '${root}' ${manyIds(51)}`,
+    `node '${landWave}' plan --root '${root}' --dispatch C73-S7 --dispatch C73-S7`,
+    `node '${landWave}' plan --root '${root}' --dispatch 'a b'`,
+    `node '${landWave}' plan --root '${root}' --dispatch C73-S7 --wave scratch/w.json`,
+    `node '${landWave}' plan --root '${root}' --dispatch C73-S7 --expect-sha256 ${digest}`,
+    `node '${landWave}' apply --root '${root}' --dispatch C73-S7`,
+    `node '${landWave}' plan --root '${root}' --dispatch C73-S7 --allowed-path scratch/x`,
+    `node '${landWave}' plan --root '${root}' --dispatch C73-S7; touch bypassed`,
+  ]) {
+    const output = decision(run({ tool_name: "Bash", tool_input: { command } }, root));
+    assert.equal(output.permissionDecision, "deny", command.slice(0, 160));
+    assert.match(output.permissionDecisionReason, /guard-lifecycle-ready/u, command.slice(0, 160));
   }
 });
 

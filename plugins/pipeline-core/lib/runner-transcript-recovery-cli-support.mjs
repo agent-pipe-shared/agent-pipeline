@@ -409,6 +409,33 @@ export function readRunnerTranscriptWindow({ windowBytes, cursor, ...options } =
   }
   const whole = readRunnerTranscript(options);
   if (whole.status !== "available") return whole;
+  return windowOfTranscript(whole, windowBytes, offset, digest);
+}
+
+// C73 S7b (CX15): a raw `read` prints at most this many bytes. A session that fits is printed byte for byte as before; a larger one is printed as its first window (the page).
+export const READ_PAGE_BOUND_BYTES = 262_144;
+
+// One raw byte can print as up to 3 bytes of JSON text (an invalid byte becomes U+FFFD; a quote, a backslash or a newline becomes 2), and 4096 bytes carry the rest of the page
+// (counters, `nextCall`, `nextCommand`, at most READ_PAGE_MAX_CHILD_IDS child ids of at most 128 characters) is allowed 8192 bytes, so a page of this many raw bytes prints inside the
+// bound for any path of ordinary length, apart from one line that is longer than the page.
+export const READ_PAGE_WINDOW_BYTES = Math.floor((READ_PAGE_BOUND_BYTES - 8192) / 3);
+
+const READ_PAGE_MAX_CHILD_IDS = 25;
+
+/**
+ * The raw `read`: the whole session when it fits the bound (unchanged), otherwise the first page plus the ids of the session's child rollouts (the sessions that name it as their
+ * spawning parent in this project, ids only) so that they can be read with the same command. The next pages are the explicit window route (`nextCall`).
+ */
+export function readRunnerTranscriptBounded(options = {}) {
+  const whole = readRunnerTranscript(options);
+  if (whole.status !== "available" || whole.bytes.length <= READ_PAGE_BOUND_BYTES) return whole;
+  const found = priorProjectMatchingCandidates(options);
+  const children = [...new Set((found.candidates ?? []).filter((candidate) => candidate.spawn?.parentId === options.sessionId && candidate.sessionId !== options.sessionId)
+    .map((candidate) => candidate.sessionId))].sort();
+  return { ...windowOfTranscript(whole, READ_PAGE_WINDOW_BYTES, 0, null), paged: true, childSessionCount: children.length, childSessionIds: children.slice(0, READ_PAGE_MAX_CHILD_IDS) };
+}
+
+function windowOfTranscript(whole, windowBytes, offset, digest) {
   const all = whole.bytes;
   const wholeDigest = createHash("sha256").update(all).digest("hex").slice(0, 16);
   if (digest !== null && (digest !== wholeDigest || offset >= all.length)) return unavailable(CODEX_RUNNER, "cursor-stale");
@@ -429,6 +456,8 @@ export function readRunnerTranscriptWindow({ windowBytes, cursor, ...options } =
     startOffset: offset, endOffset: end, totalBytes: all.length,
     lineCount: bytes.toString("utf8").split("\n").filter((line) => line !== "").length,
     nextCursor,
+    // C73 S7b: the (1-based) line the next window starts at, null at the end.
+    nextFromLine: done ? null : all.subarray(0, end).reduce((count, byte) => count + (byte === 10 ? 1 : 0), 1),
     nextCall: done ? null : { operation: "read", windowBytes, cursor: nextCursor },
     bytes,
   };

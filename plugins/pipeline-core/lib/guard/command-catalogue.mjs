@@ -47,18 +47,20 @@ function sanctionedHostCommitRecoverArgs(args, root) {
 // `plan --root <root> --wave scratch/<manifest>` or `apply --root <root> --wave scratch/<manifest> --expect-sha256 <64 hex>`, each flag once, in any
 // order after --root. `--expect-sha256` is required for apply and refused for plan; the manifest path is repository-relative under scratch/ with no
 // empty or dot segment. No other flag, no other path folder and no other verb is admitted; the script validates the manifest itself and writes no
-// host-observed record and never pushes.
+// host-observed record and never pushes. C73 S7b: `--dispatch <id>` (1..50 times, distinct ids of the host-commit id shape) stands in for `--wave` and never combines with it.
 function sanctionedLandWaveArgs(args, root) {
   if ((args[0] !== "plan" && args[0] !== "apply") || !exactRoot(args, root, 1)) return false;
   let wave = false, expect = false;
+  const dispatches = [];
   for (let index = 3; index < args.length; index += 2) {
     const flag = args[index], value = args[index + 1];
     if (flag === "--wave" && !wave && typeof value === "string" && value.length <= 300 && /^scratch\/[A-Za-z0-9._/-]+$/u.test(value)
       && !value.split("/").some((part) => part === "" || part === "." || part === "..")) wave = true;
+    else if (flag === "--dispatch" && HOST_COMMIT_RECOVER_DISPATCH_ID.test(value ?? "") && !dispatches.includes(value) && dispatches.length < 50) dispatches.push(value);
     else if (flag === "--expect-sha256" && !expect && args[0] === "apply" && /^[a-f0-9]{64}$/u.test(value ?? "")) expect = true;
     else return false;
   }
-  return wave && (args[0] === "apply") === expect;
+  return (wave !== (dispatches.length > 0)) && (args[0] === "apply") === expect;
 }
 
 // C20 G20-8 B (M4b): scripts/agy-native-integrate.mjs takes over a native Goldfish's branch worktree result. Exact argv only:

@@ -201,6 +201,15 @@ export function sanctionedTranscriptRecoveryArgs(args, root) {
   }
   const sessionId = (value) => typeof value === "string"
     && value.trim() !== "" && !value.startsWith("-") && Buffer.byteLength(value, "utf8") <= 500;
+  // C73 S7b: the read-only audit (`audit --root <root> [--runner claude|codex|antigravity] [--session <id> [--from-line N] [--max-lines M]]`), each flag once; it binds no
+  // identity, so `--exclude-session` is not part of it; the paging flags need `--session` and carry the script's own bounds (1..999999999, 1..500).
+  if (args[0] === "audit") {
+    const count = (max) => (value) => typeof value === "string" && /^\d{1,9}$/u.test(value) && Number(value) >= 1 && Number(value) <= max;
+    return (args.includes("--session") || !["--from-line", "--max-lines"].some((flag) => args.includes(flag))) && matchFlagSpec(args.slice(1), {
+      requiredValue: { "--root": (value) => value === root },
+      optionalValue: { "--runner": (value) => ["claude", "codex", "antigravity"].includes(value), "--session": sessionId, "--from-line": count(999_999_999), "--max-lines": count(500) },
+    });
+  }
   const base = {
     requiredValue: {
       "--root": (value) => value === root,

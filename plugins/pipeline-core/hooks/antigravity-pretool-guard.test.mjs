@@ -2074,6 +2074,31 @@ check("Antigravity pretool guard writes no handoff for another conversation, ano
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+// C73 S7b: the Antigravity adapter reaches the shared catalogue's verdict for the transcript audit verb and for `land-wave --dispatch`; the audit verb is not the
+// export, so it hands over no host context (nothing is written to the handoff folder).
+check("Antigravity pretool guard admits the transcript audit verb and land-wave --dispatch as their exact shapes and refuses each neighbour (C73 S7b)", () => {
+  const f = agyHandoffFixture();
+  try {
+    const landWave = join(pluginRoot, "scripts", "land-wave.mjs");
+    const digest = "a".repeat(64);
+    const audit = (...tail) => f.commandFor(["audit", "--root", f.root, ...tail]);
+    const wave = (verb, ...tail) => `node ${JSON.stringify(landWave)} ${verb} --root ${JSON.stringify(f.root)} ${tail.join(" ")}`;
+    const manyIds = (count) => Array.from({ length: count }, (_, index) => `--dispatch C73-S${index}`).join(" ");
+    const verdictOf = (command) => decision(run(f.hostEnvelope(command), f.root)).decision;
+    for (const command of [audit(), audit("--runner", "antigravity", "--session", "s-1", "--from-line", "5", "--max-lines", "100"), wave("plan", "--dispatch C73-S7B"),
+      wave("plan", manyIds(50)), wave("apply", "--dispatch C73-S7 --dispatch C73-R1", "--expect-sha256", digest)]) {
+      assert.equal(verdictOf(command), "allow", command.slice(0, 200));
+    }
+    for (const command of [audit("--exclude-session", "x"), audit("--runner", "gemini"), audit("--session", "s-1", "--session", "s-2"), audit("--from-line", "5"),
+      audit("--session", "s-1", "--max-lines", "501"), audit("--page-size", "5"), wave("plan", manyIds(51)), wave("plan", "--dispatch C73-S7 --dispatch C73-S7"),
+      wave("plan", "--dispatch 'a b'"), wave("plan", "--dispatch C73-S7 --wave scratch/w.json"), wave("plan", "--dispatch C73-S7", "--expect-sha256", digest),
+      wave("apply", "--dispatch C73-S7"), wave("plan", "--dispatch C73-S7 --allowed-path scratch/x")]) {
+      assert.equal(verdictOf(command), "deny", command.slice(0, 200));
+    }
+    assert.deepEqual(f.files(), [], "the audit verb is not the export: no handoff is written");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 // C30E-BAR1 (first Antigravity greenfield report): the host's native read of the pipeline-start skill consumes the bootstrap barrier like the
 // shell spellings do; a native read of any other file does not.
 check("Antigravity pretool guard: a native read of the pipeline-start skill consumes the session bootstrap barrier (C30E-BAR1)", () => {

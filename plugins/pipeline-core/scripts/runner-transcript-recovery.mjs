@@ -10,7 +10,8 @@ import { antigravityArtifactLayoutIsValid, artifactPathIsPhysical, consumeAntigr
 import { isCredentialReadTarget } from "../lib/passive-read-policy.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { repositoryPathIdentityOrSelf } from "../lib/repository-path-identity.mjs";
-import { AUDIT_DEFAULT_LINES, AUDIT_LIST_CAP, AUDIT_MAX_LINES, auditCurrentSessionId, auditDigest, auditRunnerFromEnvironment, ANTIGRAVITY_RUNNER, ANTIGRAVITY_USAGE_KEYS, CLAUDE_RUNNER, CLAUDE_USAGE_KEYS, CODEX_RUNNER, CODEX_USAGE_KEYS, EXPORT_SEGMENT_ORDER, ISO_TIMESTAMP, MAX_CANDIDATES, MAX_METADATA_LINES, MAX_NAME_INDEX_FILES, SAFE_ID, SAFE_LABEL, SCHEMA, candidateMetadata, claimedSessionConflict, codexUsage, isCounter, listRunnerTranscripts, metadataIdentity, noUsage, observedCounters, parseJsonLines, pathInside, priorProjectMatchingCandidates, readRunnerTranscript, readRunnerTranscriptWindow, readTranscriptBytes, readTranscriptMetadataBytes, realDirectory, recoverRunnerTranscript, regularJsonlFiles, resolveCodexSessionsDirectory, summedUsage, unavailable } from "../lib/runner-transcript-recovery-cli-support.mjs";
+import { fileURLToPath } from "node:url";
+import { AUDIT_DEFAULT_LINES, AUDIT_LIST_CAP, AUDIT_MAX_LINES, READ_PAGE_BOUND_BYTES, auditCurrentSessionId, auditDigest, auditRunnerFromEnvironment, ANTIGRAVITY_RUNNER, ANTIGRAVITY_USAGE_KEYS, CLAUDE_RUNNER, CLAUDE_USAGE_KEYS, CODEX_RUNNER, CODEX_USAGE_KEYS, EXPORT_SEGMENT_ORDER, ISO_TIMESTAMP, MAX_CANDIDATES, MAX_METADATA_LINES, MAX_NAME_INDEX_FILES, SAFE_ID, SAFE_LABEL, SCHEMA, candidateMetadata, claimedSessionConflict, codexUsage, isCounter, listRunnerTranscripts, metadataIdentity, noUsage, observedCounters, parseJsonLines, pathInside, priorProjectMatchingCandidates, readRunnerTranscript, readRunnerTranscriptBounded, readRunnerTranscriptWindow, readTranscriptBytes, readTranscriptMetadataBytes, realDirectory, recoverRunnerTranscript, regularJsonlFiles, resolveCodexSessionsDirectory, summedUsage, unavailable } from "../lib/runner-transcript-recovery-cli-support.mjs";
 
 export { listRunnerTranscripts, readRunnerTranscript, readRunnerTranscriptWindow, recoverRunnerTranscript } from "../lib/runner-transcript-recovery-cli-support.mjs";
 
@@ -932,13 +933,21 @@ export function main(argv = process.argv.slice(2), seams = {}) {
     if (args.operation === "audit-current") return auditCurrentRunnerSession(args);
     if (args.operation === "audit") return auditRunnerTranscripts(args);
     if (args.operation === "list") return listRunnerTranscripts(args);
-    if (args.operation === "read") return args.windowBytes === undefined ? readRunnerTranscript(args) : readRunnerTranscriptWindow(args);
+    if (args.operation === "read") return args.windowBytes === undefined ? readRunnerTranscriptBounded(args) : readRunnerTranscriptWindow(args);
     if (args.operation === "export") return exportFromCommandLine(args, argv, seams);
     return recoverRunnerTranscript(args);
   })();
-  if (args?.operation === "read" && args.windowBytes !== undefined && result.status === "available") {
-    const { bytes, ...window } = result;
-    process.stdout.write(`${JSON.stringify({ ...window, text: bytes.toString("utf8") })}\n`);
+  if (args?.operation === "read" && (args.windowBytes !== undefined || result.paged === true) && result.status === "available") {
+    const { bytes, paged, ...window } = result;
+    // C73 S7b (CX15): every page names the exact command that prints the next one (the explicit window route the guard already admits) and the line it starts at.
+    // A word with a character outside the plain set (a space in a path, a quote) is single-quoted, so the command can be run as printed.
+    const word = (value) => (/^[\w@%+=:,./-]+$/u.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`);
+    const nextCommand = window.nextCursor === null ? null : ["node", fileURLToPath(import.meta.url), "read", "--root", args.rootDir, "--runner", args.runner, "--exclude-session", args.excludeSession,
+      "--session-id", args.sessionId, "--window-bytes", String(window.nextCall.windowBytes), "--cursor", window.nextCursor].map(word).join(" ");
+    const page = { ...window, text: bytes.toString("utf8"), nextCommand };
+    // One record longer than the bound cannot be cut without losing its middle: it is printed whole and the page says so.
+    const lineExceedsBound = window.lineCount === 1 && Buffer.byteLength(JSON.stringify(page)) > READ_PAGE_BOUND_BYTES;
+    process.stdout.write(`${JSON.stringify(lineExceedsBound ? { ...page, lineExceedsBound } : page)}\n`);
   } else if (args?.operation === "read" && result.status === "available") process.stdout.write(result.bytes);
   else process.stdout.write(`${JSON.stringify(result)}\n`);
   return result;
