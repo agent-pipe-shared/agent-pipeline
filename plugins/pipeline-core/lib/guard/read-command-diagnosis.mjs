@@ -209,8 +209,13 @@ function rgSpellingOf(argv) {
   return ["rg", `-${letters.join("")}`, ...rest];
 }
 
-/** @returns {string|null} one command, admitted by the grammar as written, that searches the same tree; null whenever none can be proven. */
-export function recursiveGrepHint(command, root) {
+/**
+ * C72b G2 (C10): `rg` and `grep` are not on the PATH of every Windows machine. With `{ dialect: "powershell" }` a refused recursive search of a TREE is never answered with an rg or grep
+ * spelling: the PowerShell tool searches ONE literal file (Select-String, admitted by powershell-dialect.mjs), a tree has no spelling it admits, so there is no hint. The default
+ * (the POSIX dialect) is unchanged.
+ * @returns {string|null} one command, admitted by the grammar as written, that searches the same tree; null whenever none can be proven.
+ */
+export function recursiveGrepHint(command, root, { dialect } = {}) {
   if (typeof command !== "string" || command.trim() === "") return null;
   let parsed;
   try { parsed = parseGuardCommand(command, root, { platform: "linux" }); } catch { return null; }
@@ -220,6 +225,7 @@ export function recursiveGrepHint(command, root) {
   if (String(executable).split("/").pop() !== "grep" || argv.includes("--")) return null;
   if (!argv.some((word) => word === "--recursive" || /^-[A-Za-z]*r[A-Za-z]*$/u.test(word))) return null;
   if (isReadOnlyDiagnosticCommand(command, root)) return null;
+  if (dialect === "powershell") return null;
   const admitted = (words) => isReadOnlyDiagnosticCommand(words.map(shellWord).join(" "), root);
   if (!argv.includes("--exclude-dir=.git") && argv.filter((word) => word.startsWith("--exclude-dir=")).length < 8) {
     const words = ["grep", ...argv, "--exclude-dir=.git"];

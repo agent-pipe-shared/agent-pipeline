@@ -3,12 +3,12 @@
 
 import { homedir } from "node:os";
 import { lstatSync, realpathSync, statSync } from "node:fs";
-import { basename, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isAllowedPassiveReadTarget } from "../passive-read-policy.mjs";
 import { expandBooleanShortClusters, gitShowObjectOperand, isBoundedFilenameFilter, isContainedGitObjectSpec, parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "./constants.mjs";
 import { MAX_AND_CHAIN_SEGMENTS } from "./grammar-denials.mjs";
-import { commandPath, isRealpathedWithinBoundary, rawReadCandidatePath } from "./path-containment.mjs";
+import { commandPath, isRealpathedWithinBoundary, pathInside, rawReadCandidatePath } from "./path-containment.mjs";
 
 export function simpleWords(command, root, options = {}) {
   const parsed = parseGuardCommand(command, root, options);
@@ -228,6 +228,7 @@ const CAT_PIPELINE_DISPLAY_FLAGS = new Set([
 // Cat source operands use the same exact-path policy as direct passive reads.
 function isApprovedCatPipelineReadPath(value, root, extraRoots = []) {
   return typeof value === "string" && !value.startsWith("-")
+    && isReadOperandInsideBoundaries(value, root, extraRoots)
     && isAllowedPassiveReadTarget(value, {
       rootDir: root, recursive: true, additionalRecursiveRoots: extraRoots,
     });
@@ -588,10 +589,29 @@ export const GIT_LOG_CHAIN_ALLOWED_FLAGS = new Set([
   "--no-merges", "--merges", "--reverse", "--abbrev-commit",
 ]);
 
-/** Passive operands use the shared path policy; executable inputs stay contained. */
+// C72b G2 (W2-G1 notes, class of C53): the passive-read policy admits every host-visible path that is no credential, secret or system path (D96), so on its own it
+// admitted `cat ../neighbour/index.html` of an EXISTING file outside the project (a missing one was refused). The shell lanes hold a read operand to the same
+// boundaries the executable-input lane below always had: the project root, an approved extra root (the plugin root, the session read roots) and nothing else,
+// judged physically (a link out is refused, a link inside is admitted). The policy itself is unchanged: the PowerShell tool and the native read tools keep their own,
+// separately pinned host-visible rule. A project root spelled through a link is judged by its physical form, so an in-root operand is never refused for the spelling.
+function isInsideReadBoundary(candidate, boundary) {
+  if (isRealpathedWithinBoundary(candidate, boundary)) return true;
+  if (candidate.split(/[\\/]/u).includes("..") || !pathInside(boundary, candidate)) return false;
+  try {
+    const physical = realpathSync(boundary);
+    return physical !== boundary && isRealpathedWithinBoundary(join(physical, relative(boundary, candidate)), physical);
+  } catch { return false; }
+}
+
+export function isReadOperandInsideBoundaries(raw, root, extraRoots = []) {
+  const candidate = rawReadCandidatePath(raw, root);
+  return candidate !== null && [root, ...extraRoots].some((boundary) => typeof boundary === "string" && boundary !== "" && isInsideReadBoundary(candidate, boundary));
+}
+
+/** Passive operands use the shared path policy inside the read boundaries; executable inputs stay contained. */
 export function isApprovedSingleCommandReadArg(arg, root, extraRoots, executableInput = false) {
   if (commandPath(arg, root) === null) return true;
-  if (!executableInput) return isAllowedPassiveReadTarget(arg, {
+  if (!executableInput) return isReadOperandInsideBoundaries(arg, root, extraRoots) && isAllowedPassiveReadTarget(arg, {
     rootDir: root, recursive: true, additionalRecursiveRoots: extraRoots,
   });
   const candidate = rawReadCandidatePath(arg, root);
@@ -610,7 +630,7 @@ export function passiveCandidate(raw, root) {
 }
 
 export function isSafeExactPassiveFile(raw, root, extraRoots = []) {
-  if (typeof raw !== "string" || !raw || !isAllowedPassiveReadTarget(raw, {
+  if (typeof raw !== "string" || !raw || !isReadOperandInsideBoundaries(raw, root, extraRoots) || !isAllowedPassiveReadTarget(raw, {
     rootDir: root, recursive: true, additionalRecursiveRoots: extraRoots,
   })) return false;
   try { return statSync(passiveCandidate(raw, root)).isFile(); }
@@ -649,7 +669,7 @@ function acceptGrepFilter(filter, filters) {
 
 // `grep -r` operand: a file or a directory; a directory goes through the all-files tree screen, which prunes exactly the --exclude-dir names.
 function isSafeRecursiveGrepOperand(raw, root, extraRoots, excludeDirs) {
-  if (typeof raw !== "string" || !raw || !isAllowedPassiveReadTarget(raw, {
+  if (typeof raw !== "string" || !raw || !isReadOperandInsideBoundaries(raw, root, extraRoots) || !isAllowedPassiveReadTarget(raw, {
     rootDir: root, recursive: true, allFiles: true, excludeDirs, additionalRecursiveRoots: extraRoots,
   })) return false;
   try {

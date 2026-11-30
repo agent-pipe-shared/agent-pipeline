@@ -7,7 +7,7 @@ import { isAllowedPassiveReadTarget, isCredentialReadTarget, isSafeScratchLsGlob
 import { isBoundedReadOnlyPipeline, isBoundedSingleRg, parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "./constants.mjs";
 import { isRealpathedWithinBoundary, pathInside, rawReadCandidatePath } from "./path-containment.mjs";
-import { areGitReadOperandsInsideRoot, isApprovedSingleCommandReadArg, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedSystemDiagnosticPipeline, isNumberedFileReadArgs, isReadOnlyGitSubcommand, isReadOnlyGitVerbCommand, isSafeExactGrepArgs, isSystemDiagnosticName, isSystemDiagnosticPart, isSystemDiagnosticSource, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
+import { areGitReadOperandsInsideRoot, isApprovedSingleCommandReadArg, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedSystemDiagnosticPipeline, isNumberedFileReadArgs, isReadOperandInsideBoundaries, isReadOnlyGitSubcommand, isReadOnlyGitVerbCommand, isSafeExactGrepArgs, isSystemDiagnosticName, isSystemDiagnosticPart, isSystemDiagnosticSource, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
 import { STAT_METADATA_FORMATS, isChainEligibleSegment, isProjectRootOperand, isResourceHeadroomReadOnlyInvocation, isStatFormatBearingArg, simpleWordsAllowingTrailingStderrDevNullRedirect, splitTopLevelReadOnlyNewlineChain } from "./shell-grammar-core-2.mjs";
 
 export { exactRoot, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isReaderOnlyPipeline, isSafeExactPassiveFile, matchFlagSpec, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
@@ -245,17 +245,21 @@ export function isSafeNamesOnlyDirectory(raw, root, extraRoots = []) {
   } catch { return false; }
 }
 
-function isNamesOnlyLsArgs(args, root, extraRoots = []) {
-  const flags = new Set(["-1", "-a", "-A", "--"]);
+// C72b G2 (C10): the names-only lane (a directory the recursive screen refuses, such as a protected one, is listed as names) takes the long and the human-readable
+// spellings as well: `ls -l`, `-lh`, `-la`, `-lah` show size, owner and time of the names the plain listing already shows, nothing of the contents. A flag that recurses or
+// follows (-R, -L, -H) or sorts or prints elsewhere is not in the set, and a cluster is admitted only when every letter is.
+const NAMES_ONLY_LS_FLAG = /^-[1aAlh]+$/u;
+
+export function isNamesOnlyLsArgs(args, root, extraRoots = []) {
   let paths = 0;
   let afterDashDash = false;
   for (const arg of args) {
     if (!afterDashDash && arg === "--") { afterDashDash = true; continue; }
     if (!afterDashDash && arg.startsWith("-")) {
-      if (!flags.has(arg)) return false;
+      if (!NAMES_ONLY_LS_FLAG.test(arg)) return false;
       continue;
     }
-    if (!isSafeNamesOnlyDirectory(arg, root, extraRoots)) return false;
+    if (!isReadOperandInsideBoundaries(arg, root, extraRoots) || !isSafeNamesOnlyDirectory(arg, root, extraRoots)) return false;
     paths += 1;
   }
   return paths > 0;
@@ -537,13 +541,15 @@ export function isReadOnlySimpleWords(words, root, extraRoots = BOUNDED_PIPELINE
     const paths = args.slice(args[0] === "-n" ? 2 : 1);
     return /^(?:[0-9]+(?:,[0-9]+)?|\$)p$/u.test(script ?? "")
       && paths.length > 0 && paths.every((path) => !path.startsWith("-")
+        && isReadOperandInsideBoundaries(path, root, extraRoots)
         && isAllowedPassiveReadTarget(path, { rootDir: root }));
   }
   if (executable === "find") {
     // A closed predicate subset avoids -exec/-ok/-delete and output writers.
     let index = 0;
     while (index < args.length && !args[index].startsWith("-")) {
-      if (!isAllowedPassiveReadTarget(args[index], { rootDir: root, recursive: true })) return false;
+      if (!isReadOperandInsideBoundaries(args[index], root, extraRoots)
+        || !isAllowedPassiveReadTarget(args[index], { rootDir: root, recursive: true })) return false;
       index += 1;
     }
     if (index === 0) return false;

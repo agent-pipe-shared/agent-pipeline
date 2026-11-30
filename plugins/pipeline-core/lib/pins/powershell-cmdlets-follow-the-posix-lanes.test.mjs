@@ -268,6 +268,11 @@ describe("a cmdlet inside the admitted scope keeps its verdict", () => {
       const result = run(POWERSHELL_TOOL(command));
       assert.equal(result.exitCode, 0, `${command}: ${describeResult(result)}`);
     }
-    assert.equal(run(POWERSHELL_TOOL("Select-String -Path app/a.txt -Pattern x")).exitCode, 2, "Select-String stays outside the PowerShell tool's closed grammar (unchanged)");
+    // QG-04 restated (C72b G2, C10; intent kept: the PowerShell tool's grammar stays closed and no other cmdlet shape is widened): `rg` is not on every Windows PATH, so the tool admits the
+    // ONE search it can prove (one literal, contained file, -Path or -LiteralPath, -Pattern, two switches); every other Select-String spelling is still refused, pinned in
+    // lib/pins/reads-stay-in-the-root-and-refusals-fit-the-shell.test.mjs.
+    assert.equal(run(POWERSHELL_TOOL("Select-String -Path app/a.txt -Pattern x")).exitCode, 0, "one literal contained file and one pattern is admitted");
+    assert.equal(run(POWERSHELL_TOOL("Select-String x app\\a.txt")).exitCode, 2, "the positional spelling stays outside the PowerShell tool's closed grammar (unchanged)");
+    assert.equal(run(POWERSHELL_TOOL("Select-String -Path app/a.txt -Pattern x -Include *.txt")).exitCode, 2, "any other parameter is refused");
   });
 });

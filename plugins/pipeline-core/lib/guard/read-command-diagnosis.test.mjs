@@ -393,9 +393,16 @@ test("RCD22: C22B - recursive grep: the admitted shapes, and the spellings that 
   const outsideGit = repoFixture(t, { ...PLAIN_FILES, ".git/config": "x\n" });
   const outsideKey = repoFixture(t, { ...PLAIN_FILES, ".cache/deploy.key": "fake\n" });
   assert.equal(isReadOnlyDiagnosticCommand(`rg -n needle ${outsideClean}`, plain), true, "baseline: rg reads an ordinary outside directory");
-  assert.equal(isReadOnlyDiagnosticCommand(`grep -rn needle ${outsideClean}`, plain), true, "a clean outside tree");
+  // QG-04 restated (C72b G2, AC-264 closest criterion; intent kept: the all-files screen refuses on the same grounds wherever the tree is, and a screen-clean tree is admitted):
+  // the two assertions below used to admit an ordinary tree OUTSIDE the project for the shell reader grep -r. The shell lanes now hold a read operand to the project root, the approved
+  // extra roots and the plugin root (the hole class of C53, `cat ../neighbour/index.html`), so an outside tree is refused whatever its content; the screen's own verdicts for an in-root
+  // tree are pinned above (`grep -rn needle . --exclude-dir=.git`, the secret-name cases). `rg` (the line above and below) has its own lane in guard-command-grammar-core.mjs, unchanged.
+  assert.equal(isReadOnlyDiagnosticCommand(`grep -rn needle ${outsideClean}`, plain), false, "a clean tree outside the project root is outside the read boundaries");
   assert.equal(isReadOnlyDiagnosticCommand(`grep -rn needle ${outsideGit}`, plain), false, "an outside tree holding .git");
-  assert.equal(isReadOnlyDiagnosticCommand(`grep -rn needle ${outsideGit} --exclude-dir=.git`, plain), true, "excluded by name");
+  assert.equal(isReadOnlyDiagnosticCommand(`grep -rn needle ${outsideGit} --exclude-dir=.git`, plain), false, "excluded by name does not bring a tree outside the root inside it");
+  assert.equal(isReadOnlyDiagnosticCommand(`grep -rn needle ${outsideClean}`, plain, [outsideClean]), true, "a tree under an approved extra root keeps the screen's own verdict (clean: admitted)");
+  assert.equal(isReadOnlyDiagnosticCommand(`grep -rn needle ${outsideGit}`, plain, [outsideGit]), false, "an approved extra root does not relax the .git refusal");
+  assert.equal(isReadOnlyDiagnosticCommand(`grep -rn needle ${outsideGit} --exclude-dir=.git`, plain, [outsideGit]), true, "excluded by name inside an approved extra root");
   assert.equal(isReadOnlyDiagnosticCommand(`rg -n needle ${outsideKey}`, plain), true, "baseline: the rg screen skips hidden entries and passes this tree");
   assert.equal(isReadOnlyDiagnosticCommand(`grep -rn needle ${outsideKey}`, plain), false, "the hidden key is what grep -r reads and rg does not");
 });

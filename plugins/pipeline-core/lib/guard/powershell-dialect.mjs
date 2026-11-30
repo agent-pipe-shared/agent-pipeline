@@ -6,7 +6,8 @@ import { basename, dirname, join, resolve, win32 } from "node:path";
 import { pathInside } from "./path-containment.mjs";
 import { classifyPowerShellCmdlets, parseGuardCommand, powerShellPathWord } from "../guard-command-grammar-core.mjs";
 // C72 W4-G3: the cmdlet classifier moved down to guard-command-grammar-core.mjs, a layer every lane that needs it may import (devplan-shell-lane, protected-test-paths).
-import { isReadOnlyDiagnosticCommand, isSafeNamesOnlyDirectory } from "./shell-grammar.mjs";
+import { isReadOnlyDiagnosticCommand, isSafeExactPassiveFile, isSafeNamesOnlyDirectory } from "./shell-grammar.mjs";
+import { isFirstDenialThisScope } from "./denial-telemetry.mjs";
 import { exactReadyReceipt, verdict } from "./verdict.mjs";
 import * as constants from "./constants.mjs";
 import { PIPELINE_STATE_SCRIPT } from "./constants.mjs";
@@ -148,7 +149,28 @@ function powerShellRefusal(sentence, shape, alternative = POWERSHELL_GRAMMAR_EXA
     + powerShellRetryEnvelope(render(retry));
 }
 
+// C72b G2 (C10 toil): the complete table of admitted PowerShell forms is printed on the FIRST grammar refusal of a scope (a dispatched agent, else the session, else the Antigravity
+// conversation: the same scope key and store as the Bash grammar listing); a later refusal keeps its sentence, its working example and its one typed retry action and points back
+// at the table. It is a token-cost trim only: a scope that cannot be resolved or stored prints the full table every time (fail open).
+const POWERSHELL_TABLE_HEADER = "The complete admitted PowerShell forms, with exact spellings:\n";
+const RETRY_ENVELOPE_START = "{\"schema\":\"pipeline.guard-retry-actions.v1\"";
+
+function powerShellRepeatTrim(result, input, root, dependencies) {
+  if (result.exitCode !== 2 || typeof result.stderr !== "string" || !result.stderr.includes("GUARD-POWERSHELL-GRAMMAR:")) return result;
+  const start = result.stderr.indexOf(POWERSHELL_TABLE_HEADER);
+  const end = start === -1 ? -1 : result.stderr.indexOf(RETRY_ENVELOPE_START, start);
+  if (end === -1) return result;
+  let first = true;
+  try { first = isFirstDenialThisScope(input, root, "GUARD-POWERSHELL-GRAMMAR", dependencies ?? {}); } catch { first = true; }
+  if (first) return result;
+  return verdict(2, `${result.stderr.slice(0, start)}The complete admitted PowerShell forms were already printed on an earlier grammar refusal in this context window; reuse one of them, for example the working example above.\n${result.stderr.slice(end)}`);
+}
+
 export function powerShellScopeVerdict(input, root, dependencies) {
+  return powerShellRepeatTrim(powerShellScopeVerdictFull(input, root, dependencies), input, root, dependencies);
+}
+
+function powerShellScopeVerdictFull(input, root, dependencies) {
   const original = input.tool_input.command ?? input.tool_input.CommandLine;
   const folded = typeof original === "string" && /^\s*\$env:/iu.test(original) ? foldPluginRootAssignment(original) : null;
   const command = folded ?? original;
@@ -198,9 +220,11 @@ export function powerShellScopeVerdict(input, root, dependencies) {
     return verdict(2, powerShellGrammarDenial("content writes are limited to physically contained scratch files.", "contentWrite"));
   }
   if (["get-content", "get-childitem", "get-item", "test-path"].includes(name)) {
-    const namesOnly = name === "get-childitem"
-      && argv.filter((arg) => arg.toLowerCase() === "-name").length === 1;
-    const readArgv = namesOnly ? argv.filter((arg) => arg.toLowerCase() !== "-name") : argv;
+    const given = (flag) => argv.filter((arg) => arg.toLowerCase() === flag).length;
+    const namesOnly = name === "get-childitem" && given("-name") === 1;
+    // C72b G2 (C10): `-Force` is the PowerShell spelling of `ls -a`/`ls -la` (hidden entries); it changes what is listed, never what is read, and the same contained-path rules judge the target.
+    const forced = name === "get-childitem" && given("-force") === 1;
+    const readArgv = argv.filter((arg) => !(namesOnly && arg.toLowerCase() === "-name") && !(forced && arg.toLowerCase() === "-force"));
     let target;
     if (readArgv.length === 0 && name === "get-childitem") target = ".";
     else if (readArgv.length === 1) target = readArgv[0];
@@ -214,6 +238,22 @@ export function powerShellScopeVerdict(input, root, dependencies) {
       : verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${READ_TARGET_CODE}: use an exact passive path outside protected credential roots.\n`
         + `Name one exact file or directory path without a wildcard, for example "${POWERSHELL_GRAMMAR_EXAMPLES.read}".\n`
         + `${readTargetProtectedRootsAdvice()}\n${powerShellRetryEnvelope(POWERSHELL_GRAMMAR_EXAMPLES.read)}`);
+  }
+  // C72b G2 (C10): `rg` is not on the PATH of every Windows machine, so a search has a PowerShell spelling of its own: ONE literal, contained file (Select-String of a directory or a
+  // wildcard is an error in PowerShell as well) and one pattern, with the two switches that keep the meaning of `grep -F` and a case-sensitive `grep`. The pattern is data (no
+  // quote-sensitive character survives the checks above); no other parameter is admitted.
+  if (name === "select-string") {
+    const named = powerShellNamedArgs(argv, ["-path", "-literalpath", "-pattern"], ["-simplematch", "-casesensitive"]);
+    const target = named?.values.get("-literalpath") ?? named?.values.get("-path");
+    if (named !== null && !(named.values.has("-literalpath") && named.values.has("-path")) && typeof target === "string"
+      && typeof named.values.get("-pattern") === "string" && !argv.some((arg) => /[(){},]/u.test(arg))
+      && isSafeExactPassiveFile(target, root, sessionReadScopeRoots(input, dependencies))) return verdict(0);
+    return verdict(2, powerShellRefusal("Select-String is admitted for ONE literal, contained file and one pattern (-Path or -LiteralPath, -Pattern, optionally -SimpleMatch and -CaseSensitive).",
+      "search", "Select-String -Path docs/a.md -Pattern needle"));
+  }
+  if (["ls", "dir", "gci"].includes(name.replace(/\.exe$/u, ""))) {
+    return verdict(2, powerShellRefusal("`ls`, `dir` and `gci` are aliases of Get-ChildItem here, and `-la`, `-l` or `-R` are shell flags it does not take; list with Get-ChildItem (`-Force` for hidden entries, `-Name` for names only).",
+      "list", "Get-ChildItem -Force docs"));
   }
   if (["node", "node.exe"].includes(name)
     && (isSanctionedLifecycleCommand(command, root) || isReadyReadOnlyScriptRoute(command, root, dependencies))) return verdict(0);
