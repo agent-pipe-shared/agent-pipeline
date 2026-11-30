@@ -80,6 +80,10 @@ test('all current runner hook commands are automatically enumerated into the sou
  const table=await import(pathToFileURL(join(hookRoot,'pretool-guard-table.mjs')).href),viaTable=new Set(Object.values(table.GUARDS).flatMap(row=>[row.file,row.module].filter(Boolean)));
  assert.ok(wired.has('pretool-dispatch.mjs')&&viaTable.size>=14,'the dispatcher is wired and the table names the guards');for(const name of viaTable)assert.ok(runtime.includes(name),'unadmitted table guard: '+name);
  for(const name of['pretool-dispatch.mjs','pretool-guard-table.mjs'])assert.ok(runtime.includes(name),'dispatcher file missing from the runtime inventory: '+name);
+ // C72 W3-E2 (B10): the shared stop check is wired on the Codex Stop event for the codex runner (W2-E), and it is in the runtime inventory the inert-repository case above runs.
+ const codexCommands=[];(function collect(v){if(Array.isArray(v))v.forEach(collect);else if(v&&typeof v==='object')for(const[k,x]of Object.entries(v)){if(['command','commandWindows'].includes(k)&&typeof x==='string')codexCommands.push(x);else collect(x);}})(JSON.parse(readFileSync(join(repoRoot,'plugins/pipeline-core/hooks/codex-hooks.json'),'utf8')));
+ assert.ok(runtime.includes('proof-wait-stop-check.mjs'),'the proof-wait stop check is in the runtime inventory');
+ assert.ok(codexCommands.some(command=>/hooks\/proof-wait-stop-check\.mjs"? --runner codex$/u.test(command)),'codex-hooks.json registers proof-wait-stop-check.mjs with --runner codex');
 });
 
 test('Antigravity slicing observes the active consumer workspace from inactive host cwd before native private state effects',t=>{

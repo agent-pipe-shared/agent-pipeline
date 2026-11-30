@@ -9,8 +9,8 @@
 // C20 G20-30 (AC-108): the agent's own bounded wait for the PO's signature. A signing step names the exact proof path; after the PO
 // runs the one signing command the agent runs this, and it returns as soon as that file exists as a well-formed signed proof, so the
 // PO is never asked to "tell me when you have signed". Read-only: it observes one file, never verifies a signature (the import step
-// does that), never prints the file. Every result carries `openForPo` (C66-TI T10): one summary line, this wait's own deadline in local time first, then (C67-TI2, read-only, no lock, at most 5) a pending push challenge and a presented unsigned design approval request from the State; an unreadable State keeps the one-deadline sentence. Prints one JSON `pipeline.signed-proof-wait.v1`. Exit 0: proof-present. Exit 2: refused, with a
-// typed code (PROOF-WAIT-ARGS | PROOF-WAIT-ROOT | PROOF-WAIT-TIMEOUT | PROOF-WAIT-INVALID | PROOF-WAIT-STALE) and the one recovery in `repair`.
+// does that), never prints the file. Every result carries `openForPo` (C66-TI T10): one summary line, this wait's own deadline in local time first, then (C67-TI2, read-only, no lock, at most 5) a pending push challenge and a presented unsigned design approval request from the State; an unreadable State keeps the one-deadline sentence. Prints one JSON `pipeline.signed-proof-wait.v1`. Exit 0: proof-present, or awaiting-signature (code PROOF-WAIT-TIMEOUT: the PO has not signed yet, `repair` carries the identical wait to run again). Exit 2: refused, with a
+// typed code (PROOF-WAIT-ARGS | PROOF-WAIT-ROOT | PROOF-WAIT-INVALID | PROOF-WAIT-STALE) and the one recovery in `repair`.
 import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
@@ -47,7 +47,8 @@ export function runProofWait(argv, out = (line) => process.stdout.write(line), d
   try { root = realpathSync(resolve(parsed.flags.root)); if (!statSync(root).isDirectory()) throw new Error("not a directory"); }
   catch { return emit({ status: "refused", code: "PROOF-WAIT-ROOT", reason: "--root is not a directory", repair: "pass the project root the signing step printed" }, 2); }
   const result = waitForSignedProof({ root, proof: parsed.flags.proof, timeoutSeconds: parsed.flags.timeout, subjectSha256: parsed.flags.subject ?? null, ...deps });
-  return emit(result, result.status === "proof-present" ? 0 : 2);
+  // C72 W3-E2 (B10): a timeout is no failure, the PO has not signed yet; only a real refusal (stale, invalid, bad arguments, bad root) exits 2.
+  return emit(result, result.status === "proof-present" || result.status === "awaiting-signature" ? 0 : 2);
 }
 
 if (isDirectInvocation(import.meta.url)) process.exitCode = runProofWait(process.argv.slice(2));

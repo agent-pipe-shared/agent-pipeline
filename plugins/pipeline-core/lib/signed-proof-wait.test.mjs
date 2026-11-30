@@ -108,3 +108,61 @@ test("C72 W1-E1 (5) C33: a design approval request is reported as open only whil
   assert.deepEqual(readOpenDecisionsForPo(stateRoot({ activeFeature: { id: "f", phase: "design" }, planPresentation: presentation(C33_SUBMISSION) })), [], "no submission at all: nothing current");
   assert.deepEqual(readOpenDecisionsForPo(stateRoot({ activeFeature: { id: "f", phase: "design" }, planSubmission: C33_SUBMISSION, planPresentation: presentation(C33_SUBMISSION), planApproval: { designApprovalBinding: { sources: [] } } })), [], "an approval already bound stays unlisted");
 });
+
+// C72 W3-E2 (B10 rest; AC-264 is the closest existing accepted criterion, Spec unchanged): a wait that ran out is the expected state of a human step, not a failure.
+import * as proofWaitScript from "../scripts/proof-wait.mjs";
+import * as signedProofWait from "./signed-proof-wait.mjs";
+
+function runWaitCli(root, observe, extra = []) {
+  let tick = 1_700_000_000_000;
+  let text = "";
+  const code = proofWaitScript.runProofWait(["--root", root, "--proof", "scratch/x-proof-1.json", "--timeout", "1", ...extra], (line) => { text += line; },
+    { now: () => { tick += 600; return tick - 600; }, pause: () => {}, observe });
+  return { code, out: JSON.parse(text) };
+}
+
+test("C72 W3-E2 (1): a wait that timed out reports awaiting-signature with exit 0 and prints the identical wait command to run again", () => {
+  const root = freshRoot();
+  const { code, out } = runWaitCli(root, () => ({ state: "absent" }));
+  assert.equal(code, 0, "no signature yet is not a failure of the wait");
+  assert.equal(out.status, "awaiting-signature");
+  assert.equal(out.code, "PROOF-WAIT-TIMEOUT", "the typed code stays, readers of it keep working");
+  assert.equal(out.waitClass, "po-wait");
+  assert.ok(out.repair.includes(commandText(signedProofWait.proofWaitCommand(root, "scratch/x-proof-1.json", 1))), "the identical wait command is printed");
+  const direct = waitForSignedProof({ root, proof: "scratch/x-proof-1.json", timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
+  assert.equal(direct.status, "awaiting-signature");
+});
+
+test("C72 W3-E2 (1): a real refusal keeps its non-zero exit: a foreign proof (stale), a file that is no proof (invalid), bad arguments and a missing root", () => {
+  const root = freshRoot();
+  const subject = ["--subject", "a".repeat(64)];
+  const stale = runWaitCli(root, () => ({ state: "stale", reason: "its request does not carry the expected subject" }), subject);
+  assert.equal(stale.code, 2); assert.equal(stale.out.status, "refused"); assert.equal(stale.out.code, "PROOF-WAIT-STALE");
+  const invalid = runWaitCli(root, () => ({ state: "invalid", reason: "not JSON" }));
+  assert.equal(invalid.code, 2); assert.equal(invalid.out.status, "refused"); assert.equal(invalid.out.code, "PROOF-WAIT-INVALID");
+  const badSubject = runWaitCli(root, () => ({ state: "absent" }), ["--subject", "not-hex"]);
+  assert.equal(badSubject.code, 2); assert.equal(badSubject.out.code, "PROOF-WAIT-ARGS");
+  const missingRoot = runWaitCli(join(root, "no-such-directory"), () => ({ state: "absent" }));
+  assert.equal(missingRoot.code, 2); assert.equal(missingRoot.out.code, "PROOF-WAIT-ROOT");
+  const present = runWaitCli(root, () => ({ state: "present" }));
+  assert.equal(present.code, 0); assert.equal(present.out.status, "proof-present");
+});
+
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { proofReferenceProblem } from "./signed-proof-wait.mjs";
+
+// The three printers that still printed a bare signing command (the design-workflow package approval and its bootstrap-receipt guidance in pipeline-state-c34-6) now pair it with its wait.
+// The branch needs a whole design package to be reached through inspect, so the pin reads the source of the printer: every sign-intent it prints sits in an awaitSignatureFields call's reach.
+test("C72 W3-E2 (2): every sign-intent printer of pipeline-state-c34-6 prints its signing command with its wait (awaitSignatureFields), on a well-formed proof path", () => {
+  const source = readFileSync(fileURLToPath(new URL("../scripts/pipeline-state-c34-6.mjs", import.meta.url)), "utf8");
+  const at = [...source.matchAll(/"sign-intent"|\} sign-intent --repo-root/gu)].map((match) => match.index);
+  assert.ok(at.length >= 4, `the four sign-intent printers are found (${at.length})`);
+  for (const index of at) assert.ok(source.slice(Math.max(0, index - 800), index + 1800).includes("awaitSignatureFields("), `the sign-intent printer at offset ${index} prints the pair`);
+  const requestPath = `scratch/design-workflow-approval-request-${"c".repeat(64)}.json`;
+  const proofPath = requestPath.replace("request-", "proof-");
+  assert.equal(proofReferenceProblem(proofPath), null, "the proof path derived from the request path is a well-formed proof reference");
+  const root = freshRoot();
+  const fields = awaitSignatureFields({ root, proofPath, signCommand: "node sign.mjs sign-intent --request x" });
+  assert.ok(fields.signAndWaitPair.includes(commandText(fields.waitAction)));
+});

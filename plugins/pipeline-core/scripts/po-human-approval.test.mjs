@@ -1223,8 +1223,10 @@ test("C66TI-PW3: proof-wait prints the same summary in its one JSON line, read-o
   let tick = 1_700_000_000_000;
   let text = "";
   const code = c66tiRunProofWait(["--root", tmpdir(), "--proof", "scratch/x-proof-1.json", "--timeout", "1"], (line) => { text += line; }, { now: () => { tick += 600; return tick - 600; }, pause: () => {}, observe: () => ({ state: "absent" }) });
-  assert.equal(code, 2);
+  // C72 W3-E2 (B10, AC-264 closest criterion): a wait that ran out is awaiting-signature with exit 0 (the PO has not signed yet), the typed code stays.
+  assert.equal(code, 0);
   const printed = JSON.parse(text);
+  assert.equal(printed.status, "awaiting-signature");
   assert.equal(printed.code, "PROOF-WAIT-TIMEOUT");
   assert.match(printed.openForPo.summary, /no other pending decision is read here/u);
 });

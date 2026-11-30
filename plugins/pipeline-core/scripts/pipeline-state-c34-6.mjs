@@ -290,6 +290,8 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
         return { kind: "command", ...rendered, invocation: "user-copy-only",
           executionBoundary: "human-terminal", mutation: true, requiresConfirmation: true, signaturePurpose: signatureHandoverPurpose({ kind: "design-approval", language: state?.continuity?.runtime?.humanFacingLanguage }),
           guidance: `The final complete package requires its exact PO signature (${signed.code}). Relay signaturePurpose to the PO first, review the bound package and use the returned copyCommand in your attended terminal. This one approval includes any proposed Advisor-only exception. Then inspect again.`,
+          // C72 W3-E2 (B10): the signing command and its exact wait for the same proof, as one pair (the proof sits beside the request under the proof- name).
+          ...awaitSignatureFields({ root: resolve(dir), proofPath: state.planPresentation.designWorkflowApprovalRequestPath.replace("request-", "proof-"), signCommand: rendered }),
           expected: { schema: INSPECT_SCHEMA, statuses: ["awaiting-approval"] } };
       }
       return { kind: "command", executable: process.execPath,
@@ -332,6 +334,9 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
             return {
               kind: "collect-input", mutation: false, requiresConfirmation: false,
               guidance: `The complete package is presented and the bootstrap receipt is intact, but its exact final approval proof is ${signed.code}. In the PO terminal, sign exactly: ${process.execPath} ${fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url))} sign-intent --repo-root <absolute-repo> --request ${state.planPresentation.designWorkflowApprovalRequestPath}. Then inspect again; never substitute the earlier bootstrap signature for this package signature.`,
+              // C72 W3-E2 (B10): the same pair as above, with the signing command rendered for this repository.
+              ...awaitSignatureFields({ root: resolve(dir), proofPath: state.planPresentation.designWorkflowApprovalRequestPath.replace("request-", "proof-"),
+                signCommand: boundedCopySafeCommand({ executable: process.execPath, argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", state.planPresentation.designWorkflowApprovalRequestPath], forceCopyCommand: true }) }),
               expected: { schema: INSPECT_SCHEMA, statuses: ["awaiting-approval"] },
             };
           }
