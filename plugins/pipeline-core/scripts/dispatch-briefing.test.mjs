@@ -453,7 +453,8 @@ test("C42-SHARED-FANIN: architectureContextLines emits one bounded fan-in line o
 
 test("the happy path names the project's line bound, not a bare 1000 (C33 change 10, neutral part)", () => {
   const guide = readFileSync(join(HERE, "../skills/pipeline-start/references/happy-path.md"), "utf8");
-  assert.ok(guide.includes("line bound: the project's line bound (default 1000)"), "the bound is the project's, with its default named");
+  // C73 FA trimmed the wording (happy-path.md budget); the meaning is unchanged: the bound is the project's, with its default named.
+  assert.ok(guide.includes("line bound: the project's line bound (default 1000)") || guide.includes("line bound: the project's, default 1000"), "the bound is the project's, with its default named");
   assert.ok(!/\b1000 lines\b/u.test(guide), "a bare 1000 is not stated as the rule");
 });
 

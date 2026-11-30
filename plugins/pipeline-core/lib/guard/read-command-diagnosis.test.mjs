@@ -902,9 +902,13 @@ test("RCD41 (C73 R1): the lifecycle refusal of a bare `git config <key>` names `
     assert.match(String(refused.stderr), new RegExp(`git config --get ${key.replace(".", "\\.")}`, "u"), `${command}: the refusal names the admitted read`);
     assert.equal((await guardUnbound(project, "Bash", { command: `git config --get ${key}` })).exitCode, 0, `git config --get ${key} is the admitted read`);
   }
-  for (const command of ["git config user.name Someone", "git config --unset user.name", "git config core.hooksPath x", "git config", "git config a b c"]) {
+  for (const command of ["git config user.name Someone", "git config --unset user.name", "git config core.hooksPath x", "git config a b c"]) {
     const refused = await guardUnbound(project, "Bash", { command });
     assert.equal(refused.exitCode, 2, command);
     assert.doesNotMatch(String(refused.stderr), /git config --get/u, `${command}: no read hint for a write or an unnamed key`);
   }
+  // C73 G7b follows: `git config` with no key at all names the SHAPE of the admitted read (git config --get <key>), never a listing and never a write.
+  const unnamed = await guardUnbound(project, "Bash", { command: "git config" });
+  assert.equal(unnamed.exitCode, 2, "git config");
+  assert.match(String(unnamed.stderr), /git config --get <key>/u, "git config: the refusal names the shape of the admitted read");
 });

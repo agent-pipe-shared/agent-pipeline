@@ -144,6 +144,11 @@
       "disposition": "required"
     },
     {
+      "name": "c73-guard-follow-ups-tests",
+      "path": "plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs",
+      "disposition": "required"
+    },
+    {
       "name": "check-adr-consistency-tests",
       "path": "harness/scripts/check-adr-consistency.test.mjs",
       "disposition": "legacy-process-only",
@@ -1178,6 +1183,11 @@
     {
       "name": "native-goldfish-host-parallel-admission-tests",
       "path": "plugins/pipeline-core/lib/native-goldfish-host-parallel-admission.test.mjs",
+      "disposition": "required"
+    },
+    {
+      "name": "native-goldfish-host-parallel-stops-tests",
+      "path": "plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs",
       "disposition": "required"
     },
     {

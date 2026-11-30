@@ -5437,6 +5437,54 @@
       "file": "plugins/pipeline-core/scripts/runner-transcript-recovery-hosts.test.mjs",
       "invariantPinned": "The runner-transcript-recovery child sessions of an export and the Antigravity export with its single-use handoff (C73 S7b split of the oversized recovery suite, AC-264)",
       "nonOverlapNote": "Unique cases: the host-specific export paths of scripts/runner-transcript-recovery.mjs; the other two recovery suites keep the remaining verbs"
+    },
+    {
+      "name": "antigravity-pretool-guard-parallel-tests",
+      "file": "plugins/pipeline-core/hooks/antigravity-pretool-guard-parallel.test.mjs",
+      "invariantPinned": "Several Antigravity PreToolUse hook processes started at once on one workspace give the same verdicts as the same calls in series and leave no torn state file (C73 G12b, AC-264)",
+      "nonOverlapNote": "Unique cases: concurrent Antigravity PreToolUse processes on one workspace; the other Antigravity pretool suites pin the single-process verdicts"
+    },
+    {
+      "name": "pretool-dispatch-latency-tests",
+      "file": "plugins/pipeline-core/hooks/pretool-dispatch-latency.test.mjs",
+      "invariantPinned": "The PreToolUse dispatcher loads only the guards of its own tool, reports its own latency per runner only when PIPELINE_HOOK_LATENCY_FILE is set, and stays within a loose wall-time regression bound (C73 G9b, AC-264)",
+      "nonOverlapNote": "Unique cases: dispatcher module loading and latency reporting; the guard suites pin the verdicts of each guard"
+    },
+    {
+      "name": "c73-wiring-follow-ups-tests",
+      "file": "plugins/pipeline-core/lib/c73-wiring-follow-ups.test.mjs",
+      "invariantPinned": "Helpers that earlier C73 slices landed are wired into the readbacks that need them: Codex prepare prints the host-commit wait command, the transcript audit keeps child refusals, the audit-bundle doc states the override proof, DBG-DEEP-TIER-UNJUSTIFIED (C73 G7c, AC-264)",
+      "nonOverlapNote": "Unique cases: the C73 G7c wiring follow-ups; the helper suites pin the helpers themselves"
+    },
+    {
+      "name": "c73-guard-follow-ups-tests",
+      "file": "plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs",
+      "invariantPinned": "The closed shell grammar admits the verbs C73 added by their exact argv, refuses && on an Antigravity Windows host, and the refusal and PO-command texts fit the runner (C73 G7a, AC-264)",
+      "nonOverlapNote": "Unique cases: the C73 G7a grammar and denial-text follow-ups; the command-catalogue and denial-route suites pin the general behaviour"
+    },
+    {
+      "name": "native-goldfish-host-parallel-stops-tests",
+      "file": "plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs",
+      "invariantPinned": "Parallel native Goldfish stops survive a registry lock held past one stop's wait budget: a lost terminal release is finished by the next reader, a CAS miss of the terminal prepare is re-read, and the heal texts name the targeted repair first (C73 G12a, AC-264)",
+      "nonOverlapNote": "Unique cases: real parallel stops under a held registry lock; native-goldfish-host-stop-pair-tests pins the disjoint-scope pair"
+    },
+    {
+      "name": "source-checkout-gate-pin-tests",
+      "file": "plugins/pipeline-core/lib/pins/source-checkout-gate.test.mjs",
+      "invariantPinned": "A pin that reads repository-root files only a source checkout has skips with a stated reason naming the missing path in an installed plugin copy, and runs unchanged when the files exist (C73 G11, AC-264)",
+      "nonOverlapNote": "Unique cases: the source-checkout gate helper for pins; the individual pins use it"
+    },
+    {
+      "name": "security-triage-receipt-tests",
+      "file": "plugins/pipeline-core/lib/security-triage-receipt.test.mjs",
+      "invariantPinned": "A security-triage dismissal (accepted-with-reason) carries a per-row expiresAt lifetime bound and an expired one is re-shown; a row without it keeps today's behaviour (C73 G10a, AC-264)",
+      "nonOverlapNote": "Unique cases: the dismissal lifetime of the security-triage receipt; the Critic evidence-carry suites pin the closed document shape"
+    },
+    {
+      "name": "pipeline-state-approve-push-proof-path-tests",
+      "file": "plugins/pipeline-core/scripts/pipeline-state-approve-push-proof-path.test.mjs",
+      "invariantPinned": "approve-push names which proof flag does not match the printed scratch-mirror path instead of the false cause inside-repository, carries flag names only and admits nothing refused before (C73 G10a, AC-264)",
+      "nonOverlapNote": "Unique cases: the cause of a proof-path refusal; pipeline-state tests pin the approval itself"
     }
   ]
 }
