@@ -2,7 +2,8 @@
 // Guard module "close-coordinator-support" (layer 0), split out of close-coordinator.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { verifyAuditBundleSync } from "../lib/audit-bundle.mjs";
 import { spawnSync } from "node:child_process";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -206,6 +207,65 @@ export function git(root, args, { accept = [0] } = {}) {
   });
   if (result.error || !accept.includes(result.status)) fail("CLOSE-GIT", `git ${args[0]} failed`);
   return String(result.stdout ?? "").trim();
+}
+
+/**
+ * C72b C1 (B28): the raw request files the PO signed, as the audit bundle's `approvalRequestPaths`: the design approval request the State names (its one fixed scratch name) and the push request of this
+ * repository (`scratch/critical-push-request-<fingerprint>.json`). Only regular files that exist; nothing is read here and no symlink is followed.
+ */
+const DESIGN_REQUEST_PATH = /^scratch\/design-approval-request-[a-f0-9]{64}\.json$/u;
+const PUSH_REQUEST_NAME = /^critical-push-request-[a-f0-9]{8,64}\.json$/u;
+export function approvalRequestPathsOf(root, state) {
+  const regular = (path) => { try { return lstatSync(resolve(root, path)).isFile(); } catch { return false; } };
+  const found = [];
+  const design = state?.planPresentation?.designApprovalRequestPath;
+  if (typeof design === "string" && DESIGN_REQUEST_PATH.test(design) && regular(design)) found.push({ kind: "design", path: design });
+  let names = [];
+  try { names = readdirSync(resolve(root, "scratch")).filter((name) => PUSH_REQUEST_NAME.test(name)).sort().slice(0, 3); } catch { names = []; }
+  for (const name of names) if (regular(`scratch/${name}`)) found.push({ kind: "push", path: `scratch/${name}` });
+  return found;
+}
+
+function freshGit(args, cwd, label) {
+  const executable = gitExecutable();
+  const result = spawnSync(executable, args, {
+    cwd,
+    encoding: "utf8",
+    shell: false,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 120_000,
+    maxBuffer: 1024 * 1024,
+    env: {
+      PATH: dirname(executable),
+      LANG: "C",
+      LC_ALL: "C",
+      GIT_CONFIG_GLOBAL: GIT_NULL_DEVICE,
+      GIT_CONFIG_NOSYSTEM: "1",
+    },
+  });
+  if (result.error || result.status !== 0) fail("CLOSE-AUDIT-FRESH-CLONE", `the fresh clone that verifies the audit bundle could not be made (git ${label} failed); the bundle was not verified outside the working tree`);
+}
+
+/**
+ * C72b C1 (B28): the bundle verified outside the working tree it was built in. A shared, sparse clone of the repository (the bundle directory only) is checked out at `commit` under the private
+ * state of the Git common directory, `verifyAuditBundleSync` reads the bundle there, and the clone is removed again. A bundle the commit does not hold (ignored, never staged, changed by a
+ * checkout filter) is the typed CLOSE-AUDIT-FRESH-CHECKOUT naming the findings; a clone that cannot be made is CLOSE-AUDIT-FRESH-CLONE. Never writes into the repository.
+ */
+export function verifyBundleInFreshClone({ root, common, commit, bundleDir, verify = verifyAuditBundleSync } = {}) {
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(commit ?? "") || !/^audit-bundles\/[a-z][a-z0-9-]{2,63}\/(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(bundleDir ?? "")) fail("CLOSE-AUDIT-FRESH-CLONE", "the fresh clone check needs the bundled commit and the bundle directory audit-bundles/<feature>/<commit>");
+  const parent = join(common, "agent-pipeline", "fresh-clone-verify");
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  const work = mkdtempSync(join(parent, "v-"));
+  const clone = join(work, "clone");
+  try {
+    freshGit(["clone", "--shared", "--no-checkout", "--quiet", root, clone], work, "clone");
+    freshGit(["-C", clone, "sparse-checkout", "set", "--no-cone", `/${bundleDir}/`], work, "sparse-checkout");
+    freshGit(["-C", clone, "checkout", "--quiet", "--detach", commit], work, "checkout");
+    const verified = verify({ bundleRoot: join(clone, bundleDir) });
+    if (verified.status !== "verified") fail("CLOSE-AUDIT-FRESH-CHECKOUT", `the audit bundle ${bundleDir} does not verify in a fresh clone of ${commit.slice(0, 12)}: ${[...(verified.findings ?? [])].slice(0, 8).join(", ")}. The commit does not hold the bundle as built (ignored, not staged, or changed by a checkout filter): stage the whole bundle directory in the close commit, then plan again.`);
+    return { status: "verified", findings: [] };
+  } finally { rmSync(work, { recursive: true, force: true }); }
 }
 
 export function gitCommonDir(root) {

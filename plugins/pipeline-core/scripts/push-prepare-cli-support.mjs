@@ -14,7 +14,7 @@ import { EVIDENCE_FRESHNESS_CODES, evidenceFreshnessFailureCodes } from "../lib/
 import { evidenceCarriedForward } from "../lib/evidence-carry-forward-reader.mjs";
 import { verifyEvidenceSatisfiesBoundary } from "../lib/verify-selection.mjs";
 import { RELEASE_PROMOTION_DEFAULT_PATH, SECURITY_EVIDENCE_DEFAULT_PATH, validateReleasePromotionEnvelope } from "../lib/release-promotion-envelope.mjs";
-import { DESTINATION_RE, REMOTE_RE } from "../lib/push-prepare-core.mjs";
+import { DESTINATION_RE, DOCS_ONLY_PATH_PATTERNS, REMOTE_RE, isDocsOnlyPath } from "../lib/push-prepare-core.mjs";
 
 export const USAGE = "Usage: push-prepare.mjs --by <name> --remote <remote> --destination refs/heads/<branch>";
 
@@ -171,6 +171,25 @@ export function resolveVerifyRemedy(dir, relPath, deps = {}) {
   return `${render(plan.prepare)}\n${plan.prerequisite}\n${plan.produce.executableNow ? render(plan.produce) : "No verified base is known here. A project that was never pushed has none: do not guess one and do not stop for it. Finish the feature close first; its closed-local result names the exact Critic-bound command in its pushEvidence field. Only a push without a Critic-bound Verify invokes verify-evidence-producer.mjs with --root, --mode push, --base and --out; never invoke the product verify command as an evidence writer."}\n${CRITIC_BOUND_VERIFY_RELEASE_ROUTE}`;
 }
 
+/**
+ * C72b C1 (C28; AC-264 is the closest existing accepted criterion): the close's full Verify is reused when every path changed since the commit it verified is documentation
+ * (lib/push-prepare-core.mjs `isDocsOnlyPath`). Read-only; any doubt (a red record, a record that is not an ancestor of HEAD, an unreadable diff, one other path) is `{ carried: false }`.
+ * The shared carry-forward reader that guard-push and the pre-push hook call does not know this class, so this reuse is the readback of push preparation only.
+ */
+export function docsOnlyVerifyCarry({ root, record, candidateCommit } = {}, deps = {}) {
+  const full = /^[0-9a-f]{40}$/u;
+  if (record?.exitCode !== 0 || !full.test(record?.commit ?? "") || !full.test(candidateCommit ?? "") || record.commit === candidateCommit) return { carried: false };
+  if (gitOutput(root, ["merge-base", "--is-ancestor", record.commit, candidateCommit], deps) === null) return { carried: false };
+  const listed = gitOutput(root, ["diff", "--name-only", "-z", "--no-renames", record.commit, candidateCommit], deps);
+  const passed = gitOutput(root, ["rev-list", "--reverse", `${record.commit}..${candidateCommit}`], deps);
+  const verifiedTree = gitOutput(root, ["rev-parse", `${record.commit}^{tree}`], deps);
+  if (listed === null || passed === null || verifiedTree === null) return { carried: false };
+  const changedPaths = [...new Set(listed.split("\0").filter(Boolean))].sort();
+  if (changedPaths.length === 0 || !changedPaths.every(isDocsOnlyPath)) return { carried: false };
+  return { carried: true, reason: "DOCS-ONLY", passedOverCommits: passed.split("\n").filter(Boolean),
+    provenance: { reuse: "the close's Verify: every path changed since it is documentation", verifiedCommit: record.commit, verifiedTree, changedPaths, pathClasses: DOCS_ONLY_PATH_PATTERNS.map((pattern) => pattern.source) } };
+}
+
 export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {}) {
   const path = join(dir, relPath);
   const evidenceInput = readEvidenceInput(path, deps);
@@ -213,16 +232,21 @@ export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {}) 
       promotedFrom = data.commit;
       return true;
     }
-    const carried = (deps.evidenceCarriedForward ?? evidenceCarriedForward)({
+    let carried = (deps.evidenceCarriedForward ?? evidenceCarriedForward)({
       root: dir, record: data, kind: id === "verify-evidence" ? "verify" : "security", candidateCommit: headCommit,
     });
     if (typeof carried.productPathsRefusal === "string") productPathsRefusal = carried.productPathsRefusal;
+    // C72b C1 (C28): a Verify record is also reused when only documentation changed since it.
+    if (carried.carried !== true && id === "verify-evidence") {
+      const docsOnly = (deps.docsOnlyVerifyCarry ?? docsOnlyVerifyCarry)({ root: dir, record: data, candidateCommit: headCommit }, deps);
+      if (docsOnly?.carried === true) carried = { ...docsOnly, ...(productPathsRefusal === null ? {} : { productPathsRefusal }) };
+    }
     if (carried.carried === true) {
       promotedFrom = data.commit;
       promotedVia = "evidence-only carry-forward";
       // C66-TJ2: a Verify record reused because the declared product set is byte-identical; the stored provenance is printed.
-      if (carried.reason === "PRODUCT-SET-IDENTICAL") {
-        promotedVia = "product-set carry-forward";
+      if (carried.reason === "PRODUCT-SET-IDENTICAL" || carried.reason === "DOCS-ONLY") {
+        promotedVia = carried.reason === "DOCS-ONLY" ? "docs-only carry-forward" : "product-set carry-forward";
         provenance = carried.provenance ?? null;
       }
       passedOver = Array.isArray(carried.passedOverCommits) ? carried.passedOverCommits : [];
@@ -241,7 +265,8 @@ export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {}) 
   if (promotedFrom !== null) {
     const passed = passedOver.length > 0 ? `; passed over ${passedOver.map((commit) => String(commit).slice(0, 8)).join(", ")}` : "";
     const stored = provenance === null ? "" : `; provenance ${JSON.stringify(provenance)}`;
-    return { id, ok: true, message: `${relPath} is fresh and green at HEAD (promoted from ${promotedFrom.slice(0, 8)} via ${promotedVia}${passed}${stored}).`, ...(provenance === null ? {} : { provenance }) };
+    return { id, ok: true, message: `${relPath} is fresh and green at HEAD (promoted from ${promotedFrom.slice(0, 8)} via ${promotedVia}${passed}${stored}).`, ...(provenance === null ? {} : { provenance }),
+      ...(promotedVia === "docs-only carry-forward" ? { caveat: "guard-push and the pre-push hook read the shared carry-forward, which does not yet name the documentation class: the push may still be refused for this Verify until that reader accepts the same class." } : {}) };
   }
   return { id, ok: true, message: `${relPath} is fresh and green at HEAD.` };
 }

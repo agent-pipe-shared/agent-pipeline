@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: SUL-1.0
 // Moved verbatim from scripts/push-prepare.mjs (candidate 33, slice C33-L3PR1); the script imports and re-exports remoteCommit and keeps its CLI.
+// C72b C1 (C28) adds the documentation path classes and the push preparation chain below; both are pure.
 import { spawnSync } from "node:child_process";
+import { boundedCopySafeCommand } from "./copy-safe-command.mjs";
+import { PUSH_THREAT_MODEL_QUESTIONS } from "./push-threat-model-materialize.mjs";
+import { writerCommitSteps } from "./writer-commit-capability.mjs";
 
 export const REMOTE_RE = /^[A-Za-z0-9._-]{1,80}$/u;
 export const DESTINATION_RE = /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u;
@@ -25,4 +29,58 @@ export function remoteCommit(dir, remote, destination, deps = {}) {
     if (matches.length !== 1 || !REMOTE_OBJECT_ID_RE.test(matches[0][0])) return null;
     return matches[0][0];
   } catch { return null; }
+}
+
+/**
+ * C72b C1 (C28): the documentation path classes, closed and by path (never by file type beyond `.md`): every Markdown file under `docs/` and the root `README.md` and `CHANGELOG.md`.
+ * Nothing else is documentation here: `CLAUDE.md` and `AGENTS.md` steer agents, `project/`, `specs/` (spec, plan, PRD) and the calibration are consumed by gates, and an image or a script under
+ * `docs/` is not a Markdown text. No classifier of documentation existed before this one; the close-evidence classes of lib/evidence-carry-forward.mjs name evidence records, a different set.
+ */
+export const DOCS_ONLY_PATH_PATTERNS = Object.freeze([/^docs\/(?:[^/]+\/)*[^/]+\.md$/u, /^(?:README|CHANGELOG)\.md$/u]);
+
+export function isDocsOnlyPath(path) {
+  if (typeof path !== "string" || path === "" || path.startsWith("/") || path.split("/").some((part) => part === ".." || part === "." || part === "")) return false;
+  return DOCS_ONLY_PATH_PATTERNS.some((pattern) => pattern.test(path));
+}
+
+const PUSH_CHAIN_SCHEMA = "pipeline.push-chain.v1";
+const THREAT_MODEL_ANSWERS_FILE = "scratch/push-threat-answers.json";
+const nodeCommand = ({ executable = "node", argv }) => boundedCopySafeCommand({ executable, argv }).command;
+
+/**
+ * C72b C1 (C28; AC-264 is the closest existing accepted criterion): what is missing before the signature, as ONE ordered chain of agent steps ending in the PO's one signature.
+ * Pure: every input is already computed by the report. `promotion` is the repository-mode notice (its typed action and commit steps), `threatModel` is true while the model is missing or unanswered,
+ * `verifyAgain` while the Verify evidence no longer binds the head the chain will produce. Returns null when neither the promotion nor the threat model is pending.
+ * The signing command and its wait bind the subject of the head the commits above create, so the chain names who prints them (`printedBy`) rather than a command that would be stale.
+ */
+export function buildPushChain({ promotion = null, threatModel = false, threatModelPath, pipelineState, verifyAgain = false, verifyProduce = null, pushInit, pushInitRange = false, approvePush, gitPush, chat = false } = {}) {
+  if (promotion === null && threatModel !== true) return null;
+  const steps = [];
+  const add = (id, who, text, command = null, extra = {}) => steps.push({ n: steps.length + 1, id, who, text, command, ...extra });
+  if (promotion !== null) {
+    const [stage, commit] = promotion.commit.steps;
+    add("repository-mode-promote", "agent", "Calibration: set repositoryMode to remote-tracked with the one narrow command (no signature; it changes only that value).", nodeCommand({ argv: promotion.action.argv }));
+    add("repository-mode-stage", "agent", "Stage the promoted calibration.", stage);
+    add("repository-mode-commit", "agent", "Commit the promotion as its own commit (the commit hook admits the one-token change without a signature).", commit);
+  }
+  if (threatModel === true) {
+    add("push-threat-model-answers", "agent", `Write ${THREAT_MODEL_ANSWERS_FILE}: a JSON array of four texts, one answer per question, from the project's design (ask the PO only what the design does not say): ${PUSH_THREAT_MODEL_QUESTIONS.map((question, index) => `${index + 1}. ${question}`).join(" ")}`);
+    add("push-threat-model-materialize", "agent", "Record the four answers with the sanctioned writer; it creates the file with the project facts filled in (an existing file with answers, or one edited around its generated block, is never rewritten).", nodeCommand({ argv: [pipelineState, "materialize-push-threat-model", "--answers-file", THREAT_MODEL_ANSWERS_FILE] }));
+    const [stage, message, commit] = writerCommitSteps([threatModelPath], "chore(pipeline): commit the materialize-push-threat-model output");
+    add("push-threat-model-stage", "agent", "Stage the threat model.", stage);
+    add("push-threat-model-message", "agent", message);
+    add("push-threat-model-commit", "agent", "Commit the threat model as its own commit.", commit);
+  }
+  if (verifyAgain === true) add("verify-again", "agent", `Run Verify again: its evidence is bound to the new HEAD (the calibration is not an evidence-only change)${verifyProduce === null ? "; the verify-evidence check's remedy names the exact producer command and its base" : ""}.`, verifyProduce === null ? null : nodeCommand(verifyProduce));
+  add("push-init", "agent", `Run push-init: it re-checks everything on the new HEAD and prints the one signing command with its exact wait.${pushInitRange ? " This project has harness/scripts/check-doc-reconciliation.mjs, so push-init also takes --base <ref> --candidate <ref> (the range this candidate is reconciled against)." : ""}`, nodeCommand(pushInit));
+  if (!chat) add("sign-and-wait", "human", "Signature: the PO signs the one command push-init prints; the agent starts the printed wait in the same turn and the PO reports nothing back.", null, { printedBy: "push-init" });
+  add("approve-push", "agent", "Once the proof has arrived, record the approval.", nodeCommand(approvePush));
+  add("git-push", "agent", "Push.", nodeCommand(gitPush));
+  return { schema: PUSH_CHAIN_SCHEMA, steps };
+}
+
+/** The chain as stderr text: one numbered line per step, its command (when it has one) on the next line. */
+export function renderPushChain(chain) {
+  return ["Push preparation, in this order (every step is the agent's unless marked [human]):",
+    ...chain.steps.flatMap((step) => [`${step.n}. [${step.who}] ${step.text}`, ...(step.command === null ? [] : [`   ${step.command}`])])].join("\n");
 }

@@ -14,6 +14,7 @@ import { criticalProofWaiverFor, readCriticalHumanProofPolicy, readHumanApproval
 import { readMachinePlane, resolveLocalOperatorKeyAnchor } from "../lib/machine-plane.mjs";
 import { gateConfig, loadManifestSafe } from "../lib/manifest.mjs";
 import { CHECKPOINT_LANE, PUSH_DESTINATION_POLICY_SCHEMA, classifyPushDestination } from "../lib/push-destination-policy.mjs";
+import { PUSH_THREAT_MODEL_UNCHANGED_MARKER } from "../lib/push-threat-model-materialize.mjs";
 import { PUSH_THREAT_MODEL_TEMPLATE_NOTICE, PUSH_THREAT_MODEL_TEMPLATE_STATE, pushThreatModelFileUnchanged, pushThreatModelVerdict } from "../lib/push-threat-model-gate.mjs";
 import { declaredRepositoryMode, repositoryModeDisagreement } from "./repository-freshness.mjs";
 import { CALIBRATION_PATHS } from "../lib/project-authority.mjs";
@@ -30,8 +31,8 @@ import { describeCriticCarry, readCarriedForwardReadback } from "../lib/critic-e
 import { requiresPublicationReview } from "../lib/publication-review-requirement.mjs";
 import { criticalActionAuthority } from "../lib/critical-action-authorization-read.mjs";
 import { authorizeRecordedPush, isConsumerReleaseProject, isMergedFollowUpRecord, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
-import { DESTINATION_RE, REMOTE_RE, remoteCommit } from "../lib/push-prepare-core.mjs";
-import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, checkEvidenceFreshness, checkWorkingTreeClean, gitOutput, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit } from "./push-prepare-cli-support.mjs";
+import { DESTINATION_RE, REMOTE_RE, buildPushChain, remoteCommit, renderPushChain } from "../lib/push-prepare-core.mjs";
+import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, checkEvidenceFreshness, checkWorkingTreeClean, gitOutput, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit, resolveVerifyRemedyPlan } from "./push-prepare-cli-support.mjs";
 
 export { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, USAGE, checkEvidenceFreshness, checkWorkingTreeClean, parseArgs, resolveHeadCommit, resolveVerifyRemedy, resolveVerifyRemedyPlan } from "./push-prepare-cli-support.mjs";
 
@@ -627,6 +628,32 @@ export function mergedFollowUpAdmission(dir, { headCommit, remote, destination }
   } catch { return null; }
 }
 
+/**
+ * C72b C1 (C28): the ordered chain for a missing repository-mode promotion and/or push threat model (lib/push-prepare-core.mjs `buildPushChain`); null when neither is pending, or when anything
+ * here cannot be resolved (the chain is advice and never breaks the report). The Verify step appears while the promotion is pending (a calibration commit is not evidence-only) or the Verify check fails.
+ */
+function pushPreparationChain(dir, { by, remote, destination, modeNotice, modelCheck, checks, chatMode }, deps) {
+  try {
+    const promotion = modeNotice?.code === "PUSH-REPOSITORY-MODE-MISMATCH" ? modeNotice : null;
+    // The writer completes an absent file and only the generated, still unanswered block of an existing one; any other existing file keeps the check's own remedy (the writer would refuse it).
+    const modelPath = join(dir, PUSH_THREAT_MODEL_PATH);
+    let completable = !existsSync(modelPath);
+    if (!completable) { try { completable = readFileSync(modelPath, "utf8").includes(PUSH_THREAT_MODEL_UNCHANGED_MARKER); } catch { completable = false; } }
+    const threatModel = completable && (modelCheck?.ok === false || (modelCheck?.ok === true && modelCheck.code === PUSH_THREAT_MODEL_TEMPLATE_STATE));
+    const verifyFailed = checks.find((check) => check.id === "verify-evidence")?.ok === false;
+    const produce = resolveVerifyRemedyPlan(dir, VERIFY_EVIDENCE_DEFAULT_PATH, deps).produce;
+    const approveArgv = [PIPELINE_STATE_SCRIPT_PATH, "approve-push", "--by", by, "--remote", remote, "--destination", destination];
+    if (!chatMode) { const artifacts = criticalArtifactPaths(dir, deps); approveArgv.push("--proof-request", artifacts.request, "--proof-authority", artifacts.authority, "--proof", artifacts.proof); }
+    return buildPushChain({
+      promotion, threatModel, threatModelPath: PUSH_THREAT_MODEL_PATH, pipelineState: PIPELINE_STATE_SCRIPT_PATH,
+      verifyAgain: promotion !== null || verifyFailed, verifyProduce: produce?.executableNow === true ? { executable: produce.executable, argv: produce.argv } : null,
+      pushInit: { argv: [fileURLToPath(new URL("./push-init.mjs", import.meta.url)), "--root", dir, "--by", by, "--remote", remote, "--destination", destination] },
+      pushInitRange: existsSync(join(dir, "harness/scripts/check-doc-reconciliation.mjs")),
+      approvePush: { argv: approveArgv }, gitPush: { executable: "git", argv: ["push", remote, `HEAD:${destination}`] }, chat: chatMode,
+    });
+  } catch { return null; }
+}
+
 export function pushPrepareReport(argv, deps = {}, options = {}) {
   const dir = deps.dir ?? projectDir();
   const parsed = parseArgs(argv);
@@ -728,6 +755,9 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
   const modeNotice = repositoryModeNotice(dir, { remote, destination }, deps);
   if (modeNotice !== null) notices.push(modeNotice);
   if (notices.length > 0) report.notices = notices;
+  // C72b C1 (C28): what is missing before the signature, as one ordered chain (additive; printed by printReport, also when the report is not ready).
+  const chain = slim ? null : pushPreparationChain(dir, { by, remote, destination, modeNotice, modelCheck, checks, chatMode }, deps);
+  if (chain !== null) report.chain = chain;
   // The step after the push: it asks the remote what it holds and records that privately, so the tracked handover's "not done by the close" is no longer the last word. No commit.
   report.afterPush = { command: ["node", fileURLToPath(new URL("./publication-readback.mjs", import.meta.url)), "record", "--root", dir, "--remote", remote, "--destination", destination], why: "right after the push: records what the remote really holds, needs no commit. A Stop hook tries the same at the end of the turn; running both adds no second line",
     // PO tile 2026-11-10: the proof of this push and the final Verify and Security records reach the repository in one follow-up commit, with no further signature.
@@ -882,6 +912,7 @@ export function printReport(result, io = {}) {
   const write = io.write ?? process.stdout.write.bind(process.stdout);
   const writeError = io.writeError ?? process.stderr.write.bind(process.stderr);
   write(`${JSON.stringify(result.report, null, 2)}\n`);
+  if (result.report?.chain) writeError(`${renderPushChain(result.report.chain)}\n\n`);
   if (result.lines) {
     writeError(`${result.lines.authorize.join("\n")}\n\n`);
     if (result.lines.awaitProof) writeError(`${result.lines.awaitProof}\n\n`);

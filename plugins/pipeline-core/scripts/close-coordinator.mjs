@@ -30,7 +30,7 @@ import { attachRunbookLink } from "../lib/runbook-link.mjs";
 import { pushThreatModelRefusalText, pushThreatModelVerdict } from "../lib/push-threat-model-gate.mjs";
 import { advanceCloseCoordinator, coordinatorCompletion, coordinatorNextPhases, COORDINATOR_PHASES, lifecycleDigest, publicationClosePaths, readCloseCoordinator, storeCloseCoordinator } from "./publication-close-journal.mjs";
 import { PUBLICATION_EXECUTOR_RESULT_SCHEMA, validatePublicationExecutorResult } from "./publication-executor.mjs";
-import { ADDENDA_COMMIT_SUBJECT, ARCHITECTURE_IMPACTS, CLI_HELP, CLOSE_INTENTS, EMPTY_SHA256, ID, SHA256, action, activeFeature, applyStart, assertCriticIndependenceForClose, auditLifecycleReadback, auditPackageIndex, auditRequest, authorityFromState, canonical, closeAuditIndex, consumedCriticReceipts, continuityCloseRequest, criticDispositionEvidencePath, criticDispositionEvidenceText, emit, evidence, checkedArgs, fail, featureCloseAction, git, gitCandidate, gitCommonDir, hasTerminalRecord, physicalRoot, planDigest, preparedAuditReadback, readJsonFile, readPushThreatModelState, readQualityRows, sha256, startPlan, stateSnapshot, writeCleanupReceipt } from "./close-coordinator-support.mjs";
+import { ADDENDA_COMMIT_SUBJECT, ARCHITECTURE_IMPACTS, CLI_HELP, CLOSE_INTENTS, EMPTY_SHA256, ID, SHA256, action, activeFeature, applyStart, assertCriticIndependenceForClose, auditLifecycleReadback, auditPackageIndex, auditRequest, authorityFromState, canonical, closeAuditIndex, consumedCriticReceipts, continuityCloseRequest, criticDispositionEvidencePath, criticDispositionEvidenceText, emit, evidence, checkedArgs, fail, featureCloseAction, git, gitCandidate, gitCommonDir, hasTerminalRecord, physicalRoot, planDigest, preparedAuditReadback, readJsonFile, readPushThreatModelState, readQualityRows, sha256, startPlan, stateSnapshot, verifyBundleInFreshClone, approvalRequestPathsOf, writeCleanupReceipt } from "./close-coordinator-support.mjs";
 
 /**
  * D223 (slice 2): for each uncovered record, write the byte-bound addendum when EXACTLY ONE consumed receipt binds it. The deciding rule is
@@ -316,6 +316,9 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
       // P3: the signed approval proofs that authorized this candidate travel in the bundle's proofs/ directory (public proof objects only).
       const collectedProofs = collectAuditProofs({ common, candidate: options.candidate, state: snapshot.state });
       if (collectedProofs.proofs.length > 0) options.proofs = collectedProofs.proofs;
+      // C72b C1 (B28): the raw design-approval request and the push request travel in the bundle beside the proofs they were signed over.
+      const approvalRequestPaths = approvalRequestPathsOf(root, snapshot.state);
+      if (approvalRequestPaths.length > 0) options.evidence = { ...(options.evidence ?? {}), approvalRequestPaths };
       // C30K-K15: the gaps the collector computed (a chat plan approval, an override that retains no proof, a proof that is not carriable) are named in the manifest as typed gap items; nothing blocks.
       const approvalGaps = auditApprovalGaps(collectedProofs);
       if (approvalGaps.length > 0) options.evidence = { ...(options.evidence ?? {}), approvalGaps };
@@ -417,6 +420,9 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
     advance.candidateTree = candidate.tree;
     advance.inputDigest = snapshot.sha256;
     advance.observedDigest = sha256(canonical(candidate));
+    // C72b C1 (B28): the close commit must hold the audit bundle as built: verified in a fresh clone of the candidate, removed again, or the typed CLOSE-AUDIT-FRESH-CHECKOUT.
+    const bundleDir = stored.coordinator.featureCloseAudit?.outputPath;
+    if (typeof bundleDir === "string") verifyBundleInFreshClone({ root, common, commit: candidate.oid, bundleDir });
     // Candidate 17: reported beside the plan, outside its digest (like courseAuthorship); never a refusal here.
     criticCarryNotice = criticCarryAdvisory({ repoRoot: root, featureId: stored.coordinator.featureId, candidateCommit: candidate.oid });
     if (stored.coordinator.phase === "candidate-frozen") {

@@ -316,7 +316,9 @@ test("checkEvidenceFreshness (TJ2): against a real repository a declared product
     assert.equal(refused.ok, false);
     assert.match(refused.message, /stale/u);
     const malformedBase = commitFiles({ "project/pipeline.json": calibration("src/*") }, "malformed key");
-    const malformedHead = commitFiles({ "docs/state.md": "again\n" }, "docs after malformed key");
+    // C72b C1, restated in place: this follower used to be a docs/ change, which a malformed key could not carry. Documentation-only followers are now carried by their own class
+    // whatever the key says (see the C72b-C1 cases below), so the malformed key is pinned with a follower that changes code: it still is not rescued and still names the ignored key.
+    const malformedHead = commitFiles({ "src/a.mjs": "again\n" }, "code after malformed key");
     const malformed = check(malformedBase, malformedHead);
     assert.equal(malformed.ok, false);
     assert.match(malformed.message, /productPaths ignored: PRODUCT-PATHS-NOT-ARRAY/u);
@@ -2189,5 +2191,162 @@ test("W3-CL2 C28: the repository-mode promotion prints the exact stage and commi
     assert.equal(notice.commit.steps[0], "git add -- project/pipeline.json");
     assert.match(notice.commit.steps[1], /^git commit -m "[^"]+" --trailer "AI-Assisted: true" --trailer "Dispatch: stage-0 \(elephant\)" -- project\/pipeline\.json$/u);
     assert.equal(spawnSync("git", ["-C", root, "log", "--oneline"], { encoding: "utf8" }).status !== 0, true, "push-prepare committed nothing (the repository still has no commit)");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// C72b C1 (C28 rest; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): what is missing before the signature is ONE ordered chain the agent can run itself;
+// the human's only step is the signature. The close's full Verify is reused when only documentation changed since it.
+const C1_ARGV = ["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"];
+function c1Fixture({ model, mode = "local-only", remote = true, modelText = null, reconciliation = false }) {
+  const root = mkdtempSync(join(tmpdir(), "c72b-c1-"));
+  const git = (...args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
+  assert.equal(git("init", "-q", "-b", "main").status, 0);
+  if (remote) assert.equal(git("remote", "add", "origin", "https://example.invalid/project.git").status, 0);
+  mkdirSync(join(root, "project"), { recursive: true });
+  writeFileSync(join(root, "project", "pipeline.json"), `${JSON.stringify({ project: "p", repositoryMode: mode }, null, 2)}\n`);
+  if (model) writeFileSync(join(root, "project", "push-threat-model.md"), modelText ?? "# Threat model of this project\n\nWhat a signature binds here.\n");
+  if (reconciliation) { mkdirSync(join(root, "harness", "scripts"), { recursive: true }); writeFileSync(join(root, "harness", "scripts", "check-doc-reconciliation.mjs"), "// fixture\n"); }
+  const deps = (extra = {}) => readyDeps({ dir: root, exists: (path) => path.endsWith("trust-policy.json") || (model && path.endsWith("push-threat-model.md")), ...extra });
+  return { root, deps, prepare: (extra) => pushPrepareReport(C1_ARGV, deps(extra), { foldPendingApprovalWrite: false }) };
+}
+const chainIds = (report) => report.chain.steps.map((step) => step.id);
+const FULL_CHAIN = ["repository-mode-promote", "repository-mode-stage", "repository-mode-commit", "push-threat-model-answers", "push-threat-model-materialize", "push-threat-model-stage",
+  "push-threat-model-message", "push-threat-model-commit", "verify-again", "push-init", "sign-and-wait", "approve-push", "git-push"];
+
+test("C72b-C1 C28: a missing promotion and threat model are printed as one ordered chain; every step is the agent's except the signature", () => {
+  const { root, prepare } = c1Fixture({ model: false });
+  try {
+    const { report } = prepare();
+    assert.equal(report.ready, false);
+    assert.deepEqual(chainIds(report), FULL_CHAIN);
+    assert.deepEqual(report.chain.steps.map((step) => step.n), FULL_CHAIN.map((_, index) => index + 1));
+    assert.deepEqual(report.chain.steps.filter((step) => step.who === "human").map((step) => step.id), ["sign-and-wait"], "the signature is the one human step");
+    const byId = Object.fromEntries(report.chain.steps.map((step) => [step.id, step]));
+    assert.match(byId["repository-mode-promote"].command, /repository-mode-promote\.mjs.* --root .* --to remote-tracked/u);
+    assert.equal(byId["repository-mode-stage"].command, "git add -- project/pipeline.json");
+    assert.match(byId["repository-mode-commit"].command, /^git commit -m "[^"]+" --trailer "AI-Assisted: true" --trailer "Dispatch: stage-0 \(elephant\)" -- project\/pipeline\.json$/u);
+    assert.match(byId["push-threat-model-answers"].text, /scratch\/push-threat-answers\.json/u);
+    assert.match(byId["push-threat-model-answers"].text, /JSON array of four/u);
+    assert.match(byId["push-threat-model-materialize"].command, /pipeline-state\.mjs materialize-push-threat-model --answers-file scratch\/push-threat-answers\.json$/u);
+    assert.equal(byId["push-threat-model-stage"].command, "git add -- project/push-threat-model.md");
+    assert.match(byId["push-threat-model-commit"].command, /^git commit -F scratch\/.+ -- project\/push-threat-model\.md$/u);
+    assert.match(byId["push-init"].command, /push-init\.mjs --root .* --by tester --remote origin --destination refs\/heads\/main$/u);
+    assert.equal(byId["sign-and-wait"].command, null, "the subject binds the commits above, so the exact pair is printed by push-init after them");
+    assert.equal(byId["sign-and-wait"].printedBy, "push-init");
+    assert.match(byId["approve-push"].command, /pipeline-state\.mjs approve-push --by tester --remote origin --destination refs\/heads\/main --proof-request .* --proof-authority .* --proof /u);
+    assert.match(byId["git-push"].command, /^git push origin HEAD:refs\/heads\/main$/u);
+    assert.equal(report.chain.steps.every((step) => step.who === "human" || typeof step.text === "string" && step.text !== ""), true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C72b-C1 C28: only what is missing is in the chain; a ready report without a notice carries none; chat has no signature step", () => {
+  const modelOnly = c1Fixture({ model: false, mode: "remote-tracked" });
+  const modeOnly = c1Fixture({ model: true });
+  const nothing = c1Fixture({ model: true, mode: "remote-tracked" });
+  try {
+    const noModel = modelOnly.prepare().report;
+    assert.deepEqual(chainIds(noModel), ["push-threat-model-answers", "push-threat-model-materialize", "push-threat-model-stage", "push-threat-model-message", "push-threat-model-commit", "push-init", "sign-and-wait", "approve-push", "git-push"],
+      "the threat model is an evidence path, so no Verify step is added for it");
+    const mode = modeOnly.prepare().report;
+    assert.equal(mode.ready, true, "the promotion is advice: ready does not move");
+    assert.deepEqual(chainIds(mode), ["repository-mode-promote", "repository-mode-stage", "repository-mode-commit", "verify-again", "push-init", "sign-and-wait", "approve-push", "git-push"]);
+    assert.equal(Object.hasOwn(nothing.prepare().report, "chain"), false, "nothing missing, nothing to chain");
+    const chat = c1Fixture({ model: true });
+    try {
+      const chatReport = chat.prepare({ readHumanApprovalMode: () => ({ mode: "chat", scope: "global" }) }).report;
+      assert.deepEqual(chainIds(chatReport), ["repository-mode-promote", "repository-mode-stage", "repository-mode-commit", "verify-again", "push-init", "approve-push", "git-push"]);
+      assert.doesNotMatch(chatReport.chain.steps.find((step) => step.id === "approve-push").command, /--proof/u);
+    } finally { rmSync(chat.root, { recursive: true, force: true }); }
+  } finally { for (const fixture of [modelOnly, modeOnly, nothing]) rmSync(fixture.root, { recursive: true, force: true }); }
+});
+
+test("C72b-C1 C28: the chain names only commands that will not refuse: the writer steps only for an absent model or the generated unanswered block, the push-init range when the project has reconciliation", async () => {
+  const template = readFileSync(join(REPO_ROOT, "plugins", "pipeline-core", "docs", "default-push-threat-model.md"), "utf8");
+  const { PUSH_THREAT_MODEL_UNCHANGED_MARKER } = await import("../lib/push-threat-model-materialize.mjs");
+  const raw = c1Fixture({ model: true, modelText: template });
+  const generated = c1Fixture({ model: true, mode: "remote-tracked", modelText: `${template}\n## Project judgement\n\n${PUSH_THREAT_MODEL_UNCHANGED_MARKER}\n` });
+  const rawOnly = c1Fixture({ model: true, mode: "remote-tracked", modelText: template });
+  const ranged = c1Fixture({ model: false, reconciliation: true });
+  try {
+    assert.deepEqual(chainIds(raw.prepare().report), ["repository-mode-promote", "repository-mode-stage", "repository-mode-commit", "verify-again", "push-init", "sign-and-wait", "approve-push", "git-push"],
+      "the raw shipped template is not completable by the writer, so no writer step is printed for it");
+    assert.deepEqual(chainIds(generated.prepare().report).slice(0, 5), ["push-threat-model-answers", "push-threat-model-materialize", "push-threat-model-stage", "push-threat-model-message", "push-threat-model-commit"], "the generated unanswered block is completed by the writer");
+    assert.equal(Object.hasOwn(rawOnly.prepare().report, "chain"), false, "an uncompletable template alone leaves the check's own notice and remedy");
+    const initStep = (report) => report.chain.steps.find((step) => step.id === "push-init");
+    assert.match(initStep(ranged.prepare().report).text, /--base <ref> --candidate <ref>/u);
+    assert.doesNotMatch(initStep(c1Fixture({ model: false }).prepare().report).text, /--base/u);
+  } finally { for (const fixture of [raw, generated, rawOnly, ranged]) rmSync(fixture.root, { recursive: true, force: true }); }
+});
+
+test("C72b-C1 C28: printReport writes the chain to stderr in order even when the report is not ready; stdout stays the machine-readable report", () => {
+  const { root, prepare } = c1Fixture({ model: false });
+  try {
+    const result = prepare();
+    assert.equal(result.lines, null);
+    let stdout = ""; let stderr = "";
+    printReport(result, { write: (text) => { stdout += text; }, writeError: (text) => { stderr += text; } });
+    assert.equal(JSON.parse(stdout).chain.steps.length, FULL_CHAIN.length);
+    const positions = ["repository-mode-promote.mjs", "git add -- project/pipeline.json", "materialize-push-threat-model --answers-file", "git add -- project/push-threat-model.md", "push-init.mjs", "approve-push", "git push origin HEAD:refs/heads/main"].map((needle) => stderr.indexOf(needle));
+    assert.equal(positions.every((at) => at >= 0), true, stderr);
+    assert.deepEqual([...positions].sort((a, b) => a - b), positions, "printed in chain order");
+    assert.match(stderr, /^1\. \[agent\]/mu);
+    assert.match(stderr, /\[human\] Signature: /u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C72b-C1 C28: the chain also leads a ready report and the signing pair stays last", () => {
+  const { root, prepare } = c1Fixture({ model: true });
+  try {
+    const result = prepare();
+    let stderr = "";
+    printReport(result, { write: () => {}, writeError: (text) => { stderr += text; } });
+    assert.ok(stderr.indexOf("repository-mode-promote.mjs") >= 0 && stderr.indexOf("repository-mode-promote.mjs") < stderr.indexOf("Step: human authorize-critical"), "the chain comes before the signing block");
+    assert.ok(stderr.indexOf("Signing command and its exact wait, as one pair:") > stderr.indexOf("Step: agent push"), "the pair is still last");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C72b-C1 C28: the documentation path classes are exactly docs/**/*.md, README.md and CHANGELOG.md at the root", async () => {
+  const core = await import("../lib/push-prepare-core.mjs");
+  assert.equal(typeof core.isDocsOnlyPath, "function", "the shared classifier is exported from the lib");
+  for (const path of ["docs/guide.md", "docs/a/b/c.md", "README.md", "CHANGELOG.md"]) assert.equal(core.isDocsOnlyPath(path), true, path);
+  for (const path of ["docs/img/x.png", "docs/script.mjs", "docs", "docs/", "CLAUDE.md", "AGENTS.md", "src/README.md", "project/pipeline.json", "specs/f/spec.md", "specs/f/prd.md", "docs/../src/a.md", "/docs/a.md", "docs//a.md", "x/docs/a.md", ""]) assert.equal(core.isDocsOnlyPath(path), false, path);
+});
+
+test("C72b-C1 C28: the close's Verify is reused when only documentation changed since it, with the commits and paths named; anything else is stale", () => {
+  const root = mkdtempSync(join(tmpdir(), "c72b-c1-docs-"));
+  try {
+    const git = (...args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
+    for (const args of [["init", "-q", "-b", "main"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"]]) assert.equal(git(...args).status, 0);
+    const commit = (files, message) => {
+      for (const [path, text] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); }
+      assert.equal(git("add", "-A").status, 0); assert.equal(git("commit", "-q", "-m", message).status, 0);
+      return git("rev-parse", "HEAD").stdout.trim();
+    };
+    const verified = commit({ "src/a.mjs": "export const a = 1;\n", "docs/guide.md": "one\n", "README.md": "r\n", "CLAUDE.md": "c\n", "project/pipeline.json": "{}\n" }, "verified");
+    const check = (head, record = pushVerifyEvidence(verified)) => {
+      const base = readyDeps({ dir: root, gitHead: () => head });
+      const deps = { ...base, readFile: (path) => (path.endsWith("verify-latest.json") ? JSON.stringify(record) : base.readFile(path)) };
+      return pushPrepareReport(C1_ARGV, deps, { foldPendingApprovalWrite: false }).report.checks.find((entry) => entry.id === "verify-evidence");
+    };
+    const docs = commit({ "docs/guide.md": "two\n", "docs/new/more.md": "m\n", "README.md": "r2\n" }, "docs only");
+    const reused = check(docs);
+    assert.equal(reused.ok, true, JSON.stringify(reused));
+    assert.match(reused.message, /docs-only carry-forward/u);
+    assert.match(reused.caveat, /guard-push and the pre-push hook read the shared carry-forward/u, "the report says the guards may still refuse this Verify");
+    assert.deepEqual(reused.provenance?.changedPaths, ["README.md", "docs/guide.md", "docs/new/more.md"]);
+    assert.equal(reused.provenance?.verifiedCommit, verified);
+    assert.equal(check(docs, { ...pushVerifyEvidence(verified), exitCode: 1 }).ok, false, "a red record is never reused");
+    assert.equal(check(docs, pushVerifyEvidence("2b757618133eb27b62f1e427b2fb55895da42d86")).ok, false, "a record that is not an ancestor of HEAD is not reused");
+    const mixed = commit({ "docs/guide.md": "three\n", "src/a.mjs": "export const a = 2;\n" }, "docs and code");
+    assert.equal(check(mixed).ok, false, "one product path ends the reuse, whatever else changed");
+    const rename = commit({ "docs/moved.md": "x\n" }, "docs again");
+    assert.equal(git("mv", "docs/moved.md", "src/moved.md").status, 0); assert.equal(git("commit", "-q", "-m", "move out of docs").status, 0);
+    assert.equal(check(git("rev-parse", "HEAD").stdout.trim()).ok, false, "a file moved out of docs/ is a product path");
+    for (const [path, text] of [["CLAUDE.md", "c2\n"], ["project/pipeline.json", "{ }\n"], ["docs/diagram.png", "png\n"]]) {
+      const base = git("rev-parse", "HEAD").stdout.trim();
+      const head = commit({ [path]: text }, `touch ${path}`);
+      assert.equal(check(head, pushVerifyEvidence(base)).ok, false, `${path} is not a documentation path`);
+    }
+    assert.ok(rename);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

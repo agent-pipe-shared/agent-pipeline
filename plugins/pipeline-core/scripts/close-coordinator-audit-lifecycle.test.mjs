@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign as nodeSign } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
@@ -481,4 +481,55 @@ test("a new candidate after preparation refuses final State close without mutati
   assert.equal(result.status, 2);
   assert.match(result.stderr, /FCA-CANDIDATE-CHANGED/);
   assert.deepEqual(readFileSync(f.statePath), before);
+});
+
+// C72b C1 (B28; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): the raw design-approval request and the push request travel in the audit bundle like the approval references,
+// and the bundle is verified in a fresh clone of the commit that holds it.
+const B28_DESIGN = `scratch/design-approval-request-${h("d")}.json`;
+const B28_PUSH = "scratch/critical-push-request-0123456789ab.json";
+function b28Prepare(f, { design = true, push = true } = {}) {
+  if (design) { put(f.root, B28_DESIGN, `${JSON.stringify({ schema: "pipeline.design-approval-request.v1", bindingSha256: h("d") })}\n`); const state = JSON.parse(readFileSync(f.statePath)); state.planPresentation = { designApprovalRequestPath: B28_DESIGN }; writeFileSync(f.statePath, JSON.stringify(state)); }
+  if (push) put(f.root, B28_PUSH, `${JSON.stringify({ schema: "pipeline.critical-action-approval-request.v1", action: { kind: "push" } })}\n`);
+  const lifecycle = "close-audit";
+  const start = invoke(f.root, ["plan-start", "--root", f.root, "--lifecycle", lifecycle, "--actor", "PO", "--close-intent", "durable-stop"]); invokeAction(f.root, start.nextAction);
+  const checkpoint = invoke(f.root, ["plan-transition", "--root", f.root, "--lifecycle", lifecycle, "--actor", "PO", "--phase", "checkpointed"]); invokeAction(f.root, checkpoint.nextAction);
+  const plan = invoke(f.root, ["plan-transition", "--root", f.root, "--lifecycle", lifecycle, "--actor", "PO", "--phase", "feature-close-prepared", "--architecture-impact", "no-architecture-impact", "--continuity-close-request", "evidence/close-request.json", "--audit-request", "evidence/audit-request.json", "--critic-verify-lifecycle", f.lifecycle.receipt.id]);
+  invokeAction(f.root, plan.nextAction);
+  const bundleDir = join(f.root, "audit-bundles", "audit-feature", f.candidate.commit);
+  return { bundleDir, bundlePath: `audit-bundles/audit-feature/${f.candidate.commit}`, manifest: JSON.parse(readFileSync(join(bundleDir, "manifest.json"), "utf8")) };
+}
+test("C72b-C1 B28: the bundle carries the raw design-approval and push request files as their own evidence class, byte for byte", t => {
+  const f = fixture(t); const built = b28Prepare(f);
+  const items = built.manifest.evidence.items.filter((entry) => entry.item.startsWith("approval-request:"));
+  assert.deepEqual(items.map((entry) => [entry.item, entry.status, entry.code]), [["approval-request:design-1", "carried", null], ["approval-request:push-2", "carried", null]]);
+  const carriedBytes = (item) => readFileSync(join(built.bundleDir, item.bundlePath));
+  assert.deepEqual(carriedBytes(items[0]), readFileSync(join(f.root, B28_DESIGN)));
+  assert.deepEqual(carriedBytes(items[1]), readFileSync(join(f.root, B28_PUSH)));
+  assert.match(items[0].bundlePath, /^artifacts\/[0-9]{3}-approval-request$/u);
+});
+test("C72b-C1 B28: a close with no raw request file names no approval-request item, and an unreadable one is a typed gap", t => {
+  const none = b28Prepare(fixture(t), { design: false, push: false });
+  assert.deepEqual((none.manifest.evidence?.items ?? []).filter((entry) => entry.item.startsWith("approval-request")), []);
+  const f = fixture(t); put(f.root, B28_PUSH, "not json");
+  const gap = b28Prepare(f, { design: false, push: false });
+  assert.deepEqual(gap.manifest.evidence.items.filter((entry) => entry.item.startsWith("approval-request")).map((entry) => [entry.item, entry.status, entry.code, entry.bundlePath]), [["approval-request:push-1", "gap", "UNREADABLE", null]]);
+});
+test("C72b-C1 B28: the coordinator wires both: the freeze of a close that built a bundle verifies it in a fresh clone, and the audit options carry the request paths (structure pin; the freeze itself is not driven here)", () => {
+  const source = readFileSync(CLI, "utf8");
+  const freeze = source.slice(source.indexOf('values.phase === "candidate-frozen") {'), source.indexOf('values.phase === "final-verify-green") {'));
+  assert.match(freeze, /stored\.coordinator\.featureCloseAudit\?\.outputPath[\s\S]*verifyBundleInFreshClone\(\{ root, common, commit: candidate\.oid, bundleDir \}\)/u);
+  assert.match(source, /approvalRequestPathsOf\(root, snapshot\.state\)[\s\S]{0,200}approvalRequestPaths/u);
+});
+test("C72b-C1 B28: the close verifies the bundle in a fresh clone of the commit that holds it; a bundle the commit does not hold is the typed CLOSE-AUDIT-FRESH-CHECKOUT", async t => {
+  const support = await import("./close-coordinator-support.mjs");
+  assert.equal(typeof support.verifyBundleInFreshClone, "function");
+  for (const [committed, expectedCode] of [[true, null], [false, "CLOSE-AUDIT-FRESH-CHECKOUT"]]) {
+    const f = fixture(t); const built = b28Prepare(f, { design: false, push: false });
+    if (!committed) put(f.root, ".gitignore", "audit-bundles/\n");
+    git(f.root, ["add", "-A"]); git(f.root, ["commit", "-qm", "close commit"]);
+    const input = { root: f.root, common: join(f.root, ".git"), commit: git(f.root, ["rev-parse", "HEAD"]), bundleDir: built.bundlePath };
+    if (expectedCode === null) assert.deepEqual({ ...support.verifyBundleInFreshClone(input) }, { status: "verified", findings: [] });
+    else assert.throws(() => support.verifyBundleInFreshClone(input), (error) => error?.code === expectedCode && /AB-MANIFEST/u.test(error.message));
+    assert.deepEqual(readdirSync(join(f.root, ".git", "agent-pipeline")).filter((name) => name.startsWith("fresh-clone")).flatMap((name) => readdirSync(join(f.root, ".git", "agent-pipeline", name))), [], "the temporary clone is removed after the check");
+  }
 });
