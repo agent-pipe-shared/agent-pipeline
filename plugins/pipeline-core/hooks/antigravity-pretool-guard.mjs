@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { readTargetProtectedRootsAdvice, readToolScopeVerdict } from "../lib/guard/read-scope.mjs";
@@ -31,7 +31,7 @@ import { evaluateSlicingGuard } from "./guard-slicing.mjs";
 import { runAdapterGuard } from "../lib/adapter-guard-evaluate.mjs";
 import { crossRepositoryDenialReason } from "../lib/current-session-artifact-export.mjs";
 import { normalizeWin32DriveLetter } from "../lib/path-spelling.mjs";
-import { HOOK_STARTED_AT, PLUGIN_ROOT, allow, antigravityGuardPayload, bootstrapBarrierDenialReason, commandDisclosureFields, deny, diagnostic, foreignAntigravityExportReason, handOffAntigravityHostContext, humanOverrideFailureFields, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeDispatchPreparationGuidance, nativeReadTargets, normalizeAntigravityToolInput, readStdinBounded, recordAntigravityCloseConversation, timedOutSpawnResult } from "./antigravity-pretool-guard-core.mjs";
+import { HOOK_STARTED_AT, PLUGIN_ROOT, allow, antigravityGuardPayload, bootstrapBarrierDenialReason, commandDisclosureFields, deny, diagnostic, foreignAntigravityExportReason, handOffAntigravityHostContext, humanOverrideFailureFields, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeDispatchPreparationGuidance, nativeReadTargets, normalizeAntigravityToolInput, readStdinBounded, recordAntigravityCloseConversation, timedOutSpawnResult, withChildRecordLock } from "./antigravity-pretool-guard-core.mjs";
 
 export { allow, antigravityGuardPayload, bootstrapBarrierConsumeCommand, bootstrapBarrierDenialReason, deny, foreignAntigravityExportReason, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeReadTargets, normalizeAntigravityToolInput, recordAntigravityCloseConversation } from "./antigravity-pretool-guard-core.mjs";
 
@@ -269,8 +269,9 @@ export async function runAntigravityPreToolGuard(rawInput) {
   // C68 D13 (F2 a): a governed code-writing child's worktree is recorded against the one armed dispatch of its parent, then offered to the Windows hardening predicate. Observation only: never a refusal.
   if (childWorktree.status === "governed" && nativeChild.attributed) {
     try {
-      const recorded = await recordNativeChildWorktree({ attributed: nativeChild.attributed, governed: childWorktree, modelCheck: nativeChild.modelCheck });
-      if (!["not-applicable", "already-recorded"].includes(recorded.status)) diagnostic("agy-child-worktree", { status: recorded.status, reason: recorded.reason, operationIds: recorded.operationIds, hardening: recorded.hardening?.status, failed: recorded.hardening?.failed, effect: "evidence only, this refuses nothing" });
+      const recorded = await withChildRecordLock({ commonDir: dirname(dirname(childWorktree.adminDir)), childId: nativeChild.attributed.childConversationId,
+        fn: () => recordNativeChildWorktree({ attributed: nativeChild.attributed, governed: childWorktree, modelCheck: nativeChild.modelCheck }) });
+      if (!["not-applicable", "already-recorded", "record-in-progress"].includes(recorded.status)) diagnostic("agy-child-worktree", { status: recorded.status, reason: recorded.reason, operationIds: recorded.operationIds, hardening: recorded.hardening?.status, failed: recorded.hardening?.failed, effect: "evidence only, this refuses nothing" });
     } catch (error) { diagnostic("agy-child-worktree-failed", { name: error?.name, code: error?.code, effect: "evidence only, this refuses nothing" }); }
   }
   // G20-43: a resolved model that differs from the registry cell is recorded in the verdict and noticed here (one stderr line), never denied.

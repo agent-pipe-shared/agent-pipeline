@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { CODEX_T1_ASSURANCE_BY_ADAPTER, CRITIC_FILL_VOCABULARY, fillCriticBriefing } from "../lib/critic-briefing-build.mjs";
 import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
 import { addCriticReviewLineage } from "../lib/feature-package-registration.mjs";
-import { admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, readRoundState, reboundRequestRoute, releaseRoundPacket, roundCloseCommand, salvageCapturedReturn, writeRoundState } from "../lib/critic-round.mjs";
+import { acquireRoundLock, admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, readRoundState, reboundRequestRoute, releaseRoundPacket, roundCloseCommand, salvageCapturedReturn, writeRoundState } from "../lib/critic-round.mjs";
 import { SAFE_ID, admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
 import { runCriticSplitMergeForRound } from "./critic-split-merge.mjs";
 import { recordedRoundOutcome, runSessionCriticFinalizerCli } from "./session-critic-finalizer.mjs";
@@ -24,12 +24,13 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const VERB = "critic-round";
 const AGENT_TYPES = ["critic", "critic-high-risk", "default"];
 const LABEL = /^[a-z0-9][a-z0-9._-]{0,40}$/u;
-const CODE_PREFIX = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+: /u;
+const PREPARE_LOCK_FOLDER = "prepare-lock";
+const CODE_PREFIX =/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+: /u;
 /** C72 W2-K1: the refusals of the collect step whose cause is a Source return that was never issued; the recovery mode of close replays the Critic's captured final message for exactly these. */
 const RECOVERABLE_COLLECT = new Set(["CRR-NO-RECORD", "CSM-PACKET-NO-RECORDS", "CSM-CHILD-MISSING", "CSM-CHILD-PENDING"]);
 
 /** The file functions of the injected `deps` (tests keep the round in memory); the real ones otherwise. */
-const fsOf = (deps) => ({ existsSync: deps.exists ?? nodeFs.existsSync, readFileSync: deps.readFile ?? nodeFs.readFileSync, mkdirSync: deps.mkdir ?? nodeFs.mkdirSync, writeFileSync: deps.writeFile ?? nodeFs.writeFileSync });
+const fsOf = (deps) => ({ existsSync: deps.exists ?? nodeFs.existsSync, readFileSync: deps.readFile ?? nodeFs.readFileSync, mkdirSync: deps.mkdir ?? nodeFs.mkdirSync, writeFileSync: deps.writeFile ?? nodeFs.writeFileSync, ...(deps.writeFile === undefined && deps.mkdir === undefined ? { renameSync: nodeFs.renameSync } : {}) });
 const refuse = (host, step, sub, code, reason, repair = host.usageRepair(`${VERB} ${sub}`)) => host.stopped(VERB, step, { code, reason, repair }, code);
 const argumentRefusal = (host, sub, reason) => refuse(host, "arguments", sub, "PREP-ARGUMENT", reason);
 
@@ -110,7 +111,7 @@ function deltaRound(options, deps, host) {
   const log = `${evidenceDir}/${options.label}.log`, out = `${evidenceDir}/${options.label}.json`;
   const argv = [join(HERE, "critic-delta-round.mjs"), "--root", options.root, "--spec", options.spec, "--base", options.base, "--candidate", options.candidate, "--log", log, "--out", out, "--input", options.deltaInput,
     ...(options.commit === true ? ["--commit"] : []), ...(options.confirmFullRound === true ? ["--confirm-full-round"] : []), "--", ...options.command];
-  const ran = (deps.runCommand ?? ((exe, args) => nodeSpawn(exe, args, { cwd: options.root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: options.root } })))(process.execPath, argv);
+  const ran = (deps.runCommand ?? ((exe, args) => nodeSpawn(exe, args, { cwd: options.root, encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, CLAUDE_PROJECT_DIR: options.root } })))(process.execPath, argv);
   const answer = host.lastJson(ran.stdout);
   if (answer === null || typeof answer !== "object") return { refusal: refuse(host, "delta-round", "prepare", "PREP-DELTA-ROUND-FAILED", `the delta round driver printed no result (exit ${ran.status ?? 1}): ${String(`${ran.stdout ?? ""}${ran.stderr ?? ""}`).trim().slice(0, 600)}`, "read the output above, fix the cause and run the identical command again") };
   if (answer.status !== "complete") {
@@ -126,7 +127,24 @@ function deltaRound(options, deps, host) {
     registrationCommit: carried["registration-commit"] ?? options.registrationCommit, deltaRequest: carried["delta-request"] ?? options.deltaRequest, taskId: carried["task-id"] ?? options.taskId } };
 }
 
+/**
+ * C73 G12b (AC-264, section G12 item 7): every prepare writes the ONE shared admit request `scratch/session-critic-finalization-request.json` (critic-dispatch-preflight.mjs:529) and then admits it, so two prepares at once
+ * (two ranges, or two labels of one range) overwrite each other's request between the write and the admit. One prepare at a time per repository: a second one waits a bounded time and is then refused with CRR-ROUND-BUSY naming
+ * the running one (pid, label, age, wait), never a corrupt round. Real file system only: the in-memory test deps (`deps.mkdir`, `deps.writeFile`) take no lock.
+ */
 export function prepareCriticRound(options, deps, host) {
+  let lock = null;
+  if (deps.mkdir === undefined && deps.writeFile === undefined && typeof options.root === "string") {
+    try { lock = acquireRoundLock({ root: options.root, folder: PREPARE_LOCK_FOLDER, holder: `critic-round prepare${options.sessionLabel === undefined ? "" : ` --session-label ${options.sessionLabel}`}`, ...(deps.roundLockWaitMs === undefined ? {} : { waitMs: deps.roundLockWaitMs }) }); }
+    catch (error) {
+      // Only a running prepare refuses; a lock that cannot be created at all (unwritable or missing root) leaves the prepare to fail at its own first write, as before.
+      if (error?.code === "CRR-ROUND-BUSY") return refuse(host, "lock", "prepare", "CRR-ROUND-BUSY", String(error.message), "run the identical command again once the running prepare has finished (it then reuses the packet id of its round)");
+    }
+  }
+  try { return prepareCriticRoundUnlocked(options, deps, host); } finally { lock?.release(); }
+}
+
+function prepareCriticRoundUnlocked(options, deps, host) {
   const root = options.root;
   const runner = criticRunnerFromEnv(deps.env ?? process.env);
   const invalid = validatePrepareFlags(options, runner, host);
@@ -252,6 +270,13 @@ export function closeCriticRound(options, deps, host) {
     }
     return refuse(host, "lineage", "close", "PREP-ROUND-LINEAGE-OPEN", `this round was finalized but its lineage is not registered yet${retry?.code === undefined ? "" : ` (cause ${retry.code}: ${String(retry.message ?? "").slice(0, 1200)})`}`,
       `the Critic output is kept and the round is finalized: this is a typed retry, never a new dispatch. Fix the named cause and run the identical close command again, or run register-feature-package.mjs --root ${root} --add-review-lineage --packet ${state.packetId}, then commit the paths it prints`);
+  }
+  // C73 G12b: the admit request is ONE shared file; a later prepare of another round replaces it. Finalizing would then act on that other round's request, so the close says so and repairs it by preparing this folder again (it reuses its packet id).
+  let requestOwner = null;
+  try { requestOwner = JSON.parse(String(fsOf(deps).readFileSync(resolve(root, state.requestPath), "utf8")))?.packetId ?? null; } catch { requestOwner = null; }
+  if (typeof requestOwner === "string" && requestOwner !== state.packetId) {
+    return refuse(host, "request", "close", "CRR-REQUEST-REPLACED", `the shared request ${state.requestPath} now belongs to packet ${requestOwner}, a later prepare of another round, not to this round's packet ${state.packetId}; nothing was written`,
+      "run the prepare command of this round again (it reuses this round's packet id and writes its request back), then this close command; prepare rounds one after another, closing each before the next");
   }
   let collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeForRound, folder: options.folder });
   // C72 W2-K1 (PO requirement 2026-11-29, B17): the recovery mode of this close. It is entered by the close itself, never by a file the caller writes: when the packet holds no usable Source return, the final

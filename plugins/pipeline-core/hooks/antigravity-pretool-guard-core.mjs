@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "antigravity-pretool-guard-core" (layer 0), split out of antigravity-pretool-guard.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { read, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { closeSync, existsSync, mkdirSync, openSync, read, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { humanGuardOverrideInternals } from "../lib/human-guard-override.mjs";
 import { placeholder, renderHumanCopySafeCommand } from "../lib/copy-safe-command.mjs";
@@ -93,6 +93,28 @@ export function timedOutSpawnResult() {
   const error = new Error("Antigravity PreToolUse hook budget is exhausted");
   error.code = "ETIMEDOUT";
   return { status: null, signal: "SIGTERM", error, stdout: "", stderr: "" };
+}
+
+/**
+ * C73 G12b (AC-264 closest, Antigravity report 5.2 item 3): the first calls of ONE governed child run in parallel hook processes, and each of them reaches the worktree recording
+ * (evidence only). Without this the losers of the race failed with AGY-CHILD-WORKTREE-OPERATION-BOUND and repeated the heavy binding path. Exactly one process records; a call that finds the
+ * recording in progress returns `record-in-progress` at once (observation never waits, never refuses), and the next call finds the finished record. A lock older than `staleMs` is taken over.
+ */
+export async function withChildRecordLock({ commonDir, childId, fn, staleMs = 30_000, fs = { openSync, closeSync, rmSync, statSync, mkdirSync } } = {}) {
+  if (typeof childId !== "string" || !/^[A-Za-z0-9_.-]{1,160}$/u.test(childId)) return fn();
+  const dir = join(commonDir, "agent-pipeline", "run", "agy-child-record-locks");
+  const lock = join(dir, `${childId}.lock`);
+  if (existsSync(join(commonDir, "agent-pipeline", "run", "agy-child-worktrees", `${childId}.json`))) return fn();
+  const take = () => { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); fs.closeSync(fs.openSync(lock, "wx", 0o600)); };
+  try { take(); }
+  catch (error) {
+    if (error?.code !== "EEXIST") return fn();
+    let age = 0;
+    try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { age = 0; }
+    if (age <= staleMs) return { status: "record-in-progress" };
+    try { fs.rmSync(lock, { force: true }); take(); } catch { return { status: "record-in-progress" }; }
+  }
+  try { return await fn(); } finally { try { fs.rmSync(lock, { force: true }); } catch { /* a lock that is already gone is released */ } }
 }
 
 export function readStdinBounded(timeoutMs = STDIN_TIMEOUT_MS) {

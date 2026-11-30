@@ -365,3 +365,100 @@ test("C73-G8 (4) the budget refusal of a message to a Critic with no recorded gr
   assert.match(exact, /do not resume it: an aborted Critic left no verdict/u, "the other-cause route is unchanged");
   assert.match(criticResumeRefusalText({ agentId: "ae4b9c", expected: null }), /the grant line of its checkpoint notice/u, "without a line the earlier text stays");
 });
+
+// ---- C73 G12b (AC-264 closest): two prepares of one round folder at once never read a torn state and never both own it ----------------------------------------------------------------
+test("C73-G12b writeRoundState replaces the state atomically: the bytes go to a temp file and are renamed onto round.json, so a reader never sees a half-written file", async () => {
+  const { readRoundState, writeRoundState } = await lib();
+  const fx = fixture();
+  const fsMod = await import("node:fs");
+  try {
+    const calls = [];
+    const spy = { ...fsMod, writeFileSync: (path, ...rest) => { calls.push(["write", String(path)]); return fsMod.writeFileSync(path, ...rest); }, renameSync: (from, to) => { calls.push(["rename", String(from), String(to)]); return fsMod.renameSync(from, to); } };
+    writeRoundState(fx.root, "f1", round(), { fs: spy });
+    const target = join(fx.root, "scratch", "critic-briefing", "f1", "round.json");
+    assert.ok(calls.every(([kind, path]) => kind !== "write" || path !== target), `no direct write onto round.json: ${JSON.stringify(calls)}`);
+    assert.ok(calls.some(([kind, , to]) => kind === "rename" && to === target), `a rename onto round.json: ${JSON.stringify(calls)}`);
+    assert.deepEqual(readRoundState(fx.root, "f1"), round());
+    assert.deepEqual(readdirSyncOf(join(fx.root, "scratch", "critic-briefing", "f1")), ["round.json"], "no temp file is left behind");
+  } finally { cleanup(fx); }
+});
+
+test("C73-G12b the round lock: a second holder of the same folder waits its bounded time and is refused with CRR-ROUND-BUSY naming the running one; another folder is not blocked; a stale lock is taken over", async () => {
+  const mod = await lib();
+  assert.equal(typeof mod.acquireRoundLock, "function", "acquireRoundLock is exported");
+  const fx = fixture();
+  try {
+    const first = mod.acquireRoundLock({ root: fx.root, folder: "f1", holder: "prepare label-a", waitMs: 0 });
+    assert.throws(() => mod.acquireRoundLock({ root: fx.root, folder: "f1", holder: "prepare label-b", waitMs: 150 }),
+      (error) => error.code === "CRR-ROUND-BUSY" && /prepare label-a/u.test(error.message) && new RegExp(`pid ${process.pid}\\b`, "u").test(error.message) && /waited/u.test(error.message) && /repair:/u.test(error.message));
+    const other = mod.acquireRoundLock({ root: fx.root, folder: "f2", holder: "prepare label-c", waitMs: 0 });
+    other.release();
+    first.release();
+    mod.acquireRoundLock({ root: fx.root, folder: "f1", holder: "prepare label-b", waitMs: 0 }).release();
+    // a live holder is never evicted, however old its lock is
+    const old = mod.acquireRoundLock({ root: fx.root, folder: "f3", holder: "old but alive", waitMs: 0, now: () => Date.now() - 10 * 60_000 });
+    assert.throws(() => mod.acquireRoundLock({ root: fx.root, folder: "f3", holder: "fresh", waitMs: 0, staleMs: 60_000 }), (error) => error.code === "CRR-ROUND-BUSY" && /old but alive/u.test(error.message));
+    old.release();
+    // the lock of a process that is gone is taken over
+    const gone = spawnSync(process.execPath, ["-e", "0"]);
+    assert.equal(gone.status, 0);
+    const lockFile = join(fx.root, "scratch", "critic-briefing", "f4", "round.lock");
+    mkdirSync(join(fx.root, "scratch", "critic-briefing", "f4"), { recursive: true });
+    writeFileSync(lockFile, JSON.stringify({ pid: gone.pid, holder: "dead", since: Date.now() }));
+    const taken = mod.acquireRoundLock({ root: fx.root, folder: "f4", holder: "fresh", waitMs: 0 });
+    assert.match(readFileSync(lockFile, "utf8"), /"holder":"fresh"/u);
+    taken.release();
+    assert.equal(existsSync(lockFile), false, "release removes the lock");
+    assert.deepEqual(readdirSyncOf(join(fx.root, "scratch", "critic-briefing", "f4")), [], "no claimed copy is left behind");
+  } finally { cleanup(fx); }
+});
+
+test("C73-G12b a prepare while another prepare of the repository runs is refused CRR-ROUND-BUSY naming it and writes nothing; a close whose shared request another round replaced is refused CRR-REQUEST-REPLACED", async () => {
+  const mod = await lib();
+  const { prepareCriticRound } = await import("../scripts/critic-round-cli.mjs");
+  const fx = fixture();
+  try {
+    const OTHER = "6".repeat(32);
+    mkdirSync(join(fx.root, "scratch"), { recursive: true });
+    writeFileSync(join(fx.root, "scratch", "req.json"), JSON.stringify({ packetId: OTHER }));
+    const host = { usageRepair: () => "usage", stopped: (_verb, step, info) => ({ status: "stopped", step, code: info.code, reason: info.reason }),
+      prepareCriticDispatch: () => ({ status: "ready", candidate: "c", next: { requestPath: "scratch/req.json", briefings: [{ path: "scratch/critic-briefing/f9/briefing.md", entryId: "e1" }] } }) };
+    const options = { root: fx.root, modelId: "claude-sonnet-5-5", effort: "high", routeId: "r", adapter: "a", provider: "p", sessionLabel: "label-b" };
+    const deps = { env: { CLAUDECODE: "1" }, roundLockWaitMs: 120 };
+    const held = mod.acquireRoundLock({ root: fx.root, folder: "prepare-lock", holder: "critic-round prepare --session-label label-a", waitMs: 0 });
+    const busy = prepareCriticRound(options, deps, host);
+    assert.equal(busy.code, "CRR-ROUND-BUSY");
+    assert.match(busy.reason, /label-a/u);
+    assert.equal(existsSync(join(fx.root, "scratch", "critic-briefing", "f9")), false, "the refused prepare wrote nothing");
+    held.release();
+    // the close of a round whose shared request was replaced by a later prepare of another round is refused, not finalized against the other round
+    const { closeCriticRound } = await import("../scripts/critic-round-cli.mjs");
+    mod.writeRoundState(fx.root, "f9", round({ packetId: PACKET_ID, requestPath: "scratch/req.json" }));
+    const replaced = closeCriticRound({ root: fx.root, folder: "f9" }, { recordedOutcome: () => null }, host);
+    assert.equal(replaced.code, "CRR-REQUEST-REPLACED");
+    assert.match(replaced.reason, new RegExp(OTHER, "u"));
+    writeFileSync(join(fx.root, "scratch", "req.json"), JSON.stringify({ packetId: PACKET_ID }));
+    assert.notEqual(closeCriticRound({ root: fx.root, folder: "f9" }, { recordedOutcome: () => null }, host).code, "CRR-REQUEST-REPLACED", "the request of the round itself passes this check");
+    mod.acquireRoundLock({ root: fx.root, folder: "prepare-lock", holder: "again", waitMs: 0 }).release();
+  } finally { cleanup(fx); }
+});
+
+test("C73-G12b two processes writing and reading one round state at once: no reader ever meets a torn state", async () => {
+  const fx = fixture();
+  try {
+    const script = join(fx.root, "hammer.mjs");
+    const libUrl = new URL("./critic-round.mjs", import.meta.url).href;
+    writeFileSync(script, `import { readRoundState, writeRoundState } from ${JSON.stringify(libUrl)};
+const [root, mode] = process.argv.slice(2); const end = Date.now() + 1500; let bad = 0, reads = 0;
+const state = { schema: "pipeline.critic-round.v1", packetId: "${PACKET_ID}", requestPath: "scratch/r.json", briefings: Array.from({ length: 400 }, (_, i) => "scratch/critic-briefing/f1/briefing-" + i + ".md"), runner: "codex", createdAt: "2026-11-28T10:00:00.000Z" };
+while (Date.now() < end) { if (mode === "write") writeRoundState(root, "f1", state); else { try { readRoundState(root, "f1"); reads++; } catch { bad++; } } }
+console.log(JSON.stringify({ mode, bad, reads }));
+`);
+    const { writeRoundState } = await lib();
+    writeRoundState(fx.root, "f1", round());
+    const { spawn } = await import("node:child_process");
+    const start = (mode) => new Promise((resolve) => { let out = ""; const child = spawn(process.execPath, [script, fx.root, mode], { stdio: ["ignore", "pipe", "inherit"] }); child.stdout.on("data", (d) => { out += d; }); child.on("close", () => resolve(JSON.parse(out))); });
+    const results = await Promise.all([start("write"), start("read"), start("read"), start("write")]);
+    assert.deepEqual(results.filter((r) => r.mode === "read").map((r) => r.bad), [0, 0], JSON.stringify(results));
+  } finally { cleanup(fx); }
+});

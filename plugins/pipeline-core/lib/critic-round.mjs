@@ -57,8 +57,55 @@ export function writeRoundState(root, folder, state, { fs = nodeFs } = {}) {
   const path = statePath(root, folder);
   checkState(state);
   fs.mkdirSync(join(root, "scratch", "critic-briefing", folder), { recursive: true });
-  fs.writeFileSync(path, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+  const body = `${JSON.stringify(state, null, 2)}\n`;
+  // C73 G12b: a reader of a round that another prepare is rewriting never meets a half-written file (that read was CRR-ROUND-INVALID or, in prepare, a silent fresh packet id): temp file, then rename.
+  if (typeof fs.renameSync !== "function") { fs.writeFileSync(path, body, { mode: 0o600 }); return path; }
+  const temp = `${path}.${process.pid}.${Date.now().toString(36)}.tmp`;
+  try { fs.writeFileSync(temp, body, { mode: 0o600 }); fs.renameSync(temp, path); }
+  catch (error) { try { nodeFs.rmSync(temp, { force: true }); } catch { /* the temp file may never have been created */ } throw error; }
   return path;
+}
+
+const LOCK_WAIT_MS = 20_000;
+const LOCK_STALE_MS = 120_000;
+const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error?.code === "EPERM"; } };
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * C73 G12b: the one-holder lock of a round folder (`scratch/critic-briefing/<folder>/round.lock`, created exclusively). A second holder waits at most `waitMs`, then is refused with CRR-ROUND-BUSY naming the running holder
+ * (pid, label, age) and the wait, never a corrupt round. A lock whose process is gone, or older than `staleMs`, is taken over. @returns {{ release: () => void }}
+ */
+export function acquireRoundLock({ root, folder, holder = "critic-round prepare", waitMs = LOCK_WAIT_MS, staleMs = LOCK_STALE_MS, now = Date.now, fs = nodeFs } = {}) {
+  const dir = join(root, "scratch", "critic-briefing", folder);
+  statePath(root, folder);
+  fs.mkdirSync(dir, { recursive: true });
+  const lock = join(dir, "round.lock");
+  const started = Date.now();
+  const mine = JSON.stringify({ pid: process.pid, holder, since: now() });
+  for (;;) {
+    try { fs.writeFileSync(lock, mine, { flag: "wx", mode: 0o600 }); return { release() { try { if (fs.readFileSync(lock, "utf8") === mine) fs.rmSync(lock, { force: true }); } catch { /* already released */ } } }; }
+    catch (error) { if (error?.code !== "EEXIST") throw error; }
+    let raw = null, held = null;
+    try { raw = fs.readFileSync(lock, "utf8"); held = JSON.parse(raw); } catch { held = null; }
+    const age = typeof held?.since === "number" ? now() - held.since : 0;
+    // A lock is taken over only when its holder is provably gone (its process is dead), or it is unreadable for longer than `staleMs` (never the lock of a live holder, however old).
+    let mtimeAge = 0;
+    try { mtimeAge = Date.now() - fs.statSync(lock).mtimeMs; } catch { mtimeAge = 0; }
+    const gone = held !== null && Number.isInteger(held.pid) && held.pid !== process.pid && !pidAlive(held.pid);
+    const unreadable = (held === null || !Number.isInteger(held.pid)) && mtimeAge > Math.min(staleMs, 5_000);
+    if (gone || unreadable) {
+      // Claim the stale lock by renaming it to a name of its own first, so two waiters never both delete: only one rename succeeds, and a lock that is not the stale one just read is put back.
+      const claimed = `${lock}.stale.${process.pid}.${Date.now().toString(36)}`;
+      try { fs.renameSync(lock, claimed); } catch { continue; }
+      try { if (raw !== null && fs.readFileSync(claimed, "utf8") !== raw) { try { fs.renameSync(claimed, lock); continue; } catch { /* a newer lock exists: drop the claimed copy */ } } } catch { /* the claimed copy is dropped below */ }
+      try { fs.rmSync(claimed, { force: true }); } catch { /* nothing left to remove */ }
+      continue;
+    }
+    if (Date.now() - started >= waitMs) {
+      throw new RoundError("CRR-ROUND-BUSY", `another prepare of the round folder ${folder} is running (pid ${held.pid}, ${String(held.holder).slice(0, 80)}, started ${Math.round(age / 1000)} s ago); waited ${Math.round((Date.now() - started) / 1000)} s; repair: run the identical command again once it has finished (it then reuses that round's packet id); a lock of a dead process is taken over by itself`);
+    }
+    sleepMs(100);
+  }
 }
 
 const refuse = (code, message) => ({ ok: false, code, message });
