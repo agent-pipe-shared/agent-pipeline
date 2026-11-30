@@ -22,7 +22,7 @@
 // handoverUpdatedMs()->number|null, headCommitMs()->number|null, readBytes(rel)->Buffer, promisedAdrPaths()->string[]|null. A reader that throws or is not supplied yields "unknown".
 
 import { createHash } from "node:crypto";
-import { SCANNER_EXCEPTIONS_PATH, closeSecurityScopeNote, elementsOfCompletedScan, formatSecurityCloseStatus, isCriticalStakes, parseScannerExceptions } from "./security-close-status.mjs";
+import { SCANNER_EXCEPTIONS_PATH, closeSecurityScopeNote, elementsOfCompletedScan, formatSecurityCloseStatus, formatSecurityCoverageLine, isCriticalStakes, parseScannerExceptions } from "./security-close-status.mjs";
 import { LEGACY_CALIBRATION, NEUTRAL_CALIBRATION } from "./project-authority-read.mjs";
 import { inspectSpecJourneys, JOURNEY_REPAIR } from "./spec-journey-coverage.mjs";
 import { inspectUserGuideDuty, userGuideOpenItem } from "./spec-user-guide-duty.mjs";
@@ -71,7 +71,9 @@ function securityRow(readers) {
       // C29 (Codex run 3, C3): an empty or unreadable v2 capability plan travels beside the scanner states, so "present" never reads like every control passed.
       let verdictDocument = null; try { verdictDocument = JSON.parse(text(SECURITY_VERDICT_PATH)); } catch { verdictDocument = null; }
       const note = closeSecurityScopeNote(verdictDocument);
-      return row(id, "present", `${SECURITY_ENVELOPE_PATH} (${[...states, ...(note === null ? [] : [note])].join("; ")})`);
+      // C73 G7d: which scanners passed, were not applicable or are missing (the v2 coverage record), before the scope note; no record, no line.
+      const coverage = formatSecurityCoverageLine(verdictDocument);
+      return row(id, "present", `${SECURITY_ENVELOPE_PATH} (${[...states, ...(coverage === null ? [] : [coverage]), ...(note === null ? [] : [note])].join("; ")})`);
     } catch { /* unreadable scan result: fall through to the bare path */ }
   }
   return row(id, "present", SECURITY_ENVELOPE_PATH);

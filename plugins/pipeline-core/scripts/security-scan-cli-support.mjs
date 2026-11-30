@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { formatRuleSetLine } from "../lib/security-close-status.mjs";
+import { coverageAnswers, formatRuleSetLine, formatSecurityCoverageLine } from "../lib/security-close-status.mjs";
 import { loadManifestSafe } from "../lib/manifest.mjs";
 import { resolveProjectAuthorityPaths } from "../lib/project-authority-read.mjs";
 import { resolveSecurityGateMode } from "../lib/security-completeness-gate.mjs";
@@ -748,18 +748,7 @@ export function capabilityPlanFacts(rootDir, { env = process.env, platform = pro
   } catch { return { active: false }; }
 }
 
-/**
- * C72 W2-SEC (C46) + C73 G10a: what the v2 verdict (the exit authority) found, one list per answer so a missing required capability is never read as a pass: passed, not applicable (nothing to scan), skipped (an
- * optional capability whose tool should have run but is unavailable: the verdict reads it "not-applicable" and names it in `skippedCapabilities`), and required-capability-missing with the capability, its tool, the
- * reason it did not run and why it is required. A skipped capability is never listed as not applicable. Pure; null without a coverage record.
- */
-function coverageAnswers(verdictDoc) {
-  const coverage = verdictDoc?.coverage;
-  if (!coverage) return null;
-  const skippedReasons = verdictDoc.skippedCapabilities !== null && typeof verdictDoc.skippedCapabilities === "object" ? verdictDoc.skippedCapabilities : {};
-  const skipped = coverage.notApplicable.filter((id) => Object.hasOwn(skippedReasons, id));
-  return { coverage, skippedReasons, skipped, notApplicable: coverage.notApplicable.filter((id) => !skipped.includes(id)) };
-}
+/** C72 W2-SEC (C46) + C73 G10a: the multi-line v2 coverage answers; the shared reading (`coverageAnswers`) now lives in lib/security-close-status.mjs. */
 export function formatV2CoverageLines(verdictDoc) {
   const answers = coverageAnswers(verdictDoc);
   if (answers === null) return [];
@@ -775,11 +764,5 @@ export function formatV2CoverageLines(verdictDoc) {
   return lines;
 }
 
-/** C73 G10a (C46 rest): the same four answers as ONE line, the security line a close or an acceptance card can print; null without a coverage record. */
-export function formatSecurityCoverageLine(verdictDoc) {
-  const answers = coverageAnswers(verdictDoc);
-  if (answers === null) return null;
-  const list = (items) => (items.length === 0 ? "none" : items.join(", "));
-  const { coverage, skipped, notApplicable } = answers;
-  return `Security coverage -- passed: ${list(coverage.passed)}; not applicable: ${list(notApplicable)}; skipped (tool unavailable): ${list(skipped)}; required but missing: ${list(coverage.requiredCapabilityMissing.map((item) => item.capabilityId))}${coverage.other.length > 0 ? `; other: ${list(coverage.other.map((item) => `${item.capabilityId}=${item.outcome}`))}` : ""}`;
-}
+/** C73 G7d: the one-line coverage text lives in lib/security-close-status.mjs (the close readback reads it there); the script keeps its export. */
+export { formatSecurityCoverageLine };

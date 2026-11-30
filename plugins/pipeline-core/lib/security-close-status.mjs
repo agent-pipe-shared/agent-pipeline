@@ -376,6 +376,28 @@ export function closeSecurityScopeNote(doc) {
 }
 
 /**
+ * C72 W2-SEC (C46) + C73 G10a: what the v2 verdict (the exit authority) found, one list per answer so a missing required capability is never read as a pass: passed, not applicable (nothing to scan), skipped (an
+ * optional capability whose tool should have run but is unavailable: the verdict reads it "not-applicable" and names it in `skippedCapabilities`), and required-capability-missing with the capability, its tool, the
+ * reason it did not run and why it is required. A skipped capability is never listed as not applicable. Pure; null without a coverage record. C73 G7d: moved here from scripts/security-scan-cli-support.mjs (lib must not import scripts).
+ */
+export function coverageAnswers(verdictDoc) {
+  const coverage = verdictDoc?.coverage;
+  if (!coverage) return null;
+  const skippedReasons = verdictDoc.skippedCapabilities !== null && typeof verdictDoc.skippedCapabilities === "object" ? verdictDoc.skippedCapabilities : {};
+  const skipped = coverage.notApplicable.filter((id) => Object.hasOwn(skippedReasons, id));
+  return { coverage, skippedReasons, skipped, notApplicable: coverage.notApplicable.filter((id) => !skipped.includes(id)) };
+}
+
+/** C73 G10a (C46 rest): the same four answers as ONE line, the security line a close or an acceptance card can print; null without a coverage record. */
+export function formatSecurityCoverageLine(verdictDoc) {
+  const answers = coverageAnswers(verdictDoc);
+  if (answers === null) return null;
+  const list = (items) => (items.length === 0 ? "none" : items.join(", "));
+  const { coverage, skipped, notApplicable } = answers;
+  return `Security coverage -- passed: ${list(coverage.passed)}; not applicable: ${list(notApplicable)}; skipped (tool unavailable): ${list(skipped)}; required but missing: ${list(coverage.requiredCapabilityMissing.map((item) => item.capabilityId))}${coverage.other.length > 0 ? `; other: ${list(coverage.other.map((item) => `${item.capabilityId}=${item.outcome}`))}` : ""}`;
+}
+
+/**
  * The typed refusal of a critical calibration whose manifest configures no security gate (no manifest, no gates.security, or mode off),
  * or null for any other calibration (those keep reading "not applicable"). It names the exact repair argv: the physical plugin script
  * with this root, which the guard admits without a ceremony and which sets gates.security to the block onboarding writes.

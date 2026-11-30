@@ -93,7 +93,7 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
    - **Claude**: `Agent` / `Task` with the functional `agentType`.
    - **Codex**: Codex runs no PreToolUse hook for `spawn_agent`, so the governed admission is run by hand first. Write the briefing (`dispatch-briefing.mjs build --package <package.json> --out scratch/<briefing>.md`),
      run `codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing scratch/<briefing>.md` (the guard's admission; a refusal leaves no state), and only after exit 0 and `status: "prepared"` call `spawn_agent` with exactly the printed `spawn_agent.agent_type` (`worker`) and `spawn_agent.message`, keeping the
-     `pipeline-core:goldfish-implementor` (or `-mechanic`) role, within the printed `bindWindowSeconds`. Preparing the same briefing again is safe. A `worker` started without a prepared dispatch gets a SubagentStart notice that its work will not be integrated. Wait with `wait_agent` and `timeout_ms: 300000`: shorter polls cost a turn each.
+     `pipeline-core:goldfish-implementor` (or `-mechanic`) role, within the printed `bindWindowSeconds`. Preparing the same briefing again is safe. A `worker` started without a prepared dispatch gets a SubagentStart notice that its work will not be integrated. Wait with `wait_agent` and `timeout_ms: 300000`: shorter polls cost a turn each. After the child returns, run exactly the `hostCommitWaitCommand` the prepare answer carries (it waits for the host commit); do not compose it yourself.
    - **Antigravity**: `antigravity-native-dispatch-prepare.mjs prepare --root <repository-root> --request <native-dispatch-request.json>`; after exit 0 and
      `status: "prepared"` call `invoke_subagent` with the returned `invocation` fields unchanged (flat arguments, one child per call). No native implementation consent exists: read
      `references/antigravity-native-dispatch.md` first and ask the PO when the route returns no authored commit.
@@ -167,7 +167,7 @@ Owner: `docs/push-release-flow.md`, section "Releasing a consumer project". A co
 
 | Topic | Claude | Codex | Antigravity |
 | --- | --- | --- | --- |
-| Dispatch carrier | `Agent` / `Task`, functional `agentType` | `spawn_agent`, `nativeAgentType: "worker"`, after `codex-native-dispatch-prepare.mjs` (Codex runs no PreToolUse hook for `spawn_agent`) | `invoke_subagent` (flat args); read-only roles after `antigravity-native-dispatch-prepare.mjs`, Goldfish roles from the generated briefing, no consent |
+| Dispatch carrier | `Agent` / `Task`, functional `agentType` | `spawn_agent`, `nativeAgentType: "worker"`, after `codex-native-dispatch-prepare.mjs` (Codex runs no PreToolUse hook for `spawn_agent`); after the child returns the Codex Elephant runs exactly the answer's `hostCommitWaitCommand` | `invoke_subagent` (flat args); read-only roles after `antigravity-native-dispatch-prepare.mjs`, Goldfish roles from the generated briefing, no consent |
 | Mechanic and deep tiers | available | see `config/runner-profiles-v3.json` | `unavailable` there |
 | Tool budget | per-agent counter; a grant raises it | nothing counts it (the briefing says so) | nothing counts it (the briefing says so) |
 | Dispatch record model | host-observed | declared, labelled unobserved | see `references/antigravity-native-dispatch.md` |

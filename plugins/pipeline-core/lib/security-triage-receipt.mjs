@@ -97,9 +97,27 @@ export function untriagedFindings(root, now = new Date()) {
 /** The receipts of the project joined with their finding (rule, path) from the evidence, for the acceptance card; a receipt whose finding is gone keeps null rule and path. */
 export function triageReceiptRows(root, now = new Date()) {
   const byId = new Map(requiredInEvidence(root).map((finding) => [securityFindingId(finding), finding]));
-  const rows = readTriageReceipts(root).receipts.filter((entry) => !dismissalExpired(entry, now)).map((entry) => ({ findingId: entry.findingId, rule: byId.get(entry.findingId)?.rule ?? null, path: byId.get(entry.findingId)?.path ?? null, decision: entry.decision, reason: entry.reason }));
-  return rows.sort((a, b) => (a.rule === null) - (b.rule === null)); // stable: the receipts of the current scan first, so a bounded card shows them before older ones
+  // C73 G7d: the dismissals of one tool, rule and file are ONE row, like the acceptance text (G13): the count, rule, file, the distinct reasons and the digest of the sorted ids; a single dismissal, a fixed
+  // receipt and a receipt whose finding left the scan stay their own row. Every id stays in the receipt file.
+  const rows = []; const groups = new Map();
+  for (const entry of readTriageReceipts(root).receipts.filter((candidate) => !dismissalExpired(candidate, now))) {
+    const finding = byId.get(entry.findingId) ?? null;
+    const base = { findingId: entry.findingId, rule: finding?.rule ?? null, path: finding?.path ?? null, decision: entry.decision, reason: entry.reason };
+    const key = finding !== null && entry.decision === "accepted-with-reason" ? groupKeyOf(finding) : null;
+    if (key === null) { rows.push(base); continue; }
+    if (!groups.has(key)) { const group = { base, members: [] }; groups.set(key, group); rows.push(group); }
+    groups.get(key).members.push(entry);
+  }
+  const flat = rows.map((item) => {
+    if (item.members === undefined) return item;
+    const ids = [...new Set(item.members.map((entry) => entry.findingId))].sort();
+    if (ids.length === 1) return item.base;
+    const reasons = [...new Set(item.members.map((entry) => oneLine(entry.reason)))].join(" | ");
+    return { ...item.base, findingId: `${ids.length}x ${idsDigest(ids)}`, count: ids.length, findingIds: ids, reason: reasons };
+  });
+  return flat.sort((a, b) => (a.rule === null) - (b.rule === null)); // stable: the receipts of the current scan first, so a bounded card shows them before older ones
 }
+const idsDigest = (sortedIds) => createHash("sha256").update(sortedIds.join("\n")).digest("hex").slice(0, 12);
 
 /**
  * C72 W1-F1 (PO tile B30): every finding a receipt DISMISSES (`accepted-with-reason`; a `fixed` finding is no dismissal) as one line of the acceptance request's open checks, which the PO signs, so the one acceptance
@@ -141,7 +159,7 @@ const clipLine = (line) => (line.length > MAX_CHECK_LINE ? `${line.slice(0, MAX_
 function groupLine({ finding, members }) {
   if (members.length === 1) return clipLine(`${TRIAGE_DISMISSAL_PREFIX} ${members[0].findingId} (${members[0].decision}): ${oneLine(members[0].reason)}`);
   const ids = members.map((entry) => entry.findingId).sort();
-  const digest = createHash("sha256").update(ids.join("\n")).digest("hex").slice(0, 12);
+  const digest = idsDigest(ids);
   const path = oneLine(String(finding?.path ?? "an unknown file").replaceAll("\\", "/"));
   const where = path.length > 60 ? `...${path.slice(-57)}` : path;
   const head = clipLine([`${TRIAGE_DISMISSAL_PREFIX}s (${ids.length} accepted-with-reason)`, oneLine(finding?.rule ?? "unknown rule").slice(0, 60), "in", where, `[ids ${digest}]`].join(" "));

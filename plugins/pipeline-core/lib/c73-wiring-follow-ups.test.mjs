@@ -30,8 +30,72 @@ test("G9a: the transcript audit keeps child-session refusals and child usage", (
   assert.match(children, /usage: child\.usage/u);
 });
 
-// G10a close-quality-readback (formatSecurityCoverageLine) is NOT wired here: the function lives in scripts/security-scan-cli-support.mjs and lib must not import scripts/;
-// it has to move into lib/security-close-status.mjs (owned by the G13 slice) first. Named as a follow-up in the notes.
+// G7d: formatSecurityCoverageLine moved from scripts/security-scan-cli-support.mjs into lib/security-close-status.mjs (lib must not import scripts/) and the close readback uses it.
+test("G7d: the security coverage line lives in lib, the script still re-exports the same function, lib imports no script", async () => {
+  const lib = await import("./security-close-status.mjs");
+  const script = await import("../scripts/security-scan-cli-support.mjs");
+  assert.equal(typeof lib.formatSecurityCoverageLine, "function");
+  assert.equal(script.formatSecurityCoverageLine, lib.formatSecurityCoverageLine, "the script keeps its export, as the same function");
+  assert.doesNotMatch(source("lib", "security-close-status.mjs"), /from "\.\.\/scripts\//u);
+  assert.doesNotMatch(source("lib", "close-quality-readback.mjs"), /from "\.\.\/scripts\//u);
+});
+
+test("G7d: the close readback says which scanners passed, were not applicable or are missing, before the scope note", async () => {
+  const { closeQualityReadback } = await import("./close-quality-readback.mjs");
+  const scan = JSON.stringify({ scanners: [{ tool: "semgrep", status: "PASS", classification: "success" }] });
+  const verdict = JSON.stringify({ schema: "pipeline.security-verdict.v2", exitAuthority: "v1-blocking-logic", plan: { required: ["cap.sast"], optional: [] }, verdict: { blocking: false }, capabilityOutcomes: {}, controls: [],
+    coverage: { passed: ["cap.sast"], notApplicable: ["cap.sca"], requiredCapabilityMissing: [{ capabilityId: "cap.secrets", tool: "gitleaks", reason: "not installed", why: "required" }], other: [] } });
+  const readers = { exists: (p) => p.startsWith("evidence/security-latest"), listDir: () => [], readBytes: (p) => {
+    if (p === "evidence/security-latest.json") return Buffer.from(scan);
+    if (p === "evidence/security-latest.v2.verdict.json") return Buffer.from(verdict);
+    throw new Error("absent");
+  } };
+  const row = closeQualityReadback({ featureId: "f", readers }).find((entry) => entry.id === "security-scan");
+  assert.equal(row.status, "present");
+  const line = "Security coverage -- passed: cap.sast; not applicable: cap.sca; skipped (tool unavailable): none; required but missing: cap.secrets";
+  assert.ok(row.evidence.includes(line), row.evidence);
+  assert.ok(row.evidence.indexOf(line) < row.evidence.indexOf("v2 verdict reporting only"), "the coverage line stands before the scope note");
+  const bare = JSON.stringify({ schema: "pipeline.security-verdict.v2", exitAuthority: "v1-blocking-logic", plan: { required: ["cap.sast"], optional: [] }, verdict: { blocking: false }, capabilityOutcomes: {}, controls: [] });
+  const noCoverage = closeQualityReadback({ featureId: "f", readers: { ...readers, readBytes: (p) => (p === "evidence/security-latest.v2.verdict.json" ? Buffer.from(bare) : readers.readBytes(p)) } }).find((entry) => entry.id === "security-scan");
+  assert.doesNotMatch(noCoverage.evidence, /Security coverage/u, "no coverage record, no line");
+});
+
+test("G7d: the signing card groups standing dismissals per rule and file like the acceptance text; every id stays in the receipt file", async (t) => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const receipt = await import("./security-triage-receipt.mjs");
+  const { signatureHandoverPurpose } = await import("./critical-action-approval-card.mjs");
+  const root = mkdtempSync(join(tmpdir(), "g7d-card-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const findings = [3, 7, 11].map((line) => ({ tool: "semgrep", rule: "pipeline-default-dom-sink", severity: "high", path: "src/a.js", line }))
+    .concat([{ tool: "semgrep", rule: "pipeline-default-sql", severity: "medium", path: "src/db.js", line: 9 }]);
+  mkdirSync(join(root, "evidence"), { recursive: true });
+  writeFileSync(join(root, "evidence", "security-latest.json"), JSON.stringify({ findings, execution: null }));
+  const ids = findings.map((finding) => receipt.securityFindingId(finding));
+  mkdirSync(join(root, "project"), { recursive: true });
+  const rows = ids.map((findingId, index) => ({ findingId, decision: "accepted-with-reason", reason: index === 1 ? "second reason" : "bound parameters", recordedAt: "2026-11-30T10:00:00.000Z" }));
+  writeFileSync(join(root, receipt.SECURITY_TRIAGE_RECEIPTS_PATH), JSON.stringify({ schema: receipt.SECURITY_TRIAGE_RECEIPT_SCHEMA, receipts: rows }));
+  const card = receipt.triageReceiptRows(root, new Date("2026-12-01T00:00:00.000Z"));
+  assert.equal(card.length, 2, "three dismissals of one rule and file are one row, the other rule its own");
+  const grouped = card.find((entry) => entry.rule === "pipeline-default-dom-sink");
+  assert.equal(grouped.path, "src/a.js");
+  assert.equal(grouped.count, 3);
+  assert.match(grouped.findingId, /^3x [0-9a-f]{12}$/u, "count and digest of the sorted ids");
+  assert.match(grouped.reason, /bound parameters/u); assert.match(grouped.reason, /second reason/u);
+  assert.equal(receipt.readTriageReceipts(root).receipts.length, 4, "no receipt is dropped from the file");
+  const text = signatureHandoverPurpose({ kind: "feature-acceptance", language: "en", triageReceipts: card }).text;
+  assert.match(text, /3x [0-9a-f]{12} pipeline-default-dom-sink src\/a\.js accepted-with-reason/u);
+  assert.match(text, /\(2; finding/u, "the card counts rows, not receipts");
+});
+
+test("G7d: the Codex reference names that the Elephant runs the hostCommitWaitCommand after the child returns", () => {
+  const happy = source("skills", "pipeline-start", "references", "happy-path.md");
+  assert.match(happy, /hostCommitWaitCommand/u);
+  const caps = JSON.parse(source("config", "runner-capabilities.json"));
+  const carrier = caps.rows.find((entry) => entry.topic === "Dispatch carrier");
+  assert.match(carrier.codex, /hostCommitWaitCommand/u);
+  assert.ok(happy.includes(carrier.codex), "the happy-path table cell and the capability cell stay the same text");
+});
 
 test("G10a: the preflight and the governance diagnostic use the one scope status text", async () => {
   assert.match(source("lib", "pipeline-start-preflight-observe-core.mjs"), /governanceScopeStatusText/u);
