@@ -8,6 +8,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { validateCriticDispositionAddendum } from "./critic-disposition-addendum.mjs";
 import { readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
+import { securityTriageReceiptOnlyCommit } from "./critic-evidence-carry.mjs";
 import { CRITIC_EXPORT_FILES, CriticCourseAdmissionError, FEATURE_ID, OID, criticExportDirectoriesBound, digest, fail, gitBytes, object, regularBlobAt } from "./critic-export-receipt-read.mjs";
 
 // C70 U: these names, the Critic export receipt check and what it needs live in the read-only critic-export-receipt-read.mjs (a kernel path checks an export without loading this
@@ -329,6 +330,13 @@ const ADDENDUM_EVIDENCE_PATH = /^(?:backlog\/)?evidence\/[^/]+\.md$/u;
  * unreferenced file, or a source change ends the classification.
  */
 export function criticAddendumOnlyCommit(root, commit) {
+  // C73 S4d (AC-264): the one more commit the follower check and the carry admit beside a disposition addendum is the commit that only appends security triage receipts
+  // (critic-evidence-carry.mjs `securityTriageReceiptOnlyCommit`, the same append rule the carry already applies to a range). It rides on this function because
+  // the evidence-only definition in critic-course-admission.mjs reaches `exports`-profile commits only through it.
+  return disposition(root, commit) || securityTriageReceiptOnlyCommit(root, commit);
+}
+
+function disposition(root, commit) {
   try {
     const parents = gitBytes(root, ["rev-list", "--parents", "-n", "1", commit], "CCA-RANGE-READ").toString("utf8").trim().split(/\s+/u);
     if (parents.length !== 2) return false;

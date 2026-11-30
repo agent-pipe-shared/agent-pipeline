@@ -91,6 +91,27 @@ test("CDR04 resumed after the evidence commit: an existing diagnostic is not pro
   assert.ok(!calls.some((call) => call.args.includes("--add-delta-request")), "the request is not tried before the judgments exist");
 });
 
+// C73 S4d (item 2, AC-264; AGY greenfield 070_15): when the driver itself wrote the skeleton this run, the stop names how many paths came pre-filled (from the earlier round or the module map) and which
+// paths still need the Coordinator's ids, so a 41-path map is no longer re-read line by line. A path under the feature's evidence folder is counted apart (a registered evidence file needs no entry).
+test("C73-S4d (2) the judgment stop after a skeleton the driver wrote reports the pre-filled paths and the ones that still need ids, and a resumed run (input already there) reports none", async () => {
+  const skeleton = `${JSON.stringify({ pathInvariantMap: { "src/a.mjs": ["inv-a"], "src/b.mjs": [], "src/c.mjs": ["module-core"], "specs/f/evidence/d.json": [] } })}\n`;
+  const { deps, fs } = seam({
+    files: { "specs/f/evidence/d.json": "{}" },
+    verbs: {
+      "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json", diagnosticPath: "specs/f/evidence/d.json" }),
+      "--write-delta-skeleton": (args, files) => { files["scratch/delta-input.json"] = skeleton; return json({ status: "delta-skeleton-written", changedPaths: ["src/a.mjs", "src/b.mjs", "src/c.mjs", "specs/f/evidence/d.json"] }); },
+    },
+  });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.step, "judgment");
+  assert.deepEqual(result.skeleton, { paths: 4, prefilled: 2, needIds: ["src/b.mjs"], underEvidenceFolder: 1 });
+  assert.equal(fs["scratch/delta-input.json"], skeleton, "the judgment fields are still never filled");
+  const resumed = seam({ files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": skeleton }, verbs: { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }) } });
+  const again = await runCriticDeltaRound({ argv: ARGV, deps: resumed.deps });
+  assert.equal(again.step, "judgment");
+  assert.equal(Object.hasOwn(again, "skeleton"), false, "a skeleton the driver did not write this run is not reported");
+});
+
 test("CDR05 a changed behaviour path without a registered id stops with the missing paths named and no id invented", async () => {
   const input = `${JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: {} })}\n`;
   const { deps, calls, fs } = seam({

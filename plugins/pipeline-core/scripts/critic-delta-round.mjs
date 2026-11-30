@@ -261,11 +261,13 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
   }
 
   // 4/5. the input file and the Coordinator's two judgments
+  let skeletonWrittenNow = false;
   if (!d.exists(input)) {
     const written = lastJson(d.run("register-feature-package.mjs", ["--root", root, "--write-delta-skeleton", input, ...featureArgs]).stdout);
     if (written?.status !== "delta-skeleton-written") {
       return stop("skeleton", { code: written?.code ?? "CDR-SKELETON", detail: String(written?.reason ?? "the delta input skeleton could not be written").slice(0, 600), next: ["fix the cause named above and run this command again"] });
     }
+    skeletonWrittenNow = true;
   }
   let values;
   try { values = JSON.parse(d.readText(input)); } catch { values = null; }
@@ -287,7 +289,13 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
     return malformed("input", "CDR-INPUT-MALFORMED", input, [...new Set(all.map((entry) => entry.field))], "the input file", all.map((entry) => `${entry.field} ${entry.problem}`));
   }
   if (missingJudgment.length > 0) {
+    // C73 S4d (2): a skeleton this run wrote is summarised from the file itself: the entries the verb pre-filled (an earlier round of the course, else the owning module) and the paths that still need the Coordinator's ids.
+    const skeletonEntries = skeletonWrittenNow && mapOf !== null && typeof mapOf === "object" ? Object.entries(mapOf) : null;
+    const evidenceFolder = `specs/${feature ?? featureOfSpec(spec)}/evidence/`;
+    const skeleton = skeletonEntries === null ? null : { paths: skeletonEntries.length, prefilled: skeletonEntries.filter(([, ids]) => ids.length > 0).length,
+      needIds: skeletonEntries.filter(([path, ids]) => ids.length === 0 && !path.startsWith(evidenceFolder)).map(([path]) => path), underEvidenceFolder: skeletonEntries.filter(([path, ids]) => ids.length === 0 && path.startsWith(evidenceFolder)).length };
     return stop("judgment", {
+      ...(skeleton === null ? {} : { skeleton }),
       code: "CDR-JUDGMENT-MISSING", missing: missingJudgment, example: DELTA_INPUT_SHAPE,
       detail: `${input} has no boolean value for ${missingJudgment.join(", ")}`,
       next: [`set ${missingJudgment.join(" and ")} in ${input} yourself: they are the Coordinator's judgment and this driver never fills or defaults them. Complete example of the input (every required key; the values are placeholders for your own judgment, not defaults): ${DELTA_INPUT_SHAPE}`, "impactAmbiguous true makes the next round a FULL round over the whole feature range (the verb asks for --confirm-full-round)", "give every changed behaviour path its invariant ids in pathInvariantMap (the verb names the ones still missing in the next run), then run this command again"],

@@ -52,6 +52,24 @@ export function nextModuleSliceId(sliceId, takenIds = [], planSliceIds = []) {
   return `${sliceId}-r1000`;
 }
 
+const FURTHER_ATTEMPT_ID = /^(.+)-r([2-9]|[1-9]\d{1,2})$/u;
+const CORRECTION_NOTICE_FROM_ROUND = 4;
+
+/**
+ * C73 S4d (Codex greenfield 070_15: correction round 10 of one module with no signal): a module's further attempt is `<slice id>-r<N>`, and N is its correction round. From round 4 on this answers the
+ * ONE report-only notice (the round, the earlier round ids, the three options); below round 4, for a package without a module or for an id that is no further attempt it answers null. Pure, never throws, never a refusal.
+ */
+export function moduleCorrectionNotice(moduleId, id) {
+  try {
+    if (typeof moduleId !== "string" || moduleId === "" || typeof id !== "string") return null;
+    const match = FURTHER_ATTEMPT_ID.exec(id);
+    const round = match === null ? 0 : Number(match[2]);
+    if (round < CORRECTION_NOTICE_FROM_ROUND) return null;
+    const earlierRounds = [match[1], ...Array.from({ length: round - 2 }, (_, index) => `${match[1]}-r${index + 2}`)];
+    return { round, moduleId, sliceId: match[1], earlierRounds, message: `correction round ${round} for module ${moduleId}: earlier rounds ${earlierRounds.join(", ")}; options: split the slice, a design review of the module, a PO tile` };
+  } catch { return null; }
+}
+
 /** The modules of an approved architecture design in a PRD under `root` (repository-relative path); never throws. */
 export function readPrdModules(root, prd) {
   if (typeof prd !== "string" || prd === "" || isAbsolute(prd)) return refuse("DBG-MODULE-PLAN-UNREADABLE", "the module plan must be a repository-relative PRD path; repair: name the PRD that holds the approved architecture design");

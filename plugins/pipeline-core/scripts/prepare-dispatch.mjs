@@ -24,6 +24,7 @@ import { deriveCriticDeltaTargets } from "../lib/critic-delta-targets.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { buildDesignReviewBriefing } from "../lib/design-review-briefing.mjs";
 import { BRIEFING_PACKAGE_FIELDS_HELP, briefingPackageSkeleton } from "../lib/dispatch-briefing-build.mjs";
+import { moduleCorrectionNotice } from "../lib/module-dispatch-scope.mjs";
 import { closeCriticRound, prepareCriticRound } from "./critic-round-cli.mjs";
 
 export const DISPATCH_PREPARATION_SCHEMA = "pipeline.dispatch-preparation.v1";
@@ -134,8 +135,11 @@ const stepOf = (run) => (name, argv) => {
 // A step that gives a code but no words still has to show what it printed: the repair points at this output.
 const asReason = (step) => (step.value?.reason ?? step.value?.message ?? step.value?.error ? step.value : { ...(step.value ?? {}), reason: step.raw === "" ? undefined : step.raw });
 
+function readPackage(root, packagePath, deps) {
+  try { const parsed = JSON.parse((deps.readFile ?? readFileSync)(resolve(root, packagePath), "utf8")); return parsed !== null && typeof parsed === "object" ? parsed : {}; } catch { return {}; }
+}
 function packageRunner(root, packagePath, deps) {
-  try { return JSON.parse((deps.readFile ?? readFileSync)(resolve(root, packagePath), "utf8")).runner ?? "claude"; } catch { return "claude"; }
+  return readPackage(root, packagePath, deps).runner ?? "claude";
 }
 
 const NOT_RUNNABLE_CODE = "DBG-MODULE-NOT-RUNNABLE";
@@ -205,8 +209,11 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
   const built = step("dispatch-briefing.mjs", ["build", "--package", packagePath, "--out", briefing, "--root", root]);
   if (built.exit !== 0 || built.value?.ok !== true) return stopped(verb, "build", asReason(built), "PREP-BUILD-FAILED");
   const warnings = built.value.warnings ?? [];
-  const runner = packageRunner(root, packagePath, deps);
-  const common = { runner, briefing, sha256: built.value.sha256 ?? null, warnings, ...(beforeDispatch === null ? {} : { beforeDispatch }) };
+  const parsedPackage = readPackage(root, packagePath, deps);
+  const runner = parsedPackage.runner ?? "claude";
+  // C73 S4d (3): the build bound a module slice; from correction round 4 on the answer carries ONE report-only notice (never a stop; status, exit and call stay as they are).
+  const correction = moduleCorrectionNotice(parsedPackage.module, parsedPackage.id);
+  const common = { runner, briefing, sha256: built.value.sha256 ?? null, warnings, ...(correction === null ? {} : { correctionNotice: correction }), ...(beforeDispatch === null ? {} : { beforeDispatch }) };
   if (runner === "codex") {
     const prepared = step("codex-native-dispatch-prepare.mjs", ["prepare", "--root", root, "--briefing", briefing]);
     if (prepared.exit !== 0 || !["prepared", "not-applicable"].includes(prepared.value?.status)) return stopped(verb, "codex-prepare", asReason(prepared), "PREP-CODEX-PREPARE-FAILED");
@@ -844,6 +851,8 @@ if (isDirectInvocation(import.meta.url)) {
   const argv = process.argv.slice(2);
   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) { process.stdout.write(PREPARE_DISPATCH_HELP); process.exit(0); }
   const result = runPrepareDispatch(argv);
+  // C73 S4d (3): the correction notice of a module slice (single package or batch entries) is also printed as one line on stderr; report only.
+  for (const entry of [result, ...(Array.isArray(result.batch) ? result.batch : [])]) if (typeof entry?.correctionNotice?.message === "string") process.stderr.write(`NOTICE: ${entry.correctionNotice.message}\n`);
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   process.exit(result.status === "ready" ? 0 : 2);
 }

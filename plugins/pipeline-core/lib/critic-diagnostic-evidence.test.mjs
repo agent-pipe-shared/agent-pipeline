@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { existsSync, mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -893,4 +893,70 @@ test("C73-S4c a re-run without --base takes the required guardrails from the acc
     assert.equal(cli("d6").status, 0);
     assert.deepEqual(pathsOf("d6"), []);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// C73 S4d (item 1, AC-264; AGY greenfield 070_15 pass 25-26): the commit after the candidate that holds the security triage receipts (`security-scan.mjs --record-triage`) is evidence only: it adds
+// or appends rows to project/security-triage-receipts.json and nothing else. Every definition of "evidence-only" that admits an export or an addendum after the candidate admits it too; a commit that
+// touches any other path, or that rewrites, removes or malforms a row, is still a correction.
+const S4D_RECEIPTS = "project/security-triage-receipts.json";
+const s4dRow = (n, over = {}) => ({ findingId: `sf-${n.toString(16).padStart(16, "0")}`, decision: "accepted-with-reason", reason: "reviewed: the sink is not reachable", recordedAt: "2026-11-30T10:00:00.000Z", ...over });
+const s4dWrite = (f, rows, document = {}) => { mkdirSync(join(f.root, "project"), { recursive: true }); writeFileSync(join(f.root, S4D_RECEIPTS), `${JSON.stringify({ schema: "pipeline.security-triage-receipts.v1", receipts: rows, ...document }, null, 2)}\n`); };
+const s4dFollowers = (f, headCommit) => courseAdmission.classifyEvidenceOnlyFollowers({ repoRoot: f.root, featureId: FEATURE, candidateCommit: f.candidate.commit, headCommit });
+const s4dKind = (f, commit, profile) => courseAdmission.classifyEvidenceOnlyCommit({ repoRoot: f.root, featureId: FEATURE, commit, profile: courseAdmission.EVIDENCE_ONLY_PROFILES[profile] });
+test("C73-S4d (1) a commit that only adds or appends security triage receipts is evidence-only for the follower check, the profiles and the producer, and the diagnostic produced behind it validates", () => {
+  const f = followerFixture();
+  try {
+    s4dWrite(f, [s4dRow(1)]);
+    const first = commitAll(f.root, "chore(security): record triage receipt");
+    s4dWrite(f, [s4dRow(1), s4dRow(2, { decision: "fixed", reason: "patched" })]);
+    const second = commitAll(f.root, "chore(security): record a second triage receipt");
+    assert.deepEqual(s4dFollowers(f, second), { ok: true, reason: null, offending: null, commits: [first, second] });
+    for (const [commit, profile] of [[first, "followers"], [second, "followers"], [second, "carry"]]) assert.notEqual(s4dKind(f, commit, profile), null, `${profile} admits the receipt commit ${commit.slice(0, 8)}`);
+    assert.equal(s4dKind(f, second, "counters"), null, "the course counters stay registrations only");
+    const value = produceCriticDiagnostic(followerOptions(f));
+    assert.deepEqual(value.candidate, f.candidate, "the candidate, not HEAD, stays the bound identity");
+    assert.equal(value.targeted.status, "passed");
+    assert.equal(validateCriticDiagnostic(value, { root: f.root, candidate: f.candidate }).targeted.status, "passed", "the registration-side validator admits the same follower HEAD");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+test("C73-S4d (1) a receipt commit with any other path, a rewritten, removed or malformed row, another shape or an executable file is a correction: the follower check names it and the producer refuses and writes nothing", () => {
+  const cases = [
+    ["a receipt plus a source change", (f) => { s4dWrite(f, [s4dRow(1)]); writeFileSync(join(f.root, "src/code.mjs"), "export const delivered = 2;\n"); }],
+    ["a receipt plus another project file", (f) => { s4dWrite(f, [s4dRow(1)]); writeFileSync(join(f.root, "project/other-record.json"), "{}\n"); }],
+    ["a receipt plus a test file", (f) => { s4dWrite(f, [s4dRow(1)]); writeFileSync(join(f.root, "src/code.test.mjs"), "// a test\n"); }],
+    ["a malformed appended row (bad id)", (f) => s4dWrite(f, [s4dRow(1, { findingId: "sf-xyz" })])],
+    ["an appended row with an unknown decision", (f) => s4dWrite(f, [s4dRow(1, { decision: "wont-fix" })])],
+    ["an appended row with a blank reason", (f) => s4dWrite(f, [s4dRow(1, { reason: "   " })])],
+    ["another schema", (f) => s4dWrite(f, [s4dRow(1)], { schema: "pipeline.other.v1" })],
+    ["an extra document key", (f) => s4dWrite(f, [s4dRow(1)], { note: "extra" })],
+    ["an executable receipt file", (f) => { s4dWrite(f, [s4dRow(1)]); chmodSync(join(f.root, S4D_RECEIPTS), 0o755); }],
+  ];
+  for (const [name, change] of cases) {
+    const f = followerFixture();
+    try {
+      change(f);
+      const commit = commitAll(f.root, `not evidence-only: ${name}`);
+      const classified = s4dFollowers(f, commit);
+      assert.equal(classified.ok, false, name);
+      assert.equal(classified.offending, commit, name);
+      const error = refusal(() => produceCriticDiagnostic(followerOptions(f)));
+      assert.equal(error?.code, "CDI-DIRTY-CANDIDATE", name);
+      assert.ok(error.message.includes("is not an evidence-only commit") && error.message.includes("Nothing was written"), error.message);
+      assert.equal(existsSync(join(f.root, `specs/${FEATURE}/evidence/targeted.log`)), false, `${name}: nothing was written`);
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  }
+  const history = followerFixture();
+  try {
+    s4dWrite(history, [s4dRow(1), s4dRow(2)]);
+    const base = commitAll(history.root, "chore(security): record triage receipts");
+    assert.equal(s4dFollowers(history, base).ok, true, "premise: the first receipt commit is evidence-only");
+    for (const [name, rows] of [["a rewritten earlier row", [s4dRow(1, { reason: "edited afterwards" }), s4dRow(2), s4dRow(3)]], ["a removed row", [s4dRow(1)]]]) {
+      s4dWrite(history, rows);
+      const commit = commitAll(history.root, `not evidence-only: ${name}`);
+      const classified = s4dFollowers(history, commit);
+      assert.equal(classified.ok, false, name);
+      assert.equal(classified.offending, commit, name);
+      git(history.root, ["reset", "-q", "--hard", base]);
+    }
+  } finally { rmSync(history.root, { recursive: true, force: true }); }
 });

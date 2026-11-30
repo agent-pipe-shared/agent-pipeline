@@ -19,6 +19,7 @@ import { defaultDeps } from "./critic-delta-round.mjs";
 import { admitSessionCriticReview, finalizeSessionCriticReview } from "./session-critic-finalizer.mjs";
 import { addCriticDeltaRequest, addCriticDiagnosticEvidence, addCriticReviewLineage, addCriticReviewUnit, addVerifyEvidence, checkCriticLineageBeforeCommit, registerFeaturePackage } from "../lib/feature-package-registration.mjs";
 import { validateFeaturePackage } from "../lib/feature-package-topology.mjs";
+import { writeDeltaInputSkeleton } from "../lib/feature-package-registration-support.mjs";
 import { PLAN_SUBMISSION_SCHEMA, RETAINED_APPROVAL_SCHEMA, sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
 import { REGISTER_FEATURE_PACKAGE_HELP, commitStagedPaths, otherStagedPaths, pushThreatModelReadback, runRegisterFeaturePackage } from "./register-feature-package.mjs";
 
@@ -1123,6 +1124,27 @@ test("C73-S4b (2) the path skeleton pre-fills a source path from its architectur
   const only = addCriticDeltaRequest({ root: complete.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE });
   assert.deepEqual(only.unmappedPaths, []);
   assert.match(only.reason, /every changed path is mapped[^]*only coordinatorImpactConfirmed, impactAmbiguous remain/u);
+});
+
+// C73 S4d (item 2, AC-264; AGY greenfield 070_15 pass 25-26): a path an earlier registered delta request of the course already mapped is pre-filled from it (named `previous-round`, before the module
+// fallback); the answer says which changed paths are NEW since then, so the Coordinator completes only those. The two judgment fields stay the Coordinator's (D223).
+test("C73-S4d (2) the skeleton names where each entry came from, and lists the changed source paths no earlier round mapped as new since then", () => {
+  const f = m12Round({ sources: ["src/fix2.mjs", "src/fix3.mjs", "docs/orphan.md"] });
+  put(f.root, "architecture/map/index.md", "# Architecture Navigation Map Index\n\n## Governed Modules\n\n- [application](application.md)\n");
+  put(f.root, "architecture/map/application.md", S4B_MODULE.replace("src/fix2.mjs", "src/fix3.mjs"));
+  const known = new Map([["src/fix2.mjs", ["inv-fix"]]]);
+  const answer = writeDeltaInputSkeleton({ root: f.root, featureId: SUCCESSOR, inputPath: "scratch/delta-prev.json", baseCommit: `${f.candidate2}^`, candidate: f.candidate2, known });
+  const skeleton = JSON.parse(readFileSync(join(f.root, "scratch/delta-prev.json"), "utf8"));
+  assert.deepEqual(skeleton.pathInvariantMap["src/fix2.mjs"], ["inv-fix"], "taken from the earlier request, ahead of the module fallback");
+  assert.deepEqual(skeleton.pathInvariantMap["src/fix3.mjs"], ["module-application"]);
+  assert.deepEqual(skeleton.pathInvariantMap["docs/orphan.md"], []);
+  assert.equal(Object.hasOwn(skeleton, "coordinatorImpactConfirmed") || Object.hasOwn(skeleton, "impactAmbiguous"), false, "a judgment field is never filled");
+  assert.deepEqual(answer.prefilled.provenance, { "src/fix2.mjs": "previous-round", "src/fix3.mjs": "module-ownership", "docs/orphan.md": "unmapped" });
+  assert.deepEqual(answer.newSincePreviousRound, ["docs/orphan.md", "src/fix3.mjs"], "the changed non-evidence paths no earlier request mapped, sorted");
+  assert.match(answer.reason, /new since the previous round: docs\/orphan\.md, src\/fix3\.mjs/u);
+  const first = writeDeltaInputSkeleton({ root: f.root, featureId: SUCCESSOR, inputPath: "scratch/delta-none.json", baseCommit: `${f.candidate2}^`, candidate: f.candidate2, known: new Map() });
+  assert.equal(first.newSincePreviousRound, null, "without an earlier request nothing is new since then");
+  assert.doesNotMatch(first.reason, /new since the previous round/u);
 });
 
 test("C33b S7: --write-delta-skeleton writes the path skeleton and exits 0, and refuses to overwrite an existing file", () => {

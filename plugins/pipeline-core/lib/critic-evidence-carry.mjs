@@ -258,6 +258,22 @@ function isTriageReceiptAppend(entry, ctx) {
 }
 
 /**
+ * C73 S4d (AC-264; PRD and Spec unchanged; AGY greenfield 070_15 pass 25-26): the per-commit form of the same rule for the follower check of the Critic diagnostic. A commit is a triage-receipt-only commit when it has
+ * exactly one parent and its ONLY change is `project/security-triage-receipts.json`, which `isTriageReceiptAppend` admits (regular non-executable file, closed shape, rows only appended, each added row well formed).
+ * Any other path beside it, a merge, a rewritten, removed or malformed row, or an unreadable commit answers false; never throws.
+ */
+export function securityTriageReceiptOnlyCommit(repoRoot, commit) {
+  try {
+    if (typeof repoRoot !== "string" || repoRoot === "" || !OID.test(commit ?? "")) return false;
+    const parents = git(repoRoot, ["rev-list", "--parents", "-n", "1", commit]);
+    const ids = parents.stdout.trim().split(/\s+/u);
+    if (parents.status !== 0 || ids.length !== 2 || ids[0] !== commit) return false;
+    const entries = changedEntries(repoRoot, ids[1], commit);
+    return entries !== null && entries.length === 1 && isTriageReceiptAppend(entries[0], { root: repoRoot, from: ids[1], to: commit });
+  } catch { return false; }
+}
+
+/**
  * C71c (Antigravity existing-repository report): the close names the exact line a project's own .gitignore lacks (`/evidence/`, finish-feature C68 D6), and the commit that
  * adds it lands after the Critic course closed, so it ended the carry and no delta round could be registered any more. Admitted when the root `.gitignore` is added or
  * modified as a regular, non-executable UTF-8 file that, after the change, holds the `/evidence/` line, and whose ignore rules are otherwise unchanged: with comment and

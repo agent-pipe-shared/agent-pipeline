@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { deliversModuleSlice, moduleDispatchScope, nextModuleSliceId, readPrdModules } from "./module-dispatch-scope.mjs";
+import { deliversModuleSlice, moduleCorrectionNotice, moduleDispatchScope, nextModuleSliceId, readPrdModules } from "./module-dispatch-scope.mjs";
 import { MODULE_SLICE_PROPOSAL_SCHEMA, proposeSlicesFromModules } from "./module-slice-proposal.mjs";
 import { run as runProposal } from "../scripts/module-slice-proposal.mjs";
 import { runCli } from "../scripts/slice-queue.mjs";
@@ -422,6 +422,26 @@ test("C73 S4a: a dispatch id that does not name the module's slice is refused wi
 });
 
 // C73 S4a (Codex greenfield after a plugin update): the accepted results were unreadable, the refusal named only the slices to deliver.
+// C73 S4d (item 3, AC-264; Codex greenfield 070_15: the shell module reached correction slice r10 with no signal): the round is the numeric suffix of a module's further attempt id; from round 4 on the
+// build prints one report-only notice naming the earlier rounds and the three options. Never a stop: the answer is data, not a refusal.
+test("C73-S4d (3) the correction round of a module slice id is read from its -rN suffix and a notice exists from round 4 on, naming the earlier rounds and the three options", () => {
+  for (const id of ["slice-shell", "slice-shell-r2", "slice-shell-r3"]) assert.equal(moduleCorrectionNotice("shell", id), null, `${id}: below round 4 nothing is said`);
+  const notice = moduleCorrectionNotice("shell", "slice-shell-r4");
+  assert.equal(notice.round, 4);
+  assert.equal(notice.moduleId, "shell");
+  assert.equal(notice.sliceId, "slice-shell");
+  assert.deepEqual(notice.earlierRounds, ["slice-shell", "slice-shell-r2", "slice-shell-r3"]);
+  assert.equal(notice.message, "correction round 4 for module shell: earlier rounds slice-shell, slice-shell-r2, slice-shell-r3; options: split the slice, a design review of the module, a PO tile");
+  const tenth = moduleCorrectionNotice("shell", "slice-shell-r10");
+  assert.equal(tenth.round, 10);
+  assert.deepEqual(tenth.earlierRounds, ["slice-shell", ...[2, 3, 4, 5, 6, 7, 8, 9].map((n) => `slice-shell-r${n}`)]);
+  assert.match(tenth.message, /^correction round 10 for module shell: earlier rounds slice-shell, slice-shell-r2, .*, slice-shell-r9; options: /u);
+  for (const bad of [undefined, null, 7, "", "slice-shell-r1", "slice-shell-r0", "slice-shell-r1000", "slice-shell-r04", "slice-shell-rx", "-r5"]) assert.equal(moduleCorrectionNotice("shell", bad), null, `${String(bad)}: no round, no notice`);
+  assert.equal(moduleCorrectionNotice(undefined, "slice-shell-r5"), null, "a package without a module is no module correction");
+  assert.equal(moduleCorrectionNotice("shell", "slice-shell-r5").sliceId, "slice-shell");
+  assert.doesNotThrow(() => moduleCorrectionNotice({}, {}));
+});
+
 test("C73 S4a: DBG-MODULE-NOT-RUNNABLE names the one repair for slices that were delivered but whose accepted result is unreadable", () => {
   const blocked = moduleDispatchScope({ modules: SCOPE_MODULES, moduleId: "api", integratedSliceIds: [] });
   assert.equal(blocked.code, "DBG-MODULE-NOT-RUNNABLE");

@@ -52,6 +52,31 @@ test("Goldfish ready on Claude names the Agent call and the default briefing pat
   assert.deepEqual(steps.keys(), ["dispatch-briefing.mjs probe", "dispatch-briefing.mjs build"]);
 });
 
+// C73 S4d (item 3, AC-264; Codex greenfield 070_15: correction round 10 of the shell module with no signal): a ready build of a module slice whose id is the 4th or later round adds ONE report-only
+// `correctionNotice`; the status, the exit and the call stay exactly as before, and nothing below round 4 or without a module says anything.
+test("C73-S4d (3) a ready Goldfish preparation of a module correction slice from round 4 on carries one correction notice, and changes nothing else", () => {
+  const ready = () => stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok(BUILT) });
+  const packageOf = (fields) => ({ readFile: () => JSON.stringify({ runner: "claude", ...fields }), runCommand: ready().runCommand });
+  const plain = prepareGoldfishDispatch(input, { ...withRunner("claude"), runCommand: ready().runCommand });
+  const fourth = prepareGoldfishDispatch(input, packageOf({ module: "shell", id: "slice-shell-r4" }));
+  assert.equal(fourth.status, "ready");
+  assert.deepEqual(fourth.next, plain.next, "the call to make is unchanged");
+  assert.deepEqual(fourth.warnings, plain.warnings, "the warnings are unchanged: the notice is its own field");
+  assert.equal(fourth.correctionNotice.round, 4);
+  assert.equal(fourth.correctionNotice.message, "correction round 4 for module shell: earlier rounds slice-shell, slice-shell-r2, slice-shell-r3; options: split the slice, a design review of the module, a PO tile");
+  assert.equal(Object.hasOwn(plain, "correctionNotice"), false);
+  for (const fields of [{ module: "shell", id: "slice-shell-r3" }, { module: "shell", id: "slice-shell" }, { id: "slice-shell-r9" }, { module: "shell" }]) {
+    assert.equal(Object.hasOwn(prepareGoldfishDispatch(input, packageOf(fields)), "correctionNotice"), false, JSON.stringify(fields));
+  }
+  const stopped = prepareGoldfishDispatch(input, { readFile: () => JSON.stringify({ runner: "claude", module: "shell", id: "slice-shell-r6" }), runCommand: stub({ "dispatch-briefing.mjs probe": no({ ready: false, findings: [{ code: "X", message: "m", repair: "r" }], warnings: [] }) }).runCommand });
+  assert.equal(stopped.status, "stopped");
+  assert.equal(Object.hasOwn(stopped, "correctionNotice"), false, "a stopped preparation binds no slice, so it names no round");
+  const batch = runPrepareDispatch(["goldfish", "--root", ROOT, "--package", "scratch/a.package.json", "--package", "scratch/b.package.json"], { readFile: (path) => JSON.stringify({ runner: "claude", module: "shell", id: String(path).includes("a.package") ? "slice-shell-r5" : "slice-shell-r2" }), runCommand: stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok(BUILT) }).runCommand });
+  assert.equal(batch.status, "ready");
+  assert.equal(batch.batch[0].correctionNotice.round, 5);
+  assert.equal(Object.hasOwn(batch.batch[1], "correctionNotice"), false);
+});
+
 test("Goldfish on Codex runs the native preparation and returns its spawn_agent fields", () => {
   const steps = stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok({ ...BUILT, dispatchCall: { tool: "spawn_agent" } }),
     "codex-native-dispatch-prepare.mjs prepare": ok({ status: "prepared", bindWindowSeconds: 90, spawn_agent: { agent_type: "worker", message: "text", fork_turns: "none" }, next: "call it" }) });
