@@ -78,6 +78,14 @@ shas.forEach((sha, index) => {
   steps.push({ name, subject });
 });
 const quote = (text) => `'${text.replace(/'/g, `'"'"'`)}'`;
+// C72 (PO 2026-11-30): the per-lane augmentation hunks stay dropped (above), but the build clone's FINAL rows are carried as one whole file in one commit
+// whose subject refresh-derived-files.mjs recognises: its sync then runs only the suites changed after that commit instead of every suite of the chain.
+// Run the sync in the build clone before exporting (check-verify-case-completion.mjs --sync-augmentations --root <clone> --since <ref>); the rows are read
+// from the clone's HEAD, so an uncommitted sync is not carried.
+const ROWS_PATH = "harness/config/verify-case-completion-augmentations.v1.json";
+const carriedRows = (() => { try { return git("show", `HEAD:${ROWS_PATH}`); } catch { return null; } })();
+if (carriedRows !== null) writeFileSync(join(outDir, "verify-case-completion-augmentations.v1.json"), carriedRows);
+const carrySubject = `chore(case-completion): carry the measured augmentation rows of ${label}`;
 const lines = [
   "#!/usr/bin/env bash",
   `# PO apply script for ${label}: ${shas.length} held patches exported from the build clone chain ${base.slice(0, 9)}..${shas.at(-1).slice(0, 9)}`,
@@ -97,6 +105,12 @@ const lines = [
   "}",
   ...steps.map((step) => `step ${step.name} ${quote(step.subject)}`),
   "",
+  ...(carriedRows === null ? [] : [
+    `cp "$H/verify-case-completion-augmentations.v1.json" ${ROWS_PATH}`,
+    `git add -- ${ROWS_PATH}`,
+    `git diff --cached --quiet || git commit --no-verify -m ${quote(carrySubject)} -m "AI-Assisted: true" -m "Dispatch: stage-0 (elephant)"`,
+    "",
+  ]),
   // The refresh runs the suites whose test files changed; one of them (native-goldfish-host-stop-pair) is a known intermittent timing race that makes the step exit 2
   // and move nothing. The documented recovery is to run the step again, so the script does that once instead of leaving the human at a half-applied chain.
   "node scripts/refresh-derived-files.mjs || { echo \"the derived-files refresh failed once (an intermittent suite; nothing was moved): running it once more\"; node scripts/refresh-derived-files.mjs; }",

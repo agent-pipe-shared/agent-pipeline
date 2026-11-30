@@ -74,7 +74,16 @@ let augmentationFailed = false;
   const checker = resolve(root, "harness/scripts/check-verify-case-completion.mjs");
   if (!existsSync(checker) || !existsSync(resolve(root, "harness/config/verify-case-completion-augmentations.v1.json"))) steps.push({ name: "case-completion-augmentations", state: "current" });
   else {
-    const result = run(checker, ["--sync-augmentations", "--root", root, "--since", baselineCommit, ...(check ? ["--check"] : [])]);
+    // C72 (PO 2026-11-30): an exported chain carries the rows its build clone measured in ONE commit with the CARRY_SUBJECT subject (export-held-chain.mjs).
+    // When the newest commit that wrote the rows is such a carry commit and descends from the baseline, the sync runs only the suites changed after it,
+    // not every suite of the chain again (the rehearsal and the apply spent about 40 minutes there). Any other writer of the rows never narrows the base.
+    const rowsPath = "harness/config/verify-case-completion-augmentations.v1.json";
+    const lastRows = git("log", "-1", "--format=%H%x00%s", "--", rowsPath).stdout.trim().split("\0");
+    const carried = lastRows.length === 2 && /^chore\(case-completion\): carry the measured augmentation rows/u.test(lastRows[1])
+      && baselineCommit !== "" && git("merge-base", "--is-ancestor", baselineCommit, lastRows[0]).status === 0;
+    const syncBase = carried ? lastRows[0] : baselineCommit;
+    if (carried) console.log(`case-completion-augmentations: the rows were carried in ${lastRows[0].slice(0, 9)}; only suites changed after it are run`);
+    const result = run(checker, ["--sync-augmentations", "--root", root, "--since", syncBase, ...(check ? ["--check"] : [])]);
     const state = /^case-completion-augmentations: (current|refreshed|DRIFT)$/mu.exec(result.stdout)?.[1];
     if (result.status === 2 || (result.status !== 0 && !(check && result.status === 1)) || state === undefined) {
       fail("case-completion-augmentations", result);
