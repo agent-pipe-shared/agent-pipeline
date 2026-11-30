@@ -1,0 +1,30 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c72b-o2 --test-timeout=120000 plugins/pipeline-core/lib/project-onboarding-v3-answers-file.test.mjs
+label: red
+exitCode: 0
+head: 5d8d975f4015c474d84d44b8bff07403bd031b80
+tree: a249a91166f0915d021cc16aabb5d7d312130a6b
+dirty: false
+--- stdout ---
+✖ C72B-O2-1 the Claude text-file capture action and its guidance need no hand-computed digest (0.81169ms)
+✖ C72B-O2-2 a stale technical-spec-sha256 pin makes bootstrap-bind-plan name the re-pin verb (10.933165ms)
+✖ C72B-O2-3 create-adr prints the bind step before the draft edit step (309.055999ms)
+✖ failing tests:
+✖ C72B-O2-1 the Claude text-file capture action and its guidance need no hand-computed digest (0.81169ms)
+✖ C72B-O2-2 a stale technical-spec-sha256 pin makes bootstrap-bind-plan name the re-pin verb (10.933165ms)
+✖ C72B-O2-3 create-adr prints the bind step before the draft edit step (309.055999ms)
+  AssertionError [ERR_ASSERTION]: no digest flag in the printed text-file action
+    actual: true,
+    expected: false,
+  AssertionError [ERR_ASSERTION]: the refusal names the re-pin verb: KICKOFF-PROMOTION-PRD-SPEC-MARKER-MISMATCH: The promoted PRD technical Spec marker does not match the neighboring spec.md; it must read exactly <!-- technical-spec-sha256: a87a9fd6526101672e092e38302f4c52a8095c7521c24d1f47507af7e112b8d6 -->; the PO plan gate will otherwise refuse it.
+    actual: 'KICKOFF-PROMOTION-PRD-SPEC-MARKER-MISMATCH: The promoted PRD technical Spec marker does not match the neighboring spec.md; it must read exactly <!-- technical-spec-sha256: a87a9fd6526101672e092e38302f4c52a8095c7521c24d1f47507af7e112b8d6 -->; the PO plan gate will otherwise refuse it.\n',
+    expected: /intake-spec-marker-plan/u,
+  AssertionError [ERR_ASSERTION]: the next text names the bind verb
+    actual: false,
+    expected: true,
+ℹ tests 7
+ℹ pass 4
+ℹ fail 3
+ℹ skipped 0
+exit 1
+
+--- stderr ---
