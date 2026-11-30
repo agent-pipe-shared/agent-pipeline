@@ -130,6 +130,9 @@ function snapshotRuleset(candidateRoot) {
     [null, "lib/private-boundary.mjs"],
     [null, "lib/hardened-private-directory.mjs"],
     [null, "lib/windows-private-state.mjs"],
+    // windows-private-state.mjs imports the verdict receipt (C71 AB), which imports the private-state write guard: both are part of the child's module graph.
+    [null, "lib/verdict-receipt.mjs"],
+    [null, "lib/private-state-write-guard.mjs"],
     [null, "lib/successful-spawn.mjs"],
   ];
   const files = definitions.map(([binding, relativePath]) => {

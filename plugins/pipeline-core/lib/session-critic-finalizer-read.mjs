@@ -90,10 +90,12 @@ export function validUnreviewedEntries(entries) {
 }
 export function validateSessionCriticReceipt(receipt) {
   // G20-72: a split round's receipt also carries the digest of the split its admission bound; a receipt without it verifies exactly as before.
-  const optionalKeys = ["independence", "splitSha256", "poException", "unreviewedEntries"].filter((key) => Object.hasOwn(receipt ?? {}, key));
+  // C72 W4-K4 (C55): `rulesetId` is the loaded ruleset's content identity (64 hex), optional so that a receipt of an earlier build stays readable.
+  const optionalKeys = ["independence", "splitSha256", "poException", "unreviewedEntries", "rulesetId"].filter((key) => Object.hasOwn(receipt ?? {}, key));
   const exception = receipt?.poException;
   if (!exact(receipt, [...RECEIPT_KEYS, ...optionalKeys]) || receipt.schema !== SESSION_CRITIC_RECEIPT_SCHEMA
     || !(receipt.splitSha256 === undefined || SHA256.test(receipt.splitSha256))
+    || !(!Object.hasOwn(receipt, "rulesetId") || (typeof receipt.rulesetId === "string" && SHA256.test(receipt.rulesetId)))
     // C66 TF1: recorded unreviewed entries belong to a split round, are well formed and make the round a non-pass.
     || (Object.hasOwn(receipt, "unreviewedEntries") && (!validUnreviewedEntries(receipt.unreviewedEntries) || receipt.splitSha256 === undefined || receipt.reviewPass !== false || exception?.scope?.kind === "round"))
     // C33A: the fragment, the independence value and the session id come together; a round-scope exception is graded PASS and counts its open findings, no more.

@@ -2347,6 +2347,8 @@ await checkAsync("codex-critic-app-server consumer accepts a complete, valid chi
     "lib/private-boundary.mjs",
     "lib/hardened-private-directory.mjs",
     "lib/windows-private-state.mjs",
+    "lib/verdict-receipt.mjs",
+    "lib/private-state-write-guard.mjs",
     "lib/successful-spawn.mjs",
   ].map((path) => ({ path, sha256: createHash("sha256").update(readFileSync(join(DEFAULT_PIPELINE_ROOT, "plugins/pipeline-core", path))).digest("hex") }));
   expectedBindings.childModuleGraphSha256 = createHash("sha256").update(`${JSON.stringify(graph)}\n`).digest("hex");

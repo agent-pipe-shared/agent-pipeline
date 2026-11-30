@@ -2980,6 +2980,22 @@ test("A18-M1B --runner antigravity is admitted for a model alias of the Antigrav
   assert.equal(result.budgetEnforcement, "unenforced:antigravity");
 });
 
+// C72 W4-K4 (C54, AC-264 closest accepted criterion): the effort an Antigravity dispatch is briefed with, and so its record, is the effort of the Antigravity route, never the Claude agent
+// definition's effort (the records said `medium` while the route selects `high`).
+test("C72 W4-K4 C54: an Antigravity briefing carries the effort of the Antigravity route, not the effort of the Claude agent definition, and says so in a warning", async () => {
+  const { runDispatchBriefing } = await lib();
+  const fx = makeFixture();
+  const route = await agyRouteOf("duty.implement");
+  const result = runDispatchBriefing(argvOf(fx, { "--model-id": route.nativeTier }, AGY), depsOf(fx));
+  assert.equal(result.ok, true, JSON.stringify(result).slice(0, 400));
+  assert.equal(result.binding.model, route.nativeTier, "the declared alias stays the model of the binding");
+  assert.equal(result.binding.effort, route.effort, `the briefed effort is the route's (${route.effort}), not the agent definition's`);
+  assert.ok(result.warnings.some((entry) => entry.code === "DBG-EFFORT-ROUTE-DIFFERS" && entry.message.includes(route.effort)), JSON.stringify(result.warnings));
+  const claude = runDispatchBriefing(argvOf(fx, {}, []), depsOf(fx));
+  assert.equal(claude.ok, true);
+  assert.notEqual(claude.binding.runner, "antigravity", "the Claude path is unchanged");
+});
+
 test("A18-M1B --runner antigravity refuses a Claude or Codex model id with the accepted aliases and the repair", async () => {
   const { runDispatchBriefing } = await lib();
   const fx = makeFixture();
@@ -3028,6 +3044,38 @@ test("A18-M1B claude and codex generation does not change: the runner field is t
 });
 
 // --- A18-M1C (AC-108): build renders and verifies an Antigravity briefing; the default host parser stays closed to it ---
+
+// C72 W4-K4 (C8, AC-264 closest accepted criterion): a sandboxed capture-evidence ended in `spawnSync EPERM` in at least three Codex workers although the briefing says the test route is host-boundary
+// from the first call. The usage line of the Codex briefing now carries the escalation flag; the other runners' line is unchanged.
+test("C72 W4-K4 C8: the capture-evidence usage line of a Codex briefing carries the escalation flag from the first call and a Claude briefing does not", async () => {
+  const { runDispatchBriefing } = await lib();
+  const route = await codexRouteOf("duty.implement");
+  const codex = packageFixture({ runner: "codex", modelId: route.selector.value });
+  const built = runDispatchBriefing(codex.argv, depsOf(codex.fx));
+  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 500));
+  const line = built.text.split("\n").find((entry) => entry.includes("Bounded form: capture every check"));
+  assert.ok(line !== undefined, "the bounded capture line exists");
+  assert.match(line, /sandbox_permissions: "require_escalated"/u, "the escalation flag is on the usage line itself");
+  assert.match(line, /first call/u);
+  assert.match(line, /sandbox boundary, not a home-directory problem/u, "an EPERM is named as the sandbox boundary");
+  const claude = packageFixture({});
+  const plain = runDispatchBriefing(claude.argv, depsOf(claude.fx));
+  assert.equal(plain.ok, true, JSON.stringify(plain).slice(0, 500));
+  assert.doesNotMatch(plain.text.split("\n").find((entry) => entry.includes("Bounded form: capture every check")) ?? "", /require_escalated/u, "the Claude line is unchanged");
+});
+
+test("C72 W4-K4 C8: a spawn refused by the sandbox (EPERM, EACCES) is reported as the sandbox boundary with the host-authorized retry, never as a home-directory problem; other failures keep their message", async () => {
+  const { wrappedCommandFailureMessage } = await import("../lib/capture-evidence-core.mjs");
+  for (const code of ["EPERM", "EACCES"]) {
+    const message = wrappedCommandFailureMessage(Object.assign(new Error(`spawnSync node ${code}`), { code }));
+    assert.match(message, /did not run to completion \(spawnSync node (EPERM|EACCES)\)/u, "the original cause stays");
+    assert.match(message, /sandbox boundary of this session, not a home-directory problem/u);
+    assert.match(message, /host-authorized boundary/u);
+    assert.match(message, /require_escalated/u);
+  }
+  const enoent = wrappedCommandFailureMessage(Object.assign(new Error("spawnSync nope ENOENT"), { code: "ENOENT" }));
+  assert.equal(enoent, "capture-evidence: the wrapped command did not run to completion (spawnSync nope ENOENT).", "another spawn failure is unchanged");
+});
 
 test("A18-M1C build --runner antigravity renders a verified briefing that names the runner, and the host parser admits it only on opt-in", async () => {
   const { runDispatchBriefing } = await lib();

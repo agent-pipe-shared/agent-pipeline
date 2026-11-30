@@ -11,6 +11,7 @@ import { SLICE_QUEUE_MAX_BYTES, validateSliceQueue } from "../lib/slice-queue.mj
 import { readSliceQueueSource, sliceQueueLocation } from "../lib/slice-queue-location.mjs";
 import { criticAddendumBindingFinding, evaluateRepositoryCriticSkipCoverage, walkDispatchRecords } from "./check-critic-skip-coverage.mjs";
 import { writeCriticDispositionAddendumObject } from "./dispatch-record-write.mjs";
+import { preferOwnRangeCover } from "../lib/review-admission-read-support-1.mjs";
 import { CRITIC_EVIDENCE_SCHEMA } from "../lib/critic-skip-decision.mjs";
 import { CRITIC_DISPOSITION_ADDENDUM_SCHEMA, criticDispositionAddendumPath } from "../lib/critic-disposition-addendum.mjs";
 import { readConsumedCandidateReceipt, readConsumedCandidateResult } from "../lib/critic-packet-preflight-read.mjs";
@@ -65,8 +66,9 @@ function deriveCriticAddenda(root, uncoveredIds) {
           try { return criticAddendumBindingFinding({ root, addendum: draft(receipt, recordPath, entry.sha256), record: entry.record, recordBytes: entry.bytes }) === null; }
           catch { return false; }
         });
-        if (covers.length !== 1) continue;
-        const [cover] = covers;
+        // C72 W4-K4 (B22): a slice of a passed split round is covered by that round's own range AND by the last round of its course; the receipt whose own range holds the commit decides (two such stay ambiguous).
+        const cover = preferOwnRangeCover(covers, (receipt) => criticAddendumBindingFinding({ root, addendum: draft(receipt, recordPath, entry.sha256), record: entry.record, recordBytes: entry.bytes, options: { readCourseHistory: () => null } }) === null);
+        if (cover === null) continue;
         const evidencePath = criticDispositionEvidencePath(taskId);
         const evidenceBytes = Buffer.from(criticDispositionEvidenceText({ taskId, recordPath, recordSha256: entry.sha256, candidateCommit: entry.record.candidateCommit,
           criticPacketId: cover.packetId, reviewCandidateCommit: cover.reviewCandidateCommit, criticReceiptSha256: cover.criticReceiptSha256 }), "utf8");

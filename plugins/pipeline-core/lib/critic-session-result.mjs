@@ -60,6 +60,7 @@ export function receiptFor(result) {
     candidate: result.candidate,
     reviewRange: result.reviewRange,
     rulesetSha: result.rulesetSha,
+    ...(Object.hasOwn(result, "rulesetId") ? { rulesetId: result.rulesetId } : {}),
     assurance: result.assurance,
     // C33A: a PO exception receipt binds the digest of the exception request as its verdict digest; the exception never overrules the real verdict of the entries that did return.
     verdictSha256: exception === undefined ? sha256(canonicalJson(result.verdict)) : exception.requestSha256,

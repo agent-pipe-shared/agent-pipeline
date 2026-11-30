@@ -492,7 +492,19 @@ export function generateDispatchBinding(options, deps = {}) {
   if (effortEscalation !== undefined && !EFFORT_ESCALATION_ACTS.includes(effortEscalation)) {
     refuse("DBG-EFFORT-ESCALATION-UNKNOWN", `--effort-escalation ${JSON.stringify(effortEscalation)} is not a recognised escalation act; repair: pass --effort-escalation ${EFFORT_ESCALATION_ACTS.join(" or ")} (the model-policy act that authorises the above-route effort; in a briefing package the key "effortEscalation"), or omit it`);
   }
-  // Antigravity: the agent definition's effort is the briefed effort (no Antigravity effort is selectable; the Claude route is not read).
+  // Antigravity (C72 W4-K4, C54): the agent definition's effort is a Claude concept and used to be written into the briefing and the record as a default (`medium` while the
+  // route selects `high`). The route model id the registry names ends in its effort (gemini-4-hydrogen-high): that effort is the declared one; none readable keeps the definition's and says so.
+  if (runner === "antigravity") {
+    const taskRoute = DUTY_ROUTE_OF_AGENT[agentType];
+    const routeModel = (deps.antigravityRouteModel ?? defaultAntigravityRouteModel)(taskRoute, root);
+    const tail = typeof routeModel === "string" ? routeModel.split("-").at(-1) : null;
+    if (tail !== null && Object.hasOwn(EFFORT_RANK, tail)) {
+      if (tail !== effort) warnings.push({ code: "DBG-EFFORT-ROUTE-DIFFERS", message: `agent definition ${agentType} pins effort ${resolved.effort} (a Claude setting) but the configured Antigravity route ${taskRoute} names ${routeModel}; the binding records the route's effort ${tail}. The host selects no effort: the record labels model and effort as declared, not observed` });
+      effort = tail;
+    } else {
+      warnings.push({ code: "DBG-EFFORT-ROUTE-UNKNOWN", message: `the Antigravity route ${taskRoute} for ${agentType} names no model id that ends in an effort (${JSON.stringify(routeModel ?? null)}), so the effort ${resolved.effort} of the agent definition (a Claude setting) is recorded as declared, not observed` });
+    }
+  }
   if (runner === "claude") {
     const taskRoute = DUTY_ROUTE_OF_AGENT[agentType];
     const route = (deps.claudeRoute ?? defaultClaudeRoute)(taskRoute, root);

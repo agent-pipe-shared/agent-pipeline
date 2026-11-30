@@ -587,6 +587,14 @@ or the evidence gate. Where no writable scratchpad exists, state that
 persistence was unavailable and emit the report as the first thing after
 Phase B completes.
 
+**Verdict path (round dispatches).** When your briefing names the round's
+`verdictPath`, write the verdict (the same JSON object your final message
+carries) with the Write tool to exactly that path and nowhere else: it is the
+only file besides `critic-notes.md` that your write lane admits, and the
+guard refuses a write to any other path. Your final message still carries the
+verdict block as before; the file is not a substitute for it. Without a named
+`verdictPath` nothing is written beyond the notes file.
+
 **Closing allowance (+5 tool uses beyond the base tool-budget cap) — a
 complement to CR-06-D, not a replacement for it.** Durability keeps the material
 alive through a truncation; the allowance buys the room to finish saying it.

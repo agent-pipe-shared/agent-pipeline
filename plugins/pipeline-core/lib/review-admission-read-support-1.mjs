@@ -221,6 +221,20 @@ function courseChainFinding(addendum, bound, history, gitRead) {
   return null;
 }
 
+/**
+ * C72 W4-K4 (B22): the close derivation writes an addendum only when EXACTLY ONE consumed receipt binds the record. A slice dispatch of a passed split round is bound twice by the unchanged
+ * binding rule: by the split round's own reviewed range, and, through the registered course chain, by the last round of the same course (the correction's delta round). That reading made
+ * every such record "ambiguous" and left the addendum to be written by hand. `ownRange(cover)` asks the same rule with the course lookup switched off (`readCourseHistory: () => null`), so it
+ * holds only for a receipt whose own reviewed range contains the commit. One own-range cover decides among several valid covers; two own-range covers, or none, stay ambiguous (null),
+ * and a single cover is used as before. This only chooses among receipts the binding rule already accepts; the writer verifies the chosen binding again.
+ */
+export function preferOwnRangeCover(covers, ownRange) {
+  if (!Array.isArray(covers) || covers.length === 0) return null;
+  if (covers.length === 1) return covers[0];
+  const own = covers.filter((cover) => { try { return ownRange(cover) === true; } catch { return false; } });
+  return own.length === 1 ? own[0] : null;
+}
+
 function courseReceiptFinding(addendum, bound, gitRead, { root, readCourseHistory } = {}) {
   const single = singleReceiptFinding(addendum, bound, gitRead);
   if (single === null) return null;

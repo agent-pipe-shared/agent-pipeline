@@ -448,6 +448,16 @@ function endProcessTree(pid, platform, spawnSyncFn) {
 }
 
 /**
+ * C72 W4-K4 (C8): the message of a wrapped command that never ran. A spawn refused with EPERM or EACCES is the sandbox boundary of the session (it recurred in
+ * several Codex workers and was reported as a home-directory problem; the escalated retry works), so it is named as such with the retry.
+ */
+export function wrappedCommandFailureMessage(error) {
+  const base = `capture-evidence: the wrapped command did not run to completion (${error?.message}).`;
+  if (error?.code !== "EPERM" && error?.code !== "EACCES") return base;
+  return `${base} This is the sandbox boundary of this session, not a home-directory problem: the sandbox refused to start the command. Run the identical capture-evidence command again at the host-authorized boundary (the escalated retry; on Codex the shell call with sandbox_permissions: "require_escalated" and a one-line justification); nothing else changes.`;
+}
+
+/**
  * Run `command` (an argv array), capture and redact its stdout/stderr, and write the artifact to
  * `out`. Returns `{ exitCode, out }`; `exitCode` is always the wrapped command's own exit code
  * (0 for a signal-terminated child is never reported -- a killed child reports exit code 1, since
@@ -483,7 +493,7 @@ export function captureEvidence({
     // plausible-looking exit code and a plausible-looking (but silently truncated) transcript for
     // a run that never actually completed -- the same "confident-wrong evidence" class this tool
     // exists to prevent, just in the other direction. Fail loudly instead: throw, write nothing.
-    throw new Error(`capture-evidence: the wrapped command did not run to completion (${result.error.message}).`);
+    throw new Error(wrappedCommandFailureMessage(result.error));
   }
   const exitCode = result.status === null ? 1 : result.status;
   const stdout = redactText(result.stdout ?? "", root, homeDir);

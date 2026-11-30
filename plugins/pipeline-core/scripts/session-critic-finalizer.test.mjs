@@ -27,7 +27,7 @@ import { readBoundConsumedCriticReceipt, readConsumedCriticCourseResult } from "
 import { preflightCriticDispatch, preflightCriticDispatchWithAdmitRequest } from "./critic-dispatch-preflight.mjs";
 import { admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
 import * as finalizerModule from "./session-critic-finalizer.mjs";
-import { closeCriticRound } from "./critic-round-cli.mjs";
+import { closeCriticRound, prepareCriticRound } from "./critic-round-cli.mjs";
 import { writeRoundState } from "../lib/critic-round.mjs";
 import { issueCriticSourceReturn } from "../lib/critic-source-return.mjs";
 import { checkCriticVerdictAtStop } from "../hooks/critic-verdict-stop-check.mjs";
@@ -348,6 +348,31 @@ test("C72 W3-K3 admit puts the loaded ruleset id into the packet as ruleset.id (
     assert.deepEqual(Object.keys(plainPacket.ruleset), ["oid", "objectFormat"], "no resolvable id: the packet shape is the old one");
     assert.equal(finalizeSessionCriticReview(plain).status, "completed");
     assert.equal(Object.hasOwn(readConsumedCandidateResult({ controlRoot: controlRootOf(fy), packetId: plain.packetId }).result, "rulesetId"), false);
+  } finally { cleanup(fy); }
+});
+
+// C72 W4-K4 (C55 receipt half, AC-264 closest accepted criterion): the consumed RECEIPT names the loaded ruleset too (W3-K3 put the id into the packet and the result).
+test("C72 W4-K4 C55: the consumed receipt carries rulesetId exactly when the result does, the key is optional and SHA256-shaped, and a receipt without it stays readable", () => {
+  const fx = fixture();
+  try {
+    const id = "5".repeat(64);
+    const request = registered(fx, { packetId: "4".repeat(32) });
+    admitSessionCriticReview(request, { rulesetIdFn: () => id });
+    assert.equal(finalizeSessionCriticReview(request).status, "completed");
+    const { receipt } = readConsumedCandidateReceipt({ controlRoot: controlRootOf(fx), packetId: request.packetId });
+    assert.equal(receipt.rulesetId, id, "the consumed receipt names the loaded ruleset");
+    assert.equal(receipt.rulesetSha, fx.candidate, "rulesetSha keeps meaning the object id");
+    assert.equal(validateSessionCriticReceipt(receipt), receipt);
+    const { rulesetId, ...old } = receipt;
+    assert.equal(validateSessionCriticReceipt(old), old, "an old receipt without the key stays readable");
+    assert.throws(() => validateSessionCriticReceipt({ ...receipt, rulesetId: "not-a-digest" }), codeIs("SCF-RECEIPT"));
+  } finally { cleanup(fx); }
+  const fy = fixture();
+  try {
+    const plain = registered(fy, { packetId: "3".repeat(32) });
+    admitSessionCriticReview(plain, { rulesetIdFn: () => null });
+    assert.equal(finalizeSessionCriticReview(plain).status, "completed");
+    assert.equal(Object.hasOwn(readConsumedCandidateReceipt({ controlRoot: controlRootOf(fy), packetId: plain.packetId }).receipt, "rulesetId"), false, "no id: the receipt keeps its old shape");
   } finally { cleanup(fy); }
 });
 
@@ -4141,4 +4166,90 @@ test("C72 W3-K3 B22: criticAddendumBindingFinding binds a slice dispatch through
     assert.equal(typeof outside, "string");
     assert.equal(outside.includes("consumed receipt of packet"), false, "no hint on a refusal that is not the receipt identity");
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// C72 W4-K4 (B22, AC-264 closest accepted criterion): a slice dispatch covered by a passed SPLIT round is also covered, through the registered course chain, by the LAST round of the same course (the correction's
+// delta round). The close derivation used to count two covers, call the record ambiguous and write nothing for it, so every slice needed a hand-authored addendum. The tie-break is a pure helper next to the binding rule.
+test("C72 W4-K4 B22: a record covered by a split round's own range AND by the last round of its course derives from the round whose own range holds it; two own-range covers stay ambiguous; the binding rule is unchanged", async () => {
+  const { preferOwnRangeCover } = await import("../lib/review-admission-read-support-1.mjs");
+  assert.equal(typeof preferOwnRangeCover, "function", "the helper exists");
+  const root = mkdtempSync(join(tmpdir(), "b22-course-"));
+  try {
+    const run = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+    const commit = (file, message) => { writeFileSync(join(root, file), `${file}\n`); run("add", file); run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", message); return run("rev-parse", "HEAD"); };
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    writeFileSync(join(root, ".gitignore"), "/evidence/\n");
+    run("init", "-q");
+    run("add", ".gitignore");
+    run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base");
+    const base = run("rev-parse", "HEAD");
+    const sliceCommit = commit("slice.txt", "slice");
+    const splitCandidate = commit("slice-b.txt", "slice b");
+    const correctionCommit = commit("correction.txt", "correction");
+    const trigger = { schema: CRITIC_TRIGGER_INPUT_SCHEMA, rigorLevel: 2, riskClass: "low", riskFlag: false, diff: { mechanical: false, architecture: false, guardrails: false, security: false } };
+    const record = { schema: "pipeline.dispatch-record.v3", taskId: "SLICE-A", agentType: "goldfish-implementor", model: "claude-sonnet-5", effort: "medium", rulesetSha: "0.6.2+local", dispatcher: "Elephant",
+      candidateCommit: sliceCommit, resultSha256: sha("Done."), outcome: "completed", commits: [sliceCommit], log: [], report: { text: "Private prose.", changedFiles: ["slice.txt"] },
+      criticRequired: { schema: CRITIC_REQUIRED_SCHEMA, trigger, appliedRow: "T3" } };
+    const recordBytes = Buffer.from(`${JSON.stringify(record, null, 2)}\n`);
+    const criticBytes = "Disposition.\n";
+    writeFileSync(join(root, "evidence/dispatch-record-SLICE-A.json"), recordBytes);
+    writeFileSync(join(root, "evidence/critic-SLICE-A.md"), criticBytes);
+    const splitPacket = "d".repeat(32), deltaPacket = "e".repeat(32), splitSha = "c".repeat(64), deltaSha = "b".repeat(64);
+    const receiptOf = (packetId, taskId, rangeBase, candidate, receiptSha) => ({ packet: { request: { taskId }, candidate: { commit: candidate }, references: [] },
+      critic: { reviewPass: true, candidate: { commit: candidate }, reviewRange: { base: rangeBase, commit: candidate, diffSha256: "f".repeat(64) } }, criticReceiptSha256: receiptSha });
+    const bounds = { [splitPacket]: receiptOf(splitPacket, "SPLIT-ROUND", base, splitCandidate, splitSha), [deltaPacket]: receiptOf(deltaPacket, "CORRECTION", splitCandidate, correctionCommit, deltaSha) };
+    const history = [{ request: { packetId: splitPacket, mode: "full" }, diff: { base }, candidate: { commit: splitCandidate } }, { request: { packetId: deltaPacket, mode: "delta" }, diff: { base: splitCandidate }, candidate: { commit: correctionCommit } }];
+    const covers = [{ packetId: splitPacket, reviewCandidateCommit: splitCandidate, criticReceiptSha256: splitSha }, { packetId: deltaPacket, reviewCandidateCommit: correctionCommit, criticReceiptSha256: deltaSha }];
+    const addendumFor = (receipt) => ({ schema: CRITIC_DISPOSITION_ADDENDUM_SCHEMA, recordPath: "evidence/dispatch-record-SLICE-A.json", recordSha256: sha(recordBytes), taskId: "SLICE-A", candidateCommit: sliceCommit,
+      reviewCandidateCommit: receipt.reviewCandidateCommit, criticPacketId: receipt.packetId, criticReceiptSha256: receipt.criticReceiptSha256,
+      criticEvidence: { schema: "pipeline.critic-evidence-reference.v1", taskId: "SLICE-A", candidateCommit: sliceCommit, path: "evidence/critic-SLICE-A.md", sha256: sha(criticBytes) } });
+    const finding = (receipt, extra = {}) => criticAddendumBindingFinding({ root, addendum: addendumFor(receipt), record, recordBytes,
+      options: { gitRead: (args) => run(...args), readBoundCriticReceipt: (input) => bounds[input.criticPacketId], readCourseHistory: () => history, ...extra } });
+    assert.equal(finding(covers[0]), null, "the split round's own range binds the slice");
+    assert.equal(finding(covers[1]), null, "the last round binds it too, through the registered course chain: the premise of the ambiguity");
+    const ownRange = (receipt) => finding(receipt, { readCourseHistory: () => null }) === null;
+    assert.deepEqual([ownRange(covers[0]), ownRange(covers[1])], [true, false], "only the split round holds the commit in its own reviewed range");
+    assert.deepEqual(preferOwnRangeCover(covers, ownRange), covers[0], "one own-range cover decides among several valid covers");
+    assert.equal(preferOwnRangeCover([covers[0]], ownRange), covers[0], "a single cover is used as before");
+    assert.equal(preferOwnRangeCover([], ownRange), null, "no cover: none");
+    assert.equal(preferOwnRangeCover(covers, () => true), null, "several own-range covers stay ambiguous: nothing is chosen");
+    assert.equal(preferOwnRangeCover(covers, () => false), null, "several covers and none by its own range stay ambiguous");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// C72 W4-K4 (AC-264 closest accepted criterion; intake rows B17/B21): a Critic is told its verdictPath, and a CGB-CONFLICT of prepare prints the exact `close --release` repair.
+const W4K4_REPO = fileURLToPath(new URL("../../../", import.meta.url));
+test("C72 W4-K4 B17: the Critic agent and both copies of the critic-review template say the verdict is written to the round's verdictPath and nowhere else, and the copies are byte-identical", () => {
+  const read = (path) => readFileSync(join(W4K4_REPO, path), "utf8");
+  const template = read("templates/prompts/critic-review.md");
+  assert.equal(read("plugins/pipeline-core/templates/prompts/critic-review.md"), template, "the vendored copy of the template is byte-identical");
+  for (const [name, text] of [["templates/prompts/critic-review.md", template], ["plugins/pipeline-core/agents/critic.md", read("plugins/pipeline-core/agents/critic.md")]]) {
+    const flat = text.replace(/\s+/gu, " ");
+    assert.match(flat, /verdictPath/u, `${name} names the verdictPath`);
+    assert.match(flat, /exactly that path and nowhere else|to the round's `verdictPath` and nowhere else/u, `${name} says the verdict is written there and nowhere else`);
+  }
+});
+
+test("C72 W4-K4 B21: a CGB-CONFLICT refusal of critic-round prepare prints the exact critic-round close --release command as its repair, other admit refusals keep the old repair", () => {
+  const files = new Map();
+  const root = join(tmpdir(), "w4k4-prepare-root");
+  const requestPath = "scratch/critic-briefing/f1/admit-request.json";
+  files.set(join(root, requestPath), JSON.stringify({ packetId: "9".repeat(32), sessionId: "<FILL sessionId: a label>", verdictPath: "<FILL verdictPath: path>", event: "<FILL event: x>", route: { routeId: "<FILL r: x>", runner: "<FILL r: x>", adapter: "<FILL a: x>", provider: "<FILL p: x>", modelTier: "<FILL m: x>", effortTier: "<FILL e: x>" } }));
+  const deps = (code) => ({ env: { CLAUDECODE: "1" },
+    exists: (path) => files.has(path), readFile: (path) => files.get(path), mkdir: () => {}, writeFile: (path, text) => { files.set(path, String(text)); },
+    admitCli: () => ({ exitCode: 1, output: { code, detail: `${code}: the delivery target of this packet is already indexed under another batch` } }) });
+  const host = { SELF: "prepare-dispatch.mjs", usageRepair: (what) => `usage of ${what}`,
+    stopped: (verb, step, stop, stopCode, extra = {}) => ({ status: "stopped", verb, step, stop: { ...stop }, code: stopCode, ...extra }), outcome: (verb, status, body) => ({ status, verb, ...body }),
+    criticArgv: () => ["critic"],
+    prepareCriticDispatch: () => ({ status: "ready", candidate: "c".repeat(40), next: { requestPath, briefings: [{ path: "scratch/critic-briefing/f1/critic.briefing.md", entryId: "e1" }] } }),
+    prepareCriticFill: () => ({ status: "ready", next: { subagent_type: "pipeline-core:critic", model: "claude-sonnet-5-5", prompt: "p" } }) };
+  const options = { root, modelId: "claude-sonnet-5-5", effort: "high", routeId: "session-critic", adapter: "session-functional-equivalent", provider: "anthropic" };
+  const conflict = prepareCriticRound(options, deps("CGB-CONFLICT"), host);
+  assert.equal(conflict.status, "stopped", JSON.stringify(conflict));
+  assert.equal(conflict.code, "CGB-CONFLICT");
+  assert.match(conflict.stop.repair, /prepare-dispatch\.mjs critic-round close --root \S+ --folder f1 --release/u, `the repair names the exact release command: ${conflict.stop.repair}`);
+  assert.ok(conflict.stop.repair.includes(root), "the repair names the same root");
+  const other = prepareCriticRound(options, deps("SCF-INTERNAL"), host);
+  assert.equal(other.status, "stopped");
+  assert.equal(other.stop.repair.includes("--release"), false, "another admit refusal does not offer the release");
 });

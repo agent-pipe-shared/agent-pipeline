@@ -127,6 +127,11 @@ export function prepareCriticRound(options, deps, host) {
   else {
     const mapped = admitOutcome({ code: admit.output?.code, message: String(admit.output?.detail ?? "").replace(CODE_PREFIX, "") }, state);
     if (mapped.status !== "already-admitted") {
+      // C72 W4-K4 (B21): the review unit is owned by an earlier, stuck packet of this round: the repair is the typed release, printed as the exact command (it releases only a packet that holds no Critic output).
+      if (admit.output?.code === "CGB-CONFLICT") {
+        return refuse(host, "admit", "prepare", "CGB-CONFLICT", String(admit.output?.detail ?? "the review unit is owned by another packet").slice(0, 1500),
+          `if the owner is this round's own stuck packet and it holds no Critic output, release it with node ${HERE.replace(/\\/gu, "/")}/prepare-dispatch.mjs ${VERB} close --root ${root} --folder ${folder} --release and run the identical prepare command again (a packet that holds a Critic output is recovered by the plain close command, never released)`);
+      }
       return refuse(host, "admit", "prepare", String(admit.output?.code ?? "SCF-INTERNAL"), String(admit.output?.detail ?? "the admission returned no usable result").slice(0, 1500),
         `fix the cause the code names (the request stays at ${next.requestPath}) and run the identical command again: it reuses this round's packet id. If the round was already finalized, run the close command: it answers with the recorded outcome`);
     }
