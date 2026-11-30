@@ -1,0 +1,22 @@
+diff --git a/plugins/pipeline-core/lib/native-managed-inventory-reuse.test.mjs b/plugins/pipeline-core/lib/native-managed-inventory-reuse.test.mjs
+index 99671e59b66da4296591204688ade4e945146b56..9daf4594d48f0250cf97f2c0534d066b4fd835f9 100644
+--- a/plugins/pipeline-core/lib/native-managed-inventory-reuse.test.mjs
++++ b/plugins/pipeline-core/lib/native-managed-inventory-reuse.test.mjs
+@@ -5,10 +5,16 @@ import test from 'node:test';
+ import assert from 'node:assert/strict';
+ import { execFileSync } from 'node:child_process';
+ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+-import { tmpdir } from 'node:os';
++import { homedir, tmpdir } from 'node:os';
+ import { join } from 'node:path';
+ import { readNativeManagedInventory } from './native-managed-authority-support.mjs';
+ import { inspectSignedDescriptorCustodyRepository } from './worktree-lifecycle.mjs';
++import { assertSafeAncestorChain } from './verify-suite-private-tmpdir.mjs';
++
++// C73b (C74 N1 follow-up): the session authority refuses a temp parent with a group/other-writable ancestor (a 1777 /tmp).
++// Verify hands every suite a private TMPDIR; run outside Verify, this suite uses the ambient one when its whole chain is
++// accepted, else the owner-only ~/.pv (the same fallback as the C73 FE2 pins).
++try { assertSafeAncestorChain(realpathSync(tmpdir())); } catch { const parent = join(realpathSync(homedir()), '.pv'); mkdirSync(parent, { recursive: true, mode: 0o700 }); process.env.TMPDIR = parent; }
+ 
+ const linuxOnly = { skip: process.platform !== 'linux' && 'the signature reuse is POSIX-only' };
+ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));

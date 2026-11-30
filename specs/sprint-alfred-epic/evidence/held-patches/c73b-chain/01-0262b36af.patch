@@ -1,0 +1,101 @@
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs
+index e0502abcee8701594dcf2d84900e8d631d4c316a..da15f7fea146ec84914a1270d6b8186fb447981f 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs
+@@ -7,8 +7,10 @@
+ // prepare is looked at again on a fresh read, and the heal texts name the targeted repair before the registry-wide heal.
+ import assert from "node:assert/strict";
+ import { spawn, spawnSync } from "node:child_process";
+-import { existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, unlinkSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { createHash } from "node:crypto";
+ import { devNull } from "node:os";
++import { Worker } from "node:worker_threads";
+ import { join } from "node:path";
+ import { registerTestCaseCompletion } from "./test-case-completion.mjs";
+ import { NATIVE_GOLDFISH_HOST_DIRECTIVE } from "./native-goldfish-host-return.mjs";
+@@ -251,6 +253,32 @@ const cases = [
+     }
+     assert.ok(lock.indexOf("inspect") < lock.indexOf("heal") && lock.indexOf("heal") < lock.indexOf("move-aside"), "the existing inspect, heal, move-aside order of the lock text is kept");
+   } },
++
++  { id: "NGPS5", name: "C74 N1: a record published into the native namespace is never seen half-made by a concurrent scan (no domain-private-ownership refusal from a transient second link or a visible temporary), no concurrent suite copies needed", run: () => fixture(async ({ root }) => {
++    const common = join(root, ".git"), dir = join(common, "agent-pipeline/run/native-goldfish-host-commit");
++    mkdirSync(dir, { recursive: true, mode: 0o700 });
++    // The instants a sibling's exclusive-create publication (temp file, hard link under the final name, temp removed) shows a scan are held open deterministically, then released while the
++    // REAL reader every stop uses (the same classifier and read-again) runs in another thread: the scan must come out clean once the instant has passed, never refuse on it.
++    const scanner = `const {parentPort,workerData}=require('node:worker_threads');`
++      + `import(workerData.support).then(({readNativeManagedInventory})=>{parentPort.postMessage('ready');parentPort.on('message',()=>{`
++      + `try{readNativeManagedInventory(workerData.repository,'native-goldfish',{reuseMaxAgeMs:0});parentPort.postMessage('ok');}catch(e){parentPort.postMessage(String(e.reason??e.code??e.message));}});});`;
++    const worker = new Worker(scanner, { eval: true, workerData: { repository: inspectSignedDescriptorCustodyRepository(root), support: new URL("./native-managed-authority-support.mjs", import.meta.url).href } });
++    const inbox = []; let wake = () => {};
++    worker.on("message", (message) => { inbox.push(message); wake(); });
++    const next = async () => { while (!inbox.length) await new Promise((resolve) => { wake = resolve; }); return inbox.shift(); };
++    assert.equal(await next(), "ready");
++    try {
++    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
++    const scanDuring = async (hold, release) => { hold(); worker.postMessage("scan"); await sleep(60); release(); return next(); };
++    const name = `authority-owner-${createHash("sha256").update("held").digest("hex")}.json`, owner = { schema: "pipeline.native-goldfish-authority-owner.v1", pendingSha256: "0".repeat(64) };
++    nativeState.nativeGoldfishHostStateInternals.writeExclusive(common, name, owner);
++    const aside = join(common, "agent-pipeline/run", "second-link-of-the-record");
++    assert.equal(await scanDuring(() => linkSync(join(dir, name), aside), () => unlinkSync(aside)), "ok", "a record with a transient second link (the instant between the link and the removal of the temp) is read again, not refused as domain-private-ownership");
++    const temp = join(dir, `.${name}.${"a".repeat(32)}.tmp`);
++    assert.equal(await scanDuring(() => writeFileSync(temp, "{}\n", { mode: 0o600 }), () => unlinkSync(temp)), "ok", "a visible temporary of a sibling publication is read again, not refused as an unknown entry");
++    assert.equal(await scanDuring(() => {}, () => {}), "ok", "the same reader reads the settled namespace");
++    } finally { await worker.terminate(); }
++  }) },
+ ];
+ 
+ const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
+index f980983796edb30dca11bb25370878da0fb56020..15f3ddcb92c9f0ee5c5e011310fd00c51b63911e 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
+@@ -480,14 +480,8 @@ export function nativePendingBindingSha256({repository,state,retainedOwner=null}
+ }
+ 
+ export function nativeAuthorityScan(owner) {
+-  // C73 G12a: a sibling stop's exclusive-create temp file (`.name.tmp`, written then linked) is visible in the namespace directory for a moment: a read that lists it is refused as an unknown
+-  // entry, and one that listed it and meets the rename is refused ENOENT. With three or more stops in parallel that surfaced in the commit of an innocent stop (NGHF-COMMIT-EXCEPTION,
+-  // native-managed-unknown-native-entry / ENOENT). The read changes nothing, so it is read again a few times (about 0.2 s in all) before the refusal is reported.
+-  let read;
+-  for(let attempt=1;;attempt+=1){
+-    try{[read]=readNativeManagedInventory(owner.repository,'native-goldfish');break;}
+-    catch(error){if(!(error?.code==='ENOENT'||error?.reason==='native-managed-unknown-native-entry')||attempt>=6)throw error;Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,15*attempt);}
+-  }
++  // C73 G12a / C74 N1: a sibling stop's exclusive-create publication is visible to a scan for a moment (temp file, then a second link); readNativeManagedInventory reads again, bounded, before it refuses.
++  const [read]=readNativeManagedInventory(owner.repository,'native-goldfish');
+   const byName = new Map(read.entries.map(entry=>[entry.relativePath,entry]));
+   const pending = read.entries.filter(entry=>entry.relativePath.startsWith('pending-'));
+   for (const entry of pending) {
+diff --git a/plugins/pipeline-core/lib/native-managed-authority-support.mjs b/plugins/pipeline-core/lib/native-managed-authority-support.mjs
+index f97109760083ca54c0fbbe4179b1d331559df1d7..367ba63009fb3a79c23316a3452f28456e924f4d 100644
+--- a/plugins/pipeline-core/lib/native-managed-authority-support.mjs
++++ b/plugins/pipeline-core/lib/native-managed-authority-support.mjs
+@@ -72,6 +72,17 @@ function inventoryFileSignature(rootPath, racyMs) {
+   try { visit(rootPath, 0); } catch { return null; }
+   return Date.now() - Number(newest / 1000000n) < racyMs ? null : rows.join('\n');
+ }
++// C73 G12a / C74 N1: a sibling stop publishes a record into the native namespace by an exclusive create (a temp file `.name.tmp`, then a hard link under the final name, then the temp is
++// removed). Between those steps a scan sees the temp (an unknown entry, or ENOENT when it meets the unlink) and, for an instant, the record with two links (domain-private-ownership,
++// the nlink check of the owner primitive, which stays as strict as ever). The write is not under the registry lock, so no reader can avoid the instant; the read changes nothing, so it is
++// read again a few times (about 0.2 s in all) before the refusal is reported. This is the one home of that retry: every reader of the native namespace comes through here.
++const SIBLING_PUBLICATION_REASONS = Object.freeze(['native-managed-unknown-native-entry', 'domain-private-ownership']);
++function readWhileSiblingPublishes(read) {
++  for (let attempt = 1; ; attempt += 1) {
++    try { return read(); }
++    catch (error) { if (!(error?.code === 'ENOENT' || SIBLING_PUBLICATION_REASONS.includes(error?.reason)) || attempt >= 6) throw error; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15 * attempt); }
++  }
++}
+ export function readNativeManagedInventory(repository, domain, { reuseMaxAgeMs = INVENTORY_REUSE_MAX_AGE_MS, reuseRacyMs = INVENTORY_REUSE_RACY_MS } = {}) {
+   nativeManagedRepository(repository);
+   const roots = domain === 'native-goldfish' ? [['native-goldfish-host-commit', join(repository.commonDir, 'agent-pipeline/run/native-goldfish-host-commit')]]
+@@ -79,7 +90,7 @@ export function readNativeManagedInventory(repository, domain, { reuseMaxAgeMs =
+   const signature = domain === 'native-goldfish' ? inventoryFileSignature(roots[0][1], reuseRacyMs) : null;
+   const reusable = signature ? inventoryReads.get(roots[0][1]) : null;
+   if (reusable && reusable.signature === signature && Date.now() - reusable.at < reuseMaxAgeMs) return reusable.result;
+-  const result = readNativeManagedInventoryFresh(repository, domain, roots);
++  const result = domain === 'native-goldfish' ? readWhileSiblingPublishes(() => readNativeManagedInventoryFresh(repository, domain, roots)) : readNativeManagedInventoryFresh(repository, domain, roots);
+   if (signature) inventoryReads.set(roots[0][1], { signature, at: Date.now(), result });
+   else if (domain === 'native-goldfish') inventoryReads.delete(roots[0][1]);
+   return result;
