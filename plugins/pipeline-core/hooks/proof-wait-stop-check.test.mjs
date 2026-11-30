@@ -89,6 +89,18 @@ test("C72 W1-E1 (3): the sanctioned turn shape (text, background wait, the same 
   assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), refusal, toolUse(waitFor(root), "tu2"), toolResult("Command running in background with ID: b2")], { sessionId: "r4" }), {}, "the identical wait issued again after the refusal is a running wait");
 });
 
+test("C72 W4-G3 (W3-E2 follow-up): a wait that timed out (exit 0, status awaiting-signature) is not a running wait: the proof is shown again and the stop is held; a proof-present result still closes it", () => {
+  const root = freshRoot();
+  const timedOut = (id = "tu1") => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: JSON.stringify({ status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: PROOF, waitedSeconds: 570 }) }] } });
+  assert.equal(stop(root, [text(signingText(root)), toolUse(waitFor(root)), timedOut(), text(signingText(root))], { sessionId: "t1" }).decision, "block", "timed-out wait, then the end of the turn: held");
+  assert.equal(stop(root, [text(signingText(root)), toolUse(waitFor(root)), timedOut()], { sessionId: "t2" }).decision, "block", "timed-out wait as the last record: held");
+  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), timedOut(), toolUse(waitFor(root), "tu2"), toolResult("Command running in background with ID: b2")], { sessionId: "t3" }), {}, "the identical wait issued again after the timeout is a running wait");
+  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), timedOut(), toolUse(waitFor(root), "tu2"), toolResult(JSON.stringify({ status: "proof-present", proofPath: PROOF }))], { sessionId: "t4" }), {}, "a later proof-present closes the ceremony");
+  assert.equal(stop(root, [text(signingText(root)), toolUse(waitFor(root)), toolResult("Command running in background with ID: b1"), timedOut("bo1")], { sessionId: "t5" }).decision, "block", "a background wait read back later under another tool_use_id is matched by its proof name");
+  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), timedOut(), toolUse(waitFor(root), "tu2"), timedOut("tu1")], { sessionId: "t6" }), {}, "a late result of the FIRST wait does not undo the wait started after it");
+  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), toolResult(JSON.stringify({ status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: "scratch/design-approval-proof-ffffffffffff.json" }))], { sessionId: "t7" }), {}, "a timeout that names another proof leaves this wait running");
+});
+
 test("C72 W1-E1 (3): the real printed command (copy-safe, wrapped over several lines, POSIX and PowerShell) is recognised as shown", () => {
   const root = freshRoot();
   const request = join(root, REQUEST);

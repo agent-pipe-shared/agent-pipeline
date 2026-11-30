@@ -406,7 +406,9 @@ test("G20-30: the design approval's signing step names the exact proof path and 
   assert.ok(waitLines[0].endsWith([action.waitAction.executable, ...action.waitAction.argv].join(" ")), "present-plan prints exactly inspect's waitAction");
   assert.doesNotMatch(f.presentOut, /tell me|let me know|report back|reply when/iu);
   const waited = waitForProofCli(f.root, proofRel, 1);
-  assert.equal(waited.status, 2, waited.stderr);
+  // C72 W4-G3 (restated, reason: C72 W3-E2 / PO tile B10): a timed-out wait is the expected state of a human step, so the CLI exits 0 with status awaiting-signature; it used to exit 2 as a refusal. The typed code stays.
+  assert.equal(waited.status, 0, waited.stderr);
+  assert.equal(waited.out.status, "awaiting-signature");
   assert.equal(waited.out.code, "PROOF-WAIT-TIMEOUT");
   assert.equal(waited.out.waitClass, "po-wait", "C29-C9: the CLI result agents and timelines read carries the PO-wait label"); assert.ok(Number.isSafeInteger(waited.out.waitedSeconds) && waited.out.waitedSeconds >= 0);
   assert.match(waited.out.repair, /sign-intent/u, "the one recovery names the signing command the PO already has, then the same wait again");

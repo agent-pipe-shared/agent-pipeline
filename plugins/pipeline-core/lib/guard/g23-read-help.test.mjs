@@ -333,5 +333,28 @@ test("C72 W1-G (B31): through the guard, `node scratch/<name>.mjs` that lists a 
   }
 });
 
-if (cases.length !== 9) throw new Error("G23 read/help case count drift");
+// C72 W4-G3 (G23C003 follow-up): commit-pipeline-owned and module-slice-proposal gained a help branch (W1-B): `--help` and `-h` alone print the usage, exit 0, write nothing.
+// Appended last so the positional case ids G23C001..G23C009 (G23C001..G23C004 are registered in harness/verify-suites.json) keep their meaning.
+test("C72 W4-G3: commit-pipeline-owned and module-slice-proposal answer both help flags and are on the answering list only", () => {
+  mkdirSync(fixtureBase, { recursive: true });
+  const scriptsDir = fileURLToPath(new URL("../../scripts/", import.meta.url));
+  const root = mkdtempSync(join(fixtureBase, "g23-help-c003-"));
+  try {
+    for (const name of ["commit-pipeline-owned", "module-slice-proposal"]) {
+      const file = `${name}.mjs`;
+      assert.deepEqual(SCRIPTS_ANSWERING_HELP.get(file), ["--help", "-h"], `${file} is listed with both help flags`);
+      assert.equal(SCRIPTS_PRINTING_USAGE_ON_HELP.has(file), false, `${file} left the printing-usage-on-refusal list`);
+      for (const flag of ["--help", "-h"]) {
+        assert.equal(isSanctionedLifecycleCommand(`node ${join(scriptsDir, file)} ${flag}`, root), true, `${file} ${flag} admitted`);
+        const child = askHelp(join(scriptsDir, file), flag, root);
+        assert.equal(child.status, 0, `${file} ${flag}: ${child.stderr}`);
+        assert.match(child.stdout, new RegExp(`^usage: ${name}\\.mjs `, "u"), `${file} ${flag} prints its usage only`);
+        assert.deepEqual(child.left, [], `${file} ${flag} writes nothing`);
+      }
+      assert.equal(isSanctionedLifecycleCommand(`node ${join(scriptsDir, file)} --help --root x`, root), false, `${file} extra argument`);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+if (cases.length !== 10) throw new Error("G23 read/help case count drift");
 registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });

@@ -10,13 +10,12 @@ import { physicalBytes, jsonBytes, hash, requireFact } from '../doc-reader-docum
 import { DOC_READER_COURSE_SCRIPT } from './constants.mjs';
 import { DEVPLAN_SHELL_DENIAL_CODE, NO_ACTIVE_FEATURE_ADVISORY_CODE, devPlanGateVerdict, hooksDisableSettingsWriteFinding } from "../guard-devplan-policy.mjs";
 import { extractShellWriteTargets } from "../protected-test-paths.mjs";
-import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
+import { classifyPowerShellCmdlets, parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { PIPELINE_STATE_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT } from "./constants.mjs";
 import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
 import { verdict } from "./verdict.mjs";
 import { SCRATCH_SCRIPT_PRODUCT_WRITE_CODE, SCRATCH_SCRIPT_WRITE_LANE, scratchScriptReadRefusal, scratchScriptWriteOutcome } from "./scratch-script-write-scan.mjs";
 import { resolveSanctionedScriptInvocation } from "./sanctioned-args-scripts.mjs";
-import { classifyPowerShellCmdlets } from "./powershell-dialect.mjs";
 import { inlineInterpreterFlag, opaqueInterpreterHint } from "./read-command-diagnosis.mjs";
 import { isSourceOwnedOwningVerificationControllerCommand, isSourceOwnedContinuityVerificationCommand, isExactObservedRunnerPermissionsPlannerAction, isExactObservedRunnerPermissionsRepairAction, isSanctionedLifecycleCommand, observedOnboardingCommandMatch, resolveBoundArtifactPublicationInvocation, sameNodeInterpreter, scriptHelpRefusalHint } from "./command-catalogue.mjs";
 

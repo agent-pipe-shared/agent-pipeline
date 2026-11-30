@@ -103,6 +103,18 @@ export function commandAfterDocumentedOverridePrefix(command) {
   return command;
 }
 
+/**
+ * C72 W4-G3 (C69): true when the command STARTS with a `PIPELINE_GUARD_OVERRIDE` assignment (Bash or PowerShell spelling) that the documented-prefix reader above did not accept
+ * (a value with `$`, a backtick or a backslash inside double quotes, an unquoted value with a shell metacharacter such as `|`, an unterminated quote): a forged or malformed override.
+ * It used to fall through with the assignment still in front of `git`, where the push grammar refused it as "push target is not unambiguous", a reason that says nothing about the
+ * override. The caller refuses it under its own code; this function only recognizes it and never admits anything.
+ */
+export function isForgedOverridePrefix(command) {
+  if (typeof command !== "string") return false;
+  if (!/^PIPELINE_GUARD_OVERRIDE=/u.test(command) && !/^\$env:PIPELINE_GUARD_OVERRIDE\s*=/iu.test(command)) return false;
+  return commandAfterDocumentedOverridePrefix(command) === command;
+}
+
 // ---- Ruling 157 (GREP-PUSH-F): second-stage proof for a marker-only push candidate --------------------------
 // `commandIsGitPush` stays deliberately broad (the Q12 option-B marker rule, pinned by lib/git-cmd.test.mjs): a git word next to a
 // parenthesis, brace, dollar sign or backtick is a CANDIDATE, routed here. Before this proof existed the candidate fell straight

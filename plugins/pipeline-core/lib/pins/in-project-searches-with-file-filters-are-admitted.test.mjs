@@ -57,19 +57,52 @@ test("C49-1 bounded filename filters over a directory inside the project are adm
   }
 }));
 
+// C72 W4-G3 (C49 widening), restated: C49-2 and C49-3 used `0*.md`, `1*.md` and `**/0*.md` as their example of an UNADMITTED filter. The briefed widening
+// admits exactly those bounded in-project basename globs, so the cases keep their point (an unadmitted value is named by value, never blamed on the
+// directory) with values that are still refused: a traversal glob (`../*.md`, `/etc/*.md`) and a path-segment glob (`docs/*.md`).
 test("C49-2 two filters the grammar does not admit are named by value, and the refusal never says the directory is outside the project", () => withFixture(({ project }) => {
-  const result = run("rg --files docs/adr --glob '0*.md' --glob '1*.md'", project);
+  const result = run("rg --files docs/adr --glob '../*.md' --glob '/etc/*.md'", project);
   assert.equal(result.exitCode, 2, result.text);
   assert.match(result.text, /GUARD-READ-COMMAND-UNSUPPORTED/u);
-  assert.match(result.text, /0\*\.md/u, result.text);
+  assert.match(result.text, /\.\.\/\*\.md/u, result.text);
   assert.doesNotMatch(result.text, OUTSIDE_TEXT, result.text);
 }));
 
 test("C49-3 one admitted and one unadmitted filter: the unadmitted value is named, not the directory", () => withFixture(({ project }) => {
-  const result = run("rg --files docs/adr --glob '*.md' --glob '**/0*.md'", project);
+  const result = run("rg --files docs/adr --glob '*.md' --glob 'docs/*.md'", project);
   assert.equal(result.exitCode, 2, result.text);
-  assert.match(result.text, /\*\*\/0\*\.md/u, result.text);
+  assert.match(result.text, /docs\/\*\.md/u, result.text);
   assert.doesNotMatch(result.text, OUTSIDE_TEXT, result.text);
+}));
+
+test("C49-6 (C72 W4-G3) a bounded basename glob with a leading or inner literal part ('0*.md', '*.test.mjs') is admitted for rg and grep inside the project", () => withFixture(({ project }) => {
+  for (const command of [
+    "rg --files docs/adr --glob '0*.md'",
+    "rg --files docs/adr --glob '0*.md' --glob '1*.md'",
+    "rg -n needle docs/adr -g '0*.md'",
+    "rg -n needle docs/adr -g '**/0*.md'",
+    "rg --files plugins/core -g '*.test.mjs'",
+    "rg --files plugins/core -g 'x*.mjs' -g '!y*.mjs'",
+    "rg --files docs/adr -g 'a*-*.md'",
+    "rg -l needle docs/adr -g '0*.md' | head -5",
+    "grep -rn needle docs/adr --include='0*.md' --exclude-dir=.git",
+    "grep -rn needle docs/adr --include='*.test.mjs' --exclude-dir=.git",
+  ]) {
+    const result = run(command, project);
+    assert.equal(result.exitCode, 0, `${command}\n${result.text}`);
+  }
+}));
+
+test("C49-7 (C72 W4-G3) a glob that traverses, names a path, a hidden name or a class stays refused, and so does any filter over a directory outside the project", () => withFixture(({ project, outside }) => {
+  for (const glob of ["../*.md", "/etc/*.md", "docs/../*.md", "..*", "0*/*.md", ".*.md", ".*", "{a,b}*.md", "[0-9]*.md", "?*.md", "w130*", "README.md", "0**.md", "*0*0*0*0.md", "-*.md"]) {
+    const result = run(`rg --files docs/adr -g '${glob}'`, project);
+    assert.equal(result.exitCode, 2, `rg -g '${glob}' must stay refused\n${result.text}`);
+    const grepResult = run(`grep -rn needle docs/adr --include='${glob}' --exclude-dir=.git`, project);
+    assert.equal(grepResult.exitCode, 2, `grep --include='${glob}' must stay refused\n${grepResult.text}`);
+  }
+  assert.equal(run(`rg --files ${PLUGIN_LIB} -g '0*.md'`, project).exitCode, 2, "a widened glob over the approved directory outside the project is still refused");
+  assert.equal(run(`rg -n needle ${fwd(outside)} -g '0*.md'`, project).exitCode, 2, "an absolute directory outside the project");
+  assert.equal(run("rg -n needle ../outside -g '0*.md'", project).exitCode, 2, "a relative directory outside the project");
 }));
 
 // The one directory outside the project a read may name is the Pipeline plugin's own tree; a filter over it stays refused, because it would make the

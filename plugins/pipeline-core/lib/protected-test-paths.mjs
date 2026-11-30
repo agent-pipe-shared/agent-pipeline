@@ -2,7 +2,7 @@
 
 import { isPhysicalScratchTarget } from "./physical-scratch-boundary.mjs";
 import { basename } from "node:path";
-import { isGitIndexOnlyInvocation, parseGuardCommand, sedWriteTargets } from "./guard-command-grammar-core.mjs";
+import { classifyPowerShellCmdlets, isGitIndexOnlyInvocation, parseGuardCommand, sedWriteTargets } from "./guard-command-grammar-core.mjs";
 import { scanShell } from "./git-cmd.mjs";
 import { GIT_GLOBAL_OPTIONS_WITH_VALUE, GIT_NO_PATHSPEC_VERBS, GIT_NO_PATHSPEC_VERB_KNOWN_OPTIONS, GIT_SHELL_PAYLOAD_OPTIONS, GIT_TREEISH_PATHSPEC_VERBS, GIT_WRITE_VERBS, IN_PLACE_EXECUTABLES, IN_PLACE_FLAGS, OPAQUE_CODE_FLAGS, WRITE_EXECUTABLES, hit, normalizeSeparators } from "./protected-test-paths-core.mjs";
 
@@ -813,6 +813,17 @@ export function protectedTestPathShellHit({ command, rules, root, toolName = "Ba
   for (const target of extractShellWriteTargets({ command, root, toolName, platform })) {
     const rule = ruleForCandidate(rules, target.candidate, root);
     if (rule !== null) return hit(rule, target.candidate, target.lane, target.classification);
+  }
+
+  // C72 W4-G3 (item 9b): a PowerShell write cmdlet (Set-Content, Add-Content, Out-File, New-Item, Copy-Item, Move-Item, Remove-Item and their aliases) reaches this lane through any shell tool
+  // (Antigravity and Codex map theirs to `Bash`) and the POSIX extraction above does not know a cmdlet. The ONE shared classifier names every path such a cmdlet writes (Copy-Item: its
+  // destination only, like `cp`), and each is judged exactly like a bash write target. A cmdlet the classifier does not place, or a text the tokenizer refuses, keeps its earlier verdict.
+  for (const cmdlet of classifyPowerShellCmdlets(command, root)) {
+    if (cmdlet.kind !== "write") continue;
+    for (const target of cmdlet.targets) {
+      const rule = ruleForCandidate(rules, target, root);
+      if (rule !== null) return hit(rule, target, "powershell-write-cmdlet");
+    }
   }
 
   // Opaque-interpreter-code basename-needle fallback: intrinsically RULE-derived (it searches

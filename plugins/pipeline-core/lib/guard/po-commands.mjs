@@ -367,6 +367,15 @@ export function pendingSigningWithoutWait(transcriptPath, root) {
         if (block?.type !== "tool_result") continue;
         const result = toolResultText(block.content);
         if (/"status"\s*:\s*"proof-present"/u.test(result)) { for (const name of [...proofs.keys()]) if (result.includes(name)) proofs.delete(name); continue; }
+        // C72 W4-G3 (W3-E2 follow-up): a wait that ran out exits 0 with `"status":"awaiting-signature"` (it used to be an error exit): no wait is running, so the proof is "shown" again, exactly as for
+        // the refused wait below. The result names its proof; it arrives under the wait's own tool_use_id or, for a background wait read back later, under another id, so an unknown id is matched by proof name.
+        if (/"status"\s*:\s*"awaiting-signature"/u.test(result)) {
+          const own = waitIds.get(block.tool_use_id);
+          for (const entry of own !== undefined ? [proofs.get(own)] : [...proofs.values()].filter((candidate) => result.includes(candidate.proofName))) {
+            if (entry !== undefined && entry.state === "waited" && (own === undefined || entry.waitId === block.tool_use_id)) { entry.state = "shown"; entry.waitId = null; }
+          }
+          continue;
+        }
         const waited = proofs.get(waitIds.get(block.tool_use_id));
         if (waited !== undefined && waited.waitId === block.tool_use_id && (block.is_error === true || REFUSED_RESULT.test(result))) { waited.state = "shown"; waited.waitId = null; }
       }

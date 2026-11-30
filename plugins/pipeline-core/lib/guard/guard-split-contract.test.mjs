@@ -213,6 +213,48 @@ test("GSC04 once the facade is wired to lib/guard it is a thin facade of at most
   assert.ok(lines.length <= FACADE_LINE_BUDGET, `the facade has ${lines.length} lines; the budget is ${FACADE_LINE_BUDGET}`);
 });
 
+// C72 W4-G3 (item 9b): the PowerShell cmdlet write classifier sits below every lane that uses it, so the protected-test-path lane and the gate-strength
+// lane's protected-test-path check refuse a cmdlet write to a protected path exactly like the bash form (GSC02 above is the layer half of the same item).
+test("GSC06 (C72 W4-G3) a PowerShell cmdlet write to a protected path is refused by the protected-test-path lane like the bash form, and a read, a scratch write and a copy source are not", async () => {
+  const root = fileURLToPath(new URL("../../../../", import.meta.url));
+  const { loadProtectedTestPathRules, protectedTestPathShellHit } = await import("../protected-test-paths.mjs");
+  const { protectedTestPathShellRefusalHit } = await import("./gate-strength-lane.mjs");
+  const { rules } = loadProtectedTestPathRules({ rootDir: root });
+  assert.ok(rules.length > 0, "the project guard config carries protected test paths");
+  const protectedFile = "plugins/pipeline-core/hooks/guard-testpath.test.mjs";
+  const bashTwin = protectedTestPathShellHit({ command: `cp scratch/x.txt ${protectedFile}`, rules, root, toolName: "Bash", platform: "linux" });
+  assert.equal(bashTwin?.rule?.id, "TP-2", "the bash form of a write to the protected file is refused");
+  const writes = [
+    `Set-Content ${protectedFile} 'x'`,
+    `Set-Content -Path ${protectedFile.replaceAll("/", "\\")} -Value x`,
+    `Add-Content -LiteralPath ${protectedFile} -Value x`,
+    `Out-File -FilePath ${protectedFile} -InputObject x`,
+    `New-Item -ItemType File -Path ${protectedFile}`,
+    `Copy-Item scratch/x.txt ${protectedFile}`,
+    `Move-Item scratch/x.txt -Destination ${protectedFile}`,
+    `Move-Item ${protectedFile} scratch/gone.txt`,
+    `Remove-Item ${protectedFile}`,
+    `ri ${protectedFile}`,
+  ];
+  for (const command of writes) {
+    for (const platform of ["linux", "win32"]) {
+      const direct = protectedTestPathShellHit({ command, rules, root, toolName: "Bash", platform });
+      assert.equal(direct?.rule?.id, "TP-2", `${platform}: protected-test-paths refuses ${command}`);
+      const lane = protectedTestPathShellRefusalHit(command, root, { platform }, "Bash");
+      assert.equal(lane?.rule?.id, "TP-2", `${platform}: the gate-strength lane's protected-test-path check refuses ${command}`);
+    }
+  }
+  for (const command of [
+    `Get-Content ${protectedFile}`,
+    `Select-String -Pattern x -Path ${protectedFile}`,
+    `Set-Content scratch/probe.txt 'x'`,
+    `Copy-Item ${protectedFile} scratch/copy.txt`,
+    `Remove-Item scratch/old.txt`,
+  ]) {
+    assert.equal(protectedTestPathShellHit({ command, rules, root, toolName: "Bash", platform: "linux" }), null, `not a protected write: ${command}`);
+  }
+});
+
 test("GSC05 every lib/guard module is a never-liftable kernel path", () => {
   const { moduleNames } = loadMap();
   const kernel = new Set(NEVER_LIFTABLE_KERNEL_PATHS);

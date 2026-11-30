@@ -18,7 +18,7 @@ import { CHECKPOINT_LANE, classifyPushDestination, validCheckpointIntent } from 
 import { reportScratchCustody } from "../lib/scratch-custody-report.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
-import { attestationFailureDiagnostic, attestedMainPublication, checkAnonymousPublicPush, commandAfterDocumentedOverridePrefix, fallbackProjectDir, gitInvocationIndex, manifestFindingText, matchAdapters, pipelineStateScriptRef, projectManifestRelPath, projectStateRelPath, provenNonPushMarkerCandidate, provenReadOnlySearch, publicationCommandFromInvocation, publicationReferenceMatches, readPublicationMode, resolveSourceCommit, splitShellSegments, validatePublicationAuthorization } from "./guard-push-part-1.mjs";
+import { attestationFailureDiagnostic, attestedMainPublication, checkAnonymousPublicPush, commandAfterDocumentedOverridePrefix, fallbackProjectDir, gitInvocationIndex, isForgedOverridePrefix, manifestFindingText, matchAdapters, pipelineStateScriptRef, projectManifestRelPath, projectStateRelPath, provenNonPushMarkerCandidate, provenReadOnlySearch, publicationCommandFromInvocation, publicationReferenceMatches, readPublicationMode, resolveSourceCommit, splitShellSegments, validatePublicationAuthorization } from "./guard-push-part-1.mjs";
 import { buildScratchOrphanAdvisory, checkReleaseTagAncestry, collectTriggerPatterns, commandCarriesNamedMarker, portableCleanupBaselineFailure, resolveEvidenceProject, resolvePushedTagRef, resolvedPushSourceRef, runDeployBranch, sameRealDirectory } from "./guard-push-part-2.mjs";
 import { evaluateProtectedPushGate } from "./guard-push-part-3.mjs";
 
@@ -140,6 +140,15 @@ if (ghDelivery.kind === "refused") emit(2, [
 const isPush = commandIsGitPush(cmd);
 
 if (!isPush) exit(0); // fast path: not a push at all
+
+// C72 W4-G3 (C69): a push candidate led by a PIPELINE_GUARD_OVERRIDE assignment that is not the documented form is a forged override. Refused as such, under its own code, instead of
+// falling through to "push target is not unambiguous". Nothing here admits anything: the documented forms are stripped above and still meet every push rule below.
+if (isForgedOverridePrefix(cmd)) {
+  emit(2, [
+    "BLOCKED (guard-push, plugin pipeline-core): GUARD-PUSH-FORGED-OVERRIDE: the PIPELINE_GUARD_OVERRIDE assignment in front of this command is not a documented override value (it carries a $ expansion, a backtick, a backslash, a shell metacharacter or an unterminated quote), so it is treated as forged and the push is refused.",
+    "A documented value is one quoted or plain word such as PIPELINE_GUARD_OVERRIDE=\"GG-03|<token>|<reason>\"; it never authorizes a push to a protected branch, and a forged one authorizes nothing.",
+  ]);
+}
 
 if (provenNonPushMarkerCandidate(cmd)) exit(0); // marker-only candidate proven to be a plain non-push read or commit
 

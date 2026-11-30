@@ -1567,7 +1567,9 @@ const RENDERED_AGY_CRITIC_ENVELOPE = AGY_ENVELOPE
   .replace("{{RULESET_SHA}}", "b6e2db657d078f023773853e8571a941bb29c2a5")
   .replace("{{MODEL}}", "gemini-3.7")
   // C29e T5: the rendered envelope of one split part, so the admission below covers the scope-marker row.
-  .replace("{{SCOPE_MARKER}}", "scope:group-1");
+  .replace("{{SCOPE_MARKER}}", "scope:group-1")
+  // C72 W4-G3: the envelope gained a `shared-path` row (a code directory that several parts of a split review touch); a neutral value renders it, so the assertions below run on a rendered template.
+  .replace("{{SHARED_PATH}}", "plugins/pipeline-core/lib");
 
 check("Antigravity Critic template carries a guard-admissible native envelope", () => {
   assert.equal(ROOT_CRITIC_TEMPLATE, VENDORED_CRITIC_TEMPLATE);

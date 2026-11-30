@@ -239,14 +239,38 @@ function manifestPush({ mode = "blocking", approval = "required", security = nul
     `PIPELINE_GUARD_OVERRIDE="$(id)" git push origin ${head}:refs/heads/main`,
     dir,
     BLOCK,
-    { stderrIncludes: ["not unambiguous"] },
+    // C72 W4-G3 (C69), restated: the refusal stays; it used to say "push target is not unambiguous", a reason that is not true of a
+    // push whose target is plain. It now names the forged override assignment itself under its own code.
+    { stderrIncludes: ["GUARD-PUSH-FORGED-OVERRIDE", "PIPELINE_GUARD_OVERRIDE"], stderrNotIncludes: ["not unambiguous"] },
   );
   check(
     "PG03a block  unquoted override pipeline delimiter stays inside the strict shell grammar",
     `PIPELINE_GUARD_OVERRIDE=GG-03|git push origin ${head}:refs/heads/main`,
     dir,
     BLOCK,
-    { stderrIncludes: ["not unambiguous"] },
+    // C72 W4-G3 (C69), restated for the same reason as the case above.
+    { stderrIncludes: ["GUARD-PUSH-FORGED-OVERRIDE", "PIPELINE_GUARD_OVERRIDE"], stderrNotIncludes: ["not unambiguous"] },
+  );
+  check(
+    "PG03a block  C72 W4-G3 a backslash or backtick inside the double-quoted override value is forged too",
+    `PIPELINE_GUARD_OVERRIDE="GG-03|x|\`id\`" git push origin ${head}:refs/heads/main`,
+    dir,
+    BLOCK,
+    { stderrIncludes: ["GUARD-PUSH-FORGED-OVERRIDE"], stderrNotIncludes: ["not unambiguous"] },
+  );
+  check(
+    "PG03a block  C72 W4-G3 the PowerShell spelling of a forged override names the forged override",
+    `$env:PIPELINE_GUARD_OVERRIDE="$(id)"; git push origin ${head}:refs/heads/main`,
+    dir,
+    BLOCK,
+    { stderrIncludes: ["GUARD-PUSH-FORGED-OVERRIDE"], stderrNotIncludes: ["not unambiguous"] },
+  );
+  check(
+    "PG03a block  C72 W4-G3 a push without any override assignment never carries the forged-override code",
+    `git push origin $(id):refs/heads/main`,
+    dir,
+    BLOCK,
+    { stderrIncludes: ["not unambiguous"], stderrNotIncludes: ["GUARD-PUSH-FORGED-OVERRIDE"] },
   );
 }
 {
