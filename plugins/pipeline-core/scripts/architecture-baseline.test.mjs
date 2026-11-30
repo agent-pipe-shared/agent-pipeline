@@ -803,11 +803,13 @@ describe("architecture-baseline & architecture decision continuity (WP-D1)", () 
       assert.deepEqual(bound.adrReferences, ["docs/adr/9998-method-egm.md"]);
       assert.match(bound.next, /adrReferences/u);
       assert.match(bound.next, /never a docs\/adr\/draft-/u);
-      assert.deepEqual(inspectAdrDraftBindings({ rootDir: f.dir, featureDirs: ["specs/e2e"] }).map((entry) => `${entry.slug}:${entry.state}:${entry.acceptedId}`), ["method-egm:bound:9998-method-egm"],
-        "the real binding output is what submit-plan recognizes as bound");
+      // C72 W3-P2: approve-plan publishes the accepted record in its own transaction, so a bound draft of an APPROVED package reads `materialized` here (it read `bound` before the approval was consumed).
+      assert.deepEqual(inspectAdrDraftBindings({ rootDir: f.dir, featureDirs: ["specs/e2e"] }).map((entry) => `${entry.slug}:${entry.state}:${entry.acceptedId}`), ["method-egm:materialized:9998-method-egm"],
+        "the real binding output is what submit-plan recognizes as bound, and approve-plan has published its accepted record");
       for (const name of ["docs/adr/9998-method-egm.md", "docs/adr/9998-method-egm.json", "project/architecture-chat-selections/9998-method-egm.json"]) {
-        assert.equal(fs.existsSync(path.join(f.dir, name)), false, `${name} must not exist before the PO's approval is consumed`);
+        assert.equal(fs.existsSync(path.join(f.dir, name)), true, `${name} is published by approve-plan, the PO's approval consumed`);
       }
+      assert.equal(fs.existsSync(path.join(f.dir, "architecture/design-materialization.json")), false, "the map and the receipt are still materialize-architecture's");
       fxt.must(f, ["materialize-architecture"]);
       const accepted = JSON.parse(fs.readFileSync(path.join(f.dir, "docs/adr/9998-method-egm.json"), "utf8"));
       assert.equal(accepted.status, "accepted");

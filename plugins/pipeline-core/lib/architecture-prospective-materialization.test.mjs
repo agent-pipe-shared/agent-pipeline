@@ -16,6 +16,10 @@ const test=(id,name,run)=>cases.push({id,name,run});
 const json=value=>`${JSON.stringify(value,null,2)}\n`;
 const output=(f,name)=>readFileSync(join(f.dir,name));
 const noOutputs=f=>f.outputPaths.every(name=>!existsSync(join(f.dir,name)));
+// C72 W3-P2: approve-plan publishes the chosen ADR outputs in its own transaction (W2-P), so "after the approval" means published with the exact manifest bytes; materialize-architecture still owns the map, the receipt and the retained reference.
+const published=f=>f.outputPaths.every(name=>existsSync(join(f.dir,name)));
+const assertPublished=f=>{const row=f.prospectiveManifest.decisions[0];assert(published(f),'approve-plan publishes the chosen ADR outputs');for(const ref of Object.values(row.outputs))assert.equal(fxt.hash(output(f,ref.path)),ref.sha256,ref.path);};
+const noMaterialization=f=>!existsSync(join(f.dir,'architecture/design-materialization.json'))&&!existsSync(join(f.dir,'project/aggregate-design-architecture-references'));
 const refuse=result=>assert.equal(result.ok,false,JSON.stringify(result));
 function edit(f,path,change){const value=JSON.parse(output(f,path));change(value);writeFileSync(join(f.dir,path),json(value));}
 function refreshDraftManifest(f){f.descriptor.prospectiveArchitecture.sha256=fxt.hash(output(f,f.descriptor.prospectiveArchitecture.path));fxt.write(f,'specs/e2e/design.md','```pipeline-design-decision-bindings\n'+json(f.descriptor)+'```\n');}
@@ -26,9 +30,12 @@ function authority(f,basis){const value=fxt.inspect(f);return value.ok&&value.re
 test('APM001','one genuine committed signed DAB activates exact future ADR and preserves all proposed/history bytes',()=>{
   const f=fxt.makeAggregateFixture(),row=f.prospectiveManifest.decisions[0];
   const immutable=[row.proposedMarkdown.path,row.proposedSidecar.path,row.chatSelection.path,row.predecessor.markdown.path];
-  const before=immutable.map(name=>output(f,name));assert(noOutputs(f));
+  const before=immutable.map(name=>output(f,name));assertPublished(f);assert(noMaterialization(f));
   const subset=fxt.owned(f);
-  refuse(fxt.ddb.retainApprovedDesignArchitectureReference(subset.handle));
+  // The retained reference is refused while an output the approval binds is not in place (W3-P2: with every output published by approve-plan the same call would succeed, so one output is withheld).
+  const withheld=output(f,row.outputs.markdown.path);unlinkSync(join(f.dir,row.outputs.markdown.path));
+  refuse(fxt.ddb.retainApprovedDesignArchitectureReference(subset.handle));assert(noMaterialization(f));
+  writeFileSync(join(f.dir,row.outputs.markdown.path),withheld);assertPublished(f);
   const prepared=prepareApprovedArchitectureMaterialization(subset.handle);
   assert(prepared.ok&&prepared.required);assert.equal(prepared.targets.at(-1).path,prepared.referencePath);
   fxt.must(f,['materialize-architecture']);
@@ -46,9 +53,9 @@ test('APM002','selected proposal and presented request create no accepted output
   refuse(prepareApprovedArchitectureMaterialization({ok:true,handle:{}}));
 });
 test('APM003','missing or corrupted aggregate proof refuses all activation writes',()=>{
-  const f=fxt.makeAggregateFixture();
+  const f=fxt.makeAggregateFixture(),before=snapshot(f);
   edit(f,fxt.stateRelative(f),state=>{state.planApproval.designApproval.proof.signatureBase64='AA==';});
-  refuse(fxt.inspect(f));assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert(noOutputs(f));
+  refuse(fxt.inspect(f));assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert.deepEqual(snapshot(f),before);assert(noMaterialization(f));
 });
 test('APM004','output digest, traversal path, number and exact source digest drift refuse draft and approval',()=>{
   for(const change of [
@@ -64,7 +71,7 @@ test('APM004','output digest, traversal path, number and exact source digest dri
   }
 });
 test('APM005','manifest must be an actual original candidate blob, not just an ancestor-foreign or uncommitted file',()=>{
-  const f=fxt.makeAggregateFixture();
+  const f=fxt.makeAggregateFixture(),published0=snapshot(f);
   fxt.git(f,'rm','--cached','--',f.descriptor.prospectiveArchitecture.path);
   fxt.git(f,'commit','-q','-m','test(apm): omit prospective manifest from candidate\n\nAI-Assisted: true');
   const candidate={commit:fxt.git(f,'rev-parse','HEAD'),tree:fxt.git(f,'rev-parse','HEAD^{tree}')};
@@ -75,7 +82,7 @@ test('APM005','manifest must be an actual original candidate blob, not just an a
     state.planApproval.designApproval.intentSha256=request.intentSha256;
     state.planApproval.designApproval.proof=proof;state.planApproval.designApproval.proofSha256=fxt.hash(canonical(proof));
   });
-  refuse(fxt.inspect(f));assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert(noOutputs(f));
+  refuse(fxt.inspect(f));assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert.deepEqual(snapshot(f),published0);assert(noMaterialization(f));
 });
 test('APM006','a physical manifest outside the signed companions never becomes a prospective authority',()=>{
   const f=fxt.makeAggregateFixture({stage:'presented'}),sources=fxt.sourceSet(f);
@@ -84,33 +91,39 @@ test('APM006','a physical manifest outside the signed companions never becomes a
 });
 test('APM007','occupied numbered ADR or target collision preserves foreign bytes and publishes nothing',()=>{
   for(const path of ['docs/adr/9998-unrelated.md','docs/adr/9998-method-egm.json']){
+    // New order (W3-P2): the occupant is met by approve-plan, which now publishes the targets; it refuses and publishes nothing else.
+    const g=fxt.makeAggregateFixture({stage:'presented'});fxt.write(g,path,'foreign immutable record\n');
+    assert.notEqual(fxt.invoke(g,['approve-plan','--by','synthetic-po','--design-approval-request',g.requestPath]).status,0);assert.equal(output(g,path).toString(),'foreign immutable record\n');
+    assert.deepEqual(Object.keys(snapshot(g)),g.outputPaths.includes(path)?[path]:[]);assert.notEqual(fxt.state(g).planApproved,true);
+    // Old order, unchanged: an occupant that appears after the approval is met by materialize-architecture, which refuses and keeps it.
     const f=fxt.makeAggregateFixture();fxt.write(f,path,'foreign immutable record\n');
-    assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert.equal(output(f,path).toString(),'foreign immutable record\n');
-    assert.deepEqual(Object.keys(snapshot(f)),f.outputPaths.includes(path)?[path]:[]);
+    assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert.equal(output(f,path).toString(),'foreign immutable record\n');assert(noMaterialization(f));
   }
 });
 test('APM008','historical Markdown and the original chat evidence remain exact bound inputs',()=>{
   for(const input of ['docs/adr/9997-method-original.md','specs/e2e/original-chat-selection.json']){
-    const f=fxt.makeAggregateFixture();fxt.write(f,input,Buffer.concat([output(f,input),Buffer.from(' ')]));
-    refuse(fxt.inspect(f));assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert(noOutputs(f));
+    const f=fxt.makeAggregateFixture(),before=snapshot(f);fxt.write(f,input,Buffer.concat([output(f,input),Buffer.from(' ')]));
+    refuse(fxt.inspect(f));assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert.deepEqual(snapshot(f),before);assert(noMaterialization(f));
   }
 });
 test('APM009','genuine authority rechecks and staged failure roll back newly published targets, without visible retained authority',()=>{
-  const f=fxt.makeAggregateFixture(),owned=fxt.owned(f),prepared=prepareApprovedArchitectureMaterialization(owned.handle);
-  const result=transaction(f,lock=>{let writes=0;return publishArchitectureDesignTargets({rootDir:f.dir,lock,targets:prepared.targets,
+  // New order (W3-P2): the ADR outputs are published by approve-plan, so the staged transaction here is the one materialize-architecture owns (map, receipt, retained reference last).
+  const f=fxt.makeAggregateFixture(),owned=fxt.owned(f),prepared=prepareApprovedArchitectureMaterialization(owned.handle),inventory=inspectArchitectureMaterializationTargets(f.dir),before=snapshot(f);
+  assert(inventory.ok&&inventory.targets.length>4);
+  const result=transaction(f,lock=>{let writes=0;return publishArchitectureDesignTargets({rootDir:f.dir,lock,targets:inventory.targets,
     validateAuthority:()=>authority(f,prepared.approvalBasis),io:{writeFileSync(fd,bytes){if(++writes===4)throw new Error('method-injected-write-failure');writeFileSync(fd,bytes);}}});});
-  assert.equal(result.status,'rolled-back');assert(noOutputs(f));assert(!existsSync(join(f.dir,prepared.referencePath)));
+  assert.equal(result.status,'rolled-back');assert.deepEqual(snapshot(f),before);assert(noMaterialization(f));assert(!existsSync(join(f.dir,prepared.referencePath)));
   fxt.must(f,['materialize-architecture']);assert.equal(readEffectiveDesignArchitectureAuthority({rootDir:f.dir}).ok,true);
 });
 test('APM010','a raced create-only target causes rollback while preserving the foreign competing occupant',()=>{
-  const f=fxt.makeAggregateFixture(),owned=fxt.owned(f),prepared=prepareApprovedArchitectureMaterialization(owned.handle),collision=prepared.targets[2];
-  const result=transaction(f,lock=>{let writes=0;return publishArchitectureDesignTargets({rootDir:f.dir,lock,targets:prepared.targets,
+  const f=fxt.makeAggregateFixture(),owned=fxt.owned(f),prepared=prepareApprovedArchitectureMaterialization(owned.handle),inventory=inspectArchitectureMaterializationTargets(f.dir),collision=inventory.targets[2];
+  const result=transaction(f,lock=>{let writes=0;return publishArchitectureDesignTargets({rootDir:f.dir,lock,targets:inventory.targets,
     validateAuthority:()=>authority(f,prepared.approvalBasis),io:{writeFileSync(fd,bytes){writeFileSync(fd,bytes);if(++writes===3)fxt.write(f,collision.path,'foreign race\n');}}});});
   assert.equal(result.status,'rolled-back');assert.equal(output(f,collision.path).toString(),'foreign race\n');assert(!existsSync(join(f.dir,prepared.referencePath)));
 });
 test('APM011','exact partial delivery is resumable; replay preserves materialized bytes and retained authority',()=>{
-  const f=fxt.makeAggregateFixture(),prepared=prepareApprovedArchitectureMaterialization(fxt.owned(f).handle);
-  const early=prepared.targets.find(target=>target.path===f.outputPaths[0]);fxt.write(f,early.path,early.bytes);
+  const f=fxt.makeAggregateFixture(),inventory=inspectArchitectureMaterializationTargets(f.dir);
+  const early=inventory.targets[1];assert(early&&!f.outputPaths.includes(early.path));fxt.write(f,early.path,early.bytes); // a map target already delivered (the ADR outputs are published by approve-plan)
   fxt.must(f,['materialize-architecture']);const first=snapshot(f);const references=readdirSync(join(f.dir,'project/aggregate-design-architecture-references'));
   fxt.must(f,['materialize-architecture']);assert.deepEqual(snapshot(f),first);assert.deepEqual(readdirSync(join(f.dir,'project/aggregate-design-architecture-references')),references);
 });
@@ -134,7 +147,7 @@ test('APM014','existing v1 accepted-file route still consumes a genuine original
   assert(existsSync(join(f.dir,'architecture/design-materialization.json')));
 });
 test('APM015','a later namespace reservation blocks pending numbering while later history does not erase materialized proof',()=>{
-  const f=fxt.makeAggregateFixture();fxt.write(f,'docs/adr/9999-unrelated.md','# Later record\n');
+  const f=fxt.makeAggregateFixture({stage:'presented'});fxt.write(f,'docs/adr/9999-unrelated.md','# Later record\n'); // before the approval: approve-plan now publishes the numbered outputs
   assert.equal(fxt.draft(f).code,'DDB-PROSPECTIVE-NUMBER-DRIFT');assert(noOutputs(f));
   const complete=fxt.makeAggregateFixture();fxt.must(complete,['materialize-architecture']);
   fxt.write(complete,'docs/adr/9999-unrelated.md','# Later record\n');
@@ -163,7 +176,7 @@ test('APM017','brownfield ADR-only pending activation inventories all exact targ
 test('APM018','greenfield exact inventory combines ADR and map publication with retained authority last',()=>{
   const f=fxt.makeAggregateFixture(),inventory=inspectArchitectureMaterializationTargets(f.dir);
   assert(inventory.ok);assert(inventory.targets.some(target=>target.path==='architecture/design-materialization.json'));
-  for(const path of f.outputPaths)assert(inventory.targets.some(target=>target.path===path),path);
+  assertPublished(f);for(const path of f.outputPaths)assert(!inventory.targets.some(target=>target.path===path),`${path} is published by approve-plan, not a target of materialize-architecture`);
   assert.equal(inventory.targets.at(-1).path,inventory.prospective.referencePath);
   fxt.must(f,['materialize-architecture']);assert.equal(inspectArchitectureMaterializationTargets(f.dir).targets.length,0);
 });

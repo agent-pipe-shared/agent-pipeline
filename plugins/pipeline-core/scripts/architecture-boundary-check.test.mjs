@@ -72,6 +72,53 @@ test("C72-B7 --write-policy names the design route and the signed override on a 
   assert.equal(unowned.reason, "accepted when the boundary check was adopted; fix it and remove this entry");
 });
 
+// C72 W3-P2 (B7, module keying): the entry a design-approval writes is {from, to, origin, designDigest}; the check admits an import by the owning modules of the importing and the imported file,
+// only for an entry bound to the ACTIVE approved design and only for a pair that design declares. `deps.activeDesign(root)` is the injectable reader of that design ({ digest, pairs }).
+const DIGEST = "a".repeat(64);
+const pairEntry = (extra = {}) => ({ from: "app", to: "lib", origin: "design-approval", designDigest: DIGEST, ...extra });
+const pairPolicy = (modulePairs, exceptions = []) => ({ schema: BOUNDARY_POLICY_SCHEMA, lineBound: DEFAULT_LINE_BOUND, excludedPaths: [], exceptions, modulePairs });
+const pairFiles = { "src/app/main.mjs": 'import { x } from "../lib/x.mjs";\n', "src/lib/x.mjs": "export const x = 1;\n", "src/lib/other.mjs": "export const o = 1;\n" };
+const active = (digest = DIGEST, pairs = [{ from: "app", to: "lib" }]) => ({ activeDesign: () => ({ digest, pairs }) });
+const pairRun = (policy, deps) => checkArchitectureBoundaries({ rootDir: fixture({ deps: {}, files: pairFiles, policy }) }, deps);
+
+test("C72-W3P2 a module pair of the active approved design admits a file import by module ownership, for every file of the importing module", () => {
+  const root = fixture({ deps: {}, files: { ...pairFiles, "src/app/second.mjs": 'import "../lib/other.mjs";\n' }, policy: pairPolicy([pairEntry()]) });
+  const result = checkArchitectureBoundaries({ rootDir: root }, active());
+  assert.equal(result.status, "pass", JSON.stringify(result.violations));
+  assert.deepEqual(rules(result), []);
+});
+
+test("C72-W3P2 a module pair entry bound to another design (stale) is ignored and a file-keyed exception keeps working beside it", () => {
+  const stale = pairRun(pairPolicy([pairEntry({ designDigest: "b".repeat(64) })]), active());
+  assert.deepEqual(rules(stale), [["forbidden-dependency", "src/app/main.mjs", "src/lib/x.mjs"]]);
+  const both = pairRun(pairPolicy([pairEntry({ designDigest: "b".repeat(64) })], [{ rule: "forbidden-dependency", path: "src/app/main.mjs", target: "src/lib/x.mjs", reason: "signed override" }]), active());
+  assert.equal(both.status, "pass", "the file-keyed exception admits it as before");
+});
+
+test("C72-W3P2 an entry the active design does not declare, a reversed pair and a missing active design admit nothing", () => {
+  const entry = pairPolicy([pairEntry()]);
+  assert.deepEqual(rules(pairRun(entry, active(DIGEST, []))), [["forbidden-dependency", "src/app/main.mjs", "src/lib/x.mjs"]]);
+  assert.deepEqual(rules(pairRun(pairPolicy([pairEntry({ from: "lib", to: "app" })]), active(DIGEST, [{ from: "lib", to: "app" }]))), [["forbidden-dependency", "src/app/main.mjs", "src/lib/x.mjs"]]);
+  assert.deepEqual(rules(pairRun(entry, { activeDesign: () => null })), [["forbidden-dependency", "src/app/main.mjs", "src/lib/x.mjs"]]);
+  assert.deepEqual(rules(pairRun(entry, { activeDesign: () => { throw new Error("unreadable"); } })), [["forbidden-dependency", "src/app/main.mjs", "src/lib/x.mjs"]]);
+});
+
+test("C72-W3P2 the local <script src> of an HTML file is admitted by the same module pair", () => {
+  const root = fixture({ deps: {}, files: { "src/app/index.html": '<script src="../lib/x.js"></script>\n', "src/lib/x.js": "export {};\n" }, policy: pairPolicy([pairEntry()]) });
+  assert.equal(checkArchitectureBoundaries({ rootDir: root }, active()).status, "pass");
+  const refused = checkArchitectureBoundaries({ rootDir: fixture({ deps: {}, files: { "src/app/index.html": '<script src="../lib/x.js"></script>\n', "src/lib/x.js": "export {};\n" } }) }, active());
+  assert.equal(refused.violations.length, 1);
+});
+
+test("C72-W3P2 a malformed module pair entry makes the policy invalid with the entry named", () => {
+  for (const bad of [{ from: "app", to: "lib" }, pairEntry({ origin: "hand-written" }), pairEntry({ designDigest: "nope" }), pairEntry({ extra: 1 }), "app->lib"]) {
+    const result = pairRun(pairPolicy([bad]), active());
+    assert.equal(result.status, "policy-invalid", JSON.stringify(bad));
+    assert.match(result.errors.join("\n"), /modulePairs\[0\]/u);
+  }
+  assert.equal(pairRun({ ...pairPolicy([]), modulePairs: "x" }, active()).status, "policy-invalid");
+});
+
 test("ABC01 a project without an architecture map is not-applicable, never failed", () => {
   const result = checkArchitectureBoundaries({ rootDir: fixture({ map: false, files: { "src/x.mjs": "export {};\n" } }) });
   assert.equal(result.status, "not-applicable");

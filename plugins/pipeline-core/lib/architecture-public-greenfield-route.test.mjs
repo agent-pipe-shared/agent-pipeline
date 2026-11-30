@@ -56,13 +56,15 @@ test('G27-PUBLIC-002 presented but unapproved package cannot route to materializ
 
 test('G27-PUBLIC-003 approved package with stale PRD bytes refuses materialization and leaves scaffold intact', () => {
   const f = fixture.makeAggregateFixture({ stage: 'approved-unmaterialized' });
+  // W3-P2: approve-plan already published the chosen ADR outputs; the refused materialization leaves them exactly as published and writes no map or receipt.
+  const published = f.outputPaths.map(path => readFileSync(join(f.dir, path)));
   writeFileSync(join(f.dir, fixture.PLAN), Buffer.concat([readFileSync(join(f.dir, fixture.PLAN)), Buffer.from('\nDrift.\n')]));
   const before = readiness(f);
   assert.equal(before.status, 'blocked');
   assert.equal(actionIsMaterializer(before.nextAction), false);
   assert.notEqual(fixture.invoke(f, ['materialize-architecture']).status, 0);
   assert.equal(existsSync(join(f.dir, 'architecture/design-materialization.json')), false);
-  assert(f.outputPaths.every(path => !existsSync(join(f.dir, path))));
+  assert.deepEqual(f.outputPaths.map(path => readFileSync(join(f.dir, path))), published);
 });
 
 test('G27-PUBLIC-004 existing estate keeps ADR only course and does not synthesize a Greenfield map', () => {

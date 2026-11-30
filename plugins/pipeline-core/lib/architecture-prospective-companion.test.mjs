@@ -59,11 +59,11 @@ for(const [id,brownfield] of [['APMC001',false],['APMC002',true]])add(id,`${brow
  await release(f);
 });
 add('APMC003','actual Source companion rejects stale and unowned requests before any accepted publication',async()=>{
- const f=await owner(),before=fxt.rawState(f),ref=member(f);
+ const f=await owner(),before=fxt.rawState(f),ref=member(f),outputs=f.outputPaths.map(path=>readFileSync(join(f.dir,path))); // W3-P2: approve-plan already published the chosen ADR outputs; a rejected request changes none of them and writes no map or receipt
  for(const input of [{...request(f),expectedStateSha256:'0'.repeat(64)},{...request(f),operationHandle:Object.freeze({})}]){
   const result=await invoke(f,input);assert.equal(result.status,'unavailable');assert.equal(result.attempted,false);assert.equal(result.exitCode,null);
   assert.deepEqual(fxt.rawState(f),before);assert.deepEqual(member(f),ref);
-  assert(f.outputPaths.every(path=>!existsSync(join(f.dir,path))));
+  assert.deepEqual(f.outputPaths.map(path=>readFileSync(join(f.dir,path))),outputs);assert(!existsSync(join(f.dir,'architecture/design-materialization.json')));
  }
  await release(f);
 });

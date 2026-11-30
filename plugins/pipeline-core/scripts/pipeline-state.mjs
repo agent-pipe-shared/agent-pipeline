@@ -42,7 +42,7 @@ import { FEATURE_PACKAGE_REBIND_MUTABLE_SUBCOMMAND, runFeaturePackageRebindMutab
 import { FEATURE_PACKAGE_WRITE_SUBCOMMANDS, runFeaturePackageReadCommand, runFeaturePackageWriteCommand } from "./pipeline-state-c34-11.mjs";
 import { designApprovalRequestIsSuperseded, enrollmentJournal, runClosedEvidenceRepinCommand, runClosedEvidenceRestoreCommand } from "./pipeline-state-c34-12.mjs";
 import { STATE_AUTHORITY_OWNER_CLAIM_WHY, WRITER_COMMIT_COMMANDS, authorityRefusalFrames, criticFallbackAckForPresentation, handleStateVerb_0, handleStateVerb_2, handleStateVerb_24, handleStateVerb_3, handleStateVerb_4, handleStateVerb_6, handleStateVerb_7, handleStateVerb_8, runEnrollmentRetirement, writeAuthorityTrace } from "./pipeline-state-c34-13.mjs";
-import { authorityRepairCommands, handleStateVerb_10, handleStateVerb_11, handleStateVerb_12, handleStateVerb_25, handleStateVerb_26, handleStateVerb_5, handleStateVerb_9 } from "./pipeline-state-c34-14.mjs";
+import { authorityRepairCommands, ignoredLockfileWarning, handleStateVerb_10, handleStateVerb_11, handleStateVerb_12, handleStateVerb_25, handleStateVerb_26, handleStateVerb_5, handleStateVerb_9 } from "./pipeline-state-c34-14.mjs";
 import { handleStateVerb_13, handleStateVerb_14, handleStateVerb_15, handleStateVerb_16, handleStateVerb_17, handleStateVerb_18, handleStateVerb_19, handleStateVerb_20, handleStateVerb_21, handleStateVerb_27, handleStateVerb_28, handleStateVerb_30, handleStateVerb_32 } from "./pipeline-state-c34-15.mjs";
 import { handleStateVerb_22, handleStateVerb_23, handleStateVerb_29, handleStateVerb_31, handleStateVerb_33, handleStateVerb_34, handleStateVerb_37, handleStateVerb_38 } from "./pipeline-state-c34-16.mjs";
 export { ARCHITECTURE_IMPACT_VALUES, RECOVERY_BRIDGE_DECISION_SCHEMA, RECOVERY_BRIDGE_ISSUANCE_CUTOFF, recoveryBridgeDecisionDigest, validateRecoveryBridgeDecision } from "./pipeline-state-c34-1.mjs";
@@ -574,7 +574,12 @@ function runStateSource(argv = process.argv.slice(2), deps = {}) {
     }
     case "set-feature": { return handleStateVerb_0(sCtx); }
     case "materialize-architecture": { return handleStateVerb_1(sCtx); }
-    case "set-phase": { return handleStateVerb_2(sCtx); }
+    case "set-phase": { // C72 W3-P2 (B20): entering implementation warns once, never blocks, when a lockfile the project needs is gitignored
+      const code = handleStateVerb_2(sCtx);
+      const warning = code === 0 && argv.some((arg) => arg === "implementation" || arg === "--phase=implementation") ? ignoredLockfileWarning(dir) : null;
+      if (warning) console.log(warning);
+      return code;
+    }
     case "recover-verify-transition": { return handleStateVerb_3(sCtx); }
     case "configure-verify": { return handleStateVerb_4(sCtx); }
     case "submit-plan": { return handleStateVerb_5(sCtx); }

@@ -19,6 +19,7 @@ import { checkSealPlanForApply, sealPlanNotPresentedRefusal, sealedAuthorityFrom
 import { inspectArchitectureEntryReadiness } from "../lib/architecture-entry-readiness.mjs";
 import { adrDraftHintText, inspectAdrDraftBindings, inspectArchitectureDecisionAuthoringSources } from "../lib/architecture-effective-decisions.mjs";
 import { adrDraftReferenceSlug } from "./module-inventory.mjs";
+import { designApprovalPolicyTarget } from "../lib/architecture-boundary-module-pairs.mjs";
 import { inspectArchitectureDesign, inspectArchitectureDesignDraft, publishArchitectureDesignTargets } from "../lib/architecture-design.mjs";
 import { derivePlanLifecycle, reopenPlanDesign, sealCurrentPlanApproval, sha256CanonicalJson, submitPlan } from "../lib/plan-spec-state-v2.mjs";
 import { prepareGateEstimateMutation } from "../lib/gate-estimate.mjs";
@@ -85,6 +86,18 @@ export function pendingChosenAdrMaterialization(dir) {
   if (!current.ok) return { ok: false, code: current.code, pending: [] };
   const pending = (current.prospective?.targets ?? []).filter((target) => !target.present).map((target) => target.path);
   return { ok: true, pending, command: pending.length === 0 ? null : `node ${shellWord(fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)))} materialize-architecture` };
+}
+
+/** C72 W3-P2 B20: one warning line when the lockfile the project's package manager needs is gitignored (a dependency-declaring package.json; the manager from `packageManager`, else npm), else null. Never blocks. */
+export function ignoredLockfileWarning(dir) {
+  try {
+    const manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+    if (Object.keys({ ...manifest.dependencies, ...manifest.devDependencies }).length === 0) return null;
+    const file = { npm: "package-lock.json", yarn: "yarn.lock", pnpm: "pnpm-lock.yaml", bun: "bun.lock" }[/^(npm|yarn|pnpm|bun)@/u.exec(manifest.packageManager ?? "")?.[1] ?? "npm"];
+    const ran = spawnSync("git", ["-C", dir, "check-ignore", "-v", "--", file], { encoding: "utf8", shell: false, timeout: 8000 });
+    const hit = ran.status === 0 ? /^(.+?):(\d+):/u.exec(ran.stdout) : null;
+    return hit ? `Warning: ${file} is ignored by ${hit[1]}:${hit[2]}; the dependency install and the SBOM at the close need it tracked, so remove that .gitignore line and commit ${file}.` : null;
+  } catch { return null; }
 }
 
 /** C72 W2-P C5: rewrites the one technical-spec-sha256 marker of the PRD to the digest of the neighbouring spec.md; no other byte changes. */
@@ -790,6 +803,10 @@ export function handleStateVerb_12(sCtx) {
           if (advisorRequired) {
             adrPlan = chosenAdrTargets(dir, designRead.request.binding.sources);
             if (!adrPlan.ok) return { ok: false, code: adrPlan.code };
+            // C72 W3-P2 (B7): the dependencies the approved design declares enter the boundary policy as module-pair entries, one more target of the same bound transaction.
+            const pairs = designApprovalPolicyTarget(dir, authority.value.planPath);
+            if (!pairs.ok) return { ok: false, code: pairs.code };
+            if (pairs.target) adrPlan = { ...adrPlan, targets: [...adrPlan.targets, pairs.target] };
           }
           // The apply step: under the State writer lock, re-read the PRD, Spec and design input and refuse on any byte that differs from the plan.
           let sealedContinuity = null;

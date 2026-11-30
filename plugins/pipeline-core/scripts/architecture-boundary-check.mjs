@@ -48,9 +48,9 @@ import { readPrdModules } from "../lib/module-dispatch-scope.mjs";
 import { CONTRACT_BYPASS_BASELINE_PATH, evaluateContractBypassRatchet, readContractBypassBaseline, recordContractBypassBaseline } from "../lib/architecture-contract-bypass-ratchet.mjs";
 
 export const BOUNDARY_CHECK_SCHEMA = "pipeline.architecture-boundary-check.v1";
-export const BOUNDARY_POLICY_SCHEMA = "pipeline.architecture-boundary-policy.v1";
-export const BOUNDARY_POLICY_PATH = "architecture/boundary-policy.json";
-export const DEFAULT_LINE_BOUND = 1000;
+// C72 W3-P2: the policy reader and the module-pair rule live in the library module (this file is at its line bound); the names stay exported from here.
+import { BOUNDARY_POLICY_PATH, BOUNDARY_POLICY_SCHEMA, DEFAULT_LINE_BOUND, admittedModulePairs, defaultBoundaryPolicy, exactKeys, modulePairKey, nonEmpty, readBoundaryPolicy } from "../lib/architecture-boundary-module-pairs.mjs";
+export { BOUNDARY_POLICY_PATH, BOUNDARY_POLICY_SCHEMA, DEFAULT_LINE_BOUND, defaultBoundaryPolicy, readBoundaryPolicy };
 export const BOUNDARY_RULES = Object.freeze(["unowned-path", "ambiguous-ownership", "forbidden-dependency", "over-line-bound", "contract-bypass-growth"]);
 /** What a pass of this check does and does not say (Codex greenfield report): a green verdict must not read as "every dependency was seen". */
 export const BOUNDARY_COVERAGE = "Checked: file ownership, file length, relative imports written in JavaScript or TypeScript files, and the local <script src> of HTML files that belong to a module. Not seen: runtime or browser globals, CSS references, scripts an inline script loads, bundler output, imports in other languages, import paths built at runtime, and whether code honours a module's contract.";
@@ -85,13 +85,6 @@ const CONTEXT_COST_LARGEST_LISTED = 20; // D.1 hand-written source: "distributio
 const CONTEXT_ENTRIES_SHOWN = 5;
 const MODULE_FLAGS_SHOWN = 5;
 const MAP_INDEX_PATH = "architecture/map/index.md";
-const POLICY_KEYS = new Set(["schema", "lineBound", "excludedPaths", "exceptions"]);
-const EXCEPTION_KEYS = Object.freeze({
-  "unowned-path": ["rule", "path", "reason"],
-  "ambiguous-ownership": ["rule", "path", "reason"],
-  "forbidden-dependency": ["rule", "path", "target", "reason"],
-  "over-line-bound": ["rule", "path", "maxLines", "reason"],
-});
 
 /** Every module whose longest matching pattern ties for the longest match of `relPath`. */
 export function owningModules(relPath, modules) {
@@ -107,44 +100,6 @@ export function owningModules(relPath, modules) {
     else if (length === best && !owners.some((owner) => owner.id === mod.id)) owners.push(mod);
   }
   return owners;
-}
-
-const nonEmpty = (value) => typeof value === "string" && value.trim().length > 0;
-const exactKeys = (value, keys) => value && typeof value === "object" && !Array.isArray(value)
-  && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
-
-export const defaultBoundaryPolicy = () => ({ lineBound: DEFAULT_LINE_BOUND, excludedPaths: [], exceptions: [], source: "default" });
-
-/** Reads the optional policy; returns `{ok, policy}` or `{ok:false, errors}`. */
-export function readBoundaryPolicy(rootDir) {
-  const file = path.join(rootDir, BOUNDARY_POLICY_PATH);
-  if (!existsSync(file)) return { ok: true, policy: defaultBoundaryPolicy() };
-  let value;
-  try { value = JSON.parse(readFileSync(file, "utf8")); }
-  catch (error) { return { ok: false, errors: [`${BOUNDARY_POLICY_PATH}: not JSON (${error.message})`] }; }
-  if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false, errors: [`${BOUNDARY_POLICY_PATH}: must be an object`] };
-  const errors = [];
-  for (const key of Object.keys(value)) if (!POLICY_KEYS.has(key)) errors.push(`${BOUNDARY_POLICY_PATH}: unknown key "${key}"`);
-  if (value.schema !== BOUNDARY_POLICY_SCHEMA) errors.push(`${BOUNDARY_POLICY_PATH}: schema must be ${BOUNDARY_POLICY_SCHEMA}`);
-  const lineBound = value.lineBound ?? DEFAULT_LINE_BOUND;
-  if (!Number.isInteger(lineBound) || lineBound < 1) errors.push(`${BOUNDARY_POLICY_PATH}: lineBound must be a positive integer`);
-  const excludedPaths = value.excludedPaths ?? [];
-  if (!Array.isArray(excludedPaths) || !excludedPaths.every((entry) => exactKeys(entry, ["pattern", "reason"]) && nonEmpty(entry.pattern) && nonEmpty(entry.reason))) {
-    errors.push(`${BOUNDARY_POLICY_PATH}: excludedPaths is a list of {pattern, reason}, both non-empty`);
-  }
-  const exceptions = value.exceptions ?? [];
-  if (!Array.isArray(exceptions)) errors.push(`${BOUNDARY_POLICY_PATH}: exceptions must be a list`);
-  else {
-    exceptions.forEach((entry, index) => {
-      const keys = EXCEPTION_KEYS[entry?.rule];
-      const shaped = keys && exactKeys(entry, keys) && nonEmpty(entry.path) && nonEmpty(entry.reason)
-        && (entry.rule !== "forbidden-dependency" || nonEmpty(entry.target))
-        && (entry.rule !== "over-line-bound" || (Number.isInteger(entry.maxLines) && entry.maxLines > 0));
-      if (!shaped) errors.push(`${BOUNDARY_POLICY_PATH}: exceptions[${index}] must be {rule, path, reason} plus target (forbidden-dependency) or maxLines (over-line-bound)`);
-    });
-  }
-  if (errors.length) return { ok: false, errors };
-  return { ok: true, policy: { lineBound, excludedPaths, exceptions, source: BOUNDARY_POLICY_PATH } };
 }
 
 function trackedFiles(rootDir) {
@@ -196,7 +151,7 @@ function testOwners(file, modules, mirrored) {
  * when that exception was written (no module, so no import check and no ambiguity), because deriving an owner for it would turn an accepted tree into new violations no exception covers
  * (C31c, cloud review of candidate 31). The exception stays used, so it is never reported stale; dropping it hands the file to the derivation.
  */
-function observe(root, modules, policy, listed, readFile, extensions, keepUnowned = new Set()) {
+function observe(root, modules, policy, listed, readFile, extensions, keepUnowned = new Set(), modulePairs = new Set()) {
   const excluded = (file) => isGeneratedArtifact(file) || policy.excludedPaths.some((entry) => pathMatchesPattern(file, entry.pattern));
   const sources = listed.filter((file) => extensions.has(path.extname(file)) && !excluded(file)).sort();
   const violations = [];
@@ -256,6 +211,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
       if (!edges.has(caller.id)) edges.set(caller.id, new Set());
       edges.get(caller.id).add(targetOwners[0].id);
       if (allowed.includes(targetOwners[0].id)) { reaches.push({ file, module: caller.id, target, targetModule: targetOwners[0].id }); continue; }
+      if (modulePairs.has(modulePairKey(caller.id, targetOwners[0].id))) continue; // C72 W3-P2 (B7): a module pair of the active approved design
       if (isTestOrSupportFile(file)) continue; // C33-O1: a test's import of another module is an edge of the graph (recorded above), not a dependency finding
       violations.push({ file, module: caller.id, rule: "forbidden-dependency", target,
         detail: `module ${caller.id} imports ${target} of module ${targetOwners[0].id}, which is not in its allowedDependencies [${allowed.join(", ")}]` });
@@ -277,7 +233,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
       if (targetOwners.length !== 1 || targetOwners[0].id === caller.id) continue;
       if (!edges.has(caller.id)) edges.set(caller.id, new Set());
       edges.get(caller.id).add(targetOwners[0].id);
-      if (allowed.includes(targetOwners[0].id)) continue;
+      if (allowed.includes(targetOwners[0].id) || modulePairs.has(modulePairKey(caller.id, targetOwners[0].id))) continue;
       violations.push({ file, module: caller.id, rule: "forbidden-dependency", target,
         detail: `module ${caller.id} loads the script ${target} of module ${targetOwners[0].id} from ${file}, which is not in its allowedDependencies [${allowed.join(", ")}]` });
     }
@@ -720,7 +676,7 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
   const readFile = deps.readFile ?? ((abs) => readFileSync(abs, "utf8"));
   const keepUnowned = new Set(policy.exceptions.filter((entry) => entry.rule === "unowned-path").map((entry) => entry.path));
   const extensions = new Set(sourceExtensions);
-  const { sources, violations: observed, usage, edges, reaches, rows, excluded, excludedSources, sharedGlobals } = observe(root, bundle.modules, policy, listed, readFile, extensions, keepUnowned);
+  const { sources, violations: observed, usage, edges, reaches, rows, excluded, excludedSources, sharedGlobals } = observe(root, bundle.modules, policy, listed, readFile, extensions, keepUnowned, admittedModulePairs(policy, root, deps.activeDesign));
 
   const { violations, excepted, used } = applyAcceptedExceptions(observed, policy);
   // C68-D10 step B (AC-239): the per-module ratchet over the contract-bypass report below. A project that recorded no baseline is not checked; growth, or a baseline edited by hand, is a finding on the baseline file

@@ -4,13 +4,15 @@ import assert from 'node:assert/strict';
 import {existsSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import * as fxt from './architecture-prospective-materialization.fixture.mjs';
-import {inspectArchitectureDesign, publishArchitectureDesignTargets} from './architecture-design.mjs';
+import {inspectArchitectureDesign, inspectArchitectureMaterializationTargets, publishArchitectureDesignTargets} from './architecture-design.mjs';
 import {prepareApprovedArchitectureMaterialization, readEffectiveDesignArchitectureAuthority} from './design-decision-bindings.mjs';
 import {acquireContinuityLock, releaseContinuityLock} from '../scripts/pipeline-state.mjs';
 import {registerTestCaseCompletion} from './test-case-completion.mjs';
 const cases=[];
 const test=(id,name,run)=>cases.push({id,name,run});
 const noOutputs=f=>f.outputPaths.every(path=>!existsSync(join(f.dir,path)));
+// W3-P2: a fixture that is approved already holds the chosen ADR outputs (approve-plan publishes them); "unchanged" is the measure after a refused materialization.
+const outputsOf=f=>f.outputPaths.map(path=>fxt.bytes(f,path));
 const block=f=>'\n```pipeline-design-decision-bindings\n'+JSON.stringify(f.descriptor)+'\n```\n';
 const append=(f,path,text)=>fxt.write(f,path,Buffer.concat([fxt.bytes(f,path),Buffer.from(text)]));
 
@@ -30,14 +32,15 @@ test('SSD001','one genuinely signed Spec descriptor requires exact prospective A
   fxt.assertPrivateState(f,f.initialState);
 });
 test('SSD002','Spec-carried signed authority rolls back staged publication and retries through canonical writer',()=>{
+  // New order (W3-P2): the chosen ADR outputs are published by approve-plan; the staged publication is the one materialize-architecture owns (map, receipt, retained reference last).
   const f=fxt.makeAggregateFixture({descriptorCarrier:'spec'}), owned=fxt.owned(f);
-  const prepared=prepareApprovedArchitectureMaterialization(owned.handle), lock=acquireContinuityLock(f.dir,'signed-spec-rollback');
-  assert(lock.ok);let result;
-  try {let writes=0;result=publishArchitectureDesignTargets({rootDir:f.dir,lock,targets:prepared.targets,
+  const prepared=prepareApprovedArchitectureMaterialization(owned.handle), inventory=inspectArchitectureMaterializationTargets(f.dir), before=outputsOf(f), lock=acquireContinuityLock(f.dir,'signed-spec-rollback');
+  assert(lock.ok&&inventory.ok&&inventory.targets.length>4);let result;
+  try {let writes=0;result=publishArchitectureDesignTargets({rootDir:f.dir,lock,targets:inventory.targets,
     validateAuthority:()=>{const value=fxt.inspect(f);return value.ok&&value.required&&value.approvalBasis.intentSha256===prepared.approvalBasis.intentSha256;},
     io:{writeFileSync(fd,bytes){if(++writes===4)throw new Error('signed-spec-injected-failure');writeFileSync(fd,bytes);}}});}
   finally {releaseContinuityLock(lock);}
-  assert.equal(result.status,'rolled-back');assert(noOutputs(f));assert(!existsSync(join(f.dir,prepared.referencePath)));
+  assert.equal(result.status,'rolled-back');assert.deepEqual(outputsOf(f),before);assert(!existsSync(join(f.dir,'architecture/design-materialization.json')));assert(!existsSync(join(f.dir,prepared.referencePath)));
   fxt.assertPrivateState(f,f.initialState);fxt.must(f,['materialize-architecture']);
   assert.equal(readEffectiveDesignArchitectureAuthority({rootDir:f.dir}).ok,true);
 });
@@ -61,8 +64,8 @@ test('SSD006','signed Spec source drift and corrupted signed proof still refuse 
   for(const change of [f=>append(f,fxt.SPEC,' '),f=>{
     const path=fxt.stateRelative(f),state=fxt.json(f,path);state.planApproval.designApproval.proof.signatureBase64='AA==';fxt.writeJson(f,path,state);
   }]){
-    const f=fxt.makeAggregateFixture({descriptorCarrier:'spec'});change(f);
-    assert.equal(fxt.inspect(f).ok,false);assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert(noOutputs(f));
+    const f=fxt.makeAggregateFixture({descriptorCarrier:'spec'}),before=outputsOf(f);change(f);
+    assert.equal(fxt.inspect(f).ok,false);assert.notEqual(fxt.invoke(f,['materialize-architecture']).status,0);assert.deepEqual(outputsOf(f),before);assert(!existsSync(join(f.dir,'architecture/design-materialization.json')));
   }
 });
 registerTestCaseCompletion({cases,fd:3,maxBytes:8192});

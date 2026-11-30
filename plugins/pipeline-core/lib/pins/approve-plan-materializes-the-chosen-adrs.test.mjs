@@ -2,7 +2,9 @@
 // C72 W2-P pins (AC-264 binding): approve-plan publishes the chosen ADR drafts inside its own bound transaction (B29), and the planning refusals name their cause
 // and the admitted route (B11 rest, C2, C48, C50, C5). Cases come from the intake rows, never from the implementation.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import * as fxt from "../architecture-prospective-materialization.fixture.mjs";
@@ -14,6 +16,7 @@ import * as briefing from "../design-review-briefing.mjs";
 import * as continuity from "../architecture-decision-continuity.mjs";
 import { inspectArchitectureDesign } from "../architecture-design.mjs";
 import { validatePoGateAuthorityForRepository } from "../po-gate-authority.mjs";
+import { readOpenDecisionsForPo } from "../signed-proof-wait.mjs";
 
 const approveArgv = (f) => ["approve-plan", "--by", "synthetic-po", "--design-approval-request", f.requestPath];
 const refuse = (f, argv, deps = {}) => {
@@ -207,4 +210,60 @@ test("B29 trust boundary: a corrupted proof, a drifted PRD and a drifted manifes
   const manifest = fxt.makeAggregateFixture({ stage: "presented" });
   writeFileSync(join(manifest.dir, "specs/e2e/prospective-architecture.json"), `${fxt.bytes(manifest, "specs/e2e/prospective-architecture.json")}\n`);
   assertRefusedWithoutOutputs(manifest, "drifted manifest");
+});
+
+// C72 W3-P2 (C68): a chosen draft is a SIGNED SOURCE of the approved design (the manifest binds its path and digest), so retiring it (removal, or a superseded mark that changes its digest) breaks
+// the approved design itself. approve-plan therefore leaves the draft pair in place; this pins why, so a later attempt to retire at approval meets the evidence instead of rediscovering it.
+test("C68: the chosen draft pair is a signed source: approve-plan keeps it, and removing it breaks the approved design and the materialization", () => {
+  const f = fxt.makeAggregateFixture({ stage: "presented" });
+  fxt.must(f, approveArgv(f));
+  const drafts = [row(f).proposedMarkdown.path, row(f).proposedSidecar.path];
+  for (const path of drafts) assert(existsSync(join(f.dir, path)), `${path} is kept by approve-plan`);
+  for (const path of drafts) rmSync(join(f.dir, path));
+  assert.equal(fxt.inspect(f).ok, false);
+  const refused = fxt.invoke(f, ["materialize-architecture"]);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.text, /DDB-SOURCE-UNAVAILABLE/u);
+});
+
+// C72 W3-P2 (C33): the State holds ONE presentation, so a request an earlier presentation made is never listed; the one current request is listed until it is booked by approve-plan.
+test("C33: proof-wait lists the one current unsigned design approval request and nothing once approve-plan booked it", () => {
+  const f = fxt.makeAggregateFixture({ stage: "presented" });
+  const listed = readOpenDecisionsForPo(f.dir).filter((entry) => entry.kind === "design-approval-request");
+  assert.equal(listed.length, 1);
+  assert(listed[0].what.includes(f.requestPath));
+  fxt.must(f, approveArgv(f));
+  assert.deepEqual(readOpenDecisionsForPo(f.dir).filter((entry) => entry.kind === "design-approval-request"), []);
+});
+
+// C72 W3-P2 (B20): the lockfile the project's package manager needs must not be gitignored; `set-phase implementation` warns once, naming the file and the .gitignore line.
+const gitIn = (dir, ...argv) => assert.equal(spawnSync("git", ["-C", dir, ...argv], { encoding: "utf8" }).status, 0, argv.join(" "));
+function lockfileProject(files) {
+  const dir = mkdtempSync(join(tmpdir(), "lockfile-warning-"));
+  gitIn(dir, "init", "-q");
+  for (const [path, text] of Object.entries(files)) writeFileSync(join(dir, path), text);
+  return dir;
+}
+const PACKAGE = JSON.stringify({ name: "x", dependencies: { "left-pad": "1.3.0" } });
+test("B20: an ignored lockfile of the project's package manager is named with the .gitignore line, a tracked-able one is silent", () => {
+  assert.equal(typeof c14.ignoredLockfileWarning, "function");
+  const ignored = lockfileProject({ "package.json": PACKAGE, ".gitignore": "node_modules/\npackage-lock.json\n" });
+  const warning = c14.ignoredLockfileWarning(ignored);
+  assert.match(warning, /package-lock\.json/u);
+  assert.match(warning, /\.gitignore:2/u);
+  assert(!warning.includes("\n"), "one line");
+  assert.equal(c14.ignoredLockfileWarning(lockfileProject({ "package.json": PACKAGE, ".gitignore": "node_modules/\n" })), null);
+  assert.equal(c14.ignoredLockfileWarning(lockfileProject({ ".gitignore": "package-lock.json\n" })), null, "no package.json, no package manager");
+  assert.equal(c14.ignoredLockfileWarning(lockfileProject({ "package.json": JSON.stringify({ name: "x" }), ".gitignore": "package-lock.json\n" })), null, "no dependencies, no lockfile needed");
+  assert.match(c14.ignoredLockfileWarning(lockfileProject({ "package.json": JSON.stringify({ name: "x", packageManager: "pnpm@9.0.0", devDependencies: { a: "1.0.0" } }), ".gitignore": "pnpm-lock.yaml\n" })), /pnpm-lock\.yaml.*\.gitignore:1/u);
+  assert.equal(c14.ignoredLockfileWarning(lockfileProject({ "package.json": JSON.stringify({ name: "x", packageManager: "pnpm@9.0.0", dependencies: { a: "1.0.0" } }), ".gitignore": "package-lock.json\n" })), null, "another manager's lockfile is not this project's need");
+});
+test("B20: set-phase implementation prints the warning and still succeeds", () => {
+  const f = fxt.makeAggregateFixture({ stage: "approved-unmaterialized" });
+  fxt.must(f, ["materialize-architecture"]);
+  fxt.write(f, "package.json", PACKAGE);
+  fxt.write(f, ".gitignore", `${fxt.bytes(f, ".gitignore")}package-lock.json\n`);
+  const out = fxt.invoke(f, ["set-phase", "--phase", "implementation"]);
+  assert.equal(out.status, 0, out.text);
+  assert.match(out.text, /package-lock\.json is ignored by \.gitignore:\d+/u);
 });
