@@ -2671,6 +2671,74 @@ test("C30J-J23: the wording is defined once and both rendering sites use that on
   } finally { dispose(root); }
 });
 
+// C72b O1 (Codex 070_15 line ~120, AGY lines 11-34): after the activation restart the next session verifies the activated state with the one
+// inspect anchor and is told what it need not repeat; a record that is absent, expired, another runner's or not verified skips nothing.
+const resumeLib = await import("./onboarding-consent-mark.mjs");
+const RESUME_SHA = "b".repeat(64);
+
+function gitFreshRoot() {
+  const root = freshRoot();
+  assert.equal(spawnSync("git", ["init", "-q", root], { encoding: "utf8" }).status, 0);
+  return root;
+}
+
+function countingRun(body) {
+  const seen = [];
+  return { seen, run: (executable, argv) => { seen.push(argv); return respond(body); } };
+}
+
+test("C72b O1: a valid Codex activation resume record is verified by one inspect and names what the next session need not repeat", () => {
+  const root = gitFreshRoot();
+  try {
+    assert.equal(resumeLib.writeActivationResume({ rootDir: root, runner: "codex", barrierSha256: RESUME_SHA })?.ok, true);
+    const { seen, run } = countingRun({ schema: "pipeline.synthetic.v1", status: "ready", nextAction: null });
+    const result = driveOnboardingInit({ rootDir: root, runner: "codex", run, probeRoute: () => ({ ok: true }) });
+    assert.equal(result.outcome, "ready");
+    assert.equal(seen.length, 1, "the activated state is verified by the one inspect anchor, nothing is re-run");
+    assert.equal(result.activationResume?.status, "verified");
+    assert.equal(result.activationResume.runner, "codex");
+    assert.deepEqual(result.activationResume.skipRepeat, ["onboarding-inspection"]);
+    assert.doesNotMatch(JSON.stringify(result.activationResume), /token|ticket/iu);
+  } finally { dispose(root); }
+});
+
+test("C72b O1: no resume record, an expired one, another runner's, or a not-verified outcome skips nothing", () => {
+  const root = gitFreshRoot();
+  try {
+    const ready = { schema: "pipeline.synthetic.v1", status: "ready", nextAction: null };
+    const drive = (runner, body = ready) => driveOnboardingInit({ rootDir: root, runner, run: countingRun(body).run, probeRoute: () => ({ ok: true }) });
+    assert.equal(drive("codex").activationResume, undefined, "no record");
+    resumeLib.writeActivationResume({ rootDir: root, runner: "codex", barrierSha256: RESUME_SHA, now: Date.now() - 3 * 60 * 60_000 });
+    assert.equal(drive("codex").activationResume, undefined, "an expired record");
+    resumeLib.writeActivationResume({ rootDir: root, runner: "codex", barrierSha256: RESUME_SHA });
+    assert.equal(drive("antigravity").activationResume, undefined, "another runner's record");
+    const restart = drive("codex", { schema: "pipeline.synthetic.v1", status: "in-progress", nextAction: { kind: "restart-process" } });
+    assert.equal(restart.outcome, "unsupported-next-action");
+    assert.equal(restart.activationResume?.status, "not-verified");
+    assert.deepEqual(restart.activationResume.skipRepeat, [], "an activation that did not take skips nothing");
+  } finally { dispose(root); }
+});
+
+// Antigravity: the record is written by the session that still has to be closed, so a second driver call in that same session must NOT read as a restart that happened.
+test("C72b O1: the Antigravity restart stop leaves a record that reports only a requested restart and skips nothing", () => {
+  const root = freshRoot();
+  const existing = freshRoot();
+  const home = freshHome();
+  try {
+    const env = withConflictingAmbientRunner({ ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home }, "antigravity");
+    const first = driveOnboardingInit({ rootDir: root, runner: "antigravity", env });
+    assert.equal(first.outcome, "runner-restart-required", JSON.stringify(first));
+    assert.equal(first.restart.resumeRecorded, true);
+    assert.equal(resumeLib.readActivationResume({ rootDir: root, runner: "antigravity" }).status, "valid");
+    const second = driveOnboardingInit({ rootDir: root, runner: "antigravity", env });
+    assert.equal(second.outcome, "pending-asks");
+    assert.equal(second.activationResume?.status, "restart-requested", "the same session calling again has not restarted");
+    assert.deepEqual(second.activationResume.skipRepeat, [], "an Antigravity record proves no restart, so nothing is skipped");
+    spawnSync("git", ["init", "--initial-branch=main"], { cwd: existing, encoding: "utf8" });
+    assert.equal(driveOnboardingInit({ rootDir: existing, runner: "antigravity", env }).activationResume, undefined, "a repository that already existed leaves no record");
+  } finally { for (const dir of [root, existing, home]) dispose(dir); }
+});
+
 test("DEFAULT_STEP_CAP is a small, positive constant", () => {
   assert.ok(Number.isInteger(DEFAULT_STEP_CAP));
   assert.ok(DEFAULT_STEP_CAP > 0);

@@ -586,6 +586,10 @@ export function main(options = {}) {
   if (routeNotice !== "") {
     try { process.stderr.write(`${routeNotice}\n`); } catch { /* stderr unavailable; the JSON field on stdout still carries the status */ }
   }
+  const agyNotice = agyRefreshNotice(agyStartHint);
+  if (agyNotice !== "") {
+    try { process.stderr.write(`${agyNotice}\n`); } catch { /* stderr unavailable; the JSON field on stdout still carries the hint */ }
+  }
   const refreshNotice = hookRefreshNotice(result);
   if (refreshNotice !== "") {
     try { process.stderr.write(`${refreshNotice}\n`); } catch { /* stderr unavailable; stdout still carries the status */ }
@@ -641,6 +645,17 @@ export function observeCriticRouteAtStart({
 /** The plain stderr sentence for a route that is not known to isolate; empty for a sandboxed or native route, so a healthy start prints nothing extra. */
 export function criticRouteNotice(status) {
   return (status?.status === "fallback" || status?.status === "untested") && typeof status.line === "string" ? status.line : "";
+}
+
+/**
+ * C72b O1 (B2): one plain stderr line naming the exact refresh command when the loaded Antigravity runner view differs from the installed plugin (the topology says `refresh-required`; whether the view is older or newer is not decided here), so the first start
+ * repairs it instead of failing later with a drift code. Empty for any hint without a well-formed refresh command (never a guess); a warning only, it never decides the exit code.
+ */
+export function agyRefreshNotice(hint) {
+  const refresh = hint?.refresh;
+  if (typeof refresh?.executable !== "string" || !Array.isArray(refresh.argv) || refresh.argv.length === 0 || !refresh.argv.every((part) => typeof part === "string")) return "";
+  const word = (part) => (/^[A-Za-z0-9_./:@%+=,-]+$/u.test(part) ? part : `"${part}"`);
+  return `Antigravity runner view differs from the installed plugin; run this once, then restart Agy: ${[refresh.executable, ...refresh.argv].map(word).join(" ")}`;
 }
 
 /** Only a governed project's Elephant (or a role-less run) has a Critic duty to warn about; ungoverned directories and Goldfish or Critic runs skip the attempt. */

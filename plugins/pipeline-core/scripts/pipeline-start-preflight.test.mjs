@@ -3199,3 +3199,21 @@ test("C72-W1I C8: an EPERM from a sandboxed spawn is named as the sandbox bounda
   assert.doesNotMatch(text, /home.?dir/iu, "never reads as a home-directory problem");
   assert.equal(sandboxFailureW1i.describeSandboxFailure(sandboxFailureW1i.sanitizeSandboxFailure({ failureCode: "sandbox_spawn_failed", osCode: "ENOENT" })), null, "only a permission refusal is the sandbox's");
 });
+
+// C72b O1 (B2): when the loaded Antigravity runner view is older than the installed plugin, the first start prints the one refresh instead of failing later with a drift code.
+test("C72b O1 B2: agyRefreshNotice is one plain line naming the exact refresh command, and only for a hint that carries one", () => {
+  const notice = preflightModule.agyRefreshNotice;
+  assert.equal(typeof notice, "function", "the entry exports the notice");
+  const line = notice({ governed: true, loaded: { status: "refresh-required" }, refresh: { kind: "command", executable: "/fixture/node", argv: ["/fixture/src/install-agy.mjs", "--refresh", "--yes"], mutation: true, requiresConfirmation: true } });
+  assert.doesNotMatch(line, /\n/u, "one line");
+  assert.match(line, /install-agy\.mjs"? --refresh --yes/u);
+  assert.match(line, /differs from the installed plugin/u);
+  assert.match(line, /restart/iu, "the refresh is followed by an Agy restart");
+  for (const hint of [null, undefined, {}, { governed: true, loaded: { status: "refresh-required" } }, { refresh: { argv: [] } }, { refresh: { executable: "/x", argv: ["a", 5] } }]) assert.equal(notice(hint), "", JSON.stringify(hint));
+});
+
+test("C72b O1 B2: the process entry prints that notice to stderr beside the other plain notices, and it never decides the exit code", () => {
+  const code = readFileSync(fileURLToPath(new URL("./pipeline-start-preflight.mjs", import.meta.url)), "utf8");
+  assert.match(code, /agyRefreshNotice\(agyStartHint\)/u);
+  assert.match(code, /process\.stderr\.write\(`\$\{agyNotice\}\\n`\)/u);
+});

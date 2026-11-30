@@ -13,6 +13,7 @@ import {
   issueLaunchTicket,
 } from "../lib/codex-onboarding-runtime.mjs";
 import { READBACK_STATUS_SCHEMA } from "./codex-project-runtime-readback-host.mjs";
+import { writeActivationResume } from "./onboarding-consent-mark.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 
 const READBACK_TIMEOUT_MS = 35_000;
@@ -113,6 +114,9 @@ export function main(argv = process.argv.slice(2), {
       return reportFailure("runtime-readback-unavailable", readback);
     }
     readbackProduced = true;
+    // C72b O1: the activation is done and verified by the readback; leave the resume record BEFORE the blocking session spawn below, so the next
+    // session need not repeat the inspection. The record holds no ticket or token, and a failed write never blocks the launch.
+    try { writeActivationResume({ rootDir: options.rootDir, runner: "codex", barrierSha256: options.barrierSha256 }); } catch { /* the next session then runs the full path */ }
     const cleanEnvironment = { ...env };
     delete cleanEnvironment.PIPELINE_CODEX_ONBOARDING_TICKET_ID;
     delete cleanEnvironment.PIPELINE_CODEX_ONBOARDING_TOKEN;

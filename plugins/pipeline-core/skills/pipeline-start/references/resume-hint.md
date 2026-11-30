@@ -9,6 +9,12 @@ The capture duty, the one admitted pre-restart command and the next-session
 read duty are stated in `SKILL.md` step 7 (always loaded); this file holds the
 rest.
 
+In the first session of a first onboarding (no restart yet), `onboarding-init.mjs`
+is the first read: do not run `resume-hint.mjs` capture or inspect before the human
+answered the first question round (it costs about six calls before the identity
+question and holds nothing yet). Capture only when a restart or session cut is
+intended; the session after a restart reads the card as described below.
+
 A short goal with no further material input needs no card. Interpret user intent
 rather than keywords: an intended restart or session cut captures the card;
 changed scope or constraints refresh it; canonised or revoked information is

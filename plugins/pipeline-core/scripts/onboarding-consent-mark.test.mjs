@@ -342,3 +342,114 @@ test("G20-45: the covering step is decided by the script and verb, not by a loos
   assert.equal(coveringStepForArgv([]), null);
   assert.equal(coveringStepForArgv(null), null);
 });
+
+// C72b O1 (AGY 070_15 ran the record command twice): the same consent recorded again writes nothing and says so.
+test("C72b O1: the same consent recorded again writes nothing, keeps the original record and says already recorded", () => {
+  withRoot((root) => {
+    const first = recordOnboardingConsent(root, "s1", "yes", "2026-11-30T10:00:00.000Z", "ja");
+    assert.equal(first.alreadyRecorded, undefined, "the first record is a real write");
+    const before = readFileSync(first.markerPath, "utf8");
+    const second = recordOnboardingConsent(root, "s1", "yes", "2026-11-30T10:05:00.000Z", "ja, nochmal");
+    assert.equal(second.alreadyRecorded, true);
+    assert.equal(readFileSync(first.markerPath, "utf8"), before, "no byte of the stored record changes");
+    assert.equal(second.record.recordedAt, "2026-11-30T10:00:00.000Z");
+    assert.equal(second.record.quote, "ja", "the original quote stays");
+    assert.deepEqual(Object.keys(JSON.parse(before)).sort(), ["answer", "notCovered", "quote", "recordedAt", "schema", "scope", "sessionId"]);
+  });
+});
+
+test("C72b O1: a changed answer, an old v1 record, a drifted scope and a corrupt file are all written again", () => {
+  withRoot((root) => {
+    recordOnboardingConsent(root, "s1", "yes", "2026-11-30T10:00:00.000Z", "ja");
+    const changed = recordOnboardingConsent(root, "s1", "no", "2026-11-30T10:10:00.000Z");
+    assert.equal(changed.alreadyRecorded, undefined);
+    assert.equal(JSON.parse(readFileSync(changed.markerPath, "utf8")).answer, "no");
+    const path = onboardingConsentMarkerPath(root, "s2");
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    writeFileSync(path, `${JSON.stringify({ schema: ONBOARDING_CONSENT_MARK_SCHEMA_V1, sessionId: "s2", answer: "yes", recordedAt: "2026-08-20T00:00:00.000Z" })}\n`);
+    assert.equal(recordOnboardingConsent(root, "s2", "yes", "2026-11-30T10:00:00.000Z").alreadyRecorded, undefined);
+    assert.equal(JSON.parse(readFileSync(path, "utf8")).schema, ONBOARDING_CONSENT_MARK_SCHEMA);
+    const drifted = onboardingConsentMarkerPath(root, "s3");
+    writeFileSync(drifted, `${JSON.stringify({ schema: ONBOARDING_CONSENT_MARK_SCHEMA, sessionId: "s3", answer: "yes", recordedAt: "2026-11-30T09:00:00.000Z", scope: ["an-older-scope"], notCovered: [], quote: null })}\n`);
+    assert.equal(recordOnboardingConsent(root, "s3", "yes", "2026-11-30T10:00:00.000Z").alreadyRecorded, undefined);
+    assert.deepEqual(JSON.parse(readFileSync(drifted, "utf8")).scope, ONBOARDING_CONSENT_COVERED_STEPS.map((step) => step.id));
+    const corrupt = onboardingConsentMarkerPath(root, "s4");
+    writeFileSync(corrupt, "{not json");
+    assert.equal(recordOnboardingConsent(root, "s4", "yes", "2026-11-30T10:00:00.000Z").alreadyRecorded, undefined);
+    assert.equal(JSON.parse(readFileSync(corrupt, "utf8")).answer, "yes");
+  });
+});
+
+// C72b O1 (Codex 070_15 line ~120, AGY 11-34): the activation restart leaves a resume record so the next session does not repeat the inspection.
+// `import * as` keeps a missing export a failed case, not a file that cannot load.
+const resumeMod = await import("./onboarding-consent-mark.mjs");
+
+function gitRoot(body) {
+  return withRoot((root) => {
+    const init = spawnSync("git", ["init", "-q", root], { encoding: "utf8" });
+    assert.equal(init.status, 0, init.stderr);
+    return body(root);
+  });
+}
+
+test("C72b O1: the activation resume record is bound to root, runner and barrier, expires, and never holds a ticket or token", () => {
+  gitRoot((root) => {
+    const t0 = Date.parse("2026-11-30T10:00:00.000Z");
+    const written = resumeMod.writeActivationResume({ rootDir: root, runner: "codex", barrierSha256: SHA, now: t0 });
+    assert.equal(written?.ok, true, JSON.stringify(written));
+    const raw = readFileSync(written.path, "utf8");
+    assert.deepEqual(Object.keys(JSON.parse(raw)).sort(), ["activatedAt", "barrierSha256", "expiresAt", "root", "runner", "schema"]);
+    assert.doesNotMatch(raw, /token|ticket/iu);
+    const valid = resumeMod.readActivationResume({ rootDir: root, runner: "codex", now: t0 + 60_000 });
+    assert.equal(valid.status, "valid");
+    assert.equal(valid.record.barrierSha256, SHA);
+    assert.equal(resumeMod.readActivationResume({ rootDir: root, runner: "antigravity", now: t0 + 60_000 }).status, "mismatch", "another runner's record is not honoured");
+    assert.equal(resumeMod.readActivationResume({ rootDir: root, runner: "codex", now: t0 + 2 * 60 * 60_000 }).status, "expired");
+    assert.equal(resumeMod.readActivationResume({ rootDir: root, runner: "codex", now: t0 - 10 * 60_000 }).status, "invalid", "a record from the future is not honoured");
+    writeFileSync(written.path, `${JSON.stringify({ ...JSON.parse(raw), extra: "x" })}\n`);
+    assert.equal(resumeMod.readActivationResume({ rootDir: root, runner: "codex", now: t0 + 60_000 }).status, "invalid", "an unknown key is not honoured");
+    writeFileSync(written.path, "{not json");
+    assert.equal(resumeMod.readActivationResume({ rootDir: root, runner: "codex", now: t0 + 60_000 }).status, "invalid");
+    rmSync(written.path);
+    assert.equal(resumeMod.readActivationResume({ rootDir: root, runner: "codex", now: t0 + 60_000 }).status, "absent");
+  });
+});
+
+test("C72b O1: the activation resume writer refuses a malformed barrier, never throws, and never creates a Git control directory", () => {
+  gitRoot((root) => {
+    assert.equal(resumeMod.writeActivationResume({ rootDir: root, runner: "codex", barrierSha256: "nothex" })?.ok, false);
+    assert.equal(resumeMod.writeActivationResume({ rootDir: root, runner: "gemini", barrierSha256: SHA })?.ok, false);
+  });
+  withRoot((root) => {
+    const written = resumeMod.writeActivationResume({ rootDir: root, runner: "codex", barrierSha256: SHA });
+    assert.equal(written?.ok, false, "no repository, so nothing is written");
+    assert.equal(existsSync(join(root, ".git")), false);
+    assert.equal(resumeMod.writeActivationResume({ rootDir: join(root, "missing"), runner: "codex", barrierSha256: SHA })?.ok, false);
+    assert.equal(resumeMod.readActivationResume({ rootDir: join(root, "missing"), runner: "codex" }).status, "absent");
+  });
+});
+
+test("C72b O1: the launcher writes the resume record only after the readback was produced and before the Codex session starts", () => {
+  const code = readFileSync(fileURLToPath(new URL("./codex-onboarding-launch.mjs", import.meta.url)), "utf8");
+  const produced = code.indexOf("readbackProduced = true");
+  const write = code.indexOf("writeActivationResume(");
+  const launch = code.indexOf('"pipeline-core:pipeline-start"');
+  assert.ok(write > produced && produced > 0 && launch > write, `order: produced ${produced}, write ${write}, launch ${launch}`);
+  assert.match(code, /try \{ writeActivationResume\([^\n]*\); \} catch/u, "a failed write never blocks the launch");
+});
+
+test("C72b O1: the record command run twice prints the stored record the second time with alreadyRecorded and a plain stderr line", () => {
+  withRoot((root) => {
+    const argv = [MARK_SCRIPT, "record", "--root", root, "--session-id", "s1", "--answer", "yes", "--quote", "ja bitte"];
+    const first = spawnSync(process.execPath, argv, { encoding: "utf8" });
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(JSON.parse(first.stdout).alreadyRecorded, undefined);
+    assert.equal(first.stderr, "");
+    const second = spawnSync(process.execPath, argv, { encoding: "utf8" });
+    assert.equal(second.status, 0, second.stderr);
+    const printed = JSON.parse(second.stdout);
+    assert.equal(printed.alreadyRecorded, true);
+    assert.equal(printed.recordedAt, JSON.parse(first.stdout).recordedAt);
+    assert.match(second.stderr, /already recorded/u);
+  });
+});

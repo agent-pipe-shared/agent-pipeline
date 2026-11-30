@@ -147,6 +147,17 @@ named in the question the user answered and stored in the consent record
 as a bounded quote); the design approval, push, release and any human-guard
 override stay outside it.
 
+When `onboarding-init.mjs` prints `activationResume` with status `verified`
+(Codex), the activation restart already happened and its own inspect anchor has
+just verified the activated state: do not run the onboarding inspection again
+(`skipRepeat`) and continue with its `outcome`. The start preflight comes first
+and is not repeated after it either. Status `not-verified`, `restart-requested`
+or no `activationResume` skips nothing. The record behind it
+(`onboarding-consent-mark.mjs`, written by `codex-onboarding-launch.mjs` and by
+the Antigravity restart stop) holds no ticket or token, expires after one hour
+and is no authority. Run the consent record action once; a second identical run
+prints `alreadyRecorded` and writes nothing.
+
 For inherited handoff run `codex-project-runtime-readback-host.mjs --root
 "$PWD"`; accept only `pipeline.codex-project-runtime-readback-status.v1`,
 status `produced`, then re-inspect V4 from the beginning. Never print tickets,
@@ -227,4 +238,10 @@ project's Git repository. Antigravity only recognizes a repository that existed
 when the session started, so the first code worker would be refused. Run a held
 consent record action, tell the human the restart in `restart.humanAction`, and
 stop. The questions come after the restart, and the same driver command continues
-from the state on disk.
+from the state on disk. The stop leaves a record (`restart.resumeRecorded`)
+that reports only `restart-requested` and skips nothing: the session that received
+`runner-restart-required` has not restarted and still stops, however often it calls
+the driver again. The Antigravity runner view that differs from the installed plugin
+is a separate case: when the preflight prints the one `install-agy.mjs --refresh
+--yes` line (`agyStartHint.refresh`), hand that line to the human once and restart
+Agy; do not wait for a drift code later.

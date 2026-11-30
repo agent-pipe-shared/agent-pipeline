@@ -15,6 +15,7 @@ import { narrowOwnNewPrivateState, windowsPrivateStateCause } from "../lib/windo
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { PROJECT_ONBOARDING_INITIAL_ANSWERS_RECEIPT_SCHEMA, INITIAL_ROUND_INTAKE_CONSENT_GUIDANCE, INITIAL_ROUND_INTAKE_CONSENT_CLAUDE_GUIDANCE, INITIAL_ROUND_INTAKE_CONSENT_MATERIAL_GUIDANCE, ADVISOR_EXPORT_FOLDED_GUIDANCE, REMOTE_PUSH_PLANNED_GUIDANCE, withFieldsAtOnce, shellWord } from "../lib/project-onboarding-v3.mjs";
 import { boundedOpaqueCopyCommand } from "../lib/copy-safe-command.mjs";
+import { readActivationResume, writeActivationResume } from "./onboarding-consent-mark.mjs";
 import { BOOTSTRAP_TRUST_RECOVERY_SCRIPT_PATH, DEFAULT_RUN_BUDGET_MS, DEFAULT_STEP_CAP, ONBOARDING_SCRIPT_PATH, PUSH_APPROVAL_MODES, SCHEMA, applyTrustAnchorBootstrap, canonicalJson, parseArgs, parseJsonFile, usage } from "../lib/onboarding-init-cli-support-1.mjs";
 import { applyInitialOnboardingAnswersCore } from "../lib/onboarding-init-cli-support-2.mjs";
 
@@ -372,8 +373,27 @@ export function setRepositoryLongPaths({ projectRoot, spawn = spawnSync, exists 
   } catch { return false; }
 }
 
+// C72b O1: the outcomes that prove the driver's own inspect walk got past the restart (the activated state is in place); anything else skips nothing.
+const ACTIVATION_VERIFIED_OUTCOMES = new Set(["ready", "collect-input", "pending-asks", "external-operator"]);
+
+/**
+ * C72b O1 (Codex 070_15 line ~120, AGY 11-34): a valid Codex activation resume record (written by `codex-onboarding-launch.mjs` right before it starts the new session) says the
+ * restart happened. The driver's own inspect anchor has just verified the state, so a verified outcome tells the agent not to run the onboarding inspection again; an outcome that did
+ * not get past the restart skips nothing. The Antigravity record is written by the session that STILL has to be closed, so it proves no restart: it is reported as `restart-requested` with
+ * nothing to skip, and a session that itself received `runner-restart-required` has not restarted. The record is not authority and changes no readiness: absent, expired, another
+ * runner's or unreadable adds no key.
+ */
+function withActivationResume(result, root, runner, readResume) {
+  if (runner !== "codex" && runner !== "antigravity") return result;
+  let read = null;
+  try { read = readResume({ rootDir: root, runner }); } catch { read = null; }
+  if (read?.status !== "valid") return result;
+  const status = runner === "antigravity" ? "restart-requested" : ACTIVATION_VERIFIED_OUTCOMES.has(result?.outcome) ? "verified" : "not-verified";
+  return { ...result, activationResume: { status, runner, activatedAt: read.record.activatedAt, skipRepeat: status === "verified" ? ["onboarding-inspection"] : [] } };
+}
+
 export function driveOnboardingInit(options = {}) {
-  const { exists = actorExistsSync, platform = process.platform, privateStateCause = windowsPrivateStateCause, narrowNewPrivateState = narrowOwnNewPrivateState, setLongPaths = setRepositoryLongPaths } = options;
+  const { exists = actorExistsSync, platform = process.platform, privateStateCause = windowsPrivateStateCause, narrowNewPrivateState = narrowOwnNewPrivateState, setLongPaths = setRepositoryLongPaths, readResume = readActivationResume, writeResume = writeActivationResume } = options;
   const hadRepository = options?.rootDir ? exists(join(resolve(options.rootDir), ".git")) : true;
   const hadStateFolder = options?.rootDir ? exists(join(resolve(options.rootDir), "project")) : true;
   const core = driveOnboardingInitCore(options);
@@ -385,8 +405,13 @@ export function driveOnboardingInit(options = {}) {
   }
   if (platform === "win32") { try { setLongPaths({ projectRoot: root }); } catch { /* the preflight reports a missing value */ } }
   const restart = antigravityRestartStop(core, root, hadRepository, exists);
-  if (restart !== null) return restart;
-  const result = withWindowsRightsAsk(core, root, platform, privateStateCause);
+  if (restart !== null) {
+    // C72b O1: the human restarts Antigravity once; the record lets the same command after it continue without repeating the inspection.
+    let resumeRecorded = false;
+    try { resumeRecorded = writeResume({ rootDir: root, runner: "antigravity" })?.ok === true; } catch { resumeRecorded = false; }
+    return { ...restart, restart: { ...restart.restart, resumeRecorded } };
+  }
+  const result = withActivationResume(withWindowsRightsAsk(core, root, platform, privateStateCause), root, options.runner ?? null, readResume);
   for (const repositoryCapability of ["local", "host-managed"]) {
     let choice = null;
     try { choice = heldIdentityChoice(root, repositoryCapability); } catch { choice = null; }

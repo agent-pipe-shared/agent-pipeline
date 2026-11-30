@@ -256,6 +256,31 @@ test("C68-S1 (b): a governed Git worktree arms, enforces and consumes the sessio
   }
 });
 
+// C72b O1 (B2): an Antigravity runner view older than the installed plugin gets the one refresh command in the hint; the hint stays read-only and runs nothing.
+test("C72b O1 B2: a governed workspace whose loaded view is older than the installed plugin carries the one refresh command, and no other state does", async () => {
+  const root = initializedRoot();
+  try {
+    mkdirSync(join(root, ".git", "agent-pipeline"), { recursive: true });
+    const source = join(root, "installed-source");
+    const loaded = (extra) => () => ({ status: "refresh-required", loadedKind: "managed-copy", sourcePluginRoot: source, ...extra });
+    const hint = await observeAgyStartHint({ workspaceRoot: root, observeLoaded: loaded() });
+    assert.equal(hint.governed, true);
+    assert.deepEqual(hint.refresh, { kind: "command", executable: process.execPath, argv: [join(source, "install-agy.mjs"), "--refresh", "--yes"], mutation: true, requiresConfirmation: true });
+    assert.equal((await observeAgyStartHint({ workspaceRoot: root, observeLoaded: loaded({ loadedKind: "direct" }) })).refresh?.argv[0], join(source, "install-agy.mjs"));
+    for (const [label, observed] of [
+      ["an unknown (foreign) view", loaded({ loadedKind: "unknown" })],
+      ["a current view", () => ({ status: "current", loadedKind: "managed-copy", sourcePluginRoot: source })],
+      ["an unavailable topology", () => ({ status: "unavailable", reason: "AT-TOPOLOGY-UNVERIFIABLE" })],
+      ["a source root that is not a string", loaded({ sourcePluginRoot: undefined })],
+      ["a relative source root", loaded({ sourcePluginRoot: "relative/src" })],
+    ]) assert.equal((await observeAgyStartHint({ workspaceRoot: root, observeLoaded: observed })).refresh, undefined, label);
+    rmSync(join(root, ".git", "agent-pipeline"), { recursive: true });
+    assert.equal((await observeAgyStartHint({ workspaceRoot: root, observeLoaded: loaded() })).refresh, undefined, "an ungoverned workspace is never told to refresh");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("antigravity-start-hint: initialized but ungoverned Git root remains optional", () => {
   const root = initializedRoot();
   const { home, env } = fixtureEnv();
