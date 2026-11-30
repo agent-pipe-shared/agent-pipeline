@@ -328,6 +328,16 @@ try {
     assert.match(stderr, /use the Edit or Write tool instead/u, "must name the route that actually exists");
   });
 
+  check("GST15b (C72 W1-E2, B7 message part; AC-264 closest existing criterion) the refusal for architecture/boundary-policy.json names the sanctioned override route next to the Edit/Write hint, and another gate-strength file keeps its text", () => {
+    const root = governed();
+    const { stderr } = shell(root, "touch architecture/boundary-policy.json");
+    assert.match(stderr, /GUARD-GATE-STRENGTH-SHELL/u);
+    assert.match(stderr, /use the Edit or Write tool instead/u, "the Edit/Write hint stays");
+    assert.match(stderr, /guard-human-override\.mjs plan --repo [^\n]*--request-sha256/u, "the sanctioned override route is named for the boundary policy");
+    assert.match(stderr, /deliberately no in-session override for this shell-lane refusal/u, "the shell lane itself still offers none");
+    assert.doesNotMatch(shell(root, "touch pipeline.user.yaml").stderr, /guard-human-override\.mjs plan/u, "only the boundary-policy refusal carries the route line");
+  });
+
   check("GST16 an unrelated command in the same repository is untouched", () => {
     const root = governed();
     assert.doesNotMatch(shell(root, "touch README.md").stderr, /GUARD-GATE-STRENGTH-SHELL/u);

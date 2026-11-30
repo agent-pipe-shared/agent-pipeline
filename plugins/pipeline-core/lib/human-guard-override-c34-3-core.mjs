@@ -878,13 +878,18 @@ export function planPath(paths, requestSha256, authorSourceRoot) {
 }
 
 /** The identical check `request` expiry gets at plan first-creation (design doc §1.4 step 1, :1520) and at refreeze (step 6). */
-export function assertRequestNotExpired(request, repo, nowMs) {
+export function assertRequestNotExpired(request, repo, nowMs, refreeze = null) {
   if (request.root !== repo.root) {
     fail("HGO-REQUEST-ROOT-MISMATCH", "override request belongs to a different repository");
   }
   if (new Date(request.expiresAt).getTime() <= nowMs) {
-    fail("HGO-EXPIRED", "override request expired");
+    fail("HGO-EXPIRED", `override request expired${refreeze === null ? "" : refreezeInstruction(refreeze)}`);
   }
+}
+
+/** C72 W1-E2 (B8): the exact refreeze command an expired window is recovered with; the expired signed window itself is never reused, a fresh signature is still required. */
+export function refreezeInstruction({ scriptPath, root, requestSha256 }) {
+  return `; refreeze it with this exact command (a new 30-minute window; a fresh signature is still required): ${process.execPath} ${scriptPath} refreeze-plan --repo ${root} --request-sha256 ${requestSha256}`;
 }
 
 export function procStart(pid) {

@@ -203,6 +203,10 @@ export function gateStrengthShellRefusal(command, root, dependencies = {}) {
       + "guard-gate-strength.mjs enforces the identical rule there and offers the audited "
       + "human-guard-override ceremony (chat- or signature-mode, matching whatever "
       + "gates.push_approval is actually committed) -- never a hand-edit outside a session. "
+      + (hit.toLowerCase().endsWith("boundary-policy.json")
+        ? "For the boundary policy the sanctioned route is that ceremony: attempt the change with the Edit or Write tool (the denial records the request), then run "
+          + "`node <plugin-root>/scripts/guard-human-override.mjs plan --repo <project root> --request-sha256 <the digest that denial printed>` and hand the PO the one signing command it leads to.\n"
+        : "")
       + "There is deliberately no in-session override for this shell-lane refusal itself -- "
       + "not even the audited one.\n",
   );

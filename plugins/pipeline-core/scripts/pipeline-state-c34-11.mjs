@@ -867,6 +867,9 @@ function criticalProofRefusalBase(code, renewal, mirror) {
       + `or all three of this repository's scratch mirror, exactly: --proof-request ${mirror.request} --proof-authority ${mirror.authority} --proof ${mirror.proof}.`;
   }
   if (code === "CRITICAL-PROOF-EXTERNAL-PATH") return " The three proof paths must be absolute, must exist and must lie outside this repository: pass the requestPath, authorityPath (<key-directory>/trust-policy.json, never authority.json) and proofPath the signing step printed, never a copy under scratch/ or anywhere else in the project.";
+  // C72 W1-E2 (C18): the Spec addendum record command run before the PO's signature is on disk, or with only some of the proof flags.
+  if (code === "SPEC-ADDENDUM-PROOF-MISSING") return " The PO's signature is not on disk yet: the three proof files are written when the signing command finishes. Wait for the signing step to report the proof written (or for the agent's own wait to return), then run this exact command again, unchanged; nothing was recorded.";
+  if (code === "SPEC-ADDENDUM-PROOF-INCOMPLETE") return " The proof flags are one set: pass --proof-request, --proof-authority and --proof all three together (the paths the signing step printed), or none of them to get a fresh signing command; nothing was recorded.";
   if (code === "CRITICAL-ACTION-REQUEST-MISMATCH") return ` The signed request is not the one this action expects: sign the printed signatureCommand unchanged, because any edited value, --expires-at included, makes a different request.${renewal}`;
   // Candidate 29 (AGY run 3, R12): a push signed in the evening and approved the next morning failed here without naming the way on.
   if (code === "CRITICAL-ACTION-PROOF-EXPIRED") {

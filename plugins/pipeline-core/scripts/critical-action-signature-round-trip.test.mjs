@@ -723,6 +723,49 @@ test("C68-D1 X4: a re-call with a proof already consumed by the identical reques
   assert.notEqual(burned.code, 0, describeRun(burned)); assert.match(burned.stderr, /CRITICAL-PROOF-REPLAY/u);
 });
 
+// ---- C72 W1-E2 (C18; AC-264 is the closest existing accepted criterion, Spec unchanged) ----
+const ADDENDUM_BANNER = /PO APPROVAL OF A SPEC ADDENDUM/gu;
+test("C72-W1E2 C18: the record command run before the proof exists refuses with SPEC-ADDENDUM-PROOF-MISSING and its repair, never the signing banner, and the summary prints once after the checks", () => {
+  const fixture = specAddendumRepository();
+  const keys = keyDirectory();
+  const home = fixtureDir("home");
+  const first = runPipelineStateVerb(["approve-spec-addendum", "--by", "PO", "--addendum", SPEC_ADDENDUM_PATH], { dir: fixture.root, home, keys, dependencies: fixture.readers });
+  assert.equal(first.code, 2, describeRun(first));
+  assert.equal(first.stderr.match(ADDENDUM_BANNER)?.length, 1, "the first call (signature required) shows the summary once");
+  const printed = JSON.parse(first.lines.at(-1));
+  const follow = printed.recordCommand.argv.slice(1);
+  const early = runPipelineStateVerb(follow, { dir: fixture.root, home, keys, dependencies: fixture.readers });
+  assert.equal(early.code, 2, describeRun(early));
+  assert.match(early.stderr, /SPEC-ADDENDUM-PROOF-MISSING/u);
+  assert.match(early.stderr, /not (?:on disk|written) yet/u, "names what is missing");
+  assert.match(early.stderr, /run this exact command again, unchanged/u, "names the repair");
+  assert.doesNotMatch(early.stderr, /CRITICAL-PROOF-FLAGS-PROOF-REQUIRED/u, "not the pre-signature code");
+  assert.equal(early.stderr.match(ADDENDUM_BANNER)?.length ?? 0, 0, "no summary banner for a refusal that is only about the missing proof");
+  assert.doesNotMatch(early.stdout, /signature-required/u, "no second signing request");
+  assert.equal(readPrivateApprovals(join(fixture.root, ".git"), "spec-addendum").length, 0, "nothing recorded");
+  // After the PO signed, the identical command passes and the summary prints exactly once (after the checks).
+  assert.equal(runPrintedArgv({ argv: printed.signatureCommand.argv.slice(1), keys, home, dependencies: { observeCandidate: () => fixture.head, ...fixture.readers } }).code, "PO-HUMAN-CRITICAL-AUTHORIZATION-READY");
+  const later = runPipelineStateVerb(follow, { dir: fixture.root, home, keys, dependencies: fixture.readers });
+  assert.equal(later.code, 0, describeRun(later));
+  assert.equal(later.stderr.match(ADDENDUM_BANNER)?.length, 1, "the summary prints once on the success path");
+});
+test("C72-W1E2 C18: an incomplete set of proof flags refuses with SPEC-ADDENDUM-PROOF-INCOMPLETE, names the flags still missing and prints no signing request", () => {
+  const fixture = specAddendumRepository();
+  const keys = keyDirectory();
+  const home = fixtureDir("home");
+  const first = runPipelineStateVerb(["approve-spec-addendum", "--by", "PO", "--addendum", SPEC_ADDENDUM_PATH], { dir: fixture.root, home, keys, dependencies: fixture.readers });
+  const printed = JSON.parse(first.lines.at(-1));
+  const argv = printed.recordCommand.argv;
+  const partial = ["approve-spec-addendum", "--by", "PO", "--addendum", SPEC_ADDENDUM_PATH, "--proof-request", argv[argv.indexOf("--proof-request") + 1]];
+  const refused = runPipelineStateVerb(partial, { dir: fixture.root, home, keys, dependencies: fixture.readers });
+  assert.equal(refused.code, 2, describeRun(refused));
+  assert.match(refused.stderr, /SPEC-ADDENDUM-PROOF-INCOMPLETE/u);
+  assert.match(refused.stderr, /--proof-authority/u); assert.match(refused.stderr, /--proof\b(?!-)/u);
+  assert.match(refused.stderr, /all three together/u, "names the repair");
+  assert.doesNotMatch(refused.stderr, /CRITICAL-PROOF-FLAGS-PROOF-REQUIRED/u);
+  assert.doesNotMatch(refused.stdout, /signature-required/u);
+});
+
 /** An approved, implementing consumer (the production plan writers) whose two calibration tiers carry the same configured command, committed. */
 // The fixture's plan is approved in the committed chat mode (a signed plan approval has no affordable fixture, and switching the mode
 // afterwards makes the PO-gate authority stale, CVCT-AUTHORITY-STALE, by design). The signature leg therefore selects the strict proof

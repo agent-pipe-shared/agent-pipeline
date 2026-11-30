@@ -15,7 +15,7 @@ import * as sessionAuthorityRegistry from "./session-authority-registry.mjs";
 import { fail } from "./human-guard-override-patch-core.mjs";
 import { CAPABILITY_SCHEMA, DEFAULT_TTL_MS, HGO_DISCLOSURE_INDEX_SCHEMA, HGO_SIGNATURE_INTENT_DECISION, HGO_SIGNATURE_INTENT_FEATURE_ID, HGO_SIGNATURE_INTENT_PLAN_SHA256, HGO_SIGNATURE_INTENT_SPEC_SHA256, HGO_SIGNATURE_REASON, HGO_SIG_INTENT_KIND_INTERNAL, MAX_REASON_BYTES, NATIVE_CAPABILITY_SCHEMA, NATIVE_PLAN_SCHEMA, PLAN_SCHEMA, SHA256, boundPluginProvider, canonical, controlPathTopology, exactKeys, isNativeRequestSchema, key, localPluginInstallSourceObservation, safePrivateFile, secureDirectory, sha, storage, topology, writeAtomic, writeExclusive } from "./human-guard-override-c34-1-core.mjs";
 import { assertNativeTargets, authorEligiblePaths, authorSourceRoot, pluginIdentity, policyIdentity, readHgoBoundedRegularBytes, repositoryObservation, signatureIntentCandidate, signatureIntentPolicyRevision } from "./human-guard-override-c34-2-core.mjs";
-import { assertRequestNotExpired, planPath, requestPath } from "./human-guard-override-c34-3-core.mjs";
+import { assertRequestNotExpired, planPath, refreezeInstruction, requestPath } from "./human-guard-override-c34-3-core.mjs";
 import { appendAudit, assertNoRequestDrift, assertPlanNotExpired, auditState, hgoAuthorityPortByCommon, readPersistedPlan } from "./human-guard-override-c34-4-core.mjs";
 import { capabilityMac, disclosureIndexPath, hasAuthorizedAuditEntry, hgoAuthorityFailure, hgoAuthorityInventory, hgoAuthorityPaths, hgoAuthorityPhysical, hgoAuthorityRepository, hgoLegacyControlOperation, hgoPlanningPublication, hgoPortCallbacks, preflightPatchBeforeSignature, validatedCapability, validatedRequest } from "./human-guard-override-c34-5-core.mjs";
 
@@ -122,7 +122,7 @@ export function planHumanGuardOverride({
   }
   const isLocalPluginInstall = request.mode === "global-plugin-install";
   if (topologyError !== null && !isLocalPluginInstall) throw topologyError;
-  assertRequestNotExpired(request, repo, nowMs);
+  assertRequestNotExpired(request, repo, nowMs, { scriptPath, root: repo.root, requestSha256 });
   const plugin = pluginIdentity(pluginRoot, boundPluginProvider(request.plugin));
   const repository = isLocalPluginInstall
     ? localPluginInstallSourceObservation(repo, { spawn: codexSpawn })
@@ -431,6 +431,9 @@ export function prepareHumanGuardOverrideForSignature({
     reasonSha256: prepared.reasonSha256,
     intentSha256: intent.sha256,
     expiresAt: planned.expiresAt,
+    // C72 W1-E2 (B8): one plain line before the signing command; the signed disclosure and every digest are untouched.
+    windowNotice: `Sign within the window: it is ${Math.max(0, Math.ceil((Date.parse(planned.expiresAt) - nowMs) / 60_000))} minutes from now and ends at ${planned.expiresAt}. `
+      + `If it runs out first the agent refreezes the request (${process.execPath} ${scriptPath} refreeze-plan --repo ${planned.root} --request-sha256 ${requestSha256}), which opens a new window; a fresh signature is still required.`,
     signIntentCommand: {
       executable: process.execPath,
       argv: [
@@ -561,7 +564,9 @@ export function indexHumanGuardOverrideSelection({rootDir,pluginRoot,requestSha2
   const repo = topology(rootDir,spawn), paths = storage(repo.common);
   const persisted = readPersistedPlan(paths,requestSha256,authorSourceRoot);
   if (persisted === null || persisted.planSha256 !== planSha256) fail("HGO-PLAN", "disclosure requires the exact persisted plan");
-  const request = validatedRequest(paths,requestSha256); assertRequestNotExpired(request,repo,nowMs); assertPlanNotExpired(persisted,nowMs);
+  const request = validatedRequest(paths,requestSha256); const refreeze = {scriptPath,root:repo.root,requestSha256};
+  assertRequestNotExpired(request,repo,nowMs,refreeze);
+  try { assertPlanNotExpired(persisted,nowMs); } catch (error) { if (error?.code === "HGO-EXPIRED") fail("HGO-EXPIRED", `${error.message}${refreezeInstruction(refreeze)}`); throw error; }
   const planned = buildPlanResult(persisted,scriptPath);
   const prepared = prepareHumanGuardOverrideAuthorization({rootDir,pluginRoot,requestSha256,planSha256,reason:HGO_SIGNATURE_REASON,nowMs,spawn,scriptPath,authorSourceRoot});
   const intent = buildHumanGuardOverrideSignatureIntent({prepared,planned});

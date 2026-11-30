@@ -128,8 +128,9 @@ export function runApproveSpecAddendum({ dir, rest, base, now, deps }) {
   const configured = criticalProofWaiverFor(dir, kind);
   if (configured.code !== null && configured.code !== undefined) return refuse(configured.code);
   const waived = configured.waived === true;
-  const proofOmitted = !["--proof-request", "--proof-authority", "--proof"].some((flag) => rest.includes(flag));
-  const parsed = parseExactFlags(rest, new Set(flagNamesWithOptionalBy(waived || proofOmitted ? ["by", "addendum"] : ["by", "addendum", "proof-request", "proof-authority", "proof"], rest)));
+  // C72 W1-E2 (C18): a partial proof set is parsed with the flags actually given, so it reaches its own SPEC-ADDENDUM-PROOF-INCOMPLETE refusal instead of the generic usage line.
+  const proofGiven = ["proof-request", "proof-authority", "proof"].filter((name) => rest.includes(`--${name}`));
+  const parsed = parseExactFlags(rest, new Set(flagNamesWithOptionalBy(waived ? ["by", "addendum"] : ["by", "addendum", ...proofGiven], rest)));
   const flags = parsed.value ?? {};
   const by = approverLabel(flags.by, deps); // C68 D1 (X2)
   if (!parsed.ok || by === null || isBlank(flags.addendum)) {
@@ -147,12 +148,18 @@ export function runApproveSpecAddendum({ dir, rest, base, now, deps }) {
   if (!built.ok) return refuse(built.code, built.detail);
   const { subject, candidate } = built;
   const subjectSha256 = criticalActionSubjectSha256({ kind, candidate, subject });
-  console.error(["PO APPROVAL OF A SPEC ADDENDUM -- the approved Spec stays byte-identical; this addendum corrects it inside its existing criteria:",
+  // C72 W1-E2 (C18): the summary prints once per call, after the checks -- never again as the opening of a refusal that is only about the proof.
+  const summary = () => console.error(["PO APPROVAL OF A SPEC ADDENDUM -- the approved Spec stays byte-identical; this addendum corrects it inside its existing criteria:",
     `  addendum: ${subject.addendumPath} (sha256 ${subject.addendumSha256})`, `  base Spec: ${subject.specPath} (sha256 ${subject.specSha256})`,
     `  Critic packet: ${subject.packetId}`, `  findings: ${subject.findingIds.join(", ")}`, `  commit: ${candidate.commit}`,
     "  the next Critic round reviews this correction as a delta round; the design approval is not reopened."].join("\n"));
   const approvedAt = now();
-  if (!waived && (isBlank(flags["proof-request"]) || isBlank(flags["proof-authority"]) || isBlank(flags.proof))) {
+  const proofFlagsGiven = ["proof-request", "proof-authority", "proof"].filter((name) => !isBlank(flags[name]));
+  if (!waived && proofFlagsGiven.length > 0 && proofFlagsGiven.length < 3) {
+    return refuse("SPEC-ADDENDUM-PROOF-INCOMPLETE", `Given: ${proofFlagsGiven.map((name) => `--${name}`).join(", ")}; still missing: ${["proof-request", "proof-authority", "proof"].filter((name) => !proofFlagsGiven.includes(name)).map((name) => `--${name}`).join(", ")}.`);
+  }
+  if (!waived && proofFlagsGiven.length === 0) {
+    summary();
     // Signature mode without a proof: the signing command for exactly this subject is rendered (never run); the PO's terminal signs it.
     try {
       const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3_600_000).toISOString();
@@ -169,7 +176,10 @@ export function runApproveSpecAddendum({ dir, rest, base, now, deps }) {
     return refuse("CRITICAL-PROOF-FLAGS-PROOF-REQUIRED");
   }
   const verified = verifyCriticalHumanProof({ dir, state: base, kind, candidate, subject, flags, now: approvedAt, required: true });
+  // C72 W1-E2 (C18): the mirror files the signing step writes are absent or unreadable -> its own code, not the pre-signature banner.
+  if (!verified.ok && verified.code === "CRITICAL-PROOF-SCRATCH-FILE") return refuse("SPEC-ADDENDUM-PROOF-MISSING", "The request, authority and proof files the signing step writes were not found or could not be read.");
   if (!verified.ok) return refuse(verified.code, expiredMirrorNote({ dir, kind, code: verified.code }), verified.cause);
+  summary();
   const priorConsumption = base.criticalProofConsumption;
   if (priorConsumption !== undefined && (!Array.isArray(priorConsumption) || priorConsumption.some((entry) => !entry || typeof entry !== "object" || typeof entry.proofSha256 !== "string"))) return refuse("CRITICAL-PROOF-CONSUMPTION-INVALID");
   if (verified.proof !== null && ((Array.isArray(priorConsumption) ? priorConsumption : []).some((entry) => entry.proofSha256 === verified.proof.proofSha256)

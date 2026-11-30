@@ -1037,6 +1037,53 @@ test("ADR-0059 Decision 1: re-authorizing with an identical proof is an idempote
   }
 });
 
+// C72 W1-E2 (B8 message part; AC-264 is the closest existing accepted criterion, Spec unchanged): the window is said BEFORE the PO signs, and an
+// expired request refuses with the exact refreeze command. No TTL change, no signed byte changes.
+test("C72-W1E2 B8: prepare-for-signature says the 30-minute window and its end before the signing command, and the signed text is unchanged", () => {
+  const root = fixtureSignature();
+  try {
+    const armed = prepareSignedArming(root, { toolName: "Write", toolInput: { file_path: "window.md", content: "window\n" }, denials: denial, nowMs: Date.now() });
+    const signing = prepareHumanGuardOverrideForSignature({
+      rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: armed.recorded.requestSha256, scriptPath: armed.scriptPath,
+      humanApprovalScriptPath: join(PLUGIN_ROOT, "scripts", "po-human-approval.mjs"),
+    });
+    assert.equal(typeof signing.windowNotice, "string", "a plain line about the window is printed");
+    assert.match(signing.windowNotice, /30 minutes from now/u);
+    assert.ok(signing.windowNotice.includes(signing.expiresAt), "the line names when the window ends");
+    assert.match(signing.windowNotice, /refreeze-plan --repo \S+ --request-sha256 [a-f0-9]{64}/u, "and the route when it ran out");
+    const keys = Object.keys(signing);
+    assert.ok(keys.indexOf("windowNotice") < keys.indexOf("signIntentCommand"), "the line precedes the signing command");
+    // The signed disclosure is the byte-identical four lines it was.
+    const resolved = describeHumanGuardOverrideSelection({ rootDir: root, pluginRoot: PLUGIN_ROOT, intentSha256: signing.intentSha256, scriptPath: armed.scriptPath });
+    assert.equal(resolved.lines.length, 4);
+    assert.ok(resolved.lines[3].startsWith("window expires at (signed, absolute): "));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("C72-W1E2 B8: HGO-EXPIRED on an expired request prints the exact refreeze command, and that command is the existing route", () => {
+  const root = fixtureSignature();
+  try {
+    const base = Date.now();
+    const armed = prepareSignedArming(root, { toolName: "Write", toolInput: { file_path: "expired-hint.md", content: "expired\n" }, denials: denial, nowMs: base, ttlMs: 2000 });
+    assert.throws(
+      () => prepareHumanGuardOverrideForSignature({
+        rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: armed.recorded.requestSha256, scriptPath: armed.scriptPath,
+        humanApprovalScriptPath: join(PLUGIN_ROOT, "scripts", "po-human-approval.mjs"), nowMs: base + 60_000,
+      }),
+      (error) => error instanceof HumanGuardOverrideError && error.code === "HGO-EXPIRED"
+        && error.message.includes(`${armed.scriptPath} refreeze-plan --repo ${root} --request-sha256 ${armed.recorded.requestSha256}`)
+        && /fresh signature/u.test(error.message),
+    );
+    // The printed route works: refreeze grants a new window, and a fresh signature stays mandatory.
+    const refrozen = refreezeHumanGuardOverridePlan({ rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: armed.recorded.requestSha256, nowMs: base + 60_000 });
+    assert.equal(refrozen.status, "refrozen");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // Regression for backlog/items/2026-08-28-an-expired-override-is-armed-instead-of-refused.md:
 // the plan's own `expiresAt` freezes at plan first-creation, but the arm call can land much
 // later (an external signature ceremony takes real wall-clock time) -- previously
