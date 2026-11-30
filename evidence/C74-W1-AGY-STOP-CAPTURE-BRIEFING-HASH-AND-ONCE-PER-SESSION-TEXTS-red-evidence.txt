@@ -1,0 +1,25 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c74-w1 plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+label: red-b27
+exitCode: 0
+head: 81ebe60765f75f18ef8812e64a754c8f8690775b
+tree: 0f94566f296f10c6c19694eec8e34be107b6d86c
+dirty: false
+--- stdout ---
+✖ C74 W1 B27 the Antigravity envelope names the plugin view id, a different view gives a different envelope and stamp (4.127028ms)
+✖ C74 W1 B27 the plugin view id is read from the observed plugin root when no caller holds one, and an unreadable view leaves the row out (5.060598ms)
+✖ failing tests:
+✖ C74 W1 B27 the Antigravity envelope names the plugin view id, a different view gives a different envelope and stamp (4.127028ms)
+✖ C74 W1 B27 the plugin view id is read from the observed plugin root when no caller holds one, and an unreadable view leaves the row out (5.060598ms)
+  AssertionError [ERR_ASSERTION]: the row carries the 12 character view id
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+    actual: false,
+    expected: true,
+ℹ tests 31
+ℹ pass 29
+ℹ fail 2
+ℹ skipped 0
+exit 1
+
+--- stderr ---

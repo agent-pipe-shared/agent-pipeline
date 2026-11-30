@@ -1,0 +1,274 @@
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.mjs b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+index 7e79785f1..ba57decd7 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+@@ -22,6 +22,7 @@ import { inspectSpecRiskTrace } from "./spec-risk-trace.mjs";
+ import { stampCriticBriefing, verifyCriticBriefing } from "./briefing-file-reference.mjs";
+ import { observePipelineStartPreflight } from "./pipeline-start-preflight-observe-core.mjs";
+ import { rulesetIdFromObservation } from "./critic-packet-checkout.mjs";
++import { snapshotPhysicalPluginRoot } from "./public-core-observation.mjs";
+ 
+ export const CRITIC_BRIEFING_SCHEMA = "pipeline.critic-briefing.v1";
+ export const AGY_CRITIC_ENVELOPE_STAMP_PREFIX = "<!-- pipeline-agy-critic-envelope:v1 sha256=";
+@@ -110,6 +111,25 @@ export function loadedRulesetId(root, deps = {}) {
+   return id;
+ }
+ 
++const pluginViewMemo = new Map();
++/**
++ * C74 W1 (B27): the content id of the installed plugin view the dispatching session loaded (the physical plugin root the pipeline-start observation names; the identity the Antigravity install records).
++ * Never throws: no root, an unreadable observation or snapshot yields null and the envelope then has no row. Memoised per process for the real observation. `deps` ({ observe, snapshot }) is for tests.
++ */
++export function loadedPluginViewId(root, deps = {}) {
++  if (typeof root !== "string" || root === "") return null;
++  const memo = deps.observe === undefined && deps.snapshot === undefined;
++  if (memo && pluginViewMemo.has("loaded")) return pluginViewMemo.get("loaded");
++  let id = null;
++  try {
++    const pluginRoot = (deps.observe ?? observePipelineStartPreflight)({ cwd: root })?.pluginRoot;
++    const contentSha256 = typeof pluginRoot === "string" && pluginRoot !== "" ? (deps.snapshot ?? snapshotPhysicalPluginRoot)(pluginRoot)?.contentSha256 : null;
++    id = /^[a-f0-9]{64}$/u.test(String(contentSha256)) ? contentSha256 : null;
++  } catch { id = null; }
++  if (memo) pluginViewMemo.set("loaded", id);
++  return id;
++}
++
+ // C72 W3-K3 (C55): the order itself (loaded, installed, content hash) is written once, in lib/critic-packet-checkout.mjs; re-exported here for the Critic-side callers.
+ export { rulesetIdFromObservation };
+ 
+@@ -184,11 +204,13 @@ const ordinalOf = (preflight) => {
+  * - projectName: the project name for the confirmation line
+  * Returns { schema, briefings: [{ entryId, text, placeholders }] }.
+  */
+-export function renderCriticBriefings({ preflight, templateText, commits, bindingsPath = null, deltaTargetsPath = null, strippedDispatchPaths = [], runner = "claude", root = null, projectName, reviewPaths = null, rulesetId = undefined, rulesetDeps = {} }) {
++export function renderCriticBriefings({ preflight, templateText, commits, bindingsPath = null, deltaTargetsPath = null, strippedDispatchPaths = [], runner = "claude", root = null, projectName, reviewPaths = null, rulesetId = undefined, rulesetDeps = {}, pluginViewId = undefined }) {
+   if (preflight?.status !== "packet-ready") refuse("CBB-PREFLIGHT-SHAPE", "a briefing is built only from a packet-ready preflight result");
+   if (!Array.isArray(commits) || commits.length === 0 || commits.some((sha) => !/^[a-f0-9]{40,64}$/u.test(sha))) refuse("CBB-COMMITS", "the enumerated commit list is empty or malformed");
+   // C72 W2-K2 (C55): `rulesetId` (a caller that holds one) wins; otherwise the loaded ruleset id is resolved from the root, and null keeps the packet value.
+   const loadedId = typeof rulesetId === "string" ? rulesetId : loadedRulesetId(root, rulesetDeps);
++  // C74 W1 (B27): only an Antigravity envelope binds the plugin view; a caller that holds the id wins, otherwise it is read from the observed plugin root.
++  const viewId = runner !== "antigravity" ? null : typeof pluginViewId === "string" ? pluginViewId : loadedPluginViewId(root, rulesetDeps);
+   const entries = Array.isArray(preflight.split?.entries) && preflight.split.entries.length > 0 ? preflight.split.entries : [null];
+   const ordinal = ordinalOf(preflight);
+   const trigger = typeof preflight.admitRequest?.trigger === "string" ? preflight.admitRequest.trigger : "T1";
+@@ -201,7 +223,7 @@ export function renderCriticBriefings({ preflight, templateText, commits, bindin
+     // C72 W2-K2 (C41): only a split review has shared paths to name; a whole-range review passes none.
+     const sharedDirs = entry === null ? null : sharedSplitDirectories(entries);
+     const rendered = runner === "antigravity"
+-      ? renderEnvelope({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, trigger, root, entry, ordinal, reviewPaths, sharedDirs })
++      ? renderEnvelope({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, trigger, root, entry, ordinal, reviewPaths, sharedDirs, viewId })
+       : renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs });
+     // C28-CRITIC-TOIL: a range whose preflight bound correction input bindings (retained results, state or history files are in it) never gets a briefing that says "not applicable":
+     // that Critic stops on missing bindings and a fresh one is spent. The caller derives them (prepare-dispatch.mjs does) or the briefing is refused here, after the template checks.
+@@ -360,7 +382,7 @@ export function fillCriticBriefing({ text, values, carrier = null }) {
+   return { text: final, body: verifyCriticBriefing(final).body, slots };
+ }
+ 
+-function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal = null, reviewPaths = null, deltaTargetsPath = null, strippedDispatchPaths = [], sharedDirs = null }) {
++function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal = null, reviewPaths = null, deltaTargetsPath = null, strippedDispatchPaths = [], sharedDirs = null, viewId = null }) {
+   if (typeof root !== "string" || !posix.isAbsolute(root.replace(/\\/gu, "/")) && !/^[A-Za-z]:[\\/]/u.test(root)) refuse("CBB-ROOT", "an Antigravity envelope needs the absolute repository root");
+   const abs = (path) => `${root.replace(/[\\/]+$/u, "")}/${path}`;
+   const paths = entry ? (entry.reviewerInput?.changedPaths ?? entry.paths ?? []) : (Array.isArray(reviewPaths) && reviewPaths.length > 0 ? reviewPaths : null);
+@@ -389,7 +411,10 @@ function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, r
+     // The correction input bindings (and delta-targets manifest when present) travel as evidence rows: the envelope stays paths-only.
+     else if (name === "EVIDENCE_PATH") for (const path of [...facts.evidence, ...extraEvidence]) lines.push(line.replace(`{{${name}}}`, abs(path)));
+     else if (name === "TRIGGER_ROW") lines.push(line.replace(`{{${name}}}`, trigger));
+-    else if (name === "RULESET_SHA") lines.push(line.replace(`{{${name}}}`, shortId(facts.rulesetSha)));
++    else if (name === "RULESET_SHA") {
++      lines.push(line.replace(`{{${name}}}`, shortId(facts.rulesetSha)));
++      if (viewId !== null) lines.push(`plugin-view: ${shortId(viewId)}`);
++    }
+     else if (name === "MODEL") { placeholders.push("MODEL"); lines.push(line.replace(`{{${name}}}`, fill("MODEL", "the concrete model id this session runs on (the Critic inherits it); never the word inherit, and the call itself passes no Model"))); }
+     // C29e T5 + C41: one part of a split review names its scope marker and its exact absolute scope paths; the template tells the Critic to begin trajectory_evidence with the marker and review only those paths. A whole-range review has no row.
+     else if (name === "SCOPE_MARKER") {
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+index e1218c359..25146e7d7 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+@@ -564,3 +564,29 @@ test("C72 W2-K2 C55 the briefing and the envelope name the loaded ruleset id, no
+     assert.equal(text.includes("c".repeat(12)), false, `${runner}: the candidate-derived id is gone`);
+   }
+ });
++
++// C74 W1 (B27, AC-264): an Antigravity envelope binds the installed plugin view's content id (12 characters, like the ruleset), so a briefing built against one plugin view
++// is not the same text, and not the same generator stamp, as one built against another. Other runners carry no such row.
++const viewRender = (runner, extra = {}) => renderCriticBriefings({ preflight: k2Preflight(), templateText: TEMPLATE, commits: [BASE, HEAD], runner, root: runner === "antigravity" ? "/work/repo" : null, projectName: "p", rulesetId: "d".repeat(64), ...extra }).briefings[0].text;
++
++test("C74 W1 B27 the Antigravity envelope names the plugin view id, a different view gives a different envelope and stamp", () => {
++  const one = viewRender("antigravity", { pluginViewId: "e".repeat(64) });
++  const other = viewRender("antigravity", { pluginViewId: "f".repeat(64) });
++  assert.ok(one.includes(`plugin-view: ${"e".repeat(12)}\n`), "the row carries the 12 character view id");
++  assert.equal(one.includes("e".repeat(13)), false, "never the long value");
++  assert.notEqual(one, other);
++  const stamp = (text) => text.split("\n").find((line) => line.includes("pipeline-agy-critic-envelope:"));
++  assert.notEqual(stamp(one), stamp(other), "the generator stamp covers the row");
++  assert.equal(viewRender("claude", { pluginViewId: "e".repeat(64) }).includes("plugin-view:"), false, "only Antigravity has the row");
++});
++
++test("C74 W1 B27 the plugin view id is read from the observed plugin root when no caller holds one, and an unreadable view leaves the row out", () => {
++  const rulesetDeps = { observe: () => ({ pluginRoot: "/installed/plugin", rulesetSource: {} }), snapshot: (root) => ({ contentSha256: root === "/installed/plugin" ? "9".repeat(64) : "0".repeat(64) }) };
++  assert.ok(viewRender("antigravity", { rulesetDeps }).includes(`plugin-view: ${"9".repeat(12)}`));
++  assert.equal(viewRender("antigravity", { rulesetDeps: { observe: () => { throw new Error("no plugin"); } } }).includes("plugin-view:"), false);
++});
++
++test("C74 W1 B27 the paths-only contamination rules admit the plugin-view row", () => {
++  const envelope = viewRender("antigravity", { pluginViewId: "e".repeat(64) });
++  assert.deepEqual(dispatchFindings({ subagentType: "critic", prompt: envelope, transport: "antigravity" }).findings.filter(({ code }) => code.startsWith("DISPATCH-CONTAMINATION-")), []);
++});
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.test.mjs b/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
+index d0f571095..237cf49ee 100644
+--- a/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
++++ b/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
+@@ -148,6 +148,30 @@ test("C72 W3-E2 (1): a real refusal keeps its non-zero exit: a foreign proof (st
+   assert.equal(present.code, 0); assert.equal(present.out.status, "proof-present");
+ });
+ 
++// C74 W1 (AG6d; AC-264 is the closest existing accepted criterion, Spec unchanged): the FIRST output of a wait carries the signing command the Stop reason carries (the same builder), before the wait starts.
++test("C74 W1 AG6d: the wait's first output line is the signing command for the proof, written before the first observation; the JSON result on stdout is unchanged", () => {
++  const root = freshRoot();
++  const events = [];
++  let text = "";
++  const code = proofWaitScript.runProofWait(["--root", root, "--proof", "scratch/x-proof-1.json", "--timeout", "1"], (line) => { text += line; },
++    { now: (() => { let tick = 1_700_000_000_000; return () => { tick += 600; return tick - 600; }; })(), pause: () => {}, observe: () => { events.push("observe"); return { state: "absent" }; }, notice: (line) => events.push(line) });
++  assert.equal(code, 0);
++  assert.ok(events.length >= 2 && events[0] !== "observe", "the notice comes before the first observation");
++  const sign = commandText(signedProofWait.signCommandForProof(root, "scratch/x-proof-1.json"));
++  assert.ok(events[0].includes(sign), "the line carries the very text the Stop reason builds from signCommandForProof");
++  assert.ok(events[0].trimEnd().endsWith(sign), "the command is the last thing on the line, copyable as it is");
++  assert.equal(JSON.parse(text).status, "awaiting-signature", "stdout stays one JSON object");
++});
++
++test("C74 W1 AG6d: a proof the PO cannot sign with sign-intent (a critical mirror) or an unusable reference prints no signing line", () => {
++  const root = freshRoot();
++  for (const proof of ["scratch/critical-proof-1.json", "../escape.json"]) {
++    const lines = [];
++    proofWaitScript.runProofWait(["--root", root, "--proof", proof, "--timeout", "1"], () => {}, { now: (() => { let tick = 1_700_000_000_000; return () => { tick += 600; return tick - 600; }; })(), pause: () => {}, observe: () => ({ state: "absent" }), notice: (line) => lines.push(line) });
++    assert.deepEqual(lines, [], proof);
++  }
++});
++
+ import { readFileSync } from "node:fs";
+ import { fileURLToPath } from "node:url";
+ import { proofReferenceProblem } from "./signed-proof-wait.mjs";
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index 06e8386ed..f1061d0cb 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -7,7 +7,7 @@
+  * commits, pushes, signs or approves. The single scripts keep working and stay the fallback (references/happy-path.md).
+  */
+ import { spawnSync } from "node:child_process";
+-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
++import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+ import { basename, dirname, join, posix, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { argumentFindings } from "../lib/argument-findings.mjs";
+@@ -80,7 +80,7 @@ critic-round prepare --delta (a delta round, round 2 and later): first runs crit
+   (the driver makes its evidence commits itself) and --confirm-full-round; it then prepares the round over the flags the driver's launch carries. A driver stop keeps its step, code and next steps ("delta"); run the identical command again after it.
+ wave: prepares every *.package.json of one scratch/ directory (at most 32, in name order) in one call, each through the whole goldfish path; the output is the goldfish batch with verb "wave": batch[i].next is that slice's spawn call and a stopped slice keeps its own stop.
+ goldfish runner: the runner is the "runner" field of the package (or, when it names none, the Antigravity model alias of its modelId); a package that names none on a Codex or Antigravity host stops (PREP-RUNNER-NOT-IN-PACKAGE), on an unknown host the answer carries PREP-RUNNER-DEFAULTED.
+-  Warnings DBG-BUDGET-UNENFORCED and DBG-EFFORT-ROUTE-DIFFERS are shown once per call: the repeats of a batch or wave are named in "warningsRepeated".
++  Warnings DBG-BUDGET-UNENFORCED and DBG-EFFORT-ROUTE-DIFFERS are shown once per session (and once per call): the repeats of a batch or wave are named in "warningsRepeated".
+ critic-fill: the Claude route to hand a Critic its briefing as a verified pointer instead of retyping the ~12k-token file. --briefing is a draft the critic verb wrote
+   (scratch/critic-briefing/<folder>/critic[-<part>].briefing.md); every <FILL ...> slot needs one --fill NAME=value: MODEL_ID takes the concrete model id (one token, never
+   inherit) and EFFORT one of low, medium, high, xhigh, max. A value for no slot, an open slot, a value outside that vocabulary and a draft with a Codex slot are
+@@ -162,12 +162,31 @@ function resolveRunner(pkg, env) {
+ 
+ // C73 G5 (AG6c): these two warnings of a build repeat for every slice of a wave; one call shows each once and names the repeats. Keyed by what makes them differ (the runner of the budget notice, the route text of the effort notice).
+ const ONCE_PER_CALL_WARNINGS = new Set(["DBG-BUDGET-UNENFORCED", "DBG-EFFORT-ROUTE-DIFFERS"]);
+-function onceWarnings(warnings, seen) {
++// C74 W1 (AG6c): and once per SESSION. The marker is one flat private file under the repository's control directory (the pattern of lib/runbook-link.mjs), created exclusively on the first sighting; every uncertainty
++// (no session id, no repository, an unwritable control directory) fails toward showing the warning.
++const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
++function firstSessionSighting(key, { root, env }) {
++  const sessionId = [env?.CLAUDE_CODE_SESSION_ID, env?.CODEX_SESSION_ID, env?.CODEX_THREAD_ID].find((value) => typeof value === "string" && SESSION_ID.test(value));
++  if (sessionId === undefined || typeof root !== "string") return true;
++  try {
++    const common = resolveGitCommonDir(root);
++    if (common === null) return true;
++    const directory = join(common, "agent-pipeline");
++    mkdirSync(directory, { recursive: true, mode: 0o700 });
++    const digest = (text) => createHash("sha256").update(text).digest("hex");
++    closeSync(openSync(join(directory, `prepare-warning-shown-${digest(sessionId).slice(0, 32)}-${digest(key).slice(0, 16)}`), "wx", 0o600));
++    return true;
++  } catch (error) { return error?.code !== "EEXIST"; }
++}
++
++function onceWarnings(warnings, seen, session = null) {
+   const shown = [], repeated = [];
+   for (const warning of warnings) {
+     if (!ONCE_PER_CALL_WARNINGS.has(warning?.code)) { shown.push(warning); continue; }
+     const key = `${warning.code}|${warning.runner ?? warning.message}`;
+-    if (!seen.has(key)) { seen.add(key); shown.push(warning); } else if (!repeated.includes(warning.code)) repeated.push(warning.code);
++    if (seen.has(key)) { if (!repeated.includes(warning.code)) repeated.push(warning.code); continue; }
++    seen.add(key);
++    if (session === null || firstSessionSighting(key, session)) shown.push(warning); else if (!repeated.includes(warning.code)) repeated.push(warning.code);
+   }
+   return { shown, repeated };
+ }
+@@ -241,7 +260,7 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
+   const briefing = out ?? `scratch/${basename(packagePath).replace(/\.json$/u, "").replace(/\.package$/u, "")}.briefing.md`;
+   const built = step("dispatch-briefing.mjs", ["build", "--package", packagePath, "--out", briefing, "--root", root]);
+   if (built.exit !== 0 || built.value?.ok !== true) return stopped(verb, "build", asReason(built), "PREP-BUILD-FAILED");
+-  const { shown, repeated } = onceWarnings(built.value.warnings ?? [], deps.warningsSeen ?? new Set());
++  const { shown, repeated } = onceWarnings(built.value.warnings ?? [], deps.warningsSeen ?? new Set(), { root, env: deps.env ?? process.env });
+   const runner = resolved.runner;
+   const warnings = resolved.defaulted === true ? [...shown, { code: "PREP-RUNNER-DEFAULTED", message: "the package names no runner and the environment names none, so the briefing was built for claude; add \"runner\" to the package when this is another runner" }] : shown;
+   // C73 S4d (3): the build bound a module slice; from correction round 4 on the answer carries ONE report-only notice (never a stop; status, exit and call stay as they are).
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index b16946efd..ddd3955ba 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -1558,6 +1558,24 @@ test("C73 G5 AG6c: a warning of the build that every slice of a wave repeats (bu
+   assert.equal(twice.warnings.length, 3, "a later call shows them again: there is no session key to keep them across calls");
+ });
+ 
++// C74 W1 (AG6c, AC-264): the repeated build warnings are shown once per SESSION: a marker under the repository's private control directory keyed by the session id; no session id, no repository or an unwritable
++// control directory fails toward showing them.
++test("C74 W1 AG6c: a warning shown to a session in one call is not shown again to the same session in a later call, and the repeat is named", () => {
++  const repo = mkdtempSync(join(tmpdir(), "prep-ag6c-"));
++  try {
++    assert.equal(spawnSync("git", ["init", "-q", repo], { encoding: "utf8" }).status, 0);
++    const call = (env) => prepareGoldfishDispatch({ ...input, root: repo }, { ...packageFile({ runner: "claude" }), env, runCommand: G5_READY().runCommand });
++    const first = call({ CLAUDE_CODE_SESSION_ID: "session-one" });
++    assert.deepEqual(first.warnings.map((entry) => entry.code), ["W", "DBG-BUDGET-UNENFORCED", "DBG-EFFORT-ROUTE-DIFFERS"], "the session's first sighting shows all of them");
++    const second = call({ CLAUDE_CODE_SESSION_ID: "session-one" });
++    assert.deepEqual(second.warnings, [{ code: "W" }], "the same session does not see them again");
++    assert.deepEqual(second.warningsRepeated, ["DBG-BUDGET-UNENFORCED", "DBG-EFFORT-ROUTE-DIFFERS"], "nothing is dropped silently");
++    assert.equal(call({ CLAUDE_CODE_SESSION_ID: "session-two" }).warnings.length, 3, "another session is shown them");
++    assert.equal(call({}).warnings.length, 3, "no session id: fails toward showing");
++    assert.equal(call({}).warnings.length, 3, "and stays so");
++  } finally { rmSync(repo, { recursive: true, force: true }); }
++});
++
+ const WAVE_DIR = "scratch/wave-1";
+ const waveRun = (extra, deps = {}) => runPrepareDispatch(["wave", "--root", ROOT, ...extra], { readDir: () => ["b.package.json", "notes.txt", "a.package.json"], ...packageFile({ runner: "claude" }), runCommand: G5_READY().runCommand, ...deps });
+ 
+diff --git a/plugins/pipeline-core/scripts/proof-wait.mjs b/plugins/pipeline-core/scripts/proof-wait.mjs
+index 2a7f4b8db..c8119f5a8 100644
+--- a/plugins/pipeline-core/scripts/proof-wait.mjs
++++ b/plugins/pipeline-core/scripts/proof-wait.mjs
+@@ -14,7 +14,7 @@
+ import { realpathSync, statSync } from "node:fs";
+ import { resolve } from "node:path";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+-import { isProofSubjectSha256, PROOF_WAIT_DEFAULT_SECONDS, PROOF_WAIT_MAX_SECONDS, PROOF_WAIT_SCHEMA, waitForSignedProof } from "../lib/signed-proof-wait.mjs";
++import { commandText, isProofSubjectSha256, normalizeProofReference, signCommandForProof, PROOF_WAIT_DEFAULT_SECONDS, PROOF_WAIT_MAX_SECONDS, PROOF_WAIT_SCHEMA, waitForSignedProof } from "../lib/signed-proof-wait.mjs";
+ 
+ function parse(argv) {
+   const flags = {};
+@@ -46,7 +46,13 @@ export function runProofWait(argv, out = (line) => process.stdout.write(line), d
+   let root;
+   try { root = realpathSync(resolve(parsed.flags.root)); if (!statSync(root).isDirectory()) throw new Error("not a directory"); }
+   catch { return emit({ status: "refused", code: "PROOF-WAIT-ROOT", reason: "--root is not a directory", repair: "pass the project root the signing step printed" }, 2); }
+-  const result = waitForSignedProof({ root, proof: parsed.flags.proof, timeoutSeconds: parsed.flags.timeout, subjectSha256: parsed.flags.subject ?? null, ...deps });
++  // C74 W1 (AG6d): the first output of the wait is the signing command, from the builder the Stop reason uses (hooks/proof-wait-stop-check.mjs), on stderr so stdout stays the one JSON object. A proof sign-intent cannot sign (a critical mirror) prints none.
++  const { notice = (line) => process.stderr.write(`${line}\n`), ...waitDeps } = deps;
++  try {
++    const sign = signCommandForProof(root, normalizeProofReference(parsed.flags.proof));
++    if (sign !== null) notice(`proof-wait: the PO signs ${parsed.flags.proof} with this one command in their own terminal: ${commandText(sign)}`);
++  } catch { /* an unusable reference is refused by the wait itself, with its own repair */ }
++  const result = waitForSignedProof({ root, proof: parsed.flags.proof, timeoutSeconds: parsed.flags.timeout, subjectSha256: parsed.flags.subject ?? null, ...waitDeps });
+   // C72 W3-E2 (B10): a timeout is no failure, the PO has not signed yet; only a real refusal (stale, invalid, bad arguments, bad root) exits 2.
+   return emit(result, result.status === "proof-present" || result.status === "awaiting-signature" ? 0 : 2);
+ }
