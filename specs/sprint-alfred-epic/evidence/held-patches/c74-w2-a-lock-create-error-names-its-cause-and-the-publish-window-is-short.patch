@@ -1,0 +1,132 @@
+diff --git a/harness/config/verify-case-completion-augmentations.v1.json b/harness/config/verify-case-completion-augmentations.v1.json
+index 58d56e494..d974e4bd0 100644
+--- a/harness/config/verify-case-completion-augmentations.v1.json
++++ b/harness/config/verify-case-completion-augmentations.v1.json
+@@ -4111,7 +4111,8 @@
+           "NGPS2",
+           "NGPS3",
+           "NGPS4",
+-          "NGPS5"
++          "NGPS5",
++          "NGPS6"
+         ],
+         "maxBytes": 65536
+       }
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs
+index da15f7fea..09ce4e4e1 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs
+@@ -9,6 +9,8 @@ import assert from "node:assert/strict";
+ import { spawn, spawnSync } from "node:child_process";
+ import { existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, unlinkSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+ import { createHash } from "node:crypto";
++import fs from "node:fs";
++import { syncBuiltinESMExports } from "node:module";
+ import { devNull } from "node:os";
+ import { Worker } from "node:worker_threads";
+ import { join } from "node:path";
+@@ -279,6 +281,24 @@ const cases = [
+     assert.equal(await scanDuring(() => {}, () => {}), "ok", "the same reader reads the settled namespace");
+     } finally { await worker.terminate(); }
+   }) },
++
++  { id: "NGPS6", name: "C74 W2-A: the temporary directory entry of an exclusive-create publication is removed right after the link step, so the final file has one directory entry (nlink 1) during the whole readback, not only when writeExclusive returns", run: () => fixture(({ root }) => {
++    const common = join(root, ".git");
++    const name = `authority-owner-${createHash("sha256").update("window").digest("hex")}.json`;
++    const seen = [];
++    const realRead = fs.readFileSync, realLink = fs.linkSync;
++    // Observe the final file's link count at the moment the readback starts (the first read of the opened target after the link step).
++    fs.linkSync = (...args) => { const out = realLink(...args); seen.push({ step: "link", nlink: fs.lstatSync(args[1]).nlink }); return out; };
++    fs.readFileSync = (target, ...rest) => { if (typeof target === "number") seen.push({ step: "readback", nlink: fs.fstatSync(target).nlink }); return realRead(target, ...rest); };
++    syncBuiltinESMExports();
++    try { nativeState.nativeGoldfishHostStateInternals.writeExclusive(common, name, { schema: "pipeline.native-goldfish-authority-owner.v1", pendingSha256: "1".repeat(64) }); }
++    finally { fs.linkSync = realLink; fs.readFileSync = realRead; syncBuiltinESMExports(); }
++    const readback = seen.find((row) => row.step === "readback");
++    assert.ok(readback, "the readback ran");
++    assert.equal(readback.nlink, 1, "the temporary entry is already gone when the readback starts: a parallel reader's private-ownership check (nlink 1) accepts the file");
++    const dir = join(common, "agent-pipeline/run/native-goldfish-host-commit");
++    assert.deepEqual(readdirSync(dir).filter((entry) => entry.endsWith(".tmp")), [], "no temporary is left");
++  }) },
+ ];
+ 
+ const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
+index 15f3ddcb9..d75f42c07 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
+@@ -163,6 +163,8 @@ export function writeExclusive(commonDir, name, value, subdirs = SUBDIRS) {
+     fsyncSync(tempFd);
+     const source = fstatSync(tempFd);
+     linkSync(join(path, temp), join(path, name));
++    // The final file keeps a second directory entry only for this instant: a parallel reader's private-ownership check (nlink 1) must not see the temporary during the readback.
++    unlinkSync(join(path, temp));
+     targetFd = openSync(join(path, name), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+     const published = fstatSync(targetFd);
+     if (source.dev !== published.dev || source.ino !== published.ino || published.size !== bytes.length) throw new Error("NGHS-PUBLISH");
+diff --git a/plugins/pipeline-core/lib/session-authority-lock-wait.test.mjs b/plugins/pipeline-core/lib/session-authority-lock-wait.test.mjs
+index 0a17d460a..d5e4b473b 100644
+--- a/plugins/pipeline-core/lib/session-authority-lock-wait.test.mjs
++++ b/plugins/pipeline-core/lib/session-authority-lock-wait.test.mjs
+@@ -4,6 +4,8 @@
+ // gone is not waited on; and retired-lock directories are bounded in number (newest N kept for forensics).
+ import test from "node:test";
+ import assert from "node:assert/strict";
++import fs from "node:fs";
++import { syncBuiltinESMExports } from "node:module";
+ import { spawn, spawnSync } from "node:child_process";
+ import { createHash } from "node:crypto";
+ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+@@ -146,6 +148,38 @@ test("C66-TL-1 a lock whose owner is provably gone is moved aside by the reader,
+   assert.deepEqual(defaultRetireRegistryLock(root), { status: "absent" }, "a second reader finds nothing to retire");
+ }));
+ 
++// C74 W2-A (CX2, AC-264): a lock that cannot be CREATED for a reason other than an existing lock (read-only or sandboxed file system) must not
++// read as "someone holds the lock": the reason names the real cause and that no lock is held; only EEXIST stays SDC-LOCK-HELD.
++function refuseLockCreate(code, run) {
++  const real = fs.openSync;
++  fs.openSync = (path, ...rest) => {
++    if (String(path).endsWith("registry.lock")) throw Object.assign(new Error(`${code}: simulated`), { code });
++    return real(path, ...rest);
++  };
++  syncBuiltinESMExports();
++  try { return run(); } finally { fs.openSync = real; syncBuiltinESMExports(); }
++}
++const boundaryFault = (repository) => { try { withSessionAuthorityBoundary({ repository }, () => "entered"); } catch (error) { return error; } return null; };
++
++for (const code of ["EROFS", "EACCES", "EPERM"]) {
++  test(`C74-W2A-${code} a registry lock that cannot be created (${code}) says so and that no lock is held, not SDC-LOCK-HELD`, linuxOnly, () => fixture(({ repository }) => {
++    const fault = refuseLockCreate(code, () => boundaryFault(repository));
++    assert.ok(fault, "the boundary must refuse");
++    assert.notEqual(fault.code, "SDC-LOCK-HELD");
++    assert.equal(fault.code, "SDC-AUTHORITY-UNAVAILABLE");
++    assert.match(fault.reason, new RegExp(`registry-lock-create-failed: ${code}`, "u"));
++    assert.match(fault.reason, /no lock is held/u);
++    assert.equal(existsSync(lockPathOf(repository)), false, "nothing was created");
++  }));
++}
++
++test("C74-W2A-EEXIST an existing lock stays SDC-LOCK-HELD (registry-lock-held)", linuxOnly, () => fixture(({ repository }) => {
++  writeLiveLock(repository);
++  const fault = boundaryFault(repository);
++  assert.equal(fault?.code, "SDC-LOCK-HELD");
++  assert.equal(fault.reason, "registry-lock-held");
++}));
++
+ test("C66-TL-2 a live owner, an old but live owner, a foreign-host owner and an owner-less lock are kept untouched", linuxOnly, () => fixture(({ root, repository }) => {
+   const live = { pid: process.pid, hostSha256: sha(hostname()), process: { start: own().start, bootSha256: own().bootSha256 } };
+   const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+diff --git a/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs b/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs
+index 734e23ebb..e411152d5 100644
+--- a/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs
++++ b/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs
+@@ -472,7 +472,9 @@ export function acquireRegistryLock(repo,lockSchema,heldReason){
+     try{if(isWin())nativeLock=nativeLockCreate(abs,bytes);else fd=openSync(abs,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);}
+     catch(error){
+       discardHelperTemps(repo,LOCK_PATH,bytes);
+-      if(retired>=2||races>=64||(!isWin()&&error?.code!=='EEXIST'))fail('SDC-LOCK-HELD',heldReason);
++      // C74 W2-A: a create error that is not an existing lock (read-only or sandboxed file system) is not a held lock: name the real cause.
++      if(!isWin()&&error?.code!=='EEXIST')fail('SDC-AUTHORITY-UNAVAILABLE',`registry-lock-create-failed: ${String(error?.code??'unknown').replace(/[^A-Z0-9_]/g,'?').slice(0,20)} (no lock is held; the file system refused creating the registry lock, so waiting or healing does not help: check that the repository's .git directory is writable)`);
++      if(retired>=2||races>=64)fail('SDC-LOCK-HELD',heldReason);
+       const observed=observeLock(repo),waitedMs=Date.now()-started;
+       if(observed.status==='absent'){races+=1;continue;}
+       if(observed.owner==='dead'){retireLock(repo,observed,'the recorded owner process is gone');retired+=1;continue;}
