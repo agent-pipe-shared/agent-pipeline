@@ -1,0 +1,28 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-s4c plugins/pipeline-core/scripts/critic-delta-round.test.mjs
+label: red-delta-round
+exitCode: 0
+head: 0d738cab38c6e798f7bcaffac3c9181c28afcc1d
+tree: 654c0cbab2050f7308bcb3517b63dd7711de5856
+dirty: true
+--- stdout ---
+✖ C73-S4c a delta round that opens round 4 prints the convergence notice: the round, the findings of each earlier round and the three admitted options, and changes nothing else (1.290141ms)
+✖ C73-S4c the notice is silent below round 4, never throws, and names the gap when a round holds no finding count (0.822532ms)
+✖ C73-S4c the default reader takes the round and its finding count from the registered lineage records and skips what it cannot read (1.307862ms)
+✖ failing tests:
+✖ C73-S4c a delta round that opens round 4 prints the convergence notice: the round, the findings of each earlier round and the three admitted options, and changes nothing else (1.290141ms)
+✖ C73-S4c the notice is silent below round 4, never throws, and names the gap when a round holds no finding count (0.822532ms)
+✖ C73-S4c the default reader takes the round and its finding count from the registered lineage records and skips what it cannot read (1.307862ms)
+✔ CDR19 an unexpected failure of a dependency is a typed refusal with exit 2, never an uncaught exception (0.206465ms)
+✔ C73-S4b the input file is validated whole: a malformed map, an unexpected key and both missing judgments come back in one run (0.45872ms)
+  AssertionError [ERR_ASSERTION]: {"schema":"pipeline.critic-delta-round.v1","status":"stopped","step":"commit-diagnostic","exitCode":3,"commitStep":{"paths":["specs/f/lifecycle.json","specs/f/evidence/d.json","specs/f/evidence/d.log"],"message":"chore(evidence): register the Critic diagnostic of the correction commit","trailers":["AI-Assisted: true","Dispatch: stage-0 (elephant)"],"commands":["git add -f -- specs/f/lifecycle.json specs/f/evidence/d.json specs/f/evidence/d.log","git commit -F scratch/critic-delta-round-commit.txt -- specs/f/lifecycle.json specs/f/evidence/d.json specs/f/evidence/d.log"]},"next":["git add -f -- specs/f/lifecycle.json specs/f/evidence/d.json specs/f/evidence/d.log","git commit -F scratch/critic-delta-round-commit.txt -- specs/f/lifecycle.json specs/f/evidence/d.json specs/f/evidence/d.log","then run this command again; this run commits nothing (add --commit to let the driver make the evidence commits itself, run the preflight and print the Critic launch)"]}
+    actual: undefined,
+    expected: 4,
+  TypeError: Cannot read properties of undefined (reading 'round')
+  TypeError: defaultDeps(...).priorRounds is not a function
+ℹ tests 35
+ℹ pass 32
+ℹ fail 3
+ℹ skipped 0
+exit 1
+
+--- stderr ---
