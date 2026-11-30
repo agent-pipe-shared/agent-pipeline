@@ -291,3 +291,55 @@ Draft only; it is finalized once the runs end and the tiles are decided. Each sl
 - F2: whether the close, the `/evidence/` ignore commit and the 71c pushEvidence pass (A3, A4); R3 is real development and no longer read, so this needs the PO's report.
 - F1: whether present-plan passes after 71c (A1); not covered by a transcript reader.
 - R2, R4: Critic verdicts, close and push. R1: closed and pushed; the push needed no evidence-carry repair.
+
+## Triage of two Windows existing-repository hand-overs (Antigravity, 2026-11-29)
+
+Source: two PO-pasted bug hand-overs from Antigravity runs on Windows 11 in two existing consumer repositories, plugin 0.7.0+antigravity.20261129190023.7b6a4a6. Paths and user names are not copied.
+
+| Hand-over | Here | Status |
+|---|---|---|
+| `agy-native-integrate.mjs plan` refuses AGYI-APPLY-CONFLICT for two clean one-commit child branches, because the LF patch is checked against a CRLF working tree before the fast-forward and replay facts are read | **C58** | new, blocker on Windows |
+| `prepare-dispatch goldfish` refuses CVCT-FILE: an owner-only ACL is demanded on the whole `project/` folder, nothing hardens it, and the repair names the wrong file | **C59** | new (PO tile: the state file only) |
+| `commit-pipeline-owned --agent` and the branch-workspace spawn give contradicting routes for `project/pipeline-state.json` | C11 (extended) | known (PO tile: the worktree start ignores the state file) |
+| security evidence on Windows carries the absolute temp path including the user name, and finding ids hash the random temp folder | **C60** | new, privacy and determinism |
+| the release Verify carry check reads the untracked, overwritten scan on disk and stops every push with VEP-CVL-CARRY-CONTENT-CHANGED | **C61** | new (PO tile: structural check) |
+
+| ID | Finding | Fix direction |
+|---|---|---|
+| C58 | AGYI-APPLY-CONFLICT on a clean child branch with an LF index and a CRLF working tree | read fast-forward and replay eligibility before the working-tree patch check; the fallback apply checks against the index |
+| C59 | CVCT-FILE demands an owner-only ACL on the whole `project/` folder and names the wrong file | harden and judge only the state file; name the real path and repair |
+| C60 | security evidence carries absolute temp paths and unstable finding ids on Windows | separator- and drive-case-tolerant relativization; relativize the osv source path; resolve real paths before cleanup |
+| C61 | the carry check compares a committed triage receipt with the mutable scan on disk | validate the receipt append structurally (closed schema, append-only, prefix kept) |
+
+## Final transcript catch-up passes (2026-11-30)
+
+R2 (Codex WSL, closed and pushed, about 4 h 02 min) and R5 (Antigravity Windows greenfield; later logs deleted before this pass): every point maps to a known row (C44, B19, B20, B23, B30, D1, C4, C30, B3, B1, C6, B5, C31, C26, C20, C32, B28, C25, C10, C29) except:
+
+| ID | Finding | Fix direction |
+|---|---|---|
+| C62 | every child preflight prints ARCH-CONTINUITY-SOURCE-UNRESOLVED (10 of 12 children), about 3k tokens and 8-12 s, two to three runs per Critic | resolve the continuity source once per child or print it compactly (W2-RT1 item 3) |
+| C63 | a 15-20 s command is polled through six `write_stdin` calls because the first Codex call returns after 1 s | the Codex runner guidance names a longer first yield for known-slow commands |
+
+Elephant session itself: the wrong "outside the project" text of an in-project filename filter refusal extends C49.
+
+## Triage of the Windows Claude run's own analysis (2026-11-30)
+
+Source: the run's self-analysis in its project repository (read-only, not copied). Runner Claude Code on Windows, main agent Opus, Goldfish and Critic Sonnet; one session, three compactions. Headline figures: 5 h 15 min gross, 4 h 49 min net agent time, 17 PO turns, about 680 main-agent tool calls, 755 k output tokens, 144 M cache reads; estimated 44 % product, 30 % required content work, 26 % administration; 66 refusals; 8 of 8 guard probes refused.
+
+Known rows it confirms or extends: B17, B11, B23, B4, B10, D1, B5, B7, B19, B21, C44, B1, C24, C43, C27, B2, C33. Not taken: the security rubric checks no runtime property (the Spec owns it).
+
+| ID | Finding | Fix direction |
+|---|---|---|
+| C64 | the close loops: `windows-native-identity-drift` hangs 320-450 s and stops; the close's own uncommitted output turns its Verify red; a stale `result.md` digest needs a hand reconcile | heal the drift in the same run with one bounded retry; the close commits or excludes its own output before its Verify; rebind `result.md` |
+| C65 | the PO's own commit of a Pipeline artifact is refused for missing trailers and the threat model had no admitted route, so the PO used `--no-verify` | the threat-model writer joins the writer exemption and every artifact the PO must commit gets its exact commit command with trailers |
+| C66 | `approve-push` compares proof paths without normalizing separators and names the false cause "inside-repository" | compare by meaning; name the real cause |
+| C67 | the forensic pass is refused on the project's own transcripts | the reference and the refusal name the transcript-recovery and usage-ledger routes; no new read authority |
+| C68 | promoting an ADR leaves its draft next to it | the draft is a signed source while the design is active; the feature close retires it (Coordinator decision 2026-11-30) |
+| C69 | a forged guard-override token is refused for an unrelated reason | refuse it as a forged override with its own code |
+| C70 | open minors of earlier Critic rounds are not all reconciled into the backlog at the close | the close reconciles every open minor of every round |
+
+## Found during the C72 build (2026-11-30)
+
+| ID | Finding | Fix direction |
+|---|---|---|
+| C71 | a Goldfish whose host commit landed but whose terminal release lost the registry lock race leaves its member armed; the next dispatch is refused SDC-AUTHORITY-UNAVAILABLE `native-concurrent-sibling-commit-unrecorded` after 43 s of lock wait, a concurrent sibling's stop fails the same way, and the only repair (heal `--no-goldfish-running`) needs every Goldfish stopped, so one lock race serializes a whole parallel wave | the recovery that proves the commit releases exactly that member; live heal retires a member settled by commit; the refusal names the sibling's recovery command |
