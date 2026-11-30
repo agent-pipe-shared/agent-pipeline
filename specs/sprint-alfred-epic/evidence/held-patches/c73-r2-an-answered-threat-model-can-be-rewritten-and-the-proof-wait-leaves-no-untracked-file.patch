@@ -1,0 +1,260 @@
+diff --git a/plugins/pipeline-core/hooks/proof-wait-stop-check.mjs b/plugins/pipeline-core/hooks/proof-wait-stop-check.mjs
+index fa4d22726..2b3ce07bf 100644
+--- a/plugins/pipeline-core/hooks/proof-wait-stop-check.mjs
++++ b/plugins/pipeline-core/hooks/proof-wait-stop-check.mjs
+@@ -16,7 +16,7 @@
+  * and its `function_call_output`), registered on the Stop event in hooks/codex-hooks.json; `--runner antigravity` reads the brain transcript (`PLANNER_RESPONSE` text, `GENERIC` results, and any other step through the
+  * strings it carries), called by hooks/antigravity-stop-hook.mjs, whose Stop event is not established to hold a turn: it relays the reason to stderr and keeps stdout `{}`. The non-Claude records are translated into the
+  * Claude record shape in memory (a private temporary file for the one shared reader, removed at once), so "shown to the PO" and "a wait started" mean exactly what they mean for Claude. The Codex and Antigravity shapes are read
+- * from the runners' documented record types and are not measured on a live ceremony here. Their once-per-proof marker lives in `.agent-pipeline/` (the Claude one stays in `.claude/`).
++ * from the runners' documented record types and are not measured on a live ceremony here. Their once-per-proof marker lives in `scratch/` (C73 R2: the onboarding seed ignores it; `.agent-pipeline/` was not ignored and the marker dirtied the tree); the Claude one stays in `.claude/`. Both are removed once no proof is pending.
+  */
+ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+@@ -35,7 +35,7 @@ const RUNNERS = new Set(["claude", "codex", "antigravity"]);
+ 
+ export const markerPath = (root, sessionId, runner = "claude") => (runner === "claude"
+   ? join(root, ".claude", `.proof-wait-stop-${sessionId}.json`)
+-  : join(root, ".agent-pipeline", `.proof-wait-stop-${runner}-${sessionId}.json`));
++  : join(root, "scratch", `.proof-wait-stop-${runner}-${sessionId}.json`));
+ 
+ const assistantRecord = (blocks) => ({ type: "assistant", message: { role: "assistant", content: blocks } });
+ const toolResultRecord = (id, content) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: typeof content === "string" ? content : JSON.stringify(content ?? "") }] } });
+@@ -118,11 +118,16 @@ export function blockReason(entry, root) {
+   return `Pipeline: you showed the PO the signing command for ${entry.proofName} but started no wait for it after that, so the PO would have to come back and say "done" before anything continues. Ending the turn now is wrong: start the wait now, in this same turn, as a background shell call (run_in_background): ${wait}. Then end the turn. This is said once for this proof.`;
+ }
+ 
++/** The proofs whose signing command was shown and for which no wait was started after it. */
++function pendingProofs({ input, root, runner }) {
++  const transcriptPath = input?.transcript_path ?? (typeof input?.artifactDirectoryPath === "string" ? join(input.artifactDirectoryPath, ".system_generated", "logs", "transcript.jsonl") : undefined);
++  return runner === "claude" ? pendingSigningWithoutWait(transcriptPath, root) : pendingForRunner(runner, transcriptPath, root);
++}
++
+ /** Pure decision: the block output for the first pending proof not yet blocked, or null. */
+ export function decideStop({ input, root, blocked = [], runner = "claude" }) {
+   if (input?.stop_hook_active === true) return null;
+-  const transcriptPath = input?.transcript_path ?? (typeof input?.artifactDirectoryPath === "string" ? join(input.artifactDirectoryPath, ".system_generated", "logs", "transcript.jsonl") : undefined);
+-  const pending = runner === "claude" ? pendingSigningWithoutWait(transcriptPath, root) : pendingForRunner(runner, transcriptPath, root);
++  const pending = pendingProofs({ input, root, runner });
+   const entry = pending.find((candidate) => !blocked.includes(candidate.proofName));
+   return entry === undefined ? null : { entry, reason: blockReason(entry, root) };
+ }
+@@ -155,6 +160,9 @@ if (isDirectInvocation(import.meta.url)) {
+         process.stdout.write(`${JSON.stringify({ decision: "block", reason: decided.reason })}\n`);
+         process.exit(0);
+       }
++      // C73 R2: the marker only serves a proof that is still pending. Once nothing is pending (the wait started or the proof landed) it is removed, so no file is left in the project to dirty the tree.
++      // The host's own continuation (`stop_hook_active`) never spends it, and a fault in the check reads as "pending unknown" only through an empty list, which at worst lets one more block happen.
++      if (decided === null && blocked.length > 0 && input?.stop_hook_active !== true && pendingProofs({ input, root, runner }).length === 0) rmSync(marker, { force: true });
+     }
+   } catch {
+     // A faulty check never holds a turn.
+diff --git a/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs b/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
+index 7a62f7323..8eb6bfd6e 100644
+--- a/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
++++ b/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
+@@ -3,12 +3,13 @@
+ // signing command shown to the PO and no wait started after it. It blocks once per pending proof and never traps the session.
+ import assert from "node:assert/strict";
+ import { spawnSync } from "node:child_process";
+-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { after, test } from "node:test";
+ import { fileURLToPath } from "node:url";
+ import { boundedCopySafeCommand } from "../lib/copy-safe-command.mjs";
++import { PROJECT_IGNORE_SEED } from "../lib/project-onboarding-v3-c34-1.mjs";
+ import { poNowSentence, PROOF_WAIT_SCRIPT } from "../lib/signed-proof-wait.mjs";
+ 
+ const PO_HUMAN_APPROVAL_SCRIPT = fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url));
+@@ -246,3 +247,35 @@ test("C72 W6-RC: a sign-intent command shown with --proof-request is pending exa
+   const shown = `node ${join(quoted, "po-human-approval.mjs")} sign-intent --repo-root ${quoted} '--proof-request' '${REQUEST}'`;
+   assert.equal(stop(quoted, [text(shown)], { sessionId: "alias-6" }).decision, "block", "the quoted (PowerShell) rendering of the alias is read too");
+ });
++
++// C73 R2 (AGY 070_15, passes 20 and 25; AC-264 is the closest existing accepted criterion, Spec unchanged): the once-per-pending-proof marker of a non-Claude runner sat untracked in
++// `.agent-pipeline/`, and the security scan and the close clean-tree check then refused a dirty tree. It now lives in `scratch/` (ignored by the onboarding seed) and is removed once no
++// proof is pending any more (the wait started or the proof landed); the once-per-pending-proof guarantee is unchanged.
++const untrackedMarkers = (root) => spawnSync("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: root, encoding: "utf8" }).stdout.split("\n").filter((line) => line.includes("proof-wait-stop"));
++const markerFiles = (root) => ["", ".claude", ".agent-pipeline", "scratch"].flatMap((dir) => (existsSync(join(root, dir)) ? readdirSync(join(root, dir)) : []).filter((name) => name.startsWith(".proof-wait-stop-")));
++
++test("C73 R2: a pending non-Claude marker is not in git status of a freshly onboarded project, and the marker is gone after the wait started; the block is still once per pending proof", () => {
++  const root = freshRoot();
++  writeFileSync(join(root, ".gitignore"), PROJECT_IGNORE_SEED);
++  assert.equal(stopCodex(root, [codexText(signingText(root))]).decision, "block");
++  assert.deepEqual(untrackedMarkers(root), [], "the pending marker is ignored by the seed .gitignore");
++  assert.equal(markerFiles(root).length, 1, "a pending proof keeps its once-marker");
++  assert.deepEqual(stopCodex(root, [codexText(signingText(root))]), {}, "still blocked once only while pending");
++  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCall(waitFor(root))]), {}, "the wait started");
++  assert.deepEqual(markerFiles(root), [], "no marker file is left after the wait started");
++  assert.deepEqual(stopCodex(root, [codexText(signingText(root))], { active: true }), {}, "the host's continuation flag still never blocks");
++});
++
++test("C73 R2: the Claude marker is removed too once the wait started, and a stop_hook_active continuation keeps the pending marker", () => {
++  const root = freshRoot();
++  assert.equal(stop(root, [text(signingText(root))]).decision, "block");
++  assert.equal(markerFiles(root).length, 1);
++  assert.deepEqual(stop(root, [text(signingText(root))], { active: true }), {});
++  assert.equal(markerFiles(root).length, 1, "the continuation of the same stop does not spend the marker");
++  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root))]), {});
++  assert.deepEqual(markerFiles(root), [], "no marker file after the wait started");
++  const agy = freshRoot();
++  assert.match(stopAntigravity(agy, [agyText(signingText(agy))]).stderr, /start the wait now/u);
++  stopAntigravity(agy, [agyText(signingText(agy)), agyStep(waitFor(agy))]);
++  assert.deepEqual(markerFiles(agy), [], "Antigravity: no marker file after the wait started");
++});
+diff --git a/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs b/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs
+index 914aabf3b..537d73493 100644
+--- a/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs
++++ b/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs
+@@ -475,7 +475,11 @@ export function sanctionedPipelineStateArgs(args, root) {
+   }
+   // D64: the next action `inspect` renders once a plan is approved. The verb takes no flags and writes one governed template
+   // file (it refuses when that file exists), the same class as materialize-architecture just above.
+-  if (args[0] === "materialize-push-threat-model") return args.length === 1;
++  // C73 R2: plus the one typed rewrite of the writer's own answered block, `--rewrite-answers --answers-file scratch/<file>` (the answers come from a physical scratch file, never inline text).
++  if (args[0] === "materialize-push-threat-model") {
++    return args.length === 1 || (args.length === 4 && args[1] === "--rewrite-answers" && args[2] === "--answers-file"
++      && typeof args[3] === "string" && args[3].startsWith("scratch/") && isPhysicalScratchTarget(args[3], { rootDir: root }) && existsSync(resolve(root, args[3])));
++  }
+   const validBy = (value) => typeof value === "string"
+     && value.trim() !== "" && Buffer.byteLength(value, "utf8") <= 500;
+   if (args[0] === "plan-legacy-v2-revocation-recovery") {
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-15.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-15.mjs
+index bb0bb6be6..d3f3ed392 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-15.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-15.mjs
+@@ -5,7 +5,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, wr
+ import { randomBytes } from "node:crypto";
+ import { dirname, resolve } from "node:path";
+ import { DESIGN_REVIEW_MAX_ROUNDS, summarizeDesignReviewReceipt } from "../lib/design-review-receipt.mjs";
+-import { PUSH_THREAT_MODEL_ANSWER_MAX, collectPushThreatModelFacts, completePushThreatModelAnswers, normalizePushThreatModelAnswers, renderPushThreatModel } from "../lib/push-threat-model-materialize.mjs";
++import { PUSH_THREAT_MODEL_ANSWER_MAX, PUSH_THREAT_MODEL_PRIVATE_IDENTIFIER_RULE, collectPushThreatModelFacts, completePushThreatModelAnswers, normalizePushThreatModelAnswers, pushThreatModelAnswerPrivateIdentifier, renderPushThreatModel, rewritePushThreatModelAnswers } from "../lib/push-threat-model-materialize.mjs";
+ import { derivePoGateRepositoryFingerprint } from "../lib/po-gate-authority.mjs";
+ import { appendExternalPushLedgerConsumption, checkExternalPushLedgerConsumption, externalPushLedgerGate } from "../lib/external-push-ledger.mjs";
+ import { isCriticalProofConsumedPrivately, readLastPrivateApproval, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
+@@ -717,25 +717,42 @@ export function handleStateVerb_20(sCtx) {
+       // is refused by the shell guard inline). The answers replace only the generated, still unanswered judgement block of an existing file; a file that carries answers or was
+       // edited around that block is never overwritten.
+       const answerFlags = new Set(["answer-1", "answer-2", "answer-3", "answer-4"]);
+-      const fromFile = rest[0] === "--answers-file";
+-      const parsed = rest.length === 0 ? { ok: true, value: {} } : parseExactFlags(rest, fromFile ? new Set(["answers-file"]) : answerFlags);
++      // C73 R2: `--rewrite-answers --answers-file scratch/<name>.json` replaces only the writer's own earlier ANSWERED block of an existing file (lib rewritePushThreatModelAnswers); nothing else takes that flag.
++      const rewrite = rest[0] === "--rewrite-answers";
++      const argsRest = rewrite ? rest.slice(1) : rest;
++      const fromFile = argsRest[0] === "--answers-file";
++      const parsed = argsRest.length === 0 && !rewrite ? { ok: true, value: {} } : parseExactFlags(argsRest, fromFile ? new Set(["answers-file"]) : answerFlags);
+       const fileAnswers = fromFile && parsed.ok ? readPhysicalScratchJson(dir, parsed.value["answers-file"]) : null;
+-      if (!parsed.ok || (fromFile && !Array.isArray(fileAnswers))) {
++      if (!parsed.ok || (fromFile && !Array.isArray(fileAnswers)) || (rewrite && !fromFile)) {
+         // This used to name a `--dir` flag. There is no such flag anywhere in this
+         // script -- the project directory comes from CLAUDE_PROJECT_DIR or the cwd
+         // (`projectDir()`) -- and `parseExactFlags` is closed, so a consumer who
+         // followed the message got this same refusal back for obeying it.
+-        console.error("Error: materialize-push-threat-model takes no flags, or exactly the four answers together (--answer-1 .. --answer-4, each a non-empty text that does not start with --), or --answers-file scratch/<name>.json (a JSON array of the four texts); run it from the project directory (or with CLAUDE_PROJECT_DIR set).");
++        console.error("Error: materialize-push-threat-model takes no flags, or exactly the four answers together (--answer-1 .. --answer-4, each a non-empty text that does not start with --), or --answers-file scratch/<name>.json (a JSON array of the four texts), or --rewrite-answers --answers-file scratch/<name>.json to replace the answers this writer recorded earlier; run it from the project directory (or with CLAUDE_PROJECT_DIR set).");
+         return 2;
+       }
+-      const answers = rest.length === 0 ? null : fromFile ? fileAnswers : [...answerFlags].map((name) => parsed.value[name]);
++      const answers = argsRest.length === 0 ? null : fromFile ? fileAnswers : [...answerFlags].map((name) => parsed.value[name]);
+       if (answers !== null && normalizePushThreatModelAnswers(answers) === null) {
+-        console.error(`Error: materialize-push-threat-model refused -- every answer must be a non-blank text of at most ${PUSH_THREAT_MODEL_ANSWER_MAX} characters; nothing was written.`);
++        // C73 R2: name the rule when it is the private-identifier rule that refused (an email address, a home path), not the generic length text.
++        const category = pushThreatModelAnswerPrivateIdentifier(answers);
++        console.error(category !== null
++          ? `Error: materialize-push-threat-model refused -- an answer holds a private identifier (${category}); answers are held to ${PUSH_THREAT_MODEL_PRIVATE_IDENTIFIER_RULE}. Rewrite that answer without it; nothing was written.`
++          : `Error: materialize-push-threat-model refused -- every answer must be a non-blank text of at most ${PUSH_THREAT_MODEL_ANSWER_MAX} characters; nothing was written.`);
+         return 2;
+       }
+       const target = resolve(dir, PUSH_THREAT_MODEL_DEFAULT_PATH);
+       let completed = null;
+-      if (answers !== null && existsSync(target)) { try { completed = completePushThreatModelAnswers(readFileSync(target, "utf8"), answers); } catch { completed = null; } }
++      if (rewrite) {
++        if (!existsSync(target)) {
++          console.error(`Error: materialize-push-threat-model refused -- ${PUSH_THREAT_MODEL_DEFAULT_PATH} does not exist, so there is no earlier answered block to rewrite (run it without --rewrite-answers to create it); nothing was written.`);
++          return 2;
++        }
++        try { completed = rewritePushThreatModelAnswers(readFileSync(target, "utf8"), answers); } catch { completed = null; }
++        if (completed === null) {
++          console.error(`Error: materialize-push-threat-model refused -- ${PUSH_THREAT_MODEL_DEFAULT_PATH} is unanswered or was edited, so it is not this writer's own answered output: an unanswered file takes the same answers without --rewrite-answers, an edited one is never rewritten; nothing was written.`);
++          return 2;
++        }
++      } else if (answers !== null && existsSync(target)) { try { completed = completePushThreatModelAnswers(readFileSync(target, "utf8"), answers); } catch { completed = null; } }
+       if (existsSync(target) && completed === null) {
+         console.error(
+           `Error: materialize-push-threat-model refused -- ${PUSH_THREAT_MODEL_DEFAULT_PATH} already exists. ` +
+diff --git a/plugins/pipeline-core/scripts/push-init.test.mjs b/plugins/pipeline-core/scripts/push-init.test.mjs
+index 3064964b1..0a586cf07 100644
+--- a/plugins/pipeline-core/scripts/push-init.test.mjs
++++ b/plugins/pipeline-core/scripts/push-init.test.mjs
+@@ -683,6 +683,69 @@ test("C73 S3-A (8): a typed rewrite replaces the writer's own earlier answered b
+   assert.equal(lib.rewritePushThreatModelAnswers(written, second.slice(0, 3)), null, "all four answers together");
+ });
+ 
++// C73 R2 (follow-up of C73 S3-A; AC-264 is the closest existing accepted criterion, Spec unchanged): the typed flag `--rewrite-answers --answers-file scratch/<name>.json` of the writer, and the refusal that names its rule.
++test("C73 R2 (1): materialize-push-threat-model --rewrite-answers replaces only the writer's own answered block; an unanswered, edited, missing or invalid file is refused with its reason and nothing is written", async () => {
++  const { PUSH_THREAT_MODEL_UNCHANGED_MARKER, PUSH_THREAT_MODEL_PRIVATE_IDENTIFIER_RULE } = await import("../lib/push-threat-model-materialize.mjs");
++  const root = freshFixtureRoot();
++  try {
++    mkdirSync(join(root, "project"), { recursive: true }); mkdirSync(join(root, "scratch"), { recursive: true });
++    const target = join(root, "project", "push-threat-model.md");
++    const run = (argv) => {
++      const logs = []; const old = { log: console.log, error: console.error };
++      console.log = (...args) => { logs.push(args.map(String).join(" ")); }; console.error = console.log;
++      let status; try { status = pipelineStateRun(argv, { dir: root, now: () => LIFECYCLE_AT }); } finally { Object.assign(console, old); }
++      return { status, text: logs.join("\n") };
++    };
++    const first = ["Releases the site to origin/main", "Only the owner depends on it", "Revert the commit", "None beyond the table"];
++    const second = ["Releases the site to the staging remote", "The owner and one tester", "Revert and push again", "A stale cache for a minute"];
++    writeFileSync(join(root, "scratch", "first.json"), JSON.stringify(first)); writeFileSync(join(root, "scratch", "second.json"), JSON.stringify(second));
++    writeFileSync(join(root, "scratch", "mail.json"), JSON.stringify([first[0], "Contact owner@example.com", first[2], first[3]]));
++    const rewrite = (file) => run(["materialize-push-threat-model", "--rewrite-answers", "--answers-file", file]);
++    const refusedUntouched = (file, pattern, label) => { const before = existsSync(target) ? readFileSync(target, "utf8") : null; const result = rewrite(file); assert.equal(result.status, 2, `${label}: ${result.text}`); assert.match(result.text, pattern, label); assert.equal(existsSync(target) ? readFileSync(target, "utf8") : null, before, `${label}: nothing written`); };
++    refusedUntouched("scratch/second.json", /does not exist|no .*push-threat-model/iu, "no file yet");
++    assert.equal(run(["materialize-push-threat-model"]).status, 0);
++    refusedUntouched("scratch/second.json", /unanswered|without --rewrite-answers/iu, "an unanswered file");
++    assert.equal(run(["materialize-push-threat-model", "--answers-file", "scratch/first.json"]).status, 0);
++    const answered = readFileSync(target, "utf8");
++    assert.ok(!answered.includes(PUSH_THREAT_MODEL_UNCHANGED_MARKER));
++    const done = rewrite("scratch/second.json");
++    assert.equal(done.status, 0, done.text);
++    const rewritten = readFileSync(target, "utf8");
++    for (const answer of second) assert.ok(rewritten.includes(answer), answer);
++    for (const answer of first) assert.ok(!rewritten.includes(answer), `${answer} is gone`);
++    refusedUntouched("scratch/mail.json", /private-identifier/u, "an answer holding an email address");
++    assert.match(rewrite("scratch/mail.json").text, /email/u, "the category is named");
++    // Hand edit around the block: refused, untouched.
++    const hand = rewritten.replace("   Answer: Revert and push again", "   Answer: Revert and push again\n   An extra line");
++    assert.notEqual(hand, rewritten, "fixture edit applied");
++    writeFileSync(target, hand); refusedUntouched("scratch/first.json", /edited|not the writer/iu, "an answer block with a hand-added line");
++    // The flag takes the answers file and nothing else.
++    for (const argv of [["--rewrite-answers"], ["--rewrite-answers", "--answer-1", "a", "--answer-2", "b", "--answer-3", "c", "--answer-4", "d"], ["--rewrite-answers", "--answers-file", "project/x.json"]]) {
++      const bad = run(["materialize-push-threat-model", ...argv]); assert.equal(bad.status, 2, argv.join(" ")); assert.equal(readFileSync(target, "utf8"), hand);
++    }
++    // A first-time write with an email names the rule too, not the generic length text.
++    rmSync(target);
++    const first_time = run(["materialize-push-threat-model", "--answers-file", "scratch/mail.json"]);
++    assert.equal(first_time.status, 2, first_time.text);
++    assert.ok(first_time.text.includes(PUSH_THREAT_MODEL_PRIVATE_IDENTIFIER_RULE), "the refusal names the rule that refused");
++    assert.ok(!existsSync(target), "nothing written");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("C73 R2 (2): the shell guard admits materialize-push-threat-model --rewrite-answers --answers-file scratch/<file> exactly, and no other form beyond the verb alone", async () => {
++  const { sanctionedPipelineStateArgs } = await import("../lib/guard/sanctioned-args-scripts.mjs");
++  const root = realpathSync(mkdtempSync(join(tmpdir(), "push-init-admission-")));
++  try {
++    mkdirSync(join(root, "scratch"), { recursive: true }); writeFileSync(join(root, "scratch", "answers.json"), "[]");
++    const verb = "materialize-push-threat-model";
++    assert.equal(sanctionedPipelineStateArgs([verb], root), true, "the verb alone stays admitted");
++    assert.equal(sanctionedPipelineStateArgs([verb, "--rewrite-answers", "--answers-file", "scratch/answers.json"], root), true);
++    for (const args of [[verb, "--rewrite-answers"], [verb, "--rewrite-answers", "--answers-file"], [verb, "--rewrite-answers", "--answers-file", "project/answers.json"], [verb, "--rewrite-answers", "--answers-file", "scratch/missing.json"], [verb, "--rewrite-answers", "--answers-file", "scratch/answers.json", "--extra"], [verb, "--answers-file", "scratch/answers.json", "--rewrite-answers"], [verb, "--rewrite-answers", "--answer-1", "a", "--answer-2", "b", "--answer-3", "c", "--answer-4", "d"], [verb, "--force"]]) {
++      assert.equal(sanctionedPipelineStateArgs(args, root), false, args.join(" "));
++    }
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ // C68 D8 R14 (b), second producer: the guard forgets a shown signing command whenever a later tool result holds `proof-present` and the proof path. The awaitSignature readback of
+ // inspect, push-init and push-prepare holds both (`waitAction.expected.statuses: ["proof-present"]` and `proofPath`), so a readback taken AFTER the command was shown, before the
+ // wait, made a correct flow meet GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN. Only the wait's own completed result (`"status":"proof-present"`) is a finished ceremony.
