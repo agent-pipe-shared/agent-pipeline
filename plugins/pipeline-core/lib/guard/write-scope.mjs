@@ -588,12 +588,15 @@ function onboardingConsentBlocked(input, root) {
   const exists = existsSync(markerPath);
   if (exists) return null;
   const command = `node "${ONBOARDING_CONSENT_MARK_SCRIPT}" record --root "${root}" --session-id "${sessionId}" --answer yes`;
-  const commandNo = `node "${ONBOARDING_CONSENT_MARK_SCRIPT}" record --root "${root}" --session-id "${sessionId}" --answer no`;
+  // C73 S7c (S12 follow-up): the decline carries the user's own words exactly like the preflight's declineRecordAction; a decline ends the Pipeline's say in a folder that never
+  // enrolled, so it is followed by native work, not by a retry of this write. A folder that already enrolled refuses the decline record: the consent marker is not its gate.
+  const commandNo = `node "${ONBOARDING_CONSENT_MARK_SCRIPT}" record --root "${root}" --session-id "${sessionId}" --answer no --quote "<the-user-answer-verbatim>"`;
   return verdict(
     2,
     "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-ONBOARDING-CONSENT-REQUIRED: "
       + `Ask the user, then run this consent-record action with the observed answer:\n${command}\n`
-      + `(or to record refusal: ${commandNo})\n`
-      + "After recording yes or no, retry the identical write action.\n",
+      + `(or, when the user declines, record it once with their answer word for word in place of the quote slot: ${commandNo})\n`
+      + "After recording yes, retry the identical write action. After a decline, work natively at once: no Pipeline gate, no Goldfish, no question again. "
+      + "A folder that has already enrolled refuses the decline record and the consent marker is not the gate there: do not retry, run the preflight and follow its next step.\n",
   );
 }

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: SUL-1.0
 /**
- * C70 L (AC-264): the guard catalogue admits `land-wave.mjs` as exactly two argv shapes and nothing else:
+ * C70 L (AC-264): the guard catalogue admits `land-wave.mjs` as exactly three argv shapes and nothing else (C73 S7b added the third):
  *   plan  --root <this root> --wave scratch/<manifest>
  *   apply --root <this root> --wave scratch/<manifest> --expect-sha256 <64 hex>
+ *   plan|apply --root <this root> --dispatch <id> [--dispatch <id>...] INSTEAD of --wave (1..50 distinct ids; apply also takes its --expect-sha256 <64 hex>);
+ *   the cases below pin the first two shapes and the refusals, the --dispatch neighbours are pinned in guard-lifecycle-ready.test.mjs "C73 S7b".
  * Each case asks the real hook classifier (`isSanctionedLifecycleCommand`, the hook's own export) and then the real guard entry (`main` of
  * guard-lifecycle-ready.mjs, in a governed root whose onboarding is NOT ready, the state in which only a sanctioned lifecycle command passes):
  * exit 0 only where the classifier says admitted, exit 2 otherwise.

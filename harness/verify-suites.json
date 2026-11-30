@@ -5425,6 +5425,18 @@
       "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-x2-a-closed-feature-residual-acceptance-binds-its-own-feature-and-its-consumption-time.check.test.mjs",
       "invariantPinned": "The C72b X2 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
       "nonOverlapNote": "Unique test suite for the C72b X2 held patch file; the product suites pin the behaviour"
+    },
+    {
+      "name": "runner-transcript-recovery-export-tests",
+      "file": "plugins/pipeline-core/scripts/runner-transcript-recovery-export.test.mjs",
+      "invariantPinned": "The runner-transcript-recovery export verb: usage, name-index order, completeness, turns, effort, byte bound and child-session lookup (C73 S7b split of the oversized recovery suite, AC-264)",
+      "nonOverlapNote": "Unique cases: the export verb of scripts/runner-transcript-recovery.mjs; runner-transcript-recovery-tests keeps recover, claims, list, read and audit, and runner-transcript-recovery-hosts-tests keeps the child sessions and the Antigravity handoff"
+    },
+    {
+      "name": "runner-transcript-recovery-hosts-tests",
+      "file": "plugins/pipeline-core/scripts/runner-transcript-recovery-hosts.test.mjs",
+      "invariantPinned": "The runner-transcript-recovery child sessions of an export and the Antigravity export with its single-use handoff (C73 S7b split of the oversized recovery suite, AC-264)",
+      "nonOverlapNote": "Unique cases: the host-specific export paths of scripts/runner-transcript-recovery.mjs; the other two recovery suites keep the remaining verbs"
     }
   ]
 }

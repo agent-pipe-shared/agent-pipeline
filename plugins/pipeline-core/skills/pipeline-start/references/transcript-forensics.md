@@ -78,6 +78,11 @@ The one sanctioned read-only route (C73 S7), for the current runner and THIS pro
 - The guard admits a script's argv shape by an exact list (`lib/guard/sanctioned-args-scripts.mjs`, `sanctionedTranscriptRecoveryArgs`). A guard refusal of `audit` itself, not of its
   result, means that list has not been extended for this verb yet; it is not a reason to read the runner's session directory by another route.
 
+**A raw `read` pages; page it, do not read the transcript by hand (C73 S7b, CX15).** A session whose raw text fits in 256 KiB (262144 bytes of stdout) is printed as before. A larger one prints its
+first page as the JSON window shape plus `nextFromLine` (the 1-based line the next page starts at), `nextCommand` (the exact command for the next page, which the guard already admits: run it
+as printed, one call per page), `childSessionIds` (the sessions of this project that name it as their parent, ids only, at most 25) and `childSessionCount` (the total). One record longer than the
+bound cannot be cut: its page is printed whole with `lineExceedsBound: true`. Follow `nextCommand` until it is `null` (the last page); never open the transcript file by another route to get around the bound.
+
 ## Standard categories to check every time
 
 State each as a concrete question against the actual transcript, not as a

@@ -273,8 +273,11 @@ export function sanctionedMigrationArgs(args, root) {
 export function sanctionedSessionCleanupArgs(args, root) {
   const exactRunnerTail = (index) => args[index] === "--runner"
     && (args[index + 1] === "claude" || args[index + 1] === "codex");
+  // C73 S7c (S8 follow-up): `--root` is an exact alias of `--repo` in the script (one argv normalisation ahead of every grammar), so it is admitted in the one
+  // position `--repo` has, once; the fixed argv lengths below leave no room for the second spelling, and `--root=<x>` or another case never equals either flag.
+  const repoFlag = args[1] === "--repo" || args[1] === "--root";
   if (["start", "status", "release-binding", "plan-recovery", "plan-human-recovery", "plan-privatization", "plan-archive-orphan"].includes(args[0])) {
-    const base = args[1] === "--repo" && args[2] === root;
+    const base = repoFlag && args[2] === root;
     return base && (args.length === 3 || (exactRunnerTail(3) && args.length === 5));
   }
   if (args[0] === "release-orphan-binding") {
@@ -282,7 +285,7 @@ export function sanctionedSessionCleanupArgs(args, root) {
       && value.trim() !== "" && Buffer.byteLength(value, "utf8") <= 500;
     const validReason = (value) => typeof value === "string"
       && value.trim() !== "" && Buffer.byteLength(value, "utf8") <= 2000;
-    const base = args[1] === "--repo" && args[2] === root
+    const base = repoFlag && args[2] === root
       && args[3] === "--by" && validBy(args[4])
       && args[5] === "--reason" && validReason(args[6]);
     return base && (args.length === 7 || (exactRunnerTail(7) && args.length === 9));
@@ -296,7 +299,7 @@ export function sanctionedSessionCleanupArgs(args, root) {
       && value.trim() !== "" && Buffer.byteLength(value, "utf8") <= 500;
     const validReason = (value) => typeof value === "string"
       && value.trim() !== "" && Buffer.byteLength(value, "utf8") <= 2000;
-    const base = args[1] === "--repo" && args[2] === root
+    const base = repoFlag && args[2] === root
       && args[3] === "--session-descriptor"
       && /^[A-Za-z0-9._-]{1,80}$/u.test(args[4] ?? "") && !/^\.{1,2}$/u.test(args[4])
       && args[5] === "--expected-descriptor-sha256" && HEX.test(args[6] ?? "")
@@ -305,19 +308,19 @@ export function sanctionedSessionCleanupArgs(args, root) {
     return base && (args.length === 11 || (exactRunnerTail(11) && args.length === 13));
   }
   if (args[0] === "confirm-privatization") {
-    const base = args[1] === "--repo" && args[2] === root
+    const base = repoFlag && args[2] === root
       && args[3] === "--plan-sha256" && HEX.test(args[4] ?? "")
       && args[5] === "--accept";
     return base && (args.length === 6 || (exactRunnerTail(6) && args.length === 8));
   }
   if (["apply-recovery", "apply-privatization"].includes(args[0])) {
-    const base = args[1] === "--repo" && args[2] === root
+    const base = repoFlag && args[2] === root
       && args[3] === "--plan-sha256" && HEX.test(args[4] ?? "")
       && args[5] === "--activate";
     return base && (args.length === 6 || (exactRunnerTail(6) && args.length === 8));
   }
   const base = args[0] === "cleanup"
-    && args[1] === "--repo" && args[2] === root
+    && repoFlag && args[2] === root
     && args[3] === "--session-descriptor"
     && /^[A-Za-z0-9._-]{1,80}$/u.test(args[4] ?? "")
     && args[5] === "--expected-descriptor-sha256"

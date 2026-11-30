@@ -1164,6 +1164,8 @@
         "verify-phase:harness/scripts/verify.mjs:runner-profile-migration-v3-tests",
         "verify-phase:harness/scripts/verify.mjs:runner-profiles-v2-tests",
         "verify-phase:harness/scripts/verify.mjs:runner-profiles-v3-tests",
+        "verify-phase:harness/scripts/verify.mjs:runner-transcript-recovery-export-tests",
+        "verify-phase:harness/scripts/verify.mjs:runner-transcript-recovery-hosts-tests",
         "verify-phase:harness/scripts/verify.mjs:runner-transcript-recovery-tests",
         "verify-phase:harness/scripts/verify.mjs:runner-usage-v1-tests",
         "verify-phase:harness/scripts/verify.mjs:runtime-projection-removal-tests",

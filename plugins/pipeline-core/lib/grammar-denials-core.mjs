@@ -149,6 +149,13 @@ export const ADMITTED_GRAMMAR_SHAPES = [
     spelling: "a search pattern holding a dollar sign or a backtick stands in single quotes, since double quotes would let the shell expand it",
     example: "rg -n 'needle$' probe.txt",
   },
+  {
+    // C73 S7c (S7b item 5; admitted by the guard since C73 R1, pinned by RCD40): a reviewer compares the hash of a git blob with a receipt.
+    spelling: "a bounded blob-hash pipeline: \"git [--no-pager] cat-file (blob|-p) <rev> | sha256sum\" (also \"sha256sum -\", \"shasum -a 256\", \"shasum -a 256 -\"); "
+      + "<rev> is a 7..40 digit hex id, or <rev>:<contained path> such as HEAD:README.md",
+    // probe.txt, like every other row: the table walkers (P2 of advertised-git-to-head-pipeline-is-refused, the PowerShell parity walk) write probe.txt into their fixture root.
+    example: "git cat-file blob HEAD:probe.txt | sha256sum",
+  },
 ];
 
 function grammarShapeLines() {

@@ -461,6 +461,13 @@ test("RCD24: C22B - Claude, Codex and Antigravity run the same recursive-grep ru
   const grammar = (await import("./grammar-denials.mjs")).ADMITTED_GRAMMAR_SHAPES.map((shape) => shape.spelling).join("\n");
   assert.match(grammar, /grep -r/u, "the printed grammar list names recursive grep");
   assert.match(grammar, /--exclude-dir/u);
+  // C73 S7c (S7b item 5): the blob-hash pipeline the guard has admitted since R1 (RCD40) is part of the printed list, and the row's own example is admitted.
+  const shapes = (await import("./grammar-denials.mjs")).ADMITTED_GRAMMAR_SHAPES;
+  const blobRows = shapes.filter((shape) => /cat-file \(blob\|-p\) <rev> \| sha256sum/u.test(shape.spelling));
+  assert.equal(blobRows.length, 1, "the printed grammar list names the blob-hash pipeline exactly once");
+  assert.equal(blobRows[0].example, "git cat-file blob HEAD:probe.txt | sha256sum", "the example names probe.txt like every other row (the table walkers write probe.txt into their fixture)");
+  writeFileSync(join(project, "probe.txt"), "needle\n");
+  assert.equal(isReadOnlyDiagnosticCommand(blobRows[0].example, project), true, "the row's example is admitted by the guard itself");
 });
 
 test("RCD7: the helper never grants: the diagnosed command itself stays refused", () => {

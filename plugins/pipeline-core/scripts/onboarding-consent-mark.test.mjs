@@ -520,6 +520,46 @@ test("C73-S12: the start skill and its consent reference say a decline means nat
   assert.match(recovery, /`pipeline-governance-declined` with no `nextAction`/u);
 });
 
+// C73 S7c (S12 follow-up, AC-264 closest): the lifecycle guard's own consent text (lib/guard/write-scope.mjs, GUARD-ONBOARDING-CONSENT-REQUIRED) must match S12: the decline
+// command carries the verbatim quote slot exactly like the preflight's declineRecordAction, a decline is followed by native work (never by "retry the identical write"), and an
+// enrolled root is told that the decline record refuses there. MEASURED while writing this case: that text is NOT reachable today -- `onboardingConsentBlocked` has no call site
+// (not in this module, not in guard-lifecycle-ready.mjs, and it had none in the monolith before the split) -- so the reachable behaviour is pinned beside the text: a folder that
+// never enrolled lets the identical write through before and after the decline record, and an enrolled root shows GUARD-LIFECYCLE-NOT-READY, never the consent text.
+test("C73 S7c: the guard's consent text names the decline command with the quote slot and no retry loop, and the reachable behaviour is the measured one", async () => {
+  const source = readFileSync(fileURLToPath(new URL("../lib/guard/write-scope.mjs", import.meta.url)), "utf8");
+  const text = source.slice(source.indexOf("function onboardingConsentBlocked("), source.indexOf("\n}\n", source.indexOf("function onboardingConsentBlocked(")));
+  assert.match(text, /--answer no --quote "<the-user-answer-verbatim>"/u, "the decline command carries the quote slot, as declineRecordAction does");
+  assert.match(text, /--answer yes`;/u, "the yes command is unchanged");
+  assert.doesNotMatch(text, /After recording yes or no, retry the identical write action/u, "no retry loop after a decline");
+  assert.match(text, /After recording yes, retry the identical write action/u);
+  assert.match(text, /After a decline[^"]*work natively/u);
+  assert.match(text, /already enrolled[^"]*not the gate/u, "an enrolled root is told the consent marker is not its gate");
+  const { evaluateLifecycleReadyGuard } = await import("../hooks/guard-lifecycle-ready.mjs");
+  const write = { tool_name: "Edit", session_id: "s1", tool_input: { file_path: "src/app.js" } };
+  gitFolder((root) => {
+    assert.deepEqual(evaluateLifecycleReadyGuard(write, { projectDir: root }), { exitCode: 0, stderr: "" }, "a folder that never enrolled: the guard stands down");
+    // The argv shape the guard text prints: the WRITE's session id (not the preflight's "onboarding"), `--answer no`, the quote slot filled with the user's words.
+    const printed = [MARK_SCRIPT, "record", "--root", root, "--session-id", "s1", "--answer", "no", "--quote", "nein nicht installieren"];
+    assert.equal(sanctionedOnboardingConsentMarkArgs(printed.slice(1), root), true, "the guard admits the printed decline command");
+    const run = spawnSync(process.execPath, printed, { encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(observeGovernanceScope({ rootDir: root }).state, "declined");
+    assert.deepEqual(evaluateLifecycleReadyGuard(write, { projectDir: root }), { exitCode: 0, stderr: "" }, "after the decline record the identical write passes");
+  });
+  gitFolder((root) => {
+    const controller = createGovernanceScopeController({ hostStateRoot: join(root, ".git", "fixture-host-state") });
+    const plan = controller.planDecision({ rootDir: root, decision: "enroll", by: "disposable-s7c-fixture" });
+    assert.equal(controller.applyDecision(plan, { activate: true, planSha256: plan.planSha256 }).state, "active");
+    const blocked = evaluateLifecycleReadyGuard(write, { projectDir: root });
+    assert.equal(blocked.exitCode, 2);
+    assert.match(blocked.stderr, /GUARD-LIFECYCLE-NOT-READY/u);
+    assert.doesNotMatch(blocked.stderr, /GUARD-ONBOARDING-CONSENT-REQUIRED/u);
+    const decline = runDecline(root, "nein");
+    assert.equal(decline.status, 2, "the decline record refuses on an enrolled root");
+    assert.match(decline.stderr, /only for a folder that never enrolled/u);
+  });
+});
+
 test("C73-S12: a decline never lowers an enrolled root or one with a legacy enrollment signal: it is refused, the scope stays active and nothing is written", () => {
   gitFolder((root) => {
     const controller = createGovernanceScopeController({ hostStateRoot: join(root, ".git", "fixture-host-state") });

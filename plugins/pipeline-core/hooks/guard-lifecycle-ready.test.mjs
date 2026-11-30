@@ -8106,6 +8106,55 @@ test("C73 S7b: land-wave --dispatch is admitted as the alternative to --wave (1.
   } finally { rmSync(projectDir, { recursive: true, force: true }); }
 });
 
+// C73 S7c (S8 follow-up, AC-264 closest): session-cleanup.mjs takes `--root` as an exact alias of `--repo`; the guard admits it in exactly the positions `--repo` has
+// (never both at once), and every neighbour of the alias stays refused. Asked on the sanctioned-argv function itself: a READY session lifts that screen (S7b measurement).
+test("C73 S7c: session-cleanup --root is admitted exactly where --repo is, never both at once, and every neighbour stays refused", async () => {
+  const { sanctionedSessionCleanupArgs } = await import("../lib/guard/sanctioned-args-scripts.mjs");
+  const root = "/work/project", other = "/work/other", digest = "a".repeat(64), by = ["--by", "operator", "--reason", "orphan"];
+  for (const flag of ["--repo", "--root"]) {
+    const tails = [
+      ["start"], ["status"], ["release-binding"], ["plan-recovery"], ["plan-human-recovery"], ["plan-privatization"], ["plan-archive-orphan"],
+    ].map(([verb]) => [verb, flag, root]);
+    tails.push(["release-orphan-binding", flag, root, ...by], ["archive-orphan", flag, root, "--session-descriptor", "d-1", "--expected-descriptor-sha256", digest, ...by],
+      ["confirm-privatization", flag, root, "--plan-sha256", digest, "--accept"], ["apply-recovery", flag, root, "--plan-sha256", digest, "--activate"],
+      ["apply-privatization", flag, root, "--plan-sha256", digest, "--activate"], ["cleanup", flag, root, "--session-descriptor", "d-1", "--expected-descriptor-sha256", digest]);
+    for (const args of tails) {
+      assert.equal(sanctionedSessionCleanupArgs(args, root), true, `${flag}: ${args[0]}`);
+      assert.equal(sanctionedSessionCleanupArgs([...args, "--runner", "codex"], root), true, `${flag}: ${args[0]} with the runner tail`);
+      assert.equal(sanctionedSessionCleanupArgs([...args, "--runner", "gemini"], root), false, `${flag}: ${args[0]} with a wrong runner`);
+      assert.equal(sanctionedSessionCleanupArgs([...args, "stray"], root), false, `${flag}: ${args[0]} with a stray word`);
+      assert.equal(sanctionedSessionCleanupArgs([args[0], flag, other, ...args.slice(3)], root), false, `${flag}: ${args[0]} with another root`);
+    }
+  }
+  for (const args of [
+    ["status", "--root", root, "--repo", root], ["status", "--repo", root, "--root", root], ["status", "--root", root, "--root", root], ["status", "--repo", root, "--repo", root],
+    ["status", `--root=${root}`], ["status", `--repo=${root}`], ["status", "--ROOT", root], ["status", "--Root", root], ["status", "--root"], ["status", "--root", ""],
+    ["status", "--runner", "codex", "--root", root], ["status", "--runner", "codex", "--repo", root], ["status", "-root", root], ["status", "root", root],
+    ["archive-orphan", "--session-descriptor", "d-1", "--root", root, "--expected-descriptor-sha256", "a".repeat(64), ...by],
+    ["cleanup", "--session-descriptor", "d-1", "--expected-descriptor-sha256", "a".repeat(64), "--root", root],
+    ["archive-orphan", "--root", root, "--owner-nonce-file", "x", "--session-descriptor", "d-1", "--expected-descriptor-sha256", "a".repeat(64), ...by],
+    ["unknown-verb", "--root", root], ["unknown-verb", "--repo", root], [],
+  ]) assert.equal(sanctionedSessionCleanupArgs(args, root), false, JSON.stringify(args));
+});
+
+test("C73 S7c: at the guard entry (not ready, all three runners) session-cleanup --root passes exactly like --repo, and the refused neighbours stay refused", () => {
+  const projectDir = hgoGitFixture("signature");
+  try {
+    const script = posixCommandPath(fileURLToPath(new URL("../scripts/session-cleanup.mjs", import.meta.url))), root = posixCommandPath(projectDir);
+    const verdict = s7bVerdictAcrossRunners(projectDir);
+    const digest = "a".repeat(64);
+    for (const flag of ["--repo", "--root"]) {
+      for (const tail of [`status ${flag} ${root}`, `plan-recovery ${flag} ${root} --runner codex`, `archive-orphan ${flag} ${root} --session-descriptor d-1 --expected-descriptor-sha256 ${digest} --by op --reason why`]) {
+        assert.deepEqual(verdict(`node ${script} ${tail}`), { sanctioned: true, exitCode: 0 }, `${flag}: ${tail}`);
+      }
+    }
+    for (const tail of [`status --root /tmp`, `status --root ${root}/..`, `status --root ${root} --repo ${root}`, `status --repo ${root} --root ${root}`, `status --root=${root}`,
+      `status --ROOT ${root}`, `archive-orphan --root ${root} --owner-nonce-file n --session-descriptor d-1 --expected-descriptor-sha256 ${digest} --by op --reason why`]) {
+      assert.deepEqual(verdict(`node ${script} ${tail}`), { sanctioned: false, exitCode: 2 }, tail);
+    }
+  } finally { rmSync(projectDir, { recursive: true, force: true }); }
+});
+
 test("a sibling transcript path follows the same passive read policy", () => {
   const projectDir = hgoGitFixture("signature");
   const claudeHome = mkdtempSync(join(tmpdir(), "guard-lifecycle-claude-home-"));
@@ -8903,7 +8952,8 @@ test("DEVPLANSHELL-1: a shell write to a dev-plan-gated path is refused, while r
       // refused shell write and moved to the admitted list below. The test-runner, python and bash spellings stay refused.
       // C71 G2 (ADR-0119 addendum 2026-11-29, AC-264): that admission is now for a script that writes only under scratch/; a script run as
       // node scratch/<name>.mjs that writes a product path is refused again (asserted in the block right after the refused list), so the probe is restated, not removed.
-      `node --test scratch/probe.test.mjs`,
+      // C73 S7c (item 4): `node --test scratch/probe.test.mjs` moved from this list to that block: since C73 S1b the node scan reads EVERY operand of `node --test` (its note: "`node --test a b` scans
+      // every operand"), so the probe, which writes game.js, meets the specific scratch-script code instead of the generic shell code. It is still refused (exit 2); only the code is the briefed new one.
       `python scratch/probe.py`,
       `bash scratch/probe.sh`,
       `npm init -y`,
@@ -8925,6 +8975,11 @@ test("DEVPLANSHELL-1: a shell write to a dev-plan-gated path is refused, while r
       assert.equal(result.exitCode, 2, "admitted a scratch script that writes game.js");
       assert.match(result.stderr, /GUARD-DEVPLAN-SCRATCH-SCRIPT-PRODUCT-WRITE/u);
       assert.match(result.stderr, /prepare-dispatch\.mjs goldfish/u);
+      // C73 S7c (item 4): the restated third row, the test-runner spelling of the same product write (C73 S1b scans every `node --test` operand).
+      const runner = devPlanShellRun(path, "node --test scratch/probe.test.mjs");
+      assert.equal(runner.exitCode, 2, "admitted a scratch test file that writes game.js");
+      assert.match(runner.stderr, /GUARD-DEVPLAN-SCRATCH-SCRIPT-PRODUCT-WRITE/u);
+      assert.match(runner.stderr, /prepare-dispatch\.mjs goldfish/u);
     }
     mkdirSync(dirname(join(path, DEVPLANSHELL_TARGET)), { recursive: true });
     writeFileSync(join(path, DEVPLANSHELL_TARGET), "// benign passive-read fixture\n");
