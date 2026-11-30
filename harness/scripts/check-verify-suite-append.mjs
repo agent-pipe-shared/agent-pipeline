@@ -314,9 +314,12 @@ function exactRecoveryShape(value) {
   const keys = Object.keys(value);
   if (!keys.includes("entries") || !keys.includes("schema")
     || !keys.every((key) => ["duplicateRepairs", "entries", "invariantRewrites", "rewrites", "schema", "testFileMoves"].includes(key))) return false;
+  // C72b R1: a bounded list of recorded in-place invariant rewrites, each bound to its OWN commit, parent, registry digests and row name
+  // (distinct commits, never a pattern); a rewrite that is not recorded here stays refused by the history walk.
   if (Object.hasOwn(value, "invariantRewrites")
-    && !(Array.isArray(value.invariantRewrites) && value.invariantRewrites.length === 1
-      && exactInvariantRewriteShape(value.invariantRewrites[0]))) return false;
+    && !(Array.isArray(value.invariantRewrites) && value.invariantRewrites.length >= 1 && value.invariantRewrites.length <= REWRITES_MAX
+      && value.invariantRewrites.every(exactInvariantRewriteShape)
+      && new Set(value.invariantRewrites.map((item) => item.commit)).size === value.invariantRewrites.length)) return false;
   if (Object.hasOwn(value, "testFileMoves")
     && !(Array.isArray(value.testFileMoves) && value.testFileMoves.length === 1 && exactMoveShape(value.testFileMoves[0]))) return false;
   if (Object.hasOwn(value, "duplicateRepairs")
@@ -618,8 +621,9 @@ export function checkVerifySuiteAppend({ rootDir, git = null, read = readFileSyn
     const entry = readRecovery(root, read);
     const rewrites = readRewrites(root, read).map((item) => bindRewrite({ root, run, read, entry: item })).filter(Boolean);
     const moves = readMoves(root, read).map((item) => bindMove({ root, run, read, entry: item })).filter(Boolean);
-    const invariantRewrites = readInvariantRewrites(root, read)
-      .map((item) => bindInvariantRewrite({ root, run, read, entry: item })).filter(Boolean);
+    // All-or-nothing: one recorded entry that does not bind to its commit and bytes voids the whole list (a broken recording admits nothing).
+    const boundInvariantRewrites = readInvariantRewrites(root, read).map((item) => bindInvariantRewrite({ root, run, read, entry: item }));
+    const invariantRewrites = boundInvariantRewrites.every(Boolean) ? boundInvariantRewrites : [];
     // The b7 restoration is proven against the registry state just before the FIRST (oldest) recorded in-place
     // case-list extension when one is recorded; every commit after it is checked by the walk below.
     const recovery = bindRecovery({ root, run, read, candidateBytes: rewrites.length > 0 ? rewrites[0].beforeBytes : worktree, entry });

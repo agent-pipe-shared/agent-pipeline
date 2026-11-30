@@ -33,7 +33,8 @@ test("each moved block lives in its one reference and the skill keeps its trigge
     [recovery, /`clone-hook-readiness\.mjs --root <root> --apply`/u, /`hook-refresh-required` \(Elephant only\)\ncarries a mutating `nextAction`: execute it once as\n`references\/onboarding-recovery\.md` states/u],
     [recovery, /`pipeline\.installed-plugin-attestation-host-result\.v1` with status `written`/u, /For Codex, execute only the exact typed\nhost-postinstall action, as `references\/onboarding-recovery\.md` states/u],
     [recovery, /Treat\n`executionBoundary: "host-authorized-wsl"` as mandatory/u, /`executionBoundary: "host-authorized-wsl"`, and a command for the human/u],
-    [recovery, /`COPY_COMMAND_MAX_COLUMNS` — relay it VERBATIM, line for line/u, /relayed VERBATIM from the tool result that rendered it/u],
+    // C72b R3: the restart copy command is ONE unwrapped line per shell plus a one-sentence instruction (no longer bounded under COPY_COMMAND_MAX_COLUMNS); the pin names that current sentence.
+    [recovery, /whose `posix`\/\n`powershell`\/`cmd` fields are each ONE unwrapped line \(the barrier digest stays\nrequired\) with a one-sentence `instruction`, no longer bounded under\n`COPY_COMMAND_MAX_COLUMNS` — relay it VERBATIM, line for line/u, /relayed VERBATIM from the tool result that rendered it/u],
   ];
   for (const [reference, block, trigger] of moved) {
     assert.match(reference, block);

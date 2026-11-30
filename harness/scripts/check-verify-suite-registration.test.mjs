@@ -605,12 +605,15 @@ const FIXTURE_MODULES = Object.freeze([
   "plugins/pipeline-core/lib/project-authority-vendor.mjs", // via project-authority.mjs (vendored-package sync part, candidate 33)
   "plugins/pipeline-core/lib/worktree-lifecycle.mjs", // via project-authority.mjs
   "plugins/pipeline-core/lib/worktree-lifecycle-support.mjs", // via worktree-lifecycle.mjs (candidate 33 split)
+  "plugins/pipeline-core/lib/worktree-discovery-read.mjs", // via worktree-lifecycle-support.mjs (C72 W6-DC2)
   "plugins/pipeline-core/lib/worktree-lifecycle-custody.mjs", // via worktree-lifecycle.mjs (candidate 33 split)
   "plugins/pipeline-core/lib/worktree-lifecycle-cleanup.mjs", // via worktree-lifecycle.mjs (candidate 33 split)
   "plugins/pipeline-core/lib/git-null-device.mjs", // via worktree-lifecycle.mjs
   "plugins/pipeline-core/lib/fs-durability.mjs", // via governance-action-artifact.mjs
   "plugins/pipeline-core/lib/windows-private-state.mjs", // via worktree-lifecycle.mjs
   "plugins/pipeline-core/lib/successful-spawn.mjs", // via windows-private-state.mjs
+  "plugins/pipeline-core/lib/verdict-receipt.mjs", // via windows-private-state.mjs (C72)
+  "plugins/pipeline-core/lib/private-state-write-guard.mjs", // via verdict-receipt.mjs (C72)
   "plugins/pipeline-core/lib/nova-candidate-freeze.mjs",
   "plugins/pipeline-core/lib/review-economy.mjs", // via nova-candidate-freeze.mjs
   "plugins/pipeline-core/lib/review-economy-support.mjs", // via review-economy.mjs (candidate 34 split)

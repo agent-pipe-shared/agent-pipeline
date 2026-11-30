@@ -246,9 +246,10 @@ featureId, plan, spec, subjectSha256, expiresAt })`
 (`plugins/pipeline-core/scripts/po-human-approval.mjs`) instead of composing
 the command text yourself. It returns the exact assembled `argv` (with
 `launcher` defaulted to the script's own resolved path — never a value you
-could get wrong) and a `copyCommand` field shaped exactly like
-`launch.copyCommand` in `project-onboarding-v3.mjs`'s `restartCopyCommands`
-(`posix`/`powershell`/`cmd`, each bounded under `COPY_COMMAND_MAX_COLUMNS`).
+could get wrong) and a `copyCommand` field with `posix`/`powershell`/`cmd`
+renderings, each a block bounded under `COPY_COMMAND_MAX_COLUMNS` (unlike
+`launch.copyCommand` in `project-onboarding-v3.mjs`'s `restartCopyCommands`,
+whose renderings are one unwrapped line each).
 Relay `copyCommand`'s rendering to the human VERBATIM, line for line, exactly
 as the existing restart-process rule already requires (`SKILL.md`) — never
 hand-reconstruct it from memory, even for a value seen before.

@@ -98,7 +98,8 @@ try {
     };
     installGuardMaintenanceWindow({ rootDir: root, request, anchors: [{ keyReference: "gst-e2e", publicKeySha256 }], proof, livePluginRoot });
 
-    const ordinary = ask(root, join(PLUGIN_ROOT, "hooks", "guard-git.mjs"));
+    // guard-git.mjs is a kernel path now (C71/C72); hooks/codex-slicing-hint.mjs is an ordinary plugin file, as in the sibling guard-gate-strength.test.mjs.
+    const ordinary = ask(root, join(PLUGIN_ROOT, "hooks", "codex-slicing-hint.mjs"));
     assert.equal(ordinary.blocked, false, "ordinary plugin file should be lifted under the active window");
     assert.match(ordinary.stderr, /guard-maintenance-window.*GS-6 lifted/u);
 

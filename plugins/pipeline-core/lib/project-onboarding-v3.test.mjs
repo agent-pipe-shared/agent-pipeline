@@ -6231,6 +6231,8 @@ test("the fixture's own security-scan.mjs call graph, deployed with no repo root
       ["./project-authority-vendor.mjs", ["plugins", "pipeline-core", "lib", "project-authority-vendor.mjs"]],
       ["./worktree-lifecycle.mjs", ["plugins", "pipeline-core", "lib", "worktree-lifecycle.mjs"]],
       ["./worktree-lifecycle-support.mjs", ["plugins", "pipeline-core", "lib", "worktree-lifecycle-support.mjs"]],
+      // QG-04 restatement (C72 W6-DC2): worktree-lifecycle-support.mjs imports repository discovery from the write-free worktree-discovery-read.mjs.
+      ["./worktree-discovery-read.mjs", ["plugins", "pipeline-core", "lib", "worktree-discovery-read.mjs"]],
       ["./worktree-lifecycle-custody.mjs", ["plugins", "pipeline-core", "lib", "worktree-lifecycle-custody.mjs"]],
       ["./worktree-lifecycle-cleanup.mjs", ["plugins", "pipeline-core", "lib", "worktree-lifecycle-cleanup.mjs"]],
       ["./git-null-device.mjs", ["plugins", "pipeline-core", "lib", "git-null-device.mjs"]],

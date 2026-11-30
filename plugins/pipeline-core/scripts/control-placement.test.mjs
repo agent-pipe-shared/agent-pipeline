@@ -94,8 +94,8 @@ test("AC-2: known protected-surface mutation-route gaps are explicit A2 debt, no
     }
   };
 
-  requireGapCodes("hook:pretooluse:guard-testpath", ["MULTIEDIT-UNWIRED", "SCRIPT-MEDIATED-WRITE", "RUNTIME-PATH-ALIAS"]);
-  requireGapCodes("hook:pretooluse:guard-devplan", ["MULTIEDIT-UNWIRED", "SCRIPT-MEDIATED-WRITE", "RUNTIME-PATH-ALIAS"]);
+  // C72 (ADR-0127 Decision 2): the per-guard PreToolUse rows (test-path, dev-plan and the others) became the one dispatcher row; it carries the former rows' gaps.
+  requireGapCodes("hook:pretooluse:pretool-dispatch", ["MULTIEDIT-UNWIRED", "SCRIPT-MEDIATED-WRITE", "RUNTIME-PATH-ALIAS"]);
   requireGapCodes("alfred:a4-plan-authority-sealing", ["RUNNER-PROOF", "STATIC-SHELL-CLASSIFIER"]);
   requireGapCodes("alfred:a5-closed-evidence-integrity", ["RUNNER-PROOF", "PATH-IDENTITY"]);
 });

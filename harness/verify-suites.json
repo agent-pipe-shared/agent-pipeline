@@ -5317,6 +5317,96 @@
       "file": "specs/sprint-alfred-epic/evidence/held-patches/c72-w6gs-the-preflight-closure-exceptions-are-a-documented-intent-rule.check.test.mjs",
       "invariantPinned": "The C72 W6-GS held patch keeps its shape: only the gate-strength test, the due dates removed, decision and intended write added, the read entry-point allow-list present, no third exception",
       "nonOverlapNote": "Unique test suite for the W6-GS held patch file; the gate-strength suite pins the behaviour"
+    },
+    {
+      "name": "pin-lifecycle-refusals-admit-pipeline-reads-tests",
+      "file": "plugins/pipeline-core/lib/pins/lifecycle-refusals-admit-pipeline-reads.test.mjs",
+      "invariantPinned": "Lifecycle refusals admit the Pipeline's own read-only commands and name the next command to run (C72b G1)",
+      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/lifecycle-refusals-admit-pipeline-reads.test.mjs"
+    },
+    {
+      "name": "pin-shell-reads-and-refusals-fit-the-shell-tests",
+      "file": "plugins/pipeline-core/lib/pins/shell-reads-and-refusals-fit-the-shell.test.mjs",
+      "invariantPinned": "Shell reads outside the project root stay admitted per D96 and the shell-grammar refusals stay short and per shell (C72b G2, G2b)",
+      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/shell-reads-and-refusals-fit-the-shell.test.mjs"
+    },
+    {
+      "name": "held-patch-c72b-c1-check-tests",
+      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-c1-push-preparation-is-one-chain-and-the-audit-bundle-carries-its-requests.check.test.mjs",
+      "invariantPinned": "The C72b C1 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
+      "nonOverlapNote": "Unique test suite for the C72b C1 held patch file; the product suites pin the behaviour"
+    },
+    {
+      "name": "held-patch-c72b-d1-check-tests",
+      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-d1-refusals-name-the-profile-repair-and-a-dispatch-declares-what-it-releases.check.test.mjs",
+      "invariantPinned": "The C72b D1 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
+      "nonOverlapNote": "Unique test suite for the C72b D1 held patch file; the product suites pin the behaviour"
+    },
+    {
+      "name": "held-patch-c72b-f1-check-tests",
+      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-f1-a-sibling-host-commit-with-its-red-evidence-is-not-foreign.check.test.mjs",
+      "invariantPinned": "The C72b F1 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
+      "nonOverlapNote": "Unique test suite for the C72b F1 held patch file; the product suites pin the behaviour"
+    },
+    {
+      "name": "held-patch-c72b-g1-check-tests",
+      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-g1-lifecycle-refusals-admit-pipeline-reads-and-name-the-next-command.check.test.mjs",
+      "invariantPinned": "The C72b G1 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
+      "nonOverlapNote": "Unique test suite for the C72b G1 held patch file; the product suites pin the behaviour"
+    },
+    {
+      "name": "held-patch-c72b-g2-check-tests",
+      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-g2-reads-stay-in-the-root-and-shell-refusals-are-short-and-per-shell.check.test.mjs",
+      "invariantPinned": "The C72b G2 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
+      "nonOverlapNote": "Unique test suite for the C72b G2 held patch file; the product suites pin the behaviour"
+    },
+    {
+      "name": "held-patch-c72b-g2b-check-tests",
+      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-g2b-shell-reads-outside-the-root-stay-admitted-per-d96.check.test.mjs",
+      "invariantPinned": "The C72b G2B held patch keeps its shape: it exists, is not empty and touches only its briefed files",
+      "nonOverlapNote": "Unique test suite for the C72b G2B held patch file; the product suites pin the behaviour"
+    },
+    {
+      "name": "held-patch-c72b-o1-check-tests",
+      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-o1-activation-restart-is-one-line-and-resumes-without-reinspection.check.test.mjs",
+      "invariantPinned": "The C72b O1 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
+      "nonOverlapNote": "Unique test suite for the C72b O1 held patch file; the product suites pin the behaviour"
+    },
+    {
+      "name": "held-patch-c72b-o2-check-tests",
+      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-o2-design-intake-verbs-hash-their-own-inputs.check.test.mjs",
+      "invariantPinned": "The C72b O2 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
+      "nonOverlapNote": "Unique test suite for the C72b O2 held patch file; the product suites pin the behaviour"
+    },
+    {
+      "name": "held-patch-c72b-r1-check-tests",
+      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-r1-the-full-verify-reds-of-c72-close-and-the-new-pins-are-registered.check.test.mjs",
+      "invariantPinned": "The C72b R1 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
+      "nonOverlapNote": "Unique test suite for the C72b R1 held patch file; the product suites pin the behaviour"
+    },
+    {
+      "name": "held-patch-c72b-r2-check-tests",
+      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-r2-refusal-texts-reach-every-runner-and-name-one-command.check.test.mjs",
+      "invariantPinned": "The C72b R2 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
+      "nonOverlapNote": "Unique test suite for the C72b R2 held patch file; the product suites pin the behaviour"
+    },
+    {
+      "name": "held-patch-c72b-r3-check-tests",
+      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-r3-the-codex-restart-is-one-copy-line-and-intake-hashes-name-the-verb.check.test.mjs",
+      "invariantPinned": "The C72b R3 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
+      "nonOverlapNote": "Unique test suite for the C72b R3 held patch file; the product suites pin the behaviour"
+    },
+    {
+      "name": "held-patch-c72b-r4-check-tests",
+      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-r4-the-push-guard-reuses-a-docs-only-verify-and-guards-stop-at-their-budget.check.test.mjs",
+      "invariantPinned": "The C72b R4 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
+      "nonOverlapNote": "Unique test suite for the C72b R4 held patch file; the product suites pin the behaviour"
+    },
+    {
+      "name": "held-patch-c72b-v1-check-tests",
+      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-v1-adapter-guards-stop-at-their-budget-and-the-c71-leftovers-close.check.test.mjs",
+      "invariantPinned": "The C72b V1 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
+      "nonOverlapNote": "Unique test suite for the C72b V1 held patch file; the product suites pin the behaviour"
     }
   ]
 }

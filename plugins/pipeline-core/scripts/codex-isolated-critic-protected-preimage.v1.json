@@ -8,7 +8,7 @@
     },
     {
       "path": "plugins/pipeline-core/agents/critic.md",
-      "rawSha256": "5b66e53646e205f7b7fa2cb389ce47df84b59528ce5aee60d5ee0a31ce24d111"
+      "rawSha256": "4187a182dfb4bd0167165db888ae9a25fefe502448403e63e50b8f76c5cf2772"
     },
     {
       "path": "plugins/pipeline-core/scripts/codex-critic-dispatch.schema.json",
@@ -40,7 +40,7 @@
     },
     {
       "path": "templates/prompts/critic-review.md",
-      "rawSha256": "0ecf7e9d198b8fb3102aa4b6f2fa1dfb734329542ff39131955d40c19bf51053"
+      "rawSha256": "2393af318da8864d916f2c948e7f8c31073c5e0407440813f762f730556dfb43"
     }
   ]
 }

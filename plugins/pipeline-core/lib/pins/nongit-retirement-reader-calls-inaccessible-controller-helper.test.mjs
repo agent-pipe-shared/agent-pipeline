@@ -151,11 +151,11 @@ test("structural: the reader's non-Git branch calls no module-scope inspect and 
   assert.equal((branch.match(/\bobserve\(/g) ?? []).length, 1, "the non-Git branch must make no other observe( call (every observation uses the physical root)");
 });
 
-// AC-218 acceptance clause "preserve all 23 governance-scope callbacks and their exact completion policy". Behavioural, not
+// AC-218 acceptance clause "preserve all governance-scope callbacks and their exact completion policy" (23 when written; C72 added two, 25 now). Behavioural, not
 // textual: run the real governance-scope.test.mjs with Verify's completion descriptor (fd 3) pointed at a file and read the
-// completion records back. 23 callbacks must be DECLARED individually (RC14C001..RC14C023, no envelope case) and the TERMINAL
-// record must dispose all 23 with no failure. The fixture root keeps the descriptor file out of the repository.
-test("governance-scope.test.mjs registers exactly its 23 callbacks individually under the completion policy and disposes all 23 without failure", { timeout: 300_000 }, () => {
+// completion records back. 25 callbacks must be DECLARED individually (RC14C001..RC14C025, no envelope case) and the TERMINAL
+// record must dispose all 25 with no failure. The fixture root keeps the descriptor file out of the repository.
+test("governance-scope.test.mjs registers exactly its 25 callbacks individually under the completion policy and disposes all 25 without failure", { timeout: 300_000 }, () => {
   const root = fixture();
   try {
     const logPath = join(root, "completion.jsonl");
@@ -169,18 +169,18 @@ test("governance-scope.test.mjs registers exactly its 23 callbacks individually 
     } finally { closeSync(fd); }
     assert.equal(child.status, 0, `governance-scope.test.mjs exited ${child.status} (${child.signal}): ${String(child.stderr).slice(-2000)}`);
     const events = readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((record) => JSON.parse(record));
-    const expectedIds = Array.from({ length: 23 }, (_, ordinal) => `RC14C${String(ordinal + 1).padStart(3, "0")}`);
+    const expectedIds = Array.from({ length: 25 }, (_, ordinal) => `RC14C${String(ordinal + 1).padStart(3, "0")}`);
     const declared = events.filter((event) => event.event === "DECLARED");
     const disposed = events.filter((event) => event.event === "DISPOSED");
     const terminal = events.filter((event) => event.event === "TERMINAL");
     assert.equal(declared.length, 1, "exactly one DECLARED record");
-    assert.deepEqual(declared[0].caseIds, expectedIds, "the 23 callbacks are declared individually, in order, with no envelope case");
-    assert.equal(declared[0].caseCount, 23);
+    assert.deepEqual(declared[0].caseIds, expectedIds, "the 25 callbacks are declared individually, in order, with no envelope case");
+    assert.equal(declared[0].caseCount, 25);
     assert.deepEqual(disposed.map((event) => event.id), expectedIds, "every callback is disposed exactly once, in declaration order");
     assert.ok(disposed.every((event) => event.disposition !== "fail"), JSON.stringify(disposed.filter((event) => event.disposition === "fail")));
     assert.equal(terminal.length, 1, "exactly one TERMINAL record");
-    assert.equal(terminal[0].declaredCount, 23);
-    assert.equal(terminal[0].disposedCount, 23);
+    assert.equal(terminal[0].declaredCount, 25);
+    assert.equal(terminal[0].disposedCount, 25);
     assert.equal(terminal[0].counts.fail, 0);
     assert.deepEqual(terminal[0].caseIds, expectedIds);
     assert.equal(terminal[0].caseSetSha256, declared[0].caseSetSha256, "the terminal record binds the declared case set");

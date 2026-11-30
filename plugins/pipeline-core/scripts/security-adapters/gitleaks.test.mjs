@@ -983,7 +983,9 @@ process.exit(0);
       assessTrustedExecutablePath: (path) => (typeof path === "string" && path.startsWith(parent) ? { ok: true, path } : { ok: false, status: "untrusted_path" }),
     });
     const entry = evidence.scanners.find((s) => s.tool === "gitleaks");
-    assert.equal(exitCode, 0, "the only finding is a discounted generated digest");
+    // C72 W2-SEC (C46): the v2 verdict is the exit authority; this manifest disables osv-scanner, semgrep and license-check, whose capabilities the shipped catalogue requires, so the scan exits 2.
+    // This case is about gitleaks only: the discounted digest must not add a finding (the scanner entry below stays PASS with zero findings), and the exit is the typed verdict of the disabled capabilities.
+    assert.equal(exitCode, 2, "the discounted digest adds no finding; the exit is the v2 verdict of the disabled required capabilities");
     assert.equal(entry.status, "PASS");
     assert.ok(evidenceV2 && verdictV2?.verdict, "the additive accounting does not stop the v2 evidence from being built and judged (a v2 fault would otherwise only degrade to a diagnostic)");
     assert.deepEqual(entry.discounted, { policy: DG_POLICY, findingCount: 1 });

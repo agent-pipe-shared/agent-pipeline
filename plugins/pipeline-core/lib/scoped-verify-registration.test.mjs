@@ -252,8 +252,8 @@ function scopedRegistrationFailureFixture() {
     copyFileSync(join(repoRoot, "plugins", "pipeline-core", "lib", "project-authority.mjs"), join(fixtureRoot, "plugins", "pipeline-core", "lib", "project-authority.mjs"));
     // D216-A: project-authority.mjs re-exports its read half (node: imports only).
     copyFileSync(join(repoRoot, "plugins", "pipeline-core", "lib", "project-authority-read.mjs"), join(fixtureRoot, "plugins", "pipeline-core", "lib", "project-authority-read.mjs"));
-    // Candidate 33 splits: project-authority.mjs imports its vendored-sync part, worktree-lifecycle.mjs its three parts.
-    for (const part of ["project-authority-vendor.mjs", "worktree-lifecycle-support.mjs", "worktree-lifecycle-custody.mjs", "worktree-lifecycle-cleanup.mjs"]) {
+    // Candidate 33 splits: project-authority.mjs imports its vendored-sync part, worktree-lifecycle.mjs its three parts; C72 added the write-free discovery read and the verdict receipt (+ its write guard) that windows-private-state.mjs records through.
+    for (const part of ["project-authority-vendor.mjs", "worktree-lifecycle-support.mjs", "worktree-discovery-read.mjs", "verdict-receipt.mjs", "private-state-write-guard.mjs", "worktree-lifecycle-custody.mjs", "worktree-lifecycle-cleanup.mjs"]) {
       copyFileSync(join(repoRoot, "plugins", "pipeline-core", "lib", part), join(fixtureRoot, "plugins", "pipeline-core", "lib", part));
     }
     copyFileSync(join(repoRoot, "plugins", "pipeline-core", "lib", "worktree-lifecycle.mjs"), join(fixtureRoot, "plugins", "pipeline-core", "lib", "worktree-lifecycle.mjs"));

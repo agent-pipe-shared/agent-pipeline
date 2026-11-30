@@ -194,7 +194,7 @@ test("HPC6 a SubagentStop reads the git common dir once in the hook body, not on
 // ---- C71-I2 (ADR-0127 Decision 1, items 1, 2 and 5) ----------------------------------------------------------------------------------
 // One repository inspection is `discoverRepository`: `rev-parse --git-common-dir`, `rev-parse --show-object-format` and `worktree list --porcelain -z`.
 // Its object-format read is the once-per-inspection row counted here.
-const inspections = (rows) => gitCalls(rows).filter((row) => row.args.includes("--show-object-format") && row.sites[0]?.startsWith("worktree-lifecycle-support.mjs"));
+const inspections = (rows) => gitCalls(rows).filter((row) => row.args.includes("--show-object-format") && row.sites[0]?.startsWith("worktree-discovery-read.mjs"));
 const NATIVE_STATE = fileURLToPath(new URL("./native-goldfish-host-state.mjs", import.meta.url));
 const SUPPORT_URL = new URL("./worktree-lifecycle-support.mjs", import.meta.url).href;
 
@@ -202,7 +202,7 @@ test("HPC7 the dispatch guard inspects the repository a handful of times, not on
   const found = inspections(guardRun().rows);
   assert.ok(found.length >= 1, "the probe saw the guard's repository inspection");
   assert.ok(found.length <= 4, `the guard inspected the repository ${found.length} times, expected at most 4 (was 42)`);
-  const lists = gitCalls(guardRun().rows).filter((row) => row.args.includes("worktree") && row.args.includes("list") && row.sites[0]?.startsWith("worktree-lifecycle-support.mjs"));
+  const lists = gitCalls(guardRun().rows).filter((row) => row.args.includes("worktree") && row.args.includes("list") && row.sites[0]?.startsWith("worktree-discovery-read.mjs"));
   assert.ok(lists.length <= 4, `the guard listed the worktrees ${lists.length} times from the lifecycle support, expected at most 4`);
 });
 

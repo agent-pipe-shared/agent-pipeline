@@ -90,6 +90,8 @@ test("an inventory over the 1 MiB default spawn buffer still binds the candidate
     assert.equal(git(fx.rootDir, ["status", "--porcelain=v1", "--untracked-files=all"]), "", "fixture validity: tree is clean");
 
     const { evidence, exitCode } = await runSecurityScan({ rootDir: fx.rootDir, env: {}, timeoutMs: 60000 });
+    // C72 W2-SEC (C46): the v2 verdict is the exit authority, and this manifest disables the three scanners whose capabilities the shipped catalogue requires, so the scan exits 2.
+    // The subject of this case is the candidate binding (commit and tree of an inventory over 1 MiB), which the clean candidate status below still pins; the exit code is the typed verdict, not the subject.
     assert.deepEqual({
       exitCode,
       candidateStatus: evidence.candidate.status,
@@ -97,7 +99,7 @@ test("an inventory over the 1 MiB default spawn buffer still binds the candidate
       tree: evidence.candidate.tree,
       scanners: evidence.scanners.map((s) => ({ tool: s.tool, status: s.status, findingCount: s.findingCount })),
     }, {
-      exitCode: 0,
+      exitCode: 2,
       candidateStatus: "clean",
       commit: fx.headCommit,
       tree: fx.headTree,

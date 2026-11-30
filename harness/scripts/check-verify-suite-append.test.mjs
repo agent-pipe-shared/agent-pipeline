@@ -681,7 +681,7 @@ test("evaluateInvariantRewrite refuses a wrong digest, commit or parent, a secon
 });
 
 /** Registry history with one commit that rewrites the invariant of row b in place and inserts a row. */
-function invariantHistory(f, { second = false, commitRecovery = true, recordIt = true, mutateEntry = (e) => e, changeNote = false } = {}) {
+function invariantHistory(f, { second = false, recordSecond = null, commitRecovery = true, recordIt = true, mutateEntry = (e) => e, changeNote = false } = {}) {
   const write = (rows) => writeFileSync(join(f.root, "harness", "verify-suites.json"), registryText(rows));
   const sha = (rev) => f.git("rev-parse", rev).trim();
   const bytes = (rev) => f.git("show", rev + ":harness/verify-suites.json");
@@ -698,12 +698,21 @@ function invariantHistory(f, { second = false, commitRecovery = true, recordIt =
     oldInvariantSha256: sha256(OLD_TEXT), newInvariantSha256: sha256(NEW_TEXT), owner: "Elephant", signed: false,
     reason: "Historical, unsigned exception recorded by the Elephant (PO decision of 2026-11-28): one commit rewrote one invariant, bound to this commit.",
   });
+  let secondRewrite = null;
   if (second) {
     write([keep, iRow("b", NEW_TEXT), iRow("x", "inserted"), iRow("c", "c pin rewritten")]);
     f.commit("a second invariant rewrite, not recorded");
+    const secondCommit = sha("HEAD");
+    // The recording of the second rewrite (C72b R1: the recovery file is a list); `recordSecond` may amend it to build a wrong entry.
+    secondRewrite = {
+      ...rewrite, commit: secondCommit, parent: sha(secondCommit + "^"), preimageSha256: sha256(bytes(secondCommit + "^")),
+      postimageSha256: sha256(bytes(secondCommit)), name: "c", oldInvariantSha256: sha256("c pin"), newInvariantSha256: sha256("c pin rewritten"),
+      ...(recordSecond ?? {}),
+    };
   }
   writeFileSync(join(f.root, "harness", "verify-suite-history-recovery.json"), JSON.stringify({
-    schema: "pipeline.verify-suite-history-recovery.v1", entries: [entry], ...(recordIt ? { invariantRewrites: [rewrite] } : {}),
+    schema: "pipeline.verify-suite-history-recovery.v1", entries: [entry],
+    ...(recordIt ? { invariantRewrites: recordSecond ? [rewrite, secondRewrite] : [rewrite] } : {}),
   }, null, 2) + "\n");
   if (commitRecovery) f.commit("record recovery");
   return { rewrite, rewriteCommit };
@@ -726,6 +735,35 @@ test("full history traversal admits the one recorded invariant rewrite and nothi
   fixture((f) => {
     invariantHistory(f, { changeNote: true });
     assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED", "a second changed field is not covered by the recording");
+  });
+});
+
+test("the recording is a list: two recorded invariant rewrites are both admitted, a wrong or unrecorded one is refused and a broken entry admits nothing", () => {
+  fixture((f) => {
+    invariantHistory(f, { second: true, recordSecond: {} });
+    const result = checkVerifySuiteAppend({ rootDir: f.root });
+    assert.equal(result.ok, true, JSON.stringify(result));
+  });
+  fixture((f) => {
+    invariantHistory(f, { second: true });
+    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED", "the second rewrite is not recorded: refused although the first one is");
+  });
+  for (const wrong of [{ postimageSha256: "0".repeat(64) }, { name: "b" }, { newInvariantSha256: "0".repeat(64) }, { commit: "f".repeat(40) }]) fixture((f) => {
+    invariantHistory(f, { second: true, recordSecond: wrong });
+    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED", `a wrong second entry voids the list: ${JSON.stringify(wrong)}`);
+  });
+  fixture((f) => {
+    invariantHistory(f, { second: true, recordSecond: { commit: "b".repeat(40) } });
+    // (a distinct fabricated commit); a repeated commit is refused by shape
+    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED");
+  });
+  fixture((f) => {
+    const { rewrite } = invariantHistory(f, { second: true });
+    writeFileSync(join(f.root, "harness", "verify-suite-history-recovery.json"), JSON.stringify({
+      schema: "pipeline.verify-suite-history-recovery.v1", entries: [entry], invariantRewrites: [rewrite, { ...rewrite }],
+    }));
+    f.commit("the same commit recorded twice");
+    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED", "one commit recorded twice voids the file");
   });
 });
 
@@ -763,14 +801,15 @@ test("a malformed invariant-rewrite list voids the recovery file (fail closed as
   });
 });
 
-test("the recorded invariant rewrite is bound to the one real commit and the real repository passes the history check", () => {
+test("the recorded invariant rewrites are bound to their real commits and row names and the real repository passes the history check", () => {
   const root = fileURLToPath(new URL("../..", import.meta.url));
   const recovery = JSON.parse(execFileSync("git", ["-C", root, "show", "HEAD:harness/verify-suite-history-recovery.json"], { encoding: "utf8" }));
-  assert.equal(recovery.invariantRewrites?.length, 1);
-  const [item] = recovery.invariantRewrites;
-  assert.equal(item.commit, "ba1ee7a33ced60a1d48772e595615a04af0c9340");
-  assert.equal(item.name, "module-slice-proposal-tests");
-  assert.equal(item.signed, false);
+  // C72b R1: the recording is a list; c763894ca (verdict-receipt-tests) joined ba1ee7a33 (module-slice-proposal-tests).
+  assert.deepEqual(recovery.invariantRewrites?.map((item) => [item.commit, item.name]), [
+    ["ba1ee7a33ced60a1d48772e595615a04af0c9340", "module-slice-proposal-tests"],
+    ["c763894ca59de9f4841b3358982f45e30b29a9f7", "verdict-receipt-tests"],
+  ]);
+  assert.ok(recovery.invariantRewrites.every((item) => item.signed === false));
   const result = checkVerifySuiteAppend({ rootDir: root });
   assert.equal(result.ok, true, JSON.stringify(result));
 });

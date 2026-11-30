@@ -54,9 +54,9 @@ to its declared platform; a portable command rendered for one shell family
 only is a defect.
 
 Reference shape: `restartCopyCommands` in
-`plugins/pipeline-core/lib/project-onboarding-v3.mjs`, which renders a POSIX and a
-PowerShell form of the same bounded action, with the argv shape validated before
-either is emitted.
+`plugins/pipeline-core/lib/project-onboarding-v3.mjs`, which renders a POSIX, a
+PowerShell and a cmd form of the same bounded action, one line each, with the argv
+shape validated before any is emitted.
 
 ### R3 — Path and filesystem neutrality
 
